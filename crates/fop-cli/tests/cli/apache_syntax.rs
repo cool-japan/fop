@@ -90,7 +90,8 @@ fn restrictions() {
 #[test]
 fn pdfa1b() {
     let dir = Dir::new();
-    dir.fop(&["-fo", "input.fo", "-pdfa1b", "out.pdf"])
+    dir.write("drawing.fo", drawing());
+    dir.fop(&["-fo", "drawing.fo", "-pdfa1b", "out.pdf"])
         .expect_code(0);
     let pdf = dir.read("out.pdf");
     assert!(contains(&pdf, "<pdfaid:part>1</pdfaid:part>"));

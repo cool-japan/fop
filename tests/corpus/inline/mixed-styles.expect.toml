@@ -34,14 +34,12 @@ font = "Helvetica-Bold"
 size = 10
 colour = "#000000"
 derivation = "Set on the inline."
-known_failure = ["inline-02", "emp-basic-04"]
 
 [[check]]
 kind = "style"
 word = "slanted"
 font = "Helvetica-Oblique"
 derivation = "Set on the inline."
-known_failure = ["inline-02", "emp-basic-04"]
 
 [[check]]
 kind = "style"
@@ -49,7 +47,6 @@ word = "red"
 font = "Helvetica"
 colour = "#ff0000"
 derivation = "Set on the inline."
-known_failure = ["inline-v04"]
 
 [[check]]
 kind = "style"

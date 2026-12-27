@@ -102,6 +102,71 @@ fn images_have_one_file_per_page() {
     assert_eq!(size("out.png"), [0, 0, 2, 88, 0, 0, 3, 32]);
 }
 
+/// Text in PNG output used to be missing, so all pages were the same.
+#[test]
+fn images_show_the_text_of_their_page() {
+    let dir = Dir::new();
+    dir.fop(&["two.fo", "out.png"]).expect_code(0);
+    assert!(dir.read("out.png") != dir.read("out-page2.png"));
+    dir.write("empty.fo", ONE_PAGE.replace("Hello from page one", ""));
+    dir.fop(&["empty.fo", "empty.png"]).expect_code(0);
+    assert!(dir.read("out.png") != dir.read("empty.png"));
+}
+
+/// As in Apache FOP. The pages used to be on top of each other in one file.
+#[test]
+fn svg_has_one_file_per_page() {
+    let dir = Dir::new();
+    dir.fop(&["two.fo", "out.svg"]).expect_code(0);
+    assert_eq!(
+        dir.files(),
+        ["bad.fo", "input.fo", "out-page2.svg", "out.svg", "two.fo"]
+    );
+    for (name, own, other) in [
+        ("out.svg", "Hello from page one", "Second page"),
+        ("out-page2.svg", "Second page", "Hello from page one"),
+    ] {
+        let svg = dir.read(name);
+        assert!(contains(&svg, own) && !contains(&svg, other), "{name}");
+        assert!(contains(
+            &svg,
+            r#"width="300pt" height="400pt" viewBox="0 0 300 400""#
+        ));
+    }
+    dir.fop(&["input.fo", "out.svg"])
+        .expect_code(0)
+        .expect_stderr("out-page2.svg is left over");
+}
+
+#[test]
+fn characters_that_postscript_cannot_show_are_reported() {
+    let dir = Dir::new();
+    dir.write(
+        "japanese.fo",
+        ONE_PAGE.replace("Hello from page one", "caf\u{e9} \u{65e5}\u{672c}"),
+    );
+    dir.fop(&["japanese.fo", "out.ps"])
+        .expect_code(0)
+        .expect_stderr("cannot show \"\u{65e5}\u{672c}\"");
+    assert!(contains(&dir.read("out.ps"), "(caf\\351 ??) SH"));
+}
+
+#[test]
+fn a_page_that_is_too_large_for_an_image_is_an_error() {
+    let dir = Dir::new();
+    dir.write(
+        "big.fo",
+        ONE_PAGE
+            .replace("300pt", "1000000pt")
+            .replace("400pt", "1000000pt"),
+    );
+    dir.fop(&["big.fo", "out.png"])
+        .expect_code(1)
+        .expect_stderr("Page 1")
+        .expect_stderr("too many");
+    assert!(!dir.exists("out.png"));
+}
+
 #[test]
 fn validate_only() {
     let dir = Dir::new();

@@ -30,8 +30,10 @@ pub fn install_fake_xsltproc(dir: &Dir) -> OsString {
 fn run_commands(source: &str, text: &str) -> usize {
     let dir = Dir::new();
     let path = install_fake_xsltproc(&dir);
+    dir.write("drawing.fo", drawing());
     dir.write("data.xml", "<data/>");
     dir.write("style.xsl", "<xsl/>");
+    std::fs::create_dir(dir.path("fonts")).expect("test: mkdir");
     std::os::unix::fs::symlink(assert_cmd::cargo::cargo_bin!("fop"), dir.path("bin/fop"))
         .expect("test: symlink");
 

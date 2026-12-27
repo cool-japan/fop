@@ -1,18 +1,83 @@
 //! Parallel rendering support for multi-page documents
 //!
-//! Enables parallel processing of independent pages using std::thread::scope.
-//! Each page is rendered independently, making this embarrassingly parallel.
+//! Pages do not depend on each other once they are laid out, so a fixed number
+//! of threads can write their contents. Rendering takes only a few percent of
+//! the time of a conversion, most of which is layout, so the gain is small.
 
 use crate::pdf::FontConfig;
 use crate::{PdfDocument, PdfRenderer, Result};
 use fop_layout::AreaTree;
+use fop_types::FopError;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// More threads than this are never started.
+const MAX_THREADS: usize = 256;
+
+/// Apply `work` to all items with at most `threads` threads, one of which is
+/// the calling one. The results are in the order of the items; an error is that
+/// of the first item that failed. A panic becomes an error, whichever thread it
+/// happens in.
+fn in_parallel<T: Sync, R: Send>(
+    threads: usize,
+    items: &[T],
+    work: impl Fn(&T) -> Result<R> + Sync,
+) -> Result<Vec<R>> {
+    let next = AtomicUsize::new(0);
+    let take_items = || {
+        let mut done = Vec::new();
+        while let Some((index, item)) = {
+            let index = next.fetch_add(1, Ordering::Relaxed);
+            items.get(index).map(|item| (index, item))
+        } {
+            // Nothing that `work` may have left half done is used afterwards.
+            let result = catch_unwind(AssertUnwindSafe(|| work(item))).unwrap_or_else(|_| {
+                Err(FopError::Generic("a rendering thread panicked".to_string()))
+            });
+            let failed = result.is_err();
+            done.push((index, result));
+            if failed {
+                // The others stop after their present item.
+                next.store(items.len(), Ordering::Relaxed);
+            }
+        }
+        done
+    };
+    let mut results = std::thread::scope(|scope| {
+        let helpers = threads.min(items.len()).min(MAX_THREADS).saturating_sub(1);
+        let mut handles = Vec::with_capacity(helpers);
+        for _ in 0..helpers {
+            match std::thread::Builder::new().spawn_scoped(scope, take_items) {
+                Ok(handle) => handles.push(handle),
+                Err(e) => {
+                    log::warn!("Rendering with {} threads only: {e}", handles.len() + 1);
+                    break;
+                }
+            }
+        }
+        let mut results = take_items();
+        let mut panicked = false;
+        for handle in handles {
+            match handle.join() {
+                Ok(more) => results.extend(more),
+                Err(_) => panicked = true,
+            }
+        }
+        if panicked {
+            return Err(FopError::Generic("a rendering thread panicked".to_string()));
+        }
+        Ok(results)
+    })?;
+    results.sort_by_key(|(index, _)| *index);
+    results.into_iter().map(|(_, result)| result).collect()
+}
 
 /// Parallel PDF renderer
 ///
-/// Renders pages in parallel using multiple threads. Each page is independent,
-/// so this provides linear speedup with the number of cores.
+/// The result is the same as that of [`PdfRenderer`], whatever the number of
+/// threads.
 pub struct ParallelRenderer {
-    /// Number of threads to use (0 = auto-detect)
+    /// Largest number of threads to use (0 = auto-detect)
     num_threads: usize,
 
     /// Font configuration: maps family names to TTF file paths.
@@ -30,7 +95,7 @@ impl ParallelRenderer {
     /// that mirrors the one used by the equivalent sequential [`PdfRenderer`].
     ///
     /// # Arguments
-    /// * `num_threads` - Number of threads to use (0 = auto-detect)
+    /// * `num_threads` - Largest number of threads to use (0 = one per processor)
     pub fn new(num_threads: usize) -> Self {
         Self {
             num_threads,
@@ -51,7 +116,6 @@ impl ParallelRenderer {
     /// Render an area tree to PDF using parallel processing
     ///
     /// Pages are rendered in parallel and then combined into a single document.
-    /// This is significantly faster for multi-page documents on multi-core systems.
     ///
     /// Implementation strategy:
     /// 1. Pre-collect shared resources (images, opacity states, fonts) sequentially
@@ -66,7 +130,6 @@ impl ParallelRenderer {
         // sequential path would use so that images, opacity states, and – crucially
         // – the font cache are all built from the same configuration.
         let mut doc = PdfDocument::new();
-        doc.info.title = Some("FOP Generated PDF".to_string());
 
         let renderer = PdfRenderer::new().with_font_config(self.font_config.clone());
 
@@ -99,48 +162,10 @@ impl ParallelRenderer {
             return Ok(doc);
         }
 
-        // Phase 3: Render pages in parallel using scoped threads
-        let num_threads = self.effective_threads();
-        let pages = if num_threads > 1 && page_ids.len() > 1 {
-            // Parallel rendering
-            std::thread::scope(|scope| {
-                let mut handles = Vec::new();
-
-                for page_id in &page_ids {
-                    // Spawn a thread for each page
-                    let handle = scope.spawn(|| {
-                        renderer.render_page_public(
-                            area_tree,
-                            *page_id,
-                            &image_map,
-                            &opacity_map,
-                            &font_cache,
-                        )
-                    });
-                    handles.push(handle);
-                }
-
-                // Collect results in order
-                handles
-                    .into_iter()
-                    .map(|h| h.join().expect("render thread panicked"))
-                    .collect::<Result<Vec<_>>>()
-            })?
-        } else {
-            // Sequential fallback for single page or single thread
-            page_ids
-                .iter()
-                .map(|&page_id| {
-                    renderer.render_page_public(
-                        area_tree,
-                        page_id,
-                        &image_map,
-                        &opacity_map,
-                        &font_cache,
-                    )
-                })
-                .collect::<Result<Vec<_>>>()?
-        };
+        // Phase 3: Render pages in parallel
+        let pages = in_parallel(self.effective_threads(), &page_ids, |page_id| {
+            renderer.render_page_public(area_tree, *page_id, &image_map, &opacity_map, &font_cache)
+        })?;
 
         // Phase 4: Add pages to document in order
         for page in pages {
@@ -165,6 +190,52 @@ impl ParallelRenderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_more_threads_than_wanted_and_results_in_order() {
+        use std::collections::HashSet;
+        use std::sync::Mutex;
+        use std::thread::ThreadId;
+        for threads in [1, 3] {
+            let seen: Mutex<HashSet<ThreadId>> = Mutex::default();
+            let items: Vec<usize> = (0..200).collect();
+            let results = in_parallel(threads, &items, |item| {
+                let mut seen = seen.lock().expect("test: lock");
+                seen.insert(std::thread::current().id());
+                drop(seen);
+                std::thread::sleep(std::time::Duration::from_micros(200));
+                Ok(item * 2)
+            })
+            .expect("test: no errors");
+            assert_eq!(results, (0..400).step_by(2).collect::<Vec<_>>());
+            let used = seen.into_inner().expect("test: lock").len();
+            assert!((1..=threads).contains(&used), "{used} of {threads}");
+        }
+    }
+
+    #[test]
+    fn the_error_of_a_page_is_reported() {
+        let items: Vec<usize> = (0..50).collect();
+        let error = in_parallel(4, &items, |item| match item {
+            7 => Err(FopError::Generic("page 7".to_string())),
+            _ => Ok(()),
+        })
+        .expect_err("test: must fail");
+        assert!(error.to_string().contains("page 7"), "{error}");
+    }
+
+    #[test]
+    fn a_panic_becomes_an_error() {
+        // With one thread it happens in the calling one.
+        for threads in [1, 2] {
+            let result = in_parallel(threads, &[1, 2, 3], |item| {
+                assert!(*item != 2, "test: intended");
+                Ok(())
+            });
+            let error = result.expect_err("test: must fail").to_string();
+            assert!(error.contains("panicked"), "{error}");
+        }
+    }
 
     #[test]
     fn test_parallel_renderer_creation() {

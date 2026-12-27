@@ -69,6 +69,9 @@ pub struct AreaTree {
     footnotes: std::collections::HashMap<AreaId, Vec<AreaId>>,
     /// Document language from xml:lang on fo:root (for PDF /Lang entry)
     pub document_lang: Option<String>,
+    /// The first area of every formatting object that has an `id`; links and
+    /// bookmarks lead there
+    pub id_areas: std::collections::HashMap<String, AreaId>,
 }
 
 impl AreaTree {
@@ -78,6 +81,7 @@ impl AreaTree {
             nodes: Vec::new(),
             footnotes: std::collections::HashMap::new(),
             document_lang: None,
+            id_areas: std::collections::HashMap::new(),
         }
     }
 
@@ -87,6 +91,7 @@ impl AreaTree {
             nodes: Vec::with_capacity(capacity),
             footnotes: std::collections::HashMap::new(),
             document_lang: None,
+            id_areas: std::collections::HashMap::new(),
         }
     }
 

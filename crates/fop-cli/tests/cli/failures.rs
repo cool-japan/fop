@@ -96,7 +96,7 @@ fn a_killed_run_leaves_no_old_output() {
 fn a_mistake_on_the_command_line_changes_nothing() {
     let dir = Dir::new();
     dir.write("out.pdf", "yesterday's document");
-    dir.fop(&["input.fo", "out.pdf", "--font-dir", "."])
+    dir.fop(&["input.fo", "out.pdf", "--images-dir", "."])
         .expect_code(2);
     dir.fop(&["input.fo", "out.pdf", "-nonsense"])
         .expect_code(2);

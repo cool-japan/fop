@@ -20,6 +20,15 @@ pub const ONE_PAGE: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
   </fo:page-sequence>
 </fo:root>"#;
 
+/// `ONE_PAGE` with a red area instead of text. Text would be in Times, which is not
+/// embedded, and PDF/A does not allow that (ISO 19005-1, 6.3.4).
+pub fn drawing() -> String {
+    ONE_PAGE.replace(
+        "<fo:block>Hello from page one</fo:block>",
+        r#"<fo:block background-color="red" space-before="10pt" padding="20pt"/>"#,
+    )
+}
+
 /// `ONE_PAGE` with a second page that reads "Second page".
 pub fn two_pages() -> String {
     ONE_PAGE.replace(
@@ -27,6 +36,9 @@ pub fn two_pages() -> String {
         r#"<fo:block id="two" break-before="page">Second page</fo:block></fo:flow>"#,
     )
 }
+
+/// 2026-01-02 03:04:05 UTC
+pub const SOURCE_DATE_EPOCH: &str = "1767323045";
 
 pub struct Run {
     pub code: Option<i32>,
@@ -118,6 +130,8 @@ impl Dir {
     fn run(&self, args: &[&str], stdin: &str, rust_log: Option<&str>) -> Run {
         let mut command = cargo_bin_cmd!("fop");
         command.env_remove("RUST_LOG");
+        // The date and the file ID of a PDF would differ between two runs.
+        command.env("SOURCE_DATE_EPOCH", SOURCE_DATE_EPOCH);
         if let Some(rust_log) = rust_log {
             command.env("RUST_LOG", rust_log);
         }

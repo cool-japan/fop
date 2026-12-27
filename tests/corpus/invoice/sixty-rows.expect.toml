@@ -114,7 +114,6 @@ word = "Rechnung"
 font = "Helvetica-Bold"
 size = 16
 derivation = "Set on the title block; Helvetica is the first family of the inherited list."
-known_failure = ["emp-basic-04", "text-05"]
 
 [[check]]
 kind = "anchor"
@@ -164,7 +163,7 @@ font = "Helvetica-Bold"
 size = 10
 colour = "#000000"
 derivation = "font-weight of the header row reaches the cells; the text colour is the initial one."
-known_failure = ["table-03", "table-16"]
+known_failure = ["table-03"]
 
 [[check]]
 kind = "style"
@@ -174,7 +173,7 @@ font = "Helvetica"
 size = 8
 colour = "#666666"
 derivation = "color=\"#666\" is short for #666666."
-known_failure = ["table-03", "emp-basic-03", "emp-basic-09"]
+known_failure = ["table-03"]
 
 [[check]]
 kind = "anchor"
@@ -192,7 +191,7 @@ area = [48, 290, 547.28, 312]
 derivation = """
 The background of the header row covers its four cells, painted as one area or cell by
 cell."""
-known_failure = ["table-10", "emp-basic-09"]
+known_failure = ["table-10"]
 
 [[check]]
 kind = "anchor"

@@ -10,6 +10,7 @@ use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::error::{CliError, CliResult, ErrorContext, ErrorKind};
 
@@ -193,9 +194,14 @@ fn create_temporary(target: &Path) -> io::Result<(TemporaryFile, File)> {
     if target.file_name().is_none() {
         return Err(io::Error::other("the path has no file name"));
     }
-    for attempt in 0..100 {
+    // All pages of a document have their temporary files at the same time, so
+    // every file gets a number of its own. The attempts are only for files that
+    // another process with the same number has left behind.
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    for _ in 0..100 {
+        let number = NEXT.fetch_add(1, Ordering::Relaxed);
         // Not derived from the target, whose name may have the maximum length.
-        let path = target.with_file_name(format!(".fop-{}-{attempt}.tmp", std::process::id()));
+        let path = target.with_file_name(format!(".fop-{}-{number}.tmp", std::process::id()));
         match OpenOptions::new().write(true).create_new(true).open(&path) {
             Ok(file) => return Ok((TemporaryFile(Some(path)), file)),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
@@ -274,6 +280,22 @@ mod tests {
         let error = write_files(&files).expect_err("the directory does not exist");
         assert_eq!(error.kind, ErrorKind::Io);
         assert!(names(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn hundreds_of_pages_can_be_written() {
+        let dir = tempfile::tempdir().expect("test: temp dir");
+        let files: Vec<_> = (1..=250)
+            .map(|page| {
+                let path = page_file_name(&dir.path().join("out.svg"), page);
+                let file = OutputFile::new(&path).expect("test: new");
+                (file, page.to_string().into_bytes())
+            })
+            .collect();
+        write_files(&files).expect("must write");
+        assert_eq!(names(dir.path()).len(), 250);
+        let last = fs::read(dir.path().join("out-page250.svg")).expect("test: read");
+        assert_eq!(last, b"250");
     }
 
     #[test]

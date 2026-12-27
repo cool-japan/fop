@@ -1,61 +1,83 @@
 # Changelog
 
-All notable changes to the Apache FOP Rust implementation will be documented in this file.
+All notable changes to COOLJAPAN FOP are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [0.2.0] - Unreleased
 
-This version reworks styling, layout and rendering, and breaks API compatibility with 0.1.x.
+In development. This version replaces styling, layout and rendering, and breaks API compatibility with 0.1.x. [docs/LIMITATIONS.md](docs/LIMITATIONS.md) says what does not work yet.
 
-### Fixed
+### Corrections to earlier statements
 
-- **Inheritance**: `font-size`, `line-height`, `color`, `font-family`, `font-weight`, `text-align` and all other inherited properties set on `fo:root`, `fo:page-sequence`, `fo:flow`, `fo:wrapper`, tables, lists or blocks reach the text of the blocks and inlines in them. Layout used to look at some properties of the nearest block only, with 12pt as the font size otherwise.
-- **`fo:wrapper`** no longer hides its content.
-- **Column widths of tables** in percent or `proportional-column-width()`, and `number-columns-repeated`, are honoured. Cells in columns without a usable width were dropped.
-- **Percentages** in indents, margins, spaces and the margins and extents of page masters refer to the size that XSL-FO names. `column-count` and `column-gap` are read from the page master of the page sequence.
-- **Percentages in `baseline-shift`** refer to the line height of the parent.
-- **`fo:leader`** with a `leader-pattern-width` of zero no longer panics, and dots have the distance of the pattern.
-- **`fo:basic-link` in an inline** or link, and text directly in an `fo:marker`, are laid out. The content of a marker has the styles of the place that retrieves it.
-- **Long expressions** with more than 500 operators in a property value are reported as invalid; they could exhaust the stack.
-- **Unspecified backgrounds** no longer paint black boxes over the page: a transparent `background-color` is skipped by the PDF (standard and streaming), SVG and PostScript renderers, and a painted background no longer changes the colour of the text that follows.
-- **Unspecified borders** are no longer painted; a side without a `border-*-style` has no border. Borders specified on `fo:table` and `fo:table-cell` are now painted, as are `border="solid"` and the `border-before/after/start/end-*` properties.
-- **`opacity`** now takes effect; its property ID was out of range and every value was dropped. It applies to the area and its content only.
-- **`line-height="0"`** (and `0pt`, `0%`, …) is accepted and collapses the block; previously the document was rejected. Negative values are still rejected.
-- **`fo:list-block`** content is now laid out and rendered, in both the standard and the streaming engine, including nested lists, multi-column flows and table cells; the standard engine also renders lists in static content. Lists break across pages between items and, if an item is too tall, inside it.
-- **Blocks nested in blocks** are no longer dropped.
-- **Non-ASCII Latin text in the standard fonts** is encoded as WinAnsi (`/Encoding /WinAnsiEncoding`), so `Übersicht`, `€` or `–` display and extract correctly. Characters outside WinAnsi become `?` with a warning.
-- **PDF reader**: octal escapes and line continuations in literal strings are decoded, and text extraction honours the encoding of simple fonts.
-- **Font subsetting** now performs real TrueType glyph subsetting via the pure-Rust `subsetter` crate; `create_simple_subset` previously returned the full font unchanged (e.g. DejaVu Sans 757 KB → 15 KB when only a few glyphs are used).
-- **Knuth-Plass line breaking** is now a real optimal line breaker (box/glue/penalty model, adjustment ratios, demerits, active-node frontier) and is wired into the layout engine; previously the engine emitted one full-width area per text run and the Knuth-Plass module was dead/greedy code.
-- **Pagination** now breaks content taller than the region-body across multiple pages with real area reparenting and repeated static content (headers/footers), honoring forced `break-before`/`break-after` and `keep-with-previous`/`-next`/`keep-together`; previously all flow content was placed on a single page and silently overflowed.
-- **Multi-column flows** now paginate across pages; previously content overflowed the last column off the page.
-- **`table-layout="auto"`** now measures cell content (real min/max content widths via font metrics) to size columns; previously it produced an empty grid and fell back to equal-width columns. Tables that are direct children of `fo:flow` now render (they previously produced no area).
-- **`fo:marker` / `fo:retrieve-marker`** running headers/footers now resolve per page (all four `retrieve-position` values; `retrieve-boundary` page / page-sequence / document); previously every page showed the same marker.
-- **Block height** now honors the `line-height` property; previously block height was always one font-size.
-- **`font-size="Xem"`** now resolves against the parent font-size; previously it silently rendered at 12 pt.
-- **Table outer-area height** now reflects real row content; previously hardcoded to 100 pt.
-- **PNG indexed-color images** in the pure-Rust PDF renderer are now expanded through the palette; previously palette indices were decoded as grayscale (wrong colors).
-- **PostScript image output** now emits real Level-2 `image`/`colorimage` raster data; previously a gray placeholder rectangle.
-- **Parallel rendering (`--jobs N`)** now embeds custom/system fonts; previously it silently fell back to built-in Helvetica.
-- **PDF clip paths (`W`/`W*`)** are now applied as real masks in the pure-Rust PDF renderer; previously discarded.
+An audit after 0.1.2 compared the documentation with the output. The entries for 0.1.0 to 0.1.2 below are left as they were published, but these statements in them, or in the documentation of those versions, were wrong:
+
+- "Production ready", "10-1200x faster than Java FOP" and all other performance figures. No comparison was ever made.
+- Support for 16 languages, right-to-left text and automatic font fallback. The converted PDF was always in black Helvetica, and characters outside Windows-1252 became `?`.
+- Property inheritance: it did not work in converted documents.
+- Images, table page breaks, streaming with bounded memory, PDF/A conformance, and a matrix of CI jobs.
+
+### Added
+
+- Command lines of Apache FOP (`-fo in.fo -pdf out.pdf` and so on), `--title`, `--author`, `--subject`, `--pdf-version`, and exit codes for the kinds of failure.
+- `--font-dir` embeds the fonts of a directory in PDF files, `--keywords`, `--no-compress` and `--encryption aes256|aes128|rc4`.
+- `PdfDocument::encrypt`, `PdfDocument::destinations`, `FontManager::standard_font`, and the complete metrics of the 14 standard fonts (`StandardFont` in `fop-types`).
+- Warnings with line and column for input that is unknown, invalid or not supported.
+- An acceptance corpus of whole documents, with expectations derived by hand from the XSL-FO Recommendation (`tests/corpus`), and fuzz targets for layout and the PDF reader.
+- `NOTICE`, with the parts derived from Apache FOP, and the licence text in every crate.
+- `deny.toml`, the dependency policy, and `rust-version` 1.89.
 
 ### Changed
 
-- The 14 standard PDF fonts now carry distinct bold/italic AFM metrics; previously bold/italic variants reused the regular widths (wrong text measurement).
 - **Styles are computed while the document is read**, for all 272 properties of XSL-FO 1.1, by the property engine of `oxixml-fo`. Inheritance (also from `fo:root` and `fo:wrapper`), initial values, expressions, property value functions, shorthands, compound properties and the correspondence of absolute and relative sides follow the specification. Values that XSL-FO does not have but Apache FOP accepts (numbers without a unit, `ex`, alpha values) still work.
 - **`FoTree` replaces `FoArena`** and has no lifetime parameter. A node has a `ComputedStyle` and the line and column of its element instead of a property list. `PropertyList`, `PropertyId`, `PropertyValue`, `PropertyValidator`, `ShorthandExpander` and `NestingValidator` are no longer public.
 - Invalid values are ignored one by one, with the attribute as it is written in the warning. New warnings: a property does not apply to an object, an object is not allowed where it is, and the fonts of a system (`font="caption"`, `system-font()`) are not supported.
-- The `quick-xml` dependency is now sourced via `oxixml-quickxml-compat` (a drop-in compatibility shim over the Pure-Rust `oxixml-xml` crate); no API or behavior change.
+- **Command line**: options that had no effect are errors now, among them `--config` and `--images-dir`. Only the document is written to stdout; messages go to stderr. The output appears under its name when it is complete, and a failed run leaves no output file.
+- **PDF files** are compressed and contain the time of the conversion; `SOURCE_DATE_EPOCH` sets it. Encryption uses AES-256 by default.
+- **PDF/A**: `--pdfa` fails with a list of reasons if the document cannot conform, instead of writing a file that claims conformance.
+- **SVG** has one file per page (`out.svg`, `out-page2.svg`); on stdout and with `render_to_svg` the pages are below each other. PNG files have a white background unless `with_transparent_background` is used.
+- **Library**: `SimpleDocumentBuilder::save`, `PdfSecurity::compute_encryption_dict`, `EncryptionDict::encrypt_data` and `generate_xmp_metadata` return a `Result`. `PdfObject`, `FontSubsetter`, `PdfPage::add_text_with_font`, `generate_cidtogidmap_stream` and the functions that wrote font objects as text are gone; `add_text_with_font_tracked` adds text in an embedded font. `SvgDocument::add_page` takes an `SvgGraphics`.
+- **PDF reader** (`fop-pdf-renderer`): rewritten. It has limits for damaged or hostile files, reports everything it skips or approximates, and has a strict mode.
+- The `quick-xml` dependency comes from `oxixml-quickxml-compat`. Until version 0.1.4 of the `oxixml` crates is published, they are taken from their repository on GitHub.
+- The READMEs, the package descriptions and the `fop` command no longer present the product as Apache FOP.
+- `LICENSE` contained a text that differed from the Apache License, Version 2.0 in several clauses. It is replaced by the official text, which is the licence that the packages have always declared.
+- The examples are registered and build again. Those that showed features which do not work are removed.
+
+### Fixed
+
+- **Inheritance**: `font-size`, `line-height`, `color`, `font-family`, `font-weight`, `font-style`, `text-align` and all other inherited properties set on `fo:root`, `fo:page-sequence`, `fo:flow`, `fo:wrapper`, tables, lists or blocks reach the text of the blocks and inlines in them.
+- **`font-weight="bold"`, `font-style="italic"`** and font names with spaces or quotes select the right font.
+- **`fo:wrapper`** no longer hides its content.
+- **Column widths of tables** in percent or `proportional-column-width()`, `number-columns-repeated` and `number-rows-spanned` are honoured.
+- **Percentages** in indents, margins, spaces and the margins and extents of page masters refer to the size that XSL-FO names, and those of `baseline-shift` to the line height of the parent.
+- **Columns**: `column-count` and `column-gap` are read from `fo:region-body`, and the columns continue on the next page.
+- **`fo:leader`** with a `leader-pattern-width` of zero no longer ends the program.
+- **`fo:basic-link` in an inline** or link is laid out.
+- **Long expressions** with more than 500 operators in a property value are reported as invalid; they could exhaust the stack.
+- **Text**: `&amp;`, `&#160;` and other references, text after comments and CDATA sections are no longer lost. Entities of the DTD and other encodings than UTF-8 are read.
+- **Whole documents are no longer rejected** for `#ccc`, `rgb()`, `fo:title`, `single-page-master-reference`, `text-align="inside"` or an invalid value. Invalid values are reported and ignored.
+- **Unspecified backgrounds and borders** are no longer painted: a transparent background used to be a black box. Borders of `fo:table` and `fo:table-cell` and `border-before/after/start/end-*` are painted.
+- **`opacity`** takes effect.
+- **`line-height`**: blocks honour it, and `0` is accepted.
+- **`font-size` in `em` or `%`** refers to the size of the parent; it was ignored.
+- **Lists** and **blocks nested in blocks** are laid out.
+- **Page breaks**: content that is taller than the page continues on the next one, with headers and footers, `break-before`, `break-after`, keeps, and widows and orphans. Tables still do not break.
+- **Lines** are broken with the Knuth-Plass algorithm; there was no line breaking before.
+- **`fo:retrieve-marker`** takes the marker of its page. The content of a marker has the styles of the place that retrieves it.
+- **`table-layout="auto"`** measures the cells. Tables directly in `fo:flow` appear.
+- **Text in PDF files** is painted in its `color` and in the standard font that `font-family`, `font-weight` and `font-style` select. Latin text outside ASCII, Greek letters and many signs display and extract correctly. A character that no font has is printed as a box, with a warning. `letter-spacing` and `word-spacing` end with their text, `text-align="justify"` reaches the right edge, baselines are where the Recommendation puts them, and dots of leaders are visible.
+- **Embedded fonts** show the right glyphs with the right widths, as compressed subsets. OpenType fonts with CFF outlines and faces of collections are supported, and embedding permissions are respected.
+- **Links and bookmarks** lead to the page and position of their element, accept `url(...)`, and have readable titles outside ASCII.
+- **PDF documents** have no made-up title.
+- **SVG, PostScript, PNG, JPEG and plain text**: PostScript pages are no longer upside down, PNG and JPEG have text, SVG pages are no longer drawn over each other, and words in plain text are separated and in reading order.
+- **Deep nesting, huge lengths and invalid colours** no longer end the program.
+- **Metrics**: the bold and italic standard fonts have widths of their own. The widths of all characters are right.
 
 ### Security
 
-- **AES-256 PDF encryption** now derives salts and the CBC IV from an OS CSPRNG (`getrandom`); previously they were deterministically derived via SHA-256 from the password/key, so identical inputs produced identical ciphertext.
-
-### Honesty
-
-- **PDF/UA-1** now returns an explicit "not implemented" error instead of emitting `/MarkInfo /Marked true` with an empty `/StructTreeRoot` that falsely claimed conformance. Full tagged-PDF support remains future work.
+- **Encryption** covers all text, images, fonts and metadata, and different documents no longer share one key. Before, only page contents were encrypted, and files with AES-256 could not be opened. A user password alone protects the file as well.
+- **PDF/UA-1** returns an error instead of a file that falsely claims conformance.
 
 ## [0.1.2] - 2026-05-16
 
@@ -152,32 +174,6 @@ This version reworks styling, layout and rendering, and breaks API compatibility
 ### Fixed
 - Clippy warnings in security.rs (borrowed expression)
 
-## [Unreleased] - Future Work
-
-### Planned Features
-
-#### Phase 2: Advanced Security
-- AES-256 encryption (PDF 2.0)
-- Digital signatures
-- Certificate-based encryption
-
-#### Phase 3: Accessibility
-- Tagged PDF (PDF/UA)
-- Screen reader support
-- Alternative text for images
-
-#### Phase 4: Optimization
-- True parallel page rendering (requires thread-safe font manager)
-- Streaming mode for very large documents
-- Font cache implementation (`--cache`, `--flush` backends)
-
-#### Phase 5: Extended Features
-- XSLT transformation (complete processor)
-- PDF forms support
-- Advanced annotations
-- Incremental updates
-- Pure Rust PDF renderer for testing
-
----
-
-[0.1.0]: https://github.com/apache-fop-rust/fop/releases/tag/v0.1.0
+[0.1.2]: https://github.com/cool-japan/fop/releases/tag/v0.1.2
+[0.1.1]: https://github.com/cool-japan/fop/releases/tag/v0.1.1
+[0.1.0]: https://github.com/cool-japan/fop/releases/tag/v0.1.0

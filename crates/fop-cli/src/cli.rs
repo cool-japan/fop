@@ -34,8 +34,7 @@ EXAMPLES:
 NOT SUPPORTED YET (rejected with an error):
     -c/--config, --noconfig, -r/--relaxed, -a/--accessibility, --pdfua,
     --catalog, --cache, --flush, --conserve, --max-memory, --fail-fast,
-    --font-dir, --images-dir, --compress, --keywords, --pcl,
-    --encryption aes256, and encryption without an owner password
+    --images-dir, --pcl, --pdf-version 2.0
 
 EXIT CODES:
     0   success
@@ -100,7 +99,8 @@ pub struct Cli {
     #[arg(long = "txt", value_name = "FILE")]
     pub txt: Option<PathBuf>,
 
-    /// Write SVG
+    /// Write SVG; page 2 of out.svg becomes out-page2.svg, and so on. On stdout
+    /// the pages are below each other in one document
     #[arg(long = "svg", value_name = "FILE")]
     pub svg: Option<PathBuf>,
 
@@ -140,14 +140,19 @@ pub struct Cli {
     #[arg(long, value_name = "SUBJECT")]
     pub subject: Option<String>,
 
-    #[arg(long, value_name = "KEYWORDS", hide = true)]
+    /// Keywords of the PDF, unless the document has its own XMP metadata
+    #[arg(long, value_name = "KEYWORDS")]
     pub keywords: Option<String>,
 
-    /// PDF version in the file header (1.4, 1.5, 1.6, 1.7) [default: 1.4]
+    /// Directory with TrueType and OpenType fonts to embed in the PDF, searched recursively
+    #[arg(long, value_name = "DIR")]
+    pub font_dir: Option<PathBuf>,
+
+    /// PDF version (1.4, 1.5, 1.6, 1.7) [default: 1.4, or what the encryption needs]
     #[arg(long, value_name = "VERSION")]
     pub pdf_version: Option<String>,
 
-    /// Write PDF/A-1b metadata and output intent (ISO 19005-1; conformance is not checked)
+    /// Write PDF/A-1b (ISO 19005-1); fails and gives the reasons if the document cannot conform
     #[arg(long = "pdfa")]
     pub pdfa: bool,
 
@@ -157,19 +162,24 @@ pub struct Cli {
     #[arg(short = 'a', long = "accessibility", hide = true)]
     pub accessibility: bool,
 
-    #[arg(long, hide = true)]
+    /// Compress page contents, fonts and images (the default)
+    #[arg(long, overrides_with = "no_compress")]
     pub compress: bool,
 
+    /// Do not compress page contents and fonts, for example to look at them
+    #[arg(long, overrides_with = "compress")]
+    pub no_compress: bool,
+
     // ========== PDF encryption ==========
-    /// Encrypt the PDF with this owner password
+    /// Encrypt the PDF; this password gives full access
     #[arg(short = 'o', long = "owner-password", value_name = "PASSWORD")]
     pub owner_password: Option<String>,
 
-    /// Password needed to open the PDF (needs an owner password as well)
+    /// Encrypt the PDF; this password is needed to open it
     #[arg(short = 'u', long = "user-password", value_name = "PASSWORD")]
     pub user_password: Option<String>,
 
-    /// Encryption algorithm (rc4) [default: rc4]
+    /// Encryption algorithm (aes256, aes128, rc4) [default: aes256]
     #[arg(long = "encryption", value_name = "ALGORITHM")]
     pub encryption: Option<String>,
 
@@ -293,9 +303,6 @@ pub struct Cli {
 
     #[arg(long, value_name = "DIR", hide = true)]
     pub images_dir: Option<PathBuf>,
-
-    #[arg(long, value_name = "DIR", hide = true)]
-    pub font_dir: Option<PathBuf>,
 }
 
 #[cfg(test)]

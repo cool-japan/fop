@@ -90,7 +90,6 @@ word = "Label01"
 font = "Helvetica-Bold"
 size = 9
 derivation = "Set on the first block."
-known_failure = ["emp-basic-04"]
 
 [[check]]
 kind = "style"

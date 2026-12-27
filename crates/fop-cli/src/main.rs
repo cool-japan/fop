@@ -20,6 +20,7 @@ use std::panic::{self, AssertUnwindSafe};
 use std::time::Instant;
 
 use cli::Cli;
+use encryption::Encryption;
 use error::{CliError, CliResult, ErrorContext, ErrorKind};
 use job::{Input, Job, Location};
 use output::OutputFile;
@@ -229,7 +230,7 @@ fn run(
             let files: Vec<_> = files.into_iter().zip(documents).collect();
             output::write_files(&files)?;
             let next = output::page_file_name(&path, files.len() + 1);
-            if format.is_raster() && next.exists() {
+            if format.has_a_file_per_page() && next.exists() {
                 log::warn!(
                     "{} is left over from another run; this document has only {} page(s)",
                     next.display(),
@@ -308,7 +309,8 @@ fn check_pdf(
         if let Some(strict) = job.pdf.validate {
             reporter.start_phase("Validating PDF...");
             let phase = Instant::now();
-            let (report, outcome) = verify::validate(pdf, strict);
+            let password = (job.pdf.encryption.as_ref()).map_or("", Encryption::user_password);
+            let (report, outcome) = verify::validate(pdf, strict, password);
             if outcome.is_ok() {
                 reporter.finish_phase("PDF validation passed", phase.elapsed());
                 // The JSON report contains them anyway.

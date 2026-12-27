@@ -18,7 +18,7 @@ baseline = 257.15
 derivation = """
 display-align="center": the 40pt line stands in the middle of 30..470, at 230. (40 +
 0.511 x 28) / 2 = 27.15."""
-known_failure = ["block-21", "inline-04", "block-09"]
+known_failure = ["block-21", "inline-04"]
 
 [[check]]
 kind = "anchor"
@@ -27,7 +27,7 @@ word = "Summary"
 left = 20
 baseline = 66.6
 derivation = "The spanning title starts at the body top, 20 + 30. Helvetica 18pt in 24: 16.60."
-known_failure = ["page-09", "block-09"]
+known_failure = ["page-09"]
 
 [[check]]
 kind = "anchor"
@@ -38,7 +38,7 @@ baseline = 132.84
 derivation = """
 First column, below the title (24) and the line of the figure (50.28): 50 + 74.28 +
 8.555."""
-known_failure = ["graphics-02", "page-09", "block-09"]
+known_failure = ["graphics-02", "page-09"]
 
 [[check]]
 kind = "anchor"

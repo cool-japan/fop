@@ -20,7 +20,7 @@ word = "Jane"
 left = 72
 baseline = 118.56
 derivation = "Body top 36 + 72 = 108. Times 11pt in a 16pt line: (16 + 0.466 x 11) / 2 = 10.56."
-known_failure = ["page-09", "block-09"]
+known_failure = ["page-09"]
 
 [[check]]
 kind = "offset"
@@ -53,7 +53,6 @@ word = "enquiry"
 font = "Times-Bold"
 size = 11
 derivation = "Set on the subject block."
-known_failure = ["emp-basic-04"]
 
 [[check]]
 kind = "style"
@@ -62,7 +61,6 @@ font = "Times-Italic"
 size = 11
 colour = "#000000"
 derivation = "Set on the inline."
-known_failure = ["emp-basic-04"]
 
 [[check]]
 kind = "same-line"
@@ -122,7 +120,6 @@ word = "Ltd"
 right = 540
 baseline = 46.56
 derivation = "Second column, right-aligned: the header is as wide as the body."
-known_failure = ["emp-basic-04"]
 
 [[check]]
 kind = "style"
@@ -131,7 +128,6 @@ font = "Times-Roman"
 size = 8
 colour = "#666666"
 derivation = "Set on the block."
-known_failure = ["emp-basic-03", "emp-basic-04"]
 
 [[check]]
 kind = "offset"

@@ -408,11 +408,21 @@ fn assert_items_flow(name: &str, pdf: &[u8], count: usize) -> Vec<usize> {
 }
 
 /// Items `L{i}.`/`B{i}.` that are 14pt high.
+///
+/// Label and body have the same line height, since the item aligns their upper
+/// edges and the baseline depends on the leading (XSL-FO 1.1, 7.14.5 and 4.5).
 fn numbered_items(count: usize) -> String {
+    let block = |text: String| format!(r#"<fo:block line-height="14pt">{text}</fo:block>"#);
     (0..count)
         .map(|i| {
-            let body = format!(r#"<fo:block line-height="14pt">B{i}.</fo:block>"#);
-            item(&format!("L{i}."), &body)
+            format!(
+                r#"<fo:list-item>
+                     <fo:list-item-label end-indent="label-end()">{}</fo:list-item-label>
+                     <fo:list-item-body start-indent="body-start()">{}</fo:list-item-body>
+                   </fo:list-item>"#,
+                block(format!("L{i}.")),
+                block(format!("B{i}."))
+            )
         })
         .collect()
 }
@@ -705,8 +715,23 @@ fn unencodable_characters_fall_back_without_corrupting_neighbours() {
     let fo = document("<fo:block>A日本😀Ü−B</fo:block>");
     for_both(&fo, |name, pdf| {
         let runs = text_runs(pdf);
-        assert_eq!(runs.len(), 1, "{name}");
-        assert_eq!(runs[0].text, "A???\u{DC}-B", "{name}");
+        let visible: String = runs
+            .iter()
+            .filter(|run| run.visible)
+            .map(|run| run.text.as_str())
+            .collect();
+        // Symbol has the minus sign (ISO 32000-1, D.5), so it is no longer a hyphen.
+        assert_eq!(visible, "A\u{DC}\u{2212}B", "{name}");
+        // The other three keep their text (14.9.4) and leave room for a box each.
+        let content = page_streams(pdf).concat();
+        assert!(
+            find(&content, b"/ActualText <FEFF65E5672CD83DDE00>", 0).is_some(),
+            "{name}"
+        );
+        let (a, u) = (run(&runs, "A"), run(&runs, "\u{DC}"));
+        let gap = (u.x - a.x) / a.size;
+        // Times-Roman.afm: A is 722 wide, the boxes 1000.
+        assert!((gap - 3.722).abs() < 0.001, "{name}: {gap}");
     });
 }
 

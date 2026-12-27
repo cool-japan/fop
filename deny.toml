@@ -1,0 +1,93 @@
+# Dependency policy, checked with `cargo deny check` (written for
+# cargo-deny 0.22). No workflow runs it; run it before a release.
+
+[graph]
+all-features = true
+
+[advisories]
+yanked = "deny"
+ignore = [
+    # 2026-12-28: no known vulnerability and no successor version. Stage 3 of the
+    # 0.2.0 plan reviews the font crates; usvg uses it until stage 6.
+    { id = "RUSTSEC-2026-0192", reason = "ttf-parser is unmaintained" },
+]
+
+[licenses]
+# Everything the published crates, the wheel and the npm package may contain
+allow = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "MIT",
+    "Unicode-3.0",
+    "Zlib",
+]
+exceptions = [
+    # Asks for the credit to the Independent JPEG Group that is in NOTICE
+    { crate = "jpeg-encoder", allow = ["IJG"] },
+    # A dependency of rav1e (through `image`) for fuzzing only, never compiled here
+    { crate = "libfuzzer-sys", allow = ["NCSA"] },
+]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+deny = [
+    # Exception of 2026-12-28 for flate2 and miniz_oxide, which must not be used
+    # directly. They come with png, tiff and usvg, and with exr through the crate
+    # `image`. Stage 3 of the 0.2.0 plan replaces png and image by oxiarc-png,
+    # oxiarc-jpeg and oxiarc-image; stage 6 replaces usvg and resvg. Remove the
+    # `wrappers` then.
+    { crate = "flate2", use-instead = "oxiarc-deflate", wrappers = ["png", "tiff", "usvg"] },
+    { crate = "miniz_oxide", use-instead = "oxiarc-deflate", wrappers = ["exr", "flate2", "png"] },
+
+    # Compression goes through oxiarc-*
+    { crate = "brotli", use-instead = "oxiarc-brotli" },
+    { crate = "bzip2", use-instead = "oxiarc-bzip2" },
+    { crate = "bzip2-sys", use-instead = "oxiarc-bzip2" },
+    { crate = "cloudflare-zlib-sys", use-instead = "oxiarc-deflate" },
+    { crate = "libz-ng-sys", use-instead = "oxiarc-deflate" },
+    { crate = "libz-sys", use-instead = "oxiarc-deflate" },
+    { crate = "lz4", use-instead = "oxiarc-lz4" },
+    { crate = "lz4-sys", use-instead = "oxiarc-lz4" },
+    { crate = "lz4_flex", use-instead = "oxiarc-lz4" },
+    { crate = "lzma-sys", use-instead = "oxiarc-lzma" },
+    { crate = "snap", use-instead = "oxiarc-snappy" },
+    { crate = "tar", use-instead = "oxiarc-archive" },
+    { crate = "xz2", use-instead = "oxiarc-lzma" },
+    { crate = "zip", use-instead = "oxiarc-archive" },
+    { crate = "zstd", use-instead = "oxiarc-zstd" },
+    { crate = "zstd-sys", use-instead = "oxiarc-zstd" },
+
+    # Other crates with a replacement in Rust
+    { crate = "bincode", use-instead = "oxicode" },
+    { crate = "blas-src", use-instead = "oxiblas" },
+    { crate = "libsqlite3-sys", use-instead = "oxisql-sqlite-compat" },
+    { crate = "openblas-src", use-instead = "oxiblas" },
+    { crate = "openblas-sys", use-instead = "oxiblas" },
+    { crate = "quick-xml", use-instead = "oxixml-quickxml-compat" },
+    { crate = "rusqlite", use-instead = "oxisql-sqlite-compat" },
+    { crate = "rustfft", use-instead = "oxifft" },
+    { crate = "z3", use-instead = "oxiz" },
+    { crate = "z3-sys", use-instead = "oxiz" },
+
+    # C and C++ libraries that similar programs use
+    { crate = "cairo-sys-rs" },
+    { crate = "fontconfig-sys" },
+    { crate = "freetype-sys" },
+    { crate = "harfbuzz-sys" },
+    { crate = "libxml" },
+    { crate = "libxslt" },
+    { crate = "mozjpeg-sys" },
+    { crate = "openssl-sys" },
+    { crate = "pdfium-render" },
+    { crate = "poppler-sys-rs" },
+    { crate = "skia-bindings" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+# Until oxixml 0.1.4 is on crates.io; see [patch.crates-io] in Cargo.toml
+allow-git = ["https://github.com/cool-japan/oxixml"]

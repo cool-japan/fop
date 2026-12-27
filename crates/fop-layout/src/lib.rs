@@ -1,4 +1,4 @@
-//! Layout engine for Apache FOP
+//! Layout engine of COOLJAPAN FOP
 //!
 //! This crate implements the layout algorithms that transform the FO tree
 //! into an area tree suitable for rendering.

@@ -2,14 +2,15 @@
 //!
 //! Defines the fundamental data structures used throughout the PDF document module.
 
+use fop_types::{Gradient, Length};
 use std::collections::HashMap;
 
-use fop_types::{Gradient, Length};
-
+use super::object::{ObjectRef, PdfValue};
 use crate::pdf::compliance::PdfCompliance;
 use crate::pdf::font::FontManager;
 use crate::pdf::image::ImageXObject;
-use crate::pdf::security::EncryptionDict;
+use crate::pdf::security::{EncryptionDict, PdfSecurity};
+use crate::pdf::simple::BuiltinFont;
 
 /// PDF gradient shading object
 #[derive(Clone)]
@@ -44,8 +45,11 @@ pub struct PdfOutlineItem {
     /// Bookmark title
     pub title: String,
 
-    /// Internal destination (page index for now)
+    /// Page to open at its upper edge, unless there is another destination
     pub page_index: Option<usize>,
+
+    /// The `id` that the bookmark leads to; see [`PdfDocument::destinations`]
+    pub internal_destination: Option<String>,
 
     /// External destination URL
     pub external_destination: Option<String>,
@@ -54,31 +58,46 @@ pub struct PdfOutlineItem {
     pub children: Vec<PdfOutlineItem>,
 }
 
-/// PDF object (indirect object)
-#[derive(Debug, Clone)]
-pub struct PdfObject {
-    /// Object number
-    pub id: u32,
-
-    /// Generation number (usually 0)
-    pub generation: u16,
-
-    /// Object content
-    pub content: PdfValue,
+/// A place in the document that links and bookmarks can lead to
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Destination {
+    /// Index of the page
+    pub page_index: usize,
+    /// Distance from the left edge of the page in points
+    pub left: f64,
+    /// Distance from the lower edge of the page in points
+    pub top: f64,
 }
 
-/// PDF value types
-#[derive(Debug, Clone)]
-pub enum PdfValue {
-    Null,
-    Boolean(bool),
-    Integer(i32),
-    Real(f64),
-    String(String),
-    Name(String),
-    Array(Vec<PdfValue>),
-    Dictionary(HashMap<String, PdfValue>),
-    Stream(Vec<u8>),
+/// Where links and bookmarks can lead to when the file is written
+pub(super) struct Targets<'a> {
+    pub pages: &'a [ObjectRef],
+    /// Places by the `id` of their element
+    pub destinations: &'a HashMap<String, Destination>,
+}
+
+impl Targets<'_> {
+    /// The value of `/Dest` for an `id`: an explicit destination that keeps the zoom
+    /// factor of the reader (ISO 32000-1, 12.3.2.2).
+    ///
+    /// For an unknown `id` it is a name that leads nowhere, which
+    /// [`PdfValidator`](crate::pdf::PdfValidator) reports. `what` is the source.
+    pub fn destination(&self, id: &str, what: &str) -> PdfValue {
+        let place = self.destinations.get(id);
+        match place.and_then(|place| Some((place, self.pages.get(place.page_index)?))) {
+            Some((place, &page)) => PdfValue::Array(vec![
+                page.into(),
+                PdfValue::name("XYZ"),
+                place.left.into(),
+                place.top.into(),
+                PdfValue::Null,
+            ]),
+            None => {
+                log::warn!("{what} leads to the unknown id \"{id}\"");
+                PdfValue::Bytes(id.as_bytes().to_vec())
+            }
+        }
+    }
 }
 
 /// Link annotation (hyperlink)
@@ -128,8 +147,27 @@ pub struct PdfInfo {
     /// Document subject
     pub subject: Option<String>,
 
-    /// Creation date
+    /// Keywords
+    pub keywords: Option<String>,
+
+    /// Software that made the original document (`/Creator`).
+    ///
+    /// The name and version of this crate when it is not set.
+    pub creator: Option<String>,
+
+    /// Software that made the PDF (`/Producer`).
+    ///
+    /// The name and version of this crate when it is not set.
+    pub producer: Option<String>,
+
+    /// Creation date, such as `D:20260220120000+09'00'`.
+    ///
+    /// When it is not set, the time given by the environment variable
+    /// `SOURCE_DATE_EPOCH`, or else the current time.
     pub creation_date: Option<String>,
+
+    /// Date of the last modification, in the same form; left out when it is not set
+    pub modification_date: Option<String>,
 
     /// Document language (BCP 47 language tag, e.g. "en", "ja")
     /// Written as /Lang in the PDF catalog
@@ -140,9 +178,6 @@ pub struct PdfInfo {
 pub struct PdfDocument {
     /// PDF version (e.g., "1.4")
     pub version: String,
-
-    /// Objects in the PDF
-    pub objects: Vec<PdfObject>,
 
     /// Page tree
     pub pages: Vec<PdfPage>,
@@ -162,23 +197,38 @@ pub struct PdfDocument {
     /// Document outline (bookmarks)
     pub outline: Option<PdfOutline>,
 
+    /// Where the elements with an `id` are; internal links and bookmarks are
+    /// resolved with it when the file is written
+    pub destinations: HashMap<String, Destination>,
+
     /// Font manager for embedded fonts
     pub font_manager: FontManager,
 
-    /// Encryption settings (if set, all streams/strings will be encrypted)
+    /// Standard fonts that pages use, besides Helvetica, which is always there
+    pub(crate) standard_fonts: Vec<BuiltinFont>,
+
+    /// Encryption dictionary that was computed in advance for [`Self::file_id`]; see
+    /// `PdfDocument::set_encryption`
     pub encryption: Option<EncryptionDict>,
 
-    /// File ID for the /ID entry in the trailer (required for encryption)
+    /// Encryption settings; see `PdfDocument::encrypt`
+    pub(crate) security: Option<PdfSecurity>,
+
+    /// File identifier for the `/ID` entry of the trailer.
+    ///
+    /// When it is not set, it is made from the content of the file, or, for an
+    /// encrypted file, from random numbers.
     pub file_id: Option<Vec<u8>>,
 
-    /// PDF compliance mode (Standard, PDF/A-1b, PDF/UA-1, or both)
+    /// Whether streams are compressed (`FlateDecode`); on by default
+    pub compress: bool,
+
+    /// PDF compliance mode (standard or PDF/A-1b; PDF/UA-1 is refused)
     pub compliance: PdfCompliance,
 
-    /// Raw XMP metadata packet to embed as the PDF catalog's `/Metadata` stream.
+    /// XMP packet of the user.
     ///
-    /// When `Some`, the packet is processed by `reconcile_xmp` before embedding
-    /// (adds `<?xpacket ...?>` wrappers if absent, splices compliance identifiers).
-    /// When `None` and `compliance` is non-standard, a default XMP packet is
-    /// generated by `generate_xmp_metadata`.
+    /// The packet in the file is made from it, with the properties that `/Info` also
+    /// has made equal to those of [`Self::info`]. Without it the packet has only them.
     pub xmp_metadata: Option<String>,
 }

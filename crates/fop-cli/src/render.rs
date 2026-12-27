@@ -4,10 +4,11 @@ use fop_core::FoTree;
 use fop_layout::{AreaTree, AreaType};
 use fop_render::pdf::compliance::extract_dc_fields;
 use fop_render::{
-    ParallelRenderer, PdfDocument, PdfRenderer, PsRenderer, RasterFormat, RasterRenderer,
-    SvgRenderer, TextRenderer,
+    FontConfig, ParallelRenderer, PdfDocument, PdfRenderer, PsRenderer, RasterFormat,
+    RasterRenderer, SvgRenderer, TextRenderer,
 };
 use log::{info, warn};
+use std::path::Path;
 
 use crate::error::{CliError, CliResult, ErrorContext, ErrorKind};
 use crate::job::{Job, Metadata, OutputFormat, PdfOptions};
@@ -15,8 +16,12 @@ use crate::job::{Job, Metadata, OutputFormat, PdfOptions};
 /// Default resolution of PNG and JPEG output.
 const DEFAULT_DPI: u32 = 96;
 
-/// Render a document. The result has one element per page for PNG and JPEG and
-/// a single element for all other formats; it is never empty.
+/// Render a document. The result has one element for every file to be written:
+/// one per page for SVG, PNG and JPEG, as in Apache FOP, and a single one for all
+/// other formats; it is never empty.
+///
+/// SVG for stdout, which can hold only one document, has the pages below each
+/// other.
 pub fn render(
     job: &Job,
     format: OutputFormat,
@@ -38,7 +43,13 @@ pub fn render(
             .or_error(ErrorKind::Conversion, failed)
     };
     match format {
-        OutputFormat::Svg => single(SvgRenderer::new().render_to_svg(area_tree)),
+        OutputFormat::Svg if job.writes_to_stdout() => {
+            single(SvgRenderer::new().render_to_svg(area_tree))
+        }
+        OutputFormat::Svg => SvgRenderer::new()
+            .render_to_svg_pages(area_tree)
+            .map(|pages| pages.into_iter().map(String::into_bytes).collect())
+            .or_error(ErrorKind::Conversion, failed),
         OutputFormat::PostScript => single(PsRenderer::new().render_to_ps(area_tree)),
         OutputFormat::Text => single(TextRenderer::new().render_to_text(area_tree)),
         OutputFormat::Png => raster(RasterFormat::Png),
@@ -57,10 +68,16 @@ pub fn page_count(area_tree: &AreaTree) -> usize {
 }
 
 fn pdf(options: &PdfOptions, fo_tree: &FoTree, area_tree: &AreaTree) -> CliResult<Vec<u8>> {
+    let fonts = options
+        .font_dir
+        .as_deref()
+        .map_or_else(FontConfig::new, fonts);
     let mut document = if options.jobs == 1 {
-        PdfRenderer::new().render_with_fo(area_tree, fo_tree)
+        PdfRenderer::new()
+            .with_font_config(fonts)
+            .render_with_fo(area_tree, fo_tree)
     } else {
-        render_in_parallel(options.jobs, fo_tree, area_tree)
+        render_in_parallel(options.jobs, fonts, fo_tree, area_tree)
     }
     .or_error(ErrorKind::Conversion, || "Failed to render PDF".to_string())?;
 
@@ -79,9 +96,29 @@ fn pdf(options: &PdfOptions, fo_tree: &FoTree, area_tree: &AreaTree) -> CliResul
     if let Some(encryption) = &options.encryption {
         encryption.apply(&mut document)?;
     }
-    document
+    document.compress = options.compress;
+    let pdf = document
         .to_bytes()
-        .or_error(ErrorKind::Conversion, || "Failed to write PDF".to_string())
+        .or_error(ErrorKind::Conversion, || "Failed to write PDF".to_string())?;
+    if let Some(version) = &options.version {
+        let written = pdf.get(5..8).map(String::from_utf8_lossy);
+        if let Some(written) = written.filter(|written| written != version) {
+            warn!("The encryption needs PDF {written}, so --pdf-version {version} is ignored");
+        }
+    }
+    Ok(pdf)
+}
+
+fn fonts(directory: &Path) -> FontConfig {
+    let mut fonts = FontConfig::new();
+    fonts.add_directory(directory);
+    if fonts.is_empty() {
+        warn!(
+            "There are no TrueType or OpenType fonts in {}",
+            directory.display()
+        );
+    }
+    fonts
 }
 
 /// The parallel renderer knows only the area tree. Bookmarks, language and XMP
@@ -89,10 +126,11 @@ fn pdf(options: &PdfOptions, fo_tree: &FoTree, area_tree: &AreaTree) -> CliResul
 /// which is given no pages to render.
 fn render_in_parallel(
     jobs: usize,
+    fonts: FontConfig,
     fo_tree: &FoTree,
     area_tree: &AreaTree,
 ) -> fop_render::Result<PdfDocument> {
-    let renderer = ParallelRenderer::new(jobs);
+    let renderer = ParallelRenderer::new(jobs).with_font_config(fonts);
     info!("Rendering with {} threads", renderer.effective_threads());
     let mut document = renderer.render(area_tree)?;
     let from_fo = PdfRenderer::new().render_with_fo(&AreaTree::new(), fo_tree)?;
@@ -120,15 +158,17 @@ fn apply_metadata(document: &mut PdfDocument, metadata: &Metadata) {
             own.description,
             &mut info.subject,
         ),
+        (
+            "--keywords",
+            &metadata.keywords,
+            own.keywords,
+            &mut info.keywords,
+        ),
     ] {
         let Some(value) = value else { continue };
         if let Some(own) = own {
             warn!("{option} is ignored, because the document defines it as '{own}'");
             continue;
-        }
-        if !value.is_ascii() {
-            // The PDF writer copies the UTF-8 bytes into a PDFDocEncoding string.
-            warn!("{option} contains non-ASCII characters, which PDF readers may show wrongly");
         }
         *target = Some(value.clone());
     }

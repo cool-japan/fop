@@ -1,20 +1,9 @@
 //! PDF encryption options.
-//!
-//! The PDF writer cannot encrypt every document correctly yet. Everything that
-//! has to be refused because of that is in [`temporary_limits`]; once the
-//! writer is corrected, delete that module and its two calls in this file.
 
+use fop_render::pdf::security::EncryptionAlgorithm;
 use fop_render::{PdfDocument, PdfPermissions, PdfSecurity};
-use std::hash::{DefaultHasher, Hash, Hasher};
 
 use crate::error::{CliError, CliResult, ErrorContext, ErrorKind};
-
-/// Encryption algorithms known to the command line.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Algorithm {
-    Rc4,
-    Aes256,
-}
 
 /// The options as given on the command line.
 #[derive(Debug)]
@@ -29,147 +18,66 @@ pub struct EncryptionOptions {
 
 /// A checked request to encrypt the output.
 #[derive(Debug)]
-pub struct Encryption {
-    owner_password: String,
-    user_password: String,
-    algorithm: Algorithm,
-    permissions: PdfPermissions,
-}
+pub struct Encryption(PdfSecurity);
 
 impl EncryptionOptions {
     /// Check the options. `None` means that no encryption was asked for.
     pub fn into_request(self) -> CliResult<Option<Encryption>> {
         let algorithm = match self.algorithm.as_deref() {
             None => None,
-            Some("rc4") => Some(Algorithm::Rc4),
-            Some("aes256") => Some(Algorithm::Aes256),
+            Some("rc4") => Some(EncryptionAlgorithm::Rc4128),
+            Some("aes128") => Some(EncryptionAlgorithm::Aes128),
+            Some("aes256") => Some(EncryptionAlgorithm::Aes256),
             Some(other) => {
                 return Err(CliError::usage(format!(
-                    "Invalid encryption algorithm: {other} (supported: rc4)"
+                    "Invalid encryption algorithm: {other} (supported: aes256, aes128, rc4)"
                 )))
             }
         };
-        let wanted =
-            self.owner_password.is_some() || self.user_password.is_some() || self.restricted;
-        if !wanted && algorithm.is_none() {
+        let given = algorithm.is_some()
+            || self.owner_password.is_some()
+            || self.user_password.is_some()
+            || self.restricted;
+        if !given {
             return Ok(None);
         }
-        let request = Encryption {
-            owner_password: self.owner_password.unwrap_or_default(),
-            user_password: self.user_password.clone().unwrap_or_default(),
-            algorithm: algorithm.unwrap_or(Algorithm::Rc4),
-            permissions: self.permissions,
-        };
-        temporary_limits::check_request(&request)?;
-        if !wanted {
+        let owner = self.owner_password.unwrap_or_default();
+        let user = self.user_password.as_deref().unwrap_or_default();
+        if owner.is_empty() && user.is_empty() && !self.restricted {
             return Err(CliError::usage(
-                "--encryption needs an owner password (-o); without one nothing would be encrypted",
+                "Encryption without a password (-u, -o) or a restriction such as --noprint \
+                 would protect nothing",
             ));
         }
         if self.user_password.as_deref() == Some("") {
             log::warn!("The user password is empty; the PDF will open without a password");
         }
-        Ok(Some(request))
+        let algorithm = algorithm.unwrap_or_default();
+        if algorithm == EncryptionAlgorithm::Rc4128 {
+            log::warn!("RC4 encryption can be broken; use it only for PDF readers without AES");
+        }
+        let security = PdfSecurity::with_algorithm(&owner, user, self.permissions, algorithm);
+        // Not every password is possible with every algorithm.
+        if let Err(error) = security.check_passwords() {
+            return Err(CliError::usage(format!("Encryption: {error}")));
+        }
+        Ok(Some(Encryption(security)))
     }
 }
 
 impl Encryption {
     /// Encrypt the document when it is written.
     pub fn apply(&self, document: &mut PdfDocument) -> CliResult<()> {
-        temporary_limits::check_document(document)?;
-
-        let (owner, user) = (&self.owner_password, &self.user_password);
-        let security = match self.algorithm {
-            Algorithm::Rc4 => PdfSecurity::new(owner, user, self.permissions),
-            Algorithm::Aes256 => PdfSecurity::new_aes256(owner, user, self.permissions),
-        };
-
-        // The key depends on the file ID, and RC4 must never use one key for
-        // two documents, so the ID is derived from the document itself.
-        let plain = document
-            .to_bytes()
-            .or_error(ErrorKind::Conversion, || "Failed to write PDF".to_string())?;
-        let mut hasher = DefaultHasher::new();
-        plain.hash(&mut hasher);
-        let file_id = fop_render::pdf::security::generate_file_id(&format!(
-            "fop-{}-{}-{:016x}",
-            env!("CARGO_PKG_VERSION"),
-            plain.len(),
-            hasher.finish()
-        ));
-
-        let dictionary = security.compute_encryption_dict(&file_id);
         document
-            .set_encryption(dictionary, file_id)
+            .encrypt(self.0.clone())
             .or_error(ErrorKind::Conversion, || {
                 "Failed to encrypt PDF".to_string()
             })
     }
-}
 
-/// Requests that would currently give an unreadable or an unprotected file.
-mod temporary_limits {
-    use super::{Algorithm, Encryption};
-    use crate::error::{CliError, CliResult};
-    use fop_render::PdfDocument;
-
-    pub fn check_request(request: &Encryption) -> CliResult<()> {
-        if request.algorithm == Algorithm::Aes256 {
-            return Err(CliError::usage(
-                "--encryption aes256 is not supported yet: \
-                 PDF readers cannot open the files that it would produce. Use rc4",
-            ));
-        }
-        // Revision 3 of the security handler defines passwords in PDFDocEncoding
-        // (ISO 32000-1 algorithm 2, step a), but the writer uses the UTF-8 bytes.
-        if !request.owner_password.is_ascii() || !request.user_password.is_ascii() {
-            return Err(CliError::usage(
-                "PDF passwords with non-ASCII characters are not supported yet: \
-                 PDF readers would not accept them",
-            ));
-        }
-        if request.owner_password.is_empty() {
-            return Err(CliError::usage(
-                "PDF passwords and restrictions are not supported yet without a non-empty owner \
-                 password: the file would open without any password and with all permissions. \
-                 Add -o <PASSWORD>",
-            ));
-        }
-        Ok(())
-    }
-
-    /// Only page contents are encrypted. Readers decrypt everything else too,
-    /// and get garbage for the parts that were written as plain text.
-    pub fn check_document(document: &mut PdfDocument) -> CliResult<()> {
-        let broken: Vec<&str> = [
-            (document.outline.is_some(), "bookmarks"),
-            (document.xmp_metadata.is_some(), "XMP metadata"),
-            (!document.image_xobjects.is_empty(), "images"),
-            (document.font_manager.font_count() > 0, "embedded fonts"),
-            (
-                document
-                    .pages
-                    .iter()
-                    .any(|page| !page.link_annotations.is_empty()),
-                "links",
-            ),
-        ]
-        .into_iter()
-        .filter_map(|(present, name)| present.then_some(name))
-        .collect();
-        if !broken.is_empty() {
-            return Err(CliError::conversion(format!(
-                "Encryption is not supported yet for documents with {}: \
-                 they would be damaged in the encrypted file",
-                broken.join(", ")
-            )));
-        }
-        if document.info.lang.take().is_some() {
-            log::warn!(
-                "The document language is left out of the encrypted PDF (not supported yet)"
-            );
-        }
-        Ok(())
+    /// The password that opens the document, which may be empty.
+    pub fn user_password(&self) -> &str {
+        &self.0.user_password
     }
 }
 
@@ -177,76 +85,96 @@ mod temporary_limits {
 mod tests {
     use super::*;
 
-    fn options(owner: Option<&str>, user: Option<&str>, restricted: bool) -> EncryptionOptions {
+    fn request(
+        owner: Option<&str>,
+        user: Option<&str>,
+        algorithm: Option<&str>,
+        restricted: bool,
+    ) -> CliResult<Option<Encryption>> {
         EncryptionOptions {
             owner_password: owner.map(str::to_string),
             user_password: user.map(str::to_string),
-            algorithm: None,
-            permissions: PdfPermissions::default(),
+            algorithm: algorithm.map(str::to_string),
+            permissions: PdfPermissions {
+                allow_print: !restricted,
+                ..PdfPermissions::default()
+            },
             restricted,
         }
+        .into_request()
     }
 
     #[test]
     fn nothing_requested() {
-        let request = options(None, None, false).into_request();
+        let request = request(None, None, None, false);
         assert!(request.expect("must be accepted").is_none());
     }
 
     #[test]
-    fn an_owner_password_is_enough() {
-        let request = options(Some("own"), None, true)
-            .into_request()
-            .expect("must be accepted")
-            .expect("must encrypt");
-        assert_eq!(request.owner_password, "own");
-        assert_eq!(request.user_password, "");
-        assert_eq!(request.algorithm, Algorithm::Rc4);
-    }
-
-    #[test]
-    fn unprotected_requests_are_refused() {
-        for request in [
-            options(None, Some("usr"), false),
-            options(Some(""), Some("usr"), false),
-            options(None, None, true),
+    fn each_kind_of_protection_is_enough() {
+        for (owner, user, restricted) in [
+            (Some("own"), None, true),
+            (Some("own"), None, false),
+            (None, Some("usr"), false),
+            (Some(""), Some("usr"), false),
+            (None, None, true),
         ] {
-            let error = request.into_request().expect_err("must be refused");
-            assert_eq!(error.kind, ErrorKind::Usage);
-            assert!(error.message().contains("owner password"));
+            let Encryption(security) = request(owner, user, None, restricted)
+                .expect("must be accepted")
+                .expect("must encrypt");
+            assert_eq!(security.owner_password, owner.unwrap_or_default());
+            assert_eq!(security.user_password, user.unwrap_or_default());
+            assert_eq!(security.permissions.allow_print, !restricted);
+            assert_eq!(security.algorithm, EncryptionAlgorithm::Aes256);
         }
     }
 
     #[test]
-    fn non_ascii_passwords_are_refused() {
-        for request in [
-            options(Some("schlüssel"), None, false),
-            options(Some("own"), Some("schlüssel"), false),
+    fn requests_that_protect_nothing_are_refused() {
+        for (owner, user, algorithm) in [
+            (None, None, Some("aes256")),
+            (Some(""), None, None),
+            (None, Some(""), None),
         ] {
-            let error = request.into_request().expect_err("must be refused");
+            let error = request(owner, user, algorithm, false).expect_err("must be refused");
             assert_eq!(error.kind, ErrorKind::Usage);
-            assert!(error.message().contains("non-ASCII"));
+            assert!(error.message().contains("would protect nothing"));
         }
     }
 
     #[test]
     fn algorithms() {
-        let with = |algorithm: &str, owner| {
-            EncryptionOptions {
-                algorithm: Some(algorithm.to_string()),
-                ..options(owner, None, false)
-            }
-            .into_request()
-        };
-        assert!(with("rc4", Some("o")).expect("must be accepted").is_some());
-        for (algorithm, owner, text) in [
-            ("aes256", Some("o"), "aes256 is not supported yet"),
-            ("aes256", None, "aes256 is not supported yet"),
-            ("rc4", None, "owner password"),
-            ("des", Some("o"), "Invalid encryption algorithm: des"),
+        for (name, algorithm) in [
+            ("rc4", EncryptionAlgorithm::Rc4128),
+            ("aes128", EncryptionAlgorithm::Aes128),
+            ("aes256", EncryptionAlgorithm::Aes256),
         ] {
-            let error = with(algorithm, owner).expect_err("must be refused");
-            assert!(error.message().contains(text), "{}", error.message());
+            let Encryption(security) = request(Some("o"), None, Some(name), false)
+                .expect("must be accepted")
+                .expect("must encrypt");
+            assert_eq!(security.algorithm, algorithm);
+        }
+        let error = request(Some("o"), None, Some("des"), false).expect_err("must be refused");
+        assert!(error.message().contains("algorithm: des"));
+    }
+
+    /// Revisions 3 and 4 have passwords in PDFDocEncoding (ISO 32000-1, algorithm 2,
+    /// step a), revision 6 in UTF-8 after SASLprep (ISO 32000-2, 7.6.4.3.3).
+    #[test]
+    fn passwords_that_an_algorithm_cannot_represent() {
+        for (password, algorithm, possible) in [
+            ("schlüssel", "rc4", true),
+            ("schlüssel", "aes128", true),
+            ("パスワード", "aes128", false),
+            ("パスワード", "aes256", true),
+            ("a\u{7}b", "aes256", false),
+        ] {
+            let result = request(None, Some(password), Some(algorithm), false);
+            assert_eq!(result.is_ok(), possible, "{password:?} {algorithm}");
+            if let Err(error) = result {
+                assert_eq!(error.kind, ErrorKind::Usage);
+                assert!(error.message().contains("the password has characters"));
+            }
         }
     }
 }

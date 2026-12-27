@@ -1,230 +1,61 @@
 # fop-layout
 
 [![Crates.io](https://img.shields.io/crates/v/fop-layout.svg)](https://crates.io/crates/fop-layout)
-[![docs.rs](https://img.shields.io/docsrs/fop-layout)](https://docs.rs/fop-layout)
-[![License](https://img.shields.io/crates/l/fop-layout.svg)](https://github.com/cool-japan/fop/blob/main/LICENSE)
+[![Documentation](https://docs.rs/fop-layout/badge.svg)](https://docs.rs/fop-layout)
+[![License](https://img.shields.io/crates/l/fop-layout.svg)](LICENSE)
 
-Layout engine for the Apache FOP Rust implementation. Transforms the FO tree (from `fop-core`) into an area tree that can be rendered to PDF or other formats.
+Turns the formatting object tree of `fop-core` into areas with positions, which
+`fop-render` paints.
 
-**Version:** 0.2.0 (in development)
+Part of [COOLJAPAN FOP](https://github.com/cool-japan/fop), an independent XSL-FO
+processor in Rust. It is not a product of the Apache Software Foundation.
 
-## Pipeline
+**Version 0.2.0 is in development and not ready for real documents.** The
+programming interface will change. What does not work yet is in
+[LIMITATIONS.md](../../docs/LIMITATIONS.md).
 
-```
-FO Tree (fop-core)
-    |
-    v
-LayoutEngine        -- coordinates the process
-    |
-    +-- BlockLayout  -- stacks blocks vertically
-    +-- InlineLayout -- positions text horizontally, breaks lines
-    +-- TableLayout  -- computes column widths, positions cells
-    +-- ListLayout   -- positions labels and bodies side-by-side
-    +-- PageBreaker  -- splits content across pages
-    |
-    v
-Area Tree            -- positioned rectangles ready for rendering
-```
+Stages 4 and 5 of the [plan](../../TODO.md) replace this engine. Do not build on
+its types.
 
-## Installation
+## Contents
 
-Add `fop-layout` to your `Cargo.toml`:
+- `LayoutEngine` lays out a whole document and returns an `AreaTree`. It places
+  blocks and lists, breaks lines (Knuth-Plass) and pages (with keeps, breaks,
+  widows and orphans), and repeats static content.
+- `layout::StreamingLayoutEngine` is a prototype that returns page after page.
+  It ignores page masters and static content, and does not bound memory use.
+- The engines read the computed styles of `fop-core` and do not interpret property
+  values. `layout/properties/traits.rs` translates a style into the traits of
+  areas; percentages are resolved against the box that the property names.
+- `KnuthPlassBreaker`, `TableLayout`, `ListLayout` and `PageBreaker` are the
+  parts of the engine.
 
-```toml
-[dependencies]
-fop-layout = "0.2"
-```
-
-Or with `cargo add`:
-
-```sh
-cargo add fop-layout
-```
-
-## Usage
+The most serious gaps are embedded fonts that are measured with the widths of a
+standard font, inline elements that break the line, tables that do not break
+across pages, and vertical margins, padding and images without effect.
 
 ```rust
 use fop_core::FoTreeBuilder;
-use fop_layout::LayoutEngine;
-use std::io::Cursor;
+use fop_layout::{AreaType, LayoutEngine};
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let xml = r#"<?xml version="1.0"?>
-    <fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
-        <fo:layout-master-set>
-            <fo:simple-page-master master-name="A4"
-                page-width="210mm" page-height="297mm">
-                <fo:region-body margin="1in"/>
-            </fo:simple-page-master>
-        </fo:layout-master-set>
-        <fo:page-sequence master-reference="A4">
-            <fo:flow flow-name="xsl-region-body">
-                <fo:block>Hello, Layout!</fo:block>
-            </fo:flow>
-        </fo:page-sequence>
-    </fo:root>"#;
-
-    let fo_tree = FoTreeBuilder::new().parse(Cursor::new(xml))?;
-    let engine = LayoutEngine::new();
-    let area_tree = engine.layout(&fo_tree)?;
-
-    println!("Generated {} areas", area_tree.len());
-    Ok(())
-}
+let tree = FoTreeBuilder::new().parse_str(
+    r#"<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
+         <fo:layout-master-set>
+           <fo:simple-page-master master-name="A4"><fo:region-body/></fo:simple-page-master>
+         </fo:layout-master-set>
+         <fo:page-sequence master-reference="A4">
+           <fo:flow flow-name="xsl-region-body"><fo:block>Hello</fo:block></fo:flow>
+         </fo:page-sequence>
+       </fo:root>"#,
+)?;
+let areas = LayoutEngine::new().layout(&tree)?;
+let pages = areas.iter().filter(|(_, n)| n.area.area_type == AreaType::Page).count();
+assert_eq!(pages, 1);
+# Ok::<(), fop_layout::FopError>(())
 ```
-
-## Architecture
-
-### `area/` — Area Tree Data Structures
-
-| File | Lines | Description |
-|------|------:|-------------|
-| `types.rs` | 205 | `Area`, `AreaType` (8 types), `TraitSet`, `FontStyle` |
-| `area_tree.rs` | 241 | `AreaTree`, `AreaNode`, `AreaId` (arena-allocated) |
-
-**Area Types:** Page, Region, Block, Inline, Line, Table, ListItem, Image
-
-Each area has a `Rect` (position + size) and an optional `TraitSet` for styling (font, color, borders).
-
-### `layout/` — Layout Algorithms
-
-| File | Description |
-|------|-------------|
-| `view.rs` | What the engines see of the FO tree: computed styles, `fo:wrapper` transparent, marker content with the styles of where it is retrieved; the reference area that indents are measured from |
-| `properties/` | `traits.rs` translates a `ComputedStyle` into the traits of areas, and is the only place that does; keep, break and overflow types; text measurement |
-| `engine/` | `LayoutEngine` — page masters, pagination, blocks, inlines, lists, tables, floats, footnotes, markers |
-| `streaming.rs`, `streaming/` | `StreamingLayoutEngine` — one page at a time |
-| `block.rs` | `BlockLayoutContext` — vertical block stacking |
-| `inline.rs` | `InlineArea`, `InlineLayoutContext`, `LineBreaker` |
-| `knuth_plass.rs` | `KnuthPlassBreaker` — optimal line breaking algorithm |
-| `table/` | `TableLayout`, `ColumnWidth` — table column computation |
-| `list.rs` | `ListLayout`, `ListMarkerStyle` — list positioning |
-| `page_break.rs` | `PageBreaker` — multi-page content splitting |
-
-Layout does not interpret property values: inheritance, initial values and
-expressions are done when `fop-core` builds the FO tree. Percentages arrive with
-the percentage and are resolved here, against the box that the property names.
-
-### Key Algorithms
-
-#### Knuth-Plass Line Breaking
-
-Optimal line breaking using the Knuth-Plass algorithm (same as TeX). Minimizes total "badness" across all lines rather than greedily filling each line.
-
-```rust
-use fop_layout::KnuthPlassBreaker;
-use fop_types::Length;
-
-fn break_lines() -> Result<(), Box<dyn std::error::Error>> {
-    let breaker = KnuthPlassBreaker::new(Length::from_pt(300.0));
-    let items = breaker.text_to_items("Long paragraph text...", 12.0);
-    let breaks = breaker.find_breaks(&items);
-    println!("Break points: {:?}", breaks);
-    Ok(())
-}
-```
-
-#### Table Layout
-
-Computes column widths using fixed, proportional, or automatic sizing.
-
-```rust
-use fop_layout::{TableLayout, ColumnWidth};
-use fop_types::Length;
-
-fn compute_table() -> Result<(), Box<dyn std::error::Error>> {
-    let layout = TableLayout::new(Length::from_pt(500.0))
-        .with_border_spacing(Length::from_pt(2.0));
-
-    let widths = layout.compute_fixed_widths(&[
-        ColumnWidth::Fixed(Length::from_pt(100.0)),
-        ColumnWidth::Proportional(2.0),
-        ColumnWidth::Proportional(1.0),
-    ]);
-    println!("Column widths: {:?}", widths);
-    Ok(())
-}
-```
-
-#### List Layout
-
-Positions list labels (markers) and bodies side-by-side with 9 marker styles.
-
-```rust
-use fop_layout::{ListLayout, ListMarkerStyle};
-use fop_types::Length;
-
-fn layout_list() -> Result<(), Box<dyn std::error::Error>> {
-    let layout = ListLayout::new(Length::from_pt(400.0))
-        .with_label_width(Length::from_pt(30.0))
-        .with_label_separation(Length::from_pt(10.0));
-
-    let marker = layout.generate_marker(1, ListMarkerStyle::Decimal); // "1."
-    let bullet = layout.generate_marker(1, ListMarkerStyle::Disc);    // "•"
-    println!("{marker} {bullet}");
-    Ok(())
-}
-```
-
-**Marker Styles:** Disc, Circle, Square, Decimal, LowerAlpha, UpperAlpha, LowerRoman, UpperRoman, None
-
-#### Page Breaking
-
-Splits content across multiple pages when it overflows.
-
-```rust
-use fop_layout::PageBreaker;
-use fop_types::Length;
-
-fn page_break_demo() -> Result<(), Box<dyn std::error::Error>> {
-    let breaker = PageBreaker::new(
-        Length::from_mm(210.0),  // A4 width
-        Length::from_mm(297.0),  // A4 height
-        [Length::from_inch(1.0); 4],  // 1-inch margins
-    );
-
-    assert_eq!(breaker.content_height(), Length::from_pt(698.0));
-    assert!(breaker.fits_on_page(Length::from_pt(100.0), Length::from_pt(200.0)));
-    Ok(())
-}
-```
-
-## Tests
-
-52 unit tests covering:
-
-- Block layout vertical stacking
-- Inline layout horizontal positioning
-- Knuth-Plass line breaking (various paragraph widths)
-- Table layout (fixed, proportional, auto, mixed columns)
-- List layout (all 9 marker styles, positioning)
-- Page breaking (overflow detection, multi-page, area splitting)
-- Area tree construction and traversal
-- Translation of computed styles into traits
-
-## Dependencies
-
-| Crate | Version | Kind |
-|-------|---------|------|
-| [fop-types](https://crates.io/crates/fop-types) | workspace | Internal |
-| [fop-core](https://crates.io/crates/fop-core) | workspace | Internal |
-| [thiserror](https://crates.io/crates/thiserror) | 2.0 | Error handling |
-| [log](https://crates.io/crates/log) | 0.4 | Logging |
-
-## Related Crates
-
-| Crate | Description |
-|-------|-------------|
-| [fop-types](https://crates.io/crates/fop-types) | Core XSL-FO types (lengths, colors, properties) |
-| [fop-core](https://crates.io/crates/fop-core) | FO tree parser and builder |
-| [fop-render](https://crates.io/crates/fop-render) | Rendering traits and SVG/PostScript output |
-| [fop-pdf-renderer](https://crates.io/crates/fop-pdf-renderer) | PDF output renderer |
-| [fop-cli](https://crates.io/crates/fop-cli) | Command-line interface |
 
 ## License
 
-Licensed under the Apache License, Version 2.0. See [LICENSE](../../LICENSE) for details.
+Apache License, Version 2.0; see [LICENSE](LICENSE) and [NOTICE](NOTICE).
 
-## Author
-
-Copyright 2024–2026 COOLJAPAN OU (Team KitaSan)
+Copyright 2024-2026 COOLJAPAN OU (Team KitaSan)

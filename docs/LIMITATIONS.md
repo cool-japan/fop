@@ -1,354 +1,194 @@
-# Apache FOP Rust - Known Limitations
-
-**Version:** 0.1.0 (Phase 5-6)
-**Last Updated:** 2026-02-15
-
-## Overview
-
-This document describes known limitations, missing features, and differences from the Apache FOP Java implementation. The Rust implementation is production-ready for many use cases but does not yet support 100% of XSL-FO 1.1 specification.
-
----
-
-## Missing XSL-FO 1.1 Features
-
-### Not Yet Implemented
-
-#### Floats and Footnotes
-- **`fo:float`** - Floating content positioned outside normal flow
-- **`fo:footnote`** - Footnote support with automatic placement
-- **`fo:footnote-body`** - Footnote content container
-
-**Impact:** Documents using floats or footnotes will not render correctly.
-**Workaround:** Restructure content to avoid floats; place footnote text inline or at page bottom.
-**Status:** Planned for future release (Phase 6+)
-
-#### Page Master Complexities
-- **Multiple region types per page** - Only `region-body` fully supported
-  - `region-before` (headers) - ✅ Supported via `static-content`
-  - `region-after` (footers) - ✅ Supported via `static-content`
-  - `region-start` (left margin) - ⚠️ Partial support
-  - `region-end` (right margin) - ⚠️ Partial support
-- **Complex page master sequences** - Limited support for conditional page masters
-- **`fo:repeatable-page-master-alternatives`** - Not fully implemented
-
-**Impact:** Complex page layouts with multiple regions may not render as expected.
-**Workaround:** Use simpler page master configurations with region-body and static-content.
-**Status:** Under development
-
-#### Advanced Typography
-- **Widow/orphan control** - Limited enforcement of `widows` and `orphans` properties
-- **Hyphenation** - Hyphenation dictionaries not yet integrated
-- **Ligatures** - Advanced font ligatures not automatically applied
-- **Kerning** - Font kerning pairs not fully utilized
-
-**Impact:** Text flow may differ slightly from Java FOP output.
-**Workaround:** Manual line breaking or adjusted spacing.
-**Status:** Planned improvements
-
-#### Writing Modes
-- **Right-to-left (RTL) text** - `writing-mode="rl-tb"` limited support
-- **Vertical text** - `writing-mode="tb-rl"` not implemented
-- **Bidirectional text (BiDi)** - Limited Unicode BiDi algorithm support
-
-**Impact:** Non-Latin scripts may not render correctly.
-**Workaround:** Use left-to-right text or pre-process text externally.
-**Status:** Future enhancement
-
----
-
-## Partial Implementations
-
-### Property Support
-
-#### Shorthand Properties
-Most common shorthands are supported:
-- ✅ `margin` → `margin-top/right/bottom/left`
-- ✅ `padding` → `padding-top/right/bottom/left`
-- ✅ `border` → `border-top/right/bottom/left`
-- ✅ `border-width` → width for all sides
-- ✅ `border-color` → color for all sides
-- ✅ `border-style` → style for all sides
-- ⚠️ `font` → font properties (partial)
-- ⚠️ `background` → background properties (partial)
-
-#### Initial Values
-- Most properties have correct initial values
-- Some complex properties may default to simplified values
-- See `crates/fop-core/src/properties/initial_values.rs` for details
-
-### Layout Features
-
-#### Keep Constraints
-- ✅ `keep-together` - Fully supported
-- ✅ `keep-with-next` - Fully supported
-- ✅ `keep-with-previous` - Fully supported
-- ⚠️ Complex keep scenarios may not always be honored
-
-#### Break Properties
-- ✅ `break-before="page"` - Supported
-- ✅ `break-after="page"` - Supported
-- ⚠️ Column breaks - Limited support
-- ⚠️ Complex break conditions - May not always work as expected
-
----
-
-## Output Format Limitations
-
-### PDF Generation
-
-#### Supported (PDF 1.4)
-- ✅ Text rendering with embedded fonts
-- ✅ TrueType/OpenType fonts
-- ✅ Font subsetting
-- ✅ Images (PNG, JPEG)
-- ✅ Borders and backgrounds
-- ✅ Internal links (page references)
-- ✅ External links (URLs)
-- ✅ Bookmarks (document outline)
-- ✅ Document metadata
-
-#### Not Supported
-- ❌ PDF/A compliance (archival format)
-- ❌ PDF/X compliance (print production)
-- ❌ Tagged PDF (accessibility)
-- ❌ PDF forms (AcroForms)
-- ❌ PDF encryption/security
-- ❌ PDF compression optimization
-- ❌ Type 1 PostScript fonts
-- ❌ PDF layers (optional content)
-
-**Impact:** Generated PDFs are standard PDF 1.4, not archival or accessible.
-**Workaround:** Post-process PDFs with external tools for PDF/A or tagging.
-**Status:** PDF/A planned for Phase 6
-
-### SVG Output
-- ✅ Basic SVG generation
-- ✅ Text and graphics
-- ⚠️ Complex path operations may differ
-- ⚠️ SVG filters not supported
-
-### PostScript Output
-- ✅ Basic PostScript generation
-- ⚠️ Advanced PostScript features limited
-
-### Text Output
-- ✅ Plain text extraction
-- ✅ Preserves document structure
-- ⚠️ Formatting approximation only
-
----
-
-## Performance Characteristics
-
-### Known Performance Bottlenecks
-
-1. **Large Tables** - Very large tables (>1000 rows) may be slow
-   - Mitigation: Use streaming mode for large documents
-   - Target: Optimize table layout algorithm
-
-2. **Font Loading** - First use of a font requires parsing
-   - Mitigation: Font metrics are cached after first use
-   - Target: Pre-load common fonts
-
-3. **Complex Property Inheritance** - Deep nesting can impact performance
-   - Current: O(depth) worst case
-   - Target: Additional caching for deep trees
-
-### Memory Usage
-
-- **Small documents (<10 pages):** ~5-10 MB
-- **Medium documents (10-100 pages):** ~10-50 MB
-- **Large documents (>100 pages):** Use streaming mode
-
-**Streaming Mode:** For documents >1000 pages, use streaming renderer to reduce memory to ~20-30 MB regardless of size.
-
----
-
-## Differences from Java FOP
-
-### Architectural Differences
-
-1. **Memory Model**
-   - Java FOP: Garbage-collected object graph
-   - Rust FOP: Arena-allocated with indices
-   - Impact: Different memory patterns, Rust is more predictable
-
-2. **Property Storage**
-   - Java FOP: HashMap per element
-   - Rust FOP: Fixed array with cache
-   - Impact: Rust is faster for property lookup
-
-3. **Extension Mechanisms**
-   - Java FOP: Plugin architecture with classpath loading
-   - Rust FOP: Compile-time feature flags
-   - Impact: Extensions must be compiled in
-
-### Behavioral Differences
-
-1. **Error Handling**
-   - Java FOP: May continue with warnings
-   - Rust FOP: Stricter validation, fails fast
-   - Impact: Invalid XSL-FO rejected earlier
-
-2. **Default Fonts**
-   - Java FOP: Uses system fonts
-   - Rust FOP: Requires explicit font configuration
-   - Impact: Must specify fonts or use built-in fallbacks
-
-3. **Numeric Precision**
-   - Java FOP: Double precision (64-bit)
-   - Rust FOP: Millipoint integer arithmetic (32-bit)
-   - Impact: Slight differences in positioning (<0.01pt)
-
-4. **Image Handling**
-   - Java FOP: Delegates to ImageIO
-   - Rust FOP: Built-in PNG/JPEG decoders
-   - Impact: Different supported formats (PNG/JPEG only)
-
----
-
-## Platform-Specific Limitations
-
-### Linux
-- ✅ Fully supported
-- ✅ All features available
-
-### Windows
-- ✅ Fully supported
-- ⚠️ File paths: Use forward slashes or double backslashes
-
-### macOS
-- ✅ Fully supported
-- ⚠️ Font paths may differ from Linux
-
-### WebAssembly (WASM)
-- ⚠️ Not yet tested
-- ❌ File I/O limited
-- Target: Future WASM support planned
-
----
-
-## Known Issues
-
-### Edge Cases
-
-1. **Empty Elements**
-   - Empty `fo:block` may render differently than Java FOP
-   - Workaround: Add space or explicit height
-
-2. **Percentage Values**
-   - Percentage calculations in some contexts may differ slightly
-   - Workaround: Use absolute values where precision matters
-
-3. **Table Auto-layout**
-   - Complex auto-layout may produce different column widths
-   - Workaround: Use fixed column widths for precise control
-
-4. **Unicode Edge Cases**
-   - Some rare Unicode combining characters may not render perfectly
-   - Workaround: Use precomposed characters where available
-
-### Browser-Specific (for generated PDFs)
-
-- **Chrome PDF viewer:** Renders all features correctly
-- **Firefox PDF viewer:** Renders all features correctly
-- **Safari PDF viewer:** Renders all features correctly
-- **Adobe Reader:** Recommended for best compatibility
-
----
-
-## Migration from Java FOP
-
-### Breaking Changes
-
-If migrating from Java FOP, be aware:
-
-1. **Font Configuration**
-   - Syntax differs from Java FOP XML config
-   - Must explicitly register fonts
-
-2. **Extension Properties**
-   - Fox extensions (`fox:*`) partially supported
-   - Custom extensions require recompilation
-
-3. **CLI Arguments**
-   - Different command-line interface
-   - See `fop-cli --help` for syntax
-
-### Compatibility Tips
-
-1. **Test First** - Run your documents through both implementations
-2. **Compare Output** - Use PDF diff tools to verify rendering
-3. **Start Simple** - Test basic features before complex documents
-4. **Use Streaming** - For large documents, enable streaming mode
-
----
-
-## Reporting Issues
-
-If you encounter issues not listed here:
-
-1. **Check XSL-FO Validity** - Validate against W3C schema
-2. **Minimal Reproduction** - Create smallest possible failing example
-3. **Report at:** https://github.com/anthropics/apache-fop-rust/issues
-4. **Include:**
-   - FOP version (`fop --version`)
-   - Sample XSL-FO input
-   - Expected vs actual output
-   - Platform (OS, architecture)
-
----
-
-## Roadmap
-
-### Planned for v0.2 (Phase 6 Completion)
-- [ ] PDF/A compliance
-- [ ] Complete widow/orphan control
-- [ ] Additional shorthand properties
-- [ ] XSL-FO 1.1 conformance test suite
-
-### Planned for v0.3+
-- [ ] Float support (`fo:float`)
-- [ ] Footnote support
-- [ ] Additional writing modes (RTL, vertical)
-- [ ] Tagged PDF (accessibility)
-- [ ] WASM compilation
-
-### Under Consideration
-- [ ] PDF/X compliance
-- [ ] PDF forms support
-- [ ] SVG 2.0 features
-- [ ] Extended font features (ligatures, kerning)
-
----
-
-## Summary
-
-The Apache FOP Rust implementation is **production-ready for most XSL-FO use cases**:
-
-✅ **Strong Support:**
-- Standard documents (reports, invoices, forms)
-- Tables and lists
-- Images and graphics
-- Multi-page layouts
-- PDF generation with fonts, links, bookmarks
-
-⚠️ **Limited Support:**
-- Floats and footnotes
-- Complex page masters
-- Advanced typography
-- Non-Latin writing systems
-
-❌ **Not Supported:**
-- PDF/A, PDF/X
-- Tagged PDF
-- Type 1 fonts
-- Complex float layouts
-
-For most business documents, reports, and forms, the Rust implementation provides excellent compatibility with significant performance improvements over Java FOP.
-
----
-
-**Last Updated:** 2026-02-15
-**Version:** 0.1.0 (Phase 5-6)
-**Status:** Production Ready with Limitations
+# Limitations
+
+This page describes version 0.2.0, **which is in development**, and is based on
+tests and on conversions with the `fop` command. Versions 0.1.0 to 0.1.2 have
+the same limits and more: they were described as complete and ready for
+production, which was wrong.
+
+XSL-FO input that is not supported gives a warning in many cases, but not in all:
+content can be missing without any message. Look at the output before you use it.
+
+## Results of the acceptance corpus
+
+The [corpus](../tests/corpus/README.md) consists of whole documents with facts
+that must be true of the PDF file, derived by hand from the XSL-FO 1.1
+Recommendation. The table counts them, including four checks that are made for
+every document: a readable PDF file, no missing words, no words over each other,
+and no words outside the page.
+
+The table is generated from the expectation files with
+
+```bash
+FOP_UPDATE_DOCS=1 cargo test --test documentation
+```
+
+and `cargo test --test corpus` proves it: a check that is counted as failed must
+fail, and all others must pass. `cargo test --test corpus known_failures --
+--nocapture` prints the open findings behind the failed checks.
+
+<!-- corpus results: generated, do not edit -->
+| Document | Content | Passed | Checks |
+|---|---|--:|--:|
+| [block/baseline](../tests/corpus/block/baseline.fo) | Position of the baseline in a line area (XSL-FO 1.1, 4.5 and 7.16.4) | 7 | 7 |
+| [block/margins](../tests/corpus/block/margins.fo) | Corresponding properties (XSL-FO 1.1, 5.3.2) | 6 | 7 |
+| [block/padding-and-border](../tests/corpus/block/padding-and-border.fo) | Block areas with border and padding (XSL-FO 1.1, 4.2.3 and 7.8) | 4 | 11 |
+| [block/space-after](../tests/corpus/block/space-after.fo) | space-after and the resolution of adjacent spaces (XSL-FO 1.1, 4.3.1) | 6 | 7 |
+| [block/space-conditionality](../tests/corpus/block/space-conditionality.fo) | Conditional space (XSL-FO 1.1, 4.3.1 and 7.11.5: the initial conditionality is discard) | 7 | 9 |
+| [dita/topic](../tests/corpus/dita/topic.fo) | a topic as the DITA-OT PDF plug-in writes it | 7 | 13 |
+| [docbook/article](../tests/corpus/docbook/article.fo) | an article as the DocBook XSL 1.x stylesheets write it | 10 | 21 |
+| [docbook/book](../tests/corpus/docbook/book.fo) | a book with contents, running heads and page number formats | 6 | 20 |
+| [inherit/every-level](../tests/corpus/inherit/every-level.fo) | Inheritance through page-sequence, flow, block and inline (XSL-FO 1.1, 5.1.4) | 15 | 16 |
+| [inherit/root-properties](../tests/corpus/inherit/root-properties.fo) | Inheritance from fo:root (XSL-FO 1.1, 5.1.4) | 8 | 8 |
+| [inline/alignment](../tests/corpus/inline/alignment.fo) | text-align and text-align-last (XSL-FO 1.1, 7.16.9 and 7.16.10) | 8 | 9 |
+| [inline/line-breaking](../tests/corpus/inline/line-breaking.fo) | Line breaking measures the text with the font that is painted | 11 | 11 |
+| [inline/mixed-styles](../tests/corpus/inline/mixed-styles.fo) | Inline formatting inside one line | 8 | 12 |
+| [invoice/sixty-rows](../tests/corpus/invoice/sixty-rows.fo) | an invoice of four pages | 3 | 27 |
+| [labels/three-by-eight](../tests/corpus/labels/three-by-eight.fo) | thirty address labels on two sheets | 7 | 16 |
+| [letter/business-letter](../tests/corpus/letter/business-letter.fo) | a letter as mail-merge systems produce it | 12 | 21 |
+| [link/bookmarks](../tests/corpus/link/bookmarks.fo) | fo:bookmark-tree (XSL-FO 1.1, 6.11) | 5 | 5 |
+| [link/link-targets](../tests/corpus/link/link-targets.fo) | fo:basic-link (XSL-FO 1.1, 6.9.2) with the uri-specification forms of 5.11 | 7 | 9 |
+| [page/inside-outside](../tests/corpus/page/inside-outside.fo) | text-align inside and outside (XSL-FO 1.1, 7.16.9): the binding edge is the left one on odd pages of an lr-tb document | 6 | 8 |
+| [page/master-references](../tests/corpus/page/master-references.fo) | fo:single-page-master-reference and fo:repeatable-page-master-reference (XSL-FO 1.1, 6.4.9 and 6.4.10) | 11 | 11 |
+| [page/page-x-of-y](../tests/corpus/page/page-x-of-y.fo) | fo:page-number and fo:page-number-citation inside a sentence (XSL-FO 1.1, 6.6.10 and 6.6.11) | 3 | 8 |
+| [page/region-geometry](../tests/corpus/page/region-geometry.fo) | Region placement (XSL-FO 1.1, 6.4.14 to 6.4.18) | 4 | 8 |
+| [page/title](../tests/corpus/page/title.fo) | fo:title in a page-sequence (XSL-FO 1.1, 6.4.21) | 5 | 5 |
+| [report/statistics](../tests/corpus/report/statistics.fo) | columns with spanning blocks, a figure and a rotated page | 6 | 17 |
+| [robust/deep-nesting](../tests/corpus/robust/deep-nesting.fo) | Deep nesting must not exhaust the stack | 5 | 5 |
+| [robust/huge-length](../tests/corpus/robust/huge-length.fo) | A length that cannot be represented must not overflow | 5 | 5 |
+| [robust/invalid-values](../tests/corpus/robust/invalid-values.fo) | A property with an invalid value is treated as if it had not been given; the formatter should warn and continue | 8 | 8 |
+| [robust/non-ascii-colour](../tests/corpus/robust/non-ascii-colour.fo) | A colour value with multi-byte characters is invalid, not a reason to crash | 6 | 6 |
+| [style/colour-notations](../tests/corpus/style/colour-notations.fo) | Text colour in all common notations (XSL-FO 1.1, 5.9.11 and 5.10.2) | 14 | 14 |
+| [style/japanese-without-font](../tests/corpus/style/japanese-without-font.fo) | Japanese text is painted with a fallback font instead of question marks | 4 | 6 |
+| [style/letter-spacing](../tests/corpus/style/letter-spacing.fo) | letter-spacing is part of the PDF text state and must be reset (XSL-FO 1.1, 7.17.2) | 6 | 6 |
+| [style/standard-fonts](../tests/corpus/style/standard-fonts.fo) | Font selection by family, weight and style (XSL-FO 1.1, 7.9) | 17 | 17 |
+| [table/cell-padding](../tests/corpus/table/cell-padding.fo) | Padding of fo:table-cell (XSL-FO 1.1, 6.7.10) | 4 | 8 |
+| [table/column-widths](../tests/corpus/table/column-widths.fo) | Column widths and spans (XSL-FO 1.1, 6.7.4 and 5.10.4) | 13 | 13 |
+| [table/page-breaks](../tests/corpus/table/page-breaks.fo) | Table breaking with repeated header (XSL-FO 1.1, 6.7.6 and 7.28.18) | 3 | 9 |
+| [table/row-height](../tests/corpus/table/row-height.fo) | Row height follows the content (XSL-FO 1.1, 6.7.9) | 4 | 10 |
+| [text/cdata-and-comments](../tests/corpus/text/cdata-and-comments.fo) | Text split over several XML events is one run of characters | 6 | 6 |
+| [text/character-references](../tests/corpus/text/character-references.fo) | References in text (XML 1.0, 4.4): no character is lost and no line is broken at a reference | 10 | 10 |
+| [text/spaces-at-inline-boundaries](../tests/corpus/text/spaces-at-inline-boundaries.fo) | White space at inline boundaries (XSL-FO 1.1, 7.16.8: only space around line ends is removed) | 3 | 7 |
+| **Total** | | **280** | **416** |
+<!-- end of corpus results -->
+
+The numbers count checks, not features. A document that fails one check may
+still be unusable.
+
+## Styles
+
+- Styles are computed as the Recommendation says, with inheritance, expressions
+  and compound properties. The layout engine does not use all of them, and does
+  not always say so.
+- `size="landscape"` does not set the size of the page, and the fonts of the
+  system (`font="caption"`, `system-font()`) are not known (warning).
+
+## Text and inline content
+
+- Lines are broken with the widths of the standard fonts. Text in an embedded
+  font can therefore run over the right margin or end too early. The same holds
+  for text with `letter-spacing`, which is not measured.
+- Each `fo:inline`, `fo:basic-link`, `fo:page-number` and
+  `fo:page-number-citation` starts a new line, and so does the text after it.
+- The following is lost without a warning: `fo:character`, the content of
+  `fo:inline-container`, `fo:bidi-override`, `fo:multi-switch` and
+  leaders with `leader-pattern="use-content"`, and
+  `fo:page-number-citation-last`. A block inside of an inline is lost with a
+  warning.
+- Hyphenation and `text-align-last` have no effect, and `text-align` has none on
+  inline elements. White space is always collapsed, also with
+  `white-space="pre"`.
+- A leader takes a line of its own. Rules go over the whole width, whatever
+  `leader-length` says.
+- Links, bookmarks and page number citations do not find an `id` on `fo:inline`,
+  `fo:wrapper`, `fo:table-row` or `fo:table-cell` (warning for links and
+  bookmarks).
+- Languages and fonts: see [I18N_CAPABILITIES.md](I18N_CAPABILITIES.md).
+
+## Blocks and pages
+
+- Margins above and below, padding and `space-after` have no effect on the
+  position of the content. `space-before` is kept at the top of a page, where it should be
+  discarded.
+- `fo:block-container` is laid out like a block: its position, size and
+  rotation are ignored, and its background and border enclose the laid out
+  content instead of the specified area.
+- `fo:float` is laid out like a block: nothing flows around it, and a float
+  inside of a block is lost.
+- Page numbers are always 1, 2, 3 and so on: `format`, `initial-page-number` and
+  `force-page-count` have no effect.
+- The content of a retrieved marker takes a line of its own.
+- Headers, footers and side regions with a `region-name` of their own (such as
+  `xsl-region-after-odd`) stay empty, without a warning. Only the standard names
+  work, except for the body.
+- The extents of the other regions are added to the margins of
+  `fo:region-body`, so the body is smaller than specified.
+- Backgrounds and borders of regions, `display-align` and `overflow` have no
+  effect.
+- Footnotes appear at the bottom of the page, but the text above does not make
+  room for them and may be painted over them.
+- A `master-reference` to a page master that does not exist gives an A4 page and
+  a warning.
+
+## Tables
+
+- A table does not break across pages. It moves to the next page as a whole,
+  which can leave an empty page, and the rows that do not fit there either are
+  lost beyond its end. Headers are not repeated.
+- `fo:table-and-caption` is lost with its table, without a warning. So are rows
+  without `fo:table-row` (`starts-row`, `ends-row`).
+- The background of a row is not painted.
+- Every row is 30pt high, whatever it contains.
+- The blocks of a cell are painted over each other, and cell padding has no
+  effect.
+
+## Graphics
+
+- `fo:external-graphic`, `fo:instream-foreign-object` and `background-image` are
+  not shown.
+
+## Output formats
+
+| Format | Limits |
+|---|---|
+| PDF | The standard fonts are not embedded; `--font-dir` embeds others, but no WOFF, Type 1 or CFF2 fonts. Partly transparent text is opaque. A character without a font is printed as a box. The starting state, colour and style of bookmarks are ignored. Tagged PDF, PDF/UA, PDF/X, forms and PDF 2.0 are missing |
+| PDF/A | `--pdfa` writes PDF/A-1b, or fails with a list of what stands in the way. All text has to be in embedded TrueType fonts. The files were **not checked with an independent validator** such as veraPDF |
+| Encryption | Passwords can be given on the command line only, where other users of the computer can see them. Encrypted files cannot be checked with `--render-verify` |
+| SVG | No fonts are embedded; the viewer has to supply them. Links inside the document are missing |
+| PostScript | No fonts are embedded. Characters that the standard fonts lack, such as Japanese, are printed as `?` with a warning. Transparent colours are mixed with white, not with what lies beneath. No EPS, duplex or tray options |
+| PNG, JPEG | Text uses the fonts of the system, not those of `--font-dir`; without any, the conversion of a text fails |
+| Plain text | Borders are not drawn, and there are no options for the encoding or the pitch |
+
+## Command line, XSLT and bindings
+
+- Options that are not implemented are errors; see
+  [USAGE.md](../crates/fop-cli/USAGE.md#not-supported-yet). Among them are the
+  configuration file (`fop.xconf`), the image directory and the accessibility
+  options.
+- `-xml` and `-xsl` need the external program `xsltproc`.
+- `--validate-only` calls a document valid if it can be read. Elements that are
+  not allowed where they are give a warning only.
+- Python and WebAssembly cannot use fonts or images and do not write bookmarks,
+  document information or XMP metadata.
+
+## Memory and speed
+
+- The whole document, its areas and the whole output file are kept in memory.
+  There is a streaming engine in `fop-layout`, but it is a prototype with more
+  limits (it ignores page masters and headers), the `fop` command does not use
+  it, and it does not bound the memory either.
+- No comparison with the speed or memory use of Apache FOP exists. The figures
+  in earlier versions of the documentation had no basis.
+
+## If you come from Apache FOP
+
+The command line is compatible for the options that are implemented, but the
+output is not. Do not replace Apache FOP with this version. Extensions
+(`fox:`), the intermediate format, the area tree as XML, and the formats PCL,
+AFP, RTF and TIFF are missing. A line is exactly as high as the font size by
+default, where Apache FOP takes 1.2 times the size, and a page without a size is
+A4. A migration guide will follow when the output can be compared.
+
+## Reporting problems
+
+Please use <https://github.com/cool-japan/fop/issues> and include the output of
+`fop --version`, a small XSL-FO document, and what you expected.

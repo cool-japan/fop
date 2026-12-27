@@ -77,6 +77,11 @@ impl PageNumberResolver {
         self.id_to_area.insert(id, area_id);
     }
 
+    /// The areas of the elements that were registered
+    pub(crate) fn into_id_areas(self) -> HashMap<String, AreaId> {
+        self.id_to_area
+    }
+
     /// Get the page number format that was active when the element was registered
     pub fn get_format_for_id(&self, id: &str) -> Option<&str> {
         self.id_to_format.get(id).map(|s| s.as_str())

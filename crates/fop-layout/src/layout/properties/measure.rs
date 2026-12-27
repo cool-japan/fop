@@ -2,6 +2,7 @@
 
 use crate::area::{FontStyle, TraitSet};
 use fop_core::ComputedStyle;
+use fop_types::font_metrics::StandardFont;
 use fop_types::{FontRegistry, Length};
 
 /// Estimate the pixel width of a text string given font properties.
@@ -62,61 +63,17 @@ fn is_cjk(ch: char) -> bool {
     )
 }
 
-/// Resolve a set of resolved text traits to one of the 14 Standard PDF font
-/// names whose AFM advance-width tables live in [`FontRegistry`].
+/// The standard font that text with these traits is set in, unless the renderer
+/// is configured with a font of that name.
 ///
-/// The mapping uses three inputs:
-/// * `font-family` — a case-insensitive substring match selects the family
-///   (`times`/generic `serif` → Times, `courier`/`mono` → Courier, otherwise
-///   Helvetica, which is also the fall-back for unknown families).
-/// * `font-weight` — a weight of 600 or greater selects the bold face.
-/// * `font-style` — `italic`/`oblique` selects the slanted face (Times uses the
-///   "Italic"/"BoldItalic" face names, Helvetica and Courier use the
-///   "Oblique"/"BoldOblique" names).
-///
-/// The returned name is guaranteed to exist in [`FontRegistry::new`], so a
-/// subsequent [`FontRegistry::get_or_default`] yields the correct per-variant
-/// advance widths rather than silently collapsing every face onto Helvetica.
+/// This is [`StandardFont::resolve`], which the renderers use as well: a line
+/// must be measured with the face that it is painted with.
 pub(crate) fn resolve_standard_font_name(traits: &TraitSet) -> &'static str {
-    let family = traits
-        .font_family
-        .as_deref()
-        .unwrap_or("Helvetica")
-        .to_ascii_lowercase();
-
-    let bold = traits.font_weight.map(|w| w >= 600).unwrap_or(false);
-    let italic = matches!(
+    let slanted = matches!(
         traits.font_style,
         Some(FontStyle::Italic) | Some(FontStyle::Oblique)
     );
-
-    // Generic `serif` must not match inside `sans-serif`.
-    let is_serif =
-        family.contains("times") || (family.contains("serif") && !family.contains("sans"));
-    let is_mono = family.contains("courier") || family.contains("mono");
-
-    if is_serif {
-        match (bold, italic) {
-            (false, false) => "Times-Roman",
-            (true, false) => "Times-Bold",
-            (false, true) => "Times-Italic",
-            (true, true) => "Times-BoldItalic",
-        }
-    } else if is_mono {
-        match (bold, italic) {
-            (false, false) => "Courier",
-            (true, false) => "Courier-Bold",
-            (false, true) => "Courier-Oblique",
-            (true, true) => "Courier-BoldOblique",
-        }
-    } else {
-        match (bold, italic) {
-            (false, false) => "Helvetica",
-            (true, false) => "Helvetica-Bold",
-            (false, true) => "Helvetica-Oblique",
-            (true, true) => "Helvetica-BoldOblique",
-        }
-    }
+    StandardFont::resolve(traits.font_family.as_deref(), traits.font_weight, slanted).name()
 }
 
 /// Measure the advance width of `text` using the **real** per-variant font

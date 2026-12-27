@@ -1,4 +1,4 @@
-//! Comprehensive performance benchmarks for Apache FOP Rust implementation
+//! Performance benchmarks of COOLJAPAN FOP
 //!
 //! Benchmarks cover:
 //! - Parsing (small, medium, large documents)

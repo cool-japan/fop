@@ -2,6 +2,7 @@
 name = "fop-cli"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 authors.workspace = true
 description = "Command-line XSL-FO processor in Rust with Apache FOP compatible syntax (PDF, PostScript, SVG, PNG, JPEG, text)"
 documentation = "https://docs.rs/fop-cli"
@@ -15,6 +16,8 @@ readme = "README.md"
 [[bin]]
 name = "fop"
 path = "src/main.rs"
+# The library of fop-python has the same name and would overwrite the pages
+doc = false
 
 [dependencies]
 # FOP crates

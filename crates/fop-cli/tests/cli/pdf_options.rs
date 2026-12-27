@@ -36,7 +36,10 @@ fn metadata_and_version() {
         "--author",
         "Jane Doe",
         "--subject",
-        "Tests",
+        "Tests (größer)",
+        "--keywords",
+        "日本, fop",
+        "--no-compress",
         "--pdf-version",
         "1.7",
     ])
@@ -46,7 +49,62 @@ fn metadata_and_version() {
     for entry in [
         "/Title (My Title)",
         "/Author (Jane Doe)",
-        "/Subject (Tests)",
+        "/Subject <546573747320286772F6DF657229>",
+        // ISO 32000-1, 7.9.2.2: UTF-16BE with a byte order mark
+        "/Keywords <FEFF65E5672C002C00200066006F0070>",
+        "/CreationDate (D:20260102030405Z)",
+        "<xmp:CreateDate>2026-01-02T03:04:05Z</xmp:CreateDate>",
+        "<pdf:Keywords>日本, fop</pdf:Keywords>",
+        "Hello from page one",
+    ] {
+        assert!(contains(&pdf, entry), "{entry}");
+    }
+}
+
+#[test]
+fn page_contents_are_compressed() {
+    let dir = Dir::new();
+    let line = "<fo:block>Hello from page one</fo:block>";
+    dir.write("long.fo", ONE_PAGE.replace(line, &line.repeat(20)));
+    dir.fop(&["long.fo", "small.pdf"]).expect_code(0);
+    dir.fop(&["long.fo", "large.pdf", "--no-compress"])
+        .expect_code(0);
+    let (small, large) = (dir.read("small.pdf"), dir.read("large.pdf"));
+    assert!(contains(&small, "/FlateDecode") && !contains(&small, "Hello from page one"));
+    assert!(!contains(&large, "/FlateDecode") && contains(&large, "Hello from page one"));
+    assert!(small.len() + 500 < large.len());
+    assert_eq!(pdf_text(&small), pdf_text(&large));
+}
+
+/// ISO 19005-1, 6.3.4: all fonts have to be embedded. A file that claims the
+/// conformance without having it must not be written.
+#[test]
+fn pdfa_fails_with_the_reasons() {
+    let dir = Dir::new();
+    dir.fop(&["input.fo", "out.pdf", "--pdfa"])
+        .expect_code(1)
+        .expect_stderr("cannot conform to PDF/A-1b")
+        .expect_stderr("Times-Roman is used on page 1 but not embedded");
+    assert!(!dir.exists("out.pdf"));
+    dir.write("drawing.fo", drawing());
+    let title = "A & B <c>";
+    dir.fop(&[
+        "drawing.fo",
+        "out.pdf",
+        "--pdfa",
+        "--title",
+        title,
+        "--author",
+        "山田",
+    ])
+    .expect_code(0);
+    let pdf = dir.read("out.pdf");
+    for entry in [
+        "<pdfaid:part>1</pdfaid:part>",
+        "/Title (A & B <c>)",
+        "A &amp; B &lt;c",
+        "/Author <FEFF5C717530>",
+        "<rdf:li>山田</rdf:li>",
     ] {
         assert!(contains(&pdf, entry), "{entry}");
     }
@@ -64,7 +122,7 @@ fn bookmarks_language_and_xmp_with_and_without_threads() {
         "/Outlines",
         "/Title (Chapter Two)",
         "/Lang (de)",
-        "<dc:title>From XMP</dc:title>",
+        "<rdf:li xml:lang=\"x-default\">From XMP</rdf:li>",
         "/Title (From XMP)",
     ] {
         assert!(contains(&pdf, entry), "{entry}");
@@ -90,28 +148,47 @@ fn metadata_of_the_document_takes_precedence() {
 #[test]
 fn encryption() {
     let dir = Dir::new();
-    dir.fop(&["input.fo", "a.pdf", "-o", "own", "-u", "usr"])
-        .expect_code(0);
-    dir.write(
-        "other.fo",
-        ONE_PAGE.replace("Hello from page one", "Hullo from page one"),
-    );
-    dir.fop(&["other.fo", "b.pdf", "-o", "own", "-u", "usr"])
-        .expect_code(0);
-    let (a, b) = (dir.read("a.pdf"), dir.read("b.pdf"));
-    assert!(contains(&a, "/Encrypt") && contains(&a, "/Filter /Standard"));
-    assert!(!contains(&a, "Hello"), "the text must be encrypted");
-
+    dir.write("doc.fo", document(Some("Hidden")));
+    for algorithm in ["rc4", "aes128", "aes256"] {
+        for name in ["a.pdf", "b.pdf"] {
+            dir.fop(&[
+                "doc.fo",
+                name,
+                "-o",
+                "own",
+                "-u",
+                "usr",
+                "--no-compress",
+                "--encryption",
+                algorithm,
+                "--validate",
+                "--strict",
+            ])
+            .expect_code(0);
+        }
+        let (a, b) = (dir.read("a.pdf"), dir.read("b.pdf"));
+        assert!(contains(&a, "/Encrypt") && contains(&a, "/Filter /Standard"));
+        for text in ["Hello", "Chapter Two", "Hidden", "(de)", "xmpmeta"] {
+            assert!(!contains(&a, text), "{algorithm}: {text}");
+        }
+        // AES needs a new initialisation vector for each string (ISO 32000-1, 7.6.2).
+        // RC4 has none, so the same document at the same time gives the same file.
+        assert_eq!(a == b, algorithm == "rc4");
+    }
     // The file ID is part of the key. RC4 with one key for two documents
     // reveals both of them (ISO 32000-1 §7.6.2, algorithm 1).
-    let id = |pdf: &[u8]| {
-        let start = pdf
-            .windows(5)
-            .position(|w| w == b"/ID [")
-            .expect("there must be a file ID");
+    let rc4 = |name: &str, content: String| {
+        dir.write("other.fo", content);
+        dir.fop(&["other.fo", name, "-u", "usr", "--encryption", "rc4"])
+            .expect_code(0)
+            .expect_stderr("RC4 encryption can be broken");
+        let pdf = dir.read(name);
+        let start = pdf.windows(5).position(|w| w == b"/ID [");
+        let start = start.expect("there must be a file ID");
         pdf[start..start + 40].to_vec()
     };
-    assert_ne!(id(&a), id(&b));
+    let hullo = ONE_PAGE.replace("Hello from page one", "Hullo from page one");
+    assert_ne!(rc4("c.pdf", ONE_PAGE.to_string()), rc4("d.pdf", hullo));
 
     // As in Apache FOP, `-u` may stand alone, but that protects nothing
     dir.fop(&["-q", "input.fo", "c.pdf", "-o", "own", "-u"])
@@ -119,31 +196,109 @@ fn encryption() {
         .expect_stderr("The user password is empty");
 }
 
-/// These gave files that no reader can open, or that open without a password.
 #[test]
-fn requests_that_would_not_protect_the_document_are_refused() {
+fn the_version_follows_the_encryption() {
     let dir = Dir::new();
-    dir.write("doc.fo", document(None));
-    for (args, code, message) in [
-        (
-            &["input.fo", "-o", "own", "--encryption", "aes256"][..],
-            2,
-            "aes256 is not supported yet",
-        ),
-        (
-            &["input.fo", "--encryption", "aes256"],
-            2,
-            "aes256 is not supported yet",
-        ),
-        (&["input.fo", "-u", "usr"], 2, "without any password"),
-        (&["input.fo", "-o", "pässwort"], 2, "non-ASCII"),
-        (&["input.fo", "--noprint"], 2, "without any password"),
-        (&["input.fo", "--encryption", "rc4"], 2, "owner password"),
-        // Only page contents are encrypted; the title would become garbage
-        (&["doc.fo", "-o", "own"], 1, "documents with bookmarks"),
+    for (args, version, warning) in [
+        (&["--encryption", "rc4"][..], "1.4", false),
+        (&["--encryption", "aes128"], "1.6", false),
+        (&[], "1.7", false),
+        (&["--pdf-version", "1.7"], "1.7", false),
+        (&["--pdf-version", "1.5"], "1.7", true),
     ] {
-        let args = [args, &["--pdf", "out.pdf"]].concat();
-        dir.fop(&args).expect_code(code).expect_stderr(message);
+        let args = [&["input.fo", "out.pdf", "-u", "usr"], args].concat();
+        let run = dir.fop(&args).expect_code(0);
+        let header = format!("%PDF-{version}\n");
+        assert!(dir.read("out.pdf").starts_with(header.as_bytes()));
+        assert_eq!(run.stderr.contains("is ignored"), warning, "{args:?}");
+    }
+}
+
+#[test]
+fn encryption_that_protects_nothing_or_is_impossible_is_refused() {
+    let dir = Dir::new();
+    for (args, message) in [
+        (&["--encryption", "aes256"][..], "would protect nothing"),
+        (&["-o", ""], "would protect nothing"),
+        (
+            &["-o", "パス", "--encryption", "aes128"],
+            "outside PDFDocEncoding",
+        ),
+    ] {
+        let args = [args, &["input.fo", "--pdf", "out.pdf"]].concat();
+        dir.fop(&args).expect_code(2).expect_stderr(message);
         assert!(!dir.exists("out.pdf"));
     }
+}
+
+/// Each restriction clears its bit of /P (ISO 32000-1, table 22).
+#[test]
+fn restrictions() {
+    let dir = Dir::new();
+    for (option, bit) in [
+        ("--noprint", 3),
+        ("--noedit", 4),
+        ("--nocopy", 5),
+        ("--noannotations", 6),
+        ("--nofillinforms", 9),
+        ("--noaccesscontent", 10),
+        ("--noassembledoc", 11),
+        ("--noprinthq", 12),
+    ] {
+        dir.fop(&["input.fo", "out.pdf", option]).expect_code(0);
+        let expected = format!("/P {}\n", -4 - (1 << (bit - 1)));
+        assert!(contains(&dir.read("out.pdf"), &expected), "{option}");
+    }
+}
+
+/// The fonts of the directory are embedded, whatever renders the pages. Characters
+/// that the standard fonts lack are taken from them, and PDF/A becomes possible
+/// (ISO 19005-1, 6.3.4).
+#[test]
+fn fonts_of_a_directory_are_embedded() {
+    let Some(font) = ["truetype/dejavu", "TTF", "dejavu", "dejavu-sans-fonts"]
+        .iter()
+        .map(|dir| format!("/usr/share/fonts/{dir}/DejaVuSans.ttf"))
+        .find_map(|path| std::fs::read(path).ok())
+    else {
+        eprintln!("skipped: DejaVu Sans is not installed");
+        return;
+    };
+    let dir = Dir::new();
+    std::fs::create_dir_all(dir.path("fonts/deeper")).expect("test: directory");
+    dir.write("fonts/deeper/some.ttf", font);
+    dir.write("fonts/notes.txt", "not a font");
+    let text = "Grüße Привет";
+    let named = r#"<fo:block font-family="DejaVuSans">"#;
+    let input = ONE_PAGE
+        .replace("Hello from page one", text)
+        .replace("<fo:block>", named);
+    dir.write("named.fo", &input);
+    dir.write("unnamed.fo", input.replace(named, "<fo:block>"));
+
+    for (input, options, subset_only) in [
+        ("named.fo", &["--pdfa"][..], true),
+        ("named.fo", &["-j2"], true),
+        ("unnamed.fo", &["-u", "secret"], false),
+        ("unnamed.fo", &[], false),
+    ] {
+        let mut args = vec![input, "out.pdf", "--font-dir", "fonts", "--no-compress"];
+        args.extend(options);
+        let run = dir.fop(&args).expect_code(0);
+        assert!(!run.stderr.contains("no available font"), "{}", run.stderr);
+        let pdf = dir.read("out.pdf");
+        assert!(contains(&pdf, "+DejaVuSans\n"), "{options:?}");
+        assert_eq!(!contains(&pdf, "/BaseFont /Times-Roman"), subset_only);
+        if !options.contains(&"-u") {
+            assert_eq!(pdf_text(&pdf), [text], "{options:?}");
+        }
+    }
+
+    dir.fop(&["named.fo", "out.pdf", "--font-dir", "nowhere"])
+        .expect_code(4)
+        .expect_stderr("nowhere");
+    std::fs::create_dir(dir.path("empty")).expect("test: directory");
+    dir.fop(&["input.fo", "out.pdf", "--font-dir", "empty"])
+        .expect_code(0)
+        .expect_stderr("There are no TrueType or OpenType fonts in empty");
 }

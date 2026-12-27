@@ -19,7 +19,7 @@ word = "Page"
 left = 248.85
 baseline = 188.56
 derivation = "Right-aligned in region-after, which spans the page: 300 - 51.15, top at 180."
-known_failure = ["page-08", "block-09"]
+known_failure = ["page-08"]
 
 [[check]]
 kind = "same-line"
@@ -35,4 +35,4 @@ word = "Page"
 left = 248.85
 baseline = 188.56
 derivation = "Right-aligned in region-after, which spans the page: 300 - 51.15, top at 180."
-known_failure = ["page-08", "block-09"]
+known_failure = ["page-08"]

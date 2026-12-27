@@ -2,8 +2,9 @@
 name = "fop-types"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 authors.workspace = true
-description = "Core types for Apache FOP Rust implementation"
+description = "Lengths, colours, geometry, font metrics and errors for the fop XSL-FO processor"
 documentation = "https://docs.rs/fop-types"
 license.workspace = true
 repository.workspace = true

@@ -9,7 +9,7 @@ derivation = """
 Body starts at (20, 20). Helvetica 10pt in a 12pt line: half-leading (12 - 7.18 - 2.07)
 / 2 = 1.375, so the baseline is 8.555 below the line top. The space before the first
 block of the page is discarded: 20 + 8.555."""
-known_failure = ["block-02", "block-09"]
+known_failure = ["block-02"]
 
 [[check]]
 kind = "offset"
@@ -25,7 +25,6 @@ page = 2
 word = "SECOND"
 baseline = 28.55
 derivation = "No space is asked for: 20 + 8.555."
-known_failure = ["block-09"]
 
 [[check]]
 kind = "anchor"
@@ -33,7 +32,6 @@ page = 3
 word = "THIRD"
 baseline = 68.56
 derivation = "The retained space stays: 20 + 40 + 8.555."
-known_failure = ["block-09"]
 
 [[check]]
 kind = "page-count"
