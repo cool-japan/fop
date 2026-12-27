@@ -1,0 +1,19 @@
+colour-notations.fo
+  source: written for this corpus by the FOP project
+  licence: Apache-2.0, as the rest of the repository
+  kind: written
+
+standard-fonts.fo
+  source: written for this corpus by the FOP project
+  licence: Apache-2.0, as the rest of the repository
+  kind: written
+
+letter-spacing.fo
+  source: written for this corpus by the FOP project
+  licence: Apache-2.0, as the rest of the repository
+  kind: written
+
+japanese-without-font.fo
+  source: written for this corpus by the FOP project
+  licence: Apache-2.0, as the rest of the repository
+  kind: written

@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Space at the start of a page is discarded unless it is retained. -->
+<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
+  <fo:layout-master-set>
+    <fo:simple-page-master master-name="page" page-width="300pt" page-height="200pt"
+        margin-top="20pt" margin-bottom="20pt" margin-left="20pt" margin-right="20pt">
+      <fo:region-body/>
+    </fo:simple-page-master>
+  </fo:layout-master-set>
+  <fo:page-sequence master-reference="page">
+    <fo:flow flow-name="xsl-region-body">
+      <fo:block font-family="Helvetica" font-size="10pt" line-height="12pt" space-before="40pt">FIRST</fo:block>
+      <fo:block font-family="Helvetica" font-size="10pt" line-height="12pt" space-before="10pt">
+        <fo:block space-before="15pt" line-height="12pt" font-family="Helvetica" font-size="10pt">NESTED</fo:block>
+      </fo:block>
+      <fo:block font-family="Helvetica" font-size="10pt" line-height="12pt" break-before="page">SECOND</fo:block>
+      <fo:block font-family="Helvetica" font-size="10pt" line-height="12pt" break-before="page" space-before="40pt"
+          space-before.conditionality="retain">THIRD</fo:block>
+    </fo:flow>
+  </fo:page-sequence>
+</fo:root>

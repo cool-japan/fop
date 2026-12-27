@@ -1,0 +1,41 @@
+summary = """
+Conditional space (XSL-FO 1.1, 4.3.1 and 7.11.5: the initial conditionality is discard)."""
+
+[[check]]
+kind = "anchor"
+word = "FIRST"
+baseline = 28.55
+derivation = """
+Body starts at (20, 20). Helvetica 10pt in a 12pt line: half-leading (12 - 7.18 - 2.07)
+/ 2 = 1.375, so the baseline is 8.555 below the line top. The space before the first
+block of the page is discarded: 20 + 8.555."""
+known_failure = ["block-02", "block-09"]
+
+[[check]]
+kind = "offset"
+from = "FIRST"
+to = "NESTED"
+dy = 27
+derivation = "The space-before of parent and first child are adjacent: 12 + max(10, 15)."
+known_failure = ["block-02"]
+
+[[check]]
+kind = "anchor"
+page = 2
+word = "SECOND"
+baseline = 28.55
+derivation = "No space is asked for: 20 + 8.555."
+known_failure = ["block-09"]
+
+[[check]]
+kind = "anchor"
+page = 3
+word = "THIRD"
+baseline = 68.56
+derivation = "The retained space stays: 20 + 40 + 8.555."
+known_failure = ["block-09"]
+
+[[check]]
+kind = "page-count"
+expect = 3
+derivation = "Two forced breaks."

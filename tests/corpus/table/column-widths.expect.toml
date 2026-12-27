@@ -1,0 +1,65 @@
+summary = "Column widths and spans (XSL-FO 1.1, 6.7.4 and 5.10.4)."
+
+[recall]
+known_failure = ["table-06", "table-07"]
+
+[[check]]
+kind = "anchor"
+word = "A1"
+left = 20
+derivation = "First column."
+
+[[check]]
+kind = "anchor"
+word = "A2"
+left = 80
+derivation = "After the fixed 60pt."
+known_failure = ["table-06", "table-07"]
+
+[[check]]
+kind = "anchor"
+word = "A3"
+left = 130
+derivation = "The remaining 200pt are shared 1:3, so the second column is 50pt wide."
+known_failure = ["table-06", "table-07"]
+
+[[check]]
+kind = "anchor"
+word = "B2"
+left = 85
+derivation = "25% of 260 is 65."
+known_failure = ["table-06"]
+
+[[check]]
+kind = "anchor"
+word = "C2"
+left = 150
+derivation = "Behind two columns of 65pt."
+known_failure = ["table-07", "table-08"]
+
+[[check]]
+kind = "anchor"
+word = "C3"
+left = 215
+derivation = "Behind three columns of 65pt."
+known_failure = ["table-07", "table-08"]
+
+[[check]]
+kind = "anchor"
+word = "D2"
+left = 85
+derivation = "number-columns-repeated gives four columns of 65pt."
+known_failure = ["table-07"]
+
+[[check]]
+kind = "anchor"
+word = "D4"
+left = 215
+derivation = "Fourth column."
+known_failure = ["table-07"]
+
+[[check]]
+kind = "words"
+expect = "A1 A2 A3 B1 B2 C1 C2 C3 D1 D2 D3 D4"
+derivation = "No cell is lost."
+known_failure = ["table-06", "table-07"]

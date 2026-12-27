@@ -1,0 +1,165 @@
+//! Acceptance corpus: whole FO documents with hand-derived expectations.
+//!
+//! See `tests/corpus/README.md` for the file format and the rules for adding
+//! documents, and `harness_tests` for the proof that the harness itself works.
+
+mod expect;
+mod harness_tests;
+mod poppler;
+mod runner;
+mod source;
+// The integration target uses the parts of the support module unused here.
+#[allow(dead_code)]
+#[path = "../support/mod.rs"]
+mod support;
+
+use std::collections::{BTreeMap, BTreeSet};
+
+macro_rules! corpus {
+    ($($family:ident { $($test:ident => $file:literal),* $(,)? })*) => {
+        $(mod $family {
+            $(#[test]
+            fn $test() {
+                crate::runner::check_document(concat!(stringify!($family), "/", $file));
+            })*
+        })*
+
+        const LISTED: &[&str] = &[$($(concat!(stringify!($family), "/", $file)),*),*];
+    };
+}
+
+corpus! {
+    block {
+        baseline => "baseline",
+        margins => "margins",
+        padding_and_border => "padding-and-border",
+        space_after => "space-after",
+        space_conditionality => "space-conditionality",
+    }
+    dita {
+        topic => "topic",
+    }
+    docbook {
+        article => "article",
+        book => "book",
+    }
+    inherit {
+        every_level => "every-level",
+        root_properties => "root-properties",
+    }
+    inline {
+        alignment => "alignment",
+        line_breaking => "line-breaking",
+        mixed_styles => "mixed-styles",
+    }
+    invoice {
+        sixty_rows => "sixty-rows",
+    }
+    labels {
+        three_by_eight => "three-by-eight",
+    }
+    letter {
+        business_letter => "business-letter",
+    }
+    link {
+        bookmarks => "bookmarks",
+        link_targets => "link-targets",
+    }
+    page {
+        inside_outside => "inside-outside",
+        master_references => "master-references",
+        page_x_of_y => "page-x-of-y",
+        region_geometry => "region-geometry",
+        title => "title",
+    }
+    report {
+        statistics => "statistics",
+    }
+    robust {
+        deep_nesting => "deep-nesting",
+        huge_length => "huge-length",
+        invalid_values => "invalid-values",
+        non_ascii_colour => "non-ascii-colour",
+    }
+    style {
+        colour_notations => "colour-notations",
+        japanese_without_font => "japanese-without-font",
+        letter_spacing => "letter-spacing",
+        standard_fonts => "standard-fonts",
+    }
+    table {
+        cell_padding => "cell-padding",
+        column_widths => "column-widths",
+        page_breaks => "page-breaks",
+        row_height => "row-height",
+    }
+    text {
+        cdata_and_comments => "cdata-and-comments",
+        character_references => "character-references",
+        spaces_at_inline_boundaries => "spaces-at-inline-boundaries",
+    }
+}
+
+/// Every document on disk has a test, and the other way round.
+#[test]
+fn every_document_is_tested() {
+    let on_disk: BTreeSet<String> = runner::documents().into_iter().collect();
+    let listed: BTreeSet<String> = LISTED.iter().map(ToString::to_string).collect();
+    assert_eq!(listed.len(), LISTED.len(), "a document is listed twice");
+    assert_eq!(on_disk, listed);
+}
+
+/// Every family states where its documents come from (sc-09).
+#[test]
+fn every_document_has_an_origin() {
+    for id in runner::documents() {
+        let (family, name) = id.split_once('/').expect("test: family/name");
+        let path = runner::corpus_dir().join(family).join("ORIGIN");
+        let origin =
+            std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{family}/ORIGIN: {e}"));
+        let entry = origin
+            .split("\n\n")
+            .find(|entry| entry.lines().next() == Some(&format!("{name}.fo")))
+            .unwrap_or_else(|| panic!("{family}/ORIGIN does not mention {name}.fo"));
+        for field in ["source:", "licence:", "kind:"] {
+            assert!(entry.contains(field), "{id}: ORIGIN lacks {field:?}");
+        }
+        let kind = entry
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("kind:"))
+            .map(str::trim);
+        assert!(
+            matches!(
+                kind,
+                Some("real" | "generated" | "reconstructed" | "written")
+            ),
+            "{id}: unknown kind {kind:?}"
+        );
+    }
+}
+
+/// Prints which findings keep which checks from passing, and makes sure that no
+/// document consists of known failures only by accident of its layout: at least
+/// one check beyond the implicit ones must exist.
+#[test]
+fn known_failures_by_finding() {
+    let mut by_finding: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for id in runner::documents() {
+        let case = runner::Case::load(&id).unwrap_or_else(|e| panic!("{e}"));
+        assert!(
+            case.checks.iter().any(|c| !runner::is_implicit(c)),
+            "{id} has no explicit check"
+        );
+        for check in &case.checks {
+            for finding in &check.known_failure {
+                by_finding
+                    .entry(finding.clone())
+                    .or_default()
+                    .push(format!("{id} {}", check.name));
+            }
+        }
+    }
+    for (finding, checks) in &by_finding {
+        println!("{finding}: {}", checks.join(", "));
+    }
+}

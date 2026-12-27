@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- A business letter: logo and sender in the header, address, date, subject, text. -->
+<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format" font-family="Times" font-size="11pt" line-height="16pt">
+  <fo:layout-master-set>
+    <fo:simple-page-master master-name="letter" page-height="11in" page-width="8.5in" margin="0.5in 1in">
+      <fo:region-body margin-top="1in" margin-bottom="1in"/>
+      <fo:region-before extent="1in"/>
+      <fo:region-after extent="0.8in"/>
+    </fo:simple-page-master>
+  </fo:layout-master-set>
+  <fo:page-sequence master-reference="letter">
+    <fo:static-content flow-name="xsl-region-before">
+      <fo:table width="100%" table-layout="fixed">
+        <fo:table-column column-width="50%"/>
+        <fo:table-column column-width="50%"/>
+        <fo:table-body>
+          <fo:table-row>
+            <fo:table-cell>
+              <fo:block><fo:external-graphic
+                  src="url('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAECAIAAAA8r+mnAAAAEUlEQVR42mMwTpuJFTFQTwIAbI0mQTVg4JUAAAAASUVORK5CYII=')"
+                  content-width="72pt" content-height="36pt"/></fo:block>
+            </fo:table-cell>
+            <fo:table-cell text-align="right">
+              <fo:block>Sender Ltd</fo:block>
+              <fo:block font-size="8pt" color="#666666">1 Example Road</fo:block>
+            </fo:table-cell>
+          </fo:table-row>
+        </fo:table-body>
+      </fo:table>
+    </fo:static-content>
+    <fo:static-content flow-name="xsl-region-after">
+      <fo:block text-align="center" font-size="8pt">Registered in Tallinn</fo:block>
+    </fo:static-content>
+    <fo:flow flow-name="xsl-region-body">
+      <fo:block linefeed-treatment="preserve">Jane Doe
+12 Main Street
+Springfield</fo:block>
+      <fo:block space-before="24pt" text-align="right">1 March 2025</fo:block>
+      <fo:block space-before="24pt" font-weight="bold">Re: Your enquiry</fo:block>
+      <fo:block space-before="12pt" text-align="justify">Dear Ms&#160;Doe, thank you for <fo:inline font-style="italic">your</fo:inline> letter of 24 February. We have read it with great pleasure and will comprehensively answer every single point.</fo:block>
+      <fo:block space-before="24pt">Yours sincerely,</fo:block>
+      <fo:block space-before="48pt">J. Smith</fo:block>
+    </fo:flow>
+  </fo:page-sequence>
+</fo:root>

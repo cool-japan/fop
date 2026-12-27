@@ -25,6 +25,10 @@ mod i18n_tests;
 mod pdf_output_regressions;
 mod real_world_tests;
 mod regression_tests;
+// The corpus target uses the parts of the support module that are unused here.
+#[allow(dead_code)]
+#[path = "../support/mod.rs"]
+mod support;
 mod table_tests;
 mod text_flow_tests;
 mod verify_tests;

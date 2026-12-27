@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Regions overlay the page; the body is placed by its own margins only. -->
+<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
+  <fo:layout-master-set>
+    <fo:simple-page-master master-name="page" page-width="300pt" page-height="200pt">
+      <fo:region-body margin-top="40pt" margin-bottom="30pt" margin-left="30pt" margin-right="30pt"/>
+      <fo:region-before extent="25pt"/>
+      <fo:region-after extent="20pt"/>
+      <fo:region-start extent="20pt"/>
+    </fo:simple-page-master>
+  </fo:layout-master-set>
+  <fo:page-sequence master-reference="page">
+    <fo:static-content flow-name="xsl-region-before">
+      <fo:block font-family="Helvetica" font-size="10pt" line-height="12pt">HEADER</fo:block>
+    </fo:static-content>
+    <fo:static-content flow-name="xsl-region-after">
+      <fo:block font-family="Helvetica" font-size="10pt" line-height="12pt">FOOTER</fo:block>
+    </fo:static-content>
+    <fo:static-content flow-name="xsl-region-start">
+      <fo:block font-family="Helvetica" font-size="10pt" line-height="12pt">S</fo:block>
+    </fo:static-content>
+    <fo:flow flow-name="xsl-region-body">
+      <fo:block font-family="Helvetica" font-size="10pt" line-height="12pt">BODY</fo:block>
+    </fo:flow>
+  </fo:page-sequence>
+</fo:root>

@@ -1,0 +1,56 @@
+summary = """
+fo:single-page-master-reference and fo:repeatable-page-master-reference (XSL-FO 1.1,
+6.4.9 and 6.4.10)."""
+
+[[check]]
+kind = "page-count"
+expect = 3
+derivation = "Two forced breaks."
+
+[[check]]
+kind = "page-size"
+page = 1
+width = 300
+height = 200
+derivation = "The single reference supplies the first page, the repeatable one all others."
+
+[[check]]
+kind = "anchor"
+page = 1
+word = "ONE"
+left = 20
+baseline = 28.55
+derivation = "Margins of the master used: 20 + 8.555."
+known_failure = ["block-09"]
+
+[[check]]
+kind = "page-size"
+page = 2
+width = 200
+height = 300
+derivation = "The single reference supplies the first page, the repeatable one all others."
+
+[[check]]
+kind = "anchor"
+page = 2
+word = "TWO"
+left = 40
+baseline = 48.55
+derivation = "Margins of the master used: 40 + 8.555."
+known_failure = ["block-09"]
+
+[[check]]
+kind = "page-size"
+page = 3
+width = 200
+height = 300
+derivation = "The single reference supplies the first page, the repeatable one all others."
+
+[[check]]
+kind = "anchor"
+page = 3
+word = "THREE"
+left = 40
+baseline = 48.55
+derivation = "Margins of the master used: 40 + 8.555."
+known_failure = ["block-09"]

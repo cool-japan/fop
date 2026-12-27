@@ -1,0 +1,37 @@
+summary = "Inheritance from fo:root (XSL-FO 1.1, 5.1.4). User-reported defect: inheritance."
+
+[[check]]
+kind = "style"
+word = "ROOT"
+font = "Times-Roman"
+size = 18
+colour = "#0000ff"
+derivation = """
+font-family, font-size, line-height and color are inherited properties and only fo:root
+sets them; Times is the standard font Times-Roman, blue is #0000ff."""
+known_failure = ["inherit-02", "emp-basic-03", "emp-basic-04"]
+
+[[check]]
+kind = "style"
+word = "TEN"
+font = "Times-Roman"
+size = 10
+colour = "#0000ff"
+derivation = "font-size is overridden on this block, the family and colour still come from fo:root."
+known_failure = ["inherit-02", "emp-basic-03", "emp-basic-04"]
+
+[[check]]
+kind = "offset"
+from = "ROOT"
+to = "TEN"
+dx = 0
+dy = 22.14
+derivation = """
+Both lines are 24pt high. Times has ascender 0.683 and descender 0.217, so the baselines
+lie (24 + 0.466 x size) / 2 below the line tops: 16.19 and 14.33. 24 + 14.33 - 16.19."""
+known_failure = ["inherit-02"]
+
+[[check]]
+kind = "words"
+expect = "ROOT text TEN text"
+derivation = "All text, two lines."

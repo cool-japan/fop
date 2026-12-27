@@ -52,6 +52,7 @@ fop-render = { workspace = true, features = ["raster"] }
 
 [dev-dependencies]
 criterion = { workspace = true }
+oxiarc-deflate = { workspace = true }
 png = { workspace = true }
 quick-xml = { workspace = true }
 tempfile = { workspace = true }
@@ -121,6 +122,10 @@ path = "benches/performance_benchmarks.rs"
 [[test]]
 name = "integration"
 path = "tests/integration/mod.rs"
+
+[[test]]
+name = "corpus"
+path = "tests/corpus/main.rs"
 
 
 

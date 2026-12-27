@@ -1,0 +1,14 @@
+summary = """
+A length that cannot be represented must not overflow. FOP may refuse it with an error."""
+
+[output]
+or_error = true
+derivation = """
+The value is out of range, so a clean error is acceptable; a panic or a wrapped negative
+number is not."""
+
+[[check]]
+kind = "anchor"
+word = "BEFORE"
+left = 20
+derivation = "The block before the invalid one is not affected."

@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- A bookmark tree with two levels. -->
+<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
+  <fo:layout-master-set>
+    <fo:simple-page-master master-name="page" page-width="300pt" page-height="200pt"
+        margin-top="20pt" margin-bottom="20pt" margin-left="20pt" margin-right="20pt">
+      <fo:region-body/>
+    </fo:simple-page-master>
+  </fo:layout-master-set>
+  <fo:bookmark-tree>
+    <fo:bookmark internal-destination="one">
+      <fo:bookmark-title>First</fo:bookmark-title>
+      <fo:bookmark internal-destination="two">
+        <fo:bookmark-title>Second &amp; nested</fo:bookmark-title>
+      </fo:bookmark>
+    </fo:bookmark>
+    <fo:bookmark internal-destination="three">
+      <fo:bookmark-title>Übersicht</fo:bookmark-title>
+    </fo:bookmark>
+  </fo:bookmark-tree>
+  <fo:page-sequence master-reference="page">
+    <fo:flow flow-name="xsl-region-body">
+      <fo:block font-family="Helvetica" font-size="10pt" line-height="12pt" id="one">ONE</fo:block>
+      <fo:block font-family="Helvetica" font-size="10pt" line-height="12pt" break-before="page" id="two">TWO</fo:block>
+      <fo:block font-family="Helvetica" font-size="10pt" line-height="12pt" break-before="page" id="three">THREE</fo:block>
+    </fo:flow>
+  </fo:page-sequence>
+</fo:root>
