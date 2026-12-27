@@ -280,7 +280,7 @@ pub(crate) fn traits(style: &ComputedStyle) -> TraitSet {
             DisplayAlign::Center => Some(area::DisplayAlign::Center),
             DisplayAlign::After => Some(area::DisplayAlign::After),
         },
-        baseline_shift: baseline_shift(style),
+        baseline_shift: baseline_shift(style, line_height(style)),
         hyphenate: Some(language.hyphenate),
         hyphenation_push_chars: Some(language.hyphenation_push_character_count),
         hyphenation_remain_chars: Some(language.hyphenation_remain_character_count),
@@ -305,14 +305,17 @@ pub(crate) fn traits(style: &ComputedStyle) -> TraitSet {
 }
 
 /// The shift as a part of the font size of the element itself
-fn baseline_shift(style: &ComputedStyle) -> Option<f64> {
+///
+/// Percentages refer to the line height of the parent (XSL-FO 1.1 section
+/// 7.14.3).
+pub(crate) fn baseline_shift(style: &ComputedStyle, parent_line_height: Length) -> Option<f64> {
     match style.inline.baseline_shift {
         BaselineShift::Baseline => None,
         BaselineShift::Super => Some(SUPERSCRIPT_SHIFT),
         BaselineShift::Sub => Some(SUBSCRIPT_SHIFT),
         BaselineShift::Length(shift) => {
             let size = style.font.size.to_pt();
-            (size > 0.0).then(|| shift.to_pt() / size)
+            (size > 0.0).then(|| shift.resolve(parent_line_height).to_pt() / size)
         }
     }
 }
@@ -483,6 +486,19 @@ mod tests {
         assert_eq!(shift("20pt", "5pt"), Some(0.25));
         assert_eq!(shift("20pt", "-5pt"), Some(-0.25));
         assert_eq!(shift("0pt", "5pt"), None);
+    }
+
+    /// XSL-FO 1.1 section 7.14.3: `normal` lines of the parent, not of the element
+    #[test]
+    fn baseline_shifts_can_depend_on_normal_lines() {
+        let tree = flow(
+            r#"<fo:block id="b" font-size="10pt"><fo:inline id="i" font-size="20pt" baseline-shift="50% + 1pt"/></fo:block>"#,
+        );
+        let style = |id| &tree.get(node(&tree, id)).expect("test: a node").style;
+        let parent = line_height(style("b"));
+        assert_eq!(parent, Length::from_pt(10.0));
+        // (5pt + 1pt) / 20pt
+        assert_eq!(baseline_shift(style("i"), parent), Some(0.3));
     }
 
     /// `start` and `end` depend on the writing mode, not on the direction of text.

@@ -414,6 +414,141 @@ fn line_height_is_a_space() {
     assert_eq!(inherited.maximum, fixed(20.0));
 }
 
+/// Section 7.16.4, and 5.10.4 for the functions: only the value of an ancestor as
+/// a whole comes with its precedence.
+#[test]
+fn line_heights_computed_from_an_ancestor_are_their_own() {
+    for (value, points, is_inherited) in [
+        ("inherit", 14.0, true),
+        ("from-parent('line-height')", 14.0, true),
+        ("from-parent()", 14.0, true),
+        ("inherited-property-value('line-height')", 14.0, true),
+        ("from-parent('font-size')", 10.0, false),
+        ("from-parent('font-size') * 2", 20.0, false),
+    ] {
+        let content = format!(
+            r#"<fo:block font-size="10pt" line-height="14pt" line-height.precedence="3" line-height.conditionality="discard"><fo:block id="x" font-size="8pt" line-height="{value}"/></fo:block>"#
+        );
+        let LineHeight::Space(space) = style(&content).text.line_height else {
+            panic!("{value}: not a space");
+        };
+        assert_eq!(space.optimum, fixed(points), "{value}");
+        let expected = if is_inherited {
+            (SpacePrecedence::Value(3), Conditionality::Discard)
+        } else {
+            (SpacePrecedence::Force, Conditionality::Retain)
+        };
+        assert_eq!(
+            (space.precedence, space.conditionality),
+            expected,
+            "{value}"
+        );
+    }
+}
+
+/// Section 7.14.3: percentages refer to the line height of the parent.
+#[test]
+fn baseline_shifts_are_parts_of_the_line_height_of_the_parent() {
+    for (parent, own, expected) in [
+        (
+            r#"line-height="30pt""#,
+            r#"baseline-shift="10%""#,
+            fixed(3.0),
+        ),
+        (
+            r#"line-height="30pt""#,
+            r#"baseline-shift="10%" font-size="20pt" line-height="50pt""#,
+            fixed(3.0),
+        ),
+        (
+            r#"line-height="1.5""#,
+            r#"baseline-shift="20%" font-size="20pt""#,
+            fixed(3.0),
+        ),
+        (
+            r#"line-height="200%""#,
+            r#"baseline-shift="-20%""#,
+            fixed(-4.0),
+        ),
+        (
+            r#"line-height="30pt""#,
+            r#"baseline-shift="1em - 10%""#,
+            fixed(7.0),
+        ),
+        (
+            r#"line-height="30pt""#,
+            r#"baseline-shift="2pt""#,
+            fixed(2.0),
+        ),
+        // How high these lines are is up to layout.
+        (
+            "",
+            r#"baseline-shift="20%""#,
+            of(0.0, 20.0, PercentBase::LineHeight),
+        ),
+        (
+            "",
+            r#"baseline-shift="20% + 1pt""#,
+            of(1.0, 20.0, PercentBase::LineHeight),
+        ),
+    ] {
+        let content =
+            format!(r#"<fo:block font-size="10pt" {parent}><fo:inline id="x" {own}/></fo:block>"#);
+        let shift = style(&content).inline.baseline_shift;
+        assert_eq!(shift, BaselineShift::Length(expected), "{parent} {own}");
+    }
+}
+
+/// Section 7.14.1: what percentages refer to depends on the object. Section
+/// 7.31.22 passes those of `vertical-align` on.
+#[test]
+fn alignment_points_are_parts_of_the_object_itself() {
+    let graphic = of(0.0, 20.0, PercentBase::BlockProgressionDimension);
+    for name in ["alignment-adjust", "vertical-align"] {
+        for (element, line_height, expected) in [
+            ("external-graphic src='a.png'", "30pt", graphic),
+            ("character character='c'", "30pt", fixed(4.0)),
+            ("inline", "30pt", fixed(6.0)),
+            ("inline", "1.5", fixed(6.0)),
+            ("inline", "normal", of(0.0, 20.0, PercentBase::LineHeight)),
+        ] {
+            let content = format!(
+                r#"<fo:block font-size="10pt" line-height="50pt"><fo:{element} id="x" font-size="20pt" line-height="{line_height}" {name}="20%"/></fo:block>"#
+            );
+            let adjust = style(&content).inline.alignment_adjust;
+            let expected = AlignmentAdjust::Length(expected);
+            assert_eq!(adjust, expected, "{name} on fo:{element}, {line_height}");
+        }
+    }
+}
+
+/// Section 7.31.24: `xml:lang` is a shorthand for language, script and country,
+/// whose tags are those of RFC 5646.
+#[test]
+fn languages_have_a_script_and_a_country() {
+    for (attributes, language, script, country) in [
+        ("xml:lang='de-CH'", "de", None, Some("CH")),
+        ("xml:lang='zh-Hant'", "zh", Some("Hant"), None),
+        ("xml:lang='zh-Hant-TW'", "zh", Some("Hant"), Some("TW")),
+        (
+            "xml:lang='zh-Hant-TW' script='Latn'",
+            "zh",
+            Some("Latn"),
+            Some("TW"),
+        ),
+        ("xml:lang='es-419'", "es", None, Some("419")),
+    ] {
+        let style = block(attributes);
+        let found = &style.language;
+        let found = (
+            found.language.as_deref(),
+            found.script.as_deref(),
+            found.country.as_deref(),
+        );
+        assert_eq!(found, (Some(language), script, country), "{attributes}");
+    }
+}
+
 // ── indents and sizes ───────────────────────────────────────────────────────
 
 /// Section 5.3.2
@@ -591,6 +726,18 @@ fn values_can_come_from_the_nearest_ancestor_that_has_one() {
         r#"<fo:block space-before="7pt"><fo:block space-before="8pt"><fo:block><fo:block id="x" space-before="from-nearest-specified-value()"/></fo:block></fo:block></fo:block>"#,
     );
     assert_eq!(style.margin.space_before.optimum, fixed(8.0));
+}
+
+/// An invalid value is ignored, which XSL-FO leaves to us, and so it must not end
+/// the search for an ancestor that has one.
+#[test]
+fn invalid_values_are_not_specified() {
+    let content = r#"<fo:block space-before="7pt"><fo:block space-before="1pt 2pt"><fo:block id="x" space-before="from-nearest-specified-value()"/></fo:block></fo:block>"#;
+    let tree = parse_in("", content);
+    let codes: Vec<_> = tree.diagnostics.iter().map(|d| d.code).collect();
+    assert_eq!(codes, [DiagnosticCode::InvalidPropertyValue]);
+    let space = &node(&tree, "x").style.margin.space_before;
+    assert_eq!(space.optimum, fixed(7.0));
 }
 
 // ── markers ─────────────────────────────────────────────────────────────────

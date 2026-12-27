@@ -1,14 +1,14 @@
 //! Computes the style of each element while a document is read
 
-use super::convert::{computed_style, Extensions};
+use super::convert::{computed_style, percent_of_line_height, Extensions};
 use super::groups::CornerRadii;
 use super::normalize::{check, explain, normalize, targets, Rejection, MAX_COUNT};
 use super::table_grid::TableGrid;
-use super::{ComputedStyle, StylePool};
+use super::{ComputedStyle, LengthPercent, PercentBase, StylePool};
 use fop_types::Length;
 use oxixml_fo::property::{
-    refine_element, Conditionality, Precedence, PropertyId as P, PropertyKey, RefineOptions,
-    StyleScope, Value,
+    refine_element, Conditionality, Measure, Precedence, PropertyId as P, PropertyKey,
+    RefineOptions, StyleScope, Value,
 };
 use oxixml_fo::{FoElement, FoError, ResolvedProperties};
 use std::collections::HashMap;
@@ -358,7 +358,8 @@ impl StyleResolver {
             extensions,
             is_clean,
         } = specified;
-        let ids: Vec<P> = properties.iter().map(|(key, _)| key.id).collect();
+        let keys: Vec<PropertyKey> = properties.iter().map(|(key, _)| *key).collect();
+        let mut rejected = Vec::new();
         let key = (is_clean && properties.iter().all(is_shareable)).then(|| CacheKey {
             parent: parent
                 .as_ref()
@@ -375,6 +376,7 @@ impl StyleResolver {
                 scope: &scope,
                 problems,
                 is_clean: true,
+                rejected: Vec::new(),
             };
             let context = refinement.run(
                 element,
@@ -384,6 +386,7 @@ impl StyleResolver {
                 parent.as_ref(),
                 &mut self.pool,
             );
+            rejected = std::mem::take(&mut refinement.rejected);
             // Problems have to be reported at each place.
             if let Some(key) = key.filter(|_| refinement.is_clean) {
                 if self.cache.len() >= Self::CACHE_SIZE {
@@ -394,6 +397,12 @@ impl StyleResolver {
             context
         });
 
+        let mut ids = Vec::with_capacity(keys.len());
+        ids.extend(
+            keys.iter()
+                .filter(|key| !rejected.contains(key))
+                .map(|key| key.id),
+        );
         self.enter(element, &context, &ids, starts_row);
         self.remember_master(element, &context, &attribute);
         let mut frame = Frame::new(Some(element), Some(context.clone()));
@@ -641,6 +650,8 @@ struct Refinement<'a> {
     problems: &'a mut dyn Problems,
     /// Whether there has been nothing to report
     is_clean: bool,
+    /// What has an invalid value, and counts as not specified
+    rejected: Vec<PropertyKey>,
 }
 
 impl Refinement<'_> {
@@ -660,7 +671,14 @@ impl Refinement<'_> {
             .filter(|_| !element.accepts_property(P::TextDecoration))
             .map(|index| (properties.remove(index), written.remove(index)));
 
+        let shift = properties
+            .iter()
+            .find(|(key, value)| key.id == P::BaselineShift && value.contains('%'))
+            .map(|(_, value)| value.clone());
         let mut computed = self.refine(element, properties, written);
+        if let Some(shift) = shift {
+            self.complete_baseline_shift(shift, parent, &mut computed);
+        }
         if let Some((property, written)) = decoration {
             // An element for which the property is defined evaluates it.
             let inline = self.refine(FoElement::Inline, vec![property], vec![written]);
@@ -669,11 +687,56 @@ impl Refinement<'_> {
         }
         let extensions = self.extensions(extensions, &computed);
         let parent = parent.map(|context| &context.style);
-        let parts = computed_style(&computed, parent.map(|style| &**style), &extensions);
+        let parts = computed_style(
+            element,
+            &computed,
+            parent.map(|style| &**style),
+            &extensions,
+        );
         Context {
             style: pool.share(parts, parent),
             properties: Arc::new(computed),
         }
+    }
+
+    /// Percentages in `baseline-shift` refer to the line height of the parent
+    /// (XSL-FO 1.1 section 7.14.3). The engine evaluates them before it knows any
+    /// line height, and takes 1.2 times the font size of the element itself.
+    fn complete_baseline_shift(
+        &mut self,
+        shift: String,
+        parent: Option<&Context>,
+        computed: &mut ResolvedProperties,
+    ) {
+        if computed.value(P::BaselineShift).as_length().is_none() {
+            // It is not valid, which has been reported.
+            return;
+        }
+        // The same expression where percentages stay as they are
+        const SYMBOLIC: PropertyKey = PropertyKey::whole(P::AlignmentAdjust);
+        let attribute = (SYMBOLIC.to_string(), shift);
+        let property = (SYMBOLIC, attribute.1.clone());
+        let mut evaluation = Refinement {
+            options: self.options,
+            scope: self.scope,
+            problems: &mut (),
+            is_clean: true,
+            rejected: Vec::new(),
+        };
+        let evaluated = evaluation.refine(FoElement::Inline, vec![property], vec![&attribute]);
+        let (length, percent) = match evaluated.value(SYMBOLIC.id).as_measure() {
+            Some(Measure::Percent(percent)) => (Length::ZERO, percent as f32),
+            Some(Measure::Linear(sum)) => (Length::from_pt(sum.length.points()), sum.percent),
+            _ => return,
+        };
+        let shift = LengthPercent::new(length, percent, PercentBase::LineHeight);
+        let parent = parent.map_or(ComputedStyle::initial(), |parent| &parent.style);
+        let shift = percent_of_line_height(shift, parent.text.line_height, parent.font.size);
+        let value = match shift.as_length() {
+            Some(length) => Value::Length(oxixml_fo::property::Length::from_points(length.to_pt())),
+            None => evaluated.value(SYMBOLIC.id).clone(),
+        };
+        computed.set(P::BaselineShift, value);
     }
 
     /// Evaluates properties as if those with invalid values were not there.
@@ -692,9 +755,14 @@ impl Refinement<'_> {
                         property, message, ..
                     } => (property, message),
                     FoError::MixedPercentages { property, .. } => {
+                        // An indent comes from a margin, or the other way round.
+                        // The latter has no effect.
+                        let Some(name) = origin(property, &properties, &written) else {
+                            return Ok(());
+                        };
                         let reason = "it adds up percentages of different things, \
                                       which are taken to be the same";
-                        self.problems.approximated(property, reason);
+                        self.problems.approximated(name, reason);
                         self.is_clean = false;
                         return Ok(());
                     }
@@ -743,7 +811,7 @@ impl Refinement<'_> {
             }
             failed.sort_unstable();
             for index in failed.into_iter().rev() {
-                properties.remove(index);
+                self.rejected.push(properties.remove(index).0);
                 written.remove(index);
             }
         }
@@ -770,7 +838,7 @@ impl Refinement<'_> {
             .iter()
             .find(|(key, _)| key.component.is_none() && targets(&key.id).contains(&P::LineHeight));
         let is_inherited = match short_form {
-            Some((_, value)) => value == "inherit" || value.contains("from-"),
+            Some((_, value)) => is_line_height_of_ancestor(value),
             None => {
                 let parent = self.scope.parent().map(|p| p.value(P::LineHeight));
                 matches!(parent, Some(Value::Space(_)))
@@ -856,6 +924,7 @@ impl Refinement<'_> {
             scope: &Own(computed),
             problems: &mut *self.problems,
             is_clean: true,
+            rejected: Vec::new(),
         };
         let evaluated = evaluation.refine(FoElement::Leader, vec![property], vec![attribute]);
         let is_valid = evaluation.is_clean;
@@ -865,6 +934,52 @@ impl Refinement<'_> {
             .filter(|_| is_valid)
             .map(|length| Length::from_pt(length.points()))
     }
+}
+
+/// The attribute that gives a value to the property with this name, or to the
+/// margin that an indent is computed from
+fn origin<'a>(
+    property: &str,
+    properties: &[(PropertyKey, String)],
+    written: &[&'a Attribute],
+) -> Option<&'a str> {
+    let property = P::parse(property)?;
+    let position = |is_origin: &dyn Fn(P) -> bool| {
+        let sets =
+            |(key, _): &(PropertyKey, String)| targets(&key.id).iter().any(|id| is_origin(*id));
+        properties.iter().rposition(sets)
+    };
+    let is_margin = |id| {
+        matches!(
+            id,
+            P::MarginTop | P::MarginRight | P::MarginBottom | P::MarginLeft
+        )
+    };
+    let is_indent = matches!(property, P::StartIndent | P::EndIndent);
+    let index =
+        position(&|id| id == property).or_else(|| position(&is_margin).filter(|_| is_indent))?;
+    written.get(index).map(|(name, _)| name.as_str())
+}
+
+/// Whether a value of `line-height` is that of an ancestor as a whole, and not
+/// computed from something else.
+fn is_line_height_of_ancestor(value: &str) -> bool {
+    const FUNCTIONS: [&str; 6] = [
+        "from-parent",
+        "from-nearest-specified-value",
+        "from-table-column",
+        "from-page-master-region",
+        "inherited-property-value",
+        "merge-property-values",
+    ];
+    if value == "inherit" {
+        return true;
+    }
+    let call = value.strip_suffix(')').and_then(|v| v.split_once('('));
+    call.is_some_and(|(function, argument)| {
+        let argument = argument.trim().trim_matches(['"', '\'']);
+        FUNCTIONS.contains(&function.trim_end()) && matches!(argument, "" | "line-height")
+    })
 }
 
 fn parse_opacity(value: &str) -> Option<f32> {

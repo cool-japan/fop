@@ -3,7 +3,7 @@
 //! Handles `fo:inline`, `fo:basic-link` and `fo:leader`.
 
 use crate::area::{Area, AreaTree, AreaType, TraitSet};
-use crate::layout::properties::{fixed, measure_text_metrics, traits};
+use crate::layout::properties::{baseline_shift, fixed, line_height, measure_text_metrics, traits};
 use crate::layout::view::FoView;
 use crate::layout::TextAlign;
 use fop_core::style::{Keyword, LeaderPattern};
@@ -21,6 +21,8 @@ pub(super) struct InlineContext {
     text_align: TextAlign,
     /// The traits of the innermost inline-level object around the text
     outer: TraitSet,
+    /// The line height of the object around the text
+    line_height: Length,
 }
 
 impl InlineContext {
@@ -28,6 +30,7 @@ impl InlineContext {
         Self {
             text_align: block.text_align,
             outer: TraitSet::default(),
+            line_height: block.line_height,
         }
     }
 
@@ -68,7 +71,13 @@ impl LayoutEngine {
         block: &BlockContent<'_>,
         context: &InlineContext,
     ) -> Result<bool> {
-        let own = || context.complete(traits(fo_tree.style(node_id)));
+        let style = fo_tree.style(node_id);
+        let own = || {
+            context.complete(TraitSet {
+                baseline_shift: baseline_shift(style, context.line_height),
+                ..traits(style)
+            })
+        };
         let outer = match fo_tree.data(node_id) {
             Some(FoNodeData::Text(text)) => {
                 // White space is collapsed as in the text of a block, which the
@@ -77,7 +86,12 @@ impl LayoutEngine {
                 if text.is_empty() {
                     return Ok(false);
                 }
-                let area = Area::text(block.line(), text).with_traits(own());
+                // The style is that of the parent, whose shift is known.
+                let traits = context.complete(TraitSet {
+                    baseline_shift: None,
+                    ..traits(style)
+                });
+                let area = Area::text(block.line(), text).with_traits(traits);
                 append(area_tree, block.area, area)?;
                 return Ok(true);
             }
@@ -103,6 +117,7 @@ impl LayoutEngine {
         let context = InlineContext {
             text_align: context.text_align,
             outer,
+            line_height: line_height(style),
         };
         let mut has_content = false;
         for child_id in fo_tree.children(node_id) {

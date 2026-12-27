@@ -7,7 +7,7 @@ use super::ComputedStyle;
 use fop_types::{Color, Length};
 use oxixml_fo::property as engine;
 use oxixml_fo::property::{Measure, PropertyId as P, Value};
-use oxixml_fo::ResolvedProperties;
+use oxixml_fo::{FoElement, ResolvedProperties};
 use std::sync::Arc;
 
 /// The profile name under which a color with an alpha value passes through the
@@ -269,6 +269,7 @@ fn color(value: &engine::Color) -> Color {
 /// `parent` supplies what is passed on without being inherited in the sense of
 /// XSL-FO: the decoration of text.
 pub(super) fn computed_style(
+    element: FoElement,
     properties: &ResolvedProperties,
     parent: Option<&ComputedStyle>,
     extensions: &Extensions,
@@ -287,7 +288,7 @@ pub(super) fn computed_style(
         dimensions: dimensions(p),
         position: position(p),
         breaks: breaks(p),
-        inline: inline(p),
+        inline: inline(p, element),
         table: table(p),
         graphic: graphic(p),
         page: page(p),
@@ -413,6 +414,29 @@ fn decoration(p: &Reader<'_>, color: Color, parent: Option<&ComputedStyle>) -> T
     decoration
 }
 
+/// Replaces a percentage of a line height that is known before layout.
+pub(super) fn percent_of_line_height(
+    length: LengthPercent,
+    line_height: LineHeight,
+    font_size: Length,
+) -> LengthPercent {
+    if length.percent == 0.0 {
+        return length;
+    }
+    let height = match line_height {
+        LineHeight::Normal => None,
+        LineHeight::Factor(factor) => Some(Length::from_pt(font_size.to_pt() * f64::from(factor))),
+        LineHeight::Space(space) => space.optimum.as_length(),
+    };
+    match height {
+        Some(height) => length.resolve(height).into(),
+        None => LengthPercent {
+            base: PercentBase::LineHeight,
+            ..length
+        },
+    }
+}
+
 /// The short forms of `line-height` have a precedence of `force` and a
 /// conditionality of `retain` (XSL-FO 1.1 section 7.16.4).
 fn line_height(p: &Reader<'_>) -> LineHeight {
@@ -434,14 +458,18 @@ fn line_height(p: &Reader<'_>) -> LineHeight {
 
 fn language(p: &Reader<'_>) -> Language {
     let initial = Language::default();
+    let (script, country) = subtags(
+        p.string_unless(P::Script, "auto"),
+        p.string_unless(P::Country, "none"),
+    );
     let hyphenation_character = match p.get(P::HyphenationCharacter) {
         Value::Character(character) => *character,
         _ => initial.hyphenation_character,
     };
     Language {
         language: p.string_unless(P::Language, "none"),
-        country: p.string_unless(P::Country, "none"),
-        script: p.string_unless(P::Script, "auto"),
+        country,
+        script,
         hyphenate: p.flag(P::Hyphenate, "true", false),
         hyphenation_character,
         hyphenation_remain_character_count: p.count(P::HyphenationRemainCharacterCount, 2),
@@ -456,6 +484,27 @@ fn language(p: &Reader<'_>) -> Language {
         glyph_orientation_horizontal: p.angle(P::GlyphOrientationHorizontal).unwrap_or(0.0),
         glyph_orientation_vertical: p.angle(P::GlyphOrientationVertical),
     }
+}
+
+/// Takes a script out of what follows the language in `xml:lang`, which the
+/// engine keeps in one piece: `Hant-TW` in `zh-Hant-TW`. Scripts are the only
+/// subtags with four letters (RFC 5646 section 2.1).
+fn subtags(
+    script: Option<Arc<str>>,
+    country: Option<Arc<str>>,
+) -> (Option<Arc<str>>, Option<Arc<str>>) {
+    let Some(tag) = &country else {
+        return (script, country);
+    };
+    let (first, rest) = match tag.split_once('-') {
+        Some((first, rest)) => (first, Some(rest)),
+        None => (&**tag, None),
+    };
+    if first.len() != 4 || !first.chars().all(|c| c.is_ascii_alphabetic()) {
+        return (script, country);
+    }
+    let script = script.unwrap_or_else(|| first.into());
+    (Some(script), rest.map(Arc::from))
 }
 
 fn writing_mode(p: &Reader<'_>) -> WritingMode {
@@ -689,23 +738,36 @@ fn breaks(p: &Reader<'_>) -> Breaks {
     }
 }
 
-fn inline(p: &Reader<'_>) -> Inline {
+fn inline(p: &Reader<'_>, element: FoElement) -> Inline {
     let alignment_adjust = match p.length_percent(P::AlignmentAdjust) {
-        Some(mut length) => {
-            // XSL-FO 1.1 section 7.14.1
-            if length.percent != 0.0 {
-                length.base = PercentBase::BlockProgressionDimension;
-            }
-            AlignmentAdjust::Length(length)
+        // XSL-FO 1.1 section 7.14.1: what a percentage refers to depends on the
+        // object.
+        Some(length) => {
+            let font_size = p.length(P::FontSize).unwrap_or(Font::default().size);
+            AlignmentAdjust::Length(match element {
+                FoElement::ExternalGraphic | FoElement::InstreamForeignObject => {
+                    let base = PercentBase::BlockProgressionDimension;
+                    LengthPercent::new(length.length, length.percent, base)
+                }
+                FoElement::Character => length.resolve(font_size).into(),
+                _ => percent_of_line_height(length, line_height(p), font_size),
+            })
         }
         None => AlignmentAdjust::Baseline(p.keyword(P::AlignmentAdjust)),
     };
     let baseline_shift = match p.get(P::BaselineShift).as_keyword() {
         Some("sub") => BaselineShift::Sub,
         Some("super") => BaselineShift::Super,
-        _ => p
-            .length(P::BaselineShift)
-            .map_or(BaselineShift::Baseline, BaselineShift::Length),
+        // Percentages of a known line height have been replaced already.
+        _ => p.length_percent(P::BaselineShift).map_or(
+            BaselineShift::Baseline,
+            |LengthPercent {
+                 length, percent, ..
+             }| {
+                let base = PercentBase::LineHeight;
+                BaselineShift::Length(LengthPercent::new(length, percent, base))
+            },
+        ),
     };
     Inline {
         alignment_adjust,

@@ -22,6 +22,20 @@ const MAX_OPERATORS: usize = 500;
 /// The largest length that [`fop_types::Length`] can represent, in points
 const MAX_LENGTH: f64 = i32::MAX as f64 / 1000.0;
 
+/// The values of `font` that are not made of font properties (XSL-FO 1.1
+/// section 7.31.13)
+const SYSTEM_FONTS: [&str; 6] = [
+    "caption",
+    "icon",
+    "menu",
+    "message-box",
+    "small-caption",
+    "status-bar",
+];
+
+/// The units of lengths
+const UNITS: [&str; 7] = ["cm", "mm", "in", "pt", "pc", "px", "em"];
+
 /// Why a value cannot be used
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Rejection {
@@ -69,7 +83,10 @@ pub(super) fn normalize<'v>(
     if trimmed == "inherit" {
         return plain(Cow::Borrowed(trimmed));
     }
-    if trimmed.contains("system-color(") {
+    // Neither function has access to a system. The names that `font` has for
+    // system fonts stand alone.
+    let is_system_font = key.id == P::Font && SYSTEM_FONTS.contains(&trimmed);
+    if is_system_font || trimmed.contains("system-color(") || trimmed.contains("system-font(") {
         return Err(Rejection::Unsupported);
     }
     if operators(trimmed) > MAX_OPERATORS {
@@ -111,9 +128,15 @@ pub(super) fn normalize<'v>(
     let mut end = 0;
     for (index, &(start, token)) in tokens.iter().enumerate() {
         let neighbor = |index: Option<usize>| index.and_then(|index| tokens.get(index));
+        let is_number = token.parse::<f64>().is_ok();
+        if let Some((_, unit)) = neighbor(Some(index + 1)).filter(|_| is_number) {
+            if UNITS.contains(unit) {
+                return invalid(format!("write '{token}{unit}' without a space"));
+            }
+        }
         let is_operand = neighbor(index.checked_sub(1)).is_some_and(|(_, t)| ends_open(t))
             || neighbor(Some(index + 1)).is_some_and(|(_, t)| continues(t));
-        if is_operand && token.parse::<f64>().is_ok() {
+        if is_operand && is_number {
             // The operators decide what a number in an expression means.
             continue;
         }
@@ -400,9 +423,22 @@ fn allows_negative(id: P) -> bool {
     )
 }
 
+const NOT_FINITE: &str = "the expression has no finite value";
+
 /// Why a computed value is not one that the property can have, if so.
 pub(super) fn check(id: P, value: &Value) -> Option<&'static str> {
+    if let Value::Angle(number)
+    | Value::ProportionalColumnWidth(number)
+    | Value::ColumnWidth { share: number, .. } = value
+    {
+        if !number.is_finite() {
+            return Some(NOT_FINITE);
+        }
+    }
     if let Some(number) = value.as_number() {
+        if !number.is_finite() {
+            return Some(NOT_FINITE);
+        }
         let is_count = matches!(
             id,
             P::ColumnCount
@@ -467,6 +503,23 @@ pub(super) fn check(id: P, value: &Value) -> Option<&'static str> {
 
 /// Puts a message of the property engine in the words of the other warnings.
 pub(super) fn explain(id: P, message: &str) -> String {
+    // These messages show the syntax tree of the engine.
+    if message.ends_with(" is not a numeric") {
+        return "a number or a length is needed".to_string();
+    }
+    if message.starts_with("expected a length, got ") {
+        return "not a length".to_string();
+    }
+    if message.starts_with("expected an integer, got ") {
+        return "not an integer".to_string();
+    }
+    if ["trailing ", "unexpected ", "expected ", "cannot negate "]
+        .iter()
+        .any(|start| message.starts_with(start))
+        && !message.starts_with("unexpected character ")
+    {
+        return "the expression is not complete, or goes on after its end".to_string();
+    }
     if !message.contains("is not one of [") {
         return message.replace('`', "'");
     }

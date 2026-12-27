@@ -7,6 +7,7 @@ pub mod types;
 pub(crate) use measure::measure_text_metrics;
 pub use measure::measure_text_width;
 pub(crate) use traits::{
-    box_traits, fixed, is_left_to_right, keep_constraint, line_height, space, text_align, traits,
+    baseline_shift, box_traits, fixed, is_left_to_right, keep_constraint, line_height, space,
+    text_align, traits,
 };
 pub use types::{BreakValue, Keep, KeepConstraint, OverflowBehavior};

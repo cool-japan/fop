@@ -15,6 +15,7 @@ This version reworks styling, layout and rendering, and breaks API compatibility
 - **`fo:wrapper`** no longer hides its content.
 - **Column widths of tables** in percent or `proportional-column-width()`, and `number-columns-repeated`, are honoured. Cells in columns without a usable width were dropped.
 - **Percentages** in indents, margins, spaces and the margins and extents of page masters refer to the size that XSL-FO names. `column-count` and `column-gap` are read from the page master of the page sequence.
+- **Percentages in `baseline-shift`** refer to the line height of the parent.
 - **`fo:leader`** with a `leader-pattern-width` of zero no longer panics, and dots have the distance of the pattern.
 - **`fo:basic-link` in an inline** or link, and text directly in an `fo:marker`, are laid out. The content of a marker has the styles of the place that retrieves it.
 - **Long expressions** with more than 500 operators in a property value are reported as invalid; they could exhaust the stack.
@@ -45,7 +46,7 @@ This version reworks styling, layout and rendering, and breaks API compatibility
 - The 14 standard PDF fonts now carry distinct bold/italic AFM metrics; previously bold/italic variants reused the regular widths (wrong text measurement).
 - **Styles are computed while the document is read**, for all 272 properties of XSL-FO 1.1, by the property engine of `oxixml-fo`. Inheritance (also from `fo:root` and `fo:wrapper`), initial values, expressions, property value functions, shorthands, compound properties and the correspondence of absolute and relative sides follow the specification. Values that XSL-FO does not have but Apache FOP accepts (numbers without a unit, `ex`, alpha values) still work.
 - **`FoTree` replaces `FoArena`** and has no lifetime parameter. A node has a `ComputedStyle` and the line and column of its element instead of a property list. `PropertyList`, `PropertyId`, `PropertyValue`, `PropertyValidator`, `ShorthandExpander` and `NestingValidator` are no longer public.
-- Invalid values are ignored one by one, with the attribute as it is written in the warning. New warnings: a property does not apply to an object, and an object is not allowed where it is.
+- Invalid values are ignored one by one, with the attribute as it is written in the warning. New warnings: a property does not apply to an object, an object is not allowed where it is, and the fonts of a system (`font="caption"`, `system-font()`) are not supported.
 - The `quick-xml` dependency is now sourced via `oxixml-quickxml-compat` (a drop-in compatibility shim over the Pure-Rust `oxixml-xml` crate); no API or behavior change.
 
 ### Security

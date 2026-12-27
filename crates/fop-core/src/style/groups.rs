@@ -610,8 +610,9 @@ pub struct Breaks {
 pub enum AlignmentAdjust {
     /// A baseline or edge, or `auto`
     Baseline(AlignmentBaseline),
-    /// A distance from the start edge, where percentages refer to the
-    /// block-progression-dimension of the area
+    /// A distance from the dominant baseline. What is left of percentages refers
+    /// to the block-progression-dimension of a graphic, or to the line height of
+    /// another object if that is `normal`.
     Length(LengthPercent),
 }
 
@@ -622,7 +623,7 @@ impl Default for AlignmentAdjust {
 }
 
 /// The value of `baseline-shift`
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum BaselineShift {
     /// `baseline`
     #[default]
@@ -631,8 +632,9 @@ pub enum BaselineShift {
     Sub,
     /// `super`
     Super,
-    /// A distance, upwards if positive
-    Length(Length),
+    /// A distance, upwards if positive. A percentage of the line height of the
+    /// parent is left only if that is `normal`.
+    Length(LengthPercent),
 }
 
 /// One shadow of `text-shadow`

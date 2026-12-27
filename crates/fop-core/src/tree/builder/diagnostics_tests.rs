@@ -89,6 +89,54 @@ fn color_names_are_words_elsewhere() {
     assert_eq!(**family, [FontFamily::Name("red".into())]);
 }
 
+/// XSL-FO 1.1 section 7.31.13 names the fonts of a system, which there is not.
+#[test]
+fn system_fonts_are_reported() {
+    let unsupported = DiagnosticCode::UnsupportedPropertyValue;
+    for value in [
+        "caption",
+        "icon",
+        "menu",
+        "message-box",
+        "small-caption",
+        "status-bar",
+    ] {
+        rejected_on("block", &format!("font='{value}'"), unsupported);
+    }
+    rejected_on(
+        "block",
+        "font-size='system-font(caption, font-size)'",
+        unsupported,
+    );
+    let family = &accepted("font='12pt caption'").font.family;
+    assert_eq!(**family, [FontFamily::Name("caption".into())]);
+}
+
+/// Messages are about the value, not about how it is evaluated.
+#[test]
+fn reasons_are_in_plain_words() {
+    let syntax = "the expression is not complete, or goes on after its end";
+    for (attributes, reason) in [
+        ("text-indent='1pt 2pt'", syntax),
+        ("text-indent='(1pt'", syntax),
+        ("text-indent='1pt +'", syntax),
+        ("text-indent='1pt + red'", "a number or a length is needed"),
+        ("text-indent='12 pt'", "write '12pt' without a space"),
+        ("font-size='12 pt'", "write '12pt' without a space"),
+        (
+            "line-height='1 div 0'",
+            "the expression has no finite value",
+        ),
+    ] {
+        let message = rejected(attributes);
+        assert!(message.ends_with(reason), "{attributes}: {message}");
+        assert!(
+            !message.contains(['(', ')']) || attributes.contains('('),
+            "{message}"
+        );
+    }
+}
+
 #[test]
 fn border_shorthands() {
     let gray = Color::rgb(204, 204, 204);

@@ -10,7 +10,7 @@ use fop_types::{Color, Length};
 const SET: &str = r#"font-size="20pt" line-height="30pt" color="red" font-family="Courier" font-weight="bold" font-style="italic" text-align="end""#;
 
 /// The same with values that depend on the place where they are set
-const RELATIVE: &str = r#"font-size="2em" line-height="1.5em" color="red" font-family="Courier" font-weight="bolder" font-style="italic" text-align="end""#;
+const RELATIVE: &str = r#"font-size="2em - 4pt" line-height="1.5em" color="red" font-family="Courier" font-weight="bolder" font-style="italic" text-align="end""#;
 
 /// A document with two lines of text, one of them in an inline, below `place`,
 /// which has the attributes `set`
@@ -110,9 +110,8 @@ fn properties_of_every_ancestor_reach_the_text() {
     for place in PLACES {
         for set in [SET, RELATIVE] {
             // `bolder` than normal is bold, and the initial font size is 12pt.
-            let document = document(place, set).replace(r#""2em""#, r#""20pt""#);
             let fo_tree = FoTreeBuilder::new()
-                .parse_str(&document)
+                .parse_str(&document(place, set))
                 .expect("test: a document");
             assert!(fo_tree.diagnostics.is_empty(), "{:?}", fo_tree.diagnostics);
             let tree = LayoutEngine::new().layout(&fo_tree).expect("test: layout");

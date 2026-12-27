@@ -29,6 +29,9 @@ pub enum PercentBase {
     IntrinsicWidth,
     /// The intrinsic height of a graphic
     IntrinsicHeight,
+    /// The height that `line-height="normal"` gives, a choice of the formatter.
+    /// Other line heights are known before layout.
+    LineHeight,
     /// The matching dimension of the page
     PageViewport,
 }
