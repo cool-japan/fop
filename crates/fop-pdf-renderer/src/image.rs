@@ -5,6 +5,7 @@ use crate::error::{PdfRenderError, Result};
 use crate::filters::ImageCodec;
 use crate::limits::Limits;
 use crate::parser::{Objects, PdfDictionary, PdfDocument, PdfObject};
+use oxiarc_jpeg::{DecodeLimits, DecodeOptions, JpegError, PixelFormat};
 
 /// A decoded image ready for rasterization
 #[derive(Debug, Clone)]
@@ -117,40 +118,60 @@ fn max_decoder_bytes(limits: &Limits) -> usize {
 }
 
 fn decode_jpeg(data: &[u8], limits: &Limits) -> Result<DecodedImage> {
-    let error = |e: jpeg_decoder::Error| PdfRenderError::Image(format!("JPEG: {e}"));
-    let mut decoder = jpeg_decoder::Decoder::new(data);
-    decoder.set_max_decoding_buffer_size(max_decoder_bytes(limits));
-    decoder.read_info().map_err(error)?;
-    let info = decoder
-        .info()
-        .ok_or_else(|| PdfRenderError::Image("JPEG: no image information".to_string()))?;
+    /// Room for the padding to whole blocks: up to 31 more columns and rows of
+    /// at most 65 535 pixels, eight bytes each
+    const BLOCK_PADDING: u64 = 64 << 20;
+    let error = |e: JpegError| PdfRenderError::Image(format!("JPEG: {e}"));
+    let samples_limit = limits.max_image_pixels.saturating_mul(8);
+    let options = DecodeOptions {
+        limits: DecodeLimits {
+            // Checked below, for the error of this crate
+            max_pixels: u64::MAX,
+            max_output_bytes: samples_limit,
+            max_coefficient_bytes: samples_limit.saturating_add(BLOCK_PADDING),
+            ..DecodeLimits::default()
+        },
+        ..DecodeOptions::default()
+    };
+    let mut decoder = oxiarc_jpeg::Decoder::with_options(data, options);
+    let info = decoder.read_info().map_err(error)?;
     let (width, height) = (u32::from(info.width), u32::from(info.height));
     check_size(width, height, limits)?;
+    let format = info.pixel_format();
+    if format.is_wide() {
+        return Err(PdfRenderError::Unsupported(format!(
+            "JPEG with {} bits per sample",
+            info.precision
+        )));
+    }
+    if !matches!(
+        format,
+        PixelFormat::L8 | PixelFormat::Rgb8 | PixelFormat::Cmyk8
+    ) {
+        return Err(PdfRenderError::Unsupported(format!(
+            "JPEG with {} components",
+            info.num_components
+        )));
+    }
     let samples = decoder.decode().map_err(error)?;
 
-    let pixels = match info.pixel_format {
-        jpeg_decoder::PixelFormat::RGB24 => samples
+    let pixels = match format {
+        PixelFormat::Rgb8 => samples
             .chunks_exact(3)
             .flat_map(|c| [c[0], c[1], c[2], 255])
             .collect(),
-        jpeg_decoder::PixelFormat::L8 => samples.iter().flat_map(|&g| [g, g, g, 255]).collect(),
-        jpeg_decoder::PixelFormat::CMYK32 => {
-            // Simple CMYK → RGB
-            samples
-                .chunks_exact(4)
-                .flat_map(|c| {
-                    let r = (c[0] as f32 * c[3] as f32 / 255.0) as u8;
-                    let g = (c[1] as f32 * c[3] as f32 / 255.0) as u8;
-                    let b = (c[2] as f32 * c[3] as f32 / 255.0) as u8;
-                    [r, g, b, 255u8]
-                })
-                .collect()
-        }
-        jpeg_decoder::PixelFormat::L16 => {
-            return Err(PdfRenderError::Unsupported(
-                "JPEG with 16 bits per sample".to_string(),
-            ))
-        }
+        PixelFormat::Cmyk8 => samples
+            .chunks_exact(4)
+            .flat_map(|c| {
+                // The decoder inverts files with an Adobe marker. PDF does not:
+                // it has /Decode for that. `light` is 255 minus the ink.
+                let light = |sample: u8| f32::from(if info.has_adobe { sample } else { !sample });
+                let k = light(c[3]);
+                let [r, g, b] = [c[0], c[1], c[2]].map(|ink| (light(ink) * k / 255.0) as u8);
+                [r, g, b, 255]
+            })
+            .collect(),
+        _ => samples.iter().flat_map(|&g| [g, g, g, 255]).collect(),
     };
     Ok(DecodedImage {
         width,
@@ -160,28 +181,30 @@ fn decode_jpeg(data: &[u8], limits: &Limits) -> Result<DecodedImage> {
 }
 
 fn decode_png(data: &[u8], limits: &Limits) -> Result<DecodedImage> {
-    let cursor = std::io::Cursor::new(data);
-    let mut decoder = png::Decoder::new_with_limits(
-        cursor,
-        png::Limits {
-            bytes: max_decoder_bytes(limits),
-        },
+    let mut decoder = oxiarc_png::Decoder::new(data);
+    decoder.set_decode_limits(
+        // Width and height are checked below, for the error of this crate.
+        oxiarc_png::DecodeLimits::default()
+            .with_max_width(u32::MAX)
+            .with_max_height(u32::MAX)
+            .with_max_pixels(u64::MAX)
+            .with_max_alloc_bytes(max_decoder_bytes(limits)),
     );
     // Expand palette-indexed images to RGB/RGBA and strip 16-bit channels to
     // 8-bit so the match arms below always deal with 8-bit-per-channel data.
     // For an Indexed image without a tRNS chunk this yields ColorType::Rgb;
     // with a tRNS chunk it yields ColorType::Rgba.
-    decoder.set_transformations(png::Transformations::normalize_to_color8());
+    decoder.set_transformations(oxiarc_png::Transformations::normalize_to_color8());
 
     let mut reader = decoder
         .read_info()
-        .map_err(|e: png::DecodingError| PdfRenderError::Image(e.to_string()))?;
+        .map_err(|e: oxiarc_png::DecodingError| PdfRenderError::Image(e.to_string()))?;
 
     check_size(reader.info().width, reader.info().height, limits)?;
 
     // Capture palette and transparency before next_frame.  These are only
-    // consulted by the Indexed fallback arm below (reached only when the png
-    // crate did not fire the EXPAND transformation for some reason).
+    // consulted by the Indexed fallback arm below (reached only when the decoder
+    // did not fire the EXPAND transformation for some reason).
     let palette_data: Vec<u8> = reader
         .info()
         .palette
@@ -201,23 +224,23 @@ fn decode_png(data: &[u8], limits: &Limits) -> Result<DecodedImage> {
     let mut buf = vec![0u8; buf_size];
     let info = reader
         .next_frame(&mut buf)
-        .map_err(|e: png::DecodingError| PdfRenderError::Image(e.to_string()))?;
+        .map_err(|e: oxiarc_png::DecodingError| PdfRenderError::Image(e.to_string()))?;
     let frame = &buf[..info.buffer_size()];
     let w = info.width;
     let h = info.height;
 
     let rgba = match info.color_type {
-        png::ColorType::Rgb => frame
+        oxiarc_png::ColorType::Rgb => frame
             .chunks_exact(3)
             .flat_map(|c| [c[0], c[1], c[2], 255])
             .collect(),
-        png::ColorType::Rgba => frame.to_vec(),
-        png::ColorType::Grayscale => frame.iter().flat_map(|&g| [g, g, g, 255u8]).collect(),
-        png::ColorType::GrayscaleAlpha => frame
+        oxiarc_png::ColorType::Rgba => frame.to_vec(),
+        oxiarc_png::ColorType::Grayscale => frame.iter().flat_map(|&g| [g, g, g, 255u8]).collect(),
+        oxiarc_png::ColorType::GrayscaleAlpha => frame
             .chunks_exact(2)
             .flat_map(|c| [c[0], c[0], c[0], c[1]])
             .collect(),
-        png::ColorType::Indexed => {
+        oxiarc_png::ColorType::Indexed => {
             // Fallback: EXPAND did not fire.  Each byte in `frame` is a palette
             // index; expand to RGBA by looking up the PLTE (and tRNS) data saved
             // above before next_frame was called.
@@ -645,13 +668,13 @@ mod tests {
     #[test]
     fn test_decode_png_indexed_expands_palette() {
         // ------------------------------------------------------------------
-        // Encode a tiny indexed PNG with the `png` crate encoder.
+        // Encode a tiny indexed PNG with the encoder of `oxiarc-png`.
         // ------------------------------------------------------------------
         let mut png_bytes: Vec<u8> = Vec::new();
         {
-            let mut encoder = png::Encoder::new(&mut png_bytes, 2, 2);
-            encoder.set_color(png::ColorType::Indexed);
-            encoder.set_depth(png::BitDepth::Eight);
+            let mut encoder = oxiarc_png::Encoder::new(&mut png_bytes, 2, 2);
+            encoder.set_color(oxiarc_png::ColorType::Indexed);
+            encoder.set_depth(oxiarc_png::BitDepth::Eight);
             // PLTE: entry 0 = red, entry 1 = blue (3 bytes each)
             encoder.set_palette(vec![255u8, 0, 0, 0, 0, 255]);
             let mut writer = encoder
@@ -755,5 +778,194 @@ mod tests {
             &[0u8, 0, 0, 255],
             "out-of-range index must produce opaque black, not a panic"
         );
+    }
+
+    // -----------------------------------------------------------------------
+    // PNG files made by hand
+    // -----------------------------------------------------------------------
+
+    /// CRC of a PNG chunk (PNG specification, Annex D)
+    fn crc(data: &[u8]) -> u32 {
+        !data.iter().fold(u32::MAX, |crc, &byte| {
+            (0..8).fold(crc ^ u32::from(byte), |crc, _| {
+                (crc >> 1) ^ (0xEDB8_8320 * (crc & 1))
+            })
+        })
+    }
+
+    /// A PNG file. `rows` holds the filter type and the samples of each row,
+    /// `chunks` what comes before the image data.
+    fn png_file(
+        size: (u32, u32),
+        depth: u8,
+        color_type: u8,
+        chunks: &[(&[u8; 4], &[u8])],
+        rows: &[u8],
+    ) -> Vec<u8> {
+        let header = [
+            &size.0.to_be_bytes()[..],
+            &size.1.to_be_bytes(),
+            &[depth, color_type, 0, 0, 0],
+        ]
+        .concat();
+        let data = oxiarc_deflate::zlib_compress(rows, 6).expect("test: compress");
+        let mut out = b"\x89PNG\r\n\x1A\n".to_vec();
+        for (kind, data) in [(b"IHDR", &header[..])]
+            .into_iter()
+            .chain(chunks.iter().copied())
+            .chain([(b"IDAT", &data[..]), (b"IEND", &[])])
+        {
+            out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            let chunk = [&kind[..], data].concat();
+            out.extend_from_slice(&chunk);
+            out.extend_from_slice(&crc(&chunk).to_be_bytes());
+        }
+        out
+    }
+
+    fn png_pixels(file: &[u8]) -> Vec<u8> {
+        decode_png(file, &Limits::default())
+            .expect("test: PNG")
+            .pixels
+    }
+
+    #[test]
+    fn test_png_sample_formats() {
+        // Four bits per pixel, a palette of two colours, one of them with alpha
+        let palette: [(&[u8; 4], &[u8]); 2] =
+            [(b"PLTE", &[255, 0, 0, 0, 0, 255]), (b"tRNS", &[128])];
+        let file = png_file((3, 1), 4, 3, &palette, &[0, 0x01, 0x00]);
+        assert_eq!(
+            png_pixels(&file),
+            [255, 0, 0, 128, 0, 0, 255, 255, 255, 0, 0, 128]
+        );
+        // 16-bit gray with alpha: the high-order bytes count.
+        let file = png_file((1, 1), 16, 4, &[], &[0, 0x12, 0x34, 0x56, 0x78]);
+        assert_eq!(png_pixels(&file), [0x12, 0x12, 0x12, 0x56]);
+        // One bit per pixel
+        let file = png_file((3, 1), 1, 0, &[], &[0, 0b1010_0000]);
+        assert_eq!(png_pixels(&file)[..8], [255, 255, 255, 255, 0, 0, 0, 255]);
+        // The second row is stored as the difference to the first (filter Up).
+        let file = png_file((1, 2), 8, 2, &[], &[0, 10, 20, 30, 2, 1, 2, 3]);
+        assert_eq!(png_pixels(&file), [10, 20, 30, 255, 11, 22, 33, 255]);
+    }
+
+    /// The size in the file counts, not only the one in the dictionary.
+    #[test]
+    fn test_png_and_jpeg_sizes_are_limited() {
+        let limits = Limits {
+            max_image_pixels: 5,
+            ..Limits::default()
+        };
+        let png = png_file((3, 2), 8, 0, &[], &[0; 8]);
+        let jpeg = jpeg(&[0; 6], (3, 2), InputColor::Luma, &EncodeOptions::default());
+        for result in [decode_png(&png, &limits), decode_jpeg(&jpeg, &limits)] {
+            let error = result.expect_err("test: over the limit").to_string();
+            assert_eq!(
+                error,
+                "Limit exceeded: image of 3 x 2 pixels (limit: 5 pixels)"
+            );
+        }
+        // A file that only claims to be huge
+        let png = png_file((60_000, 60_000), 8, 0, &[], &[]);
+        assert!(matches!(
+            decode_png(&png, &Limits::default()),
+            Err(PdfRenderError::LimitExceeded(_))
+        ));
+        assert!(decode_png(&png[..40], &Limits::default()).is_err());
+    }
+
+    // -----------------------------------------------------------------------
+    // JPEG
+    // -----------------------------------------------------------------------
+
+    use oxiarc_jpeg::{ColorSpace, EncodeOptions, InputColor, MarkerPolicy};
+
+    fn jpeg(
+        samples: &[u8],
+        size: (u16, u16),
+        color: InputColor,
+        options: &EncodeOptions,
+    ) -> Vec<u8> {
+        let (width, height) = size;
+        oxiarc_jpeg::encode_to_vec_with_options(samples, width, height, color, options)
+            .expect("test: encode JPEG")
+    }
+
+    /// Without quantisation, a block of one colour is stored exactly.
+    fn exact() -> EncodeOptions {
+        EncodeOptions {
+            quality: 100,
+            ..EncodeOptions::default()
+        }
+    }
+
+    fn jpeg_pixels(file: &[u8]) -> Vec<u8> {
+        let image = decode_jpeg(file, &Limits::default()).expect("test: JPEG");
+        assert_eq!((image.width, image.height), (9, 3));
+        assert!(image
+            .pixels
+            .chunks_exact(4)
+            .all(|p| p == &image.pixels[..4]));
+        image.pixels[..4].to_vec()
+    }
+
+    #[test]
+    fn test_jpeg_gray_and_rgb() {
+        let file = jpeg(&[200; 27], (9, 3), InputColor::Luma, &exact());
+        assert_eq!(jpeg_pixels(&file), [200, 200, 200, 255]);
+        // White, black and gray have the same luminance and no chrominance.
+        for level in [0, 77, 255] {
+            let file = jpeg(&[level; 81], (9, 3), InputColor::Rgb, &exact());
+            assert_eq!(jpeg_pixels(&file), [level, level, level, 255]);
+        }
+    }
+
+    /// ISO 32000-1, 7.4.8: DCTDecode gives the stored samples, where 0 is no
+    /// ink. An Adobe marker does not change that; /Decode does.
+    #[test]
+    fn test_jpeg_cmyk() {
+        // C 51, M 102, Y 0, K 0 of 255: R = 204, G = 153, B = 255
+        let stored = |marker| {
+            let options = EncodeOptions {
+                write_adobe: marker,
+                ..exact()
+            };
+            jpeg(
+                &[51, 102, 0, 0].repeat(27),
+                (9, 3),
+                InputColor::Cmyk,
+                &options,
+            )
+        };
+        let plain = stored(MarkerPolicy::Never);
+        assert_eq!(jpeg_pixels(&plain), [204, 153, 255, 255]);
+
+        // The same scan with the marker in front (Adobe Technical Note 5116)
+        let marker = b"\xFF\xEE\x00\x0EAdobe\x00\x64\x00\x00\x00\x00\x00";
+        let marked = [&plain[..2], marker, &plain[2..]].concat();
+        assert_eq!(jpeg_pixels(&marked), [204, 153, 255, 255]);
+    }
+
+    #[test]
+    fn test_jpeg_errors() {
+        let two_components = EncodeOptions {
+            jpeg_color_space: Some(ColorSpace::Unknown(2)),
+            ..exact()
+        };
+        let file = jpeg(&[9; 54], (9, 3), InputColor::LumaAlpha, &two_components);
+        let error = |file: &[u8]| {
+            decode_jpeg(file, &Limits::default())
+                .expect_err("test: not decodable")
+                .to_string()
+        };
+        assert_eq!(
+            error(&file),
+            "Unsupported PDF feature: JPEG with 2 components"
+        );
+        let samples: Vec<u8> = (0..=255).cycle().take(64 * 64).collect();
+        let file = jpeg(&samples, (64, 64), InputColor::Luma, &exact());
+        assert!(error(&file[..file.len() / 2]).starts_with("Image error: JPEG: "));
+        assert!(error(b"\xFF\xD8").starts_with("Image error: JPEG: "));
     }
 }

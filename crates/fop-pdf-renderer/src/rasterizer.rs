@@ -33,9 +33,9 @@ impl RasterPage {
     pub fn to_png(&self) -> Result<Vec<u8>> {
         let mut out = Vec::new();
         {
-            let mut encoder = png::Encoder::new(&mut out, self.width, self.height);
-            encoder.set_color(png::ColorType::Rgba);
-            encoder.set_depth(png::BitDepth::Eight);
+            let mut encoder = oxiarc_png::Encoder::new(&mut out, self.width, self.height);
+            encoder.set_color(oxiarc_png::ColorType::Rgba);
+            encoder.set_depth(oxiarc_png::BitDepth::Eight);
             let mut writer = encoder
                 .write_header()
                 .map_err(|e| PdfRenderError::Image(e.to_string()))?;
@@ -850,6 +850,26 @@ mod tests {
         };
         assert_eq!(page.width, 100);
         assert_eq!(page.height, 200);
+    }
+
+    #[test]
+    fn test_png_has_the_pixels_of_the_page() {
+        let pixels: Vec<u8> = (0..3 * 2 * 4).map(|i| i * 10).collect();
+        let page = RasterPage {
+            width: 3,
+            height: 2,
+            pixels: pixels.clone(),
+            diagnostics: Vec::new(),
+        };
+        let png = page.to_png().expect("test: encode");
+        let mut reader = oxiarc_png::Decoder::new(&png[..])
+            .read_info()
+            .expect("test: read PNG");
+        let mut decoded = vec![0; pixels.len()];
+        let info = reader.next_frame(&mut decoded).expect("test: decode");
+        assert_eq!((info.width, info.height), (3, 2));
+        assert_eq!(info.color_type, oxiarc_png::ColorType::Rgba);
+        assert_eq!(decoded, pixels);
     }
 
     #[test]

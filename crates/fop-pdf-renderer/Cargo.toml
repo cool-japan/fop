@@ -18,9 +18,9 @@ thiserror = { workspace = true }
 log = { workspace = true }
 fop-types = { workspace = true }
 oxiarc-deflate = { workspace = true }
+oxiarc-jpeg = { workspace = true }
+oxiarc-png = { workspace = true }
 ttf-parser = { workspace = true }
-png = { workspace = true }
-jpeg-decoder = { workspace = true }
 tiny-skia = { workspace = true }
 
 [[bin]]

@@ -298,8 +298,7 @@ The integration tests build small PDF files and check glyph positions, pixels an
 
 ## Dependencies
 
-All dependencies are Rust crates without C code. `png` brings `flate2` and
-`miniz_oxide`, which are to be replaced by `oxiarc-png`.
+All dependencies are Rust crates without C code.
 
 ## License
 
