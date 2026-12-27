@@ -31,14 +31,14 @@ an option states it. Files with other extensions are written as PDF.
 | `OUTPUT` (last argument) | from the extension |
 | `--pdf FILE` | PDF |
 | `--ps FILE` | PostScript |
-| `--svg FILE` | SVG |
+| `--svg FILE` | SVG, one file per page |
 | `--png FILE`, `--jpeg FILE` | images, one per page |
 | `--txt FILE` | plain text |
 | `--out MIME FILE` | `application/pdf`, `application/postscript`, `image/svg+xml`, `image/png`, `image/jpeg` or `text/plain` (`--at` is an older name of this option) |
 
 `--dpi N` (default 96) and `--jpeg-quality N` (1 to 100, default 85) apply to
 images. The first page gets the requested name; further pages of `output.png`
-are `output-page2.png`, `output-page3.png` and so on.
+are `output-page2.png`, `output-page3.png` and so on. The same holds for SVG.
 
 ```bash
 fop input.fo output.svg
@@ -48,7 +48,8 @@ fop input.fo --out text/plain output.dat
 ```
 
 `-` writes to stdout, in every format. stdout then contains nothing but the
-document. Images can be written to stdout only if the document has one page.
+document. Images can be written to stdout only if the document has one page; SVG
+for stdout has the pages below each other in one document.
 
 ```bash
 fop -q input.fo - > output.pdf
@@ -62,7 +63,8 @@ fop input.fo --svg - > output.svg
 | `--title`, `--author`, `--subject`, `--keywords` | metadata; a value in the XMP metadata of the document (`fo:declarations`) takes precedence, with a warning |
 | `--pdf-version V` | version: 1.4 (default), 1.5, 1.6 or 1.7. Encryption with AES raises a lower version |
 | `--no-compress` | leaves page contents and fonts uncompressed, for example to look at them; `--compress` is the default |
-| `--pdfa` | writes PDF/A-1b. If the document cannot conform, the conversion fails and lists all reasons. For now, text in the standard fonts is such a reason, because they are not embedded |
+| `--font-dir DIR` | embeds the TrueType and OpenType fonts of this directory and those below it, see [Fonts](#fonts) |
+| `--pdfa` | writes PDF/A-1b. If the document cannot conform, the conversion fails and lists all reasons. All text has to be in embedded TrueType fonts (`--font-dir`), because the standard fonts are not embedded |
 | `-j N`, `--jobs N` | threads for rendering pages; 0 means one per processor. For now, every number except 1 (the default) starts one thread per page |
 | `--validate` | check the PDF: objects, streams, page tree, page contents, fonts, links and bookmarks; `--strict` turns its warnings (such as a link to a missing target) into failures. This is not a check of PDF/A |
 | `--render-verify` | read the PDF back and rasterize it |
@@ -78,6 +80,25 @@ A PDF contains the time of the conversion. The environment variable
 `SOURCE_DATE_EPOCH` (seconds since 1970) sets it, so that the same document gives
 the same file, byte for byte. AES encryption uses random numbers, so files encrypted
 with it always differ.
+
+### Fonts
+
+Without `--font-dir`, a PDF uses the 14 standard fonts (Helvetica, Times, Courier,
+Symbol and ZapfDingbats), which are not embedded. With it, a family in
+`font-family` that is the name of a font in the directory selects that font, and
+characters that no selected font has are taken from any font of the directory that
+has them. Only the glyphs in use are embedded, and fonts whose licence forbids
+embedding are refused with a warning. A character that no font has is printed as a
+box, also with a warning.
+
+```bash
+fop input.fo output.pdf --font-dir fonts
+```
+
+Lines are still broken with the widths of the standard fonts. Text in an embedded
+font of other widths can therefore run over the margin or end too early; full-width
+Japanese, Chinese and Korean characters have the right width. The option has no
+effect on the other formats.
 
 ### Encryption
 
@@ -191,7 +212,7 @@ fop -version
 These options end the program with exit code 2: `-c`/`--config`, `--noconfig`,
 `-r`/`--relaxed`, `-a`/`--accessibility`, `--pdfua`, `--catalog`, `--cache`,
 `--flush`, `--conserve`, `--max-memory`, `--fail-fast` (a run always stops at the
-first error), `--font-dir`, `--images-dir` (image paths are relative to the
+first error), `--images-dir` (image paths are relative to the
 working directory), `--pcl` and `--pdf-version 2.0`.
 
 An option that has no effect on the chosen format, such as `--dpi` for PDF,

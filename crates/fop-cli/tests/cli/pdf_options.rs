@@ -250,3 +250,55 @@ fn restrictions() {
         assert!(contains(&dir.read("out.pdf"), &expected), "{option}");
     }
 }
+
+/// The fonts of the directory are embedded, whatever renders the pages. Characters
+/// that the standard fonts lack are taken from them, and PDF/A becomes possible
+/// (ISO 19005-1, 6.3.4).
+#[test]
+fn fonts_of_a_directory_are_embedded() {
+    let Some(font) = ["truetype/dejavu", "TTF", "dejavu", "dejavu-sans-fonts"]
+        .iter()
+        .map(|dir| format!("/usr/share/fonts/{dir}/DejaVuSans.ttf"))
+        .find_map(|path| std::fs::read(path).ok())
+    else {
+        eprintln!("skipped: DejaVu Sans is not installed");
+        return;
+    };
+    let dir = Dir::new();
+    std::fs::create_dir_all(dir.path("fonts/deeper")).expect("test: directory");
+    dir.write("fonts/deeper/some.ttf", font);
+    dir.write("fonts/notes.txt", "not a font");
+    let text = "Grüße Привет";
+    let named = r#"<fo:block font-family="DejaVuSans">"#;
+    let input = ONE_PAGE
+        .replace("Hello from page one", text)
+        .replace("<fo:block>", named);
+    dir.write("named.fo", &input);
+    dir.write("unnamed.fo", input.replace(named, "<fo:block>"));
+
+    for (input, options, subset_only) in [
+        ("named.fo", &["--pdfa"][..], true),
+        ("named.fo", &["-j2"], true),
+        ("unnamed.fo", &["-u", "secret"], false),
+        ("unnamed.fo", &[], false),
+    ] {
+        let mut args = vec![input, "out.pdf", "--font-dir", "fonts", "--no-compress"];
+        args.extend(options);
+        let run = dir.fop(&args).expect_code(0);
+        assert!(!run.stderr.contains("no available font"), "{}", run.stderr);
+        let pdf = dir.read("out.pdf");
+        assert!(contains(&pdf, "+DejaVuSans\n"), "{options:?}");
+        assert_eq!(!contains(&pdf, "/BaseFont /Times-Roman"), subset_only);
+        if !options.contains(&"-u") {
+            assert_eq!(pdf_text(&pdf), [text], "{options:?}");
+        }
+    }
+
+    dir.fop(&["named.fo", "out.pdf", "--font-dir", "nowhere"])
+        .expect_code(4)
+        .expect_stderr("nowhere");
+    std::fs::create_dir(dir.path("empty")).expect("test: directory");
+    dir.fop(&["input.fo", "out.pdf", "--font-dir", "empty"])
+        .expect_code(0)
+        .expect_stderr("There are no TrueType or OpenType fonts in empty");
+}

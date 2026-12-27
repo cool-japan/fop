@@ -168,7 +168,6 @@ fn options_that_do_nothing_are_refused() {
         &["--max-memory", "100"],
         &["--fail-fast"],
         &["--images-dir", "x"],
-        &["--font-dir", "x"],
         &["--accessibility"],
         &["--pdfua"],
         &["--pcl", "x"],

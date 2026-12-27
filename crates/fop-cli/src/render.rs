@@ -4,10 +4,11 @@ use fop_core::FoArena;
 use fop_layout::{AreaTree, AreaType};
 use fop_render::pdf::compliance::extract_dc_fields;
 use fop_render::{
-    ParallelRenderer, PdfDocument, PdfRenderer, PsRenderer, RasterFormat, RasterRenderer,
-    SvgRenderer, TextRenderer,
+    FontConfig, ParallelRenderer, PdfDocument, PdfRenderer, PsRenderer, RasterFormat,
+    RasterRenderer, SvgRenderer, TextRenderer,
 };
 use log::{info, warn};
+use std::path::Path;
 
 use crate::error::{CliError, CliResult, ErrorContext, ErrorKind};
 use crate::job::{Job, Metadata, OutputFormat, PdfOptions};
@@ -67,10 +68,16 @@ pub fn page_count(area_tree: &AreaTree) -> usize {
 }
 
 fn pdf(options: &PdfOptions, fo_tree: &FoArena, area_tree: &AreaTree) -> CliResult<Vec<u8>> {
+    let fonts = options
+        .font_dir
+        .as_deref()
+        .map_or_else(FontConfig::new, fonts);
     let mut document = if options.jobs == 1 {
-        PdfRenderer::new().render_with_fo(area_tree, fo_tree)
+        PdfRenderer::new()
+            .with_font_config(fonts)
+            .render_with_fo(area_tree, fo_tree)
     } else {
-        render_in_parallel(options.jobs, fo_tree, area_tree)
+        render_in_parallel(options.jobs, fonts, fo_tree, area_tree)
     }
     .or_error(ErrorKind::Conversion, || "Failed to render PDF".to_string())?;
 
@@ -102,15 +109,28 @@ fn pdf(options: &PdfOptions, fo_tree: &FoArena, area_tree: &AreaTree) -> CliResu
     Ok(pdf)
 }
 
+fn fonts(directory: &Path) -> FontConfig {
+    let mut fonts = FontConfig::new();
+    fonts.add_directory(directory);
+    if fonts.is_empty() {
+        warn!(
+            "There are no TrueType or OpenType fonts in {}",
+            directory.display()
+        );
+    }
+    fonts
+}
+
 /// The parallel renderer knows only the area tree. Bookmarks, language and XMP
 /// metadata come from the FO tree, so they are taken from the normal renderer,
 /// which is given no pages to render.
 fn render_in_parallel(
     jobs: usize,
+    fonts: FontConfig,
     fo_tree: &FoArena,
     area_tree: &AreaTree,
 ) -> fop_render::Result<PdfDocument> {
-    let renderer = ParallelRenderer::new(jobs);
+    let renderer = ParallelRenderer::new(jobs).with_font_config(fonts);
     info!("Rendering with {} threads", renderer.effective_threads());
     let mut document = renderer.render(area_tree)?;
     let from_fo = PdfRenderer::new().render_with_fo(&AreaTree::new(), fo_tree)?;

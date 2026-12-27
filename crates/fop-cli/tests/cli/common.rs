@@ -20,7 +20,7 @@ pub const ONE_PAGE: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
   </fo:page-sequence>
 </fo:root>"#;
 
-/// `ONE_PAGE` with a red area instead of text. Text would be in Helvetica, which is not
+/// `ONE_PAGE` with a red area instead of text. Text would be in Times, which is not
 /// embedded, and PDF/A does not allow that (ISO 19005-1, 6.3.4).
 pub fn drawing() -> String {
     ONE_PAGE.replace(

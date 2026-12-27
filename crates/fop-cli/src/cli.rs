@@ -34,7 +34,7 @@ EXAMPLES:
 NOT SUPPORTED YET (rejected with an error):
     -c/--config, --noconfig, -r/--relaxed, -a/--accessibility, --pdfua,
     --catalog, --cache, --flush, --conserve, --max-memory, --fail-fast,
-    --font-dir, --images-dir, --pcl, --pdf-version 2.0
+    --images-dir, --pcl, --pdf-version 2.0
 
 EXIT CODES:
     0   success
@@ -143,6 +143,10 @@ pub struct Cli {
     /// Keywords of the PDF, unless the document has its own XMP metadata
     #[arg(long, value_name = "KEYWORDS")]
     pub keywords: Option<String>,
+
+    /// Directory with TrueType and OpenType fonts to embed in the PDF, searched recursively
+    #[arg(long, value_name = "DIR")]
+    pub font_dir: Option<PathBuf>,
 
     /// PDF version (1.4, 1.5, 1.6, 1.7) [default: 1.4, or what the encryption needs]
     #[arg(long, value_name = "VERSION")]
@@ -299,9 +303,6 @@ pub struct Cli {
 
     #[arg(long, value_name = "DIR", hide = true)]
     pub images_dir: Option<PathBuf>,
-
-    #[arg(long, value_name = "DIR", hide = true)]
-    pub font_dir: Option<PathBuf>,
 }
 
 #[cfg(test)]

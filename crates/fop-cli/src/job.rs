@@ -173,6 +173,8 @@ pub struct PdfOptions {
     pub compliance: Option<PdfCompliance>,
     pub encryption: Option<Encryption>,
     pub compress: bool,
+    /// Directory with fonts to embed
+    pub font_dir: Option<PathBuf>,
     /// Number of threads; 0 means one per processor.
     pub jobs: usize,
     /// Check the result; the value is the `--strict` flag.
@@ -311,11 +313,6 @@ impl Job {
                 "image paths are relative to the working directory",
             ),
             (
-                font_dir.is_some(),
-                "--font-dir",
-                "text in embedded fonts would be unreadable",
-            ),
-            (
                 accessibility,
                 "--accessibility (-a)",
                 "tagged PDF cannot be written",
@@ -444,6 +441,12 @@ impl Job {
                  the built-in PDF reader cannot decrypt them",
             ));
         }
+        if let Some(dir) = font_dir.as_deref().filter(|dir| !dir.is_dir()) {
+            return Err(CliError::io(format!(
+                "Font directory does not exist: {}",
+                dir.display()
+            )));
+        }
         let metadata = Metadata {
             title,
             author,
@@ -471,6 +474,7 @@ impl Job {
             (metadata.subject.is_some() && !is_pdf, "--subject"),
             (metadata.keywords.is_some() && !is_pdf, "--keywords"),
             (no_compress && !is_pdf, "--no-compress"),
+            (font_dir.is_some() && !is_pdf, "--font-dir"),
             (version.is_some() && !is_pdf, "--pdf-version"),
             (pdfa && !is_pdf, "--pdfa"),
             (jobs.is_some() && !is_pdf, "--jobs"),
@@ -502,6 +506,7 @@ impl Job {
                 compliance: pdfa.then_some(PdfCompliance::PdfA1b),
                 encryption,
                 compress: !no_compress,
+                font_dir,
                 jobs: jobs.unwrap_or(1),
                 validate: validate.then_some(strict),
                 render_verify,
