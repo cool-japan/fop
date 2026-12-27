@@ -277,8 +277,7 @@ impl<'a> SyntaxReader<'a> {
                 rest = tail;
             }
         }
-        // Names are bytes; one that is not UTF-8 keeps a character for each byte, so
-        // that different names stay different.
+        // Names are bytes; one that is not UTF-8 is read as ISO 8859-1.
         Ok(String::from_utf8(bytes)
             .unwrap_or_else(|e| e.into_bytes().into_iter().map(char::from).collect()))
     }
@@ -482,9 +481,25 @@ pub(crate) struct ContentUse {
     pub cmyk: bool,
     /// How deeply `q` is nested
     pub depth: usize,
+    /// Length of the longest string in bytes
+    pub longest_string: usize,
+    /// The largest number without its sign
+    pub largest_number: f64,
 }
 
 impl ContentUse {
+    fn measure(&mut self, value: &PdfValue) {
+        match value {
+            PdfValue::Bytes(bytes) => self.longest_string = self.longest_string.max(bytes.len()),
+            PdfValue::Array(items) => items.iter().for_each(|item| self.measure(item)),
+            _ => {
+                if let Some(number) = value.as_number() {
+                    self.largest_number = self.largest_number.max(number.abs());
+                }
+            }
+        }
+    }
+
     /// Read a content stream, or `None` when its syntax is wrong
     pub fn of(content: &[u8]) -> Option<Self> {
         let mut used = Self::default();
@@ -496,7 +511,7 @@ impl ContentUse {
                     used.cmyk |= name == "DeviceCMYK";
                     used.names.insert(name);
                 }
-                ContentItem::Operand(_) => {}
+                ContentItem::Operand(value) => used.measure(&value),
                 ContentItem::Operator(operator) => match operator.as_str() {
                     "q" => {
                         depth += 1;

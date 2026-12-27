@@ -272,7 +272,13 @@ impl Metadata {
                          (ISO 32000-1, 7.9.4)"
                 ))
             }),
-            None => Ok(packet.as_deref().and_then(PdfDate::parse_xmp)),
+            None => Ok(packet.as_deref().and_then(|text| {
+                let date = PdfDate::parse_xmp(text);
+                if date.is_none() {
+                    log::warn!("PDF: the {entry} \"{text}\" of the XMP packet is not a date");
+                }
+                date
+            })),
         };
         let created = match date(&info.creation_date, &packet.created, "creation date")? {
             Some(created) => Some(created),

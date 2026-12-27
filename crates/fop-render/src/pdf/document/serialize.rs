@@ -28,6 +28,14 @@ pub(super) struct Prepared {
     pub metadata: Metadata,
 }
 
+impl Prepared {
+    /// Whether a page uses a resource, or may use it because it could not be read
+    fn uses(&self, name: &str) -> bool {
+        let names = |content: &ContentUse| content.names.contains(name);
+        (self.content.iter()).any(|content| content.as_ref().is_none_or(names))
+    }
+}
+
 /// Objects that several pages refer to
 struct SharedObjects {
     /// Resource category, resource name and object
@@ -50,8 +58,8 @@ impl PdfDocument {
     /// # Errors
     ///
     /// When the document cannot be written as it was asked for: PDF/A-1b with content
-    /// that does not conform (all obstacles are listed), PDF/UA-1, a malformed XMP
-    /// packet or date, or no random numbers for encryption.
+    /// that does not conform (all obstacles are listed), PDF/UA-1, an XMP packet that is
+    /// not well-formed, a malformed date, or no random numbers for encryption.
     pub fn to_bytes(&self) -> Result<Vec<u8>> {
         // `set_compliance` refuses it, but the field is public.
         if self.compliance.requires_pdfua() {
@@ -66,7 +74,17 @@ impl PdfDocument {
             .xmp_metadata
             .as_deref()
             .map(Packet::parse)
-            .transpose()?;
+            .transpose()?
+            .filter(|packet| {
+                // `fo:declarations` may have elements of any namespace (XSL-FO 1.1, 6.4.3).
+                if !packet.is_xmp() {
+                    log::warn!(
+                        "PDF: the metadata is left out, because its root element is neither \
+                         x:xmpmeta (adobe:ns:meta/) nor rdf:RDF"
+                    );
+                }
+                packet.is_xmp()
+            });
         let fields = packet.as_ref().map(Packet::fields).unwrap_or_default();
         let prepared = Prepared {
             // The object numbers in the result are not used.
@@ -152,14 +170,20 @@ impl PdfDocument {
 
         let catalog = writer.allocate();
         let page_tree = writer.allocate();
-        let helvetica = writer.allocate();
+        // Helvetica is there even when no page uses it, but not in PDF/A, which has no
+        // place for a font that is not embedded.
+        let has_helvetica = !self.compliance.requires_pdfa() || prepared.uses("F1");
+        let helvetica = has_helvetica.then(|| writer.allocate());
         let outline_objects =
             writer.allocate_many(self.outline.as_ref().map_or(0, count_outline_objects));
         let page_refs = {
             let mut shared = SharedObjects {
-                resources: vec![("Font", "F1".to_string(), helvetica)],
+                resources: Vec::new(),
             };
-            writer.write_dict(helvetica, standard_font(BuiltinFont::Helvetica))?;
+            if let Some(helvetica) = helvetica {
+                writer.write_dict(helvetica, standard_font(BuiltinFont::Helvetica))?;
+                (shared.resources).push(("Font", "F1".to_string(), helvetica));
+            }
             self.write_shared(&mut writer, prepared, &mut shared)?;
             self.write_pages(&mut writer, prepared, page_tree, &shared)?
         };
@@ -221,7 +245,7 @@ impl PdfDocument {
         writer.finish(trailer)
     }
 
-    /// Write fonts, images, gradients and graphics states
+    /// Write the fonts, images, gradients and graphics states that pages use
     fn write_shared(
         &self,
         writer: &mut ObjectWriter,
@@ -229,18 +253,27 @@ impl PdfDocument {
         shared: &mut SharedObjects,
     ) -> Result<()> {
         for &font in &self.standard_fonts {
+            let name = font.resource_name().to_string();
+            if !prepared.uses(&name) {
+                continue;
+            }
             let target = writer.allocate();
             writer.write_dict(target, standard_font(font))?;
-            let name = font.resource_name().to_string();
             shared.resources.push(("Font", name, target));
         }
         for (index, font) in prepared.fonts.iter().enumerate() {
+            if !prepared.uses(&embedded_font_name(index)) {
+                continue;
+            }
             let target = write_embedded_font(writer, font, self.compliance.requires_pdfa())?;
             shared
                 .resources
                 .push(("Font", embedded_font_name(index), target));
         }
         for (index, image) in self.image_xobjects.iter().enumerate() {
+            if !prepared.uses(&format!("Im{index}")) {
+                continue;
+            }
             let target = writer.allocate();
             let dict = PdfDict::of_type("XObject")
                 .with("Subtype", PdfValue::name("Image"))
@@ -255,6 +288,9 @@ impl PdfDocument {
                 .push(("XObject", format!("Im{index}"), target));
         }
         for (index, item) in self.gradients.iter().enumerate() {
+            if !prepared.uses(&format!("Sh{index}")) {
+                continue;
+            }
             let function = writer.allocate();
             writer.write_dict(function, gradient::function(&item.gradient)?)?;
             let target = writer.allocate();
@@ -264,6 +300,9 @@ impl PdfDocument {
                 .push(("Shading", format!("Sh{index}"), target));
         }
         for (index, state) in self.ext_g_states.iter().enumerate() {
+            if !prepared.uses(&format!("GS{index}")) {
+                continue;
+            }
             let target = writer.allocate();
             writer.write_dict(
                 target,
@@ -513,7 +552,7 @@ fn link_annotation(link: &LinkAnnotation, page: ObjectRef) -> PdfDict {
 }
 
 /// A URI in ASCII, as `/URI` requires (12.6.4.7); everything else is percent-encoded
-fn ascii_uri(uri: &str) -> Vec<u8> {
+pub(super) fn ascii_uri(uri: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity(uri.len());
     for byte in uri.trim().bytes() {
         if matches!(byte, 0x21..=0x7E) {

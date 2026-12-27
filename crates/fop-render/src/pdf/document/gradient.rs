@@ -56,24 +56,32 @@ pub(super) fn function(gradient: &Gradient) -> Result<PdfDict> {
         stops.push(ColorStop::new(0.0, first.color));
     }
     for stop in color_stops {
-        // Offsets never go back; one that does counts as the one before it.
+        // Offsets lie between 0 and 1 and never go back; one that does counts as the one
+        // before it.
+        let offset = stop.offset.clamp(0.0, 1.0);
         let offset = stops
             .last()
-            .map_or(stop.offset, |previous| stop.offset.max(previous.offset));
+            .map_or(offset, |previous| offset.max(previous.offset));
         stops.push(ColorStop::new(offset, stop.color));
     }
     if stops.len() == 1 || stops.last().is_some_and(|stop| stop.offset < 1.0) {
         stops.push(ColorStop::new(1.0, last.color));
     }
 
-    let mut functions: Vec<PdfDict> = stops
+    // Two stops at one offset are a sudden change. There is no interval between them, and
+    // bounds have to increase (7.10.4).
+    let intervals: Vec<_> = stops
         .windows(2)
+        .filter(|pair| pair[0].offset < pair[1].offset)
+        .collect();
+    let mut functions: Vec<PdfDict> = intervals
+        .iter()
         .map(|pair| interpolation(pair[0].color, pair[1].color))
         .collect();
     if functions.len() == 1 {
         return Ok(functions.remove(0));
     }
-    let bounds: Vec<f64> = stops[1..stops.len() - 1].iter().map(|s| s.offset).collect();
+    let bounds: Vec<f64> = intervals.iter().skip(1).map(|p| p[0].offset).collect();
     let encode = [0.0, 1.0].repeat(functions.len());
     Ok(PdfDict::new()
         .with("FunctionType", 3)
@@ -141,6 +149,44 @@ mod tests {
             .expect("test: functions");
         let first = functions[0].as_dict().expect("test: dictionary");
         assert_eq!(numbers(first, "C0"), numbers(first, "C1"));
+    }
+
+    /// ISO 32000-1, 7.10.4: `Domain0 < Bounds0 < ... < Bounds(k-2) < Domain1`
+    #[test]
+    fn bounds_lie_within_the_domain() {
+        let red = Color::rgb(255, 0, 0);
+        for stops in [
+            [
+                (-0.5, Color::BLACK),
+                (0.0, red),
+                (0.5, Color::WHITE),
+                (1.0, red),
+            ],
+            [
+                (0.0, red),
+                (0.5, Color::WHITE),
+                (1.0, red),
+                (1.5, Color::BLACK),
+            ],
+        ] {
+            let function = function(&linear(&stops)).expect("test: stops");
+            assert_eq!(numbers(&function, "Bounds"), [0.5]);
+            let parts = function.get("Functions").and_then(PdfValue::as_array);
+            let parts = parts.expect("test: functions");
+            let first = parts[0].as_dict().expect("test: dictionary");
+            let last = parts[1].as_dict().expect("test: dictionary");
+            assert_eq!(numbers(first, "C0"), [1.0, 0.0, 0.0]);
+            assert_eq!(numbers(last, "C1"), [1.0, 0.0, 0.0]);
+        }
+        let edge = linear(&[
+            (0.0, red),
+            (0.5, red),
+            (0.5, Color::WHITE),
+            (1.0, Color::WHITE),
+        ]);
+        let function = function(&edge).expect("test: stops");
+        assert_eq!(numbers(&function, "Bounds"), [0.5]);
+        assert_eq!(numbers(&function, "Encode").len(), 4);
     }
 
     #[test]

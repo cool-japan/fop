@@ -339,6 +339,18 @@ fn malformed_information_is_an_error() {
     assert!(error.to_string().contains("not well-formed"));
 }
 
+/// XSL-FO 1.1, 6.4.3: declarations may hold elements of other namespaces, so one that only
+/// has the name of an XMP packet does not make the document wrong.
+#[test]
+fn metadata_that_is_not_xmp_is_left_out() {
+    let mut document = PdfDocument::new();
+    document.info.title = Some("Title".to_string());
+    document.set_xmp_metadata("<x:xmpmeta xmlns:x=\"urn:other\">FOREIGN</x:xmpmeta>".to_string());
+    let data = bytes(&document);
+    assert!(!contains(&data, b"FOREIGN") && !contains(&data, b"urn:other"));
+    assert!(contains(&data, b"\">Title</rdf:li>"));
+}
+
 #[test]
 fn only_language_tags_become_the_language() {
     for (lang, written) in [("de-CH", true), ("en) /X (", false), ("", false)] {
@@ -388,16 +400,23 @@ fn pages_have_only_the_resources_they_use() {
     assert!(resources[0].starts_with("<<\n/Shading <<\n/Sh1 "));
     assert!(resources[0].contains("/ExtGState <<\n/GS0 "));
     assert!(!resources[0].contains("/Font"));
-    assert!(resources[1].starts_with("<<\n/Font <<\n/F1 3 0 R\n>>\n>>"));
+    assert!(resources[1].starts_with("<<\n/Font <<\n/F1 "));
+    // Nor does the file have what no page uses.
+    assert_eq!(text.matches("/ShadingType 2").count(), 1);
 }
 
 /// A gradient without two stops used to be left out after its object had a number, so
-/// that the cross-reference table was wrong from there on.
+/// that the cross-reference table was wrong from there on. One that no page uses is not
+/// written.
 #[test]
 fn a_gradient_without_stops_is_an_error() {
     let mut document = PdfDocument::new();
     let point = |x| Point::new(Length::from_pt(x), Length::ZERO);
     document.add_gradient(Gradient::linear(point(0.0), point(1.0), vec![]));
+    assert!(!contains(&bytes(&document), b"/ShadingType"));
+    let mut first = page("text");
+    first.content.extend_from_slice(b"q /Sh0 sh Q\n");
+    document.add_page(first);
     let error = document.to_bytes().expect_err("test: no stops");
     assert!(error.to_string().contains("no colour stops"));
 }
@@ -435,6 +454,34 @@ fn pdfa_lists_everything_that_does_not_conform() {
     }
 }
 
+/// PDF Reference 1.4, table C.1, which ISO 19005-1, 6.1.12, makes binding: strings have
+/// at most 65535 bytes, and real numbers are at most 32767.
+#[test]
+fn pdfa_has_limits() {
+    let mut document = PdfDocument::new();
+    document
+        .set_compliance(PdfCompliance::PdfA1b)
+        .expect("test: supported");
+    let mut drawing = PdfPage::new(Length::from_pt(100.0), Length::from_pt(100.0));
+    drawing.content = b"0 0 40000 1 re f".to_vec();
+    let pt = Length::from_pt;
+    let uri = format!("https://example.com/{}", "x".repeat(65_535));
+    let destination = LinkDestination::External(uri);
+    drawing.add_link_annotation(pt(1.0), pt(1.0), pt(9.0), pt(9.0), destination);
+    document.add_page(drawing);
+    // Two bytes for each character
+    document.info.title = Some("\u{65E5}".repeat(33_000));
+    let error = document.to_bytes().expect_err("test: beyond the limits");
+    let error = error.to_string();
+    for expected in [
+        "page 1 has the number 40000",
+        "a link on page 1 is longer than 65535 bytes",
+        "/Title of the document information is longer than 65535 bytes",
+    ] {
+        assert!(error.contains(expected), "{expected:?} is not in {error}");
+    }
+}
+
 #[test]
 fn pdfa_without_obstacles_is_written() {
     let mut document = PdfDocument::new();
@@ -456,6 +503,7 @@ fn pdfa_without_obstacles_is_written() {
     assert!(text.contains("/ID [<"), "ISO 19005-1, 6.1.3");
     let security = PdfSecurity::new_aes256("", "", PdfPermissions::default());
     assert!(document.encrypt(security).is_err());
+    assert!(!text.contains("/Helvetica"), "a font that is not embedded");
 }
 
 #[test]

@@ -31,22 +31,60 @@ const WELL_KNOWN: [(&str, &str); 7] = [
     ("pdfuaid", PDFUA_ID),
 ];
 
-/// Namespaces of the predefined schemas that PDF/A-1 allows without an extension
-/// schema (ISO 19005-1, 6.7.8, which refers to the XMP specification of 2004)
-const PREDEFINED: [&str; 13] = [
-    DC,
-    XMP,
-    PDF,
-    PDFA_ID,
+/// Predefined schemas that PDF/A-1 allows without an extension schema (ISO 19005-1,
+/// 6.7.8, which refers to the XMP specification of January 2004), with the names of their
+/// properties
+const PREDEFINED_PROPERTIES: [(&str, &[&str]); 4] = [
+    (
+        DC,
+        &[
+            "contributor",
+            "coverage",
+            "creator",
+            "date",
+            "description",
+            "format",
+            "identifier",
+            "language",
+            "publisher",
+            "relation",
+            "rights",
+            "source",
+            "subject",
+            "title",
+            "type",
+        ],
+    ),
+    (
+        XMP,
+        &[
+            "Advisory",
+            "BaseURL",
+            "CreateDate",
+            "CreatorTool",
+            "Identifier",
+            "MetadataDate",
+            "ModifyDate",
+            "Nickname",
+            "Thumbnails",
+        ],
+    ),
+    (PDF, &["Keywords", "PDFVersion", "Producer"]),
+    (PDFA_ID, &["part", "conformance", "amd"]),
+];
+
+/// More predefined schemas, whose properties are not checked one by one.
+///
+/// The schemas for camera raw data and for additional EXIF properties are not here,
+/// because they are not in the first edition of ISO 19005 for certain.
+const PREDEFINED_SCHEMAS: [&str; 7] = [
     "http://ns.adobe.com/xap/1.0/rights/",
     "http://ns.adobe.com/xap/1.0/mm/",
     "http://ns.adobe.com/xap/1.0/bj/",
     "http://ns.adobe.com/xap/1.0/t/pg/",
     "http://ns.adobe.com/photoshop/1.0/",
-    "http://ns.adobe.com/camera-raw-settings/1.0/",
     "http://ns.adobe.com/tiff/1.0/",
     "http://ns.adobe.com/exif/1.0/",
-    "http://ns.adobe.com/exif/1.0/aux/",
 ];
 
 /// Nesting of elements beyond which a packet is refused
@@ -506,6 +544,11 @@ impl Packet {
         parse(packet).map(|root| Self { root })
     }
 
+    /// Whether this is an XMP packet at all and not something else in XML
+    pub fn is_xmp(&self) -> bool {
+        self.root.is(X, "xmpmeta") || self.root.is(RDF, "RDF")
+    }
+
     /// The properties that `/Info` also has
     pub fn fields(&self) -> PacketFields {
         let simple = |namespace, name| {
@@ -535,7 +578,11 @@ impl Packet {
                 .filter(|a| ![XMLNS, RDF, XML, ""].contains(&a.namespace.as_str()))
                 .map(|a| (&a.namespace, &a.name));
             for (namespace, name) in elements.chain(attributes) {
-                if !PREDEFINED.contains(&namespace.as_str()) && !names.contains(name) {
+                let namespace = namespace.as_str();
+                let is_defined = PREDEFINED_SCHEMAS.contains(&namespace)
+                    || (PREDEFINED_PROPERTIES.iter())
+                        .any(|(uri, names)| *uri == namespace && names.contains(&local(name)));
+                if !is_defined && !names.contains(name) {
                     names.push(name.clone());
                 }
             }
@@ -723,6 +770,18 @@ fn values_in_form(form: Form, content: Vec<Node>) -> Vec<Node> {
 /// Dublin Core properties given as plain text have the wrong type in XMP (8.3)
 fn put_dublin_core_in_containers(rdf: &mut Element) {
     for description in rdf.elements_mut() {
+        // An attribute has room for a simple value only.
+        let (moved, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut description.attributes)
+            .into_iter()
+            .partition(|a| {
+                a.namespace == DC && DC_FORMS.iter().any(|(name, _)| *name == local(&a.name))
+            });
+        description.attributes = kept;
+        for attribute in moved {
+            let mut property = Element::new(&attribute.name, DC);
+            property.children.push(Node::Text(attribute.value));
+            description.children.push(Node::Element(property));
+        }
         for property in description.elements_mut().filter(|p| p.namespace == DC) {
             let form = DC_FORMS.iter().find(|(name, _)| property.is(DC, name));
             if let Some((_, form)) = form {
@@ -817,6 +876,39 @@ mod tests {
         assert!(!out.contains("Other"), "one producer only: {out}");
         assert_eq!(value(&out, PDFA_ID, "part"), None, "no unchecked claim");
         assert_eq!(out.matches("about=\"uuid:1\"").count(), 2);
+    }
+
+    /// ISO 19005-1, 6.7.8: a property outside the predefined schemas needs an extension
+    /// schema, and so does one that a predefined schema does not have.
+    #[test]
+    fn properties_that_no_schema_has() {
+        let packet = Packet::parse(
+            "<x:xmpmeta><rdf:RDF><rdf:Description pdf:Trapped=\"False\" dc:rights=\"R\">\
+             <dc:titel>T</dc:titel><dc:source>S</dc:source><xmp:Label>L</xmp:Label>\
+             <q:PageInfo xmlns:q=\"http://ns.adobe.com/xap/1.0/t/pg/\"/>\
+             </rdf:Description></rdf:RDF></x:xmpmeta>",
+        )
+        .expect("test: well-formed");
+        assert_eq!(
+            packet.undefined_properties(),
+            ["dc:titel", "xmp:Label", "pdf:Trapped"]
+        );
+    }
+
+    /// An attribute cannot hold the array that `dc:rights` and others are.
+    #[test]
+    fn attributes_with_the_wrong_type_become_elements() {
+        let packet = Packet::parse(
+            "<x:xmpmeta><rdf:RDF><rdf:Description dc:rights=\"A &amp; B\" dc:source=\"S\"/>\
+             </rdf:RDF></x:xmpmeta>",
+        )
+        .expect("test: well-formed");
+        let out = build(Some(&packet), &metadata("T"), PdfCompliance::PdfA1b).expect("test");
+        assert_eq!(
+            value(&out, DC, "rights"),
+            Some((Form::Alternatives, texts(&["A & B"])))
+        );
+        assert!(out.contains("<rdf:Description dc:source=\"S\">"), "{out}");
     }
 
     #[test]

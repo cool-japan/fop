@@ -7,9 +7,9 @@ use std::collections::BTreeMap;
 
 use fop_types::{FopError, Result};
 
-use super::object::PdfValue;
-use super::serialize::{embedded_font_name, font_dict, Prepared};
-use super::types::PdfDocument;
+use super::object::{encode_text_string, PdfValue};
+use super::serialize::{ascii_uri, embedded_font_name, font_dict, Prepared};
+use super::types::{LinkDestination, PdfDocument, PdfOutlineItem};
 use crate::pdf::font::{generate_cidfont_dict, PdfFont};
 use crate::pdf::simple::BuiltinFont;
 
@@ -18,6 +18,12 @@ const MAX_ARRAY: usize = 8191;
 
 /// Deepest nesting of `q` (the same limits)
 const MAX_STATES: usize = 28;
+
+/// Longest string in bytes (the same limits)
+const MAX_STRING: usize = 65_535;
+
+/// Largest number that is not an integer (the same limits)
+const MAX_REAL: f64 = 32_767.0;
 
 /// Largest side of a page in points (the same limits)
 const MAX_PAGE: f64 = 14_400.0;
@@ -131,6 +137,19 @@ fn obstacles(document: &PdfDocument, prepared: &Prepared) -> Vec<String> {
                         content.depth
                     ));
                 }
+                if content.longest_string > MAX_STRING {
+                    found.push(format!(
+                        "page {number} has a string of {} bytes; the limit is {MAX_STRING} \
+                         (6.1.12)",
+                        content.longest_string
+                    ));
+                }
+                if content.largest_number > MAX_REAL {
+                    found.push(format!(
+                        "page {number} has the number {}; the limit is {MAX_REAL} (6.1.12)",
+                        content.largest_number
+                    ));
+                }
             }
         }
         if page.width.to_pt().max(page.height.to_pt()) > MAX_PAGE {
@@ -138,6 +157,42 @@ fn obstacles(document: &PdfDocument, prepared: &Prepared) -> Vec<String> {
                 "page {number} is larger than {MAX_PAGE} points (6.1.12)"
             ));
         }
+    }
+
+    for (index, page) in document.pages.iter().enumerate() {
+        let number = index + 1;
+        if page.link_annotations.len() > MAX_ARRAY {
+            found.push(format!(
+                "page {number} has {} links; the limit is {MAX_ARRAY} (6.1.12)",
+                page.link_annotations.len()
+            ));
+        }
+        let is_long = page
+            .link_annotations
+            .iter()
+            .any(|link| match &link.destination {
+                LinkDestination::External(target) => ascii_uri(target).len() > MAX_STRING,
+                LinkDestination::Internal(target) => target.len() > MAX_STRING,
+            });
+        if is_long {
+            found.push(format!(
+                "a link on page {number} is longer than {MAX_STRING} bytes (6.1.12)"
+            ));
+        }
+    }
+    let info = prepared.metadata.to_dict();
+    for (key, value) in info.iter() {
+        if matches!(value, PdfValue::Text(text) if is_long_text(text)) {
+            found.push(format!(
+                "/{key} of the document information is longer than {MAX_STRING} bytes (6.1.12)"
+            ));
+        }
+    }
+    let bookmarks = document.outline.as_ref().map_or(&[][..], |o| &o.items);
+    if has_long_title(bookmarks) {
+        found.push(format!(
+            "the title of a bookmark is longer than {MAX_STRING} bytes (6.1.12)"
+        ));
     }
 
     if let Some(packet) = &prepared.packet {
@@ -151,6 +206,14 @@ fn obstacles(document: &PdfDocument, prepared: &Prepared) -> Vec<String> {
         }
     }
     found
+}
+
+fn is_long_text(text: &str) -> bool {
+    encode_text_string(text).len() > MAX_STRING
+}
+
+fn has_long_title(items: &[PdfOutlineItem]) -> bool {
+    (items.iter()).any(|item| is_long_text(&item.title) || has_long_title(&item.children))
 }
 
 fn list_pages(pages: &[usize]) -> String {
