@@ -1,0 +1,216 @@
+//! Blocks: the boxes of a flow, and where they come from
+
+pub mod float;
+pub mod list;
+pub mod side_by_side;
+pub mod source;
+pub mod table;
+pub mod viewport;
+
+use super::element::{Elastic, Item, Joint, List, Payload};
+use super::frame::{between, Between, Frame};
+use super::{LayoutContext, Mpt};
+use fop_core::{NodeId, Result};
+use side_by_side::SideBySide;
+use std::sync::Arc;
+
+/// Something without a size that is bound to a place in the content
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Anchor {
+    /// The first area of a formatting object with an id
+    Id(NodeId),
+    /// Its last area
+    IdEnd(NodeId),
+    /// The first area of the parent of an `fo:marker`
+    Marker(NodeId),
+    /// Its last area
+    MarkerEnd(NodeId),
+    /// The citation of a footnote or float, by number
+    Insert(u32),
+    /// A container with an absolute position
+    Placed(NodeId),
+}
+
+/// A box of a flow
+#[derive(Clone, Debug)]
+pub struct BlockItem {
+    /// The innermost frame around it
+    pub frame: Arc<Frame>,
+    /// What it is
+    pub content: BoxContent,
+    /// The empty blocks in front of it, as [`between`] takes them; their anchors
+    /// are among those of this box.
+    pub empty: Vec<Arc<Frame>>,
+    /// The empty blocks after it. Only the last box of a list has any; those
+    /// between two boxes belong to the second one.
+    pub trailing: Vec<Arc<Frame>>,
+    /// Ids, markers and citations
+    pub anchors: Vec<Anchor>,
+}
+
+impl BlockItem {
+    /// A box without empty blocks and anchors
+    #[must_use]
+    pub const fn new(frame: Arc<Frame>, content: BoxContent) -> Self {
+        Self {
+            frame,
+            content,
+            empty: Vec::new(),
+            trailing: Vec::new(),
+            anchors: Vec::new(),
+        }
+    }
+}
+
+/// The content of a box
+#[derive(Clone, Debug)]
+pub enum BoxContent {
+    /// The part of a table row or list item that ends with a cut
+    Cut {
+        /// The row or list item
+        group: Arc<SideBySide>,
+        /// The number of the cut, from 1
+        cut: u32,
+    },
+    /// Nothing: a page or a bordered block that holds no content
+    Empty,
+}
+
+impl Payload for BlockItem {
+    fn within(first: &Self, last: &Self) -> Option<Elastic> {
+        let (
+            BoxContent::Cut { group, cut: from },
+            BoxContent::Cut {
+                group: same,
+                cut: to,
+            },
+        ) = (&first.content, &last.content)
+        else {
+            return None;
+        };
+        // The box `from` begins at the cut before it.
+        let from = from.checked_sub(1)?;
+        let inside = Arc::ptr_eq(group, same) && from > 0 && *to < group.last_cut();
+        inside.then(|| {
+            let frame = &first.frame;
+            Elastic::rigid(frame.broken_len(0) + group.extent(from, *to).opt + frame.broken_len(1))
+        })
+    }
+}
+
+impl List<BlockItem> {
+    /// Adds a box with the joint that follows from the frames.
+    ///
+    /// `inserts` are the numbers of the footnotes and floats cited in the box,
+    /// `lines` tells whether a break in front of it leaves
+    /// [too few lines](super::frame::too_few_lines). The box before must not be
+    /// dropped.
+    pub fn append(
+        &mut self,
+        len: Elastic,
+        inserts: std::ops::Range<u32>,
+        lines: bool,
+        payload: BlockItem,
+    ) {
+        let previous = self.len().checked_sub(1).and_then(|i| self.get(i));
+        let previous = previous.map(|item| &*item.payload.frame);
+        let joint = between(previous, &payload.empty, Some(&payload.frame)).joint(lines);
+        self.push(
+            joint,
+            Item {
+                len,
+                inserts,
+                payload,
+            },
+        );
+    }
+
+    /// Ends the list; `trailing` are the empty blocks after the last box.
+    pub fn finish(&mut self, trailing: Vec<Arc<Frame>>) {
+        if let Some(last) = self.last_payload_mut() {
+            last.trailing = trailing;
+        }
+        let joint = self
+            .between(self.len())
+            .map_or_else(Joint::default, |between| between.joint(false));
+        self.close(joint);
+    }
+
+    /// The frames that end and begin at a joint, unless the boxes around it are
+    /// dropped or not there yet
+    #[must_use]
+    pub fn between(&self, joint: usize) -> Option<Between<'_>> {
+        let next = self.get(joint).map(|item| &item.payload);
+        if joint == 0 {
+            return next.map(|n| between(None, &n.empty, Some(&n.frame)));
+        }
+        let previous = &self.get(joint - 1)?.payload;
+        let empty = next.map_or(&previous.trailing, |n| &n.empty);
+        Some(between(
+            Some(&previous.frame),
+            empty,
+            next.map(|n| &*n.frame),
+        ))
+    }
+}
+
+/// What a [`BlockSource`] has done
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Progress {
+    /// It has added boxes, and more follow.
+    More,
+    /// The next box has another `span`.
+    SectionEnd,
+    /// It has added the last box and closed the list.
+    Finished,
+}
+
+/// The widths of the region body
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Measure {
+    /// For `span="none"`: the width of a column
+    pub column: Mpt,
+    /// For `span="all"`: the width of all columns
+    pub span: Mpt,
+}
+
+/// A place in the content where a [`BlockSource`] can go on
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Resume {
+    /// The formatting object
+    pub node: NodeId,
+    /// The byte in the text of the paragraph where the next line begins
+    ///
+    /// Boxes have no fixed numbers, because another width has other breaks.
+    pub offset: u32,
+    /// The places in the cells of a table row or list item
+    pub cells: Vec<Resume>,
+    /// The number of lines of the paragraph before the place
+    pub lines_before: u32,
+}
+
+/// Turns formatting objects into boxes
+pub trait BlockSource {
+    /// Adds boxes of about the given length to the list, and closes it after
+    /// the last one.
+    ///
+    /// # Errors
+    ///
+    /// If a limit is reached or the content cannot be laid out
+    fn more(
+        &mut self,
+        len: Mpt,
+        out: &mut List<BlockItem>,
+        cx: &mut LayoutContext<'_>,
+    ) -> Result<Progress>;
+
+    /// Goes on from a place, usually at another width.
+    ///
+    /// Frames that are open there are made again with the same
+    /// [`FrameId`](super::frame::FrameId).
+    fn resume(&mut self, at: &Resume, measure: Measure);
+
+    /// The number of lines that a paragraph still has after a place if it goes
+    /// on at a width; counts up to `most`.
+    fn lines_after(&self, at: &Resume, measure: Measure, most: u32) -> u32;
+}

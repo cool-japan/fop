@@ -4,6 +4,8 @@
 //! Each area has a position, dimensions, and may contain child areas.
 
 pub mod area_tree;
+#[doc(hidden)]
+pub mod page;
 pub mod types;
 
 pub use area_tree::{AreaId, AreaNode, AreaTree};
