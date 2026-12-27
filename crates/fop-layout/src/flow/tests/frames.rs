@@ -282,10 +282,10 @@ fn headers_and_footers_belong_to_the_joints() {
         );
         assert_eq!(lens(Some(&two), &[], Some(&after)), [5 + 1 + 8, 5 + 1, 0]);
         let joint = between(Some(&one), &[], Some(&two)).joint(false);
-        assert_eq!(joint.repeated, [again[1], again[0]]);
+        assert_eq!(joint.repeated, [again[1], again[0]].map(Elastic::rigid));
         // Header and footer at the ends of the table are not repeated ones.
         let first = between(Some(&before), &[], Some(&one)).joint(false);
-        assert_eq!(first.repeated, [0, 0]);
+        assert_eq!(first.repeated, [Elastic::ZERO; 2]);
     }
 }
 
@@ -329,6 +329,48 @@ fn lines_see_the_keeps_of_inlines_only() {
     let four = Tally::of(KeepStrength::Integer(4));
     assert_eq!(outer.keep_together, [four; 2]);
     assert_eq!(inner.keep_together, [four + four; 2]);
+}
+
+/// The border, the spaces and the keeps of a block act in the
+/// block-progression-direction. The lines in it know nothing of them.
+#[test]
+fn lines_do_not_see_the_block_around_them() {
+    let paragraph = frame_of(FrameKind::Block, None, 1, ALWAYS, |f| {
+        f.edge = [border(7, true); 2];
+        f.space = [retained(30); 2];
+    });
+    let inline = |parent, id, edge| {
+        frame_of(FrameKind::Inline, Some(parent), id, Keep::default(), |f| {
+            f.edge = [border(edge, true); 2];
+        })
+    };
+    let text = inline(&paragraph, 2, 0);
+    let link = inline(&text, 3, 4);
+    assert_eq!((text.depth, link.depth), (0, 1));
+    assert_eq!(lens(None, &[], Some(&text)), [0; 3]);
+    assert_eq!(lens(Some(&text), &[], Some(&link)), [4, 0, 4]);
+    assert_eq!(lens(Some(&link), &[], Some(&link)), [0, 4, 4]);
+    assert_eq!(lens(Some(&link), &[], None), [4, 4, 0]);
+    let joint = between(Some(&link), &[], Some(&link)).joint(false);
+    assert!(joint.cost.column.is_free());
+    let mut marks = 0;
+    let len = between(Some(&link), &[], Some(&link)).place(
+        Case::After,
+        true,
+        |s| s.opt,
+        |mark| marks += mark.frame.id.0,
+    );
+    assert_eq!((len, marks), (4, 3), "the border of the link only");
+
+    // A block in an inline belongs to the block around them.
+    let inner = block(Some(&link), 4, |f| f.space[0] = space(5));
+    assert_eq!((inner.depth, inner.broken_len(0)), (1, 7));
+    assert_eq!(inner.keep_together, paragraph.keep_together);
+    assert_eq!(
+        lens(Some(&paragraph), &[], Some(&inner)),
+        [5, 7, 7 + 5],
+        "after the border the space is not at the start of the page"
+    );
 }
 
 /// A chain of frames of random kinds; `width` tells the copies apart.
@@ -403,8 +445,8 @@ fn places_agree_with_joints() {
             assert_eq!(place(true), len.opt, "{case:?}");
             let repeated = match case {
                 Case::None => 0,
-                Case::Before => joint.repeated[0],
-                Case::After => joint.repeated[1],
+                Case::Before => joint.repeated[0].opt,
+                Case::After => joint.repeated[1].opt,
             };
             assert_eq!(place(false), len.opt - repeated, "{case:?}");
         }

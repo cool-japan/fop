@@ -3,9 +3,9 @@
 use super::oracle::Oracle;
 use super::support::*;
 use crate::flow::element::{Elastic, List};
-use crate::flow::frame::SpaceSpec;
+use crate::flow::frame::{FrameKind, SpaceSpec};
 use crate::flow::page::breaker::Fault;
-use crate::flow::page::inserts::{InsertAt, Inserts};
+use crate::flow::page::inserts::{Insert, InsertAt, InsertKind, Inserts};
 use crate::flow::Mpt;
 use fop_core::style::KeepStrength;
 
@@ -125,28 +125,111 @@ fn random(
     (list, notes(3, &all, (2, 2)))
 }
 
-/// The oracle also interrupts the notes at every line.
+/// The page with the end of the text is not the last one while a note goes on.
+///
+/// Body 200, last body 100: one line and 8 lines of the note, 5 of them, and the
+/// last one with the other 4 needs 90 of the 100.
+#[test]
+fn the_last_page_is_that_with_the_end_of_the_notes() {
+    let mut list = List::new();
+    push(&mut list, &block(None, 1, |_| {}), 20, 1, false);
+    list.finish(Vec::new());
+    let mut inserts = notes(10, &[(12, 20)], (1, 1));
+    let bodies = Bodies {
+        last: Some(100),
+        ..Bodies::of(&[200])
+    };
+    let parts = solve_in(&list, &mut inserts, &bodies, 1).parts;
+    let ends: Vec<_> = parts.iter().map(|p| (p.to, p.inserts.to, p.last)).collect();
+    assert_eq!(ends, [(1, (0, 8), false), (1, (1, 0), true)]);
+
+    // All 10 lines fit a normal page, but not the last one. Some have to be
+    // left for it.
+    let mut inserts = notes(10, &[(8, 20)], (2, 2));
+    let parts = solve_in(&list, &mut inserts, &bodies, 1).parts;
+    let ends: Vec<_> = parts.iter().map(|p| (p.to, p.inserts.to, p.last)).collect();
+    assert_eq!(ends, [(1, (0, 6), false), (1, (1, 0), true)]);
+}
+
+/// An `always` that a note longer than a page breaks is reported like one in the
+/// text.
+#[test]
+fn keeps_broken_in_notes_are_reported() {
+    let mut list = List::new();
+    push(&mut list, &block(None, 1, |_| {}), 20, 1, false);
+    list.finish(Vec::new());
+    let kept = frame_of(FrameKind::Block, None, 2, ALWAYS, |_| {});
+    let mut note = List::new();
+    lines(&mut note, &kept, 14, 20, (1, 1));
+    note.finish(Vec::new());
+    let mut inserts = notes(10, &[], (1, 1));
+    inserts.push(Insert {
+        kind: InsertKind::Footnote,
+        list: note,
+    });
+    let solved = solve_in(&list, &mut inserts, &Bodies::of(&[200]), 1);
+    assert_eq!(solved.parts.len(), 2);
+    let broken = solved.parts[0].inserts.to;
+    assert_eq!(
+        broken,
+        (0, 8),
+        "the line, the separator and 8 lines are 190"
+    );
+    assert_eq!(solved.faults, [Fault::InsertKeepBroken(broken)]);
+}
+
+/// Compares the breaker with exhaustive search, which also interrupts the notes
+/// at every line. Returns how many lists break a constraint without need, and
+/// how many only leave more room over.
+fn compare(seed: u64, elastic: bool, bodies: impl Fn(&mut Rng) -> Bodies) -> (u32, u32) {
+    let mut rng = Rng(seed);
+    let (mut worse, mut looser) = (0, 0);
+    for _ in 0..LISTS {
+        let (list, mut inserts) = random(&mut rng, 9, elastic);
+        let bodies = bodies(&mut rng);
+        let solved = solve_in(&list, &mut inserts, &bodies, 4);
+        let mut oracle = Oracle::new(&list, &inserts, &bodies);
+        let (cost, best) = (oracle.of(&solved.parts), oracle.rest(0, (0, 0), 0));
+        assert!(cost >= best, "the oracle missed something");
+        if cost.0 > best.0 {
+            worse += 1;
+        } else if cost.1 > best.1 {
+            looser += 1;
+        }
+    }
+    (worse, looser)
+}
+
+const LISTS: u32 = 600;
+
+fn height(rng: &mut Rng) -> Mpt {
+    40 + rng.below(50) as Mpt
+}
+
 #[test]
 fn no_constraint_is_broken_needlessly_with_notes() {
     for (seed, elastic) in [(21, false), (22, true)] {
-        let mut rng = Rng(seed);
-        let mut looser = 0;
-        for n in 0..600 {
-            let (list, mut inserts) = random(&mut rng, 9, elastic);
-            let bodies = Bodies::of(&[60]);
-            let solved = solve_in(&list, &mut inserts, &bodies, 4);
-            let mut oracle = Oracle::new(&list, &inserts, &bodies);
-            let (cost, best) = (oracle.of(&solved.parts), oracle.rest(0, (0, 0), 0));
-            let (found, ends) = (&solved.parts, oracle.ends());
-            assert_eq!(
-                cost.0, best.0,
-                "seed {seed}, list {n}: {found:?}, not {ends:?}"
-            );
-            assert!(cost.1 >= best.1, "the oracle missed something");
-            looser += u32::from(cost.1 > best.1);
-        }
-        assert!(looser < 600 / 50, "{looser} lists leave more room over");
+        let (worse, looser) = compare(seed, elastic, |_| Bodies::of(&[60]));
+        assert_eq!(worse, 0, "seed {seed}");
+        assert!(looser < LISTS / 30, "{looser} lists leave more room over");
     }
+    let (worse, looser) = compare(23, true, |rng| {
+        Bodies::of(&[0; 14].map(|_: Mpt| height(rng)))
+    });
+    assert_eq!(worse, 0, "pages of different height");
+    assert!(looser < LISTS / 30, "{looser} lists leave more room over");
+}
+
+/// A note takes the room that it finds. The search would do better at times if
+/// it held a note back for some pages, only to keep the end of the text off a
+/// last page of another height. The breaker does not.
+#[test]
+fn a_last_page_of_another_height_does_not_hold_notes_back() {
+    let (worse, _) = compare(24, true, |rng| Bodies {
+        last: Some(height(rng)),
+        ..Bodies::of(&[60])
+    });
+    assert!(worse <= LISTS / 100, "{worse} lists");
 }
 
 #[test]

@@ -39,6 +39,10 @@ pub enum FrameKind {
     /// `fo:list-block`, `fo:list-item`
     List,
     /// An inline-area; its `within-line` keeps count, not the others.
+    ///
+    /// Every box of a paragraph hangs on a frame of this kind, text directly in
+    /// a block on one that stands for the paragraph. With the frame of the block
+    /// itself the block would seem to be broken with every line.
     Inline,
 }
 
@@ -129,7 +133,7 @@ pub struct Frame {
     /// The frame of a table cell has none, because the list of a cell begins
     /// and ends with it.
     pub parent: Option<Arc<Frame>>,
-    /// The number of ancestors
+    /// The number of ancestors that count, see [`Frame::around`]
     pub depth: u32,
     /// The formatting object
     pub node: NodeId,
@@ -201,10 +205,10 @@ impl Frame {
         kind: FrameKind,
         parent: Option<&Arc<Frame>>,
     ) -> Self {
-        Self {
+        let mut frame = Self {
             id,
             parent: parent.cloned(),
-            depth: parent.map_or(0, |p| p.depth + 1),
+            depth: 0,
             node,
             style,
             kind,
@@ -219,7 +223,26 @@ impl Frame {
             break_after: BreakTo::None,
             anchors: Vec::new(),
             broken: [Broken::default(); 2],
+        };
+        frame.depth = frame.around().map_or(0, |a| a.depth + 1);
+        frame
+    }
+
+    /// The next frame outwards that belongs to lists of the same direction
+    ///
+    /// A line knows nothing of the borders, spaces and keeps of the block around
+    /// it, and an inline around a block has none in the
+    /// block-progression-direction.
+    #[must_use]
+    pub fn around(&self) -> Option<&Arc<Frame>> {
+        let mut around = self.parent.as_ref();
+        if self.is_inline() {
+            return around.filter(|p| p.is_inline());
         }
+        while let Some(inline) = around.filter(|p| p.is_inline()) {
+            around = inline.parent.as_ref();
+        }
+        around
     }
 
     /// Finishes the frame: adds up what it shares with its ancestors.
@@ -228,19 +251,11 @@ impl Frame {
     #[must_use]
     pub fn seal(mut self, keep_together: Keep) -> Arc<Self> {
         self.keep_together = violated(self.kind, keep_together);
-        if let Some(parent) = &self.parent {
-            // Blocks around a paragraph have no say in how its lines are broken.
-            if self.is_inline() == parent.is_inline() {
-                for side in 0..2 {
-                    self.keep_together[side] += parent.keep_together[side];
-                }
-            }
-        }
+        let around = self.around().map(|a| (a.keep_together, a.broken));
+        let (together, outer) = around.unwrap_or_default();
         for side in 0..2 {
-            let mut broken = self
-                .parent
-                .as_ref()
-                .map_or_else(Broken::default, |p| p.broken[side]);
+            self.keep_together[side] += together[side];
+            let mut broken = outer[side];
             let edge = self.edge[side].retained();
             broken.edges += edge;
             if self.is_reference() {
@@ -343,11 +358,11 @@ impl<'f> Step<'f> {
             let (dp, dn) = (depth(p), depth(n));
             if dp >= dn {
                 closing.extend(p);
-                p = p.and_then(|f| f.parent.as_deref());
+                p = p.and_then(Frame::around).map(|f| &**f);
             }
             if dn >= dp {
                 opening.extend(n);
-                n = n.and_then(|f| f.parent.as_deref());
+                n = n.and_then(Frame::around).map(|f| &**f);
             }
         }
         opening.reverse();
@@ -569,8 +584,8 @@ impl<'f> Between<'f> {
         let common = self.breaking().common;
         let repeated = [(1, Case::Before, before), (0, Case::After, after)].map(
             |(side, case, with): (usize, Case, Elastic)| match common {
-                Some(f) if f.broken[side].repeats != 0 => with.opt - len(case, false).opt,
-                _ => 0,
+                Some(f) if f.broken[side].repeats != 0 => with - len(case, false),
+                _ => Elastic::ZERO,
             },
         );
         let forced = if self.last {
@@ -613,7 +628,7 @@ impl<'f> Between<'f> {
         let mut frame = self.breaking().common.filter(|_| case != Case::None);
         while let Some(f) = frame {
             broken.push(f);
-            frame = f.parent.as_deref();
+            frame = f.around().map(|a| &**a);
         }
         self.sum(case, repeat, Some(&broken), set, mark).1
     }

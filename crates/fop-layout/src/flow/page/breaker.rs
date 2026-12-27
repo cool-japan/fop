@@ -63,8 +63,9 @@ impl Part {
 
 /// The parts that a flow is broken into
 pub trait Parts {
-    /// The part at a place. `last` asks for the part that holds the end of the
-    /// flow, which may have another page master.
+    /// The part at a place. `last` asks for the part after which nothing follows,
+    /// which may have another page master. If the end of the text cites a
+    /// footnote that goes on, this is the part with the end of the footnote.
     fn part(&self, at: Place, section: Section, last: bool) -> Part;
 
     /// The place of the part after the one at `at`.
@@ -126,6 +127,9 @@ pub struct Chosen {
     pub inserts: InsertRange,
     /// Whether table headers and footers are repeated in it
     pub repeat: bool,
+    /// Whether nothing follows, neither text nor footnotes: it is the part that
+    /// was asked for with `last`
+    pub last: bool,
 }
 
 /// A condition that could not be met, for the events of the layout
@@ -139,6 +143,8 @@ pub enum Fault {
     /// `layout.keep-broken`: there is a break at a joint, although a keep of
     /// strength `always` forbids it.
     KeepBroken(usize),
+    /// `layout.keep-broken`: the same inside of a footnote.
+    InsertKeepBroken(InsertAt),
     /// `layout.header-not-repeated`: table headers and footers would leave no
     /// room for the box after a joint.
     HeaderNotRepeated(usize),
@@ -152,9 +158,12 @@ struct Step {
     cost: Cost,
     ratio: f64,
     repeat: bool,
-    /// Whether a keep of strength `always` is violated at the joint
-    broken: bool,
+    /// Whether a keep of strength `always` is violated at the joint, and at the
+    /// one in a footnote
+    broken: [bool; 2],
     to: BreakTo,
+    /// Whether nothing follows
+    last: bool,
 }
 
 /// A state of the search with the way that leads to it
@@ -179,7 +188,9 @@ struct Key {
     joint: usize,
     /// Whether the flow and its footnotes are at their end
     done: bool,
-    class: u32,
+    /// `None` if all parts from there on are the same. The numbers of the pages
+    /// make no difference then.
+    class: Option<u32>,
     column: u16,
     used: Mpt,
     notes: Mpt,
@@ -194,6 +205,8 @@ pub struct PageBreaker {
     faults: Vec<Fault>,
     start: Place,
     begun: bool,
+    /// The first page from which on all parts are known to be the same
+    alike: Option<u32>,
     looks: u64,
 }
 
@@ -207,6 +220,7 @@ impl PageBreaker {
             faults: Vec::new(),
             start,
             begun: false,
+            alike: None,
             looks: 0,
         }
     }
@@ -267,7 +281,7 @@ impl PageBreaker {
             }
             let ahead = self.load(at, list, source, parts, cx)?;
             for step in self.steps(at, ahead, list, parts, cx.inserts) {
-                self.add(at, step, list, parts);
+                self.add(at, step, parts);
             }
         }
     }
@@ -293,8 +307,9 @@ impl PageBreaker {
             cost: Cost::default(),
             ratio: 0.0,
             repeat: true,
-            broken: false,
+            broken: [false; 2],
             to: BreakTo::None,
+            last: false,
         };
         self.nodes.push(Node {
             joint: 0,
@@ -308,7 +323,7 @@ impl PageBreaker {
         let key = Key {
             joint: 0,
             done: list.is_empty(),
-            class: parts.class(place.page),
+            class: self.class(place, parts),
             column: place.column,
             used: place.used,
             notes: place.notes,
@@ -344,9 +359,19 @@ impl PageBreaker {
         Ok(ahead.min(list.len()))
     }
 
-    fn add(&mut self, at: usize, step: Step, list: &List<BlockItem>, parts: &dyn Parts) {
+    /// The class of a place for the [`Key`] of a state
+    fn class(&mut self, place: Place, parts: &dyn Parts) -> Option<u32> {
+        if self.alike.is_none_or(|page| place.page < page) {
+            if !all_alike(parts, place) {
+                return Some(parts.class(place.page));
+            }
+            self.alike = Some(place.page);
+        }
+        None
+    }
+
+    fn add(&mut self, at: usize, step: Step, parts: &dyn Parts) {
         let from = self.nodes[at];
-        let done = is_end(list, step.joint) && step.inserts.0 >= list.cited(step.joint);
         let place = parts.after(from.place, section(), step.to);
         let node = Node {
             joint: step.joint,
@@ -359,8 +384,8 @@ impl PageBreaker {
         };
         let key = Key {
             joint: step.joint,
-            done,
-            class: parts.class(place.page),
+            done: step.last,
+            class: self.class(place, parts),
             column: place.column,
             used: place.used,
             notes: place.notes,
@@ -397,18 +422,25 @@ impl PageBreaker {
             inserts,
             node: &node,
             repeat: true,
+            wholes: Vec::new(),
             steps: Vec::new(),
         };
         if is_end(list, from) {
             // Only footnotes are left.
             self.looks += 1;
-            open.end_at(from, last);
+            open.end_at(from, last, Follows::Nothing);
+            open.end_at(from, normal, Follows::Notes);
             return open.steps;
         }
         let longest = normal.len.max(last.len);
         for to in from + 1..=list.len() {
             self.looks += 1;
-            open.end_at(to, if is_end(list, to) { last } else { normal });
+            if is_end(list, to) {
+                open.end_at(to, last, Follows::Nothing);
+                open.end_at(to, normal, Follows::Notes);
+            } else {
+                open.end_at(to, normal, Follows::Text);
+            }
             let forced = list.joint(to).map(|j| j.cost.forced);
             if is_end(list, to)
                 || forced != Some(BreakTo::None)
@@ -421,8 +453,10 @@ impl PageBreaker {
         // A later break leaves less for the parts after it, so an earlier one
         // is of use only if it costs less. This holds as long as the parts are
         // alike and no footnote changes the room in them.
-        if node.inserts.0 >= list.cited(ahead) && all_alike(parts, node.place) {
-            prune(&mut steps, list);
+        let next = parts.after(node.place, section(), BreakTo::None);
+        if node.inserts.0 >= list.cited(ahead) && all_alike(parts, next) {
+            let next = [false, true].map(|l| parts.part(next, section(), l).len);
+            prune(&mut steps, list, next[0].min(next[1]));
         }
         steps
     }
@@ -584,6 +618,7 @@ impl PageBreaker {
                     to: node.inserts,
                 },
                 repeat: node.step.repeat,
+                last: node.step.last,
             });
             steps.push((from, node.step));
             at = node.previous;
@@ -605,8 +640,11 @@ impl PageBreaker {
         } else if over > 0 {
             self.faults.push(Fault::Overflow(from.joint, over));
         }
-        if step.broken {
+        if step.broken[0] {
             self.faults.push(Fault::KeepBroken(step.joint));
+        }
+        if step.broken[1] {
+            self.faults.push(Fault::InsertKeepBroken(step.inserts));
         }
     }
 }
@@ -628,15 +666,14 @@ fn longest(parts: &dyn Parts, place: Place) -> Mpt {
     len(false).max(len(true))
 }
 
-/// Whether all parts after a place have the same height
-fn all_alike(parts: &dyn Parts, place: Place) -> bool {
+/// Whether all parts from a place on are the same
+fn all_alike(parts: &dyn Parts, mut place: Place) -> bool {
     /// More different pages are not looked at.
     const MOST: usize = 8;
-    let lens = |place| [false, true].map(|last| parts.part(place, section(), last).len);
-    let mut place = parts.after(place, section(), BreakTo::None);
-    let first = lens(place);
+    let both = |place| [false, true].map(|last| parts.part(place, section(), last));
+    let first = both(place);
     let mut seen = Vec::with_capacity(MOST);
-    while seen.len() < MOST && lens(place) == first {
+    while seen.len() < MOST && both(place) == first {
         seen.push((parts.class(place.page), place.column));
         place = parts.after(place, section(), BreakTo::None);
         // From here on everything is as it was from there.
@@ -656,9 +693,9 @@ fn is_too_long(list: &List<BlockItem>, a: usize, b: usize, longest: Mpt) -> bool
     // The joint at `b` does not count for longer parts. Inside of a table row
     // the sum of the boxes is not exact, though, so that both have to be too
     // long.
-    let longest = longest + start.repeated[1];
+    let longest = longest + start.repeated[1].min;
     (start.after + list.inner(a, b)).min > longest
-        && list.extent(a, b).min > longest + end.repeated[0]
+        && list.extent(a, b).min > longest + end.repeated[0].min
 }
 
 /// Takes boxes from the source until there are enough or the list is closed.
@@ -679,15 +716,25 @@ fn fill(
 
 /// Drops the steps for which another one is at least as good.
 ///
-/// Steps that shrink spaces stay, since they are compared by their demerits.
-fn prune(steps: &mut Vec<Step>, list: &List<BlockItem>) {
+/// Steps that shrink spaces stay, since they are compared by their demerits. No
+/// step is compared across a box that leaves no room for a table header or
+/// footer in the `next` part: without them the longer rest can be the lower one.
+fn prune(steps: &mut Vec<Step>, list: &List<BlockItem>, next: Mpt) {
     let hard = |step: &Step| Cost {
         demerits: 0,
         ..step.cost
     };
     let mut kept: Vec<(Cost, Elastic)> = Vec::new();
     steps.reverse();
+    let has_no_header = |joint: usize| {
+        let ends = list.joint(joint).zip(list.joint(joint + 1));
+        ends.is_some_and(|(a, b)| a.repeated[1] + b.repeated[0] != Elastic::ZERO)
+            && list.extent(joint, joint + 1).min > next
+    };
     steps.retain(|step| {
+        if has_no_header(step.joint) {
+            kept.clear();
+        }
         if step.ratio < 0.0 || is_end(list, step.joint) {
             return true;
         }
@@ -709,7 +756,21 @@ struct Open<'a> {
     node: &'a Node,
     /// Whether table headers and footers are repeated in this part
     repeat: bool,
+    /// For each footnote from the first unfinished one on: the height of the
+    /// footnotes up to its end, and the greatest height up to there
+    wholes: Vec<(Mpt, Mpt)>,
     steps: Vec<Step>,
+}
+
+/// What comes after a part
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Follows {
+    /// More text
+    Text,
+    /// Only the rest of the footnotes
+    Notes,
+    /// Nothing
+    Nothing,
 }
 
 /// How far the footnotes of a part go
@@ -722,20 +783,23 @@ struct Notes {
 
 impl Open<'_> {
     /// Adds the ways in which the part can end at a joint.
-    fn end_at(&mut self, to: usize, part: Part) {
+    fn end_at(&mut self, to: usize, part: Part, follows: Follows) {
         let from = self.node.joint;
-        let last = is_end(self.list, to);
+        let last = follows == Follows::Nothing;
         // Every part takes one box, whether it fits or not.
         let first = to <= from + 1;
         let mut body = self.list.extent(from, to);
         if to > from {
-            let repeated = self.list.joint(from).map_or(0, |j| j.repeated[1])
-                + self.list.joint(to).map_or(0, |j| j.repeated[0]);
+            let repeated = |joint, side: usize| {
+                let joint = self.list.joint(joint);
+                joint.map_or(Elastic::ZERO, |j| j.repeated[side])
+            };
+            let repeated = repeated(from, 1) + repeated(to, 0);
             if first {
-                self.repeat = body.min <= part.len || repeated == 0;
+                self.repeat = body.min <= part.len || repeated == Elastic::ZERO;
             }
             if !self.repeat {
-                body = body - Elastic::rigid(repeated);
+                body = body - repeated;
             }
         }
         if body.min > part.len && !first {
@@ -743,7 +807,7 @@ impl Open<'_> {
         }
         let mut cost = Cost::default();
         let mut to_place = BreakTo::None;
-        if let Some(joint) = self.list.joint(to).filter(|_| !last) {
+        if let Some(joint) = self.list.joint(to).filter(|_| follows == Follows::Text) {
             to_place = joint.cost.forced;
             if to_place == BreakTo::None {
                 let keeps = if part.ends_page {
@@ -758,15 +822,29 @@ impl Open<'_> {
         }
         let broken = cost.always > 0;
         let cited = self.list.cited(to);
+        self.measure_notes(cited);
         let mut found = Vec::new();
         // Footnotes may use the room that shrunk spaces give, but the less the
         // better.
-        self.notes(cited, part.len - body.opt, part, to == from, &mut found);
+        self.notes(
+            cited,
+            part.len - body.opt,
+            part,
+            (to == from, follows),
+            &mut found,
+        );
         if body.min < body.opt {
-            self.notes(cited, part.len - body.min, part, to == from, &mut found);
+            self.notes(
+                cited,
+                part.len - body.min,
+                part,
+                (to == from, follows),
+                &mut found,
+            );
         }
         for (index, notes) in found.iter().enumerate() {
-            if found[..index].contains(notes) {
+            let complete = notes.to.0 >= cited;
+            if follows != Follows::Text && complete != last || found[..index].contains(notes) {
                 continue;
             }
             let mut cost = cost + notes.cost;
@@ -792,9 +870,30 @@ impl Open<'_> {
                 cost,
                 ratio,
                 repeat: self.repeat,
-                broken,
+                broken: [broken, notes.cost.always > 0],
                 to: to_place,
+                last,
             });
+        }
+    }
+
+    /// Finds the heights of the footnotes that are due up to a joint.
+    fn measure_notes(&mut self, cited: u32) {
+        let (from, start) = self.node.inserts;
+        while let Some(note) = u32::try_from(self.wholes.len())
+            .ok()
+            .and_then(|count| from.checked_add(count))
+            .filter(|&note| note < cited)
+        {
+            let start = if note == from { start as usize } else { 0 };
+            // If there is no insert with this number, there is nothing to place.
+            let len = self
+                .inserts
+                .get(note)
+                .map_or(0, |insert| insert.list.extent(start, insert.list.len()).opt);
+            let last = self.wholes.last().copied();
+            let (used, most) = last.unwrap_or((self.inserts.separator, Mpt::MIN));
+            self.wholes.push((used + len, most.max(used + len)));
         }
     }
 
@@ -802,7 +901,18 @@ impl Open<'_> {
     /// cited before `cited`, or as much as fits.
     ///
     /// `only` is set if the part has nothing else and has to take something.
-    fn notes(&self, cited: u32, room: Mpt, part: Part, only: bool, out: &mut Vec<Notes>) {
+    /// Before a part with [`Follows::Notes`] something is always left over.
+    ///
+    /// A footnote takes the room that it finds. That less of it here would spare
+    /// a fault on a last page of another height is not considered.
+    fn notes(
+        &self,
+        cited: u32,
+        room: Mpt,
+        part: Part,
+        (only, follows): (bool, Follows),
+        out: &mut Vec<Notes>,
+    ) {
         let from = self.node.inserts;
         if from.0 >= cited {
             out.push(Notes {
@@ -812,56 +922,57 @@ impl Open<'_> {
             });
             return;
         }
-        let (mut at, mut used) = (from, self.inserts.separator);
-        while at.0 < cited {
-            let Some(insert) = self.inserts.get(at.0) else {
-                // Not a number of an insert; there is nothing to place.
-                at = (at.0 + 1, 0);
-                continue;
-            };
-            let list = &insert.list;
-            let (start, end) = (at.1 as usize, list.len());
-            let whole = list.extent(start, end).opt;
-            if used + whole <= room {
-                used += whole;
-                at = (at.0 + 1, 0);
-                continue;
+        let due = &self.wholes[..(cited - from.0) as usize];
+        let mut whole = due.partition_point(|&(_, most)| most <= room);
+        if whole == due.len() {
+            if follows != Follows::Notes {
+                out.push(Notes {
+                    to: (cited, 0),
+                    used: due[whole - 1].0,
+                    cost: Cost::default(),
+                });
+                return;
             }
-            self.tear(at, used, room, cited, part, out);
-            // To place nothing of this note is an alternative only if every
-            // break in it costs more.
-            let nothing = interrupted(at, cited, part);
-            let least = out.iter().filter(|n| n.to.0 == at.0 && n.to != at);
-            if least.map(|n| n.cost).min().is_none_or(|c| c > nothing) {
-                if at != from || !only {
-                    out.push(Notes {
-                        to: at,
-                        used: if at == from { 0 } else { used },
-                        cost: nothing,
-                    });
-                } else if start + 1 >= end {
-                    // The only line that is left is too high.
-                    out.push(Notes {
-                        to: (at.0 + 1, 0),
-                        used: used + whole,
-                        cost: Cost::default(),
-                    });
-                } else if !out.iter().any(|n| n.to != from) {
-                    let used = used + list.extent(start, start + 1).opt;
-                    out.push(Notes {
-                        to: (at.0, at.1 + 1),
-                        used,
-                        cost: Cost::default(),
-                    });
-                }
-            }
+            whole -= 1;
+        }
+        let (at, used) = match whole.checked_sub(1) {
+            None => (from, self.inserts.separator),
+            Some(last) => ((from.0 + whole as u32, 0), due[last].0),
+        };
+        self.tear(at, used, room, cited, part, out);
+        // To place nothing of this note is an alternative only if every break in
+        // it costs more.
+        let nothing = interrupted(at, cited, part);
+        let least = out.iter().filter(|n| n.to.0 == at.0 && n.to != at);
+        if least.map(|n| n.cost).min().is_some_and(|c| c <= nothing) {
             return;
         }
-        out.push(Notes {
-            to: at,
-            used,
-            cost: Cost::default(),
-        });
+        let (start, end) = (
+            at.1 as usize,
+            self.inserts.get(at.0).map_or(0, |insert| insert.list.len()),
+        );
+        if at != from || !only {
+            out.push(Notes {
+                to: at,
+                used: if at == from { 0 } else { used },
+                cost: nothing,
+            });
+        } else if start + 1 >= end {
+            // The only line that is left is too high.
+            out.push(Notes {
+                to: (at.0 + 1, 0),
+                used: due[0].0,
+                cost: Cost::default(),
+            });
+        } else if !out.iter().any(|n| n.to != from) {
+            let line = self.inserts.get(at.0);
+            let line = line.map_or(0, |insert| insert.list.extent(start, start + 1).opt);
+            out.push(Notes {
+                to: (at.0, at.1 + 1),
+                used: used + line,
+                cost: Cost::default(),
+            });
+        }
     }
 
     /// The ways to end the part inside of a footnote: the last joint that fits,
@@ -880,12 +991,20 @@ impl Open<'_> {
         };
         let list = &insert.list;
         let start = at.1 as usize;
-        let mut end = start + 1;
-        while end < list.len() && used + list.extent(start, end).opt <= room {
-            end += 1;
+        let fits = |joint| used + list.extent(start, joint).opt <= room;
+        // Finds the end of what fits without a look at every line, since a long
+        // footnote is measured again for every line of the text beside it.
+        let (mut end, mut over) = (start, list.len().max(start + 1));
+        while over - end > 1 {
+            let middle = end + (over - end) / 2;
+            if fits(middle) {
+                end = middle;
+            } else {
+                over = middle;
+            }
         }
         let mut least: Option<Cost> = None;
-        for joint in (start + 1..end).rev() {
+        for joint in (start + 1..=end).rev().filter(|&joint| fits(joint)) {
             let broken = list.joint(joint).map(|j| j.cost).unwrap_or_default();
             let cost = Cost {
                 always: u32::from(broken.page.always),
@@ -900,6 +1019,10 @@ impl Open<'_> {
                     used: used + list.extent(start, joint).opt,
                     cost,
                 });
+            }
+            // Nothing before a free break costs less.
+            if cost == interrupted((at.0, joint as u32), cited, part) {
+                break;
             }
         }
     }

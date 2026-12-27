@@ -243,6 +243,11 @@ fn old_faults_do_not_hide_new_ones() {
 /// Blocks of one to five lines with keeps, spaces of all kinds, breaks, tables
 /// and empty blocks
 fn random(rng: &mut Rng, boxes: usize) -> List<BlockItem> {
+    random_with(rng, boxes, 9)
+}
+
+/// `header` is above the greatest height of a table header.
+fn random_with(rng: &mut Rng, boxes: usize, header: u64) -> List<BlockItem> {
     fn strength(rng: &mut Rng, n: u64) -> Keep {
         keep(match rng.below(n) {
             0 => KeepStrength::Always,
@@ -275,7 +280,7 @@ fn random(rng: &mut Rng, boxes: usize) -> List<BlockItem> {
                 1 => Some(table(
                     None,
                     id,
-                    [rng.below(9) as Mpt, rng.below(5) as Mpt],
+                    [rng.below(header) as Mpt, rng.below(5) as Mpt],
                     true,
                 )),
                 _ => Some(block(None, id, |f| {
@@ -321,12 +326,12 @@ fn random(rng: &mut Rng, boxes: usize) -> List<BlockItem> {
 
 /// Compares the breaker with exhaustive search. Returns how often it leaves
 /// more room over than necessary.
-fn compare(seed: u64, count: u32, bodies: impl Fn(&mut Rng) -> Bodies) -> u32 {
+fn compare(seed: u64, count: u32, header: u64, bodies: impl Fn(&mut Rng) -> Bodies) -> u32 {
     let mut rng = Rng(seed);
     let mut looser = 0;
     let none = Inserts::default();
     for n in 0..count {
-        let list = random(&mut rng, 10);
+        let list = random_with(&mut rng, 10, header);
         let bodies = bodies(&mut rng);
         let mut oracle = Oracle::new(&list, &none, &bodies);
         let solved = solve(&list, &bodies);
@@ -344,9 +349,17 @@ fn compare(seed: u64, count: u32, bodies: impl Fn(&mut Rng) -> Bodies) -> u32 {
 
 #[test]
 fn no_constraint_is_broken_needlessly_on_equal_pages() {
-    let looser = compare(42, 4_000, |_| Bodies::of(&[60]));
+    let looser = compare(42, 4_000, 9, |_| Bodies::of(&[60]));
     // The search looks at the last break of each kind only.
-    assert!(looser < 4_000 / 10, "{looser} lists leave more room over");
+    assert!(looser < 4_000 / 20, "{looser} lists leave more room over");
+}
+
+/// Table headers up to the height of a page. Where one is not repeated, the part
+/// can hold more than one that begins further on, but with the header.
+#[test]
+fn no_constraint_is_broken_needlessly_with_high_headers() {
+    let looser = compare(60, 4_000, 60, |_| Bodies::of(&[60]));
+    assert!(looser < 4_000 / 20, "{looser} lists leave more room over");
 }
 
 #[test]
@@ -358,7 +371,7 @@ fn pages_of_different_height_are_optimal() {
             ..Bodies::of(&heights)
         }
     };
-    let looser = compare(43, 4_000, bodies);
+    let looser = compare(43, 4_000, 9, bodies);
     assert_eq!(looser, 0);
 }
 
@@ -379,8 +392,7 @@ fn breaks_do_not_depend_on_loading() {
 }
 
 /// With 150 boxes more than eight parts are open at times, and the breaker
-/// settles for the best way so far. In these lists that costs no constraint;
-/// others exist, about one in thousands, where it does.
+/// settles for the best way so far. In these lists that costs no constraint.
 #[test]
 fn the_window_breaks_no_constraint() {
     let mut rng = Rng(7);
@@ -415,4 +427,38 @@ fn breaking_takes_linear_work() {
             "{one} looks, {four} for four times the boxes"
         );
     }
+}
+
+/// 1 and 2 fit one page if the space between them shrinks, which is better than
+/// a break after 1. From then on every page holds one box, whether it is one
+/// page further on or not. The two ways are one again after 2; if both stayed
+/// open because one is on an odd page, every box would be looked at twice.
+#[test]
+fn ways_that_differ_by_a_page_meet_again() {
+    let one = keep(KeepStrength::Integer(1));
+    let solved = |min, count| {
+        let mut list = List::new();
+        let spaced = block(None, 2, |f| {
+            f.space[0].len = Elastic {
+                min,
+                opt: 9,
+                max: 9,
+            };
+        });
+        let first = block(None, 1, |f| f.keep_next = one);
+        push(&mut list, &first, 30, 0, false);
+        push(&mut list, &spaced, 30, 0, false);
+        for id in 3..=count {
+            let next = block(None, id, |f| f.keep_next = one);
+            push(&mut list, &next, 60, 0, false);
+        }
+        list.finish(Vec::new());
+        // The pages of this test have two classes, odd and even.
+        solve(&list, &Bodies::of(&[60]))
+    };
+    assert!(solved(0, 30).ends().into_iter().eq(2..=30));
+    assert!(solved(9, 30).ends().into_iter().eq(1..=30));
+    let more = |count| solved(0, count).looks.abs_diff(solved(9, count).looks);
+    // Fewer than eight parts, so that the window does not end one of the ways
+    assert_eq!(more(5), more(8));
 }

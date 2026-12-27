@@ -227,8 +227,9 @@ pub struct Joint {
     /// The share of repeated table footers in `before`, and that of repeated
     /// headers in `after`
     ///
-    /// They are left out where they leave no room for anything else.
-    pub repeated: [Mpt; 2],
+    /// They are left out where they leave no room for anything else. Elastic
+    /// spaces next to them may vanish as well.
+    pub repeated: [Elastic; 2],
     /// What a break costs
     pub cost: BreakCost,
 }

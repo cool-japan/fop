@@ -5,7 +5,7 @@
 
 use super::support::Bodies;
 use crate::flow::block::BlockItem;
-use crate::flow::element::{BreakTo, List, Tally};
+use crate::flow::element::{BreakTo, Elastic, List, Tally};
 use crate::flow::page::breaker::Chosen;
 use crate::flow::page::inserts::{InsertAt, Inserts};
 use crate::flow::Mpt;
@@ -90,7 +90,10 @@ impl<'a> Oracle<'a> {
         (a, b): (usize, usize),
         (from, to): (InsertAt, InsertAt),
     ) -> Option<Cost> {
-        let last = b == self.list.len();
+        let end = b == self.list.len();
+        // The page with the end of the text is not the last one if a footnote
+        // goes on.
+        let last = end && to.0 >= self.list.cited(b);
         let len = self.bodies.len(page, last);
         let mut body = self.list.extent(a, b);
         if a < b {
@@ -98,11 +101,10 @@ impl<'a> Oracle<'a> {
                 let joint = |j| self.list.joint(j).expect("test: joint").repeated;
                 joint(from)[1] + joint(to)[0]
             };
-            if repeated(a, a + 1) > 0 {
-                let first = self.bodies.len(page, a + 1 == self.list.len());
+            if repeated(a, a + 1) != Elastic::ZERO {
+                let first = self.bodies.len(page, last && b == a + 1);
                 if self.list.extent(a, a + 1).min > first {
-                    body.min -= repeated(a, b);
-                    body.opt -= repeated(a, b);
+                    body = body - repeated(a, b);
                 }
             }
         }
@@ -131,7 +133,7 @@ impl<'a> Oracle<'a> {
         if over < 0 && !last {
             room -= over;
         }
-        if !last {
+        if !end {
             let joint = self.list.joint(b).expect("test: joint").cost;
             if joint.forced == BreakTo::None {
                 cost.always += u32::from(joint.page.always);
