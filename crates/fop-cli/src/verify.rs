@@ -1,0 +1,58 @@
+//! Checks of the generated PDF (`--validate` and `--render-verify`).
+
+use fop_render::{PdfValidator, ValidationResult};
+use log::info;
+
+use crate::error::{CliError, CliResult, ErrorContext, ErrorKind};
+use crate::report::ValidationReport;
+
+/// Resolution of the test rendering if `--dpi` is not given.
+const DEFAULT_DPI: u32 = 72;
+
+/// Check the structure of a PDF. With `strict`, warnings are failures.
+pub fn validate(pdf: &[u8], strict: bool) -> (ValidationReport, CliResult<()>) {
+    let validator = if strict {
+        PdfValidator::new_strict()
+    } else {
+        PdfValidator::new()
+    };
+    let result = validator.validate_pdf(pdf);
+    let failed = result.has_errors() || (strict && !result.is_ok());
+    let (status, issues) = match result {
+        ValidationResult::Valid => ("valid", Vec::new()),
+        ValidationResult::Warning(issues) => ("warning", issues),
+        ValidationResult::Error(issues) => ("error", issues),
+    };
+    let outcome = if failed {
+        Err(CliError::validation(format!(
+            "PDF validation failed: {}",
+            issues.join("; ")
+        )))
+    } else {
+        Ok(())
+    };
+    (ValidationReport { status, issues }, outcome)
+}
+
+/// Read a PDF back and rasterize every page.
+pub fn render(pdf: &[u8], dpi: Option<u32>) -> CliResult<usize> {
+    let renderer = fop_pdf_renderer::PdfRenderer::from_bytes(pdf)
+        .or_error(ErrorKind::Validation, || {
+            "Render-verify: the generated PDF cannot be read".to_string()
+        })?;
+    let pages = renderer.page_count();
+    for page in 0..pages {
+        let image = renderer
+            .render_page(page, dpi.unwrap_or(DEFAULT_DPI) as f32)
+            .or_error(ErrorKind::Validation, || {
+                format!("Render-verify: page {} cannot be rendered", page + 1)
+            })?;
+        info!(
+            "Render-verify: page {}: {}x{} px",
+            page + 1,
+            image.width,
+            image.height
+        );
+    }
+    Ok(pages)
+}

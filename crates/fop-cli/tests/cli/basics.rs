@@ -1,0 +1,219 @@
+//! Help, version, formats, validation, messages.
+
+use crate::common::*;
+
+#[test]
+fn help_names_the_program_and_its_unsupported_options() {
+    let run = Dir::new().fop(&["--help"]).expect_code(0);
+    let help = run.stdout_text();
+    for text in [
+        "Usage: fop",
+        "Apache FOP",
+        "EXIT CODES",
+        "NOT SUPPORTED YET",
+    ] {
+        assert!(help.contains(text), "{text}");
+    }
+    assert!(run.stderr.is_empty());
+}
+
+#[test]
+fn version_in_every_spelling() {
+    let dir = Dir::new();
+    for option in ["--version", "-version", "-V", "-v"] {
+        let run = dir.fop(&[option]).expect_code(0);
+        assert!(run
+            .stdout_text()
+            .contains(concat!("Version: ", env!("CARGO_PKG_VERSION"))));
+    }
+}
+
+#[test]
+fn basic_conversion() {
+    let dir = Dir::new();
+    let run = dir.fop(&["two.fo", "out.pdf"]).expect_code(0);
+    assert_eq!(
+        pdf_text(&dir.read("out.pdf")),
+        ["Hello from page one", "Second page"]
+    );
+    assert!(run.stdout.is_empty(), "messages belong on stderr");
+    run.expect_stderr("PDF rendered (2 pages)")
+        .expect_stderr("Saved to out.pdf");
+}
+
+#[test]
+fn the_extension_selects_the_format_in_any_case() {
+    let dir = Dir::new();
+    for (extension, magic) in FORMATS {
+        for name in [
+            format!("out.{extension}"),
+            format!("OUT.{}", extension.to_uppercase()),
+        ] {
+            dir.fop(&["input.fo", &name]).expect_code(0);
+            assert!(dir.read(&name).starts_with(magic), "{name}");
+        }
+    }
+    let text = String::from_utf8(dir.read("out.txt")).expect("UTF-8");
+    assert!(text.contains("Hello from page one"));
+}
+
+#[test]
+fn a_mime_type_selects_the_format() {
+    let dir = Dir::new();
+    for (mime, magic) in [
+        ("application/pdf", &b"%PDF-"[..]),
+        ("image/svg+xml", b"<?xml"),
+        ("application/postscript", b"%!PS"),
+        ("image/png", b"\x89PNG"),
+        ("image/jpeg", b"\xff\xd8"),
+    ] {
+        for option in ["--out", "--at"] {
+            dir.fop(&["--fo", "input.fo", option, mime, "out.bin"])
+                .expect_code(0);
+            assert!(dir.read("out.bin").starts_with(magic), "{mime}");
+        }
+    }
+}
+
+#[test]
+fn images_have_one_file_per_page() {
+    let dir = Dir::new();
+    dir.fop(&["two.fo", "out.png"]).expect_code(0);
+    dir.fop(&["two.fo", "--jpeg", "photo.JPG"]).expect_code(0);
+    assert_eq!(
+        dir.files(),
+        [
+            "bad.fo",
+            "input.fo",
+            "out-page2.png",
+            "out.png",
+            "photo-page2.JPG",
+            "photo.JPG",
+            "two.fo"
+        ]
+    );
+    // PNG: width and height are at bytes 16 to 23; 300pt x 400pt at 96 dpi
+    // is 400 x 533.3, rounded up
+    let size = |name: &str| dir.read(name)[16..24].to_vec();
+    assert_eq!(size("out.png"), [0, 0, 1, 144, 0, 0, 2, 22]);
+    dir.fop(&["input.fo", "out.png", "--dpi", "144"])
+        .expect_code(0)
+        .expect_stderr("out-page2.png is left over");
+    assert_eq!(size("out.png"), [0, 0, 2, 88, 0, 0, 3, 32]);
+}
+
+#[test]
+fn validate_only() {
+    let dir = Dir::new();
+    let before = dir.files();
+    let run = dir.fop(&["input.fo", "--validate-only"]).expect_code(0);
+    assert_eq!(
+        run.stdout_text(),
+        "Document is valid (parsed without errors)\n"
+    );
+    let run = dir
+        .fop(&["bad.fo", "--validate-only"])
+        .expect_code(3)
+        .expect_stderr("Failed to parse XSL-FO document bad.fo");
+    assert!(run.stdout.is_empty());
+    assert_eq!(dir.files(), before);
+}
+
+#[test]
+fn statistics_go_to_stderr() {
+    let dir = Dir::new();
+    let run = dir.fop(&["two.fo", "out.pdf", "--stats"]).expect_code(0);
+    assert!(run.stdout.is_empty());
+    for line in ["Statistics:", "Parsing:", "Layout:", "Pages:        2"] {
+        assert!(run.stderr.contains(line), "{line}: {}", run.stderr);
+    }
+}
+
+#[test]
+fn json_report() {
+    let dir = Dir::new();
+    let run = dir
+        .fop(&[
+            "two.fo",
+            "out.pdf",
+            "--stats",
+            "--validate",
+            "--output-format",
+            "json",
+        ])
+        .expect_code(0);
+    let report = run.json();
+    assert_eq!(report["status"], "success");
+    assert_eq!(report["exit_code"], 0);
+    assert_eq!(report["rendering"]["pages"], 2);
+    assert_eq!(report["total"]["output_bytes"], dir.read("out.pdf").len());
+    assert_eq!(report["total"]["input_bytes"], two_pages().len());
+    assert!(report["validation"]["issues"].is_array());
+
+    // Quiet or not, the report was asked for
+    let run = dir
+        .fop(&["bad.fo", "-q", "--validate-only", "--output-format", "json"])
+        .expect_code(3);
+    let report = run.json();
+    assert_eq!(report["status"], "error");
+    assert_eq!(report["exit_code"], 3);
+    assert_eq!(report["message"], "Failed to parse XSL-FO document bad.fo");
+}
+
+#[test]
+fn quiet_is_silent() {
+    let dir = Dir::new();
+    for option in ["-q", "--quiet"] {
+        let run = dir
+            .fop(&["input.fo", "out.pdf", option, "--stats"])
+            .expect_code(0);
+        assert_eq!((run.stderr.as_str(), run.stdout_text()), ("", ""));
+    }
+    let run = dir
+        .fop(&["input.fo", "--validate-only", "-q"])
+        .expect_code(0);
+    assert_eq!((run.stderr.as_str(), run.stdout_text()), ("", ""));
+    // Problems are still reported
+    dir.fop(&["input.fo", "out.svg", "-q", "--title", "T"])
+        .expect_code(0)
+        .expect_stderr("No effect on SVG output: --title");
+    dir.fop(&["bad.fo", "out.pdf", "-q"])
+        .expect_code(1)
+        .expect_stderr("Failed to parse");
+}
+
+/// Fatal errors used to go through the logger, so this printed only the causes.
+#[test]
+fn errors_do_not_depend_on_the_log_level() {
+    let run = Dir::new()
+        .fop_with_rust_log(&["-q", "bad.fo", "out.pdf"], "off")
+        .expect_code(1);
+    assert!(
+        run.stderr
+            .starts_with("Error: Failed to parse XSL-FO document bad.fo\n"),
+        "{}",
+        run.stderr
+    );
+}
+
+#[test]
+fn no_progress_hides_the_phases() {
+    let dir = Dir::new();
+    let run = dir
+        .fop(&["input.fo", "out.pdf", "--no-progress"])
+        .expect_code(0);
+    assert!(!run.stderr.contains("Parsed FO tree"), "{}", run.stderr);
+}
+
+#[test]
+fn render_verify() {
+    let dir = Dir::new();
+    dir.fop(&["two.fo", "out.pdf", "--render-verify"])
+        .expect_code(0)
+        .expect_stderr("Render-verify complete (2 pages)");
+    assert!(dir.read("out.pdf").starts_with(b"%PDF-"));
+    // It used to be ignored silently for other formats
+    dir.fop(&["input.fo", "out.svg", "--render-verify"])
+        .expect_code(0)
+        .expect_stderr("No effect on SVG output: --render-verify");
+}
