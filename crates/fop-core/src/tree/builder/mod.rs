@@ -351,6 +351,7 @@ impl FoTreeBuilder {
                 .map(str::to_string);
         }
 
+        let base_uri = find("xml:base").map(Box::from);
         let id = node.id.clone();
         let retrieves = matches!(
             node.data,
@@ -362,6 +363,9 @@ impl FoTreeBuilder {
         let node_id = self.tree.append(self.current_node, node)?;
         if let Some(id) = id {
             self.tree.id_registry_mut().register_id(id, node_id)?;
+        }
+        if let Some(uri) = base_uri {
+            self.tree.set_base_uri(node_id, uri);
         }
         if let Some(context) = self.styles.context().filter(|_| retrieves) {
             self.tree.set_retrieval(node_id, context);

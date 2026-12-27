@@ -485,3 +485,66 @@ fn foreign_content_counts_towards_the_depth() {
     let error = parse_error(document(&body));
     assert!(matches!(error, FopError::LimitExceeded { .. }), "{error}");
 }
+
+// ── xml:base ────────────────────────────────────────────────────────────────
+
+/// The bases in scope at the element with an id
+fn bases<'t>(tree: &'t FoTree, id: &str) -> (Option<&'t str>, Vec<&'t str>) {
+    let node = tree.id_registry().lookup_id(id).expect("test: id");
+    (tree.base_uri(node), tree.base_uris(node))
+}
+
+#[test]
+fn base_uris_of_nested_elements() {
+    let document = document(
+        r#"<fo:block id="a" xml:base="img/"><fo:block id="b"><fo:inline id="c" xml:base="../x&amp;y/">text</fo:inline></fo:block><fo:block id="d" xml:base=""/></fo:block><fo:block id="e"/>"#,
+    )
+    .replace("<fo:root ", r#"<fo:root xml:base="http://example.org/" "#);
+    let tree = parse(&document);
+    assert!(tree.diagnostics.is_empty());
+    let root = "http://example.org/";
+    assert_eq!(bases(&tree, "a"), (Some("img/"), vec![root, "img/"]));
+    assert_eq!(bases(&tree, "b"), (Some("img/"), vec![root, "img/"]));
+    let inner = vec![root, "img/", "../x&y/"];
+    assert_eq!(bases(&tree, "c"), (Some("../x&y/"), inner.clone()));
+    assert_eq!(bases(&tree, "d"), (Some(""), vec![root, "img/", ""]));
+    assert_eq!(bases(&tree, "e"), (Some(root), vec![root]));
+
+    // The base of text is that of the element around it.
+    let is_text = |node: &FoNode| node.data == FoNodeData::Text("text".to_string());
+    let text = tree.iter().find(|(_, node)| is_text(node));
+    let (text, _) = text.expect("test: text");
+    assert_eq!(tree.base_uris(text), inner);
+}
+
+#[test]
+fn documents_without_a_base() {
+    let tree = parse(&document(
+        r#"<fo:block id="a"/><fo:block xml:base="x/"/><fo:block id="b" base="y/"/>"#,
+    ));
+    for id in ["a", "b"] {
+        assert_eq!(bases(&tree, id), (None, vec![]));
+    }
+    assert_eq!(tree.base_uri(NodeId::from_index(usize::MAX)), None);
+}
+
+/// The base depends on where an element is written, not on where its content is
+/// shown.
+#[test]
+fn the_content_of_a_marker_keeps_its_base() {
+    let tree = parse(&document(
+        r#"<fo:block xml:base="chapter/"><fo:marker marker-class-name="m"><fo:block id="a"/></fo:marker></fo:block>"#,
+    ));
+    assert_eq!(bases(&tree, "a"), (Some("chapter/"), vec!["chapter/"]));
+}
+
+/// A document type declaration can supply the attribute.
+#[test]
+fn a_base_from_the_document_type() {
+    let tree = parse(&document_with(
+        r#"<!DOCTYPE fo:root [<!ATTLIST fo:block xml:base CDATA "dtd/">]>"#,
+        r#"<fo:block id="a"/><fo:block id="b" xml:base="own/"/>"#,
+    ));
+    assert_eq!(bases(&tree, "a"), (Some("dtd/"), vec!["dtd/"]));
+    assert_eq!(bases(&tree, "b"), (Some("own/"), vec!["own/"]));
+}
