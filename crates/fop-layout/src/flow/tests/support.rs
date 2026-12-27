@@ -1,0 +1,267 @@
+//! Building blocks of the tests: frames, lists, parts and random numbers
+
+use crate::flow::block::{BlockItem, BlockSource, BoxContent, Measure, Progress, Resume};
+use crate::flow::element::{BreakTo, Elastic, List};
+use crate::flow::frame::{too_few_lines, Edge, Frame, FrameId, FrameKind, SpaceSpec};
+use crate::flow::page::breaker::{Chosen, Fault, PageBreaker, Part, Parts, Place, Section};
+use crate::flow::page::inserts::{Insert, InsertKind, Inserts};
+use crate::flow::{LayoutContext, Mpt};
+use fop_core::style::{Keep, KeepStrength};
+use fop_core::{ComputedStyle, FoTree, NodeId, Result};
+use std::sync::{Arc, LazyLock};
+
+static STYLE: LazyLock<Arc<ComputedStyle>> = LazyLock::new(Arc::default);
+
+pub const ALWAYS: Keep = keep(KeepStrength::Always);
+
+pub const fn keep(strength: KeepStrength) -> Keep {
+    Keep {
+        within_line: strength,
+        within_column: strength,
+        within_page: strength,
+    }
+}
+
+/// A frame whose number is also that of its formatting object
+pub fn frame_of(
+    kind: FrameKind,
+    parent: Option<&Arc<Frame>>,
+    id: u32,
+    together: Keep,
+    set: impl FnOnce(&mut Frame),
+) -> Arc<Frame> {
+    let node = NodeId::from_index(id as usize);
+    let mut frame = Frame::new(FrameId(id), node, Arc::clone(&STYLE), kind, parent);
+    set(&mut frame);
+    frame.seal(together)
+}
+
+pub fn block(parent: Option<&Arc<Frame>>, id: u32, set: impl FnOnce(&mut Frame)) -> Arc<Frame> {
+    frame_of(FrameKind::Block, parent, id, Keep::default(), set)
+}
+
+pub fn space(len: Mpt) -> SpaceSpec {
+    SpaceSpec {
+        len: Elastic::rigid(len),
+        ..SpaceSpec::NONE
+    }
+}
+
+pub fn retained(len: Mpt) -> SpaceSpec {
+    SpaceSpec {
+        retain: true,
+        ..space(len)
+    }
+}
+
+pub fn border(border: Mpt, retain_border: bool) -> Edge {
+    Edge {
+        border,
+        retain_border,
+        ..Edge::default()
+    }
+}
+
+/// `count` lines of one run
+pub fn lines(
+    list: &mut List<BlockItem>,
+    frame: &Arc<Frame>,
+    count: u32,
+    height: Mpt,
+    (orphans, widows): (u32, u32),
+) {
+    for line in 0..count {
+        let few = too_few_lines(line, count - line, orphans, widows);
+        push(list, frame, height, 0, few);
+    }
+}
+
+/// A box that cites `notes` more footnotes
+pub fn push(list: &mut List<BlockItem>, frame: &Arc<Frame>, height: Mpt, notes: u32, few: bool) {
+    let cited = list.cited(list.len());
+    let item = BlockItem::new(Arc::clone(frame), BoxContent::Empty);
+    list.append(Elastic::rigid(height), cited..cited + notes, few, item);
+}
+
+/// One block of lines without a frame around it
+pub fn paragraph(count: u32, height: Mpt, few: (u32, u32)) -> List<BlockItem> {
+    let mut list = List::new();
+    lines(&mut list, &block(None, 0, |_| {}), count, height, few);
+    list.finish(Vec::new());
+    list
+}
+
+/// Footnotes of one block each: how many lines, and their height
+pub fn notes(separator: Mpt, notes: &[(u32, Mpt)], few: (u32, u32)) -> Inserts {
+    let mut inserts = Inserts::default();
+    inserts.separator = separator;
+    for &(count, height) in notes {
+        inserts.push(Insert {
+            kind: InsertKind::Footnote,
+            list: paragraph(count, height, few),
+        });
+    }
+    inserts
+}
+
+/// Pages with one column. The last height goes on.
+pub struct Bodies {
+    pub heights: Vec<Mpt>,
+    /// The height of the page with the end of the flow, if it differs
+    pub last: Option<Mpt>,
+    /// The number of the first page
+    pub number: u32,
+}
+
+impl Bodies {
+    pub fn of(heights: &[Mpt]) -> Self {
+        Self {
+            heights: heights.to_vec(),
+            last: None,
+            number: 1,
+        }
+    }
+
+    pub fn len(&self, page: u32, last: bool) -> Mpt {
+        let len = self.heights[(page as usize).min(self.heights.len() - 1)];
+        self.last.filter(|_| last).unwrap_or(len)
+    }
+}
+
+impl Parts for Bodies {
+    fn part(&self, at: Place, _: Section, last: bool) -> Part {
+        Part {
+            len: self.len(at.page, last),
+            width: 0,
+            ends_page: true,
+        }
+    }
+
+    fn after(&self, at: Place, _: Section, to: BreakTo) -> Place {
+        let mut page = at.page + 1;
+        let odd = (self.number + page) % 2 == 1;
+        if to == BreakTo::OddPage && !odd || to == BreakTo::EvenPage && odd {
+            page += 1;
+        }
+        Place { page, ..at }
+    }
+
+    fn class(&self, page: u32) -> u32 {
+        // Forced breaks to odd and even pages see the parity as well.
+        let settled = self.heights.len() as u32 - 1;
+        if page <= settled {
+            page
+        } else {
+            settled + (page - settled) % 2
+        }
+    }
+}
+
+/// Hands out a list that is there already, a number of boxes at a time.
+pub struct Ready {
+    list: List<BlockItem>,
+    chunk: usize,
+}
+
+impl BlockSource for Ready {
+    fn more(
+        &mut self,
+        _: Mpt,
+        out: &mut List<BlockItem>,
+        _: &mut LayoutContext<'_>,
+    ) -> Result<Progress> {
+        for _ in 0..self.chunk {
+            let at = out.len();
+            let joint = *self.list.joint(at).expect("test: joint");
+            let Some(item) = self.list.get(at) else {
+                out.close(joint);
+                return Ok(Progress::Finished);
+            };
+            out.push(joint, item.clone());
+        }
+        Ok(Progress::More)
+    }
+
+    fn resume(&mut self, _: &Resume, _: Measure) {}
+
+    fn lines_after(&self, _: &Resume, _: Measure, _: u32) -> u32 {
+        0
+    }
+}
+
+/// What the breaker makes of a list
+pub struct Solved {
+    pub parts: Vec<Chosen>,
+    pub faults: Vec<Fault>,
+    pub looks: u64,
+}
+
+impl Solved {
+    pub fn ends(&self) -> Vec<usize> {
+        self.parts.iter().map(|p| p.to).collect()
+    }
+}
+
+/// Breaks a closed list as a page sequence would: boxes come in chunks, and
+/// what is final is dropped.
+pub fn solve_in(
+    list: &List<BlockItem>,
+    inserts: &mut Inserts,
+    parts: &dyn Parts,
+    chunk: usize,
+) -> Solved {
+    let tree = FoTree::default();
+    let mut cx = LayoutContext {
+        tree: &tree,
+        inserts,
+    };
+    let mut source = Ready {
+        list: list.clone(),
+        chunk,
+    };
+    let mut window = List::new();
+    let mut breaker = PageBreaker::new(Place::default());
+    let mut solved = Solved {
+        parts: Vec::new(),
+        faults: Vec::new(),
+        looks: 0,
+    };
+    loop {
+        let chosen = breaker
+            .next(&mut window, &mut source, parts, &mut cx)
+            .expect("test: the source does not fail");
+        solved.faults.extend(breaker.take_faults());
+        let Some(last) = chosen.last() else { break };
+        window.drop_before(last.to);
+        solved.parts.extend(chosen);
+    }
+    solved.looks = breaker.looks();
+    // The parts cover everything, without gaps.
+    let mut at = 0;
+    for part in &solved.parts {
+        assert_eq!(part.from, at);
+        at = part.to;
+    }
+    assert_eq!(at, list.len());
+    solved
+}
+
+pub fn solve(list: &List<BlockItem>, parts: &dyn Parts) -> Solved {
+    solve_in(list, &mut Inserts::default(), parts, usize::MAX)
+}
+
+/// Random numbers that are the same in every run (xorshift)
+pub struct Rng(pub u64);
+
+impl Rng {
+    pub fn below(&mut self, n: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 11) % n
+    }
+
+    pub fn one_in(&mut self, n: u64) -> bool {
+        self.below(n) == 0
+    }
+}

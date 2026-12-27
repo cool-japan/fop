@@ -17,6 +17,8 @@ pub mod inline;
 pub mod page;
 pub mod reference;
 pub mod style;
+#[cfg(test)]
+mod tests;
 pub mod tree;
 
 use fop_core::FoTree;
