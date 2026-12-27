@@ -116,3 +116,37 @@ fn edges_of_lines() {
         Ok(21_000)
     );
 }
+
+/// What a renderer needs to correct the widths of a font program, and to paint a
+/// mark for a missing glyph: the advance without the rooms that are added.
+#[test]
+fn the_advance_of_a_glyph_has_no_spacing() {
+    let session = session();
+    let paragraph = shape(&session, "AV aЖ", spaced(1_000, 2_000));
+    let mut line = line(&session, &paragraph, 0..6);
+    let rule = fop_fonts::JustifyRule {
+        space: Length::from_millipoints(1_000),
+        ideograph: Length::ZERO,
+    };
+    assert_eq!(
+        line.justify(Length::from_millipoints(500), rule),
+        Length::ZERO
+    );
+    let advances = |line: &ShapedLine| -> Vec<i64> {
+        let glyphs = line.positions();
+        glyphs.map(|glyph| glyph.advance.to_mpt()).collect()
+    };
+    // A is 700 wide and 80 closer to V; the mark is the box of glyph 0.
+    assert_eq!(advances(&line), [6_200, 7_000, 2_500, 5_000, 5_000]);
+    // Letter-spacing A|V and a|Ж, word-spacing around the space, a half of the
+    // letter-spacing of V and a, and justification
+    let rooms = 2 * 1_000 + 2_000 + 1_000 + 500;
+    assert_eq!(line.width().to_mpt(), 25_700 + rooms);
+
+    // Rounding: the advances add up at any size.
+    let odd = TextStyle::new(any().font, Length::from_millipoints(3_337));
+    let paragraph = shape(&session, "AV office 東京", odd);
+    let line = super::line(&session, &paragraph, 0..16);
+    let sum: i64 = advances(&line).iter().sum();
+    assert_eq!(sum, line.width().to_mpt());
+}

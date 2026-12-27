@@ -94,6 +94,10 @@ pub struct PlacedGlyph<'a> {
     pub x: Length,
     /// Height above the baseline
     pub y: Length,
+    /// The room of the glyph itself: what the font says, with kerning, but without
+    /// letter-spacing, word-spacing and justification. This is the width of the mark
+    /// for a [`missing`](Self::missing) glyph.
+    pub advance: Length,
     /// The characters that this glyph, or a group of glyphs, stands for. U+00AD for
     /// a hyphen that is there because the line ends.
     pub cluster_text: &'a str,
@@ -275,17 +279,19 @@ impl<'a> Iterator for RunGlyphs<'a> {
         }
         let at_size = |units| scaled(units, self.run.size, self.run.units_per_em);
         let x = at_size(self.units + i64::from(glyph.x_offset));
+        let after = self.units + i64::from(glyph.x_advance);
         let placed = PlacedGlyph {
             font: self.run.font,
             size: self.run.size,
             glyph: glyph.glyph,
             x: Length::from_mpt(self.start.saturating_add(x + self.room)),
             y: Length::from_mpt(at_size(glyph.y_offset.into())),
+            advance: Length::from_mpt(at_size(after) - at_size(self.units)),
             cluster_text: self.cluster_text,
             first_of_cluster: first,
             missing: glyph.flags.contains(GlyphFlags::MISSING),
         };
-        self.units += i64::from(glyph.x_advance);
+        self.units = after;
         self.next += 1;
         Some(placed)
     }
