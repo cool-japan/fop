@@ -137,6 +137,33 @@ fn reasons_are_in_plain_words() {
     }
 }
 
+/// An indent is the sum of the margin, the padding and the inherited indent
+/// (XSL-FO 1.1 section 5.3.2). Percentages in it can refer to different widths,
+/// which is said of the attribute that is there.
+#[test]
+fn mixed_percentages_name_the_attribute() {
+    let warned = |outer: &str, attributes: &str| {
+        warnings(&parse(&format!(
+            "<fo:block {outer}><fo:block {attributes}>x</fo:block></fo:block>"
+        )))
+    };
+    for (attributes, name) in [
+        ("margin-left='10%'", "margin-left"),
+        ("margin='0pt 10%'", "margin"),
+    ] {
+        let found = warned("start-indent='5%' end-indent='5%'", attributes);
+        assert!(!found.is_empty(), "{attributes}");
+        for (code, message) in found {
+            assert_eq!(code, DiagnosticCode::UnsupportedPropertyValue);
+            assert!(message.contains(name), "{message}");
+            assert!(message.contains("percentages"), "{message}");
+            assert!(!message.contains("indent"), "{message}");
+        }
+    }
+    // The margin that follows from an indent has no effect.
+    assert_eq!(warned("start-indent='5%'", "start-indent='10%'"), []);
+}
+
 #[test]
 fn border_shorthands() {
     let gray = Color::rgb(204, 204, 204);
