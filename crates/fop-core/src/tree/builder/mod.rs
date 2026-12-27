@@ -9,10 +9,11 @@ mod node_factory;
 mod property_parser;
 mod xmlns;
 
-use crate::properties::PropertyList;
+use crate::properties::{PropertyId, PropertyList, PropertyValue};
 use crate::tree::{FoArena, FoNode, FoNodeData, NodeId};
 use crate::xml::XmlParser;
 use crate::{FopError, Result};
+use fop_types::Length;
 use quick_xml::events::Event;
 use std::collections::BTreeSet;
 use std::io::BufRead;
@@ -55,7 +56,26 @@ pub struct FoTreeBuilder<'a> {
     /// buffer.  The namespace context tracks which `xmlns:` declarations need
     /// injecting when the packet is finalised.
     xmp_buffer: Option<CaptureNs>,
+    /// Computed values of the [`INHERITED`] properties for each open element
+    inherited: Vec<Vec<(PropertyId, PropertyValue)>>,
 }
+
+/// Text properties that an element without a value of its own takes from its
+/// parent. Indents are inherited too, but the layout engine resolves those.
+const INHERITED: [PropertyId; 12] = [
+    PropertyId::Color,
+    PropertyId::FontFamily,
+    PropertyId::FontSize,
+    PropertyId::FontStretch,
+    PropertyId::FontStyle,
+    PropertyId::FontVariant,
+    PropertyId::FontWeight,
+    PropertyId::LetterSpacing,
+    PropertyId::LineHeight,
+    PropertyId::TextAlign,
+    PropertyId::TextTransform,
+    PropertyId::WordSpacing,
+];
 
 impl<'a> FoTreeBuilder<'a> {
     /// Create a new tree builder
@@ -68,6 +88,7 @@ impl<'a> FoTreeBuilder<'a> {
             foreign_object_node: None,
             non_fo_depth: 0,
             xmp_buffer: None::<CaptureNs>,
+            inherited: Vec::new(),
         }
     }
 
@@ -416,7 +437,6 @@ impl<'a> FoTreeBuilder<'a> {
         start: &quick_xml::events::BytesStart,
         parser: &XmlParser<impl BufRead>,
     ) -> Result<()> {
-        // Create property list (inheritance will be resolved when properties are accessed)
         let mut properties = PropertyList::new();
 
         // Parse attributes into properties
@@ -433,6 +453,7 @@ impl<'a> FoTreeBuilder<'a> {
 
         // Validate all properties after parsing
         properties.validate()?;
+        self.inherit(&mut properties);
 
         // Handle xml:lang on fo:root for document language metadata
         if name == "root" {
@@ -474,8 +495,77 @@ impl<'a> FoTreeBuilder<'a> {
         Ok(())
     }
 
+    /// Give `properties` the computed text properties of the parent element, and
+    /// remember its own for its children.
+    fn inherit(&mut self, properties: &mut PropertyList) {
+        let parent = self.inherited.last();
+        let from_parent = |id: PropertyId| {
+            let (_, value) = parent?.iter().find(|(other, _)| *other == id)?;
+            Some(value.clone())
+        };
+        let default_size = Length::from_pt(12.0);
+        let parent_size = from_parent(PropertyId::FontSize).and_then(|v| v.as_length());
+        // Relative values count from the parent, which a property list on its own
+        // does not know; they are inherited as the length that they come to.
+        let own_size = properties
+            .get(PropertyId::FontSize)
+            .ok()
+            .filter(|_| properties.is_explicit(PropertyId::FontSize));
+        if let (Some(size), Some(parent_size)) = (own_size, parent_size) {
+            let absolute = match size.as_percentage() {
+                Some(factor) => Some(factor.of(parent_size)),
+                None => size
+                    .as_relative_font_size()
+                    .and_then(|_| size.resolve_font_size(parent_size)),
+            };
+            if let Some(absolute) = absolute {
+                properties.set(PropertyId::FontSize, PropertyValue::Length(absolute));
+            }
+        }
+
+        let mut computed = Vec::new();
+        for id in INHERITED {
+            let own = properties
+                .get(id)
+                .ok()
+                .filter(|v| properties.is_explicit(id) && !matches!(v, PropertyValue::Inherit));
+            let value = match own {
+                Some(value) => value,
+                None => {
+                    let Some(value) = from_parent(id) else {
+                        continue;
+                    };
+                    properties.set(id, value.clone());
+                    computed.push((id, value));
+                    continue;
+                }
+            };
+            let relative_to = match id {
+                PropertyId::FontSize => Some(parent_size.unwrap_or(default_size)),
+                PropertyId::LineHeight => Some(
+                    computed
+                        .iter()
+                        .find(|(other, _)| *other == PropertyId::FontSize)
+                        .and_then(|(_, v)| v.as_length())
+                        .unwrap_or(default_size),
+                ),
+                _ => None,
+            };
+            let length = relative_to.and_then(|base| {
+                let factor = value.as_percentage().map(|p| p.of(base));
+                factor.or_else(|| {
+                    value.as_relative_font_size()?;
+                    value.resolve_font_size(base)
+                })
+            });
+            computed.push((id, length.map_or(value, PropertyValue::Length)));
+        }
+        self.inherited.push(computed);
+    }
+
     /// Handle end of an element
     fn end_element(&mut self) -> Result<()> {
+        self.inherited.pop();
         if let Some(current) = self.current_node {
             // Move back to parent
             self.current_node = self.arena.get(current).and_then(|n| n.parent);

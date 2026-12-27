@@ -168,11 +168,19 @@ impl PageBreaker {
         while at > 0 && is_glued(tree.get(children[at - 1]), tree.get(children[at])) {
             at -= 1;
         }
-        if at == 0 && empty_page {
+        // A break behind a table header alone would move nothing on.
+        let header = tree
+            .get(area_id)
+            .map_or(0, |n| n.area.repeated_children.min(children.len()));
+        if at <= header && empty_page {
             // The keep cannot be honoured on any page.
             at = overflowing;
+            if at <= header && header > 0 && header + 1 < children.len() {
+                // The first row is taller than a page: it overflows alone.
+                at = header + 1;
+            }
         }
-        (at > 0).then_some(SplitPlan::Stacked { at, inner: None })
+        (at > header).then_some(SplitPlan::Stacked { at, inner: None })
     }
 
     /// Carry out `plan` and return the continuation, which is not yet attached
@@ -196,13 +204,18 @@ impl PageBreaker {
         match plan {
             SplitPlan::Stacked { at, inner } => {
                 let children = tree.children(area_id);
+                let header = tree.get(area_id).map_or(0, |n| n.area.repeated_children);
+                for &row in children.iter().take(header) {
+                    copy_subtree(tree, row, continuation_id)?;
+                }
+                let header_height = children_bottom(tree, continuation_id);
                 let (tail, shift) = match inner {
                     Some(inner) => {
                         let child = children[at];
                         let old_bottom = bottom(tree, child);
                         let rest = Self::apply_split(tree, child, *inner)?;
                         if let Some(node) = tree.get_mut(rest) {
-                            node.area.geometry.y = Length::ZERO;
+                            node.area.geometry.y = header_height;
                         }
                         tree.append_child(continuation_id, rest)
                             .map_err(fop_types::FopError::Generic)?;
@@ -214,7 +227,7 @@ impl PageBreaker {
                             .first()
                             .and_then(|&id| tree.get(id))
                             .map_or(Length::ZERO, |n| n.area.geometry.y);
-                        (tail, top)
+                        (tail, top - header_height)
                     }
                 };
                 if let Some(&first) = tail.first() {
@@ -250,6 +263,20 @@ impl PageBreaker {
         }
         Ok(continuation_id)
     }
+}
+
+/// Append a copy of `area` with everything below it to `parent`.
+fn copy_subtree(tree: &mut AreaTree, area: AreaId, parent: AreaId) -> Result<()> {
+    let Some(copy) = tree.get(area).map(|node| node.area.clone()) else {
+        return Ok(());
+    };
+    let copy = tree.add_area(copy);
+    tree.append_child(parent, copy)
+        .map_err(fop_types::FopError::Generic)?;
+    for child in tree.children(area) {
+        copy_subtree(tree, child, copy)?;
+    }
+    Ok(())
 }
 
 /// Whether a keep constraint forbids a break between two adjacent siblings.

@@ -230,6 +230,7 @@ mod tests {
             widows: 2,
             orphans: 2,
             child_flow: Default::default(),
+            repeated_children: 0,
         };
 
         tree.add_area(page_area);
@@ -398,6 +399,7 @@ mod tests_extended {
                 widows: 2,
                 orphans: 2,
                 child_flow: Default::default(),
+                repeated_children: 0,
             };
             tree.add_area(area);
         }
@@ -425,6 +427,7 @@ mod tests_extended {
             widows: 2,
             orphans: 2,
             child_flow: Default::default(),
+            repeated_children: 0,
         };
         tree.add_area(area);
         tree

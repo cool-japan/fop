@@ -404,7 +404,7 @@ fn is_inline_level(data: &FoNodeData) -> bool {
 
 /// Extract `(number-columns-spanned, number-rows-spanned)` for a cell, mirroring
 /// the extraction used by the cell-area layout pass.
-fn cell_spans(fo_tree: &FoArena, cell_id: NodeId) -> (usize, usize) {
+pub(super) fn cell_spans(fo_tree: &FoArena, cell_id: NodeId) -> (usize, usize) {
     let props = match fo_tree.get(cell_id).and_then(|n| n.data.properties()) {
         Some(p) => p,
         None => return (1, 1),
@@ -412,13 +412,13 @@ fn cell_spans(fo_tree: &FoArena, cell_id: NodeId) -> (usize, usize) {
     let cols = props
         .get(PropertyId::NumberColumnsSpanned)
         .ok()
-        .and_then(|v| v.as_number())
+        .and_then(|v| v.as_number().or(v.as_integer().map(f64::from)))
         .map(|n| n.max(1.0) as usize)
         .unwrap_or(1);
     let rows = props
         .get(PropertyId::NumberRowsSpanned)
         .ok()
-        .and_then(|v| v.as_number())
+        .and_then(|v| v.as_number().or(v.as_integer().map(f64::from)))
         .map(|n| n.max(1.0) as usize)
         .unwrap_or(1);
     (cols, rows)

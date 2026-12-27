@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Table rows** are as high as their content or their declared `height`; previously every row had 30pt. Cells respect padding, borders, `display-align` and the order of several blocks.
+- **Long tables** break between rows and repeat their header on every page; previously they ran over the bottom of the page. A break does not cut cells that span several rows.
+- **`number-columns-spanned` and `number-rows-spanned`** take effect; whole numbers were ignored.
+- **Text properties** (font, size, colour, alignment, line height, spacing) are inherited from the parent element, `fo:root` included.
 - **Text in embedded fonts** is written as glyph IDs, which is how the font is addressed; previously it was written as Unicode values, so viewers showed missing-glyph boxes and nothing could be copied.
 - **Font subsetting takes effect** in documents rendered from XSL-FO; previously the whole font was embedded (a one-line Japanese document: 2.3 MB → 18 KB).
 - **Glyph widths and font metrics** are written in thousandths of the font size, also for fonts whose em is not 1000 units.

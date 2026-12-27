@@ -62,6 +62,10 @@ pub struct Area {
 
     /// Arrangement of the children, for breaking the area across pages
     pub child_flow: ChildFlow,
+
+    /// Number of leading children (table header rows) that are repeated when the
+    /// area continues on another page
+    pub repeated_children: usize,
 }
 
 impl Area {
@@ -78,6 +82,7 @@ impl Area {
             widows: 2,
             orphans: 2,
             child_flow: ChildFlow::default(),
+            repeated_children: 0,
         }
     }
 
@@ -94,6 +99,7 @@ impl Area {
             widows: 2,
             orphans: 2,
             child_flow: ChildFlow::default(),
+            repeated_children: 0,
         }
     }
 
@@ -110,6 +116,7 @@ impl Area {
             widows: 2,
             orphans: 2,
             child_flow: ChildFlow::default(),
+            repeated_children: 0,
         }
     }
 
