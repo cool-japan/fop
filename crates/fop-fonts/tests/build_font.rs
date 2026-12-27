@@ -126,6 +126,10 @@ fn metrics_come_from_the_tables() {
     let windows = without_hhea.typo_line([0, 0, 0]);
     assert_eq!(height(line(windows)), (1000, -400, 0));
 
+    // Some fonts forget the sign of the descender.
+    let unsigned = font.clone().hhea_line([900, 300, 50]);
+    assert_eq!(height(line(unsigned)), (900, -300, 50));
+
     // Without OS/2 the height of the x is that of its box.
     let old = line(font.without(b"OS/2").without(b"post"));
     assert_eq!((old.x_height, old.cap_height), (700, 700));

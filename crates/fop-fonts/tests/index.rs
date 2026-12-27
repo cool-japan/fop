@@ -6,7 +6,9 @@
 mod support;
 
 use fop_context::{CancelToken, Context, Limits, StopReason};
-use fop_fonts::{FontKey, FontRequest, FontSet, FontSetBuilder, HanForms, Origin};
+use fop_fonts::{
+    FontKey, FontRequest, FontSet, FontSetBuilder, FontSource, FontTriplet, HanForms, Origin, Slant,
+};
 use std::path::Path;
 use std::sync::Arc;
 use support::build_font::{collection, FontBuilder};
@@ -237,4 +239,91 @@ fn a_file_that_has_gone_does_no_harm() {
     let (id, _) = set.faces().next().expect("test: a face");
     assert!(set.face(id).is_none());
     assert_eq!(set.metrics(FontKey::Face(id)).units_per_em, 1000);
+}
+
+/// A configuration names each face of a collection, which can have 20 MB.
+#[test]
+fn mapped_faces_of_a_file_share_its_bytes() {
+    let dir = tempfile::tempdir().expect("test: temporary directory");
+    let fonts = [FontBuilder::new("One"), FontBuilder::new("Two")];
+    write(dir.path(), "both.ttc", &collection(&fonts));
+    let source = FontSource::File(dir.path().join("both.ttc"));
+    let triplet = |family: &str| FontTriplet {
+        family: family.into(),
+        weight: 400,
+        slant: Slant::Normal,
+    };
+    let (ctx, sink) = context();
+    let set = FontSetBuilder::new()
+        .map_face(triplet("Mine"), source.clone(), 0)
+        .map_face(triplet("Yours"), source, 1)
+        .add_directory(dir.path(), true);
+    let set = set.build(&ctx).expect("test: not stopped");
+    // Mapped faces do not take the place of the file in its directory.
+    assert_eq!(families(&set), ["Mine", "Yours", "One", "Two"]);
+    assert_eq!(events(&sink, "face"), []);
+    let data = |family: &str| {
+        let mut faces = set.faces();
+        let found = faces.find(|(_, face)| *face.families[0] == *family);
+        let face = found.and_then(|(id, _)| set.face(id));
+        Arc::clone(face.expect("test: a loaded face").data())
+    };
+    assert!(Arc::ptr_eq(&data("Mine"), &data("Yours")));
+}
+
+#[test]
+fn a_file_and_its_directory_are_no_duplicates() {
+    let dir = font_directory();
+    let (ctx, sink) = context();
+    let set = FontSetBuilder::new()
+        .add_directory(dir.path(), false)
+        .add_file(&dir.path().join("m.otc"));
+    let set = set.build(&ctx).expect("test: not stopped");
+    assert_eq!(families(&set), ["M", "A1", "A0", "Z"]);
+    assert_eq!(events(&sink, "face"), []);
+}
+
+#[cfg(unix)]
+#[test]
+fn closed_directories_and_broken_links_are_reported() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let dir = tempfile::tempdir().expect("test: temporary directory");
+    write(dir.path(), "a.ttf", &FontBuilder::new("A").build());
+    symlink("nowhere", dir.path().join("broken.ttf")).expect("test: link");
+    let closed = dir.path().join("closed");
+    std::fs::create_dir(&closed).expect("test: directory");
+    let mode = |mode| {
+        let permissions = std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(&closed, permissions).expect("test: permissions");
+    };
+    mode(0);
+    // Nothing is closed to the administrator.
+    let is_closed = std::fs::read_dir(&closed).is_err();
+    let (ctx, sink) = context();
+    let set = FontSetBuilder::new().add_directory(dir.path(), true);
+    let set = set.build(&ctx).expect("test: not stopped");
+    mode(0o700);
+    assert_eq!(families(&set), ["A"]);
+    let paths = events(&sink, "path").into_iter().map(|(id, path)| {
+        assert_eq!(id, "fonts.unreadable");
+        path.replace(&dir.path().display().to_string(), "")
+    });
+    let expected: &[&str] = if is_closed {
+        &["/broken.ttf", "/closed"]
+    } else {
+        &["/broken.ttf"]
+    };
+    assert_eq!(paths.collect::<Vec<_>>(), expected);
+}
+
+/// The number of Arabic is 0x0401, that of English 0x0409.
+#[test]
+fn the_english_name_comes_first() {
+    let font = FontBuilder::new("Amiri").name_in(0x0401, 1, "أميري");
+    let (ctx, _) = context();
+    let set = FontSetBuilder::new().add_bytes(font.build().into());
+    let set = set.build(&ctx).expect("test: not stopped");
+    let (_, face) = set.faces().next().expect("test: a face");
+    let names: Vec<&str> = face.families.iter().map(|name| &**name).collect();
+    assert_eq!(names, ["Amiri", "أميري"]);
 }

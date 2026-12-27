@@ -7,6 +7,8 @@ use unicode_normalization::UnicodeNormalization;
 
 /// Names of one kind that are kept of a face. Real fonts have a few per language.
 const MAX_NAMES: usize = 256;
+/// Names of one kind that are looked at, repeated ones included
+const MAX_RECORDS: usize = 1024;
 /// Characters of a name that is kept
 const MAX_LENGTH: usize = 200;
 
@@ -28,33 +30,45 @@ impl FaceNames {
     }
 }
 
+/// All names with one of these IDs, in the order of the IDs, English before others
 fn names(table: &[u8], ids: &[u16]) -> Vec<Box<str>> {
     let mut found: Vec<Box<str>> = Vec::new();
     let Ok(table) = Name::read(table.into()) else {
         return found;
     };
-    for &id in ids {
-        for record in table.name_record() {
-            if record.name_id().to_u16() != id || found.len() >= MAX_NAMES {
-                continue;
-            }
-            // Names in Shift JIS and other old encodings are left out. Fonts that
-            // have them have the same names in Unicode.
-            if Encoding::new(record.platform_id(), record.encoding_id()) == Encoding::Unknown {
-                continue;
-            }
-            let Ok(text) = record.string(table.string_data()) else {
-                continue;
-            };
-            let text: String = text.chars().take(MAX_LENGTH + 1).collect();
-            let name = text.trim_matches(|c: char| c.is_whitespace() || is_invisible(c));
-            if !name.is_empty()
-                && text.chars().count() <= MAX_LENGTH
-                && !name.contains(char::REPLACEMENT_CHARACTER)
-                && !found.iter().any(|known| **known == *name)
-            {
-                found.push(name.into());
-            }
+    let wanted = table.name_record().iter().filter_map(|record| {
+        let id = record.name_id().to_u16();
+        let position = ids.iter().position(|&known| known == id)?;
+        // Names in Shift JIS and other old encodings are left out. Fonts that
+        // have them have the same names in Unicode.
+        let (platform, encoding) = (record.platform_id(), record.encoding_id());
+        if Encoding::new(platform, encoding) == Encoding::Unknown {
+            return None;
+        }
+        // In Unicode, Macintosh and Windows. Arabic and Chinese have lower numbers
+        // than the last one, so the order in the table does not help.
+        let english = matches!((platform, record.language_id()), (0 | 1, 0) | (3, 0x409));
+        Some(((position, !english), record))
+    });
+    // All faces of a collection can share one table with 65535 equal names, so not
+    // only the names that are kept have a limit.
+    let mut records: Vec<_> = wanted.take(MAX_RECORDS).collect();
+    records.sort_by_key(|&(order, _)| order);
+    for (_, record) in records {
+        if found.len() >= MAX_NAMES {
+            break;
+        }
+        let Ok(text) = record.string(table.string_data()) else {
+            continue;
+        };
+        let text: String = text.chars().take(MAX_LENGTH + 1).collect();
+        let name = text.trim_matches(|c: char| c.is_whitespace() || is_invisible(c));
+        if !name.is_empty()
+            && text.chars().count() <= MAX_LENGTH
+            && !name.contains(char::REPLACEMENT_CHARACTER)
+            && !found.iter().any(|known| **known == *name)
+        {
+            found.push(name.into());
         }
     }
     found

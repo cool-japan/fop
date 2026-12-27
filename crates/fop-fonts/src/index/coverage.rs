@@ -58,10 +58,11 @@ impl Coverage {
 
     /// Whether shaping shows the character. It does more than [`Self::contains`]:
     /// it takes the letters of a symbol font for its pictures, makes the fixed
-    /// spaces from U+0020 and shows U+2010 for U+2011.
+    /// spaces and the no-break space from U+0020 and shows U+2010 for U+2011.
     pub(crate) fn shows(&self, c: char) -> bool {
         self.contains(c)
             || match c {
+                '\u{A0}' if self.contains(' ') => true,
                 '\0'..='\u{FF}' if self.symbolic => {
                     char::from_u32(0xF000 + u32::from(c)).is_some_and(|c| self.contains(c))
                 }

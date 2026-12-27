@@ -343,3 +343,51 @@ fn forms_of_han_characters() {
     assert_eq!(tag("zh-SG"), Some(HanForms::SimplifiedChinese));
     assert_eq!(tag("de"), None);
 }
+
+/// Asking every font for each of the marks took half a minute, and the event had
+/// megabytes.
+#[test]
+fn a_letter_with_very_many_marks() {
+    let fonts = [
+        FontBuilder::new("Aaa").chars("Ж\u{301}", 500),
+        FontBuilder::new("Bbb").chars("Ж\u{301}\u{1DFA}", 500),
+    ];
+    let (ctx, sink) = context();
+    let view = view(&ctx, &fonts);
+    let request = FontRequest::new("Helvetica");
+    let many = "\u{301}".repeat(100_000);
+    // The last mark counts although it is far away.
+    let text = format!("Ж{many}\u{1DFA}");
+    assert_eq!(runs(&view, &ctx, &request, &text), pairs(&[(&text, "1")]));
+    assert_eq!(events(&sink, "code"), []);
+
+    let marks: String = ('\u{300}'..='\u{33F}').collect();
+    let text = format!("Ж{marks}{many}");
+    assert_eq!(runs(&view, &ctx, &request, &text), pairs(&[(&text, "?")]));
+    let code = "U+0416 U+0300 U+0301 U+0302 U+0303 U+0304 U+0305 U+0306 ...";
+    assert_eq!(
+        events(&sink, "code"),
+        [("fonts.glyph-missing", code.to_owned())]
+    );
+}
+
+/// The font of a cluster is remembered, but not for text with other forms.
+#[test]
+fn clusters_are_remembered_by_language() {
+    let fonts = ["JP", "SC"].map(|region| {
+        FontBuilder::new(&format!("Noto Sans CJK {region}")).chars("骨\u{301}", 1000)
+    });
+    let (ctx, _) = context();
+    let view = view(&ctx, &fonts);
+    let request = FontRequest::new("Helvetica");
+    let fonts = view.choose(&ctx, &request).expect("test: a font");
+    for text in ["骨", "骨\u{301}"] {
+        for _ in 0..2 {
+            for (forms, face) in [(HanForms::Japanese, 0), (HanForms::SimplifiedChinese, 1)] {
+                let runs = view.font_runs(&ctx, &fonts, text, forms, None);
+                let runs = runs.expect("test: not stopped");
+                assert_eq!(name(runs[0].font, runs[0].missing), face.to_string());
+            }
+        }
+    }
+}

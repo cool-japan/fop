@@ -2,6 +2,7 @@
 
 use fop_types::StopReason;
 use std::collections::BTreeSet;
+use std::io::{Error, ErrorKind};
 use std::path::{Path, PathBuf};
 
 /// Directories nested deeper than this are not searched.
@@ -29,6 +30,8 @@ fn identity(path: &Path, _: &std::fs::Metadata) -> Option<Identity> {
 #[derive(Default)]
 pub(super) struct Scanner {
     seen: BTreeSet<Identity>,
+    /// Directories that exist but cannot be listed
+    pub(super) unreadable: Vec<(PathBuf, Error)>,
 }
 
 impl Scanner {
@@ -49,11 +52,13 @@ impl Scanner {
         Ok(files)
     }
 
-    fn is_new(&mut self, path: &Path) -> bool {
+    /// Whether the scanner has not come to the file or directory before. What
+    /// cannot be looked at, such as a broken link, is new: opening it tells why.
+    pub(super) fn is_new(&mut self, path: &Path) -> bool {
         std::fs::metadata(path)
             .ok()
             .and_then(|metadata| identity(path, &metadata))
-            .is_some_and(|identity| self.seen.insert(identity))
+            .is_none_or(|identity| self.seen.insert(identity))
     }
 
     fn search(
@@ -63,8 +68,15 @@ impl Scanner {
         checkpoint: &dyn Fn() -> Result<(), StopReason>,
         files: &mut Vec<PathBuf>,
     ) -> Result<(), StopReason> {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return Ok(());
+        let entries = match std::fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(error) => {
+                // Few users have all directories in which the system looks.
+                if error.kind() != ErrorKind::NotFound {
+                    self.unreadable.push((dir.to_path_buf(), error));
+                }
+                return Ok(());
+            }
         };
         let mut paths = Vec::new();
         for entry in entries.flatten() {

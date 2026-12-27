@@ -6,13 +6,11 @@ use super::sfnt::FontData;
 use super::{normalise, FaceRecord, FontSet, FontSource, Origin};
 use crate::events::{DUPLICATE_FACE, UNREADABLE};
 use crate::{FontTriplet, GenericFamily, LanguageTag};
-use fop_context::{Context, Event, Severity};
+use fop_context::{Context, Event, Resource, Severity};
 use fop_types::StopReason;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::Result as IoResult;
-use std::path::Path;
-#[cfg(feature = "system-fonts")]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// Collects the fonts of a [`FontSet`]
@@ -131,13 +129,22 @@ impl FontSetBuilder {
             ctx,
             records: Vec::new(),
             seen: HashSet::new(),
+            files: HashMap::new(),
         };
+        #[cfg(feature = "system-fonts")]
+        let mut scanner = Scanner::default();
         for (number, added) in (1..).zip(self.explicit) {
+            // The directory of a file that is added as a whole has nothing to add. A
+            // mapped face is known by the name of the caller only.
+            #[cfg(feature = "system-fonts")]
+            if let (FontSource::File(path), None) = (&added.source, &added.mapped) {
+                scanner.is_new(path);
+            }
             faces.add(added, Origin::Explicit, number)?;
         }
+        faces.files.clear();
         #[cfg(feature = "system-fonts")]
         {
-            let mut scanner = Scanner::default();
             let own = self.directories.into_iter();
             let own = own.map(|(dir, recursive)| (dir, recursive, Origin::Directory));
             let system = system_font_dirs().into_iter().filter(|_| self.system);
@@ -155,6 +162,9 @@ impl FontSetBuilder {
                     };
                     faces.add(added, origin, 0)?;
                 }
+                for (dir, error) in scanner.unreadable.drain(..) {
+                    faces.unreadable(&FontSource::File(dir), origin, 0, &error.to_string())?;
+                }
             }
         }
         Ok(Arc::new(FontSet::new(faces.records, self.options)))
@@ -166,6 +176,8 @@ struct Faces<'a> {
     records: Vec<FaceRecord>,
     /// Family, weight, stretch and slant of the faces that the caller added
     seen: HashSet<(Box<str>, u16, u16, crate::Slant)>,
+    /// Files that the caller added; several mapped faces can be in one of them.
+    files: HashMap<PathBuf, Arc<FontData>>,
 }
 
 impl Faces<'_> {
@@ -173,16 +185,19 @@ impl Faces<'_> {
     fn add(&mut self, added: Added, origin: Origin, number: usize) -> Result<(), StopReason> {
         self.ctx.checkpoint()?;
         let Added { source, mapped } = added;
-        let data = match self.open(source.clone()) {
-            Ok(data) => Arc::new(data),
+        let data = match self.open(&source, origin) {
+            Ok(data) => data,
             Err(error) => return self.unreadable(&source, origin, number, &error.to_string()),
         };
         let (records, result) = match mapped {
-            None => FaceRecord::read_all(&data, origin),
-            Some((name, index)) => match FaceRecord::read_mapped(&data, index, &name) {
-                Ok(record) => (vec![record], Ok(())),
-                Err(error) => (Vec::new(), Err(error)),
-            },
+            None => FaceRecord::read_all(&data, origin, || self.ctx.charge(Resource::Fonts, 1))?,
+            Some((name, index)) => {
+                self.ctx.charge(Resource::Fonts, 1)?;
+                match FaceRecord::read_mapped(&data, index, &name) {
+                    Ok(record) => (vec![record], Ok(())),
+                    Err(error) => (Vec::new(), Err(error)),
+                }
+            }
         };
         for record in records {
             if origin != Origin::System {
@@ -196,7 +211,20 @@ impl Faces<'_> {
         }
     }
 
-    fn open(&self, source: FontSource) -> IoResult<FontData> {
+    fn open(&mut self, source: &FontSource, origin: Origin) -> IoResult<Arc<FontData>> {
+        let path = match source {
+            FontSource::File(path) if origin == Origin::Explicit => path,
+            _ => return self.read(source.clone()).map(Arc::new),
+        };
+        if let Some(data) = self.files.get(path) {
+            return Ok(Arc::clone(data));
+        }
+        let data = Arc::new(self.read(source.clone())?);
+        self.files.insert(path.clone(), Arc::clone(&data));
+        Ok(data)
+    }
+
+    fn read(&self, source: FontSource) -> IoResult<FontData> {
         let maximum = self.ctx.limits().max_resource_bytes;
         let data = FontData::new(source, maximum)?;
         #[cfg(feature = "woff")]

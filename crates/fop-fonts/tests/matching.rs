@@ -5,7 +5,7 @@ mod support;
 
 use fop_fonts::{
     FontError, FontKey, FontPolicy, FontRequest, FontSetBuilder, FontSetView, FontSource,
-    FontTriplet, GenericFamily, Slant, StandardFonts, Stretch,
+    FontTriplet, GenericFamily, HanForms, Slant, StandardFonts, Stretch,
 };
 use fop_types::font_metrics::StandardFont;
 use support::build_font::{collection, FontBuilder};
@@ -334,7 +334,7 @@ fn a_font_that_may_not_be_embedded_is_not_measured_either() {
 
 #[test]
 fn an_output_with_all_fonts_needs_substitutes() {
-    let (ctx, _) = context();
+    let (ctx, sink) = context();
     let policy = FontPolicy {
         need_embedding: true,
         standard_fonts: StandardFonts::MustEmbed,
@@ -349,6 +349,19 @@ fn an_output_with_all_fonts_needs_substitutes() {
     let bold = request("Arial", 700, Slant::Normal, 5);
     assert_eq!(face(&view, &bold), Some(1));
     assert_eq!(face(&view, &FontRequest::new("Nowhere")), Some(0));
+
+    // There is no slanted face, whether the family is known or not.
+    for family in ["Arial", "Nowhere"] {
+        let slanted = request(family, 700, Slant::Italic, 5);
+        view.choose(&ctx, &slanted).expect("test: a font");
+    }
+    let mut substituted = events(&sink, "font");
+    substituted.retain(|(id, _)| *id == "fonts.style-substituted");
+    let expected = ["Arial", "Nowhere"].map(|family| {
+        let font = format!("{family}, weight 700, Italic");
+        ("fonts.style-substituted", font)
+    });
+    assert_eq!(substituted, expected);
 
     let error = view.choose(&ctx, &FontRequest::new("Times"));
     let Err(FontError::Other(message)) = error else {
@@ -371,4 +384,24 @@ fn of_a_variable_font_only_the_default_is_used() {
         .expect("test: a font");
     let expected = ("fonts.variable-default-only", "Variable".to_owned());
     assert_eq!(events(&sink, "family"), [expected]);
+}
+
+/// The context remembers what it has reported, for each style of the text again.
+#[test]
+fn a_very_long_list_of_families_is_cut_in_messages() {
+    let (ctx, sink) = context();
+    let view = pdf(fop_fonts::FontSet::standard_only());
+    let long = "Nowhere, ".repeat(10_000);
+    // The last name still counts.
+    let fonts = view.choose(&ctx, &FontRequest::new(&format!("{long}Mono")));
+    let fonts = fonts.expect("test: a font");
+    assert_eq!(fonts.primary(), FontKey::Standard(StandardFont::Courier));
+    view.font_runs(&ctx, &fonts, "Ж", HanForms::Japanese, None)
+        .expect("test: not stopped");
+    let reported = events(&sink, "families");
+    let shown = format!("{}...", &long[..200]);
+    assert_eq!(
+        reported,
+        ["fonts.family-not-found", "fonts.glyph-missing"].map(|id| (id, shown.clone()))
+    );
 }

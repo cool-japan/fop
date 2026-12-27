@@ -5,6 +5,7 @@ use super::names::FaceNames;
 use super::normalise;
 use super::sfnt::{font_by_tables, malformed, u16_at, Directory, FontData, Reader};
 use crate::{FontMetrics, FontTriplet, LoadedFace, Slant, Stretch};
+use fop_types::StopReason;
 use std::fmt;
 use std::io::Result;
 use std::path::PathBuf;
@@ -77,25 +78,30 @@ pub struct FaceRecord {
 
 impl FaceRecord {
     /// The faces of a file. A damaged face of a collection does not hide the
-    /// others, but the first error is returned as well.
-    pub(super) fn read_all(data: &Arc<FontData>, origin: Origin) -> (Vec<Self>, Result<()>) {
+    /// others, but the first error is returned as well. `before_each` is called
+    /// before the work on each face and can stop the job.
+    pub(super) fn read_all(
+        data: &Arc<FontData>,
+        origin: Origin,
+        before_each: impl Fn() -> std::result::Result<(), StopReason>,
+    ) -> std::result::Result<(Vec<Self>, Result<()>), StopReason> {
         let mut records = Vec::new();
         let mut result = Ok(());
-        let mut reader = match data.reader() {
-            Ok(reader) => reader,
-            Err(error) => return (records, Err(error)),
-        };
-        let offsets = match reader.faces() {
-            Ok(offsets) => offsets,
-            Err(error) => return (records, Err(error)),
+        let opened = data
+            .reader()
+            .and_then(|mut reader| Ok((reader.faces()?, reader)));
+        let (offsets, mut reader) = match opened {
+            Ok(opened) => opened,
+            Err(error) => return Ok((records, Err(error))),
         };
         for (index, offset) in (0..).zip(offsets) {
+            before_each()?;
             match Self::read(data, &mut reader, index, offset, origin) {
                 Ok(record) => records.push(record),
                 Err(error) => result = result.and(Err(error)),
             }
         }
-        (records, result)
+        Ok((records, result))
     }
 
     /// The face `index` under the name, weight and slant that the caller gives it.

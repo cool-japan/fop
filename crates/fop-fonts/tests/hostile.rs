@@ -4,7 +4,11 @@
 #[allow(dead_code)]
 mod support;
 
+use fop_context::{Clock, Context, StopReason};
 use fop_fonts::{FontKey, FontRequest, FontSetBuilder, GlyphId, HanForms};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 use support::build_font::{collection, sfnt, FontBuilder};
 use support::{context, pdf};
 
@@ -150,4 +154,60 @@ fn a_name_that_is_too_long_is_left_out() {
     let set = FontSetBuilder::new().add_bytes(font.build().into());
     let set = set.build(&ctx).expect("test: not stopped");
     assert_eq!(set.families().collect::<Vec<_>>(), [&longest, "Test"]);
+}
+
+/// A collection whose 256 faces are all the same one
+fn one_face_256_times(font: &FontBuilder) -> Vec<u8> {
+    let mut file = b"ttcf\0\x01\0\0".to_vec();
+    file.extend(number(256));
+    let start = 12 + 4 * 256;
+    file.extend((0..256).flat_map(|_| number(start)));
+    let mut body = font.build();
+    let tables = usize::from(u16::from_be_bytes([body[4], body[5]]));
+    for entry in body[12..12 + 16 * tables].chunks_exact_mut(16) {
+        let offset = u32::from_be_bytes([entry[8], entry[9], entry[10], entry[11]]);
+        entry[8..12].copy_from_slice(&number(offset + start));
+    }
+    file.extend(body);
+    file
+}
+
+/// 65535 names with the same 200 letters, in each of 256 faces. Reading all of
+/// them took minutes.
+#[test]
+fn the_same_name_again_and_again() {
+    let mut names = name_table(u16::MAX, 400);
+    for record in names[6..6 + 12 * 65535].chunks_exact_mut(12) {
+        record[10..12].fill(0);
+    }
+    let file = one_face_256_times(&FontBuilder::new("Test").table(b"name", names));
+    let start = Instant::now();
+    assert_eq!(exercise(file), 256);
+    let time = start.elapsed();
+    assert!(time < Duration::from_secs(60), "{time:?}");
+}
+
+/// Shows one second more at every look.
+struct Ticking(AtomicU64);
+
+impl Clock for Ticking {
+    fn now(&self) -> Duration {
+        Duration::from_secs(self.0.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
+#[test]
+fn the_deadline_counts_for_each_face() {
+    let file: Arc<[u8]> = one_face_256_times(&FontBuilder::new("Test")).into();
+    let build = |seconds| {
+        let ctx = Context::builder()
+            .clock(Arc::new(Ticking(AtomicU64::new(0))))
+            .deadline(Duration::from_secs(seconds))
+            .build();
+        let set = FontSetBuilder::new().add_bytes(Arc::clone(&file));
+        set.build(&ctx.expect("test: a clock"))
+            .map(|set| set.faces().len())
+    };
+    assert_eq!(build(100), Err(StopReason::DeadlineExceeded));
+    assert_eq!(build(1000), Ok(256));
 }

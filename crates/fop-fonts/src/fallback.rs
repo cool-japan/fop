@@ -2,13 +2,14 @@
 
 use crate::events::GLYPH_MISSING;
 use crate::matching::Style;
+use crate::request::excerpt;
 use crate::{
     ChosenFonts, FaceId, FaceRecord, FontKey, FontSetView, LanguageTag, Origin, StandardFonts,
 };
 use fop_context::{Context, Event, Severity};
 use fop_types::font_metrics::{is_bold, is_invisible, StandardFont, StandardGlyph};
 use fop_types::StopReason;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::sync::{Mutex, OnceLock, PoisonError};
 use unicode_normalization::UnicodeNormalization;
@@ -17,8 +18,13 @@ use unicode_segmentation::UnicodeSegmentation;
 
 /// Characters without a glyph that are reported one by one for a request
 const MAX_REPORTED: usize = 20;
-/// Characters whose font is remembered for a request
+/// Clusters whose font is remembered for a request and one form of Han characters
 const MAX_REMEMBERED: usize = 1 << 16;
+/// Longest cluster that is looked at as it is. The stream-safe format of Unicode
+/// (UAX #15) allows 30 marks in a row, and no real text has as many.
+const MAX_CLUSTER: usize = 32;
+/// Characters of a cluster that an event shows
+const MAX_SHOWN: usize = 8;
 
 /// The forms in which Han characters are drawn
 ///
@@ -213,7 +219,8 @@ pub struct FontRun {
 pub(crate) struct Fallback {
     /// All faces, best first
     order: OnceLock<Vec<FaceId>>,
-    remembered: Mutex<HashMap<(char, HanForms), Option<FontKey>>>,
+    /// The font for a cluster that the fonts of the request lack, by [`HanForms`]
+    remembered: Mutex<[HashMap<Box<str>, Option<FontKey>>; 5]>,
     reported: Mutex<BTreeSet<String>>,
 }
 
@@ -259,6 +266,15 @@ impl FontSetView {
         for (start, cluster) in text.grapheme_indices(true) {
             ctx.checkpoint()?;
             let range = start..start + cluster.len();
+            // Any number of marks can follow a letter, and each font would be asked
+            // for all of them.
+            let shortened: String;
+            let cluster = if cluster.chars().nth(MAX_CLUSTER).is_some() {
+                shortened = without_repetitions(cluster);
+                &shortened
+            } else {
+                cluster
+            };
             let found = self.font_for(fonts, cluster, around);
             if found.is_none() {
                 self.report_missing(ctx, fonts, cluster)?;
@@ -299,23 +315,19 @@ impl FontSetView {
                 return Some(font);
             }
         }
-        let mut chars = cluster.chars();
-        let single = chars.next().filter(|_| chars.next().is_none());
-        let Some(c) = single else {
-            return self.search(fonts, cluster, around.forms);
-        };
-        let key = (c, around.forms);
+        let forms = around.forms as usize;
         let remembered = || {
             let memory = &fonts.fallback.remembered;
             memory.lock().unwrap_or_else(PoisonError::into_inner)
         };
-        if let Some(&font) = remembered().get(&key) {
+        if let Some(&font) = remembered()[forms].get(cluster) {
             return font;
         }
+        // Not under the lock, because this can read font files.
         let font = self.search(fonts, cluster, around.forms);
-        let mut memory = remembered();
-        if memory.len() < MAX_REMEMBERED {
-            memory.insert(key, font);
+        let memory = &mut remembered()[forms];
+        if memory.len() < MAX_REMEMBERED && cluster.len() <= 4 * MAX_CLUSTER {
+            memory.insert(cluster.into(), font);
         }
         font
     }
@@ -488,6 +500,7 @@ impl FontSetView {
             reported.len()
         };
         let families = fonts.request().family_list();
+        let families = excerpt(&families);
         let event = if count > MAX_REPORTED {
             let message = format!(
                 "more than {MAX_REPORTED} characters of text in \"{families}\" have no glyph in \
@@ -496,23 +509,36 @@ impl FontSetView {
             Event::new(GLYPH_MISSING, Severity::Warning, message)
                 .with_param("subject", format!("other characters in {families}"))
         } else {
-            let codes: Vec<String> = cluster
+            let shown = match cluster.char_indices().nth(MAX_SHOWN) {
+                Some((end, _)) => &cluster[..end],
+                None => cluster,
+            };
+            let mut codes: Vec<String> = shown
                 .chars()
                 .map(|c| format!("U+{:04X}", u32::from(c)))
                 .collect();
+            if shown.len() < cluster.len() {
+                codes.push("...".into());
+            }
             let code = codes.join(" ");
             let message = format!(
                 "no font has a glyph for \"{}\" ({code}) of text in \"{families}\"",
-                cluster.escape_debug()
+                shown.escape_debug()
             );
             // The first parameter tells events apart: one per character and request.
             Event::new(GLYPH_MISSING, Severity::Warning, message)
                 .with_param("subject", format!("{code} in {families}"))
-                .with_param("character", cluster)
+                .with_param("character", shown)
                 .with_param("code", code)
         };
-        ctx.report(event.with_param("families", families))
+        ctx.report(event.with_param("families", families.into_owned()))
     }
+}
+
+/// The characters of a cluster in the order in which they first appear
+fn without_repetitions(cluster: &str) -> String {
+    let mut seen = HashSet::new();
+    cluster.chars().filter(|&c| seen.insert(c)).collect()
 }
 
 /// Tabs and line ends that are still in a text count as spaces.

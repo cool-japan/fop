@@ -1,8 +1,12 @@
 //! The font that a text asks for
 
 use fop_types::font_metrics::font_families;
+use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
+
+/// Characters of a list of families that a message shows
+const MAX_SHOWN: usize = 200;
 
 /// The generic families of XSL-FO 1.1, 7.9.2
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -294,10 +298,19 @@ impl FontRequest {
         }
     }
 
-    /// The families as text, for messages
+    /// The families as text
     pub(crate) fn family_list(&self) -> String {
         let names: Vec<String> = self.families.iter().map(ToString::to_string).collect();
         names.join(", ")
+    }
+}
+
+/// The beginning of a text from the document, for a message. The receiver of
+/// events and the context keep them, so they must not be of any length.
+pub(crate) fn excerpt(text: &str) -> Cow<'_, str> {
+    match text.char_indices().nth(MAX_SHOWN) {
+        Some((end, _)) => format!("{}...", &text[..end]).into(),
+        None => text.into(),
     }
 }
 

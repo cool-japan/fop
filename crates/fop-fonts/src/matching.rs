@@ -5,6 +5,7 @@ use crate::events::{
 };
 use crate::fallback::Fallback;
 use crate::index::{normalise, Tier};
+use crate::request::excerpt;
 use crate::{
     FaceId, FaceRecord, FamilyName, FontError, FontKey, FontRequest, FontSet, GenericFamily, Slant,
     Stretch,
@@ -198,6 +199,7 @@ impl FontSetView {
         let style = Style::of(request);
         let mut fonts = Vec::new();
         for family in request.families.iter() {
+            ctx.checkpoint()?;
             let font = match family {
                 FamilyName::Named(name) => self.named(ctx, name, style)?,
                 FamilyName::Generic(family) => self.generic(ctx, *family, style)?,
@@ -282,6 +284,7 @@ impl FontSetView {
             return Ok(None);
         };
         let allowed = self.best(tier, &key, style, |face| self.may_use(face));
+        let name = &*excerpt(name);
         if allowed.as_ref().map(|allowed| allowed.face) != Some(wanted.face) {
             let message =
                 format!("the licence of the font \"{name}\" forbids embedding, so it is not used");
@@ -362,8 +365,14 @@ impl FontSetView {
             // Under its own name, a font of the system is better than one that
             // only has the same widths.
             StandardFonts::MustEmbed => {
-                let exact = self.in_tier(ctx, Tier::System, name, style)?;
-                Ok(exact.or_else(|| self.compatible(font).map(FontKey::Face)))
+                if let Some(exact) = self.in_tier(ctx, Tier::System, name, style)? {
+                    return Ok(Some(exact));
+                }
+                let Some(id) = self.compatible(font) else {
+                    return Ok(None);
+                };
+                self.check_substitute(ctx, name, font, style, id)?;
+                Ok(Some(FontKey::Face(id)))
             }
         }
     }
@@ -376,22 +385,43 @@ impl FontSetView {
         names.find_map(|name| self.quietly(name, style))
     }
 
+    /// Reports a substitute in another style: a family can be installed without its
+    /// bold or slanted faces.
+    fn check_substitute(
+        &self,
+        ctx: &Context,
+        name: &str,
+        font: StandardFont,
+        style: Style,
+        id: FaceId,
+    ) -> Result<(), StopReason> {
+        match self.set.record(id) {
+            Some(face) if !font.is_symbolic() => {
+                check_style(ctx, name, style, face.weight, face.slant)
+            }
+            _ => Ok(()),
+        }
+    }
+
     fn last_resort(&self, ctx: &Context, request: &FontRequest) -> Result<FontKey, FontError> {
         let families = request.family_list();
         let bold = is_bold(request.weight);
         let slanted = request.slant.is_slanted();
         let font = StandardFont::resolve(Some(&families), Some(request.weight), slanted);
+        let families = excerpt(&families).into_owned();
         let key = match self.policy.standard_fonts {
             StandardFonts::ByName => FontKey::Standard(font),
             StandardFonts::MustEmbed => {
                 let names = compatible_families(font).join(", ");
-                FontKey::Face(self.compatible(font).ok_or_else(|| {
+                let id = self.compatible(font).ok_or_else(|| {
                     FontError::Other(format!(
                         "the output must contain its fonts, but there is no font for \
                          \"{families}\"{}; install one of these: {names}",
                         if bold { " in bold" } else { "" }
                     ))
-                })?)
+                })?;
+                self.check_substitute(ctx, &families, font, Style::of(request), id)?;
+                FontKey::Face(id)
             }
         };
         if !request.families.is_empty() {
@@ -430,6 +460,7 @@ fn check_style(
     if same_slant && wanted.weight.abs_diff(weight) < 300 {
         return Ok(());
     }
+    let name = excerpt(name);
     let asked = format!("{name}, weight {}, {:?}", wanted.weight, wanted.slant);
     let used = format!("weight {weight}, {slant:?}");
     let message = format!("there is no font \"{asked}\"; the family has {used}");

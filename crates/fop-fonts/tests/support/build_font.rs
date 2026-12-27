@@ -86,6 +86,12 @@ impl FontBuilder {
         self
     }
 
+    /// Adds a name in another language, by the number that Windows gives it.
+    pub fn name_in(mut self, language: u16, id: u16, text: &str) -> Self {
+        self.names.push((language, id, text.into()));
+        self
+    }
+
     /// Adds the Japanese name of the family.
     pub fn japanese_family(mut self, text: &str) -> Self {
         self.names.push((JAPANESE, 1, text.into()));
