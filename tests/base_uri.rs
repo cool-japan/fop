@@ -28,8 +28,9 @@ fn pictures(tree: &FoTree, document: Option<&Uri>) -> Vec<Result<String, UriErro
                 return None;
             };
             let resolve = || {
-                let base = Uri::base_in_scope(document, tree.base_uris(id))?;
-                let uri = Uri::resolve(base.as_ref(), uri_specification(src))?;
+                let src = uri_specification(src);
+                let base = Uri::base_for(src, document, tree.base_uris(id))?;
+                let uri = Uri::resolve(base.as_ref(), src)?;
                 Ok(uri.to_string())
             };
             Some(resolve())

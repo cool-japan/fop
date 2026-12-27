@@ -136,6 +136,36 @@ impl Uri {
         }
     }
 
+    /// The base URI that a reference in a place of a document needs
+    ///
+    /// This is [`Self::base_in_scope`], but `None` for an absolute reference. So a
+    /// damaged base around it does no harm, and nothing is joined in vain for
+    /// pictures in `data:` URIs.
+    ///
+    /// ```
+    /// use fop_resources::{Uri, UriError};
+    ///
+    /// let damaged = ["http://host:port/"];
+    /// assert_eq!(Uri::base_for("http://example.org/a.png", None, damaged), Ok(None));
+    /// let relative = Uri::base_for("a.png", None, damaged);
+    /// assert_eq!(relative, Err(UriError::InvalidAuthority));
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::base_in_scope`], if the reference is relative.
+    pub fn base_for<'a>(
+        reference: &str,
+        document: Option<&Uri>,
+        bases: impl IntoIterator<Item = &'a str>,
+    ) -> Result<Option<Self>, UriError> {
+        let reference = trim(reference);
+        if is_drive_path(reference.as_bytes()) || Parts::split(reference).scheme.is_some() {
+            return Ok(None);
+        }
+        Self::base_in_scope(document, bases)
+    }
+
     /// The URI of a file
     ///
     /// The path must be absolute, because the working directory is never a silent

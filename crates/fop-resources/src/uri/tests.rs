@@ -369,6 +369,25 @@ fn base_from_nested_elements() {
     );
 }
 
+#[test]
+fn only_relative_references_need_a_base() {
+    let document = uri("http://a/doc/x.fo");
+    let base = |reference, bases: &[&'static str]| {
+        Uri::base_for(reference, Some(&document), bases.iter().copied())
+    };
+    let damaged = ["//b:x/"];
+    for absolute in ["http://c/d", " DATA:,x", "C:\\x.png", "file:x"] {
+        assert_eq!(base(absolute, &["img/"]), Ok(None), "{absolute}");
+        assert_eq!(base(absolute, &damaged), Ok(None), "{absolute}");
+    }
+    // Neither a colon in a later segment nor a host makes a reference absolute.
+    for relative in ["y.png", "", "#part", "./a:b", "1:2", "//c/d"] {
+        let expected = Ok(Some(uri("http://a/doc/img/")));
+        assert_eq!(base(relative, &["img/"]), expected, "{relative}");
+        assert_eq!(base(relative, &damaged), Err(UriError::InvalidAuthority));
+    }
+}
+
 /// A short document could otherwise ask for a long base again and again.
 #[test]
 fn long_bases_are_refused_and_long_references_are_not() {
