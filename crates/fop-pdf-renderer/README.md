@@ -31,7 +31,7 @@ Or add it manually to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-fop-pdf-renderer = "0.1"
+fop-pdf-renderer = "0.2"
 ```
 
 ## Usage

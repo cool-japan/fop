@@ -530,7 +530,7 @@ mod tests {
     fn test_version_is_semver_format() {
         let converter = FopConverter::new();
         let version = converter.version();
-        // Should be like "fop-python 0.1.0"
+        // Should be like "fop-python 0.2.0"
         assert!(
             version.contains("."),
             "Version should contain a dot (semver), got: {}",

@@ -10,6 +10,8 @@ WebAssembly bindings for [FOP](https://github.com/cool-japan/fop) -- a high-perf
 
 **Pure Rust implementation compiled to WebAssembly -- no native dependencies required.**
 
+> **Version:** 0.2.0 (in development)
+
 > **v0.1.2** released on 2026-05-16 -- glyph outline rendering (real TrueType/OpenType outlines via ttf-parser), text extraction API (`extract_text`/`extract_all_text`), and auto-verify pipeline improvements.
 
 ---
@@ -43,7 +45,7 @@ If you want to use the Rust crate directly (e.g. from another WASM crate):
 
 ```toml
 [dependencies]
-fop-wasm = "0.1"
+fop-wasm = "0.2"
 ```
 
 ---
@@ -219,7 +221,7 @@ const pdf1 = fop.convertToPdf(document1);
 const pdf2 = fop.convertToPdf(document2);
 const svg1 = fop.convertToSvg(document3);
 
-console.log(fop.version()); // e.g. "fop-wasm 0.1.2"
+console.log(fop.version()); // e.g. "fop-wasm 0.2.0"
 ```
 
 ### Error Handling
@@ -250,7 +252,7 @@ The primary API surface. Create an instance and call conversion methods on it.
 | `convertToText` | `convertToText(fo_xml: string)` | `string` | Extract plain text from XSL-FO |
 | `validate` | `validate(fo_xml: string)` | `string` | Validate XSL-FO and return JSON result |
 | `setVerbose` | `setVerbose(verbose: boolean)` | `void` | Enable or disable verbose logging |
-| `version` | `version()` | `string` | Get version string (e.g. `"fop-wasm 0.1.2"`) |
+| `version` | `version()` | `string` | Get version string (e.g. `"fop-wasm 0.2.0"`) |
 | `free` | `free()` | `void` | Explicitly free WASM memory (optional; GC handles this) |
 
 ### Standalone Functions

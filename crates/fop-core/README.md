@@ -6,7 +6,7 @@
 
 XSL-FO document parser and property system for the COOLJAPAN FOP ecosystem. This crate reads XSL-FO XML and produces a typed, arena-allocated FO tree with property inheritance.
 
-**Version:** 0.1.2 | **Release Date:** 2026-05-16
+**Version:** 0.2.0 (in development)
 
 ## Features
 
@@ -25,7 +25,7 @@ Add `fop-core` to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-fop-core = "0.1"
+fop-core = "0.2"
 ```
 
 Or via the command line:

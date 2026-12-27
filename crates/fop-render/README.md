@@ -6,7 +6,7 @@
 
 Multi-format rendering backends for the COOLJAPAN FOP ecosystem. Transforms the area tree produced by `fop-layout` into **7 output formats** across 6 renderer structs — PDF, SVG, PostScript, plain text, PNG, and JPEG — plus streaming and parallel PDF renderers for large-scale workloads.
 
-**Version:** 0.1.2 — **Released:** 2026-05-16
+**Version:** 0.2.0 (in development)
 
 ## Installation
 
@@ -14,21 +14,21 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-fop-render = "0.1"
+fop-render = "0.2"
 ```
 
 To include PNG/JPEG raster output (enabled by default):
 
 ```toml
 [dependencies]
-fop-render = { version = "0.1", features = ["raster"] }
+fop-render = { version = "0.2", features = ["raster"] }
 ```
 
 To disable raster and keep only vector/text formats:
 
 ```toml
 [dependencies]
-fop-render = { version = "0.1", default-features = false }
+fop-render = { version = "0.2", default-features = false }
 ```
 
 ## Supported Output Formats
