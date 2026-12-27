@@ -16,6 +16,7 @@ keywords = ["pdf", "renderer", "rasterizer", "image"]
 [dependencies]
 thiserror = { workspace = true }
 log = { workspace = true }
+fop-types = { workspace = true }
 oxiarc-deflate = { workspace = true }
 ttf-parser = { workspace = true }
 png = { workspace = true }
