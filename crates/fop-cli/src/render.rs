@@ -79,9 +79,17 @@ fn pdf(options: &PdfOptions, fo_tree: &FoArena, area_tree: &AreaTree) -> CliResu
     if let Some(encryption) = &options.encryption {
         encryption.apply(&mut document)?;
     }
-    document
+    document.compress = options.compress;
+    let pdf = document
         .to_bytes()
-        .or_error(ErrorKind::Conversion, || "Failed to write PDF".to_string())
+        .or_error(ErrorKind::Conversion, || "Failed to write PDF".to_string())?;
+    if let Some(version) = &options.version {
+        let written = pdf.get(5..8).map(String::from_utf8_lossy);
+        if let Some(written) = written.filter(|written| written != version) {
+            warn!("The encryption needs PDF {written}, so --pdf-version {version} is ignored");
+        }
+    }
+    Ok(pdf)
 }
 
 /// The parallel renderer knows only the area tree. Bookmarks, language and XMP
@@ -120,15 +128,17 @@ fn apply_metadata(document: &mut PdfDocument, metadata: &Metadata) {
             own.description,
             &mut info.subject,
         ),
+        (
+            "--keywords",
+            &metadata.keywords,
+            own.keywords,
+            &mut info.keywords,
+        ),
     ] {
         let Some(value) = value else { continue };
         if let Some(own) = own {
             warn!("{option} is ignored, because the document defines it as '{own}'");
             continue;
-        }
-        if !value.is_ascii() {
-            // The PDF writer copies the UTF-8 bytes into a PDFDocEncoding string.
-            warn!("{option} contains non-ASCII characters, which PDF readers may show wrongly");
         }
         *target = Some(value.clone());
     }

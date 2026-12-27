@@ -165,7 +165,13 @@ fn main() -> Result<()> {
         ..Default::default()
     };
 
-    apply_encryption(&mut pdf_doc, "owneronly", "", restricted, EncryptionAlgorithm::Aes256)?;
+    apply_encryption(
+        &mut pdf_doc,
+        "owneronly",
+        "",
+        restricted,
+        EncryptionAlgorithm::Aes256,
+    )?;
     save(&pdf_doc, "encrypted_no_user_password.pdf")?;
     println!("   → Owner password: owneronly");
     println!("   → User password: (none - opens without password)");
