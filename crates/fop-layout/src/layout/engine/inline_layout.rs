@@ -359,11 +359,16 @@ impl LayoutEngine {
     ///
     /// Returns (width, height) in points, assuming 96 DPI for pixel-based formats.
     pub(super) fn get_image_dimensions(&self, image_data: &[u8]) -> Option<(Length, Length)> {
-        use image::GenericImageView;
-
-        // Try to decode the image to get its dimensions
-        let img = image::load_from_memory(image_data).ok()?;
-        let (width_px, height_px) = img.dimensions();
+        // The headers are enough; PNG and JPEG are what the renderers can draw.
+        let (width_px, height_px) = if png::is_png(image_data) {
+            let info = png::peek_info(image_data).ok()?;
+            (info.width, info.height)
+        } else {
+            let mut decoder = jpeg_decoder::Decoder::new(image_data);
+            decoder.read_info().ok()?;
+            let info = decoder.info()?;
+            (u32::from(info.width), u32::from(info.height))
+        };
 
         // Assume 96 DPI (standard screen resolution) for converting pixels to points
         // 1 point = 1/72 inch, 1 pixel at 96 DPI = 1/96 inch

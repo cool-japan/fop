@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 /// Maps font family names to font file paths.
 ///
@@ -13,6 +14,8 @@ use std::path::PathBuf;
 pub struct FontConfig {
     /// Map from font family name (lowercase) to file path
     mappings: HashMap<String, PathBuf>,
+    /// Map from font family name (lowercase) to the bytes of a font held in memory
+    data: HashMap<String, Arc<[u8]>>,
 }
 
 impl FontConfig {
@@ -20,7 +23,34 @@ impl FontConfig {
     pub fn new() -> Self {
         Self {
             mappings: HashMap::new(),
+            data: HashMap::new(),
         }
+    }
+
+    /// Register a TrueType font held in memory: `name` (case-insensitive) → `font_data`.
+    ///
+    /// For targets without a file system, such as WebAssembly. A font in memory
+    /// takes precedence over a path registered for the same name.
+    pub fn add_font_data(&mut self, name: &str, font_data: impl Into<Arc<[u8]>>) {
+        self.data.insert(name.to_lowercase(), font_data.into());
+    }
+
+    /// The bytes of the font for `family` (case-insensitive): from memory, or
+    /// else read from the registered path.
+    ///
+    /// Returns `None` if the family is not registered or its file is unreadable.
+    pub fn load_font(&self, family: &str) -> Option<Vec<u8>> {
+        let key = family.to_lowercase();
+        if let Some(data) = self.data.get(&key) {
+            return Some(data.to_vec());
+        }
+        std::fs::read(self.mappings.get(&key)?).ok()
+    }
+
+    /// Whether a font, in memory or on disk, is registered for `family`.
+    pub fn has_font(&self, family: &str) -> bool {
+        let key = family.to_lowercase();
+        self.data.contains_key(&key) || self.mappings.contains_key(&key)
     }
 
     /// Add a font mapping: `name` (case-insensitive) → `path`.
@@ -227,6 +257,17 @@ mod tests {
         assert!(cfg.find_font("noto sans").is_some());
         assert!(cfg.find_font("Noto Sans").is_some());
         assert!(cfg.find_font("NOTO SANS").is_some());
+    }
+
+    #[test]
+    fn test_font_data_in_memory_needs_no_file() {
+        let mut cfg = FontConfig::new();
+        cfg.add_mapping("Memory", PathBuf::from("/nonexistent/font.ttf"));
+        assert!(cfg.load_font("memory").is_none());
+        cfg.add_font_data("Memory", vec![1u8, 2, 3]);
+        assert!(cfg.has_font("MEMORY"));
+        assert_eq!(cfg.load_font("memory"), Some(vec![1, 2, 3]));
+        assert!(!cfg.has_font("Other"));
     }
 
     #[test]

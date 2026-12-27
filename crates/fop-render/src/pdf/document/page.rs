@@ -6,6 +6,7 @@ use fop_types::Length;
 
 use crate::pdf::font::FontManager;
 use crate::pdf::win_ansi;
+use crate::pdf::writer::CachedFont;
 
 use super::types::{LinkAnnotation, LinkDestination, PdfPage};
 
@@ -212,6 +213,31 @@ impl PdfPage {
             x.to_pt(),
             y.to_pt(),
             encoded_text
+        );
+        self.content.extend_from_slice(ops.as_bytes());
+    }
+
+    /// Add text in a font of the document's font cache.
+    ///
+    /// `font.glyphs` must cover the text: its characters are written as glyph IDs
+    /// of the original font, which is how the embedded font is addressed.
+    pub(crate) fn add_text_with_cached_font(
+        &mut self,
+        text: &str,
+        x: Length,
+        y: Length,
+        font_size: Length,
+        font: &CachedFont,
+        [letter_spacing, word_spacing]: [Option<Length>; 2],
+    ) {
+        let ops = format!(
+            "BT\n/F{} {} Tf\n{}{} {} Td\n{} Tj\nET\n",
+            font.index + 2,
+            font_size.to_pt(),
+            build_spacing_ops(letter_spacing, word_spacing),
+            x.to_pt(),
+            y.to_pt(),
+            Self::encode_pdf_text_with_map(text, Some(&font.glyphs))
         );
         self.content.extend_from_slice(ops.as_bytes());
     }

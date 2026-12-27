@@ -8,9 +8,21 @@ use crate::image::ImageInfo;
 use crate::visible_background;
 use fop_layout::{AreaId, AreaTree, AreaType};
 use fop_types::{Length, Result};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::document::LinkDestination;
+
+/// An embedded font and the glyphs of the characters that the document shows in it.
+#[derive(Debug, Clone, Default)]
+pub struct CachedFont {
+    /// Index of the font in the document
+    pub(crate) index: usize,
+    /// Glyph ID in the original font by character
+    pub(crate) glyphs: HashMap<char, u16>,
+}
+
+/// Embedded fonts by family name in lowercase.
+pub type FontCache = HashMap<String, CachedFont>;
 
 /// PDF renderer
 pub struct PdfRenderer {
@@ -126,43 +138,36 @@ impl PdfRenderer {
     /// Scan the area tree for all distinct `font-family` values and embed the
     /// corresponding fonts into `doc`.  Returns a map from family name
     /// (lowercase) to the embedded font index.
-    fn build_font_cache(
-        &self,
-        area_tree: &AreaTree,
-        doc: &mut PdfDocument,
-    ) -> Result<HashMap<String, usize>> {
-        let mut cache: HashMap<String, usize> = HashMap::new();
-
+    fn build_font_cache(&self, area_tree: &AreaTree, doc: &mut PdfDocument) -> Result<FontCache> {
+        // The characters of each family first: only their glyphs are embedded.
+        let mut texts: BTreeMap<String, BTreeSet<char>> = BTreeMap::new();
         for (_, node) in area_tree.iter() {
             if let Some(family) = node.area.traits.font_family.as_deref() {
-                let key = family.to_lowercase();
-                if cache.contains_key(&key) {
-                    continue;
+                let chars = texts.entry(family.to_lowercase()).or_default();
+                if let Some(text) = node.area.text_content() {
+                    chars.extend(text.chars());
                 }
+            }
+        }
 
-                // Try to find the font file in our configuration
-                if let Some(path) = self.font_config.find_font(family) {
-                    match std::fs::read(path) {
-                        Ok(data) => match doc.embed_font(data) {
-                            Ok(idx) => {
-                                cache.insert(key, idx);
-                            }
-                            Err(_) => {
-                                // Font embedding failed – text will fall back to
-                                // the default Helvetica font.
-                            }
-                        },
-                        Err(_) => {
-                            // File not readable – use default font.
-                        }
-                    }
-                } else {
-                    // No mapping in the config – check if it matches an already
-                    // embedded font by name.
-                    if let Some(idx) = doc.font_manager.find_by_name(family) {
-                        cache.insert(key, idx);
-                    }
-                }
+        let mut cache = FontCache::new();
+        for (family, chars) in texts {
+            // An unreadable file or a font that cannot be embedded leaves the text
+            // in the default Helvetica font. Without a registration, the font may
+            // still be one that the document holds already.
+            let index = if self.font_config.has_font(&family) {
+                self.font_config
+                    .load_font(&family)
+                    .and_then(|data| doc.embed_font(data).ok())
+            } else {
+                doc.font_manager.find_by_name(&family)
+            };
+            let Some(index) = index else { continue };
+            let text: String = chars.iter().collect();
+            doc.font_manager.record_text(index, &text);
+            if let Some(font) = doc.font_manager.get_font(index) {
+                let glyphs = font.glyph_ids(chars);
+                cache.insert(family, CachedFont { index, glyphs });
             }
         }
 
@@ -224,7 +229,7 @@ impl PdfRenderer {
         page_id: AreaId,
         image_map: &HashMap<AreaId, usize>,
         opacity_map: &HashMap<AreaId, usize>,
-        font_cache: &HashMap<String, usize>,
+        font_cache: &FontCache,
     ) -> Result<PdfPage> {
         self.render_page(area_tree, page_id, image_map, opacity_map, font_cache)
     }
@@ -241,7 +246,7 @@ impl PdfRenderer {
         &self,
         area_tree: &AreaTree,
         doc: &mut PdfDocument,
-    ) -> Result<HashMap<String, usize>> {
+    ) -> Result<FontCache> {
         self.build_font_cache(area_tree, doc)
     }
 
@@ -271,7 +276,7 @@ impl PdfRenderer {
         page_id: AreaId,
         image_map: &HashMap<AreaId, usize>,
         opacity_map: &HashMap<AreaId, usize>,
-        font_cache: &HashMap<String, usize>,
+        font_cache: &FontCache,
     ) -> Result<PdfPage> {
         let page_node = area_tree
             .get(page_id)
@@ -314,7 +319,7 @@ fn render_children(
     page_height: Length,
     image_map: &HashMap<AreaId, usize>,
     opacity_map: &HashMap<AreaId, usize>,
-    font_cache: &HashMap<String, usize>,
+    font_cache: &FontCache,
 ) -> Result<()> {
     let children = area_tree.children(parent_id);
 
@@ -412,15 +417,14 @@ fn render_children(
                         // Use embedded font if font-family is set and an embedded
                         // font with that name was found during the font-cache pass.
                         if let Some(family) = child_node.area.traits.font_family.as_deref() {
-                            if let Some(&font_idx) = font_cache.get(&family.to_lowercase()) {
-                                pdf_page.add_text_with_font_and_spacing(
+                            if let Some(font) = font_cache.get(&family.to_lowercase()) {
+                                pdf_page.add_text_with_cached_font(
                                     text_content,
                                     abs_x,
                                     pdf_y,
                                     font_size,
-                                    font_idx,
-                                    letter_spacing,
-                                    word_spacing,
+                                    font,
+                                    [letter_spacing, word_spacing],
                                 );
                             } else {
                                 // Family specified but not embedded – fall back to default
@@ -973,7 +977,7 @@ mod tests_writer_comprehensive {
         let _ = doc; // doc not needed for page render directly
         let img_map = HashMap::new();
         let op_map = HashMap::new();
-        let font_cache = HashMap::new();
+        let font_cache = FontCache::new();
         let page = r
             .render_page_public(&tree, page_id, &img_map, &op_map, &font_cache)
             .expect("test: should succeed");

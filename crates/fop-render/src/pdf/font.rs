@@ -83,6 +83,10 @@ pub struct PdfFont {
     /// always ≤ 65 535 (u16), so they always fit in the 2-byte CID space.
     /// Populated by `create_subset_font`; empty for non-subsetted fonts.
     pub char_to_orig_glyph: std::collections::HashMap<char, u16>,
+
+    /// Advance width in font units by *original* glyph ID, for the `/W` array.
+    /// Populated by `create_subset_font`; empty for non-subsetted fonts.
+    pub orig_glyph_widths: std::collections::HashMap<u16, u16>,
 }
 
 impl PdfFont {
@@ -185,7 +189,24 @@ impl PdfFont {
             units_per_em,
             char_to_glyph,
             char_to_orig_glyph,
+            orig_glyph_widths: std::collections::HashMap::new(),
         })
+    }
+
+    /// The glyph IDs of the characters of `text` that the font has.
+    pub(crate) fn glyph_ids(&self, text: impl IntoIterator<Item = char>) -> HashMap<char, u16> {
+        let Ok(face) = ttf_parser::Face::parse(&self.font_data, 0) else {
+            return HashMap::new();
+        };
+        text.into_iter()
+            .map(|c| (c, face.glyph_index(c).map_or(0, |id| id.0)))
+            .collect()
+    }
+
+    /// A length in font units as PDF writes it: in thousandths of the font size.
+    fn per_mille(&self, units: i32) -> i32 {
+        let em = i32::from(self.units_per_em.max(1));
+        (units * 1000 + units.signum() * em / 2) / em
     }
 
     /// Get the width of a character in font units
@@ -422,14 +443,14 @@ pub fn generate_font_descriptor(font: &PdfFont, font_stream_obj_id: usize) -> St
          >>",
         font.font_name,
         font.flags,
-        font.bbox[0],
-        font.bbox[1],
-        font.bbox[2],
-        font.bbox[3],
+        font.per_mille(i32::from(font.bbox[0])),
+        font.per_mille(i32::from(font.bbox[1])),
+        font.per_mille(i32::from(font.bbox[2])),
+        font.per_mille(i32::from(font.bbox[3])),
         font.italic_angle,
-        font.ascent,
-        font.descent,
-        font.cap_height,
+        font.per_mille(i32::from(font.ascent)),
+        font.per_mille(i32::from(font.descent)),
+        font.per_mille(i32::from(font.cap_height)),
         font.stem_v,
         font_stream_obj_id
     )
@@ -496,32 +517,25 @@ pub fn generate_cidfont_dict(
     descriptor_obj_id: usize,
     cidtogidmap_obj_id: usize,
 ) -> String {
-    let default_width = font.units_per_em / 2;
+    let default_width = 500;
 
     // Build a sparse W array keyed by original GID.  Each entry is written in
     // the PDF form  `<gid> [<width>]`  (single-glyph sub-array), which is
     // always valid and avoids large contiguous ranges for sparse mappings.
     let w_array = if !font.char_to_orig_glyph.is_empty() {
-        // Parse the face to read advance widths by original GID.
-        let face_opt = ttf_parser::Face::parse(&font.font_data, 0).ok();
-
-        let mut entries: Vec<(u16, u16)> = font
+        let mut entries: Vec<(u16, i32)> = font
             .char_to_orig_glyph
-            .iter()
-            .map(|(&c, &orig_gid)| {
-                let width = if let Some(ref face) = face_opt {
-                    let glyph_id = face.glyph_index(c).unwrap_or(ttf_parser::GlyphId(0));
-                    face.glyph_hor_advance(glyph_id)
-                        .unwrap_or(font.units_per_em / 2)
-                } else {
-                    font.units_per_em / 2
-                };
-                (orig_gid, width)
+            .values()
+            .map(|orig_gid| {
+                let width = font.orig_glyph_widths.get(orig_gid).copied();
+                let width = width.unwrap_or(font.units_per_em / 2);
+                (*orig_gid, font.per_mille(i32::from(width)))
             })
             .collect();
 
         // Sort by GID for deterministic, verifiable output.
-        entries.sort_by_key(|&(gid, _)| gid);
+        entries.sort_unstable();
+        entries.dedup();
 
         let mut s = String::new();
         for (gid, width) in entries {
@@ -538,7 +552,7 @@ pub fn generate_cidfont_dict(
             if i > 0 {
                 s.push(' ');
             }
-            s.push_str(&width.to_string());
+            s.push_str(&font.per_mille(i32::from(*width)).to_string());
         }
         s.push(']');
         s
@@ -739,11 +753,15 @@ fn create_subset_font(original_font: &PdfFont, subsetter: &FontSubsetter) -> Res
     // Original GIDs are always u16 (≤ 65 535), so they always fit in the 2-byte
     // CID space — including for astral characters (U+10000..=U+10FFFF).
     let mut char_to_orig_glyph_map: HashMap<char, u16> = HashMap::new();
+    let mut orig_glyph_widths: HashMap<u16, u16> = HashMap::new();
 
     for &c in used_chars.iter() {
         if let Some(glyph_id) = face.glyph_index(c) {
             let orig_gid = glyph_id.0; // Always a u16
             char_to_orig_glyph_map.insert(c, orig_gid);
+            if let Some(width) = face.glyph_hor_advance(glyph_id) {
+                orig_glyph_widths.insert(orig_gid, width);
+            }
             if let Some(&new_gid) = subset.gid_map.get(&orig_gid) {
                 char_to_glyph_map.insert(c, new_gid);
             }
@@ -771,6 +789,7 @@ fn create_subset_font(original_font: &PdfFont, subsetter: &FontSubsetter) -> Res
         units_per_em: original_font.units_per_em,
         char_to_glyph: char_to_glyph_map,
         char_to_orig_glyph: char_to_orig_glyph_map,
+        orig_glyph_widths,
     })
 }
 
@@ -884,6 +903,7 @@ mod tests_extended {
             units_per_em: 1000,
             char_to_glyph: HashMap::new(),
             char_to_orig_glyph: HashMap::new(),
+            orig_glyph_widths: HashMap::new(),
         }
     }
 

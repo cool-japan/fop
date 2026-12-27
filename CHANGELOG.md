@@ -7,8 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`FontConfig::add_font_data`** registers a font held in memory, so that fonts can be embedded on targets without a file system (WebAssembly).
+
 ### Fixed
 
+- **Text in embedded fonts** is written as glyph IDs, which is how the font is addressed; previously it was written as Unicode values, so viewers showed missing-glyph boxes and nothing could be copied.
+- **Font subsetting takes effect** in documents rendered from XSL-FO; previously the whole font was embedded (a one-line Japanese document: 2.3 MB → 18 KB).
+- **Glyph widths and font metrics** are written in thousandths of the font size, also for fonts whose em is not 1000 units.
+- **Entity and character references** in text (`&amp;`, `&#x416;`) are no longer dropped, and markup captured from foreign objects and XMP packets stays escaped.
 - **Unspecified backgrounds** no longer paint black boxes over the page: a transparent `background-color` is skipped by the PDF (standard and streaming), SVG and PostScript renderers, and a painted background no longer changes the colour of the text that follows.
 - **Unspecified borders** are no longer painted; a side without a `border-*-style` has no border. Borders specified on `fo:table` and `fo:table-cell` are now painted, as are `border="solid"` and the `border-before/after/start/end-*` properties.
 - **`opacity`** now takes effect; its property ID was out of range and every value was dropped. It applies to the area and its content only.
@@ -33,6 +41,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- PNG images are decoded with `oxiarc-png`, and `fop-layout` reads the size of an image from its header; `fop-layout` no longer depends on the `image` crate.
 - The 14 standard PDF fonts now carry distinct bold/italic AFM metrics; previously bold/italic variants reused the regular widths (wrong text measurement).
 - Property inheritance now covers the full set of ~60 XSL-FO 1.1 inheritable properties; previously only 14 were inherited.
 - The `quick-xml` dependency is now sourced via `oxixml-quickxml-compat` (a drop-in compatibility shim over the Pure-Rust `oxixml-xml` crate); no API or behavior change.

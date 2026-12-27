@@ -117,12 +117,12 @@ impl<'a> FoTreeBuilder<'a> {
     ) -> Result<()> {
         // ── Block A: XMP packet capture ──────────────────────────────────────────
         if self.xmp_buffer.is_some() {
-            return self.handle_xmp_event(event, parser);
+            return self.handle_xmp_event(event);
         }
 
         // ── Block B: foreign-object child capture ────────────────────────────────
         if self.foreign_object_depth > 0 {
-            return self.handle_foreign_child_event(event, parser);
+            return self.handle_foreign_child_event(event);
         }
 
         // ── Block C: main FO parse ───────────────────────────────────────────────
@@ -197,11 +197,7 @@ impl<'a> FoTreeBuilder<'a> {
     }
 
     /// Handle an event while inside the XMP packet capture mode.
-    fn handle_xmp_event<R: BufRead>(
-        &mut self,
-        event: &Event<'static>,
-        parser: &XmlParser<R>,
-    ) -> Result<()> {
+    fn handle_xmp_event(&mut self, event: &Event<'static>) -> Result<()> {
         match event {
             Event::Start(start) => {
                 let raw = std::str::from_utf8(start.as_ref())
@@ -271,9 +267,8 @@ impl<'a> FoTreeBuilder<'a> {
                 }
             }
             Event::Text(text) => {
-                let text_content = parser.extract_text(text).unwrap_or_default();
                 if let Some(cap) = &mut self.xmp_buffer {
-                    cap.buffer.push_str(&text_content);
+                    cap.buffer.push_str(&String::from_utf8_lossy(text));
                 }
             }
             Event::CData(cdata) => {
@@ -298,11 +293,7 @@ impl<'a> FoTreeBuilder<'a> {
     }
 
     /// Handle an event while inside a foreign-object child element capture.
-    fn handle_foreign_child_event<R: BufRead>(
-        &mut self,
-        event: &Event<'static>,
-        parser: &XmlParser<R>,
-    ) -> Result<()> {
+    fn handle_foreign_child_event(&mut self, event: &Event<'static>) -> Result<()> {
         match event {
             Event::Start(start) => {
                 let raw = std::str::from_utf8(start.as_ref())
@@ -332,8 +323,8 @@ impl<'a> FoTreeBuilder<'a> {
                 // When depth returns to 0 the child root element is closed; nothing more to do here
             }
             Event::Text(text) => {
-                let text_content = parser.extract_text(text).unwrap_or_default();
-                self.foreign_xml_buffer.push_str(&text_content);
+                self.foreign_xml_buffer
+                    .push_str(&String::from_utf8_lossy(text));
             }
             Event::CData(cdata) => {
                 let raw = std::str::from_utf8(cdata.as_ref()).unwrap_or("");

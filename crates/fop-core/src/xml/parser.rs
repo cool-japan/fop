@@ -2,7 +2,7 @@
 
 use crate::xml::Namespace;
 use fop_types::{FopError, Location, Result};
-use quick_xml::events::{BytesStart, Event};
+use quick_xml::events::{BytesStart, BytesText, Event};
 use quick_xml::{Reader, XmlVersion};
 use std::collections::HashMap;
 use std::io::BufRead;
@@ -148,13 +148,16 @@ pub struct XmlParser<R: BufRead> {
     entity_resolver: EntityResolver,
     /// Processing instructions encountered
     processing_instructions: Vec<ProcessingInstruction>,
+    /// Event after a text, read while the text was joined
+    pending: Option<Event<'static>>,
 }
 
 impl<R: BufRead> XmlParser<R> {
     /// Create a new XML parser
     pub fn new(reader: R) -> Self {
         let mut xml_reader = Reader::from_reader(reader);
-        xml_reader.config_mut().trim_text(true);
+        // `read_event` trims: here, the space in `A &amp; B` would be lost.
+        xml_reader.config_mut().trim_text(false);
         xml_reader.config_mut().expand_empty_elements = true;
 
         Self {
@@ -163,6 +166,7 @@ impl<R: BufRead> XmlParser<R> {
             namespace_stack: Vec::new(),
             entity_resolver: EntityResolver::new(),
             processing_instructions: Vec::new(),
+            pending: None,
         }
     }
 
@@ -198,8 +202,39 @@ impl<R: BufRead> XmlParser<R> {
         Location::new(pos as usize, 0)
     }
 
-    /// Read the next event
+    /// Read the next XML event.
+    ///
+    /// The XML reader reports an entity or character reference as an event of its
+    /// own. Here it is joined with the text around it, so that `A&amp;B` is one
+    /// text event, still escaped; [`Self::extract_text`] resolves it.
     pub fn read_event(&mut self) -> Result<Event<'static>> {
+        if let Some(event) = self.pending.take() {
+            return Ok(event);
+        }
+        let mut text = String::new();
+        loop {
+            let event = self.next_event()?;
+            match &event {
+                Event::Text(part) => text.push_str(&String::from_utf8_lossy(part)),
+                Event::GeneralRef(name) => {
+                    text.push('&');
+                    text.push_str(&String::from_utf8_lossy(name));
+                    text.push(';');
+                }
+                _ => {
+                    let trimmed = text.trim_matches([' ', '\t', '\r', '\n']);
+                    if trimmed.is_empty() {
+                        return Ok(event);
+                    }
+                    self.pending = Some(event);
+                    return Ok(Event::Text(BytesText::from_escaped(trimmed.to_owned())));
+                }
+            }
+        }
+    }
+
+    /// Read the next event
+    fn next_event(&mut self) -> Result<Event<'static>> {
         self.buf.clear();
         let event = self
             .reader
