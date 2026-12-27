@@ -211,6 +211,27 @@ fn components_are_attached_at_points() {
     assert_eq!(face.outline(2), Err(InvalidGlyph));
 }
 
+/// A composite glyph whose data ends before its last component is not drawn in
+/// part.
+#[test]
+fn composite_glyphs_that_are_cut_off() {
+    let whole = composite(&[
+        (WORDS | OFFSETS, 0, &[10, 0]),
+        (WORDS | OFFSETS | SCALE, 0, &[0, 5, ONE]),
+    ]);
+    // Ten bytes of header, eight for the first component, ten for the second
+    assert_eq!(whole.len(), 28);
+    let mut glyphs = vec![triangle()];
+    glyphs.extend((10..=28).map(|length| whole[..length].to_vec()));
+    let data = truetype(&glyphs);
+    let face = Face::parse(&data, 0).expect("test: parse font");
+    for glyph in 1..=18 {
+        assert_eq!(face.outline(glyph), Err(InvalidGlyph), "{glyph}");
+        assert_eq!(crate::font::ttf_glyph_bbox(&data, glyph), None);
+    }
+    assert_eq!(bounds(&data, 19), [0.0, 0.0, 110.0, 205.0]);
+}
+
 /// 25 glyphs, each of which contains the one before twice, stand for 2^25
 /// triangles.
 #[test]

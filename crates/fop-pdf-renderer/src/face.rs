@@ -265,7 +265,11 @@ impl<'a> Face<'a> {
         points: &mut Points,
     ) -> Result<(), InvalidGlyph> {
         let base = points.points.len();
+        let mut is_incomplete = true;
         for component in composite.components() {
+            is_incomplete = component
+                .flags
+                .contains(CompositeGlyphFlags::MORE_COMPONENTS);
             let start = points.points.len();
             self.collect(component_glyph(component.glyph)?, depth + 1, points)?;
 
@@ -308,6 +312,10 @@ impl<'a> Face<'a> {
                 point.x += dx;
                 point.y += dy;
             }
+        }
+        // The iterator ends without an error where the data is cut off.
+        if is_incomplete {
+            return Err(InvalidGlyph);
         }
         Ok(())
     }
