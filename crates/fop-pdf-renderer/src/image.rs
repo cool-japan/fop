@@ -1,7 +1,10 @@
 //! Image XObject decoding for PDF rendering
 
+use crate::diagnostics::Diagnostics;
 use crate::error::{PdfRenderError, Result};
-use crate::parser::PdfDictionary;
+use crate::filters::ImageCodec;
+use crate::limits::Limits;
+use crate::parser::{Objects, PdfDictionary, PdfDocument, PdfObject};
 
 /// A decoded image ready for rasterization
 #[derive(Debug, Clone)]
@@ -13,61 +16,122 @@ pub struct DecodedImage {
 }
 
 impl DecodedImage {
-    /// Decode an image XObject from its dictionary and raw (possibly still compressed) data
-    pub fn decode(dict: &PdfDictionary, data: &[u8]) -> Result<Self> {
-        let width = dict.get_integer("Width").unwrap_or(1) as u32;
-        let height = dict.get_integer("Height").unwrap_or(1) as u32;
-        let bits = dict.get_integer("BitsPerComponent").unwrap_or(8) as u32;
-        let cs = dict.get_name("ColorSpace").unwrap_or("DeviceRGB");
-        let filter = dict.get_name("Filter");
+    /// Width times height
+    pub fn pixel_count(&self) -> u64 {
+        u64::from(self.width) * u64::from(self.height)
+    }
 
-        // Determine image format from filter or color space
-        let pixels = match filter {
-            Some("DCTDecode") | Some("DCT") => decode_jpeg(data, width, height)?,
-            Some("FlateDecode") | Some("Fl") => {
-                // Already decoded (stream was already decoded in parser)
-                decode_raw(data, width, height, bits, cs)
+    /// Decode an image XObject.
+    ///
+    /// An image that cannot be decoded is an error; one that is only
+    /// approximated is reported in `diagnostics`.
+    pub(crate) fn from_xobject(
+        doc: &PdfDocument,
+        dict: &PdfDictionary,
+        raw: &[u8],
+        diagnostics: &Diagnostics,
+    ) -> Result<Self> {
+        // Refuse a declared size over the limit before decompressing.
+        dimensions(doc.objects(), dict, doc.limits())?;
+        let (data, codec) = doc.decode_image_data(dict, raw)?;
+        Self::decode(doc.objects(), dict, &data, codec, doc.limits(), diagnostics)
+    }
+
+    /// Decode image data to which all filters but `codec` have been applied
+    fn decode(
+        objects: &Objects,
+        dict: &PdfDictionary,
+        data: &[u8],
+        codec: Option<ImageCodec>,
+        limits: &Limits,
+        diagnostics: &Diagnostics,
+    ) -> Result<Self> {
+        if let Some(PdfObject::Boolean(true)) = objects.get(dict, "ImageMask") {
+            return Err(PdfRenderError::Unsupported("image masks".to_string()));
+        }
+        for key in ["SMask", "Mask"] {
+            if objects.get(dict, key).is_some() {
+                diagnostics.unsupported(format!("/{key} of an image; it is drawn opaque"));
             }
-            _ => {
-                // Try JPEG magic bytes
-                if data.starts_with(&[0xFF, 0xD8, 0xFF]) {
-                    decode_jpeg(data, width, height)?
-                } else if data.starts_with(b"\x89PNG") {
-                    decode_png(data)?
-                } else {
-                    decode_raw(data, width, height, bits, cs)
-                }
+        }
+        if let Some(decode) = objects.array(dict, "Decode") {
+            let is_default = decode.iter().enumerate().all(|(i, value)| {
+                let value = objects.resolve(value).and_then(PdfObject::as_real);
+                value == Some((i % 2) as f64)
+            });
+            if !is_default {
+                diagnostics.unsupported("/Decode array of an image is ignored");
             }
+        }
+
+        let image = match codec {
+            Some(ImageCodec::Jpeg) => decode_jpeg(data, limits)?,
+            None if data.starts_with(&[0xFF, 0xD8, 0xFF]) => decode_jpeg(data, limits)?,
+            None if data.starts_with(b"\x89PNG") => decode_png(data, limits)?,
+            None => return decode_raw(objects, dict, data, limits, diagnostics),
         };
-
-        Ok(DecodedImage {
-            width,
-            height,
-            pixels,
-        })
+        if dimensions(objects, dict, limits)? != (image.width, image.height) {
+            diagnostics.malformed("/Width and /Height of an image differ from its data");
+        }
+        Ok(image)
     }
 }
 
-fn decode_jpeg(data: &[u8], _expected_w: u32, _expected_h: u32) -> Result<Vec<u8>> {
+/// Declared size of an image, checked against the limits
+fn dimensions(objects: &Objects, dict: &PdfDictionary, limits: &Limits) -> Result<(u32, u32)> {
+    let read = |key| {
+        objects
+            .integer(dict, key)
+            .and_then(|value| u32::try_from(value).ok())
+            .filter(|&value| value > 0)
+            .ok_or_else(|| PdfRenderError::Image(format!("/{key} is missing or not positive")))
+    };
+    let (width, height) = (read("Width")?, read("Height")?);
+    check_size(width, height, limits)?;
+    Ok((width, height))
+}
+
+fn check_size(width: u32, height: u32, limits: &Limits) -> Result<()> {
+    if width == 0 || height == 0 {
+        return Err(PdfRenderError::Image("the image is empty".to_string()));
+    }
+    if u64::from(width) * u64::from(height) > limits.max_image_pixels {
+        return Err(PdfRenderError::LimitExceeded(format!(
+            "image of {width} x {height} pixels (limit: {} pixels)",
+            limits.max_image_pixels
+        )));
+    }
+    Ok(())
+}
+
+/// Bytes that a decoder may allocate for an image within the limits: four
+/// channels of up to 16 bits
+fn max_decoder_bytes(limits: &Limits) -> usize {
+    usize::try_from(limits.max_image_pixels.saturating_mul(8)).unwrap_or(usize::MAX)
+}
+
+fn decode_jpeg(data: &[u8], limits: &Limits) -> Result<DecodedImage> {
+    let error = |e: jpeg_decoder::Error| PdfRenderError::Image(format!("JPEG: {e}"));
     let mut decoder = jpeg_decoder::Decoder::new(data);
-    let pixels = decoder
-        .decode()
-        .map_err(|e| PdfRenderError::Image(e.to_string()))?;
+    decoder.set_max_decoding_buffer_size(max_decoder_bytes(limits));
+    decoder.read_info().map_err(error)?;
     let info = decoder
         .info()
-        .ok_or_else(|| PdfRenderError::Image("No JPEG info".to_string()))?;
+        .ok_or_else(|| PdfRenderError::Image("JPEG: no image information".to_string()))?;
+    let (width, height) = (u32::from(info.width), u32::from(info.height));
+    check_size(width, height, limits)?;
+    let samples = decoder.decode().map_err(error)?;
 
-    // Convert to RGBA
-    let rgba = match info.pixel_format {
-        jpeg_decoder::PixelFormat::RGB24 => pixels
-            .chunks(3)
+    let pixels = match info.pixel_format {
+        jpeg_decoder::PixelFormat::RGB24 => samples
+            .chunks_exact(3)
             .flat_map(|c| [c[0], c[1], c[2], 255])
             .collect(),
-        jpeg_decoder::PixelFormat::L8 => pixels.iter().flat_map(|&g| [g, g, g, 255]).collect(),
+        jpeg_decoder::PixelFormat::L8 => samples.iter().flat_map(|&g| [g, g, g, 255]).collect(),
         jpeg_decoder::PixelFormat::CMYK32 => {
             // Simple CMYK → RGB
-            pixels
-                .chunks(4)
+            samples
+                .chunks_exact(4)
                 .flat_map(|c| {
                     let r = (c[0] as f32 * c[3] as f32 / 255.0) as u8;
                     let g = (c[1] as f32 * c[3] as f32 / 255.0) as u8;
@@ -76,17 +140,27 @@ fn decode_jpeg(data: &[u8], _expected_w: u32, _expected_h: u32) -> Result<Vec<u8
                 })
                 .collect()
         }
-        _ => {
-            // Fallback: treat as gray
-            pixels.iter().flat_map(|&g| [g, g, g, 255u8]).collect()
+        jpeg_decoder::PixelFormat::L16 => {
+            return Err(PdfRenderError::Unsupported(
+                "JPEG with 16 bits per sample".to_string(),
+            ))
         }
     };
-    Ok(rgba)
+    Ok(DecodedImage {
+        width,
+        height,
+        pixels,
+    })
 }
 
-fn decode_png(data: &[u8]) -> Result<Vec<u8>> {
+fn decode_png(data: &[u8], limits: &Limits) -> Result<DecodedImage> {
     let cursor = std::io::Cursor::new(data);
-    let mut decoder = png::Decoder::new(cursor);
+    let mut decoder = png::Decoder::new_with_limits(
+        cursor,
+        png::Limits {
+            bytes: max_decoder_bytes(limits),
+        },
+    );
     // Expand palette-indexed images to RGB/RGBA and strip 16-bit channels to
     // 8-bit so the match arms below always deal with 8-bit-per-channel data.
     // For an Indexed image without a tRNS chunk this yields ColorType::Rgb;
@@ -96,6 +170,8 @@ fn decode_png(data: &[u8]) -> Result<Vec<u8>> {
     let mut reader = decoder
         .read_info()
         .map_err(|e: png::DecodingError| PdfRenderError::Image(e.to_string()))?;
+
+    check_size(reader.info().width, reader.info().height, limits)?;
 
     // Capture palette and transparency before next_frame.  These are only
     // consulted by the Indexed fallback arm below (reached only when the png
@@ -126,13 +202,13 @@ fn decode_png(data: &[u8]) -> Result<Vec<u8>> {
 
     let rgba = match info.color_type {
         png::ColorType::Rgb => frame
-            .chunks(3)
+            .chunks_exact(3)
             .flat_map(|c| [c[0], c[1], c[2], 255])
             .collect(),
         png::ColorType::Rgba => frame.to_vec(),
         png::ColorType::Grayscale => frame.iter().flat_map(|&g| [g, g, g, 255u8]).collect(),
         png::ColorType::GrayscaleAlpha => frame
-            .chunks(2)
+            .chunks_exact(2)
             .flat_map(|c| [c[0], c[0], c[0], c[1]])
             .collect(),
         png::ColorType::Indexed => {
@@ -142,8 +218,11 @@ fn decode_png(data: &[u8]) -> Result<Vec<u8>> {
             expand_indexed_png(frame, w, h, &palette_data, &trns_data)
         }
     };
-    let _ = (w, h);
-    Ok(rgba)
+    Ok(DecodedImage {
+        width: w,
+        height: h,
+        pixels: rgba,
+    })
 }
 
 /// Expand raw palette-index bytes into RGBA by consulting PLTE / tRNS data.
@@ -168,59 +247,125 @@ fn expand_indexed_png(indices: &[u8], w: u32, h: u32, palette: &[u8], trns: &[u8
     rgba
 }
 
-fn decode_raw(data: &[u8], width: u32, height: u32, bits: u32, color_space: &str) -> Vec<u8> {
-    let channels = match color_space {
-        "DeviceGray" | "CalGray" => 1u32,
-        "DeviceCMYK" => 4,
-        _ => 3, // DeviceRGB, CalRGB, etc.
+/// Number of components of a colour space whose samples can be converted
+fn components(objects: &Objects, dict: &PdfDictionary, diagnostics: &Diagnostics) -> Result<usize> {
+    let approximated = |name: &str, components| {
+        diagnostics.unsupported(format!(
+            "colour space {name} of an image; the device colour space is used"
+        ));
+        Ok(components)
     };
-
-    let bytes_per_component = 1u32;
-    let row_bytes = (width * channels * bits).div_ceil(8) as usize;
-    let mut rgba = Vec::with_capacity((width * height * 4) as usize);
-
-    for row in 0..height as usize {
-        let start = row * row_bytes;
-        if start >= data.len() {
-            // Pad with black
-            for _ in 0..width {
-                rgba.extend_from_slice(&[0, 0, 0, 255]);
-            }
-            continue;
+    let unsupported = |name: &str| {
+        Err(PdfRenderError::Unsupported(format!(
+            "colour space {} of an image",
+            crate::diagnostics::printable(name)
+        )))
+    };
+    let (name, parameters) = match objects.get(dict, "ColorSpace") {
+        Some(PdfObject::Name(name)) => (name.as_str(), None),
+        Some(PdfObject::Array(items)) => (
+            items
+                .first()
+                .and_then(|name| objects.resolve(name)?.as_name())
+                .unwrap_or("?"),
+            items.get(1).and_then(|item| objects.resolve(item)),
+        ),
+        _ => {
+            return Err(PdfRenderError::Image(
+                "/ColorSpace is missing or malformed".to_string(),
+            ))
         }
-        let row_data = &data[start..(start + row_bytes).min(data.len())];
+    };
+    match name {
+        "DeviceGray" | "G" => Ok(1),
+        "DeviceRGB" | "RGB" => Ok(3),
+        "DeviceCMYK" | "CMYK" => Ok(4),
+        "CalGray" => approximated(name, 1),
+        "CalRGB" => approximated(name, 3),
+        "ICCBased" => {
+            let count = parameters
+                .and_then(PdfObject::as_dict)
+                .and_then(|stream| objects.integer(stream, "N"));
+            match count {
+                Some(1) => approximated(name, 1),
+                Some(3) => approximated(name, 3),
+                Some(4) => approximated(name, 4),
+                _ => unsupported(name),
+            }
+        }
+        _ => unsupported(name),
+    }
+}
 
-        for col in 0..width as usize {
-            let pixel_start = col * (channels * bytes_per_component) as usize;
-            match channels {
-                1 => {
-                    let g = row_data.get(pixel_start).copied().unwrap_or(0);
-                    rgba.extend_from_slice(&[g, g, g, 255]);
-                }
-                3 => {
-                    let r = row_data.get(pixel_start).copied().unwrap_or(0);
-                    let g = row_data.get(pixel_start + 1).copied().unwrap_or(0);
-                    let b = row_data.get(pixel_start + 2).copied().unwrap_or(0);
-                    rgba.extend_from_slice(&[r, g, b, 255]);
-                }
-                4 => {
-                    // CMYK → RGB
-                    let c = row_data.get(pixel_start).copied().unwrap_or(0) as f32 / 255.0;
-                    let m = row_data.get(pixel_start + 1).copied().unwrap_or(0) as f32 / 255.0;
-                    let y = row_data.get(pixel_start + 2).copied().unwrap_or(0) as f32 / 255.0;
-                    let k = row_data.get(pixel_start + 3).copied().unwrap_or(0) as f32 / 255.0;
-                    let r = ((1.0 - c) * (1.0 - k) * 255.0) as u8;
-                    let g = ((1.0 - m) * (1.0 - k) * 255.0) as u8;
-                    let b = ((1.0 - y) * (1.0 - k) * 255.0) as u8;
-                    rgba.extend_from_slice(&[r, g, b, 255]);
-                }
-                _ => {
-                    rgba.extend_from_slice(&[0, 0, 0, 255]);
+/// Convert uncompressed samples to RGBA (ISO 32000-1 §8.9.5.2)
+fn decode_raw(
+    objects: &Objects,
+    dict: &PdfDictionary,
+    data: &[u8],
+    limits: &Limits,
+    diagnostics: &Diagnostics,
+) -> Result<DecodedImage> {
+    let (width, height) = dimensions(objects, dict, limits)?;
+    let components = components(objects, dict, diagnostics)?;
+    let bits = match objects.integer(dict, "BitsPerComponent") {
+        Some(bits @ (1 | 2 | 4 | 8 | 16)) => bits as usize,
+        _ => {
+            return Err(PdfRenderError::Image(
+                "/BitsPerComponent is missing or invalid".to_string(),
+            ))
+        }
+    };
+    // The size is limited, so none of these products can overflow.
+    let (columns, rows) = (width as usize, height as usize);
+    let row_bytes = (columns * components * bits).div_ceil(8);
+    if data.len() < row_bytes * rows {
+        diagnostics.image("the image data is shorter than its size requires; the rest is black");
+    }
+
+    let mut pixels = Vec::with_capacity(columns * rows * 4);
+    for row in 0..rows {
+        let row_data = data.get(row * row_bytes..).unwrap_or(&[]);
+        for column in 0..columns {
+            let mut values = [0u8; 4];
+            let mut complete = true;
+            for (i, value) in values.iter_mut().take(components).enumerate() {
+                match sample(row_data, column * components + i, bits) {
+                    Some(sample) => *value = sample,
+                    None => complete = false,
                 }
             }
+            let rgb = match (complete, components) {
+                (false, _) => [0; 3],
+                (true, 1) => [values[0]; 3],
+                (true, 3) => [values[0], values[1], values[2]],
+                (true, _) => {
+                    let [c, m, y, k] = values.map(|v| f32::from(v) / 255.0);
+                    [c, m, y].map(|ink| ((1.0 - ink) * (1.0 - k) * 255.0) as u8)
+                }
+            };
+            pixels.extend_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
         }
     }
-    rgba
+    Ok(DecodedImage {
+        width,
+        height,
+        pixels,
+    })
+}
+
+/// Sample `index` of a row, scaled to eight bits
+fn sample(row: &[u8], index: usize, bits: usize) -> Option<u8> {
+    match bits {
+        8 => row.get(index).copied(),
+        // The high-order byte comes first; the low-order one is dropped.
+        16 => row.get(index * 2).copied(),
+        _ => {
+            let byte = row.get(index * bits / 8)?;
+            let shift = 8 - bits - index * bits % 8;
+            let max = (1u8 << bits) - 1;
+            Some((byte >> shift & max) * (255 / max))
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -232,6 +377,17 @@ mod tests {
     use super::*;
     use crate::parser::{PdfDictionary, PdfObject};
     use std::collections::HashMap;
+
+    fn decode(dict: &PdfDictionary, data: &[u8]) -> Result<DecodedImage> {
+        DecodedImage::decode(
+            &Objects::default(),
+            dict,
+            data,
+            None,
+            &Limits::default(),
+            &Diagnostics::default(),
+        )
+    }
 
     // -----------------------------------------------------------------------
     // Helper: build a minimal PdfDictionary for an image XObject
@@ -267,7 +423,7 @@ mod tests {
     fn test_decode_raw_rgb_1x1() {
         let dict = make_image_dict(1, 1, 8, "DeviceRGB", None);
         let data = vec![255u8, 0, 0]; // red pixel
-        let img = DecodedImage::decode(&dict, &data).expect("decode should succeed");
+        let img = decode(&dict, &data).expect("decode should succeed");
         assert_eq!(img.width, 1);
         assert_eq!(img.height, 1);
         assert_eq!(img.pixels.len(), 4); // RGBA
@@ -287,7 +443,7 @@ mod tests {
             0, 0, 255, // pixel (1,0): blue
             255, 255, 255, // pixel (1,1): white
         ];
-        let img = DecodedImage::decode(&dict, &data).expect("decode");
+        let img = decode(&dict, &data).expect("decode");
         assert_eq!(img.width, 2);
         assert_eq!(img.height, 2);
         assert_eq!(img.pixels.len(), 16); // 4 pixels * 4 channels
@@ -297,7 +453,7 @@ mod tests {
     fn test_decode_raw_gray_1x1() {
         let dict = make_image_dict(1, 1, 8, "DeviceGray", None);
         let data = vec![128u8]; // 50% gray
-        let img = DecodedImage::decode(&dict, &data).expect("decode");
+        let img = decode(&dict, &data).expect("decode");
         assert_eq!(img.width, 1);
         assert_eq!(img.height, 1);
         assert_eq!(img.pixels.len(), 4);
@@ -312,7 +468,7 @@ mod tests {
     fn test_decode_raw_gray_white() {
         let dict = make_image_dict(1, 1, 8, "DeviceGray", None);
         let data = vec![255u8];
-        let img = DecodedImage::decode(&dict, &data).expect("decode");
+        let img = decode(&dict, &data).expect("decode");
         assert_eq!(&img.pixels[0..3], &[255u8, 255, 255]);
     }
 
@@ -320,7 +476,7 @@ mod tests {
     fn test_decode_raw_gray_black() {
         let dict = make_image_dict(1, 1, 8, "DeviceGray", None);
         let data = vec![0u8];
-        let img = DecodedImage::decode(&dict, &data).expect("decode");
+        let img = decode(&dict, &data).expect("decode");
         assert_eq!(&img.pixels[0..3], &[0u8, 0, 0]);
     }
 
@@ -329,7 +485,7 @@ mod tests {
         // CMYK pure black: C=0, M=0, Y=0, K=255
         let dict = make_image_dict(1, 1, 8, "DeviceCMYK", None);
         let data = vec![0u8, 0, 0, 255]; // K=255 = pure black
-        let img = DecodedImage::decode(&dict, &data).expect("decode");
+        let img = decode(&dict, &data).expect("decode");
         assert_eq!(img.pixels.len(), 4);
         // (1-0)*(1-1)*255 = 0 for all channels
         assert_eq!(img.pixels[0], 0); // R
@@ -342,7 +498,7 @@ mod tests {
         // CMYK white: C=0, M=0, Y=0, K=0
         let dict = make_image_dict(1, 1, 8, "DeviceCMYK", None);
         let data = vec![0u8, 0, 0, 0];
-        let img = DecodedImage::decode(&dict, &data).expect("decode");
+        let img = decode(&dict, &data).expect("decode");
         // (1-0)*(1-0)*255 = 255 for all channels
         assert_eq!(img.pixels[0], 255); // R
         assert_eq!(img.pixels[1], 255); // G
@@ -353,7 +509,7 @@ mod tests {
     fn test_decode_width_height_extraction() {
         let dict = make_image_dict(100, 200, 8, "DeviceRGB", None);
         let data = vec![0u8; 100 * 200 * 3];
-        let img = DecodedImage::decode(&dict, &data).expect("decode");
+        let img = decode(&dict, &data).expect("decode");
         assert_eq!(img.width, 100);
         assert_eq!(img.height, 200);
     }
@@ -364,7 +520,7 @@ mod tests {
         let h = 3u32;
         let dict = make_image_dict(w as i64, h as i64, 8, "DeviceRGB", None);
         let data = vec![0u8; (w * h * 3) as usize];
-        let img = DecodedImage::decode(&dict, &data).expect("decode");
+        let img = decode(&dict, &data).expect("decode");
         assert_eq!(img.pixels.len(), (w * h * 4) as usize);
     }
 
@@ -373,7 +529,7 @@ mod tests {
         // Provide too-short data: missing rows should be padded with black
         let dict = make_image_dict(2, 2, 8, "DeviceRGB", None);
         let data = vec![255u8, 255, 255, 255, 255, 255]; // only 2 of 4 pixels
-        let img = DecodedImage::decode(&dict, &data).expect("decode");
+        let img = decode(&dict, &data).expect("decode");
         assert_eq!(img.width, 2);
         assert_eq!(img.height, 2);
         assert_eq!(img.pixels.len(), 16);
@@ -388,7 +544,7 @@ mod tests {
         // FlateDecode filter means the stream is already decoded (in our parser)
         let dict = make_image_dict(1, 1, 8, "DeviceRGB", Some("FlateDecode"));
         let data = vec![0u8, 128, 255]; // one RGB pixel
-        let img = DecodedImage::decode(&dict, &data).expect("decode with FlateDecode");
+        let img = decode(&dict, &data).expect("decode with FlateDecode");
         assert_eq!(img.pixels[0], 0); // R
         assert_eq!(img.pixels[1], 128); // G
         assert_eq!(img.pixels[2], 255); // B
@@ -407,7 +563,7 @@ mod tests {
             40, 50, 60, // pixel 1
             70, 80, 90, // pixel 2
         ];
-        let img = DecodedImage::decode(&dict, &data).expect("decode");
+        let img = decode(&dict, &data).expect("decode");
         // Check alpha is always 255
         for i in 0..3 {
             assert_eq!(
@@ -511,7 +667,7 @@ mod tests {
         // decode_png when it detects PNG magic bytes in the data).
         // ------------------------------------------------------------------
         let dict = make_image_dict(2, 2, 8, "Indexed", None);
-        let img = DecodedImage::decode(&dict, &png_bytes)
+        let img = decode(&dict, &png_bytes)
             .expect("DecodedImage::decode should succeed for a valid indexed PNG");
 
         assert_eq!(img.width, 2, "decoded width must be 2");

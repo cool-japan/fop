@@ -9,30 +9,51 @@
 //! ```no_run
 //! use fop_pdf_renderer::PdfRenderer;
 //!
-//! let pdf_data = std::fs::read("output.pdf").unwrap();
-//! let renderer = PdfRenderer::from_bytes(&pdf_data).unwrap();
-//!
-//! println!("Pages: {}", renderer.page_count());
+//! # fn main() -> fop_pdf_renderer::Result<()> {
+//! let pdf_data = std::fs::read("output.pdf")?;
+//! let renderer = PdfRenderer::from_bytes(&pdf_data)?;
 //!
 //! // Render page 0 at 150 DPI
-//! let image = renderer.render_page(0, 150.0).unwrap();
+//! let page = renderer.render_page(0, 150.0)?;
+//! page.save_png("output.png")?;
 //!
-//! // Save as PNG
-//! renderer.save_as_png(0, "output.png", 150.0).unwrap();
+//! // Was everything interpreted?
+//! for problem in renderer.diagnostics().iter().chain(&page.diagnostics) {
+//!     eprintln!("{problem}");
+//! }
+//! # Ok(())
+//! # }
 //! ```
+//!
+//! # Incomplete results
+//!
+//! Only part of PDF is supported. A document that cannot be read at all, such as
+//! an encrypted one, is an error. Whatever is skipped or approximated on a page
+//! is reported as a [`Diagnostic`]. With [`RenderOptions::strict`] a diagnostic
+//! becomes an error, so that success means a complete rendering.
+//!
+//! # Untrusted input
+//!
+//! Sizes and nesting depths come from the file and are checked against
+//! [`Limits`].
 
 pub mod content;
+pub mod diagnostics;
 pub mod error;
+mod filters;
 pub mod font;
 pub mod glyph;
 pub mod graphics;
 pub mod image;
+pub mod limits;
 pub mod parser;
 pub mod rasterizer;
 pub mod text;
 pub mod text_extract;
 
+pub use diagnostics::{Diagnostic, DiagnosticKind};
 pub use error::{PdfRenderError, Result};
+pub use limits::{Limits, RenderOptions};
 pub use rasterizer::RasterPage;
 
 /// High-level PDF renderer
@@ -40,13 +61,38 @@ pub use rasterizer::RasterPage;
 /// Parses a PDF document and provides page rendering capabilities.
 pub struct PdfRenderer {
     doc: parser::PdfDocument,
+    strict: bool,
 }
 
 impl PdfRenderer {
-    /// Parse a PDF document from bytes
+    /// Parse a PDF document from bytes, with default options
     pub fn from_bytes(data: &[u8]) -> Result<Self> {
-        let doc = parser::PdfDocument::from_bytes(data)?;
-        Ok(Self { doc })
+        Self::from_bytes_with_options(data, RenderOptions::default())
+    }
+
+    /// Parse a PDF document from bytes
+    pub fn from_bytes_with_options(data: &[u8], options: RenderOptions) -> Result<Self> {
+        let doc = parser::PdfDocument::from_bytes_with_limits(data, options.limits)?;
+        let renderer = Self {
+            doc,
+            strict: options.strict,
+        };
+        renderer.check_complete(renderer.diagnostics())?;
+        Ok(renderer)
+    }
+
+    /// Problems found in the structure of the document. The ones of a page are
+    /// in [`RasterPage::diagnostics`].
+    pub fn diagnostics(&self) -> &[Diagnostic] {
+        self.doc.diagnostics()
+    }
+
+    /// In strict mode, turn diagnostics into an error
+    fn check_complete(&self, diagnostics: &[Diagnostic]) -> Result<()> {
+        if self.strict && !diagnostics.is_empty() {
+            return Err(PdfRenderError::Incomplete(diagnostics.to_vec()));
+        }
+        Ok(())
     }
 
     /// Number of pages in the document
@@ -56,11 +102,14 @@ impl PdfRenderer {
 
     /// Render a single page at the given DPI
     ///
-    /// Returns a `RasterPage` with RGBA pixels.
+    /// Returns a `RasterPage` with RGBA pixels. Check its `diagnostics` to see
+    /// whether the page is complete.
     pub fn render_page(&self, page_index: usize, dpi: f32) -> Result<RasterPage> {
         let page = self.doc.get_page(page_index)?;
         let mut rasterizer = rasterizer::PageRasterizer::new(&self.doc);
-        rasterizer.render(&page, dpi)
+        let raster = rasterizer.render(&page, dpi)?;
+        self.check_complete(&raster.diagnostics)?;
+        Ok(raster)
     }
 
     /// Render a page and save it as a PNG file
@@ -79,17 +128,28 @@ impl PdfRenderer {
         Ok(pages)
     }
 
-    /// Extract user-visible text from a single page.
+    /// Extract the text of a single page.
     ///
     /// Best-effort: PDFs with obfuscated encodings or missing ToUnicode CMaps
     /// may return '?' placeholders for unmapped glyphs.
     pub fn extract_text(&self, page_index: usize) -> Result<String> {
-        let page = self.doc.get_page(page_index)?;
-        let mut extractor = text_extract::TextExtractor::new(&self.doc);
-        extractor.extract_page(&page)
+        self.extract_text_with_diagnostics(page_index)
+            .map(|(text, _)| text)
     }
 
-    /// Extract user-visible text from all pages, joined with `"\n\n"`.
+    /// Extract the text of a single page, and report what could not be read.
+    pub fn extract_text_with_diagnostics(
+        &self,
+        page_index: usize,
+    ) -> Result<(String, Vec<Diagnostic>)> {
+        let page = self.doc.get_page(page_index)?;
+        let mut extractor = text_extract::TextExtractor::new(&self.doc);
+        let (text, diagnostics) = extractor.extract_with_diagnostics(&page)?;
+        self.check_complete(&diagnostics)?;
+        Ok((text, diagnostics))
+    }
+
+    /// Extract the text of all pages, joined with `"\n\n"`.
     pub fn extract_all_text(&self) -> Result<String> {
         let mut out = String::new();
         for i in 0..self.page_count() {

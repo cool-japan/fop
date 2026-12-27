@@ -4,6 +4,8 @@
 //! matrix (CTM), colors, line properties, path construction, and the current
 //! clipping region.
 
+use crate::content::ColorSpace;
+use crate::text::TextState;
 use std::sync::Arc;
 
 /// A 3×3 transformation matrix stored as [a b c d e f]
@@ -44,6 +46,18 @@ impl Matrix {
         }
     }
 
+    /// The same mapping with a flipped Y axis: y' = `height` - y
+    pub fn flip_y(&self, height: f32) -> Matrix {
+        Matrix {
+            a: self.a,
+            b: -self.b,
+            c: self.c,
+            d: -self.d,
+            e: self.e,
+            f: height - self.f,
+        }
+    }
+
     /// Transform a point (x, y) by this matrix
     pub fn transform_point(&self, x: f32, y: f32) -> (f32, f32) {
         (
@@ -63,6 +77,20 @@ pub struct Color {
 }
 
 impl Color {
+    /// The same colour with the given opacity
+    pub fn with_alpha(self, a: f32) -> Self {
+        Self { a, ..self }
+    }
+
+    /// Convert from CMYK by a simple formula, without a colour profile
+    pub fn cmyk(c: f32, m: f32, y: f32, k: f32) -> Self {
+        Self::rgb(
+            (1.0 - c) * (1.0 - k),
+            (1.0 - m) * (1.0 - k),
+            (1.0 - y) * (1.0 - k),
+        )
+    }
+
     pub const BLACK: Color = Color {
         r: 0.0,
         g: 0.0,
@@ -90,13 +118,14 @@ impl Color {
     }
 
     pub fn to_tiny_skia_color(self) -> tiny_skia::Color {
-        tiny_skia::Color::from_rgba(self.r, self.g, self.b, self.a)
-            .unwrap_or(tiny_skia::Color::BLACK)
+        // Values outside of 0..1 are clamped (ISO 32000-1 §8.6.4).
+        let [r, g, b, a] = [self.r, self.g, self.b, self.a].map(|v| v.clamp(0.0, 1.0));
+        tiny_skia::Color::from_rgba(r, g, b, a).unwrap_or(tiny_skia::Color::BLACK)
     }
 }
 
 /// Line cap style
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum LineCap {
     #[default]
     Butt,
@@ -105,7 +134,7 @@ pub enum LineCap {
 }
 
 /// Line join style
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum LineJoin {
     #[default]
     Miter,
@@ -132,42 +161,67 @@ pub struct ClipPath {
 ///
 /// In PDF, clipping is the *intersection* of every clip path established since
 /// the page (or the enclosing `q`) began, and the clip is part of the graphics
-/// state — so `q` saves it and `Q` restores it. The outlines are kept behind an
-/// [`Arc`] so cloning a [`GraphicsState`] (on `q`) and attaching the active clip
-/// to each draw command are both O(1); a new clip is appended copy-on-write.
+/// state — so `q` saves it and `Q` restores it. The outlines form a linked list
+/// from the newest to the oldest, so saving the state, attaching the active clip
+/// to a draw command and adding an outline all take constant time and memory.
 #[derive(Debug, Clone, Default)]
 pub struct ClipState {
-    /// `None` ⇒ no clip (the whole page is visible). `Some` ⇒ the rendered
-    /// region is the intersection of every outline in the vector.
-    paths: Option<Arc<Vec<ClipPath>>>,
+    /// `None` ⇒ no clip (the whole page is visible).
+    head: Option<Arc<ClipNode>>,
+}
+
+#[derive(Debug)]
+struct ClipNode {
+    clip: ClipPath,
+    parent: ClipState,
+}
+
+impl Drop for ClipNode {
+    /// Release the chain in a loop. The default recursion would overflow the
+    /// stack on a page with many clip paths.
+    fn drop(&mut self) {
+        let mut next = self.parent.head.take();
+        while let Some(mut node) = next.and_then(Arc::into_inner) {
+            next = node.parent.head.take();
+        }
+    }
 }
 
 impl ClipState {
     /// Returns `true` when no clip is active (the whole page is paintable).
     pub fn is_unclipped(&self) -> bool {
-        self.paths.is_none()
+        self.head.is_none()
     }
 
-    /// The accumulated clip outlines whose intersection forms the region.
-    pub fn paths(&self) -> &[ClipPath] {
-        match &self.paths {
-            Some(v) => v.as_slice(),
-            None => &[],
+    /// The accumulated clip outlines whose intersection forms the region,
+    /// oldest first.
+    pub fn paths(&self) -> Vec<&ClipPath> {
+        let mut paths = Vec::new();
+        let mut state = self;
+        while let Some((clip, parent)) = state.newest() {
+            paths.push(clip);
+            state = parent;
         }
+        paths.reverse();
+        paths
     }
 
-    /// Intersect a new clip outline into this region (copy-on-write).
+    /// The most recently added outline and the region it was added to
+    pub fn newest(&self) -> Option<(&ClipPath, &ClipState)> {
+        self.head.as_ref().map(|node| (&node.clip, &node.parent))
+    }
+
+    /// Intersect a new clip outline into this region.
     pub fn intersect(&mut self, clip: ClipPath) {
-        let mut next: Vec<ClipPath> = self.paths().to_vec();
-        next.push(clip);
-        self.paths = Some(Arc::new(next));
+        let parent = std::mem::take(self);
+        self.head = Some(Arc::new(ClipNode { clip, parent }));
     }
 
     /// Whether two clip states refer to the *same* underlying region, by
     /// pointer identity. Used by the rasterizer to reuse a built clip mask
     /// across consecutive draw commands without rebuilding it.
     pub fn same_region(&self, other: &ClipState) -> bool {
-        match (&self.paths, &other.paths) {
+        match (&self.head, &other.head) {
             (None, None) => true,
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
             _ => false,
@@ -184,6 +238,10 @@ pub struct GraphicsState {
     pub fill_color: Color,
     /// Stroke color
     pub stroke_color: Color,
+    /// Colour space of `sc`/`scn` operands
+    pub fill_space: ColorSpace,
+    /// Colour space of `SC`/`SCN` operands
+    pub stroke_space: ColorSpace,
     /// Line width in user space
     pub line_width: f32,
     /// Line cap
@@ -194,8 +252,13 @@ pub struct GraphicsState {
     pub miter_limit: f32,
     /// Dash pattern: (lengths, phase)
     pub dash_pattern: (Vec<f32>, f32),
-    /// Text rendering mode (for clipping)
-    pub text_rendering_mode: u8,
+    /// Opacity of fills (`ca` in an ExtGState)
+    pub fill_alpha: f32,
+    /// Opacity of strokes (`CA` in an ExtGState)
+    pub stroke_alpha: f32,
+    /// Text state. It is part of the graphics state (ISO 32000-1 §8.4.1,
+    /// Table 52), so `q` saves it and `Q` restores it.
+    pub text: TextState,
     /// Current clipping region (intersection of `W`/`W*` outlines). Part of the
     /// graphics state, so `q` saves it and `Q` restores it.
     pub clip: ClipState,
@@ -207,49 +270,61 @@ impl Default for GraphicsState {
             ctm: Matrix::identity(),
             fill_color: Color::BLACK,
             stroke_color: Color::BLACK,
+            fill_space: ColorSpace::default(),
+            stroke_space: ColorSpace::default(),
             line_width: 1.0,
             line_cap: LineCap::default(),
             line_join: LineJoin::default(),
             miter_limit: 10.0,
             dash_pattern: (Vec::new(), 0.0),
-            text_rendering_mode: 0,
+            fill_alpha: 1.0,
+            stroke_alpha: 1.0,
+            text: TextState::default(),
             clip: ClipState::default(),
         }
     }
 }
 
 /// Graphics state stack
+#[derive(Default)]
 pub struct GraphicsStateStack {
-    stack: Vec<GraphicsState>,
-}
-
-impl Default for GraphicsStateStack {
-    fn default() -> Self {
-        Self {
-            stack: vec![GraphicsState::default()],
-        }
-    }
+    current: GraphicsState,
+    saved: Vec<GraphicsState>,
 }
 
 impl GraphicsStateStack {
     pub fn current(&self) -> &GraphicsState {
-        self.stack.last().expect("graphics state stack empty")
+        &self.current
     }
 
     pub fn current_mut(&mut self) -> &mut GraphicsState {
-        self.stack.last_mut().expect("graphics state stack empty")
+        &mut self.current
+    }
+
+    /// Number of saved states
+    pub fn depth(&self) -> usize {
+        self.saved.len()
     }
 
     /// q — push a copy of the current state
     pub fn push(&mut self) {
-        let state = self.current().clone();
-        self.stack.push(state);
+        self.saved.push(self.current.clone());
     }
 
-    /// Q — pop the top state
-    pub fn pop(&mut self) {
-        if self.stack.len() > 1 {
-            self.stack.pop();
+    /// Q — restore the most recently saved state. Returns `false` if there is
+    /// none; the current state is kept then.
+    ///
+    /// The text matrices belong to the text object, not to the graphics state
+    /// (ISO 32000-1 §9.4.1), so they are not restored.
+    pub fn pop(&mut self) -> bool {
+        match self.saved.pop() {
+            Some(mut state) => {
+                state.text.text_matrix = self.current.text.text_matrix;
+                state.text.text_line_matrix = self.current.text.text_line_matrix;
+                self.current = state;
+                true
+            }
+            None => false,
         }
     }
 
@@ -276,6 +351,8 @@ pub struct CurrentPath {
     pub segments: Vec<PathSegment>,
     pub current_x: f32,
     pub current_y: f32,
+    /// First point of the current subpath
+    start: (f32, f32),
 }
 
 impl CurrentPath {
@@ -283,6 +360,7 @@ impl CurrentPath {
         self.segments.push(PathSegment::MoveTo(x, y));
         self.current_x = x;
         self.current_y = y;
+        self.start = (x, y);
     }
 
     pub fn line_to(&mut self, x: f32, y: f32) {
@@ -300,6 +378,7 @@ impl CurrentPath {
 
     pub fn close(&mut self) {
         self.segments.push(PathSegment::Close);
+        (self.current_x, self.current_y) = self.start;
     }
 
     pub fn rect(&mut self, x: f32, y: f32, w: f32, h: f32) {
@@ -748,5 +827,34 @@ mod tests {
         );
         assert_eq!(child.paths().len(), 2);
         assert!(!base.same_region(&child));
+    }
+
+    /// Releasing a long chain must not recurse, and saving it must not copy it.
+    #[test]
+    fn test_long_clip_chain() {
+        const LENGTH: usize = 300_000;
+        let rect = tiny_skia::Rect::from_xywh(0.0, 0.0, 1.0, 1.0).expect("test: rect");
+        let path = tiny_skia::PathBuilder::from_rect(rect);
+        let mut stack = GraphicsStateStack::default();
+        for i in 0..LENGTH {
+            stack.current_mut().clip.intersect(ClipPath {
+                path: path.clone(),
+                even_odd: i % 2 == 1,
+            });
+        }
+        stack.push();
+        let outer = stack.current().clip.clone();
+        stack.current_mut().clip.intersect(ClipPath {
+            path,
+            even_odd: false,
+        });
+        assert_eq!(stack.current().clip.paths().len(), LENGTH + 1);
+        assert!(!stack.current().clip.same_region(&outer));
+        assert!(stack.pop());
+        assert!(stack.current().clip.same_region(&outer));
+        let paths = outer.paths();
+        assert!(!paths[0].even_odd && paths[1].even_odd);
+        drop(stack);
+        assert_eq!(outer.paths().len(), LENGTH);
     }
 }
