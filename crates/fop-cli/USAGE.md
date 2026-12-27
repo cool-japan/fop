@@ -113,7 +113,9 @@ fop input.fo output.pdf --stats --output-format json > stats.json
 fop input.fo --validate-only
 ```
 
-`--validate-only` parses the document and writes no output.
+`--validate-only` parses the document and writes no output. Problems that do not
+stop the conversion, such as an invalid property value, are reported as warnings.
+The exit code is 0 then, and the JSON `validation` has the status `warning`.
 
 The environment variable `RUST_LOG` selects log messages in detail, for example
 `RUST_LOG=fop_layout=debug`.

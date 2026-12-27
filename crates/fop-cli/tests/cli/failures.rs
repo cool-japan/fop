@@ -2,14 +2,25 @@
 
 use crate::common::*;
 
+/// `ONE_PAGE` without its page sequence.
+fn without_pages() -> String {
+    let (before, _) = ONE_PAGE
+        .split_once("<fo:page-sequence")
+        .expect("test: a page sequence");
+    format!("{before}</fo:root>")
+}
+
 #[test]
 fn exit_codes() {
     let dir = Dir::new();
     dir.write("page.html", "<html><body/></html>");
+    dir.write("empty.fo", without_pages());
     for (args, code, message) in [
         // Conversion
         (&["bad.fo", "o.pdf"][..], 1, "Failed to parse"),
-        (&["page.html", "o.pdf"], 1, "The document has no pages"),
+        // XSL-FO 1.1, 6.4.2: the root of the tree is fo:root
+        (&["page.html", "o.pdf"], 1, "the root element is html"),
+        (&["empty.fo", "o.pdf"], 1, "The document has no pages"),
         // Usage
         (&["input.fo"], 2, "Output file is required"),
         (&[], 2, "No input file"),
@@ -38,7 +49,10 @@ fn exit_codes() {
         assert!(run.stdout.is_empty(), "{args:?}");
     }
     assert_eq!(dir.read("input.fo"), ONE_PAGE.as_bytes());
-    assert_eq!(dir.files(), ["bad.fo", "input.fo", "page.html", "two.fo"]);
+    assert_eq!(
+        dir.files(),
+        ["bad.fo", "empty.fo", "input.fo", "page.html", "two.fo"]
+    );
 }
 
 #[test]

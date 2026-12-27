@@ -148,15 +148,26 @@ fn run(
     );
 
     let Some(output) = &job.output else {
+        // Each warning is in the log already; the JSON report repeats them.
+        let warnings = &fo_tree.diagnostics;
         *validation = Some(ValidationReport {
-            status: "valid",
-            issues: Vec::new(),
+            status: if warnings.is_empty() {
+                "valid"
+            } else {
+                "warning"
+            },
+            issues: warnings.iter().map(ToString::to_string).collect(),
         });
         stats.total = start.elapsed();
         if !job.json {
             // This is the result of the run, not a message about its progress.
             if !reporter.is_quiet() {
-                report::result("Document is valid (parsed without errors)");
+                match warnings.len() {
+                    0 => report::result("Document is valid (parsed without errors)"),
+                    count => report::result(format_args!(
+                        "Document can be processed, with {count} warning(s)"
+                    )),
+                }
             }
             if job.stats {
                 reporter.info(stats.to_text());

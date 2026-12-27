@@ -217,3 +217,33 @@ fn render_verify() {
         .expect_code(0)
         .expect_stderr("No effect on SVG output: --render-verify");
 }
+
+/// A document with an invalid value is processed with the initial value, but it
+/// must not be called valid.
+#[test]
+fn validate_only_reports_the_warnings_about_the_document() {
+    let dir = Dir::new();
+    dir.write(
+        "odd.fo",
+        ONE_PAGE.replace("<fo:block>", "<fo:block color=\"no-colour\">"),
+    );
+    let run = dir.fop(&["odd.fo", "--validate-only"]).expect_code(0);
+    assert_eq!(
+        run.stdout_text().trim(),
+        "Document can be processed, with 1 warning(s)"
+    );
+    let report = dir
+        .fop(&["odd.fo", "-q", "--validate-only", "--output-format", "json"])
+        .expect_code(0)
+        .json();
+    assert_eq!(report["validation"]["status"], "warning");
+    let issues = report["validation"]["issues"]
+        .as_array()
+        .expect("test: a list");
+    assert_eq!(issues.len(), 1);
+    let issue = issues[0].as_str().expect("test: text");
+    assert!(
+        issue.starts_with("line 10") && issue.contains("no-colour"),
+        "{issue}"
+    );
+}
