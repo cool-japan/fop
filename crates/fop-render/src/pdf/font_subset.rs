@@ -1,116 +1,100 @@
-//! Real TrueType/OpenType font subsetting for PDF embedding.
+//! Font programs for embedding: subsets and single faces of collections.
 //!
-//! This module turns a full font into a strictly smaller, still-valid font that
-//! contains only the glyphs actually used in the document (plus `.notdef` and
-//! any composite-glyph dependencies). It is the engine behind the embedded
-//! subset that [`crate::pdf::font::FontManager`] writes into the PDF.
-//!
-//! ## Why a dedicated crate instead of hand-rolled table surgery
-//!
-//! Correct subsetting requires rebuilding `glyf`/`loca`, recomputing every table
-//! checksum *and* the `head.checkSumAdjustment`, fixing `head.indexToLocFormat`,
-//! and chasing composite-glyph component references — any mistake silently
-//! corrupts the font. We therefore delegate the binary surgery to the pure-Rust
-//! [`subsetter`] crate (the same one Typst uses), which is well tested across
-//! millions of real-world fonts.
-//!
-//! ## Glyph-ID remapping and PDF consistency
-//!
-//! `subsetter` 0.2.x **renumbers** the retained glyphs into a new, contiguous
-//! range: the glyphs are assigned IDs `0, 1, 2, …` in the order they are added
-//! to the [`GlyphRemapper`]. `.notdef` is always glyph 0. This matters because
-//! the PDF embeds the font as a `CIDFontType2` descendant of a `Type0`
-//! `Identity-H` font, where a `CIDToGIDMap` stream maps each CID to a glyph ID
-//! *in the embedded bytes*. If the glyph IDs change, that map (and the
-//! `char -> glyph` table it is generated from, and the `cmap`) must refer to the
-//! **new** glyph space, or the renderer will draw the wrong glyphs.
-//!
-//! Composite glyphs add a subtlety: a compound glyph stores the IDs of its
-//! component glyphs inside its outline data. `subsetter` discovers those
-//! components automatically (it clones the supplied remapper and runs an
-//! internal `glyf` closure pass, see its `subset` implementation) and rewrites
-//! the component references to the new IDs. Because the closure pass only ever
-//! *appends* freshly-discovered components, the new ID of every glyph we
-//! explicitly requested is exactly [`GlyphRemapper::get`] — so we can read the
-//! old → new mapping straight back out of the remapper we built.
-//!
-//! [`subsetter`]: https://docs.rs/subsetter
-//! [`GlyphRemapper`]: subsetter::GlyphRemapper
-//! [`GlyphRemapper::get`]: subsetter::GlyphRemapper::get
+//! The binary surgery of subsetting (rebuilding `glyf` and `loca` or the
+//! CharStrings, following the components of composite glyphs, checksums) is left
+//! to the [`subsetter`] crate. It numbers the glyphs anew in the order in which
+//! they are requested and appends the components it finds. So the glyph at
+//! position `i` of the request always is glyph `i + 1` of the subset, after
+//! `.notdef`, and a CFF subset has CIDs equal to these numbers.
 
 use fop_types::{FopError, Result};
-use std::collections::{BTreeSet, HashMap};
 use subsetter::GlyphRemapper;
 
-/// The product of subsetting a font.
-pub(crate) struct SubsetFont {
-    /// The subsetted font bytes. For a small `used_glyphs` set this is orders of
-    /// magnitude smaller than the original font.
-    pub(crate) data: Vec<u8>,
-
-    /// Mapping from each *originally-requested* glyph ID to its new (remapped)
-    /// glyph ID in [`SubsetFont::data`].
-    ///
-    /// Only the glyphs passed in `used_glyphs` appear here (`.notdef` included);
-    /// composite components that the subsetter pulled in internally are *not*
-    /// listed, because no CID ever addresses them directly — they are reached
-    /// only through the composite glyphs that reference them.
-    pub(crate) gid_map: HashMap<u16, u16>,
-}
-
-/// Build a real subset of a TrueType/OpenType font.
+/// The face `index` of `font` reduced to `.notdef`, `glyphs` and their
+/// components. The glyph `glyphs[i]` becomes glyph `i + 1`.
 ///
-/// The returned font contains `.notdef`, every glyph in `used_glyphs`, and
-/// (transitively) every component glyph any of those composite glyphs reference.
-/// All retained glyphs are renumbered into a new contiguous range; the returned
-/// [`SubsetFont::gid_map`] records the original → new glyph-ID mapping for the
-/// requested glyphs so the caller can keep the PDF's `CIDToGIDMap`, `cmap`, and
-/// `W` width array pointing at the right glyphs.
-///
-/// `font_data` must be the same single-face font that the rest of the embedding
-/// pipeline parses (face index 0).
+/// `glyphs` must neither contain 0 nor have duplicates.
 ///
 /// # Errors
 ///
-/// Returns [`FopError::Generic`] if `subsetter` cannot process the font (e.g. an
-/// unknown font kind, a malformed table, or an unimplemented feature). The error
-/// is surfaced rather than silently falling back to the full font, so that a
-/// genuine subsetting failure is never mistaken for a successful subset.
-pub(crate) fn subset_font(
-    font_data: &[u8],
-    used_glyphs: &BTreeSet<ttf_parser::GlyphId>,
-) -> Result<SubsetFont> {
-    // `GlyphRemapper::new()` seeds the subset with `.notdef` (old 0 -> new 0).
+/// Fails if the font is damaged or of a kind that cannot be reduced, such as
+/// one with CFF2 outlines.
+pub(super) fn subset_font(font: &[u8], index: u32, glyphs: &[u16]) -> Result<Vec<u8>> {
     let mut remapper = GlyphRemapper::new();
-
-    // Register every requested glyph. Iterating the `BTreeSet` yields ascending
-    // glyph IDs, which makes the remapping order — and therefore the produced
-    // bytes — deterministic. The subsetter appends any composite components it
-    // discovers *after* these, so it never disturbs the IDs assigned here.
-    for glyph in used_glyphs.iter() {
-        remapper.remap(glyph.0);
-    }
-
-    // `index` is 0: the embedding pipeline always parses face 0 and never embeds
-    // straight from a `.ttc`/`.otc` collection.
-    let data = subsetter::subset(font_data, 0, &remapper)
-        .map_err(|e| FopError::Generic(format!("font subsetting failed: {e}")))?;
-
-    // Read back the new ID of each requested glyph. `get` is authoritative here
-    // precisely because the internal closure pass only appends new components.
-    let mut gid_map = HashMap::with_capacity(used_glyphs.len() + 1);
-    gid_map.insert(0u16, 0u16); // `.notdef`, guaranteed present.
-    for glyph in used_glyphs.iter() {
-        if let Some(new_gid) = remapper.get(glyph.0) {
-            gid_map.insert(glyph.0, new_gid);
+    for (&glyph, expected) in glyphs.iter().zip(1u16..) {
+        if remapper.remap(glyph) != expected {
+            return Err(FopError::Generic(format!(
+                "font subsetting failed: glyph {glyph} was requested twice"
+            )));
         }
     }
+    subsetter::subset(font, index, &remapper)
+        .map_err(|e| FopError::Generic(format!("font subsetting failed: {e}")))
+}
 
-    Ok(SubsetFont { data, gid_map })
+/// The bare CFF font program of the face `index`, if it has one.
+pub(super) fn cff_table(font: &[u8], index: u32) -> Option<&[u8]> {
+    let face = ttf_parser::RawFace::parse(font, index).ok()?;
+    face.table(ttf_parser::Tag::from_bytes(b"CFF "))
+}
+
+/// The face `index` as a font file of its own.
+///
+/// A collection cannot be embedded in a PDF file, because there is no way to
+/// tell the reader which face is meant.
+pub(super) fn single_face(font: &[u8], index: u32) -> Result<Vec<u8>> {
+    let malformed = || FopError::Generic("damaged table directory in a font".to_string());
+    if !font.starts_with(b"ttcf") {
+        return Ok(font.to_vec());
+    }
+    let face = ttf_parser::RawFace::parse(font, index).map_err(|_| malformed())?;
+    let records = face.table_records;
+    let count = records.len();
+    if count == 0 {
+        return Err(malformed());
+    }
+    let floor = count.ilog2();
+    let range = 16u16 << floor;
+    let is_cff = face.table(ttf_parser::Tag::from_bytes(b"CFF ")).is_some();
+    let version: &[u8] = if is_cff { b"OTTO" } else { &[0, 1, 0, 0] };
+
+    let mut out = Vec::new();
+    out.extend_from_slice(version);
+    out.extend_from_slice(&count.to_be_bytes());
+    out.extend_from_slice(&range.to_be_bytes());
+    out.extend_from_slice(&(floor as u16).to_be_bytes());
+    out.extend_from_slice(&(count * 16 - range).to_be_bytes());
+    let mut data = Vec::new();
+    let data_start = 12 + usize::from(count) * 16;
+    let mut adjustment = None;
+    for record in records {
+        let table = face.table(record.tag).ok_or_else(malformed)?;
+        let offset = data_start + data.len();
+        if record.tag == ttf_parser::Tag::from_bytes(b"head") && table.len() >= 12 {
+            adjustment = Some(offset + 8);
+        }
+        out.extend_from_slice(&record.tag.to_bytes());
+        out.extend_from_slice(&record.check_sum.to_be_bytes());
+        let offset = u32::try_from(offset).map_err(|_| malformed())?;
+        out.extend_from_slice(&offset.to_be_bytes());
+        out.extend_from_slice(&record.length.to_be_bytes());
+        data.extend_from_slice(table);
+        data.resize(data.len().next_multiple_of(4), 0);
+    }
+    out.extend_from_slice(&data);
+    // `head.checkSumAdjustment` covers the whole file, itself taken as zero.
+    if let Some(at) = adjustment {
+        out[at..at + 4].fill(0);
+        let sum = out.chunks_exact(4).fold(0u32, |sum, word| {
+            sum.wrapping_add(u32::from_be_bytes([word[0], word[1], word[2], word[3]]))
+        });
+        out[at..at + 4].copy_from_slice(&0xB1B0_AFBAu32.wrapping_sub(sum).to_be_bytes());
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use ttf_parser::{Face, GlyphId, OutlineBuilder};
 
@@ -143,6 +127,10 @@ mod tests {
         fn close(&mut self) {}
     }
 
+    fn glyph(face: &Face, c: char) -> u16 {
+        face.glyph_index(c).expect("test: glyph present").0
+    }
+
     fn load_dejavu() -> Vec<u8> {
         assert!(
             std::path::Path::new(DEJAVU_SANS).exists(),
@@ -157,27 +145,22 @@ mod tests {
         let original = load_dejavu();
         let face = Face::parse(&original, 0).expect("test: parse DejaVu");
 
-        let mut used = BTreeSet::new();
-        used.insert(GlyphId(0));
-        for c in ['H', 'e', 'l', 'o'] {
-            used.insert(face.glyph_index(c).expect("test: glyph present"));
-        }
-
-        let subset = subset_font(&original, &used).expect("test: subset");
+        let used = ['H', 'e', 'l', 'o'].map(|c| glyph(&face, c));
+        let subset = subset_font(&original, 0, &used).expect("test: subset");
 
         assert!(
-            subset.data.len() < original.len(),
+            subset.len() < original.len(),
             "subset ({} bytes) must be smaller than the original ({} bytes)",
-            subset.data.len(),
+            subset.len(),
             original.len(),
         );
         // A handful of glyphs out of a ~750 KB font should shrink dramatically;
         // guard against an accidental near-passthrough regression.
         assert!(
-            subset.data.len() * 10 < original.len(),
+            subset.len() * 10 < original.len(),
             "subset ({} bytes) is suspiciously close to the original ({} bytes) — \
              did subsetting silently degrade to a passthrough?",
-            subset.data.len(),
+            subset.len(),
             original.len(),
         );
     }
@@ -193,33 +176,20 @@ mod tests {
         // DejaVu Sans (a base letter plus a combining accent component), which
         // exercises the subsetter's composite-closure + component-remap path.
         let chars = ['H', 'i', 'é', 'ñ', 'ü', 'à'];
-        let mut used = BTreeSet::new();
-        used.insert(GlyphId(0));
-        let mut requested: Vec<(char, GlyphId)> = Vec::new();
-        for &c in &chars {
-            let gid = face_full.glyph_index(c).expect("test: glyph present");
-            used.insert(gid);
-            requested.push((c, gid));
-        }
-
-        let subset = subset_font(&original, &used).expect("test: subset");
+        let used = chars.map(|c| glyph(&face_full, c));
+        let subset = subset_font(&original, 0, &used).expect("test: subset");
 
         // Still a valid, parseable font (requirement (b)).
-        let face_sub = Face::parse(&subset.data, 0).expect("test: subset must parse");
+        let face_sub = Face::parse(&subset, 0).expect("test: subset must parse");
 
-        for (c, old_gid) in requested {
-            let new_gid = *subset
-                .gid_map
-                .get(&old_gid.0)
-                .unwrap_or_else(|| panic!("test: no remap for {c:?}"));
-
+        for ((c, old_gid), new_gid) in chars.into_iter().zip(used).zip(1..) {
             // Outline in the subset (new glyph space).
             let mut sub_outline = OutlineCounter::default();
             let sub_bbox = face_sub.outline_glyph(GlyphId(new_gid), &mut sub_outline);
 
             // Outline in the original (old glyph space).
             let mut full_outline = OutlineCounter::default();
-            let full_bbox = face_full.outline_glyph(old_gid, &mut full_outline);
+            let full_bbox = face_full.outline_glyph(GlyphId(old_gid), &mut full_outline);
 
             assert!(
                 sub_bbox.is_some() && sub_outline.ops > 0,
@@ -241,20 +211,64 @@ mod tests {
         }
     }
 
-    /// `.notdef` is always retained and mapped to new glyph 0.
+    /// The order of the request decides the numbers, whatever the old ones are.
     #[test]
-    fn notdef_is_always_glyph_zero() {
+    fn glyphs_are_numbered_in_the_order_of_the_request() {
         let original = load_dejavu();
         let face = Face::parse(&original, 0).expect("test: parse DejaVu");
-        let mut used = BTreeSet::new();
-        used.insert(GlyphId(0));
-        used.insert(face.glyph_index('A').expect("test: glyph present"));
+        let used = ['z', 'A'].map(|c| glyph(&face, c));
+        assert!(used[0] > used[1]);
+        let subset = subset_font(&original, 0, &used).expect("test: subset");
+        let small = Face::parse(&subset, 0).expect("test: subset must parse");
+        for (old, new) in [0, used[0], used[1]].into_iter().zip(0..) {
+            let advance = |face: &Face, id| face.glyph_hor_advance(GlyphId(id));
+            assert_eq!(advance(&small, new), advance(&face, old));
+        }
+        assert!(subset_font(&original, 0, &[used[0], used[0]]).is_err());
+    }
 
-        let subset = subset_font(&original, &used).expect("test: subset");
-        assert_eq!(
-            subset.gid_map.get(&0),
-            Some(&0),
-            ".notdef must remain glyph 0"
+    /// A collection of the given font files.
+    pub(in crate::pdf) fn collection(fonts: &[Vec<u8>]) -> Vec<u8> {
+        let mut out = b"ttcf\0\x01\0\0".to_vec();
+        out.extend_from_slice(&(fonts.len() as u32).to_be_bytes());
+        let mut base = (12 + fonts.len() * 4).next_multiple_of(4);
+        let mut bodies = Vec::new();
+        for font in fonts {
+            out.extend_from_slice(&(base as u32).to_be_bytes());
+            let mut body = font.clone();
+            body.resize(body.len().next_multiple_of(4), 0);
+            let tables = usize::from(u16::from_be_bytes([body[4], body[5]]));
+            for record in body[12..12 + tables * 16].chunks_exact_mut(16) {
+                let offset = u32::from_be_bytes([record[8], record[9], record[10], record[11]]);
+                record[8..12].copy_from_slice(&(offset + base as u32).to_be_bytes());
+            }
+            base += body.len();
+            bodies.extend(body);
+        }
+        out.extend(bodies);
+        out
+    }
+
+    #[test]
+    fn a_face_is_taken_out_of_a_collection_unchanged() {
+        let regular = load_dejavu();
+        let bold = std::fs::read(DEJAVU_SANS.replace(".ttf", "-Bold.ttf"))
+            .expect("test: read DejaVu Sans Bold");
+        let both = collection(&[regular, bold.clone()]);
+        let face = single_face(&both, 1).expect("test: extract the face");
+        assert!(ttf_parser::fonts_in_collection(&face).is_none());
+        let (a, b) = (
+            ttf_parser::RawFace::parse(&face, 0).expect("test: extracted face"),
+            ttf_parser::RawFace::parse(&bold, 0).expect("test: original face"),
         );
+        assert_eq!(a.table_records.len(), b.table_records.len());
+        for record in b.table_records {
+            assert_eq!(a.table(record.tag), b.table(record.tag), "{}", record.tag);
+        }
+        // The magic number that the words of every font file add up to
+        let sum = face.chunks(4).fold(0u32, |sum, w| {
+            sum.wrapping_add(u32::from_be_bytes([w[0], w[1], w[2], w[3]]))
+        });
+        assert_eq!(sum, 0xB1B0_AFBA);
     }
 }

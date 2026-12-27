@@ -11,7 +11,6 @@ kind = "link"
 word = "FUNCTION"
 uri = "https://example.org/quoted"
 derivation = "url() and the quotes are syntax, not part of the address."
-known_failure = ["pdf-15"]
 
 [[check]]
 kind = "link"

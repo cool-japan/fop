@@ -1,0 +1,361 @@
+//! Tests of the fonts of a document. Embedding is checked by reading the file
+//! back: with the workspace's own renderer, and by taking the font program out.
+
+use super::*;
+use crate::pdf::document::{PdfDocument, PdfPage};
+use crate::pdf::font_subset::tests::collection;
+use fop_pdf_renderer::PdfRenderer;
+use fop_types::Length;
+
+const DEJAVU_SANS: &str = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf";
+
+fn dejavu_bytes() -> Vec<u8> {
+    assert!(
+        std::path::Path::new(DEJAVU_SANS).exists(),
+        "DejaVu Sans not found at {DEJAVU_SANS:?}; install fonts-dejavu-core",
+    );
+    std::fs::read(DEJAVU_SANS).expect("test: read DejaVu Sans")
+}
+
+/// The data of DejaVu Sans with another `fsType`. Its `OS/2` table has version 1,
+/// which has to be raised for the bits of version 2.
+fn dejavu_with_fs_type(fs_type: u16) -> Vec<u8> {
+    let mut data = dejavu_bytes();
+    let record = data[12..]
+        .chunks_exact(16)
+        .find(|record| record.starts_with(b"OS/2"))
+        .expect("test: OS/2 table");
+    let offset = u32::from_be_bytes([record[8], record[9], record[10], record[11]]) as usize;
+    data[offset..offset + 2].copy_from_slice(&2u16.to_be_bytes());
+    data[offset + 8..offset + 10].copy_from_slice(&fs_type.to_be_bytes());
+    data
+}
+
+/// The objects written for the only font of a manager that shows `text`.
+fn objects(font: Vec<u8>, index: u32, text: &str) -> FontObjects {
+    let mut manager = FontManager::new();
+    manager.embed_font_face(font, index).expect("test: embed");
+    manager.record_text(0, text);
+    let mut all = manager.generate_font_objects(10).expect("test: objects");
+    assert_eq!(all.len(), 1);
+    all.remove(0).6
+}
+
+fn program(objects: &FontObjects) -> Vec<u8> {
+    oxiarc_deflate::zlib_decompress(&objects.font_data).expect("test: decompress")
+}
+
+/// A page with `text` in 24pt, 72pt from the left and 700pt from the bottom.
+fn pdf_with(font: Vec<u8>, index: u32, text: &str) -> Vec<u8> {
+    let mut doc = PdfDocument::new();
+    let font_index = doc
+        .font_manager
+        .embed_font_face(font, index)
+        .expect("test: embed font");
+    let mut page = PdfPage::new(Length::from_pt(612.0), Length::from_pt(792.0));
+    page.add_text_with_font_tracked(
+        text,
+        Length::from_pt(72.0),
+        Length::from_pt(700.0),
+        Length::from_pt(24.0),
+        font_index,
+        &mut doc.font_manager,
+    );
+    doc.add_page(page);
+    doc.to_bytes().expect("test: to_bytes")
+}
+
+fn dark_pixels(pdf: &[u8]) -> usize {
+    let renderer = PdfRenderer::from_bytes(pdf).expect("test: parse generated PDF");
+    let page = renderer.render_page(0, 96.0).expect("test: render page");
+    page.pixels
+        .chunks_exact(4)
+        .filter(|px| px[0] < 96 && px[1] < 96 && px[2] < 96 && px[3] > 0)
+        .count()
+}
+
+// ── Font manager ─────────────────────────────────────────────────────────────
+
+#[test]
+fn test_font_manager_default_empty() {
+    for mut manager in [FontManager::default(), FontManager::new()] {
+        assert_eq!(manager.font_count(), 0);
+        assert!(manager.get_font(0).is_none());
+        assert!(manager.find_by_name("Arial").is_none());
+        assert!(!manager.has_font_streams());
+        // Without the font there is nothing to record.
+        manager.record_text(0, "test");
+        let objects = manager.generate_font_objects(10).expect("test: objects");
+        assert!(objects.is_empty());
+    }
+}
+
+#[test]
+fn glyphs_are_recorded_once_in_the_order_of_their_use() {
+    let mut manager = FontManager::new();
+    manager.embed_font(dejavu_bytes()).expect("test: embed");
+    // H, e, l, o are glyphs 1 to 4 of the subset.
+    assert_eq!(manager.encode_text(0, "Hello"), "<00010002000300030004>");
+    // The codes stay the same when more text follows.
+    assert_eq!(manager.encode_text(0, "oX!"), "<000400050006>");
+}
+
+#[test]
+fn a_standard_font_is_added_once() {
+    let mut manager = FontManager::new();
+    let bold = manager.standard_font(StandardFont::TimesBold);
+    let symbol = manager.standard_font(StandardFont::Symbol);
+    assert_eq!((bold, symbol), (0, 1));
+    assert_eq!(manager.standard_font(StandardFont::TimesBold), bold);
+    assert_eq!(manager.find_by_name("times-bold"), Some(bold));
+    assert_eq!(manager.encode_text(bold, "(ä€"), "<28E480>");
+}
+
+#[test]
+fn widths_are_in_thousandths_and_missing_characters_have_none() {
+    let font = PdfFont::from_ttf_data(dejavu_bytes()).expect("test: font");
+    assert_eq!(font.font_name, "DejaVuSans");
+    // Advances of 1401 and 2048 units (fc-query: 2048 units per em)
+    assert_eq!(font.char_width('A'), Some(684));
+    assert_eq!(font.char_width('\u{E000}'), None);
+    assert_eq!(font.char_width('b'), Some(635));
+    assert!((font.measure_text("Ab", 10.0) - 13.19).abs() < 1e-9);
+    // OS/2: typographic ascender 1556, descender -492
+    assert_eq!(font.vertical_extent(), (760, -240));
+}
+
+// ── Objects ──────────────────────────────────────────────────────────────────
+
+/// ISO 32000-1, 9.6.2: a Type 1 font with widths, whose encoding is implied only
+/// for the symbolic fonts.
+#[test]
+fn standard_fonts_are_type_1_fonts() {
+    let mut manager = FontManager::new();
+    let times = manager.standard_font(StandardFont::TimesItalic);
+    let symbol = manager.standard_font(StandardFont::Symbol);
+    manager.record_text(symbol, "α");
+    let all = manager.generate_font_objects(20).expect("test: objects");
+
+    let (descriptor, _, widths, id, unicode, _, ref times) = all[times];
+    assert_eq!((descriptor, widths, id), (20, 22, 23));
+    let dict = generate_font_dictionary(times, widths, Some(unicode));
+    for entry in [
+        "/Subtype /Type1",
+        "/BaseFont /Times-Italic",
+        "/Encoding /WinAnsiEncoding",
+        "/Widths 22 0 R",
+        "/FontDescriptor 20 0 R",
+    ] {
+        assert!(dict.contains(entry), "{entry} is not in {dict}");
+    }
+    let array = generate_cidfont_dict(times, 0, 0);
+    let list: Vec<&str> = array.trim_matches(['[', ']']).split(' ').collect();
+    // Times-Italic.afm: space 250, A 611
+    assert_eq!((list.len(), list[0], list[65 - 32]), (224, "250", "611"));
+    let descriptor = generate_font_descriptor(times, 21);
+    // Serif, Nonsymbolic, Italic
+    assert!(descriptor.contains("/Flags 98\n"), "{descriptor}");
+    assert!(!descriptor.contains("FontFile"));
+
+    let symbol = &all[symbol].6;
+    let dict = generate_font_dictionary(symbol, 28, Some(30));
+    assert!(!dict.contains("/Encoding"));
+    assert!(dict.contains("/ToUnicode 30 0 R"));
+    assert!(generate_to_unicode_cmap(symbol).contains("<61> <03B1>"));
+    assert!(manager.has_font_streams());
+}
+
+/// ISO 32000-1, 9.7.4.3 and 9.8.1: widths and metrics are in thousandths, with
+/// DejaVu Sans having 2048 units per em.
+#[test]
+fn embedded_truetype_fonts_have_scaled_metrics() {
+    let objects = objects(dejavu_bytes(), 0, "Ab");
+    let dict = generate_cidfont_dict(&objects, 10, 15);
+    assert!(dict.contains("/Subtype /CIDFontType2"));
+    assert!(dict.contains("/CIDToGIDMap /Identity"));
+    assert!(dict.contains("/W [1 [684 635]]"), "{dict}");
+    assert!(dict.contains("/DW 600"), "{dict}");
+
+    let descriptor = generate_font_descriptor(&objects, 11);
+    // hhea: ascender 1901, descender -483; OS/2: capital height 1493
+    for entry in [
+        "/Ascent 928\n",
+        "/Descent -236\n",
+        "/CapHeight 729\n",
+        "/Flags 32\n",
+        "/FontFile2 11 0 R\n",
+    ] {
+        assert!(descriptor.contains(entry), "{entry} is not in {descriptor}");
+    }
+    let header = generate_font_stream_header(&objects);
+    let raw = program(&objects).len();
+    assert!(header.contains(&format!("/Length1 {raw}\n")));
+    assert!(header.contains(&format!("/Length {}\n", objects.font_data.len())));
+    assert!(objects.font_data.len() < raw);
+
+    let dict = generate_font_dictionary(&objects, 12, None);
+    assert!(dict.contains("/Subtype /Type0") && dict.contains("/DescendantFonts [12 0 R]"));
+    assert!(!dict.contains("/ToUnicode"));
+    let cmap = generate_to_unicode_cmap(&objects);
+    assert!(cmap.contains("2 beginbfchar\n<0001> <0041>\n<0002> <0062>\nendbfchar"));
+}
+
+/// ISO 32000-1, 9.6.4: six upper-case letters and a plus sign, different for
+/// different subsets.
+#[test]
+fn subsets_have_a_tag_that_depends_on_the_glyphs() {
+    let name = |text| {
+        let dict = generate_font_dictionary(&objects(dejavu_bytes(), 0, text), 1, None);
+        let name = dict.split("/BaseFont /").nth(1).expect("test: name");
+        name.lines().next().unwrap_or_default().to_string()
+    };
+    let first = name("abc");
+    let (tag, rest) = first.split_once('+').expect("test: tag");
+    assert_eq!(rest, "DejaVuSans");
+    assert!(tag.len() == 6 && tag.bytes().all(|b| b.is_ascii_uppercase()));
+    assert_eq!(first, name("abc"));
+    assert_ne!(first, name("abd"));
+}
+
+#[test]
+fn a_face_of_a_collection_is_embedded_alone() {
+    let bold = std::fs::read(DEJAVU_SANS.replace(".ttf", "-Bold.ttf")).expect("test: bold font");
+    let both = collection(&[dejavu_bytes(), bold]);
+    let objects = objects(both, 1, "A");
+    assert!(objects.base_font.ends_with("+DejaVuSans-Bold"));
+    // Advance of A in DejaVu Sans Bold: 1585 units
+    assert!(generate_cidfont_dict(&objects, 1, 1).contains("/W [1 [774]]"));
+    let program = program(&objects);
+    assert!(ttf_parser::fonts_in_collection(&program).is_none());
+    let face = Face::parse(&program, 0).expect("test: embedded program");
+    assert_eq!(face.glyph_hor_advance(GlyphId(1)), Some(1585));
+}
+
+// ── Embedding permissions ────────────────────────────────────────────────────
+
+/// OpenType, OS/2 table, fsType: 0x0002 forbids embedding unless a less
+/// restrictive bit is set, 0x0100 forbids subsetting, 0x0200 allows bitmaps only.
+#[test]
+fn embedding_permissions_are_respected() {
+    let embed = |fs_type| PdfFont::from_ttf_data(dejavu_with_fs_type(fs_type));
+    let error = embed(0x0002).expect_err("test: restricted").to_string();
+    assert!(error.contains("licence forbids embedding"), "{error}");
+    let error = embed(0x0200).expect_err("test: bitmaps").to_string();
+    assert!(error.contains("bitmaps only"), "{error}");
+    for allowed in [0, 0x0004, 0x0008, 0x000A] {
+        assert!(embed(allowed).is_ok(), "{allowed:#x}");
+    }
+}
+
+#[test]
+fn a_font_that_forbids_subsets_is_embedded_as_a_whole() {
+    let font = dejavu_with_fs_type(0x0100);
+    let objects = objects(font.clone(), 0, "A");
+    assert_eq!(objects.base_font, "DejaVuSans");
+    assert_eq!(program(&objects), font);
+    // The glyph number of A in the font
+    let glyph = Face::parse(&font, 0)
+        .expect("test: font")
+        .glyph_index('A')
+        .expect("test: glyph")
+        .0;
+    let dict = generate_cidfont_dict(&objects, 1, 1);
+    assert!(dict.contains(&format!("/W [{glyph} [684]]")), "{dict}");
+    assert!(dark_pixels(&pdf_with(font, 0, "Hello Subset")) > 200);
+}
+
+#[test]
+fn data_that_is_no_font_is_refused() {
+    assert!(PdfFont::from_ttf_data(b"not a font".to_vec()).is_err());
+    assert!(PdfFont::from_face(dejavu_bytes(), 1).is_err());
+}
+
+// ── Round trips ──────────────────────────────────────────────────────────────
+
+/// The file is smaller than the font, and the text can be extracted.
+#[test]
+fn pdf_embedded_subset_text_roundtrips() {
+    let text = "Café Subset 42";
+    let pdf = pdf_with(dejavu_bytes(), 0, text);
+    assert!(pdf.len() < 30_000, "{} bytes", pdf.len());
+    let renderer = PdfRenderer::from_bytes(&pdf).expect("test: parse generated PDF");
+    let extracted = renderer.extract_text(0).expect("test: extract text");
+    assert_eq!(extracted.trim(), text);
+}
+
+/// The codes lead to real outlines; `.notdef` of DejaVu Sans is a hollow box.
+#[test]
+fn pdf_embedded_subset_renders_glyph_ink() {
+    let dark = dark_pixels(&pdf_with(dejavu_bytes(), 0, "Hello Subset"));
+    assert!(dark > 200, "only {dark} dark pixels");
+}
+
+/// Characters beyond the BMP have ordinary two-byte codes and map to a surrogate
+/// pair (ISO 32000-1, 9.10.3).
+#[test]
+fn astral_characters_roundtrip() {
+    let text = "A\u{10300}";
+    let pdf = pdf_with(dejavu_bytes(), 0, text);
+    let raw = String::from_utf8_lossy(&pdf);
+    assert!(raw.contains("<00010002> Tj"));
+    assert!(raw.contains("<0002> <D800DF00>"));
+    let renderer = PdfRenderer::from_bytes(&pdf).expect("test: parse PDF");
+    let extracted = renderer.extract_text(0).expect("test: extract text");
+    assert_eq!(extracted.trim(), text);
+}
+
+/// CFF outlines are embedded as a bare CFF program in a CIDFontType0
+/// (ISO 32000-1, 9.7.4.2 and table 126). Needs a font with such outlines.
+#[test]
+fn cff_fonts_are_embedded_as_cid_font_type_0() {
+    let config = crate::pdf::FontConfig::with_system_fonts();
+    let cff = config.iter().find_map(|(_, path)| {
+        if path.extension()? != "otf" {
+            return None;
+        }
+        let data = std::fs::read(path).ok()?;
+        let font = PdfFont::from_ttf_data(data.clone()).ok()?;
+        let usable = "Hamburg".chars().all(|c| font.char_width(c).is_some())
+            && matches!(&font.source, Source::Embedded(p) if p.is_cff && p.subset);
+        usable.then_some((data, font))
+    });
+    let Some((data, font)) = cff else {
+        eprintln!("SKIPPED: no OpenType font with CFF outlines is installed");
+        return;
+    };
+    let objects = objects(data.clone(), 0, "Hamburg");
+    let dict = generate_cidfont_dict(&objects, 1, 1);
+    assert!(dict.contains("/Subtype /CIDFontType0\n"));
+    assert!(!dict.contains("CIDToGIDMap"));
+    assert!(generate_font_descriptor(&objects, 9).contains("/FontFile3 9 0 R"));
+    assert!(generate_font_stream_header(&objects).contains("/Subtype /CIDFontType0C"));
+    let program = program(&objects);
+    let cff = ttf_parser::cff::Table::parse(&program).expect("test: bare CFF program");
+    assert_eq!(cff.number_of_glyphs(), 8);
+    for (cid, c) in (1..).zip("Hamburg".chars()) {
+        // CIDs are glyph numbers, and the width is that of the original font.
+        assert_eq!(cff.glyph_cid(GlyphId(cid)), Some(cid));
+        let listed = match &objects.kind {
+            ObjectKind::Embedded { widths, .. } => widths[usize::from(cid) - 1],
+            ObjectKind::Standard(_) => panic!("must be embedded"),
+        };
+        assert_eq!(Some(listed.1), font.char_width(c));
+    }
+    // The outline of H is the one of the original font.
+    let original = Face::parse(&data, 0).expect("test: original font");
+    let glyph = original.glyph_index('H').expect("test: glyph");
+    let mut ignored = NoOutline;
+    let expected = original.outline_glyph(glyph, &mut ignored);
+    assert_eq!(cff.outline(GlyphId(1), &mut ignored).ok(), expected);
+    assert!(expected.is_some_and(|bbox| bbox.y_max > 500));
+}
+
+struct NoOutline;
+
+impl ttf_parser::OutlineBuilder for NoOutline {
+    fn move_to(&mut self, _: f32, _: f32) {}
+    fn line_to(&mut self, _: f32, _: f32) {}
+    fn quad_to(&mut self, _: f32, _: f32, _: f32, _: f32) {}
+    fn curve_to(&mut self, _: f32, _: f32, _: f32, _: f32, _: f32, _: f32) {}
+    fn close(&mut self) {}
+}

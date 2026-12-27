@@ -41,7 +41,6 @@ word = "F05"
 font = "Times-Roman"
 size = 10
 derivation = "family Times, weight normal, style normal."
-known_failure = ["emp-basic-04"]
 
 [[check]]
 kind = "style"
@@ -75,7 +74,6 @@ word = "F09"
 font = "Courier"
 size = 10
 derivation = "family Courier, weight normal, style normal."
-known_failure = ["emp-basic-04"]
 
 [[check]]
 kind = "style"
