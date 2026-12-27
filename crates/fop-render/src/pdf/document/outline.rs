@@ -102,7 +102,11 @@ pub(super) fn write_outline_items(
         }
 
         // Add destination
-        if let Some(page_idx) = item.page_index {
+        if let Some(uri) = &item.external_destination {
+            bytes.extend_from_slice(
+                format!("/A << /S /URI /URI ({}) >>\n", escape_pdf_string(uri)).as_bytes(),
+            );
+        } else if let Some(page_idx) = item.page_index {
             if page_idx < page_obj_ids.len() {
                 let page_obj_id = page_obj_ids[page_idx];
                 bytes.extend_from_slice(
@@ -114,12 +118,13 @@ pub(super) fn write_outline_items(
         // Add children if present
         if !item.children.is_empty() {
             let first_child_id = end_obj_id + count_child_offset(items, idx);
-            let child_count = item.children.len();
-            let last_child_id = first_child_id + child_count - 1;
+            let last_child_id = first_child_id + item.children.len() - 1;
 
             bytes.extend_from_slice(format!("/First {} 0 R\n", first_child_id).as_bytes());
             bytes.extend_from_slice(format!("/Last {} 0 R\n", last_child_id).as_bytes());
-            bytes.extend_from_slice(format!("/Count {}\n", child_count).as_bytes());
+            // An open item counts all its visible descendants (ISO 32000-1, 12.3.3).
+            let visible = count_outline_items(&item.children);
+            bytes.extend_from_slice(format!("/Count {}\n", visible).as_bytes());
         }
 
         bytes.extend_from_slice(b">>\n");
@@ -152,11 +157,82 @@ fn count_child_offset(items: &[PdfOutlineItem], current_idx: usize) -> usize {
     offset
 }
 
-/// Escape special characters in PDF strings
+/// The text string `s` as the inside of a PDF literal string `(...)`.
+///
+/// ASCII text stays readable. Anything else is in UTF-16BE with a byte order mark
+/// (ISO 32000-1, 7.9.2.2), its bytes escaped so that the result is ASCII.
 pub(super) fn escape_pdf_string(s: &str) -> String {
-    s.replace('\\', "\\\\")
-        .replace('(', "\\(")
-        .replace(')', "\\)")
-        .replace('\r', "\\r")
-        .replace('\n', "\\n")
+    let bytes: Vec<u8> = if s.is_ascii() {
+        s.bytes().collect()
+    } else {
+        std::iter::once(0xFEFF)
+            .chain(s.encode_utf16())
+            .flat_map(u16::to_be_bytes)
+            .collect()
+    };
+    let mut out = String::with_capacity(bytes.len());
+    for byte in bytes {
+        match byte {
+            b'\\' | b'(' | b')' => {
+                out.push('\\');
+                out.push(char::from(byte));
+            }
+            b'\r' => out.push_str("\\r"),
+            b'\n' => out.push_str("\\n"),
+            b' '..=b'~' => out.push(char::from(byte)),
+            _ => out.push_str(&format!("\\{byte:03o}")),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(title: &str, children: Vec<PdfOutlineItem>) -> PdfOutlineItem {
+        PdfOutlineItem {
+            title: title.to_string(),
+            page_index: Some(0),
+            external_destination: None,
+            children,
+        }
+    }
+
+    fn written(items: Vec<PdfOutlineItem>) -> Vec<String> {
+        let mut bytes = Vec::new();
+        write_outline_objects(&PdfOutline { items }, &mut bytes, &mut Vec::new(), 4, &[90]);
+        let text = String::from_utf8(bytes).expect("test: ASCII only");
+        text.split("endobj").map(str::to_string).collect()
+    }
+
+    /// ISO 32000-1, 7.9.2.2
+    #[test]
+    fn text_beyond_ascii_is_utf_16_with_a_byte_order_mark() {
+        assert_eq!(escape_pdf_string("a(b)\\"), "a\\(b\\)\\\\");
+        assert_eq!(escape_pdf_string("Ü("), "\\376\\377\\000\\334\\000\\(");
+        assert_eq!(escape_pdf_string("\u{1F600}"), "\\376\\377\\330=\\336\\000");
+    }
+
+    /// ISO 32000-1, table 153: the number of visible descendants at all levels
+    #[test]
+    fn an_item_counts_all_its_descendants() {
+        let tree = item(
+            "a",
+            vec![item("b", vec![item("c", vec![])]), item("d", vec![])],
+        );
+        let objects = written(vec![tree]);
+        assert!(objects[0].contains("/Count 4\n"), "{}", objects[0]);
+        assert!(objects[1].contains("/Title (a)") && objects[1].contains("/Count 3\n"));
+        assert!(objects[2].contains("/Title (b)") && objects[2].contains("/Count 1\n"));
+    }
+
+    #[test]
+    fn an_external_bookmark_opens_its_uri() {
+        let mut external = item("web", vec![]);
+        external.external_destination = Some("https://example.org/(x)".to_string());
+        let objects = written(vec![external]);
+        assert!(objects[1].contains("/A << /S /URI /URI (https://example.org/\\(x\\)) >>"));
+        assert!(!objects[1].contains("/Dest"));
+    }
 }

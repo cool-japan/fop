@@ -5,6 +5,7 @@
 //! interpreter in `tests/support` reads from the file.
 
 use crate::support::content::{Painted, TextRun};
+use crate::support::object::Document;
 use crate::support::pipeline::{for_both, painted_pages, run, text_runs};
 use crate::support::probe::{Probe, Target};
 use crate::support::std14;
@@ -384,4 +385,26 @@ fn external_links_lead_to_their_uri() {
         let left = run(&text_runs(&pdf), "link").glyphs[0].start.0;
         assert_near(link.area[0], left, value);
     }
+}
+
+/// ISO 32000-1, 7.9.2.2: titles are text strings, not UTF-8. An external bookmark
+/// has a URI action.
+#[test]
+fn bookmarks_have_readable_titles_and_external_destinations() {
+    let fo = document("<fo:block>text</fo:block>").replace(
+        "<fo:page-sequence",
+        r#"<fo:bookmark-tree>
+             <fo:bookmark external-destination="url('https://example.org/x')">
+               <fo:bookmark-title>Übersicht (目次)</fo:bookmark-title>
+             </fo:bookmark>
+           </fo:bookmark-tree>
+           <fo:page-sequence"#,
+    );
+    let pdf = crate::support::pipeline::standard_pdf(&fo);
+    assert!(Document::load(&pdf).is_ok());
+    let outline = Probe::load(&pdf).expect("test: readable PDF").outline;
+    assert_eq!(outline.len(), 1);
+    assert_eq!(outline[0].title, "Übersicht (目次)");
+    let uri = Target::Uri("https://example.org/x".to_string());
+    assert_eq!(outline[0].target, Some(uri));
 }

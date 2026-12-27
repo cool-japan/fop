@@ -10,6 +10,7 @@ use fop_types::{Length, Result};
 use std::collections::HashMap;
 
 pub use fonts::TextFonts;
+pub(super) use links::{encode_uri, uri_function};
 pub(super) use paint::PagePainter;
 
 mod fonts;
