@@ -65,7 +65,9 @@ pub struct FaceRecord {
     pub index: u32,
     /// Whether the font is variable. Only its default instance is used.
     pub variable: bool,
-    /// Whether the licence (`fsType` of the font) allows embedding of outlines
+    /// Whether a document may contain the outlines: the licence (`fsType` of the
+    /// font) allows it, and they are in a table that PDF knows, so not only in `CFF2`
+    /// or `VARC`
     pub embeddable: bool,
     /// Whether the letters have serifs, if the font or its name says so
     pub serif: Option<bool>,
@@ -144,6 +146,7 @@ impl FaceRecord {
         if !(has(b"glyf") && has(b"loca") || has(b"CFF ") || has(b"CFF2")) {
             return Err(malformed("the font has no outlines, only pictures"));
         }
+        let static_outlines = !has(b"VARC") && (has(b"glyf") && has(b"loca") || has(b"CFF "));
         let names = reader.table(&directory, b"name", MAX_NAME_TABLE)?;
         let names = FaceNames::read(&names);
         let style = Style::read(reader, &directory)?;
@@ -161,7 +164,7 @@ impl FaceRecord {
             origin,
             index,
             variable: directory.has(reader, b"fvar"),
-            embeddable: style.embeddable,
+            embeddable: style.embeddable && static_outlines,
             data: Arc::clone(data),
             offset,
             coverage: OnceLock::new(),

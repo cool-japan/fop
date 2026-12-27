@@ -12,7 +12,8 @@ pub const GLYPH_MISSING: EventId = EventId::new("fonts.glyph-missing");
 pub const DUPLICATE_FACE: EventId = EventId::new("fonts.duplicate-face");
 /// A font file is damaged or cannot be read
 pub const UNREADABLE: EventId = EventId::new("fonts.unreadable");
-/// The licence of the font does not allow embedding
+/// The licence of the font does not allow embedding, or its outlines are of a kind
+/// that no document can contain (`CFF2`)
 pub const EMBEDDING_FORBIDDEN: EventId = EventId::new("fonts.embedding-forbidden");
 /// Only the default instance of a variable font is used
 pub const VARIABLE_DEFAULT_ONLY: EventId = EventId::new("fonts.variable-default-only");
