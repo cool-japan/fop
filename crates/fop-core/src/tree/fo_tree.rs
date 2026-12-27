@@ -54,6 +54,8 @@ pub struct FoTree {
     /// What the content of a marker inherits from, for each node that retrieves
     /// one
     retrieval: HashMap<NodeId, Context>,
+    /// The attribute `xml:base` of the few nodes that have one
+    base_uris: HashMap<NodeId, Box<str>>,
     /// The attribute `xml:lang` of `fo:root`, for example `en` or `ja`
     pub document_lang: Option<String>,
     /// The `x:xmpmeta` elements in `fo:declarations`, each as XML
@@ -147,6 +149,39 @@ impl FoTree {
             previous.next_sibling = Some(id);
         }
         Ok(id)
+    }
+
+    pub(crate) fn set_base_uri(&mut self, node: NodeId, uri: Box<str>) {
+        self.base_uris.insert(node, uri);
+    }
+
+    /// The `xml:base` in scope at a node, as it is written
+    ///
+    /// This is the attribute of the node itself or of its nearest ancestor with
+    /// one. It may be relative to the ones further out and to the URI of the
+    /// document; [`Self::base_uris`] has all that are needed to resolve it.
+    #[must_use]
+    pub fn base_uri(&self, node: NodeId) -> Option<&str> {
+        self.bases_outwards(node).next()
+    }
+
+    /// Every `xml:base` in scope at a node, from the outermost to the innermost
+    ///
+    /// Each is relative to the one before, and the first to the URI of the
+    /// document. `fop_resources::Uri::base_in_scope` joins them. The content of a
+    /// marker keeps the base of the place where it is written.
+    #[must_use]
+    pub fn base_uris(&self, node: NodeId) -> Vec<&str> {
+        let mut uris: Vec<&str> = self.bases_outwards(node).collect();
+        uris.reverse();
+        uris
+    }
+
+    fn bases_outwards(&self, node: NodeId) -> impl Iterator<Item = &str> {
+        // Most documents have none, and need no walk.
+        let start = Some(node).filter(|_| !self.base_uris.is_empty());
+        std::iter::successors(start, |id| self.get(*id)?.parent)
+            .filter_map(|id| self.base_uris.get(&id).map(|uri| &**uri))
     }
 
     pub(crate) fn set_retrieval(&mut self, retriever: NodeId, context: Context) {
