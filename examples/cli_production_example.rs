@@ -235,7 +235,7 @@ for fo_file in "$INPUT_DIR"/*.fo; do
         echo "Processing: $filename"
 
         # Run FOP with quiet mode for CI
-        if fop "$fo_file" "$output_file" --quiet --compress --fail-fast; then
+        if fop "$fo_file" "$output_file" --quiet; then
             SUCCESS=$((SUCCESS + 1))
             echo "  ✓ Success: $output_file"
         else
@@ -302,7 +302,7 @@ jobs:
           for fo_file in documents/*.fo; do
             filename=$(basename "$fo_file" .fo)
             ./target/release/fop "$fo_file" "output/${filename}.pdf" \
-              --quiet --compress --stats --output-format json > "output/${filename}.json"
+              --quiet --stats --output-format json > "output/${filename}.json"
           done
 
       - name: Upload PDFs

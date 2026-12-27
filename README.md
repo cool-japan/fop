@@ -165,8 +165,8 @@ fop -fo input.fo -svg output.svg
 # Convert to PostScript
 fop -fo input.fo -ps output.ps
 
-# With progress bar and JSON stats
-fop -fo input.fo -pdf output.pdf --progress --stats
+# With statistics (add --output-format json for a JSON report)
+fop -fo input.fo -pdf output.pdf --stats
 
 # See all options
 fop --help
