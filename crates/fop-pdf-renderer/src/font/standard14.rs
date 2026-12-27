@@ -1,9 +1,11 @@
 //! The 14 standard fonts (ISO 32000-1 §9.6.2.2)
 //!
 //! A PDF may use these fonts without embedding them and without `/Widths`.
-//! The tables hold the advance widths of the Adobe Font Metrics files. They are
-//! kept separately from the ones that FOP uses for layout on purpose: this crate
-//! checks FOP's output, so it must not share FOP's errors.
+//! The widths are those of the Adobe Font Metrics files, which `fop-types` holds
+//! for the characters that FOP can write. Only the glyphs that are missing there
+//! are listed here.
+
+use fop_types::font_metrics::StandardFont;
 
 /// Design of a standard font
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -60,29 +62,46 @@ impl Standard14 {
         matches!(self.family, Family::Symbol | Family::ZapfDingbats)
     }
 
+    fn font(&self) -> StandardFont {
+        use StandardFont::*;
+        match (self.family, self.bold, self.italic) {
+            (Family::Helvetica, false, false) => Helvetica,
+            (Family::Helvetica, true, false) => HelveticaBold,
+            (Family::Helvetica, false, true) => HelveticaOblique,
+            (Family::Helvetica, true, true) => HelveticaBoldOblique,
+            (Family::Times, false, false) => TimesRoman,
+            (Family::Times, true, false) => TimesBold,
+            (Family::Times, false, true) => TimesItalic,
+            (Family::Times, true, true) => TimesBoldItalic,
+            (Family::Courier, false, false) => Courier,
+            (Family::Courier, true, false) => CourierBold,
+            (Family::Courier, false, true) => CourierOblique,
+            (Family::Courier, true, true) => CourierBoldOblique,
+            (Family::Symbol, ..) => Symbol,
+            (Family::ZapfDingbats, ..) => ZapfDingbats,
+        }
+    }
+
     /// Advance width in thousandths of the font size. `code` is a character
     /// code in WinAnsiEncoding, or in the built-in encoding of a symbolic font.
     pub(crate) fn width(&self, code: u8) -> Option<u16> {
-        let table = match (self.family, self.bold, self.italic) {
-            (Family::Courier, ..) => return (code >= 32).then_some(600),
-            (Family::Symbol, ..) => &SYMBOL,
-            (Family::ZapfDingbats, ..) => &ZAPFDINGBATS,
-            (Family::Helvetica, false, _) => &HELVETICA,
-            (Family::Helvetica, true, _) => &HELVETICA_BOLD,
-            (Family::Times, false, false) => &TIMES_ROMAN,
-            (Family::Times, true, false) => &TIMES_BOLD,
-            (Family::Times, false, true) => &TIMES_ITALIC,
-            (Family::Times, true, true) => &TIMES_BOLDITALIC,
-        };
-        usize::from(code)
-            .checked_sub(32)
-            .and_then(|index| table.get(index))
-            .copied()
-            .filter(|&width| width > 0)
+        /// Code of the bullet in WinAnsiEncoding
+        const BULLET: usize = 0o225;
+        let widths = self.font().widths();
+        match widths[usize::from(code)] {
+            0 => match self.family {
+                Family::Symbol => find(&SYMBOL_WITHOUT_CHARACTER, code),
+                Family::ZapfDingbats => find(&ZAPF_DINGBATS_WITHOUT_CHARACTER, code),
+                // Unused codes from 41 (octal) on show the bullet (Annex D.2).
+                _ => (code > 0o40).then_some(widths[BULLET]),
+            },
+            width => Some(width),
+        }
     }
 
     /// Advance width of a character of StandardEncoding or MacRomanEncoding
-    /// that WinAnsiEncoding lacks
+    /// that WinAnsiEncoding lacks. `fop-types` lists the codes of
+    /// WinAnsiEncoding only.
     pub(crate) fn width_beyond_win_ansi(&self, character: char) -> Option<u16> {
         let (helvetica, times) = match (self.family, self.bold, self.italic) {
             (Family::Symbol | Family::ZapfDingbats, ..) => return None,
@@ -122,135 +141,42 @@ impl Standard14 {
     }
 }
 
-// Each table covers the codes 32 to 255; 0 marks an unused code. Codes that
-// WinAnsiEncoding leaves undefined have the width of the bullet (Annex D.2).
+/// Codes from the first to the last of each entry, and their width
+type WidthRanges = [(u8, u8, u16)];
 
-/// Helvetica
-static HELVETICA: [u16; 224] = [
-    278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278, 556, 556, 556,
-    556, 556, 556, 556, 556, 556, 556, 278, 278, 584, 584, 584, 556, 1015, 667, 667, 722, 722, 667,
-    611, 778, 722, 278, 500, 667, 556, 833, 722, 778, 667, 778, 722, 667, 611, 722, 667, 944, 667,
-    667, 611, 278, 278, 278, 469, 556, 333, 556, 556, 500, 556, 556, 278, 556, 556, 222, 222, 500,
-    222, 833, 556, 556, 556, 556, 333, 500, 278, 556, 500, 722, 500, 500, 500, 334, 260, 334, 584,
-    350, 556, 350, 222, 556, 333, 1000, 556, 556, 333, 1000, 667, 333, 1000, 350, 611, 350, 350,
-    222, 222, 333, 333, 350, 556, 1000, 333, 1000, 500, 333, 944, 350, 500, 667, 278, 333, 556,
-    556, 556, 556, 260, 556, 333, 737, 370, 556, 584, 333, 737, 333, 400, 584, 333, 333, 333, 556,
-    537, 278, 333, 333, 365, 556, 834, 834, 834, 611, 667, 667, 667, 667, 667, 667, 1000, 722, 667,
-    667, 667, 667, 278, 278, 278, 278, 722, 722, 778, 778, 778, 778, 778, 584, 778, 722, 722, 722,
-    722, 667, 667, 611, 556, 556, 556, 556, 556, 556, 889, 500, 556, 556, 556, 556, 278, 278, 278,
-    278, 556, 556, 556, 556, 556, 556, 556, 584, 611, 556, 556, 556, 556, 500, 556, 500,
+fn find(ranges: &WidthRanges, code: u8) -> Option<u16> {
+    ranges
+        .iter()
+        .find(|(first, last, _)| (*first..=*last).contains(&code))
+        .map(|&(.., width)| width)
+}
+
+/// Glyphs of Symbol for which Unicode has no character, so that `fop-types`
+/// does not list them: parts of large brackets, serif and sans-serif variants
+static SYMBOL_WITHOUT_CHARACTER: [(u8, u8, u16); 12] = [
+    (96, 96, 500),    // radicalex
+    (189, 189, 603),  // arrowvertex
+    (190, 190, 1000), // arrowhorizex
+    (210, 211, 790),  // registerserif, copyrightserif
+    (212, 212, 890),  // trademarkserif
+    (226, 227, 790),  // registersans, copyrightsans
+    (228, 228, 786),  // trademarksans
+    (230, 235, 384),  // parenlefttp to bracketleftbt
+    (236, 239, 494),  // bracelefttp, braceleftmid, braceleftbt, braceex
+    (244, 244, 686),  // integralex
+    (246, 251, 384),  // parenrighttp to bracketrightbt
+    (252, 254, 494),  // bracerighttp, bracerightmid, bracerightbt
 ];
 
-/// Helvetica-Bold
-static HELVETICA_BOLD: [u16; 224] = [
-    278, 333, 474, 556, 556, 889, 722, 238, 333, 333, 389, 584, 278, 333, 278, 278, 556, 556, 556,
-    556, 556, 556, 556, 556, 556, 556, 333, 333, 584, 584, 584, 611, 975, 722, 722, 722, 722, 667,
-    611, 778, 722, 278, 556, 722, 611, 833, 722, 778, 667, 778, 722, 667, 611, 722, 667, 944, 667,
-    667, 611, 333, 278, 333, 584, 556, 333, 556, 611, 556, 611, 556, 333, 611, 611, 278, 278, 556,
-    278, 889, 611, 611, 611, 611, 389, 556, 333, 611, 556, 778, 556, 556, 500, 389, 280, 389, 584,
-    350, 556, 350, 278, 556, 500, 1000, 556, 556, 333, 1000, 667, 333, 1000, 350, 611, 350, 350,
-    278, 278, 500, 500, 350, 556, 1000, 333, 1000, 556, 333, 944, 350, 500, 667, 278, 333, 556,
-    556, 556, 556, 280, 556, 333, 737, 370, 556, 584, 333, 737, 333, 400, 584, 333, 333, 333, 611,
-    556, 278, 333, 333, 365, 556, 834, 834, 834, 611, 722, 722, 722, 722, 722, 722, 1000, 722, 667,
-    667, 667, 667, 278, 278, 278, 278, 722, 722, 778, 778, 778, 778, 778, 584, 778, 722, 722, 722,
-    722, 667, 667, 611, 556, 556, 556, 556, 556, 556, 889, 556, 556, 556, 556, 556, 278, 278, 278,
-    278, 611, 611, 611, 611, 611, 611, 611, 584, 611, 611, 611, 611, 611, 556, 611, 556,
-];
-
-/// Times-Roman
-static TIMES_ROMAN: [u16; 224] = [
-    250, 333, 408, 500, 500, 833, 778, 180, 333, 333, 500, 564, 250, 333, 250, 278, 500, 500, 500,
-    500, 500, 500, 500, 500, 500, 500, 278, 278, 564, 564, 564, 444, 921, 722, 667, 667, 722, 611,
-    556, 722, 722, 333, 389, 722, 611, 889, 722, 722, 556, 722, 667, 556, 611, 722, 722, 944, 722,
-    722, 611, 333, 278, 333, 469, 500, 333, 444, 500, 444, 500, 444, 333, 500, 500, 278, 278, 500,
-    278, 778, 500, 500, 500, 500, 333, 389, 278, 500, 500, 722, 500, 500, 444, 480, 200, 480, 541,
-    350, 500, 350, 333, 500, 444, 1000, 500, 500, 333, 1000, 556, 333, 889, 350, 611, 350, 350,
-    333, 333, 444, 444, 350, 500, 1000, 333, 980, 389, 333, 722, 350, 444, 722, 250, 333, 500, 500,
-    500, 500, 200, 500, 333, 760, 276, 500, 564, 333, 760, 333, 400, 564, 300, 300, 333, 500, 453,
-    250, 333, 300, 310, 500, 750, 750, 750, 444, 722, 722, 722, 722, 722, 722, 889, 667, 611, 611,
-    611, 611, 333, 333, 333, 333, 722, 722, 722, 722, 722, 722, 722, 564, 722, 722, 722, 722, 722,
-    722, 556, 500, 444, 444, 444, 444, 444, 444, 667, 444, 444, 444, 444, 444, 278, 278, 278, 278,
-    500, 500, 500, 500, 500, 500, 500, 564, 500, 500, 500, 500, 500, 500, 500, 500,
-];
-
-/// Times-Bold
-static TIMES_BOLD: [u16; 224] = [
-    250, 333, 555, 500, 500, 1000, 833, 278, 333, 333, 500, 570, 250, 333, 250, 278, 500, 500, 500,
-    500, 500, 500, 500, 500, 500, 500, 333, 333, 570, 570, 570, 500, 930, 722, 667, 722, 722, 667,
-    611, 778, 778, 389, 500, 778, 667, 944, 722, 778, 611, 778, 722, 556, 667, 722, 722, 1000, 722,
-    722, 667, 333, 278, 333, 581, 500, 333, 500, 556, 444, 556, 444, 333, 500, 556, 278, 333, 556,
-    278, 833, 556, 500, 556, 556, 444, 389, 333, 556, 500, 722, 500, 500, 444, 394, 220, 394, 520,
-    350, 500, 350, 333, 500, 500, 1000, 500, 500, 333, 1000, 556, 333, 1000, 350, 667, 350, 350,
-    333, 333, 500, 500, 350, 500, 1000, 333, 1000, 389, 333, 722, 350, 444, 722, 250, 333, 500,
-    500, 500, 500, 220, 500, 333, 747, 300, 500, 570, 333, 747, 333, 400, 570, 300, 300, 333, 556,
-    540, 250, 333, 300, 330, 500, 750, 750, 750, 500, 722, 722, 722, 722, 722, 722, 1000, 722, 667,
-    667, 667, 667, 389, 389, 389, 389, 722, 722, 778, 778, 778, 778, 778, 570, 778, 722, 722, 722,
-    722, 722, 611, 556, 500, 500, 500, 500, 500, 500, 722, 444, 444, 444, 444, 444, 278, 278, 278,
-    278, 500, 556, 500, 500, 500, 500, 500, 570, 500, 556, 556, 556, 556, 500, 556, 500,
-];
-
-/// Times-Italic
-static TIMES_ITALIC: [u16; 224] = [
-    250, 333, 420, 500, 500, 833, 778, 214, 333, 333, 500, 675, 250, 333, 250, 278, 500, 500, 500,
-    500, 500, 500, 500, 500, 500, 500, 333, 333, 675, 675, 675, 500, 920, 611, 611, 667, 722, 611,
-    611, 722, 722, 333, 444, 667, 556, 833, 667, 722, 611, 722, 611, 500, 556, 722, 611, 833, 611,
-    556, 556, 389, 278, 389, 422, 500, 333, 500, 500, 444, 500, 444, 278, 500, 500, 278, 278, 444,
-    278, 722, 500, 500, 500, 500, 389, 389, 278, 500, 444, 667, 444, 444, 389, 400, 275, 400, 541,
-    350, 500, 350, 333, 500, 556, 889, 500, 500, 333, 1000, 500, 333, 944, 350, 556, 350, 350, 333,
-    333, 556, 556, 350, 500, 889, 333, 980, 389, 333, 667, 350, 389, 556, 250, 389, 500, 500, 500,
-    500, 275, 500, 333, 760, 276, 500, 675, 333, 760, 333, 400, 675, 300, 300, 333, 500, 523, 250,
-    333, 300, 310, 500, 750, 750, 750, 500, 611, 611, 611, 611, 611, 611, 889, 667, 611, 611, 611,
-    611, 333, 333, 333, 333, 722, 667, 722, 722, 722, 722, 722, 675, 722, 722, 722, 722, 722, 556,
-    611, 500, 500, 500, 500, 500, 500, 500, 667, 444, 444, 444, 444, 444, 278, 278, 278, 278, 500,
-    500, 500, 500, 500, 500, 500, 675, 500, 500, 500, 500, 500, 444, 500, 444,
-];
-
-/// Times-BoldItalic
-static TIMES_BOLDITALIC: [u16; 224] = [
-    250, 389, 555, 500, 500, 833, 778, 278, 333, 333, 500, 570, 250, 333, 250, 278, 500, 500, 500,
-    500, 500, 500, 500, 500, 500, 500, 333, 333, 570, 570, 570, 500, 832, 667, 667, 667, 722, 667,
-    667, 722, 778, 389, 500, 667, 611, 889, 722, 722, 611, 722, 667, 556, 611, 722, 667, 889, 667,
-    611, 611, 333, 278, 333, 570, 500, 333, 500, 500, 444, 500, 444, 333, 500, 556, 278, 278, 500,
-    278, 778, 556, 500, 500, 500, 389, 389, 278, 556, 444, 667, 500, 444, 389, 348, 220, 348, 570,
-    350, 500, 350, 333, 500, 500, 1000, 500, 500, 333, 1000, 556, 333, 944, 350, 611, 350, 350,
-    333, 333, 500, 500, 350, 500, 1000, 333, 1000, 389, 333, 722, 350, 389, 611, 250, 389, 500,
-    500, 500, 500, 220, 500, 333, 747, 266, 500, 606, 333, 747, 333, 400, 570, 300, 300, 333, 576,
-    500, 250, 333, 300, 300, 500, 750, 750, 750, 500, 667, 667, 667, 667, 667, 667, 944, 667, 667,
-    667, 667, 667, 389, 389, 389, 389, 722, 722, 722, 722, 722, 722, 722, 570, 722, 722, 722, 722,
-    722, 611, 611, 500, 500, 500, 500, 500, 500, 500, 722, 444, 444, 444, 444, 444, 278, 278, 278,
-    278, 500, 556, 500, 500, 500, 500, 500, 570, 500, 556, 556, 556, 556, 444, 500, 444,
-];
-
-/// Symbol
-static SYMBOL: [u16; 224] = [
-    250, 333, 713, 500, 549, 833, 778, 439, 333, 333, 500, 549, 250, 549, 250, 278, 500, 500, 500,
-    500, 500, 500, 500, 500, 500, 500, 278, 278, 549, 549, 549, 444, 549, 722, 667, 722, 612, 611,
-    763, 603, 722, 333, 631, 722, 686, 889, 722, 722, 768, 741, 556, 592, 611, 690, 439, 768, 645,
-    795, 611, 333, 863, 333, 658, 500, 500, 631, 549, 549, 494, 439, 521, 411, 603, 329, 603, 549,
-    549, 576, 521, 549, 549, 521, 549, 603, 439, 576, 713, 686, 493, 686, 494, 480, 200, 480, 549,
-    0, 790, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 750, 620, 247, 549, 167, 713, 500, 753, 753, 753, 753, 1042, 987, 603, 987, 603, 400,
-    549, 411, 549, 549, 713, 494, 460, 549, 549, 549, 549, 1000, 603, 1000, 658, 823, 686, 795,
-    987, 768, 768, 823, 768, 768, 713, 713, 713, 713, 713, 713, 713, 768, 713, 790, 790, 890, 823,
-    549, 250, 713, 603, 603, 1042, 987, 603, 987, 603, 494, 329, 790, 790, 786, 713, 384, 384, 384,
-    384, 384, 384, 494, 494, 494, 494, 0, 329, 274, 686, 686, 686, 384, 384, 384, 384, 384, 384,
-    494, 494, 494, 0,
-];
-
-/// ZapfDingbats
-static ZAPFDINGBATS: [u16; 224] = [
-    278, 974, 961, 974, 980, 719, 789, 790, 791, 690, 960, 939, 549, 855, 911, 933, 911, 945, 974,
-    755, 846, 762, 761, 571, 677, 763, 760, 759, 754, 494, 552, 537, 577, 692, 786, 788, 788, 790,
-    793, 794, 816, 823, 789, 841, 823, 833, 816, 831, 923, 744, 723, 749, 790, 792, 695, 776, 768,
-    792, 759, 707, 708, 682, 701, 826, 815, 789, 789, 707, 687, 696, 689, 786, 787, 713, 791, 785,
-    791, 873, 761, 762, 762, 759, 759, 892, 892, 788, 784, 438, 138, 277, 415, 392, 392, 668, 668,
-    0, 390, 390, 317, 317, 276, 276, 509, 509, 410, 410, 234, 234, 334, 334, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 732, 544, 544, 910, 667, 760, 760, 776, 595, 694, 626, 788,
-    788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788,
-    788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788,
-    788, 894, 838, 1016, 458, 748, 924, 748, 918, 927, 928, 928, 834, 873, 828, 924, 924, 917, 930,
-    931, 463, 883, 836, 836, 867, 867, 696, 696, 874, 0, 874, 760, 946, 771, 865, 771, 888, 967,
-    888, 831, 873, 927, 970, 918, 0,
+/// Ornamental brackets of ZapfDingbats, which `fop-types` does not list
+static ZAPF_DINGBATS_WITHOUT_CHARACTER: [(u8, u8, u16); 7] = [
+    (128, 129, 390), // a89, a90
+    (130, 131, 317), // a93, a94
+    (132, 133, 276), // a91, a92
+    (134, 135, 509), // a205, a85
+    (136, 137, 410), // a206, a86
+    (138, 139, 234), // a87, a88
+    (140, 141, 334), // a95, a96
 ];
 
 #[cfg(test)]
@@ -279,6 +205,82 @@ mod tests {
         // alpha, and the first dingbat (a1)
         assert_eq!(width_of("Symbol", b"a"), 631);
         assert_eq!(width_of("ZapfDingbats", b"!"), 974);
+    }
+
+    /// Every glyph with a code in Symbol.afm and ZapfDingbats.afm: how many
+    /// there are, the sum of their widths, and the sum of code times width. The
+    /// numbers were calculated from the files of Adobe.
+    #[test]
+    fn test_symbolic_fonts_are_complete() {
+        for (name, expected) in [
+            ("Symbol", (189, 110_936, 16_177_927)),
+            ("ZapfDingbats", (202, 150_697, 21_755_713)),
+        ] {
+            let font = Standard14::from_name(name).expect("test: standard font");
+            let widths: Vec<(u32, u32)> = (0..=255u8)
+                .filter_map(|code| Some((code.into(), font.width(code)?.into())))
+                .collect();
+            let sum = widths.iter().map(|(_, width)| width).sum::<u32>();
+            let weighted = widths.iter().map(|(code, width)| code * width).sum();
+            assert_eq!((widths.len(), sum, weighted), expected, "{name}");
+        }
+        // The apple is in Symbol.afm, but it has no code. 790 was given for 128.
+        let symbol = Standard14::from_name("Symbol").expect("test: Symbol");
+        assert_eq!(symbol.width(128), None);
+    }
+
+    /// The same sums for WinAnsiEncoding, calculated from the glyph widths of the
+    /// metric-compatible URW fonts. All codes from 32 on have a width.
+    #[test]
+    fn test_latin_fonts_are_complete() {
+        for (name, expected) in [
+            ("Helvetica", (120_823, 17_589_399)),
+            ("Helvetica-Bold", (125_109, 18_191_999)),
+            ("Helvetica-Oblique", (120_823, 17_589_399)),
+            ("Helvetica-BoldOblique", (125_109, 18_191_999)),
+            ("Times-Roman", (115_160, 16_604_792)),
+            ("Times-Bold", (119_951, 17_275_691)),
+            ("Times-Italic", (114_393, 16_501_424)),
+            ("Times-BoldItalic", (116_587, 16_820_302)),
+            ("Courier-Bold", (224 * 600, 19_286_400)),
+        ] {
+            let font = Standard14::from_name(name).expect("test: standard font");
+            let width = |code: u8| u32::from(font.width(code).expect("test: width"));
+            let sum = (32..=255).map(width).sum::<u32>();
+            let weighted = (32..=255).map(|code| u32::from(code) * width(code)).sum();
+            assert_eq!((sum, weighted), expected, "{name}");
+        }
+    }
+
+    /// What `fop-types` has is not repeated here.
+    #[test]
+    fn test_there_is_one_source_for_each_width() {
+        for (font, ranges) in [
+            (StandardFont::Symbol, &SYMBOL_WITHOUT_CHARACTER[..]),
+            (StandardFont::ZapfDingbats, &ZAPF_DINGBATS_WITHOUT_CHARACTER),
+        ] {
+            let widths = font.widths();
+            for code in ranges.iter().flat_map(|&(first, last, _)| first..=last) {
+                assert_eq!(widths[usize::from(code)], 0, "{font:?} {code}");
+            }
+        }
+    }
+
+    /// ISO 32000-1, Annex D.2: all unused codes greater than 40 (octal) map to
+    /// the bullet, which is 350 wide in Helvetica and Times.
+    #[test]
+    fn test_unused_codes_show_the_bullet() {
+        for (name, bullet) in [
+            ("Helvetica-Bold", 350),
+            ("Times-Italic", 350),
+            ("Courier", 600),
+        ] {
+            let font = Standard14::from_name(name).expect("test: standard font");
+            for code in [0o177, 0x81, 0x8D, 0x8F, 0x90, 0x9D] {
+                assert_eq!(font.width(code), Some(bullet), "{name} {code:#X}");
+            }
+            assert_eq!([0, 0o37].map(|code| font.width(code)), [None; 2]);
+        }
     }
 
     #[test]

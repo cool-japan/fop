@@ -12,6 +12,8 @@ pub(crate) use standard14::{Family, Standard14};
 
 use crate::diagnostics::{printable, Diagnostics};
 use crate::error::{PdfRenderError, Result};
+use crate::face::Face;
+use crate::glyph::GlyphCosts;
 use crate::parser::{FontFile, Objects, PdfDictionary, PdfDocument, PdfObject};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -319,7 +321,7 @@ impl LoadedFont {
         let face = self
             .font_data
             .as_deref()
-            .and_then(|data| ttf_parser::Face::parse(data, 0).ok());
+            .and_then(|data| Face::parse(data, 0).ok());
         let mut widths = HashMap::new();
         for code in 0..=255u8 {
             let width = if let Some(font) = self.standard14 {
@@ -327,7 +329,7 @@ impl LoadedFont {
             } else {
                 face.as_ref().and_then(|face| {
                     let glyph = face.glyph_index(self.encoded_char(code)?)?;
-                    let advance = face.glyph_hor_advance(glyph)?;
+                    let advance = face.advance(glyph)?;
                     Some(f32::from(advance) * 1000.0 / f32::from(face.units_per_em()))
                 })
             };
@@ -372,10 +374,10 @@ impl LoadedFont {
         };
         match doc.get_font_file(descriptor, &mut self.work) {
             Ok(None) => {}
-            Ok(Some(FontFile::Sfnt(data))) => match ttf_parser::Face::parse(&data, 0) {
+            Ok(Some(FontFile::Sfnt(data))) => match Face::parse(&data, 0) {
                 // The cost of a CFF outline cannot be bounded in advance: its
                 // subroutines may call each other exponentially often.
-                Ok(face) if face.tables().glyf.is_none() => {
+                Ok(face) if !face.has_truetype_outlines() => {
                     diagnostics.unsupported(format!(
                         "embedded font {name} has no TrueType outlines; its text is not drawn"
                     ));
@@ -497,10 +499,8 @@ impl LoadedFont {
     }
 }
 
-fn has_plausible_tables(face: &ttf_parser::Face<'_>) -> bool {
-    let subtables = face.tables().cmap.map_or(0, |cmap| cmap.subtables.len());
-    usize::from(face.raw_face().table_records.len()) <= MAX_FONT_TABLES
-        && usize::from(subtables) <= MAX_FONT_TABLES
+fn has_plausible_tables(face: &Face<'_>) -> bool {
+    face.table_count() <= MAX_FONT_TABLES && face.cmap_count() <= MAX_FONT_TABLES
 }
 
 /// Largest number of fonts loaded for one page
@@ -641,29 +641,24 @@ fn parse_widths_array(
 // TrueType helpers
 // ---------------------------------------------------------------------------
 
-/// Get glyph advance width from TrueType font data
+/// Get glyph advance width from TrueType font data, in 1/1000 em
 pub fn ttf_advance_width(font_data: &[u8], glyph_id: u16, units_per_em: u16) -> f32 {
-    let face = match ttf_parser::Face::parse(font_data, 0) {
-        Ok(f) => f,
-        Err(_) => return 1000.0,
+    let Ok(face) = Face::parse(font_data, 0) else {
+        return 1000.0;
     };
-    let gid = ttf_parser::GlyphId(glyph_id);
-    let aw = face.glyph_hor_advance(gid).unwrap_or(units_per_em);
-    // Convert to 1000-unit space
-    (aw as f32 / units_per_em as f32) * 1000.0
+    let advance = face.advance(glyph_id).unwrap_or(units_per_em);
+    (f32::from(advance) / f32::from(units_per_em)) * 1000.0
 }
 
-/// Get glyph bounding box from TrueType
+/// Get the box around all points of a TrueType glyph, control points included:
+/// left, bottom, right, top in design units. `None` if the glyph is empty,
+/// damaged or too large to be drawn, and for fonts with CFF outlines.
 pub fn ttf_glyph_bbox(font_data: &[u8], glyph_id: u16) -> Option<[f32; 4]> {
-    let face = ttf_parser::Face::parse(font_data, 0).ok()?;
-    let gid = ttf_parser::GlyphId(glyph_id);
-    let bbox = face.glyph_bounding_box(gid)?;
-    Some([
-        bbox.x_min as f32,
-        bbox.y_min as f32,
-        bbox.x_max as f32,
-        bbox.y_max as f32,
-    ])
+    let face = Face::parse(font_data, 0).ok()?;
+    GlyphCosts::default().drawable_points(&face, glyph_id)?;
+    let bounds = face.outline(glyph_id).ok()??.bounds();
+    // In the coordinates of the font, the smaller y is at the bottom.
+    Some([bounds.left(), bounds.top(), bounds.right(), bounds.bottom()])
 }
 
 #[cfg(test)]
