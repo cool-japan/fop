@@ -2,7 +2,7 @@
 //!
 //! Handles `fo:block`, `fo:block-container` in single-column and multi-column contexts.
 
-use crate::area::{Area, AreaTree, AreaType};
+use crate::area::{Area, AreaTree, AreaType, ChildFlow};
 use crate::layout::{
     extract_break_after, extract_break_before, extract_end_indent, extract_keep_constraint,
     extract_orphans, extract_space_after, extract_space_before, extract_start_indent,
@@ -12,13 +12,14 @@ use crate::layout::{
 use fop_core::{FoArena, FoNodeData, NodeId};
 use fop_types::{Length, Rect, Result};
 
+use super::has_nested_blocks;
 use super::types::MultiColumnLayout;
 use super::LayoutEngine;
 
 impl LayoutEngine {
     /// Layout a block-level element
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn layout_block(
+    pub(in crate::layout) fn layout_block(
         &self,
         fo_tree: &FoArena,
         node_id: NodeId,
@@ -116,6 +117,7 @@ impl LayoutEngine {
                 let children = fo_tree.children(node_id);
                 let mut is_first_line = true;
                 let mut content_y = Length::ZERO;
+                let mut contains_blocks = false;
                 for child_id in children {
                     if let Some(child_node) = fo_tree.get(child_id) {
                         match &child_node.data {
@@ -145,7 +147,7 @@ impl LayoutEngine {
 
                                 // Whitespace-only runs emit nothing and must not
                                 // consume the first-line indent.
-                                if new_y != content_y {
+                                if let Some(new_y) = new_y {
                                     is_first_line = false;
                                     content_y = new_y;
                                 }
@@ -326,6 +328,24 @@ impl LayoutEngine {
                                 is_first_line = false;
                                 content_y += line_height;
                             }
+                            FoNodeData::Block { .. }
+                            | FoNodeData::BlockContainer { .. }
+                            | FoNodeData::ListBlock { .. }
+                            | FoNodeData::Table { .. } => {
+                                if let Some(bottom) = self.layout_nested_block(
+                                    fo_tree,
+                                    child_id,
+                                    area_tree,
+                                    area_id,
+                                    content_y,
+                                    content_width,
+                                    resolver,
+                                )? {
+                                    content_y = bottom;
+                                    contains_blocks = true;
+                                    is_first_line = false;
+                                }
+                            }
                             _ => {}
                         }
                     }
@@ -334,9 +354,16 @@ impl LayoutEngine {
                 // Set the block's content height to the stacked line total. An
                 // empty/whitespace-only block keeps one line of height so its
                 // geometry matches the resolved line-height (historic behaviour).
-                let content_height = content_y.max(line_height);
+                let content_height = if contains_blocks {
+                    content_y
+                } else {
+                    content_y.max(line_height)
+                };
                 if let Some(block_node) = area_tree.get_mut(area_id) {
                     block_node.area.geometry.height = content_height;
+                    if contains_blocks {
+                        block_node.area.child_flow = ChildFlow::Stacked;
+                    }
                 }
 
                 // Register ID if present in block
@@ -358,6 +385,16 @@ impl LayoutEngine {
                 Some(parent_area),
                 available_width,
                 y_offset,
+                resolver,
+            ),
+            FoNodeData::ListBlock { properties } => self.layout_list_block(
+                fo_tree,
+                node_id,
+                properties,
+                area_tree,
+                Some(parent_area),
+                y_offset,
+                available_width,
                 resolver,
             ),
             _ => Ok(None),
@@ -444,6 +481,17 @@ impl LayoutEngine {
 
                 Ok(area_id_opt)
             }
+            FoNodeData::ListBlock { properties } | FoNodeData::Table { properties } => {
+                multi_col.allocate(extract_space_before(properties));
+                self.emit_multicolumn_block(
+                    fo_tree,
+                    node_id,
+                    area_tree,
+                    parent_area,
+                    multi_col,
+                    resolver,
+                )
+            }
             _ => Ok(None),
         }
     }
@@ -472,6 +520,28 @@ impl LayoutEngine {
         let node = fo_tree
             .get(node_id)
             .ok_or_else(|| fop_types::FopError::Generic(format!("Node {} not found", node_id)))?;
+
+        if has_nested_blocks(fo_tree, node_id) {
+            // `layout_block` applies space-before itself; take back the caller's.
+            let space_before = node
+                .data
+                .properties()
+                .map_or(Length::ZERO, extract_space_before);
+            let area_id = self.layout_block(
+                fo_tree,
+                node_id,
+                area_tree,
+                parent_area,
+                multi_col.column_y - space_before,
+                multi_col.column_width(),
+                resolver,
+            )?;
+            if let Some(area) = area_id.and_then(|id| area_tree.get_mut(id)) {
+                area.area.geometry.x += multi_col.current_column_x();
+                multi_col.column_y = area.area.geometry.y + area.area.height();
+            }
+            return Ok(area_id);
+        }
 
         match &node.data {
             FoNodeData::Block { properties } | FoNodeData::BlockContainer { properties } => {
@@ -555,7 +625,7 @@ impl LayoutEngine {
                                     line_height,
                                 )?;
 
-                                if new_y != content_y {
+                                if let Some(new_y) = new_y {
                                     is_first_line = false;
                                     content_y = new_y;
                                 }

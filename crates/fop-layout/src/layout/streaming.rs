@@ -5,13 +5,17 @@
 
 use crate::area::{Area, AreaId, AreaTree, AreaType, TraitSet};
 use crate::layout::{
-    extract_break_after, extract_break_before, extract_column_count, extract_column_gap,
-    extract_keep_constraint, extract_space_after, extract_space_before, extract_traits,
-    BlockLayoutContext, BreakValue, KnuthPlassBreaker, MultiColumnLayout, PageBreaker,
-    PageNumberResolver, TextAlign,
+    engine::has_nested_blocks, extract_break_after, extract_break_before, extract_column_count,
+    extract_column_gap, extract_keep_constraint, extract_space_after, extract_space_before,
+    extract_traits, BlockLayoutContext, BreakValue, KnuthPlassBreaker, LayoutEngine,
+    MultiColumnLayout, PageBreaker, PageNumberResolver, TextAlign,
 };
 use fop_core::{FoArena, FoNodeData, NodeId, PropertyId};
 use fop_types::{FontRegistry, Length, Point, Rect, Result, Size};
+
+mod fragments;
+
+use fragments::{FlowContext, PlacedSource};
 
 /// Configuration for streaming layout
 #[derive(Debug, Clone)]
@@ -42,6 +46,8 @@ pub struct StreamingLayoutEngine {
     config: StreamingConfig,
     #[allow(dead_code)]
     font_registry: FontRegistry,
+    /// Lays out lists, tables and nested blocks (see [`fragments`]).
+    block_engine: LayoutEngine,
 }
 
 impl StreamingLayoutEngine {
@@ -52,9 +58,13 @@ impl StreamingLayoutEngine {
 
     /// Create a new streaming layout engine with custom configuration
     pub fn with_config(config: StreamingConfig) -> Self {
+        let mut block_engine = LayoutEngine::new();
+        block_engine.page_width = config.page_width;
+        block_engine.page_height = config.page_height;
         Self {
             config,
             font_registry: FontRegistry::new(),
+            block_engine,
         }
     }
 
@@ -186,8 +196,12 @@ impl StreamingLayoutEngine {
                 fo_tree,
                 flow_node_id,
                 &mut pages,
-                &page_traits,
-                &body_traits,
+                &FlowContext {
+                    page_traits: &page_traits,
+                    body_traits: &body_traits,
+                    breaker: &self.page_breaker(),
+                    first_page_number: resolver.current_page(),
+                },
             )?;
         }
 
@@ -204,8 +218,7 @@ impl StreamingLayoutEngine {
         fo_tree: &FoArena<'b>,
         flow_node_id: NodeId,
         pages: &mut Vec<PageScaffold>,
-        page_traits: &TraitSet,
-        body_traits: &TraitSet,
+        context: &FlowContext<'_>,
     ) -> Result<()> {
         let flow_node = fo_tree.get(flow_node_id).ok_or_else(|| {
             fop_types::FopError::Generic(format!("Flow node {} not found", flow_node_id))
@@ -227,11 +240,10 @@ impl StreamingLayoutEngine {
                 column_count,
                 column_gap,
                 pages,
-                page_traits,
-                body_traits,
+                context,
             )
         } else {
-            self.paginate_single_column_flow(fo_tree, &children, pages, page_traits, body_traits)
+            self.paginate_single_column_flow(fo_tree, &children, pages, context)
         }
     }
 
@@ -249,13 +261,11 @@ impl StreamingLayoutEngine {
         fo_tree: &FoArena<'b>,
         children: &[NodeId],
         pages: &mut Vec<PageScaffold>,
-        page_traits: &TraitSet,
-        body_traits: &TraitSet,
+        context: &FlowContext<'_>,
     ) -> Result<()> {
         let body_rect = self.body_rect();
         let body_width = body_rect.width;
         let body_height = body_rect.height;
-        let breaker = self.page_breaker();
 
         // Blocks placed on the *current* page, in order, recorded with their
         // source FO node so a trailing keep-group can be re-emitted onto a new
@@ -271,9 +281,27 @@ impl StreamingLayoutEngine {
             // Forced break-before: start a fresh page before this block (only when
             // the current page already has content).
             if metrics.break_before.forces_page_break() && !page_blocks.is_empty() {
-                self.start_new_page(pages, page_traits, body_traits)?;
+                self.start_new_page(pages, context.page_traits, context.body_traits)?;
                 page_blocks.clear();
                 current_y = Length::ZERO;
+            }
+
+            if has_nested_blocks(fo_tree, child_id) {
+                current_y = self.place_nested_block(
+                    fo_tree,
+                    child_id,
+                    pages,
+                    &mut page_blocks,
+                    current_y,
+                    Size::new(body_width, body_height),
+                    context,
+                )?;
+                if metrics.break_after.forces_page_break() {
+                    self.start_new_page(pages, context.page_traits, context.body_traits)?;
+                    page_blocks.clear();
+                    current_y = Length::ZERO;
+                }
+                continue;
             }
 
             // Emit the block into the current page at the stacking cursor.
@@ -293,7 +321,7 @@ impl StreamingLayoutEngine {
                 let block_bottom = current_y + metrics.total_height;
                 page_blocks.push(PlacedBlock {
                     area_id: block_id,
-                    node_id: child_id,
+                    source: PlacedSource::Node(child_id),
                 });
 
                 // Overflow: the block's bottom exceeds the body box.  Migrate the
@@ -306,10 +334,8 @@ impl StreamingLayoutEngine {
                         fo_tree,
                         &mut page_blocks,
                         pages,
-                        page_traits,
-                        body_traits,
-                        &breaker,
                         body_width,
+                        context,
                     )?;
                 } else {
                     current_y = block_bottom;
@@ -318,7 +344,7 @@ impl StreamingLayoutEngine {
 
             // Forced break-after: subsequent content starts on a fresh page.
             if metrics.break_after.forces_page_break() {
-                self.start_new_page(pages, page_traits, body_traits)?;
+                self.start_new_page(pages, context.page_traits, context.body_traits)?;
                 page_blocks.clear();
                 current_y = Length::ZERO;
             }
@@ -343,10 +369,8 @@ impl StreamingLayoutEngine {
         fo_tree: &FoArena<'b>,
         page_blocks: &mut Vec<PlacedBlock>,
         pages: &mut Vec<PageScaffold>,
-        page_traits: &TraitSet,
-        body_traits: &TraitSet,
-        breaker: &PageBreaker,
         body_width: Length,
+        context: &FlowContext<'_>,
     ) -> Result<Length> {
         // Find the start of the trailing keep-group: the longest suffix of
         // `page_blocks` glued together by keep constraints (mirrors
@@ -356,78 +380,64 @@ impl StreamingLayoutEngine {
             .last()
             .ok_or_else(|| fop_types::FopError::Generic("No current page".to_string()))?
             .tree;
-        let mut group_start = keep_group_start(breaker, current_tree, &area_ids);
+        let mut group_start = keep_group_start(context.breaker, current_tree, &area_ids);
         // If the whole page is one glued group we cannot honour the keep without
         // looping forever; move the last block alone so layout makes progress.
         if group_start == 0 {
             group_start = page_blocks.len() - 1;
         }
 
-        // The source nodes of the blocks that stay, and those that migrate.
-        let staying: Vec<NodeId> = page_blocks[..group_start]
-            .iter()
-            .map(|b| b.node_id)
-            .collect();
-        let migrating: Vec<NodeId> = page_blocks[group_start..]
-            .iter()
-            .map(|b| b.node_id)
-            .collect();
+        self.move_blocks_to_new_page(
+            fo_tree,
+            page_blocks,
+            group_start,
+            pages,
+            body_width,
+            context,
+        )
+    }
 
-        // Rebuild the just-completed page from the `staying` blocks so the
-        // migrated head areas leave no dangling nodes behind.
-        {
-            let rebuilt = self.new_page(page_traits, body_traits)?;
-            let region_id = rebuilt.region_id;
-            let last = pages
-                .last_mut()
-                .ok_or_else(|| fop_types::FopError::Generic("No current page".to_string()))?;
-            *last = rebuilt;
-            let mut staying_blocks = Vec::with_capacity(staying.len());
+    /// Move `page_blocks[start..]` to the top of a new page, leaving the current
+    /// page with the blocks before them. `page_blocks` then describes the new
+    /// page, whose stacking cursor is returned.
+    fn move_blocks_to_new_page<'b>(
+        &self,
+        fo_tree: &FoArena<'b>,
+        page_blocks: &mut Vec<PlacedBlock>,
+        start: usize,
+        pages: &mut Vec<PageScaffold>,
+        body_width: Length,
+        context: &FlowContext<'_>,
+    ) -> Result<Length> {
+        let migrating = page_blocks.split_off(start);
+        if !migrating.is_empty() {
+            // Rebuild the just-completed page from the blocks that stay so the
+            // migrated areas leave no dangling nodes behind.
+            let rebuilt = self.new_page(context.page_traits, context.body_traits)?;
+            if let Some(last) = pages.last_mut() {
+                *last = rebuilt;
+            }
             let mut y = Length::ZERO;
-            for node_id in &staying {
-                let Some(metrics) = self.measure_block(fo_tree, *node_id, body_width) else {
-                    continue;
-                };
-                if let Some(block_id) =
-                    self.emit_block(fo_tree, *node_id, &mut last.tree, region_id, y, body_width)?
+            for block in page_blocks.drain(..) {
+                if let Some((_, height)) =
+                    self.emit_again(fo_tree, block.source, pages, y, body_width)?
                 {
-                    staying_blocks.push(PlacedBlock {
-                        area_id: block_id,
-                        node_id: *node_id,
-                    });
-                    y += metrics.total_height;
+                    y += height;
                 }
             }
-            *page_blocks = staying_blocks;
         }
 
-        // Start the new page and re-emit the migrating group at its body top.
-        self.start_new_page(pages, page_traits, body_traits)?;
-        let new_region_id = pages
-            .last()
-            .map(|p| p.region_id)
-            .ok_or_else(|| fop_types::FopError::Generic("No current page".to_string()))?;
-        let mut current_y = Length::ZERO;
+        self.start_new_page(pages, context.page_traits, context.body_traits)?;
         page_blocks.clear();
-        for node_id in migrating {
-            let Some(metrics) = self.measure_block(fo_tree, node_id, body_width) else {
-                continue;
-            };
-            let tree = &mut pages
-                .last_mut()
-                .ok_or_else(|| fop_types::FopError::Generic("No current page".to_string()))?
-                .tree;
-            if let Some(block_id) =
-                self.emit_block(fo_tree, node_id, tree, new_region_id, current_y, body_width)?
+        let mut current_y = Length::ZERO;
+        for block in migrating {
+            if let Some((block, height)) =
+                self.emit_again(fo_tree, block.source, pages, current_y, body_width)?
             {
-                page_blocks.push(PlacedBlock {
-                    area_id: block_id,
-                    node_id,
-                });
-                current_y += metrics.total_height;
+                page_blocks.push(block);
+                current_y += height;
             }
         }
-
         Ok(current_y)
     }
 
@@ -450,8 +460,7 @@ impl StreamingLayoutEngine {
         column_count: i32,
         column_gap: Length,
         pages: &mut Vec<PageScaffold>,
-        page_traits: &TraitSet,
-        body_traits: &TraitSet,
+        context: &FlowContext<'_>,
     ) -> Result<()> {
         let body_rect = self.body_rect();
         let mut multi_col = MultiColumnLayout::new(column_count, column_gap, body_rect.width)
@@ -469,55 +478,81 @@ impl StreamingLayoutEngine {
             // next column (a new page when the last column is reached).
             if metrics.break_before.forces_page_break() && multicolumn_page_has_content(&multi_col)
             {
-                self.start_new_page(pages, page_traits, body_traits)?;
+                self.start_new_page(pages, context.page_traits, context.body_traits)?;
                 multi_col.reset();
             } else if matches!(metrics.break_before, BreakValue::Column)
                 && multi_col.column_y > Length::ZERO
             {
-                self.advance_multicolumn(&mut multi_col, pages, page_traits, body_traits)?;
-            }
-
-            // Apply space-before, then decide the column fit (matches the engine's
-            // single-page column placement, extended so a full last column starts a
-            // new page rather than overflowing).
-            multi_col.allocate(metrics.space_before);
-            let total_height = metrics.space_before + metrics.line_height + metrics.space_after;
-            if multi_col.is_column_filled(total_height) {
-                self.advance_multicolumn(&mut multi_col, pages, page_traits, body_traits)?;
-            }
-
-            // Place the block in the current column of the current page.
-            let region_id = pages
-                .last()
-                .map(|p| p.region_id)
-                .ok_or_else(|| fop_types::FopError::Generic("No current page".to_string()))?;
-            let column_x = multi_col.current_column_x();
-            let column_y = multi_col.column_y;
-            {
-                let tree = &mut pages
-                    .last_mut()
-                    .ok_or_else(|| fop_types::FopError::Generic("No current page".to_string()))?
-                    .tree;
-                self.emit_block_at(
-                    fo_tree,
-                    child_id,
-                    tree,
-                    region_id,
-                    column_x,
-                    column_y,
-                    column_width,
+                self.advance_multicolumn(
+                    &mut multi_col,
+                    pages,
+                    context.page_traits,
+                    context.body_traits,
                 )?;
             }
-            // Advance the column cursor by the block content + trailing space.
-            multi_col.allocate(metrics.line_height + metrics.space_after);
+
+            if has_nested_blocks(fo_tree, child_id) {
+                self.place_nested_in_columns(
+                    fo_tree,
+                    child_id,
+                    pages,
+                    &mut multi_col,
+                    body_rect.height,
+                    context,
+                )?;
+            } else {
+                // Apply space-before, then decide the column fit (matches the engine's
+                // single-page column placement, extended so a full last column starts a
+                // new page rather than overflowing).
+                multi_col.allocate(metrics.space_before);
+                let total_height = metrics.space_before + metrics.line_height + metrics.space_after;
+                if multi_col.is_column_filled(total_height) {
+                    self.advance_multicolumn(
+                        &mut multi_col,
+                        pages,
+                        context.page_traits,
+                        context.body_traits,
+                    )?;
+                }
+
+                // Place the block in the current column of the current page.
+                let region_id = pages
+                    .last()
+                    .map(|p| p.region_id)
+                    .ok_or_else(|| fop_types::FopError::Generic("No current page".to_string()))?;
+                let column_x = multi_col.current_column_x();
+                let column_y = multi_col.column_y;
+                {
+                    let tree = &mut pages
+                        .last_mut()
+                        .ok_or_else(|| fop_types::FopError::Generic("No current page".to_string()))?
+                        .tree;
+                    self.emit_block_at(
+                        fo_tree,
+                        child_id,
+                        tree,
+                        region_id,
+                        column_x,
+                        column_y,
+                        column_width,
+                    )?;
+                }
+                // Advance the column cursor by the block content + trailing space.
+                multi_col.allocate(metrics.line_height + metrics.space_after);
+            }
 
             // Forced break-after: a page break starts a fresh page; a column break
             // advances to the next column.
             if metrics.break_after.forces_page_break() {
-                self.start_new_page(pages, page_traits, body_traits)?;
+                self.start_new_page(pages, context.page_traits, context.body_traits)?;
                 multi_col.reset();
             } else if matches!(metrics.break_after, BreakValue::Column) {
-                self.advance_multicolumn(&mut multi_col, pages, page_traits, body_traits)?;
+                self.advance_multicolumn(
+                    &mut multi_col,
+                    pages,
+                    context.page_traits,
+                    context.body_traits,
+                )?;
             }
         }
 
@@ -569,13 +604,17 @@ impl StreamingLayoutEngine {
         let node = fo_tree.get(node_id)?;
         let properties = match &node.data {
             FoNodeData::Block { properties } => properties,
+            data if has_nested_blocks(fo_tree, node_id) => data.properties()?,
             _ => return None,
         };
 
         let traits = extract_traits(properties);
         let space_before = extract_space_before(properties);
         let space_after = extract_space_after(properties);
-        let line_height = traits.font_size.unwrap_or(Length::from_pt(12.0));
+        let line_height = traits
+            .line_height
+            .or(traits.font_size)
+            .unwrap_or(Length::from_pt(12.0));
         let text_align = traits.text_align.unwrap_or(TextAlign::Left);
         let justify = matches!(text_align, TextAlign::Justify);
 
@@ -656,7 +695,10 @@ impl StreamingLayoutEngine {
         let traits = extract_traits(properties);
         let space_before = extract_space_before(properties);
         let space_after = extract_space_after(properties);
-        let line_height = traits.font_size.unwrap_or(Length::from_pt(12.0));
+        let line_height = traits
+            .line_height
+            .or(traits.font_size)
+            .unwrap_or(Length::from_pt(12.0));
 
         let mut block_ctx = BlockLayoutContext::new(available_width);
         block_ctx.current_y = y_offset;
@@ -706,7 +748,7 @@ impl StreamingLayoutEngine {
 
                         let text_rect = Rect::new(x, content_y, width, line_height);
                         let text_area = Area::text(text_rect, line.text.clone())
-                            .with_traits(text_traits.clone());
+                            .with_traits(text_traits.for_text());
                         let text_id = area_tree.add_area(text_area);
                         area_tree
                             .append_child(area_id, text_id)
@@ -739,12 +781,12 @@ struct PageScaffold {
     region_id: AreaId,
 }
 
-/// A block placed on the current page, recorded with its source FO node so a
-/// trailing keep-group can be re-emitted on overflow.
-#[derive(Clone, Copy)]
+/// A block placed on the current page, recorded with its source so a trailing
+/// keep-group can be re-emitted on overflow.
+#[derive(Clone)]
 struct PlacedBlock {
     area_id: AreaId,
-    node_id: NodeId,
+    source: PlacedSource,
 }
 
 /// The flow-control measurements of a block, resolved up front so the

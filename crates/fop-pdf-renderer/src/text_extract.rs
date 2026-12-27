@@ -276,9 +276,8 @@ impl<'a> TextExtractor<'a> {
     ///
     /// Priority:
     /// 1. ToUnicode CMap via `LoadedFont::cid_to_char`
-    /// 2. For simple (non-Type0) fonts: treat CID as a WinAnsi/Latin-1 byte.
-    ///    Bytes 0x20–0x7E are printable ASCII. Bytes 0x80–0xFF are Latin-1
-    ///    supplement.  Below 0x20 → '?' (control characters).
+    /// 2. For simple (non-Type0) fonts: decode the byte with the font's
+    ///    `/Encoding`.  Below 0x20 → '?' (control characters).
     /// 3. No font loaded → Latin-1 fallback on CID.
     fn resolve_cid_to_char(&self, cid: u32) -> char {
         // Try the ToUnicode map first
@@ -291,11 +290,21 @@ impl<'a> TextExtractor<'a> {
             if font.subtype == "Type0" {
                 return '?';
             }
+            // Simple font: decode the byte through the font's own encoding, so
+            // the CP1252 range 0x80-0x9F yields '€', '–', '“', … rather than
+            // C1 control characters.
+            if let Some(ch) = u8::try_from(cid)
+                .ok()
+                .filter(|byte| *byte >= 0x20)
+                .and_then(|byte| LoadedFont::simple_byte_to_char(font.encoding, byte))
+            {
+                return ch;
+            }
         }
 
-        // Simple font (or no font loaded): WinAnsi / Latin-1 fallback.
+        // No font loaded, or a byte its encoding leaves undefined: Latin-1.
         // `char::from_u32` covers Unicode scalar values; for bytes ≥ 0x80 that
-        // is the Latin-1 supplement, which matches WinAnsi for 0xA0–0xFF.
+        // is the Latin-1 supplement.
         // Bytes 0x00–0x1F are control codes — map to '?'.
         if cid < 0x20 {
             return '?';

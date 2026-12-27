@@ -5,6 +5,7 @@
 mod block_layout;
 mod inline_layout;
 mod line_break_layout;
+mod list_layout;
 mod markers;
 mod page_layout;
 mod page_master;
@@ -15,8 +16,8 @@ pub(super) mod types;
 
 use crate::area::{Area, AreaContent, AreaTree, AreaType, TraitSet};
 use crate::layout::{
-    extract_clear, extract_column_count, extract_column_gap, extract_space_after, extract_traits,
-    BlockLayoutContext, ListLayout, PageNumberResolver,
+    extract_clear, extract_column_count, extract_column_gap, extract_traits, BlockLayoutContext,
+    PageNumberResolver,
 };
 use fop_core::{FoArena, FoNodeData, NodeId, PropertyId};
 use fop_types::{FontRegistry, Length, Point, Rect, Result, Size};
@@ -24,6 +25,7 @@ use fop_types::{FontRegistry, Length, Point, Rect, Result, Size};
 use markers::DocumentMarkerState;
 use types::FloatManager;
 
+pub(super) use list_layout::has_nested_blocks;
 pub use types::{ClearSide, FloatSide, MultiColumnLayout};
 
 /// Layout engine - transforms FO tree to area tree
@@ -314,101 +316,23 @@ impl LayoutEngine {
             }
 
             FoNodeData::ListBlock { properties } => {
-                // Read provisional-distance-between-starts (default 24pt per XSL-FO spec)
-                let provisional_distance = properties
-                    .get(PropertyId::ProvisionalDistanceBetweenStarts)
-                    .ok()
-                    .and_then(|v| v.as_length())
-                    .unwrap_or_else(|| Length::from_pt(24.0));
-
-                // Read provisional-label-separation (default 6pt per XSL-FO spec)
-                let provisional_label_sep = properties
-                    .get(PropertyId::ProvisionalLabelSeparation)
-                    .ok()
-                    .and_then(|v| v.as_length())
-                    .unwrap_or_else(|| Length::from_pt(6.0));
-
-                // space-after on the list block
-                let list_space_after = extract_space_after(properties);
-
-                // Determine available width from parent area or fallback to page width minus margins
-                let available_width = if let Some(parent) = parent_area {
-                    area_tree
-                        .get(parent)
-                        .map(|n| n.area.width())
-                        .filter(|w| *w > Length::ZERO)
-                        .unwrap_or_else(|| self.page_width - Length::from_pt(144.0))
-                } else {
-                    self.page_width - Length::from_pt(144.0)
-                };
-
-                // provisional-distance-between-starts sets the label width;
-                // label-end() = start_indent + provisional-distance-between-starts - provisional-label-separation
-                // body-start() = start_indent + provisional-distance-between-starts
-                // For start_indent=0: label width = provisional_distance - provisional_label_sep
-                let label_end = provisional_distance - provisional_label_sep;
-                let body_start = provisional_distance;
-
-                let list_layout = ListLayout::new(available_width)
-                    .with_label_width(label_end)
-                    .with_label_separation(provisional_label_sep)
-                    .with_body_start(body_start);
-
-                let mut traits = TraitSet::default();
-                if let Ok(color) = properties.get(PropertyId::Color) {
-                    traits.color = color.as_color();
-                }
-                if let Ok(bg) = properties.get(PropertyId::BackgroundColor) {
-                    traits.background_color = bg.as_color();
-                }
-
-                // Initial placeholder rect (height will be updated after layout)
-                let list_rect = Rect::new(
-                    Length::ZERO,
+                // Lists in a flow are reached through layout_block; both paths
+                // share layout_list_block.
+                let available_width = parent_area
+                    .and_then(|parent| area_tree.get(parent))
+                    .map(|n| n.area.width())
+                    .filter(|w| *w > Length::ZERO)
+                    .unwrap_or_else(|| self.page_width - Length::from_pt(144.0));
+                self.layout_list_block(
+                    fo_tree,
+                    node_id,
+                    properties,
+                    area_tree,
+                    parent_area,
                     Length::ZERO,
                     available_width,
-                    Length::from_pt(10.0),
-                );
-
-                let area = Area::new(AreaType::Block, list_rect).with_traits(traits);
-                let list_id = area_tree.add_area(area);
-
-                if let Some(parent) = parent_area {
-                    area_tree
-                        .append_child(parent, list_id)
-                        .map_err(fop_types::FopError::Generic)?;
-                }
-
-                // Layout list items
-                let children = fo_tree.children(node_id);
-                let mut item_y = Length::ZERO;
-                let mut item_index = 0usize;
-
-                for child_id in children.iter() {
-                    if let Some(child) = fo_tree.get(*child_id) {
-                        if matches!(child.data, FoNodeData::ListItem { .. }) {
-                            item_index += 1;
-                            item_y = self.layout_list_item(
-                                fo_tree,
-                                *child_id,
-                                area_tree,
-                                list_id,
-                                item_y,
-                                item_index,
-                                &list_layout,
-                                resolver,
-                            )?;
-                        }
-                    }
-                }
-
-                // Update list block height to match actual content
-                let total_height = item_y + list_space_after;
-                if let Some(list_node) = area_tree.get_mut(list_id) {
-                    list_node.area.geometry.height = total_height.max(Length::from_pt(10.0));
-                }
-
-                Some(list_id)
+                    resolver,
+                )?
             }
 
             FoNodeData::Float { properties } => {

@@ -5,8 +5,9 @@ use fop_types::{FopError, Result};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-/// Maximum property ID (294 properties in XSL-FO 1.1 + extensions)
-const MAX_PROPERTY_ID: usize = 295;
+/// Number of slots needed to index by property ID. IDs start at 1, so this is
+/// one more than the last ID.
+const MAX_PROPERTY_ID: usize = PropertyId::Opacity as usize + 1;
 
 /// Property inheritance flags.
 ///
@@ -1299,5 +1300,14 @@ mod xslfo_inherit_extended_tests {
     #[test]
     fn test_is_not_inheritable_background_color() {
         assert!(!PropertyList::is_inheritable(PropertyId::BackgroundColor));
+    }
+
+    #[test]
+    fn test_last_property_id_can_be_set() {
+        let mut props = PropertyList::new();
+        props.set(PropertyId::Opacity, PropertyValue::Number(0.5));
+        assert!(props.is_explicit(PropertyId::Opacity));
+        let value = props.get(PropertyId::Opacity).expect("test: opacity");
+        assert_eq!(value.as_number(), Some(0.5));
     }
 }

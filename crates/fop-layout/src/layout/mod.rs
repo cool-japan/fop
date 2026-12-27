@@ -2,6 +2,7 @@
 //!
 //! Transforms the FO tree into an area tree through layout algorithms.
 
+mod area_split;
 pub mod block;
 pub mod engine;
 pub mod inline;

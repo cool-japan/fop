@@ -72,6 +72,8 @@ impl FontConfig {
 
 /// Return the platform-specific directories to search for installed fonts.
 fn system_font_dirs() -> Vec<PathBuf> {
+    // Unknown platforms, such as WebAssembly, have no font directories.
+    #[allow(unused_mut)]
     let mut dirs = Vec::new();
 
     #[cfg(target_os = "linux")]
@@ -105,12 +107,12 @@ fn system_font_dirs() -> Vec<PathBuf> {
         }
     }
 
-    // Fallback: on unknown platforms return an empty list.
     dirs
 }
 
 /// Obtain the current user's home directory from the `HOME` / `USERPROFILE`
 /// environment variable.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn home_dir() -> Option<PathBuf> {
     // Try HOME first (Unix), then USERPROFILE (Windows)
     std::env::var_os("HOME")

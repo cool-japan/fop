@@ -1070,13 +1070,10 @@ mod extended_tests {
 
     #[test]
     fn test_extract_opacity_custom() {
-        // PropertyId::Opacity has discriminant 295 which equals MAX_PROPERTY_ID (295),
-        // causing the property to be out-of-range. extract_opacity falls back to 1.0.
         let mut props = PropertyList::new();
         props.set(PropertyId::Opacity, PropertyValue::Number(0.5));
         let opacity = extract_opacity(&props);
-        // Due to property ID bounds, opacity always defaults to 1.0
-        assert_eq!(opacity, 1.0);
+        assert_eq!(opacity, 0.5);
     }
 
     #[test]

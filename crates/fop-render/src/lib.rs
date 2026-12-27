@@ -25,6 +25,15 @@ pub use raster::{RasterFormat, RasterRenderer};
 pub use svg::{SvgDocument, SvgGraphics, SvgRenderer};
 pub use text::TextRenderer;
 
+/// The background colour an area actually paints.
+///
+/// `background-color` defaults to `transparent`, which reaches the renderers as
+/// a colour with zero alpha. None of the output colour operators carry alpha, so
+/// painting it would produce solid black.
+pub(crate) fn visible_background(traits: &fop_layout::area::TraitSet) -> Option<fop_types::Color> {
+    traits.background_color.filter(|c| !c.is_transparent())
+}
+
 #[cfg(test)]
 mod tests {
     use fop_core::FoTreeBuilder;

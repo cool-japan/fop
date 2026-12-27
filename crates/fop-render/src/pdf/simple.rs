@@ -7,6 +7,7 @@
 use std::collections::HashSet;
 
 use crate::pdf::document::types::{PdfDocument, PdfInfo, PdfPage};
+use crate::pdf::win_ansi;
 use fop_types::Length;
 
 /// The 14 standard PDF Type1 builtin fonts.
@@ -85,6 +86,12 @@ impl BuiltinFont {
         }
     }
 
+    /// Whether the font is written with `/Encoding /WinAnsiEncoding`; the two
+    /// symbolic fonts keep their built-in encoding.
+    fn uses_win_ansi(self) -> bool {
+        !matches!(self, Self::Symbol | Self::ZapfDingbats)
+    }
+
     /// All variants in definition order, used for generating font objects.
     fn all() -> &'static [BuiltinFont] {
         &[
@@ -153,7 +160,12 @@ impl PageState {
 
     /// Append a text item at the given absolute position (PDF points, bottom-left origin).
     fn add_text(&mut self, text: &str, size_pt: f32, x_pt: f32, y_pt: f32, font: BuiltinFont) {
-        let escaped = escape_pdf_string(text);
+        // Symbol and ZapfDingbats have their own built-in encodings.
+        let escaped = if font.uses_win_ansi() {
+            win_ansi::encode_literal(text)
+        } else {
+            escape_pdf_string(text)
+        };
         let op = format!(
             "BT\n/{} {} Tf\n{} {} Td\n({}) Tj\nET\n",
             font.resource_name(),
@@ -498,6 +510,9 @@ fn write_minimal_pdf(doc: PdfDocument) -> Vec<u8> {
         bytes.extend_from_slice(format!("{} 0 obj\n", obj_id).as_bytes());
         bytes.extend_from_slice(b"<<\n/Type /Font\n/Subtype /Type1\n");
         bytes.extend_from_slice(format!("/BaseFont /{}\n", font.base_font_name()).as_bytes());
+        if font.uses_win_ansi() {
+            bytes.extend_from_slice(b"/Encoding /WinAnsiEncoding\n");
+        }
         bytes.extend_from_slice(b">>\nendobj\n");
     }
 

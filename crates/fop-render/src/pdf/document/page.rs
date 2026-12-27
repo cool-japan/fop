@@ -5,6 +5,7 @@
 use fop_types::Length;
 
 use crate::pdf::font::FontManager;
+use crate::pdf::win_ansi;
 
 use super::types::{LinkAnnotation, LinkDestination, PdfPage};
 
@@ -122,6 +123,9 @@ impl PdfPage {
 
     /// Add text to the page using the default Helvetica font (F1) with optional letter/word spacing
     ///
+    /// The text is written in WinAnsiEncoding; see [`win_ansi::encode`] for the
+    /// treatment of characters outside it.
+    ///
     /// # Arguments
     /// * `letter_spacing` - Optional character spacing in points (Tc operator)
     /// * `word_spacing` - Optional word spacing in points (Tw operator)
@@ -142,7 +146,7 @@ impl PdfPage {
             spacing_ops,
             x.to_pt(),
             y.to_pt(),
-            text
+            win_ansi::encode_literal(text)
         );
         self.content.extend_from_slice(ops.as_bytes());
     }
@@ -287,9 +291,16 @@ impl PdfPage {
         border_radius: Option<[Length; 4]>,
     ) {
         use crate::pdf::graphics::PdfGraphics;
+        if color.is_transparent() {
+            return;
+        }
+        // Text is shown in the current fill colour, so the background's colour
+        // must not outlive its rectangle.
         let mut graphics = PdfGraphics::new();
+        let _ = graphics.save_state();
         let _ = graphics.set_fill_color(color);
         let _ = graphics.fill_rectangle_with_radius(x, y, width, height, border_radius);
+        let _ = graphics.restore_state();
         self.content
             .extend_from_slice(graphics.content().as_bytes());
     }
@@ -314,10 +325,15 @@ impl PdfPage {
         gs_index: usize,
     ) {
         use crate::pdf::graphics::PdfGraphics;
+        if color.is_transparent() {
+            return;
+        }
         let mut graphics = PdfGraphics::new();
+        let _ = graphics.save_state();
         let _ = graphics.set_opacity(&format!("GS{}", gs_index));
         let _ = graphics.set_fill_color(color);
         let _ = graphics.fill_rectangle_with_radius(x, y, width, height, border_radius);
+        let _ = graphics.restore_state();
         self.content
             .extend_from_slice(graphics.content().as_bytes());
     }
@@ -445,6 +461,18 @@ impl PdfPage {
         );
         self.content
             .extend_from_slice(graphics.content().as_bytes());
+    }
+
+    /// Save the graphics state and apply the opacity of ExtGState `gs_index` to
+    /// everything painted until [`Self::end_opacity`].
+    pub fn begin_opacity(&mut self, gs_index: usize) {
+        self.content
+            .extend_from_slice(format!("q\n/GS{} gs\n", gs_index).as_bytes());
+    }
+
+    /// Restore the graphics state saved by [`Self::begin_opacity`].
+    pub fn end_opacity(&mut self) {
+        self.content.extend_from_slice(b"Q\n");
     }
 
     /// Add an image to the page

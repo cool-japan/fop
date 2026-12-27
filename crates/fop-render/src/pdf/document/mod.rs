@@ -317,6 +317,7 @@ impl PdfDocument {
         bytes.extend_from_slice(b"/Type /Font\n");
         bytes.extend_from_slice(b"/Subtype /Type1\n");
         bytes.extend_from_slice(b"/BaseFont /Helvetica\n");
+        bytes.extend_from_slice(b"/Encoding /WinAnsiEncoding\n");
         bytes.extend_from_slice(b">>\n");
         bytes.extend_from_slice(b"endobj\n");
 

@@ -28,10 +28,9 @@ impl LayoutEngine {
     /// * **Justify** — non-final lines fill the whole measure (`width = avail`);
     ///   the final line is set ragged (flush start at natural width).
     ///
-    /// Returns the vertical offset after the last line. Empty or
-    /// whitespace-only `text` emits nothing and returns `start_y` unchanged, so
-    /// the caller can preserve the historic single-line block height for empty
-    /// blocks.
+    /// Returns the vertical offset after the last line, or `None` when `text` is
+    /// empty or whitespace-only and emits nothing. (The offset alone cannot tell
+    /// the two apart: lines of zero height do not advance it.)
     #[allow(clippy::too_many_arguments)]
     pub(super) fn emit_text_lines(
         &self,
@@ -44,7 +43,7 @@ impl LayoutEngine {
         first_line_indent: Length,
         start_y: Length,
         line_height: Length,
-    ) -> Result<Length> {
+    ) -> Result<Option<Length>> {
         let justify = matches!(text_align, TextAlign::Justify);
         let breaker = KnuthPlassBreaker::new(content_width)
             .with_justify(justify)
@@ -77,7 +76,7 @@ impl LayoutEngine {
             };
 
             let rect = Rect::new(x, y, width, line_height);
-            let area = Area::text(rect, line.text.clone()).with_traits(traits.clone());
+            let area = Area::text(rect, line.text.clone()).with_traits(traits.for_text());
             let id = area_tree.add_area(area);
             area_tree
                 .append_child(block_area_id, id)
@@ -86,7 +85,7 @@ impl LayoutEngine {
             y += line_height;
         }
 
-        Ok(y)
+        Ok((line_count > 0).then_some(y))
     }
 }
 

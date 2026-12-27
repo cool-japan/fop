@@ -867,21 +867,9 @@ impl<'a> RawParser<'a> {
             match self.data[self.pos] {
                 b'\\' => {
                     self.pos += 1;
-                    if self.pos < self.data.len() {
-                        let escaped = match self.data[self.pos] {
-                            b'n' => b'\n',
-                            b'r' => b'\r',
-                            b't' => b'\t',
-                            b'b' => 0x08,
-                            b'f' => 0x0C,
-                            b'(' => b'(',
-                            b')' => b')',
-                            b'\\' => b'\\',
-                            c => c,
-                        };
-                        result.push(escaped);
-                        self.pos += 1;
-                    }
+                    let (byte, len) = decode_string_escape(&self.data[self.pos..]);
+                    result.extend(byte);
+                    self.pos += len;
                 }
                 b'(' => {
                     depth += 1;
@@ -1088,9 +1076,51 @@ fn read_be_int(bytes: &[u8]) -> usize {
 // Tests
 // ---------------------------------------------------------------------------
 
+/// Decode the escape sequence of a literal string that follows a backslash
+/// (ISO 32000-1 §7.3.4.2). Returns the byte it stands for, if any, and the
+/// number of input bytes consumed.
+pub(crate) fn decode_string_escape(data: &[u8]) -> (Option<u8>, usize) {
+    let Some(&first) = data.first() else {
+        return (None, 0);
+    };
+    match first {
+        b'n' => (Some(b'\n'), 1),
+        b'r' => (Some(b'\r'), 1),
+        b't' => (Some(b'\t'), 1),
+        b'b' => (Some(0x08), 1),
+        b'f' => (Some(0x0C), 1),
+        b'0'..=b'7' => {
+            let digits = data
+                .iter()
+                .take(3)
+                .take_while(|b| matches!(b, b'0'..=b'7'))
+                .count();
+            // High-order overflow is ignored, as the specification demands.
+            let value = data[..digits]
+                .iter()
+                .fold(0u8, |v, b| v.wrapping_mul(8).wrapping_add(b - b'0'));
+            (Some(value), digits)
+        }
+        // A backslash at the end of a line continues the string.
+        b'\r' if data.get(1) == Some(&b'\n') => (None, 2),
+        b'\r' | b'\n' => (None, 1),
+        other => (Some(other), 1),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_decode_string_escape() {
+        assert_eq!(decode_string_escape(b"334b"), (Some(0xDC), 3));
+        assert_eq!(decode_string_escape(b"53x"), (Some(0x2B), 2));
+        assert_eq!(decode_string_escape(b"0053"), (Some(0x05), 3));
+        assert_eq!(decode_string_escape(b"(a"), (Some(b'('), 1));
+        assert_eq!(decode_string_escape(b"\r\na"), (None, 2));
+        assert_eq!(decode_string_escape(b""), (None, 0));
+    }
 
     // -----------------------------------------------------------------------
     // Helpers

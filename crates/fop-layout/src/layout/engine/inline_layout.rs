@@ -1,12 +1,10 @@
-//! Inline, leader, list-item, and external-graphic layout methods.
+//! Inline, leader, and external-graphic layout methods.
 //!
-//! Handles `fo:inline`, `fo:leader`, `fo:list-item`, `fo:external-graphic`
+//! Handles `fo:inline`, `fo:leader`, `fo:external-graphic`
 //! and related image loading logic.
 
 use crate::area::{Area, AreaTree, AreaType, TraitSet};
-use crate::layout::{
-    extract_space_after, extract_space_before, extract_traits, ListLayout, PageNumberResolver,
-};
+use crate::layout::extract_traits;
 use fop_core::{FoArena, FoNodeData, NodeId, PropertyId};
 use fop_types::{Length, Rect, Result};
 
@@ -35,7 +33,9 @@ impl LayoutEngine {
 
         match &node.data {
             FoNodeData::Text(text) => {
-                // Create text area with traits from parent (link or inline)
+                // Create text area with traits from parent (link or inline).
+                // These have no area of their own, so the text area paints their
+                // background and border.
                 // Apply text-indent to first line; stack at the caller's y_offset.
                 let x_offset = first_line_indent;
                 let line_width = available_width - first_line_indent;
@@ -141,7 +141,7 @@ impl LayoutEngine {
         let leader_rect = Rect::new(Length::ZERO, y_offset, leader_width, line_height);
 
         // Create traits for leader, inheriting from parent
-        let mut leader_traits = parent_traits.clone();
+        let mut leader_traits = parent_traits.for_text();
 
         // Check for rule-specific properties
         if leader_pattern == "rule" {
@@ -176,124 +176,6 @@ impl LayoutEngine {
             .map_err(fop_types::FopError::Generic)?;
 
         Ok(())
-    }
-
-    /// Layout a list item
-    ///
-    /// Handles `fo:list-item-label` and `fo:list-item-body` children, resolving
-    /// `label-end()` and `body-start()` functions using the list layout context.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn layout_list_item(
-        &self,
-        fo_tree: &FoArena,
-        item_id: NodeId,
-        area_tree: &mut AreaTree,
-        list_id: crate::area::AreaId,
-        y_offset: Length,
-        _index: usize,
-        list_layout: &ListLayout,
-        resolver: &mut PageNumberResolver,
-    ) -> Result<Length> {
-        // Extract space-before and space-after from the list-item properties
-        let (item_space_before, item_space_after) = if let Some(item_node) = fo_tree.get(item_id) {
-            let props = item_node.data.properties();
-            let sb = props
-                .map(|p| extract_space_before(p))
-                .unwrap_or(Length::ZERO);
-            let sa = props
-                .map(|p| extract_space_after(p))
-                .unwrap_or(Length::ZERO);
-            (sb, sa)
-        } else {
-            (Length::ZERO, Length::ZERO)
-        };
-
-        let item_start_y = y_offset + item_space_before;
-
-        let label_x = Length::ZERO;
-        let label_width = list_layout.label_end();
-        let body_x = list_layout.body_start();
-        let body_width = list_layout.body_width();
-
-        // --- Label area ---
-        // Placeholder rect; height will be updated after content layout
-        let label_rect = Rect::new(label_x, item_start_y, label_width, Length::from_pt(12.0));
-        let label_area = Area::new(AreaType::Block, label_rect);
-        let label_id = area_tree.add_area(label_area);
-        area_tree
-            .append_child(list_id, label_id)
-            .map_err(fop_types::FopError::Generic)?;
-
-        // --- Body area ---
-        let body_rect = Rect::new(body_x, item_start_y, body_width, Length::from_pt(12.0));
-        let body_area = Area::new(AreaType::Block, body_rect);
-        let body_id = area_tree.add_area(body_area);
-        area_tree
-            .append_child(list_id, body_id)
-            .map_err(fop_types::FopError::Generic)?;
-
-        // --- Process children ---
-        let item_children = fo_tree.children(item_id);
-        let mut label_height = Length::from_pt(12.0);
-        let mut body_height = Length::from_pt(12.0);
-
-        for child_id in &item_children {
-            if let Some(child) = fo_tree.get(*child_id) {
-                match &child.data {
-                    FoNodeData::ListItemLabel { .. } => {
-                        // Layout label content
-                        let label_children = fo_tree.children(*child_id);
-                        let mut label_y = Length::ZERO;
-                        for content_id in label_children {
-                            if let Some(area_id) = self.layout_block(
-                                fo_tree,
-                                content_id,
-                                area_tree,
-                                label_id,
-                                label_y,
-                                label_width,
-                                resolver,
-                            )? {
-                                if let Some(child_area) = area_tree.get(area_id) {
-                                    label_y = child_area.area.geometry.y + child_area.area.height();
-                                }
-                            }
-                        }
-                        label_height = label_y.max(Length::from_pt(12.0));
-                    }
-                    FoNodeData::ListItemBody { .. } => {
-                        // Layout body content
-                        let body_children = fo_tree.children(*child_id);
-                        let mut body_y = Length::ZERO;
-                        for content_id in body_children {
-                            if let Some(area_id) = self.layout_block(
-                                fo_tree, content_id, area_tree, body_id, body_y, body_width,
-                                resolver,
-                            )? {
-                                if let Some(child_area) = area_tree.get(area_id) {
-                                    body_y = child_area.area.geometry.y + child_area.area.height();
-                                }
-                            }
-                        }
-                        body_height = body_y.max(Length::from_pt(12.0));
-                    }
-                    _ => {}
-                }
-            }
-        }
-
-        // The item height is the maximum of label and body heights
-        let item_height = label_height.max(body_height);
-
-        // Update label and body area heights
-        if let Some(label_node) = area_tree.get_mut(label_id) {
-            label_node.area.geometry.height = item_height;
-        }
-        if let Some(body_node) = area_tree.get_mut(body_id) {
-            body_node.area.geometry.height = item_height;
-        }
-
-        Ok(item_start_y + item_height + item_space_after)
     }
 
     /// Layout an external-graphic element.

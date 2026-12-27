@@ -5,12 +5,24 @@
 
 use crate::area::{Area, AreaTree, AreaType, TraitSet};
 use crate::layout::{
-    BorderCollapse, ColumnWidth, PageNumberResolver, TableLayout, TableLayoutMode,
+    extract_traits, BorderCollapse, ColumnWidth, PageNumberResolver, TableLayout, TableLayoutMode,
 };
 use fop_core::{FoArena, FoNodeData, NodeId, PropertyId, PropertyList};
 use fop_types::{Color, Length, Point, Rect, Result, Size};
 
 use super::LayoutEngine;
+
+/// Background and borders of a table or cell.
+fn box_traits(properties: &PropertyList) -> TraitSet {
+    let traits = extract_traits(properties);
+    TraitSet {
+        background_color: traits.background_color,
+        border_width: traits.border_width,
+        border_color: traits.border_color,
+        border_style: traits.border_style,
+        ..TraitSet::default()
+    }
+}
 
 impl LayoutEngine {
     /// Lay out an `fo:table` node: resolve the table-layout/border model, compute
@@ -139,11 +151,7 @@ impl LayoutEngine {
         // computed by layout_table and written back below).
         let table_rect = Rect::new(Length::ZERO, y_offset, available_width, Length::ZERO);
 
-        let mut traits = TraitSet::default();
-        if let Ok(color) = properties.get(PropertyId::BackgroundColor) {
-            traits.background_color = color.as_color();
-        }
-
+        let traits = box_traits(properties);
         let area = Area::new(AreaType::Block, table_rect).with_traits(traits);
         let table_id = area_tree.add_area(area);
 
@@ -442,13 +450,11 @@ impl LayoutEngine {
                                 // Create cell area
                                 let cell_rect =
                                     Rect::new(cell_x, Length::ZERO, cell_width, cell_height);
-                                let mut traits = TraitSet::default();
-
-                                if let Some(props) = cell_node.data.properties() {
-                                    if let Ok(color) = props.get(PropertyId::BackgroundColor) {
-                                        traits.background_color = color.as_color();
-                                    }
-                                }
+                                let traits = cell_node
+                                    .data
+                                    .properties()
+                                    .map(box_traits)
+                                    .unwrap_or_default();
 
                                 let cell_area =
                                     Area::new(AreaType::Block, cell_rect).with_traits(traits);
@@ -613,7 +619,7 @@ impl LayoutEngine {
                 block_area_id,
                 available_width,
                 line_height,
-                parent_traits,
+                &parent_traits.for_text(),
                 first_line_indent,
                 y_offset,
             )?;

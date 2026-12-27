@@ -2,7 +2,7 @@
 //!
 //! Splits content across multiple pages when it exceeds available space.
 
-use crate::area::{Area, AreaId, AreaTree, AreaType};
+use crate::area::{Area, AreaId, AreaTree, AreaType, ChildFlow};
 use fop_types::{Length, Point, Rect, Result, Size};
 
 /// Page breaker - splits content into pages
@@ -493,6 +493,10 @@ impl PageBreaker {
     /// admits no legal split point — in which case the caller moves the whole
     /// block to the next page.
     ///
+    /// Areas with block-level children (lists, nested blocks) are broken by
+    /// [`Self::split_nested`], which may also shorten the area when only its
+    /// trailing space overflows; re-read its height after `Ok(None)`.
+    ///
     /// `available_height` is the space the block may occupy on the current page
     /// (its top edge to the region-body bottom).  `empty_page` should be `true`
     /// when the block is the first content of an otherwise empty region-body
@@ -545,6 +549,10 @@ impl PageBreaker {
         // If the whole block already fits, there is nothing to split.
         if area_height <= available_height {
             return Ok(None);
+        }
+
+        if block_area.child_flow != ChildFlow::Lines {
+            return self.split_nested(area_tree, area_id, available_height, empty_page);
         }
 
         // Gather the direct line-box children (the splittable units) in order,

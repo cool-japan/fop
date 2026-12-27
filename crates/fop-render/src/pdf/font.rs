@@ -1216,7 +1216,7 @@ mod subset_roundtrip_tests {
             pdf_str.contains("D800DF00"),
             "ToUnicode CMap must contain the UTF-16BE surrogate pair D800DF00 for U+10300; \
              PDF content (first 4000 chars): {}",
-            &pdf_str.chars().take(4000).collect::<String>(),
+            pdf_str.chars().take(4000).collect::<String>(),
         );
 
         // (b) The CID written in the content stream is the original GID, not the
@@ -1227,7 +1227,7 @@ mod subset_roundtrip_tests {
             pdf_str.contains("<14FD>"),
             "content stream must contain the 2-byte orig GID <14FD> for U+10300; \
              got PDF (snippet): {}",
-            &pdf_str.chars().take(4000).collect::<String>(),
+            pdf_str.chars().take(4000).collect::<String>(),
         );
 
         // (c) The code point 0x10300 must NOT appear as a literal 6-hex-digit CID

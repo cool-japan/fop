@@ -229,6 +229,7 @@ mod tests {
             break_after: None,
             widows: 2,
             orphans: 2,
+            child_flow: Default::default(),
         };
 
         tree.add_area(page_area);
@@ -396,6 +397,7 @@ mod tests_extended {
                 break_after: None,
                 widows: 2,
                 orphans: 2,
+                child_flow: Default::default(),
             };
             tree.add_area(area);
         }
@@ -422,6 +424,7 @@ mod tests_extended {
             break_after: None,
             widows: 2,
             orphans: 2,
+            child_flow: Default::default(),
         };
         tree.add_area(area);
         tree

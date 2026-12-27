@@ -43,6 +43,10 @@ pub(super) fn expand_border_shorthand(
         PropertyValue::Color(_) => {
             properties.set(color_id, value.clone());
         }
+        PropertyValue::String(_) => {
+            // A lone keyword is a style, as in `border="solid"`
+            properties.set(style_id, value.clone());
+        }
         _ => {
             // Default: set width, style, and color to the same value
             properties.set(width_id, value.clone());

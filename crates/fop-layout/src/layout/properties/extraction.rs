@@ -172,87 +172,52 @@ pub fn extract_traits(properties: &PropertyList) -> TraitSet {
 
     traits.padding = Some([padding_top, padding_right, padding_bottom, padding_left]);
 
-    // Border width
-    let border_top = properties
-        .get(PropertyId::BorderTopWidth)
-        .ok()
-        .and_then(|v| v.as_length())
-        .unwrap_or(Length::ZERO);
-    let border_right = properties
-        .get(PropertyId::BorderRightWidth)
-        .ok()
-        .and_then(|v| v.as_length())
-        .unwrap_or(Length::ZERO);
-    let border_bottom = properties
-        .get(PropertyId::BorderBottomWidth)
-        .ok()
-        .and_then(|v| v.as_length())
-        .unwrap_or(Length::ZERO);
-    let border_left = properties
-        .get(PropertyId::BorderLeftWidth)
-        .ok()
-        .and_then(|v| v.as_length())
-        .unwrap_or(Length::ZERO);
+    // Borders. A side is named either physically or relative to the writing
+    // mode, which is taken to be lr-tb; the physical name wins.
+    let border = |physical: PropertyId, relative: PropertyId| {
+        let id = if !properties.is_explicit(physical) && properties.is_explicit(relative) {
+            relative
+        } else {
+            physical
+        };
+        properties.get(id).ok()
+    };
 
-    traits.border_width = Some([border_top, border_right, border_bottom, border_left]);
-
-    // Border colors
-    let border_top_color = properties
-        .get(PropertyId::BorderTopColor)
-        .ok()
-        .and_then(|v| v.as_color())
-        .unwrap_or(fop_types::Color::BLACK);
-    let border_right_color = properties
-        .get(PropertyId::BorderRightColor)
-        .ok()
-        .and_then(|v| v.as_color())
-        .unwrap_or(fop_types::Color::BLACK);
-    let border_bottom_color = properties
-        .get(PropertyId::BorderBottomColor)
-        .ok()
-        .and_then(|v| v.as_color())
-        .unwrap_or(fop_types::Color::BLACK);
-    let border_left_color = properties
-        .get(PropertyId::BorderLeftColor)
-        .ok()
-        .and_then(|v| v.as_color())
-        .unwrap_or(fop_types::Color::BLACK);
-
-    traits.border_color = Some([
-        border_top_color,
-        border_right_color,
-        border_bottom_color,
-        border_left_color,
-    ]);
-
-    // Border styles
-    let border_top_style = properties
-        .get(PropertyId::BorderTopStyle)
-        .ok()
-        .and_then(|v| parse_border_style(v.as_string()))
-        .unwrap_or(BorderStyle::Solid);
-    let border_right_style = properties
-        .get(PropertyId::BorderRightStyle)
-        .ok()
-        .and_then(|v| parse_border_style(v.as_string()))
-        .unwrap_or(BorderStyle::Solid);
-    let border_bottom_style = properties
-        .get(PropertyId::BorderBottomStyle)
-        .ok()
-        .and_then(|v| parse_border_style(v.as_string()))
-        .unwrap_or(BorderStyle::Solid);
-    let border_left_style = properties
-        .get(PropertyId::BorderLeftStyle)
-        .ok()
-        .and_then(|v| parse_border_style(v.as_string()))
-        .unwrap_or(BorderStyle::Solid);
-
-    traits.border_style = Some([
-        border_top_style,
-        border_right_style,
-        border_bottom_style,
-        border_left_style,
-    ]);
+    traits.border_width = Some(
+        [
+            border(PropertyId::BorderTopWidth, PropertyId::BorderBeforeWidth),
+            border(PropertyId::BorderRightWidth, PropertyId::BorderEndWidth),
+            border(PropertyId::BorderBottomWidth, PropertyId::BorderAfterWidth),
+            border(PropertyId::BorderLeftWidth, PropertyId::BorderStartWidth),
+        ]
+        .map(|v| v.and_then(|v| v.as_length()).unwrap_or(Length::ZERO)),
+    );
+    traits.border_color = Some(
+        [
+            border(PropertyId::BorderTopColor, PropertyId::BorderBeforeColor),
+            border(PropertyId::BorderRightColor, PropertyId::BorderEndColor),
+            border(PropertyId::BorderBottomColor, PropertyId::BorderAfterColor),
+            border(PropertyId::BorderLeftColor, PropertyId::BorderStartColor),
+        ]
+        .map(|v| {
+            v.and_then(|v| v.as_color())
+                .unwrap_or(fop_types::Color::BLACK)
+        }),
+    );
+    // A side without a style has no border, even though the initial border
+    // width is `medium`.
+    traits.border_style = Some(
+        [
+            border(PropertyId::BorderTopStyle, PropertyId::BorderBeforeStyle),
+            border(PropertyId::BorderRightStyle, PropertyId::BorderEndStyle),
+            border(PropertyId::BorderBottomStyle, PropertyId::BorderAfterStyle),
+            border(PropertyId::BorderLeftStyle, PropertyId::BorderStartStyle),
+        ]
+        .map(|v| {
+            v.and_then(|v| parse_border_style(v.as_string()))
+                .unwrap_or(BorderStyle::None)
+        }),
+    );
 
     // Text alignment
     if let Ok(value) = properties.get(PropertyId::TextAlign) {

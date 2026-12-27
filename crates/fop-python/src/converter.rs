@@ -444,7 +444,7 @@ mod tests {
         assert!(
             text.contains("TextContentInOutput12345"),
             "Text output should contain the FO block content, got: {:?}",
-            &text.chars().take(200).collect::<String>()
+            text.chars().take(200).collect::<String>()
         );
     }
 
@@ -565,7 +565,7 @@ mod tests {
         assert!(
             svg.contains("SVGContentCheck9876"),
             "SVG should contain block text content, got snippet: {:?}",
-            &svg.chars().take(300).collect::<String>()
+            svg.chars().take(300).collect::<String>()
         );
     }
 

@@ -37,6 +37,11 @@ sha2 = { workspace = true }
 md-5 = { workspace = true }
 getrandom = { workspace = true }
 
+# PDF encryption draws keys and file IDs from getrandom, which has no default
+# entropy source on this target; use the host's Web Crypto API.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+getrandom = { workspace = true, features = ["wasm_js"] }
+
 [dev-dependencies]
 env_logger = { workspace = true }
 # Used by the end-to-end font-subset round-trip test: it loads a generated PDF

@@ -2,6 +2,7 @@
 //!
 //! Generates PostScript Level 2 documents from area trees.
 
+use crate::visible_background;
 use fop_layout::{AreaId, AreaTree, AreaType};
 use fop_types::{Color, Length, Result};
 use std::collections::HashMap;
@@ -384,7 +385,10 @@ impl PsPage {
         let [top_s, right_s, bottom_s, left_s] = border_styles;
 
         // Top border
-        if top_w.to_pt() > 0.0 && !matches!(top_s, BorderStyle::None | BorderStyle::Hidden) {
+        if top_w.to_pt() > 0.0
+            && !top_c.is_transparent()
+            && !matches!(top_s, BorderStyle::None | BorderStyle::Hidden)
+        {
             self.set_color(top_c);
             self.commands.push(format!(
                 "{:.3} {:.3} {:.3} {:.3} frect",
@@ -396,7 +400,10 @@ impl PsPage {
         }
 
         // Right border
-        if right_w.to_pt() > 0.0 && !matches!(right_s, BorderStyle::None | BorderStyle::Hidden) {
+        if right_w.to_pt() > 0.0
+            && !right_c.is_transparent()
+            && !matches!(right_s, BorderStyle::None | BorderStyle::Hidden)
+        {
             self.set_color(right_c);
             self.commands.push(format!(
                 "{:.3} {:.3} {:.3} {:.3} frect",
@@ -408,7 +415,10 @@ impl PsPage {
         }
 
         // Bottom border
-        if bottom_w.to_pt() > 0.0 && !matches!(bottom_s, BorderStyle::None | BorderStyle::Hidden) {
+        if bottom_w.to_pt() > 0.0
+            && !bottom_c.is_transparent()
+            && !matches!(bottom_s, BorderStyle::None | BorderStyle::Hidden)
+        {
             self.set_color(bottom_c);
             self.commands.push(format!(
                 "{:.3} {:.3} {:.3} {:.3} frect",
@@ -420,7 +430,10 @@ impl PsPage {
         }
 
         // Left border
-        if left_w.to_pt() > 0.0 && !matches!(left_s, BorderStyle::None | BorderStyle::Hidden) {
+        if left_w.to_pt() > 0.0
+            && !left_c.is_transparent()
+            && !matches!(left_s, BorderStyle::None | BorderStyle::Hidden)
+        {
             self.set_color(left_c);
             self.commands.push(format!(
                 "{:.3} {:.3} {:.3} {:.3} frect",
@@ -845,7 +858,7 @@ fn render_children(
             }
 
             // Render background color if present
-            if let Some(bg_color) = child_node.area.traits.background_color {
+            if let Some(bg_color) = visible_background(&child_node.area.traits) {
                 ps_page.add_background(
                     abs_x,
                     abs_y,

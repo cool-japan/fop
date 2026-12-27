@@ -199,6 +199,31 @@ impl AreaTree {
         self.append_child(new_parent, child)
     }
 
+    /// Move `first` and all siblings after it from `parent` to the end of
+    /// `new_parent`'s children, keeping their order.
+    pub(crate) fn move_children_from(
+        &mut self,
+        parent: AreaId,
+        first: AreaId,
+        new_parent: AreaId,
+    ) -> Result<(), String> {
+        let children = self.children(parent);
+        let at = children
+            .iter()
+            .position(|&id| id == first)
+            .ok_or_else(|| format!("Area {} is not a child of {}", first.0, parent.0))?;
+        match at.checked_sub(1) {
+            Some(previous) => self.nodes[children[previous].0].next_sibling = None,
+            None => self.nodes[parent.0].first_child = None,
+        }
+        // `append_child` links `first` only; the rest of the chain follows it.
+        self.append_child(new_parent, first)?;
+        for &id in &children[at..] {
+            self.nodes[id.0].parent = Some(new_parent);
+        }
+        Ok(())
+    }
+
     /// Stably reorder a parent's direct children by an ascending priority key.
     ///
     /// Children sharing a priority keep their current relative order (the sort
@@ -280,17 +305,11 @@ impl AreaTree {
     pub fn find_page_ancestor(&self, area_id: AreaId) -> Option<AreaId> {
         let mut current = area_id;
         loop {
-            if let Some(node) = self.get(current) {
-                if node.area.area_type == crate::area::AreaType::Page {
-                    return Some(current);
-                }
-                match node.parent {
-                    Some(parent_id) => current = parent_id,
-                    None => return None,
-                }
-            } else {
-                return None;
+            let node = self.get(current)?;
+            if node.area.area_type == crate::area::AreaType::Page {
+                return Some(current);
             }
+            current = node.parent?;
         }
     }
 

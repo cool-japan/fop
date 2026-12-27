@@ -46,7 +46,7 @@ use fop_types::{Length, Point, Rect, Result, Size};
 
 use super::markers::{collect_sequence_markers, DocumentMarkerState, PageMarkerView};
 use super::types::{FloatManager, MultiColumnLayout, PageContext, PageRegionGeometry};
-use super::LayoutEngine;
+use super::{has_nested_blocks, LayoutEngine};
 
 use std::cell::RefCell;
 
@@ -862,53 +862,80 @@ impl LayoutEngine {
                 forces_boundary = true;
             }
 
-            // Apply space-before, then decide the column fit.  This mirrors the
-            // single-page column placement exactly, extended so that a full last
-            // column starts a new page rather than overflowing.
-            multi_col.allocate(metrics.space_before);
-            let total_height = metrics.space_before + metrics.line_height + metrics.space_after;
-            if multi_col.is_column_filled(total_height) {
-                current_region_id = self.advance_multicolumn(
+            if has_nested_blocks(fo_tree, child_id) {
+                if page_ids.len() > pages_before {
+                    page_entries.clear();
+                    forces_boundary = false;
+                }
+                current_region_id = self.place_nested_in_columns(
                     fo_tree,
+                    child_id,
                     area_tree,
                     seq,
                     page_ids,
                     resolver,
                     &mut multi_col,
                     current_region_id,
+                    &mut page_entries,
+                    placements,
+                    forces_boundary,
                 )?;
-            }
-
-            // A new page was started while placing this block: the previous page
-            // was filled to capacity, so it stays sequential — discard its
-            // accumulated entries (the freshly started page begins empty).
-            if page_ids.len() > pages_before {
-                page_entries.clear();
-                forces_boundary = false;
-            }
-
-            // Place the block in the current column of the current page, capturing
-            // the exact vertical extent it consumes (for the balance partition).
-            let column_y_before = multi_col.column_y - metrics.space_before;
-            if let Some(area_id) = self.emit_multicolumn_block(
-                fo_tree,
-                child_id,
-                area_tree,
-                current_region_id,
-                &mut multi_col,
-                resolver,
-            )? {
-                placements.push((area_id, child_id));
-                // Apply space-after, then record what the block consumed.
-                multi_col.allocate(metrics.space_after);
-                let occupied = (multi_col.column_y - column_y_before).max(Length::ZERO);
-                page_entries.push(BalanceEntry {
-                    area_id,
-                    occupied,
-                    forces_column_boundary: forces_boundary,
-                });
+                // `layout_list_block` includes space-after in the list's height.
+                if !matches!(
+                    fo_tree.get(child_id).map(|n| &n.data),
+                    Some(FoNodeData::ListBlock { .. })
+                ) {
+                    multi_col.allocate(metrics.space_after);
+                }
             } else {
-                multi_col.allocate(metrics.space_after);
+                // Apply space-before, then decide the column fit.  This mirrors the
+                // single-page column placement exactly, extended so that a full last
+                // column starts a new page rather than overflowing.
+                multi_col.allocate(metrics.space_before);
+                let total_height = metrics.space_before + metrics.line_height + metrics.space_after;
+                if multi_col.is_column_filled(total_height) {
+                    current_region_id = self.advance_multicolumn(
+                        fo_tree,
+                        area_tree,
+                        seq,
+                        page_ids,
+                        resolver,
+                        &mut multi_col,
+                        current_region_id,
+                    )?;
+                }
+
+                // A new page was started while placing this block: the previous page
+                // was filled to capacity, so it stays sequential — discard its
+                // accumulated entries (the freshly started page begins empty).
+                if page_ids.len() > pages_before {
+                    page_entries.clear();
+                    forces_boundary = false;
+                }
+
+                // Place the block in the current column of the current page, capturing
+                // the exact vertical extent it consumes (for the balance partition).
+                let column_y_before = multi_col.column_y - metrics.space_before;
+                if let Some(area_id) = self.emit_multicolumn_block(
+                    fo_tree,
+                    child_id,
+                    area_tree,
+                    current_region_id,
+                    &mut multi_col,
+                    resolver,
+                )? {
+                    placements.push((area_id, child_id));
+                    // Apply space-after, then record what the block consumed.
+                    multi_col.allocate(metrics.space_after);
+                    let occupied = (multi_col.column_y - column_y_before).max(Length::ZERO);
+                    page_entries.push(BalanceEntry {
+                        area_id,
+                        occupied,
+                        forces_column_boundary: forces_boundary,
+                    });
+                } else {
+                    multi_col.allocate(metrics.space_after);
+                }
             }
 
             // Forced break-after: a page break starts a fresh page for the next
@@ -946,6 +973,98 @@ impl LayoutEngine {
         self.balance_multicolumn_page(area_tree, &page_entries, column_count, &multi_col)?;
 
         Ok(())
+    }
+
+    /// Place a list, table or block with nested blocks at the column cursor,
+    /// continuing in the following columns and pages when it does not fit.
+    /// Returns the region-body the flow continues in.
+    ///
+    /// A page left behind while placing is full, so its `page_entries` are
+    /// discarded; the pieces on the current page are appended to them.
+    #[allow(clippy::too_many_arguments)]
+    fn place_nested_in_columns(
+        &self,
+        fo_tree: &FoArena,
+        node_id: NodeId,
+        area_tree: &mut AreaTree,
+        seq: &SequenceLayout,
+        page_ids: &mut Vec<AreaId>,
+        resolver: &mut PageNumberResolver,
+        multi_col: &mut MultiColumnLayout,
+        mut region_id: AreaId,
+        page_entries: &mut Vec<BalanceEntry>,
+        placements: &mut Vec<(AreaId, NodeId)>,
+        mut forces_column_boundary: bool,
+    ) -> Result<AreaId> {
+        let breaker = self.page_breaker_for(&seq.geom);
+        let column_height = seq.geom.body_rect.height;
+        let Some(mut piece) = self.layout_block(
+            fo_tree,
+            node_id,
+            area_tree,
+            region_id,
+            multi_col.column_y,
+            multi_col.column_width(),
+            resolver,
+        )?
+        else {
+            return Ok(region_id);
+        };
+        placements.push((piece, node_id));
+        let indent = area_tree
+            .get(piece)
+            .map_or(Length::ZERO, |n| n.area.geometry.x);
+
+        loop {
+            let column_top = multi_col.column_y;
+            let at_top = column_top == Length::ZERO;
+            let geometry = |tree: &AreaTree| {
+                tree.get(piece).map_or((Length::ZERO, Length::ZERO), |n| {
+                    (n.area.geometry.y, n.area.height())
+                })
+            };
+
+            let (y, height) = geometry(area_tree);
+            let mut rest = None;
+            if y + height > column_height {
+                let available = (column_height - y).max(Length::ZERO);
+                rest = breaker.split_area(area_tree, piece, available, at_top)?;
+            }
+            let (y, height) = geometry(area_tree);
+            let moves_whole = rest.is_none() && y + height > column_height && !at_top;
+
+            if !moves_whole {
+                if let Some(node) = area_tree.get_mut(piece) {
+                    node.area.geometry.x = multi_col.current_column_x() + indent;
+                }
+                multi_col.column_y = y + height;
+                page_entries.push(BalanceEntry {
+                    area_id: piece,
+                    occupied: multi_col.column_y - column_top,
+                    forces_column_boundary,
+                });
+                match rest {
+                    Some(continuation) => piece = continuation,
+                    None => return Ok(region_id),
+                }
+            }
+
+            // Carry on with the piece at the top of the next column.
+            let pages_before = page_ids.len();
+            region_id = self.advance_multicolumn(
+                fo_tree, area_tree, seq, page_ids, resolver, multi_col, region_id,
+            )?;
+            if page_ids.len() > pages_before {
+                page_entries.clear();
+            }
+            forces_column_boundary = false;
+            area_tree
+                .reparent(piece, region_id)
+                .map_err(fop_types::FopError::Generic)?;
+            if let Some(node) = area_tree.get_mut(piece) {
+                node.area.geometry.y = Length::ZERO;
+            }
+        }
     }
 
     /// Re-balance the columns of the final multi-column page so they end at
@@ -1081,9 +1200,10 @@ impl LayoutEngine {
     ) -> Option<MultiColumnMetrics> {
         let node = fo_tree.get(node_id)?;
         let properties = match &node.data {
-            FoNodeData::Block { properties } | FoNodeData::BlockContainer { properties } => {
-                properties
-            }
+            FoNodeData::Block { properties }
+            | FoNodeData::BlockContainer { properties }
+            | FoNodeData::ListBlock { properties }
+            | FoNodeData::Table { properties } => properties,
             _ => return None,
         };
         let traits = extract_traits(properties);
@@ -1141,74 +1261,90 @@ impl LayoutEngine {
         body_height: Length,
         empty_page: bool,
         page_blocks: Vec<AreaId>,
-        // returns the new page state
     ) -> Result<(AreaId, Length, Vec<AreaId>)> {
+        let height_of =
+            |tree: &AreaTree, id: AreaId| tree.get(id).map_or(Length::ZERO, |n| n.area.height());
+
         // The head space available to the overflowing block is from its top edge
         // down to the body bottom.
         let available = (body_height - block_y).max(Length::ZERO);
+        let mut continuation = breaker.split_area(area_tree, block_id, available, empty_page)?;
 
-        if let Some(continuation_id) =
-            breaker.split_area(area_tree, block_id, available, empty_page)?
-        {
-            // The head stayed on the current page; start a new page for the
-            // continuation and keep splitting it until the tail fits.
-            let mut region_id = self.start_new_page(fo_tree, area_tree, seq, page_ids, resolver)?;
-            let mut cont_id = continuation_id;
-            loop {
-                // Place the continuation flush at the new page's body top.
-                area_tree
-                    .reparent(cont_id, region_id)
-                    .map_err(fop_types::FopError::Generic)?;
-                if let Some(node) = area_tree.get_mut(cont_id) {
-                    node.area.geometry.y = Length::ZERO;
+        if continuation.is_none() {
+            let bottom = block_y + height_of(area_tree, block_id);
+            if bottom <= body_height {
+                // Only trailing space overflowed, and it has been trimmed.
+                if let Some(region_id) = area_tree.get(block_id).and_then(|n| n.parent) {
+                    return Ok((region_id, bottom, page_blocks));
                 }
-                let cont_h = area_tree
-                    .get(cont_id)
-                    .map(|n| n.area.height())
-                    .unwrap_or(Length::ZERO);
+            }
 
-                if cont_h <= body_height {
-                    // The tail fits on this page; it becomes the page's first
-                    // (and so far only) block.
-                    return Ok((region_id, cont_h, vec![cont_id]));
-                }
+            // The block did not split — migrate its trailing keep-group whole.
+            // `block_id` is already the last entry of `page_blocks` (pushed by
+            // the caller before overflow handling).
+            debug_assert_eq!(page_blocks.last().copied(), Some(block_id));
+            let group_start = keep_group_start(breaker, area_tree, &page_blocks);
+            // If the whole page is one glued group we cannot honour the keep
+            // without overflowing; fall back to moving the last block alone so
+            // layout still makes progress.
+            let effective_start = if group_start == 0 && page_blocks.len() > 1 {
+                page_blocks.len() - 1
+            } else {
+                group_start
+            };
+            let group: Vec<AreaId> = page_blocks[effective_start..].to_vec();
 
-                // The continuation still overflows an empty page: split again.
-                match breaker.split_area(area_tree, cont_id, body_height, true)? {
-                    Some(next_cont) => {
-                        region_id =
-                            self.start_new_page(fo_tree, area_tree, seq, page_ids, resolver)?;
-                        cont_id = next_cont;
-                    }
-                    None => {
-                        // Cannot split further (e.g. fewer than widows+orphans
-                        // tail lines, or keep-together): leave it whole on this
-                        // page even though it overflows — it is the sole block,
-                        // so this is the best achievable placement.
-                        return Ok((region_id, cont_h, vec![cont_id]));
-                    }
-                }
+            let region_id = self.start_new_page(fo_tree, area_tree, seq, page_ids, resolver)?;
+            let new_y = migrate_blocks(area_tree, &group, region_id)?;
+            if new_y <= body_height {
+                return Ok((region_id, new_y, group));
+            }
+
+            // The block does not fit below the group's other members, or is
+            // taller than a page. With company it may yet move on alone.
+            let new_top = new_y - height_of(area_tree, block_id);
+            if group.len() > 1 {
+                return self.place_overflowing_block(
+                    fo_tree,
+                    area_tree,
+                    seq,
+                    page_ids,
+                    resolver,
+                    breaker,
+                    block_id,
+                    new_top,
+                    body_height,
+                    false,
+                    group,
+                );
+            }
+            continuation = breaker.split_area(area_tree, block_id, body_height, true)?;
+            if continuation.is_none() {
+                return Ok((region_id, height_of(area_tree, block_id), group));
             }
         }
 
-        // The block did not split — migrate its trailing keep-group whole, as
-        // the pre-splitting implementation did.  `block_id` is already the last
-        // entry of `page_blocks` (pushed by the caller before overflow handling).
-        debug_assert_eq!(page_blocks.last().copied(), Some(block_id));
-        let group_start = keep_group_start(breaker, area_tree, &page_blocks);
-        // If the whole page is one glued group we cannot honour the keep without
-        // overflowing; fall back to moving the last block alone so layout still
-        // makes progress.
-        let effective_start = if group_start == 0 && page_blocks.len() > 1 {
-            page_blocks.len() - 1
-        } else {
-            group_start
-        };
-        let group: Vec<AreaId> = page_blocks[effective_start..].to_vec();
-
-        let region_id = self.start_new_page(fo_tree, area_tree, seq, page_ids, resolver)?;
-        let new_y = migrate_blocks(area_tree, &group, region_id)?;
-        Ok((region_id, new_y, group))
+        // The head stays on the current page; give each continuation a page of
+        // its own until the tail fits, or cannot be split any further (e.g.
+        // fewer than widows+orphans lines, or keep-together) and overflows.
+        loop {
+            let Some(piece) = continuation else {
+                return Err(fop_types::FopError::Generic(
+                    "Split block has no continuation".to_string(),
+                ));
+            };
+            let region_id = self.start_new_page(fo_tree, area_tree, seq, page_ids, resolver)?;
+            area_tree
+                .reparent(piece, region_id)
+                .map_err(fop_types::FopError::Generic)?;
+            if let Some(node) = area_tree.get_mut(piece) {
+                node.area.geometry.y = Length::ZERO;
+            }
+            continuation = breaker.split_area(area_tree, piece, body_height, true)?;
+            if continuation.is_none() {
+                return Ok((region_id, height_of(area_tree, piece), vec![piece]));
+            }
+        }
     }
 
     fn start_new_page(

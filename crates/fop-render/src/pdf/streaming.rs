@@ -6,6 +6,7 @@
 use super::document::{PdfDocument, PdfPage};
 use super::image::ImageXObject;
 use crate::image::ImageInfo;
+use crate::visible_background;
 use fop_layout::{AreaId, AreaTree, AreaType};
 use fop_types::{Length, Result};
 use std::collections::HashMap;
@@ -187,7 +188,7 @@ fn render_children(
             let abs_y = offset_y + child_node.area.geometry.y;
 
             // Render background color
-            if let Some(bg_color) = child_node.area.traits.background_color {
+            if let Some(bg_color) = visible_background(&child_node.area.traits) {
                 let pdf_y = page_height - abs_y - child_node.area.height();
                 let border_radius = child_node.area.traits.border_radius;
                 pdf_page.add_background_with_radius(

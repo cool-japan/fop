@@ -5,6 +5,7 @@ use super::document::{PdfDocument, PdfPage};
 use super::font_config::FontConfig;
 use super::image::ImageXObject;
 use crate::image::ImageInfo;
+use crate::visible_background;
 use fop_layout::{AreaId, AreaTree, AreaType};
 use fop_types::{Length, Result};
 use std::collections::HashMap;
@@ -304,7 +305,6 @@ impl Default for PdfRenderer {
 
 /// Render child areas recursively with absolute positioning
 #[allow(clippy::too_many_arguments)]
-#[allow(clippy::only_used_in_recursion)]
 fn render_children(
     area_tree: &AreaTree,
     parent_id: AreaId,
@@ -343,72 +343,40 @@ fn render_children(
                 )?;
             }
 
-            // Render background color if present (with optional opacity)
-            if let Some(bg_color) = child_node.area.traits.background_color {
-                let pdf_y = page_height - abs_y - child_node.area.height();
-                let border_radius = child_node.area.traits.border_radius;
-
-                // Check if this area has opacity set
-                if let Some(&gs_index) = opacity_map.get(&child_id) {
-                    // Use opacity-aware rendering
-                    pdf_page.add_background_with_opacity(
-                        abs_x,
-                        pdf_y,
-                        child_node.area.width(),
-                        child_node.area.height(),
-                        bg_color,
-                        border_radius,
-                        gs_index,
-                    );
-                } else {
-                    // Normal rendering without opacity
-                    pdf_page.add_background_with_radius(
-                        abs_x,
-                        pdf_y,
-                        child_node.area.width(),
-                        child_node.area.height(),
-                        bg_color,
-                        border_radius,
-                    );
-                }
+            // Opacity covers everything the area paints, its descendants included.
+            let opacity_state = opacity_map.get(&child_id).copied();
+            if let Some(gs_index) = opacity_state {
+                pdf_page.begin_opacity(gs_index);
             }
 
-            // Render borders if present (with optional opacity)
+            // Render background color if present
+            if let Some(bg_color) = visible_background(&child_node.area.traits) {
+                pdf_page.add_background_with_radius(
+                    abs_x,
+                    page_height - abs_y - child_node.area.height(),
+                    child_node.area.width(),
+                    child_node.area.height(),
+                    bg_color,
+                    child_node.area.traits.border_radius,
+                );
+            }
+
+            // Render borders if present
             if let (Some(border_widths), Some(border_colors), Some(border_styles)) = (
                 child_node.area.traits.border_width,
                 child_node.area.traits.border_color,
                 child_node.area.traits.border_style,
             ) {
-                let pdf_y = page_height - abs_y - child_node.area.height();
-                let border_radius = child_node.area.traits.border_radius;
-
-                // Check if this area has opacity set
-                if let Some(&gs_index) = opacity_map.get(&child_id) {
-                    // Use opacity-aware rendering for borders
-                    pdf_page.add_borders_with_opacity(
-                        abs_x,
-                        pdf_y,
-                        child_node.area.width(),
-                        child_node.area.height(),
-                        border_widths,
-                        border_colors,
-                        border_styles,
-                        border_radius,
-                        gs_index,
-                    );
-                } else {
-                    // Normal rendering without opacity
-                    pdf_page.add_borders_with_radius(
-                        abs_x,
-                        pdf_y,
-                        child_node.area.width(),
-                        child_node.area.height(),
-                        border_widths,
-                        border_colors,
-                        border_styles,
-                        border_radius,
-                    );
-                }
+                pdf_page.add_borders_with_radius(
+                    abs_x,
+                    page_height - abs_y - child_node.area.height(),
+                    child_node.area.width(),
+                    child_node.area.height(),
+                    border_widths,
+                    border_colors,
+                    border_styles,
+                    child_node.area.traits.border_radius,
+                );
             }
 
             match child_node.area.area_type {
@@ -589,6 +557,10 @@ fn render_children(
                         font_cache,
                     )?;
                 }
+            }
+
+            if opacity_state.is_some() {
+                pdf_page.end_opacity();
             }
 
             // Restore graphics state if clipping was applied

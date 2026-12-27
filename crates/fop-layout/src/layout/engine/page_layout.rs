@@ -743,7 +743,7 @@ impl LayoutEngine {
                                     content_y,
                                     line_height,
                                 )?;
-                                if new_y != content_y {
+                                if let Some(new_y) = new_y {
                                     is_first_line = false;
                                     content_y = new_y;
                                 }
@@ -915,6 +915,22 @@ impl LayoutEngine {
                                     .map_err(fop_types::FopError::Generic)?;
                                 is_first_line = false;
                                 content_y += line_height;
+                            }
+
+                            // ---- fo:list-block / fo:table ———————————————
+                            FoNodeData::ListBlock { .. } | FoNodeData::Table { .. } => {
+                                if let Some(bottom) = self.layout_nested_block(
+                                    fo_tree,
+                                    child_id,
+                                    area_tree,
+                                    area_id,
+                                    content_y,
+                                    content_width,
+                                    resolver,
+                                )? {
+                                    content_y = bottom;
+                                    is_first_line = false;
+                                }
                             }
 
                             // ---- Everything else ————————————————————————

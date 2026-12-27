@@ -15,6 +15,7 @@ pub mod security;
 pub mod simple;
 pub mod streaming;
 pub mod validator;
+pub mod win_ansi;
 pub mod writer;
 
 pub use compliance::PdfCompliance;

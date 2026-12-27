@@ -7,7 +7,7 @@ use crate::error::Result;
 use crate::font::LoadedFont;
 use crate::graphics::{ClipPath, ClipState, Color, CurrentPath, GraphicsStateStack, Matrix};
 use crate::image::DecodedImage;
-use crate::parser::{PdfDictionary, PdfDocument};
+use crate::parser::{decode_string_escape, PdfDictionary, PdfDocument};
 use crate::text::{decode_string_to_cids, PositionedGlyph, TextState};
 use std::collections::HashMap;
 
@@ -94,21 +94,9 @@ impl<'a> Tokenizer<'a> {
             match self.data[self.pos] {
                 b'\\' => {
                     self.pos += 1;
-                    if self.pos < self.data.len() {
-                        let c = match self.data[self.pos] {
-                            b'n' => b'\n',
-                            b'r' => b'\r',
-                            b't' => b'\t',
-                            b'b' => 0x08,
-                            b'f' => 0x0C,
-                            b'(' => b'(',
-                            b')' => b')',
-                            b'\\' => b'\\',
-                            c => c,
-                        };
-                        result.push(c);
-                        self.pos += 1;
-                    }
+                    let (byte, len) = decode_string_escape(&self.data[self.pos..]);
+                    result.extend(byte);
+                    self.pos += len;
                 }
                 b'(' => {
                     depth += 1;
