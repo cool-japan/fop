@@ -110,11 +110,9 @@ mod tests {
     fn test_pdf_render_contains_text() {
         let area_tree = minimal_area_tree();
         let renderer = crate::PdfRenderer::new();
-        let bytes = renderer
-            .render(&area_tree)
-            .expect("test: should succeed")
-            .to_bytes()
-            .expect("test: should succeed");
+        let mut document = renderer.render(&area_tree).expect("test: should succeed");
+        document.compress = false;
+        let bytes = document.to_bytes().expect("test: should succeed");
         let content = String::from_utf8_lossy(&bytes);
         assert!(
             content.contains("Hello, world!"),

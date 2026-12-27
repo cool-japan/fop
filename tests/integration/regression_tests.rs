@@ -622,7 +622,7 @@ fn test_simple_builder_xmp_roundtrip_via_pdf_renderer_fast_path() {
     b.set_xmp_metadata(xmp_payload);
     // Helvetica only → fast path
     b.text("Report data", 12.0, 72.0, 720.0, BuiltinFont::Helvetica);
-    let bytes = b.save();
+    let bytes = b.save().expect("should write the PDF");
 
     let renderer = PdfRenderer::from_bytes(&bytes).expect("fast-path PDF should parse");
     assert!(renderer.page_count() > 0, "should have at least one page");
@@ -651,7 +651,7 @@ fn test_simple_builder_xmp_roundtrip_via_pdf_renderer_slow_path() {
     b.set_xmp_metadata(xmp_payload);
     // HelveticaBold → slow path
     b.text("Report data", 12.0, 72.0, 720.0, BuiltinFont::HelveticaBold);
-    let bytes = b.save();
+    let bytes = b.save().expect("should write the PDF");
 
     let renderer = PdfRenderer::from_bytes(&bytes).expect("slow-path PDF should parse");
     assert!(renderer.page_count() > 0, "should have at least one page");

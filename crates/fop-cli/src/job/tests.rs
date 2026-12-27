@@ -169,12 +169,9 @@ fn options_that_do_nothing_are_refused() {
         &["--fail-fast"],
         &["--images-dir", "x"],
         &["--font-dir", "x"],
-        &["--compress"],
-        &["--keywords", "x"],
         &["--accessibility"],
         &["--pdfua"],
         &["--pcl", "x"],
-        &["--encryption", "aes256", "-o", "x"],
         &["--pdf-version", "2.0"],
     ] {
         let mut all = vec!["in.fo", "out.pdf"];
@@ -195,6 +192,8 @@ fn pdf_options() {
         "A",
         "--subject",
         "S",
+        "--keywords",
+        "K",
         "--pdf-version",
         "1.7",
         "-j0",
@@ -208,6 +207,7 @@ fn pdf_options() {
             title: text("T"),
             author: text("A"),
             subject: text("S"),
+            keywords: text("K"),
         }
     );
     refused(
@@ -225,8 +225,22 @@ fn pdfa_conflicts() {
     );
     refused(&with(&["--pdf-version", "1.7"]), "1.4");
     refused(&with(&["-o", "x"]), "incompatible with encryption");
-    refused(&with(&["--author", "x"]), "--author");
-    refused(&with(&["--title", "A & B"]), "'&'");
+    let job = accepted(&with(&["--title", "A & B", "--author", "x"]));
+    assert_eq!(job.pdf.metadata.title.as_deref(), Some("A & B"));
+}
+
+#[test]
+fn compression() {
+    let compress = |args: &[&'static str]| {
+        accepted(&[&["in.fo", "out.pdf"], args].concat())
+            .pdf
+            .compress
+    };
+    assert!(compress(&[]));
+    assert!(compress(&["--compress"]));
+    assert!(!compress(&["--no-compress"]));
+    assert!(!compress(&["--compress", "--no-compress"]));
+    assert!(compress(&["--no-compress", "--compress"]));
 }
 
 #[test]
@@ -236,8 +250,14 @@ fn encryption_conflicts() {
         &["in.fo", "out.pdf", "-o", "x", "--render-verify"],
         "--render-verify",
     );
-    refused(&["in.fo", "out.pdf", "-u", "x"], "owner password");
-    refused(&["in.fo", "out.pdf", "--noprint"], "owner password");
+    refused(
+        &["in.fo", "out.pdf", "--encryption", "aes128"],
+        "would protect nothing",
+    );
+    for args in [["-u", "x"], ["-o", "x"], ["--noprint", "--nocopy"]] {
+        let job = accepted(&[&["in.fo", "out.pdf"][..], &args].concat());
+        assert!(job.pdf.encryption.is_some());
+    }
 }
 
 #[test]

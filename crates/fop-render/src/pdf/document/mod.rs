@@ -2,33 +2,36 @@
 //!
 //! Represents the internal structure of a PDF file.
 
-pub mod gradient;
+mod gradient;
+pub(crate) mod info;
+pub(crate) mod object;
 pub mod outline;
 pub mod page;
+pub(crate) mod parse;
+mod pdfa;
+mod serialize;
 pub mod types;
+pub(crate) mod xmp;
+
+pub use object::{ObjectRef, PdfDict, PdfValue};
 
 pub use types::{
-    LinkAnnotation, LinkDestination, PdfDocument, PdfExtGState, PdfGradient, PdfInfo, PdfObject,
-    PdfOutline, PdfOutlineItem, PdfPage, PdfValue,
+    LinkAnnotation, LinkDestination, PdfDocument, PdfExtGState, PdfGradient, PdfInfo, PdfOutline,
+    PdfOutlineItem, PdfPage,
 };
 
 use fop_types::{FopError, Gradient, Result};
 
-use crate::pdf::compliance::{
-    generate_xmp_metadata, reconcile_xmp, PdfCompliance, SRGB_ICC_PROFILE,
-};
+use crate::pdf::compliance::PdfCompliance;
 use crate::pdf::image::ImageXObject;
-use crate::pdf::security::EncryptionDict;
-
-use gradient::write_gradient_objects;
-use outline::{count_outline_objects, write_outline_objects};
+use crate::pdf::security::{EncryptionDict, PdfSecurity};
+use crate::pdf::simple::BuiltinFont;
 
 impl PdfDocument {
     /// Create a new PDF document
     pub fn new() -> Self {
         Self {
             version: "1.4".to_string(),
-            objects: Vec::new(),
             pages: Vec::new(),
             info: PdfInfo::default(),
             image_xobjects: Vec::new(),
@@ -36,17 +39,20 @@ impl PdfDocument {
             ext_g_states: Vec::new(),
             outline: None,
             font_manager: crate::pdf::font::FontManager::new(),
+            standard_fonts: Vec::new(),
             encryption: None,
+            security: None,
             file_id: None,
+            compress: true,
             compliance: PdfCompliance::Standard,
             xmp_metadata: None,
         }
     }
 
-    /// Set a raw XMP metadata packet to embed in the PDF catalog `/Metadata` stream.
+    /// Set an XMP packet for the `/Metadata` stream of the catalog.
     ///
-    /// The packet will be reconciled (wrapped in `<?xpacket ...?>` if absent and
-    /// compliance identifiers spliced in) during `to_bytes()`.
+    /// `to_bytes()` makes it agree with the document information, adds what is
+    /// missing, and fails when it is not well-formed.
     pub fn set_xmp_metadata(&mut self, xmp: String) {
         self.xmp_metadata = Some(xmp);
     }
@@ -72,11 +78,8 @@ impl PdfDocument {
                     .to_string(),
             ));
         }
-        if compliance.requires_pdfa() && self.encryption.is_some() {
-            return Err(FopError::Generic(
-                "PDF/A-1b compliance is incompatible with encryption (ISO 19005-1 §6.1.1)"
-                    .to_string(),
-            ));
+        if compliance.requires_pdfa() && (self.encryption.is_some() || self.security.is_some()) {
+            return Err(encrypted_pdfa());
         }
         // PDF/A requires PDF 1.4
         if compliance.requires_pdfa() {
@@ -141,33 +144,47 @@ impl PdfDocument {
         self.outline = Some(outline);
     }
 
-    /// Set encryption for the document
+    /// Encrypt the document.
     ///
-    /// When encryption is set, `to_bytes()` will encrypt all content streams
-    /// and string objects, and include the /Encrypt dictionary in the trailer.
+    /// All strings and streams are encrypted. The PDF version is raised to the first
+    /// one that has the algorithm.
     ///
     /// # Errors
-    /// Returns an error if PDF/A compliance mode is active, since PDF/A-1b
-    /// (ISO 19005-1 §6.1.1) forbids encryption.
+    /// When PDF/A is active, which forbids encryption (ISO 19005-1, 6.1.3).
+    pub fn encrypt(&mut self, security: PdfSecurity) -> Result<()> {
+        if self.compliance.requires_pdfa() {
+            return Err(encrypted_pdfa());
+        }
+        self.security = Some(security);
+        self.encryption = None;
+        Ok(())
+    }
+
+    /// Encrypt the document with a dictionary that was computed for `file_id`.
+    ///
+    /// [`Self::encrypt`] does without the file identifier.
+    ///
+    /// # Errors
+    /// When PDF/A is active, which forbids encryption (ISO 19005-1, 6.1.3).
     pub fn set_encryption(&mut self, encryption: EncryptionDict, file_id: Vec<u8>) -> Result<()> {
         if self.compliance.requires_pdfa() {
-            return Err(FopError::Generic(
-                "PDF/A-1b compliance is incompatible with encryption (ISO 19005-1 §6.1.1)"
-                    .to_string(),
-            ));
+            return Err(encrypted_pdfa());
         }
         self.encryption = Some(encryption);
+        self.security = None;
         self.file_id = Some(file_id);
         Ok(())
     }
 
-    /// Encrypt data for a specific PDF object (if encryption is enabled)
-    fn encrypt_stream(&self, data: &[u8], obj_num: u32) -> Vec<u8> {
-        if let Some(ref enc) = self.encryption {
-            enc.encrypt_data(data, obj_num, 0)
-        } else {
-            data.to_vec()
+    /// Make one of the 14 standard fonts available to the pages.
+    ///
+    /// Returns the name for the operator `Tf`. Text in `Symbol` and `ZapfDingbats` is
+    /// in their own encoding, all other text is in WinAnsiEncoding.
+    pub fn add_standard_font(&mut self, font: BuiltinFont) -> &'static str {
+        if font != BuiltinFont::Helvetica && !self.standard_fonts.contains(&font) {
+            self.standard_fonts.push(font);
         }
+        font.resource_name()
     }
 
     /// Embed a TrueType font and return its index
@@ -180,567 +197,12 @@ impl PdfDocument {
     pub fn embed_font(&mut self, font_data: Vec<u8>) -> Result<usize> {
         self.font_manager.embed_font(font_data)
     }
-
-    /// Generate PDF bytes
-    ///
-    /// # Errors
-    /// Returns an error if the active compliance mode includes PDF/UA-1, because
-    /// the required tagged-PDF structure tree is not yet implemented.
-    pub fn to_bytes(&self) -> Result<Vec<u8>> {
-        // Belt-and-suspenders: `set_compliance` already rejects pdfua, but the
-        // `compliance` field is `pub`, so a caller might set it directly.
-        if self.compliance.requires_pdfua() {
-            return Err(FopError::Generic(
-                "PDF/UA-1 tagged-PDF output is not yet implemented: \
-                 ISO 14289-1 requires a complete structure tree with marked-content \
-                 operators; a future release will add this feature"
-                    .to_string(),
-            ));
-        }
-
-        let mut bytes = Vec::new();
-        let mut xref_offsets = Vec::new();
-
-        // PDF header
-        bytes.extend_from_slice(format!("%PDF-{}\n", self.version).as_bytes());
-        bytes.extend_from_slice(b"%\xE2\xE3\xCF\xD3\n"); // Binary marker
-
-        // Object 0 is always free
-        xref_offsets.push(0);
-
-        // Calculate outline object count
-        let outline_obj_count = if let Some(ref outline) = self.outline {
-            count_outline_objects(outline)
-        } else {
-            0
-        };
-
-        // Calculate encryption object count (1 if encryption is set)
-        let encrypt_obj_count = if self.encryption.is_some() { 1 } else { 0 };
-
-        // Calculate compliance object IDs / counts
-        // Compliance objects are placed after the encryption dict (if present):
-        //   xmp_obj_id       : XMP metadata stream (if any compliance mode)
-        //   output_intent_id : OutputIntent dict   (if PDF/A)
-        //   icc_profile_id   : ICC profile stream  (if PDF/A)
-        let font_obj_id = 3;
-        let first_outline_obj_id = 4;
-        let num_embedded_fonts = self.font_manager.font_count();
-        // Encryption dict goes after outline objects
-        let encrypt_obj_id = first_outline_obj_id + outline_obj_count;
-
-        // Compliance objects follow immediately after the encryption dict slot
-        let compliance_base_id = encrypt_obj_id + encrypt_obj_count;
-        let needs_compliance = self.compliance != PdfCompliance::Standard;
-        // needs_xmp is true whenever we have a user-supplied XMP packet OR a non-standard
-        // compliance mode (PDF/A-1b requires an /Metadata stream).
-        let needs_xmp = needs_compliance || self.xmp_metadata.is_some();
-        let xmp_obj_count = if needs_xmp { 1 } else { 0 };
-        let xmp_obj_id = compliance_base_id; // only valid when needs_xmp
-        let oi_obj_count = if self.compliance.requires_pdfa() {
-            2
-        } else {
-            0
-        };
-        let output_intent_obj_id = compliance_base_id + xmp_obj_count; // only valid when pdfa
-        let icc_profile_obj_id = output_intent_obj_id + 1; // only valid when pdfa
-        let total_compliance_obj_count = xmp_obj_count + oi_obj_count;
-
-        let first_embedded_font_obj_id = compliance_base_id + total_compliance_obj_count;
-
-        // Object 1: Catalog (root)
-        xref_offsets.push(bytes.len());
-        bytes.extend_from_slice(b"1 0 obj\n");
-        bytes.extend_from_slice(b"<<\n");
-        bytes.extend_from_slice(b"/Type /Catalog\n");
-        bytes.extend_from_slice(b"/Pages 2 0 R\n");
-
-        // Add outline reference if present
-        if self.outline.is_some() {
-            bytes.extend_from_slice(b"/Outlines 4 0 R\n");
-        }
-
-        // PDF/A, PDF/UA, and user-XMP catalog entries
-        if needs_xmp {
-            bytes.extend_from_slice(format!("/Metadata {} 0 R\n", xmp_obj_id).as_bytes());
-        }
-
-        if self.compliance.requires_pdfa() {
-            bytes.extend_from_slice(
-                format!("/OutputIntents [{} 0 R]\n", output_intent_obj_id).as_bytes(),
-            );
-        }
-        if let Some(ref lang) = self.info.lang {
-            // Add /Lang to catalog when xml:lang is specified
-            bytes.extend_from_slice(format!("/Lang ({})\n", lang).as_bytes());
-        }
-
-        bytes.extend_from_slice(b">>\n");
-        bytes.extend_from_slice(b"endobj\n");
-        let first_image_obj_id = first_embedded_font_obj_id + num_embedded_fonts * 6; // 6 objects per font: descriptor, stream, CIDFont, Type0, ToUnicode, CIDToGIDMap
-        let num_images = self.image_xobjects.len();
-        let first_gradient_obj_id = first_image_obj_id + num_images;
-        let num_gradients = self.gradients.len();
-        let first_ext_g_state_obj_id = first_gradient_obj_id + num_gradients * 2; // 2 objects per gradient
-        let num_ext_g_states = self.ext_g_states.len();
-        let first_page_obj_id = first_ext_g_state_obj_id + num_ext_g_states;
-
-        // Count total annotations and build annotation ranges per page
-        #[allow(unused_variables)]
-        let total_annotations: usize = self.pages.iter().map(|p| p.link_annotations.len()).sum();
-        let first_annotation_obj_id = first_page_obj_id + self.pages.len() * 2;
-
-        // Object 2: Pages (page tree root)
-        xref_offsets.push(bytes.len());
-        bytes.extend_from_slice(b"2 0 obj\n");
-        bytes.extend_from_slice(b"<<\n");
-        bytes.extend_from_slice(b"/Type /Pages\n");
-
-        // Build kids array
-        let page_obj_ids: Vec<usize> = (0..self.pages.len())
-            .map(|i| first_page_obj_id + i * 2)
-            .collect();
-
-        bytes.extend_from_slice(b"/Kids [");
-        for page_id in &page_obj_ids {
-            bytes.extend_from_slice(format!("{} 0 R ", page_id).as_bytes());
-        }
-        bytes.extend_from_slice(b"]\n");
-        bytes.extend_from_slice(format!("/Count {}\n", self.pages.len()).as_bytes());
-        bytes.extend_from_slice(b">>\n");
-        bytes.extend_from_slice(b"endobj\n");
-
-        // Object 3: Font resource (Type 1 Helvetica)
-        xref_offsets.push(bytes.len());
-        bytes.extend_from_slice(format!("{} 0 obj\n", font_obj_id).as_bytes());
-        bytes.extend_from_slice(b"<<\n");
-        bytes.extend_from_slice(b"/Type /Font\n");
-        bytes.extend_from_slice(b"/Subtype /Type1\n");
-        bytes.extend_from_slice(b"/BaseFont /Helvetica\n");
-        bytes.extend_from_slice(b"/Encoding /WinAnsiEncoding\n");
-        bytes.extend_from_slice(b">>\n");
-        bytes.extend_from_slice(b"endobj\n");
-
-        // Generate outline objects if present
-        if let Some(ref outline) = self.outline {
-            write_outline_objects(
-                outline,
-                &mut bytes,
-                &mut xref_offsets,
-                first_outline_obj_id,
-                &page_obj_ids,
-            );
-        }
-
-        // Generate encryption dictionary object if encryption is enabled
-        if let Some(ref enc) = self.encryption {
-            xref_offsets.push(bytes.len());
-            let enc_dict_str = enc.to_pdf_dict(encrypt_obj_id);
-            bytes.extend_from_slice(enc_dict_str.as_bytes());
-        }
-
-        // Generate XMP metadata stream (for compliance modes and/or user-supplied XMP)
-        if needs_xmp {
-            let xmp_content = if let Some(ref raw_xmp) = self.xmp_metadata {
-                // User-supplied packet: reconcile (wrap in <?xpacket?>, splice compliance IDs)
-                reconcile_xmp(raw_xmp, self.compliance)
-            } else {
-                // Compliance-only mode: generate a default XMP packet
-                let title_ref = self.info.title.as_deref();
-                let creator_tool = format!("fop-rs {}", env!("CARGO_PKG_VERSION"));
-                generate_xmp_metadata(title_ref, &creator_tool, self.compliance)
-            };
-            let xmp_bytes = xmp_content.as_bytes();
-            xref_offsets.push(bytes.len());
-            bytes.extend_from_slice(format!("{} 0 obj\n", xmp_obj_id).as_bytes());
-            bytes.extend_from_slice(b"<<\n");
-            bytes.extend_from_slice(b"/Type /Metadata\n");
-            bytes.extend_from_slice(b"/Subtype /XML\n");
-            bytes.extend_from_slice(format!("/Length {}\n", xmp_bytes.len()).as_bytes());
-            bytes.extend_from_slice(b">>\nstream\n");
-            bytes.extend_from_slice(xmp_bytes);
-            bytes.extend_from_slice(b"\nendstream\nendobj\n");
-        }
-
-        if self.compliance.requires_pdfa() {
-            // OutputIntent dictionary referencing the ICC profile stream
-            xref_offsets.push(bytes.len());
-            bytes.extend_from_slice(format!("{} 0 obj\n", output_intent_obj_id).as_bytes());
-            bytes.extend_from_slice(b"<<\n");
-            bytes.extend_from_slice(b"/Type /OutputIntent\n");
-            bytes.extend_from_slice(b"/S /GTS_PDFA1\n");
-            bytes.extend_from_slice(b"/OutputConditionIdentifier (sRGB)\n");
-            bytes.extend_from_slice(b"/RegistryName (http://www.color.org)\n");
-            bytes.extend_from_slice(
-                format!("/DestOutputProfile {} 0 R\n", icc_profile_obj_id).as_bytes(),
-            );
-            bytes.extend_from_slice(b">>\nendobj\n");
-
-            // ICC profile stream (sRGB)
-            let icc_data = SRGB_ICC_PROFILE;
-            xref_offsets.push(bytes.len());
-            bytes.extend_from_slice(format!("{} 0 obj\n", icc_profile_obj_id).as_bytes());
-            bytes.extend_from_slice(b"<<\n");
-            bytes.extend_from_slice(b"/N 3\n"); // 3 colour components for RGB
-            bytes.extend_from_slice(format!("/Length {}\n", icc_data.len()).as_bytes());
-            bytes.extend_from_slice(b">>\nstream\n");
-            bytes.extend_from_slice(icc_data);
-            bytes.extend_from_slice(b"\nendstream\nendobj\n");
-        }
-
-        // Generate embedded font objects (6 objects per font: descriptor, stream, CIDFont, Type0, ToUnicode, CIDToGIDMap)
-        if num_embedded_fonts > 0 {
-            use crate::pdf::font::{
-                generate_cidfont_dict, generate_font_descriptor, generate_font_dictionary,
-                generate_font_stream_header, generate_to_unicode_cmap,
-            };
-
-            let font_objects = self
-                .font_manager
-                .generate_font_objects(first_embedded_font_obj_id)?;
-
-            for (
-                descriptor_id,
-                stream_id,
-                cidfont_id,
-                type0_dict_id,
-                to_unicode_id,
-                cidtogidmap_id,
-                font,
-            ) in font_objects.iter()
-            {
-                // Font descriptor object
-                xref_offsets.push(bytes.len());
-                bytes.extend_from_slice(format!("{} 0 obj\n", descriptor_id).as_bytes());
-                bytes.extend_from_slice(generate_font_descriptor(font, *stream_id).as_bytes());
-                bytes.extend_from_slice(b"\nendobj\n");
-
-                // Font stream object (the actual TTF data)
-                xref_offsets.push(bytes.len());
-                bytes.extend_from_slice(format!("{} 0 obj\n", stream_id).as_bytes());
-                bytes.extend_from_slice(generate_font_stream_header(font).as_bytes());
-                bytes.extend_from_slice(b"\nstream\n");
-                bytes.extend_from_slice(&font.font_data);
-                bytes.extend_from_slice(b"\nendstream\n");
-                bytes.extend_from_slice(b"endobj\n");
-
-                // CIDFont dictionary object (CIDFontType2 - TrueType descendant)
-                xref_offsets.push(bytes.len());
-                bytes.extend_from_slice(format!("{} 0 obj\n", cidfont_id).as_bytes());
-                bytes.extend_from_slice(
-                    generate_cidfont_dict(font, *descriptor_id, *cidtogidmap_id).as_bytes(),
-                );
-                bytes.extend_from_slice(b"\nendobj\n");
-
-                // Type 0 font dictionary object (composite font)
-                xref_offsets.push(bytes.len());
-                bytes.extend_from_slice(format!("{} 0 obj\n", type0_dict_id).as_bytes());
-                bytes.extend_from_slice(
-                    generate_font_dictionary(font, *cidfont_id, Some(*to_unicode_id)).as_bytes(),
-                );
-                bytes.extend_from_slice(b"\nendobj\n");
-
-                // ToUnicode CMap object
-                let cmap_content = generate_to_unicode_cmap(font);
-                xref_offsets.push(bytes.len());
-                bytes.extend_from_slice(format!("{} 0 obj\n", to_unicode_id).as_bytes());
-                bytes.extend_from_slice(b"<<\n/Length ");
-                bytes.extend_from_slice(cmap_content.len().to_string().as_bytes());
-                bytes.extend_from_slice(b"\n>>\nstream\n");
-                bytes.extend_from_slice(cmap_content.as_bytes());
-                bytes.extend_from_slice(b"\nendstream\nendobj\n");
-
-                // CIDToGIDMap stream object.
-                // Per the module-level CID invariant: CID = original GID, value = new GID.
-                let cidtogidmap_data = crate::pdf::cidfont::generate_cidtogidmap_stream(
-                    &font.char_to_glyph,
-                    &font.char_to_orig_glyph,
-                );
-
-                xref_offsets.push(bytes.len());
-                bytes.extend_from_slice(format!("{} 0 obj\n", cidtogidmap_id).as_bytes());
-                bytes.extend_from_slice(b"<<\n/Length ");
-                bytes.extend_from_slice(cidtogidmap_data.len().to_string().as_bytes());
-                bytes.extend_from_slice(b"\n>>\nstream\n");
-                bytes.extend_from_slice(&cidtogidmap_data);
-                bytes.extend_from_slice(b"\nendstream\nendobj\n");
-            }
-        }
-
-        // Generate image XObject objects
-        for (img_idx, xobject) in self.image_xobjects.iter().enumerate() {
-            let obj_id = first_image_obj_id + img_idx;
-            xref_offsets.push(bytes.len());
-
-            // Write XObject dictionary and stream header
-            let stream_header = xobject.to_pdf_stream(obj_id as u32);
-            bytes.extend_from_slice(stream_header.as_bytes());
-
-            // Write binary stream data
-            bytes.extend_from_slice(xobject.stream_data());
-
-            // Write stream end
-            bytes.extend_from_slice(ImageXObject::stream_end().as_bytes());
-        }
-
-        // Generate gradient shading objects (2 objects per gradient: function + shading)
-        for (grad_idx, pdf_gradient) in self.gradients.iter().enumerate() {
-            let function_obj_id = first_gradient_obj_id + grad_idx * 2;
-            let shading_obj_id = function_obj_id + 1;
-
-            // Generate the gradient objects
-            write_gradient_objects(
-                &pdf_gradient.gradient,
-                function_obj_id,
-                shading_obj_id,
-                &mut bytes,
-                &mut xref_offsets,
-            );
-        }
-
-        // Generate ExtGState objects for transparency
-        for (gs_idx, ext_g_state) in self.ext_g_states.iter().enumerate() {
-            let obj_id = first_ext_g_state_obj_id + gs_idx;
-            xref_offsets.push(bytes.len());
-            bytes.extend_from_slice(format!("{} 0 obj\n", obj_id).as_bytes());
-            bytes.extend_from_slice(b"<<\n");
-            bytes.extend_from_slice(b"/Type /ExtGState\n");
-            bytes.extend_from_slice(format!("/ca {:.3}\n", ext_g_state.fill_opacity).as_bytes());
-            bytes.extend_from_slice(format!("/CA {:.3}\n", ext_g_state.stroke_opacity).as_bytes());
-            bytes.extend_from_slice(b">>\n");
-            bytes.extend_from_slice(b"endobj\n");
-        }
-
-        // Generate page objects and content streams in order
-        let mut current_annotation_obj_id = first_annotation_obj_id;
-        for (page_idx, page) in self.pages.iter().enumerate() {
-            let page_obj_id = first_page_obj_id + page_idx * 2;
-            let content_obj_id = page_obj_id + 1;
-
-            // Page object first
-            xref_offsets.push(bytes.len());
-            bytes.extend_from_slice(format!("{} 0 obj\n", page_obj_id).as_bytes());
-            bytes.extend_from_slice(b"<<\n");
-            bytes.extend_from_slice(b"/Type /Page\n");
-            bytes.extend_from_slice(b"/Parent 2 0 R\n");
-            bytes.extend_from_slice(
-                format!(
-                    "/MediaBox [0 0 {} {}]\n",
-                    page.width.to_pt(),
-                    page.height.to_pt()
-                )
-                .as_bytes(),
-            );
-            bytes.extend_from_slice(b"/Resources <<\n");
-
-            // Font resources: F1 is Helvetica, F2+ are embedded fonts
-            bytes.extend_from_slice(b"  /Font <<\n");
-            bytes.extend_from_slice(format!("    /F1 {} 0 R\n", font_obj_id).as_bytes());
-
-            // Add embedded fonts as F2, F3, F4, etc.
-            if num_embedded_fonts > 0 {
-                for font_idx in 0..num_embedded_fonts {
-                    let type0_dict_obj_id = first_embedded_font_obj_id + font_idx * 6 + 3; // Type0 dictionary is 4th object (6 objects per font)
-                    bytes.extend_from_slice(
-                        format!("    /F{} {} 0 R\n", font_idx + 2, type0_dict_obj_id).as_bytes(),
-                    );
-                }
-            }
-            bytes.extend_from_slice(b"  >>\n");
-
-            // Add XObject resources if there are any images
-            if !self.image_xobjects.is_empty() {
-                bytes.extend_from_slice(b"  /XObject <<\n");
-                for img_idx in 0..self.image_xobjects.len() {
-                    let obj_id = first_image_obj_id + img_idx;
-                    bytes.extend_from_slice(
-                        format!("    /Im{} {} 0 R\n", img_idx, obj_id).as_bytes(),
-                    );
-                }
-                bytes.extend_from_slice(b"  >>\n");
-            }
-
-            // Add Shading resources if there are any gradients
-            if !self.gradients.is_empty() {
-                bytes.extend_from_slice(b"  /Shading <<\n");
-                for grad_idx in 0..self.gradients.len() {
-                    let shading_obj_id = first_gradient_obj_id + grad_idx * 2 + 1; // Shading is 2nd object
-                    bytes.extend_from_slice(
-                        format!("    /Sh{} {} 0 R\n", grad_idx, shading_obj_id).as_bytes(),
-                    );
-                }
-                bytes.extend_from_slice(b"  >>\n");
-            }
-
-            // Add ExtGState resources if there are any transparency settings
-            if !self.ext_g_states.is_empty() {
-                bytes.extend_from_slice(b"  /ExtGState <<\n");
-                for gs_idx in 0..self.ext_g_states.len() {
-                    let gs_obj_id = first_ext_g_state_obj_id + gs_idx;
-                    bytes.extend_from_slice(
-                        format!("    /GS{} {} 0 R\n", gs_idx, gs_obj_id).as_bytes(),
-                    );
-                }
-                bytes.extend_from_slice(b"  >>\n");
-            }
-
-            bytes.extend_from_slice(b">>\n");
-            bytes.extend_from_slice(format!("/Contents {} 0 R\n", content_obj_id).as_bytes());
-
-            // Add /Annots array if this page has link annotations
-            if !page.link_annotations.is_empty() {
-                bytes.extend_from_slice(b"/Annots [");
-                for annot_idx in 0..page.link_annotations.len() {
-                    bytes.extend_from_slice(
-                        format!("{} 0 R ", current_annotation_obj_id + annot_idx).as_bytes(),
-                    );
-                }
-                bytes.extend_from_slice(b"]\n");
-                current_annotation_obj_id += page.link_annotations.len();
-            }
-
-            bytes.extend_from_slice(b">>\n");
-            bytes.extend_from_slice(b"endobj\n");
-
-            // Content stream object second (encrypt if needed)
-            let stream_data = self.encrypt_stream(&page.content, content_obj_id as u32);
-            xref_offsets.push(bytes.len());
-            bytes.extend_from_slice(format!("{} 0 obj\n", content_obj_id).as_bytes());
-            bytes.extend_from_slice(b"<<\n");
-            bytes.extend_from_slice(format!("/Length {}\n", stream_data.len()).as_bytes());
-            bytes.extend_from_slice(b">>\n");
-            bytes.extend_from_slice(b"stream\n");
-            bytes.extend_from_slice(&stream_data);
-            bytes.extend_from_slice(b"\nendstream\n");
-            bytes.extend_from_slice(b"endobj\n");
-        }
-
-        // Generate link annotation objects
-        if total_annotations > 0 {
-            let mut annot_obj_id = first_annotation_obj_id;
-            for (page_idx, page) in self.pages.iter().enumerate() {
-                let page_obj_id = first_page_obj_id + page_idx * 2;
-
-                for annot in &page.link_annotations {
-                    xref_offsets.push(bytes.len());
-                    bytes.extend_from_slice(format!("{} 0 obj\n", annot_obj_id).as_bytes());
-                    bytes.extend_from_slice(b"<<\n");
-                    bytes.extend_from_slice(b"/Type /Annot\n");
-                    bytes.extend_from_slice(b"/Subtype /Link\n");
-                    bytes.extend_from_slice(
-                        format!(
-                            "/Rect [{:.2} {:.2} {:.2} {:.2}]\n",
-                            annot.rect[0], annot.rect[1], annot.rect[2], annot.rect[3]
-                        )
-                        .as_bytes(),
-                    );
-                    bytes.extend_from_slice(format!("/P {} 0 R\n", page_obj_id).as_bytes());
-                    bytes.extend_from_slice(b"/Border [0 0 0]\n"); // No border
-
-                    // Add destination based on type
-                    match &annot.destination {
-                        LinkDestination::External(url) => {
-                            bytes.extend_from_slice(b"/A <<\n");
-                            bytes.extend_from_slice(b"  /S /URI\n");
-                            bytes.extend_from_slice(
-                                format!("  /URI ({})\n", outline::escape_pdf_string(url))
-                                    .as_bytes(),
-                            );
-                            bytes.extend_from_slice(b">>\n");
-                        }
-                        LinkDestination::Internal(dest_id) => {
-                            // For internal destinations, we would need to resolve the ID to a page
-                            // For now, use a named destination
-                            bytes.extend_from_slice(
-                                format!("/Dest ({})\n", outline::escape_pdf_string(dest_id))
-                                    .as_bytes(),
-                            );
-                        }
-                    }
-
-                    bytes.extend_from_slice(b">>\n");
-                    bytes.extend_from_slice(b"endobj\n");
-
-                    annot_obj_id += 1;
-                }
-            }
-        }
-
-        // Cross-reference table
-        let xref_offset = bytes.len();
-        bytes.extend_from_slice(b"xref\n");
-        bytes.extend_from_slice(format!("0 {}\n", xref_offsets.len()).as_bytes());
-        bytes.extend_from_slice(b"0000000000 65535 f \n"); // Object 0 is free
-        for offset in xref_offsets.iter().skip(1) {
-            bytes.extend_from_slice(format!("{:010} 00000 n \n", offset).as_bytes());
-        }
-
-        // Trailer
-        bytes.extend_from_slice(b"trailer\n");
-        bytes.extend_from_slice(b"<<\n");
-        bytes.extend_from_slice(format!("/Size {}\n", xref_offsets.len()).as_bytes());
-        bytes.extend_from_slice(b"/Root 1 0 R\n");
-
-        // Add /Encrypt reference if encryption is enabled
-        if self.encryption.is_some() {
-            bytes.extend_from_slice(format!("/Encrypt {} 0 R\n", encrypt_obj_id).as_bytes());
-        }
-
-        // Add /ID array (required for encryption, recommended for all PDFs)
-        if let Some(ref file_id) = self.file_id {
-            let hex = file_id
-                .iter()
-                .map(|b| format!("{:02X}", b))
-                .collect::<String>();
-            bytes.extend_from_slice(format!("/ID [<{}> <{}>]\n", hex, hex).as_bytes());
-        }
-
-        // Add document info if any metadata is present
-        if self.info.title.is_some()
-            || self.info.author.is_some()
-            || self.info.subject.is_some()
-            || self.info.creation_date.is_some()
-        {
-            bytes.extend_from_slice(b"/Info <<\n");
-
-            if let Some(ref title) = self.info.title {
-                bytes.extend_from_slice(
-                    format!("  /Title ({})\n", outline::escape_pdf_string(title)).as_bytes(),
-                );
-            }
-
-            if let Some(ref author) = self.info.author {
-                bytes.extend_from_slice(
-                    format!("  /Author ({})\n", outline::escape_pdf_string(author)).as_bytes(),
-                );
-            }
-
-            if let Some(ref subject) = self.info.subject {
-                bytes.extend_from_slice(
-                    format!("  /Subject ({})\n", outline::escape_pdf_string(subject)).as_bytes(),
-                );
-            }
-
-            if let Some(ref creation_date) = self.info.creation_date {
-                bytes.extend_from_slice(
-                    format!(
-                        "  /CreationDate ({})\n",
-                        outline::escape_pdf_string(creation_date)
-                    )
-                    .as_bytes(),
-                );
-            }
-
-            bytes.extend_from_slice(b">>\n");
-        }
-
-        bytes.extend_from_slice(b">>\n");
-        bytes.extend_from_slice(b"startxref\n");
-        bytes.extend_from_slice(format!("{}\n", xref_offset).as_bytes());
-        bytes.extend_from_slice(b"%%EOF\n");
-
-        Ok(bytes)
-    }
+}
+
+fn encrypted_pdfa() -> FopError {
+    FopError::Generic(
+        "PDF/A-1b compliance is incompatible with encryption (ISO 19005-1, 6.1.3)".to_string(),
+    )
 }
 
 impl Default for PdfDocument {
@@ -748,6 +210,9 @@ impl Default for PdfDocument {
         Self::new()
     }
 }
+
+#[cfg(test)]
+mod output_tests;
 
 #[cfg(test)]
 mod tests {
@@ -817,7 +282,9 @@ mod tests {
         };
         let security = PdfSecurity::new("owner123", "user456", permissions);
         let file_id = generate_file_id("test-encrypted");
-        let encryption_dict = security.compute_encryption_dict(&file_id);
+        let encryption_dict = security
+            .compute_encryption_dict(&file_id)
+            .expect("test: valid passwords");
         doc.set_encryption(encryption_dict, file_id)
             .expect("test: should succeed");
 
@@ -851,6 +318,7 @@ mod tests {
             fop_types::Length::from_pt(12.0),
         );
         doc.add_page(page);
+        doc.compress = false;
 
         let bytes = doc.to_bytes().expect("test: should succeed");
         let content = String::from_utf8_lossy(&bytes);
@@ -964,7 +432,9 @@ mod tests_extended {
 
         let sec = PdfSecurity::new_aes256("owner", "user", PdfPermissions::default());
         let file_id = generate_file_id("aes-doc");
-        let dict = sec.compute_encryption_dict(&file_id);
+        let dict = sec
+            .compute_encryption_dict(&file_id)
+            .expect("test: valid passwords");
         doc.set_encryption(dict, file_id)
             .expect("test: should succeed");
 
@@ -1158,13 +628,17 @@ mod tests_document_comprehensive {
         assert_eq!(info.lang.as_deref(), Some("ja"));
     }
 
+    /// ISO 32000-1, table 15 and 14.3.3: `/Info` is an indirect reference, and names the
+    /// software and the creation date even when the document says nothing about itself
     #[test]
-    fn test_info_no_metadata_omits_info_dict() {
-        // A fresh document with no metadata should have no /Info entry
+    fn test_info_without_metadata_names_the_producer() {
         let doc = PdfDocument::new();
         let bytes = doc.to_bytes().expect("test: should succeed");
         let s = String::from_utf8_lossy(&bytes);
         assert!(!s.contains("/Info <<"));
+        assert!(s.contains("/Producer (COOLJAPAN FOP "));
+        assert!(s.contains("/CreationDate (D:"));
+        assert!(!s.contains("/Title"));
     }
 
     #[test]
@@ -1503,7 +977,9 @@ mod tests_document_comprehensive {
         let mut doc = PdfDocument::new();
         let sec = PdfSecurity::new("owner", "user", PdfPermissions::default());
         let fid = generate_file_id("enc");
-        let dict = sec.compute_encryption_dict(&fid);
+        let dict = sec
+            .compute_encryption_dict(&fid)
+            .expect("test: valid passwords");
         doc.set_encryption(dict, fid).expect("test: should succeed");
         let result = doc.set_compliance(PdfCompliance::PdfA1b);
         assert!(result.is_err());

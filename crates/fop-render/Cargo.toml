@@ -36,6 +36,8 @@ cbc = { workspace = true }
 sha2 = { workspace = true }
 md-5 = { workspace = true }
 getrandom = { workspace = true }
+quick-xml = { workspace = true }
+stringprep = { workspace = true }
 
 # PDF encryption draws keys and file IDs from getrandom, which has no default
 # entropy source on this target; use the host's Web Crypto API.

@@ -1176,6 +1176,7 @@ mod subset_roundtrip_tests {
         let original_len = font_data.len();
 
         let mut doc = PdfDocument::new();
+        doc.compress = false;
         let font_index = doc.embed_font(font_data).expect("test: embed font");
 
         let mut page = PdfPage::new(

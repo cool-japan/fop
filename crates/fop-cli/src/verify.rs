@@ -9,13 +9,15 @@ use crate::report::ValidationReport;
 /// Resolution of the test rendering if `--dpi` is not given.
 const DEFAULT_DPI: u32 = 72;
 
-/// Check the structure of a PDF. With `strict`, warnings are failures.
-pub fn validate(pdf: &[u8], strict: bool) -> (ValidationReport, CliResult<()>) {
+/// Check a PDF, which the password opens if it is encrypted. With `strict`, warnings
+/// are failures.
+pub fn validate(pdf: &[u8], strict: bool, password: &str) -> (ValidationReport, CliResult<()>) {
     let validator = if strict {
         PdfValidator::new_strict()
     } else {
         PdfValidator::new()
-    };
+    }
+    .with_password(password);
     let result = validator.validate_pdf(pdf);
     let failed = result.has_errors() || (strict && !result.is_ok());
     let (status, issues) = match result {

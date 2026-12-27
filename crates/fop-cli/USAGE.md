@@ -59,35 +59,50 @@ fop input.fo --svg - > output.svg
 
 | Option | Meaning |
 |---|---|
-| `--title`, `--author`, `--subject` | metadata; a value in the XMP metadata of the document (`fo:declarations`) takes precedence, with a warning |
-| `--pdf-version V` | version in the file header: 1.4 (default), 1.5, 1.6 or 1.7 |
-| `--pdfa` | adds the metadata and the output intent of PDF/A-1b; conformance is not checked |
+| `--title`, `--author`, `--subject`, `--keywords` | metadata; a value in the XMP metadata of the document (`fo:declarations`) takes precedence, with a warning |
+| `--pdf-version V` | version: 1.4 (default), 1.5, 1.6 or 1.7. Encryption with AES raises a lower version |
+| `--no-compress` | leaves page contents and fonts uncompressed, for example to look at them; `--compress` is the default |
+| `--pdfa` | writes PDF/A-1b. If the document cannot conform, the conversion fails and lists all reasons. For now, text in the standard fonts is such a reason, because they are not embedded |
 | `-j N`, `--jobs N` | threads for rendering pages; 0 means one per processor. For now, every number except 1 (the default) starts one thread per page |
-| `--validate` | check the structure of the PDF; `--strict` turns its warnings into failures. For now, the check gives false warnings for every PDF, so `--strict` always fails |
+| `--validate` | check the PDF: objects, streams, page tree, page contents, fonts, links and bookmarks; `--strict` turns its warnings (such as a link to a missing target) into failures. This is not a check of PDF/A |
 | `--render-verify` | read the PDF back and rasterize it |
 
 ```bash
 fop input.fo output.pdf --title "Technical Manual" --author "Jane Doe" --subject "Version 2"
 fop input.fo output.pdf --pdf-version 1.7 --jobs 4
-fop input.fo output.pdf --pdfa --validate
+fop input.fo output.pdf --keywords "manual, 2026" --validate --strict
+fop drawing.fo output.pdf --pdfa --validate
 ```
+
+A PDF contains the time of the conversion. The environment variable
+`SOURCE_DATE_EPOCH` (seconds since 1970) sets it, so that the same document gives
+the same file, byte for byte. AES encryption uses random numbers, so files encrypted
+with it always differ.
 
 ### Encryption
 
 | Option | Meaning |
 |---|---|
-| `-o PASSWORD`, `--owner-password` | password for full access; required |
+| `-o PASSWORD`, `--owner-password` | password for full access |
 | `-u PASSWORD`, `--user-password` | password for opening the file |
+| `--encryption ALGORITHM` | `aes256` (default, PDF 1.7 with Adobe's extension level 8, the method of PDF 2.0), `aes128` (PDF 1.6) or `rc4` (128 bits, PDF 1.4) |
 | `--noprint`, `--nocopy`, `--noedit`, `--noannotations`, `--nofillinforms`, `--noaccesscontent`, `--noassembledoc`, `--noprinthq` | restrictions for people who do not have the owner password |
 
 ```bash
 fop input.fo output.pdf -o owner-secret -u user-secret --noprint --nocopy
+fop input.fo output.pdf -u user-secret --encryption aes128
 ```
 
-The algorithm is RC4 with 128 bits, which is no longer considered secure. For
-now, the following is refused, because the file would be unreadable or not
-protected at all: `--encryption aes256`, a user password or restrictions without
-an owner password, passwords with non-ASCII characters, and documents with bookmarks, links, images or XMP metadata.
+All text, images, fonts and metadata are encrypted. A password or a restriction is
+needed. Restrictions without an owner password get a random one that nobody knows;
+a user password alone gives full access. Restrictions are only a request to the
+software that opens the file.
+
+RC4 is no longer secure and gives a warning; it is there for software that knows
+nothing else. Passwords for `rc4` and `aes128` can have only the characters of
+PDFDocEncoding (roughly those of western European languages); `aes256` has no such
+limit. Only the first 32 characters count, or 127 bytes with `aes256`; a longer
+password gives a warning. Encrypted files cannot be checked with `--render-verify` yet.
 
 ## Messages and reports
 
@@ -159,7 +174,7 @@ fop -fo input.fo -out image/png output.png
 fop -d -dpi 150 -fo input.fo -png output.png
 fop -xml data.xml -xsl style.xsl -param name value -pdf output.pdf
 fop -fo input.fo -pdf output.pdf -o owner -u user -noprint -nocopy -noedit -noannotations
-fop -fo input.fo -pdfa1b output.pdf
+fop -fo drawing.fo -pdfa1b output.pdf
 fop -version
 ```
 
@@ -177,8 +192,7 @@ These options end the program with exit code 2: `-c`/`--config`, `--noconfig`,
 `-r`/`--relaxed`, `-a`/`--accessibility`, `--pdfua`, `--catalog`, `--cache`,
 `--flush`, `--conserve`, `--max-memory`, `--fail-fast` (a run always stops at the
 first error), `--font-dir`, `--images-dir` (image paths are relative to the
-working directory), `--compress`, `--keywords`, `--pcl`, `--pdf-version 2.0` and
-`--encryption aes256`.
+working directory), `--pcl` and `--pdf-version 2.0`.
 
 An option that has no effect on the chosen format, such as `--dpi` for PDF,
 gives a warning.

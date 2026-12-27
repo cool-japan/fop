@@ -1,6 +1,15 @@
 //! PDF compliance modes (PDF/A-1b and PDF/UA-1)
 //!
-//! Implements ISO 19005-1 (PDF/A-1b) and ISO 14289-1 (PDF/UA-1) compliance.
+//! Implements ISO 19005-1 (PDF/A-1b). ISO 14289-1 (PDF/UA-1) is not implemented and
+//! refused.
+
+use std::sync::LazyLock;
+
+use fop_types::Result;
+
+use crate::pdf::document::info::Metadata;
+use crate::pdf::document::xmp::{self, Packet};
+use crate::pdf::document::PdfInfo;
 
 /// PDF compliance mode
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -28,179 +37,179 @@ impl PdfCompliance {
     }
 }
 
-/// Minimal sRGB ICC profile (v2, 476 bytes).
+/// An ICC profile of the sRGB colour space (IEC 61966-2-1:1999), version 2.1.
 ///
-/// This is a valid, conformant sRGB ICC profile suitable for use as
-/// an OutputIntent in PDF/A-1b documents. It encodes the IEC 61966-2-1
-/// sRGB colour space at a minimal size.
-///
-/// Layout (476 bytes total, declared in header bytes 0-3):
-/// - Header:        128 bytes (offsets   0–127)
-/// - Tag count:       4 bytes (offsets 128–131) = 9 tags
-/// - Tag table:     108 bytes (offsets 132–239) = 9 × 12 bytes
-/// - desc data:     100 bytes (offsets 240–339, 0x00F0–0x0153)
-/// - cprt data:      42 bytes (offsets 340–381, 0x0154–0x017D)
-/// - wtpt data:      20 bytes (offsets 382–401, 0x017E–0x0191)
-/// - rXYZ data:      20 bytes (offsets 402–421, 0x0192–0x01A5)
-/// - gXYZ data:      20 bytes (offsets 422–441, 0x01A6–0x01B9)
-/// - bXYZ data:      20 bytes (offsets 442–461, 0x01BA–0x01CD)
-/// - TRC data:       14 bytes (offsets 462–475, 0x01CE–0x01DB) shared by r/g/bTRC
-pub const SRGB_ICC_PROFILE: &[u8] = &[
-    // ── ICC profile header (128 bytes, offsets 0–127) ───────────────────────
-    0x00, 0x00, 0x01, 0xDC, // [0]  profile size = 476 (0x01DC)
-    0x00, 0x00, 0x00, 0x00, // [4]  CMM type (none)
-    0x02, 0x10, 0x00, 0x00, // [8]  profile version 2.1.0
-    0x6D, 0x6E, 0x74, 0x72, // [12] profile class: mntr (display device profile)
-    0x52, 0x47, 0x42, 0x20, // [16] colour space: RGB
-    0x58, 0x59, 0x5A, 0x20, // [20] PCS: XYZ
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // [24] date/time
-    0x61, 0x63, 0x73, 0x70, // [36] file signature: acsp
-    0x4D, 0x53, 0x46, 0x54, // [40] platform: MSFT
-    0x00, 0x00, 0x00, 0x00, // [44] profile flags
-    0x49, 0x45, 0x43, 0x20, // [48] device manufacturer: IEC
-    0x73, 0x52, 0x47, 0x42, // [52] device model: sRGB
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // [56] device attributes
-    0x00, 0x00, 0x00, 0x02, // [64] rendering intent: perceptual
-    // [68] PCS illuminant (D50 in s15Fixed16)
-    0x00, 0x00, 0xF6, 0xD6, // X = 0.9642
-    0x00, 0x01, 0x00, 0x00, // Y = 1.0000
-    0x00, 0x00, 0xD3, 0x2D, // Z = 0.8249
-    0x48, 0x50, 0x20, 0x20, // [80] profile creator: HP
-    // [84] MD5 profile ID (zeroed — optional for PDF/A)
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    // [100] reserved (28 bytes)
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    // ── Tag count (4 bytes, offset 128) ─────────────────────────────────────
-    0x00, 0x00, 0x00, 0x09, // 9 tags
-    // ── Tag table (9 × 12 = 108 bytes, offsets 132–239) ─────────────────────
-    // Each entry: 4-byte signature, 4-byte offset, 4-byte size
-    // desc  @ offset 0x00F0 (240), size 0x64 (100)
-    0x64, 0x65, 0x73, 0x63, 0x00, 0x00, 0x00, 0xF0, 0x00, 0x00, 0x00, 0x64,
-    // cprt  @ offset 0x0154 (340), size 0x2A (42)
-    0x63, 0x70, 0x72, 0x74, 0x00, 0x00, 0x01, 0x54, 0x00, 0x00, 0x00, 0x2A,
-    // wtpt  @ offset 0x017E (382), size 0x14 (20)
-    0x77, 0x74, 0x70, 0x74, 0x00, 0x00, 0x01, 0x7E, 0x00, 0x00, 0x00, 0x14,
-    // rXYZ  @ offset 0x0192 (402), size 0x14 (20)
-    0x72, 0x58, 0x59, 0x5A, 0x00, 0x00, 0x01, 0x92, 0x00, 0x00, 0x00, 0x14,
-    // gXYZ  @ offset 0x01A6 (422), size 0x14 (20)
-    0x67, 0x58, 0x59, 0x5A, 0x00, 0x00, 0x01, 0xA6, 0x00, 0x00, 0x00, 0x14,
-    // bXYZ  @ offset 0x01BA (442), size 0x14 (20)
-    0x62, 0x58, 0x59, 0x5A, 0x00, 0x00, 0x01, 0xBA, 0x00, 0x00, 0x00, 0x14,
-    // rTRC  @ offset 0x01CE (462), size 0x0E (14)  ← all three TRC share this
-    0x72, 0x54, 0x52, 0x43, 0x00, 0x00, 0x01, 0xCE, 0x00, 0x00, 0x00, 0x0E,
-    // gTRC  @ offset 0x01CE (462), size 0x0E (14)
-    0x67, 0x54, 0x52, 0x43, 0x00, 0x00, 0x01, 0xCE, 0x00, 0x00, 0x00, 0x0E,
-    // bTRC  @ offset 0x01CE (462), size 0x0E (14)
-    0x62, 0x54, 0x52, 0x43, 0x00, 0x00, 0x01, 0xCE, 0x00, 0x00, 0x00, 0x0E,
-    // ── desc tag data (offset 240 = 0x00F0, size 100 = 0x64) ────────────────
-    0x64, 0x65, 0x73, 0x63, // type signature: desc
-    0x00, 0x00, 0x00, 0x00, // reserved
-    0x00, 0x00, 0x00, 0x13, // ASCII string length = 19
-    0x73, 0x52, 0x47, 0x42, 0x20, 0x49, 0x45, 0x43, // "sRGB IEC"
-    0x36, 0x31, 0x39, 0x36, 0x36, 0x2D, 0x32, 0x2D, // "61966-2-"
-    0x31, 0x00, 0x00, // "1" + 2-byte null terminator
-    // padding: type(4)+reserved(4)+len(4)+string17(17)+null2(2) = 31 used → 69 pad bytes needed
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00,
-    // ── cprt tag data (offset 340 = 0x0154, size 42 = 0x2A) ─────────────────
-    0x74, 0x65, 0x78, 0x74, // type signature: text
-    0x00, 0x00, 0x00, 0x00, // reserved
-    // "Copyright IEC http://www.iec.ch" + null (32 bytes) + 2 bytes padding = 34 bytes
-    0x43, 0x6F, 0x70, 0x79, 0x72, 0x69, 0x67, 0x68, // "Copyrigh"
-    0x74, 0x20, 0x49, 0x45, 0x43, 0x20, 0x68, 0x74, // "t IEC ht"
-    0x74, 0x70, 0x3A, 0x2F, 0x2F, 0x77, 0x77, 0x77, // "tp://www"
-    0x2E, 0x69, 0x65, 0x63, 0x2E, 0x63, 0x68, 0x00, // ".iec.ch\0"
-    0x00, 0x00, // 2-byte pad to 42 total
-    // ── wtpt tag data (offset 382 = 0x017E, size 20 = 0x14) ─────────────────
-    // D50 white point in s15Fixed16: X=0.9642, Y=1.0000, Z=0.8249
-    0x58, 0x59, 0x5A, 0x20, // type: XYZ
-    0x00, 0x00, 0x00, 0x00, // reserved
-    0x00, 0x00, 0xF6, 0xD6, // X = 0.9642
-    0x00, 0x01, 0x00, 0x00, // Y = 1.0000
-    0x00, 0x00, 0xD3, 0x2D, // Z = 0.8249
-    // ── rXYZ tag data (offset 402 = 0x0192, size 20 = 0x14) ─────────────────
-    // sRGB red primary
-    0x58, 0x59, 0x5A, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x6E, 0xA2, // X = 0.4361
-    0x00, 0x00, 0x38, 0xF2, // Y = 0.2225
-    0x00, 0x00, 0x03, 0x90, // Z = 0.0139
-    // ── gXYZ tag data (offset 422 = 0x01A6, size 20 = 0x14) ─────────────────
-    // sRGB green primary
-    0x58, 0x59, 0x5A, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x62, 0x99, // X = 0.3851
-    0x00, 0x00, 0xB7, 0x85, // Y = 0.7169
-    0x00, 0x00, 0x18, 0xDA, // Z = 0.0971
-    // ── bXYZ tag data (offset 442 = 0x01BA, size 20 = 0x14) ─────────────────
-    // sRGB blue primary
-    0x58, 0x59, 0x5A, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x18, 0x0E, // X = 0.0938
-    0x00, 0x00, 0x0B, 0xA3, // Y = 0.0454
-    0x00, 0x00, 0xB6, 0xCF, // Z = 0.7142
-    // ── TRC tag data (offset 462 = 0x01CE, size 14 = 0x0E) ──────────────────
-    // Shared by rTRC, gTRC, bTRC.  Single gamma value ≈ 2.2 (563/256).
-    0x63, 0x75, 0x72, 0x76, // type: curv
-    0x00, 0x00, 0x00, 0x00, // reserved
-    0x00, 0x00, 0x00, 0x01, // count = 1 (single gamma entry)
-    0x02,
-    0x33, // gamma = 563/256 ≈ 2.20
-          // ── END (total 476 bytes = 0x01DC) ──────────────────────────────────────
-];
+/// This crate computes the profile from the numbers in the standard: the primaries of
+/// ITU-R BT.709, the white point D65 and the transfer function. The primaries are
+/// adapted to D50, the white of the profile connection space, with the Bradford
+/// transform. It is not a copy of anybody else's profile and names COOLJAPAN as its
+/// maker.
+pub fn srgb_icc_profile() -> &'static [u8] {
+    static PROFILE: LazyLock<Vec<u8>> = LazyLock::new(make_srgb_profile);
+    &PROFILE
+}
 
-/// Generate XMP metadata stream for PDF/A compliance.
+type Matrix = [[f64; 3]; 3];
+
+fn multiply(a: &Matrix, b: &Matrix) -> Matrix {
+    std::array::from_fn(|i| std::array::from_fn(|j| (0..3).map(|k| a[i][k] * b[k][j]).sum()))
+}
+
+fn apply(matrix: &Matrix, vector: [f64; 3]) -> [f64; 3] {
+    std::array::from_fn(|i| (0..3).map(|k| matrix[i][k] * vector[k]).sum())
+}
+
+/// The inverse of a matrix whose determinant is not zero
+fn invert(m: &Matrix) -> Matrix {
+    // With cyclic indices the cofactors have the right signs.
+    let cofactor = |i: usize, j: usize| {
+        let (r1, r2) = ((i + 1) % 3, (i + 2) % 3);
+        let (c1, c2) = ((j + 1) % 3, (j + 2) % 3);
+        m[r1][c1] * m[r2][c2] - m[r1][c2] * m[r2][c1]
+    };
+    let determinant: f64 = (0..3).map(|j| m[0][j] * cofactor(0, j)).sum();
+    std::array::from_fn(|i| std::array::from_fn(|j| cofactor(j, i) / determinant))
+}
+
+fn diagonal(v: [f64; 3]) -> Matrix {
+    std::array::from_fn(|i| std::array::from_fn(|j| if i == j { v[i] } else { 0.0 }))
+}
+
+/// White of the profile connection space, exactly as in the header of a profile
+const D50: [f64; 3] = [0.9642, 1.0, 0.8249];
+
+/// The columns are the primaries relative to D50
+fn srgb_primaries() -> Matrix {
+    // Chromaticities of red, green and blue as columns, and of D65
+    let (x, y) = ([0.64, 0.30, 0.15], [0.33, 0.60, 0.06]);
+    let primaries: Matrix = [
+        std::array::from_fn(|i| x[i] / y[i]),
+        [1.0; 3],
+        std::array::from_fn(|i| (1.0 - x[i] - y[i]) / y[i]),
+    ];
+    let (white_x, white_y) = (0.3127, 0.3290);
+    let white = [white_x / white_y, 1.0, (1.0 - white_x - white_y) / white_y];
+    let intensities = apply(&invert(&primaries), white);
+    let to_xyz = multiply(&primaries, &diagonal(intensities));
+
+    // Bradford transform (ISO 15076-1, Annex E)
+    let cone: Matrix = [
+        [0.8951, 0.2664, -0.1614],
+        [-0.7502, 1.7135, 0.0367],
+        [0.0389, -0.0685, 1.0296],
+    ];
+    let (from, to) = (apply(&cone, white), apply(&cone, D50));
+    let scale = diagonal(std::array::from_fn(|i| to[i] / from[i]));
+    let adaptation = multiply(&invert(&cone), &multiply(&scale, &cone));
+    multiply(&adaptation, &to_xyz)
+}
+
+/// The transfer function of sRGB, from a component to linear light
+fn srgb_to_linear(value: f64) -> f64 {
+    if value <= 0.04045 {
+        value / 12.92
+    } else {
+        ((value + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn make_srgb_profile() -> Vec<u8> {
+    const HEADER: usize = 128;
+    const CURVE_POINTS: u32 = 1024;
+    const NAME: &str = "sRGB IEC61966-2.1 (computed by COOLJAPAN FOP)";
+    const COPYRIGHT: &str =
+        "Copyright 2026 COOLJAPAN OU (Team Kitasan). Licensed under Apache-2.0.";
+
+    // A tag begins with its type and four reserved bytes.
+    let tag = |kind: &[u8; 4]| [&kind[..], &[0; 4]].concat();
+    let fixed = |value: f64| ((value * 65536.0).round() as i32).to_be_bytes();
+    let xyz = |value: [f64; 3]| {
+        let mut data = tag(b"XYZ ");
+        data.extend(value.into_iter().flat_map(fixed));
+        data
+    };
+
+    let mut description = tag(b"desc");
+    description.extend_from_slice(&(NAME.len() as u32 + 1).to_be_bytes());
+    description.extend_from_slice(NAME.as_bytes());
+    // The end of the ASCII text, no Unicode text (8 bytes), and no ScriptCode text
+    // (3 bytes and a field of 67 bytes)
+    description.extend_from_slice(&[0; 1 + 8 + 3 + 67]);
+
+    let mut copyright = tag(b"text");
+    copyright.extend_from_slice(COPYRIGHT.as_bytes());
+    copyright.push(0);
+
+    let mut curve = tag(b"curv");
+    curve.extend_from_slice(&CURVE_POINTS.to_be_bytes());
+    for index in 0..CURVE_POINTS {
+        let linear = srgb_to_linear(f64::from(index) / f64::from(CURVE_POINTS - 1));
+        curve.extend_from_slice(&((linear * 65535.0).round() as u16).to_be_bytes());
+    }
+
+    let primaries = srgb_primaries();
+    let column = |j: usize| xyz(std::array::from_fn(|i| primaries[i][j]));
+    let tags: [(&[&[u8; 4]], Vec<u8>); 7] = [
+        (&[b"desc"], description),
+        (&[b"cprt"], copyright),
+        (&[b"wtpt"], xyz(D50)),
+        (&[b"rXYZ"], column(0)),
+        (&[b"gXYZ"], column(1)),
+        (&[b"bXYZ"], column(2)),
+        // One curve for all three components
+        (&[b"rTRC", b"gTRC", b"bTRC"], curve),
+    ];
+
+    let count: usize = tags.iter().map(|(names, _)| names.len()).sum();
+    let mut table = (count as u32).to_be_bytes().to_vec();
+    let mut data = Vec::new();
+    let data_start = HEADER + 4 + 12 * count;
+    for (names, content) in &tags {
+        for name in *names {
+            table.extend_from_slice(*name);
+            table.extend_from_slice(&((data_start + data.len()) as u32).to_be_bytes());
+            table.extend_from_slice(&(content.len() as u32).to_be_bytes());
+        }
+        data.extend_from_slice(content);
+        // Tags begin at multiples of four bytes.
+        data.resize(data.len().next_multiple_of(4), 0);
+    }
+
+    let mut profile = Vec::with_capacity(data_start + data.len());
+    profile.extend_from_slice(&((data_start + data.len()) as u32).to_be_bytes());
+    profile.extend_from_slice(&[0; 4]); // No preferred colour management module
+    profile.extend_from_slice(&[2, 0x10, 0, 0]); // Version 2.1
+    profile.extend_from_slice(b"mntrRGB XYZ ");
+    for part in [2026u16, 1, 1, 0, 0, 0] {
+        profile.extend_from_slice(&part.to_be_bytes());
+    }
+    profile.extend_from_slice(b"acsp");
+    // Platform, flags, manufacturer, model, attributes and intent (perceptual): none
+    profile.resize(68, 0);
+    profile.extend(D50.into_iter().flat_map(fixed));
+    profile.resize(HEADER, 0);
+    profile.extend_from_slice(&table);
+    profile.extend_from_slice(&data);
+    profile
+}
+
+/// Generate an XMP packet with a title and the name of the creating software.
 ///
-/// Returns the complete XMP packet as a UTF-8 string, including the required
-/// Adobe XML namespace declarations and optional PDF/A and PDF/UA identifiers.
+/// The packet of a document is made by [`PdfDocument::to_bytes`], which knows the rest
+/// of the document information.
+///
+/// [`PdfDocument::to_bytes`]: crate::pdf::PdfDocument::to_bytes
 pub fn generate_xmp_metadata(
     title: Option<&str>,
     creator_tool: &str,
     compliance: PdfCompliance,
-) -> String {
-    let title_str = title.unwrap_or("Untitled");
-
-    let pdfa_part = if compliance.requires_pdfa() {
-        r#"  <rdf:Description rdf:about=""
-     xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/">
-   <pdfaid:part>1</pdfaid:part>
-   <pdfaid:conformance>B</pdfaid:conformance>
-  </rdf:Description>
-"#
-    } else {
-        ""
+) -> Result<String> {
+    let metadata = Metadata {
+        title: title.map(str::to_string),
+        creator: Some(creator_tool.to_string()),
+        ..Default::default()
     };
-
-    let pdfua_part = if compliance.requires_pdfua() {
-        r#"  <rdf:Description rdf:about=""
-     xmlns:pdfuaid="http://www.aiim.org/pdfua/ns/id/">
-   <pdfuaid:part>1</pdfuaid:part>
-  </rdf:Description>
-"#
-    } else {
-        ""
-    };
-
-    format!(
-        "<?xpacket begin=\"\u{FEFF}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n\
-<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n \
-<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n  \
-<rdf:Description rdf:about=\"\"\n     \
-xmlns:dc=\"http://purl.org/dc/elements/1.1/\"\n     \
-xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\">\n   \
-<dc:title>\n    <rdf:Alt>\n     \
-<rdf:li xml:lang=\"x-default\">{title}</rdf:li>\n    \
-</rdf:Alt>\n   </dc:title>\n   \
-<dc:format>application/pdf</dc:format>\n   \
-<xmp:CreatorTool>{tool}</xmp:CreatorTool>\n  \
-</rdf:Description>\n\
-{pdfa}{pdfua}\
-</rdf:RDF>\n\
-</x:xmpmeta>\n\
-<?xpacket end=\"w\"?>",
-        title = title_str,
-        tool = creator_tool,
-        pdfa = pdfa_part,
-        pdfua = pdfua_part,
-    )
+    xmp::build(None, &metadata, compliance)
 }
 
 /// Extracted Dublin Core fields from an XMP packet.
@@ -221,126 +230,42 @@ pub struct DcFields {
     pub rights: Option<String>,
     /// `dc:language` — document language (e.g. "en", "fr")
     pub language: Option<String>,
+    /// `pdf:Keywords`, which is not Dublin Core, but the source of `/Keywords`
+    pub keywords: Option<String>,
 }
 
-/// Extract Dublin Core metadata fields from a raw XMP packet string.
+/// Extract Dublin Core fields from an XMP packet.
 ///
-/// Uses lightweight text-search heuristics rather than a full XML parser so
-/// that there are no additional dependencies.  This is intentionally
-/// best-effort: if a field uses a non-standard layout it may not be found.
+/// Several creators are joined with `; `. The result is empty when the packet is not
+/// well-formed; writing such a packet to a PDF fails.
 pub fn extract_dc_fields(xmp: &str) -> DcFields {
-    DcFields {
-        title: extract_dc_value(xmp, "title"),
-        creator: extract_dc_value(xmp, "creator"),
-        description: extract_dc_value(xmp, "description"),
-        date: extract_dc_value(xmp, "date"),
-        rights: extract_dc_value(xmp, "rights"),
-        language: extract_dc_value(xmp, "language"),
-    }
-}
-
-/// Extract the text value of a `dc:<tag>` element from an XMP string.
-///
-/// Handles the common `<rdf:Alt><rdf:li ...>VALUE</rdf:li></rdf:Alt>` pattern
-/// (used by dc:title) as well as the simpler `<dc:TAG>VALUE</dc:TAG>` pattern.
-fn extract_dc_value(xmp: &str, tag: &str) -> Option<String> {
-    // Pattern 1: <dc:TAG> ... </dc:TAG>  (simple or with nested rdf:Alt/li)
-    let open_tag = format!("<dc:{}>", tag);
-    let close_tag = format!("</dc:{}>", tag);
-
-    let start_pos = xmp.find(&open_tag)?;
-    let after_open = start_pos + open_tag.len();
-    let end_pos = xmp[after_open..].find(&close_tag)?;
-    let inner = &xmp[after_open..after_open + end_pos];
-
-    // If the inner content contains <rdf:li, extract the text content of the
-    // first <rdf:li> element (the x-default or first available value).
-    if let Some(li_start) = inner.find("<rdf:li") {
-        let after_li_open = li_start + 7; // len("<rdf:li")
-                                          // Skip past the closing '>' of the opening <rdf:li ...> tag
-        let tag_close = inner[after_li_open..].find('>')?;
-        let val_start = after_li_open + tag_close + 1;
-        let val_end = inner[val_start..].find("</rdf:li")?;
-        let value = inner[val_start..val_start + val_end].trim().to_string();
-        if !value.is_empty() {
-            return Some(value);
-        }
-    }
-
-    // Plain text content directly inside <dc:TAG>...</dc:TAG>
-    let value = inner.trim().to_string();
-    if value.is_empty() {
-        None
-    } else {
-        Some(value)
-    }
-}
-
-/// Reconcile a user-supplied XMP packet for embedding in a PDF.
-///
-/// Performs the following transformations:
-/// 1. Wraps the packet in `<?xpacket begin="…" id="…"?>` / `<?xpacket end="w"?>`
-///    headers if they are absent.
-/// 2. Splices compliance identifiers (`pdfaid` for PDF/A-1b, `pdfuaid` for
-///    PDF/UA-1) into the RDF graph when the corresponding compliance mode is
-///    active and those blocks are not already present.
-///
-/// # Arguments
-/// * `source` — raw XMP XML string (must contain `<x:xmpmeta ...>`)
-/// * `compliance` — current PDF compliance mode
-pub fn reconcile_xmp(source: &str, compliance: PdfCompliance) -> String {
-    // Step 1: Ensure <?xpacket?> wrappers are present
-    let with_wrappers = if source.contains("<?xpacket") {
-        source.to_string()
-    } else {
-        // Wrap the entire source in xpacket processing instructions
-        format!(
-            "<?xpacket begin=\"\u{FEFF}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n{}\n<?xpacket end=\"w\"?>",
-            source
-        )
+    let Ok(packet) = Packet::parse(xmp) else {
+        return DcFields::default();
     };
-
-    // Step 2: Splice in compliance identifiers if not already present
-    let pdfa_block = r#"  <rdf:Description rdf:about=""
-     xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/">
-   <pdfaid:part>1</pdfaid:part>
-   <pdfaid:conformance>B</pdfaid:conformance>
-  </rdf:Description>"#;
-
-    let pdfua_block = r#"  <rdf:Description rdf:about=""
-     xmlns:pdfuaid="http://www.aiim.org/pdfua/ns/id/">
-   <pdfuaid:part>1</pdfuaid:part>
-  </rdf:Description>"#;
-
-    // Determine which blocks need to be injected
-    let needs_pdfa = compliance.requires_pdfa() && !with_wrappers.contains("pdfaid:part");
-    let needs_pdfua = compliance.requires_pdfua() && !with_wrappers.contains("pdfuaid:part");
-
-    if !needs_pdfa && !needs_pdfua {
-        return with_wrappers;
+    DcFields {
+        title: xmp::first_value(&packet, "title"),
+        creator: xmp::authors(&packet),
+        description: xmp::first_value(&packet, "description"),
+        date: xmp::first_value(&packet, "date"),
+        rights: xmp::first_value(&packet, "rights"),
+        language: xmp::first_value(&packet, "language"),
+        keywords: packet.fields().keywords,
     }
+}
 
-    // Inject just before </rdf:RDF>
-    let injection_point = "</rdf:RDF>";
-    if let Some(rdf_close_pos) = with_wrappers.find(injection_point) {
-        let mut injected = String::with_capacity(with_wrappers.len() + 256);
-        injected.push_str(&with_wrappers[..rdf_close_pos]);
-        if needs_pdfa {
-            injected.push('\n');
-            injected.push_str(pdfa_block);
-            injected.push('\n');
-        }
-        if needs_pdfua {
-            injected.push('\n');
-            injected.push_str(pdfua_block);
-            injected.push('\n');
-        }
-        injected.push_str(&with_wrappers[rdf_close_pos..]);
-        injected
-    } else {
-        // No </rdf:RDF> found — return with wrappers only, no injection
-        with_wrappers
-    }
+/// Prepare an XMP packet of a user for a PDF.
+///
+/// Adds the `<?xpacket?>` around it, missing namespace declarations and the
+/// identification of the compliance mode. A claim of conformance that the packet makes
+/// itself is removed.
+///
+/// # Errors
+///
+/// When the packet is not well-formed or not XMP.
+pub fn reconcile_xmp(source: &str, compliance: PdfCompliance) -> Result<String> {
+    let packet = Packet::parse(source)?;
+    let metadata = Metadata::new(&PdfInfo::default(), &packet.fields())?;
+    xmp::build(Some(&packet), &metadata, compliance)
 }
 
 #[cfg(test)]
@@ -364,7 +289,8 @@ mod tests {
 
     #[test]
     fn test_xmp_metadata_pdfa() {
-        let xmp = generate_xmp_metadata(Some("Test Doc"), "fop-rs", PdfCompliance::PdfA1b);
+        let xmp = generate_xmp_metadata(Some("Test Doc"), "fop-rs", PdfCompliance::PdfA1b)
+            .expect("test: valid");
         assert!(xmp.contains("pdfaid:part"));
         assert!(xmp.contains("<pdfaid:conformance>B</pdfaid:conformance>"));
         assert!(!xmp.contains("pdfuaid"));
@@ -372,38 +298,98 @@ mod tests {
 
     #[test]
     fn test_xmp_metadata_pdfua() {
-        let xmp = generate_xmp_metadata(None, "fop-rs", PdfCompliance::PdfUA1);
+        let xmp =
+            generate_xmp_metadata(None, "fop-rs", PdfCompliance::PdfUA1).expect("test: valid");
         assert!(!xmp.contains("pdfaid:part"));
         assert!(xmp.contains("pdfuaid:part"));
     }
 
     #[test]
     fn test_xmp_metadata_combined() {
-        let xmp = generate_xmp_metadata(Some("Test"), "fop-rs", PdfCompliance::PdfA1bUA1);
+        let xmp = generate_xmp_metadata(Some("Test"), "fop-rs", PdfCompliance::PdfA1bUA1)
+            .expect("test: valid");
         assert!(xmp.contains("pdfaid:part"));
         assert!(xmp.contains("pdfuaid:part"));
     }
 
+    fn number(bytes: &[u8], offset: usize) -> u32 {
+        u32::from_be_bytes(bytes[offset..offset + 4].try_into().expect("test: 4 bytes"))
+    }
+
+    fn tag(name: &[u8; 4]) -> &'static [u8] {
+        let profile = srgb_icc_profile();
+        let count = number(profile, 128) as usize;
+        let entry = (0..count)
+            .map(|index| 132 + 12 * index)
+            .find(|&entry| profile[entry..].starts_with(name))
+            .expect("test: tag");
+        let offset = number(profile, entry + 4) as usize;
+        assert_eq!(offset % 4, 0, "tags are aligned");
+        &profile[offset..offset + number(profile, entry + 8) as usize]
+    }
+
+    fn colour(name: &[u8; 4]) -> [f64; 3] {
+        let data = tag(name);
+        assert!(data.starts_with(b"XYZ \0\0\0\0"));
+        std::array::from_fn(|i| f64::from(number(data, 8 + 4 * i) as i32) / 65536.0)
+    }
+
+    /// ICC.1:2001-04, 6.1: size, class, colour spaces, signature and D50 in the header
     #[test]
-    fn test_srgb_icc_profile_size() {
-        // The profile header declares its total byte count in the first 4 bytes.
-        // Verify that the declared size matches the actual compile-time array length.
-        assert!(
-            SRGB_ICC_PROFILE.len() >= 128,
-            "ICC profile must be at least 128 bytes (header only)"
-        );
-        let declared = u32::from_be_bytes([
-            SRGB_ICC_PROFILE[0],
-            SRGB_ICC_PROFILE[1],
-            SRGB_ICC_PROFILE[2],
-            SRGB_ICC_PROFILE[3],
-        ]) as usize;
+    fn header_of_the_srgb_profile() {
+        let profile = srgb_icc_profile();
+        assert_eq!(number(profile, 0) as usize, profile.len());
+        assert_eq!(&profile[12..24], b"mntrRGB XYZ ");
+        assert_eq!(&profile[36..40], b"acsp");
         assert_eq!(
-            declared,
-            SRGB_ICC_PROFILE.len(),
-            "ICC header declares {declared} bytes but array has {} bytes",
-            SRGB_ICC_PROFILE.len()
+            &profile[68..80],
+            &[0, 0, 0xF6, 0xD6, 0, 1, 0, 0, 0, 0, 0xD3, 0x2D]
         );
+        let text = String::from_utf8_lossy(profile);
+        assert!(text.contains("Copyright 2026 COOLJAPAN"));
+        assert!(!text.contains("IEC http") && !text.contains("HP"));
+    }
+
+    /// The values that the sRGB profile of the ICC has, "sRGB_D65_MAT.icc"; red, green
+    /// and blue together are white
+    #[test]
+    fn primaries_of_the_srgb_profile() {
+        let (red, green, blue) = (colour(b"rXYZ"), colour(b"gXYZ"), colour(b"bXYZ"));
+        for (found, expected) in [
+            (red, [0.4361, 0.2225, 0.0139]),
+            (green, [0.3851, 0.7169, 0.0971]),
+            (blue, [0.1431, 0.0606, 0.7141]),
+        ] {
+            for (found, expected) in found.into_iter().zip(expected) {
+                assert!((found - expected).abs() < 0.0002, "{found} {expected}");
+            }
+        }
+        for (i, white) in D50.into_iter().enumerate() {
+            let sum = red[i] + green[i] + blue[i];
+            assert!((sum - white).abs() < 3.0 / 65536.0, "{sum} {white}");
+        }
+        assert_eq!(
+            colour(b"wtpt").map(|v| (v * 1e4).round()),
+            [9642.0, 1e4, 8249.0]
+        );
+    }
+
+    /// IEC 61966-2-1: a linear part near black, then a power of 2.4 that is not the
+    /// gamma of 2.2
+    #[test]
+    fn curve_of_the_srgb_profile() {
+        let curve = tag(b"rTRC");
+        assert_eq!(number(curve, 8), 1024);
+        let point = |index: usize| {
+            f64::from(u16::from_be_bytes([
+                curve[12 + 2 * index],
+                curve[13 + 2 * index],
+            ])) / 65535.0
+        };
+        assert_eq!((point(0), point(1023)), (0.0, 1.0));
+        assert!((point(20) - 20.0 / 1023.0 / 12.92).abs() < 1e-5);
+        assert!((point(512) - 0.2144).abs() < 0.0002, "{}", point(512));
+        assert_eq!(tag(b"rTRC"), tag(b"bTRC"));
     }
 }
 
@@ -435,69 +421,44 @@ mod tests_extended {
 
     #[test]
     fn test_xmp_standard_contains_no_compliance_ids() {
-        let xmp = generate_xmp_metadata(Some("Doc"), "fop-rs", PdfCompliance::Standard);
+        let xmp = generate_xmp_metadata(Some("Doc"), "fop-rs", PdfCompliance::Standard)
+            .expect("test: valid");
         assert!(!xmp.contains("pdfaid"));
         assert!(!xmp.contains("pdfuaid"));
     }
 
     #[test]
     fn test_xmp_metadata_contains_title() {
-        let xmp = generate_xmp_metadata(Some("My Title"), "fop-rs", PdfCompliance::Standard);
+        let xmp = generate_xmp_metadata(Some("My Title"), "fop-rs", PdfCompliance::Standard)
+            .expect("test: valid");
         assert!(xmp.contains("My Title"));
     }
 
     #[test]
     fn test_xmp_metadata_contains_creator_tool() {
-        let xmp = generate_xmp_metadata(None, "fop-render v1.0", PdfCompliance::Standard);
+        let xmp = generate_xmp_metadata(None, "fop-render v1.0", PdfCompliance::Standard)
+            .expect("test: valid");
         assert!(xmp.contains("fop-render v1.0"));
     }
 
     #[test]
-    fn test_xmp_metadata_no_title_uses_untitled() {
-        let xmp = generate_xmp_metadata(None, "fop", PdfCompliance::Standard);
-        assert!(xmp.contains("Untitled"));
+    /// ISO 19005-1, 6.7.3: `dc:title` is the equivalent of `/Title`, so it must not be
+    /// there when the document information has no title.
+    fn test_xmp_metadata_no_title_has_no_dc_title() {
+        let xmp = generate_xmp_metadata(None, "fop", PdfCompliance::Standard).expect("test: valid");
+        assert!(!xmp.contains("title"), "{xmp}");
     }
 
     #[test]
     fn test_xmp_metadata_starts_with_xpacket() {
-        let xmp = generate_xmp_metadata(None, "fop", PdfCompliance::Standard);
+        let xmp = generate_xmp_metadata(None, "fop", PdfCompliance::Standard).expect("test: valid");
         assert!(xmp.starts_with("<?xpacket"));
     }
 
     #[test]
     fn test_xmp_metadata_ends_with_xpacket() {
-        let xmp = generate_xmp_metadata(None, "fop", PdfCompliance::Standard);
+        let xmp = generate_xmp_metadata(None, "fop", PdfCompliance::Standard).expect("test: valid");
         assert!(xmp.ends_with("?>"));
-    }
-
-    #[test]
-    fn test_srgb_icc_profile_starts_with_signature() {
-        // ICC profile class for monitor (mntr) at offset 12: 0x6D 0x6E 0x74 0x72
-        assert_eq!(
-            &SRGB_ICC_PROFILE[12..16],
-            &[0x6D, 0x6E, 0x74, 0x72],
-            "ICC profile class should be 'mntr'"
-        );
-    }
-
-    #[test]
-    fn test_srgb_icc_profile_colour_space_rgb() {
-        // Colour space at offset 16–19 should be 'RGB ' (0x52 0x47 0x42 0x20)
-        assert_eq!(
-            &SRGB_ICC_PROFILE[16..20],
-            &[0x52, 0x47, 0x42, 0x20],
-            "ICC colour space should be 'RGB '"
-        );
-    }
-
-    #[test]
-    fn test_srgb_icc_profile_pcs_xyz() {
-        // PCS (Profile Connection Space) at offset 20–23 should be 'XYZ ' (0x58 0x59 0x5A 0x20)
-        assert_eq!(
-            &SRGB_ICC_PROFILE[20..24],
-            &[0x58, 0x59, 0x5A, 0x20],
-            "PCS should be 'XYZ '"
-        );
     }
 
     #[test]
@@ -512,7 +473,7 @@ mod tests_extended {
     #[test]
     fn test_reconcile_xmp_adds_xpacket_wrappers() {
         let source = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"></rdf:RDF></x:xmpmeta>"#;
-        let result = reconcile_xmp(source, PdfCompliance::Standard);
+        let result = reconcile_xmp(source, PdfCompliance::Standard).expect("test: valid");
         assert!(
             result.starts_with("<?xpacket"),
             "Should start with <?xpacket"
@@ -523,7 +484,7 @@ mod tests_extended {
     #[test]
     fn test_reconcile_xmp_keeps_existing_wrappers() {
         let source = "<?xpacket begin=\"\u{FEFF}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"></rdf:RDF></x:xmpmeta>\n<?xpacket end=\"w\"?>";
-        let result = reconcile_xmp(source, PdfCompliance::Standard);
+        let result = reconcile_xmp(source, PdfCompliance::Standard).expect("test: valid");
         // Should not double-wrap
         let count = result.matches("<?xpacket").count();
         assert_eq!(count, 2, "Should have exactly two xpacket PIs");
@@ -532,7 +493,7 @@ mod tests_extended {
     #[test]
     fn test_reconcile_xmp_splices_pdfa() {
         let source = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"></rdf:RDF></x:xmpmeta>"#;
-        let result = reconcile_xmp(source, PdfCompliance::PdfA1b);
+        let result = reconcile_xmp(source, PdfCompliance::PdfA1b).expect("test: valid");
         assert!(result.contains("pdfaid:part"), "Should contain pdfaid:part");
         assert!(
             result.contains("pdfaid:conformance"),
@@ -543,7 +504,7 @@ mod tests_extended {
     #[test]
     fn test_reconcile_xmp_splices_pdfua() {
         let source = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"></rdf:RDF></x:xmpmeta>"#;
-        let result = reconcile_xmp(source, PdfCompliance::PdfUA1);
+        let result = reconcile_xmp(source, PdfCompliance::PdfUA1).expect("test: valid");
         assert!(
             result.contains("pdfuaid:part"),
             "Should contain pdfuaid:part"
@@ -557,7 +518,7 @@ mod tests_extended {
     #[test]
     fn test_reconcile_xmp_splices_both_for_combined() {
         let source = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"></rdf:RDF></x:xmpmeta>"#;
-        let result = reconcile_xmp(source, PdfCompliance::PdfA1bUA1);
+        let result = reconcile_xmp(source, PdfCompliance::PdfA1bUA1).expect("test: valid");
         assert!(result.contains("pdfaid:part"), "Should contain pdfaid:part");
         assert!(
             result.contains("pdfuaid:part"),
@@ -574,7 +535,7 @@ mod tests_extended {
     <pdfaid:conformance>B</pdfaid:conformance>
   </rdf:Description>
 </rdf:RDF></x:xmpmeta>"#;
-        let result = reconcile_xmp(source, PdfCompliance::PdfA1b);
+        let result = reconcile_xmp(source, PdfCompliance::PdfA1b).expect("test: valid");
         // Should not inject a second <pdfaid:part> block.
         // The open tag "<pdfaid:part>" should appear exactly once in the output.
         let count = result.matches("<pdfaid:part>").count();

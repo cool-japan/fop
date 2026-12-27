@@ -20,6 +20,7 @@ use std::panic::{self, AssertUnwindSafe};
 use std::time::Instant;
 
 use cli::Cli;
+use encryption::Encryption;
 use error::{CliError, CliResult, ErrorContext, ErrorKind};
 use job::{Input, Job, Location};
 use output::OutputFile;
@@ -308,7 +309,8 @@ fn check_pdf(
         if let Some(strict) = job.pdf.validate {
             reporter.start_phase("Validating PDF...");
             let phase = Instant::now();
-            let (report, outcome) = verify::validate(pdf, strict);
+            let password = (job.pdf.encryption.as_ref()).map_or("", Encryption::user_password);
+            let (report, outcome) = verify::validate(pdf, strict, password);
             if outcome.is_ok() {
                 reporter.finish_phase("PDF validation passed", phase.elapsed());
                 // The JSON report contains them anyway.

@@ -723,6 +723,7 @@ mod tests {
         doc.add_page(page);
 
         // Generate PDF bytes
+        doc.compress = false;
         let bytes = doc.to_bytes().expect("test: should succeed");
 
         // Verify PDF structure

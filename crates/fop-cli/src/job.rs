@@ -158,6 +158,7 @@ pub struct Metadata {
     pub title: Option<String>,
     pub author: Option<String>,
     pub subject: Option<String>,
+    pub keywords: Option<String>,
 }
 
 #[derive(Debug)]
@@ -166,6 +167,7 @@ pub struct PdfOptions {
     pub metadata: Metadata,
     pub compliance: Option<PdfCompliance>,
     pub encryption: Option<Encryption>,
+    pub compress: bool,
     /// Number of threads; 0 means one per processor.
     pub jobs: usize,
     /// Check the result; the value is the `--strict` flag.
@@ -223,7 +225,9 @@ impl Job {
             pdfa,
             pdfua,
             accessibility,
-            compress,
+            // The default, unless --no-compress comes later.
+            compress: _,
+            no_compress,
             owner_password,
             user_password,
             encryption,
@@ -305,12 +309,6 @@ impl Job {
                 font_dir.is_some(),
                 "--font-dir",
                 "text in embedded fonts would be unreadable",
-            ),
-            (compress, "--compress", "page contents cannot be compressed"),
-            (
-                keywords.is_some(),
-                "--keywords",
-                "the PDF writer has no keywords entry",
             ),
             (
                 accessibility,
@@ -445,10 +443,8 @@ impl Job {
             title,
             author,
             subject,
+            keywords,
         };
-        if pdfa {
-            check_pdfa_metadata(&metadata)?;
-        }
 
         // --- Options without effect on the chosen format ---
         let format = output.as_ref().map(|o| o.format);
@@ -468,6 +464,8 @@ impl Job {
             (metadata.title.is_some() && !is_pdf, "--title"),
             (metadata.author.is_some() && !is_pdf, "--author"),
             (metadata.subject.is_some() && !is_pdf, "--subject"),
+            (metadata.keywords.is_some() && !is_pdf, "--keywords"),
+            (no_compress && !is_pdf, "--no-compress"),
             (version.is_some() && !is_pdf, "--pdf-version"),
             (pdfa && !is_pdf, "--pdfa"),
             (jobs.is_some() && !is_pdf, "--jobs"),
@@ -498,6 +496,7 @@ impl Job {
                 metadata,
                 compliance: pdfa.then_some(PdfCompliance::PdfA1b),
                 encryption,
+                compress: !no_compress,
                 jobs: jobs.unwrap_or(1),
                 validate: validate.then_some(strict),
                 render_verify,
@@ -581,28 +580,6 @@ fn check_pdf_version(version: String) -> CliResult<String> {
             "Invalid PDF version: {version} (supported: 1.4, 1.5, 1.6, 1.7)"
         ))),
     }
-}
-
-/// PDF/A wants the same metadata in the document information and in XMP
-/// (ISO 19005-1 §6.7.3), but the writer puts only the title into XMP, and
-/// without escaping it.
-fn check_pdfa_metadata(metadata: &Metadata) -> CliResult<()> {
-    if metadata.author.is_some() || metadata.subject.is_some() {
-        return Err(CliError::usage(
-            "--author and --subject are not supported yet together with --pdfa; \
-             put the metadata into fo:declarations",
-        ));
-    }
-    if metadata
-        .title
-        .as_ref()
-        .is_some_and(|title| title.contains(['<', '>', '&']))
-    {
-        return Err(CliError::usage(
-            "A --title with '<', '>' or '&' is not supported yet together with --pdfa",
-        ));
-    }
-    Ok(())
 }
 
 fn same_file(a: &Path, b: &Path) -> bool {
