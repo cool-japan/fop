@@ -65,7 +65,7 @@ kind = "link"
 word = "Tips."
 to_page = 1
 derivation = "The code block has the id; there is one page."
-known_failure = ["inline-01", "pdf-15"]
+known_failure = ["inline-01"]
 
 [[check]]
 kind = "anchor"

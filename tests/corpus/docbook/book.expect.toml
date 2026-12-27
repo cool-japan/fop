@@ -101,13 +101,13 @@ page = 2
 word = "Endings"
 to_page = 7
 derivation = "First page of chapter 2."
-known_failure = ["pdf-15"]
+known_failure = ["page-04"]
 
 [[check]]
 kind = "bookmarks"
 expect = ["1 Chapter 1. Beginnings @3", "2 1.1. Second page @4", "1 Chapter 2. Endings @7"]
 derivation = "Pages of the three ids, counted from the start of the file."
-known_failure = ["pdf-14"]
+known_failure = ["page-04"]
 
 [[check]]
 kind = "anchor"
