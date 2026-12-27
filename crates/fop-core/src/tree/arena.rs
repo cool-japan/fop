@@ -5,6 +5,7 @@
 
 use super::id_registry::IdRegistry;
 use super::node::FoNode;
+use fop_types::Diagnostics;
 use std::fmt;
 
 /// Index-based handle to a node in the arena
@@ -44,6 +45,8 @@ pub struct FoArena<'a> {
     /// Each entry is the raw XML content of one `<x:xmpmeta>` block (including
     /// the opening and closing `<x:xmpmeta ...>` tags).
     pub xmp_packets: Vec<String>,
+    /// Problems found while the tree was built that did not stop it
+    pub diagnostics: Diagnostics,
 }
 
 impl<'a> FoArena<'a> {
@@ -54,6 +57,7 @@ impl<'a> FoArena<'a> {
             id_registry: IdRegistry::new(),
             document_lang: None,
             xmp_packets: Vec::new(),
+            diagnostics: Diagnostics::new(),
         }
     }
 
@@ -64,6 +68,7 @@ impl<'a> FoArena<'a> {
             id_registry: IdRegistry::new(),
             document_lang: None,
             xmp_packets: Vec::new(),
+            diagnostics: Diagnostics::new(),
         }
     }
 

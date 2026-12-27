@@ -13,6 +13,7 @@
 use crate::properties::{PropertyId, PropertyValue};
 use fop_types::{FopError, Result};
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
 /// Validation error with detailed message and suggestion
 #[derive(Debug, Clone, PartialEq)]
@@ -73,6 +74,9 @@ pub struct PropertyValidator {
     rules: HashMap<PropertyId, Vec<ValidationRule>>,
 }
 
+/// Properties that are validated by code instead of rules
+const HARD_CODED: [PropertyId; 2] = [PropertyId::FontSize, PropertyId::LineHeight];
+
 impl Default for PropertyValidator {
     fn default() -> Self {
         Self::new()
@@ -87,6 +91,20 @@ impl PropertyValidator {
         };
         validator.register_default_rules();
         validator
+    }
+
+    /// The validator with the default rules, created on first use
+    pub fn shared() -> &'static Self {
+        static SHARED: OnceLock<PropertyValidator> = OnceLock::new();
+        SHARED.get_or_init(Self::new)
+    }
+
+    /// The properties [`Self::validate`] checks, ordered by ID
+    pub fn validated_properties(&self) -> impl Iterator<Item = PropertyId> {
+        let mut ids: Vec<PropertyId> = self.rules.keys().copied().chain(HARD_CODED).collect();
+        ids.sort_by_key(|id| *id as u16);
+        ids.dedup();
+        ids.into_iter()
     }
 
     /// Register default validation rules
@@ -137,7 +155,10 @@ impl PropertyValidator {
         self.add_rule(
             PropertyId::TextAlign,
             ValidationRule::StringEnum {
-                allowed: vec!["start", "end", "center", "justify", "left", "right"],
+                // XSL-FO 1.1 section 7.16.9
+                allowed: vec![
+                    "start", "end", "center", "justify", "inside", "outside", "left", "right",
+                ],
             },
         );
 
@@ -145,14 +166,23 @@ impl PropertyValidator {
         self.add_rule(
             PropertyId::Overflow,
             ValidationRule::StringEnum {
-                allowed: vec!["visible", "hidden", "scroll", "auto"],
+                // XSL-FO 1.1 section 7.21.2
+                allowed: vec![
+                    "visible",
+                    "hidden",
+                    "scroll",
+                    "error-if-overflow",
+                    "repeat",
+                    "auto",
+                ],
             },
         );
 
         // Border styles (applied to all border-style properties)
         let border_style_enum = ValidationRule::StringEnum {
             allowed: vec![
-                "none", "solid", "dashed", "dotted", "double", "groove", "ridge", "inset", "outset",
+                "none", "hidden", "solid", "dashed", "dotted", "double", "groove", "ridge",
+                "inset", "outset",
             ],
         };
         self.add_rule(PropertyId::BorderStyle, border_style_enum.clone());
@@ -197,7 +227,7 @@ impl PropertyValidator {
 
         // Additional hardcoded validations
         match id {
-            PropertyId::FontSize => Self::validate_positive_length(id, value),
+            PropertyId::FontSize => Self::validate_font_size(id, value),
             PropertyId::LineHeight => Self::validate_line_height(value),
             _ => Ok(()),
         }
@@ -220,7 +250,7 @@ impl PropertyValidator {
         // For static validation, we only do basic hardcoded checks
         // to avoid creating a validator instance every time
         match id {
-            PropertyId::FontSize => Self::validate_positive_length(id, value),
+            PropertyId::FontSize => Self::validate_font_size(id, value),
             PropertyId::ColumnCount => Self::validate_positive_integer(id, value, 1, 255),
             PropertyId::Widows => Self::validate_positive_integer(id, value, 1, 999),
             PropertyId::Orphans => Self::validate_positive_integer(id, value, 1, 999),
@@ -512,15 +542,16 @@ impl PropertyValidator {
         Self::validate_enum_values(id, value, allowed_values)
     }
 
-    /// Validate that a length is positive
-    fn validate_positive_length(id: PropertyId, value: &PropertyValue) -> Result<()> {
+    /// Validate font-size: XSL-FO 1.1 section 7.9.4 (CSS 2 section 15.2.4) rules
+    /// out negative lengths, but not zero.
+    fn validate_font_size(id: PropertyId, value: &PropertyValue) -> Result<()> {
         match value {
             PropertyValue::Length(len) => {
-                if len.to_pt() <= 0.0 {
+                if len.to_pt() < 0.0 {
                     let error = ValidationError::new(
                         id,
-                        format!("Length value {} must be positive", len.to_pt()),
-                        Some("Font size must be greater than 0".to_string()),
+                        format!("Length value {} must not be negative", len.to_pt()),
+                        Some("Use a font size of 0 or more".to_string()),
                     );
                     return Err(error.to_fop_error(value));
                 }
@@ -845,9 +876,9 @@ mod tests {
         let invalid = PropertyValue::Length(Length::from_pt(-5.0));
         assert!(validator.validate(PropertyId::FontSize, &invalid).is_err());
 
-        // Invalid: zero
+        // Valid: zero. XSL-FO 1.1 section 7.9.4 rules out negative values only.
         let zero = PropertyValue::Length(Length::from_pt(0.0));
-        assert!(validator.validate(PropertyId::FontSize, &zero).is_err());
+        assert!(validator.validate(PropertyId::FontSize, &zero).is_ok());
     }
 
     #[test]
@@ -1294,9 +1325,10 @@ mod tests_extended {
     }
 
     #[test]
-    fn test_font_size_zero_rejected() {
+    fn test_font_size_zero_accepted() {
+        // XSL-FO 1.1 section 7.9.4: "Negative values are not allowed"; zero is.
         let v = PropertyValue::Length(Length::from_pt(0.0));
-        assert!(PropertyValidator::validate_static(PropertyId::FontSize, &v).is_err());
+        assert!(PropertyValidator::validate_static(PropertyId::FontSize, &v).is_ok());
     }
 
     #[test]
