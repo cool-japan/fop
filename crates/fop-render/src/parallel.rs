@@ -130,7 +130,6 @@ impl ParallelRenderer {
         // sequential path would use so that images, opacity states, and – crucially
         // – the font cache are all built from the same configuration.
         let mut doc = PdfDocument::new();
-        doc.info.title = Some("FOP Generated PDF".to_string());
 
         let renderer = PdfRenderer::new().with_font_config(self.font_config.clone());
 

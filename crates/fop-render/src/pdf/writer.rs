@@ -83,8 +83,7 @@ impl PdfRenderer {
         // The first packet wins; additional packets are ignored for now.
         if let Some(xmp_packet) = fo_tree.xmp_packets.first() {
             // Extract Dublin Core fields and sync them to the /Info dictionary
-            // (overwriting the default "FOP Generated PDF" title when a dc:title
-            // is present in the XMP so both sources stay consistent).
+            // so that both sources stay consistent.
             let dc = extract_dc_fields(xmp_packet);
             if let Some(title) = dc.title {
                 doc.info.title = Some(title);
@@ -103,7 +102,6 @@ impl PdfRenderer {
     /// Render an area tree to a PDF document
     pub fn render(&self, area_tree: &AreaTree) -> Result<PdfDocument> {
         let mut doc = PdfDocument::new();
-        doc.info.title = Some("FOP Generated PDF".to_string());
 
         // First pass: collect all images and add them to the document
         let mut image_map = HashMap::new();
@@ -476,14 +474,16 @@ mod tests_writer_comprehensive {
         assert!(s.contains("/Count 2"));
     }
 
-    // ── render() sets title ───────────────────────────────────────────────────
+    // ── render() leaves the title to the document ───────────────────────────────────────────────────
 
+    /// ISO 32000-1, table 317: `/Title` is the title of the document, so there is
+    /// none if the document has none.
     #[test]
-    fn test_render_sets_default_title() {
+    fn test_render_sets_no_title() {
         let r = PdfRenderer::new();
         let tree = AreaTree::new();
         let doc = r.render(&tree).expect("test: should succeed");
-        assert_eq!(doc.info.title.as_deref(), Some("FOP Generated PDF"));
+        assert_eq!(doc.info.title, None);
     }
 
     // ── render() output is valid PDF ──────────────────────────────────────────
