@@ -4,349 +4,264 @@
 //! rasterizing anything.  Best-effort: PDFs with obfuscated encodings or
 //! missing ToUnicode CMaps may contain '?' placeholders.
 
-use crate::content::{Token, Tokenizer};
-use crate::error::Result;
-use crate::font::LoadedFont;
-use crate::parser::{PdfDocument, PdfPage};
+use crate::content::{Operation, Token, Tokenizer};
+use crate::diagnostics::{printable, Diagnostic, Diagnostics};
+use crate::error::{PdfRenderError, Result};
+use crate::font::{FontCache, LoadedFont};
+use crate::parser::{PdfDictionary, PdfDocument, PdfPage};
 use crate::text::decode_string_to_cids;
-use std::collections::HashMap;
+use std::sync::Arc;
 
-// ---------------------------------------------------------------------------
-// Threshold for treating vertical movement as a line break (in text-space units)
-// ---------------------------------------------------------------------------
-
+/// Threshold for treating vertical movement as a line break (in text-space
+/// units)
 const V_MOVE_NEWLINE_THRESHOLD: f32 = 0.5;
 
-// ---------------------------------------------------------------------------
-// TextExtractor
-// ---------------------------------------------------------------------------
+/// Gap in a `TJ` array, in thousandths of the font size, from which it stands
+/// for a space if the font has no width for one. A space is usually 250 to 330.
+const DEFAULT_SPACE_WIDTH: f32 = 300.0;
 
-/// Walks a PDF content stream and collects visible text.
+/// Largest number of code points extracted from one page
+const MAX_TEXT_CHARS: usize = 100_000_000;
+
+/// The part of the graphics state that text extraction needs
+#[derive(Clone, Default)]
+struct State {
+    /// `None` before the first `Tf` or if the resource is missing
+    font: Option<Arc<LoadedFont>>,
+    /// Leading value for `T*`
+    leading: f32,
+}
+
+/// Walks a PDF content stream and collects its text, visible or not.
 ///
-/// Fonts are loaded on demand and cached per instance, so the same extractor
-/// can be reused across multiple pages of the same document.
+/// The same extractor can be used for several pages of the same document.
 pub struct TextExtractor<'a> {
     doc: &'a PdfDocument,
-    font_cache: HashMap<String, LoadedFont>,
-    /// Currently active font resource name (as set by `Tf`)
-    current_font_name: String,
-    /// Previous text-matrix `f` component (vertical position).
-    /// Used to detect line breaks via `Td`/`TD` vertical moves.
-    prev_tm_f: Option<f32>,
 }
 
 impl<'a> TextExtractor<'a> {
     /// Create a new extractor bound to the given document.
     pub fn new(doc: &'a PdfDocument) -> Self {
-        Self {
-            doc,
-            font_cache: HashMap::new(),
-            current_font_name: String::new(),
-            prev_tm_f: None,
-        }
+        Self { doc }
     }
 
-    /// Extract the user-visible text from `page`, returned as a `String`.
+    /// Extract the text of `page`.
     ///
     /// `Td`/`TD`/`T*` operators that represent a significant vertical
-    /// movement insert a `\n` into the output heuristically.
+    /// movement insert a `\n` into the output heuristically. A wide gap within
+    /// a `TJ` array inserts a space.
     pub fn extract_page(&mut self, page: &PdfPage) -> Result<String> {
-        let mut out = String::new();
-
-        // Text-matrix `f` component (vertical position in text space).
-        // We only track it inside a BT…ET block.
-        let mut tm_f: f32 = 0.0;
-        // Leading value for T* calculation.
-        let mut leading: f32 = 0.0;
-
-        // We need to reproduce the full tokenizer loop instead of reusing
-        // ContentInterpreter because that struct requires tiny_skia types
-        // (DrawCommand etc.) and we do not want any graphics dependency here.
-        let mut tokenizer = Tokenizer::new(&page.content);
-        let mut operand_stack: Vec<Token> = Vec::new();
-        let mut array_mode = false;
-        let mut array_buf: Vec<Token> = Vec::new();
-
-        // Reset per-page state
-        self.prev_tm_f = None;
-
-        while let Some(token) = tokenizer.next_token() {
-            match &token {
-                Token::ArrayOpen => {
-                    array_mode = true;
-                    array_buf.clear();
-                }
-                Token::ArrayClose => {
-                    array_mode = false;
-                    // Flatten: keep StringBytes only, discard Number (kerning).
-                    // This mirrors the ContentInterpreter's array handling.
-                    let arr = std::mem::take(&mut array_buf);
-                    let combined: Vec<u8> = arr
-                        .into_iter()
-                        .flat_map(|t| match t {
-                            Token::StringBytes(b) => b,
-                            _ => Vec::new(),
-                        })
-                        .collect();
-                    operand_stack.push(Token::StringBytes(combined));
-                }
-                Token::Operator(op) => {
-                    self.handle_operator(
-                        op.as_str(),
-                        &mut operand_stack,
-                        &mut out,
-                        &page.resources,
-                        &mut tm_f,
-                        &mut leading,
-                    );
-                    operand_stack.clear();
-                }
-                _ => {
-                    if array_mode {
-                        array_buf.push(token);
-                    } else {
-                        operand_stack.push(token);
-                    }
-                }
-            }
-        }
-
-        Ok(out)
+        self.extract_with_diagnostics(page).map(|(text, _)| text)
     }
 
-    // -----------------------------------------------------------------------
-    // Private helpers
-    // -----------------------------------------------------------------------
-
-    fn handle_operator(
+    /// Extract the text of `page` and report what could not be read.
+    pub fn extract_with_diagnostics(
         &mut self,
-        op: &str,
-        stack: &mut Vec<Token>,
-        out: &mut String,
-        resources: &crate::parser::PdfDictionary,
-        tm_f: &mut f32,
-        leading: &mut f32,
-    ) {
-        match op {
-            // ---- Text object boundaries ----
-            "BT" => {
-                *tm_f = 0.0;
-                self.prev_tm_f = None;
-            }
-            "ET" => {}
+        page: &PdfPage,
+    ) -> Result<(String, Vec<Diagnostic>)> {
+        let diagnostics = Diagnostics::continuing(&page.diagnostics);
+        let text = PageExtractor {
+            doc: self.doc,
+            resources: &page.resources,
+            diagnostics: &diagnostics,
+            // Resource names are only valid within a page.
+            fonts: FontCache::default(),
+            state: State::default(),
+            saved: Vec::new(),
+            line_f: None,
+            out: String::new(),
+            chars_left: MAX_TEXT_CHARS,
+            pending_space: false,
+        }
+        .extract(&page.content)?;
+        Ok((text, diagnostics.into_vec()))
+    }
+}
 
-            // ---- Font selection ----
-            "Tf" => {
-                let _size = pop_f(stack);
-                let name = pop_name(stack);
-                self.ensure_font_loaded(&name, resources);
-                self.current_font_name = name;
+struct PageExtractor<'a> {
+    doc: &'a PdfDocument,
+    resources: &'a PdfDictionary,
+    diagnostics: &'a Diagnostics,
+    fonts: FontCache,
+    state: State,
+    saved: Vec<State>,
+    /// Vertical position set by the last `Tm` of this text object
+    line_f: Option<f32>,
+    out: String,
+    chars_left: usize,
+    /// A gap was found; it becomes a space if text without one follows.
+    pending_space: bool,
+}
+
+impl PageExtractor<'_> {
+    fn extract(mut self, content: &[u8]) -> Result<String> {
+        let limits = self.doc.limits();
+        let mut operators_left = limits.max_operators;
+        let mut tokenizer = Tokenizer::new(content);
+        while let Some(operation) = tokenizer.next_operation() {
+            operators_left = operators_left.checked_sub(1).ok_or_else(|| {
+                PdfRenderError::LimitExceeded(format!(
+                    "a page has more than {} operators",
+                    limits.max_operators
+                ))
+            })?;
+            if operation.has_valid_operands() {
+                self.execute(&operation)?;
+            } else {
+                self.diagnostics.malformed(format!(
+                    "operator {} is ignored: its operands are missing or invalid",
+                    printable(&operation.operator)
+                ));
             }
+        }
+        tokenizer.report_problems(self.diagnostics);
+        Ok(self.out)
+    }
+
+    fn execute(&mut self, operation: &Operation) -> Result<()> {
+        match operation.operator.as_str() {
+            "q" => {
+                if self.saved.len() >= self.doc.limits().max_graphics_state_depth {
+                    return Err(PdfRenderError::LimitExceeded(
+                        "q operators are nested too deeply".to_string(),
+                    ));
+                }
+                self.saved.push(self.state.clone());
+            }
+            "Q" => match self.saved.pop() {
+                Some(state) => self.state = state,
+                None => self.diagnostics.malformed("Q without a matching q"),
+            },
+
+            "BT" => self.line_f = None,
+            "Tf" => {
+                self.state.font =
+                    self.fonts
+                        .get(self.doc, self.resources, operation.name(), self.diagnostics)?;
+            }
+            "TL" => [self.state.leading] = operation.numbers(),
 
             // ---- Text positioning: detect vertical moves ----
             "Td" | "TD" => {
-                let ty = pop_f(stack);
-                let _tx = pop_f(stack);
-                if op == "TD" {
-                    *leading = -ty;
+                let [_, ty] = operation.numbers();
+                if operation.operator == "TD" {
+                    self.state.leading = -ty;
                 }
-                if ty.abs() > V_MOVE_NEWLINE_THRESHOLD {
-                    out.push('\n');
-                }
-                *tm_f += ty;
+                self.move_vertically(ty);
             }
             "Tm" => {
-                // 6 operands: a b c d e f
-                let f = pop_f(stack);
-                let _e = pop_f(stack);
-                let _d = pop_f(stack);
-                let _c = pop_f(stack);
-                let _b = pop_f(stack);
-                let _a = pop_f(stack);
-                if let Some(prev) = self.prev_tm_f {
-                    if (f - prev).abs() > V_MOVE_NEWLINE_THRESHOLD {
-                        out.push('\n');
-                    }
+                let [f] = operation.numbers();
+                if let Some(previous) = self.line_f {
+                    self.move_vertically(f - previous);
                 }
-                *tm_f = f;
-                self.prev_tm_f = Some(f);
+                self.line_f = Some(f);
             }
-            "T*" => {
-                // Move to next line by -leading
-                if leading.abs() > V_MOVE_NEWLINE_THRESHOLD {
-                    out.push('\n');
-                }
-            }
+            "T*" => self.move_vertically(-self.state.leading),
 
             // ---- Text showing ----
-            "Tj" => {
-                let bytes = pop_str(stack);
-                self.decode_and_append(&bytes, out);
+            "Tj" => self.show(operation.string())?,
+            "'" | "\"" => {
+                self.move_vertically(-self.state.leading);
+                self.show(operation.string())?;
             }
             "TJ" => {
-                // Array already flattened to a single StringBytes by loop above
-                let bytes = pop_str(stack);
-                self.decode_and_append(&bytes, out);
-            }
-            "'" => {
-                // T* then Tj
-                if leading.abs() > V_MOVE_NEWLINE_THRESHOLD {
-                    out.push('\n');
+                let space = self
+                    .state
+                    .font
+                    .as_ref()
+                    .filter(|font| !font.is_composite())
+                    .map(|font| font.advance_width(u32::from(b' ')))
+                    .filter(|&width| width > 0.0)
+                    .unwrap_or(DEFAULT_SPACE_WIDTH);
+                for item in operation.array() {
+                    match item {
+                        Token::StringBytes(bytes) => self.show(bytes)?,
+                        // A negative number moves to the right.
+                        Token::Number(n) if -(*n as f32) > space * 0.6 => {
+                            self.pending_space = true;
+                        }
+                        _ => {}
+                    }
                 }
-                let bytes = pop_str(stack);
-                self.decode_and_append(&bytes, out);
+                self.pending_space = false;
             }
-            "\"" => {
-                // aw ac string  →  set word/char spacing, T*, Tj
-                let bytes = pop_str(stack);
-                let _ac = pop_f(stack);
-                let _aw = pop_f(stack);
-                if leading.abs() > V_MOVE_NEWLINE_THRESHOLD {
-                    out.push('\n');
+
+            "Do" => {
+                let is_form = self
+                    .doc
+                    .get_xobject(self.resources, operation.name())
+                    .is_some_and(|(dict, _)| {
+                        self.doc.objects().name(dict, "Subtype") == Some("Form")
+                    });
+                if is_form {
+                    self.diagnostics
+                        .unsupported("text in form XObjects is not extracted");
                 }
-                self.decode_and_append(&bytes, out);
             }
+            // Everything else does not concern text.
+            _ => {}
+        }
+        Ok(())
+    }
 
-            // ---- Text state parameters (consume stack cleanly) ----
-            "Tc" | "Tw" | "Tz" | "TL" | "Ts" | "Tr" => {
-                stack.clear();
-            }
-
-            // ---- Graphics state (consume silently) ----
-            "q" | "Q" => {}
-            "cm" => {
-                stack.clear();
-            }
-            "w" | "J" | "j" | "M" | "i" | "ri" => {
-                stack.clear();
-            }
-            "d" => {
-                stack.clear();
-            }
-            "gs" => {
-                stack.clear();
-            }
-
-            // ---- Color operators ----
-            "g" | "G" | "rg" | "RG" | "k" | "K" | "cs" | "CS" | "sc" | "SC" | "scn" | "SCN" => {
-                stack.clear();
-            }
-
-            // ---- Path and painting (consume silently) ----
-            "m" | "l" | "c" | "v" | "y" | "h" | "re" | "S" | "s" | "f" | "F" | "f*" | "B"
-            | "B*" | "b" | "b*" | "n" | "W" | "W*" => {
-                stack.clear();
-            }
-
-            // ---- XObject, inline image, misc ----
-            "Do" | "BI" | "EI" | "ID" | "sh" | "BX" | "EX" | "BMC" | "BDC" | "EMC" | "MP"
-            | "DP" => {
-                stack.clear();
-            }
-
-            _ => {
-                // Unknown operator — consume silently
-                log::trace!("text_extract: unknown operator '{}'", op);
-                stack.clear();
-            }
+    fn move_vertically(&mut self, distance: f32) {
+        if distance.abs() > V_MOVE_NEWLINE_THRESHOLD {
+            self.out.push('\n');
         }
     }
 
-    /// Decode `bytes` through the current font (if any) and append to `out`.
-    fn decode_and_append(&self, bytes: &[u8], out: &mut String) {
-        if bytes.is_empty() {
-            return;
+    /// Decode `bytes` through the current font (if any) and append the text.
+    fn show(&mut self, bytes: &[u8]) -> Result<()> {
+        let font = self.state.font.clone();
+        let is_composite = font.as_ref().is_some_and(|font| font.is_composite());
+        for cid in decode_string_to_cids(bytes, is_composite) {
+            let text = self.text_of(font.as_deref(), cid);
+            if self.pending_space {
+                self.pending_space = false;
+                if !text.starts_with(' ') && !self.out.ends_with([' ', '\n']) {
+                    self.out.push(' ');
+                }
+            }
+            // One code can stand for a long string, so count what it yields.
+            self.chars_left = self.chars_left.checked_sub(text.len()).ok_or_else(|| {
+                PdfRenderError::LimitExceeded("a page has too much text".to_string())
+            })?;
+            self.out.push_str(&text);
         }
-
-        let is_composite = self
-            .font_cache
-            .get(&self.current_font_name)
-            .map(|f| f.subtype == "Type0")
-            .unwrap_or(false);
-
-        let cids = decode_string_to_cids(bytes, is_composite);
-
-        for cid in cids {
-            let ch = self.resolve_cid_to_char(cid);
-            out.push(ch);
-        }
+        Ok(())
     }
 
-    /// Map a CID to a `char`.
+    /// Text for a character code.
     ///
-    /// Priority:
-    /// 1. ToUnicode CMap via `LoadedFont::cid_to_char`
-    /// 2. For simple (non-Type0) fonts: decode the byte with the font's
-    ///    `/Encoding`.  Below 0x20 → '?' (control characters).
-    /// 3. No font loaded → Latin-1 fallback on CID.
-    fn resolve_cid_to_char(&self, cid: u32) -> char {
-        // Try the ToUnicode map first
-        if let Some(font) = self.font_cache.get(&self.current_font_name) {
-            if let Some(ch) = font.cid_to_char(cid) {
-                return ch;
+    /// 1. ToUnicode CMap, or else the encoding of a simple font
+    /// 2. No font, or a code that the encoding leaves undefined: Latin-1
+    /// 3. '?' if nothing is known; this is reported
+    fn text_of(&self, font: Option<&LoadedFont>, cid: u32) -> String {
+        if let Some(font) = font {
+            if let Some(text) = font.text(cid) {
+                // Control characters of a simple font without ToUnicode
+                if cid >= 0x20 || font.cid_to_text(cid).is_some() {
+                    if font.cid_to_text(cid).is_none() && font.is_guessed(cid) {
+                        self.diagnostics.unsupported(format!(
+                            "encoding of font {} beyond ASCII; characters may be wrong",
+                            printable(&font.base_font)
+                        ));
+                    }
+                    return text;
+                }
             }
-            // No ToUnicode entry.  For composite (Type0) fonts we have no
-            // reliable fallback — emit '?'.
-            if font.subtype == "Type0" {
-                return '?';
-            }
-            // Simple font: decode the byte through the font's own encoding, so
-            // the CP1252 range 0x80-0x9F yields '€', '–', '“', … rather than
-            // C1 control characters.
-            if let Some(ch) = u8::try_from(cid)
-                .ok()
-                .filter(|byte| *byte >= 0x20)
-                .and_then(|byte| LoadedFont::simple_byte_to_char(font.encoding, byte))
-            {
-                return ch;
+            self.diagnostics.font(format!(
+                "font {} has no Unicode value for a character",
+                printable(&font.base_font)
+            ));
+            if font.is_composite() {
+                return "?".to_string();
             }
         }
-
-        // No font loaded, or a byte its encoding leaves undefined: Latin-1.
-        // `char::from_u32` covers Unicode scalar values; for bytes ≥ 0x80 that
-        // is the Latin-1 supplement.
-        // Bytes 0x00–0x1F are control codes — map to '?'.
-        if cid < 0x20 {
-            return '?';
+        match char::from_u32(cid) {
+            Some(character) if cid >= 0x20 => character.to_string(),
+            _ => "?".to_string(),
         }
-        char::from_u32(cid).unwrap_or('?')
-    }
-
-    /// Load `name` into `font_cache` if it is not already cached.
-    fn ensure_font_loaded(&mut self, name: &str, resources: &crate::parser::PdfDictionary) {
-        if self.font_cache.contains_key(name) {
-            return;
-        }
-        if let Some(font_dict) = self.doc.get_font(resources, name) {
-            let loaded = LoadedFont::load(self.doc, &font_dict);
-            self.font_cache.insert(name.to_owned(), loaded);
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Operand-stack pop helpers (mirrors those in content.rs)
-// ---------------------------------------------------------------------------
-
-fn pop_f(stack: &mut Vec<Token>) -> f32 {
-    match stack.pop() {
-        Some(Token::Number(n)) => n as f32,
-        _ => 0.0,
-    }
-}
-
-fn pop_str(stack: &mut Vec<Token>) -> Vec<u8> {
-    match stack.pop() {
-        Some(Token::StringBytes(b)) => b,
-        _ => Vec::new(),
-    }
-}
-
-fn pop_name(stack: &mut Vec<Token>) -> String {
-    match stack.pop() {
-        Some(Token::Name(n)) => n,
-        Some(Token::Operator(n)) => n,
-        _ => String::new(),
     }
 }
 

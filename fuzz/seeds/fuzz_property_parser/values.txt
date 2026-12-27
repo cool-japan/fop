@@ -1,0 +1,5 @@
+column-width=proportional-column-width(2)
+space-before.minimum=1pt
+background-color=#ééé
+line-height=1.2
+transform=rotate(45)

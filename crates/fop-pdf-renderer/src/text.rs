@@ -3,13 +3,17 @@
 //! Manages the text state (font, size, matrix, spacing) and converts
 //! text-showing operators into positioned character sequences.
 
+use crate::font::LoadedFont;
 use crate::graphics::Matrix;
+use std::sync::Arc;
 
 /// PDF text state
 #[derive(Debug, Clone)]
 pub struct TextState {
     /// Current font resource name (e.g. "F1")
     pub font_name: String,
+    /// The font; `None` before the first `Tf` or if the resource is missing
+    pub font: Option<Arc<LoadedFont>>,
     /// Font size in text space
     pub font_size: f32,
     /// Character spacing (Tc)
@@ -34,6 +38,7 @@ impl Default for TextState {
     fn default() -> Self {
         Self {
             font_name: String::new(),
+            font: None,
             font_size: 12.0,
             char_spacing: 0.0,
             word_spacing: 0.0,
@@ -99,20 +104,33 @@ impl TextState {
         font_m.concat(&self.text_matrix).concat(ctm)
     }
 
-    /// Advance the text matrix by `width` (in unscaled text units, i.e. 1/1000 of font size)
-    /// after rendering a character with the given character code.
+    /// Advance the text matrix after showing a character that is `width_units`
+    /// thousandths of the font size wide.
+    ///
+    /// ISO 32000-1 §9.4.4: tx = ((w0 - Tj / 1000) * Tfs + Tc + Tw) * Th
     pub fn advance(&mut self, width_units: f32, is_space: bool) {
-        // Advance = (w0 - Tc / font_size) * font_size * Th/100 + Tc + (if space: Tw)
-        // Per spec: tx = (w - Tc/Tf) * Tf + Tc + Tw*(is_space)
-        // Simplified: tx = width_units/1000 * font_size * (horiz_scale/100) + char_spacing + (word_spacing if space)
-        let scale = self.horiz_scale / 100.0;
-        let glyph_advance = (width_units / 1000.0) * self.font_size * scale;
-        let extra = self.char_spacing + if is_space { self.word_spacing } else { 0.0 };
-        let tx = glyph_advance + extra;
+        let word_spacing = if is_space { self.word_spacing } else { 0.0 };
+        self.move_right(width_units / 1000.0 * self.font_size + self.char_spacing + word_spacing);
+    }
 
-        // Advance text matrix by (tx, 0) in text space
+    /// Apply a number in a `TJ` array: move left by `adjustment` thousandths of
+    /// the font size.
+    pub fn adjust(&mut self, adjustment: f32) {
+        self.move_right(-adjustment / 1000.0 * self.font_size);
+    }
+
+    /// Move by a distance in text space that is not yet scaled horizontally
+    fn move_right(&mut self, distance: f32) {
+        let tx = distance * self.horiz_scale / 100.0;
         self.text_matrix.e += tx * self.text_matrix.a;
         self.text_matrix.f += tx * self.text_matrix.b;
+    }
+
+    /// Begin a text object (`BT`). Only the matrices are reset; all other
+    /// parameters keep their values (ISO 32000-1 §9.3.1 and §9.4.1).
+    pub fn begin_text(&mut self) {
+        self.text_matrix = Matrix::identity();
+        self.text_line_matrix = Matrix::identity();
     }
 }
 
@@ -124,12 +142,20 @@ pub struct PositionedGlyph {
     pub y: f32,
     /// Font size in user space
     pub font_size: f32,
-    /// Unicode character (if known)
+    /// Maps glyph space with an em of 1 to screen-space points (Y down). It
+    /// includes font size, horizontal scaling, rise, text matrix and CTM.
+    pub matrix: Matrix,
+    /// Character that the font's encoding assigns to the code; selects the
+    /// glyph of a simple font
     pub character: Option<char>,
+    /// Text that the glyph stands for, if known
+    pub text: Option<String>,
     /// CID (character/glyph identifier in the font)
     pub cid: u32,
     /// Font resource name
     pub font_name: String,
+    /// The font, unless the resource is missing
+    pub font: Option<Arc<LoadedFont>>,
     /// Glyph advance width in user space
     pub advance: f32,
     /// Fill color

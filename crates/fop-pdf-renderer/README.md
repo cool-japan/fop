@@ -7,17 +7,23 @@
 
 A pure Rust PDF-to-image renderer. Parses PDF documents and rasterizes pages to RGBA/PNG images without any C or native dependencies. Designed to complement the `fop-render` crate by enabling self-contained verification of generated PDF output.
 
-## Features
+## What is supported
 
-- **Pure Rust** — zero C/C++ or native library dependencies; runs everywhere Rust compiles
-- **PDF parsing** — xref table and xref-stream (PDF 1.5+) cross-reference parsing, indirect object resolution, full page-tree traversal
-- **Content stream interpretation** — tokenizes and interprets PDF content operators (path construction, fills, strokes, text, images, graphics state)
-- **Stream filter decoding** — FlateDecode (zlib/deflate), DCTDecode (JPEG pass-through), ASCIIHexDecode, and chained filter pipelines
-- **Rasterization** — DPI-scalable rendering via [tiny-skia](https://crates.io/crates/tiny-skia); anti-aliased fill and stroke paths, image compositing
-- **Font handling** — embedded TrueType font extraction via [ttf-parser](https://crates.io/crates/ttf-parser); ToUnicode CMap decoding; composite (Type0) font support
-- **PNG output** — lossless RGBA PNG encoding via the [png](https://crates.io/crates/png) crate
-- **CLI tool** — `fop-render-pdf` binary for batch and single-page rendering from the command line
-- **Graceful error handling** — structured `PdfRenderError` enum with descriptive variants; no panics on malformed input
+The renderer covers what FOP writes and the common core of PDF. It is not a general-purpose viewer. **Anything it skips or approximates is reported** as a `Diagnostic`, or is an error if the page or document cannot be used at all.
+
+| Area | Supported | Reported, not rendered |
+|---|---|---|
+| Structure | cross-reference tables and streams, incremental updates (`/Prev`, `/XRefStm`), indirect references everywhere, inherited page attributes, `/CropBox`, `/Rotate`, `/UserUnit` | object streams; encryption (always an error) |
+| Filters | FlateDecode with PNG and TIFF predictors, ASCIIHexDecode, ASCII85Decode, RunLengthDecode, DCTDecode for images | LZWDecode, CCITTFaxDecode, JBIG2Decode, JPXDecode, Crypt |
+| Graphics | paths, clipping, strokes with caps, joins and dashes, constant opacity | shadings, patterns, form XObjects, soft masks, blend modes, overprint, annotations, optional content |
+| Colour | DeviceGray, DeviceRGB, DeviceCMYK (without colour profile) | ICCBased and Cal* (drawn as device colours), Separation (drawn in gray), Indexed, Lab, DeviceN |
+| Text | embedded TrueType fonts, `/Widths`, `/W`, `/CIDToGIDMap`, the standard 14 fonts with their metrics (drawn with an installed substitute), ToUnicode | Type 1, CFF and Type 3 font programs, CMaps other than Identity-H, most glyph names in `/Differences`, encodings other than WinAnsi, MacRoman and Standard beyond ASCII, stroked or clipping text |
+| Images | 1 to 16 bits per sample in the device colour spaces, JPEG | inline images, image masks, `/SMask`, `/Mask`, `/Decode` |
+
+Other properties:
+
+- **Pure Rust**: no C, C++ or native library dependencies
+- **Bounded**: sizes, nesting depths and the work per page are checked against `Limits`, because they come from the file. Malformed input gives an error or a diagnostic. The crate has regression tests and [fuzz targets](https://github.com/cool-japan/fop/tree/main/fuzz) for this.
 
 ## Installation
 
@@ -73,6 +79,11 @@ fn main() -> fop_pdf_renderer::Result<()> {
         page.pixels.len()
     );
 
+    // Anything that is missing or approximated
+    for problem in renderer.diagnostics().iter().chain(&page.diagnostics) {
+        eprintln!("warning: {}", problem);
+    }
+
     // Encode to PNG bytes in memory
     let png_bytes = page.to_png()?;
     std::fs::write("page-0-300dpi.png", &png_bytes)?;
@@ -121,8 +132,31 @@ fn main() -> fop_pdf_renderer::Result<()> {
     println!("{}x{} image, {} bytes", w, h, rgba.len());
 
     // Save to disk
-    page.save_png("/tmp/rendered.png")?;
+    page.save_png("rendered.png")?;
 
+    Ok(())
+}
+```
+
+### Strict mode and limits
+
+By default a page with unsupported content is rendered as far as possible. To verify a PDF, use strict mode: `Ok` then means that everything was interpreted.
+
+```rust
+use fop_pdf_renderer::{Limits, PdfRenderer, RenderOptions};
+
+fn verify(pdf: &[u8]) -> fop_pdf_renderer::Result<()> {
+    let options = RenderOptions {
+        strict: true,
+        limits: Limits {
+            max_page_pixels: 20_000_000,
+            ..Limits::default()
+        },
+    };
+    let renderer = PdfRenderer::from_bytes_with_options(pdf, options)?;
+    for page in 0..renderer.page_count() {
+        renderer.render_page(page, 72.0)?;
+    }
     Ok(())
 }
 ```
@@ -137,9 +171,7 @@ fn render(path: &str) -> fop_pdf_renderer::Result<()> {
 
     match PdfRenderer::from_bytes(&data) {
         Err(PdfRenderError::Parse(msg)) => eprintln!("Bad PDF structure: {}", msg),
-        Err(PdfRenderError::PageNotFound(idx, total)) => {
-            eprintln!("Page {} requested but document has {} pages", idx, total)
-        }
+        Err(PdfRenderError::Encrypted) => eprintln!("Encrypted: cannot be read"),
         Err(e) => eprintln!("Rendering error: {}", e),
         Ok(renderer) => {
             println!("Loaded {} pages", renderer.page_count());
@@ -176,6 +208,7 @@ Options:
   --page N     Page to render (0-indexed, default: 0)
   --dpi N      Output resolution in DPI (default: 150)
   --all        Render all pages (output must contain %d, e.g. page-%d.png)
+  --strict     Fail if anything in the PDF cannot be interpreted
 ```
 
 ### Examples
@@ -194,7 +227,7 @@ fop-render-pdf document.pdf page-%d.png --all
 fop-render-pdf document.pdf page-%d.png --all --dpi 72
 ```
 
-The tool prints progress to stderr and exits with a non-zero status on error, making it safe to use in shell pipelines and CI scripts.
+The tool prints progress and warnings to stderr. It exits with status 1 on error and 2 for invalid arguments. Without `--strict`, unsupported content is only a warning.
 
 ## Public API Summary
 
@@ -202,16 +235,20 @@ The tool prints progress to stderr and exits with a non-zero status on error, ma
 |---|---|
 | `PdfRenderer` | High-level entry point — parse and render PDF documents |
 | `PdfRenderer::from_bytes(data)` | Parse a PDF from a `&[u8]` slice |
+| `PdfRenderer::from_bytes_with_options(data, options)` | Parse with `RenderOptions`: strict mode and `Limits` |
+| `PdfRenderer::diagnostics()` | Problems found in the document structure |
 | `PdfRenderer::page_count()` | Return the number of pages |
 | `PdfRenderer::render_page(idx, dpi)` | Render one page to a `RasterPage` |
 | `PdfRenderer::save_as_png(idx, path, dpi)` | Render and write a PNG file |
 | `PdfRenderer::render_all_pages(dpi)` | Render every page, return `Vec<Vec<u8>>` (PNG bytes) |
-| `PdfRenderer::extract_text(page_index)` | Extract text content from a page by decoding ToUnicode CMaps; returns `Result<String>` |
-| `PdfRenderer::extract_all_text()` | Extract text from all pages; returns `Result<Vec<String>>` |
-| `RasterPage` | Rasterized page: `width`, `height`, `pixels` (RGBA) |
+| `PdfRenderer::extract_text(page_index)` | Extract text content from a page; returns `Result<String>` |
+| `PdfRenderer::extract_all_text()` | Extract text from all pages; returns one `Result<String>`, pages separated by an empty line |
+| `PdfRenderer::extract_text_with_diagnostics(page_index)` | Like `extract_text`, with the `Diagnostic`s |
+| `RasterPage` | Rasterized page: `width`, `height`, `pixels` (RGBA), `diagnostics` |
 | `RasterPage::to_png()` | Encode pixels as PNG, returning `Vec<u8>` |
 | `RasterPage::save_png(path)` | Encode and write PNG to a file path |
-| `PdfRenderError` | Structured error enum (`Parse`, `Unsupported`, `PageNotFound`, `Font`, `Image`, `Io`, `Decompress`) |
+| `PdfRenderError` | Structured error enum; `Encrypted`, `LimitExceeded`, `Unsupported`, `Incomplete` (strict mode) and others |
+| `Diagnostic`, `DiagnosticKind` | Something that is missing from, or approximated in, the result |
 | `Result<T>` | Type alias for `std::result::Result<T, PdfRenderError>` |
 
 ## Feature Flags
@@ -222,18 +259,17 @@ This crate currently has no optional Cargo feature flags. All capabilities are e
 
 The `fop-pdf-renderer` crate is a standalone component within the FOP workspace, with no internal dependencies on `fop-types`, `fop-core`, or `fop-layout`. It can be used independently for any PDF rendering task.
 
-The crate comprises approximately **6,200 lines** across 10 Rust source files (5,040 lines of code), contributing to the FOP workspace total of **15,357 lines**.
-
 Key internal modules:
 
 | Module | Responsibility |
 |---|---|
-| `parser` | PDF cross-reference table/stream parsing, object resolution |
-| `content` | Content stream tokenization and operator interpretation |
-| `filters` | Stream decompression (FlateDecode, DCTDecode, ASCIIHexDecode) |
-| `fonts` | TrueType font extraction, CMap decoding, composite font support |
-| `rasterizer` | Page rasterization via tiny-skia (paths, fills, strokes, images) |
-| `renderer` | High-level `PdfRenderer` API orchestrating parse → render → encode |
+| `parser` | Objects, cross-reference tables and streams, page tree |
+| `filters` | Stream filters and predictors |
+| `content` | Content stream tokenizer and interpreter |
+| `font` | Widths, encodings, CMaps, embedded font programs |
+| `rasterizer` | Drawing via tiny-skia |
+| `text_extract` | Text extraction |
+| `diagnostics`, `limits` | Reporting of incomplete results, resource limits |
 
 ## Integration with fop-render
 
@@ -252,8 +288,6 @@ fn verify_pdf(pdf_bytes: &[u8]) -> fop_pdf_renderer::Result<()> {
 
 ## Testing
 
-The crate includes a comprehensive test suite with **251 tests**:
-
 ```bash
 # Run all tests
 cargo nextest run -p fop-pdf-renderer --all-features
@@ -262,7 +296,7 @@ cargo nextest run -p fop-pdf-renderer --all-features
 cargo test -p fop-pdf-renderer --all-features
 ```
 
-Tests cover PDF parsing, cross-reference resolution, content stream interpretation, stream filter decoding, font handling, rasterization correctness, and end-to-end render-to-PNG pipelines.
+The integration tests build small PDF files and check glyph positions, pixels and extracted text. `tests/robustness.rs` has the malformed files that once crashed or hung the renderer. The fuzz targets are in `fuzz/` at the top of the repository; `fuzz/run.sh` builds and runs them.
 
 ## Dependencies
 
@@ -270,7 +304,7 @@ Tests cover PDF parsing, cross-reference resolution, content stream interpretati
 |---|---|
 | `thiserror` 2.0 | Derive-based error type definitions |
 | `log` 0.4 | Structured logging facade |
-| `flate2` 1.1 | FlateDecode (zlib/deflate) stream decompression |
+| `oxiarc-deflate` 0.4 | FlateDecode (zlib/deflate) stream decompression |
 | `ttf-parser` 0.25 | TrueType/OpenType font outline parsing |
 | `png` 0.18 | PNG encoding |
 | `jpeg-decoder` 0.3 | DCT/JPEG image decoding |
