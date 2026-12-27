@@ -38,6 +38,7 @@ pub mod area;
 #[doc(hidden)]
 pub mod flow;
 pub mod layout;
+mod services;
 
 pub use area::{Area, AreaId, AreaTree, AreaType};
 pub use fop_types::{FopError, Result};
@@ -46,3 +47,4 @@ pub use layout::{
     ColumnWidth, KnuthPlassBreaker, LayoutEngine, ListLayout, ListMarkerStyle, PageBreaker,
     TableLayout,
 };
+pub use services::Services;
