@@ -1,1 +1,302 @@
-//! Grapheme clusters and line breaks
+//! Places where a line can end (UAX #14)
+//!
+//! `icu_segmenter` finds them, or `unicode-linebreak` in a build without the
+//! feature `segment-icu`. A search over all groups of three out of 60 characters
+//! found these differences, where `|` is a place for a line end:
+//!
+//! | Text | `icu_segmenter` (Unicode 15.1) | `unicode-linebreak` (15.0) |
+//! |---|---|---|
+//! | spaces inside of quotation marks (LB15a, LB15b) | `« bonjour » |et` | `« |bonjour |» |et` |
+//! | bracket after a quotation mark and a space (LB15 before 15.1) | `"a" |(b)` | `"a" (b)` |
+//! | syllables of Balinese, Javanese and similar scripts (LB28a) | `ꦲ|ꦏ꧀ꦱ|ꦫ` | `ꦲꦏ꧀ꦱꦫ` |
+//! | two dotted circles in a row, a fault | `◌◌| |a` | `◌◌ |a` |
+//!
+//! Japanese text without such quotation marks has the same places in both. Neither
+//! divides words of Thai, Lao, Khmer and Burmese.
+
+use crate::shape::{is_separator, is_word_space};
+use std::borrow::Cow;
+use std::ops::Range;
+use unicode_segmentation::UnicodeSegmentation;
+
+/// How strict the rules for Japanese line ends are; the values of `line-break` in
+/// CSS Text Level 3
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum LineBreakRule {
+    /// The rules of UAX #14
+    #[default]
+    Strict,
+    /// Small kana and the prolonged sound mark can begin a line.
+    Normal,
+    /// Iteration marks such as `々` can begin a line, too.
+    Loose,
+    /// A line can end after every character.
+    Anywhere,
+}
+
+/// Why a line can end at a place
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BreakKind {
+    /// It has to, because of a line feed or the end of the text
+    Mandatory,
+    /// Between words
+    Allowed,
+    /// Inside of a word, where a hyphen appears
+    Hyphen,
+    /// Inside of a word that is longer than a line. Only layout makes these, from
+    /// [`ShapedParagraph::emergency_breaks`](crate::ShapedParagraph::emergency_breaks).
+    Emergency,
+}
+
+/// A place where a line can end
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct BreakOpportunity {
+    /// First byte of the next line
+    pub offset: u32,
+    /// End of this line without the spaces that vanish there
+    pub content_end: u32,
+    /// Why the line can end
+    pub kind: BreakKind,
+}
+
+/// The opportunities of a text, the last of them at its end
+pub(crate) fn opportunities(text: &str, rule: LineBreakRule) -> Vec<BreakOpportunity> {
+    let mut breaks = Vec::new();
+    let mut start = 0;
+    let mut add = |offset: usize| {
+        if offset > start {
+            breaks.push(opportunity(text, start..offset));
+            start = offset;
+        }
+    };
+    if rule == LineBreakRule::Anywhere {
+        for (at, _) in text.grapheme_indices(true) {
+            add(at);
+        }
+    } else {
+        segment(text, rule, &mut add);
+    }
+    add(text.len());
+    breaks
+}
+
+fn segment(text: &str, rule: LineBreakRule, add: impl FnMut(usize)) {
+    let text = with_rule(text, rule);
+    #[cfg(feature = "segment-icu")]
+    icu(&text).for_each(add);
+    #[cfg(not(feature = "segment-icu"))]
+    small(&text).into_iter().for_each(add);
+}
+
+/// The segmenters are used with their strict rules only. For the others, the
+/// characters that they treat like ordinary kana are replaced by one of the same
+/// length. The loose rules of `icu_segmenter` would also divide `「々`.
+fn with_rule(text: &str, rule: LineBreakRule) -> Cow<'_, str> {
+    let like_kana = |c: char| {
+        let small = matches!(c,
+            'ぁ' | 'ぃ' | 'ぅ' | 'ぇ' | 'ぉ' | 'っ' | 'ゃ' | 'ゅ' | 'ょ' | 'ゎ' | 'ゕ' | 'ゖ'
+            | 'ァ' | 'ィ' | 'ゥ' | 'ェ' | 'ォ' | 'ッ' | 'ャ' | 'ュ' | 'ョ' | 'ヮ' | 'ヵ' | 'ヶ'
+            | 'ー' | 'ㇰ'..='ㇿ' | '\u{FF67}'..='\u{FF70}');
+        let repeated = matches!(c, '々' | '〻' | 'ゝ' | 'ゞ' | 'ヽ' | 'ヾ');
+        match rule {
+            LineBreakRule::Strict | LineBreakRule::Anywhere => false,
+            LineBreakRule::Normal => small,
+            LineBreakRule::Loose => small || repeated,
+        }
+    };
+    if text.contains(like_kana) {
+        text.replace(like_kana, "あ").into()
+    } else {
+        text.into()
+    }
+}
+
+#[cfg(feature = "segment-icu")]
+fn icu(text: &str) -> impl Iterator<Item = usize> + '_ {
+    use icu_segmenter::options::LineBreakOptions;
+    use icu_segmenter::LineSegmenter;
+    // The default is the strictest value, as in UAX #14.
+    LineSegmenter::new_for_non_complex_scripts(LineBreakOptions::default()).segment_str(text)
+}
+
+#[cfg(any(test, not(feature = "segment-icu")))]
+fn small(text: &str) -> Vec<usize> {
+    use unicode_linebreak::linebreaks;
+    let mut breaks: Vec<usize> = linebreaks(text).map(|(offset, _)| offset).collect();
+    let found = breaks.len();
+    breaks.extend(before_wide_brackets(text));
+    if breaks.len() > found {
+        breaks.sort_unstable();
+        breaks.dedup();
+    }
+    breaks
+}
+
+/// The places between a letter or digit and an East Asian opening bracket, as in
+/// `ABC「`. Since Unicode 13, LB30 keeps only other brackets with the letter, which
+/// `unicode-linebreak` does not know.
+#[cfg(any(test, not(feature = "segment-icu")))]
+fn before_wide_brackets(text: &str) -> impl Iterator<Item = usize> + '_ {
+    use unicode_linebreak::{break_property, BreakClass};
+    let (mut after_letter, mut joined, mut alone) = (false, false, true);
+    text.char_indices().filter_map(move |(at, c)| {
+        let class = break_property(c.into());
+        let wide = matches!(c, '\u{2E80}'..='\u{A4CF}' | '\u{FE30}'..='\u{FE6F}' | '\u{FF00}'..='\u{FFEF}');
+        // Nothing parts what a joiner joins (LB8a).
+        let found = after_letter && !joined && wide && class == BreakClass::OpenPunctuation;
+        joined = class == BreakClass::ZeroWidthJoiner;
+        match class {
+            BreakClass::Alphabetic
+            | BreakClass::HebrewLetter
+            | BreakClass::Numeric
+            // These count as letters (LB1).
+            | BreakClass::Ambiguous
+            | BreakClass::ComplexContext
+            | BreakClass::Unknown => {
+                after_letter = true;
+            }
+            // Accents belong to the letter, and count as one if there is none (LB9,
+            // LB10).
+            BreakClass::CombiningMark | BreakClass::ZeroWidthJoiner => after_letter |= alone,
+            _ => after_letter = false,
+        }
+        alone = matches!(
+            class,
+            BreakClass::Space
+                | BreakClass::ZeroWidthSpace
+                | BreakClass::Mandatory
+                | BreakClass::CarriageReturn
+                | BreakClass::LineFeed
+                | BreakClass::NextLine
+        );
+        found.then_some(at)
+    })
+}
+
+/// `line` is the text since the opportunity before.
+fn opportunity(text: &str, line: Range<usize>) -> BreakOpportunity {
+    let (start, offset) = (line.start, line.end);
+    let part = text.get(line).unwrap_or("");
+    let vanishes = |c| is_separator(c) || c == '\u{200B}' || is_word_space(c) && c != '\u{A0}';
+    let kind = match part.chars().next_back() {
+        _ if offset == text.len() => BreakKind::Mandatory,
+        Some(c) if is_separator(c) => BreakKind::Mandatory,
+        Some('\u{AD}') => BreakKind::Hyphen,
+        _ => BreakKind::Allowed,
+    };
+    // The caller checks that the text has less than 4 GiB.
+    BreakOpportunity {
+        offset: offset as u32,
+        content_end: (start + part.trim_end_matches(vanishes).len()) as u32,
+        kind,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const STRICT: LineBreakRule = LineBreakRule::Strict;
+
+    fn divided(text: &str, breaks: impl IntoIterator<Item = usize>) -> String {
+        let mut start = 0;
+        let mut parts = Vec::new();
+        for offset in breaks.into_iter().filter(|&offset| offset > 0) {
+            parts.push(&text[start..offset]);
+            start = offset;
+        }
+        parts.join("|")
+    }
+
+    fn with(text: &str, rule: LineBreakRule) -> String {
+        let breaks = opportunities(text, rule);
+        divided(text, breaks.iter().map(|at| at.offset as usize))
+    }
+
+    /// Line starts and ends that Japanese typesetting forbids (JIS X 4051: 行頭禁則,
+    /// 行末禁則), and the rules of UAX #14 for Latin text
+    #[test]
+    fn places_in_japanese_and_latin_text() {
+        for (text, expected) in [
+            ("東京、「大阪」。", "東|京、|「大|阪」。"),
+            ("キャッシュー々", "キャッ|シュー々"),
+            ("ABC「東京」def", "ABC|「東|京」|def"),
+            ("no-break\u{A0}space", "no-|break\u{A0}space"),
+            ("a b  c", "a |b  |c"),
+            ("http://example.org/a", "http://|example.org/|a"),
+        ] {
+            assert_eq!(with(text, STRICT), expected);
+            assert_eq!(divided(text, small(text)), expected, "the small one");
+        }
+    }
+
+    #[test]
+    fn looser_rules() {
+        let text = "キャッシュー々「々";
+        assert_eq!(
+            with(text, LineBreakRule::Normal),
+            "キ|ャ|ッ|シ|ュ|ー々|「々"
+        );
+        assert_eq!(
+            with(text, LineBreakRule::Loose),
+            "キ|ャ|ッ|シ|ュ|ー|々|「々"
+        );
+        let text = "a。e\u{301} b";
+        assert_eq!(with(text, LineBreakRule::Anywhere), "a|。|e\u{301}| |b");
+    }
+
+    #[test]
+    fn kinds_of_places_and_the_spaces_that_vanish() {
+        use BreakKind::{Allowed, Hyphen, Mandatory};
+        let kinds = |text| {
+            let all = opportunities(text, STRICT).into_iter();
+            all.map(|at| (at.offset, at.content_end, at.kind))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(kinds(""), []);
+        assert_eq!(
+            kinds("ab  c\u{AD}d\ne"),
+            [
+                (4, 2, Allowed),
+                (7, 7, Hyphen),
+                (9, 8, Mandatory),
+                (10, 10, Mandatory)
+            ]
+        );
+        assert_eq!(kinds("\r\n \n"), [(2, 0, Mandatory), (4, 2, Mandatory)]);
+        // Neither a space without break nor one of a Japanese paragraph vanishes.
+        assert_eq!(kinds("a\u{A0}"), [(3, 3, Mandatory)]);
+        assert_eq!(kinds("\u{3000}"), [(3, 3, Mandatory)]);
+    }
+
+    /// The table at the head of this file
+    #[cfg(feature = "segment-icu")]
+    #[test]
+    fn differences_between_the_segmenters() {
+        for (text, by_icu, by_small) in [
+            ("« bonjour » et", "« bonjour » |et", "« |bonjour |» |et"),
+            ("\"a\" (b)", "\"a\" |(b)", "\"a\" (b)"),
+            ("ꦲꦏ꧀ꦱꦫ", "ꦲ|ꦏ꧀ꦱ|ꦫ", "ꦲꦏ꧀ꦱꦫ"),
+            ("◌◌ a", "◌◌| |a", "◌◌ |a"),
+        ] {
+            assert_eq!(divided(text, icu(text)), by_icu);
+            assert_eq!(divided(text, small(text)), by_small);
+        }
+    }
+
+    #[cfg(feature = "segment-icu")]
+    #[test]
+    fn the_segmenters_agree_on_japanese_text() {
+        let characters: Vec<char> =
+            "漢あぁアァー々、。「」（）・！？…‥―〜　 aB1,.-(%￥¥\u{3099}\u{FFFC}"
+                .chars()
+                .collect();
+        let each = || characters.iter();
+        for (a, b, c) in
+            each().flat_map(|a| each().flat_map(move |b| each().map(move |c| (a, b, c))))
+        {
+            let text: String = ['字', *a, *b, *c, '字'].iter().collect();
+            assert_eq!(divided(&text, icu(&text)), divided(&text, small(&text)));
+        }
+    }
+}
