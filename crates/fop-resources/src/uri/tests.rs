@@ -83,6 +83,142 @@ fn dot_segments() {
     assert_eq!(remove_dot_segments("mid/content=5/../6"), "mid/6");
 }
 
+/// A sequence of numbers that is the same in every run (xorshift)
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, limit: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        usize::try_from(self.0 % limit as u64).expect("test: below usize")
+    }
+
+    fn pick<'a>(&mut self, choices: &[&'a str]) -> &'a str {
+        choices[self.below(choices.len())]
+    }
+
+    fn segments(&mut self) -> Vec<&'static str> {
+        let count = self.below(7);
+        let choices = ["", ".", "..", "a", "b;c", "..d", "e.", "%2e", "..."];
+        (0..count).map(|_| self.pick(&choices)).collect()
+    }
+}
+
+/// Resolves references without the text operations of RFC 3986: a path is a list
+/// of names, of which `..` takes the last one away.
+#[test]
+fn random_references_against_lists_of_segments() {
+    fn walk(segments: &[&str]) -> String {
+        let mut stack = Vec::new();
+        for (at, segment) in segments.iter().enumerate() {
+            let is_last = at + 1 == segments.len();
+            match *segment {
+                "." => {}
+                ".." => drop(stack.pop()),
+                name => {
+                    stack.push(name);
+                    continue;
+                }
+            }
+            if is_last {
+                stack.push("");
+            }
+        }
+        format!("/{}", stack.join("/"))
+    }
+    /// The text of a path without a host, which must not look like one
+    fn compose(authority: &str, path: &str, rest: &str) -> String {
+        let dot = if authority.is_empty() && path.starts_with("//") {
+            "/."
+        } else {
+            ""
+        };
+        format!("s1:{authority}{dot}{path}{rest}")
+    }
+
+    let mut random = Random(0x9E37_79B9_7F4A_7C15);
+    for _ in 0..50_000 {
+        let authority = random.pick(&["", "//", "//h", "//u@h:1"]);
+        let mut base = random.segments();
+        // Two slashes would begin a host.
+        if base.first() == Some(&"") {
+            base[0] = "z";
+        }
+        let query = random.pick(&["", "?", "?q/../r"]);
+        let base_text = format!("s1:{authority}/{}{query}", base.join("/"));
+        let base_path = walk(&base);
+
+        let mut segments = random.segments();
+        if segments.first() == Some(&"") {
+            segments[0] = "y";
+        }
+        let rest = random.pick(&["", "?p", "#f/../g", "?p/./x#f"]);
+        let written = segments.join("/");
+        let (reference, expected) = match random.below(3) {
+            0 => (
+                format!("/{written}{rest}"),
+                compose(authority, &walk(&segments), rest),
+            ),
+            1 => (
+                format!("//n/{written}{rest}"),
+                compose("//n", &walk(&segments), rest),
+            ),
+            _ if written.is_empty() => {
+                let query = if rest.starts_with('?') { "" } else { query };
+                (
+                    rest.to_string(),
+                    compose(authority, &base_path, &format!("{query}{rest}")),
+                )
+            }
+            _ => {
+                let mut all: Vec<&str> = base_path[1..].split('/').collect();
+                all.pop();
+                all.extend(&segments);
+                (
+                    format!("{written}{rest}"),
+                    compose(authority, &walk(&all), rest),
+                )
+            }
+        };
+        let target = joined(&base_text, &reference);
+        assert_eq!(target, expected, "{base_text} and {reference}");
+        assert_eq!(uri(&target).as_str(), target, "read again");
+    }
+}
+
+/// Whatever the text is: the result is ASCII, reading it again changes nothing,
+/// and reading it with a base gives the same as without.
+#[test]
+fn random_text() {
+    let mut random = Random(42);
+    let choices = [
+        "file:", "s1:", "s:", "data:", "C:", "/", "//", "/", "\\", ".", "..", "%", "%2", "2e",
+        "%00", "#", "?", "@", "[", "]", ":", "::1", "a", " ", "\n", "東", "é", "|", "\"", "\u{0}",
+    ];
+    let base = uri("http://a/b/c?d");
+    let mut valid = 0;
+    for _ in 0..50_000 {
+        let count = random.below(9);
+        let text: String = (0..count).map(|_| random.pick(&choices)).collect();
+        if let Ok(joined) = base.join(&text) {
+            let again = Uri::parse(joined.as_str());
+            assert_eq!(again.as_ref(), Ok(&joined), "{text:?}");
+            assert!(joined.as_str().bytes().all(|b| b.is_ascii_graphic()));
+        }
+        match Uri::parse(&text) {
+            Err(UriError::Relative) => {}
+            result => {
+                valid += usize::from(result.is_ok());
+                assert_eq!(result, base.join(&text), "{text:?}");
+            }
+        }
+        let specification = uri_specification(&text);
+        assert!(text.contains(specification), "{text:?}");
+    }
+    assert!(valid > 1000, "{valid}");
+}
+
 #[test]
 fn bases_of_other_shapes() {
     // Section 5.2.3: a host without a path
@@ -115,6 +251,12 @@ fn text_that_is_not_a_uri_by_the_letter() {
         ),
         ("c:/x#y", "file:///c:/x%23y"),
         ("c:x", "c:x"),
+        // Reading them alone or relative to a base gives the same.
+        ("http://a/x/../b/.", "http://a/b/"),
+        ("http://a/..", "http://a/"),
+        ("a1:/..//b", "a1:/.//b"),
+        ("a1:b/../c", "a1:b/../c"),
+        (r"C:\a\..\b.png", "file:///C:/b.png"),
         ("data:,a/../b", "data:,a/../b"),
     ];
     for (text, expected) in cases {
@@ -216,6 +358,47 @@ fn base_from_nested_elements() {
         base(None, &["http://b:x/"]),
         Err(UriError::InvalidAuthority)
     );
+    // What is relative to a damaged base has none, and what is absolute needs none.
+    assert_eq!(
+        base(Some(&document), &["//b:x/", "en/"]),
+        Err(UriError::InvalidAuthority)
+    );
+    assert_eq!(
+        base(None, &["http://b:x/", "en/", "http://c/", "de/"]),
+        Ok(Some(uri("http://c/de/")))
+    );
+}
+
+/// A short document could otherwise ask for a long base again and again.
+#[test]
+fn long_bases_are_refused_and_long_references_are_not() {
+    let long = "a".repeat(16 * 1024);
+    let base = uri(&format!("http://h/{}/", &long["http://h//".len()..]));
+    assert_eq!(base.as_str().len(), 16 * 1024);
+    assert_eq!(base.join("x"), Ok(uri(&format!("{base}x"))));
+    let longer = uri(&format!("{base}x"));
+    for reference in ["y", "", "#y", "/y", "//y"] {
+        assert_eq!(longer.join(reference), Err(UriError::BaseTooLong));
+    }
+    assert_eq!(longer.join("http://a/y"), Ok(uri("http://a/y")));
+
+    let document = uri("http://a/");
+    let data = format!("data:,{long}{long}");
+    assert_eq!(document.join(&data), Ok(uri(&data)));
+    assert_eq!(
+        Uri::base_in_scope(Some(&document), [&*data]),
+        Err(UriError::BaseTooLong)
+    );
+    // The parts are short, and what they add up to is not.
+    let part = format!("{}/", &long[..6000]);
+    assert_eq!(
+        Uri::base_in_scope(Some(&document), [&*part, &part, &part, &part]),
+        Err(UriError::BaseTooLong)
+    );
+    assert_eq!(
+        Uri::base_in_scope(Some(&document), [&*data, "x/", "http://b/"]),
+        Ok(Some(uri("http://b/")))
+    );
 }
 
 #[test]
@@ -280,6 +463,8 @@ fn file_paths() {
         assert_eq!(uri.as_str(), text);
         assert_eq!(uri.to_file_path(), Ok(PathBuf::from(path)));
     }
+    let with_dots = Uri::from_file_path(Path::new("/a/../b/./c"));
+    assert_eq!(with_dots, Ok(uri("file:///b/c")));
     let not_unicode = Path::new(OsStr::from_bytes(b"/\xFF"));
     let uri_of_it = Uri::from_file_path(not_unicode).expect("test: absolute path");
     assert_eq!(uri_of_it.as_str(), "file:///%FF");

@@ -1,5 +1,6 @@
 //! URIs and references as in RFC 3986, and `src` values with `url(...)`
 
+use std::borrow::Cow;
 use std::fmt;
 use std::net::Ipv6Addr;
 use std::path::{Path, PathBuf};
@@ -27,7 +28,14 @@ pub enum UriError {
     /// cannot be written as a URI
     #[error("the path is not valid: {0}")]
     InvalidPath(&'static str),
+    /// A base URI is longer than any path or address in use. It would be copied
+    /// for every relative reference in a document.
+    #[error("the base URI is longer than {MAX_BASE_LENGTH} bytes")]
+    BaseTooLong,
 }
+
+/// A path of Linux with 4096 bytes, each of them percent-encoded, fits.
+const MAX_BASE_LENGTH: usize = 16 * 1024;
 
 /// An absolute URI, with a scheme and possibly a fragment
 ///
@@ -36,7 +44,9 @@ pub enum UriError {
 /// are accepted, and percent-encoded. A path that begins with a drive letter,
 /// such as `C:\logo.png`, becomes a `file:` URI.
 ///
-/// Two URIs are equal if their texts are. Copies are cheap.
+/// `.` and `..` in a path that begins with a slash are resolved, so that a URI is
+/// the same whether it was read alone or relative to a base. Beyond that, two URIs
+/// are equal if their texts are. Copies are cheap.
 ///
 /// ```
 /// use fop_resources::Uri;
@@ -101,21 +111,29 @@ impl Uri {
     ///
     /// # Errors
     ///
-    /// [`UriError::InvalidAuthority`] if one of the references is not valid.
+    /// [`UriError::InvalidAuthority`] or [`UriError::BaseTooLong`] if one of the
+    /// references is not usable, and none further in is absolute.
     pub fn base_in_scope<'a>(
         document: Option<&Uri>,
         references: impl IntoIterator<Item = &'a str>,
     ) -> Result<Option<Self>, UriError> {
-        let mut base = document.cloned();
+        // An absolute reference may follow an error, and then it does not matter.
+        let mut base = document.cloned().ok_or(UriError::Relative);
         for reference in references {
-            base = match Self::resolve(base.as_ref(), reference) {
-                Ok(uri) => Some(uri),
-                // An absolute one may follow.
-                Err(UriError::Relative) => None,
-                Err(error) => return Err(error),
+            base = match base {
+                _ if reference.len() > MAX_BASE_LENGTH => Err(UriError::BaseTooLong),
+                Ok(base) => base.join(reference),
+                Err(outer) => Self::parse(reference).map_err(|error| match error {
+                    UriError::Relative => outer,
+                    error => error,
+                }),
             };
         }
-        Ok(base)
+        match base {
+            Ok(base) => Ok(Some(base)),
+            Err(UriError::Relative) => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     /// The URI of a file
@@ -123,7 +141,8 @@ impl Uri {
     /// The path must be absolute, because the working directory is never a silent
     /// base; see [`std::path::absolute`]. For a directory as a base of relative
     /// references, the path must end with a separator, as from
-    /// `directory.join("")`.
+    /// `directory.join("")`. `..` removes the name in front of it, also where that
+    /// is a symbolic link.
     ///
     /// # Errors
     ///
@@ -148,17 +167,25 @@ impl Uri {
         if bytes.first() != Some(&b'/') {
             return Err(UriError::InvalidPath("it is relative"));
         }
-        let mut uri = String::from("file://");
-        encode_literal(&mut uri, bytes, is_path_byte);
-        Ok(Self(uri.into()))
+        Ok(Self::of_local_path(&encode_literal(bytes)))
     }
 
     /// From a path for which [`is_drive_path`] holds
     fn from_drive_path(path: &str) -> Self {
-        let mut uri = String::from("file:///");
         let path = path.replace('\\', "/");
-        encode_literal(&mut uri, path.as_bytes(), is_path_byte);
-        Self(uri.into())
+        Self::of_local_path(&format!("/{}", encode_literal(path.as_bytes())))
+    }
+
+    /// The path must be encoded.
+    fn of_local_path(path: &str) -> Self {
+        let parts = Parts {
+            scheme: None,
+            authority: Some(""),
+            path,
+            query: None,
+            fragment: None,
+        };
+        Self::compose("file", &parts)
     }
 
     /// The path that a `file:` URI names. A query and a fragment are ignored.
@@ -206,7 +233,8 @@ impl Uri {
     /// # Errors
     ///
     /// [`UriError::InvalidAuthority`] if the reference has a host that is not
-    /// valid.
+    /// valid, and [`UriError::BaseTooLong`] if it is relative and this URI has more
+    /// than 16 KiB.
     pub fn join(&self, reference: &str) -> Result<Self, UriError> {
         let reference = trim(reference);
         if is_drive_path(reference.as_bytes()) {
@@ -216,28 +244,16 @@ impl Uri {
         let encoded = split.encode()?;
         let reference = encoded.borrow();
         if let Some(scheme) = split.scheme {
-            // The rest of `data:` and `mailto:` is not a path with segments.
-            if !reference.path.starts_with('/') {
-                return Ok(Self::compose(scheme, &reference));
-            }
-            let path = remove_dot_segments(reference.path);
-            return Ok(Self::compose(
-                scheme,
-                &Parts {
-                    path: &path,
-                    ..reference
-                },
-            ));
+            return Ok(Self::compose(scheme, &reference));
         }
 
+        if self.0.len() > MAX_BASE_LENGTH {
+            return Err(UriError::BaseTooLong);
+        }
         let base = Parts::split(&self.0);
         let path;
         let target = if reference.authority.is_some() {
-            path = remove_dot_segments(reference.path);
-            Parts {
-                path: &path,
-                ..reference
-            }
+            reference
         } else if reference.path.is_empty() {
             Parts {
                 query: reference.query.or(base.query),
@@ -246,9 +262,9 @@ impl Uri {
             }
         } else {
             path = if reference.path.starts_with('/') {
-                remove_dot_segments(reference.path)
+                Cow::Borrowed(reference.path)
             } else {
-                remove_dot_segments(&base.merge(reference.path))
+                Cow::Owned(remove_dot_segments(&base.merge(reference.path)))
             };
             Parts {
                 authority: base.authority,
@@ -288,17 +304,23 @@ impl Uri {
 
     /// Section 5.3. The components must be encoded; `parts.scheme` is not used.
     fn compose(scheme: &str, parts: &Parts<'_>) -> Self {
+        // The rest of `data:` and `mailto:` is not a path with segments.
+        let path = if parts.path.starts_with('/') && parts.path.contains("/.") {
+            Cow::Owned(remove_dot_segments(parts.path))
+        } else {
+            Cow::Borrowed(parts.path)
+        };
         let mut uri = scheme.to_ascii_lowercase();
         uri.push(':');
         if let Some(authority) = parts.authority {
             uri.push_str("//");
             uri.push_str(authority);
-        } else if parts.path.starts_with("//") {
+        } else if path.starts_with("//") {
             // The path would be read as a host. The dot is removed by whoever
             // normalizes the path.
             uri.push_str("/.");
         }
-        uri.push_str(parts.path);
+        uri.push_str(&path);
         for (delimiter, part) in [('?', parts.query), ('#', parts.fragment)] {
             if let Some(part) = part {
                 uri.push(delimiter);
@@ -506,16 +528,17 @@ fn push_escape(output: &mut String, byte: u8) {
     output.push(char::from(DIGITS[usize::from(byte & 15)]));
 }
 
-/// Encodes text in which a percent sign has no meaning, such as a path
-fn encode_literal(output: &mut String, text: &[u8], allowed: fn(u8) -> bool) {
-    output.reserve(text.len());
-    for &byte in text {
-        if allowed(byte) {
+/// Encodes a path of the system, in which a percent sign has no meaning
+fn encode_literal(path: &[u8]) -> String {
+    let mut output = String::with_capacity(path.len());
+    for &byte in path {
+        if is_path_byte(byte) {
             output.push(char::from(byte));
         } else {
-            push_escape(output, byte);
+            push_escape(&mut output, byte);
         }
     }
+    output
 }
 
 /// Encodes what is not allowed, and leaves escapes as they are.

@@ -528,8 +528,8 @@ fn documents_without_a_base() {
     assert_eq!(tree.base_uri(NodeId::from_index(usize::MAX)), None);
 }
 
-/// The base depends on where an element is
-/// written, not on where its content is shown.
+/// The base depends on where an element is written, not on where its content is
+/// shown.
 #[test]
 fn the_content_of_a_marker_keeps_its_base() {
     let tree = parse(&document(

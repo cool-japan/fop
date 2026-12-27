@@ -14,6 +14,8 @@ use std::path::{Component, Path, PathBuf};
 /// - Only regular files are read, no directories, devices or pipes.
 /// - For a path outside of the allowed directories the answer is
 ///   [`ResourceError::Denied`], whether something is there or not.
+/// - For URIs with other schemes than `file` it is [`ResourceError::NotFound`], so
+///   that a [`ChainResolver`](super::ChainResolver) goes on.
 ///
 /// # Files that change at the same time
 ///
@@ -81,9 +83,8 @@ impl ResourceResolver for DirectoryResolver {
         if !self.policy.allows_kind(request.kind) {
             return Err(ResourceError::Denied);
         }
-        let scheme = request.uri.scheme();
-        if scheme != "file" {
-            return Err(ResourceError::UnsupportedScheme(scheme.to_string()));
+        if request.uri.scheme() != "file" {
+            return Err(ResourceError::NotFound);
         }
         let path = without_dot_segments(&request.uri.to_file_path()?);
         match fs::canonicalize(&path) {

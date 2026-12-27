@@ -370,6 +370,19 @@ mod files {
         assert_eq!(load(&resolver, &deep, 9), Ok(b"deep".to_vec()));
     }
 
+    #[test]
+    fn a_chain_goes_on_after_a_directory() {
+        let place = directories();
+        let files = Arc::new(below(place.path().join("allowed")));
+        let added = Arc::new(memory(&[("app:a", b"a")]));
+        let chain = ChainResolver::new([files as _, added as _]);
+        assert_eq!(load(&chain, &uri("app:a"), 9), Ok(b"a".to_vec()));
+        assert_eq!(
+            load(&chain, &of_file(&place.path().join("secret/key")), 9),
+            Err(ResourceError::Denied)
+        );
+    }
+
     #[cfg(unix)]
     mod unix {
         use super::*;
@@ -407,6 +420,76 @@ mod files {
                 let result = load_below(&place, reference);
                 assert_eq!(result, Err(ResourceError::Denied), "{reference}");
             }
+        }
+
+        /// Two places are equal inside of the root, and differ outside of it. No
+        /// reference may get different answers.
+        #[test]
+        fn random_references_show_nothing_of_the_outside() {
+            let places = [directories(), directories()];
+            for name in ["secret", "allowed-too"] {
+                let outside = places[1].path().join(name);
+                fs::remove_dir_all(outside).expect("test: remove");
+            }
+            for place in &places {
+                for (target, name) in [
+                    ("../secret", "out"),
+                    ("../secret/key", "out-key"),
+                    ("out", "out-again"),
+                    ("sub", "in"),
+                    ("..", "up"),
+                    ("circle", "circle"),
+                ] {
+                    link(place, target, name);
+                }
+            }
+            let names = [
+                "logo.png",
+                "sub",
+                "deep.png",
+                "in",
+                "out",
+                "out-key",
+                "out-again",
+                "up",
+                "circle",
+                "none",
+                "secret",
+                "key",
+                "allowed",
+                "allowed-too",
+                "..",
+                "%2e%2e",
+                "%2E.",
+                ".",
+                "",
+            ];
+            let mut state = 7_u64;
+            let mut random = |limit: usize| {
+                // Knuth's MMIX generator, whose upper bits are the good ones
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                usize::try_from(state >> 33).expect("test: 31 bits") % limit
+            };
+            let (mut loaded, mut missing, mut denied) = (0, 0, 0);
+            for _ in 0..5_000 {
+                let count = 1 + random(5);
+                let segments: Vec<&str> = (0..count).map(|_| names[random(names.len())]).collect();
+                let reference = segments.join("/");
+                let result = load_below(&places[0], &reference);
+                assert_eq!(result, load_below(&places[1], &reference), "{reference}");
+                match result {
+                    Ok(content) => {
+                        assert!(content == b"logo" || content == b"deep", "{reference}");
+                        loaded += 1;
+                    }
+                    Err(ResourceError::NotFound) => missing += 1,
+                    Err(ResourceError::Denied) => denied += 1,
+                    Err(error) => assert_eq!(error, ResourceError::NotAFile, "{reference}"),
+                }
+            }
+            assert!(loaded.min(missing).min(denied) > 100);
         }
 
         #[test]
