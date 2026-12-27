@@ -12,7 +12,6 @@ use crate::error::fop_error_to_js;
 use fop_core::FoTreeBuilder;
 use fop_layout::LayoutEngine;
 use fop_render::{PdfRenderer, SvgRenderer, TextRenderer};
-use std::io::Cursor;
 use wasm_bindgen::prelude::*;
 
 /// FOP converter for JavaScript
@@ -56,8 +55,7 @@ impl FopConverter {
     pub fn convert_to_pdf(&self, fo_xml: &str) -> Result<Vec<u8>, JsValue> {
         // Parse
         let builder = FoTreeBuilder::new();
-        let cursor = Cursor::new(fo_xml.as_bytes());
-        let arena = builder.parse(cursor).map_err(fop_error_to_js)?;
+        let arena = builder.parse_str(fo_xml).map_err(fop_error_to_js)?;
 
         // Layout
         let engine = LayoutEngine::new();
@@ -84,8 +82,7 @@ impl FopConverter {
     pub fn convert_to_svg(&self, fo_xml: &str) -> Result<String, JsValue> {
         // Parse
         let builder = FoTreeBuilder::new();
-        let cursor = Cursor::new(fo_xml.as_bytes());
-        let arena = builder.parse(cursor).map_err(fop_error_to_js)?;
+        let arena = builder.parse_str(fo_xml).map_err(fop_error_to_js)?;
 
         // Layout
         let engine = LayoutEngine::new();
@@ -111,8 +108,7 @@ impl FopConverter {
     pub fn convert_to_text(&self, fo_xml: &str) -> Result<String, JsValue> {
         // Parse
         let builder = FoTreeBuilder::new();
-        let cursor = Cursor::new(fo_xml.as_bytes());
-        let arena = builder.parse(cursor).map_err(fop_error_to_js)?;
+        let arena = builder.parse_str(fo_xml).map_err(fop_error_to_js)?;
 
         // Layout
         let engine = LayoutEngine::new();
@@ -136,9 +132,7 @@ impl FopConverter {
     /// Validation result as a JSON string
     pub fn validate(&self, fo_xml: &str) -> Result<String, JsValue> {
         let builder = FoTreeBuilder::new();
-        let cursor = Cursor::new(fo_xml.as_bytes());
-
-        match builder.parse(cursor) {
+        match builder.parse_str(fo_xml) {
             Ok(arena) => Ok(format!(r#"{{"valid": true, "nodes": {}}}"#, arena.len())),
             Err(e) => Ok(format!(
                 r#"{{"valid": false, "error": "{}"}}"#,
@@ -189,8 +183,7 @@ impl FopConverter {
     /// Convert XSL-FO string to PDF bytes (native Rust API)
     pub fn fo_to_pdf(fo_xml: &str) -> std::result::Result<Vec<u8>, String> {
         let builder = FoTreeBuilder::new();
-        let cursor = Cursor::new(fo_xml.as_bytes());
-        let arena = builder.parse(cursor).map_err(|e| e.to_string())?;
+        let arena = builder.parse_str(fo_xml).map_err(|e| e.to_string())?;
 
         let engine = LayoutEngine::new();
         let area_tree = engine.layout(&arena).map_err(|e| e.to_string())?;
@@ -204,8 +197,7 @@ impl FopConverter {
     /// Convert XSL-FO string to SVG string (native Rust API)
     pub fn fo_to_svg(fo_xml: &str) -> std::result::Result<String, String> {
         let builder = FoTreeBuilder::new();
-        let cursor = Cursor::new(fo_xml.as_bytes());
-        let arena = builder.parse(cursor).map_err(|e| e.to_string())?;
+        let arena = builder.parse_str(fo_xml).map_err(|e| e.to_string())?;
 
         let engine = LayoutEngine::new();
         let area_tree = engine.layout(&arena).map_err(|e| e.to_string())?;
@@ -219,8 +211,7 @@ impl FopConverter {
     /// Convert XSL-FO string to plain text (native Rust API)
     pub fn fo_to_text(fo_xml: &str) -> std::result::Result<String, String> {
         let builder = FoTreeBuilder::new();
-        let cursor = Cursor::new(fo_xml.as_bytes());
-        let arena = builder.parse(cursor).map_err(|e| e.to_string())?;
+        let arena = builder.parse_str(fo_xml).map_err(|e| e.to_string())?;
 
         let engine = LayoutEngine::new();
         let area_tree = engine.layout(&arena).map_err(|e| e.to_string())?;
@@ -234,9 +225,8 @@ impl FopConverter {
     /// Validate XSL-FO document and return node count (native Rust API)
     pub fn fo_validate(fo_xml: &str) -> std::result::Result<usize, String> {
         let builder = FoTreeBuilder::new();
-        let cursor = Cursor::new(fo_xml.as_bytes());
         builder
-            .parse(cursor)
+            .parse_str(fo_xml)
             .map(|arena| arena.len())
             .map_err(|e| e.to_string())
     }
@@ -723,5 +713,18 @@ mod tests {
         let converter = FopConverter::new();
         let version = converter.version();
         assert!(version.contains("fop-wasm"));
+    }
+
+    /// A JavaScript string is decoded text. The encoding that its XML declaration
+    /// names described the bytes it came from and must not be applied again.
+    #[test]
+    fn test_declared_encoding_is_not_applied_to_a_string() {
+        let fo = SIMPLE_FO
+            .replace("UTF-8", "ISO-8859-1")
+            .replace("Hello from WASM!", "Grüße café");
+        let text = convert_fo_to_text_internal(&fo).expect("test: should succeed");
+        assert!(text.contains("Grüße café"), "text was {text:?}");
+        let svg = convert_fo_to_svg_internal(&fo).expect("test: should succeed");
+        assert!(svg.contains("Grüße"), "svg was {svg}");
     }
 }

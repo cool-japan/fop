@@ -8,7 +8,6 @@ use fop_core::FoTreeBuilder;
 use fop_layout::LayoutEngine;
 use fop_render::{PdfRenderer, SvgRenderer, TextRenderer};
 use pyo3::prelude::*;
-use std::io::Cursor;
 
 /// FOP converter for Python
 ///
@@ -46,8 +45,7 @@ impl FopConverter {
     pub fn convert_to_pdf(&self, fo_xml: &str) -> PyResult<Vec<u8>> {
         // Parse
         let builder = FoTreeBuilder::new();
-        let cursor = Cursor::new(fo_xml.as_bytes());
-        let arena = builder.parse(cursor).map_err(fop_error_to_py)?;
+        let arena = builder.parse_str(fo_xml).map_err(fop_error_to_py)?;
 
         // Layout
         let engine = LayoutEngine::new();
@@ -70,8 +68,7 @@ impl FopConverter {
     ///     SVG content as a string
     pub fn convert_to_svg(&self, fo_xml: &str) -> PyResult<String> {
         let builder = FoTreeBuilder::new();
-        let cursor = Cursor::new(fo_xml.as_bytes());
-        let arena = builder.parse(cursor).map_err(fop_error_to_py)?;
+        let arena = builder.parse_str(fo_xml).map_err(fop_error_to_py)?;
 
         let engine = LayoutEngine::new();
         let area_tree = engine.layout(&arena).map_err(fop_error_to_py)?;
@@ -89,8 +86,7 @@ impl FopConverter {
     ///     Plain text content as a string
     pub fn convert_to_text(&self, fo_xml: &str) -> PyResult<String> {
         let builder = FoTreeBuilder::new();
-        let cursor = Cursor::new(fo_xml.as_bytes());
-        let arena = builder.parse(cursor).map_err(fop_error_to_py)?;
+        let arena = builder.parse_str(fo_xml).map_err(fop_error_to_py)?;
 
         let engine = LayoutEngine::new();
         let area_tree = engine.layout(&arena).map_err(fop_error_to_py)?;
@@ -136,9 +132,7 @@ impl FopConverter {
     ///     Dictionary with "valid" (bool), "nodes" (int), and optionally "error" (str)
     pub fn validate(&self, fo_xml: &str) -> PyResult<(bool, usize, Option<String>)> {
         let builder = FoTreeBuilder::new();
-        let cursor = Cursor::new(fo_xml.as_bytes());
-
-        match builder.parse(cursor) {
+        match builder.parse_str(fo_xml) {
             Ok(arena) => Ok((true, arena.len(), None)),
             Err(e) => Ok((false, 0, Some(e.to_string()))),
         }
@@ -775,5 +769,21 @@ mod tests {
         let c2 = FopConverter::default();
         assert_eq!(c1.verbose, c2.verbose);
         assert_eq!(c1.version(), c2.version());
+    }
+
+    /// A Python string is decoded text. The encoding that its XML declaration
+    /// names described the bytes it came from and must not be applied again.
+    #[test]
+    fn test_declared_encoding_is_not_applied_to_a_string() {
+        let fo = SIMPLE_FO
+            .replace("UTF-8", "ISO-8859-1")
+            .replace("Hello from Python binding test!", "Grüße café");
+        let converter = FopConverter::new();
+        let text = converter
+            .convert_to_text(&fo)
+            .expect("test: should succeed");
+        assert!(text.contains("Grüße café"), "text was {text:?}");
+        let svg = converter.convert_to_svg(&fo).expect("test: should succeed");
+        assert!(svg.contains("Grüße"), "svg was {svg}");
     }
 }
