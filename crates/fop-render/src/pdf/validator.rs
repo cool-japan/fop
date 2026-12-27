@@ -128,6 +128,7 @@ impl PdfValidator {
                 file: &file,
                 issues: &mut issues,
                 pages: Vec::new(),
+                names: HashSet::new(),
             }
             .check();
         }
@@ -156,6 +157,8 @@ struct Checker<'a, 'b> {
     issues: &'b mut Issues,
     /// The pages in order
     pages: Vec<ObjectRef>,
+    /// The names of the destinations
+    names: HashSet<&'a [u8]>,
 }
 
 impl<'a> Checker<'a, '_> {
@@ -179,6 +182,7 @@ impl<'a> Checker<'a, '_> {
                 .error("/Info of the trailer does not refer to an indirect dictionary (table 15)");
         }
         self.check_pages(catalog);
+        self.names = self.destination_names(catalog);
         self.check_links(catalog);
         self.check_outline(catalog);
         if let Some(metadata) = catalog.get("Metadata") {
@@ -206,15 +210,16 @@ impl<'a> Checker<'a, '_> {
         missing.sort_unstable();
         for target in missing {
             self.issues.warning(format!(
-                "there is a reference to object {}, which does not exist",
-                target.number()
+                "there is a reference to object {} {}, which does not exist",
+                target.number(),
+                target.generation()
             ));
         }
     }
 
     fn collect_missing(&self, value: &PdfValue, missing: &mut HashSet<ObjectRef>) {
         match value {
-            PdfValue::Reference(target) if self.file.object(*target).is_none() => {
+            PdfValue::Reference(target) if !self.file.exists(*target) => {
                 missing.insert(*target);
             }
             PdfValue::Array(items) => {
@@ -290,6 +295,13 @@ impl<'a> Checker<'a, '_> {
         } else {
             integer("BitsPerComponent")
         };
+        if let Some(bits) = bits.filter(|bits| !matches!(bits, 1 | 2 | 4 | 8 | 16)) {
+            self.issues.error(format!(
+                "image {number} has /BitsPerComponent {bits} instead of 1, 2, 4, 8 or 16 \
+                 (table 89)"
+            ));
+            return;
+        }
         if let (Some(bits), Some(decoded)) = (bits, decoded) {
             let row = width.saturating_mul(components * bits).div_ceil(8);
             let needed = row.saturating_mul(height);
@@ -326,9 +338,13 @@ impl<'a> Checker<'a, '_> {
     ) -> i64 {
         let file = self.file;
         let number = target.number();
-        if depth > MAX_DEPTH || !seen.insert(target) {
+        if !seen.insert(target) {
             self.issues
                 .error(format!("object {number} occurs twice in the page tree"));
+            return 0;
+        }
+        if depth > MAX_DEPTH {
+            self.issues.error("the page tree is nested too deeply");
             return 0;
         }
         let Some(Object::Value(PdfValue::Dictionary(node))) = file.object(target) else {
@@ -573,10 +589,7 @@ impl<'a> Checker<'a, '_> {
                 }
             }
             Some(PdfValue::Bytes(name)) => {
-                let names = file
-                    .dict(catalog, "Names")
-                    .and_then(|names| file.get(names, "Dests"));
-                if !names.is_some_and(|tree| self.name_tree_has(tree, name, 0)) {
+                if !self.names.contains(name.as_slice()) {
                     self.issues.warning(format!(
                         "{what} leads to \"{}\", a destination that does not exist",
                         String::from_utf8_lossy(name)
@@ -599,20 +612,33 @@ impl<'a> Checker<'a, '_> {
         }
     }
 
-    /// Look for a key in a name tree (7.9.6)
-    fn name_tree_has(&self, node: &PdfValue, key: &[u8], depth: usize) -> bool {
-        let Some(node) = self.file.resolve(node).and_then(PdfValue::as_dict) else {
-            return false;
-        };
-        let array = |name| self.file.get(node, name).and_then(PdfValue::as_array);
-        let here = array("Names").is_some_and(|names| {
-            (names.chunks(2))
-                .any(|pair| self.file.resolve(&pair[0]).and_then(PdfValue::as_bytes) == Some(key))
-        });
-        here || (depth < MAX_DEPTH
-            && array("Kids").is_some_and(|kids| {
-                (kids.iter()).any(|kid| self.name_tree_has(kid, key, depth + 1))
-            }))
+    /// The keys of the name tree of destinations (7.9.6 and 12.3.2.3)
+    fn destination_names(&self, catalog: &'a PdfDict) -> HashSet<&'a [u8]> {
+        let file = self.file;
+        let mut names = HashSet::new();
+        let mut seen = HashSet::new();
+        let mut pending: Vec<&PdfValue> = (file.dict(catalog, "Names"))
+            .and_then(|names| names.get("Dests"))
+            .into_iter()
+            .collect();
+        while let Some(value) = pending.pop() {
+            // A node that occurs twice, perhaps within itself, has nothing new to say.
+            if reference(value).is_some_and(|node| !seen.insert(node)) {
+                continue;
+            }
+            let Some(node) = file.resolve(value).and_then(PdfValue::as_dict) else {
+                continue;
+            };
+            let array = |key| file.get(node, key).and_then(PdfValue::as_array);
+            let pairs = array("Names").unwrap_or_default().chunks(2);
+            names.extend(
+                pairs
+                    .filter_map(|pair| file.resolve(&pair[0]))
+                    .filter_map(PdfValue::as_bytes),
+            );
+            pending.extend(array("Kids").unwrap_or_default());
+        }
+        names
     }
 
     fn check_outline(&mut self, catalog: &'a PdfDict) {
@@ -654,9 +680,13 @@ impl<'a> Checker<'a, '_> {
         let mut next = first;
         while let Some(target) = next {
             let number = target.number();
-            if depth > MAX_DEPTH || !seen.insert(target) {
+            if !seen.insert(target) {
                 self.issues
                     .error(format!("object {number} occurs twice in the outline"));
+                return;
+            }
+            if depth > MAX_DEPTH {
+                self.issues.error("the outline is nested too deeply");
                 return;
             }
             let Some(item) = node(target) else {

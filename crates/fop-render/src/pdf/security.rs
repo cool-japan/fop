@@ -43,6 +43,14 @@ impl EncryptionAlgorithm {
         }
     }
 
+    /// Number of bytes of a password that count; readers ignore the rest
+    fn password_length(self) -> usize {
+        match self {
+            Self::Rc4128 | Self::Aes128 => 32,
+            Self::Aes256 => 127,
+        }
+    }
+
     /// Whether PDF 1.7 has the algorithm only as an extension
     pub(crate) fn needs_extension(self) -> bool {
         self == Self::Aes256
@@ -198,6 +206,17 @@ impl PdfSecurity {
         }
     }
 
+    /// Check that the algorithm can represent the passwords.
+    ///
+    /// # Errors
+    ///
+    /// When a password has characters that the algorithm cannot represent.
+    pub fn check_passwords(&self) -> Result<()> {
+        password_bytes(&self.user_password, self.algorithm)?;
+        password_bytes(&self.owner_password, self.algorithm)?;
+        Ok(())
+    }
+
     /// Compute the encryption dictionary and the key of a file.
     ///
     /// `file_id` is the first string of `/ID`; AES-256 does not depend on it.
@@ -207,6 +226,17 @@ impl PdfSecurity {
     /// When a password has characters that the algorithm cannot represent, or when the
     /// operating system has no random numbers.
     pub fn compute_encryption_dict(&self, file_id: &[u8]) -> Result<EncryptionDict> {
+        for (kind, password) in [
+            ("user", &self.user_password),
+            ("owner", &self.owner_password),
+        ] {
+            if password_bytes(password, self.algorithm)?.len() > self.algorithm.password_length() {
+                log::warn!(
+                    "PDF encryption: only the first {} bytes of the {kind} password count",
+                    self.algorithm.password_length()
+                );
+            }
+        }
         let user = encode_password(&self.user_password, self.algorithm)?;
         let owner = if !self.owner_password.is_empty() {
             encode_password(&self.owner_password, self.algorithm)?
@@ -231,8 +261,15 @@ impl PdfSecurity {
     }
 }
 
-/// The bytes of a password (Algorithm 2, step a, and Algorithm 2.A, step a)
+/// The bytes of a password that count (Algorithm 2, step a, and Algorithm 2.A, step a)
 fn encode_password(password: &str, algorithm: EncryptionAlgorithm) -> Result<Vec<u8>> {
+    let mut bytes = password_bytes(password, algorithm)?;
+    bytes.truncate(algorithm.password_length());
+    Ok(bytes)
+}
+
+/// All bytes of a password in the encoding of an algorithm
+fn password_bytes(password: &str, algorithm: EncryptionAlgorithm) -> Result<Vec<u8>> {
     if algorithm == EncryptionAlgorithm::Aes256 {
         let prepared = stringprep::saslprep(password).map_err(|_| {
             FopError::Generic(
@@ -241,9 +278,7 @@ fn encode_password(password: &str, algorithm: EncryptionAlgorithm) -> Result<Vec
                     .to_string(),
             )
         })?;
-        let mut bytes = prepared.as_bytes().to_vec();
-        bytes.truncate(127);
-        return Ok(bytes);
+        return Ok(prepared.as_bytes().to_vec());
     }
     encode_pdf_doc(password).ok_or_else(|| {
         FopError::Generic(
@@ -478,6 +513,30 @@ impl EncryptionDict {
         dict.with("CF", PdfDict::new().with("StdCF", filter))
             .with("StmF", PdfValue::name("StdCF"))
             .with("StrF", PdfValue::name("StdCF"))
+    }
+
+    /// Whether a dictionary asks for one of the methods of [`EncryptionAlgorithm`].
+    ///
+    /// ISO 32000 allows others: shorter keys, crypt filters that differ for strings and
+    /// streams, and other security handlers.
+    pub(crate) fn is_known(dict: &PdfDict) -> bool {
+        let integer = |key: &str| dict.get(key).and_then(PdfValue::as_integer);
+        let filter = |key: &str| dict.get(key).and_then(PdfValue::as_name);
+        let method = || {
+            let filters = dict.get("CF")?.as_dict()?;
+            filters
+                .get(filter("StmF")?)?
+                .as_dict()?
+                .get("CFM")?
+                .as_name()
+        };
+        dict.get("Filter").and_then(PdfValue::as_name) == Some("Standard")
+            && match (integer("V"), integer("R")) {
+                (Some(2), Some(3)) => integer("Length") == Some(128),
+                (Some(4), Some(4)) => method() == Some("AESV2") && filter("StmF") == filter("StrF"),
+                (Some(5), Some(6)) => true,
+                _ => false,
+            }
     }
 
     /// Read an `/Encrypt` dictionary and check that its entries belong together.
@@ -898,6 +957,19 @@ mod tests {
         assert!(encode_password("a\u{7}", EncryptionAlgorithm::Aes256).is_err());
         let long = encode_password(&"\u{65E5}".repeat(100), EncryptionAlgorithm::Aes256);
         assert_eq!(long.expect("test: valid").len(), 127);
+    }
+
+    /// ISO 32000-1, Algorithm 2, step a: exactly 32 bytes; ISO 32000-2, Algorithm 2.A,
+    /// step a: at most 127
+    #[test]
+    fn the_end_of_long_passwords_does_not_count() {
+        for (algorithm, length) in ALGORITHMS.into_iter().zip([32, 32, 127]) {
+            let common = "x".repeat(length);
+            let [a, b] =
+                ["a", "b"].map(|end| encode_password(&format!("{common}{end}"), algorithm));
+            assert_eq!(a.expect("test: valid"), common.as_bytes(), "{algorithm:?}");
+            assert_eq!(b.expect("test: valid"), common.as_bytes(), "{algorithm:?}");
+        }
     }
 
     #[test]

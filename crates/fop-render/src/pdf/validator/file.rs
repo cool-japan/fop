@@ -44,6 +44,8 @@ pub(super) enum Object {
 pub(super) struct PdfFile {
     pub trailer: PdfDict,
     pub objects: BTreeMap<u32, Object>,
+    /// Generations of the objects for which it is not 0
+    generations: BTreeMap<u32, u16>,
     /// Whether strings and streams could not be decrypted
     pub locked: bool,
 }
@@ -57,17 +59,39 @@ impl PdfFile {
             data,
             issues,
             entries: BTreeMap::new(),
+            lengths: BTreeMap::new(),
+            pending: Vec::new(),
+            has_object_streams: false,
         };
         let trailer = loader.read_sections(start)?;
         loader.check_size(&trailer);
         let mut objects = loader.read_objects();
-        let locked = loader.decrypt(&trailer, &mut objects, version, password);
+        let access = loader.unlock(&trailer, &objects, version, password);
+        let locked = matches!(access, Access::Locked);
+        if let Access::Cipher(cipher) = &access {
+            for (number, object) in &mut objects {
+                loader.decrypt(cipher, *number, object);
+            }
+        }
         if !locked {
             loader.read_object_streams(&mut objects);
+            loader.read_pending(&access, &mut objects);
+        } else if loader.has_object_streams {
+            loader.issues.warning(
+                "the contents are not checked: most objects are in streams that are encrypted",
+            );
+            return None;
         }
+        let generations = (loader.entries.iter())
+            .filter_map(|(number, entry)| match entry {
+                Entry::At { generation, .. } if *generation > 0 => Some((*number, *generation)),
+                _ => None,
+            })
+            .collect();
         Some(Self {
             trailer,
             objects,
+            generations,
             locked,
         })
     }
@@ -93,14 +117,23 @@ impl PdfFile {
     }
 
     /// The stream that a value refers to
-    pub fn stream<'a>(&'a self, value: &PdfValue) -> Option<&'a Stream> {
-        let PdfValue::Reference(target) = value else {
-            return None;
-        };
-        match self.object(*target)? {
-            Object::Stream(stream) => Some(stream),
-            Object::Value(value) => self.stream(value),
+    pub fn stream<'a>(&'a self, mut value: &'a PdfValue) -> Option<&'a Stream> {
+        for _ in 0..MAX_INDIRECTION {
+            let PdfValue::Reference(target) = value else {
+                return None;
+            };
+            match self.object(*target)? {
+                Object::Stream(stream) => return Some(stream),
+                Object::Value(next) => value = next,
+            }
         }
+        None
+    }
+
+    /// Whether there is an object with the number and the generation of a reference
+    pub fn exists(&self, target: ObjectRef) -> bool {
+        self.objects.contains_key(&target.number())
+            && self.generations.get(&target.number()).copied().unwrap_or(0) == target.generation()
     }
 
     /// The data of a stream without its filters.
@@ -194,12 +227,21 @@ fn undo_predictor(data: Vec<u8>, parameters: &PdfDict) -> Result<Vec<u8>, String
     if predictor == 1 {
         return Ok(data);
     }
-    let bits = number("Colors", 1)? * number("BitsPerComponent", 8)?;
-    let row = (bits * number("Columns", 1)?).div_ceil(8);
-    let step = bits.div_ceil(8);
+    let bits = number("Colors", 1)?.checked_mul(number("BitsPerComponent", 8)?);
+    let columns = number("Columns", 1)?;
+    let row = bits
+        .and_then(|bits| bits.checked_mul(columns))
+        .map(|bits| bits.div_ceil(8));
+    let (Some(bits), Some(row)) = (bits, row) else {
+        return Err("a row of the predictor is too long".to_string());
+    };
     if row == 0 {
         return Err("a row of the predictor is empty".to_string());
     }
+    if data.is_empty() {
+        return Ok(data);
+    }
+    let step = bits.div_ceil(8);
     if predictor == 2 {
         if number("BitsPerComponent", 8)? != 8 {
             return Err("the TIFF predictor is known for 8 bits only".to_string());
@@ -266,15 +308,19 @@ pub(super) fn check_header(data: &[u8], issues: &mut Issues) -> Option<(u32, u32
     let end = rest.iter().position(|b| matches!(b, b'\r' | b'\n'));
     let version = String::from_utf8_lossy(&rest[..end.unwrap_or(rest.len())]).into_owned();
     let version = version.trim_end();
-    let known = version
-        .split_once('.')
-        .filter(|(major, minor)| major.len() == 1 && minor.len() == 1)
-        .and_then(|(major, minor)| Some((major.parse().ok()?, minor.parse().ok()?)))
-        .filter(|v| matches!(v, (1, 0..=7) | (2, 0)));
+    let known = parse_version(version);
     if known.is_none() {
         issues.error(format!("\"{version}\" is not a version of PDF"));
     }
     known
+}
+
+fn parse_version(version: &str) -> Option<(u32, u32)> {
+    version
+        .split_once('.')
+        .filter(|(major, minor)| major.len() == 1 && minor.len() == 1)
+        .and_then(|(major, minor)| Some((major.parse().ok()?, minor.parse().ok()?)))
+        .filter(|v| matches!(v, (1, 0..=7) | (2, 0)))
 }
 
 /// Find the offset of the last cross-reference section (7.5.5)
@@ -315,10 +361,58 @@ fn object_number(number: usize) -> Result<u32, String> {
     u32::try_from(number).map_err(|_| "an object number is too large".to_string())
 }
 
+/// How the strings and streams of a file can be read
+enum Access {
+    /// They are not encrypted
+    Plain,
+    Cipher(Cipher),
+    /// The password or the method of encryption is not known
+    Locked,
+}
+
+struct Cipher {
+    encryption: EncryptionDict,
+    /// Number of the encryption dictionary, which is not encrypted itself
+    own_number: Option<u32>,
+    /// Whether the metadata is not encrypted
+    keep_metadata: bool,
+}
+
+impl Cipher {
+    fn decrypt(&self, number: u32, generation: u16, object: &mut Object) -> fop_types::Result<()> {
+        if Some(number) == self.own_number {
+            return Ok(());
+        }
+        let decrypt = |data: &[u8]| self.encryption.decrypt_data(data, number, generation);
+        let stream = match object {
+            Object::Value(value) => return decrypt_strings(value, &decrypt),
+            Object::Stream(stream) => stream,
+        };
+        let kind = stream.dict.get("Type").and_then(PdfValue::as_name);
+        if kind == Some("XRef") {
+            return Ok(());
+        }
+        let is_plain = kind == Some("Metadata") && self.keep_metadata;
+        for value in stream.dict.values_mut() {
+            decrypt_strings(value, &decrypt)?;
+        }
+        if !is_plain {
+            stream.data = decrypt(&stream.data)?;
+        }
+        Ok(())
+    }
+}
+
 struct Loader<'a, 'b> {
     data: &'a [u8],
     issues: &'b mut Issues,
     entries: BTreeMap<u32, Entry>,
+    /// Integers from object streams, which may be the lengths of streams
+    lengths: BTreeMap<u32, i64>,
+    /// Numbers of the streams whose length is in an object stream. They are read after the
+    /// object streams, which may have to be decrypted first.
+    pending: Vec<u32>,
+    has_object_streams: bool,
 }
 
 impl<'a> Loader<'a, '_> {
@@ -494,28 +588,77 @@ impl<'a> Loader<'a, '_> {
 
     fn read_objects(&mut self) -> BTreeMap<u32, Object> {
         let mut objects = BTreeMap::new();
-        let entries: Vec<_> = self.entries.iter().map(|(n, e)| (*n, *e)).collect();
-        for (number, entry) in entries {
-            let Entry::At { offset, generation } = entry else {
-                continue;
-            };
-            let expected = ObjectRef::from_parts(number, generation);
-            match self.read_object(&mut SyntaxReader::new(self.data, offset)) {
-                Ok((found, object)) if found == expected => {
-                    objects.insert(number, object);
-                }
-                Ok((found, _)) => self.issues.error(format!(
-                    "the cross-reference table says that object {number} {generation} is at \
-                     offset {offset}, but object {} {} is there",
-                    found.number(),
-                    found.generation()
-                )),
-                Err(message) => self
-                    .issues
-                    .error(format!("object {number} at offset {offset}: {message}")),
+        self.has_object_streams =
+            (self.entries.values()).any(|entry| matches!(entry, Entry::InStream { .. }));
+        let numbers: Vec<_> = self.entries.keys().copied().collect();
+        for number in numbers {
+            if let Some(object) = self.read_entry(number) {
+                objects.insert(number, object);
             }
         }
         objects
+    }
+
+    /// Read the object with a number, unless it is in an object stream
+    fn read_entry(&mut self, number: u32) -> Option<Object> {
+        let Some(Entry::At { offset, generation }) = self.entries.get(&number).copied() else {
+            return None;
+        };
+        if self.has_packed_length(offset) {
+            self.pending.push(number);
+            return None;
+        }
+        let expected = ObjectRef::from_parts(number, generation);
+        match self.read_object(&mut SyntaxReader::new(self.data, offset)) {
+            Ok((found, object)) if found == expected => return Some(object),
+            Ok((found, _)) => self.issues.error(format!(
+                "the cross-reference table says that object {number} {generation} is at \
+                 offset {offset}, but object {} {} is there",
+                found.number(),
+                found.generation()
+            )),
+            Err(message) => self
+                .issues
+                .error(format!("object {number} at offset {offset}: {message}")),
+        }
+        None
+    }
+
+    /// Whether `/Length` of a stream is in an object stream that was not read yet. That is
+    /// allowed but for the lengths of object streams themselves (7.5.7).
+    fn has_packed_length(&self, offset: usize) -> bool {
+        if !self.lengths.is_empty() || !self.has_object_streams {
+            return false;
+        }
+        let mut reader = SyntaxReader::new(self.data, offset);
+        let dict = match reader.object_header().and_then(|_| reader.value()) {
+            Ok(PdfValue::Dictionary(dict)) if reader.take_keyword("stream") => dict,
+            _ => return false,
+        };
+        let Some(PdfValue::Reference(length)) = dict.get("Length") else {
+            return false;
+        };
+        let entry = self.entries.get(&length.number());
+        matches!(entry, Some(Entry::InStream { .. }))
+    }
+
+    /// Read the streams whose length was in an object stream
+    fn read_pending(&mut self, access: &Access, objects: &mut BTreeMap<u32, Object>) {
+        let pending = std::mem::take(&mut self.pending);
+        for number in pending {
+            if let Some(mut object) = self.read_entry(number) {
+                if let Access::Cipher(cipher) = access {
+                    self.decrypt(cipher, number, &mut object);
+                }
+                objects.insert(number, object);
+            }
+        }
+        // Without any length these were not read.
+        for number in std::mem::take(&mut self.pending) {
+            self.issues.error(format!(
+                "/Length of the stream of object {number} is not an integer"
+            ));
+        }
     }
 
     /// Read `N G obj ... endobj`
@@ -556,24 +699,30 @@ impl<'a> Loader<'a, '_> {
     }
 
     fn indirect_length(&self, target: ObjectRef) -> Option<i64> {
-        let Some(Entry::At { offset, .. }) = self.entries.get(&target.number()) else {
-            return None;
-        };
-        let mut reader = SyntaxReader::new(self.data, *offset);
-        let found = reader.object_header().ok()?;
-        (found == target).then(|| reader.value().ok()?.as_integer())?
+        match self.entries.get(&target.number())? {
+            Entry::Free => None,
+            Entry::At { offset, .. } => {
+                let mut reader = SyntaxReader::new(self.data, *offset);
+                let found = reader.object_header().ok()?;
+                (found == target).then(|| reader.value().ok()?.as_integer())?
+            }
+            Entry::InStream { .. } if target.generation() == 0 => {
+                self.lengths.get(&target.number()).copied()
+            }
+            Entry::InStream { .. } => None,
+        }
     }
 
-    /// Decrypt all strings and streams; returns whether they stay encrypted
-    fn decrypt(
+    /// Find out how the strings and streams are encrypted
+    fn unlock(
         &mut self,
         trailer: &PdfDict,
-        objects: &mut BTreeMap<u32, Object>,
+        objects: &BTreeMap<u32, Object>,
         version: (u32, u32),
         password: Option<&str>,
-    ) -> bool {
+    ) -> Access {
         let Some(entry) = trailer.get("Encrypt") else {
-            return false;
+            return Access::Plain;
         };
         let own_number = match entry {
             PdfValue::Reference(target) => Some(target.number()),
@@ -581,17 +730,33 @@ impl<'a> Loader<'a, '_> {
         };
         let Some(dict) = resolve(objects, entry).and_then(PdfValue::as_dict) else {
             self.issues.error("/Encrypt is not a dictionary");
-            return true;
+            return Access::Locked;
         };
+        let numbers = ["V", "R"].map(|key| dict.get(key).and_then(PdfValue::as_integer));
+        if let [Some(v), Some(r)] = numbers {
+            if !EncryptionDict::is_known(dict) {
+                self.issues.warning(format!(
+                    "the contents are not checked: encryption with /V {v} /R {r} and its \
+                     filters is not known here"
+                ));
+                return Access::Locked;
+            }
+        }
         let mut encryption = match EncryptionDict::from_dict(dict) {
             Ok(encryption) => encryption,
             Err(message) => {
                 self.issues
                     .error(format!("the encryption dictionary: {message}"));
-                return true;
+                return Access::Locked;
             }
         };
         let needed = encryption.algorithm.required_version();
+        // The catalog may name a later version than the header (table 28).
+        let catalog = trailer.get("Root").and_then(|root| resolve(objects, root));
+        let raised = catalog
+            .and_then(PdfValue::as_dict)
+            .and_then(|catalog| parse_version(catalog.get("Version")?.as_name()?));
+        let version = raised.map_or(version, |raised| version.max(raised));
         if version < needed {
             self.issues.error(format!(
                 "the file is PDF {}.{}, but its encryption needs PDF {}.{}",
@@ -606,53 +771,36 @@ impl<'a> Loader<'a, '_> {
         let Some(file_id) = file_id else {
             self.issues
                 .error("an encrypted file needs /ID in the trailer (table 15)");
-            return true;
+            return Access::Locked;
         };
         match encryption.unlock(password.unwrap_or_default(), file_id) {
             Ok(true) => {}
-            Ok(false) if password.is_none() => return true,
+            Ok(false) if password.is_none() => return Access::Locked,
             Ok(false) => {
                 self.issues.error("the password does not open the file");
-                return true;
+                return Access::Locked;
             }
             Err(error) => {
                 self.issues.error(error.to_string());
-                return true;
+                return Access::Locked;
             }
         }
         let keep_metadata = matches!(dict.get("EncryptMetadata"), Some(PdfValue::Boolean(false)));
-        for (number, object) in objects.iter_mut() {
-            if Some(*number) == own_number {
-                continue;
-            }
-            let generation = match self.entries.get(number) {
-                Some(Entry::At { generation, .. }) => *generation,
-                _ => 0,
-            };
-            let decrypt = |data: &[u8]| encryption.decrypt_data(data, *number, generation);
-            let result = match object {
-                Object::Value(value) => decrypt_strings(value, &decrypt),
-                Object::Stream(stream) => {
-                    let kind = stream.dict.get("Type").and_then(PdfValue::as_name);
-                    if kind == Some("XRef") || (kind == Some("Metadata") && keep_metadata) {
-                        continue;
-                    }
-                    let mut dict = PdfValue::Dictionary(std::mem::take(&mut stream.dict));
-                    let strings = decrypt_strings(&mut dict, &decrypt);
-                    if let PdfValue::Dictionary(dict) = dict {
-                        stream.dict = dict;
-                    }
-                    strings.and_then(|()| {
-                        stream.data = decrypt(&stream.data)?;
-                        Ok(())
-                    })
-                }
-            };
-            if let Err(error) = result {
-                self.issues.error(format!("object {number}: {error}"));
-            }
+        Access::Cipher(Cipher {
+            encryption,
+            own_number,
+            keep_metadata,
+        })
+    }
+
+    fn decrypt(&mut self, cipher: &Cipher, number: u32, object: &mut Object) {
+        let generation = match self.entries.get(&number) {
+            Some(Entry::At { generation, .. }) => *generation,
+            _ => 0,
+        };
+        if let Err(error) = cipher.decrypt(number, generation, object) {
+            self.issues.error(format!("object {number}: {error}"));
         }
-        false
     }
 
     /// Read the objects in object streams (7.5.7)
@@ -682,6 +830,9 @@ impl<'a> Loader<'a, '_> {
             for (number, index) in members {
                 match found.get(index) {
                     Some((name, value)) if *name == number as usize => {
+                        if let Some(length) = value.as_integer() {
+                            self.lengths.insert(number, length);
+                        }
                         objects.insert(number, Object::Value(value.clone()));
                     }
                     _ => self.issues.error(format!(

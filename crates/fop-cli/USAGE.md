@@ -76,7 +76,8 @@ fop drawing.fo output.pdf --pdfa --validate
 
 A PDF contains the time of the conversion. The environment variable
 `SOURCE_DATE_EPOCH` (seconds since 1970) sets it, so that the same document gives
-the same file, byte for byte. Encryption uses random numbers, so encrypted files differ.
+the same file, byte for byte. AES encryption uses random numbers, so files encrypted
+with it always differ.
 
 ### Encryption
 
@@ -100,7 +101,8 @@ software that opens the file.
 RC4 is no longer secure and gives a warning; it is there for software that knows
 nothing else. Passwords for `rc4` and `aes128` can have only the characters of
 PDFDocEncoding (roughly those of western European languages); `aes256` has no such
-limit. Encrypted files cannot be checked with `--render-verify` yet.
+limit. Only the first 32 characters count, or 127 bytes with `aes256`; a longer
+password gives a warning. Encrypted files cannot be checked with `--render-verify` yet.
 
 ## Messages and reports
 

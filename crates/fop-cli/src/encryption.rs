@@ -58,7 +58,7 @@ impl EncryptionOptions {
         }
         let security = PdfSecurity::with_algorithm(&owner, user, self.permissions, algorithm);
         // Not every password is possible with every algorithm.
-        if let Err(error) = security.compute_encryption_dict(&[]) {
+        if let Err(error) = security.check_passwords() {
             return Err(CliError::usage(format!("Encryption: {error}")));
         }
         Ok(Some(Encryption(security)))

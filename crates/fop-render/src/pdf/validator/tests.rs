@@ -299,7 +299,7 @@ fn compressed_data_that_is_damaged() {
 fn warnings_are_errors_in_strict_mode() {
     let catalog = "<< /Type /Catalog /Pages 2 0 R /AcroForm 77 0 R >>";
     let data = assemble(&[catalog, PAGES, PAGE, FONT, &stream("")], "/Root 1 0 R");
-    let message = "there is a reference to object 77, which does not exist".to_string();
+    let message = "there is a reference to object 77 0, which does not exist".to_string();
     assert_eq!(
         PdfValidator::new().validate_pdf(&data),
         ValidationResult::Warning(vec![message.clone()])
@@ -473,4 +473,214 @@ fn damage_never_stops_the_validator() {
             );
         }
     }
+}
+
+/// An object that is a reference to itself used to be followed until the stack was used up.
+#[test]
+fn references_in_a_circle() {
+    let objects = [CATALOG, PAGES, PAGE, FONT, "5 0 R"];
+    assert_issue(
+        &validate(&assemble(&objects, "/Root 1 0 R")),
+        "/Contents does not refer to a stream",
+    );
+    let objects = [CATALOG, PAGES, PAGE, FONT, "6 0 R", "5 0 R"];
+    assert_issue(
+        &validate(&assemble(&objects, "/Root 1 0 R")),
+        "/Contents does not refer to a stream",
+    );
+}
+
+/// Each node of this name tree has itself as a child twice, so a search without a memory
+/// would take 2^100 steps.
+#[test]
+fn a_name_tree_in_a_circle() {
+    let catalog = "<< /Type /Catalog /Pages 2 0 R /Names << /Dests 6 0 R >> >>";
+    let page = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] /Resources << >> \
+                /Annots [<< /Subtype /Link /Rect [0 0 1 1] /Dest (nowhere) >>] >>";
+    let tree = "<< /Kids [6 0 R 6 0 R] >>";
+    let data = assemble(&[catalog, PAGES, page, FONT, "null", tree], "/Root 1 0 R");
+    assert_issue(&validate(&data), "\"nowhere\", a destination");
+}
+
+/// The size of a row and of the samples is a product of numbers from the file, which
+/// neither has to fit an integer nor the memory.
+#[test]
+fn numbers_whose_product_is_too_large() {
+    let empty = oxiarc_deflate::zlib_compress(b"", 6).expect("test: compress");
+    let one = oxiarc_deflate::zlib_compress(b"abc", 6).expect("test: compress");
+    let (too_long, cut) = ("a row of the predictor is too long", "the last row");
+    for (packed, messages) in [
+        (&empty, [Some(too_long), None]),
+        (&one, [Some(too_long), Some(cut)]),
+    ] {
+        for (colors, message) in ["16777216", "4096"].into_iter().zip(messages) {
+            let head = format!(
+                "<< /Length {} /Filter /FlateDecode /DecodeParms << /Predictor 12 \
+                 /Colors {colors} /BitsPerComponent 16777216 /Columns 16777216 >> >>\nstream\n",
+                packed.len()
+            );
+            let mut data = b"%PDF-1.4\n".to_vec();
+            let mut table = "xref\n0 6\n0000000000 65535 f \n".to_string();
+            for (index, body) in [CATALOG, PAGES, PAGE, FONT].iter().enumerate() {
+                table.push_str(&format!("{:010} 00000 n \n", data.len()));
+                data.extend_from_slice(format!("{} 0 obj\n{body}\nendobj\n", index + 1).as_bytes());
+            }
+            table.push_str(&format!("{:010} 00000 n \n", data.len()));
+            data.extend_from_slice(format!("5 0 obj\n{head}").as_bytes());
+            data.extend_from_slice(packed);
+            data.extend_from_slice(b"\nendstream\nendobj\n");
+            let start = data.len();
+            data.extend_from_slice(table.as_bytes());
+            data.extend_from_slice(
+                format!("trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n")
+                    .as_bytes(),
+            );
+            match message {
+                Some(message) => assert_issue(&validate(&data), message),
+                // No row at all is complete.
+                None => assert_eq!(validate(&data), ValidationResult::Valid),
+            }
+        }
+    }
+    let image = "<< /Subtype /Image /Width 4294967296 /Height 4294967296 /ColorSpace /DeviceRGB \
+                 /BitsPerComponent 9223372036854775807 /Length 1 >>\nstream\nx\nendstream";
+    let data = assemble(
+        &[CATALOG, PAGES, PAGE, FONT, &stream(""), image],
+        "/Root 1 0 R",
+    );
+    assert_issue(
+        &validate(&data),
+        "image 6 has /BitsPerComponent 9223372036854775807",
+    );
+}
+
+/// `/Length` may be a reference to an object in an object stream (ISO 32000-1, 7.5.7
+/// excludes only the lengths of object streams themselves). Ghostscript writes such files,
+/// encrypted ones too, where the length is not known before the password.
+#[test]
+fn a_length_in_an_object_stream() {
+    let security = PdfSecurity::new("owner", "user", PdfPermissions::default());
+    let encryption = security.compute_encryption_dict(b"id");
+    let encryption = encryption.expect("test: valid");
+    for encrypted in [false, true] {
+        let seal = |data: &[u8], number| match encrypted {
+            true => encryption.encrypt_data(data, number, 0).expect("test"),
+            false => data.to_vec(),
+        };
+        let mut header = String::new();
+        let mut bodies = String::new();
+        for (number, body) in [(1, CATALOG), (2, PAGES), (3, PAGE), (4, FONT), (8, "3")] {
+            header.push_str(&format!("{number} {} ", bodies.len()));
+            bodies.push_str(body);
+            bodies.push(' ');
+        }
+        let mut data = b"%PDF-1.5\n".to_vec();
+        let mut offsets = vec![data.len()];
+        data.extend_from_slice(b"5 0 obj\n<< /Length 8 0 R >>\nstream\n");
+        data.extend_from_slice(&seal(b"q Q", 5));
+        data.extend_from_slice(b"\nendstream\nendobj\n");
+        offsets.push(data.len());
+        let packed = seal(format!("{header}{bodies}").as_bytes(), 6);
+        data.extend_from_slice(
+            format!(
+                "6 0 obj\n<< /Type /ObjStm /N 5 /First {} /Length {} >>\nstream\n",
+                header.len(),
+                packed.len()
+            )
+            .as_bytes(),
+        );
+        data.extend_from_slice(&packed);
+        data.extend_from_slice(b"\nendstream\nendobj\n");
+        offsets.push(data.len());
+        let hex = |bytes: &[u8]| -> String { bytes.iter().map(|b| format!("{b:02x}")).collect() };
+        data.extend_from_slice(
+            format!(
+                "7 0 obj\n<< /Filter /Standard /V 2 /R 3 /Length 128 /P {} /O <{}> /U <{}> >>\nendobj\n",
+                encryption.p_value,
+                hex(&encryption.o_value),
+                hex(&encryption.u_value)
+            )
+            .as_bytes(),
+        );
+        let start = data.len();
+        offsets.push(start);
+        // Entries of objects 0 to 9; 7 is the encryption dictionary and 9 this stream.
+        let mut table = vec![[0u8; 4]];
+        table.extend((0..4).map(|index| [2, 0, 6, index]));
+        let row = |offset: usize| {
+            let [high, low] = (offset as u16).to_be_bytes();
+            [1, high, low, 0]
+        };
+        table.extend(offsets[..3].iter().map(|offset| row(*offset)));
+        table.push([2, 0, 6, 4]);
+        table.push(row(start));
+        let encrypt = if encrypted {
+            format!("/Encrypt 7 0 R /ID [<{0}> <{0}>]", hex(b"id"))
+        } else {
+            String::new()
+        };
+        data.extend_from_slice(
+            format!(
+                "9 0 obj\n<< /Type /XRef /Size 10 /W [1 2 1] /Root 1 0 R {encrypt} /Length 40 >>\nstream\n"
+            )
+            .as_bytes(),
+        );
+        data.extend_from_slice(&table.concat());
+        data.extend_from_slice(b"\nendstream\nendobj\n");
+        data.extend_from_slice(format!("startxref\n{start}\n%%EOF\n").as_bytes());
+
+        let open = |password: &str| {
+            let validator = PdfValidator::new_strict().with_password(password);
+            validator.validate_pdf(&data)
+        };
+        assert_eq!(open("user"), ValidationResult::Valid, "{encrypted}");
+        if encrypted {
+            assert_issue(&open("wrong"), "the password does not open the file");
+            assert_issue(&validate(&data), "the contents are not checked");
+        }
+    }
+}
+
+/// The generation number is part of a reference (ISO 32000-1, 7.3.10).
+#[test]
+fn a_reference_with_another_generation() {
+    let catalog = "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 1 R >>";
+    let data = assemble(&[catalog, PAGES, PAGE, FONT, &stream("")], "/Root 1 0 R");
+    assert_issue(&validate(&data), "object 4 1, which does not exist");
+}
+
+/// ISO 32000-1, 7.6, allows more methods of encryption than this crate has. Files with
+/// them are not wrong, but their contents cannot be checked.
+#[test]
+fn encryption_that_is_not_known() {
+    let encrypt = "<< /Filter /Standard /V 1 /R 2 /P -4 /O <00> /U <00> >>";
+    let objects = [CATALOG, PAGES, PAGE, FONT, &stream("garbage"), encrypt];
+    let data = assemble(&objects, "/Root 1 0 R /Encrypt 6 0 R /ID [<00> <00>]");
+    let result = PdfValidator::new().validate_pdf(&data);
+    assert!(matches!(result, ValidationResult::Warning(_)), "{result:?}");
+    assert_issue(&result, "/V 1 /R 2");
+}
+
+/// Table 28: a later version in the catalog takes the place of the one in the header.
+#[test]
+fn the_version_in_the_catalog() {
+    let mut document = PdfDocument::new();
+    document.version = "1.6".to_string();
+    document.add_page(page_with_text("Text"));
+    let security = PdfSecurity::new_aes128("o", "u", PdfPermissions::default());
+    document.encrypt(security).expect("test: no PDF/A");
+    let mut data = document.to_bytes().expect("test: writable");
+    data[5..8].copy_from_slice(b"1.4");
+    assert_issue(&validate(&data), "its encryption needs PDF 1.6");
+    // Another catalog of the same length, so that the offsets stay right
+    let find = |text: &[u8], start: usize| {
+        let mut windows = data[start..].windows(text.len());
+        start + windows.position(|w| w == text).expect("test: catalog")
+    };
+    let start = find(b"/Type /Catalog", 0);
+    let end = find(b">>", start);
+    let catalog = b"/Type/Catalog/Version/1.6/Pages 2 0 R";
+    data[start..end].fill(b' ');
+    data[start..start + catalog.len()].copy_from_slice(catalog);
+    assert_eq!(validate(&data), ValidationResult::Valid);
 }
