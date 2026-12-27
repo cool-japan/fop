@@ -64,10 +64,10 @@ fn one_megabyte_with_unsafe_breaks() {
     let (small, reshaped_small) = work(&word.repeat(25_000));
     let (large, reshaped) = work(&word.repeat(100_000));
     assert_eq!((small, large), (250_000, 1_000_000));
-    // `V` alone, once for the width and once for the line, for each word but the
-    // first
-    assert_eq!(reshaped_small, 2 * (25_000 - 1));
-    assert_eq!(reshaped, 2 * (100_000 - 1));
+    // `V`, and `a` to see that nothing changes behind it, once for the width and once
+    // for the line, for each word but the first
+    assert_eq!(reshaped_small, 2 * 2 * (25_000 - 1));
+    assert_eq!(reshaped, 2 * 2 * (100_000 - 1));
 }
 
 /// Without any safe place, a line is shaped again as a whole, but nothing else.

@@ -148,6 +148,12 @@ fn widths_are_those_of_the_lines() {
 }
 
 pub fn check_all_ranges(session: &FontSession, paragraph: &ShapedParagraph, name: &str) {
+    let compared = check_ranges(session, paragraph, name);
+    assert!(compared > 20, "{name}: only {compared} compared");
+}
+
+/// Gives the number of ranges whose positions could be compared.
+pub fn check_ranges(session: &FontSession, paragraph: &ShapedParagraph, name: &str) -> usize {
     let text = paragraph.text().clone();
     let places: Vec<u32> = (0..=text.len() as u32)
         .filter(|&at| text.is_char_boundary(at as usize))
@@ -211,12 +217,12 @@ pub fn check_all_ranges(session: &FontSession, paragraph: &ShapedParagraph, name
             assert_eq!(left == extra, gaps.ideographs == 0, "{place}");
         }
     }
-    assert!(compared > 20, "{name}: only {compared} compared");
+    compared
 }
 
 fn visible(text: &str) -> usize {
     text.chars()
-        .filter(|c| !"\u{AD}\u{200B}".contains(*c))
+        .filter(|&c| c != '\n' && !fop_types::font_metrics::is_invisible(c))
         .count()
 }
 
@@ -230,17 +236,50 @@ fn a_line_is_like_a_paragraph_of_its_own() {
         "東京、「大阪」。です",
     ] {
         let paragraph = shape(&session, text, any());
-        let places: Vec<usize> = (0..=text.len())
-            .filter(|&at| text.is_char_boundary(at))
-            .collect();
-        for (number, &start) in places.iter().enumerate() {
-            for &end in &places[number + 1..] {
-                let cut = line(&session, &paragraph, start as u32..end as u32);
-                let alone = shape(&session, &text[start..end], any());
-                let alone = line(&session, &alone, 0..(end - start) as u32);
-                assert_eq!(glyphs(&cut), glyphs(&alone), "{:?}", &text[start..end]);
-                assert_eq!(places_and_width(&cut), places_and_width(&alone));
-            }
+        check_parts(&session, &paragraph, &any());
+    }
+}
+
+/// `offf`: the ligatures are `ff` and `f` here, and `f` and `ff` in a line that
+/// begins with the second `f`. `Afi`: `A` is closer to an `f`, not to the ligature
+/// `fi`, so a line that ends between `f` and `i` has the pair.
+#[test]
+fn a_safe_place_is_not_always_the_end_of_a_change() {
+    let font = FontBuilder::new("Latin")
+        .chars("oAx", 500)
+        .chars("fi", 300)
+        .char('\u{AD}', 0)
+        .ligature("ff", 550)
+        .ligature("fi", 480)
+        .kern('A', 'f', -100);
+    let session = FontSession::new(set(&[font]), POLICY);
+    let paragraph = shape(&session, "offfx", any());
+    assert_eq!(width(&session, &paragraph, 2..5), 10_500); // ff x
+    let paragraph = shape(&session, "xAfi", any());
+    assert_eq!(width(&session, &paragraph, 0..3), 12_000); // x A f, 100 closer
+    let letters: Vec<char> = "offAix\u{AD}".chars().collect();
+    let mut random = super::random::Random(4711);
+    for _ in 0..150 {
+        let text = random.text(&letters, 9);
+        let paragraph = shape(&session, &text, any());
+        check_parts(&session, &paragraph, &any());
+    }
+}
+
+/// Compares each part of a paragraph in one style with a paragraph of its own.
+pub fn check_parts(session: &FontSession, paragraph: &ShapedParagraph, style: &TextStyle) {
+    let text = paragraph.text();
+    let places: Vec<usize> = (0..=text.len())
+        .filter(|&at| text.is_char_boundary(at))
+        .collect();
+    for (number, &start) in places.iter().enumerate() {
+        for &end in &places[number + 1..] {
+            let cut = line(session, paragraph, start as u32..end as u32);
+            let alone = shape(session, &text[start..end], style.clone());
+            let alone = line(session, &alone, 0..(end - start) as u32);
+            let place = format!("{start}..{end} of {text:?}");
+            assert_eq!(glyphs(&cut), glyphs(&alone), "{place}");
+            assert_eq!(places_and_width(&cut), places_and_width(&alone), "{place}");
         }
     }
 }

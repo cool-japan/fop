@@ -108,6 +108,14 @@ pub struct ShapedGlyph {
     pub flags: GlyphFlags,
 }
 
+impl ShapedGlyph {
+    /// Whether both look the same at the same place of the text
+    pub(crate) fn is_like(&self, other: &Self) -> bool {
+        let flags = self.flags;
+        *self == Self { flags, ..*other }
+    }
+}
+
 /// Properties of a [`ShapedGlyph`]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct GlyphFlags(u8);
@@ -144,4 +152,30 @@ pub(crate) fn is_separator(c: char) -> bool {
 /// Whether nothing is painted for the character and it has no width
 pub(crate) fn has_no_width(c: char) -> bool {
     is_separator(c) || is_invisible(c)
+}
+
+/// The character whose glyph shows `c` in text from right to left (UAX #9, L4)
+///
+/// These are the pairs of `BidiMirroring.txt` that the standard fonts can show.
+/// Fonts with files are mirrored by the shaper, which knows all pairs.
+pub(crate) fn mirrored(c: char) -> char {
+    const PAIRS: [(char, char); 11] = [
+        ('(', ')'),
+        ('<', '>'),
+        ('[', ']'),
+        ('{', '}'),
+        ('«', '»'),
+        ('‹', '›'),
+        ('∈', '∋'),
+        ('≤', '≥'),
+        ('⊂', '⊃'),
+        ('⊆', '⊇'),
+        ('\u{2329}', '\u{232A}'),
+    ];
+    let pair = PAIRS.iter().find_map(|&(a, b)| match c {
+        _ if c == a => Some(b),
+        _ if c == b => Some(a),
+        _ => None,
+    });
+    pair.unwrap_or(c)
 }

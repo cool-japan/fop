@@ -9,6 +9,7 @@ mod breaks;
 mod hostile;
 mod justify;
 mod missing;
+mod random;
 mod session;
 mod spacing;
 mod system;

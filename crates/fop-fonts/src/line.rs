@@ -1,7 +1,7 @@
 //! A finished line: glyphs from left to right, with their places
 
 use crate::itemize::follows_the_line;
-use crate::paragraph::{halves, scaled, units, RunInfo};
+use crate::paragraph::{glyphs_in, halves, scaled, units, RunInfo};
 use crate::shape::{ClusterInfo, ClusterKind};
 use crate::{
     FontError, FontKey, FontMetrics, FontSession, GlyphFlags, GlyphId, JustifyRule, LineEnd,
@@ -108,7 +108,8 @@ impl ShapedLine {
     /// The width with all spacing; objects count as 0
     #[must_use = "the result should be used"]
     pub fn width(&self) -> Length {
-        Length::from_mpt(self.details.iter().map(|detail| detail.width).sum())
+        let widths = self.details.iter().map(|detail| detail.width);
+        Length::from_mpt(widths.fold(0, Mpt::saturating_add))
     }
 
     /// The width of one run, 0 for objects
@@ -186,7 +187,7 @@ impl ShapedLine {
         let runs = self.runs.iter().zip(&self.details);
         let runs = runs.scan(0, |x, (run, detail)| {
             let start = *x;
-            *x += detail.width;
+            *x = detail.width.saturating_add(*x);
             Some(RunGlyphs::new(&self.text, run, detail, start))
         });
         runs.flatten()
@@ -278,7 +279,7 @@ impl<'a> Iterator for RunGlyphs<'a> {
             font: self.run.font,
             size: self.run.size,
             glyph: glyph.glyph,
-            x: Length::from_mpt(self.start + x + self.room),
+            x: Length::from_mpt(self.start.saturating_add(x + self.room)),
             y: Length::from_mpt(at_size(glyph.y_offset.into())),
             cluster_text: self.cluster_text,
             first_of_cluster: first,
@@ -333,10 +334,15 @@ impl Piece<'_> {
     fn with(&self, clusters: &[ClusterInfo], range: Range<u32>, level: u8) -> Self {
         let mut clusters = clusters.to_vec();
         let mut glyphs: Vec<ShapedGlyph> = Vec::new();
+        let turned = level % 2 != self.run.level % 2;
         let mut take = |cluster: &mut ClusterInfo| {
             let old = cluster.glyphs.start as usize..cluster.glyphs.end as usize;
             let start = glyphs.len() as u32;
             glyphs.extend_from_slice(self.run.glyphs.get(old).unwrap_or_default());
+            if turned {
+                // A space with a joiner has a glyph for each of them.
+                glyphs[start as usize..].reverse();
+            }
             cluster.glyphs = start..glyphs.len() as u32;
         };
         if level % 2 == 1 {
@@ -462,12 +468,14 @@ impl<'a> LineBuilder<'a> {
         } else {
             if range != run.range {
                 let cut = self.paragraph.cut(self.session, number, range.clone())?;
-                let kept = kept(&run.glyphs, &cut.middle, backwards);
-                run.glyphs = if backwards {
-                    [&cut.tail, kept, &cut.head].concat().into()
+                let kept = glyphs_in(&run.glyphs, &cut.middle, backwards);
+                let mut glyphs = if backwards {
+                    [&cut.tail, kept, &cut.head].concat()
                 } else {
-                    [&cut.head, kept, &cut.tail].concat().into()
+                    [&cut.head, kept, &cut.tail].concat()
                 };
+                begin_at(range.start, &mut glyphs);
+                run.glyphs = glyphs.into();
             }
             let analyse = &self.paragraph;
             analyse.analyse(range.clone(), &run.glyphs, backwards, &mut clusters);
@@ -601,18 +609,11 @@ fn detail(
     detail
 }
 
-/// The glyphs for some bytes of a run, whose ends are starts of clusters
-fn kept<'g>(
-    glyphs: &'g [ShapedGlyph],
-    bytes: &Range<u32>,
-    right_to_left: bool,
-) -> &'g [ShapedGlyph] {
-    let range = if right_to_left {
-        glyphs.partition_point(|glyph| glyph.cluster >= bytes.end)
-            ..glyphs.partition_point(|glyph| glyph.cluster >= bytes.start)
-    } else {
-        glyphs.partition_point(|glyph| glyph.cluster < bytes.start)
-            ..glyphs.partition_point(|glyph| glyph.cluster < bytes.end)
-    };
-    glyphs.get(range).unwrap_or_default()
+/// Lets the first cluster begin at the start of the text. In a font without a space
+/// an invisible character has no glyph, and its text would be lost.
+fn begin_at(start: u32, glyphs: &mut [ShapedGlyph]) {
+    let first = glyphs.iter().map(|glyph| glyph.cluster).min();
+    let all = glyphs.iter_mut();
+    all.filter(|glyph| Some(glyph.cluster) == first)
+        .for_each(|glyph| glyph.cluster = start);
 }

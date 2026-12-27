@@ -171,3 +171,95 @@ fn a_session_is_shared_between_threads() {
     shared::<ShapedParagraph>();
     shared::<ShapedLine>();
 }
+
+/// GSUB of the Latin test font has `liga`, and GPOS has `kern`.
+#[test]
+fn features_of_the_first_font() {
+    let session = session();
+    let has = |families: &str, tag: &[u8; 4]| {
+        let request = FontRequest::new(families);
+        session.has_feature(&request, *tag)
+    };
+    assert!(has("Latin", b"liga"));
+    assert!(has("Nowhere, Latin", b"kern"));
+    assert!(!has("Latin", b"smcp"));
+    assert!(!has("Japanese, Latin", b"liga"));
+    assert!(!has("Helvetica, Latin", b"liga"));
+}
+
+/// Returns clusters that a paragraph cannot use.
+struct Broken(fn(&mut Vec<fop_fonts::ShapedGlyph>));
+
+impl TextShaper for Broken {
+    fn shape(
+        &self,
+        item: &ShapeItem<'_>,
+        out: &mut Vec<fop_fonts::ShapedGlyph>,
+    ) -> Result<(), FontError> {
+        fop_fonts::HarfrustShaper::new().shape(item, out)?;
+        (self.0)(out);
+        Ok(())
+    }
+}
+
+#[test]
+fn wrong_clusters_are_an_error() {
+    let damages: [fn(&mut Vec<fop_fonts::ShapedGlyph>); 4] = [
+        |glyphs| glyphs.reverse(),
+        |glyphs| glyphs[0].cluster = 1,
+        |glyphs| glyphs[2].cluster = 1000,
+        // Inside of the second character
+        |glyphs| glyphs[2].cluster = 2,
+    ];
+    let (ctx, _) = context();
+    for damage in damages {
+        let fonts = set(&[latin().char('\u{E9}', 500)]);
+        let session = FontSession::with_shaper(fonts, POLICY, Box::new(Broken(damage)));
+        let error = session.shape_line(&ctx, "a\u{E9}b", &any()).map(|_| ());
+        let expected = "the shaper returned clusters that do not divide the bytes 0..4";
+        assert_eq!(error, Err(FontError::Other(expected.into())));
+    }
+}
+
+/// A hostile font at a hostile size: 16 units per em and advances of 65535. The sum
+/// is beyond an `i64`, so the places of the runs stay at a bound.
+#[test]
+fn sums_beyond_all_measure() {
+    let head = {
+        let font = latin().build();
+        let count = u16::from_be_bytes([font[4], font[5]]) as usize;
+        let entry = (0..count)
+            .map(|n| 12 + 16 * n)
+            .find(|&at| &font[at..at + 4] == b"head");
+        let entry = entry.expect("test: head");
+        let number = |at: usize| {
+            u32::from_be_bytes([font[at], font[at + 1], font[at + 2], font[at + 3]]) as usize
+        };
+        let mut head = font[number(entry + 8)..][..number(entry + 12)].to_vec();
+        head[18..20].copy_from_slice(&16u16.to_be_bytes());
+        head
+    };
+    let font = FontBuilder::new("Latin")
+        .char('a', u16::MAX)
+        .table(b"head", head);
+    let session = FontSession::new(set(&[font]), POLICY);
+    let huge = TextStyle {
+        size: Length::MAX,
+        ..any()
+    };
+    let part = "a".repeat(100_000);
+    let parts: Vec<_> = (0..12).map(|_| (part.as_str(), huge.clone())).collect();
+    let (paragraph, _) = shape_parts(&session, &parts, BaseDirection::LeftToRight);
+    let end = paragraph.text().len() as u32;
+    // The start of the last run is at the bound.
+    let run = 100_000 * 65_535 * (Length::MAX.to_mpt() / 16 + 1) - 100_000 * 65_535 / 16;
+    let difference = paragraph.position(end) - i64::MAX / 4 - run;
+    assert!(difference.abs() <= 1, "{difference}");
+    let line = paragraph.line(&session, 0..end, LineEnd::Plain);
+    let line = line.expect("test: a line");
+    assert_eq!(line.width(), Length::MAX);
+    assert_eq!(
+        line.positions().last().map(|glyph| glyph.x),
+        Some(Length::MAX)
+    );
+}

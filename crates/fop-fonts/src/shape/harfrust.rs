@@ -1,6 +1,6 @@
 //! Shaping through the crate `harfrust`
 
-use super::{has_no_width, is_word_space};
+use super::{has_no_width, is_word_space, mirrored};
 use super::{Direction, FontFeature, GlyphFlags, Script, ShapeItem, ShapedGlyph, TextShaper};
 use crate::{FontError, GlyphId, LanguageTag, LoadedFace};
 use harfrust::{Buffer, ClusterLevel, Feature, Language, ShapeOptions, ShapePlan, ShaperFont, Tag};
@@ -193,9 +193,15 @@ fn one_by_one(
     out: &mut Vec<ShapedGlyph>,
 ) {
     let first = out.len();
+    let backwards = direction == Direction::RightToLeft;
     out.extend(text.char_indices().map(|(at, c)| {
         let invisible = has_no_width(c);
-        let glyph = font.glyph(if invisible { ' ' } else { shaped_as(c) });
+        let shown = match c {
+            _ if invisible => ' ',
+            _ if backwards => mirrored(shaped_as(c)),
+            _ => shaped_as(c),
+        };
+        let glyph = font.glyph(shown);
         let mut flags = GlyphFlags::default();
         if glyph.is_none() && !invisible {
             flags = GlyphFlags::MISSING;
@@ -213,7 +219,7 @@ fn one_by_one(
             flags,
         }
     }));
-    if direction == Direction::RightToLeft {
+    if backwards {
         out[first..].reverse();
     }
 }

@@ -159,15 +159,37 @@ impl FontSession {
     }
 
     fn metrics_of(&self, request: &FontRequest) -> FontMetrics {
-        let chosen = self.known_fonts(request);
-        let primary = chosen.map(|fonts| fonts.primary()).or_else(|| {
-            // The events of the choice belong to the text that asks for the fonts.
+        let chosen = self.quiet_fonts(request);
+        chosen.map_or_else(FontMetrics::default, |fonts| {
+            self.fonts.set().metrics(fonts.primary())
+        })
+    }
+
+    /// Whether the first available font of a request has an OpenType feature, for at
+    /// least one script, such as `smcp` for `font-variant="small-caps"`. A caller that
+    /// gets `false` has to imitate the feature. The standard fonts have none.
+    ///
+    /// Like [`Self::primary_metrics`], this reports nothing.
+    #[must_use = "the result should be used"]
+    pub fn has_feature(&self, request: &FontRequest, tag: [u8; 4]) -> bool {
+        let primary = self.quiet_fonts(request).map(|fonts| fonts.primary());
+        match primary {
+            Some(FontKey::Face(id)) => {
+                let face = self.fonts.set().face(id);
+                face.is_some_and(|face| face.has_feature(tag))
+            }
+            _ => false,
+        }
+    }
+
+    /// The fonts for a request, without events: these belong to the text that asks
+    /// for the fonts. `None` if there is no font for the output.
+    fn quiet_fonts(&self, request: &FontRequest) -> Option<Arc<ChosenFonts>> {
+        self.known_fonts(request).or_else(|| {
             let sink = Arc::new(CollectSink::default());
             let quiet = Context::builder().sink(sink).build().ok()?;
-            let chosen = self.fonts.choose(&quiet, request).ok()?;
-            Some(chosen.primary())
-        });
-        primary.map_or_else(FontMetrics::default, |font| self.fonts.set().metrics(font))
+            self.fonts.choose(&quiet, request).ok().map(Arc::new)
+        })
     }
 
     fn known_fonts(&self, request: &FontRequest) -> Option<Arc<ChosenFonts>> {
@@ -236,6 +258,7 @@ impl FontSession {
                 None => without_font(text, range, backwards, &mut glyphs),
             },
         }
+        check_clusters(text, &part, backwards, &glyphs)?;
         // A mark that nobody could see would hide the loss.
         for glyph in &mut glyphs {
             if glyph.flags.contains(GlyphFlags::MISSING) && glyph.x_advance == 0 {
@@ -308,7 +331,8 @@ impl FontSession {
 
     /// The font and the glyph of a hyphen next to text in `font`
     pub(crate) fn hyphen(&self, font: FontKey, style: &TextStyle) -> (FontKey, ShapedGlyph) {
-        let chosen = self.known_fonts(&style.font);
+        // The fonts of the paragraph may have left the cache since.
+        let chosen = self.quiet_fonts(&style.font);
         let own = chosen
             .iter()
             .flat_map(|chosen| chosen.fonts().iter().copied());
@@ -347,6 +371,36 @@ impl FontSession {
             glyph(GlyphId(0), i32::from(em) / 2, GlyphFlags::MISSING),
         )
     }
+}
+
+/// What [`TextShaper::shape`] promises about clusters, on which widths and texts
+/// depend. A shaper of the caller could break it.
+fn check_clusters(
+    text: &str,
+    part: &Range<u32>,
+    backwards: bool,
+    glyphs: &[ShapedGlyph],
+) -> Result<(), FontError> {
+    let mut clusters = glyphs.iter().map(|glyph| glyph.cluster);
+    let ordered = if backwards {
+        clusters.clone().rev().is_sorted()
+    } else {
+        clusters.clone().is_sorted()
+    };
+    let first = if backwards {
+        glyphs.last()
+    } else {
+        glyphs.first()
+    };
+    let valid = ordered
+        && first.is_none_or(|glyph| glyph.cluster == part.start)
+        && clusters.all(|at| at < part.end && text.is_char_boundary(at as usize));
+    if valid {
+        return Ok(());
+    }
+    Err(FontError::Other(format!(
+        "the shaper returned clusters that do not divide the bytes {part:?}"
+    )))
 }
 
 /// Marks for all characters

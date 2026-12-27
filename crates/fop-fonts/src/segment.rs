@@ -1,15 +1,19 @@
 //! Places where a line can end (UAX #14)
 //!
 //! `icu_segmenter` finds them, or `unicode-linebreak` in a build without the
-//! feature `segment-icu`. A search over all groups of three out of 60 characters
-//! found these differences, where `|` is a place for a line end:
+//! feature `segment-icu`. A search over all groups of three out of 60 characters,
+//! and over each character up to U+1FFFF in 14 surroundings, found these
+//! differences, where `|` is a place for a line end:
 //!
 //! | Text | `icu_segmenter` (Unicode 15.1) | `unicode-linebreak` (15.0) |
 //! |---|---|---|
 //! | spaces inside of quotation marks (LB15a, LB15b) | `« bonjour » |et` | `« |bonjour |» |et` |
 //! | bracket after a quotation mark and a space (LB15 before 15.1) | `"a" |(b)` | `"a" (b)` |
 //! | syllables of Balinese, Javanese and similar scripts (LB28a) | `ꦲ|ꦏ꧀ꦱ|ꦫ` | `ꦲꦏ꧀ꦱꦫ` |
-//! | two dotted circles in a row, a fault | `◌◌| |a` | `◌◌ |a` |
+//! | signs before an Arabic number, after a hyphen | `-\u{600}a` | `-|\u{600}a` |
+//! | characters that are new in Unicode 15.1: U+2FFC to U+2FFF, U+31EF | `a|⿼|a` | `a⿼a` |
+//! | four dotted circles in a row, a fault | `◌◌|◌◌` | `◌◌◌◌` |
+//! | the signs U+1107F and U+1342F, whose class has changed | `漢𑁿漢` | `漢𑁿|漢` |
 //!
 //! Japanese text without such quotation marks has the same places in both. Neither
 //! divides words of Thai, Lao, Khmer and Burmese.
@@ -80,8 +84,16 @@ pub(crate) fn opportunities(text: &str, rule: LineBreakRule) -> Vec<BreakOpportu
     breaks
 }
 
-fn segment(text: &str, rule: LineBreakRule, add: impl FnMut(usize)) {
+fn segment(text: &str, rule: LineBreakRule, mut add: impl FnMut(usize)) {
     let text = with_rule(text, rule);
+    // LB7: never before a space, except at the start of a line. `icu_segmenter` finds
+    // a place between two dotted circles and a space.
+    let add = |offset: usize| {
+        let (before, after) = text.split_at_checked(offset).unwrap_or((&text, ""));
+        if !after.starts_with(' ') || before.ends_with(is_separator) {
+            add(offset);
+        }
+    };
     #[cfg(feature = "segment-icu")]
     icu(&text).for_each(add);
     #[cfg(not(feature = "segment-icu"))]
@@ -141,7 +153,7 @@ fn before_wide_brackets(text: &str) -> impl Iterator<Item = usize> + '_ {
     let (mut after_letter, mut joined, mut alone) = (false, false, true);
     text.char_indices().filter_map(move |(at, c)| {
         let class = break_property(c.into());
-        let wide = matches!(c, '\u{2E80}'..='\u{A4CF}' | '\u{FE30}'..='\u{FE6F}' | '\u{FF00}'..='\u{FFEF}');
+        let wide = matches!(c, '\u{2329}' | '\u{2E80}'..='\u{A4CF}' | '\u{FE17}' | '\u{FE30}'..='\u{FE6F}' | '\u{FF00}'..='\u{FFEF}');
         // Nothing parts what a joiner joins (LB8a).
         let found = after_letter && !joined && wide && class == BreakClass::OpenPunctuation;
         joined = class == BreakClass::ZeroWidthJoiner;
@@ -223,11 +235,19 @@ mod tests {
             ("ABC「東京」def", "ABC|「東|京」|def"),
             ("no-break\u{A0}space", "no-|break\u{A0}space"),
             ("a b  c", "a |b  |c"),
+            ("a\u{2329}b", "a|\u{2329}b"),
             ("http://example.org/a", "http://|example.org/|a"),
         ] {
             assert_eq!(with(text, STRICT), expected);
             assert_eq!(divided(text, small(text)), expected, "the small one");
         }
+    }
+
+    /// UAX #14, LB7
+    #[test]
+    fn no_line_begins_with_a_space() {
+        assert_eq!(with("◌◌ a", STRICT), "◌◌ |a");
+        assert_eq!(with("a\n b", STRICT), "a\n| |b");
     }
 
     #[test]
@@ -277,7 +297,10 @@ mod tests {
             ("« bonjour » et", "« bonjour » |et", "« |bonjour |» |et"),
             ("\"a\" (b)", "\"a\" |(b)", "\"a\" (b)"),
             ("ꦲꦏ꧀ꦱꦫ", "ꦲ|ꦏ꧀ꦱ|ꦫ", "ꦲꦏ꧀ꦱꦫ"),
-            ("◌◌ a", "◌◌| |a", "◌◌ |a"),
+            ("-\u{600}a", "-\u{600}a", "-|\u{600}a"),
+            ("a⿼a", "a|⿼|a", "a⿼a"),
+            ("◌◌◌◌", "◌◌|◌◌", "◌◌◌◌"),
+            ("漢𑁿漢", "漢𑁿漢", "漢𑁿|漢"),
         ] {
             assert_eq!(divided(text, icu(text)), by_icu);
             assert_eq!(divided(text, small(text)), by_small);

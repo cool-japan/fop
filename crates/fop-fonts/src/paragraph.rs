@@ -398,7 +398,10 @@ impl ShapedParagraph {
                 &mut clusters,
             );
             info.units = units(&glyphs);
-            self.total += scaled(info.units, run.size, run.units_per_em);
+            // Bounded, because hostile fonts and sizes could go beyond an `i64`
+            let width = scaled(info.units, run.size, run.units_per_em);
+            let sum = self.total.saturating_add(width);
+            self.total = sum.clamp(Mpt::MIN / 4, Mpt::MAX / 4);
             run.glyphs = glyphs.into();
         }
         self.add_clusters(&clusters, &range, style);
@@ -713,7 +716,13 @@ impl ShapedParagraph {
     }
 
     /// The glyphs of a run for a range inside of it. Only the text between an end
-    /// and the next safe place is shaped again.
+    /// and a safe place near it is shaped again.
+    ///
+    /// A safe place is one where the run can be divided. That does not say that the
+    /// text before it can be exchanged: `fff` can be a ligature `ff` and an `f`, with
+    /// a safe place between them, but a line that begins with the second `f` has the
+    /// ligature of the last two. So some of the text behind the safe place is shaped
+    /// as well, and the glyphs of the run count only from where both agree.
     pub(crate) fn cut(
         &self,
         session: &FontSession,
@@ -732,39 +741,74 @@ impl ShapedParagraph {
             return Ok(whole);
         }
         let shape = |part: Range<u32>| session.shape(&self.text, run, info, part);
-        let inside = self.cluster_at(range.start)..self.cluster_at(range.end);
-        let inside = self.clusters.get(inside).unwrap_or(&[]);
-        let mut safe = inside.iter().filter(|cluster| cluster.safe_to_break);
-        let start = if self.is_safe(run, range.start) {
-            Some(range.start)
-        } else {
-            safe.next().map(|cluster| cluster.range.start)
+        let backwards = run.level % 2 == 1;
+        let agree = |new: &[ShapedGlyph], part: &Range<u32>| {
+            let new = glyphs_in(new, part, backwards);
+            let old = glyphs_in(&run.glyphs, part, backwards);
+            new.len() == old.len() && new.iter().zip(old).all(|(a, b)| a.is_like(b))
         };
-        let Some(start) = start else {
-            return Ok(Cut {
-                head: shape(range.clone())?,
-                middle: range.end..range.end,
-                tail: Vec::new(),
-            });
+        // Ligatures and kerning go across invisible characters, so that these cannot
+        // tell whether the glyphs agree.
+        let place = |number: usize| {
+            let visible = self.kinds.get(number) != Some(&ClusterKind::Invisible);
+            let cluster = self.clusters.get(number)?;
+            (cluster.safe_to_break && visible).then_some(cluster.range.start)
         };
-        let end = if self.is_safe(run, range.end) {
-            range.end
-        } else {
-            let last = safe.next_back().map(|cluster| cluster.range.start);
-            last.unwrap_or(start).max(start)
-        };
-        let reshape = |part: Range<u32>| {
-            if part.is_empty() {
-                Ok(Vec::new())
-            } else {
-                shape(part)
+        let inside = self.cluster_at(range.start + 1)..self.cluster_at(range.end);
+
+        let mut cut = whole;
+        if !self.is_safe(run, range.start) {
+            let mut places = inside.clone().filter_map(place);
+            let mut start = places.next();
+            // More places each time, so that there are few attempts
+            let mut more = 0;
+            loop {
+                let end = places.nth(more);
+                let (Some(from), Some(to)) = (start, end) else {
+                    // Shaping all of it is right in any case.
+                    return Ok(Cut {
+                        head: shape(range.clone())?,
+                        middle: range.end..range.end,
+                        tail: Vec::new(),
+                    });
+                };
+                let new = shape(range.start..to)?;
+                if agree(&new, &(from..to)) {
+                    cut.head = glyphs_in(&new, &(range.start..from), backwards).to_vec();
+                    cut.middle.start = from;
+                    break;
+                }
+                start = Some(to);
+                more = 2 * more + 1;
             }
-        };
-        Ok(Cut {
-            head: reshape(range.start..start)?,
-            middle: start..end,
-            tail: reshape(end..range.end)?,
-        })
+        }
+        if !self.is_safe(run, range.end) {
+            let mut places = inside.rev().filter_map(place);
+            let mut end = places.next();
+            let mut more = 0;
+            loop {
+                // The start of the line is a safe place, too, unless there is a head.
+                let start = places.nth(more);
+                let start = start.or(Some(range.start).filter(|_| cut.head.is_empty()));
+                let start = start.filter(|&start| start >= cut.middle.start);
+                let (Some(from), Some(to)) = (start, end.filter(|&end| Some(end) > start)) else {
+                    return Ok(Cut {
+                        head: shape(range.clone())?,
+                        middle: range.end..range.end,
+                        tail: Vec::new(),
+                    });
+                };
+                let new = shape(from..range.end)?;
+                if agree(&new, &(from..to)) {
+                    cut.tail = glyphs_in(&new, &(to..range.end), backwards).to_vec();
+                    cut.middle.end = to;
+                    break;
+                }
+                end = Some(from);
+                more = 2 * more + 1;
+            }
+        }
+        Ok(cut)
     }
 
     /// Font units and spacing of a part of a run
@@ -779,10 +823,11 @@ impl ShapedParagraph {
         };
         let style = &info.style;
         let cut = self.cut(session, number, range.clone())?;
+        // Also without spacing in this run: what is visible here keeps the room next to
+        // it in another run inside of the line.
         let new = |glyphs: &[ShapedGlyph], range: Range<u32>| {
-            let spaced = style.letter_spacing != Length::ZERO || style.word_spacing != Length::ZERO;
             let mut clusters = Vec::new();
-            if spaced && !range.is_empty() {
+            if !range.is_empty() {
                 self.analyse(range, glyphs, run.level % 2 == 1, &mut clusters);
             }
             Spacing::of(&clusters, style)
@@ -840,8 +885,8 @@ impl ShapedParagraph {
     /// The width of a range as a line of its own, the same as that of
     /// [`Self::line`]. Objects count as 0.
     ///
-    /// It takes O(log n) if both ends are safe to break. Otherwise the text from
-    /// each end to the next safe place in the range is shaped again.
+    /// It takes O(log n) if both ends are safe to break. Otherwise the text between
+    /// each end and a safe place near it in the range is shaped again.
     ///
     /// # Errors
     ///
@@ -915,6 +960,22 @@ impl ShapedParagraph {
         self.check(&range)?;
         LineBuilder::new(self, session).build(range, end)
     }
+}
+
+/// The glyphs for some bytes, whose ends are starts of clusters
+pub(crate) fn glyphs_in<'g>(
+    glyphs: &'g [ShapedGlyph],
+    bytes: &Range<u32>,
+    right_to_left: bool,
+) -> &'g [ShapedGlyph] {
+    let range = if right_to_left {
+        glyphs.partition_point(|glyph| glyph.cluster >= bytes.end)
+            ..glyphs.partition_point(|glyph| glyph.cluster >= bytes.start)
+    } else {
+        glyphs.partition_point(|glyph| glyph.cluster < bytes.start)
+            ..glyphs.partition_point(|glyph| glyph.cluster < bytes.end)
+    };
+    glyphs.get(range).unwrap_or_default()
 }
 
 /// The spans have to cover the text without gaps.
