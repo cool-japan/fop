@@ -1,0 +1,810 @@
+//! Proof that the harness reads PDF files correctly and notices mistakes.
+//!
+//! The PDF files are written by hand; every expected number below is worked out
+//! from the operators and the AFM widths (in thousandths of the font size).
+
+use crate::expect::{self, evaluate, Failure, Outcome};
+use crate::runner::judge;
+use crate::source::painted_words;
+use crate::support::content::{interpret_page, Painted};
+use crate::support::object::Document;
+use crate::support::probe::{overprinted, reading_order, Probe, Target, Word};
+use crate::support::toml::{self, Value};
+
+pub mod fixtures {
+    /// Assemble a PDF from object bodies; object `n` is `objects[n - 1]` and
+    /// object 1 is the catalog.
+    pub fn file(objects: &[String]) -> Vec<u8> {
+        let mut pdf = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, body) in objects.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf.extend(format!("{} 0 obj\n{body}\nendobj\n", i + 1).into_bytes());
+        }
+        let xref = pdf.len();
+        pdf.extend(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).into_bytes());
+        for offset in offsets {
+            pdf.extend(format!("{offset:010} 00000 n \n").into_bytes());
+        }
+        pdf.extend(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+                objects.len() + 1
+            )
+            .into_bytes(),
+        );
+        pdf
+    }
+
+    pub fn stream(entries: &str, data: &str) -> String {
+        format!(
+            "<< {entries} /Length {} >>\nstream\n{data}\nendstream",
+            data.len()
+        )
+    }
+
+    pub fn standard_font(name: &str) -> String {
+        format!("<< /Type /Font /Subtype /Type1 /BaseFont /{name} /Encoding /WinAnsiEncoding >>")
+    }
+
+    /// One page of 400 x 500pt. F1 is Helvetica, F2 Times-Bold, F3 a composite
+    /// font that maps code 1 to "語" and code 2 to "fi".
+    pub fn page(content: &str) -> Vec<u8> {
+        page_with(content, "", &[])
+    }
+
+    /// `page` with extra page entries and extra objects, numbered from 11.
+    pub fn page_with(content: &str, page_entries: &str, extra: &[String]) -> Vec<u8> {
+        let to_unicode = "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n\
+            1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n\
+            2 beginbfchar\n<0001> <8A9E>\n<0002> <00660069>\nendbfchar\n\
+            2 beginbfrange\n<0010> <0012> <0041>\n<0020> <0021> [<0058> <0059>]\nendbfrange\n\
+            endcmap\nend\nend";
+        let mut objects = vec![
+            "<< /Type /Catalog /Pages 2 0 R /Outlines 10 0 R /Names << /Dests << /Names \
+             [(here) [3 0 R /XYZ 0 450 null]] >> >> >>"
+                .to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 400 500] >>".to_string(),
+            format!(
+                "<< /Type /Page /Parent 2 0 R /Contents 4 0 R {page_entries} /Resources << /Font \
+                 << /F1 5 0 R /F2 6 0 R /F3 7 0 R >> /XObject << /Fm0 11 0 R /Im0 12 0 R >> >> >>"
+            ),
+            stream("", content),
+            standard_font("Helvetica"),
+            standard_font("Times-Bold"),
+            "<< /Type /Font /Subtype /Type0 /BaseFont /ABCDEF+Demo /Encoding /Identity-H \
+             /DescendantFonts [8 0 R] /ToUnicode 9 0 R >>"
+                .to_string(),
+            "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /ABCDEF+Demo /DW 500 \
+             /W [1 [1000 600] 16 18 700] >>"
+                .to_string(),
+            stream("", to_unicode),
+            "<< /Type /Outlines /Count 0 >>".to_string(),
+        ];
+        objects.extend_from_slice(extra);
+        file(&objects)
+    }
+
+    /// Text placed through every positioning operator.
+    pub fn text_operators() -> Vec<u8> {
+        page(
+            "BT /F1 10 Tf 50 450 Td (Alpha) Tj 0 -20 Td (Beta) Tj ET\n\
+             BT /F1 10 Tf 1 0 0 1 200 450 Tm (Gamma) Tj 5 -12 TD (Delta) Tj T* (Eps) Tj ET\n\
+             BT /F1 10 Tf 14 TL 50 380 Td (Zeta) Tj (Eta) ' 0 0 (Theta) \" ET\n\
+             BT /F1 10 Tf 200 380 Td [(Io) -1000 (ta) 100 (x)] TJ ET\n\
+             q 2 0 0 2 0 0 cm BT /F1 5 Tf 25 150 Td (Kappa) Tj ET Q\n\
+             BT /F1 10 Tf 200 300 Td <4C616D62646120> Tj <4D75> Tj ET\n\
+             q BT /F2 20 Tf 2 Tc 50 250 Td (NuXi) Tj ET Q\n\
+             BT /F1 10 Tf 5 Tw 50 Tz 200 250 Td (Pi Rho) Tj ET",
+        )
+    }
+
+    /// Text, left, right, baseline from the top and size.
+    ///
+    /// Widths used: Alpha = 667+222+556+556+556 = 2557, Beta = 667+556+278+556
+    /// = 2057, Gamma = 778+556+833+833+556 = 3556, Delta = 722+556+222+278+556
+    /// = 2334, Eps = 667+556+500 = 1723, Zeta = 611+556+278+556 = 2001, Eta =
+    /// 667+278+556 = 1501, Theta = 611+556+556+278+556 = 2557, Io = 278+556 =
+    /// 834, ta = 834, x = 500, Kappa = 667+556+556+556+556 = 2891, Lambda =
+    /// 556+556+833+556+556+556 = 3613, Mu = 833+556 = 1389, Pi = 667+222 = 889,
+    /// Rho = 722+556+556 = 1834, a space 278; Times-Bold N 722, u 556, X 722,
+    /// i 278.
+    pub const TEXT_OPERATOR_WORDS: [(&str, f64, f64, f64, f64); 16] = [
+        ("Alpha", 50.0, 75.57, 50.0, 10.0),
+        ("Beta", 50.0, 70.57, 70.0, 10.0),
+        ("Gamma", 200.0, 235.56, 50.0, 10.0),
+        // TD moves by (5, -12) from the line start and sets the leading to 12.
+        ("Delta", 205.0, 228.34, 62.0, 10.0),
+        ("Eps", 205.0, 222.23, 74.0, 10.0),
+        // TL 14: ' and " each move down 14.
+        ("Zeta", 50.0, 70.01, 120.0, 10.0),
+        ("Eta", 50.0, 65.01, 134.0, 10.0),
+        ("Theta", 50.0, 75.57, 148.0, 10.0),
+        // -1000 opens a gap of one em; 100 closes up by a tenth.
+        ("Io", 200.0, 208.34, 120.0, 10.0),
+        ("tax", 218.34, 230.68, 120.0, 10.0),
+        // Everything doubles: origin (50, 300), size 10.
+        ("Kappa", 50.0, 78.91, 200.0, 10.0),
+        // The hex string ends with a space of 2.78.
+        ("Lambda", 200.0, 236.13, 200.0, 10.0),
+        ("Mu", 238.91, 252.80, 200.0, 10.0),
+        // 2pt of letter spacing after N, u and X: 45.56 + 6.
+        ("NuXi", 50.0, 101.56, 250.0, 20.0),
+        // Half width; the space advances (2.78 + 5) / 2 = 3.89.
+        ("Pi", 200.0, 204.445, 250.0, 10.0),
+        ("Rho", 208.335, 217.505, 250.0, 10.0),
+    ];
+}
+
+fn probe(pdf: &[u8]) -> Probe {
+    Probe::load(pdf).expect("test: readable PDF")
+}
+
+fn words(content: &str) -> Vec<Word> {
+    probe(&fixtures::page(content)).pages.remove(0).words
+}
+
+fn texts(words: &[Word]) -> Vec<&str> {
+    words.iter().map(|w| w.text.as_str()).collect()
+}
+
+fn near(a: f64, b: f64) -> bool {
+    (a - b).abs() < 0.006
+}
+
+// ---------------------------------------------------------------------------
+// Reading
+// ---------------------------------------------------------------------------
+
+#[test]
+fn every_text_operator_places_its_words() {
+    let page = probe(&fixtures::text_operators()).pages.remove(0);
+    assert_eq!((page.width, page.height), (400.0, 500.0));
+    for (word, (text, x0, x1, baseline, size)) in
+        page.words.iter().zip(fixtures::TEXT_OPERATOR_WORDS)
+    {
+        assert_eq!(word.text, text);
+        assert!(near(word.x0, x0), "{text}: left {} != {x0}", word.x0);
+        assert!(near(word.x1, x1), "{text}: right {} != {x1}", word.x1);
+        assert!(near(word.baseline, baseline), "{text}: {}", word.baseline);
+        assert!(near(word.size, size), "{text}: size {}", word.size);
+    }
+    assert_eq!(page.words.len(), fixtures::TEXT_OPERATOR_WORDS.len());
+    assert_eq!(page.words[13].font, "Times-Bold");
+}
+
+#[test]
+fn composite_fonts_are_read_through_to_unicode() {
+    // Codes 1, 2, 0x10, 0x12, 0x21 and 5, which has no mapping.
+    let words = words("BT /F3 10 Tf 100 400 Td <000100020010001200210005> Tj ET");
+    assert_eq!(texts(&words), ["語fiACY\u{FFFD}"]);
+    // 1000 + 600 + 700 + 700 + 500 + 500 (the last two use /DW).
+    assert!(near(words[0].x1, 140.0), "{:?}", words[0]);
+    assert_eq!(words[0].font, "Demo", "the subset tag is removed");
+}
+
+#[test]
+fn win_ansi_codes_and_string_escapes_are_decoded() {
+    let words = words(r"BT /F1 10 Tf 10 400 Td (\200\226\374\(a\)\\ (n)est) Tj ET");
+    assert_eq!(texts(&words), ["€–ü(a)\\", "(n)est"]);
+}
+
+#[test]
+fn colour_follows_the_graphics_state() {
+    let words = words(
+        "q 1 0 0 rg BT /F1 10 Tf 10 400 Td (red) Tj ET Q BT /F1 10 Tf 10 380 Td (black) Tj ET \
+         0.5 g BT /F1 10 Tf 10 360 Td (grey) Tj ET 0 1 1 0 k BT /F1 10 Tf 10 340 Td (cmyk) Tj ET \
+         /DeviceRGB cs 0 0 1 sc BT /F1 10 Tf 10 320 Td (blue) Tj ET",
+    );
+    let fills: Vec<[f64; 3]> = words.iter().map(|w| w.fill).collect();
+    assert_eq!(
+        fills,
+        [
+            [1.0, 0.0, 0.0],
+            [0.0; 3],
+            [0.5; 3],
+            [1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0]
+        ]
+    );
+}
+
+#[test]
+fn text_state_survives_bt_but_not_q() {
+    // Tc is part of the graphics state, so it leaks from one text object into
+    // the next one (the defect pdf-05 depends on this being visible).
+    let words = words(
+        "BT /F1 10 Tf 3 Tc 10 400 Td (ii) Tj ET BT /F1 10 Tf 10 380 Td (ii) Tj ET \
+         q 0 Tc BT /F1 10 Tf 10 360 Td (ii) Tj ET Q BT /F1 10 Tf 10 340 Td (ii) Tj ET",
+    );
+    let widths: Vec<f64> = words.iter().map(|w| w.x1 - w.x0).collect();
+    for (width, expected) in widths.iter().zip([7.44, 7.44, 4.44, 7.44]) {
+        assert!(near(*width, expected), "{widths:?}");
+    }
+}
+
+#[test]
+fn a_word_split_by_a_style_change_stays_one_word() {
+    // "bo" is 11.12 wide, so "ld" at 21.12 continues it and "x" at 40 does not.
+    let words = words(
+        "BT /F1 10 Tf 10 400 Td (bo) Tj ET BT /F2 10 Tf 21.12 400 Td (ld) Tj ET \
+         BT /F1 10 Tf 40 400 Td (x) Tj ET",
+    );
+    assert_eq!(texts(&words), ["bold", "x"]);
+}
+
+#[test]
+fn dot_leaders_do_not_join_the_words_around_them() {
+    let words = words("BT /F1 10 Tf 10 400 Td (One.....2 a.b..c ...) Tj ET");
+    assert_eq!(texts(&words), ["One", ".....", "2", "a.b..c", "..."]);
+    // "One" is 18.90 wide and every dot 2.78.
+    assert!(near(words[2].x0, 10.0 + 18.90 + 13.90), "{:?}", words[2]);
+}
+
+#[test]
+fn rotated_text_keeps_its_extent() {
+    // 90 degrees counter-clockwise: the word runs up the page from (100, 200).
+    let words = words("BT /F1 10 Tf 0 1 -1 0 100 200 Tm (Up on) Tj ET");
+    assert_eq!(texts(&words), ["Up", "on"]);
+    let up = &words[0];
+    assert!(near(up.x0, 100.0) && near(up.baseline, 300.0), "{up:?}");
+    // "Up" is 722 + 556 = 12.78 long; the glyphs stand to the left of x = 100.
+    let expected = [93.5, 287.22, 101.0, 300.0];
+    for (a, b) in up.ink.iter().zip(expected) {
+        assert!(near(*a, b), "{:?}", up.ink);
+    }
+}
+
+#[test]
+fn rectangles_strokes_and_clips_are_recorded() {
+    let pdf = fixtures::page(
+        "0 1 0 rg 10 20 30 40 re f 1 0 0 RG 2 w 50 60 m 150 60 l S \
+         q 2 0 0 2 0 0 cm 10 10 5 5 re S Q 0 0 m 10 0 l 5 9 l h f \
+         q 0 0 100 100 re W n BT /F1 10 Tf 10 50 Td (in) Tj 0 100 Td (out) Tj ET Q",
+    );
+    let document = Document::load(&pdf).expect("test: load");
+    let pages = document.pages().expect("test: pages");
+    let painted = interpret_page(&document, 0, &pages[0]).expect("test: interpret");
+    assert_eq!(
+        painted[0],
+        Painted::Rect {
+            fill: [0.0, 1.0, 0.0],
+            rect: [10.0, 20.0, 30.0, 40.0]
+        }
+    );
+    assert_eq!(
+        painted[1],
+        Painted::Line {
+            stroke: [1.0, 0.0, 0.0],
+            from: (50.0, 60.0),
+            to: (150.0, 60.0),
+            width: 2.0
+        }
+    );
+    // The stroked rectangle has four sides, scaled by two.
+    assert!(matches!(
+        painted[2],
+        Painted::Line { from: (20.0, 20.0), to: (30.0, 20.0), width, .. } if width == 4.0
+    ));
+    assert!(
+        matches!(painted[6], Painted::Shape { rect: [0.0, 0.0, w, h], .. }
+        if w == 10.0 && h == 9.0)
+    );
+    let page = &probe(&pdf).pages[0];
+    // 60 from the bottom of a 500pt page is 440 from the top.
+    let rule = page.rules.iter().find(|r| r.at == 440.0).expect("rule");
+    assert!(rule.horizontal && rule.from == 50.0 && rule.to == 150.0);
+    assert_eq!(page.fills[0].1, [10.0, 440.0, 40.0, 480.0]);
+    assert!(page.words[0].visible && !page.words[1].visible);
+}
+
+#[test]
+fn form_and_image_objects_are_placed() {
+    let form = fixtures::stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 9 9] /Matrix [1 0 0 1 100 0]",
+        "BT /F1 10 Tf 5 0 Td (Form) Tj ET",
+    );
+    let image = fixtures::stream("/Type /XObject /Subtype /Image /Width 1 /Height 1", "x");
+    let pdf = fixtures::page_with(
+        "q 1 0 0 1 20 300 cm /Fm0 Do Q q 60 0 0 40 50 100 cm /Im0 Do Q",
+        "",
+        &[form, image],
+    );
+    let page = probe(&pdf).pages.remove(0);
+    let word = &page.words[0];
+    assert!(
+        near(word.x0, 125.0) && near(word.baseline, 200.0),
+        "{word:?}"
+    );
+    assert_eq!(page.images, [[50.0, 360.0, 110.0, 400.0]]);
+}
+
+#[test]
+fn links_destinations_and_bookmarks_are_resolved() {
+    let link = |rest: &str| format!("<< /Type /Annot /Subtype /Link /Rect [30 90 10 80] {rest} >>");
+    let mut pdf = fixtures::page_with(
+        "",
+        "/Annots [13 0 R 14 0 R 15 0 R 16 0 R]",
+        &[
+            "null".into(),
+            "null".into(),
+            link("/A << /S /URI /URI (http://example.com/\\(a\\)) >>"),
+            link("/Dest (here)"),
+            link("/A << /S /GoTo /D [3 0 R /FitH 100] >>"),
+            link("/Dest (nowhere)"),
+        ],
+    );
+    let page = probe(&pdf).pages.remove(0);
+    assert_eq!(page.links[0].area, [10.0, 410.0, 30.0, 420.0]);
+    let targets: Vec<Target> = page.links.into_iter().map(|l| l.target).collect();
+    assert_eq!(
+        targets,
+        [
+            Target::Uri("http://example.com/(a)".into()),
+            Target::Page(0, Some(50.0)),
+            Target::Page(0, Some(400.0)),
+            Target::Dead("nowhere".into()),
+        ]
+    );
+
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R /Outlines 5 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 100 100] >>",
+        "<< /Type /Page /Parent 2 0 R >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [10 10 60 90] >>",
+        "<< /First 6 0 R /Last 8 0 R /Count 3 >>",
+        "<< /Title (One) /Parent 5 0 R /Next 8 0 R /First 7 0 R /Last 7 0 R /Dest [3 0 R /Fit] >>",
+        "<< /Title <FEFF7B2C4E8C> /Parent 6 0 R /Dest [4 0 R /XYZ 0 80 0] >>",
+        "<< /Title (Three) /Parent 5 0 R >>",
+    ]
+    .map(String::from);
+    pdf = fixtures::file(&objects);
+    let result = probe(&pdf);
+    // An own MediaBox beats the inherited one, and its origin is subtracted.
+    assert_eq!(
+        (result.pages[1].width, result.pages[1].height),
+        (50.0, 80.0)
+    );
+    let outline: Vec<(usize, &str, Option<Target>)> = result
+        .outline
+        .iter()
+        .map(|b| (b.level, b.title.as_str(), b.target.clone()))
+        .collect();
+    assert_eq!(
+        outline,
+        [
+            (1, "One", Some(Target::Page(0, None))),
+            (2, "第二", Some(Target::Page(1, Some(10.0)))),
+            (1, "Three", None),
+        ]
+    );
+}
+
+#[test]
+fn damaged_files_are_errors_not_empty_pages() {
+    let good = fixtures::page("BT /F1 10 Tf 10 10 Td (x) Tj ET");
+    let text = String::from_utf8(good).expect("test: ASCII fixture");
+    let broken = |from: &str, to: &str| {
+        assert!(text.contains(from), "test: {from:?} is in the fixture");
+        Probe::load(text.replacen(from, to, 1).as_bytes())
+            .expect_err(&format!("{from:?} -> {to:?} must be an error"))
+    };
+    // One extra byte moves every later object away from its xref offset.
+    assert!(broken("%PDF-1.4\n", "%PDF-1.4\n%\n").contains("no cross-reference table"));
+    assert!(broken("/Length 31", "/Length 30").contains("Length"));
+    assert!(broken("(x) Tj", "(x) Tq").contains("unknown operator"));
+    assert!(broken("/F1 10 Tf", "/F9 10 Tf").contains("not in the page"));
+    assert!(broken("10 10 Td", "10 1a Td").contains("unknown operator"));
+    let unbalanced = Probe::load(&fixtures::page("q")).expect_err("test: unbalanced q");
+    assert!(unbalanced.contains("unbalanced q"), "{unbalanced}");
+}
+
+/// The zlib form, in hexadecimal, of `BT /F1 12 Tf 100 700 Td (Zip) Tj ET`.
+const COMPRESSED: &str =
+    "78da730a51d0773354303452084953303430503007e29014058da8cc024d85902c05d710008ae50835>";
+
+#[test]
+fn compressed_content_is_never_skipped() {
+    let page = fixtures::page("PLACEHOLDER");
+    let text = String::from_utf8(page).expect("test: ASCII fixture");
+    // The hex filter comes first, so the fixture stays ASCII.
+    let mut objects: Vec<String> = Vec::new();
+    for part in text.split(" 0 obj\n").skip(1) {
+        let body = part.split("\nendobj").next().unwrap_or_default();
+        objects.push(body.to_string());
+    }
+    objects[3] = fixtures::stream("/Filter [/ASCIIHexDecode /FlateDecode]", COMPRESSED);
+    let error = Probe::load(&fixtures::file(&objects)).expect_err("test: no inflater yet");
+    assert!(error.contains("FlateDecode"), "{error}");
+}
+
+// ---------------------------------------------------------------------------
+// Judging
+// ---------------------------------------------------------------------------
+
+/// A page that satisfies [`EXPECTATIONS`]; the mutations below spoil it.
+const GOOD: &str = "BT /F2 20 Tf 50 450 Td (Title) Tj ET\n\
+    BT /F1 10 Tf 50 400 Td (First line) Tj ET\n\
+    1 0 0 rg BT /F1 10 Tf 50 380 Td (Second) Tj ET\n\
+    0 0 1 rg 50 300 100 20 re f\n\
+    50 200 m 350 200 l S\n\
+    q 60 0 0 40 50 100 cm /Im0 Do Q\n";
+
+const GOOD_FO: &str = "<fo:block>Title</fo:block><fo:block>First line</fo:block>\
+    <fo:block>Second</fo:block>";
+
+const EXPECTATIONS: &str = r##"
+summary = "fixture"
+[[check]]
+kind = "page-count"
+expect = 1
+derivation = "x"
+[[check]]
+kind = "page-size"
+width = 400
+height = 500
+derivation = "x"
+[[check]]
+kind = "words"
+expect = "Title First line Second"
+derivation = "x"
+[[check]]
+kind = "same-line"
+expect = "First line"
+derivation = "x"
+[[check]]
+kind = "anchor"
+word = "First"
+left = 50
+baseline = 100
+derivation = "x"
+[[check]]
+kind = "offset"
+from = "First"
+to = "Second"
+dx = 0
+dy = 20
+derivation = "x"
+[[check]]
+kind = "style"
+word = "Title"
+font = "Times-Bold"
+size = 20
+derivation = "x"
+[[check]]
+kind = "style"
+word = "Second"
+colour = "#ff0000"
+derivation = "x"
+[[check]]
+kind = "link"
+word = "Second"
+uri = "http://example.com/"
+derivation = "x"
+[[check]]
+kind = "fill"
+colour = "#0000ff"
+area = [50, 180, 150, 200]
+derivation = "x"
+[[check]]
+kind = "rule"
+orientation = "horizontal"
+at = 300
+from = 50
+to = 350
+derivation = "x"
+[[check]]
+kind = "image"
+area = [50, 360, 110, 400]
+derivation = "x"
+[[check]]
+kind = "absent"
+word = "?"
+derivation = "x"
+[[check]]
+kind = "inside"
+left = 50
+right = 350
+derivation = "x"
+"##;
+
+fn good_page(content: &str, link: &str) -> Vec<u8> {
+    fixtures::page_with(
+        content,
+        "/Annots [13 0 R]",
+        &[
+            "null".into(),
+            fixtures::stream("/Type /XObject /Subtype /Image /Width 1 /Height 1", "x"),
+            format!("<< /Type /Annot /Subtype /Link /Rect [50 378 90 390] {link} >>"),
+        ],
+    )
+}
+
+const GOOD_LINK: &str = "/A << /S /URI /URI (http://example.com/) >>";
+
+/// Kinds of the checks that fail for the given page.
+fn failing(content: &str, link: &str) -> Vec<String> {
+    let checks = expect::parse(EXPECTATIONS).expect("test: expectations");
+    let converted = Probe::load(&good_page(content, link)).map_err(Failure::Unreadable);
+    checks
+        .iter()
+        .filter(|c| evaluate(&c.kind, GOOD_FO, &converted) != Outcome::Pass)
+        .map(|c| c.name.split('#').next().unwrap_or_default().to_string())
+        .collect()
+}
+
+#[test]
+fn the_unspoiled_page_passes_every_check() {
+    assert_eq!(failing(GOOD, GOOD_LINK), Vec::<String>::new());
+}
+
+#[test]
+fn every_mutation_is_detected_by_the_right_checks() {
+    let mutations: &[(&str, &str, &str, &[&str])] = &[
+        (
+            "word shifted right by 1pt",
+            "50 400 Td (First",
+            "51 400 Td (First",
+            &["anchor", "offset"],
+        ),
+        (
+            "line shifted down by 1pt",
+            "50 400 Td (First",
+            "50 399 Td (First",
+            &["anchor", "offset"],
+        ),
+        (
+            "missing word",
+            "(First line)",
+            "(First)",
+            &["recall", "words", "same-line"],
+        ),
+        (
+            "misspelt word",
+            "(Title)",
+            "(Titel)",
+            &["recall", "words", "style"],
+        ),
+        (
+            "lost space",
+            "(First line)",
+            "(Firstline)",
+            &["recall", "words", "same-line", "anchor", "offset"],
+        ),
+        (
+            "second word on its own line",
+            "(First line) Tj",
+            "(First) Tj 0 -10 Td (line) Tj",
+            &["same-line"],
+        ),
+        (
+            "swapped lines",
+            "50 380 Td (Second",
+            "50 420 Td (Second",
+            &["words", "offset", "link"],
+        ),
+        ("wrong face", "/F2 20 Tf", "/F1 20 Tf", &["style"]),
+        ("wrong size", "/F2 20 Tf", "/F2 19 Tf", &["style"]),
+        ("lost colour", "1 0 0 rg BT", "BT", &["style"]),
+        (
+            "overprinted copy",
+            "(Second) Tj",
+            "(Second) Tj 0 0 Td (Second) Tj",
+            &["overprint", "words", "offset", "style", "link"],
+        ),
+        (
+            "text beyond the right margin",
+            "50 450 Td (Title",
+            "340 450 Td (Title",
+            &["inside"],
+        ),
+        (
+            "text off the page",
+            "50 450 Td (Title",
+            "50 495 Td (Title",
+            &["on-page"],
+        ),
+        (
+            "text hidden by its render mode",
+            "50 400 Td (First",
+            "3 Tr 50 400 Td (First",
+            // Tr stays in force for the rest of the page.
+            &[
+                "recall",
+                "words",
+                "same-line",
+                "anchor",
+                "offset",
+                "style",
+                "link",
+            ],
+        ),
+        ("lost background", "100 20 re f", "100 20 re n", &["fill"]),
+        (
+            "background too short",
+            "100 20 re f",
+            "90 20 re f",
+            &["fill"],
+        ),
+        ("background colour", "0 0 1 rg", "0 0 0.9 rg", &["fill"]),
+        ("lost rule", "350 200 l S", "350 200 l n", &["rule"]),
+        ("lost image", "/Im0 Do", "", &["image"]),
+        (
+            "replacement character",
+            "/Im0 Do Q",
+            "/Im0 Do Q BT /F1 10 Tf 50 50 Td (?) Tj ET",
+            &["words", "absent"],
+        ),
+    ];
+    for (name, from, to, expected) in mutations {
+        assert_eq!(GOOD.matches(from).count(), 1, "test: {name}");
+        assert_eq!(
+            failing(&GOOD.replace(from, to), GOOD_LINK),
+            *expected,
+            "{name}"
+        );
+    }
+    let dead = "/Dest (http://example.com/)";
+    assert_eq!(failing(GOOD, dead), ["link"]);
+}
+
+#[test]
+fn a_background_may_be_painted_in_pieces() {
+    // `area` is 50..150 by 180..200 from the top, which is y 300..320.
+    let halves = GOOD.replace("50 300 100 20 re f", "50 300 40 20 re f 90 300 60 20 re f");
+    assert_eq!(failing(&halves, GOOD_LINK), Vec::<String>::new());
+    let gap = GOOD.replace("50 300 100 20 re f", "50 300 40 20 re f 100 300 50 20 re f");
+    assert_eq!(failing(&gap, GOOD_LINK), ["fill"]);
+    let twice = GOOD.replace("50 300 100 20 re f", "50 300 90 20 re f 60 300 90 20 re f");
+    assert_eq!(failing(&twice, GOOD_LINK), ["fill"]);
+}
+
+#[test]
+fn unreadable_output_blocks_every_other_check() {
+    let checks = expect::parse(EXPECTATIONS).expect("test: expectations");
+    let report = judge(
+        "fixture",
+        GOOD_FO,
+        &checks,
+        &Err(Failure::Rejected("bad colour".into())),
+    );
+    assert_eq!(report.problems, 1, "{}", report.text);
+    assert!(report
+        .text
+        .contains("FAIL output: FOP returned an error: bad colour"));
+    assert!(report.text.contains("17 blocked"), "{}", report.text);
+}
+
+#[test]
+fn known_failures_must_keep_failing() {
+    let good: Result<Probe, Failure> =
+        Probe::load(&good_page(GOOD, GOOD_LINK)).map_err(Failure::Unreadable);
+    let judge_with = |old: &str, new: &str| {
+        let text = EXPECTATIONS.replace(old, new);
+        assert_ne!(text, EXPECTATIONS, "test: {old:?} is in the expectations");
+        let checks = expect::parse(&text).expect("test: expectations");
+        judge("fixture", GOOD_FO, &checks, &good)
+    };
+    let mark = "known_failure = [\"table-01\"]";
+    // Marked as failing, but it passes.
+    let report = judge_with("expect = 1\n", &format!("expect = 1\n{mark}\n"));
+    assert_eq!(report.problems, 1);
+    assert!(report.text.contains("UNEXPECTED PASS page-count#1"));
+    assert!(report.text.contains("table-01"));
+    // Marked as failing, and it fails.
+    let report = judge_with("expect = 1\n", &format!("expect = 2\n{mark}\n"));
+    assert_eq!(report.problems, 0, "{}", report.text);
+    assert!(report.text.contains("known page-count#1"));
+    // Fails without a mark.
+    let report = judge_with("expect = 1\n", "expect = 2\n");
+    assert_eq!(report.problems, 1);
+    // The implicit checks can be marked as well.
+    let report = judge_with(
+        "[[check]]\nkind = \"page-count\"",
+        &format!("[recall]\n{mark}\n[[check]]\nkind = \"page-count\""),
+    );
+    assert_eq!(report.problems, 1);
+    assert!(report.text.contains("UNEXPECTED PASS recall"));
+}
+
+#[test]
+fn adjacent_lines_do_not_count_as_overprinted() {
+    // Solid setting: 10pt type on 10pt line height.
+    let solid = words("BT /F1 10 Tf 10 400 Td (Apple) Tj 0 -10 Td (Apple) Tj ET");
+    assert_eq!(overprinted(&solid).len(), 0);
+    let tight = words("BT /F1 10 Tf 10 400 Td (Apple) Tj 0 -5 Td (Apple) Tj ET");
+    assert_eq!(overprinted(&tight).len(), 1);
+    let beside = words("BT /F1 10 Tf 10 400 Td (Apple) Tj 20 0 Td (Apple) Tj ET");
+    assert_eq!(
+        overprinted(&beside).len(),
+        1,
+        "25.56pt wide words, 20pt apart"
+    );
+}
+
+#[test]
+fn reading_order_ignores_painting_order() {
+    let words = words(
+        "BT /F1 10 Tf 90 300 Td (d) Tj ET BT /F1 10 Tf 50 300.2 Td (c) Tj ET \
+         BT /F1 10 Tf 90 400 Td (b) Tj ET BT /F1 10 Tf 50 400 Td (a) Tj ET",
+    );
+    let order: Vec<&str> = reading_order(&words)
+        .iter()
+        .map(|w| w.text.as_str())
+        .collect();
+    assert_eq!(order, ["a", "b", "c", "d"]);
+}
+
+// ---------------------------------------------------------------------------
+// Expectation files and FO sources
+// ---------------------------------------------------------------------------
+
+#[test]
+fn malformed_expectation_files_are_rejected() {
+    let error = |text: &str| expect::parse(text).expect_err("test: must be rejected");
+    let head = "summary = \"s\"\n[[check]]\nkind = \"page-count\"\nexpect = 1\n";
+    let whole = format!("{head}derivation = \"x\"\n");
+    assert_eq!(expect::parse(&whole).expect("test: valid").len(), 5);
+    assert!(error("[[check]]\nkind = \"page-count\"").contains("summary"));
+    assert!(error("summary = \"s\"").contains("no [[check]]"));
+    assert!(error(head).contains("derivation"));
+    assert!(error(&whole.replace("page-count", "pages")).contains("unknown kind"));
+    assert!(error(&format!("{whole}colour = \"#000000\"\n")).contains("unknown key"));
+    assert!(error(&whole.replace("[[check]]", "[[chekc]]")).contains("unknown section"));
+    assert!(error(&whole.replace("= 1", "= 1.5")).contains("whole number"));
+    assert!(error(&format!("{whole}known_failure = []\n")).contains("at least one"));
+    assert!(error(&format!("{whole}known_failure = [\"later\"]\n")).contains("finding id"));
+    assert!(error(&format!("{whole}[overprint]\nmaximum = 3\n")).contains("derivation"));
+}
+
+#[test]
+fn toml_subset_is_parsed_strictly() {
+    let sections = toml::parse(
+        "a = \"x # \\\"y\\\"\" # comment\nb = [1, -2.5,\n  3, ] \nc = \"\"\"\ntwo\nlines\"\"\"\n\
+         [t]\nd = true\n[[r]]\n[[r]]\ne = \"é\"\n",
+    )
+    .expect("test: valid TOML");
+    assert_eq!(sections[0].values["a"], Value::Text("x # \"y\"".into()));
+    let numbers = [1.0, -2.5, 3.0].map(Value::Number).to_vec();
+    assert_eq!(sections[0].values["b"], Value::Array(numbers));
+    assert_eq!(sections[0].values["c"], Value::Text("two\nlines".into()));
+    assert_eq!(sections[1].values["d"], Value::Bool(true));
+    let names: Vec<(&str, usize)> = sections.iter().map(|s| (s.name.as_str(), s.line)).collect();
+    assert_eq!(names, [("", 1), ("t", 7), ("r", 9), ("r", 10)]);
+    for bad in [
+        "a = 1\na = 2",
+        "a = 1 b = 2",
+        "a = 1979-05-27",
+        "a = 'x'",
+        "[t]\n[t]",
+        "a = \"x",
+        "a.b = 1",
+        "a = [1 2]",
+    ] {
+        toml::parse(bad).expect_err(bad);
+    }
+}
+
+#[test]
+fn source_words_are_read_like_a_formatter_should() {
+    let fo = "<?xml version=\"1.0\"?><!-- no > words --><fo:root><fo:layout-master-set>\
+        <fo:simple-page-master master-name=\"a>b\"/></fo:layout-master-set>\
+        <fo:title>no</fo:title><fo:block>Tom&amp;Jerry &#x41;&#66; un<fo:inline>brok</fo:inline>en\
+        </fo:block><fo:block>next<![CDATA[ <raw> ]]><fo:marker><fo:block>no</fo:block></fo:marker>\
+        a<fo:character character=\"&#x62;\"/>c x<!-- gap -->y .... <fo:leader/>\
+        <fo:instream-foreign-object><svg><text>no</text></svg></fo:instream-foreign-object>end\
+        </fo:block></fo:root>";
+    assert_eq!(
+        painted_words(fo).expect("test: words"),
+        [
+            "Tom&Jerry",
+            "AB",
+            "unbroken",
+            "next",
+            "<raw>",
+            "abc",
+            "xy",
+            "end"
+        ]
+    );
+}

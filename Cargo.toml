@@ -122,6 +122,10 @@ path = "benches/performance_benchmarks.rs"
 name = "integration"
 path = "tests/integration/mod.rs"
 
+[[test]]
+name = "corpus"
+path = "tests/corpus/main.rs"
+
 
 
 [profile.release]
