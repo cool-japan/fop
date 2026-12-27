@@ -95,30 +95,50 @@ impl Cell {
     /// between them would fit no page.
     fn stops(&self, joints: &[Stop], limit: Mpt) -> Vec<Stop> {
         let mut stops = Vec::new();
-        // Stretches between two stops, the first one on top
-        let mut open = vec![(0, self.list.len())];
-        while let Some((from, to)) = open.pop() {
+        let (root, below) = cheapest_first(joints);
+        // Stretches between two stops, the first one on top; their cheapest
+        // joint; and the rank at which the stretch around them was divided
+        let mut open = vec![(0, self.list.len(), root, None)];
+        while let Some((from, to, joint, divided)) = open.pop() {
             if from >= to {
                 continue;
             }
-            let least = joints[from + 1..to].iter().map(|s| s.rank).min();
-            let least =
-                least.filter(|&least| least == FREE || self.list.extent(from, to).opt > limit);
-            let Some(least) = least else {
+            let rank = joints[joint].rank;
+            let divide = joint != 0
+                && (rank == FREE
+                    || divided == Some(rank)
+                    || self.list.extent(from, to).opt > limit);
+            if divide {
+                let [before, after] = below[joint];
+                open.push((joint, to, after, Some(rank)));
+                open.push((from, joint, before, None));
+            } else {
                 stops.push(joints[to]);
-                continue;
-            };
-            let at = open.len();
-            let mut start = from;
-            let divide = (from + 1..to).filter(|&j| joints[j].rank == least);
-            for joint in divide.chain([to]) {
-                open.push((start, joint));
-                start = joint;
             }
-            open[at..].reverse();
         }
         stops
     }
+}
+
+/// Puts the joints inside of a cell into a tree in which each stands above the
+/// more expensive ones around it, and of equal ones the first above the others.
+///
+/// Returns the first joint of all, and for each joint the next ones before and
+/// after it. 0 is for none. So the cheapest joint of a stretch is known without
+/// a look at the others.
+fn cheapest_first(joints: &[Stop]) -> (usize, Vec<[usize; 2]>) {
+    let mut below = vec![[0; 2]; joints.len()];
+    let mut path: Vec<usize> = Vec::new();
+    for joint in 1..joints.len().saturating_sub(1) {
+        while let Some(last) = path.pop_if(|last| joints[*last].rank > joints[joint].rank) {
+            below[joint][0] = last;
+        }
+        if let Some(&last) = path.last() {
+            below[last][1] = joint;
+        }
+        path.push(joint);
+    }
+    (path.first().copied().unwrap_or(0), below)
 }
 
 impl SideBySide {

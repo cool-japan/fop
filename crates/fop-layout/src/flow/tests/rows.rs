@@ -175,6 +175,25 @@ fn a_cell_without_good_joints_is_broken_all_the_same() {
     assert_eq!(solved.faults, [Fault::KeepBroken(5), Fault::KeepBroken(10)]);
 }
 
+/// Every joint is weaker than the one after it, so that each cut leaves one long
+/// stretch. Looking through it for every cut would take 450 million looks.
+#[test]
+fn keeps_of_rising_strength_take_linear_work() {
+    const COUNT: u32 = 30_000;
+    let kept = cell(0, |list, frame| {
+        for id in 0..COUNT {
+            let strength = keep(KeepStrength::Integer(id as i32));
+            let frame = block(Some(frame), id, |f| f.keep_next = strength);
+            push(list, &frame, 10, 0, false);
+        }
+    });
+    let group = SideBySide::new(vec![kept], 50);
+    // The last five fit the limit and are not divided, except at the weakest
+    // joint for the sake of a stronger keep elsewhere.
+    let boxes = group.cuts.iter().map(|c| c[0]);
+    assert!(boxes.eq((0..=COUNT - 4).chain([COUNT])));
+}
+
 #[test]
 fn keeps_of_cells_and_of_the_row_count() {
     let next = |strength| {
