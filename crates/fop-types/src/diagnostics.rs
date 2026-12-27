@@ -5,7 +5,7 @@
 //! the [`log`] at the same time. The collector is plain data without ties to any
 //! processing stage, so every stage can fill one and callers can merge them.
 
-use crate::Location;
+use crate::{EventId, Location};
 use std::fmt;
 
 /// What a diagnostic is about
@@ -42,6 +42,45 @@ pub enum DiagnosticCode {
     ExternalEntity,
     /// The declared encoding contradicts the bytes of the document
     EncodingMismatch,
+}
+
+impl DiagnosticCode {
+    /// All codes, in the order of their declaration
+    pub const ALL: &'static [Self] = &[
+        Self::InvalidPropertyValue,
+        Self::UnsupportedPropertyValue,
+        Self::UnknownProperty,
+        Self::InapplicableProperty,
+        Self::UnsupportedExtensionAttribute,
+        Self::UnknownElement,
+        Self::UnsupportedElement,
+        Self::UnsupportedExtensionElement,
+        Self::MisplacedContent,
+        Self::InvalidNesting,
+        Self::DuplicateId,
+        Self::ExternalEntity,
+        Self::EncodingMismatch,
+    ];
+
+    /// The name under which a problem of this kind is reported as an event
+    #[must_use = "the result should be used"]
+    pub const fn event_id(self) -> EventId {
+        EventId::new(match self {
+            Self::InvalidPropertyValue => "fo.invalid-property-value",
+            Self::UnsupportedPropertyValue => "fo.unsupported-property-value",
+            Self::UnknownProperty => "fo.unknown-property",
+            Self::InapplicableProperty => "fo.inapplicable-property",
+            Self::UnsupportedExtensionAttribute => "fo.unsupported-extension-attribute",
+            Self::UnknownElement => "fo.unknown-element",
+            Self::UnsupportedElement => "fo.unsupported-element",
+            Self::UnsupportedExtensionElement => "fo.unsupported-extension-element",
+            Self::MisplacedContent => "fo.misplaced-content",
+            Self::InvalidNesting => "fo.invalid-nesting",
+            Self::DuplicateId => "fo.duplicate-id",
+            Self::ExternalEntity => "fo.external-entity",
+            Self::EncodingMismatch => "fo.encoding-mismatch",
+        })
+    }
 }
 
 /// One recorded problem
@@ -149,6 +188,27 @@ impl<'d> IntoIterator for &'d Diagnostics {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
+
+    /// The name is `fo.` and the words of the code, so the list is checked
+    /// against the names of the variants.
+    #[test]
+    fn every_code_has_an_event_id() {
+        let mut ids = BTreeSet::new();
+        for (index, code) in DiagnosticCode::ALL.iter().copied().enumerate() {
+            assert_eq!(code as usize, index, "{code:?} is in the wrong place");
+            let mut expected = String::from("fo.");
+            for c in format!("{code:?}").chars() {
+                if c.is_uppercase() && !expected.ends_with('.') {
+                    expected.push('-');
+                }
+                expected.push(c.to_ascii_lowercase());
+            }
+            assert_eq!(code.event_id().as_str(), expected);
+            ids.insert(code.event_id());
+        }
+        assert_eq!(ids.len(), DiagnosticCode::ALL.len(), "an id is used twice");
+    }
 
     #[test]
     fn keeps_order_and_formats_the_location() {

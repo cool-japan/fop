@@ -15,10 +15,20 @@ readme = "README.md"
 
 [features]
 default = ["raster"]
-raster = ["resvg", "usvg", "tiny-skia", "jpeg-encoder"]
+raster = ["resvg", "usvg", "tiny-skia", "jpeg-encoder", "oxiarc-jpeg"]
+# Off by default: the front ends choose what a program contains
+system-fonts = ["fop-layout/system-fonts"]
+segment-icu = ["fop-layout/segment-icu"]
+woff = ["fop-layout/woff"]
+fs = ["fop-layout/fs"]
+tiff = ["fop-layout/tiff"]
+gif = ["fop-layout/gif"]
 
 [dependencies]
 fop-types = { workspace = true }
+fop-context = { workspace = true }
+fop-resources = { workspace = true }
+fop-fonts = { workspace = true }
 fop-layout = { workspace = true }
 fop-core = { workspace = true }
 thiserror = { workspace = true }
@@ -26,8 +36,10 @@ log = { workspace = true }
 png = { workspace = true }
 jpeg-decoder = { workspace = true }
 oxiarc-deflate = { workspace = true }
+oxiarc-jpeg = { workspace = true, optional = true }
+oxiarc-png = { workspace = true }
 ttf-parser = { workspace = true }
-subsetter = { workspace = true }
+subsetter = { workspace = true, features = ["variable-fonts"] }
 resvg = { workspace = true, optional = true }
 usvg = { workspace = true, optional = true }
 tiny-skia = { workspace = true, optional = true }

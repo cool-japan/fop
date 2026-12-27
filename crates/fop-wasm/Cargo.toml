@@ -16,11 +16,23 @@ keywords = ["xsl-fo", "pdf", "wasm", "webassembly"]
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+# A browser has neither font directories nor files. segment-icu follows the rules
+# of line breaking more closely and makes the module larger.
+[features]
+default = ["gif", "tiff"]
+segment-icu = ["fop-render/segment-icu"]
+woff = ["fop-render/woff"]
+tiff = ["fop-render/tiff"]
+gif = ["fop-render/gif"]
+
 [dependencies]
 fop-types = { workspace = true }
+fop-context = { workspace = true }
+fop-resources = { workspace = true }
+fop-fonts = { workspace = true }
 fop-core = { workspace = true }
 fop-layout = { workspace = true }
-fop-render = { workspace = true, default-features = false }
+fop-render = { workspace = true }
 wasm-bindgen = { workspace = true }
 js-sys = { workspace = true }
 serde-wasm-bindgen = { workspace = true }

@@ -1,0 +1,52 @@
+//! Names of the events that this crate reports
+
+use fop_context::EventId;
+
+/// None of the font families of the text exists
+pub const FAMILY_NOT_FOUND: EventId = EventId::new("fonts.family-not-found");
+/// The family has no face with the weight or style of the text
+pub const STYLE_SUBSTITUTED: EventId = EventId::new("fonts.style-substituted");
+/// No font has a character of the text
+pub const GLYPH_MISSING: EventId = EventId::new("fonts.glyph-missing");
+/// Two fonts have the same name, weight and style; the first one is used
+pub const DUPLICATE_FACE: EventId = EventId::new("fonts.duplicate-face");
+/// A font file is damaged or cannot be read
+pub const UNREADABLE: EventId = EventId::new("fonts.unreadable");
+/// The licence of the font does not allow embedding
+pub const EMBEDDING_FORBIDDEN: EventId = EventId::new("fonts.embedding-forbidden");
+/// Only the default instance of a variable font is used
+pub const VARIABLE_DEFAULT_ONLY: EventId = EventId::new("fonts.variable-default-only");
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fop_context::apache_key;
+
+    /// `apache_key` knows the names as text only, so a typing error in either place
+    /// would show as a missing key here.
+    #[test]
+    fn keys_of_apache_fop() {
+        let keys = [
+            FAMILY_NOT_FOUND,
+            STYLE_SUBSTITUTED,
+            GLYPH_MISSING,
+            DUPLICATE_FACE,
+            UNREADABLE,
+            EMBEDDING_FORBIDDEN,
+            VARIABLE_DEFAULT_ONLY,
+        ]
+        .map(|id| (id.as_str(), apache_key(id)));
+        assert_eq!(
+            keys,
+            [
+                ("fonts.family-not-found", Some("fontSubstituted")),
+                ("fonts.style-substituted", Some("fontSubstituted")),
+                ("fonts.glyph-missing", Some("glyphNotAvailable")),
+                ("fonts.duplicate-face", None),
+                ("fonts.unreadable", Some("fontLoadingErrorAtAutoDetection")),
+                ("fonts.embedding-forbidden", None),
+                ("fonts.variable-default-only", None),
+            ]
+        );
+    }
+}

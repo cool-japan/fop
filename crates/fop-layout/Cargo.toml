@@ -13,8 +13,20 @@ categories = ["text-processing", "rendering"]
 keywords = ["xsl-fo", "layout", "typesetting", "page-layout"]
 readme = "README.md"
 
+# Off by default: the front ends choose what a program contains
+[features]
+system-fonts = ["fop-fonts/system-fonts"]
+segment-icu = ["fop-fonts/segment-icu"]
+woff = ["fop-fonts/woff"]
+fs = ["fop-resources/fs"]
+tiff = ["fop-resources/tiff"]
+gif = ["fop-resources/gif"]
+
 [dependencies]
 fop-types = { workspace = true }
+fop-context = { workspace = true }
+fop-resources = { workspace = true }
+fop-fonts = { workspace = true }
 fop-core = { workspace = true }
 thiserror = { workspace = true }
 log = { workspace = true }

@@ -1,5 +1,6 @@
 //! Error types for FOP
 
+use crate::StopReason;
 use thiserror::Error;
 
 /// Result type alias for FOP operations
@@ -34,6 +35,7 @@ impl std::fmt::Display for Location {
 
 /// Base error type for FOP operations
 #[derive(Error, Debug)]
+#[non_exhaustive]
 pub enum FopError {
     /// XML parsing error with location
     #[error("XML parsing error at {location}: {message}")]
@@ -67,6 +69,22 @@ pub enum FopError {
         maximum: usize,
         location: Location,
     },
+
+    /// The job was stopped: cancelled, out of time, beyond a limit or by an event
+    #[error("Processing stopped: {0}")]
+    Stopped(#[from] StopReason),
+
+    /// A font cannot be used
+    #[error("Font error: {0}")]
+    Font(String),
+
+    /// An image cannot be used
+    #[error("Image error: {0}")]
+    Image(String),
+
+    /// The document cannot be laid out
+    #[error("Layout error: {0}")]
+    Layout(String),
 
     /// Invalid property value
     #[error("Invalid property value for {property}: {value}")]

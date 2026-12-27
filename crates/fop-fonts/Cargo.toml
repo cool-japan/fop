@@ -1,0 +1,43 @@
+[package]
+name = "fop-fonts"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+description = "Font selection, fallback, shaping, metrics and subsetting for the fop XSL-FO processor"
+documentation = "https://docs.rs/fop-fonts"
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+categories = ["text-processing", "rendering"]
+keywords = ["xsl-fo", "fonts", "shaping", "typography"]
+readme = "README.md"
+
+[features]
+default = ["segment-icu", "system-fonts"]
+# Scanning directories, and the font directories of the platform
+system-fonts = []
+# Line breaks by icu_segmenter; without it, by unicode-linebreak
+segment-icu = ["dep:icu_segmenter"]
+# Fonts in the formats WOFF and WOFF2
+woff = ["dep:oxifont-webfont"]
+
+[dependencies]
+fop-types = { workspace = true }
+fop-context = { workspace = true }
+fop-resources = { workspace = true }
+harfrust = { workspace = true }
+icu_segmenter = { workspace = true, optional = true }
+log = { workspace = true }
+oxifont-webfont = { workspace = true, optional = true }
+read-fonts = { workspace = true }
+subsetter = { workspace = true }
+thiserror = { workspace = true }
+unicode-bidi = { workspace = true }
+unicode-linebreak = { workspace = true }
+unicode-normalization = { workspace = true }
+unicode-script = { workspace = true }
+unicode-segmentation = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
