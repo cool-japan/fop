@@ -132,7 +132,8 @@ impl FontConfig {
             .map(|face| &face.path)
     }
 
-    /// The faces that have glyphs for some of `chars`, best coverage first.
+    /// The faces that have glyphs for some of `chars`, best coverage first, each
+    /// with the characters that it has.
     ///
     /// Reads the character tables of all configured fonts.
     pub(super) fn faces_with(
@@ -140,7 +141,7 @@ impl FontConfig {
         chars: &BTreeSet<char>,
         weight: u16,
         italic: bool,
-    ) -> Vec<FontFace> {
+    ) -> Vec<(FontFace, BTreeSet<char>)> {
         let mut seen = BTreeSet::new();
         let mut hits = Vec::new();
         for (name, face) in self
@@ -155,18 +156,21 @@ impl FontConfig {
             if !seen.insert((&face.path, face.index)) {
                 continue;
             }
-            let covered = coverage(face, chars).unwrap_or(0);
-            if covered > 0 {
-                hits.push((
-                    std::cmp::Reverse(covered),
+            let covered = coverage(face, chars).unwrap_or_default();
+            if !covered.is_empty() {
+                let order = (
+                    std::cmp::Reverse(covered.len()),
                     face.distance(weight, italic),
                     name,
-                    face,
-                ));
+                    &face.path,
+                );
+                hits.push((order, face, covered));
             }
         }
-        hits.sort_by(|a, b| (a.0, a.1, a.2, &a.3.path).cmp(&(b.0, b.1, b.2, &b.3.path)));
-        hits.into_iter().map(|(.., face)| face.clone()).collect()
+        hits.sort_by(|a, b| a.0.cmp(&b.0));
+        hits.into_iter()
+            .map(|(_, face, covered)| (face.clone(), covered))
+            .collect()
     }
 
     /// Build a `FontConfig` with all fonts in the standard font directories of
@@ -441,8 +445,8 @@ pub(super) fn decode_name(record: &ttf_parser::name::Name) -> Option<String> {
     (!name.is_empty()).then(|| name.to_string())
 }
 
-/// How many of `chars` the face has glyphs for.
-fn coverage(face: &FontFace, chars: &BTreeSet<char>) -> std::io::Result<usize> {
+/// Those of `chars` that the face has glyphs for.
+fn coverage(face: &FontFace, chars: &BTreeSet<char>) -> std::io::Result<BTreeSet<char>> {
     let mut file = File::open(&face.path)?;
     let offsets = face_offsets(&mut file)?;
     let offset = usize::try_from(face.index)
@@ -453,11 +457,12 @@ fn coverage(face: &FontFace, chars: &BTreeSet<char>) -> std::io::Result<usize> {
         .table(b"cmap")?
         .unwrap_or_default();
     let Some(cmap) = ttf_parser::cmap::Table::parse(&cmap) else {
-        return Ok(0);
+        return Ok(BTreeSet::new());
     };
     Ok(chars
         .iter()
-        .filter(|&&c| {
+        .copied()
+        .filter(|&c| {
             cmap.subtables.into_iter().any(|subtable| {
                 subtable.is_unicode()
                     && subtable
@@ -465,7 +470,7 @@ fn coverage(face: &FontFace, chars: &BTreeSet<char>) -> std::io::Result<usize> {
                         .is_some_and(|glyph| glyph.0 != 0)
             })
         })
-        .count())
+        .collect())
 }
 
 /// The preferred family name of the first face in TrueType or OpenType data:
@@ -577,7 +582,9 @@ mod tests {
         let wanted = BTreeSet::from(['A', '\u{E000}']);
         let hits = cfg.faces_with(&wanted, 700, false);
         // Both have the A; the better weight comes first.
-        assert_eq!(hits.iter().map(|f| f.index).collect::<Vec<_>>(), [1, 0]);
+        let only_a = BTreeSet::from(['A']);
+        let found: Vec<_> = hits.iter().map(|(f, has)| (f.index, has)).collect();
+        assert_eq!(found, [(1, &only_a), (0, &only_a)]);
         assert!(cfg.add_font_file(&dir.join("readme.txt")).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -21,8 +21,8 @@ pub(super) fn width_array(widths: &[(u16, u16)], default: u16) -> String {
     while let Some(&(cid, width)) = rest.first() {
         let equal = rest
             .iter()
-            .zip(cid..)
-            .take_while(|&(&(c, w), expected)| c == expected && w == width)
+            .zip(u32::from(cid)..)
+            .take_while(|&(&(c, w), expected)| u32::from(c) == expected && w == width)
             .count();
         if equal >= RANGE {
             if listed.take().is_some() {
@@ -138,6 +138,8 @@ mod tests {
         assert_eq!(width_array(&widths, 0), "1 [7] 2 5 5 6 [7]");
         assert_eq!(width_array(&[(0, 5), (1, 6)], 0), "0 [5 6]");
         assert_eq!(width_array(&[(3, 500)], 500), "");
+        // The highest CID; there is none after it to compare with.
+        assert_eq!(width_array(&[(65534, 5), (65535, 5)], 0), "65534 [5 5]");
     }
 
     /// Adobe Technical Note 5014: at most 100 mappings per block.

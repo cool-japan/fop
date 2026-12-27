@@ -214,6 +214,21 @@ fn dot_leaders_fill_their_area() {
     }
 }
 
+/// Dots that are wider than the pattern do not run past the end of the leader.
+#[test]
+fn dot_leaders_stay_inside_their_area() {
+    let fo = document(
+        r#"<fo:block font-family="Helvetica" font-size="40pt">
+             <fo:leader leader-pattern="dots" leader-pattern-width="1pt"/></fo:block>"#,
+    );
+    let runs = text_runs(&crate::support::pipeline::standard_pdf(&fo));
+    let dots: Vec<_> = runs.iter().flat_map(|run| &run.glyphs).collect();
+    // Helvetica.afm: the period is 278 wide, 11.12pt here; 23 of them fit in 260pt.
+    assert_eq!(dots.len(), 23);
+    let right = dots.last().expect("test: dots").start.0 + 11.12;
+    assert!(right <= 280.0, "the last dot ends at {right}");
+}
+
 #[test]
 fn characters_of_the_symbolic_fonts_can_be_extracted() {
     let fo = document(r#"<fo:block font-family="Times" font-size="10pt">x ≤ α ✓</fo:block>"#);

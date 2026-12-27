@@ -1,10 +1,11 @@
 //! Selection of the font for every character of a document.
 
+use super::text::is_dot_leader;
 use crate::pdf::document::PdfDocument;
 use crate::pdf::font_config::{FontConfig, FontFace};
 use fop_layout::area::{FontStyle, TraitSet};
 use fop_layout::AreaTree;
-use fop_types::font_metrics::{font_families, is_invisible, StandardFont, StandardGlyph};
+use fop_types::font_metrics::{font_families, is_bold, is_invisible, StandardFont, StandardGlyph};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 
@@ -77,8 +78,10 @@ pub struct TextFonts {
     /// Index in the document of every configured face that was tried, `None` if
     /// it cannot be used
     loaded: HashMap<(PathBuf, u32), Option<usize>>,
-    /// Characters without a glyph that were reported
-    reported: BTreeSet<char>,
+    /// Characters that no font has; each is reported once
+    absent: BTreeSet<char>,
+    /// Lists of families of which none is available; each is reported once
+    unknown: BTreeSet<String>,
 }
 
 /// A font in which characters are looked up.
@@ -104,24 +107,26 @@ impl TextFonts {
         let mut texts: BTreeMap<StyleKey, BTreeSet<char>> = BTreeMap::new();
         for (_, node) in area_tree.iter() {
             if let Some(text) = node.area.text_content() {
+                let traits = &node.area.traits;
+                // A leader can have very many dots, but they are all the same.
+                let count = if is_dot_leader(traits) { 1 } else { usize::MAX };
                 texts
-                    .entry(StyleKey::of(&node.area.traits))
+                    .entry(StyleKey::of(traits))
                     .or_default()
-                    .extend(text.chars());
+                    .extend(text.chars().take(count));
             }
         }
-        let mut missing = BTreeSet::new();
+        let mut new = String::new();
         for (key, chars) in texts {
-            missing.extend(self.select(config, doc, key, chars));
+            let missing = self.select(config, doc, key, chars);
+            new.extend(missing.into_iter().filter(|&c| self.absent.insert(c)));
         }
-        let new: String = missing.difference(&self.reported).collect();
         if !new.is_empty() {
             log::warn!(
                 "no available font has the characters {new:?}; boxes are printed in their \
                  place. Configure a font that has them"
             );
         }
-        self.reported.append(&mut missing);
     }
 
     /// The fonts of a text with `traits`.
@@ -142,6 +147,7 @@ impl TextFonts {
         let families = key.families.as_deref();
         let last_resort = StandardFont::resolve(families, key.weight, key.slanted);
         let mut styled = self.styles.remove(&key);
+        let mut is_available = families.is_none() || styled.is_some();
         if let Some(styled) = &styled {
             chars.retain(|c| !styled.marks.contains_key(c));
         }
@@ -163,25 +169,41 @@ impl TextFonts {
                 .find_face(name, weight, key.slanted)
                 .and_then(|face| self.embed(doc, face));
             let candidate = configured.map(Candidate::Embedded).or_else(|| {
-                StandardFont::named(name, weight >= 600, key.slanted).map(Candidate::Standard)
+                StandardFont::named(name, is_bold(weight), key.slanted).map(Candidate::Standard)
             });
             if let Some(candidate) = candidate {
+                is_available = true;
                 styled.get_or_insert_with(|| StyledFont::new(doc, candidate));
                 look_up(doc, candidate, &mut chars, &mut marks);
+            }
+        }
+        if let Some(families) = families.filter(|_| !is_available) {
+            if self.unknown.insert(families.to_string()) {
+                log::warn!(
+                    "the font {families} is not available; {} is used instead",
+                    last_resort.name()
+                );
             }
         }
         let candidate = Candidate::StandardWithFallback(last_resort);
         let mut styled = styled.unwrap_or_else(|| StyledFont::new(doc, candidate));
         look_up(doc, candidate, &mut chars, &mut marks);
-        if !chars.is_empty() {
-            for face in config.faces_with(&chars, weight, key.slanted) {
-                if let Some(index) = self.embed(doc, &face) {
-                    look_up(doc, Candidate::Embedded(index), &mut chars, &mut marks);
+        // What no font had for another text need not be searched for again.
+        let mut wanted: BTreeSet<char> = chars.difference(&self.absent).copied().collect();
+        if !wanted.is_empty() {
+            for (face, covered) in config.faces_with(&wanted, weight, key.slanted) {
+                // A better font may have had all of these characters.
+                if covered.is_disjoint(&wanted) {
+                    continue;
                 }
-                if chars.is_empty() {
+                if let Some(index) = self.embed(doc, &face) {
+                    look_up(doc, Candidate::Embedded(index), &mut wanted, &mut marks);
+                }
+                if wanted.is_empty() {
                     break;
                 }
             }
+            chars.retain(|c| !marks.contains_key(c));
         }
         for &c in &chars {
             let width = last_resort.glyph(c).width();
@@ -368,6 +390,41 @@ mod tests {
         assert_eq!((styled.ascent, styled.descent), (629, -157));
     }
 
+    /// Only the fonts that contribute a glyph are embedded, although others have
+    /// the same characters and one character is in none of them.
+    #[test]
+    fn fallback_fonts_are_embedded_only_if_they_are_needed() {
+        let mut config = FontConfig::new();
+        for style in ["", "-Bold"] {
+            let path = format!("/usr/share/fonts/truetype/dejavu/DejaVuSans{style}.ttf");
+            config
+                .add_font_file(std::path::Path::new(&path))
+                .expect("DejaVu Sans is needed; install fonts-dejavu-core");
+        }
+        let mut doc = PdfDocument::new();
+        let mut fonts = TextFonts::default();
+        fonts.collect(
+            &config,
+            &tree(&[("Ж\u{E000}", "Helvetica", None)]),
+            &mut doc,
+        );
+        assert_eq!(names(&doc), ["DejaVuSans"]);
+        assert_eq!(fonts.absent, BTreeSet::from(['\u{E000}']));
+    }
+
+    /// The family that is asked for is not replaced silently; each list is
+    /// reported once, and only if nothing in it is available.
+    #[test]
+    fn unavailable_families_are_noted() {
+        let (fonts, _) = fonts_for(&[
+            ("a", "Lato", None),
+            ("b", "Lato", Some(700)),
+            ("c", "Lato, serif", None),
+            ("d", "Arial", None),
+        ]);
+        assert_eq!(fonts.unknown, BTreeSet::from(["Lato".to_string()]));
+    }
+
     #[test]
     fn characters_without_a_glyph_are_marked_and_invisible_ones_are_not() {
         let (fonts, _) = fonts_for(&[("字\u{200B}Ж", "serif", None)]);
@@ -379,6 +436,6 @@ mod tests {
         assert_eq!(styled.mark('字'), Mark::Missing { width: 1000 });
         assert_eq!(styled.mark('Ж'), Mark::Missing { width: 500 });
         assert_eq!(styled.mark('\u{200B}'), Mark::Nothing);
-        assert_eq!(fonts.reported.iter().collect::<String>(), "Ж字");
+        assert_eq!(fonts.absent.iter().collect::<String>(), "Ж字");
     }
 }

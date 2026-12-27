@@ -52,16 +52,26 @@ pub(super) fn paint_text(
     let mut letter_spacing = traits.letter_spacing.map_or(0.0, Length::to_pt);
     let mut word_spacing = traits.word_spacing.map_or(0.0, Length::to_pt);
 
+    // The dots of a leader repeat at a pattern width that fills its area
+    // (XSL-FO 1.1, 7.22.5). A pattern width below that of a dot would make them
+    // overlap and run past the end, so only as many are painted as fit.
+    let is_leader = is_dot_leader(traits);
+    let count = match text.chars().next().map(|c| width(font.mark(c))) {
+        Some(dot @ 1..) if is_leader => {
+            let dot = f64::from(dot) / 1000.0 * size;
+            (area.width / dot + 1e-6).max(0.0) as usize
+        }
+        _ => usize::MAX,
+    };
     let marks: Vec<(char, Mark)> = text
         .chars()
+        .take(count)
         .map(|c| (c, font.mark(c)))
         .filter(|(_, mark)| *mark != Mark::Nothing)
         .collect();
     let gaps = marks.iter().filter(|(c, _)| is_word_space(*c)).count() as f64;
     let units: f64 = marks.iter().map(|(_, mark)| f64::from(width(*mark))).sum();
-    // The dots of a leader repeat at a pattern width that fills its area
-    // (XSL-FO 1.1, 7.22.5).
-    if traits.is_leader.as_deref() == Some("dots") && !marks.is_empty() {
+    if is_leader && !marks.is_empty() {
         let count = marks.len() as f64;
         letter_spacing = ((area.width - units / 1000.0 * size) / count).max(0.0);
     }
@@ -139,6 +149,11 @@ pub(super) fn paint_text(
     }
     page.content.extend_from_slice(ops.as_bytes());
     total
+}
+
+/// Whether the text of an area is a row of equal dots.
+pub(super) fn is_dot_leader(traits: &TraitSet) -> bool {
+    traits.is_leader.as_deref() == Some("dots")
 }
 
 /// The characters that word spacing applies to (XSL-FO 1.1, 7.17.8).

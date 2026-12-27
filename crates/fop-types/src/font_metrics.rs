@@ -136,8 +136,10 @@ pub fn font_families(list: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-/// A font weight of this value or more selects a bold face.
-const BOLD: u16 = 600;
+/// Whether text of this weight is set in the bold face of a standard font.
+pub fn is_bold(weight: u16) -> bool {
+    weight >= 600
+}
 
 /// The four faces of a text family, or a font without variants.
 #[derive(Clone, Copy)]
@@ -207,7 +209,7 @@ impl StandardFont {
     /// hints such as "Mono", and Helvetica is the last resort.
     pub fn resolve(families: Option<&str>, weight: Option<u16>, slanted: bool) -> Self {
         let families = families.unwrap_or_default();
-        let bold = weight.is_some_and(|weight| weight >= BOLD);
+        let bold = weight.is_some_and(is_bold);
         font_families(families)
             .find_map(|name| Self::named(name, bold, slanted))
             .unwrap_or_else(|| {
@@ -463,17 +465,22 @@ pub fn equivalent(c: char) -> Option<char> {
 }
 
 /// Whether nothing is painted for `c` in any font: controls, joiners, marks of
-/// direction and possible breaks. A soft hyphen shows only where a line is
+/// direction, variation selectors (also those of ideographs) and possible breaks,
+/// which Unicode lists as `Default_Ignorable_Code_Point`. A soft hyphen shows only where a line is
 /// broken at it, and lines are not broken there.
 pub fn is_invisible(c: char) -> bool {
     match c {
         '\t' | '\n' | '\r' => false,
         '\u{AD}'
+        | '\u{34F}'
+        | '\u{61C}'
+        | '\u{180B}'..='\u{180F}'
         | '\u{200B}'..='\u{200F}'
         | '\u{202A}'..='\u{202E}'
-        | '\u{2060}'..='\u{2069}'
+        | '\u{2060}'..='\u{206F}'
         | '\u{FE00}'..='\u{FE0F}'
-        | '\u{FEFF}' => true,
+        | '\u{FEFF}'
+        | '\u{E0000}'..='\u{E0FFF}' => true,
         _ => c.is_control(),
     }
 }
@@ -1035,7 +1042,9 @@ mod tests {
             glyph('\u{2009}'),
             painted(StandardFont::TimesRoman, b' ', 250)
         );
+        // Soft hyphen, and the variation selector in an ideographic sequence
         assert_eq!(glyph('\u{AD}'), StandardGlyph::Nothing);
+        assert_eq!(glyph('\u{E0100}'), StandardGlyph::Nothing);
         assert_eq!(glyph('字'), StandardGlyph::Missing { width: 1000 });
         // Symbol has no Latin letters
         assert_eq!(
