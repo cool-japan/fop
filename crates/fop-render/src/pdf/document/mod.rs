@@ -15,7 +15,7 @@ pub use types::{
 use fop_types::{FopError, Gradient, Result};
 
 use crate::pdf::compliance::{
-    generate_xmp_metadata, reconcile_xmp, PdfCompliance, SRGB_ICC_PROFILE,
+    generate_xmp_metadata, reconcile_xmp, srgb_icc_profile, PdfCompliance,
 };
 use crate::pdf::image::ImageXObject;
 use crate::pdf::security::EncryptionDict;
@@ -377,7 +377,7 @@ impl PdfDocument {
             bytes.extend_from_slice(b">>\nendobj\n");
 
             // ICC profile stream (sRGB)
-            let icc_data = SRGB_ICC_PROFILE;
+            let icc_data = srgb_icc_profile();
             xref_offsets.push(bytes.len());
             bytes.extend_from_slice(format!("{} 0 obj\n", icc_profile_obj_id).as_bytes());
             bytes.extend_from_slice(b"<<\n");
