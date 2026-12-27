@@ -14,8 +14,9 @@
 use crate::support::content::{Painted, TextRun};
 use crate::support::object::find;
 use crate::support::pipeline::{
-    for_both, page_streams, painted_pages, run, standard_pdf, text_runs,
+    for_both, page_streams, painted_pages, run, standard_pdf, streaming_pdf, text_runs,
 };
+use crate::support::probe::{differences, Probe};
 use fop_core::FoTreeBuilder;
 use fop_layout::LayoutEngine;
 use fop_render::{PsRenderer, SvgRenderer};
@@ -691,4 +692,28 @@ fn unencodable_characters_fall_back_without_corrupting_neighbours() {
         assert_eq!(runs.len(), 1, "{name}");
         assert_eq!(runs[0].text, "A???\u{DC}-B", "{name}");
     });
+}
+
+// ---------------------------------------------------------------------------
+// Parity of the two pipelines
+// ---------------------------------------------------------------------------
+
+/// Plain blocks on several pages look the same in both pipelines. The second
+/// document proves that a difference on a later page would be noticed, which
+/// `AreaTree::diff` does not do (finding stream-v04).
+#[test]
+fn both_pipelines_paint_plain_blocks_alike() {
+    let flow = r##"<fo:block font-size="10pt" background-color="#ffcc00">First block</fo:block>
+        <fo:block font-size="14pt" space-before="20pt" text-align="center">Second block</fo:block>
+        <fo:block font-size="10pt" break-before="page">Third block</fo:block>"##;
+    let probe = |pdf: Vec<u8>| Probe::load(&pdf).expect("test: readable PDF");
+    let standard = probe(standard_pdf(&document(flow)));
+    assert_eq!(standard.pages.len(), 2);
+    let streaming = probe(streaming_pdf(&document(flow)));
+    assert_eq!(differences(&standard, &streaming, 0.05), [""; 0]);
+
+    let moved = flow.replace("\"10pt\" break-before", "\"11pt\" break-before");
+    let found = differences(&standard, &probe(streaming_pdf(&document(&moved))), 0.05);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].starts_with("page 2, word 1"), "{found:?}");
 }

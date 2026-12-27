@@ -115,11 +115,14 @@ fn probe_page(
         rules: Vec::new(),
         images: Vec::new(),
     };
-    let mut runs = Vec::new();
+    let mut runs: Vec<TextRun> = Vec::new();
     for item in interpret_page(document, index, page)? {
         match item {
             Painted::Text(run) => runs.push(run),
-            Painted::Rect { fill, rect } => {
+            Painted::Rect { fill, rect, opaque } => {
+                if opaque {
+                    cover(&mut runs, rect);
+                }
                 let area = area(rect);
                 result.fills.push((fill, area));
                 result.rules.extend(thin_rule(fill, area));
@@ -141,6 +144,27 @@ fn probe_page(
     }
     result.words = words(&runs, left, top);
     Ok(result)
+}
+
+/// Text below a later opaque rectangle cannot be seen, for example when a
+/// background is painted after the text it belongs to.
+fn cover(runs: &mut [TextRun], [x, y, w, h]: [f64; 4]) {
+    for run in runs {
+        let (dx, dy) = run.direction;
+        for glyph in &mut run.glyphs {
+            let middle = (
+                (glyph.start.0 + glyph.end.0) / 2.0,
+                (glyph.start.1 + glyph.end.1) / 2.0,
+            );
+            // Both the foot and the middle of the letter, so that an underline
+            // or a line through the text does not count.
+            glyph.hidden |= [0.05, 0.5].iter().all(|rise| {
+                let rise = rise * run.size;
+                (x..=x + w).contains(&(middle.0 - dy * rise))
+                    && (y..=y + h).contains(&(middle.1 + dx * rise))
+            });
+        }
+    }
 }
 
 /// A filled rectangle no thicker than 6pt can be a border or a leader rule.
@@ -282,8 +306,108 @@ fn build_word(glyphs: &[(&TextRun, &Glyph)], left: f64, top: f64) -> Word {
         size: first_run.size,
         font: first_run.font.clone(),
         fill: first_run.fill,
-        visible: glyphs.iter().all(|(run, _)| run.visible),
+        visible: glyphs
+            .iter()
+            .all(|(run, glyph)| run.visible && !glyph.hidden),
         ink: ink.unwrap_or_default(),
+    }
+}
+
+/// Differences between two PDF files as a reader sees them, empty if there are
+/// none. This is the oracle for comparing two pipelines: it covers every page,
+/// every position and every style, unlike `AreaTree::diff` (finding stream-v04).
+pub fn differences(a: &Probe, b: &Probe, tolerance: f64) -> Vec<String> {
+    let mut found = Vec::new();
+    if a.pages.len() != b.pages.len() {
+        found.push(format!("{} pages, {} pages", a.pages.len(), b.pages.len()));
+    }
+    let near = |p: f64, q: f64| (p - q).abs() <= tolerance;
+    let near_area = |p: &Area, q: &Area| p.iter().zip(q).all(|(p, q)| near(*p, *q));
+    let near_colour =
+        |p: &[f64; 3], q: &[f64; 3]| p.iter().zip(q).all(|(p, q)| (p - q).abs() < 0.003);
+    for (index, (p, q)) in a.pages.iter().zip(&b.pages).enumerate() {
+        let page = index + 1;
+        if !near(p.width, q.width) || !near(p.height, q.height) {
+            found.push(format!(
+                "page {page}: {}x{}, {}x{}",
+                p.width, p.height, q.width, q.height
+            ));
+        }
+        compare_lists(
+            &mut found,
+            &format!("page {page}, word"),
+            &reading_order(&p.words),
+            &reading_order(&q.words),
+            |v, w| {
+                v.text == w.text
+                    && near(v.x0, w.x0)
+                    && near(v.x1, w.x1)
+                    && near(v.baseline, w.baseline)
+                    && (v.size - w.size).abs() < 0.01
+                    && v.font == w.font
+                    && near_colour(&v.fill, &w.fill)
+                    && v.visible == w.visible
+            },
+        );
+        compare_lists(
+            &mut found,
+            &format!("page {page}, fill"),
+            &p.fills,
+            &q.fills,
+            |v, w| near_colour(&v.0, &w.0) && near_area(&v.1, &w.1),
+        );
+        compare_lists(
+            &mut found,
+            &format!("page {page}, rule"),
+            &p.rules,
+            &q.rules,
+            |v, w| {
+                v.horizontal == w.horizontal
+                    && near(v.at, w.at)
+                    && near(v.from, w.from)
+                    && near(v.to, w.to)
+                    && near(v.width, w.width)
+                    && near_colour(&v.colour, &w.colour)
+            },
+        );
+        compare_lists(
+            &mut found,
+            &format!("page {page}, image"),
+            &p.images,
+            &q.images,
+            near_area,
+        );
+        compare_lists(
+            &mut found,
+            &format!("page {page}, link"),
+            &p.links,
+            &q.links,
+            |v, w| near_area(&v.area, &w.area) && v.target == w.target,
+        );
+    }
+    compare_lists(
+        &mut found,
+        "bookmark",
+        &a.outline,
+        &b.outline,
+        PartialEq::eq,
+    );
+    found
+}
+
+/// Report a different length and the first pair that differs.
+fn compare_lists<T: std::fmt::Debug>(
+    found: &mut Vec<String>,
+    what: &str,
+    a: &[T],
+    b: &[T],
+    same: impl Fn(&T, &T) -> bool,
+) {
+    if a.len() != b.len() {
+        found.push(format!("{what}: {} and {} of them", a.len(), b.len()));
+    }
+    if let Some(at) = a.iter().zip(b).position(|(v, w)| !same(v, w)) {
+        found.push(format!("{what} {}: {:?} and {:?}", at + 1, a[at], b[at]));
     }
 }
 

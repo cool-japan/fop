@@ -73,6 +73,8 @@ pub struct Glyph {
     pub end: (f64, f64),
     /// Extra advance added after the glyph by `Tc` and `Tw`.
     pub spacing: f64,
+    /// The middle of the glyph lies outside the clip or below a later fill.
+    pub hidden: bool,
 }
 
 /// The text painted by one string operand.
@@ -92,23 +94,27 @@ pub struct TextRun {
     /// Unit vector of the writing direction.
     pub direction: (f64, f64),
     pub fill: [f64; 3],
-    /// False for text render mode 3 and for text starting outside the clip.
+    /// False for text render modes 3 and 7 and for text starting outside the clip.
     pub visible: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Painted {
-    /// A filled axis-aligned rectangle: fill colour and `[x, y, width, height]`.
+    /// A filled axis-aligned rectangle: fill colour and `[x, y, width, height]`,
+    /// reduced to the part inside the clip.
     Rect {
         fill: [f64; 3],
         rect: [f64; 4],
+        /// Hides what was painted below it: the fill alpha is 1.
+        opaque: bool,
     },
     /// Any other filled path, with its bounding box `[x, y, width, height]`.
     Shape {
         fill: [f64; 3],
         rect: [f64; 4],
     },
-    /// One stroked straight segment.
+    /// One stroked straight segment, reduced to the part inside the clip if it
+    /// is horizontal or vertical.
     Line {
         stroke: [f64; 3],
         from: (f64, f64),
@@ -128,6 +134,7 @@ struct State {
     ctm: Matrix,
     fill: [f64; 3],
     stroke: [f64; 3],
+    fill_alpha: f64,
     line_width: f64,
     clip: Option<[f64; 4]>,
     font: Option<Rc<Font>>,
@@ -146,6 +153,7 @@ impl State {
             ctm: Matrix::IDENTITY,
             fill: [0.0; 3],
             stroke: [0.0; 3],
+            fill_alpha: 1.0,
             line_width: 1.0,
             clip: None,
             font: None,
@@ -161,6 +169,24 @@ impl State {
 }
 
 type Point = (f64, f64);
+
+/// The part of `[x0, y0, x1, y1]` inside the clip, `None` if there is none.
+fn clipped(clip: Option<[f64; 4]>, [x0, y0, x1, y1]: [f64; 4]) -> Option<[f64; 4]> {
+    let [a, b, c, d] = clip.unwrap_or([
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+        f64::INFINITY,
+        f64::INFINITY,
+    ]);
+    let part = [x0.max(a), y0.max(b), x1.min(c), y1.min(d)];
+    (part[0] <= part[2] && part[1] <= part[3]).then_some(part)
+}
+
+fn is_inside(clip: Option<[f64; 4]>, (x, y): Point) -> bool {
+    clip.is_none_or(|[x0, y0, x1, y1]| {
+        x >= x0 - 0.01 && x <= x1 + 0.01 && y >= y0 - 0.01 && y <= y1 + 0.01
+    })
+}
 
 struct Interpreter<'a> {
     document: &'a Document,
@@ -408,9 +434,15 @@ impl Interpreter<'_> {
                 };
                 self.x_object(name, resources, depth)?;
             }
+            "gs" => {
+                let [Object::Name(name)] = operands else {
+                    return Err(format!("malformed gs operands {operands:?}"));
+                };
+                self.graphics_state(name, resources)?;
+            }
             // State and structure without influence on what the harness reports.
-            "gs" | "d" | "i" | "j" | "J" | "M" | "ri" | "sh" | "BDC" | "BMC" | "EMC" | "MP"
-            | "DP" | "BX" | "EX" => {}
+            "d" | "i" | "j" | "J" | "M" | "ri" | "sh" | "BDC" | "BMC" | "EMC" | "MP" | "DP"
+            | "BX" | "EX" => {}
             _ => return Err(format!("unknown operator {operator:?}")),
         }
         Ok(())
@@ -440,11 +472,14 @@ impl Interpreter<'_> {
         let curved = std::mem::take(&mut self.curved);
         if fill {
             for subpath in path.iter().filter(|p| p.len() > 1) {
-                let [x0, y0, x1, y1] = bounding_box(subpath);
+                let Some([x0, y0, x1, y1]) = clipped(self.state.clip, bounding_box(subpath)) else {
+                    continue;
+                };
                 let rect = [x0, y0, x1 - x0, y1 - y0];
                 let fill = self.state.fill;
                 self.painted.push(if !curved && is_rectangle(subpath) {
-                    Painted::Rect { fill, rect }
+                    let opaque = self.state.fill_alpha >= 1.0;
+                    Painted::Rect { fill, rect, opaque }
                 } else {
                     Painted::Shape { fill, rect }
                 });
@@ -454,10 +489,18 @@ impl Interpreter<'_> {
             let [a, b, c, d, ..] = self.state.ctm.0;
             let width = self.state.line_width * (a * d - b * c).abs().sqrt();
             for segment in path.iter().flat_map(|p| p.windows(2)) {
+                let (mut from, mut to) = (segment[0], segment[1]);
+                let Some([x0, y0, x1, y1]) = clipped(self.state.clip, bounding_box(segment)) else {
+                    continue;
+                };
+                if from.0 == to.0 || from.1 == to.1 {
+                    let limit = |(x, y): Point| (x.clamp(x0, x1), y.clamp(y0, y1));
+                    (from, to) = (limit(from), limit(to));
+                }
                 self.painted.push(Painted::Line {
                     stroke: self.state.stroke,
-                    from: segment[0],
-                    to: segment[1],
+                    from,
+                    to,
                     width,
                 });
             }
@@ -469,16 +512,34 @@ impl Interpreter<'_> {
             } else {
                 bounding_box(&points)
             };
-            self.state.clip = Some(match self.state.clip {
-                None => new,
-                Some(old) => [
-                    old[0].max(new[0]),
-                    old[1].max(new[1]),
-                    old[2].min(new[2]),
-                    old[3].min(new[3]),
-                ],
-            });
+            self.restrict_clip(new);
         }
+    }
+
+    fn restrict_clip(&mut self, new: [f64; 4]) {
+        self.state.clip = Some(match self.state.clip {
+            None => new,
+            Some(old) => [
+                old[0].max(new[0]),
+                old[1].max(new[1]),
+                old[2].min(new[2]),
+                old[3].min(new[3]),
+            ],
+        });
+    }
+
+    /// The only entry of a graphics state dictionary that matters here is the
+    /// fill alpha.
+    fn graphics_state(&mut self, name: &str, resources: &Dict) -> Result<()> {
+        let dict = self
+            .document
+            .get_dict(resources, "ExtGState")
+            .and_then(|states| self.document.get_dict(states, name))
+            .ok_or_else(|| format!("graphics state /{name} is not in the resources"))?;
+        if let Some(alpha) = self.document.get(dict, "ca") {
+            self.state.fill_alpha = alpha.as_number().ok_or("/ca is not a number")?;
+        }
+        Ok(())
     }
 
     fn font(&mut self, name: &str, resources: &Dict) -> Result<Rc<Font>> {
@@ -521,8 +582,10 @@ impl Interpreter<'_> {
                 spacing += state.word_spacing;
             }
             let spacing = spacing * state.scale;
+            let middle = trm.apply(advance / 2.0, state.rise + 0.3 * state.size);
             glyphs.push(Glyph {
                 text: code.text,
+                hidden: !is_inside(state.clip, middle),
                 start: trm.apply(0.0, state.rise),
                 end: trm.apply(advance, state.rise),
                 spacing: spacing * a.hypot(b),
@@ -531,9 +594,6 @@ impl Interpreter<'_> {
         }
         let (x, y) = start.apply(0.0, state.rise);
         let length = a.hypot(b).max(f64::MIN_POSITIVE);
-        let inside = state.clip.is_none_or(|[x0, y0, x1, y1]| {
-            x >= x0 - 0.01 && x <= x1 + 0.01 && y >= y0 - 0.01 && y <= y1 + 0.01
-        });
         self.painted.push(Painted::Text(TextRun {
             page: self.page,
             x,
@@ -545,7 +605,7 @@ impl Interpreter<'_> {
             size: state.size * c.hypot(d),
             direction: (a / length, b / length),
             fill: state.fill,
-            visible: state.render_mode != 3 && inside,
+            visible: !matches!(state.render_mode, 3 | 7) && is_inside(state.clip, (x, y)),
         }));
         Ok(())
     }
@@ -577,6 +637,12 @@ impl Interpreter<'_> {
                         .map_err(|m| format!("malformed form /Matrix {m:?}"))?;
                     self.state.ctm = Matrix(matrix).then(self.state.ctm);
                 }
+                let [x0, y0, x1, y1] = dict
+                    .get("BBox")
+                    .and_then(|b| self.document.numbers(b))
+                    .and_then(|b| <[f64; 4]>::try_from(b).ok())
+                    .ok_or_else(|| format!("form /{name} without a valid /BBox"))?;
+                self.restrict_clip(bounds(self.state.ctm, [x0, y0, x1 - x0, y1 - y0]));
                 let own = self.document.get_dict(dict, "Resources").cloned();
                 self.run(&content, own.as_ref().unwrap_or(resources), depth + 1)?;
                 self.state = saved;

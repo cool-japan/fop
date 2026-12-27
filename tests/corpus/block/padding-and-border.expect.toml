@@ -34,8 +34,9 @@ at = 21
 from = 10
 to = 290
 colour = "#cc0000"
-tolerance = 1.1
-derivation = "border-before: centre line of the 2pt border around the padding rectangle."
+width = 2
+ends_tolerance = 2
+derivation = "border-before: centre line of the 2pt border around the padding rectangle. A corner may belong to either side."
 known_failure = ["block-06", "pdf-22"]
 
 [[check]]
@@ -45,8 +46,9 @@ at = 51
 from = 10
 to = 290
 colour = "#cc0000"
-tolerance = 1.1
-derivation = "border-after: centre line of the 2pt border around the padding rectangle."
+width = 2
+ends_tolerance = 2
+derivation = "border-after: centre line of the 2pt border around the padding rectangle. A corner may belong to either side."
 known_failure = ["block-06", "pdf-22"]
 
 [[check]]
@@ -56,8 +58,9 @@ at = 11
 from = 20
 to = 52
 colour = "#cc0000"
-tolerance = 1.1
-derivation = "border-start: centre line of the 2pt border around the padding rectangle."
+width = 2
+ends_tolerance = 2
+derivation = "border-start: centre line of the 2pt border around the padding rectangle. A corner may belong to either side."
 known_failure = ["block-06", "pdf-22"]
 
 [[check]]
@@ -67,6 +70,7 @@ at = 289
 from = 20
 to = 52
 colour = "#cc0000"
-tolerance = 1.1
-derivation = "border-end: centre line of the 2pt border around the padding rectangle."
+width = 2
+ends_tolerance = 2
+derivation = "border-end: centre line of the 2pt border around the padding rectangle. A corner may belong to either side."
 known_failure = ["block-06", "pdf-22"]

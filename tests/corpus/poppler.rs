@@ -83,16 +83,17 @@ fn parse_word(line: &str) -> Seen {
     }
 }
 
-/// Words of `page` that poppler does not report at the same place. Poppler
-/// drops overprinted duplicates and joins or splits words at overlaps, so only
-/// words that share no area with another one are compared.
-fn disagreements(page: &Page, seen: &[Seen]) -> Vec<String> {
+/// How many words were compared, and those that poppler does not report at the
+/// same place. Poppler drops overprinted duplicates and joins or splits words
+/// at overlaps, so only words that share no area with another one are compared.
+fn disagreements(page: &Page, seen: &[Seen]) -> (usize, Vec<String>) {
     let touches = |a: &Word, b: &Word| {
         a.x0 < b.x1 + 0.2 * a.size
             && b.x0 < a.x1 + 0.2 * a.size
             && (a.baseline - b.baseline).abs() < 0.8 * a.size.max(b.size)
     };
-    page.words
+    let comparable: Vec<&Word> = page
+        .words
         .iter()
         .enumerate()
         .filter(|(i, w)| {
@@ -107,7 +108,11 @@ fn disagreements(page: &Page, seen: &[Seen]) -> Vec<String> {
                 && w.ink[3] <= page.height;
             w.visible && isolated && on_page
         })
-        .filter(|(_, w)| {
+        .map(|(_, w)| w)
+        .collect();
+    let wrong = comparable
+        .iter()
+        .filter(|w| {
             !seen.iter().any(|s| {
                 s.text == w.text
                     && (s.x0 - w.x0).abs() < 0.5
@@ -116,32 +121,33 @@ fn disagreements(page: &Page, seen: &[Seen]) -> Vec<String> {
                     && w.baseline <= s.y1
             })
         })
-        .map(|(_, w)| {
+        .map(|w| {
             let same: Vec<&Seen> = seen.iter().filter(|s| s.text == w.text).collect();
             format!(
                 "{:?} at {:.2}..{:.2}, baseline {:.2}; poppler: {same:.2?}",
                 w.text, w.x0, w.x1, w.baseline
             )
         })
-        .collect()
+        .collect();
+    (comparable.len(), wrong)
 }
 
 fn assert_agreement(name: &str, pdf: &[u8]) -> usize {
     let probe = Probe::load(pdf).unwrap_or_else(|e| panic!("{name}: {e}"));
     let seen = read_with_poppler(pdf);
     assert_eq!(probe.pages.len(), seen.len(), "{name}: page count");
-    let mut words = 0;
+    let mut compared = 0;
     for (index, (page, seen)) in probe.pages.iter().zip(&seen).enumerate() {
-        let wrong = disagreements(page, seen);
+        let (count, wrong) = disagreements(page, seen);
         assert!(
             wrong.is_empty(),
             "{name}, page {}: the harness and poppler disagree:\n{}",
             index + 1,
             wrong.join("\n")
         );
-        words += page.words.len();
+        compared += count;
     }
-    words
+    compared
 }
 
 #[test]
@@ -150,7 +156,10 @@ fn harness_agrees_with_poppler_on_hand_written_files() {
         return;
     }
     let words = assert_agreement("operators", &fixtures::text_operators());
+    // Every word is compared, and poppler sees no others.
     assert_eq!(words, fixtures::TEXT_OPERATOR_WORDS.len());
+    let seen = read_with_poppler(&fixtures::text_operators());
+    assert_eq!(seen[0].len(), fixtures::TEXT_OPERATOR_WORDS.len());
 }
 
 #[test]

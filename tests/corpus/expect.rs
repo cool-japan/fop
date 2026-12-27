@@ -10,6 +10,9 @@ use std::collections::BTreeMap;
 /// Tolerance in points for positions computed by hand.
 const TOLERANCE: f64 = 0.5;
 
+/// Borders are thin, so their width is compared more strictly.
+const RULE_WIDTH_TOLERANCE: f64 = 0.05;
+
 /// Outcome of one check before known failures are considered.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Outcome {
@@ -64,10 +67,12 @@ pub enum Kind {
         words: Vec<String>,
         within: Option<Area>,
     },
-    /// These words follow each other on one baseline.
+    /// The line holding the first word consists of these words, or begins
+    /// with them.
     SameLine {
         page: usize,
         words: Vec<String>,
+        begins: bool,
     },
     Anchor {
         at: WordRef,
@@ -107,8 +112,11 @@ pub enum Kind {
         at: f64,
         from: f64,
         to: f64,
+        width: Option<f64>,
         colour: Option<[f64; 3]>,
         tolerance: f64,
+        /// For `from` and `to`, where corners may be joined in several ways.
+        ends_tolerance: f64,
     },
     Image {
         page: usize,
@@ -158,6 +166,14 @@ impl Fields {
             None => Ok(None),
             Some(n) if n >= 0.0 && n.fract() == 0.0 => Ok(Some(n as usize)),
             Some(n) => Err(format!("{key} must be a whole number, not {n}")),
+        }
+    }
+
+    fn flag(&mut self, key: &str) -> Result<bool, String> {
+        match self.values.remove(key) {
+            None => Ok(false),
+            Some(Value::Bool(b)) => Ok(b),
+            Some(other) => Err(format!("{key} must be true or false, not {other:?}")),
         }
     }
 
@@ -327,11 +343,7 @@ fn parse_implicit(name: &str, section: Option<Section>) -> Result<Check, String>
     }
     let kind = match name {
         "output" => Kind::Output {
-            or_error: match fields.values.remove("or_error") {
-                None => false,
-                Some(Value::Bool(b)) => b,
-                Some(other) => return Err(wrap(format!("or_error is not a boolean: {other:?}"))),
-            },
+            or_error: fields.flag("or_error").map_err(wrap)?,
         },
         "recall" => Kind::Recall {
             minimum: fields.number("minimum").map_err(wrap)?.unwrap_or(0.999),
@@ -380,6 +392,7 @@ fn parse_check(section: Section) -> Result<(String, Kind, Vec<String>), String> 
         "same-line" => Kind::SameLine {
             page: on_page,
             words: split_words(&need(f.text("expect")?, "expect")?),
+            begins: f.flag("begins")?,
         },
         "anchor" => {
             let kind = Kind::Anchor {
@@ -460,19 +473,24 @@ fn parse_check(section: Section) -> Result<(String, Kind, Vec<String>), String> 
             area: need(f.area("area")?, "area")?,
             tolerance: f.tolerance()?,
         },
-        "rule" => Kind::Rule {
-            page: on_page,
-            horizontal: match need(f.text("orientation")?, "orientation")?.as_str() {
-                "horizontal" => true,
-                "vertical" => false,
-                other => return Err(format!("unknown orientation {other:?}")),
-            },
-            at: need(f.number("at")?, "at")?,
-            from: need(f.number("from")?, "from")?,
-            to: need(f.number("to")?, "to")?,
-            colour: f.colour()?,
-            tolerance: f.tolerance()?,
-        },
+        "rule" => {
+            let tolerance = f.tolerance()?;
+            Kind::Rule {
+                page: on_page,
+                horizontal: match need(f.text("orientation")?, "orientation")?.as_str() {
+                    "horizontal" => true,
+                    "vertical" => false,
+                    other => return Err(format!("unknown orientation {other:?}")),
+                },
+                at: need(f.number("at")?, "at")?,
+                from: need(f.number("from")?, "from")?,
+                to: need(f.number("to")?, "to")?,
+                width: f.number("width")?,
+                colour: f.colour()?,
+                tolerance,
+                ends_tolerance: f.number("ends_tolerance")?.unwrap_or(tolerance),
+            }
+        }
         "image" => Kind::Image {
             page: on_page,
             area: need(f.area("area")?, "area")?,
@@ -731,7 +749,11 @@ fn check(kind: &Kind, fo: &str, probe: &Probe) -> Result<(), String> {
             }
             compare_words(words, &actual)
         }
-        Kind::SameLine { page: index, words } => {
+        Kind::SameLine {
+            page: index,
+            words,
+            begins,
+        } => {
             let actual = visible_words(page(probe, *index)?);
             let first = words.first().ok_or("no words given")?;
             let mut nearest = format!("{first:?} is not painted");
@@ -739,12 +761,11 @@ fn check(kind: &Kind, fo: &str, probe: &Probe) -> Result<(), String> {
                 let line: Vec<&Word> = actual
                     .iter()
                     .copied()
-                    .filter(|w| {
-                        (w.baseline - start.baseline).abs() <= TOLERANCE && w.x0 >= start.x0
-                    })
+                    .filter(|w| (w.baseline - start.baseline).abs() <= TOLERANCE)
                     .collect();
                 let found: Vec<&str> = line.iter().map(|w| w.text.as_str()).collect();
-                if found.len() >= words.len() && found.iter().zip(words).all(|(a, b)| a == b) {
+                let complete = found.len() == words.len() || (*begins && found.len() > words.len());
+                if complete && found.iter().zip(words).all(|(a, b)| a == b) {
                     return Ok(());
                 }
                 nearest = format!("the line reads {:?}", found.join(" "));
@@ -856,16 +877,19 @@ fn check(kind: &Kind, fo: &str, probe: &Probe) -> Result<(), String> {
             at,
             from,
             to,
+            width,
             colour,
             tolerance,
+            ends_tolerance,
         } => {
             let page = page(probe, *index)?;
-            let near = |a: f64, b: f64| (a - b).abs() <= *tolerance;
+            let near = |a: f64, b: f64, tolerance: f64| (a - b).abs() <= tolerance;
             let found = page.rules.iter().any(|r| {
                 r.horizontal == *horizontal
-                    && near(r.at, *at)
-                    && near(r.from, *from)
-                    && near(r.to, *to)
+                    && near(r.at, *at, *tolerance)
+                    && near(r.from, *from, *ends_tolerance)
+                    && near(r.to, *to, *ends_tolerance)
+                    && width.is_none_or(|w| near(r.width, w, RULE_WIDTH_TOLERANCE))
                     && colour.is_none_or(|c| same_colour(c, r.colour))
             });
             if found {

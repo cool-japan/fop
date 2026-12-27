@@ -33,7 +33,8 @@ kind = "same-line"
 expect = "The program fop formats objects; see Tips."
 derivation = """
 The sentence fits: inline elements do not break it. The footnote mark follows the full
-stop on a raised baseline."""
+stop on a raised baseline; line-height-shift-adjustment (7.16.5) keeps it from enlarging
+the line."""
 known_failure = ["inline-01"]
 
 [[check]]

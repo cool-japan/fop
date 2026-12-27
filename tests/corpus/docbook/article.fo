@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- A one-page article with the idioms of the DocBook XSL stylesheets. -->
 <fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format" font-family="serif,Symbol,ZapfDingbats" font-size="10pt"
-    line-height="14pt" font-selection-strategy="character-by-character" language="en">
+    line-height="14pt" font-selection-strategy="character-by-character" line-height-shift-adjustment="disregard-shifts" language="en">
   <fo:layout-master-set>
     <fo:simple-page-master master-name="body" page-width="400pt" page-height="500pt"
         margin-top="20pt" margin-bottom="20pt" margin-left="50pt" margin-right="50pt">

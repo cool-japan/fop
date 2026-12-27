@@ -1,5 +1,5 @@
 summary = """
-White space at inline boundaries (XSL-FO 1.1, 7.17.3: only space around line ends is
+White space at inline boundaries (XSL-FO 1.1, 7.16.8: only space around line ends is
 removed)."""
 
 [recall]

@@ -40,7 +40,8 @@ or an endless loop fails that document only. A check has one of these results:
 
 - passed
 - failed
-- known failure: failed, and marked so
+- known failure: failed, and marked so; a PDF file that cannot be read is never
+  excused by a mark
 - unexpected pass: passed although marked; fails the run
 - blocked: FOP produced no readable PDF file, so the check could not be judged
 
@@ -77,21 +78,23 @@ known_failure = ["block-09"]
 | `page-count` | `expect` | the number of pages is right |
 | `page-size` | `width`, `height`, `page` | the page, or every page, has this size |
 | `words` | `expect`, `within` | the page, or the area of it, holds exactly these words in reading order |
-| `same-line` | `expect` | the line that starts with the first word reads like this |
+| `same-line` | `expect`, `begins` | a line consists of exactly these words; with `begins = true` more may follow |
 | `anchor` | `word`, `nth`, and `left`, `right`, `centre` or `baseline` | the word is there |
 | `offset` | `from`, `from_nth`, `to`, `to_nth`, `to_page`, and `dx` or `dy` | the distance between the left ends and the baselines of two words is right |
-| `style` | `word`, `nth`, and `font`, `size` or `colour` | the word is painted so |
+| `style` | `word`, `nth`, and `font`, `size` or `colour` | the first letter of the word is painted so |
 | `link` | `word`, `nth`, and `uri` or `to_page` | the word lies in a link that leads there |
 | `bookmarks` | `expect` | the outline is this list of `"level title @page"` |
 | `fill` | `colour`, `area` | the fills of this colour cover exactly this area, in one piece or several |
-| `rule` | `orientation`, `at`, `from`, `to`, `colour` | there is a line with its centre at `at` |
+| `rule` | `orientation`, `at`, `from`, `to`, `width`, `ends_tolerance`, `colour` | there is a line with its centre at `at` |
 | `image` | `area` | an image covers this area |
 | `absent` | `word` | the word is nowhere in the document |
 | `inside` | `left`, `right` | no word reaches beyond these edges |
 
 `page` is 1 unless given. A word that is painted several times on the page
 needs `nth`, counted from 1. Areas are `[left, top, right, bottom]`. Positions
-take a `tolerance` in points. Leader dots do not count as words.
+take a `tolerance` in points. Leader dots do not count as words. Words that are
+clipped away, painted invisibly or hidden below a later opaque fill count as not
+painted.
 
 ## Working out positions
 
@@ -111,6 +114,11 @@ with the ascender and the depth of the descender from the AFM files:
 | Helvetica | 0.718 | 0.207 | 0.511 |
 | Times | 0.683 | 0.217 | 0.466 |
 | Courier | 0.629 | 0.157 | 0.472 |
+
+Bold and slanted faces differ by less than 0.01 em. In a line that also holds an
+image or larger type, `line-stacking-strategy` is `max-height` (7.16.6): the line
+is the rectangle around its content, plus the half-leading of the block on both
+sides (4.5).
 
 Set `line-height` in every document: the value of `normal` is up to the
 formatter. The harness has its own table of advance widths, taken from fonts

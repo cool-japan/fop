@@ -8,7 +8,7 @@ use crate::runner::judge;
 use crate::source::painted_words;
 use crate::support::content::{interpret_page, Painted};
 use crate::support::object::Document;
-use crate::support::probe::{overprinted, reading_order, Probe, Target, Word};
+use crate::support::probe::{differences, overprinted, reading_order, Probe, Target, Word};
 use crate::support::toml::{self, Value};
 
 pub mod fixtures {
@@ -269,7 +269,8 @@ fn rectangles_strokes_and_clips_are_recorded() {
         painted[0],
         Painted::Rect {
             fill: [0.0, 1.0, 0.0],
-            rect: [10.0, 20.0, 30.0, 40.0]
+            rect: [10.0, 20.0, 30.0, 40.0],
+            opaque: true,
         }
     );
     assert_eq!(
@@ -301,7 +302,7 @@ fn rectangles_strokes_and_clips_are_recorded() {
 #[test]
 fn form_and_image_objects_are_placed() {
     let form = fixtures::stream(
-        "/Type /XObject /Subtype /Form /BBox [0 0 9 9] /Matrix [1 0 0 1 100 0]",
+        "/Type /XObject /Subtype /Form /BBox [0 0 90 9] /Matrix [1 0 0 1 100 0]",
         "BT /F1 10 Tf 5 0 Td (Form) Tj ET",
     );
     let image = fixtures::stream("/Type /XObject /Subtype /Image /Width 1 /Height 1", "x");
@@ -399,23 +400,163 @@ fn damaged_files_are_errors_not_empty_pages() {
     assert!(unbalanced.contains("unbalanced q"), "{unbalanced}");
 }
 
-/// The zlib form, in hexadecimal, of `BT /F1 12 Tf 100 700 Td (Zip) Tj ET`.
+/// The zlib form, in hexadecimal, of `BT /F1 12 Tf 100 700 Td (Zip) Tj ET`,
+/// written by zlib itself and not by the crate that decodes it here.
 const COMPRESSED: &str =
     "78da730a51d0773354303452084953303430503007e29014058da8cc024d85902c05d710008ae50835>";
 
-#[test]
-fn compressed_content_is_never_skipped() {
+/// The object bodies of `page` with its content stream replaced.
+fn page_objects(stream: String) -> Vec<String> {
     let page = fixtures::page("PLACEHOLDER");
     let text = String::from_utf8(page).expect("test: ASCII fixture");
+    let mut objects: Vec<String> = text
+        .split(" 0 obj\n")
+        .skip(1)
+        .map(|part| part.split("\nendobj").next().unwrap_or_default().into())
+        .collect();
+    objects[3] = stream;
+    objects
+}
+
+fn page_with_stream(stream: String) -> Vec<u8> {
+    fixtures::file(&page_objects(stream))
+}
+
+#[test]
+fn compressed_content_is_read() {
     // The hex filter comes first, so the fixture stays ASCII.
-    let mut objects: Vec<String> = Vec::new();
-    for part in text.split(" 0 obj\n").skip(1) {
-        let body = part.split("\nendobj").next().unwrap_or_default();
-        objects.push(body.to_string());
+    let entries = "/Filter [/ASCIIHexDecode /FlateDecode]";
+    let pdf = page_with_stream(fixtures::stream(entries, COMPRESSED));
+    let word = probe(&pdf).pages.remove(0).words.remove(0);
+    // 700 from the bottom is above the top of the 500pt page. Z 611, i 222 and
+    // p 556 are 16.668 wide at 12pt.
+    assert_eq!((word.text.as_str(), word.size), ("Zip", 12.0));
+    assert!(
+        near(word.x0, 100.0) && near(word.x1, 116.668) && near(word.baseline, -200.0),
+        "{word:?}"
+    );
+}
+
+#[test]
+fn damaged_or_unsupported_compression_is_an_error() {
+    let error = |entries: &str, data: &str| {
+        Probe::load(&page_with_stream(fixtures::stream(entries, data)))
+            .expect_err("test: must be an error")
+    };
+    let filters = "/Filter [/ASCIIHexDecode /FlateDecode]";
+    // Cut short, and with one changed digit in the checksum.
+    let short = format!("{}>", &COMPRESSED[..40]);
+    assert!(error(filters, &short).contains("FlateDecode"));
+    let changed = COMPRESSED.replace("50835>", "50836>");
+    assert_ne!(changed, COMPRESSED);
+    assert!(error(filters, &changed).contains("FlateDecode"));
+    // The parameters of the second filter stand second in the array.
+    let predicted = format!("{filters} /DecodeParms [null << /Predictor 12 >>]");
+    assert!(error(&predicted, COMPRESSED).contains("predictors"));
+}
+
+#[test]
+fn hidden_text_counts_as_not_painted() {
+    let visible = |content: &str| -> Vec<bool> {
+        let words = words(content);
+        assert_eq!(texts(&words), ["Text"], "{content}");
+        words.iter().map(|w| w.visible).collect()
+    };
+    let text = "0 g BT /F1 10 Tf 50 400 Td (Text) Tj ET";
+    // A background painted before the text does not hide it, one after it does.
+    assert_eq!(visible(&format!("1 g 40 390 60 20 re f {text}")), [true]);
+    assert_eq!(visible(&format!("{text} 1 g 40 390 60 20 re f")), [false]);
+    // Hiding the last letter spoils the word: "Tex" is 16.67 wide.
+    assert_eq!(visible(&format!("{text} 1 g 67 390 20 20 re f")), [false]);
+    // Underline, line through and border do not hide anything.
+    let lines = "50 398 20 1 re f 50 402.6 20 0.8 re f 49 390 0.5 20 re f";
+    assert_eq!(visible(&format!("{text} {lines}")), [true]);
+    // The clip ends inside the word.
+    assert_eq!(visible(&format!("q 0 0 60 500 re W n {text} Q")), [false]);
+    assert_eq!(visible(&format!("q 0 0 80 500 re W n {text} Q")), [true]);
+}
+
+#[test]
+fn translucent_fills_do_not_hide_text() {
+    let content = "BT /F1 10 Tf 50 400 Td (Text) Tj ET /Half gs 40 390 60 20 re f";
+    let objects = page_objects(fixtures::stream("", content));
+    let undefined = Probe::load(&fixtures::file(&objects)).expect_err("test: no /Half");
+    assert!(undefined.contains("graphics state /Half"), "{undefined}");
+    for (alpha, visible) in [("0.5", true), ("1", false)] {
+        let mut objects = objects.clone();
+        objects[2] = objects[2].replace(
+            "/Resources <<",
+            &format!("/Resources << /ExtGState << /Half << /ca {alpha} >> >>"),
+        );
+        let page = probe(&fixtures::file(&objects)).pages.remove(0);
+        assert_eq!(page.words[0].visible, visible, "alpha {alpha}");
     }
-    objects[3] = fixtures::stream("/Filter [/ASCIIHexDecode /FlateDecode]", COMPRESSED);
-    let error = Probe::load(&fixtures::file(&objects)).expect_err("test: no inflater yet");
-    assert!(error.contains("FlateDecode"), "{error}");
+}
+
+#[test]
+fn fills_and_rules_end_at_the_clip() {
+    let content = "q 100 100 50 50 re W n 0 0 120 500 re f 0 0 10 10 re f \
+                   0 110 m 400 110 l S 0 10 m 400 10 l S Q";
+    let page = probe(&fixtures::page(content)).pages.remove(0);
+    let areas: Vec<_> = page.fills.iter().map(|(_, area)| *area).collect();
+    assert_eq!(areas, [[100.0, 350.0, 120.0, 400.0]]);
+    let rules: Vec<_> = page.rules.iter().map(|r| (r.at, r.from, r.to)).collect();
+    assert_eq!(rules, [(390.0, 100.0, 150.0)]);
+}
+
+#[test]
+fn a_font_without_an_encoding_uses_curly_quotes() {
+    let text = String::from_utf8(fixtures::page("BT /F1 10 Tf 10 400 Td (`a') Tj ET"))
+        .expect("test: ASCII fixture");
+    assert_eq!(texts(&probe(text.as_bytes()).pages[0].words), ["`a'"]);
+    // Same length, so that the offsets stay right.
+    let bare = text.replace("/Encoding /WinAnsiEncoding", "/Unknown  /WinAnsiEncoding");
+    assert_ne!(bare, text);
+    let page = probe(bare.as_bytes()).pages.remove(0);
+    assert_eq!(texts(&page.words), ["\u{2018}a\u{2019}"]);
+}
+
+/// `AreaTree::diff` looks at the first page only and ignores geometry and style
+/// (finding stream-v04); this comparison must not.
+#[test]
+fn differences_cover_every_page_position_and_style() {
+    let two_pages = |second: &str| {
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 100 100] \
+             /Resources << /Font << /F1 7 0 R /F2 8 0 R >> >> >>"
+                .to_string(),
+            "<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>".to_string(),
+            fixtures::stream("", "BT /F1 10 Tf 10 50 Td (one) Tj ET"),
+            fixtures::stream("", second),
+            fixtures::standard_font("Helvetica"),
+            fixtures::standard_font("Times-Bold"),
+        ];
+        probe(&fixtures::file(&objects))
+    };
+    let base = "1 0 0 rg 5 5 20 8 re f BT /F1 10 Tf 10 50 Td (two) Tj ET 10 40 m 60 40 l S";
+    let good = two_pages(base);
+    assert_eq!(differences(&good, &two_pages(base), 0.01), [""; 0]);
+    for (from, to, what) in [
+        ("10 50 Td", "11 50 Td", "page 2, word"),
+        ("10 50 Td", "10 49 Td", "page 2, word"),
+        ("(two)", "(too)", "page 2, word"),
+        ("/F1 10", "/F2 10", "page 2, word"),
+        ("BT", "0 g BT", "page 2, word"),
+        ("20 8 re", "20 9 re", "page 2, fill"),
+        ("60 40 l", "61 40 l", "page 2, rule"),
+        ("l S", "l n", "page 2, rule"),
+    ] {
+        let found = differences(&good, &two_pages(&base.replacen(from, to, 1)), 0.01);
+        assert!(
+            found.iter().any(|f| f.starts_with(what)),
+            "{from} -> {to}: {found:?}"
+        );
+    }
+    let one_page = probe(&fixtures::page("BT /F1 10 Tf 10 50 Td (one) Tj ET"));
+    let found = differences(&good, &one_page, 0.01);
+    assert!(found[0].starts_with("2 pages, 1 pages"), "{found:?}");
 }
 
 // ---------------------------------------------------------------------------
@@ -492,6 +633,7 @@ orientation = "horizontal"
 at = 300
 from = 50
 to = 350
+width = 1
 derivation = "x"
 [[check]]
 kind = "image"
@@ -572,6 +714,18 @@ fn every_mutation_is_detected_by_the_right_checks() {
             &["recall", "words", "same-line", "anchor", "offset"],
         ),
         (
+            "extra word at the end of a line",
+            "(First line)",
+            "(First line more)",
+            &["words", "same-line"],
+        ),
+        (
+            "text below a later background",
+            "50 300 100 20 re f",
+            "50 300 100 20 re f 1 g 45 395 60 15 re f",
+            &["recall", "words", "same-line", "anchor", "offset"],
+        ),
+        (
             "second word on its own line",
             "(First line) Tj",
             "(First) Tj 0 -10 Td (line) Tj",
@@ -628,6 +782,7 @@ fn every_mutation_is_detected_by_the_right_checks() {
         ),
         ("background colour", "0 0 1 rg", "0 0 0.9 rg", &["fill"]),
         ("lost rule", "350 200 l S", "350 200 l n", &["rule"]),
+        ("rule too thick", "50 200 m", "2 w 50 200 m", &["rule"]),
         ("lost image", "/Im0 Do", "", &["image"]),
         (
             "replacement character",
@@ -673,6 +828,37 @@ fn unreadable_output_blocks_every_other_check() {
         .text
         .contains("FAIL output: FOP returned an error: bad colour"));
     assert!(report.text.contains("17 blocked"), "{}", report.text);
+}
+
+#[test]
+fn a_mark_does_not_excuse_an_unreadable_file() {
+    let marked = EXPECTATIONS.replacen(
+        "[[check]]",
+        "[output]\nknown_failure = [\"table-01\"]\n[[check]]",
+        1,
+    );
+    let checks = expect::parse(&marked).expect("test: expectations");
+    let problems = |failure| judge("fixture", GOOD_FO, &checks, &Err(failure)).problems;
+    assert_eq!(problems(Failure::Rejected("e".into())), 0);
+    assert_eq!(problems(Failure::Unreadable("e".into())), 1);
+}
+
+#[test]
+fn a_line_may_be_checked_by_its_beginning_only_on_request() {
+    let line = |expect: &str, extra: &str| {
+        let text = format!(
+            "summary = \"s\"\n[[check]]\nkind = \"same-line\"\nexpect = \"{expect}\"\n{extra}\n\
+             derivation = \"x\"\n"
+        );
+        let checks = expect::parse(&text).expect("test: expectations");
+        let pdf = fixtures::page("BT /F1 10 Tf 10 400 Td (a b c) Tj ET");
+        evaluate(&checks[4].kind, "", &Ok(probe(&pdf))) == Outcome::Pass
+    };
+    assert!(line("a b c", ""));
+    assert!(!line("a b", ""));
+    assert!(line("a b", "begins = true"));
+    assert!(!line("b c", "begins = true"));
+    assert!(!line("a c", "begins = true"));
 }
 
 #[test]

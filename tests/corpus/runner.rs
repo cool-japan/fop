@@ -145,11 +145,17 @@ pub struct Report {
 pub fn judge(id: &str, fo: &str, checks: &[Check], converted: &Result<Probe, Failure>) -> Report {
     let mut report = Report::default();
     let mut lines = String::new();
-    let mut tally = [0usize; 4];
+    let mut tally = [0usize; 3];
     for check in checks {
         let outcome = evaluate(&check.kind, fo, converted);
         let ids = check.known_failure.join(", ");
-        let known = !check.known_failure.is_empty();
+        // A mark stands for a document FOP cannot convert, not for a file that
+        // the harness or any other reader rejects.
+        let unreadable = matches!(
+            (&check.kind, converted),
+            (Kind::Output { .. }, Err(Failure::Unreadable(_)))
+        );
+        let known = !check.known_failure.is_empty() && !unreadable;
         let line = match (outcome, known) {
             (Outcome::Pass, false) => {
                 tally[0] += 1;
@@ -177,7 +183,7 @@ pub fn judge(id: &str, fo: &str, checks: &[Check], converted: &Result<Probe, Fai
         };
         let _ = writeln!(lines, "  {line}");
     }
-    let [passed, known, blocked, _] = tally;
+    let [passed, known, blocked] = tally;
     let _ = write!(
         report.text,
         "{id}: {passed} passed, {known} known failures, {blocked} blocked, {} problems\n{lines}",

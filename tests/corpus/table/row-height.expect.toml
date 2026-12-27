@@ -42,7 +42,8 @@ known_failure = ["table-02"]
 [[check]]
 kind = "same-line"
 expect = "R1 B1"
-derivation = "Cells of a row start at the same height."
+derivation = "Cells of a row start at the same height; the later blocks of a cell follow below."
+known_failure = ["table-02"]
 
 [[check]]
 kind = "anchor"

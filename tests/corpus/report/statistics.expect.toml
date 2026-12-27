@@ -37,8 +37,10 @@ kind = "anchor"
 page = 2
 word = "left1"
 left = 20
-baseline = 132.56
-derivation = "First column, below the title (24) and the figure (50)."
+baseline = 132.84
+derivation = """
+First column, below the title (24) and the line of the figure (50.28): 50 + 74.28 +
+8.555."""
 known_failure = ["graphics-02", "page-09", "block-09"]
 
 [[check]]
@@ -46,7 +48,7 @@ kind = "anchor"
 page = 2
 word = "right1"
 left = 210
-baseline = 132.56
+baseline = 132.84
 derivation = """
 The columns are (360 - 20) / 2 = 170 wide: 20 + 170 + 20. The column break returns to
 the top of the columns."""
@@ -68,7 +70,8 @@ colour = "#3366cc"
 area = [150, 74, 250, 124]
 derivation = """
 The blue rectangle of the SVG image: 100pt wide, centred, directly below the title. The
-type of the line has no height, so the line is as high as the image."""
+1pt type of the line adds its descender (0.21) below the image and 0.04 of half-leading
+on both sides, so the line is 50.28 high."""
 known_failure = ["graphics-02"]
 
 [[check]]
@@ -94,7 +97,7 @@ at = 39.5
 from = 20
 to = 380
 colour = "#000000"
-tolerance = 0.6
+width = 1
 derivation = """
 The border below the header line. The region is 20 high and aligned after: the border
 takes 39..40."""

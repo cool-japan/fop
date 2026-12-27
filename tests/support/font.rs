@@ -263,9 +263,14 @@ fn simple_encoding(document: &Document, dict: &Dict) -> Result<Box<[char; 256]>>
         Some(Object::Dict(d)) => document.get(d, "BaseEncoding").and_then(Object::as_name),
         _ => None,
     };
+    let is_type1 = document.get(dict, "Subtype").and_then(Object::as_name) == Some("Type1");
     let mut table = Box::new([UNMAPPED; 256]);
     for (code, slot) in (0u8..=255).zip(table.iter_mut()) {
         *slot = match (code, base) {
+            // StandardEncoding, the default of a Type 1 font, differs from
+            // ASCII in the two quotes (ISO 32000-1, D.2).
+            (0x27, None) if is_type1 => '\u{2019}',
+            (0x60, None) if is_type1 => '\u{2018}',
             (0x20..=0x7E, _) => char::from(code),
             (0x80..=0x9F, Some("WinAnsiEncoding")) => WIN_ANSI_80_9F[usize::from(code - 0x80)],
             (0xA0..=0xFF, Some("WinAnsiEncoding")) => char::from(code),

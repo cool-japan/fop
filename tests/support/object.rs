@@ -434,12 +434,19 @@ impl Document {
             Some(Object::Array(filters)) => filters.iter().map(|f| self.resolve(f)).collect(),
             Some(filter) => vec![filter],
         };
+        // One dictionary for a single filter, or an array parallel to the filters.
+        let parameters: Vec<&Object> = match self.get(dict, "DecodeParms") {
+            None => Vec::new(),
+            Some(Object::Array(list)) => list.iter().map(|p| self.resolve(p)).collect(),
+            Some(single) => vec![single],
+        };
         let mut data = raw.clone();
-        for filter in filters {
+        for (index, filter) in filters.into_iter().enumerate() {
             data = match filter.as_name() {
                 Some("FlateDecode" | "Fl") => {
-                    let predicted = self
-                        .get_dict(dict, "DecodeParms")
+                    let predicted = parameters
+                        .get(index)
+                        .and_then(|p| p.as_dict())
                         .and_then(|p| self.get(p, "Predictor"))
                         .and_then(Object::as_number)
                         .is_some_and(|p| p > 1.0);

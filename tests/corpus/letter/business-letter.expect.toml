@@ -68,6 +68,7 @@ known_failure = ["inherit-02", "emp-basic-04"]
 [[check]]
 kind = "same-line"
 expect = "Dear Ms Doe, thank you for your letter"
+begins = true
 derivation = """
 A no-break space separates the words like a blank, but the line may not end there. The
 paragraph is 636pt long, so it needs two lines of 468."""
@@ -111,10 +112,11 @@ known_failure = ["inherit-02"]
 
 [[check]]
 kind = "image"
-area = [72, 36, 144, 72]
+area = [72, 39.05, 144, 75.05]
 derivation = """
-The logo is the tallest item of the first line, so its top is the top of the header:
-page margins 72 and 36, size 72 by 36."""
+line-stacking-strategy is max-height (7.16.6), so the line is the rectangle around the
+logo and the type with half-leading before and after it (4.5): (16 - 0.9 x 11) / 2 =
+3.05 below the top of the header at 36. Page margin 72, size 72 by 36."""
 known_failure = ["graphics-01"]
 
 [[check]]

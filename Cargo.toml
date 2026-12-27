@@ -52,6 +52,7 @@ fop-render = { workspace = true, features = ["raster"] }
 
 [dev-dependencies]
 criterion = { workspace = true }
+oxiarc-deflate = { workspace = true }
 png = { workspace = true }
 quick-xml = { workspace = true }
 tempfile = { workspace = true }
