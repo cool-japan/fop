@@ -3,14 +3,12 @@
 //! A file that claims a conformance it does not have is worse than none, so output in
 //! PDF/A mode fails with a list of everything that stands in the way.
 
-use std::collections::BTreeMap;
-
 use fop_types::{FopError, Result};
 
 use super::object::{encode_text_string, PdfValue};
-use super::serialize::{ascii_uri, embedded_font_name, font_dict, Prepared};
+use super::serialize::{ascii_uri, managed_font_name, Prepared};
 use super::types::{LinkDestination, PdfDocument, PdfOutlineItem};
-use crate::pdf::font::{generate_cidfont_dict, PdfFont};
+use crate::pdf::font::FontObjects;
 use crate::pdf::simple::BuiltinFont;
 
 /// Longest array (ISO 19005-1, 6.1.12, and PDF Reference 1.4, Appendix C)
@@ -72,18 +70,19 @@ fn obstacles(document: &PdfDocument, prepared: &Prepared) -> Vec<String> {
     for font in std::iter::once(&helvetica).chain(&document.standard_fonts) {
         let pages = used_on(font.resource_name());
         if !pages.is_empty() {
-            found.push(format!(
-                "{} is used on {} but not embedded; map its font family to a font file (6.3.4)",
-                font.base_font_name(),
-                list_pages(&pages)
-            ));
+            found.push(not_embedded(font.base_font_name(), &pages));
         }
     }
     for (index, font) in prepared.fonts.iter().enumerate() {
-        if !used_on(&embedded_font_name(index)).is_empty() {
-            for problem in font_problems(font) {
-                found.push(format!("font {}: {problem}", font.font_name));
-            }
+        let pages = used_on(&managed_font_name(index));
+        if pages.is_empty() {
+            continue;
+        }
+        if font.program().is_none() {
+            found.push(not_embedded(&font.base_font, &pages));
+        }
+        for problem in font_problems(font) {
+            found.push(format!("font {}: {problem}", font.base_font));
         }
     }
 
@@ -228,105 +227,76 @@ fn list_pages(pages: &[usize]) -> String {
     }
 }
 
+fn not_embedded(font: &str, pages: &[usize]) -> String {
+    format!(
+        "{font} is used on {} but not embedded; map its font family to a font file (6.3.4)",
+        list_pages(pages)
+    )
+}
+
 /// What is wrong with an embedded font that is used
-fn font_problems(font: &PdfFont) -> Vec<String> {
+fn font_problems(font: &FontObjects) -> Vec<String> {
+    let Some(program) = font.program() else {
+        return Vec::new();
+    };
     let mut problems = Vec::new();
-    if font.font_data.starts_with(b"OTTO") {
-        problems.push(
-            "its outlines are CFF, but the file is embedded as a TrueType font (6.3.2)".to_string(),
-        );
+    let entries = program.width_array();
+    let lists = entries
+        .iter()
+        .filter_map(PdfValue::as_array)
+        .map(<[_]>::len);
+    if lists.chain([entries.len()]).any(|len| len > MAX_ARRAY) {
+        problems.push(format!(
+            "an array of its widths has more than {MAX_ARRAY} elements (6.1.12)"
+        ));
     }
-    let Ok(face) = ttf_parser::Face::parse(&font.font_data, 0) else {
+    if program.is_cff {
+        // The widths in the outlines of a CID-keyed CFF font are not read here.
+        problems.push(
+            "it has CFF outlines, whose widths cannot be checked against /W; use a font with \
+             TrueType outlines (6.3.6)"
+                .to_string(),
+        );
+        return problems;
+    }
+    let Ok(face) = ttf_parser::Face::parse(&program.data, 0) else {
         problems.push("the embedded font file cannot be read (6.3.2)".to_string());
         return problems;
     };
-    let widths = match font_widths(font) {
-        Ok(widths) => widths,
-        Err(error) => {
-            problems.push(error.to_string());
-            return problems;
-        }
-    };
-    if widths.explicit.len() * 2 > MAX_ARRAY {
-        problems.push(format!(
-            "the array of its widths has more than {MAX_ARRAY} elements (6.1.12)"
-        ));
-    }
     // Widths of the dictionary and of the font file have to agree (6.3.6); widths in
-    // PDF are in thousandths of the font size.
-    let scale = 1000.0 / f64::from(font.units_per_em.max(1));
-    let mut wrong: Vec<char> = (font.char_to_orig_glyph.iter())
-        .filter(|(c, cid)| {
-            let glyph = font.char_to_glyph.get(c).copied().unwrap_or(0);
-            let advance = face.glyph_hor_advance(ttf_parser::GlyphId(glyph));
-            let width = widths.explicit.get(cid).copied().unwrap_or(widths.default);
-            advance.is_none_or(|a| (f64::from(a) * scale - width).abs() > 1.0)
-        })
-        .map(|(&c, _)| c)
-        .collect();
-    if !wrong.is_empty() {
-        wrong.sort_unstable();
+    // PDF are in thousandths of the font size. CIDs are glyph numbers.
+    let scale = 1000.0 / f64::from(face.units_per_em().max(1));
+    let is_wrong = |&&(cid, width): &&(u16, u16)| {
+        let advance = face.glyph_hor_advance(ttf_parser::GlyphId(cid));
+        advance.is_none_or(|a| (f64::from(a) * scale - f64::from(width)).abs() > 1.0)
+    };
+    let wrong = program.widths.iter().filter(is_wrong).count();
+    if wrong > 0 {
         problems.push(format!(
-            "/W does not give the widths of {} of its glyphs, the first for {:?} (6.3.6)",
-            wrong.len(),
-            wrong[0]
+            "/W does not give the widths of {wrong} of its glyphs (6.3.6)"
         ));
     }
     problems
 }
 
-struct Widths {
-    default: f64,
-    explicit: BTreeMap<u16, f64>,
-}
-
-/// Read `/DW` and `/W` of the dictionary that will be written (9.7.4.3)
-fn font_widths(font: &PdfFont) -> Result<Widths> {
-    let renamed = PdfFont {
-        font_name: "Font".to_string(),
-        ..font.clone()
+/// The `/CIDSet` stream of a subset: a bit for each CID that the embedded program has,
+/// from the high bit of the first byte on (ISO 19005-1, 6.3.5; ISO 32000-1, table 124).
+///
+/// CIDs are glyph numbers there, so it has all of them without gaps, with those of
+/// the components of composite glyphs. A complete font needs no such stream.
+pub(super) fn cid_set(font: &FontObjects) -> Option<Vec<u8>> {
+    let program = font.program().filter(|program| program.is_subset)?;
+    let count = if program.is_cff {
+        ttf_parser::cff::Table::parse(&program.data)?.number_of_glyphs()
+    } else {
+        ttf_parser::Face::parse(&program.data, 0)
+            .ok()?
+            .number_of_glyphs()
     };
-    let dict = font_dict(&generate_cidfont_dict(&renamed, 1, 1))?;
-    let default = dict.get("DW").and_then(PdfValue::as_number);
-    let mut explicit = BTreeMap::new();
-    let mut entries = dict
-        .get("W")
-        .and_then(PdfValue::as_array)
-        .unwrap_or_default();
-    let cid = |value: i64| u16::try_from(value).unwrap_or(u16::MAX);
-    loop {
-        entries = match entries {
-            [PdfValue::Integer(first), PdfValue::Array(widths), rest @ ..] => {
-                for (cid_value, width) in (*first..).zip(widths) {
-                    explicit.insert(cid(cid_value), width.as_number().unwrap_or(0.0));
-                }
-                rest
-            }
-            [PdfValue::Integer(first), PdfValue::Integer(last), width, rest @ ..] => {
-                for cid_value in *first..=(*last).min(i64::from(u16::MAX)) {
-                    explicit.insert(cid(cid_value), width.as_number().unwrap_or(0.0));
-                }
-                rest
-            }
-            _ => break,
-        };
+    let count = usize::from(count);
+    let mut bits = vec![0xFF; count / 8];
+    if count % 8 > 0 {
+        bits.push(!(0xFF >> (count % 8)));
     }
-    Ok(Widths {
-        default: default.unwrap_or(1000.0),
-        explicit,
-    })
-}
-
-/// The `/CIDSet` stream: a bit for each CID that the embedded subset has, from the high
-/// bit of the first byte on (ISO 19005-1, 6.3.5; ISO 32000-1, table 124)
-pub(super) fn cid_set(font: &PdfFont) -> Vec<u8> {
-    let cids = std::iter::once(0).chain(font.char_to_orig_glyph.values().copied());
-    let mut bits = Vec::new();
-    for cid in cids.map(usize::from) {
-        if bits.len() <= cid / 8 {
-            bits.resize(cid / 8 + 1, 0u8);
-        }
-        bits[cid / 8] |= 0x80 >> (cid % 8);
-    }
-    bits
+    Some(bits)
 }

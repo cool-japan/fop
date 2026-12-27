@@ -1,27 +1,518 @@
-//! Font metrics for text measurement
+//! The standard 14 PDF fonts: which one a text is set in, what it can show and
+//! how wide it is.
 //!
-//! Provides character width information for the 14 standard PDF fonts:
-//! - Helvetica family: Helvetica, Helvetica-Bold, Helvetica-Oblique, Helvetica-BoldOblique
-//! - Times family: Times-Roman, Times-Bold, Times-Italic, Times-BoldItalic
-//! - Courier family: Courier, Courier-Bold, Courier-Oblique, Courier-BoldOblique
-//! - Symbol (Greek letters and mathematical symbols)
-//! - ZapfDingbats (decorative characters and symbols)
+//! Layout and renderers must agree on the face, or lines run past the margin.
+//! Both therefore use [`StandardFont::resolve`] to select it from the font
+//! properties, and [`StandardFont::glyph`] to find out what is shown for a
+//! character and how far it advances. [`FontMetrics`] measures with the same
+//! function.
+//!
+//! The numbers come from Adobe's AFM files; see the head of `standard14.rs` for
+//! source and terms.
 
 use crate::Length;
 use std::collections::HashMap;
 use std::fmt;
+use std::sync::OnceLock;
 
-/// Font metrics for a single font
+mod standard14;
+
+/// One of the 14 fonts every PDF reader has to supply (ISO 32000-1, 9.6.2.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum StandardFont {
+    /// Helvetica
+    Helvetica,
+    /// Helvetica-Bold
+    HelveticaBold,
+    /// Helvetica-Oblique
+    HelveticaOblique,
+    /// Helvetica-BoldOblique
+    HelveticaBoldOblique,
+    /// Times-Roman
+    TimesRoman,
+    /// Times-Bold
+    TimesBold,
+    /// Times-Italic
+    TimesItalic,
+    /// Times-BoldItalic
+    TimesBoldItalic,
+    /// Courier
+    Courier,
+    /// Courier-Bold
+    CourierBold,
+    /// Courier-Oblique
+    CourierOblique,
+    /// Courier-BoldOblique
+    CourierBoldOblique,
+    /// Symbol
+    Symbol,
+    /// ZapfDingbats
+    ZapfDingbats,
+}
+
+/// What is painted for a character of a text in a standard font.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StandardGlyph {
+    /// The glyph `code` of `font`, which need not be the font of the text.
+    Painted {
+        /// The font that has the glyph
+        font: StandardFont,
+        /// The code in WinAnsiEncoding, or in the built-in encoding of a
+        /// symbolic font
+        code: u8,
+        /// Advance in thousandths of the font size
+        width: u16,
+    },
+    /// The character is invisible and takes no space.
+    Nothing,
+    /// None of the standard fonts has the character.
+    Missing {
+        /// Advance of the mark that stands in for it
+        width: u16,
+    },
+}
+
+impl StandardGlyph {
+    /// Advance in thousandths of the font size.
+    pub fn width(self) -> u16 {
+        match self {
+            Self::Painted { width, .. } | Self::Missing { width } => width,
+            Self::Nothing => 0,
+        }
+    }
+}
+
+/// Global metrics and glyphs of a font, in thousandths of the font size.
+struct Face {
+    name: &'static str,
+    ascender: i16,
+    descender: i16,
+    cap_height: u16,
+    x_height: u16,
+    bbox: [i16; 4],
+    italic_angle: f32,
+    stem_v: u16,
+    underline_position: i16,
+    underline_thickness: u16,
+    is_fixed_pitch: bool,
+    glyphs: Glyphs,
+}
+
+enum Glyphs {
+    /// Advance widths for the codes 32 to 255 of WinAnsiEncoding
+    WinAnsi(&'static [u16; 224]),
+    /// Character, code in the built-in encoding and advance width, by character
+    Symbolic(&'static [(char, u8, u16)]),
+}
+
+/// The individual families that a `font-family` value lists, without quotes.
+pub fn font_families(list: &str) -> impl Iterator<Item = &str> {
+    let mut rest = list;
+    std::iter::from_fn(move || {
+        while !rest.is_empty() {
+            let mut quote = None;
+            let end = rest
+                .char_indices()
+                .find(|&(_, c)| {
+                    match (quote, c) {
+                        (None, ',') => return true,
+                        (None, '"' | '\'') => quote = Some(c),
+                        (Some(open), _) if open == c => quote = None,
+                        _ => {}
+                    }
+                    false
+                })
+                .map_or(rest.len(), |(i, _)| i);
+            let family = rest[..end]
+                .trim()
+                .trim_matches(|c| c == '"' || c == '\'')
+                .trim();
+            rest = rest.get(end + 1..).unwrap_or("");
+            if !family.is_empty() {
+                return Some(family);
+            }
+        }
+        None
+    })
+}
+
+/// Whether text of this weight is set in the bold face of a standard font.
+pub fn is_bold(weight: u16) -> bool {
+    weight >= 600
+}
+
+/// The four faces of a text family, or a font without variants.
+#[derive(Clone, Copy)]
+enum Family {
+    Helvetica,
+    Times,
+    Courier,
+    Symbol,
+    ZapfDingbats,
+}
+
+impl Family {
+    /// The family that `name` stands for: its own name, that of the font it is
+    /// metrically compatible with, or a generic family (XSL-FO 1.1, 7.9.2).
+    fn from_name(name: &str) -> Option<Self> {
+        let key: String = name
+            .chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect();
+        Some(match key.as_str() {
+            "helvetica" | "arial" | "sansserif" => Self::Helvetica,
+            "times" | "timesroman" | "timesnewroman" | "serif" => Self::Times,
+            "courier" | "couriernew" | "monospace" => Self::Courier,
+            "symbol" => Self::Symbol,
+            "zapfdingbats" | "itczapfdingbats" | "dingbats" => Self::ZapfDingbats,
+            _ => return None,
+        })
+    }
+
+    /// The most similar family for a font that is not available, by its name.
+    fn guess(name: &str) -> Option<Self> {
+        let name = name.to_lowercase();
+        if name.contains("times") || (name.contains("serif") && !name.contains("sans")) {
+            Some(Self::Times)
+        } else if name.contains("courier") || name.contains("mono") {
+            Some(Self::Courier)
+        } else {
+            None
+        }
+    }
+}
+
+impl StandardFont {
+    /// All 14 fonts
+    pub const ALL: [Self; 14] = [
+        Self::Helvetica,
+        Self::HelveticaBold,
+        Self::HelveticaOblique,
+        Self::HelveticaBoldOblique,
+        Self::TimesRoman,
+        Self::TimesBold,
+        Self::TimesItalic,
+        Self::TimesBoldItalic,
+        Self::Courier,
+        Self::CourierBold,
+        Self::CourierOblique,
+        Self::CourierBoldOblique,
+        Self::Symbol,
+        Self::ZapfDingbats,
+    ];
+
+    /// The face for the values of `font-family`, `font-weight` and `font-style`.
+    ///
+    /// The first family of the list that is a standard font, an equivalent of
+    /// one or a generic family wins. Without any, the names are searched for
+    /// hints such as "Mono", and Helvetica is the last resort.
+    pub fn resolve(families: Option<&str>, weight: Option<u16>, slanted: bool) -> Self {
+        let families = families.unwrap_or_default();
+        let bold = weight.is_some_and(is_bold);
+        font_families(families)
+            .find_map(|name| Self::named(name, bold, slanted))
+            .unwrap_or_else(|| {
+                font_families(families)
+                    .find_map(Family::guess)
+                    .unwrap_or(Family::Helvetica)
+                    .face(bold, slanted)
+            })
+    }
+
+    /// The face of the single family `name`, or `None` if that is not one of the
+    /// standard fonts, an equivalent of one or a generic family.
+    ///
+    /// The name of a face, such as `Times-Bold`, is accepted as well.
+    pub fn named(name: &str, bold: bool, slanted: bool) -> Option<Self> {
+        if let Some(family) = Family::from_name(name) {
+            return Some(family.face(bold, slanted));
+        }
+        let face = Self::ALL
+            .into_iter()
+            .find(|font| font.name().eq_ignore_ascii_case(name))?;
+        let suffix = face.name().split_once('-').map_or("", |(_, suffix)| suffix);
+        let family = Family::from_name(face.name().split('-').next()?)?;
+        Some(family.face(
+            bold || suffix.starts_with("Bold"),
+            slanted || suffix.ends_with("Oblique") || suffix.ends_with("Italic"),
+        ))
+    }
+
+    /// The PostScript name, which is the value of `/BaseFont`.
+    pub fn name(self) -> &'static str {
+        self.data().name
+    }
+
+    /// Whether the font has its own encoding instead of a Latin one.
+    pub fn is_symbolic(self) -> bool {
+        matches!(self.data().glyphs, Glyphs::Symbolic(_))
+    }
+
+    /// Whether the glyphs have serifs.
+    pub fn is_serif(self) -> bool {
+        self.name().starts_with("Times") || self.name().starts_with("Courier")
+    }
+
+    /// Whether all glyphs have the same width.
+    pub fn is_fixed_pitch(self) -> bool {
+        self.data().is_fixed_pitch
+    }
+
+    /// Height of the ascenders above the baseline, in thousandths.
+    pub fn ascender(self) -> i16 {
+        self.data().ascender
+    }
+
+    /// Position of the lower end of the descenders, negative below the baseline.
+    pub fn descender(self) -> i16 {
+        self.data().descender
+    }
+
+    /// Height of capital letters.
+    pub fn cap_height(self) -> u16 {
+        self.data().cap_height
+    }
+
+    /// Height of the lowercase letter x.
+    pub fn x_height(self) -> u16 {
+        self.data().x_height
+    }
+
+    /// Bounding box of all glyphs: left, bottom, right, top.
+    pub fn bbox(self) -> [i16; 4] {
+        self.data().bbox
+    }
+
+    /// Angle in degrees counterclockwise from the vertical.
+    pub fn italic_angle(self) -> f32 {
+        self.data().italic_angle
+    }
+
+    /// Width of the vertical stems.
+    pub fn stem_v(self) -> u16 {
+        self.data().stem_v
+    }
+
+    /// Centre of the underline, negative below the baseline, and its thickness.
+    pub fn underline(self) -> (i16, u16) {
+        let face = self.data();
+        (face.underline_position, face.underline_thickness)
+    }
+
+    /// Advance widths by code, as in the `/Widths` array of a font dictionary:
+    /// WinAnsiEncoding, or the built-in encoding of a symbolic font. Codes
+    /// without a glyph have the width 0.
+    pub fn widths(self) -> [u16; 256] {
+        let mut widths = [0; 256];
+        match self.data().glyphs {
+            Glyphs::WinAnsi(table) => widths[32..].copy_from_slice(table),
+            Glyphs::Symbolic(table) => {
+                for &(_, code, width) in table {
+                    widths[usize::from(code)] = width;
+                }
+            }
+        }
+        widths
+    }
+
+    /// What is painted for `c` in a text set in this font.
+    ///
+    /// Characters the font lacks are taken from Symbol and ZapfDingbats, or
+    /// from Helvetica in a text set in one of those.
+    pub fn glyph(self, c: char) -> StandardGlyph {
+        if is_invisible(c) {
+            return StandardGlyph::Nothing;
+        }
+        let substitute = if self.is_symbolic() {
+            Self::Helvetica
+        } else {
+            self
+        };
+        self.own_glyph(c)
+            .or_else(|| substitute.own_glyph(c))
+            .or_else(|| Self::Symbol.own_glyph(c))
+            .or_else(|| Self::ZapfDingbats.own_glyph(c))
+            .or_else(|| substitute.own_glyph(equivalent(c)?))
+            .unwrap_or(StandardGlyph::Missing {
+                width: self.missing_width(c),
+            })
+    }
+
+    /// The glyph of `c` if the font has the character itself.
+    pub fn own_glyph(self, c: char) -> Option<StandardGlyph> {
+        let (code, width) = match self.data().glyphs {
+            Glyphs::WinAnsi(table) => {
+                let code = win_ansi_code(c)?;
+                (code, *table.get(usize::from(code).checked_sub(32)?)?)
+            }
+            Glyphs::Symbolic(table) => {
+                let index = table.binary_search_by_key(&c, |&(c, ..)| c).ok()?;
+                let (_, code, width) = table[index];
+                (code, width)
+            }
+        };
+        Some(StandardGlyph::Painted {
+            font: self,
+            code,
+            width,
+        })
+    }
+
+    /// Advance of the mark for a character without glyph: that of the character
+    /// in most fonts which have it.
+    fn missing_width(self, c: char) -> u16 {
+        if is_wide(c) {
+            1000
+        } else if self.is_fixed_pitch() {
+            600
+        } else {
+            DEFAULT_WIDTH
+        }
+    }
+
+    fn data(self) -> &'static Face {
+        match self {
+            Self::Helvetica => &standard14::HELVETICA,
+            Self::HelveticaBold => &standard14::HELVETICA_BOLD,
+            Self::HelveticaOblique => &standard14::HELVETICA_OBLIQUE,
+            Self::HelveticaBoldOblique => &standard14::HELVETICA_BOLD_OBLIQUE,
+            Self::TimesRoman => &standard14::TIMES_ROMAN,
+            Self::TimesBold => &standard14::TIMES_BOLD,
+            Self::TimesItalic => &standard14::TIMES_ITALIC,
+            Self::TimesBoldItalic => &standard14::TIMES_BOLD_ITALIC,
+            Self::Courier => &standard14::COURIER,
+            Self::CourierBold => &standard14::COURIER_BOLD,
+            Self::CourierOblique => &standard14::COURIER_OBLIQUE,
+            Self::CourierBoldOblique => &standard14::COURIER_BOLD_OBLIQUE,
+            Self::Symbol => &standard14::SYMBOL,
+            Self::ZapfDingbats => &standard14::ZAPF_DINGBATS,
+        }
+    }
+}
+
+impl Family {
+    fn face(self, bold: bool, slanted: bool) -> StandardFont {
+        use StandardFont::*;
+        let [regular, heavy, italic, both] = match self {
+            Self::Helvetica => [
+                Helvetica,
+                HelveticaBold,
+                HelveticaOblique,
+                HelveticaBoldOblique,
+            ],
+            Self::Times => [TimesRoman, TimesBold, TimesItalic, TimesBoldItalic],
+            Self::Courier => [Courier, CourierBold, CourierOblique, CourierBoldOblique],
+            Self::Symbol => [Symbol; 4],
+            Self::ZapfDingbats => [ZapfDingbats; 4],
+        };
+        match (bold, slanted) {
+            (false, false) => regular,
+            (true, false) => heavy,
+            (false, true) => italic,
+            (true, true) => both,
+        }
+    }
+}
+
+/// The WinAnsiEncoding byte for `c` (ISO 32000-1, D.2), or `None` when the
+/// encoding does not have the character.
+pub fn win_ansi_code(c: char) -> Option<u8> {
+    let byte = match c {
+        ' '..='~' | '\u{A0}'..='\u{FF}' => return u8::try_from(u32::from(c)).ok(),
+        '\u{20AC}' => 0x80,
+        '\u{201A}' => 0x82,
+        '\u{0192}' => 0x83,
+        '\u{201E}' => 0x84,
+        '\u{2026}' => 0x85,
+        '\u{2020}' => 0x86,
+        '\u{2021}' => 0x87,
+        '\u{02C6}' => 0x88,
+        '\u{2030}' => 0x89,
+        '\u{0160}' => 0x8A,
+        '\u{2039}' => 0x8B,
+        '\u{0152}' => 0x8C,
+        '\u{017D}' => 0x8E,
+        '\u{2018}' => 0x91,
+        '\u{2019}' => 0x92,
+        '\u{201C}' => 0x93,
+        '\u{201D}' => 0x94,
+        '\u{2022}' => 0x95,
+        '\u{2013}' => 0x96,
+        '\u{2014}' => 0x97,
+        '\u{02DC}' => 0x98,
+        '\u{2122}' => 0x99,
+        '\u{0161}' => 0x9A,
+        '\u{203A}' => 0x9B,
+        '\u{0153}' => 0x9C,
+        '\u{017E}' => 0x9E,
+        '\u{0178}' => 0x9F,
+        _ => return None,
+    };
+    Some(byte)
+}
+
+/// The Latin character that looks the same: a space or a hyphen for its
+/// typographic variants.
+pub fn equivalent(c: char) -> Option<char> {
+    match c {
+        '\t' | '\n' | '\r' | '\u{2000}'..='\u{200A}' | '\u{202F}' | '\u{205F}' | '\u{3000}' => {
+            Some(' ')
+        }
+        '\u{2010}' | '\u{2011}' | '\u{2212}' => Some('-'),
+        _ => None,
+    }
+}
+
+/// Whether nothing is painted for `c` in any font: controls, joiners, marks of
+/// direction, variation selectors (also those of ideographs) and possible breaks,
+/// which Unicode lists as `Default_Ignorable_Code_Point`. A soft hyphen shows only where a line is
+/// broken at it, and lines are not broken there.
+pub fn is_invisible(c: char) -> bool {
+    match c {
+        '\t' | '\n' | '\r' => false,
+        '\u{AD}'
+        | '\u{34F}'
+        | '\u{61C}'
+        | '\u{180B}'..='\u{180F}'
+        | '\u{200B}'..='\u{200F}'
+        | '\u{202A}'..='\u{202E}'
+        | '\u{2060}'..='\u{206F}'
+        | '\u{FE00}'..='\u{FE0F}'
+        | '\u{FEFF}'
+        | '\u{E0000}'..='\u{E0FFF}' => true,
+        _ => c.is_control(),
+    }
+}
+
+/// Whether `c` belongs to the East Asian characters as wide as they are high.
+fn is_wide(c: char) -> bool {
+    matches!(c,
+        '\u{1100}'..='\u{115F}'
+        | '\u{2E80}'..='\u{303E}'
+        | '\u{3041}'..='\u{A4CF}'
+        | '\u{AC00}'..='\u{D7A3}'
+        | '\u{F900}'..='\u{FAFF}'
+        | '\u{FE30}'..='\u{FE6F}'
+        | '\u{FF01}'..='\u{FF60}'
+        | '\u{FFE0}'..='\u{FFE6}'
+        | '\u{1F300}'..='\u{1F64F}'
+        | '\u{1F900}'..='\u{1F9FF}'
+        | '\u{20000}'..='\u{3FFFD}'
+    )
+}
+
+/// Width of the mark for a missing character in a proportional font.
+const DEFAULT_WIDTH: u16 = 500;
+
+/// Metrics of a standard font for measuring text.
 #[derive(Debug, Clone)]
 pub struct FontMetrics {
+    /// The font that is measured
+    pub font: StandardFont,
+
     /// Font name (e.g., "Helvetica", "Times-Roman")
-    pub name: String,
-
-    /// Character widths in font units (1/1000 of em-square)
-    pub char_widths: HashMap<char, u16>,
-
-    /// Default character width (for missing characters)
-    pub default_width: u16,
+    pub name: &'static str,
 
     /// Cap height (height of capital letters)
     pub cap_height: u16,
@@ -37,1194 +528,29 @@ pub struct FontMetrics {
 }
 
 impl FontMetrics {
-    /// Get the width of a character in font units
+    /// The metrics of `font`.
+    pub fn of(font: StandardFont) -> Self {
+        let face = font.data();
+        Self {
+            font,
+            name: face.name,
+            cap_height: face.cap_height,
+            x_height: face.x_height,
+            ascender: face.ascender,
+            descender: face.descender,
+        }
+    }
+
+    /// The advance width of `c` in thousandths of the font size, including
+    /// characters that are painted from another font.
     pub fn char_width(&self, c: char) -> u16 {
-        *self.char_widths.get(&c).unwrap_or(&self.default_width)
+        self.font.glyph(c).width()
     }
 
     /// Measure the width of text at a given font size
     pub fn measure_text(&self, text: &str, font_size: Length) -> Length {
-        let mut total_width = 0;
-        for c in text.chars() {
-            total_width += self.char_width(c) as i32;
-        }
-
-        // Convert from font units to points: (total_width / 1000) * font_size
-        let width_pt = (total_width as f64 / 1000.0) * font_size.to_pt();
-        Length::from_pt(width_pt)
-    }
-
-    /// Create Helvetica font metrics (simplified - common characters only)
-    pub fn helvetica() -> Self {
-        let mut char_widths = HashMap::new();
-
-        // ASCII letters and common punctuation (approximate widths)
-        // These are simplified values; real AFM files have exact measurements
-        let width_data = [
-            (' ', 278),
-            ('!', 278),
-            ('"', 355),
-            ('#', 556),
-            ('$', 556),
-            ('%', 889),
-            ('&', 667),
-            ('\'', 191),
-            ('(', 333),
-            (')', 333),
-            ('*', 389),
-            ('+', 584),
-            (',', 278),
-            ('-', 333),
-            ('.', 278),
-            ('/', 278),
-            ('0', 556),
-            ('1', 556),
-            ('2', 556),
-            ('3', 556),
-            ('4', 556),
-            ('5', 556),
-            ('6', 556),
-            ('7', 556),
-            ('8', 556),
-            ('9', 556),
-            (':', 278),
-            (';', 278),
-            ('<', 584),
-            ('=', 584),
-            ('>', 584),
-            ('?', 556),
-            ('@', 1015),
-            ('A', 667),
-            ('B', 667),
-            ('C', 722),
-            ('D', 722),
-            ('E', 667),
-            ('F', 611),
-            ('G', 778),
-            ('H', 722),
-            ('I', 278),
-            ('J', 500),
-            ('K', 667),
-            ('L', 556),
-            ('M', 833),
-            ('N', 722),
-            ('O', 778),
-            ('P', 667),
-            ('Q', 778),
-            ('R', 722),
-            ('S', 667),
-            ('T', 611),
-            ('U', 722),
-            ('V', 667),
-            ('W', 944),
-            ('X', 667),
-            ('Y', 667),
-            ('Z', 611),
-            ('[', 278),
-            ('\\', 278),
-            (']', 278),
-            ('^', 469),
-            ('_', 556),
-            ('`', 333),
-            ('a', 556),
-            ('b', 556),
-            ('c', 500),
-            ('d', 556),
-            ('e', 556),
-            ('f', 278),
-            ('g', 556),
-            ('h', 556),
-            ('i', 222),
-            ('j', 222),
-            ('k', 500),
-            ('l', 222),
-            ('m', 833),
-            ('n', 556),
-            ('o', 556),
-            ('p', 556),
-            ('q', 556),
-            ('r', 333),
-            ('s', 500),
-            ('t', 278),
-            ('u', 556),
-            ('v', 500),
-            ('w', 722),
-            ('x', 500),
-            ('y', 500),
-            ('z', 500),
-            ('{', 334),
-            ('|', 260),
-            ('}', 334),
-            ('~', 584),
-        ];
-
-        for (c, width) in width_data {
-            char_widths.insert(c, width);
-        }
-
-        Self {
-            name: "Helvetica".to_string(),
-            char_widths,
-            default_width: 500, // Average width for unknown characters
-            cap_height: 718,
-            x_height: 523,
-            ascender: 718,
-            descender: -207,
-        }
-    }
-
-    /// Create Helvetica-Bold font metrics (Adobe AFM Core 14 specification)
-    pub fn helvetica_bold() -> Self {
-        let mut char_widths = HashMap::new();
-
-        // Adobe Core Font Metrics: Helvetica-Bold — widths in 1/1000 of em-square
-        let width_data = [
-            (' ', 278u16),
-            ('!', 333),
-            ('"', 474),
-            ('#', 556),
-            ('$', 556),
-            ('%', 889),
-            ('&', 722),
-            ('\'', 278),
-            ('(', 333),
-            (')', 333),
-            ('*', 389),
-            ('+', 584),
-            (',', 278),
-            ('-', 333),
-            ('.', 278),
-            ('/', 278),
-            ('0', 556),
-            ('1', 556),
-            ('2', 556),
-            ('3', 556),
-            ('4', 556),
-            ('5', 556),
-            ('6', 556),
-            ('7', 556),
-            ('8', 556),
-            ('9', 556),
-            (':', 333),
-            (';', 333),
-            ('<', 584),
-            ('=', 584),
-            ('>', 584),
-            ('?', 611),
-            ('@', 975),
-            ('A', 722),
-            ('B', 722),
-            ('C', 722),
-            ('D', 722),
-            ('E', 667),
-            ('F', 611),
-            ('G', 778),
-            ('H', 722),
-            ('I', 278),
-            ('J', 556),
-            ('K', 722),
-            ('L', 611),
-            ('M', 833),
-            ('N', 722),
-            ('O', 778),
-            ('P', 667),
-            ('Q', 778),
-            ('R', 722),
-            ('S', 667),
-            ('T', 611),
-            ('U', 722),
-            ('V', 667),
-            ('W', 944),
-            ('X', 667),
-            ('Y', 667),
-            ('Z', 611),
-            ('[', 333),
-            ('\\', 278),
-            (']', 333),
-            ('^', 584),
-            ('_', 556),
-            ('`', 278),
-            ('a', 556),
-            ('b', 611),
-            ('c', 556),
-            ('d', 611),
-            ('e', 556),
-            ('f', 333),
-            ('g', 611),
-            ('h', 611),
-            ('i', 278),
-            ('j', 278),
-            ('k', 556),
-            ('l', 278),
-            ('m', 889),
-            ('n', 611),
-            ('o', 611),
-            ('p', 611),
-            ('q', 611),
-            ('r', 389),
-            ('s', 556),
-            ('t', 333),
-            ('u', 611),
-            ('v', 556),
-            ('w', 778),
-            ('x', 556),
-            ('y', 556),
-            ('z', 500),
-            ('{', 389),
-            ('|', 280),
-            ('}', 389),
-            ('~', 584),
-        ];
-
-        for (c, width) in width_data {
-            char_widths.insert(c, width);
-        }
-
-        Self {
-            name: "Helvetica-Bold".to_string(),
-            char_widths,
-            default_width: 556,
-            cap_height: 718,
-            x_height: 532,
-            ascender: 718,
-            descender: -207,
-        }
-    }
-
-    /// Create Helvetica-Oblique font metrics (Adobe AFM Core 14 specification)
-    ///
-    /// Oblique is a mechanical slant of the regular face; character advance
-    /// widths are identical to Helvetica upright.
-    pub fn helvetica_oblique() -> Self {
-        let mut metrics = Self::helvetica();
-        metrics.name = "Helvetica-Oblique".to_string();
-        metrics
-    }
-
-    /// Create Helvetica-BoldOblique font metrics (Adobe AFM Core 14 specification)
-    ///
-    /// Bold-Oblique is a mechanical slant of Helvetica-Bold; character advance
-    /// widths are identical to Helvetica-Bold.
-    pub fn helvetica_bold_oblique() -> Self {
-        let mut metrics = Self::helvetica_bold();
-        metrics.name = "Helvetica-BoldOblique".to_string();
-        metrics
-    }
-
-    /// Create Times-Roman font metrics (simplified)
-    pub fn times_roman() -> Self {
-        let mut char_widths = HashMap::new();
-
-        let width_data = [
-            (' ', 250),
-            ('!', 333),
-            ('"', 408),
-            ('#', 500),
-            ('$', 500),
-            ('%', 833),
-            ('&', 778),
-            ('\'', 180),
-            ('(', 333),
-            (')', 333),
-            ('*', 500),
-            ('+', 564),
-            (',', 250),
-            ('-', 333),
-            ('.', 250),
-            ('/', 278),
-            ('0', 500),
-            ('1', 500),
-            ('2', 500),
-            ('3', 500),
-            ('4', 500),
-            ('5', 500),
-            ('6', 500),
-            ('7', 500),
-            ('8', 500),
-            ('9', 500),
-            (':', 278),
-            (';', 278),
-            ('<', 564),
-            ('=', 564),
-            ('>', 564),
-            ('?', 444),
-            ('@', 921),
-            ('A', 722),
-            ('B', 667),
-            ('C', 667),
-            ('D', 722),
-            ('E', 611),
-            ('F', 556),
-            ('G', 722),
-            ('H', 722),
-            ('I', 333),
-            ('J', 389),
-            ('K', 722),
-            ('L', 611),
-            ('M', 889),
-            ('N', 722),
-            ('O', 722),
-            ('P', 556),
-            ('Q', 722),
-            ('R', 667),
-            ('S', 556),
-            ('T', 611),
-            ('U', 722),
-            ('V', 722),
-            ('W', 944),
-            ('X', 722),
-            ('Y', 722),
-            ('Z', 611),
-            ('[', 333),
-            ('\\', 278),
-            (']', 333),
-            ('^', 469),
-            ('_', 500),
-            ('`', 333),
-            ('a', 444),
-            ('b', 500),
-            ('c', 444),
-            ('d', 500),
-            ('e', 444),
-            ('f', 333),
-            ('g', 500),
-            ('h', 500),
-            ('i', 278),
-            ('j', 278),
-            ('k', 500),
-            ('l', 278),
-            ('m', 778),
-            ('n', 500),
-            ('o', 500),
-            ('p', 500),
-            ('q', 500),
-            ('r', 333),
-            ('s', 389),
-            ('t', 278),
-            ('u', 500),
-            ('v', 500),
-            ('w', 722),
-            ('x', 500),
-            ('y', 500),
-            ('z', 444),
-            ('{', 480),
-            ('|', 200),
-            ('}', 480),
-            ('~', 541),
-        ];
-
-        for (c, width) in width_data {
-            char_widths.insert(c, width);
-        }
-
-        Self {
-            name: "Times-Roman".to_string(),
-            char_widths,
-            default_width: 444,
-            cap_height: 662,
-            x_height: 450,
-            ascender: 683,
-            descender: -217,
-        }
-    }
-
-    /// Create Times-Bold font metrics (Adobe AFM Core 14 specification)
-    pub fn times_bold() -> Self {
-        let mut char_widths = HashMap::new();
-
-        // Adobe Core Font Metrics: Times-Bold — widths in 1/1000 of em-square
-        let width_data = [
-            (' ', 250u16),
-            ('!', 333),
-            ('"', 555),
-            ('#', 500),
-            ('$', 500),
-            ('%', 1000),
-            ('&', 833),
-            ('\'', 333),
-            ('(', 333),
-            (')', 333),
-            ('*', 500),
-            ('+', 570),
-            (',', 250),
-            ('-', 333),
-            ('.', 250),
-            ('/', 278),
-            ('0', 500),
-            ('1', 500),
-            ('2', 500),
-            ('3', 500),
-            ('4', 500),
-            ('5', 500),
-            ('6', 500),
-            ('7', 500),
-            ('8', 500),
-            ('9', 500),
-            (':', 333),
-            (';', 333),
-            ('<', 570),
-            ('=', 570),
-            ('>', 570),
-            ('?', 500),
-            ('@', 930),
-            ('A', 722),
-            ('B', 667),
-            ('C', 667),
-            ('D', 722),
-            ('E', 667),
-            ('F', 556),
-            ('G', 722),
-            ('H', 722),
-            ('I', 333),
-            ('J', 444),
-            ('K', 722),
-            ('L', 611),
-            ('M', 889),
-            ('N', 722),
-            ('O', 722),
-            ('P', 556),
-            ('Q', 722),
-            ('R', 667),
-            ('S', 556),
-            ('T', 611),
-            ('U', 722),
-            ('V', 722),
-            ('W', 944),
-            ('X', 722),
-            ('Y', 722),
-            ('Z', 611),
-            ('[', 333),
-            ('\\', 278),
-            (']', 333),
-            ('^', 581),
-            ('_', 500),
-            ('`', 333),
-            ('a', 500),
-            ('b', 556),
-            ('c', 444),
-            ('d', 556),
-            ('e', 444),
-            ('f', 333),
-            ('g', 500),
-            ('h', 556),
-            ('i', 278),
-            ('j', 333),
-            ('k', 556),
-            ('l', 278),
-            ('m', 833),
-            ('n', 556),
-            ('o', 500),
-            ('p', 556),
-            ('q', 556),
-            ('r', 444),
-            ('s', 389),
-            ('t', 333),
-            ('u', 556),
-            ('v', 500),
-            ('w', 722),
-            ('x', 500),
-            ('y', 500),
-            ('z', 444),
-            ('{', 333),
-            ('|', 220),
-            ('}', 333),
-            ('~', 570),
-        ];
-
-        for (c, width) in width_data {
-            char_widths.insert(c, width);
-        }
-
-        Self {
-            name: "Times-Bold".to_string(),
-            char_widths,
-            default_width: 500,
-            cap_height: 676,
-            x_height: 461,
-            ascender: 683,
-            descender: -217,
-        }
-    }
-
-    /// Create Times-Italic font metrics (Adobe AFM Core 14 specification)
-    pub fn times_italic() -> Self {
-        let mut char_widths = HashMap::new();
-
-        // Adobe Core Font Metrics: Times-Italic — widths in 1/1000 of em-square
-        let width_data = [
-            (' ', 250u16),
-            ('!', 333),
-            ('"', 420),
-            ('#', 500),
-            ('$', 500),
-            ('%', 833),
-            ('&', 778),
-            ('\'', 214),
-            ('(', 333),
-            (')', 333),
-            ('*', 500),
-            ('+', 675),
-            (',', 250),
-            ('-', 333),
-            ('.', 250),
-            ('/', 278),
-            ('0', 500),
-            ('1', 500),
-            ('2', 500),
-            ('3', 500),
-            ('4', 500),
-            ('5', 500),
-            ('6', 500),
-            ('7', 500),
-            ('8', 500),
-            ('9', 500),
-            (':', 333),
-            (';', 333),
-            ('<', 675),
-            ('=', 675),
-            ('>', 675),
-            ('?', 500),
-            ('@', 920),
-            ('A', 611),
-            ('B', 611),
-            ('C', 667),
-            ('D', 722),
-            ('E', 611),
-            ('F', 611),
-            ('G', 722),
-            ('H', 722),
-            ('I', 333),
-            ('J', 444),
-            ('K', 667),
-            ('L', 556),
-            ('M', 833),
-            ('N', 667),
-            ('O', 722),
-            ('P', 611),
-            ('Q', 722),
-            ('R', 611),
-            ('S', 500),
-            ('T', 556),
-            ('U', 722),
-            ('V', 611),
-            ('W', 833),
-            ('X', 611),
-            ('Y', 556),
-            ('Z', 556),
-            ('[', 333),
-            ('\\', 278),
-            (']', 333),
-            ('^', 422),
-            ('_', 500),
-            ('`', 333),
-            ('a', 500),
-            ('b', 500),
-            ('c', 444),
-            ('d', 500),
-            ('e', 444),
-            ('f', 278),
-            ('g', 500),
-            ('h', 500),
-            ('i', 278),
-            ('j', 278),
-            ('k', 444),
-            ('l', 278),
-            ('m', 722),
-            ('n', 500),
-            ('o', 500),
-            ('p', 500),
-            ('q', 500),
-            ('r', 389),
-            ('s', 389),
-            ('t', 278),
-            ('u', 500),
-            ('v', 444),
-            ('w', 667),
-            ('x', 444),
-            ('y', 444),
-            ('z', 389),
-            ('{', 480),
-            ('|', 200),
-            ('}', 480),
-            ('~', 541),
-        ];
-
-        for (c, width) in width_data {
-            char_widths.insert(c, width);
-        }
-
-        Self {
-            name: "Times-Italic".to_string(),
-            char_widths,
-            default_width: 444,
-            cap_height: 653,
-            x_height: 441,
-            ascender: 683,
-            descender: -217,
-        }
-    }
-
-    /// Create Times-BoldItalic font metrics (Adobe AFM Core 14 specification)
-    pub fn times_bold_italic() -> Self {
-        let mut char_widths = HashMap::new();
-
-        // Adobe Core Font Metrics: Times-BoldItalic — widths in 1/1000 of em-square
-        let width_data = [
-            (' ', 250u16),
-            ('!', 389),
-            ('"', 555),
-            ('#', 500),
-            ('$', 500),
-            ('%', 833),
-            ('&', 778),
-            ('\'', 278),
-            ('(', 333),
-            (')', 333),
-            ('*', 500),
-            ('+', 570),
-            (',', 250),
-            ('-', 333),
-            ('.', 250),
-            ('/', 278),
-            ('0', 500),
-            ('1', 500),
-            ('2', 500),
-            ('3', 500),
-            ('4', 500),
-            ('5', 500),
-            ('6', 500),
-            ('7', 500),
-            ('8', 500),
-            ('9', 500),
-            (':', 333),
-            (';', 333),
-            ('<', 570),
-            ('=', 570),
-            ('>', 570),
-            ('?', 500),
-            ('@', 832),
-            ('A', 667),
-            ('B', 667),
-            ('C', 667),
-            ('D', 722),
-            ('E', 667),
-            ('F', 667),
-            ('G', 722),
-            ('H', 778),
-            ('I', 389),
-            ('J', 500),
-            ('K', 667),
-            ('L', 611),
-            ('M', 889),
-            ('N', 722),
-            ('O', 722),
-            ('P', 611),
-            ('Q', 722),
-            ('R', 667),
-            ('S', 556),
-            ('T', 611),
-            ('U', 722),
-            ('V', 667),
-            ('W', 889),
-            ('X', 667),
-            ('Y', 611),
-            ('Z', 611),
-            ('[', 333),
-            ('\\', 278),
-            (']', 333),
-            ('^', 494),
-            ('_', 500),
-            ('`', 333),
-            ('a', 500),
-            ('b', 500),
-            ('c', 444),
-            ('d', 500),
-            ('e', 444),
-            ('f', 333),
-            ('g', 500),
-            ('h', 556),
-            ('i', 278),
-            ('j', 278),
-            ('k', 500),
-            ('l', 278),
-            ('m', 778),
-            ('n', 556),
-            ('o', 500),
-            ('p', 500),
-            ('q', 500),
-            ('r', 389),
-            ('s', 389),
-            ('t', 278),
-            ('u', 556),
-            ('v', 444),
-            ('w', 667),
-            ('x', 500),
-            ('y', 444),
-            ('z', 389),
-            ('{', 348),
-            ('|', 220),
-            ('}', 348),
-            ('~', 570),
-        ];
-
-        for (c, width) in width_data {
-            char_widths.insert(c, width);
-        }
-
-        Self {
-            name: "Times-BoldItalic".to_string(),
-            char_widths,
-            default_width: 500,
-            cap_height: 669,
-            x_height: 462,
-            ascender: 683,
-            descender: -217,
-        }
-    }
-
-    /// Create Courier font metrics (monospace - all characters have same width)
-    pub fn courier() -> Self {
-        let mut char_widths = HashMap::new();
-
-        // Courier is monospace - all characters have width 600
-        let width_data = [
-            (' ', 600),
-            ('!', 600),
-            ('"', 600),
-            ('#', 600),
-            ('$', 600),
-            ('%', 600),
-            ('&', 600),
-            ('\'', 600),
-            ('(', 600),
-            (')', 600),
-            ('*', 600),
-            ('+', 600),
-            (',', 600),
-            ('-', 600),
-            ('.', 600),
-            ('/', 600),
-            ('0', 600),
-            ('1', 600),
-            ('2', 600),
-            ('3', 600),
-            ('4', 600),
-            ('5', 600),
-            ('6', 600),
-            ('7', 600),
-            ('8', 600),
-            ('9', 600),
-            (':', 600),
-            (';', 600),
-            ('<', 600),
-            ('=', 600),
-            ('>', 600),
-            ('?', 600),
-            ('@', 600),
-            ('A', 600),
-            ('B', 600),
-            ('C', 600),
-            ('D', 600),
-            ('E', 600),
-            ('F', 600),
-            ('G', 600),
-            ('H', 600),
-            ('I', 600),
-            ('J', 600),
-            ('K', 600),
-            ('L', 600),
-            ('M', 600),
-            ('N', 600),
-            ('O', 600),
-            ('P', 600),
-            ('Q', 600),
-            ('R', 600),
-            ('S', 600),
-            ('T', 600),
-            ('U', 600),
-            ('V', 600),
-            ('W', 600),
-            ('X', 600),
-            ('Y', 600),
-            ('Z', 600),
-            ('[', 600),
-            ('\\', 600),
-            (']', 600),
-            ('^', 600),
-            ('_', 600),
-            ('`', 600),
-            ('a', 600),
-            ('b', 600),
-            ('c', 600),
-            ('d', 600),
-            ('e', 600),
-            ('f', 600),
-            ('g', 600),
-            ('h', 600),
-            ('i', 600),
-            ('j', 600),
-            ('k', 600),
-            ('l', 600),
-            ('m', 600),
-            ('n', 600),
-            ('o', 600),
-            ('p', 600),
-            ('q', 600),
-            ('r', 600),
-            ('s', 600),
-            ('t', 600),
-            ('u', 600),
-            ('v', 600),
-            ('w', 600),
-            ('x', 600),
-            ('y', 600),
-            ('z', 600),
-            ('{', 600),
-            ('|', 600),
-            ('}', 600),
-            ('~', 600),
-        ];
-
-        for (c, width) in width_data {
-            char_widths.insert(c, width);
-        }
-
-        Self {
-            name: "Courier".to_string(),
-            char_widths,
-            default_width: 600,
-            cap_height: 562,
-            x_height: 426,
-            ascender: 629,
-            descender: -157,
-        }
-    }
-
-    /// Create Courier-Bold font metrics (Adobe AFM Core 14 specification)
-    ///
-    /// Courier-Bold is monospaced like Courier (all advance widths 600), but
-    /// has distinct vertical metrics reflecting the heavier stroke weight.
-    pub fn courier_bold() -> Self {
-        let mut metrics = Self::courier();
-        metrics.name = "Courier-Bold".to_string();
-        metrics.cap_height = 572;
-        metrics.x_height = 434;
-        metrics
-    }
-
-    /// Create Courier-Oblique font metrics (Adobe AFM Core 14 specification)
-    ///
-    /// Oblique is a mechanical slant of Courier regular; character advance
-    /// widths and vertical metrics are identical to the upright form.
-    pub fn courier_oblique() -> Self {
-        let mut metrics = Self::courier();
-        metrics.name = "Courier-Oblique".to_string();
-        metrics
-    }
-
-    /// Create Courier-BoldOblique font metrics (Adobe AFM Core 14 specification)
-    ///
-    /// Bold-Oblique is a mechanical slant of Courier-Bold; character advance
-    /// widths and vertical metrics are identical to Courier-Bold.
-    pub fn courier_bold_oblique() -> Self {
-        let mut metrics = Self::courier_bold();
-        metrics.name = "Courier-BoldOblique".to_string();
-        metrics
-    }
-
-    /// Create Symbol font metrics (Greek letters and math symbols)
-    pub fn symbol() -> Self {
-        let mut char_widths = HashMap::new();
-
-        // Symbol font character mappings and widths
-        let width_data = [
-            (' ', 250),
-            ('!', 333),
-            ('"', 713),
-            ('#', 500),
-            ('$', 549),
-            ('%', 833),
-            ('&', 778),
-            ('\'', 439),
-            ('(', 333),
-            (')', 333),
-            ('*', 500),
-            ('+', 549),
-            (',', 250),
-            ('-', 549),
-            ('.', 250),
-            ('/', 278),
-            ('0', 500),
-            ('1', 500),
-            ('2', 500),
-            ('3', 500),
-            ('4', 500),
-            ('5', 500),
-            ('6', 500),
-            ('7', 500),
-            ('8', 500),
-            ('9', 500),
-            (':', 278),
-            (';', 278),
-            ('<', 549),
-            ('=', 549),
-            ('>', 549),
-            ('?', 444),
-            ('@', 549),
-            // Greek uppercase letters
-            ('Α', 722), // Alpha
-            ('Β', 667), // Beta
-            ('Γ', 603), // Gamma
-            ('Δ', 612), // Delta
-            ('Ε', 611), // Epsilon
-            ('Ζ', 611), // Zeta
-            ('Η', 722), // Eta
-            ('Θ', 741), // Theta
-            ('Ι', 333), // Iota
-            ('Κ', 722), // Kappa
-            ('Λ', 686), // Lambda
-            ('Μ', 889), // Mu
-            ('Ν', 722), // Nu
-            ('Ξ', 645), // Xi
-            ('Ο', 722), // Omicron
-            ('Π', 768), // Pi
-            ('Ρ', 556), // Rho
-            ('Σ', 592), // Sigma
-            ('Τ', 611), // Tau
-            ('Υ', 690), // Upsilon
-            ('Φ', 763), // Phi
-            ('Χ', 722), // Chi
-            ('Ψ', 795), // Psi
-            ('Ω', 768), // Omega
-            // Greek lowercase letters
-            ('α', 631), // alpha
-            ('β', 549), // beta
-            ('γ', 411), // gamma
-            ('δ', 494), // delta
-            ('ε', 439), // epsilon
-            ('ζ', 494), // zeta
-            ('η', 603), // eta
-            ('θ', 521), // theta
-            ('ι', 329), // iota
-            ('κ', 549), // kappa
-            ('λ', 549), // lambda
-            ('μ', 576), // mu
-            ('ν', 521), // nu
-            ('ξ', 493), // xi
-            ('ο', 549), // omicron
-            ('π', 549), // pi
-            ('ρ', 549), // rho
-            ('σ', 603), // sigma
-            ('τ', 439), // tau
-            ('υ', 576), // upsilon
-            ('φ', 521), // phi
-            ('χ', 549), // chi
-            ('ψ', 686), // psi
-            ('ω', 686), // omega
-            // Math symbols
-            ('∀', 713), // forall
-            ('∂', 494), // partial
-            ('∃', 549), // exists
-            ('∅', 549), // empty set
-            ('∆', 612), // increment
-            ('∇', 713), // nabla
-            ('∈', 713), // element of
-            ('∉', 713), // not element of
-            ('∏', 823), // product
-            ('∑', 713), // summation
-            ('−', 549), // minus
-            ('∗', 500), // asterisk operator
-            ('√', 549), // square root
-            ('∝', 713), // proportional
-            ('∞', 713), // infinity
-            ('∠', 768), // angle
-            ('∧', 603), // logical and
-            ('∨', 603), // logical or
-            ('∩', 768), // intersection
-            ('∪', 768), // union
-            ('∫', 274), // integral
-            ('∴', 863), // therefore
-            ('∼', 549), // similar to
-            ('≅', 549), // congruent
-            ('≈', 549), // approximately equal
-            ('≠', 549), // not equal
-            ('≡', 549), // identical
-            ('≤', 549), // less than or equal
-            ('≥', 549), // greater than or equal
-            ('⊂', 713), // subset
-            ('⊃', 713), // superset
-            ('⊄', 713), // not subset
-            ('⊆', 713), // subset or equal
-            ('⊇', 713), // superset or equal
-            ('⊕', 768), // circled plus
-            ('⊗', 768), // circled times
-            ('⊥', 658), // perpendicular
-            ('⋅', 250), // dot operator
-            // Brackets and arrows
-            ('[', 333),
-            (']', 333),
-            ('←', 987),  // left arrow
-            ('↑', 603),  // up arrow
-            ('→', 987),  // right arrow
-            ('↓', 603),  // down arrow
-            ('↔', 1042), // left right arrow
-            ('⇐', 987),  // left double arrow
-            ('⇑', 603),  // up double arrow
-            ('⇒', 987),  // right double arrow
-            ('⇓', 603),  // down double arrow
-            ('⇔', 1042), // left right double arrow
-        ];
-
-        for (c, width) in width_data {
-            char_widths.insert(c, width);
-        }
-
-        Self {
-            name: "Symbol".to_string(),
-            char_widths,
-            default_width: 549,
-            cap_height: 673,
-            x_height: 500,
-            ascender: 673,
-            descender: -207,
-        }
-    }
-
-    /// Create ZapfDingbats font metrics (dingbat characters)
-    pub fn zapf_dingbats() -> Self {
-        let mut char_widths = HashMap::new();
-
-        // ZapfDingbats character mappings and widths
-        let width_data = [
-            (' ', 278),
-            // Common dingbat characters
-            ('✁', 974), // scissors
-            ('✂', 961), // scissors
-            ('✃', 974), // lower blade scissors
-            ('✄', 980), // white scissors
-            ('✆', 719), // telephone
-            ('✇', 789), // tape drive
-            ('✈', 790), // airplane
-            ('✉', 791), // envelope
-            ('✌', 690), // victory hand
-            ('✍', 960), // writing hand
-            ('✎', 939), // lower right pencil
-            ('✏', 549), // pencil
-            ('✐', 855), // upper right pencil
-            ('✑', 911), // white nib
-            ('✒', 933), // black nib
-            ('✓', 911), // check mark
-            ('✔', 945), // heavy check mark
-            ('✕', 974), // multiplication x
-            ('✖', 755), // heavy multiplication x
-            ('✗', 846), // ballot x
-            ('✘', 762), // heavy ballot x
-            ('✙', 761), // outlined Greek cross
-            ('✚', 571), // heavy Greek cross
-            ('✛', 677), // open center cross
-            ('✜', 763), // heavy open center cross
-            ('✝', 760), // Latin cross
-            ('✞', 759), // shadowed white Latin cross
-            ('✟', 754), // outlined Latin cross
-            ('✠', 494), // Maltese cross
-            ('✡', 552), // Star of David
-            ('✢', 537), // four teardrop-spoked asterisk
-            ('✣', 577), // four balloon-spoked asterisk
-            ('✤', 692), // heavy four balloon-spoked asterisk
-            ('✥', 786), // four club-spoked asterisk
-            ('✦', 788), // black four pointed star
-            ('✧', 788), // white four pointed star
-            ('★', 790), // black star
-            ('☆', 793), // white star
-            ('✩', 794), // stress outlined white star
-            ('✪', 816), // circled white star
-            ('✫', 823), // open center black star
-            ('✬', 789), // black center white star
-            ('✭', 841), // outlined black star
-            ('✮', 823), // heavy outlined black star
-            ('✯', 833), // pinwheel star
-            ('✰', 816), // shadowed white star
-            ('✱', 831), // heavy asterisk
-            ('✲', 923), // open center asterisk
-            ('✳', 744), // eight spoked asterisk
-            ('✴', 723), // eight pointed black star
-            ('✵', 749), // eight pointed pinwheel star
-            ('✶', 790), // six pointed black star
-            ('✷', 792), // eight pointed rectilinear black star
-            ('✸', 695), // heavy eight pointed rectilinear black star
-            ('✹', 776), // twelve pointed black star
-            ('✺', 768), // sixteen pointed asterisk
-            ('✻', 792), // teardrop-spoked asterisk
-            ('✼', 759), // open center teardrop-spoked asterisk
-            ('✽', 707), // heavy teardrop-spoked asterisk
-            ('✾', 708), // six petalled black and white florette
-            ('✿', 682), // black florette
-            ('❀', 701), // white florette
-            ('❁', 826), // eight petalled outlined black florette
-            ('❂', 815), // circled open center eight pointed star
-            ('❃', 789), // heavy teardrop-spoked pinwheel asterisk
-            ('❄', 789), // snowflake
-            ('❅', 707), // tight trifoliate snowflake
-            ('❆', 687), // heavy chevron snowflake
-            ('❇', 696), // sparkle
-            ('❈', 689), // heavy sparkle
-            ('❉', 786), // balloon-spoked asterisk
-            ('❊', 787), // eight teardrop-spoked propeller asterisk
-            ('❋', 713), // heavy eight teardrop-spoked propeller asterisk
-            // Arrows and pointing fingers
-            ('☛', 791), // black right pointing index
-            ('☞', 785), // white right pointing index
-            ('☜', 791), // white left pointing index
-            ('☝', 873), // white up pointing index
-            ('☟', 761), // white down pointing index
-            // Boxes and shapes
-            ('□', 762), // white square
-            ('■', 762), // black square
-            ('▢', 759), // white square with rounded corners
-            ('▣', 759), // white square containing black small square
-            ('▤', 892), // square with horizontal fill
-            ('▥', 892), // square with vertical fill
-            ('▦', 788), // square with orthogonal crosshatch fill
-            ('▧', 784), // square with upper left to lower right fill
-            ('▨', 438), // square with upper right to lower left fill
-            ('▩', 138), // square with diagonal crosshatch fill
-            ('◆', 277), // black diamond
-            ('◇', 415), // white diamond
-            ('◈', 392), // white diamond containing black small diamond
-            ('○', 392), // white circle
-            ('●', 668), // black circle
-            ('◐', 668), // circle with left half black
-            ('◑', 390), // circle with right half black
-            ('◒', 390), // circle with lower half black
-            ('◓', 317), // circle with upper half black
-            ('◔', 317), // circle with upper right quadrant black
-            ('◕', 317), // circle with all but upper left quadrant black
-            // Numbers in circles
-            ('①', 974), // circled digit one
-            ('②', 974), // circled digit two
-            ('③', 974), // circled digit three
-            ('④', 974), // circled digit four
-            ('⑤', 974), // circled digit five
-            ('⑥', 974), // circled digit six
-            ('⑦', 974), // circled digit seven
-            ('⑧', 974), // circled digit eight
-            ('⑨', 974), // circled digit nine
-            ('⑩', 974), // circled number ten
-        ];
-
-        for (c, width) in width_data {
-            char_widths.insert(c, width);
-        }
-
-        Self {
-            name: "ZapfDingbats".to_string(),
-            char_widths,
-            default_width: 788,
-            cap_height: 718,
-            x_height: 500,
-            ascender: 718,
-            descender: -207,
-        }
+        let units: u64 = text.chars().map(|c| u64::from(self.char_width(c))).sum();
+        Length::from_pt(units as f64 / 1000.0 * font_size.to_pt())
     }
 }
 
@@ -1238,59 +564,24 @@ impl fmt::Display for FontMetrics {
     }
 }
 
-/// Font metrics registry
+/// The metrics of the standard 14 fonts by name. Creating one is cheap: all
+/// registries share their data.
 pub struct FontRegistry {
-    fonts: HashMap<String, FontMetrics>,
+    fonts: &'static HashMap<&'static str, FontMetrics>,
 }
 
 impl FontRegistry {
     /// Create a new registry with the 14 standard PDF fonts
-    ///
-    /// Each variant is built from its own Adobe AFM width table so that
-    /// text-measurement for bold/italic faces uses the correct advance widths.
     pub fn new() -> Self {
-        let mut fonts = HashMap::new();
-
-        // Helvetica family — distinct AFM metrics per variant
-        fonts.insert("Helvetica".to_string(), FontMetrics::helvetica());
-        fonts.insert("Helvetica-Bold".to_string(), FontMetrics::helvetica_bold());
-        fonts.insert(
-            "Helvetica-Oblique".to_string(),
-            FontMetrics::helvetica_oblique(),
-        );
-        fonts.insert(
-            "Helvetica-BoldOblique".to_string(),
-            FontMetrics::helvetica_bold_oblique(),
-        );
-
-        // Times family — distinct AFM metrics per variant
-        fonts.insert("Times-Roman".to_string(), FontMetrics::times_roman());
-        fonts.insert("Times-Bold".to_string(), FontMetrics::times_bold());
-        fonts.insert("Times-Italic".to_string(), FontMetrics::times_italic());
-        fonts.insert(
-            "Times-BoldItalic".to_string(),
-            FontMetrics::times_bold_italic(),
-        );
-
-        // Courier family — all monospaced (600 units); bold has distinct vertical metrics
-        fonts.insert("Courier".to_string(), FontMetrics::courier());
-        fonts.insert("Courier-Bold".to_string(), FontMetrics::courier_bold());
-        fonts.insert(
-            "Courier-Oblique".to_string(),
-            FontMetrics::courier_oblique(),
-        );
-        fonts.insert(
-            "Courier-BoldOblique".to_string(),
-            FontMetrics::courier_bold_oblique(),
-        );
-
-        // Symbol font
-        fonts.insert("Symbol".to_string(), FontMetrics::symbol());
-
-        // ZapfDingbats font
-        fonts.insert("ZapfDingbats".to_string(), FontMetrics::zapf_dingbats());
-
-        Self { fonts }
+        static FONTS: OnceLock<HashMap<&'static str, FontMetrics>> = OnceLock::new();
+        Self {
+            fonts: FONTS.get_or_init(|| {
+                StandardFont::ALL
+                    .into_iter()
+                    .map(|font| (font.name(), FontMetrics::of(font)))
+                    .collect()
+            }),
+        }
     }
 
     /// Get font metrics by name
@@ -1319,7 +610,7 @@ mod tests {
 
     #[test]
     fn test_helvetica_char_width() {
-        let metrics = FontMetrics::helvetica();
+        let metrics = FontMetrics::of(StandardFont::Helvetica);
 
         assert_eq!(metrics.char_width('A'), 667);
         assert_eq!(metrics.char_width('a'), 556);
@@ -1328,7 +619,7 @@ mod tests {
 
     #[test]
     fn test_measure_text() {
-        let metrics = FontMetrics::helvetica();
+        let metrics = FontMetrics::of(StandardFont::Helvetica);
         let font_size = Length::from_pt(12.0);
 
         // "Hello" = H(722) + e(556) + l(222) + l(222) + o(556) = 2278 units
@@ -1341,10 +632,13 @@ mod tests {
 
     #[test]
     fn test_unknown_character() {
-        let metrics = FontMetrics::helvetica();
+        let metrics = FontMetrics::of(StandardFont::Helvetica);
 
-        // Unicode character not in our table should use default width
-        assert_eq!(metrics.char_width('€'), 500);
+        // In no standard font, so the mark for a missing character is measured
+        assert_eq!(metrics.char_width('\u{0416}'), 500);
+        assert_eq!(metrics.char_width('日'), 1000);
+        // Euro has a width of its own (Adobe AFM: 556)
+        assert_eq!(metrics.char_width('€'), 556);
     }
 
     #[test]
@@ -1366,7 +660,7 @@ mod tests {
 
     #[test]
     fn test_times_roman() {
-        let metrics = FontMetrics::times_roman();
+        let metrics = FontMetrics::of(StandardFont::TimesRoman);
 
         assert_eq!(metrics.char_width('A'), 722);
         assert_eq!(metrics.char_width('a'), 444);
@@ -1375,7 +669,7 @@ mod tests {
 
     #[test]
     fn test_courier() {
-        let metrics = FontMetrics::courier();
+        let metrics = FontMetrics::of(StandardFont::Courier);
 
         // Courier is monospace - all characters should have width 600
         assert_eq!(metrics.char_width('A'), 600);
@@ -1384,12 +678,12 @@ mod tests {
         assert_eq!(metrics.char_width('W'), 600);
         assert_eq!(metrics.char_width(' '), 600);
         assert_eq!(metrics.name, "Courier");
-        assert_eq!(metrics.default_width, 600);
+        assert_eq!(metrics.char_width('\u{0416}'), 600);
     }
 
     #[test]
     fn test_symbol() {
-        let metrics = FontMetrics::symbol();
+        let metrics = FontMetrics::of(StandardFont::Symbol);
 
         // Test Greek letters
         assert_eq!(metrics.char_width('α'), 631); // alpha
@@ -1405,13 +699,13 @@ mod tests {
 
     #[test]
     fn test_zapf_dingbats() {
-        let metrics = FontMetrics::zapf_dingbats();
+        let metrics = FontMetrics::of(StandardFont::ZapfDingbats);
 
-        // Test dingbat characters
-        assert_eq!(metrics.char_width('✓'), 911); // check mark
-        assert_eq!(metrics.char_width('★'), 790); // black star
-        assert_eq!(metrics.char_width('✉'), 791); // envelope
-        assert_eq!(metrics.char_width('①'), 974); // circled digit one
+        // WX of a19, a35, a117 and a120 in ZapfDingbats.afm
+        assert_eq!(metrics.char_width('✓'), 755); // check mark
+        assert_eq!(metrics.char_width('★'), 816); // black star
+        assert_eq!(metrics.char_width('✉'), 690); // envelope
+        assert_eq!(metrics.char_width('①'), 788); // circled digit one
 
         assert_eq!(metrics.name, "ZapfDingbats");
     }
@@ -1447,7 +741,7 @@ mod tests {
 
     #[test]
     fn test_courier_measure_text() {
-        let metrics = FontMetrics::courier();
+        let metrics = FontMetrics::of(StandardFont::Courier);
         let font_size = Length::from_pt(12.0);
 
         // "Code" = 4 chars * 600 = 2400 units
@@ -1459,7 +753,7 @@ mod tests {
 
     #[test]
     fn test_font_metrics_display() {
-        let helvetica = FontMetrics::helvetica();
+        let helvetica = FontMetrics::of(StandardFont::Helvetica);
         let display = format!("{}", helvetica);
         assert!(display.contains("Helvetica"));
         assert!(display.contains("ascender: 718"));
@@ -1467,12 +761,12 @@ mod tests {
         assert!(display.contains("cap-height: 718"));
         assert!(display.contains("x-height: 523"));
 
-        let times = FontMetrics::times_roman();
+        let times = FontMetrics::of(StandardFont::TimesRoman);
         let display = format!("{}", times);
         assert!(display.contains("Times-Roman"));
         assert!(display.contains("ascender: 683"));
 
-        let courier = FontMetrics::courier();
+        let courier = FontMetrics::of(StandardFont::Courier);
         let display = format!("{}", courier);
         assert!(display.contains("Courier"));
         assert!(display.contains("descender: -157"));
@@ -1482,8 +776,8 @@ mod tests {
 
     #[test]
     fn test_helvetica_bold_differs_from_regular() {
-        let regular = FontMetrics::helvetica();
-        let bold = FontMetrics::helvetica_bold();
+        let regular = FontMetrics::of(StandardFont::Helvetica);
+        let bold = FontMetrics::of(StandardFont::HelveticaBold);
 
         // Core bug: Helvetica-Bold 'A' must be 722, not 667 (regular)
         assert_eq!(bold.char_width('A'), 722);
@@ -1503,8 +797,8 @@ mod tests {
 
     #[test]
     fn test_helvetica_oblique_same_widths_as_regular() {
-        let regular = FontMetrics::helvetica();
-        let oblique = FontMetrics::helvetica_oblique();
+        let regular = FontMetrics::of(StandardFont::Helvetica);
+        let oblique = FontMetrics::of(StandardFont::HelveticaOblique);
 
         // Oblique is a pure slant; advance widths must match the upright form
         assert_eq!(oblique.char_width('A'), regular.char_width('A'));
@@ -1516,8 +810,8 @@ mod tests {
 
     #[test]
     fn test_helvetica_bold_oblique_same_widths_as_bold() {
-        let bold = FontMetrics::helvetica_bold();
-        let bold_oblique = FontMetrics::helvetica_bold_oblique();
+        let bold = FontMetrics::of(StandardFont::HelveticaBold);
+        let bold_oblique = FontMetrics::of(StandardFont::HelveticaBoldOblique);
 
         assert_eq!(bold_oblique.char_width('A'), bold.char_width('A'));
         assert_eq!(bold_oblique.char_width('A'), 722);
@@ -1528,8 +822,8 @@ mod tests {
 
     #[test]
     fn test_times_bold_widths() {
-        let regular = FontMetrics::times_roman();
-        let bold = FontMetrics::times_bold();
+        let regular = FontMetrics::of(StandardFont::TimesRoman);
+        let bold = FontMetrics::of(StandardFont::TimesBold);
 
         // Times-Bold 'b' widens vs. regular
         assert_eq!(bold.char_width('b'), 556);
@@ -1543,8 +837,8 @@ mod tests {
 
     #[test]
     fn test_times_italic_widths() {
-        let regular = FontMetrics::times_roman();
-        let italic = FontMetrics::times_italic();
+        let regular = FontMetrics::of(StandardFont::TimesRoman);
+        let italic = FontMetrics::of(StandardFont::TimesItalic);
 
         // Times-Italic 'A' narrows significantly vs. regular
         assert_eq!(italic.char_width('A'), 611);
@@ -1560,8 +854,8 @@ mod tests {
 
     #[test]
     fn test_times_bold_italic_widths() {
-        let regular = FontMetrics::times_roman();
-        let bold_italic = FontMetrics::times_bold_italic();
+        let regular = FontMetrics::of(StandardFont::TimesRoman);
+        let bold_italic = FontMetrics::of(StandardFont::TimesBoldItalic);
 
         assert_eq!(bold_italic.char_width('A'), 667);
         assert_ne!(bold_italic.char_width('A'), regular.char_width('A')); // 722
@@ -1574,19 +868,17 @@ mod tests {
 
     #[test]
     fn test_courier_bold_widths() {
-        let regular = FontMetrics::courier();
-        let bold = FontMetrics::courier_bold();
+        let regular = FontMetrics::of(StandardFont::Courier);
+        let bold = FontMetrics::of(StandardFont::CourierBold);
 
         // Courier-Bold is still monospaced at 600
         assert_eq!(bold.char_width('A'), 600);
         assert_eq!(bold.char_width('m'), 600);
         assert_eq!(bold.char_width(' '), 600);
-        assert_eq!(bold.default_width, regular.default_width);
 
-        // But vertical metrics reflect the heavier stroke
-        assert_eq!(bold.cap_height, 572);
-        assert_ne!(bold.cap_height, regular.cap_height); // 562
-        assert_eq!(bold.x_height, 434);
+        // CapHeight and XHeight in Courier-Bold.afm
+        assert_eq!(bold.cap_height, 562);
+        assert_eq!(bold.x_height, 439);
         assert_ne!(bold.x_height, regular.x_height); // 426
 
         assert_eq!(bold.name, "Courier-Bold");
@@ -1594,8 +886,8 @@ mod tests {
 
     #[test]
     fn test_courier_oblique_widths() {
-        let regular = FontMetrics::courier();
-        let oblique = FontMetrics::courier_oblique();
+        let regular = FontMetrics::of(StandardFont::Courier);
+        let oblique = FontMetrics::of(StandardFont::CourierOblique);
 
         assert_eq!(oblique.char_width('A'), 600);
         assert_eq!(oblique.cap_height, regular.cap_height);
@@ -1605,8 +897,8 @@ mod tests {
 
     #[test]
     fn test_courier_bold_oblique_widths() {
-        let bold = FontMetrics::courier_bold();
-        let bold_oblique = FontMetrics::courier_bold_oblique();
+        let bold = FontMetrics::of(StandardFont::CourierBold);
+        let bold_oblique = FontMetrics::of(StandardFont::CourierBoldOblique);
 
         assert_eq!(bold_oblique.char_width('A'), 600);
         assert_eq!(bold_oblique.cap_height, bold.cap_height);
@@ -1657,5 +949,117 @@ mod tests {
             .get("Times-Roman")
             .expect("Times-Roman should be registered");
         assert_ne!(times_bi.char_width('A'), times_roman.char_width('A'));
+    }
+
+    #[test]
+    fn widths_beyond_ascii_are_those_of_the_afm_files() {
+        // name: right quote, em dash, A acute, sharp s (AFM: quoteright, emdash,
+        // Aacute, germandbls)
+        for (font, expected) in [
+            (StandardFont::Helvetica, [222, 1000, 667, 611]),
+            (StandardFont::HelveticaBold, [278, 1000, 722, 611]),
+            (StandardFont::TimesRoman, [333, 1000, 722, 500]),
+            (StandardFont::TimesBold, [333, 1000, 722, 556]),
+            (StandardFont::TimesItalic, [333, 889, 611, 500]),
+            (StandardFont::TimesBoldItalic, [333, 1000, 667, 500]),
+        ] {
+            let metrics = FontMetrics::of(font);
+            assert_eq!(
+                ['’', '—', 'Á', 'ß'].map(|c| metrics.char_width(c)),
+                expected
+            );
+        }
+        // Capitals that were 55 units too narrow
+        let bold = FontMetrics::of(StandardFont::TimesBold);
+        assert_eq!(
+            ['C', 'H', 'I', 'M', 'W'].map(|c| bold.char_width(c)),
+            [722, 778, 389, 944, 1000]
+        );
+    }
+
+    #[test]
+    fn every_win_ansi_character_has_a_width() {
+        for font in StandardFont::ALL.into_iter().filter(|f| !f.is_symbolic()) {
+            for c in (0u32..=0xFFFF).filter_map(char::from_u32) {
+                let Some(code) = win_ansi_code(c) else {
+                    continue;
+                };
+                assert_ne!(font.widths()[usize::from(code)], 0, "{} {c:?}", font.name());
+            }
+        }
+    }
+
+    #[test]
+    fn families_are_split_and_unquoted() {
+        let split = |list| font_families(list).collect::<Vec<_>>();
+        assert_eq!(
+            split("Lato, 'Times New Roman' ,serif"),
+            ["Lato", "Times New Roman", "serif"]
+        );
+        assert_eq!(split("\"A, B\",C"), ["A, B", "C"]);
+        assert!(split(" , '' ,").is_empty());
+    }
+
+    #[test]
+    fn faces_follow_family_weight_and_style() {
+        use StandardFont::*;
+        for (family, weight, slanted, expected) in [
+            (None, None, false, Helvetica),
+            (Some("serif"), None, false, TimesRoman),
+            (Some("sans-serif"), Some(700), false, HelveticaBold),
+            (Some("monospace"), Some(400), true, CourierOblique),
+            (Some("Times New Roman"), Some(900), true, TimesBoldItalic),
+            (Some("'Arial'"), Some(500), false, Helvetica),
+            (Some("Courier New"), Some(600), false, CourierBold),
+            (Some("Symbol"), Some(700), true, Symbol),
+            (Some("ZapfDingbats"), None, false, ZapfDingbats),
+            (Some("Times-Bold"), None, true, TimesBoldItalic),
+            // The first available family of a list counts, not a later one
+            (Some("Lato, Courier, serif"), None, false, Courier),
+            // Unknown families are replaced by a similar one
+            (Some("DejaVu Sans Mono"), None, false, Courier),
+            (Some("DejaVu Serif"), Some(700), false, TimesBold),
+            (Some("Lato"), None, true, HelveticaOblique),
+        ] {
+            assert_eq!(
+                StandardFont::resolve(family, weight, slanted),
+                expected,
+                "{family:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn missing_characters_come_from_the_symbolic_fonts() {
+        let glyph = |c| StandardFont::TimesRoman.glyph(c);
+        let painted = |font, code, width| StandardGlyph::Painted { font, code, width };
+        assert_eq!(glyph('ä'), painted(StandardFont::TimesRoman, 0xE4, 444));
+        // Codes from ISO 32000-1, D.5 and D.6
+        assert_eq!(glyph('α'), painted(StandardFont::Symbol, 0o141, 631));
+        assert_eq!(glyph('≤'), painted(StandardFont::Symbol, 0o243, 549));
+        assert_eq!(glyph('✓'), painted(StandardFont::ZapfDingbats, 0o63, 755));
+        assert_eq!(
+            glyph('\u{2009}'),
+            painted(StandardFont::TimesRoman, b' ', 250)
+        );
+        // Soft hyphen, and the variation selector in an ideographic sequence
+        assert_eq!(glyph('\u{AD}'), StandardGlyph::Nothing);
+        assert_eq!(glyph('\u{E0100}'), StandardGlyph::Nothing);
+        assert_eq!(glyph('字'), StandardGlyph::Missing { width: 1000 });
+        // Symbol has no Latin letters
+        assert_eq!(
+            StandardFont::Symbol.glyph('a'),
+            painted(StandardFont::Helvetica, b'a', 556)
+        );
+    }
+
+    #[test]
+    fn symbolic_tables_are_sorted_for_the_search() {
+        for font in [StandardFont::Symbol, StandardFont::ZapfDingbats] {
+            let Glyphs::Symbolic(table) = font.data().glyphs else {
+                panic!("{} must be symbolic", font.name());
+            };
+            assert!(table.windows(2).all(|pair| pair[0].0 < pair[1].0));
+        }
     }
 }

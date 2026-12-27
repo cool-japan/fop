@@ -47,10 +47,11 @@ fn conformance_pdfa_output() {
     pdf_doc.info.title = Some("PDF/A Test Document".to_string());
     pdf_doc.info.author = Some("Test Suite".to_string());
 
-    let error = pdf_doc.to_bytes().expect_err("Helvetica is not embedded");
+    // Text without a font-family is in Times, as the layout measures it.
+    let error = pdf_doc.to_bytes().expect_err("Times is not embedded");
     let error = error.to_string();
     assert!(
-        error.contains("Helvetica is used on page 1 but not embedded"),
+        error.contains("Times-Roman is used on page 1 but not embedded"),
         "{error}"
     );
 

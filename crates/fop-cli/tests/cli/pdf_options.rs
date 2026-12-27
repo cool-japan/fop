@@ -84,7 +84,7 @@ fn pdfa_fails_with_the_reasons() {
     dir.fop(&["input.fo", "out.pdf", "--pdfa"])
         .expect_code(1)
         .expect_stderr("cannot conform to PDF/A-1b")
-        .expect_stderr("Helvetica is used on page 1 but not embedded");
+        .expect_stderr("Times-Roman is used on page 1 but not embedded");
     assert!(!dir.exists("out.pdf"));
     dir.write("drawing.fo", drawing());
     let title = "A & B <c>";

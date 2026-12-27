@@ -23,6 +23,7 @@ mod conformance_table_extended;
 mod error_tests;
 mod i18n_tests;
 mod pdf_output_regressions;
+mod pdf_text;
 mod real_world_tests;
 mod regression_tests;
 // The corpus target uses the parts of the support module that are unused here.

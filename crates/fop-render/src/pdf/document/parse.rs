@@ -462,16 +462,6 @@ fn hex_digit(byte: u8) -> Option<u8> {
     char::from(byte).to_digit(16).map(|digit| digit as u8)
 }
 
-/// Read one value that takes up all of the data
-pub(crate) fn parse_value(data: &[u8]) -> Result<PdfValue> {
-    let mut reader = SyntaxReader::new(data, 0);
-    let value = reader.value()?;
-    if !reader.at_end() {
-        return reader.error("unexpected data after the value");
-    }
-    Ok(value)
-}
-
 /// What a content stream refers to and needs
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ContentUse {
@@ -530,6 +520,16 @@ impl ContentUse {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Read one value that takes up all of the data
+    fn parse_value(data: &[u8]) -> Result<PdfValue> {
+        let mut reader = SyntaxReader::new(data, 0);
+        let value = reader.value()?;
+        if !reader.at_end() {
+            return reader.error("unexpected data after the value");
+        }
+        Ok(value)
+    }
 
     #[test]
     fn values_are_read() {

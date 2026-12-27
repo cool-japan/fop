@@ -113,7 +113,6 @@ word = "run();"
 font = "Courier"
 size = 9
 derivation = "Set on the block."
-known_failure = ["emp-basic-04"]
 
 [[check]]
 kind = "anchor"

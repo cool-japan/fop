@@ -13,7 +13,7 @@
 - ✅ UTF-8 parsing of Japanese/CJK text
 - ✅ Type 0 composite fonts with CIDFontType2 descendants
 - ✅ Identity-H encoding for Unicode text
-- ✅ UTF-16BE text encoding with BOM
+- ✅ Text encoded as glyph numbers of the embedded font
 - ✅ Font embedding API (manual embedding works)
 - ✅ ToUnicode CMap generation for text extraction
 - ✅ Japanese text renders correctly (no more black rectangles!)
@@ -65,12 +65,13 @@ let font_index = pdf.embed_font(font_data)?;
 let mut page = PdfPage::new(Length::from_mm(210.0), Length::from_mm(297.0));
 
 // Add Japanese text using the embedded font
-page.add_text_with_font(
+page.add_text_with_font_tracked(
     "こんにちは、世界！請求書",  // Japanese text
     Length::from_mm(20.0),          // X position
     Length::from_mm(280.0),         // Y position
     Length::from_pt(14.0),          // Font size
     font_index,                     // Use embedded Japanese font
+    &mut pdf.font_manager,          // Its glyphs in use are embedded
 );
 
 pdf.add_page(page);
@@ -80,12 +81,12 @@ let pdf_bytes = pdf.to_bytes()?;
 fs::write("japanese_output.pdf", pdf_bytes)?;
 ```
 
-**This works perfectly!** Japanese text renders correctly using Type 0 composite fonts with UTF-16BE encoding.
+Japanese text is shown with a Type 0 composite font that contains the glyphs in use.
 
 **Technical details:**
-- Font structure: Type 0 → CIDFontType2 → TrueType
+- Font structure: Type 0 → CIDFontType2 for TrueType outlines, CIDFontType0 for CFF outlines
 - Encoding: Identity-H (2-byte horizontal identity mapping)
-- Text format: UTF-16BE with BOM (e.g., `<FEFF8ACB6C4266F8>` for "請求書")
+- Text format: two-byte glyph numbers of the embedded font (e.g., `<000100020003>` for "請求書")
 - CMap: ToUnicode CMap included for text extraction
 
 ---
@@ -243,9 +244,9 @@ fs::write("japanese_output.pdf", pdf_bytes)?;
 
 ### Text Rendering
 - **Unicode Processing:** Zero-copy parsing with Rust strings
-- **Text Encoding:** UTF-16BE with BOM (FEFF) for non-ASCII text
+- **Text Encoding:** WinAnsi for the standard fonts, two-byte glyph numbers for embedded fonts
 - **Glyph Mapping:** Direct CID-to-GID mapping with Identity-H
-- **Multi-byte Support:** Full UTF-8 input, UTF-16BE PDF output
+- **Multi-byte Support:** Full UTF-8 input; a ToUnicode CMap keeps the text of embedded fonts searchable
 - **Character Range:** Full BMP (U+0000 to U+FFFF), surrogate pairs for supplementary planes
 - **Complex Scripts:** Basic support (improving)
 
@@ -309,7 +310,7 @@ fs::write("japanese_output.pdf", pdf_bytes)?;
 - Parsed from UTF-8 XSL-FO input
 - Stored in the area tree
 - Embedded in Type 0 composite fonts
-- Encoded as UTF-16BE with BOM in PDF content streams
+- Encoded as glyph numbers in PDF content streams, with a ToUnicode CMap
 - Rendered with proper glyph mapping (verified with manual font embedding example)
 
 ---
@@ -498,7 +499,7 @@ let renderer = PdfRenderer::new()
 
 **Status: ✅ Production Ready - Type 0 Composite Fonts Fully Implemented**
 
-**Current:** Japanese text renders correctly with Type 0 composite fonts (Identity-H encoding, UTF-16BE text)
+**Current:** Japanese text renders correctly with Type 0 composite fonts (Identity-H encoding)
 **Method:** Manual font embedding (see example above) - fully functional
 **Next step:** Automatic font selection from `font-family` property (future enhancement)
 

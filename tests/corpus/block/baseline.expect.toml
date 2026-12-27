@@ -8,7 +8,6 @@ baseline = 28.55
 derivation = """
 Body starts at (20, 20). Helvetica 10pt in a 12pt line: half-leading (12 - 7.18 - 2.07)
 / 2 = 1.375, so the baseline is 8.555 below the line top."""
-known_failure = ["block-09"]
 
 [[check]]
 kind = "anchor"
@@ -18,7 +17,6 @@ baseline = 48.66
 derivation = """
 The line starts at 32. Times has ascender 0.683 and descender 0.217: (24 + 0.466 x 20) /
 2 = 16.66."""
-known_failure = ["block-09"]
 
 [[check]]
 kind = "anchor"
@@ -28,4 +26,3 @@ baseline = 73.36
 derivation = """
 The line starts at 56. Courier has ascender 0.629 and descender 0.157: (30 + 0.472 x 10)
 / 2 = 17.36."""
-known_failure = ["block-09"]

@@ -4,11 +4,12 @@
 //! incrementally, adding pages one at a time without keeping all pages in memory.
 
 use super::document::{PdfDocument, PdfPage};
+use super::font_config::FontConfig;
 use super::image::ImageXObject;
+use super::writer::{PagePainter, TextFonts};
 use crate::image::ImageInfo;
-use crate::visible_background;
 use fop_layout::{AreaId, AreaTree, AreaType};
-use fop_types::{Length, Result};
+use fop_types::Result;
 use std::collections::HashMap;
 use std::io::Write;
 
@@ -24,6 +25,12 @@ pub struct StreamingPdfRenderer {
     /// Map from area IDs to image indices (within current page)
     image_map: HashMap<AreaId, usize>,
 
+    /// Map from area IDs to graphics states with an opacity (current page)
+    opacity_map: HashMap<AreaId, usize>,
+
+    /// The fonts of all texts so far
+    fonts: TextFonts,
+
     /// Total number of pages added
     page_count: usize,
 }
@@ -37,6 +44,8 @@ impl StreamingPdfRenderer {
         Self {
             document,
             image_map: HashMap::new(),
+            opacity_map: HashMap::new(),
+            fonts: TextFonts::default(),
             page_count: 0,
         }
     }
@@ -59,6 +68,10 @@ impl StreamingPdfRenderer {
 
         // First pass: collect all images and add them to the document
         self.collect_images(area_tree)?;
+        self.collect_opacities(area_tree);
+        // This renderer has no configuration for fonts, so it uses the standard ones.
+        self.fonts
+            .collect(&FontConfig::new(), area_tree, &mut self.document);
 
         // Second pass: find the page area and render it
         for (id, node) in area_tree.iter() {
@@ -128,6 +141,19 @@ impl StreamingPdfRenderer {
         Ok(())
     }
 
+    /// Add a graphics state for every area that is not opaque
+    fn collect_opacities(&mut self, area_tree: &AreaTree) {
+        self.opacity_map.clear();
+        for (id, node) in area_tree.iter() {
+            if let Some(opacity) = node.area.traits.opacity {
+                if (opacity - 1.0).abs() > f64::EPSILON {
+                    let state = self.document.add_ext_g_state(opacity, opacity);
+                    self.opacity_map.insert(id, state);
+                }
+            }
+        }
+    }
+
     /// Add an image to the document from raw image data
     fn add_image_from_data(&mut self, image_data: &[u8]) -> Result<usize> {
         let image_info = ImageInfo::from_bytes(image_data)?;
@@ -137,28 +163,13 @@ impl StreamingPdfRenderer {
 
     /// Render a single page from the area tree
     fn render_page(&self, area_tree: &AreaTree, page_id: AreaId) -> Result<PdfPage> {
-        let page_node = area_tree
-            .get(page_id)
-            .ok_or_else(|| fop_types::FopError::Generic("Page not found".to_string()))?;
-
-        let mut pdf_page = PdfPage::new(page_node.area.width(), page_node.area.height());
-
-        // Render all child areas recursively
-        let page_height = pdf_page.height;
-        // Streaming renderer does not embed custom fonts; font_cache is empty.
-        let font_cache: HashMap<String, usize> = HashMap::new();
-        render_children(
+        PagePainter {
             area_tree,
-            page_id,
-            &mut pdf_page,
-            Length::ZERO,
-            Length::ZERO,
-            page_height,
-            &self.image_map,
-            &font_cache,
-        )?;
-
-        Ok(pdf_page)
+            images: &self.image_map,
+            opacities: &self.opacity_map,
+            fonts: &self.fonts,
+        }
+        .page(page_id)
     }
 }
 
@@ -168,171 +179,11 @@ impl Default for StreamingPdfRenderer {
     }
 }
 
-/// Render child areas recursively with absolute positioning
-#[allow(clippy::too_many_arguments)]
-fn render_children(
-    area_tree: &AreaTree,
-    parent_id: AreaId,
-    pdf_page: &mut PdfPage,
-    offset_x: Length,
-    offset_y: Length,
-    page_height: Length,
-    image_map: &HashMap<AreaId, usize>,
-    font_cache: &HashMap<String, usize>,
-) -> Result<()> {
-    let children = area_tree.children(parent_id);
-
-    for child_id in children {
-        if let Some(child_node) = area_tree.get(child_id) {
-            let abs_x = offset_x + child_node.area.geometry.x;
-            let abs_y = offset_y + child_node.area.geometry.y;
-
-            // Render background color
-            if let Some(bg_color) = visible_background(&child_node.area.traits) {
-                let pdf_y = page_height - abs_y - child_node.area.height();
-                let border_radius = child_node.area.traits.border_radius;
-                pdf_page.add_background_with_radius(
-                    abs_x,
-                    pdf_y,
-                    child_node.area.width(),
-                    child_node.area.height(),
-                    bg_color,
-                    border_radius,
-                );
-            }
-
-            // Render borders
-            if let (Some(border_widths), Some(border_colors), Some(border_styles)) = (
-                child_node.area.traits.border_width,
-                child_node.area.traits.border_color,
-                child_node.area.traits.border_style,
-            ) {
-                let pdf_y = page_height - abs_y - child_node.area.height();
-                let border_radius = child_node.area.traits.border_radius;
-                pdf_page.add_borders_with_radius(
-                    abs_x,
-                    pdf_y,
-                    child_node.area.width(),
-                    child_node.area.height(),
-                    border_widths,
-                    border_colors,
-                    border_styles,
-                    border_radius,
-                );
-            }
-
-            match child_node.area.area_type {
-                AreaType::Text => {
-                    if let Some(text_content) = child_node.area.text_content() {
-                        let font_size = child_node
-                            .area
-                            .traits
-                            .font_size
-                            .unwrap_or(Length::from_pt(12.0));
-                        let pdf_y = page_height - abs_y - font_size;
-
-                        // Use embedded font when font-family is set and an entry
-                        // exists in the font cache.
-                        if let Some(family) = child_node.area.traits.font_family.as_deref() {
-                            if let Some(&font_idx) = font_cache.get(&family.to_lowercase()) {
-                                pdf_page.add_text_with_font(
-                                    text_content,
-                                    abs_x,
-                                    pdf_y,
-                                    font_size,
-                                    font_idx,
-                                );
-                            } else {
-                                pdf_page.add_text(text_content, abs_x, pdf_y, font_size);
-                            }
-                        } else {
-                            pdf_page.add_text(text_content, abs_x, pdf_y, font_size);
-                        }
-                    }
-                }
-                AreaType::FootnoteSeparator => {
-                    // Render as a thin horizontal line (rule)
-                    let pdf_y = page_height - abs_y;
-                    let thickness = child_node
-                        .area
-                        .traits
-                        .border_width
-                        .map(|w| w[0])
-                        .unwrap_or(Length::from_pt(1.0));
-                    let color = child_node
-                        .area
-                        .traits
-                        .border_color
-                        .map(|c| c[0])
-                        .unwrap_or(fop_types::Color::BLACK);
-                    pdf_page.add_rule(
-                        abs_x,
-                        pdf_y,
-                        child_node.area.width(),
-                        thickness,
-                        color,
-                        "solid",
-                    );
-                }
-                AreaType::Footnote => {
-                    // Render footnote content (recursively render children)
-                    render_children(
-                        area_tree,
-                        child_id,
-                        pdf_page,
-                        abs_x,
-                        abs_y,
-                        page_height,
-                        image_map,
-                        font_cache,
-                    )?;
-                }
-                AreaType::Viewport => {
-                    if let Some(&image_index) = image_map.get(&child_id) {
-                        let pdf_y = page_height - abs_y - child_node.area.height();
-                        pdf_page.add_image(
-                            image_index,
-                            abs_x,
-                            pdf_y,
-                            child_node.area.width(),
-                            child_node.area.height(),
-                        );
-                    }
-                    render_children(
-                        area_tree,
-                        child_id,
-                        pdf_page,
-                        abs_x,
-                        abs_y,
-                        page_height,
-                        image_map,
-                        font_cache,
-                    )?;
-                }
-                _ => {
-                    render_children(
-                        area_tree,
-                        child_id,
-                        pdf_page,
-                        abs_x,
-                        abs_y,
-                        page_height,
-                        image_map,
-                        font_cache,
-                    )?;
-                }
-            }
-        }
-    }
-
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use fop_layout::{Area, AreaTree};
-    use fop_types::{Point, Rect, Size};
+    use fop_types::{Length, Point, Rect, Size};
 
     #[test]
     fn test_streaming_renderer_creation() {
@@ -482,7 +333,7 @@ mod tests {
 mod tests_extended {
     use super::*;
     use fop_layout::{Area, AreaTree};
-    use fop_types::{Point, Rect, Size};
+    use fop_types::{Length, Point, Rect, Size};
 
     fn make_page_tree(width_mm: f64, height_mm: f64) -> AreaTree {
         let mut tree = AreaTree::new();

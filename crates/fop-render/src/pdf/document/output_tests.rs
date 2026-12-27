@@ -515,17 +515,61 @@ fn strict_validation_of_an_empty_document_warns() {
     );
 }
 
+/// DejaVu Sans, `None` with a message where it is not installed
+fn dejavu_sans() -> Option<Vec<u8>> {
+    let candidates = ["truetype/dejavu", "TTF", "dejavu", "dejavu-sans-fonts"];
+    let fonts = std::path::Path::new("/usr/share/fonts");
+    let font = (candidates.iter())
+        .find_map(|name| std::fs::read(fonts.join(name).join("DejaVuSans.ttf")).ok());
+    if font.is_none() {
+        eprintln!("skipped: DejaVu Sans is not installed");
+    }
+    font
+}
+
+/// ISO 19005-1, 6.3.4 to 6.3.6: text is possible in embedded subsets, which have a
+/// `/CIDSet` and the widths of the font program.
+#[test]
+fn pdfa_with_an_embedded_font_is_written() {
+    let Some(font) = dejavu_sans() else {
+        return;
+    };
+    let mut document = PdfDocument::new();
+    document.compress = false;
+    document
+        .set_compliance(PdfCompliance::PdfA1b)
+        .expect("test: supported");
+    let index = document.embed_font(font).expect("test: font");
+    let mut first = PdfPage::new(Length::from_pt(400.0), Length::from_pt(300.0));
+    let pt = Length::from_pt;
+    // Ü is made of two components, which the subset has as glyphs 4 and 5.
+    let fonts = &mut document.font_manager;
+    first.add_text_with_font_tracked("AbÜ", pt(72.0), pt(200.0), pt(12.0), index, fonts);
+    document.add_page(first);
+    let data = bytes(&document);
+    let result = PdfValidator::new_strict().validate_pdf(&data);
+    assert_eq!(result, ValidationResult::Valid);
+    // Glyphs 0 to 5
+    assert!(contains(&data, b"/Length 1\n>>\nstream\n\xFC\nendstream"));
+    assert!(contains(&data, b"/CIDSet "));
+
+    // A standard font on the same page is still an obstacle, and named once.
+    let times = fop_types::font_metrics::StandardFont::TimesRoman;
+    let index = document.font_manager.standard_font(times);
+    let fonts = &mut document.font_manager;
+    document.pages[0].add_text_with_font_tracked("x", pt(9.0), pt(9.0), pt(9.0), index, fonts);
+    let error = document.to_bytes().expect_err("test: not embedded");
+    let error = error.to_string();
+    assert_eq!(error.matches("\n  - ").count(), 1, "{error}");
+    assert!(error.contains("Times-Roman is used on page 1 but not embedded"));
+}
+
 /// Font file, ToUnicode map and content are compressed and encrypted like everything
 /// else, and the text comes back through them.
 #[test]
 fn embedded_fonts() {
     const TEXT: &str = "Grüße αβγ";
-    let candidates = ["truetype/dejavu", "TTF", "dejavu", "dejavu-sans-fonts"];
-    let fonts = std::path::Path::new("/usr/share/fonts");
-    let Some(font) = (candidates.iter())
-        .find_map(|name| std::fs::read(fonts.join(name).join("DejaVuSans.ttf")).ok())
-    else {
-        eprintln!("skipped: DejaVu Sans is not installed");
+    let Some(font) = dejavu_sans() else {
         return;
     };
     let mut document = PdfDocument::new();

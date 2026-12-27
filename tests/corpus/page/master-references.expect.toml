@@ -21,7 +21,6 @@ word = "ONE"
 left = 20
 baseline = 28.55
 derivation = "Margins of the master used: 20 + 8.555."
-known_failure = ["block-09"]
 
 [[check]]
 kind = "page-size"
@@ -37,7 +36,6 @@ word = "TWO"
 left = 40
 baseline = 48.55
 derivation = "Margins of the master used: 40 + 8.555."
-known_failure = ["block-09"]
 
 [[check]]
 kind = "page-size"
@@ -53,4 +51,3 @@ word = "THREE"
 left = 40
 baseline = 48.55
 derivation = "Margins of the master used: 40 + 8.555."
-known_failure = ["block-09"]

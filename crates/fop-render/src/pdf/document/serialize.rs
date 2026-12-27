@@ -4,24 +4,20 @@ use fop_types::{FopError, Result};
 
 use super::gradient;
 use super::info::{is_language_tag, reproducible, Metadata};
-use super::object::{escape_name, ObjectRef, ObjectWriter, PdfDict, PdfValue, StreamData};
-use super::outline::{count_outline_objects, write_outline_objects};
-use super::parse::{parse_value, ContentUse, SyntaxReader};
+use super::object::{ObjectRef, ObjectWriter, PdfDict, PdfValue, StreamData};
+use super::outline::write_outline;
+use super::parse::ContentUse;
 use super::pdfa;
-use super::types::{LinkAnnotation, LinkDestination, PdfDocument, PdfOutline};
+use super::types::{LinkAnnotation, LinkDestination, PdfDocument};
 use super::xmp::{self, Packet};
-use crate::pdf::cidfont::generate_cidtogidmap_stream;
 use crate::pdf::compliance::srgb_icc_profile;
-use crate::pdf::font::{
-    generate_cidfont_dict, generate_font_descriptor, generate_font_dictionary,
-    generate_to_unicode_cmap, PdfFont,
-};
+use crate::pdf::font::FontObjects;
 use crate::pdf::security::{digest_file_id, random_file_id, EncryptionAlgorithm, EncryptionDict};
 use crate::pdf::simple::BuiltinFont;
 
 /// What the pages need, found out before anything is written
 pub(super) struct Prepared {
-    pub fonts: Vec<PdfFont>,
+    pub fonts: Vec<FontObjects>,
     /// For each page; `None` when its content could not be read
     pub content: Vec<Option<ContentUse>>,
     pub packet: Option<Packet>,
@@ -42,8 +38,8 @@ struct SharedObjects {
     resources: Vec<(&'static str, String, ObjectRef)>,
 }
 
-/// The name under which pages refer to an embedded font
-pub(super) fn embedded_font_name(index: usize) -> String {
+/// The name under which pages refer to a font of the font manager
+pub(super) fn managed_font_name(index: usize) -> String {
     format!("F{}", index + 2)
 }
 
@@ -87,10 +83,7 @@ impl PdfDocument {
             });
         let fields = packet.as_ref().map(Packet::fields).unwrap_or_default();
         let prepared = Prepared {
-            // The object numbers in the result are not used.
-            fonts: (self.font_manager.generate_font_objects(1)?.into_iter())
-                .map(|(.., font)| font)
-                .collect(),
+            fonts: self.font_manager.font_objects()?,
             content: (self.pages.iter())
                 .map(|page| ContentUse::of(&page.content))
                 .collect(),
@@ -174,8 +167,10 @@ impl PdfDocument {
         // place for a font that is not embedded.
         let has_helvetica = !self.compliance.requires_pdfa() || prepared.uses("F1");
         let helvetica = has_helvetica.then(|| writer.allocate());
-        let outline_objects =
-            writer.allocate_many(self.outline.as_ref().map_or(0, count_outline_objects));
+        let outline = self
+            .outline
+            .as_ref()
+            .map(|outline| (outline, writer.allocate()));
         let page_refs = {
             let mut shared = SharedObjects {
                 resources: Vec::new(),
@@ -195,9 +190,9 @@ impl PdfDocument {
         )?;
 
         let mut root = PdfDict::of_type("Catalog").with("Pages", page_tree);
-        if let Some(outline) = &self.outline {
-            let outline = write_outline(&mut writer, outline, &outline_objects, &page_refs)?;
-            root.insert("Outlines", outline);
+        if let Some((outline, target)) = outline {
+            write_outline(&mut writer, outline, target, &page_refs)?;
+            root.insert("Outlines", target);
         }
         let metadata = writer.allocate();
         let packet = xmp::build(
@@ -262,13 +257,18 @@ impl PdfDocument {
             shared.resources.push(("Font", name, target));
         }
         for (index, font) in prepared.fonts.iter().enumerate() {
-            if !prepared.uses(&embedded_font_name(index)) {
+            if !prepared.uses(&managed_font_name(index)) {
                 continue;
             }
-            let target = write_embedded_font(writer, font, self.compliance.requires_pdfa())?;
+            let cid_set = if self.compliance.requires_pdfa() {
+                pdfa::cid_set(font)
+            } else {
+                None
+            };
+            let target = font.write(writer, cid_set.as_deref())?;
             shared
                 .resources
-                .push(("Font", embedded_font_name(index), target));
+                .push(("Font", managed_font_name(index), target));
         }
         for (index, image) in self.image_xobjects.iter().enumerate() {
             if !prepared.uses(&format!("Im{index}")) {
@@ -384,128 +384,6 @@ fn standard_font(font: BuiltinFont) -> PdfDict {
         dict.insert("Encoding", PdfValue::name("WinAnsiEncoding"));
     }
     dict
-}
-
-/// Read a dictionary that the font module gives as text
-pub(super) fn font_dict(text: &str) -> Result<PdfDict> {
-    match parse_value(text.as_bytes()) {
-        Ok(PdfValue::Dictionary(dict)) => Ok(dict),
-        Ok(_) => Err(FopError::Generic(
-            "a font object is not a dictionary".to_string(),
-        )),
-        Err(error) => Err(FopError::Generic(format!("a font dictionary: {error}"))),
-    }
-}
-
-/// Write the objects of a composite font and return its Type 0 dictionary
-fn write_embedded_font(
-    writer: &mut ObjectWriter,
-    font: &PdfFont,
-    with_cid_set: bool,
-) -> Result<ObjectRef> {
-    let descriptor = writer.allocate();
-    let file = writer.allocate();
-    let descendant = writer.allocate();
-    let composite = writer.allocate();
-    let to_unicode = writer.allocate();
-    let glyph_map = writer.allocate();
-    let id = |object: ObjectRef| object.number() as usize;
-
-    // The generators put the name into the dictionaries as it is.
-    let escaped = escape_name(&font.font_name);
-    let renamed;
-    let font = if escaped == font.font_name {
-        font
-    } else {
-        renamed = PdfFont {
-            font_name: escaped,
-            ..font.clone()
-        };
-        &renamed
-    };
-
-    let mut descriptor_dict = font_dict(&generate_font_descriptor(font, id(file)))?;
-    if with_cid_set {
-        let cid_set = writer.allocate();
-        writer.write_stream(
-            cid_set,
-            PdfDict::new(),
-            &pdfa::cid_set(font),
-            StreamData::Compressible,
-        )?;
-        descriptor_dict.insert("CIDSet", cid_set);
-    }
-    writer.write_dict(descriptor, descriptor_dict)?;
-    writer.write_stream(
-        file,
-        PdfDict::new().with("Length1", font.font_data.len() as i64),
-        &font.font_data,
-        StreamData::Compressible,
-    )?;
-    let dict = font_dict(&generate_cidfont_dict(font, id(descriptor), id(glyph_map)))?;
-    writer.write_dict(descendant, dict)?;
-    let dict = font_dict(&generate_font_dictionary(
-        font,
-        id(descendant),
-        Some(id(to_unicode)),
-    ))?;
-    writer.write_dict(composite, dict)?;
-    writer.write_stream(
-        to_unicode,
-        PdfDict::new(),
-        generate_to_unicode_cmap(font).as_bytes(),
-        StreamData::Compressible,
-    )?;
-    writer.write_stream(
-        glyph_map,
-        PdfDict::new(),
-        &generate_cidtogidmap_stream(&font.char_to_glyph, &font.char_to_orig_glyph),
-        StreamData::Compressible,
-    )?;
-    Ok(composite)
-}
-
-/// Write the outline and return its root.
-///
-/// The outline module numbers consecutive `objects` and writes them as text. The text is
-/// read back, so that the titles are encoded and encrypted like all other strings.
-fn write_outline(
-    writer: &mut ObjectWriter,
-    outline: &PdfOutline,
-    objects: &[ObjectRef],
-    pages: &[ObjectRef],
-) -> Result<ObjectRef> {
-    let malformed = |what: String| FopError::Generic(format!("the outline: {what}"));
-    let root = objects
-        .first()
-        .copied()
-        .ok_or_else(|| malformed("there is no root".to_string()))?;
-    let page_ids: Vec<usize> = pages.iter().map(|page| page.number() as usize).collect();
-    let mut text = Vec::new();
-    let mut offsets = Vec::new();
-    write_outline_objects(
-        outline,
-        &mut text,
-        &mut offsets,
-        root.number() as usize,
-        &page_ids,
-    );
-    for offset in offsets {
-        let mut reader = SyntaxReader::new(&text, offset);
-        let (target, value) = reader
-            .object_header()
-            .and_then(|target| Ok((target, reader.value()?)))
-            .map_err(|error| malformed(error.to_string()))?;
-        let PdfValue::Dictionary(mut dict) = value else {
-            return Err(malformed("an item is not a dictionary".to_string()));
-        };
-        if let Some(title) = dict.get("Title").and_then(PdfValue::as_bytes) {
-            let title = String::from_utf8_lossy(title).into_owned();
-            dict.insert("Title", PdfValue::Text(title));
-        }
-        writer.write_dict(target, dict)?;
-    }
-    Ok(root)
 }
 
 fn write_output_intent(writer: &mut ObjectWriter) -> Result<ObjectRef> {

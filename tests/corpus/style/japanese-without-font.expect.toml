@@ -16,4 +16,3 @@ known_failure = ["text-14", "emp-basic-07"]
 kind = "absent"
 word = "???????????"
 derivation = "Eleven characters replaced by question marks."
-known_failure = ["text-14", "emp-basic-07"]

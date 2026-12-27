@@ -15,4 +15,3 @@ word = "NORMAL"
 left = 20
 right = 62.78
 derivation = "letter-spacing is not set here: 20 + 42.78."
-known_failure = ["pdf-05"]

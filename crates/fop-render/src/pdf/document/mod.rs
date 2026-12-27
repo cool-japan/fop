@@ -5,7 +5,7 @@
 mod gradient;
 pub(crate) mod info;
 pub(crate) mod object;
-pub mod outline;
+mod outline;
 pub mod page;
 pub(crate) mod parse;
 mod pdfa;
@@ -193,7 +193,7 @@ impl PdfDocument {
     /// * `font_data` - Raw bytes of the TTF/OTF font file
     ///
     /// # Returns
-    /// Font index that can be used with `add_text_with_font`
+    /// Font index that can be used with [`PdfPage::add_text_with_font_tracked`]
     pub fn embed_font(&mut self, font_data: Vec<u8>) -> Result<usize> {
         self.font_manager.embed_font(font_data)
     }
