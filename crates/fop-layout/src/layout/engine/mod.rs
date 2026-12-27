@@ -130,8 +130,8 @@ impl LayoutEngine {
             .ok_or_else(|| fop_types::FopError::Generic(format!("Node {} not found", node_id)))?;
 
         let area_id = match &node.data {
-            FoNodeData::Root => {
-                // Root doesn't produce an area, just process children
+            FoNodeData::Root | FoNodeData::PageSequenceWrapper { .. } => {
+                // These don't produce an area, just process children
                 let children = fo_tree.children(node_id);
                 for child_id in children {
                     self.layout_node(

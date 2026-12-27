@@ -83,10 +83,12 @@ pub(super) fn render_xmlns_attrs(decls: &[(String, String)]) -> String {
     sorted.sort_by(|a, b| a.0.cmp(&b.0));
     let mut out = String::new();
     for (prefix, uri) in &sorted {
+        let mut escaped = String::with_capacity(uri.len());
+        super::capture::escape_into(&mut escaped, uri, true);
         if prefix.is_empty() {
-            out.push_str(&format!(r#" xmlns="{}""#, uri));
+            out.push_str(&format!(r#" xmlns="{}""#, escaped));
         } else {
-            out.push_str(&format!(r#" xmlns:{}="{}""#, prefix, uri));
+            out.push_str(&format!(r#" xmlns:{}="{}""#, prefix, escaped));
         }
     }
     out

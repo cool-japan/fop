@@ -100,6 +100,20 @@ pub enum FoNodeData<'a> {
         blank_or_not_blank: BlankOrNotBlank,
     },
 
+    /// fo:single-page-master-reference - a page master used once
+    SinglePageMasterReference {
+        /// Reference to the simple-page-master to use
+        master_reference: String,
+    },
+
+    /// fo:repeatable-page-master-reference - a page master used repeatedly
+    RepeatablePageMasterReference {
+        /// Reference to the simple-page-master to use
+        master_reference: String,
+        /// Maximum number of times this can be used (None = unlimited)
+        maximum_repeats: Option<i32>,
+    },
+
     /// fo:region-body - main content region
     RegionBody { properties: PropertyList<'a> },
 
@@ -280,10 +294,38 @@ pub enum FoNodeData<'a> {
         color_profile_name: String,
     },
 
-    /// Placeholder for recognized but unsupported XSL-FO elements
+    /// fo:title - title of a page sequence
+    Title { properties: PropertyList<'a> },
+
+    /// fo:page-sequence-wrapper - property-setting container of page sequences
+    PageSequenceWrapper { properties: PropertyList<'a> },
+
+    /// fo:retrieve-table-marker - retrieves marker content in table headers and footers
+    RetrieveTableMarker {
+        retrieve_class_name: String,
+        properties: PropertyList<'a>,
+    },
+
+    /// fo:folio-prefix - content before the page numbers of a page sequence
+    FolioPrefix { properties: PropertyList<'a> },
+
+    /// fo:folio-suffix - content after the page numbers of a page sequence
+    FolioSuffix { properties: PropertyList<'a> },
+
+    /// fo:scaling-value-citation - reference to the scale of a graphic
+    ScalingValueCitation {
+        ref_id: String,
+        properties: PropertyList<'a>,
+    },
+
+    /// An element of the XSL-FO namespace that has no node type of its own: a
+    /// formatting object that is not supported, or one that does not exist
     UnsupportedElement {
-        /// The element name, for diagnostic purposes
+        /// The local name of the element
         element_name: String,
+        /// All attributes as they are in the document
+        attributes: Vec<(String, String)>,
+        properties: PropertyList<'a>,
     },
 
     /// fo:multi-switch - container for multiple alternatives (Section 11.1)
@@ -362,6 +404,8 @@ pub enum PagePosition {
     First,
     /// Last page in the page sequence
     Last,
+    /// The first and last page of a page sequence of one page
+    Only,
     /// Any page except first and last
     Rest,
     /// Any page (default)
@@ -403,6 +447,14 @@ impl<'a> FoNodeData<'a> {
             FoNodeData::ConditionalPageMasterReference { .. } => {
                 "conditional-page-master-reference"
             }
+            FoNodeData::SinglePageMasterReference { .. } => "single-page-master-reference",
+            FoNodeData::RepeatablePageMasterReference { .. } => "repeatable-page-master-reference",
+            FoNodeData::Title { .. } => "title",
+            FoNodeData::PageSequenceWrapper { .. } => "page-sequence-wrapper",
+            FoNodeData::RetrieveTableMarker { .. } => "retrieve-table-marker",
+            FoNodeData::FolioPrefix { .. } => "folio-prefix",
+            FoNodeData::FolioSuffix { .. } => "folio-suffix",
+            FoNodeData::ScalingValueCitation { .. } => "scaling-value-citation",
             FoNodeData::RegionBody { .. } => "region-body",
             FoNodeData::RegionBefore { .. } => "region-before",
             FoNodeData::RegionAfter { .. } => "region-after",
@@ -446,7 +498,7 @@ impl<'a> FoNodeData<'a> {
             FoNodeData::PageSequenceMaster { .. } => "page-sequence-master",
             FoNodeData::Declarations => "declarations",
             FoNodeData::ColorProfile { .. } => "color-profile",
-            FoNodeData::UnsupportedElement { .. } => "unsupported-element",
+            FoNodeData::UnsupportedElement { element_name, .. } => element_name,
             FoNodeData::MultiSwitch { .. } => "multi-switch",
             FoNodeData::MultiCase { .. } => "multi-case",
             FoNodeData::MultiToggle { .. } => "multi-toggle",
@@ -515,6 +567,13 @@ impl<'a> FoNodeData<'a> {
             | FoNodeData::MultiToggle { properties }
             | FoNodeData::MultiProperties { properties }
             | FoNodeData::MultiPropertySet { properties }
+            | FoNodeData::Title { properties }
+            | FoNodeData::PageSequenceWrapper { properties }
+            | FoNodeData::RetrieveTableMarker { properties, .. }
+            | FoNodeData::FolioPrefix { properties }
+            | FoNodeData::FolioSuffix { properties }
+            | FoNodeData::ScalingValueCitation { properties, .. }
+            | FoNodeData::UnsupportedElement { properties, .. }
             | FoNodeData::ChangeBarBegin { properties, .. } => Some(properties),
             FoNodeData::ChangeBarEnd { .. } => None,
             _ => None,
@@ -574,6 +633,13 @@ impl<'a> FoNodeData<'a> {
             | FoNodeData::MultiToggle { properties }
             | FoNodeData::MultiProperties { properties }
             | FoNodeData::MultiPropertySet { properties }
+            | FoNodeData::Title { properties }
+            | FoNodeData::PageSequenceWrapper { properties }
+            | FoNodeData::RetrieveTableMarker { properties, .. }
+            | FoNodeData::FolioPrefix { properties }
+            | FoNodeData::FolioSuffix { properties }
+            | FoNodeData::ScalingValueCitation { properties, .. }
+            | FoNodeData::UnsupportedElement { properties, .. }
             | FoNodeData::ChangeBarBegin { properties, .. } => Some(properties),
             FoNodeData::ChangeBarEnd { .. } => None,
             _ => None,
@@ -581,6 +647,9 @@ impl<'a> FoNodeData<'a> {
     }
 
     /// Check if this node type can contain text
+    ///
+    /// These are the objects whose content model in XSL-FO 1.1 has #PCDATA. For
+    /// `fo:wrapper` and `fo:multi-case` that depends on where they stand.
     pub fn can_contain_text(&self) -> bool {
         matches!(
             self,
@@ -589,7 +658,13 @@ impl<'a> FoNodeData<'a> {
                 | FoNodeData::BasicLink { .. }
                 | FoNodeData::BookmarkTitle { .. }
                 | FoNodeData::Marker { .. }
-                | FoNodeData::FootnoteBody { .. }
+                | FoNodeData::Leader { .. }
+                | FoNodeData::Title { .. }
+                | FoNodeData::BidiOverride { .. }
+                | FoNodeData::MultiToggle { .. }
+                | FoNodeData::FolioPrefix { .. }
+                | FoNodeData::FolioSuffix { .. }
+                | FoNodeData::UnsupportedElement { .. }
         )
     }
 
@@ -601,6 +676,8 @@ impl<'a> FoNodeData<'a> {
                 | FoNodeData::SimplePageMaster { .. }
                 | FoNodeData::RepeatablePageMasterAlternatives { .. }
                 | FoNodeData::ConditionalPageMasterReference { .. }
+                | FoNodeData::SinglePageMasterReference { .. }
+                | FoNodeData::RepeatablePageMasterReference { .. }
         )
     }
 
@@ -968,9 +1045,12 @@ mod tests_extended {
     #[test]
     fn test_element_name_unsupported() {
         let data = FoNodeData::UnsupportedElement {
-            element_name: "fo:multi-properties".to_string(),
+            element_name: "index-key-reference".to_string(),
+            attributes: Vec::new(),
+            properties: props(),
         };
-        assert_eq!(data.element_name(), "unsupported-element");
+        // The name of the element in the document, for messages about it
+        assert_eq!(data.element_name(), "index-key-reference");
     }
 
     #[test]

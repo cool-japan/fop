@@ -342,10 +342,12 @@ impl LayoutEngine {
     ///   width at which the run never overflows); and
     /// * `full` — the advance width of the entire run on one line (its max width).
     fn measure_text_run(&self, text: &str, traits: &TraitSet) -> (Length, Length) {
-        if text.trim().is_empty() {
+        // Measured as it is laid out: with its white space collapsed.
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if text.is_empty() {
             return (Length::ZERO, Length::ZERO);
         }
-        let full = measure_text_metrics(text, traits, &self.font_registry);
+        let full = measure_text_metrics(&text, traits, &self.font_registry);
         let mut min_word = Length::ZERO;
         for word in text.split_whitespace() {
             let w = measure_text_metrics(word, traits, &self.font_registry);

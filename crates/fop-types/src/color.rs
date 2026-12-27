@@ -27,7 +27,10 @@ impl Color {
     /// Red color
     pub const RED: Self = Self::rgb(255, 0, 0);
 
-    /// Green color
+    /// The full-intensity green primary, #00FF00
+    ///
+    /// This is the color keyword `lime`. The keyword `green` is #008000 (CSS 2.1
+    /// section 4.3.6): use [`Color::from_name`] for keywords.
     pub const GREEN: Self = Self::rgb(0, 255, 0);
 
     /// Blue color
@@ -50,27 +53,31 @@ impl Color {
         Self { r, g, b, a }
     }
 
-    /// Create a color from a hex string (e.g., "#FF0000" or "#FF0000FF")
+    /// Create a color from a hex string
+    ///
+    /// Accepts `#RGB`, `#RGBA`, `#RRGGBB` and `#RRGGBBAA`; the leading `#` is
+    /// optional. In the short forms every digit is doubled, so `#0A5` is
+    /// `#00AA55`. Anything else, including non-ASCII input, gives `None`.
     #[must_use = "this returns a new value without modifying anything"]
     pub fn from_hex(hex: &str) -> Option<Self> {
-        let hex = hex.strip_prefix('#').unwrap_or(hex);
-
-        match hex.len() {
-            6 => {
-                let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
-                let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
-                let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
-                Some(Self::rgb(r, g, b))
-            }
-            8 => {
-                let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
-                let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
-                let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
-                let a = u8::from_str_radix(&hex[6..8], 16).ok()?;
-                Some(Self::rgba(r, g, b, a))
-            }
-            _ => None,
+        let digits = hex.strip_prefix('#').unwrap_or(hex);
+        if !matches!(digits.len(), 3 | 4 | 6 | 8) {
+            return None;
         }
+        // Work on digit values, never on string slices: the input may hold
+        // multi-byte characters.
+        let mut nibbles = [0u8; 8];
+        for (slot, c) in nibbles.iter_mut().zip(digits.chars()) {
+            *slot = c.to_digit(16).and_then(|d| u8::try_from(d).ok())?;
+        }
+        let double = |i: usize| nibbles[i] * 0x11;
+        let pair = |i: usize| (nibbles[i] << 4) | nibbles[i + 1];
+        Some(match digits.len() {
+            3 => Self::rgb(double(0), double(1), double(2)),
+            4 => Self::rgba(double(0), double(1), double(2), double(3)),
+            6 => Self::rgb(pair(0), pair(2), pair(4)),
+            _ => Self::rgba(pair(0), pair(2), pair(4), pair(6)),
+        })
     }
 
     /// Convert to hex string (e.g., "#FF0000")
@@ -143,26 +150,99 @@ impl Color {
         color_name_to_rgb(name)
     }
 
-    /// Parse a color from a string (hex, or CSS/SVG color name)
+    /// Parse a color specification
+    ///
+    /// Accepts the color forms of XSL-FO 1.1 sections 5.9.9 and 5.10.2 as far as
+    /// they can be expressed in RGB:
+    ///
+    /// * hexadecimal: `#RGB`, `#RGBA`, `#RRGGBB`, `#RRGGBBAA`;
+    /// * color names (all CSS3/SVG keywords, and `transparent`), ignoring case;
+    /// * `rgb(r, g, b)` and `rgba(r, g, b, a)`, with components from 0 to 255 or
+    ///   percentages, and alpha from 0 to 1 or a percentage. Components out of
+    ///   range are clamped, as CSS 2 section 4.3.6 asks for;
+    /// * `rgb-icc(r, g, b, profile, ...)` and `fop-rgb-icc(...)`, of which the
+    ///   sRGB fallback in the first three arguments is used;
+    /// * `cmyk(c, m, y, k)`, converted to RGB without a color profile.
     ///
     /// # Examples
     ///
     /// ```
     /// # use fop_types::Color;
     /// assert_eq!(Color::parse("#FF0000"), Some(Color::rgb(255, 0, 0)));
-    /// assert_eq!(Color::parse("red"), Some(Color::rgb(255, 0, 0)));
+    /// assert_eq!(Color::parse("#f00"), Some(Color::rgb(255, 0, 0)));
     /// assert_eq!(Color::parse("Blue"), Some(Color::rgb(0, 0, 255)));
+    /// assert_eq!(Color::parse("rgb(100%, 50%, 0)"), Some(Color::rgb(255, 128, 0)));
+    /// assert_eq!(Color::parse("face"), None);
     /// ```
     #[must_use = "this returns a new value without modifying anything"]
     pub fn parse(input: &str) -> Option<Self> {
-        // Try hex format first
-        if let Some(color) = Self::from_hex(input) {
-            return Some(color);
+        let input = input.trim();
+        if input.starts_with('#') {
+            return Self::from_hex(input);
         }
-
-        // Try color name
+        if let Some(arguments) = input.strip_suffix(')') {
+            let (function, arguments) = arguments.split_once('(')?;
+            return Self::from_function(function, arguments);
+        }
         Self::from_name(input)
     }
+
+    /// Evaluate a color function with the given comma-separated arguments.
+    fn from_function(function: &str, arguments: &str) -> Option<Self> {
+        let arguments: Vec<&str> = arguments.split(',').map(str::trim).collect();
+        let rgb = |arguments: &[&str]| match arguments {
+            [r, g, b] => Some((channel(r, 255.0)?, channel(g, 255.0)?, channel(b, 255.0)?)),
+            _ => None,
+        };
+
+        match function.trim().to_ascii_lowercase().as_str() {
+            // CSS Color 4 makes `rgb` and `rgba` aliases of each other.
+            "rgb" | "rgba" => {
+                let (r, g, b) = rgb(arguments.get(..3)?)?;
+                match arguments.get(3..)? {
+                    [] => Some(Self::rgb(r, g, b)),
+                    [alpha] => Some(Self::rgba(r, g, b, channel(alpha, 1.0)?)),
+                    _ => None,
+                }
+            }
+            "rgb-icc" | "fop-rgb-icc" => {
+                let (r, g, b) = rgb(arguments.get(..3)?)?;
+                Some(Self::rgb(r, g, b))
+            }
+            "cmyk" => {
+                let [c, m, y, k] = arguments.as_slice() else {
+                    return None;
+                };
+                let k = 1.0 - unit_interval(k, 1.0)?;
+                let component = |ink: &str| -> Option<u8> {
+                    Some(to_channel((1.0 - unit_interval(ink, 1.0)?) * k))
+                };
+                Some(Self::rgb(component(c)?, component(m)?, component(y)?))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Parse a number, where `scale` stands for one, or a percentage, and clamp it
+/// to the range from zero to one.
+fn unit_interval(value: &str, scale: f64) -> Option<f64> {
+    let (number, scale) = match value.strip_suffix('%') {
+        Some(percentage) => (percentage.trim_end(), 100.0),
+        None => (value, scale),
+    };
+    let number = number.parse::<f64>().ok().filter(|n| n.is_finite())?;
+    Some((number / scale).clamp(0.0, 1.0))
+}
+
+/// Convert a value between zero and one to a color channel.
+fn to_channel(value: f64) -> u8 {
+    (value * 255.0).round() as u8
+}
+
+/// Parse one argument of a color function to a color channel.
+fn channel(value: &str, scale: f64) -> Option<u8> {
+    unit_interval(value, scale).map(to_channel)
 }
 
 /// Convert a CSS/SVG color name to RGB values (case-insensitive)
@@ -504,8 +584,8 @@ mod color_extra_tests {
     }
 
     #[test]
-    fn test_hex_invalid_short() {
-        assert!(Color::from_hex("fff").is_none());
+    fn test_hex_short_form_without_hash() {
+        assert_eq!(Color::from_hex("fff"), Some(Color::WHITE));
     }
 
     #[test]
@@ -673,8 +753,84 @@ mod color_extra_tests {
     }
 
     #[test]
-    fn test_parse_hex_no_hash() {
-        assert_eq!(Color::parse("0000FF"), Some(Color::BLUE));
+    fn test_parse_hex_needs_hash() {
+        // XSL-FO 1.1 section 5.9.9: a hexadecimal color starts with '#'. Without it
+        // "facade" would be a color.
+        assert_eq!(Color::parse("0000FF"), None);
+        assert_eq!(Color::parse("facade"), None);
+    }
+
+    /// Color functions of XSL-FO 1.1 section 5.10.2 and the FOP extensions.
+    #[test]
+    fn test_parse_color_functions() {
+        let cases = [
+            ("rgb(255,0,0)", Color::rgb(255, 0, 0)),
+            ("rgb( 200 , 201 , 202 )", Color::rgb(200, 201, 202)),
+            ("RGB(0%, 50%, 100%)", Color::rgb(0, 128, 255)),
+            ("rgb(300, -5, 0)", Color::rgb(255, 0, 0)),
+            ("rgba(1, 2, 3, 0.5)", Color::rgba(1, 2, 3, 128)),
+            ("rgba(1, 2, 3, 25%)", Color::rgba(1, 2, 3, 64)),
+            (
+                "rgb-icc(10, 20, 30, 'profile', 0.1, 0.2)",
+                Color::rgb(10, 20, 30),
+            ),
+            (
+                "fop-rgb-icc(0.5%, 100%, 0%, p, 'a.icc', 1)",
+                Color::rgb(1, 255, 0),
+            ),
+            ("cmyk(0, 1, 1, 0)", Color::rgb(255, 0, 0)),
+            ("cmyk(0%, 0%, 0%, 50%)", Color::rgb(128, 128, 128)),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(Color::parse(input), Some(expected), "{input}");
+        }
+    }
+
+    #[test]
+    fn test_parse_rejects_malformed_colors() {
+        for input in [
+            "",
+            "#",
+            "#12",
+            "#12345",
+            "rgb(1, 2)",
+            "rgb(1, 2, 3",
+            "rgb(1, 2, 3, 4, 5)",
+            "rgb(a, b, c)",
+            "rgb(NaN, 0, 0)",
+            "rgb(inf, 0, 0)",
+            "cmyk(0, 0, 0)",
+            "system-color(WindowText)",
+            ")",
+            "()",
+        ] {
+            assert_eq!(Color::parse(input), None, "{input}");
+        }
+    }
+
+    /// The byte lengths of these match a hex form, but they are not ASCII.
+    #[test]
+    fn test_multi_byte_input_does_not_panic() {
+        for input in [
+            "#aé€",
+            "#ab€d",
+            "#ああ",
+            "#aéab1",
+            "#é1",
+            "#あ",
+            "ああ",
+            "é",
+            "rgb(é,あ,1)",
+        ] {
+            assert_eq!(Color::from_hex(input), None, "{input}");
+            assert_eq!(Color::parse(input), None, "{input}");
+        }
+    }
+
+    #[test]
+    fn test_green_keyword_is_not_the_primary() {
+        assert_eq!(Color::parse("green"), Some(Color::rgb(0, 128, 0)));
+        assert_eq!(Color::parse("lime"), Some(Color::GREEN));
     }
 
     // --- to_hex ---
@@ -876,9 +1032,15 @@ mod color_parsing_tests {
     // --- Hex parsing: invalid formats ---
 
     #[test]
-    fn test_hex_3digit_returns_none() {
-        // 3-digit shorthand (#rgb) is NOT supported by from_hex
-        assert!(Color::from_hex("#f00").is_none());
+    fn test_hex_short_forms_double_each_digit() {
+        // XSL-FO 1.1 section 5.9.9 takes these from CSS 2 section 4.3.6: the
+        // short form is widened by repeating each digit, not by adding zeros.
+        assert_eq!(Color::from_hex("#f00"), Some(Color::rgb(255, 0, 0)));
+        assert_eq!(Color::from_hex("#0A5"), Some(Color::rgb(0, 0xAA, 0x55)));
+        assert_eq!(
+            Color::from_hex("#0A58"),
+            Some(Color::rgba(0, 0xAA, 0x55, 0x88))
+        );
     }
 
     #[test]
@@ -893,7 +1055,7 @@ mod color_parsing_tests {
 
     #[test]
     fn test_hex_too_short_returns_none() {
-        assert!(Color::from_hex("#FFF").is_none());
+        assert!(Color::from_hex("#FF").is_none());
     }
 
     #[test]

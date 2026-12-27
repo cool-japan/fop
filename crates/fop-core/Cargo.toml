@@ -14,7 +14,7 @@ readme = "README.md"
 
 [dependencies]
 fop-types = { workspace = true }
-quick-xml = { workspace = true }
+quick-xml = { workspace = true, features = ["encoding"] }
 thiserror = { workspace = true }
 log = { workspace = true }
 

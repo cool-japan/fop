@@ -65,6 +65,11 @@ impl FontContext {
 /// - 1 mm = 2.834645669 points
 /// - 1 cm = 28.34645669 points
 ///
+/// Arithmetic saturates at [`Length::MIN`] and [`Length::MAX`] in every build
+/// profile, so an extreme value in a document can neither panic nor wrap round
+/// to the opposite sign. Use the `checked_*` methods where the caller has to
+/// know that a result did not fit.
+///
 /// Font-relative units:
 /// - 1em = current font-size
 /// - 1ex = x-height of current font (typically ~0.5em)
@@ -76,6 +81,16 @@ pub struct Length {
 impl Length {
     /// Zero length constant
     pub const ZERO: Self = Self { millipoints: 0 };
+
+    /// The largest length that can be represented (about 2 147 483pt)
+    pub const MAX: Self = Self {
+        millipoints: i32::MAX,
+    };
+
+    /// The smallest (most negative) length that can be represented
+    pub const MIN: Self = Self {
+        millipoints: i32::MIN,
+    };
 
     /// Conversion factor: points to millipoints
     const PT_TO_MILLI: f64 = 1000.0;
@@ -251,12 +266,55 @@ impl Length {
         self.millipoints
     }
 
+    /// Add two lengths, or `None` when the sum cannot be represented
+    #[inline]
+    #[must_use = "this returns a new value without modifying the original"]
+    pub fn checked_add(self, other: Self) -> Option<Self> {
+        self.millipoints
+            .checked_add(other.millipoints)
+            .map(Self::from_millipoints)
+    }
+
+    /// Subtract two lengths, or `None` when the difference cannot be represented
+    #[inline]
+    #[must_use = "this returns a new value without modifying the original"]
+    pub fn checked_sub(self, other: Self) -> Option<Self> {
+        self.millipoints
+            .checked_sub(other.millipoints)
+            .map(Self::from_millipoints)
+    }
+
+    /// Multiply by a scalar, or `None` when the product cannot be represented
+    #[inline]
+    #[must_use = "this returns a new value without modifying the original"]
+    pub fn checked_mul(self, scalar: i32) -> Option<Self> {
+        self.millipoints
+            .checked_mul(scalar)
+            .map(Self::from_millipoints)
+    }
+
+    /// Create a length from points, or `None` when `pt` is not finite or lies
+    /// outside [`Length::MIN`]..=[`Length::MAX`]
+    ///
+    /// Unlike [`Length::from_pt`], which clamps, this lets a parser reject a
+    /// value such as `1e300pt`.
+    #[must_use = "this returns a new value without modifying anything"]
+    pub fn try_from_pt(pt: f64) -> Option<Self> {
+        let millipoints = (pt * Self::PT_TO_MILLI).round();
+        (millipoints.is_finite()
+            && millipoints >= f64::from(i32::MIN)
+            && millipoints <= f64::from(i32::MAX))
+        .then_some(Self {
+            millipoints: millipoints as i32,
+        })
+    }
+
     /// Get the absolute value
     #[inline]
     #[must_use = "this returns a new value without modifying the original"]
     pub fn abs(self) -> Self {
         Self {
-            millipoints: self.millipoints.abs(),
+            millipoints: self.millipoints.saturating_abs(),
         }
     }
 }
@@ -267,7 +325,7 @@ impl std::ops::Neg for Length {
     #[inline]
     fn neg(self) -> Self {
         Self {
-            millipoints: -self.millipoints,
+            millipoints: self.millipoints.saturating_neg(),
         }
     }
 }
@@ -290,7 +348,7 @@ impl std::ops::Add for Length {
     #[inline]
     fn add(self, other: Self) -> Self {
         Self {
-            millipoints: self.millipoints + other.millipoints,
+            millipoints: self.millipoints.saturating_add(other.millipoints),
         }
     }
 }
@@ -301,7 +359,7 @@ impl std::ops::Sub for Length {
     #[inline]
     fn sub(self, other: Self) -> Self {
         Self {
-            millipoints: self.millipoints - other.millipoints,
+            millipoints: self.millipoints.saturating_sub(other.millipoints),
         }
     }
 }
@@ -312,7 +370,7 @@ impl std::ops::Mul<i32> for Length {
     #[inline]
     fn mul(self, scalar: i32) -> Self {
         Self {
-            millipoints: self.millipoints * scalar,
+            millipoints: self.millipoints.saturating_mul(scalar),
         }
     }
 }
@@ -323,7 +381,7 @@ impl std::ops::Div<i32> for Length {
     #[inline]
     fn div(self, scalar: i32) -> Self {
         Self {
-            millipoints: self.millipoints / scalar,
+            millipoints: self.millipoints.saturating_div(scalar),
         }
     }
 }
@@ -331,14 +389,14 @@ impl std::ops::Div<i32> for Length {
 impl std::ops::AddAssign for Length {
     #[inline]
     fn add_assign(&mut self, other: Self) {
-        self.millipoints += other.millipoints;
+        self.millipoints = self.millipoints.saturating_add(other.millipoints);
     }
 }
 
 impl std::ops::SubAssign for Length {
     #[inline]
     fn sub_assign(&mut self, other: Self) {
-        self.millipoints -= other.millipoints;
+        self.millipoints = self.millipoints.saturating_sub(other.millipoints);
     }
 }
 
@@ -399,6 +457,47 @@ mod tests {
 
         let quot = a / 2;
         assert!((quot.to_pt() - 5.0).abs() < 0.001);
+    }
+
+    /// Extreme lengths must neither panic nor wrap to the opposite sign.
+    #[test]
+    fn test_arithmetic_saturates() {
+        let one = Length::from_pt(1.0);
+        assert_eq!(Length::MAX + one, Length::MAX);
+        assert_eq!(Length::MIN - one, Length::MIN);
+        assert_eq!(Length::MAX * 2, Length::MAX);
+        assert_eq!(Length::MAX * -2, Length::MIN);
+        assert_eq!(-Length::MIN, Length::MAX);
+        assert_eq!(Length::MIN.abs(), Length::MAX);
+        assert_eq!(Length::MIN / -1, Length::MAX);
+
+        let mut sum = Length::MAX;
+        sum += one;
+        assert_eq!(sum, Length::MAX);
+        let mut difference = Length::MIN;
+        difference -= one;
+        assert_eq!(difference, Length::MIN);
+
+        assert_eq!(Length::from_pt(1e300), Length::MAX);
+        assert_eq!(Length::from_pt(-1e300), Length::MIN);
+    }
+
+    #[test]
+    fn test_checked_arithmetic_reports_overflow() {
+        let one = Length::from_pt(1.0);
+        assert_eq!(one.checked_add(one), Some(Length::from_pt(2.0)));
+        assert_eq!(Length::MAX.checked_add(one), None);
+        assert_eq!(Length::MIN.checked_sub(one), None);
+        assert_eq!(Length::MAX.checked_mul(2), None);
+        assert_eq!(one.checked_mul(3), Some(Length::from_pt(3.0)));
+    }
+
+    #[test]
+    fn test_try_from_pt_rejects_unrepresentable_values() {
+        assert_eq!(Length::try_from_pt(12.5), Some(Length::from_pt(12.5)));
+        for pt in [1e300, -1e300, f64::INFINITY, f64::NAN, 2_147_484.0] {
+            assert_eq!(Length::try_from_pt(pt), None, "{pt}");
+        }
     }
 
     #[test]

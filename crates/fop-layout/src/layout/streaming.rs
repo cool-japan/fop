@@ -849,11 +849,15 @@ impl<'a, 'b> StreamingLayoutIterator<'a, 'b> {
         // Collect all page-sequence nodes
         let mut page_sequences = Vec::new();
         if let Some((root_id, _)) = fo_tree.root() {
-            for child_id in fo_tree.children(root_id) {
-                if let Some(child) = fo_tree.get(child_id) {
-                    if matches!(child.data, FoNodeData::PageSequence { .. }) {
-                        page_sequences.push(child_id);
+            // Page sequences may be nested in fo:page-sequence-wrapper.
+            let mut pending = vec![root_id];
+            while let Some(id) = pending.pop() {
+                match fo_tree.get(id).map(|node| &node.data) {
+                    Some(FoNodeData::PageSequence { .. }) => page_sequences.push(id),
+                    Some(FoNodeData::Root | FoNodeData::PageSequenceWrapper { .. }) => {
+                        pending.extend(fo_tree.children(id).into_iter().rev());
                     }
+                    _ => {}
                 }
             }
         }

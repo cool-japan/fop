@@ -253,28 +253,40 @@ impl<'a> PropertyList<'a> {
         self.parent
     }
 
-    /// Validate all explicitly set properties
+    /// Remove an explicit property value, so that the property has its inherited
+    /// or initial value again
+    pub fn unset(&mut self, id: PropertyId) {
+        if let Some(value) = self.explicit.get_mut(id as usize) {
+            *value = None;
+            self.computed_cache.borrow_mut().remove(&id);
+        }
+    }
+
+    /// The explicitly set properties whose value is not valid, with the reason
     ///
-    /// This method checks all properties that are explicitly set on this element
-    /// against their validation rules defined in the XSL-FO specification.
-    pub fn validate(&self) -> Result<()> {
+    /// Only properties that [`PropertyValidator`](crate::PropertyValidator) has
+    /// rules for are checked.
+    pub fn invalid_properties(&self) -> Vec<(PropertyId, FopError)> {
         use crate::properties::validation::PropertyValidator;
 
-        let validator = PropertyValidator::new();
+        let validator = PropertyValidator::shared();
+        validator
+            .validated_properties()
+            .filter_map(|id| {
+                let value = self.explicit.get(id as usize)?.as_ref()?;
+                Some((id, validator.validate(id, value).err()?))
+            })
+            .collect()
+    }
 
-        // Iterate through all explicitly set properties
-        for (index, opt_value) in self.explicit.iter().enumerate() {
-            if let Some(value) = opt_value {
-                // Convert index to PropertyId
-                // Safety: we only store valid PropertyIds in the array
-                let property_id: PropertyId = unsafe { std::mem::transmute(index as u16) };
-
-                // Validate the property value
-                validator.validate(property_id, value)?;
-            }
+    /// Validate all explicitly set properties
+    ///
+    /// Returns the first of [`Self::invalid_properties`] as an error.
+    pub fn validate(&self) -> Result<()> {
+        match self.invalid_properties().into_iter().next() {
+            Some((_, error)) => Err(error),
+            None => Ok(()),
         }
-
-        Ok(())
     }
 }
 

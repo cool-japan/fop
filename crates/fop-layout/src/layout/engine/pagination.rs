@@ -190,7 +190,7 @@ impl LayoutEngine {
         // recorded reflow residual (see the deferred sub-item).
         let first_page_number = resolver.current_page();
         let geom = if conditional {
-            let first_ctx = PageContext::for_page(first_page_number, true, false);
+            let first_ctx = PageContext::for_page(first_page_number, 0, false);
             let first_master =
                 self.resolve_page_master_for_page(fo_tree, &master_reference, &first_ctx, false);
             self.extract_page_region_geometry(fo_tree, &first_master)
@@ -383,10 +383,8 @@ impl LayoutEngine {
             None => return Ok(()),
         };
 
-        // A single-page sequence's only page is simultaneously first and last.
-        let is_first = last_idx == 0;
         let page_number = first_page_number + last_idx;
-        let ctx = PageContext::for_page(page_number, is_first, true);
+        let ctx = PageContext::for_page(page_number, last_idx, true);
         // The forward pass never marks pages blank here (blank intermediates are
         // never the trailing content page in practice); resolve as not-blank.
         let last_master =
@@ -515,7 +513,7 @@ impl LayoutEngine {
     /// * Non-conditional sequences (plain simple-page-master) always use
     ///   `seq.geom`.
     /// * Conditional sequences resolve the concrete simple-page-master from the
-    ///   page's [`PageContext`]: `is_first` is true only for sequence index 0,
+    ///   page's [`PageContext`]: the `first` page is sequence index 0,
     ///   `odd`/`even` follow the absolute `page_number`, and `is_blank` marks
     ///   the blank intermediate pages inserted for `even-page`/`odd-page` forced
     ///   breaks.  `last` is **not** resolvable here (the total page count is
@@ -531,8 +529,7 @@ impl LayoutEngine {
     ) -> PageRegionGeometry {
         let geom = if seq.conditional {
             let seq_index = seq.page_geoms.borrow().len();
-            let is_first = seq_index == 0;
-            let ctx = PageContext::for_page(page_number, is_first, false);
+            let ctx = PageContext::for_page(page_number, seq_index, false);
             let master =
                 self.resolve_page_master_for_page(fo_tree, &seq.master_reference, &ctx, is_blank);
             self.extract_page_region_geometry(fo_tree, &master)

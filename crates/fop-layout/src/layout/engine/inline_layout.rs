@@ -11,6 +11,19 @@ use fop_types::{Length, Rect, Result};
 use super::types::parse_fo_length;
 use super::LayoutEngine;
 
+/// The children of an inline-level object, without white space between them that
+/// would not show and must not take up a line.
+pub(super) fn inline_content(fo_tree: &FoArena, node_id: NodeId) -> Vec<NodeId> {
+    let mut children = fo_tree.children(node_id);
+    children.retain(|id| {
+        !matches!(
+            fo_tree.get(*id).map(|node| &node.data),
+            Some(FoNodeData::Text(text)) if text.trim().is_empty()
+        )
+    });
+    children
+}
+
 impl LayoutEngine {
     /// Layout an inline element (text within a link or inline container)
     #[allow(clippy::too_many_arguments)]
@@ -33,6 +46,12 @@ impl LayoutEngine {
 
         match &node.data {
             FoNodeData::Text(text) => {
+                // White space is collapsed as in the text of a block, which the
+                // line breaker splits into words.
+                let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                if text.is_empty() {
+                    return Ok(());
+                }
                 // Create text area with traits from parent (link or inline).
                 // These have no area of their own, so the text area paints their
                 // background and border.
@@ -40,7 +59,7 @@ impl LayoutEngine {
                 let x_offset = first_line_indent;
                 let line_width = available_width - first_line_indent;
                 let text_rect = Rect::new(x_offset, y_offset, line_width, line_height);
-                let text_area = Area::text(text_rect, text.clone()).with_traits(traits.clone());
+                let text_area = Area::text(text_rect, text).with_traits(traits.clone());
                 let text_id = area_tree.add_area(text_area);
                 area_tree
                     .append_child(parent_area, text_id)
@@ -75,7 +94,10 @@ impl LayoutEngine {
                     )?;
                 }
             }
-            _ => {}
+            data => log::warn!(
+                "fo:{} is not laid out inside of an inline or a link; its content is lost",
+                data.element_name()
+            ),
         }
 
         Ok(())

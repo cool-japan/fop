@@ -51,6 +51,23 @@ pub enum FopError {
     #[error("Entity resolution error at {location}: {message}")]
     EntityError { message: String, location: Location },
 
+    /// The input is well-formed XML, but not an XSL-FO document
+    #[error("Not an XSL-FO document at {location}: the root element is {found}, expected {{http://www.w3.org/1999/XSL/Format}}root")]
+    NotAnFoDocument {
+        /// Expanded name of the root element
+        found: String,
+        location: Location,
+    },
+
+    /// The document exceeds a processing limit
+    #[error("Limit exceeded at {location}: {limit} (maximum {maximum})")]
+    LimitExceeded {
+        /// What is limited, e.g. "element nesting depth"
+        limit: &'static str,
+        maximum: usize,
+        location: Location,
+    },
+
     /// Invalid property value
     #[error("Invalid property value for {property}: {value}")]
     InvalidPropertyValue { property: String, value: String },

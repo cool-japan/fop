@@ -17,16 +17,38 @@ impl NestingValidator {
         let allowed = match parent_name {
             "root" => matches!(
                 child_name,
-                "layout-master-set" | "declarations" | "page-sequence"
+                "layout-master-set"
+                    | "declarations"
+                    | "bookmark-tree"
+                    | "page-sequence"
+                    | "page-sequence-wrapper"
             ),
+            "page-sequence-wrapper" => {
+                matches!(child_name, "page-sequence" | "page-sequence-wrapper")
+            }
             "layout-master-set" => {
-                matches!(child_name, "simple-page-master" | "page-sequence-master")
+                matches!(
+                    child_name,
+                    "simple-page-master" | "page-sequence-master" | "flow-map"
+                )
+            }
+            "page-sequence-master" => matches!(
+                child_name,
+                "single-page-master-reference"
+                    | "repeatable-page-master-reference"
+                    | "repeatable-page-master-alternatives"
+            ),
+            "repeatable-page-master-alternatives" => {
+                child_name == "conditional-page-master-reference"
             }
             "simple-page-master" => matches!(
                 child_name,
                 "region-body" | "region-before" | "region-after" | "region-start" | "region-end"
             ),
-            "page-sequence" => matches!(child_name, "flow" | "static-content"),
+            "page-sequence" => matches!(
+                child_name,
+                "title" | "folio-prefix" | "folio-suffix" | "static-content" | "flow"
+            ),
             "flow" | "static-content" => {
                 Self::is_block_level(child_name) || child_name == "multi-switch"
             }
