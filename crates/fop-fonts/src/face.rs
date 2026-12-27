@@ -2,6 +2,7 @@
 
 use crate::GlyphId;
 use read_fonts::model::{Blob, Font};
+use read_fonts::TableProvider;
 use std::fmt;
 use std::sync::Arc;
 
@@ -78,5 +79,19 @@ impl LoadedFace {
         }
         let metrics = self.font().glyph_metrics();
         metrics.h_advance_exact(glyph.0.into()).to_i32()
+    }
+
+    /// Whether the tables `GSUB` or `GPOS` have a feature for any script
+    pub(crate) fn has_feature(&self, tag: [u8; 4]) -> bool {
+        let tables = self.font().tables();
+        let lists = [
+            tables.gsub().and_then(|table| table.feature_list()),
+            tables.gpos().and_then(|table| table.feature_list()),
+        ];
+        let mut records = lists
+            .iter()
+            .flatten()
+            .flat_map(|list| list.feature_records());
+        records.any(|record| record.feature_tag().to_be_bytes() == tag)
     }
 }
