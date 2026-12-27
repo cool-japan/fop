@@ -2,8 +2,9 @@
 name = "fop-layout"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 authors.workspace = true
-description = "Layout engine for Apache FOP Rust implementation"
+description = "Layout engine of the fop XSL-FO processor: turns formatting objects into positioned areas"
 documentation = "https://docs.rs/fop-layout"
 license.workspace = true
 repository.workspace = true

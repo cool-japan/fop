@@ -2,8 +2,7 @@
 
 [![crates.io](https://img.shields.io/crates/v/fop-pdf-renderer.svg)](https://crates.io/crates/fop-pdf-renderer)
 [![docs.rs](https://docs.rs/fop-pdf-renderer/badge.svg)](https://docs.rs/fop-pdf-renderer)
-[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](https://github.com/cool-japan/fop/blob/main/LICENSE)
-[![Pure Rust](https://img.shields.io/badge/Pure-Rust-orange.svg)](https://www.rust-lang.org/)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](https://github.com/cool-japan/fop/blob/master/LICENSE)
 
 A pure Rust PDF-to-image renderer. Parses PDF documents and rasterizes pages to RGBA/PNG images without any C or native dependencies. Designed to complement the `fop-render` crate by enabling self-contained verification of generated PDF output.
 
@@ -23,7 +22,7 @@ The renderer covers what FOP writes and the common core of PDF. It is not a gene
 Other properties:
 
 - **Pure Rust**: no C, C++ or native library dependencies
-- **Bounded**: sizes, nesting depths and the work per page are checked against `Limits`, because they come from the file. Malformed input gives an error or a diagnostic. The crate has regression tests and [fuzz targets](https://github.com/cool-japan/fop/tree/main/fuzz) for this.
+- **Bounded**: sizes, nesting depths and the work per page are checked against `Limits`, because they come from the file. Malformed input gives an error or a diagnostic. The crate has regression tests and [fuzz targets](https://github.com/cool-japan/fop/tree/master/fuzz) for this.
 
 ## Installation
 
@@ -201,7 +200,7 @@ cargo build --release -p fop-pdf-renderer
 
 ### Synopsis
 
-```
+```text
 fop-render-pdf <input.pdf> <output.png> [OPTIONS]
 
 Options:
@@ -257,7 +256,7 @@ This crate currently has no optional Cargo feature flags. All capabilities are e
 
 ## Architecture
 
-The `fop-pdf-renderer` crate is a standalone component within the FOP workspace, with no internal dependencies on `fop-types`, `fop-core`, or `fop-layout`. It can be used independently for any PDF rendering task.
+The `fop-pdf-renderer` crate is a standalone component within the FOP workspace, with no internal dependencies on `fop-types`, `fop-core`, or `fop-layout`. It can be used without them.
 
 Key internal modules:
 
@@ -273,11 +272,10 @@ Key internal modules:
 
 ## Integration with fop-render
 
-`fop-pdf-renderer` is designed to work alongside `fop-render`, the XSL-FO to PDF backend in the [fop](https://github.com/cool-japan/fop) workspace. A typical verification workflow is:
+`fop-pdf-renderer` was written to check the output of `fop-render`, the PDF backend of [COOLJAPAN FOP](https://github.com/cool-japan/fop). With the option `--render-verify`, the `fop` command reads and rasterizes its own PDF file. A program can do the same and keep the image:
 
 ```rust
 fn verify_pdf(pdf_bytes: &[u8]) -> fop_pdf_renderer::Result<()> {
-    // Render the generated PDF back to an image for visual inspection
     let renderer = fop_pdf_renderer::PdfRenderer::from_bytes(pdf_bytes)?;
     let image = renderer.render_page(0, 150.0)?;
     image.save_png("verification.png")?;
@@ -300,35 +298,13 @@ The integration tests build small PDF files and check glyph positions, pixels an
 
 ## Dependencies
 
-| Crate | Purpose |
-|---|---|
-| `thiserror` 2.0 | Derive-based error type definitions |
-| `log` 0.4 | Structured logging facade |
-| `oxiarc-deflate` 0.4 | FlateDecode (zlib/deflate) stream decompression |
-| `ttf-parser` 0.25 | TrueType/OpenType font outline parsing |
-| `png` 0.18 | PNG encoding |
-| `jpeg-decoder` 0.3 | DCT/JPEG image decoding |
-| `tiny-skia` 0.12 | Software 2D rasterizer (paths, fills, strokes, anti-aliasing) |
-
-All dependencies are pure Rust with no C or Fortran build dependencies.
-
-## Related Crates
-
-| Crate | Description |
-|---|---|
-| [`fop`](https://crates.io/crates/fop) | Top-level FOP workspace re-export |
-| [`fop-types`](https://crates.io/crates/fop-types) | XSL-FO type definitions and property value types |
-| [`fop-core`](https://crates.io/crates/fop-core) | XSL-FO XML parser and document model |
-| [`fop-layout`](https://crates.io/crates/fop-layout) | Page layout engine (area tree, pagination, breaking) |
-| [`fop-render`](https://crates.io/crates/fop-render) | PDF/PostScript/SVG output backends |
-| [`fop-cli`](https://crates.io/crates/fop-cli) | Command-line interface for the FOP pipeline |
-| [`fop-wasm`](https://crates.io/crates/fop-wasm) | WebAssembly bindings for browser-based rendering |
-| [`fop-python`](https://crates.io/crates/fop-python) | Python bindings via PyO3/Maturin |
+All dependencies are Rust crates without C code. `png` brings `flate2` and
+`miniz_oxide`, which are to be replaced by `oxiarc-png`.
 
 ## License
 
 Copyright 2024-2026 COOLJAPAN OU (Team KitaSan)
 
-Licensed under the [Apache License, Version 2.0](https://github.com/cool-japan/fop/blob/main/LICENSE).
+Licensed under the [Apache License, Version 2.0](https://github.com/cool-japan/fop/blob/master/LICENSE).
 
-Unless required by applicable law or agreed to in writing, software distributed under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the specific language governing permissions and limitations under the License.
+See also [NOTICE](NOTICE).

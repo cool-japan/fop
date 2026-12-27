@@ -2,7 +2,7 @@
 
 [![Crates.io](https://img.shields.io/crates/v/fop-cli.svg)](https://crates.io/crates/fop-cli)
 [![Documentation](https://docs.rs/fop-cli/badge.svg)](https://docs.rs/fop-cli)
-[![License](https://img.shields.io/crates/l/fop-cli.svg)](../../LICENSE)
+[![License](https://img.shields.io/crates/l/fop-cli.svg)](LICENSE)
 
 Converts XSL-FO documents to PDF, PostScript, SVG, PNG, JPEG and plain text.
 
@@ -58,6 +58,6 @@ output files when a conversion fails.
 
 ## License
 
-Apache License 2.0
+Apache License, Version 2.0; see [LICENSE](LICENSE) and [NOTICE](NOTICE).
 
 Copyright 2024-2026 COOLJAPAN OU (Team KitaSan)

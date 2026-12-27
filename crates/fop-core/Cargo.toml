@@ -2,8 +2,9 @@
 name = "fop-core"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 authors.workspace = true
-description = "Core FO tree parsing and property system for Apache FOP"
+description = "XSL-FO parser, formatting object tree and properties for the fop XSL-FO processor"
 documentation = "https://docs.rs/fop-core"
 license.workspace = true
 repository.workspace = true

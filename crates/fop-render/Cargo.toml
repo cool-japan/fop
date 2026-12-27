@@ -2,8 +2,9 @@
 name = "fop-render"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 authors.workspace = true
-description = "Rendering backends for Apache FOP (PDF, SVG, etc.)"
+description = "Output backends of the fop XSL-FO processor: PDF, SVG, PostScript, PNG, JPEG and text"
 documentation = "https://docs.rs/fop-render"
 license.workspace = true
 repository.workspace = true

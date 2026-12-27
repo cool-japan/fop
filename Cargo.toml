@@ -28,6 +28,8 @@ authors = ["COOLJAPAN OU (Team KitaSan)"]
 license = "Apache-2.0"
 repository = "https://github.com/cool-japan/fop"
 homepage = "https://github.com/cool-japan/fop"
+# The highest rust-version among the dependencies, which aes 0.9 declares.
+rust-version = "1.89"
 
 [package]
 name = "fop"
@@ -37,12 +39,13 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-description = "FOP (Formatting Objects Processor) — Apache FOP-compatible XSL-FO processor in pure Rust"
+description = "XSL-FO processor in Rust (in development), compatible with the command line of Apache FOP: examples and acceptance tests of the fop-* crates"
 documentation = "https://docs.rs/fop"
 categories = ["text-processing", "parser-implementations", "rendering"]
 keywords = ["xsl-fo", "pdf", "formatter", "xml", "typography"]
 readme = "README.md"
-autoexamples = false
+rust-version.workspace = true
+exclude = ["/.github", "/.gitignore", "/TODO.md", "/deny.toml"]
 
 [dependencies]
 fop-types = { workspace = true }
@@ -120,6 +123,11 @@ name = "performance_benchmarks"
 harness = false
 path = "benches/performance_benchmarks.rs"
 
+[[bench]]
+name = "parsing"
+harness = false
+path = "benches/parsing.rs"
+
 [[test]]
 name = "integration"
 path = "tests/integration/mod.rs"
@@ -127,8 +135,6 @@ path = "tests/integration/mod.rs"
 [[test]]
 name = "corpus"
 path = "tests/corpus/main.rs"
-
-
 
 [profile.release]
 lto = true
