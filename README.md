@@ -376,7 +376,7 @@ XSL-FO XML ──→ FO Tree ──→ Area Tree ──→ Output (PDF/SVG/PS/PN
 
 - **3,063+ tests** — unit, integration, and fuzz targets
 - **Zero warnings** — enforced via `cargo clippy --all-targets -- -D warnings`
-- **Fuzz testing** — `fuzz_xml_parser`, `fuzz_property_parser`, `fuzz_layout`
+- **Fuzz testing** — `fuzz_xml_parser`, `fuzz_property_parser`, `fuzz_layout`, `fuzz_pdf_document`, `fuzz_pdf_streams` (run all with `fuzz/run.sh`)
 - **PDF self-verification** — `fop-pdf-renderer` renders generated PDFs back to compare
 
 ### Continuous Integration
