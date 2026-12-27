@@ -4,6 +4,7 @@
 //! fonts for glyph outline extraction.
 
 mod cmap;
+mod encodings;
 mod standard14;
 
 pub(crate) use cmap::parse_to_unicode;
@@ -17,6 +18,13 @@ use std::sync::Arc;
 
 /// Largest number of `/W` entries read from one font
 const MAX_CID_WIDTHS: usize = 1 << 18;
+
+/// Most tables, and most `cmap` subtables, of an embedded font. Real fonts have
+/// about 30 and 10. They are searched one after the other for each glyph.
+const MAX_FONT_TABLES: usize = 128;
+
+/// Memory for one entry of a table in [`LoadedFont`], roughly, in bytes
+const ENTRY_SIZE: usize = 32;
 
 /// Largest character identifier (ISO 32000-1 Annex C, Table C.1)
 const MAX_CID: u32 = 65_535;
@@ -113,8 +121,10 @@ pub struct LoadedFont {
     pub units_per_em: u16,
     /// Set if this is one of the 14 standard fonts, not embedded
     pub(crate) standard14: Option<Standard14>,
-    /// Effort spent on decoding the streams of this font
-    decoded_bytes: usize,
+    /// Whether `widths` comes from font metrics because there is no `/Widths`
+    has_fallback_widths: bool,
+    /// Bytes read, decoded and stored for this font
+    work: usize,
 }
 
 impl Default for LoadedFont {
@@ -131,7 +141,8 @@ impl Default for LoadedFont {
             default_width: 1000.0,
             units_per_em: 1000,
             standard14: None,
-            decoded_bytes: 0,
+            has_fallback_widths: false,
+            work: 0,
         }
     }
 }
@@ -146,14 +157,10 @@ impl LoadedFont {
             .unwrap_or("")
             .to_string();
 
-        let mut decoded_bytes = 0;
-        let cid_to_unicode = match doc.decode_stream_entry(font_dict, "ToUnicode") {
-            Some(Ok(bytes)) => {
-                decoded_bytes += bytes.len();
-                parse_to_unicode(&bytes, diagnostics)
-            }
+        let mut work = 0;
+        let cid_to_unicode = match doc.decode_stream_entry(font_dict, "ToUnicode", &mut work) {
+            Some(Ok(bytes)) => parse_to_unicode(&bytes, diagnostics),
             Some(Err(e)) => {
-                decoded_bytes += failure_cost(doc, &e);
                 diagnostics.font(format!("ToUnicode of {}: {e}", printable(&base_font)));
                 HashMap::new()
             }
@@ -163,14 +170,19 @@ impl LoadedFont {
             subtype,
             base_font,
             cid_to_unicode,
-            decoded_bytes,
+            work,
             ..Self::default()
         };
-        if font.is_composite() {
+        let mut font = if font.is_composite() {
             font.load_composite(doc, font_dict, diagnostics)
         } else {
             font.load_simple(doc, font_dict, diagnostics)
-        }
+        };
+        // A few bytes of a CMap or a /W array can stand for many entries.
+        let texts: usize = font.cid_to_unicode.values().map(String::len).sum();
+        let entries = font.cid_to_unicode.len() + font.widths.len();
+        font.work += texts + entries * ENTRY_SIZE + font.base_font.len() + font.subtype.len();
+        font
     }
 
     /// Load a Type 0 font (ISO 32000-1 §9.7)
@@ -192,32 +204,29 @@ impl LoadedFont {
                 "embedded or missing CMap of font {name}; Identity-H is used"
             )),
         }
-        let Some(descendant) = doc.get_descendant_font(font_dict) else {
+        let Some(descendant) = doc.descendant_font_dict(font_dict) else {
             diagnostics.font(format!("font {name} has no descendant font"));
             return self;
         };
-        self.load_font_program(doc, &descendant, diagnostics);
-        self.default_width = objects.real(&descendant, "DW").unwrap_or(1000.0) as f32;
-        if let Some(widths) = objects.array(&descendant, "W") {
+        self.load_font_program(doc, descendant, diagnostics);
+        self.default_width = objects.real(descendant, "DW").unwrap_or(1000.0) as f32;
+        if let Some(widths) = objects.array(descendant, "W") {
+            self.work += widths.len() * ENTRY_SIZE;
             self.widths = parse_widths_array(objects, widths, diagnostics);
         }
-        self.cid_to_gid = match objects.get(&descendant, "CIDToGIDMap") {
+        self.cid_to_gid = match objects.get(descendant, "CIDToGIDMap") {
             None => CidToGid::Identity,
             Some(PdfObject::Name(map)) if map == "Identity" => CidToGid::Identity,
             // An unreadable map gives .notdef glyphs, not plausible wrong ones.
-            Some(_) => match doc.decode_stream_entry(&descendant, "CIDToGIDMap") {
-                Some(Ok(bytes)) => {
-                    self.decoded_bytes += bytes.len();
-                    CidToGid::Map(
-                        bytes
-                            .chunks_exact(2)
-                            .take(MAX_CID as usize + 1)
-                            .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
-                            .collect(),
-                    )
-                }
+            Some(_) => match doc.decode_stream_entry(descendant, "CIDToGIDMap", &mut self.work) {
+                Some(Ok(bytes)) => CidToGid::Map(
+                    bytes
+                        .chunks_exact(2)
+                        .take(MAX_CID as usize + 1)
+                        .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+                        .collect(),
+                ),
                 Some(Err(e)) => {
-                    self.decoded_bytes += failure_cost(doc, &e);
                     diagnostics.font(format!("CIDToGIDMap of font {name}: {e}"));
                     CidToGid::Map(Vec::new())
                 }
@@ -254,7 +263,12 @@ impl LoadedFont {
             _ => None,
         };
         self.encoding = match encoding_name {
-            None | Some("WinAnsiEncoding") => SimpleEncoding::WinAnsi,
+            Some("WinAnsiEncoding") => SimpleEncoding::WinAnsi,
+            // Table 114: the base is StandardEncoding for a nonsymbolic font.
+            // Without /Encoding it is the font's own, which is the same for
+            // the Latin standard fonts.
+            None if encoding.is_some() || self.standard14.is_some() => SimpleEncoding::Standard,
+            None => SimpleEncoding::WinAnsi,
             Some("MacRomanEncoding") => SimpleEncoding::MacRoman,
             Some("StandardEncoding") => SimpleEncoding::Standard,
             Some(other) => {
@@ -290,6 +304,7 @@ impl LoadedFont {
                 .unwrap_or(0.0) as f32;
         } else {
             self.default_width = 0.0;
+            self.has_fallback_widths = true;
             self.load_fallback_widths();
             if self.widths.is_empty() {
                 diagnostics.font(format!("font {name} has no /Widths; all are taken as 0"));
@@ -308,9 +323,7 @@ impl LoadedFont {
         let mut widths = HashMap::new();
         for code in 0..=255u8 {
             let width = if let Some(font) = self.standard14 {
-                self.standard14_code(code)
-                    .and_then(|code| font.width(code))
-                    .map(f32::from)
+                self.standard14_width(font, code).map(f32::from)
             } else {
                 face.as_ref().and_then(|face| {
                     let glyph = face.glyph_index(self.encoded_char(code)?)?;
@@ -325,18 +338,26 @@ impl LoadedFont {
         self.widths = widths;
     }
 
-    /// The code under which the metrics of the standard font list the glyph
-    /// that this font shows for `code`
-    fn standard14_code(&self, code: u8) -> Option<u8> {
-        if self.differences.contains_key(&code) || self.encoding != SimpleEncoding::WinAnsi {
-            let character = u32::from(self.encoded_char(code)?);
-            WIN_ANSI_TABLE
-                .iter()
-                .position(|&c| c != 0 && u32::from(c) == character)
-                .and_then(|index| u8::try_from(index).ok())
-        } else {
-            Some(code)
+    /// Width of the glyph that a standard font shows for `code`
+    fn standard14_width(&self, font: Standard14, code: u8) -> Option<u16> {
+        let is_win_ansi = self.encoding == SimpleEncoding::WinAnsi || font.is_symbolic();
+        if is_win_ansi && !self.differences.contains_key(&code) {
+            return font.width(code);
         }
+        let character = self.encoded_char(code)?;
+        let win_ansi_code = WIN_ANSI_TABLE
+            .iter()
+            .position(|&c| c != 0 && u32::from(c) == u32::from(character))
+            .and_then(|index| u8::try_from(index).ok());
+        match win_ansi_code {
+            Some(code) => font.width(code),
+            None => font.width_beyond_win_ansi(character),
+        }
+    }
+
+    /// Whether 0 is used as the width of a code because nothing gives one
+    pub(crate) fn lacks_metrics(&self, code: u32) -> bool {
+        self.has_fallback_widths && !self.widths.is_empty() && !self.widths.contains_key(&code)
     }
 
     fn load_font_program(
@@ -346,27 +367,27 @@ impl LoadedFont {
         diagnostics: &Diagnostics,
     ) {
         let name = printable(&self.base_font);
-        let Some(descriptor) = doc.get_font_descriptor(font_dict) else {
+        let Some(descriptor) = doc.objects().dict(font_dict, "FontDescriptor") else {
             return;
         };
-        match doc.get_font_file(&descriptor) {
+        match doc.get_font_file(descriptor, &mut self.work) {
             Ok(None) => {}
             Ok(Some(FontFile::Sfnt(data))) => match ttf_parser::Face::parse(&data, 0) {
                 // The cost of a CFF outline cannot be bounded in advance: its
                 // subroutines may call each other exponentially often.
                 Ok(face) if face.tables().glyf.is_none() => {
-                    self.decoded_bytes += data.len();
                     diagnostics.unsupported(format!(
                         "embedded font {name} has no TrueType outlines; its text is not drawn"
                     ));
                 }
+                Ok(face) if !has_plausible_tables(&face) => {
+                    diagnostics.font(format!("embedded font {name} has too many tables"));
+                }
                 Ok(face) => {
-                    self.decoded_bytes += data.len();
                     self.units_per_em = face.units_per_em();
                     self.font_data = Some(data);
                 }
                 Err(e) => {
-                    self.decoded_bytes += data.len();
                     diagnostics.font(format!("embedded font {name}: {e}"));
                 }
             },
@@ -374,7 +395,6 @@ impl LoadedFont {
                 diagnostics.unsupported(format!("{what} (font {name})"));
             }
             Err(e) => {
-                self.decoded_bytes += failure_cost(doc, &e);
                 diagnostics.font(format!("embedded font {name}: {e}"));
             }
         }
@@ -388,7 +408,9 @@ impl LoadedFont {
         diagnostics: &Diagnostics,
     ) {
         let mut code: Option<u8> = None;
-        for item in objects.array(encoding, "Differences").unwrap_or(&[]) {
+        let differences = objects.array(encoding, "Differences").unwrap_or(&[]);
+        self.work += differences.len() * ENTRY_SIZE;
+        for item in differences {
             match objects.resolve(item) {
                 Some(PdfObject::Name(name)) => {
                     if let Some(current) = code {
@@ -461,9 +483,9 @@ impl LoadedFont {
                 }
                 v as u32
             }
-            SimpleEncoding::MacRoman | SimpleEncoding::Standard | SimpleEncoding::Identity => {
-                byte as u32 // Latin-1 fallback
-            }
+            SimpleEncoding::MacRoman => return encodings::mac_roman(byte),
+            SimpleEncoding::Standard => return encodings::standard(byte),
+            SimpleEncoding::Identity => byte as u32, // Latin-1 fallback
         };
         char::from_u32(cp)
     }
@@ -471,19 +493,14 @@ impl LoadedFont {
     /// Whether `simple_byte_to_char` only guesses the character for this code
     pub(crate) fn is_guessed(&self, code: u32) -> bool {
         let redefined = u8::try_from(code).is_ok_and(|code| self.differences.contains_key(&code));
-        self.encoding != SimpleEncoding::WinAnsi && code >= 0x80 && !redefined
+        self.encoding == SimpleEncoding::Identity && code >= 0x80 && !redefined
     }
 }
 
-/// Decoding effort that a failure stands for. How much was decoded before is
-/// unknown.
-fn failure_cost(doc: &PdfDocument, error: &PdfRenderError) -> usize {
-    let limit = doc.limits().max_decoded_stream_bytes;
-    match error {
-        PdfRenderError::LimitExceeded(_) => limit,
-        PdfRenderError::Decompress(_) => limit / 256,
-        _ => 0,
-    }
+fn has_plausible_tables(face: &ttf_parser::Face<'_>) -> bool {
+    let subtables = face.tables().cmap.map_or(0, |cmap| cmap.subtables.len());
+    usize::from(face.raw_face().table_records.len()) <= MAX_FONT_TABLES
+        && usize::from(subtables) <= MAX_FONT_TABLES
 }
 
 /// Largest number of fonts loaded for one page
@@ -493,14 +510,14 @@ const MAX_FONTS: usize = 4096;
 #[derive(Debug, Default)]
 pub(crate) struct FontCache {
     fonts: HashMap<String, Option<Arc<LoadedFont>>>,
-    decoded_bytes: usize,
+    work: usize,
 }
 
 impl FontCache {
     /// Get a font. `None`, with a report, if the resource does not exist.
     ///
-    /// Many small resources can refer to the same large streams, so the decoded
-    /// size of all fonts together is limited.
+    /// Many small resources can refer to the same large streams and arrays, so
+    /// the work for all fonts together is limited.
     pub(crate) fn get(
         &mut self,
         doc: &PdfDocument,
@@ -512,18 +529,16 @@ impl FontCache {
             return Ok(font.clone());
         }
         let font = doc
-            .get_font(resources, name)
-            .map(|dict| Arc::new(LoadedFont::load(doc, &dict, diagnostics)));
+            .font_dict(resources, name)
+            .map(|dict| Arc::new(LoadedFont::load(doc, dict, diagnostics)));
         match &font {
             Some(font) => {
-                self.decoded_bytes = self.decoded_bytes.saturating_add(font.decoded_bytes);
+                self.work = self.work.saturating_add(font.work);
             }
             None => diagnostics.font(format!("font {} is not in the resources", printable(name))),
         }
         self.fonts.insert(name.to_string(), font.clone());
-        if self.fonts.len() > MAX_FONTS
-            || self.decoded_bytes > doc.limits().max_decoded_stream_bytes
-        {
+        if self.fonts.len() > MAX_FONTS || self.work > doc.limits().max_decoded_stream_bytes {
             return Err(PdfRenderError::LimitExceeded(
                 "the fonts of a page are too large or too many".to_string(),
             ));

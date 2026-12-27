@@ -78,6 +78,15 @@ pub struct Diagnostics {
 }
 
 impl Diagnostics {
+    /// A collector that starts with problems which were logged before
+    pub(crate) fn continuing(earlier: &[Diagnostic]) -> Self {
+        let diagnostics = Self::default();
+        for diagnostic in earlier {
+            diagnostics.merge(diagnostic.clone(), false);
+        }
+        diagnostics
+    }
+
     /// Record a problem and log its first occurrence as a warning
     pub fn report(&self, kind: DiagnosticKind, message: impl Into<String>) {
         self.add(Diagnostic::new(kind, message));
@@ -105,6 +114,10 @@ impl Diagnostics {
 
     /// Add a diagnostic, merging it with an equal one
     pub fn add(&self, diagnostic: Diagnostic) {
+        self.merge(diagnostic, true);
+    }
+
+    fn merge(&self, diagnostic: Diagnostic, log_first: bool) {
         let mut entries = self.entries.borrow_mut();
         let mut index = self.index.borrow_mut();
         let key = (diagnostic.kind, diagnostic.message.clone());
@@ -113,7 +126,9 @@ impl Diagnostics {
         } else if entries.len() >= MAX_DISTINCT {
             self.dropped.set(self.dropped.get().saturating_add(1));
         } else {
-            log::warn!("PDF renderer: {}", diagnostic);
+            if log_first {
+                log::warn!("PDF renderer: {}", diagnostic);
+            }
             index.insert(key, entries.len());
             entries.push(diagnostic);
         }

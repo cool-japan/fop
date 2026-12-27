@@ -58,6 +58,14 @@ impl WorkBudget {
     }
 }
 
+/// Limits for all cross-reference streams of a file together
+struct StreamBudget {
+    /// Decoded bytes
+    bytes: usize,
+    /// Entries. A few compressed bytes can stand for millions of them.
+    rows: usize,
+}
+
 struct Section {
     entries: Vec<(u32, XrefEntry)>,
     trailer: PdfDictionary,
@@ -90,7 +98,10 @@ pub(crate) fn read(data: &[u8], limits: &Limits, budget: &mut WorkBudget) -> Res
     let mut xref = Xref::default();
     let mut visited = HashSet::new();
     let mut pending = vec![start];
-    let mut decoded_bytes = 0;
+    let mut streams = StreamBudget {
+        bytes: limits.max_decoded_stream_bytes,
+        rows: limits.max_object_values,
+    };
 
     while let Some(offset) = pending.pop() {
         if !visited.insert(offset) {
@@ -104,24 +115,18 @@ pub(crate) fn read(data: &[u8], limits: &Limits, budget: &mut WorkBudget) -> Res
             )));
         }
         let is_newest = offset == start;
-        let section = match read_section(
-            data,
-            offset,
-            limits,
-            budget,
-            &mut decoded_bytes,
-            &mut xref.issues,
-        ) {
-            Ok(section) => section,
-            Err(e @ PdfRenderError::LimitExceeded(_)) => return Err(e),
-            Err(e) if is_newest => return Err(e),
-            Err(e) => {
-                xref.issues.push(format!(
-                    "the cross-reference section at offset {offset} cannot be read ({e})"
-                ));
-                continue;
-            }
-        };
+        let section =
+            match read_section(data, offset, limits, budget, &mut streams, &mut xref.issues) {
+                Ok(section) => section,
+                Err(e @ PdfRenderError::LimitExceeded(_)) => return Err(e),
+                Err(e) if is_newest => return Err(e),
+                Err(e) => {
+                    xref.issues.push(format!(
+                        "the cross-reference section at offset {offset} cannot be read ({e})"
+                    ));
+                    continue;
+                }
+            };
         if !matches!(section.trailer.get("Encrypt"), None | Some(PdfObject::Null)) {
             return Err(PdfRenderError::Encrypted);
         }
@@ -150,7 +155,7 @@ fn read_section(
     offset: usize,
     limits: &Limits,
     budget: &mut WorkBudget,
-    decoded_bytes: &mut usize,
+    streams: &mut StreamBudget,
     issues: &mut Vec<String>,
 ) -> Result<Section> {
     let mut parser = RawParser::new(data, limits).at(offset);
@@ -176,8 +181,7 @@ fn read_section(
             "no cross-reference section at offset {offset}"
         )));
     };
-    let remaining = limits.max_decoded_stream_bytes - *decoded_bytes;
-    let entries = read_stream(&dict, &raw, remaining, decoded_bytes, issues)?;
+    let entries = read_stream(&dict, &raw, streams, issues)?;
     Ok(Section {
         entries,
         trailer: dict,
@@ -245,8 +249,7 @@ fn read_trailer(parser: &mut RawParser<'_>) -> Result<PdfDictionary> {
 fn read_stream(
     dict: &PdfDictionary,
     raw: &[u8],
-    limit: usize,
-    decoded_bytes: &mut usize,
+    budget: &mut StreamBudget,
     issues: &mut Vec<String>,
 ) -> Result<Vec<(u32, XrefEntry)>> {
     let malformed = |what: &str| PdfRenderError::Parse(format!("cross-reference stream: {what}"));
@@ -254,8 +257,8 @@ fn read_stream(
         return Err(malformed("/Type is not /XRef"));
     }
     let specs = Objects::default().filter_specs(dict)?;
-    let data = crate::filters::decode(&specs, raw, limit)?.data;
-    *decoded_bytes += data.len();
+    let data = crate::filters::decode(&specs, raw, budget.bytes, &mut 0)?.data;
+    budget.bytes = budget.bytes.saturating_sub(data.len());
 
     let widths: Vec<usize> = dict
         .get_array("W")
@@ -294,6 +297,11 @@ fn read_stream(
                 }
                 break 'ranges;
             };
+            budget.rows = budget.rows.checked_sub(1).ok_or_else(|| {
+                PdfRenderError::LimitExceeded(
+                    "the cross-reference streams have too many entries".to_string(),
+                )
+            })?;
             let number = object_number(first, index)?;
             // Without a type field every entry is of type 1.
             let kind = match type_width {

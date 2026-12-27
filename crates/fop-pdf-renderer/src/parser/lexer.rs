@@ -18,7 +18,7 @@ pub(crate) struct RawParser<'a> {
     values_left: usize,
     /// Cross-reference entries, needed to look up an indirect `/Length`.
     entries: Option<&'a HashMap<u32, XrefEntry>>,
-    /// Bytes inspected while searching for `endstream`
+    /// Bytes inspected beyond the current position
     scanned: usize,
     /// Problems that did not prevent parsing
     issues: Vec<String>,
@@ -487,6 +487,7 @@ impl<'a> RawParser<'a> {
             while self.data.get(after).is_some_and(|&b| is_pdf_whitespace(b)) {
                 after += 1;
             }
+            self.scanned += after - end;
             if self.data[after..].starts_with(b"endstream") {
                 self.pos = after + b"endstream".len();
                 return self.data[start..end].to_vec();
@@ -515,7 +516,7 @@ impl<'a> RawParser<'a> {
         self.data[start..end].to_vec()
     }
 
-    fn stream_length(&self, dict: &PdfDictionary) -> Option<usize> {
+    fn stream_length(&mut self, dict: &PdfDictionary) -> Option<usize> {
         match dict.get("Length")? {
             PdfObject::Integer(length) => usize::try_from(*length).ok(),
             PdfObject::Reference(number, _) => {
@@ -523,18 +524,25 @@ impl<'a> RawParser<'a> {
                     return None;
                 };
                 let mut parser = RawParser::new(self.data, &Limits::default()).at(offset);
-                if parser.read_integer().ok()? != i64::from(*number) {
-                    return None;
-                }
-                parser.read_integer().ok()?;
-                parser.skip_whitespace();
-                if !parser.consume_keyword(b"obj") {
-                    return None;
-                }
-                usize::try_from(parser.read_integer().ok()?).ok()
+                let length = parser.read_integer_object(*number);
+                self.scanned += parser.pos.saturating_sub(offset);
+                usize::try_from(length?).ok()
             }
             _ => None,
         }
+    }
+
+    /// Parse `number G obj <integer>`
+    fn read_integer_object(&mut self, number: u32) -> Option<i64> {
+        if self.read_integer().ok()? != i64::from(number) {
+            return None;
+        }
+        self.read_integer().ok()?;
+        self.skip_whitespace();
+        if !self.consume_keyword(b"obj") {
+            return None;
+        }
+        self.read_integer().ok()
     }
 }
 

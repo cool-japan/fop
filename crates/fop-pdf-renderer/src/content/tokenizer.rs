@@ -14,6 +14,13 @@ use crate::parser::{
 /// Largest number of operands kept for one operator, array elements included
 const MAX_OPERANDS: usize = 1_000_000;
 
+/// Longest name in bytes that is kept. ISO 32000-1 Annex C, Table C.1 allows
+/// 127; names are copied with every graphics state.
+const MAX_NAME_BYTES: usize = 512;
+
+/// Most whitespace between the data of an inline image and `EI`
+const MAX_INLINE_IMAGE_PADDING: usize = 16;
+
 /// Largest nesting depth of arrays in a content stream
 const MAX_ARRAY_DEPTH: usize = 32;
 
@@ -186,8 +193,10 @@ impl<'a> Tokenizer<'a> {
                             Token::Dict
                         }
                         Err(_) => {
-                            // Too deep or too large: continue after its "<<".
-                            self.pos += 2;
+                            // Too deep or too large. What was read is lost:
+                            // reading it again from the next "<<" on would
+                            // multiply the effort.
+                            self.pos = parser.pos().max(self.pos + 2);
                             self.problem("malformed dictionary in the content stream");
                             continue;
                         }
@@ -203,8 +212,13 @@ impl<'a> Tokenizer<'a> {
                 }
                 b'/' => {
                     let start = self.pos + 1;
-                    self.pos = start + regular_len(&self.data[start..]);
-                    Token::Name(decode_name(&self.data[start..self.pos]))
+                    let length = regular_len(&self.data[start..]);
+                    self.pos = start + length;
+                    if length > MAX_NAME_BYTES {
+                        self.problem("a name in the content stream is too long; it is cut off");
+                    }
+                    let kept = start + length.min(MAX_NAME_BYTES);
+                    Token::Name(decode_name(&self.data[start..kept]))
                 }
                 b'-' | b'+' | b'.' | b'0'..=b'9' => Token::Number(self.read_number()),
                 b')' | b'>' | b'{' | b'}' => {
@@ -325,7 +339,14 @@ impl<'a> Tokenizer<'a> {
         let after_data = inline_image_length(dictionary)
             .and_then(|length| self.pos.checked_add(length))
             .filter(|&end| end <= self.data.len())
-            .map(|end| skip_whitespace_and_comments(self.data, end))
+            .map(|end| {
+                let padding = self.data[end..]
+                    .iter()
+                    .take(MAX_INLINE_IMAGE_PADDING)
+                    .take_while(|&&b| is_pdf_whitespace(b))
+                    .count();
+                end + padding
+            })
             .filter(|&end| self.data[end..].starts_with(b"EI"));
         if let Some(end) = after_data {
             self.pos = end + 2;

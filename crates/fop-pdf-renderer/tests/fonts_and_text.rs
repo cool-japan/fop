@@ -23,6 +23,33 @@ fn standard_font_uses_its_metrics() {
     assert_close(&pdf.glyph_xs(), &[20.0, 27.22, 32.78, 35.0, 37.22]);
 }
 
+/// Annex D.2 and Table 114: without /Encoding, a Latin standard font uses
+/// StandardEncoding, where 47 (octal) is quoteright and 256 is fi.
+#[test]
+fn standard_and_mac_encoding() {
+    let pdf = Pdf::page("BT /F1 10 Tf ('\\256\\341i) Tj ET");
+    assert_eq!(pdf.text(), "\u{2019}\u{FB01}Æi");
+    // Adobe metrics of Helvetica: quoteright 222, fi 500, AE 1000
+    assert_close(&pdf.glyph_xs(), &[0.0, 2.22, 7.22, 17.22]);
+    let font = |encoding: &str| {
+        format!("<< /Type /Font /Subtype /Type1 /BaseFont /Times-Bold /Encoding /{encoding} >>")
+    };
+    // eacute 444, quotesingle 278
+    let pdf = page_with_font(&font("MacRomanEncoding"), "BT /F1 10 Tf (\\216'i) Tj ET");
+    assert_eq!(pdf.text(), "é'i");
+    assert_close(&pdf.glyph_xs(), &[0.0, 4.44, 7.22]);
+    let pdf = page_with_font(&font("WinAnsiEncoding"), "BT /F1 10 Tf (\\351'i) Tj ET");
+    assert_eq!(pdf.text(), "é'i");
+    assert_close(&pdf.glyph_xs(), &[0.0, 4.44, 7.22]);
+}
+
+#[test]
+fn characters_without_metrics_are_reported() {
+    let pdf = Pdf::page("BT /F1 10 Tf (a\\001b) Tj ET");
+    assert_close(&pdf.glyph_xs(), &[0.0, 5.56, 5.56]);
+    assert_reports(&pdf.render().diagnostics, "width of a character");
+}
+
 #[test]
 fn widths_entry_overrides_metrics() {
     let font = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /FirstChar 65 \
@@ -30,6 +57,11 @@ fn widths_entry_overrides_metrics() {
     let pdf = page_with_font(font, "BT /F1 10 Tf 0 0 Td (ABCA) Tj ET").object(6, "400");
     // A 300, B 400 (indirect), C is outside of the range: MissingWidth
     assert_close(&pdf.glyph_xs(), &[0.0, 3.0, 7.0, 8.0]);
+    // Table 122: MissingWidth is 0 by default, also for a standard font.
+    let font = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /FirstChar 65 \
+        /LastChar 65 /Widths [300] >>";
+    let pdf = page_with_font(font, "BT /F1 10 Tf 0 0 Td (ABA) Tj ET");
+    assert_close(&pdf.glyph_xs(), &[0.0, 3.0, 3.0]);
 }
 
 #[test]

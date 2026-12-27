@@ -58,14 +58,15 @@ impl GlyphCosts {
     /// Deepest nesting of components; ttf-parser stops there as well
     const MAX_DEPTH: usize = 32;
 
-    /// Whether the outline of a glyph has a reasonable size
-    pub(crate) fn is_drawable(
+    /// Number of points in the outline of a glyph; `None` if it is invalid or
+    /// too large to be drawn
+    pub(crate) fn drawable_points(
         &mut self,
         face: &ttf_parser::Face<'_>,
         glyph: ttf_parser::GlyphId,
-    ) -> bool {
+    ) -> Option<u64> {
         self.count(face, glyph.0, 0)
-            .is_some_and(|points| points <= Self::MAX_POINTS)
+            .filter(|&points| points <= Self::MAX_POINTS)
     }
 
     fn count(&mut self, face: &ttf_parser::Face<'_>, glyph: u16, depth: usize) -> Option<u64> {

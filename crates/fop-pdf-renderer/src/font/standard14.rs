@@ -80,6 +80,46 @@ impl Standard14 {
             .copied()
             .filter(|&width| width > 0)
     }
+
+    /// Advance width of a character of StandardEncoding or MacRomanEncoding
+    /// that WinAnsiEncoding lacks
+    pub(crate) fn width_beyond_win_ansi(&self, character: char) -> Option<u16> {
+        let (helvetica, times) = match (self.family, self.bold, self.italic) {
+            (Family::Symbol | Family::ZapfDingbats, ..) => return None,
+            (Family::Courier, ..) => {
+                return matches!(
+                    character,
+                    '\u{2044}'
+                        | '\u{FB01}'
+                        | '\u{FB02}'
+                        | '\u{141}'
+                        | '\u{142}'
+                        | '\u{131}'
+                        | '\u{2C7}'
+                        | '\u{2D8}'..='\u{2DB}' | '\u{2DD}'
+                )
+                .then_some(600)
+            }
+            (Family::Helvetica, bold, _) => (Some(bold), None),
+            (Family::Times, bold, italic) => (None, Some((bold, italic))),
+        };
+        let width = match (character, helvetica, times) {
+            ('\u{2044}', ..) => 167,
+            ('\u{2C7}' | '\u{2D8}'..='\u{2DB}' | '\u{2DD}', ..) => 333,
+            ('\u{131}', ..) => 278,
+            ('\u{FB01}' | '\u{FB02}', Some(bold), _) => [500, 611][usize::from(bold)],
+            ('\u{FB01}' | '\u{FB02}', _, Some((false, true))) => 500,
+            ('\u{FB01}' | '\u{FB02}', ..) => 556,
+            ('\u{141}', Some(bold), _) => [556, 611][usize::from(bold)],
+            ('\u{141}', _, Some((true, false))) => 667,
+            ('\u{141}', _, Some((false, true))) => 556,
+            ('\u{141}', ..) => 611,
+            ('\u{142}', Some(false), _) => 222,
+            ('\u{142}', ..) => 278,
+            _ => return None,
+        };
+        Some(width)
+    }
 }
 
 // Each table covers the codes 32 to 255; 0 marks an unused code. Codes that

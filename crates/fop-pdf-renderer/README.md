@@ -17,7 +17,7 @@ The renderer covers what FOP writes and the common core of PDF. It is not a gene
 | Filters | FlateDecode with PNG and TIFF predictors, ASCIIHexDecode, ASCII85Decode, RunLengthDecode, DCTDecode for images | LZWDecode, CCITTFaxDecode, JBIG2Decode, JPXDecode, Crypt |
 | Graphics | paths, clipping, strokes with caps, joins and dashes, constant opacity | shadings, patterns, form XObjects, soft masks, blend modes, overprint, annotations, optional content |
 | Colour | DeviceGray, DeviceRGB, DeviceCMYK (without colour profile) | ICCBased and Cal* (drawn as device colours), Separation (drawn in gray), Indexed, Lab, DeviceN |
-| Text | embedded TrueType fonts, `/Widths`, `/W`, `/CIDToGIDMap`, the standard 14 fonts with their metrics (drawn with an installed substitute), ToUnicode | Type 1, CFF and Type 3 font programs, CMaps other than Identity-H, most glyph names in `/Differences`, encodings other than WinAnsiEncoding beyond ASCII, stroked or clipping text |
+| Text | embedded TrueType fonts, `/Widths`, `/W`, `/CIDToGIDMap`, the standard 14 fonts with their metrics (drawn with an installed substitute), ToUnicode | Type 1, CFF and Type 3 font programs, CMaps other than Identity-H, most glyph names in `/Differences`, encodings other than WinAnsi, MacRoman and Standard beyond ASCII, stroked or clipping text |
 | Images | 1 to 16 bits per sample in the device colour spaces, JPEG | inline images, image masks, `/SMask`, `/Mask`, `/Decode` |
 
 Other properties:

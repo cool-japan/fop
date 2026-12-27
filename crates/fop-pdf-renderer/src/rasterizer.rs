@@ -64,6 +64,9 @@ const MAX_CACHED_MASKS: usize = 4;
 /// Work that every painting operation costs, in pixels
 const OPERATION_COST: f64 = 256.0;
 
+/// Work for a path segment, wherever it is, in pixels
+const SEGMENT_COST: f64 = 16.0;
+
 /// Work for one dash, in pixels
 const DASH_COST: f64 = 500.0;
 
@@ -92,10 +95,7 @@ impl<'a> PageRasterizer<'a> {
                 "the resolution must be positive, not {dpi} dpi"
             )));
         }
-        let diagnostics = Diagnostics::default();
-        for diagnostic in &page.diagnostics {
-            diagnostics.add(diagnostic.clone());
-        }
+        let diagnostics = Diagnostics::continuing(&page.diagnostics);
 
         // PDF points are 1/72 inch. At `dpi`, 1pt = dpi/72 pixels.
         let scale = dpi / 72.0;
@@ -325,7 +325,11 @@ impl Canvas<'_> {
         fill_rule: tiny_skia::FillRule,
         clip: &ClipState,
     ) -> Result<()> {
-        self.spend(0.0)?;
+        // Cutting off visits each segment, also if nothing of it is on the page.
+        self.spend(
+            path.as_ref()
+                .map_or(0.0, |path| path.len() as f64 * SEGMENT_COST),
+        )?;
         let Some(path) = path.and_then(|path| limit_to_page(path, self.page_size())) else {
             return Ok(());
         };
@@ -515,12 +519,13 @@ impl Canvas<'_> {
             self.diagnostics
                 .font(format!("font {} has no glyph for a character", name()));
         }
-        if matches!(outlines.data, FontData::Embedded(_))
-            && !state.costs.is_drawable(&face, glyph_id)
-        {
-            self.diagnostics
-                .font(format!("font {} has an invalid composite glyph", name()));
-            return Ok(());
+        if matches!(outlines.data, FontData::Embedded(_)) {
+            let Some(points) = state.costs.drawable_points(&face, glyph_id) else {
+                self.diagnostics
+                    .font(format!("font {} has an invalid composite glyph", name()));
+                return Ok(());
+            };
+            self.spend(points as f64 * SEGMENT_COST)?;
         }
 
         let mut builder = OutlinePathBuilder {

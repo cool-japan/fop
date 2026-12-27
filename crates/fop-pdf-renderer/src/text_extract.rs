@@ -59,7 +59,7 @@ impl<'a> TextExtractor<'a> {
         &mut self,
         page: &PdfPage,
     ) -> Result<(String, Vec<Diagnostic>)> {
-        let diagnostics = Diagnostics::default();
+        let diagnostics = Diagnostics::continuing(&page.diagnostics);
         let text = PageExtractor {
             doc: self.doc,
             resources: &page.resources,

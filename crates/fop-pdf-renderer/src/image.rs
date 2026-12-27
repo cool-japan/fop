@@ -24,16 +24,18 @@ impl DecodedImage {
     /// Decode an image XObject.
     ///
     /// An image that cannot be decoded is an error; one that is only
-    /// approximated is reported in `diagnostics`.
+    /// approximated is reported in `diagnostics`. The bytes that the filters
+    /// handle are added to `work`.
     pub(crate) fn from_xobject(
         doc: &PdfDocument,
         dict: &PdfDictionary,
         raw: &[u8],
         diagnostics: &Diagnostics,
+        work: &mut usize,
     ) -> Result<Self> {
         // Refuse a declared size over the limit before decompressing.
         dimensions(doc.objects(), dict, doc.limits())?;
-        let (data, codec) = doc.decode_image_data(dict, raw)?;
+        let (data, codec) = doc.decode_image_data(dict, raw, work)?;
         Self::decode(doc.objects(), dict, &data, codec, doc.limits(), diagnostics)
     }
 
@@ -66,8 +68,12 @@ impl DecodedImage {
 
         let image = match codec {
             Some(ImageCodec::Jpeg) => decode_jpeg(data, limits)?,
-            None if data.starts_with(&[0xFF, 0xD8, 0xFF]) => decode_jpeg(data, limits)?,
-            None if data.starts_with(b"\x89PNG") => decode_png(data, limits)?,
+            // Samples may begin with any bytes, such as the FF D8 FF of a JPEG
+            // file, but hardly with the whole signature of a PNG file.
+            None if data.starts_with(b"\x89PNG\r\n\x1A\n") => {
+                diagnostics.malformed("an image consists of a PNG file instead of samples");
+                decode_png(data, limits)?
+            }
             None => return decode_raw(objects, dict, data, limits, diagnostics),
         };
         if dimensions(objects, dict, limits)? != (image.width, image.height) {

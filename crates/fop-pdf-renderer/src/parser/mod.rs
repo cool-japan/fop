@@ -125,6 +125,9 @@ impl PdfDictionary {
 /// Longest chain of references to references that is followed
 const MAX_REFERENCE_HOPS: usize = 32;
 
+/// Repeated or dangling references that a damaged page tree may have
+const MAX_SURPLUS_KIDS: usize = 10_000;
+
 /// The indirect objects of a document.
 ///
 /// Any value in a PDF may be an indirect reference (ISO 32000-1 §7.3.10), so
@@ -141,6 +144,20 @@ impl Objects {
                 PdfObject::Reference(number, _) => current = self.0.get(number)?,
                 other => return Some(other),
             }
+        }
+        None
+    }
+
+    /// Number of the object that a reference finally leads to
+    fn target_number(&self, object: &PdfObject) -> Option<u32> {
+        let mut current = object;
+        let mut target = None;
+        for _ in 0..MAX_REFERENCE_HOPS {
+            let PdfObject::Reference(number, _) = current else {
+                return target;
+            };
+            target = Some(*number);
+            current = self.0.get(number)?;
         }
         None
     }
@@ -491,10 +508,11 @@ impl PdfDocument {
             },
         };
         let mut combined = Vec::new();
-        // A stream may be listed again; it is decoded only once.
+        // A stream may be listed again, also through references to references;
+        // it is decoded only once.
         let mut decoded: HashMap<u32, std::ops::Range<usize>> = HashMap::new();
         for part in parts {
-            let number = part.as_reference().map(|(number, _)| number);
+            let number = self.objects.target_number(part);
             let start = combined.len();
             if let Some(range) = number.and_then(|n| decoded.get(&n)).cloned() {
                 combined.extend_from_within(range);
@@ -519,7 +537,16 @@ impl PdfDocument {
 
     /// Decode stream data that is not an image
     pub(crate) fn decode_stream_data(&self, dict: &PdfDictionary, raw: &[u8]) -> Result<Vec<u8>> {
-        match self.decode_image_data(dict, raw)? {
+        self.decode_counted(dict, raw, &mut 0)
+    }
+
+    fn decode_counted(
+        &self,
+        dict: &PdfDictionary,
+        raw: &[u8],
+        work: &mut usize,
+    ) -> Result<Vec<u8>> {
+        match self.decode_image_data(dict, raw, work)? {
             (data, None) => Ok(data),
             (_, Some(ImageCodec::Jpeg)) => Err(PdfRenderError::Unsupported(
                 "DCTDecode on a stream that is not an image".to_string(),
@@ -527,14 +554,17 @@ impl PdfDocument {
         }
     }
 
-    /// Decode stream data up to an image format, if the pipeline ends with one
+    /// Decode stream data up to an image format, if the pipeline ends with one.
+    /// The bytes read and written are added to `work`, also in case of an error.
     pub(crate) fn decode_image_data(
         &self,
         dict: &PdfDictionary,
         raw: &[u8],
+        work: &mut usize,
     ) -> Result<(Vec<u8>, Option<ImageCodec>)> {
         let specs = self.objects.filter_specs(dict)?;
-        let decoded = crate::filters::decode(&specs, raw, self.limits.max_decoded_stream_bytes)?;
+        let decoded =
+            crate::filters::decode(&specs, raw, self.limits.max_decoded_stream_bytes, work)?;
         Ok((decoded.data, decoded.codec))
     }
 
@@ -549,14 +579,16 @@ impl PdfDocument {
         }
     }
 
-    /// Decode the stream in a dictionary entry; `None` if there is no stream
+    /// Decode the stream in a dictionary entry; `None` if there is no stream.
+    /// The effort is added to `work`.
     pub(crate) fn decode_stream_entry(
         &self,
         dict: &PdfDictionary,
         key: &str,
+        work: &mut usize,
     ) -> Option<Result<Vec<u8>>> {
         match self.objects.get(dict, key)? {
-            PdfObject::Stream(dict, raw) => Some(self.decode_stream_data(dict, raw)),
+            PdfObject::Stream(dict, raw) => Some(self.decode_counted(dict, raw, work)),
             _ => None,
         }
     }
@@ -568,15 +600,25 @@ impl PdfDocument {
     /// be decoded.
     pub fn get_metadata_stream(&self) -> Option<Vec<u8>> {
         let catalog = self.node_dict(self.catalog).ok()?;
-        self.decode_stream_entry(catalog, "Metadata")?
+        self.decode_stream_entry(catalog, "Metadata", &mut 0)?
             .map_err(|e| log::warn!("PDF renderer: the /Metadata stream cannot be read: {e}"))
             .ok()
     }
 
     /// Look up a font resource by name
     pub fn get_font(&self, resources: &PdfDictionary, name: &str) -> Option<PdfDictionary> {
+        self.font_dict(resources, name).cloned()
+    }
+
+    /// Like [`Self::get_font`], without copying the dictionary, which can be
+    /// large
+    pub(crate) fn font_dict<'a>(
+        &'a self,
+        resources: &'a PdfDictionary,
+        name: &str,
+    ) -> Option<&'a PdfDictionary> {
         let fonts = self.objects.dict(resources, "Font")?;
-        self.objects.dict(fonts, name).cloned()
+        self.objects.dict(fonts, name)
     }
 
     /// Get the dictionary and the encoded data of an XObject by resource name
@@ -592,15 +634,20 @@ impl PdfDocument {
         }
     }
 
-    /// Get the embedded font program, if there is one
-    pub(crate) fn get_font_file(&self, descriptor: &PdfDictionary) -> Result<Option<FontFile>> {
-        if let Some(data) = self.decode_stream_entry(descriptor, "FontFile2") {
+    /// Get the embedded font program, if there is one. The effort is added to
+    /// `work`.
+    pub(crate) fn get_font_file(
+        &self,
+        descriptor: &PdfDictionary,
+        work: &mut usize,
+    ) -> Result<Option<FontFile>> {
+        if let Some(data) = self.decode_stream_entry(descriptor, "FontFile2", work) {
             return data.map(|data| Some(FontFile::Sfnt(data)));
         }
         if let Some(PdfObject::Stream(dict, raw)) = self.objects.get(descriptor, "FontFile3") {
             return match self.objects.name(dict, "Subtype") {
                 Some("OpenType") => {
-                    let data = self.decode_stream_data(dict, raw)?;
+                    let data = self.decode_counted(dict, raw, work)?;
                     Ok(Some(FontFile::Sfnt(data)))
                 }
                 subtype => Ok(Some(FontFile::Unsupported(format!(
@@ -619,8 +666,16 @@ impl PdfDocument {
 
     /// Resolve a descendant font dictionary (for Type0 / composite fonts)
     pub fn get_descendant_font(&self, font_dict: &PdfDictionary) -> Option<PdfDictionary> {
+        self.descendant_font_dict(font_dict).cloned()
+    }
+
+    /// Like [`Self::get_descendant_font`], without copying
+    pub(crate) fn descendant_font_dict<'a>(
+        &'a self,
+        font_dict: &'a PdfDictionary,
+    ) -> Option<&'a PdfDictionary> {
         let first = self.objects.array(font_dict, "DescendantFonts")?.first()?;
-        self.resolve(first)?.as_dict().cloned()
+        self.resolve(first)?.as_dict()
     }
 
     /// Get FontDescriptor from a font dict
@@ -731,6 +786,9 @@ fn collect_pages(
     let mut pages = Vec::new();
     let mut visited = HashSet::new();
     let mut declared_count = 0;
+    // In a tree, each node has one parent. Nodes that share a /Kids array would
+    // otherwise add its elements again and again.
+    let mut kids_left = objects.0.len().saturating_add(MAX_SURPLUS_KIDS);
     // An explicit stack: the depth of the tree is up to the file.
     let mut pending = vec![PageNode {
         number: root,
@@ -776,6 +834,11 @@ fn collect_pages(
             diagnostics.malformed(format!("page tree node {number} has no /Kids"));
             continue;
         };
+        kids_left = kids_left.checked_sub(kids.len()).ok_or_else(|| {
+            PdfRenderError::LimitExceeded(
+                "the page tree has far more references than the document has objects".to_string(),
+            )
+        })?;
         for kid in kids.iter().rev() {
             match kid.as_reference() {
                 Some((number, _)) => pending.push(PageNode { number, ..node }),

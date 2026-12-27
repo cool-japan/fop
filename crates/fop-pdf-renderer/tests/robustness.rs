@@ -452,6 +452,235 @@ fn hostile_font_dictionaries() {
 }
 
 // ---------------------------------------------------------------------------
+// Small files that multiply work or memory
+// ---------------------------------------------------------------------------
+
+/// Tree nodes that share one /Kids array used to add its elements once per
+/// node: here 9 million of them, and gigabytes for a file of a few megabytes.
+#[test]
+fn shared_kids_array_is_limited() {
+    const NODES: u32 = 3_000;
+    let kids: String = (0..NODES).map(|i| format!("{} 0 R ", i + 10)).collect();
+    let mut pdf = Pdf::page("")
+        .object(2, "<< /Type /Pages /Kids 5 0 R /Count 1 >>")
+        .object(5, format!("[{kids}]"));
+    for i in 0..NODES {
+        pdf = pdf.append(i + 10, "<< /Type /Pages /Kids 5 0 R >>");
+    }
+    assert_limit(PdfRenderer::from_bytes(&pdf.build()), "page tree");
+}
+
+/// A few compressed bytes used to give any number of cross-reference entries.
+#[test]
+fn cross_reference_stream_entries_are_limited() {
+    let index = "0 8000000 ".repeat(9);
+    let dict = format!("/W [0 1 0] /Index [{index}] /Filter /RunLengthDecode");
+    let file = Pdf::page("").build_with_xref_stream(&dict, |_| run_length_zeros(1 << 23));
+    assert_limit(PdfRenderer::from_bytes(&file), "too many entries");
+}
+
+/// `q` copies the graphics state. With a dash array of a million elements, 4000
+/// of them needed 16 GB.
+#[test]
+fn large_dash_arrays_are_not_copied() {
+    let started = Instant::now();
+    let content = format!(
+        "[{}] 0 d {} 0 10 m 400 10 l S",
+        "1 ".repeat(900_000),
+        "q ".repeat(4_000)
+    );
+    let page = Pdf::page(content).render();
+    assert_reports(&page.diagnostics, "invalid dash pattern");
+    assert_eq!(pixel(&page, 200, 289)[0], pixel(&page, 201, 289)[0]);
+    assert!(started.elapsed() < Duration::from_secs(10));
+}
+
+/// Names are part of the graphics state as well (the font).
+#[test]
+fn long_names_are_cut_off() {
+    let content = format!(
+        "/{} 9 Tf {} {BLUE_SQUARE}",
+        "a".repeat(5_000_000),
+        "q ".repeat(4_000)
+    );
+    let page = Pdf::page(content).render();
+    assert_reports(&page.diagnostics, "name in the content stream is too long");
+    assert_eq!(pixel(&page, 10, 290), BLUE);
+}
+
+/// `gs` costs as much as its dictionary has entries.
+#[test]
+fn large_graphics_state_dictionaries_are_limited() {
+    let entries: String = (0..5_000).map(|i| format!("/Key{i} 1 ")).collect();
+    let attributes =
+        format!("/MediaBox [0 0 9 9] /Resources << /ExtGState << /G << {entries} >> >> >>");
+    let file = Pdf::page_with(&attributes, "/G gs ".repeat(100)).build();
+    let limits = Limits {
+        max_operators: 100_000,
+        ..Limits::default()
+    };
+    let renderer = with_limits(&file, limits).expect("test: parse");
+    assert_limit(renderer.render_page(0, 72.0), "operators");
+}
+
+/// Each `<<` used to be read again as the start of the next dictionary.
+#[test]
+fn nested_dictionaries_are_read_once() {
+    let started = Instant::now();
+    let part = format!("<</a[{}", "1 ".repeat(200));
+    let content = part.repeat(30_000);
+    let page = Pdf::page(content).render();
+    assert_reports(&page.diagnostics, "malformed dictionary");
+    assert!(started.elapsed() < Duration::from_secs(20));
+}
+
+/// The declared size of each image leads to the same run of whitespace.
+#[test]
+fn whitespace_after_inline_images_is_not_searched_again() {
+    let started = Instant::now();
+    let mut content = "BI /W 1 /H 1500000 /BPC 8 /CS /G ID x\nEI\n".repeat(20_000);
+    content.push_str(&" ".repeat(10_000_000));
+    let page = Pdf::page(content).render();
+    assert_eq!(page.diagnostics[0].count, 20_000);
+    assert!(started.elapsed() < Duration::from_secs(20));
+}
+
+/// RunLengthDecode data for zero bytes (§7.4.5): a run of 128 takes two bytes
+fn run_length_zeros(count: usize) -> Vec<u8> {
+    [129, 0].repeat(count / 128)
+}
+
+/// An image of one pixel may have any amount of data.
+#[test]
+fn image_data_is_limited_for_all_images_together() {
+    let names: Vec<String> = (0..100).map(|i| format!("/I{i}")).collect();
+    let resources: String = names.iter().map(|name| format!("{name} 5 0 R ")).collect();
+    let content: String = names.iter().map(|name| format!("{name} Do ")).collect();
+    let file = Pdf::page_with(
+        &format!("/MediaBox [0 0 9 9] /Resources << /XObject << {resources} >> >>"),
+        content,
+    )
+    .stream(
+        5,
+        "/Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray \
+         /Filter /RunLengthDecode",
+        run_length_zeros(1 << 20),
+    )
+    .build();
+    let limits = Limits {
+        max_image_pixels: 1 << 20,
+        ..Limits::default()
+    };
+    let renderer = with_limits(&file, limits).expect("test: parse");
+    assert_limit(renderer.render_page(0, 72.0), "images of a page");
+}
+
+/// Objects that are references to one content stream are the same stream.
+#[test]
+fn aliases_of_a_content_stream_are_decoded_once() {
+    const ALIASES: u32 = 2_000;
+    let started = Instant::now();
+    let contents: String = (0..ALIASES).map(|i| format!("{} 0 R ", i + 10)).collect();
+    let mut pdf = Pdf::page_with("/MediaBox [0 0 9 9]", "")
+        .object(
+            3,
+            format!("<< /Type /Page /MediaBox [0 0 9 9] /Contents [{contents}] >>"),
+        )
+        .stream(4, "/Filter /AHx", " ".repeat(2_000_000));
+    for i in 0..ALIASES {
+        pdf = pdf.append(i + 10, "4 0 R");
+    }
+    assert_eq!(pdf.render().diagnostics, []);
+    assert!(started.elapsed() < Duration::from_secs(10));
+}
+
+/// Each of these fonts needs far more memory or time than its size in the file.
+#[test]
+fn fonts_of_a_page_are_limited_together() {
+    let junk = "/Junk ".repeat(200_000);
+    for font in [
+        "/Subtype /Type1 /ToUnicode 6 0 R".to_string(),
+        "/Subtype /Type0 /Encoding /Identity-H \
+         /DescendantFonts [<< /Subtype /CIDFontType2 /W [0 65535 1] >>]"
+            .to_string(),
+        format!("/Subtype /Type1 /Encoding << /Differences [{junk}] >>"),
+        format!("/Subtype /Type1 /BaseFont /{}", "n".repeat(1_000_000)),
+    ] {
+        let names: Vec<String> = (0..200).map(|i| format!("/F{i}")).collect();
+        let fonts: String = names.iter().map(|name| format!("{name} 5 0 R ")).collect();
+        let content: String = names.iter().map(|name| format!("{name} 1 Tf ")).collect();
+        let cmap = format!(
+            "1 beginbfrange <0000> <FFFF> <{}> endbfrange",
+            "0041".repeat(250)
+        );
+        let file = Pdf::page_with(
+            &format!("/MediaBox [0 0 9 9] /Resources << /Font << {fonts} >> >>"),
+            content,
+        )
+        .object(5, format!("<< /Type /Font {font} >>"))
+        .stream(6, "", cmap)
+        .build();
+        let limits = Limits {
+            max_decoded_stream_bytes: 1 << 26,
+            ..Limits::default()
+        };
+        let renderer = with_limits(&file, limits).expect("test: parse");
+        assert_limit(renderer.render_page(0, 72.0), "fonts of a page");
+        assert_limit(renderer.extract_text(0), "fonts of a page");
+    }
+}
+
+/// The tables of a font are searched one after the other for each glyph.
+#[test]
+fn fonts_with_excessive_tables_are_refused() {
+    const EXTRA: u16 = 1_000;
+    let font = truetype_font(&[
+        rectangle_glyph(0, 0, 100, 100),
+        rectangle_glyph(0, 0, 500, 500),
+    ]);
+    let tables = u16::from_be_bytes([font[4], font[5]]);
+    let directory_end = 12 + usize::from(tables) * 16;
+    let mut out = font[..4].to_vec();
+    out.extend_from_slice(&(tables + EXTRA).to_be_bytes());
+    out.extend_from_slice(&font[6..12]);
+    for record in font[12..directory_end].chunks_exact(16) {
+        let offset = u32::from_be_bytes([record[8], record[9], record[10], record[11]]);
+        out.extend_from_slice(&record[..8]);
+        out.extend_from_slice(&(offset + u32::from(EXTRA) * 16).to_be_bytes());
+        out.extend_from_slice(&record[12..]);
+    }
+    for _ in 0..EXTRA {
+        out.extend_from_slice(b"zzzz\0\0\0\0\0\0\0\0\0\0\0\0");
+    }
+    out.extend_from_slice(&font[directory_end..]);
+
+    let pdf = page_with_embedded_font("/DW 500", &[], "BT /F1 100 Tf <0001> Tj ET");
+    let page = pdf.clone().stream(8, "", &font).render();
+    assert_eq!(ink(&page), Some([0, 250, 50, 300]));
+    let page = pdf.stream(8, "", out).render();
+    assert_eq!(ink(&page), None);
+    assert_reports(&page.diagnostics, "too many tables");
+}
+
+/// Glyphs outside of the page cost work as well.
+#[test]
+fn glyphs_beside_the_page_are_limited() {
+    let mut glyphs = vec![
+        rectangle_glyph(0, 0, 100, 100),
+        rectangle_glyph(0, 0, 500, 500),
+    ];
+    glyphs.extend((1..16).map(|previous| composite_glyph(&[previous, previous])));
+    let content = format!("BT /F1 10 Tf 99999 0 Td <{}> Tj ET", "0010".repeat(200));
+    let file = page_with_embedded_font("/DW 0", &glyphs, &content).build();
+    let limits = Limits {
+        max_painted_pixels: 50_000_000,
+        ..Limits::default()
+    };
+    let renderer = with_limits(&file, limits).expect("test: parse");
+    assert_limit(renderer.render_page(0, 72.0), "repaints");
+}
+
+// ---------------------------------------------------------------------------
 // Random damage
 // ---------------------------------------------------------------------------
 

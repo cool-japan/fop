@@ -100,6 +100,16 @@ fn unsupported_images_are_reported() {
     }
 }
 
+/// Samples that begin with FF D8 FF used to be taken for a JPEG file.
+#[test]
+fn samples_are_not_mistaken_for_a_jpeg_file() {
+    let data = [255, 216, 255, 0, 255, 0, 0, 0, 255, 0, 0, 0];
+    let page = page_with_image(RGB_2X2.0, &data, "40 0 0 40 20 10 cm /Im Do").render();
+    assert_eq!(page.diagnostics, []);
+    let colours = [(30, 60), (50, 60), (30, 80), (50, 80)].map(|(x, y)| pixel(&page, x, y));
+    assert_eq!(colours, [[255, 216, 255], GREEN, BLUE, BLACK]);
+}
+
 /// `sc`, `scn` and `cs` used to be ignored.
 #[test]
 fn general_colour_operators() {
@@ -249,6 +259,34 @@ fn damaged_objects_are_reported() {
         "",
     );
     assert_reports(&annotated.render().diagnostics, "annotation");
+}
+
+/// Problems of the page itself also make the extracted text incomplete.
+#[test]
+fn text_extraction_reports_problems_of_the_page() {
+    let pdf = Pdf::page("").object(
+        3,
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 99 99] /Contents [4 0 R 9 0 R] \
+             /Resources << /Font << /F1 {HELVETICA} >> >> >>"
+        ),
+    );
+    let pdf = pdf.stream(4, "", "BT /F1 9 Tf (a) Tj ET");
+    let (text, diagnostics) = pdf
+        .renderer()
+        .extract_text_with_diagnostics(0)
+        .expect("test: extract text");
+    assert_eq!(text, "a");
+    assert_reports(&diagnostics, "element of /Contents");
+    let options = RenderOptions {
+        strict: true,
+        ..RenderOptions::default()
+    };
+    let strict = PdfRenderer::from_bytes_with_options(&pdf.build(), options).expect("test: parse");
+    assert!(matches!(
+        strict.extract_text(0),
+        Err(PdfRenderError::Incomplete(_))
+    ));
 }
 
 /// Data after `ID` used to be interpreted as operators.

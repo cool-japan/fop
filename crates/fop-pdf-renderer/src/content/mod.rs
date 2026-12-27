@@ -25,6 +25,10 @@ use std::sync::Arc;
 /// Pixels of all images of a page together, as a multiple of the limit for one
 const MAX_IMAGE_PIXELS_FACTOR: u64 = 10;
 
+/// Longest dash array. It is copied with every graphics state; PostScript allows
+/// 11 elements.
+const MAX_DASH_LENGTHS: usize = 256;
+
 // ---------------------------------------------------------------------------
 // DrawCommand — output of the interpreter
 // ---------------------------------------------------------------------------
@@ -191,7 +195,11 @@ impl<'a> ContentInterpreter<'a> {
     }
 
     fn count_operation(&mut self) -> Result<()> {
-        self.operations_left = self.operations_left.checked_sub(1).ok_or_else(|| {
+        self.count_operations(1)
+    }
+
+    fn count_operations(&mut self, count: u64) -> Result<()> {
+        self.operations_left = self.operations_left.checked_sub(count).ok_or_else(|| {
             PdfRenderError::LimitExceeded(format!(
                 "a page has more than {} operators and glyphs",
                 self.doc.limits().max_operators
@@ -237,10 +245,14 @@ impl<'a> ContentInterpreter<'a> {
             }
             "d" => {
                 let [phase] = operation.numbers();
-                let lengths = operation.array().iter().map(|token| match token {
-                    Token::Number(length) => Some(*length as f32),
-                    _ => None,
-                });
+                let lengths = operation
+                    .array()
+                    .iter()
+                    .take(MAX_DASH_LENGTHS + 1)
+                    .map(|token| match token {
+                        Token::Number(length) => Some(*length as f32),
+                        _ => None,
+                    });
                 self.set_dash(lengths.collect(), phase);
             }
             // Rendering intent and flatness only fine-tune the output.
@@ -459,6 +471,7 @@ impl<'a> ContentInterpreter<'a> {
     /// Set the dash pattern (§8.4.3.6); `None` if a length is not a number
     fn set_dash(&mut self, lengths: Option<Vec<f32>>, phase: f32) {
         let lengths = lengths
+            .filter(|lengths| lengths.len() <= MAX_DASH_LENGTHS)
             .filter(|lengths| lengths.iter().all(|&length| length >= 0.0))
             .filter(|lengths| lengths.is_empty() || lengths.iter().sum::<f32>() > 0.0);
         if lengths.is_none() {
@@ -481,6 +494,7 @@ impl<'a> ContentInterpreter<'a> {
             ));
             return Ok(());
         };
+        self.count_operations(dict.0.len() as u64)?;
         let mut keys: Vec<&str> = dict.0.keys().map(String::as_str).collect();
         keys.sort_unstable();
         for key in keys {
@@ -507,6 +521,7 @@ impl<'a> ContentInterpreter<'a> {
                             let number = |l| objects.resolve(l).and_then(PdfObject::as_real);
                             lengths
                                 .iter()
+                                .take(MAX_DASH_LENGTHS + 1)
                                 .map(|l| number(l).map(|l| l as f32))
                                 .collect()
                         });
@@ -697,6 +712,12 @@ impl<'a> ContentInterpreter<'a> {
             self.count_operation()?;
             let text = &mut self.gs_stack.current_mut().text;
             let advance_units = font.advance_width(cid);
+            if font.lacks_metrics(cid) {
+                self.diagnostics.font(format!(
+                    "the width of a character in font {} is unknown; 0 is used",
+                    printable(&font.base_font)
+                ));
+            }
             if is_painted {
                 let matrix = text.glyph_matrix(&ctm);
                 sink(DrawCommand::DrawGlyph {
@@ -774,7 +795,11 @@ impl<'a> ContentInterpreter<'a> {
                 .unsupported("optional content is always drawn, even if the document hides it");
         }
         let limit = self.doc.limits().max_image_pixels;
-        let image = match DecodedImage::from_xobject(self.doc, dict, data, self.diagnostics) {
+        let mut work = 0;
+        let result = DecodedImage::from_xobject(self.doc, dict, data, self.diagnostics, &mut work);
+        // An image with few pixels can have a lot of data.
+        self.decoded_pixels += work as u64 / 4;
+        let image = match result {
             Ok(image) => {
                 self.decoded_pixels += image.pixel_count();
                 Some(Arc::new(image))

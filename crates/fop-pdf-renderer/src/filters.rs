@@ -50,13 +50,22 @@ pub(crate) struct Decoded {
 }
 
 /// Run the filter pipeline; no stage may produce more than `limit` bytes.
-pub(crate) fn decode(specs: &[FilterSpec], raw: &[u8], limit: usize) -> Result<Decoded> {
+///
+/// The bytes that the stages read and write are added to `work`, also if one of
+/// them fails: the result says little about the effort.
+pub(crate) fn decode(
+    specs: &[FilterSpec],
+    raw: &[u8],
+    limit: usize,
+    work: &mut usize,
+) -> Result<Decoded> {
+    *work = work.saturating_add(raw.len());
     let mut data: Option<Vec<u8>> = None;
     for (i, spec) in specs.iter().enumerate() {
         let input = data.as_deref().unwrap_or(raw);
         let output = match spec.name.as_str() {
             "FlateDecode" | "Fl" => {
-                let inflated = inflate(input, limit)?;
+                let inflated = inflate(input, limit, work)?;
                 apply_predictor(inflated, &spec.predictor, limit)?
             }
             "ASCIIHexDecode" | "AHx" => ascii_hex(input)?,
@@ -80,25 +89,29 @@ pub(crate) fn decode(specs: &[FilterSpec], raw: &[u8], limit: usize) -> Result<D
                 )))
             }
         };
+        *work = work.saturating_add(output.len());
         data = Some(output);
     }
-    Ok(Decoded {
-        data: data.unwrap_or_else(|| raw.to_vec()),
-        codec: None,
-    })
+    let data = data.unwrap_or_else(|| raw.to_vec());
+    if data.len() > limit {
+        return Err(too_large(limit));
+    }
+    Ok(Decoded { data, codec: None })
 }
 
 fn too_large(limit: usize) -> PdfRenderError {
     PdfRenderError::LimitExceeded(format!("decoded stream is larger than {limit} bytes"))
 }
 
-fn inflate(data: &[u8], limit: usize) -> Result<Vec<u8>> {
+fn inflate(data: &[u8], limit: usize, work: &mut usize) -> Result<Vec<u8>> {
     let mut out = Vec::new();
     // One byte more than allowed tells "exactly at the limit" from "over it".
     let mut decoder = ZlibStreamDecoder::new(data)
         .with_max_output(limit.saturating_add(1))
         .take(limit as u64 + 1);
-    match decoder.read_to_end(&mut out) {
+    let result = decoder.read_to_end(&mut out);
+    *work = work.saturating_add(out.len());
+    match result {
         _ if out.len() > limit => Err(too_large(limit)),
         Ok(_) => Ok(out),
         Err(e) => Err(PdfRenderError::Decompress(e.to_string())),
@@ -336,7 +349,7 @@ mod tests {
             name: name.to_string(),
             predictor,
         };
-        decode(&[spec], data, limit).map(|d| d.data)
+        decode(&[spec], data, limit, &mut 0).map(|d| d.data)
     }
 
     fn flate(data: &[u8]) -> Vec<u8> {
@@ -411,6 +424,41 @@ mod tests {
             decode(99_999),
             Err(PdfRenderError::LimitExceeded(_))
         ));
+    }
+
+    /// These filters shrink the data, but the limit applies all the same.
+    #[test]
+    fn test_unfiltered_and_hexadecimal_data_is_limited() {
+        for specs in [vec![], vec!["AHx"]] {
+            let specs: Vec<FilterSpec> = specs
+                .into_iter()
+                .map(|name| FilterSpec {
+                    name: name.to_string(),
+                    predictor: Predictor::default(),
+                })
+                .collect();
+            let mut work = 0;
+            assert!(matches!(
+                decode(&specs, &[b'1'; 64], 31, &mut work),
+                Err(PdfRenderError::LimitExceeded(_))
+            ));
+            assert!(work >= 64, "{work}");
+        }
+    }
+
+    /// What was decoded before a failure counts.
+    #[test]
+    fn test_effort_of_failures_is_counted() {
+        let mut data = flate(&vec![0u8; 100_000]);
+        let end = data.len() - 1;
+        data[end] ^= 1; // checksum
+        let spec = FilterSpec {
+            name: "Fl".to_string(),
+            predictor: Predictor::default(),
+        };
+        let mut work = 0;
+        assert!(decode(&[spec], &data, LIMIT, &mut work).is_err());
+        assert!(work >= 50_000, "{work}");
     }
 
     #[test]
@@ -511,10 +559,10 @@ mod tests {
             name: name.to_string(),
             predictor: Predictor::default(),
         });
-        let decoded = decode(&specs, b"FFD8>", LIMIT).expect("chain");
+        let decoded = decode(&specs, b"FFD8>", LIMIT, &mut 0).expect("chain");
         assert_eq!(decoded.codec, Some(ImageCodec::Jpeg));
         assert_eq!(decoded.data, [0xFF, 0xD8]);
         let [hex, dct] = specs;
-        assert!(decode(&[dct, hex], b"FFD8>", LIMIT).is_err());
+        assert!(decode(&[dct, hex], b"FFD8>", LIMIT, &mut 0).is_err());
     }
 }
