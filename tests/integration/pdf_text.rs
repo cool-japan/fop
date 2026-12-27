@@ -447,3 +447,68 @@ fn internal_links_and_bookmarks_lead_to_their_element() {
     assert_eq!(probe.pages[0].links[0].target, there);
     assert_eq!(probe.outline[0].target, Some(there));
 }
+
+/// The element can be of any kind, and may be inside others.
+#[test]
+fn links_lead_to_every_kind_of_element() {
+    let targets = [
+        "block", "nested", "cell", "table", "list", "item", "body", "label",
+    ];
+    let links: String = targets
+        .iter()
+        .map(|id| format!(r#"<fo:block font-size="5pt"><fo:basic-link internal-destination="{id}">to-{id}</fo:basic-link></fo:block>"#))
+        .collect();
+    let bookmarks: String = targets
+        .iter()
+        .map(|id| format!(r#"<fo:bookmark internal-destination="{id}"><fo:bookmark-title>{id}</fo:bookmark-title></fo:bookmark>"#))
+        .collect();
+    let fo = document(&format!(
+        r#"{links}
+           <fo:block break-before="page" id="block" line-height="20pt">a</fo:block>
+           <fo:wrapper color="red"><fo:block line-height="20pt">
+             <fo:block id="nested" line-height="20pt">b</fo:block></fo:block></fo:wrapper>
+           <fo:table id="table" table-layout="fixed" width="100%"><fo:table-body><fo:table-row>
+             <fo:table-cell><fo:block id="cell">c</fo:block></fo:table-cell>
+           </fo:table-row></fo:table-body></fo:table>
+           <fo:list-block id="list" break-before="page"><fo:list-item id="item">
+             <fo:list-item-label id="label" end-indent="label-end()"><fo:block>1</fo:block></fo:list-item-label>
+             <fo:list-item-body id="body" start-indent="body-start()"><fo:block>d</fo:block></fo:list-item-body>
+           </fo:list-item></fo:list-block>"#
+    ))
+    .replace(
+        "<fo:page-sequence",
+        &format!("<fo:bookmark-tree>{bookmarks}</fo:bookmark-tree><fo:page-sequence"),
+    );
+    let probe = Probe::load(&crate::support::pipeline::standard_pdf(&fo)).expect("test: PDF");
+    // Below the margin of 20pt and the lines of 20pt before the element
+    let expected = [
+        (1, 20.0),
+        (1, 40.0),
+        (1, 60.0),
+        (1, 60.0),
+        (2, 20.0),
+        (2, 20.0),
+        (2, 20.0),
+        (2, 20.0),
+    ];
+    assert_eq!(probe.pages[0].links.len(), targets.len());
+    for (i, (page, top)) in expected.into_iter().enumerate() {
+        let target = Target::Page(page, Some(top));
+        assert_eq!(probe.pages[0].links[i].target, target, "{}", targets[i]);
+        assert_eq!(probe.outline[i].target, Some(target), "{}", targets[i]);
+    }
+}
+
+/// XSL-FO 1.1, 7.22.4: the pattern is at least as wide as a dot. A width of zero
+/// used to end the program.
+#[test]
+fn dot_leaders_with_a_pattern_width_of_zero() {
+    let fo = document(
+        r#"<fo:block font-family="Helvetica" font-size="10pt">
+             <fo:leader leader-pattern="dots" leader-pattern-width="0pt"/></fo:block>"#,
+    );
+    let runs = text_runs(&crate::support::pipeline::standard_pdf(&fo));
+    let dots = runs.iter().flat_map(|run| &run.glyphs).count();
+    // Helvetica.afm: the period is 278 wide, 2.78pt here; 93 of them fit in 260pt.
+    assert_eq!(dots, 93);
+}
