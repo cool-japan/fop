@@ -179,6 +179,19 @@ fn cid_without_glyph_shows_notdef() {
     }
 }
 
+/// A glyph that is cut off used to be left out without a word.
+#[test]
+fn damaged_glyphs_are_reported() {
+    let good = rectangle_glyph(0, 0, 500, 500);
+    for length in [6, 13, good.len() - 5] {
+        let glyphs = [good.clone(), good[..length].to_vec()];
+        let content = "BT /F1 100 Tf 0 0 Td <0001> Tj ET";
+        let page = page_with_embedded_font("/DW 500", &glyphs, content).render();
+        assert_eq!(ink(&page), None);
+        assert_reports(&page.diagnostics, "font Test has a damaged glyph");
+    }
+}
+
 #[test]
 fn unknown_glyph_names_are_reported() {
     let font = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica \

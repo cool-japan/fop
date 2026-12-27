@@ -298,7 +298,10 @@ The integration tests build small PDF files and check glyph positions, pixels an
 
 ## Dependencies
 
-All dependencies are Rust crates without C code.
+All dependencies are Rust crates without C code: `oxiarc-deflate`, `oxiarc-png`
+and `oxiarc-jpeg` for compressed data, `read-fonts` for fonts and `tiny-skia` for
+drawing. The metrics of the standard 14 fonts come from `fop-types`, which FOP
+also uses for layout.
 
 ## License
 

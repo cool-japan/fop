@@ -40,6 +40,7 @@
 pub mod content;
 pub mod diagnostics;
 pub mod error;
+mod face;
 mod filters;
 pub mod font;
 mod geometry;

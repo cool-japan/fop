@@ -1,9 +1,12 @@
 //! Glyph outline rendering helpers
 //!
-//! Bridges ttf_parser's outline callbacks to tiny_skia path construction,
+//! Bridges the outline callbacks of `read-fonts` to tiny_skia path construction,
 //! and resolves Standard-14 font substitutes from the local system.
 
+use crate::face::{component_glyph, Face, MAX_COMPONENT_DEPTH};
 use crate::font::{Family, Standard14};
+use read_fonts::model::glyph::outline::PathSink;
+use read_fonts::tables::glyf::Glyph;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -12,28 +15,52 @@ use std::sync::OnceLock;
 // OutlinePathBuilder
 // ---------------------------------------------------------------------------
 
-/// Adapts ttf_parser's OutlineBuilder callbacks to a tiny_skia PathBuilder.
+/// Collects the outline of a glyph in a tiny_skia PathBuilder.
 /// Paths are emitted in font design units; the caller applies a Transform
 /// that scales from design units to screen pixels.
 pub struct OutlinePathBuilder {
+    /// The path so far
     pub builder: tiny_skia::PathBuilder,
 }
 
-impl ttf_parser::OutlineBuilder for OutlinePathBuilder {
-    fn move_to(&mut self, x: f32, y: f32) {
+impl OutlinePathBuilder {
+    /// Begin a contour
+    pub fn move_to(&mut self, x: f32, y: f32) {
         self.builder.move_to(x, y);
     }
-    fn line_to(&mut self, x: f32, y: f32) {
+    /// Add a straight line
+    pub fn line_to(&mut self, x: f32, y: f32) {
         self.builder.line_to(x, y);
     }
-    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
+    /// Add a quadratic curve with the control point (`x1`, `y1`)
+    pub fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
         self.builder.quad_to(x1, y1, x, y);
     }
-    fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
+    /// Add a cubic curve with two control points
+    pub fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
         self.builder.cubic_to(x1, y1, x2, y2, x, y);
     }
-    fn close(&mut self) {
+    /// End a contour
+    pub fn close(&mut self) {
         self.builder.close();
+    }
+}
+
+impl PathSink for OutlinePathBuilder {
+    fn move_to(&mut self, x: f32, y: f32) {
+        Self::move_to(self, x, y);
+    }
+    fn line_to(&mut self, x: f32, y: f32) {
+        Self::line_to(self, x, y);
+    }
+    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
+        Self::quad_to(self, x1, y1, x, y);
+    }
+    fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
+        Self::curve_to(self, x1, y1, x2, y2, x, y);
+    }
+    fn close(&mut self) {
+        Self::close(self);
     }
 }
 
@@ -44,7 +71,7 @@ impl ttf_parser::OutlineBuilder for OutlinePathBuilder {
 /// Bounds the cost of composite glyphs.
 ///
 /// A TrueType glyph may consist of other glyphs, again and again. A small font
-/// can thus describe an outline of 2^32 parts, which ttf-parser would follow.
+/// can thus describe an outline of 2^32 parts.
 #[derive(Debug, Default)]
 pub(crate) struct GlyphCosts {
     /// Number of points with all components; `None` if the glyph is invalid
@@ -55,103 +82,38 @@ impl GlyphCosts {
     /// Largest number of points in a glyph that is drawn
     const MAX_POINTS: u64 = 500_000;
 
-    /// Deepest nesting of components; ttf-parser stops there as well
-    const MAX_DEPTH: usize = 32;
-
     /// Number of points in the outline of a glyph; `None` if it is invalid or
     /// too large to be drawn
-    pub(crate) fn drawable_points(
-        &mut self,
-        face: &ttf_parser::Face<'_>,
-        glyph: ttf_parser::GlyphId,
-    ) -> Option<u64> {
-        self.count(face, glyph.0, 0)
+    pub(crate) fn drawable_points(&mut self, face: &Face<'_>, glyph: u16) -> Option<u64> {
+        self.count(face, glyph, 0)
             .filter(|&points| points <= Self::MAX_POINTS)
     }
 
-    fn count(&mut self, face: &ttf_parser::Face<'_>, glyph: u16, depth: usize) -> Option<u64> {
+    fn count(&mut self, face: &Face<'_>, glyph: u16, depth: usize) -> Option<u64> {
         if let Some(known) = self.points.get(&glyph) {
             return *known;
         }
-        if depth >= Self::MAX_DEPTH {
+        if depth >= MAX_COMPONENT_DEPTH {
             return None;
         }
         // A glyph that contains itself finds this entry.
         self.points.insert(glyph, None);
-        let data = glyph_data(face, glyph)?;
-        let count = match read_i16(data, 0) {
-            None | Some(0) => Some(0),
-            Some(contours) if contours > 0 => {
-                // The last end point is the index of the last point.
-                let last = read_u16(data, 10 + 2 * (contours as usize - 1));
-                Some(last.map_or(0, |last| u64::from(last) + 1))
+        let count = match face.glyph(glyph).ok()? {
+            None => 0,
+            Some(Glyph::Simple(simple)) => simple.num_points() as u64,
+            Some(Glyph::Composite(composite)) => {
+                let mut total = 0u64;
+                for (component, _) in composite.component_glyphs_and_flags() {
+                    let points = self.count(face, component_glyph(component).ok()?, depth + 1)?;
+                    // One more, so that components without points have a cost as well
+                    total = total.saturating_add(points + 1);
+                }
+                total
             }
-            Some(_) => self.count_components(face, data, depth),
         };
-        self.points.insert(glyph, count);
-        count
+        self.points.insert(glyph, Some(count));
+        Some(count)
     }
-
-    fn count_components(
-        &mut self,
-        face: &ttf_parser::Face<'_>,
-        data: &[u8],
-        depth: usize,
-    ) -> Option<u64> {
-        const ARGS_ARE_WORDS: u16 = 0x0001;
-        const HAS_SCALE: u16 = 0x0008;
-        const MORE_COMPONENTS: u16 = 0x0020;
-        const HAS_X_AND_Y_SCALE: u16 = 0x0040;
-        const HAS_TWO_BY_TWO: u16 = 0x0080;
-        let mut total = 0u64;
-        let mut position = 10;
-        while let (Some(flags), Some(glyph)) =
-            (read_u16(data, position), read_u16(data, position + 2))
-        {
-            // One more, so that components without points have a cost as well
-            total = total.saturating_add(self.count(face, glyph, depth + 1)? + 1);
-            position += 4 + if flags & ARGS_ARE_WORDS != 0 { 4 } else { 2 };
-            position += if flags & HAS_SCALE != 0 {
-                2
-            } else if flags & HAS_X_AND_Y_SCALE != 0 {
-                4
-            } else if flags & HAS_TWO_BY_TWO != 0 {
-                8
-            } else {
-                0
-            };
-            if flags & MORE_COMPONENTS == 0 {
-                break;
-            }
-        }
-        Some(total)
-    }
-}
-
-/// The `glyf` entry of a glyph; empty for a glyph without outline
-fn glyph_data<'a>(face: &ttf_parser::Face<'a>, glyph: u16) -> Option<&'a [u8]> {
-    let table = |tag| face.raw_face().table(ttf_parser::Tag::from_bytes(tag));
-    let (loca, glyf) = (table(b"loca")?, table(b"glyf")?);
-    let index = usize::from(glyph);
-    let offset = |index: usize| match face.tables().head.index_to_location_format {
-        ttf_parser::head::IndexToLocationFormat::Short => {
-            read_u16(loca, index * 2).map(|half| usize::from(half) * 2)
-        }
-        ttf_parser::head::IndexToLocationFormat::Long => loca
-            .get(index * 4..index * 4 + 4)
-            .map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize),
-    };
-    glyf.get(offset(index)?..offset(index + 1)?)
-}
-
-fn read_u16(data: &[u8], position: usize) -> Option<u16> {
-    data.get(position..position + 2)
-        .map(|b| u16::from_be_bytes([b[0], b[1]]))
-}
-
-fn read_i16(data: &[u8], position: usize) -> Option<i16> {
-    data.get(position..position + 2)
-        .map(|b| i16::from_be_bytes([b[0], b[1]]))
 }
 
 /// Names of installed font families that can stand in for a standard font, in
@@ -284,17 +246,12 @@ fn system_fonts() -> &'static HashMap<FaceKey, (PathBuf, u32)> {
             };
             // Try up to 4 TTC face indices
             for index in 0u32..4 {
-                let Ok(face) = ttf_parser::Face::parse(&bytes, index) else {
+                let Ok(face) = Face::parse(&bytes, index) else {
                     break;
                 };
-                for record in face.names() {
-                    if record.name_id != ttf_parser::name_id::FAMILY {
-                        continue;
-                    }
-                    if let Some(family) = record.to_string() {
-                        let key = (family.to_lowercase(), face.is_bold(), face.is_italic());
-                        faces.entry(key).or_insert_with(|| (path.clone(), index));
-                    }
+                for family in face.families() {
+                    let key = (family.to_lowercase(), face.is_bold(), face.is_italic());
+                    faces.entry(key).or_insert_with(|| (path.clone(), index));
                 }
             }
         }
@@ -342,10 +299,10 @@ mod tests {
         let mut b = OutlinePathBuilder {
             builder: tiny_skia::PathBuilder::new(),
         };
-        ttf_parser::OutlineBuilder::move_to(&mut b, 0.0, 0.0);
-        ttf_parser::OutlineBuilder::line_to(&mut b, 100.0, 0.0);
-        ttf_parser::OutlineBuilder::line_to(&mut b, 100.0, 100.0);
-        ttf_parser::OutlineBuilder::close(&mut b);
+        b.move_to(0.0, 0.0);
+        b.line_to(100.0, 0.0);
+        b.line_to(100.0, 100.0);
+        b.close();
         // finish() returns Some if path is non-empty
         assert!(b.builder.finish().is_some());
     }
@@ -378,8 +335,7 @@ mod tests {
                 continue;
             };
             let bytes = std::fs::read(&substitute.path).expect("test: read font");
-            let face =
-                ttf_parser::Face::parse(&bytes, substitute.face_index).expect("test: parse font");
+            let face = Face::parse(&bytes, substitute.face_index).expect("test: parse font");
             let style = (face.is_bold(), face.is_italic());
             assert_eq!(style == (bold, italic), substitute.exact_style, "{name}");
         }

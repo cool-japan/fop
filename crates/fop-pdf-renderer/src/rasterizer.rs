@@ -1,15 +1,15 @@
 //! PDF page rasterizer
 //!
 //! Converts draw commands from the content interpreter into a pixel image
-//! using tiny-skia for 2D rendering, including real glyph outline rendering
-//! via ttf-parser.
+//! using tiny-skia for 2D rendering, including the outlines of glyphs.
 
 use crate::content::{ContentInterpreter, DrawCommand, FillRule};
 use crate::diagnostics::{printable, Diagnostic, Diagnostics};
 use crate::error::{PdfRenderError, Result};
+use crate::face::{Face, InvalidGlyph};
 use crate::font::LoadedFont;
 use crate::geometry::{is_near_page, limit_to_page};
-use crate::glyph::{self, GlyphCosts, OutlinePathBuilder};
+use crate::glyph::{self, GlyphCosts};
 use crate::graphics::{ClipState, LineCap, LineJoin, Matrix};
 use crate::image::DecodedImage;
 use crate::parser::{PdfDocument, PdfPage};
@@ -502,7 +502,7 @@ impl Canvas<'_> {
         let Some(outlines) = state.outlines.clone() else {
             return Ok(());
         };
-        let Ok(face) = ttf_parser::Face::parse(outlines.bytes(), outlines.face_index) else {
+        let Ok(face) = Face::parse(outlines.bytes(), outlines.face_index) else {
             return Ok(());
         };
         let name = || printable(&font.base_font);
@@ -515,34 +515,37 @@ impl Canvas<'_> {
             ));
         }
         // A space without a glyph looks the same.
-        if glyph_id.0 == 0 && glyph.text.as_deref() != Some(" ") {
+        if glyph_id == 0 && glyph.text.as_deref() != Some(" ") {
             self.diagnostics
                 .font(format!("font {} has no glyph for a character", name()));
         }
         if matches!(outlines.data, FontData::Embedded(_)) {
             let Some(points) = state.costs.drawable_points(&face, glyph_id) else {
-                self.diagnostics
-                    .font(format!("font {} has an invalid composite glyph", name()));
+                let what = match face.glyph(glyph_id) {
+                    Ok(_) => "an invalid composite glyph",
+                    Err(InvalidGlyph) => "a damaged glyph",
+                };
+                self.diagnostics.font(format!("font {} has {what}", name()));
                 return Ok(());
             };
             self.spend(points as f64 * SEGMENT_COST)?;
         }
 
-        let mut builder = OutlinePathBuilder {
-            builder: tiny_skia::PathBuilder::new(),
+        let outline = match face.outline(glyph_id) {
+            Ok(Some(outline)) => outline,
+            Ok(None) => return Ok(()), // e.g. space
+            Err(InvalidGlyph) => {
+                self.diagnostics
+                    .font(format!("font {} has a damaged glyph", name()));
+                return Ok(());
+            }
         };
-        if face.outline_glyph(glyph_id, &mut builder).is_none() {
-            return Ok(()); // no outline (e.g. space)
-        }
         // Design units (Y up) → em → screen (Y down) → pixels
-        let em = 1.0 / f32::from(face.units_per_em().max(1));
+        let em = 1.0 / f32::from(face.units_per_em());
         let to_pixels = to_skia(&glyph.matrix)
             .pre_scale(em, em)
             .post_scale(self.scale, self.scale);
-        let path = builder
-            .builder
-            .finish()
-            .and_then(|path| path.transform(to_pixels));
+        let path = outline.transform(to_pixels);
         let paint = paint_from_color(glyph.color.to_tiny_skia_color());
         self.fill(path, &paint, tiny_skia::FillRule::Winding, clip)
     }
@@ -689,21 +692,13 @@ fn path_length(path: &tiny_skia::Path) -> f64 {
 // Helper: resolve glyph ID from font metadata and positioned glyph
 // ---------------------------------------------------------------------------
 
-/// Determine the GlyphId to render for a positioned glyph. 0 is the glyph for
-/// missing characters.
-fn resolve_glyph_id(
-    face: &ttf_parser::Face<'_>,
-    font: &LoadedFont,
-    glyph: &PositionedGlyph,
-) -> ttf_parser::GlyphId {
+/// Determine the number of the glyph to render for a positioned glyph. 0 is the
+/// glyph for missing characters.
+fn resolve_glyph_id(face: &Face<'_>, font: &LoadedFont, glyph: &PositionedGlyph) -> u16 {
     if font.is_composite() {
         // CID → GID via /CIDToGIDMap (or identity)
         let gid = font.cid_to_gid.gid(glyph.cid);
-        return ttf_parser::GlyphId(if gid < face.number_of_glyphs() {
-            gid
-        } else {
-            0
-        });
+        return if gid < face.glyph_count() { gid } else { 0 };
     }
     // Simple font: character → glyph index (ISO 32000-1 §9.6.6.4)
     glyph
@@ -713,26 +708,9 @@ fn resolve_glyph_id(
             // Not for a glyph name that /Differences gives but nobody knows
             let is_redefined =
                 u8::try_from(glyph.cid).is_ok_and(|code| font.differences.contains_key(&code));
-            (!is_redefined).then(|| symbolic_glyph_index(face, glyph.cid))?
+            (!is_redefined).then(|| face.symbolic_glyph_index(glyph.cid))?
         })
-        .unwrap_or(ttf_parser::GlyphId(0))
-}
-
-/// Look up a character code in the (3, 0) or (1, 0) `cmap` subtable that a
-/// symbolic TrueType font has
-fn symbolic_glyph_index(face: &ttf_parser::Face<'_>, code: u32) -> Option<ttf_parser::GlyphId> {
-    /// Codes of a (3, 0) subtable are often moved to this private range.
-    const SYMBOL_RANGE: u32 = 0xF000;
-    let subtables = face.tables().cmap?.subtables;
-    subtables.into_iter().find_map(
-        |subtable| match (subtable.platform_id, subtable.encoding_id) {
-            (ttf_parser::PlatformId::Windows, 0) => subtable
-                .glyph_index(code)
-                .or_else(|| subtable.glyph_index(SYMBOL_RANGE + code)),
-            (ttf_parser::PlatformId::Macintosh, 0) => subtable.glyph_index(code),
-            _ => None,
-        },
-    )
+        .unwrap_or(0)
 }
 
 fn paint_from_color(color: tiny_skia::Color) -> tiny_skia::Paint<'static> {
