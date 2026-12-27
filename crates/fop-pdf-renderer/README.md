@@ -272,7 +272,7 @@ Key internal modules:
 
 ## Integration with fop-render
 
-`fop-pdf-renderer` was written to check the output of `fop-render`, the PDF backend of [COOLJAPAN FOP](https://github.com/cool-japan/fop). The option `--render-verify` of the `fop` command uses it like this:
+`fop-pdf-renderer` was written to check the output of `fop-render`, the PDF backend of [COOLJAPAN FOP](https://github.com/cool-japan/fop). With the option `--render-verify`, the `fop` command reads and rasterizes its own PDF file. A program can do the same and keep the image:
 
 ```rust
 fn verify_pdf(pdf_bytes: &[u8]) -> fop_pdf_renderer::Result<()> {

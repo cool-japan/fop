@@ -23,11 +23,17 @@ apply to the present state of 0.2.0:
 - **PDF text is always black Helvetica.** `color`, `font-family`, `font-weight`
   and `font-style` have no effect. Characters outside the Windows-1252 set,
   such as Japanese, Greek or Arabic, are printed as `?`.
+- **Lines can be too long.** They are broken with the widths of the font that the
+  document asks for (Times, if it names none), but painted in Helvetica, so the
+  text can run over the right margin.
 - **Inline elements break the line.** Each `fo:inline`, `fo:basic-link` and
   `fo:page-number` starts a new line.
 - **Tables do not break across pages** and have a fixed row height, and the
   blocks of a cell are painted over each other.
-- **Images are not shown.**
+- **Content is lost without a warning**: `fo:wrapper`, captions of tables, and
+  headers and footers in regions with a name of their own, as the DocBook
+  stylesheets write them.
+- **Images are not shown**, and PNG and JPEG output has no text.
 
 Version 0.2.0 replaces the style system, the layout engine and the output
 backends; the programming interface changes with it. What works today:
@@ -35,8 +41,8 @@ backends; the programming interface changes with it. What works today:
 - parsing of XSL-FO, with warnings for input that is ignored or invalid
 - blocks with absolute font sizes, line heights, `space-before`, indents,
   backgrounds and borders, and line and page breaking of plain text
-- lists, headers and footers, page numbers, and footnotes that do not avoid the
-  text above them
+- lists, headers and footers in regions with the standard names, page numbers,
+  and footnotes that do not avoid the text above them
 - document information, and RC4 encryption of simple documents
 
 [docs/LIMITATIONS.md](docs/LIMITATIONS.md) has the details and a table of test

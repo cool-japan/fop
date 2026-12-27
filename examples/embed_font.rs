@@ -4,7 +4,9 @@
 //!
 //! This uses the PDF writer directly, without XSL-FO; the `fop` command cannot
 //! embed fonts yet. Known defect: every character gets the width of the
-//! "missing glyph" box, so only text in full-width characters is spaced right.
+//! "missing glyph" box, in units of the font. So only full-width characters of a
+//! font with 1000 units per em, such as most Japanese OpenType fonts, are spaced
+//! right.
 
 use fop_render::pdf::document::PdfPage;
 use fop_render::PdfDocument;

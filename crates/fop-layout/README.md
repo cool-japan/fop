@@ -27,7 +27,8 @@ its types.
 - `KnuthPlassBreaker`, `TableLayout`, `ListLayout` and `PageBreaker` are the
   parts of the engine.
 
-The most serious gaps are inline elements that break the line, tables that do not
+The most serious gaps are line breaking with the widths of another font than the
+one that is painted, inline elements that break the line, tables that do not
 break across pages, and margins, padding and images without effect.
 
 ```rust

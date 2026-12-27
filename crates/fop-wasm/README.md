@@ -1,7 +1,6 @@
 # @cooljapan/fop: XSL-FO in WebAssembly
 
 [![npm](https://img.shields.io/npm/v/@cooljapan/fop.svg)](https://www.npmjs.com/package/@cooljapan/fop)
-[![Crates.io](https://img.shields.io/crates/v/fop-wasm.svg)](https://crates.io/crates/fop-wasm)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](https://github.com/cool-japan/fop/blob/master/LICENSE)
 
 Converts XSL-FO documents to PDF, SVG and plain text in JavaScript.
@@ -53,7 +52,7 @@ wasm-pack build crates/fop-wasm --release --target nodejs   # CommonJS, for requ
 |---|---|
 | `convertToPdf(fo)`, `convertToSvg(fo)` | as above |
 | `convertToText(fo)` | string |
-| `validate(fo)` | JSON text, `{"valid": true, "nodes": 7}` or `{"valid": false, "error": "..."}`; tells whether the document can be read, not whether it follows the Recommendation |
+| `validate(fo)` | JSON text, `{"valid": true, "nodes": 7}` or `{"valid": false, "error": "..."}`; tells whether the document can be read, not whether it follows the Recommendation. An error text with a backslash or a line break makes the JSON invalid |
 | `setVerbose(on)` | has no effect yet |
 | `version()` | string |
 

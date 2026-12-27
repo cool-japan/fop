@@ -5,8 +5,8 @@ tests and on conversions with the `fop` command. Versions 0.1.0 to 0.1.2 have
 the same limits and more: they were described as complete and ready for
 production, which was wrong.
 
-XSL-FO input that is not supported gives a warning in many cases, but not yet in
-all. Look at the output before you use it.
+XSL-FO input that is not supported gives a warning in many cases, but not in all:
+content can be missing without any message. Look at the output before you use it.
 
 ## Results of the acceptance corpus
 
@@ -85,27 +85,45 @@ still be unusable.
 
 ## Text and inline content
 
+- Lines are broken with the widths of the font that the document asks for, or of
+  Times if it names none, but PDF text is painted in Helvetica. Lines can
+  therefore run over the right margin or end too early, unless the document asks
+  for Helvetica or Arial.
 - Each `fo:inline`, `fo:basic-link`, `fo:page-number` and
   `fo:page-number-citation` starts a new line, and so does the text after it.
-- `fo:character` is not shown; the content of `fo:bidi-override` is lost.
+- The following is lost without a warning: `fo:character`, the content of
+  `fo:wrapper`, `fo:inline-container`, `fo:bidi-override`, `fo:multi-switch` and
+  leaders with `leader-pattern="use-content"`, and
+  `fo:page-number-citation-last`. A block inside of an inline is lost with a
+  warning.
 - `text-decoration`, hyphenation, `text-align="justify"` and `text-align-last`
   have no effect. White space is always collapsed, also with
   `white-space="pre"`.
-- Leaders with dots or rules are not visible in PDF.
+- A leader takes a line of its own. Rules go over the whole width, whatever
+  `leader-length` says, and dots are not visible in PDF.
 - Languages and fonts: see [I18N_CAPABILITIES.md](I18N_CAPABILITIES.md).
 
 ## Blocks and pages
 
-- `margin-left`, `margin-right`, padding and `space-after` have no effect on the
-  position of the content.
+- Margins, padding and `space-after` have no effect on the position of the
+  content. `space-before` is kept at the top of a page, where it should be
+  discarded.
 - The baseline of a line is not where the Recommendation puts it.
-- `fo:block-container` is laid out like a block: its position, size, rotation
-  and background are ignored.
+- `fo:block-container` is laid out like a block: its position, size and
+  rotation are ignored, and its background and border enclose the laid out
+  content instead of the specified area.
+- `fo:float` is laid out like a block: nothing flows around it, and a float
+  inside of a block is lost.
 - `column-count` is ignored on `fo:region-body`, where it belongs. It works on
   `fo:flow` only, which is not standard.
 - Page numbers are always 1, 2, 3 and so on: `format`, `initial-page-number` and
   `force-page-count` have no effect.
 - `fo:marker` must contain an `fo:block`; other content is dropped.
+- Headers, footers and side regions with a `region-name` of their own (such as
+  `xsl-region-after-odd`) stay empty, without a warning. Only the standard names
+  work, except for the body.
+- The extents of the other regions are added to the margins of
+  `fo:region-body`, so the body is smaller than specified.
 - Backgrounds and borders of regions, `display-align` and `overflow` have no
   effect.
 - Footnotes appear at the bottom of the page, but the text above does not make
@@ -115,8 +133,12 @@ still be unusable.
 
 ## Tables
 
-- A table does not break across pages. Rows that do not fit are lost beyond the
-  end of the page, and headers are not repeated.
+- A table does not break across pages. It moves to the next page as a whole,
+  which can leave an empty page, and the rows that do not fit there either are
+  lost beyond its end. Headers are not repeated.
+- `fo:table-and-caption` is lost with its table, without a warning. So are rows
+  without `fo:table-row` (`starts-row`, `ends-row`).
+- The background of a row is not painted.
 - Every row is 30pt high, whatever it contains.
 - The blocks of a cell are painted over each other, and cell padding has no
   effect.
@@ -137,7 +159,7 @@ still be unusable.
 | Encryption | RC4 with 128 bits only, which is no longer secure, and only for documents without bookmarks, links, images and XMP metadata; the command refuses the others |
 | SVG | Several pages are drawn over each other in one file, which has no size then |
 | PostScript | The page is upside down |
-| PNG, JPEG | Text is missing |
+| PNG, JPEG | Text is missing. The background of PNG files is transparent |
 | Plain text | Inline elements run into their neighbours without a space |
 
 ## Command line, XSLT and bindings

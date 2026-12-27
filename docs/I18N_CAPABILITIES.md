@@ -9,8 +9,9 @@ called multilingual output complete. It never worked in converted documents.
   that its XML declaration names, and character references are resolved.
 - PDF output of the characters of Windows-1252: English, German, French,
   Spanish, Portuguese, Italian, Dutch, the Scandinavian languages, and signs
-  such as `€`, `–` and `“”`. Their widths are wrong outside ASCII, which moves
-  centred and right-aligned text.
+  such as `€`, `–` and `“”`. Their widths are wrong outside ASCII, and lines are
+  broken with the widths of a font that may not be the one that is painted, see
+  [LIMITATIONS.md](LIMITATIONS.md). Text can run over the right margin.
 - SVG and plain text output keep all characters. In SVG, the viewer has to
   supply the font.
 
