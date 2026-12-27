@@ -1,12 +1,23 @@
 //! Raster image rendering backend (PNG, JPEG)
 //!
-//! Converts area trees to raster images by first rendering to SVG,
-//! then rasterizing using the resvg library.
+//! Every page is rendered to SVG and that is drawn by resvg. Text is set in the
+//! fonts that are installed on the system. The SVG names fonts with the metrics
+//! of the standard fonts first; if none of those is there, another one is used.
 
-use crate::svg::SvgRenderer;
+use crate::svg::{Images, SvgGraphics, SvgRenderer};
 use fop_layout::AreaTree;
 use fop_types::{FopError, Result};
-use log::{debug, info};
+use log::{debug, warn};
+use std::sync::{Arc, OnceLock};
+use tiny_skia::{Color, Pixmap, Transform};
+use usvg::fontdb::Database;
+
+/// Largest image that is produced: 600 MB while it is drawn. An A0 poster at
+/// 300 dpi has 139 million pixels.
+const MAX_PIXELS: u64 = 150_000_000;
+
+/// Largest width and height that a JPEG file can have.
+const MAX_JPEG_SIDE: u32 = 65_535;
 
 /// Raster output format
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,13 +31,13 @@ pub enum RasterFormat {
 
 /// Raster renderer that converts area trees to PNG or JPEG images
 ///
-/// This renderer uses a two-stage process:
-/// 1. Convert the area tree to SVG using SvgRenderer
-/// 2. Rasterize the SVG to bitmap using resvg/tiny-skia
+/// The pages are white unless [`Self::with_transparent_background`] is used.
+/// The resolution is recorded in the images, so that they have the size of the
+/// page when they are printed.
 pub struct RasterRenderer {
-    /// Target DPI (dots per inch) for rasterization
-    /// Common values: 72 (screen), 96 (Windows), 150 (draft), 300 (print)
+    /// Resolution in dots per inch
     dpi: u32,
+    transparent: bool,
 }
 
 impl RasterRenderer {
@@ -42,7 +53,16 @@ impl RasterRenderer {
     /// let renderer = RasterRenderer::new(300); // 300 DPI for print quality
     /// ```
     pub fn new(dpi: u32) -> Self {
-        Self { dpi }
+        Self {
+            dpi,
+            transparent: false,
+        }
+    }
+
+    /// Leave out the white paper. JPEG has no transparency and ignores this.
+    pub fn with_transparent_background(mut self) -> Self {
+        self.transparent = true;
+        self
     }
 
     /// Render an area tree to raster images (one per page)
@@ -56,140 +76,133 @@ impl RasterRenderer {
     /// the encoded image data (PNG or JPEG).
     ///
     /// # Errors
-    /// Returns an error if SVG generation or rasterization fails.
+    /// Returns an error if a page would become too large for the format or for
+    /// memory, or if there is text and the system has no fonts.
     pub fn render_to_raster(
         &self,
         area_tree: &AreaTree,
         format: RasterFormat,
     ) -> Result<Vec<Vec<u8>>> {
-        info!("Starting raster rendering at {} DPI", self.dpi);
-
-        // Step 1: Render to SVG (one SVG per page)
-        debug!("Step 1: Converting area tree to SVG pages");
-        let svg_renderer = SvgRenderer::new();
-        let svg_pages = svg_renderer.render_to_svg_pages(area_tree)?;
-
-        debug!("Generated {} SVG page(s)", svg_pages.len());
-
-        // Step 2: Rasterize each SVG page
-        debug!("Step 2: Rasterizing SVG pages to bitmaps");
-        let mut raster_pages = Vec::with_capacity(svg_pages.len());
-        for (i, svg_content) in svg_pages.iter().enumerate() {
-            debug!("Rasterizing page {} ({} bytes)", i + 1, svg_content.len());
-            let page_images = self.rasterize_svg(svg_content, format)?;
-            // Each SVG page should produce exactly one raster image
-            raster_pages.extend(page_images);
+        // All sizes first: an error on the last page should not take long.
+        for (index, (_, area)) in crate::paint::pages(area_tree).enumerate() {
+            let size = (area.width().to_pt(), area.height().to_pt());
+            self.pixel_size(size, format)
+                .map_err(|e| page_error(index, &e))?;
         }
-
-        info!("Successfully rendered {} page(s)", raster_pages.len());
-        Ok(raster_pages)
-    }
-
-    /// Rasterize SVG content to one or more images
-    fn rasterize_svg(&self, svg_content: &str, format: RasterFormat) -> Result<Vec<Vec<u8>>> {
-        // Parse SVG with usvg
-        let opt = usvg::Options::default();
-        let tree = usvg::Tree::from_str(svg_content, &opt)
-            .map_err(|e| FopError::Generic(format!("Failed to parse SVG: {}", e)))?;
-
-        // Get the SVG size
-        let svg_size = tree.size();
-        debug!("SVG size: {}x{} pt", svg_size.width(), svg_size.height());
-
-        // Calculate pixel dimensions based on DPI
-        // SVG uses points (1pt = 1/72 inch), so we need to scale by DPI/72
-        let scale = self.dpi as f32 / 72.0;
-        let width = (svg_size.width() * scale).ceil() as u32;
-        let height = (svg_size.height() * scale).ceil() as u32;
-
-        debug!(
-            "Raster size: {}x{} pixels (scale: {})",
-            width, height, scale
-        );
-
-        // Create a pixmap to render into
-        let mut pixmap = tiny_skia::Pixmap::new(width, height)
-            .ok_or_else(|| FopError::Generic("Failed to create pixmap".to_string()))?;
-
-        // Render the SVG
-        let render_transform = tiny_skia::Transform::from_scale(scale, scale);
-        resvg::render(&tree, render_transform, &mut pixmap.as_mut());
-
-        // Encode the image
-        let encoded = match format {
-            RasterFormat::Png => self.encode_png(&pixmap)?,
-            RasterFormat::Jpeg { quality } => self.encode_jpeg(&pixmap, quality)?,
+        let has_text = area_tree.iter().any(|(_, node)| {
+            node.area
+                .text_content()
+                .is_some_and(|t| !t.trim().is_empty())
+        });
+        let options = usvg::Options {
+            fontdb: if has_text {
+                system_fonts()?
+            } else {
+                Arc::default()
+            },
+            ..usvg::Options::default()
         };
-
-        // Return single image (this method processes one SVG at a time)
-        Ok(vec![encoded])
+        let images = Images::collect(area_tree);
+        SvgRenderer::new()
+            .render_pages(area_tree, &images)
+            .enumerate()
+            .map(|(index, page)| {
+                debug!("Rasterizing page {} at {} dpi", index + 1, self.dpi);
+                self.render_page(&page, format, &options)
+                    .map_err(|e| page_error(index, &e))
+            })
+            .collect()
     }
 
-    /// Encode pixmap as PNG
-    fn encode_png(&self, pixmap: &tiny_skia::Pixmap) -> Result<Vec<u8>> {
-        debug!("Encoding as PNG");
+    /// The size of an image for a page of this size in points.
+    fn pixel_size(&self, page: (f64, f64), format: RasterFormat) -> Result<(u32, u32)> {
+        // Tiny excesses are errors of rounding.
+        let pixels = |points: f64| {
+            (points * f64::from(self.dpi) / 72.0 - 0.001)
+                .ceil()
+                .max(0.0)
+        };
+        let (width, height) = (pixels(page.0), pixels(page.1));
+        let error = |reason: String| {
+            Err(FopError::Generic(format!(
+                "{width} x {height} pixels at {} dpi {reason}",
+                self.dpi
+            )))
+        };
+        if width < 1.0 || height < 1.0 {
+            return error("make no image".to_string());
+        }
+        if width * height > MAX_PIXELS as f64 {
+            return error(format!("are too many (maximum {MAX_PIXELS})"));
+        }
+        // Below the maximum, so it fits.
+        let size = (width as u32, height as u32);
+        if matches!(format, RasterFormat::Jpeg { .. }) && size.0.max(size.1) > MAX_JPEG_SIDE {
+            return error(format!(
+                "are too large for JPEG (maximum {MAX_JPEG_SIDE} on each side)"
+            ));
+        }
+        Ok(size)
+    }
 
-        // Use the png crate to encode the image
-        let mut buf = Vec::new();
-        {
-            let mut encoder = png::Encoder::new(
-                std::io::Cursor::new(&mut buf),
-                pixmap.width(),
-                pixmap.height(),
-            );
+    fn render_page(
+        &self,
+        page: &SvgGraphics,
+        format: RasterFormat,
+        options: &usvg::Options<'_>,
+    ) -> Result<Vec<u8>> {
+        let (width, height) = self.pixel_size(page.size(), format)?;
+        let transparent = self.transparent && format == RasterFormat::Png;
+        let pixmap = draw(&page.to_document(), width, height, transparent, options)?;
+        match format {
+            RasterFormat::Png => self.encode_png(pixmap, transparent),
+            RasterFormat::Jpeg { quality } => self.encode_jpeg(pixmap, quality),
+        }
+    }
+
+    fn encode_png(&self, pixmap: Pixmap, transparent: bool) -> Result<Vec<u8>> {
+        let error = |e: png::EncodingError| FopError::Generic(format!("PNG encoding failed: {e}"));
+        let mut file = Vec::new();
+        let mut encoder = png::Encoder::new(&mut file, pixmap.width(), pixmap.height());
+        encoder.set_depth(png::BitDepth::Eight);
+        let per_metre = (f64::from(self.dpi) / 0.0254).round() as u32;
+        encoder.set_pixel_dims(Some(png::PixelDimensions {
+            xppu: per_metre,
+            yppu: per_metre,
+            unit: png::Unit::Meter,
+        }));
+        let samples = if transparent {
             encoder.set_color(png::ColorType::Rgba);
-            encoder.set_depth(png::BitDepth::Eight);
-
-            let mut writer = encoder
-                .write_header()
-                .map_err(|e| FopError::Generic(format!("PNG encoding failed: {}", e)))?;
-
-            writer
-                .write_image_data(pixmap.data())
-                .map_err(|e| FopError::Generic(format!("PNG writing failed: {}", e)))?;
-        }
-
-        debug!("PNG encoded: {} bytes", buf.len());
-        Ok(buf)
+            // PNG wants the pure colours, not those multiplied with alpha.
+            pixmap.take_demultiplied()
+        } else {
+            encoder.set_color(png::ColorType::Rgb);
+            opaque_samples(pixmap)
+        };
+        let mut writer = encoder.write_header().map_err(error)?;
+        writer.write_image_data(&samples).map_err(error)?;
+        writer.finish().map_err(error)?;
+        Ok(file)
     }
 
-    /// Encode pixmap as JPEG
-    fn encode_jpeg(&self, pixmap: &tiny_skia::Pixmap, quality: u8) -> Result<Vec<u8>> {
-        debug!("Encoding as JPEG with quality {}", quality);
-
-        // Convert RGBA to RGB (JPEG doesn't support alpha)
-        let width = pixmap.width();
-        let height = pixmap.height();
-        let rgba_data = pixmap.data();
-
-        let mut rgb_data = Vec::with_capacity((width * height * 3) as usize);
-        for chunk in rgba_data.chunks_exact(4) {
-            // Blend alpha with white background
-            let alpha = chunk[3] as f32 / 255.0;
-            let r = (chunk[0] as f32 * alpha + 255.0 * (1.0 - alpha)) as u8;
-            let g = (chunk[1] as f32 * alpha + 255.0 * (1.0 - alpha)) as u8;
-            let b = (chunk[2] as f32 * alpha + 255.0 * (1.0 - alpha)) as u8;
-            rgb_data.push(r);
-            rgb_data.push(g);
-            rgb_data.push(b);
+    fn encode_jpeg(&self, pixmap: Pixmap, quality: u8) -> Result<Vec<u8>> {
+        let error = |e: String| FopError::Generic(format!("JPEG encoding failed: {e}"));
+        let side = |pixels: u32| u16::try_from(pixels).map_err(|e| error(e.to_string()));
+        let (width, height) = (side(pixmap.width())?, side(pixmap.height())?);
+        let mut file = Vec::new();
+        let mut encoder = jpeg_encoder::Encoder::new(&mut file, quality);
+        if let Ok(dpi) = u16::try_from(self.dpi) {
+            encoder.set_density(jpeg_encoder::PixelDensity::dpi(dpi));
         }
-
-        // Encode as JPEG using jpeg-encoder
-        let mut buf = Vec::new();
-        {
-            let encoder = jpeg_encoder::Encoder::new(&mut buf, quality);
-            encoder
-                .encode(
-                    &rgb_data,
-                    width as u16,
-                    height as u16,
-                    jpeg_encoder::ColorType::Rgb,
-                )
-                .map_err(|e| FopError::Generic(format!("JPEG encoding failed: {}", e)))?;
-        }
-
-        debug!("JPEG encoded: {} bytes", buf.len());
-        Ok(buf)
+        encoder
+            .encode(
+                &opaque_samples(pixmap),
+                width,
+                height,
+                jpeg_encoder::ColorType::Rgb,
+            )
+            .map_err(|e| error(e.to_string()))?;
+        Ok(file)
     }
 }
 
@@ -197,6 +210,104 @@ impl Default for RasterRenderer {
     /// Create a renderer with default 96 DPI (Windows standard)
     fn default() -> Self {
         Self::new(96)
+    }
+}
+
+fn page_error(index: usize, error: &FopError) -> FopError {
+    FopError::Generic(format!("Page {}: {error}", index + 1))
+}
+
+/// Draw an SVG document so that it fills an image of the given size.
+fn draw(
+    svg: &str,
+    width: u32,
+    height: u32,
+    transparent: bool,
+    options: &usvg::Options<'_>,
+) -> Result<Pixmap> {
+    let tree = usvg::Tree::from_str(svg, options)
+        .map_err(|e| FopError::Generic(format!("Failed to parse SVG: {e}")))?;
+    let mut pixmap = Pixmap::new(width, height)
+        .ok_or_else(|| FopError::Generic("Failed to create the image".to_string()))?;
+    if !transparent {
+        pixmap.fill(Color::WHITE);
+    }
+    let size = tree.size();
+    let scale = Transform::from_scale(width as f32 / size.width(), height as f32 / size.height());
+    resvg::render(&tree, scale, &mut pixmap.as_mut());
+    Ok(pixmap)
+}
+
+/// The colours of an image without transparent parts, without the alpha values.
+fn opaque_samples(pixmap: Pixmap) -> Vec<u8> {
+    let mut samples = pixmap.take();
+    let pixels = samples.len() / 4;
+    for i in 0..pixels {
+        samples.copy_within(i * 4..i * 4 + 3, i * 3);
+    }
+    samples.truncate(pixels * 3);
+    samples
+}
+
+/// The fonts of the system, which are looked for only once.
+fn system_fonts() -> Result<Arc<Database>> {
+    static FONTS: OnceLock<Arc<Database>> = OnceLock::new();
+    let fonts = FONTS.get_or_init(|| {
+        let mut fonts = Database::new();
+        fonts.load_system_fonts();
+        set_generic_families(&mut fonts);
+        Arc::new(fonts)
+    });
+    if fonts.is_empty() {
+        return Err(FopError::Generic(
+            "PNG and JPEG output needs fonts, but none are installed on this system".to_string(),
+        ));
+    }
+    Ok(Arc::clone(fonts))
+}
+
+/// Make sure that the generic families, the last resort of every text, name
+/// fonts that exist.
+fn set_generic_families(fonts: &mut Database) {
+    let find = |candidates: &[&str]| -> Option<String> {
+        let families = || fonts.faces().flat_map(|face| &face.families);
+        candidates
+            .iter()
+            .find(|name| families().any(|(family, _)| family.eq_ignore_ascii_case(name)))
+            .map(|name| (*name).to_string())
+            .or_else(|| families().next().map(|(family, _)| family.clone()))
+    };
+    let sans = find(&[
+        "Helvetica",
+        "Arial",
+        "Liberation Sans",
+        "Nimbus Sans",
+        "DejaVu Sans",
+        "Noto Sans",
+    ]);
+    let serif = find(&[
+        "Times",
+        "Times New Roman",
+        "Liberation Serif",
+        "Nimbus Roman",
+        "DejaVu Serif",
+        "Noto Serif",
+    ]);
+    let mono = find(&[
+        "Courier",
+        "Courier New",
+        "Liberation Mono",
+        "Nimbus Mono PS",
+        "DejaVu Sans Mono",
+        "Noto Sans Mono",
+    ]);
+    if let (Some(sans), Some(serif), Some(mono)) = (sans, serif, mono) {
+        debug!("Fallback fonts: {sans}, {serif}, {mono}");
+        fonts.set_sans_serif_family(sans);
+        fonts.set_serif_family(serif);
+        fonts.set_monospace_family(mono);
+    } else {
+        warn!("No usable fonts are installed");
     }
 }
 
@@ -360,11 +471,10 @@ mod tests {
 
     #[test]
     fn test_invalid_svg_handling() {
-        let renderer = RasterRenderer::new(96);
         let invalid_svg = "not valid svg content";
-
-        let result = renderer.rasterize_svg(invalid_svg, RasterFormat::Png);
-        assert!(result.is_err());
+        let result = draw(invalid_svg, 10, 10, false, &usvg::Options::default());
+        let error = result.expect_err("test: must fail").to_string();
+        assert!(error.contains("Failed to parse SVG"), "{error}");
     }
 }
 
@@ -502,5 +612,190 @@ mod tests_extended {
             .render_to_raster(&tree, RasterFormat::Png)
             .expect("test: should succeed");
         assert!(result.is_empty());
+    }
+}
+
+/// What the images show.
+#[cfg(test)]
+mod page_tests {
+    use super::*;
+    use fop_layout::area::TraitSet;
+    use fop_layout::{Area, AreaType};
+    use fop_types::{Length, Rect};
+
+    fn rect(x: f64, y: f64, width: f64, height: f64) -> Rect {
+        Rect::new(
+            Length::from_pt(x),
+            Length::from_pt(y),
+            Length::from_pt(width),
+            Length::from_pt(height),
+        )
+    }
+
+    fn document(size: (f64, f64), areas: Vec<Area>) -> AreaTree {
+        let mut tree = AreaTree::new();
+        let page = tree.add_area(Area::new(AreaType::Page, rect(0.0, 0.0, size.0, size.1)));
+        for area in areas {
+            let id = tree.add_area(area);
+            tree.append_child(page, id).expect("test: append");
+        }
+        tree
+    }
+
+    fn first(renderer: RasterRenderer, tree: &AreaTree, format: RasterFormat) -> Vec<u8> {
+        let mut pages = renderer.render_to_raster(tree, format).expect("test");
+        pages.remove(0)
+    }
+
+    struct Image {
+        width: usize,
+        channels: usize,
+        samples: Vec<u8>,
+        dimensions: Option<png::PixelDimensions>,
+    }
+
+    impl Image {
+        fn pixel(&self, x: usize, y: usize) -> &[u8] {
+            let start = (y * self.width + x) * self.channels;
+            &self.samples[start..start + self.channels]
+        }
+    }
+
+    fn decoded(file: &[u8]) -> Image {
+        let mut reader = png::Decoder::new(std::io::Cursor::new(file))
+            .read_info()
+            .expect("test: PNG");
+        let mut samples = vec![0; reader.output_buffer_size().expect("test: size")];
+        let frame = reader.next_frame(&mut samples).expect("test: PNG");
+        Image {
+            width: frame.width as usize,
+            channels: frame.color_type.samples(),
+            samples,
+            dimensions: reader.info().pixel_dims,
+        }
+    }
+
+    fn text(families: &str, frame: Rect, size: f64) -> Area {
+        Area::text(frame, "HHHH".to_string()).with_traits(TraitSet {
+            font_family: Some(families.to_string()),
+            font_size: Some(Length::from_pt(size)),
+            color: Some(fop_types::Color::RED),
+            ..TraitSet::default()
+        })
+    }
+
+    #[test]
+    fn text_is_visible_where_it_belongs() {
+        for families in ["Helvetica", "serif", "Courier", "No Such Font"] {
+            let tree = document(
+                (200.0, 100.0),
+                vec![text(families, rect(20.0, 40.0, 100.0, 24.0), 20.0)],
+            );
+            let image = decoded(&first(RasterRenderer::new(144), &tree, RasterFormat::Png));
+            assert_eq!(image.width, 400);
+            let red: Vec<(usize, usize)> = (0..200)
+                .flat_map(|y| (0..400).map(move |x| (x, y)))
+                .filter(|(x, y)| {
+                    let p = image.pixel(*x, *y);
+                    p[0] > 200 && p[1] < 60 && p[2] < 60
+                })
+                .collect();
+            assert!(red.len() > 300, "{families}: {} pixels", red.len());
+            // Line from 40 to 64 points, twice as many pixels; the area begins
+            // at 20 points.
+            for (x, y) in &red {
+                assert!((38..260).contains(x) && (80..128).contains(y), "{families}");
+            }
+            let left = red.iter().map(|(x, _)| *x).min();
+            assert!(left < Some(50), "{families}: {left:?}");
+        }
+    }
+
+    #[test]
+    fn paper_is_white_unless_transparent() {
+        let mut area = Area::new(AreaType::Block, rect(0.0, 0.0, 50.0, 100.0));
+        area.traits.background_color = Some(fop_types::Color::RED);
+        area.traits.opacity = Some(0.5);
+        let tree = document((100.0, 100.0), vec![area]);
+
+        let image = decoded(&first(RasterRenderer::new(72), &tree, RasterFormat::Png));
+        assert_eq!(image.pixel(75, 50), [255, 255, 255]);
+        let pink = image.pixel(25, 50);
+        assert!(pink[0] == 255 && pink[1].abs_diff(127) <= 1 && pink[1] == pink[2]);
+
+        let renderer = RasterRenderer::new(72).with_transparent_background();
+        let image = decoded(&first(renderer, &tree, RasterFormat::Png));
+        assert_eq!(image.pixel(75, 50)[3], 0);
+        // The colour is not darkened by its own transparency.
+        let half = image.pixel(25, 50);
+        assert_eq!(half[..3], [255, 0, 0]);
+        assert!(half[3].abs_diff(127) <= 1);
+    }
+
+    #[test]
+    fn images_know_their_resolution() {
+        let tree = document((72.0, 72.0), Vec::new());
+        let image = decoded(&first(RasterRenderer::new(300), &tree, RasterFormat::Png));
+        let dimensions = image.dimensions.expect("test: pHYs");
+        // 300 / 0.0254 = 11811.02
+        assert_eq!((dimensions.xppu, dimensions.yppu), (11811, 11811));
+        assert_eq!(dimensions.unit, png::Unit::Meter);
+
+        let jpeg = first(
+            RasterRenderer::new(300),
+            &tree,
+            RasterFormat::Jpeg { quality: 80 },
+        );
+        // JFIF 1.02: units (1 = dots per inch), x and y density after the
+        // version number
+        assert_eq!(jpeg[6..11], *b"JFIF\0");
+        assert_eq!(jpeg[13..18], [1, 1, 44, 1, 44]);
+    }
+
+    #[test]
+    fn too_large_images_are_errors_and_not_attempted() {
+        let error = |size, dpi, format| {
+            RasterRenderer::new(dpi)
+                .render_to_raster(&document(size, Vec::new()), format)
+                .expect_err("test: must fail")
+                .to_string()
+        };
+        let message = error((1e6, 1e6), 96, RasterFormat::Png);
+        assert!(message.contains("Page 1"), "{message}");
+        assert!(message.contains("too many"), "{message}");
+        // 66000 x 72 pixels are few, but JPEG counts with 16 bits.
+        let jpeg = RasterFormat::Jpeg { quality: 80 };
+        let message = error((66_000.0, 72.0), 72, jpeg);
+        assert!(message.contains("65535"), "{message}");
+        assert!(error((0.0, 72.0), 72, RasterFormat::Png).contains("no image"));
+    }
+
+    #[test]
+    fn sizes_are_rounded_up_but_not_for_rounding_errors() {
+        let size = |points, dpi| {
+            RasterRenderer::new(dpi)
+                .pixel_size(points, RasterFormat::Png)
+                .expect("test: size")
+        };
+        assert_eq!(size((300.0, 400.0), 96), (400, 534));
+        // A4 at 300 dpi: 2480.3 x 3507.9
+        assert_eq!(size((595.276, 841.89), 300), (2481, 3508));
+        assert_eq!(size((72.0001, 72.0), 72), (72, 72));
+    }
+
+    #[test]
+    fn generic_families_name_fonts_that_exist() {
+        let fonts = system_fonts().expect("test: this system has fonts");
+        for family in [
+            usvg::fontdb::Family::SansSerif,
+            usvg::fontdb::Family::Serif,
+            usvg::fontdb::Family::Monospace,
+        ] {
+            let query = usvg::fontdb::Query {
+                families: &[family],
+                ..usvg::fontdb::Query::default()
+            };
+            assert!(fonts.query(&query).is_some(), "{family:?}");
+        }
     }
 }
