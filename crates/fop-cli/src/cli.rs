@@ -99,7 +99,8 @@ pub struct Cli {
     #[arg(long = "txt", value_name = "FILE")]
     pub txt: Option<PathBuf>,
 
-    /// Write SVG
+    /// Write SVG; page 2 of out.svg becomes out-page2.svg, and so on. On stdout
+    /// the pages are below each other in one document
     #[arg(long = "svg", value_name = "FILE")]
     pub svg: Option<PathBuf>,
 

@@ -649,23 +649,22 @@ fn conformance_ps_font_encoding() {
     assert!(!bytes.is_empty());
 
     let ps_str = String::from_utf8_lossy(&bytes);
-    // Setup section with font re-encoding
+    // The fonts are re-encoded in the setup section. ISOLatin1Encoding, which
+    // this test wanted before, has no euro sign, dashes or quotation marks
+    // (PostScript Language Reference, appendix E.5).
+    let (_, setup) = ps_str
+        .split_once("%%BeginSetup")
+        .expect("PS should have a %%BeginSetup section");
+    let (setup, _) = setup
+        .split_once("%%EndSetup")
+        .expect("PS should have an %%EndSetup section");
     assert!(
-        ps_str.contains("ISOLatin1Encoding"),
-        "PS should define ISOLatin1 font encoding in setup"
+        setup.contains("/Euro") && setup.contains("/emdash"),
+        "{setup}"
     );
     assert!(
-        ps_str.contains("%%BeginSetup"),
-        "PS should have %%BeginSetup section"
-    );
-    assert!(
-        ps_str.contains("%%EndSetup"),
-        "PS should have %%EndSetup section"
-    );
-    // Bold font should be referenced
-    assert!(
-        ps_str.contains("Helvetica-Bold") || ps_str.contains("Helvetica"),
-        "PS should reference Helvetica font family"
+        setup.contains("/Times-Roman-FopWinAnsi /Times-Roman FopWinAnsi RE"),
+        "{setup}"
     );
 }
 

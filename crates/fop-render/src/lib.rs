@@ -3,6 +3,8 @@
 //! Transforms area trees into output formats (PDF, SVG, PostScript, images, text, etc.)
 
 pub mod image;
+mod image_pixels;
+mod paint;
 pub mod parallel;
 pub mod pdf;
 pub mod ps;

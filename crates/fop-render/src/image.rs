@@ -29,10 +29,11 @@ pub struct ImageInfo {
     /// Image height in pixels
     pub height_px: u32,
 
-    /// Bits per component (typically 8)
+    /// Bits per component: 1, 2, 4, 8 or 16
     pub bits_per_component: u8,
 
-    /// Color space (DeviceRGB, DeviceGray, etc.)
+    /// Colour space: DeviceGray, DeviceRGB, DeviceCMYK, or Indexed for a PNG
+    /// image with a palette
     pub color_space: String,
 
     /// Raw image data
@@ -86,23 +87,20 @@ impl ImageInfo {
         let width_px = info.width;
         let height_px = info.height;
         let color_type = info.color_type;
+        let bits_per_component = info.bit_depth as u8;
 
         // Determine color space
         let color_space = match color_type {
             png::ColorType::Rgb | png::ColorType::Rgba => "DeviceRGB",
             png::ColorType::Grayscale | png::ColorType::GrayscaleAlpha => "DeviceGray",
-            png::ColorType::Indexed => {
-                return Err(fop_types::FopError::Generic(
-                    "Indexed PNG images are not supported".to_string(),
-                ))
-            }
+            png::ColorType::Indexed => "Indexed",
         };
 
         Ok(Self {
             format: ImageFormat::PNG,
             width_px,
             height_px,
-            bits_per_component: 8,
+            bits_per_component,
             color_space: color_space.to_string(),
             data: data.to_vec(),
         })
@@ -241,6 +239,21 @@ mod tests {
         let unknown = vec![0x00, 0x00, 0x00, 0x00];
         let format = ImageInfo::detect_format(&unknown).expect("test: should succeed");
         assert_eq!(format, ImageFormat::Unknown);
+    }
+
+    #[test]
+    fn png_header_with_a_palette_and_low_bit_depth() {
+        let file = crate::image_pixels::tests::png_file(
+            (3, 1),
+            png::ColorType::Indexed,
+            png::BitDepth::Two,
+            Some((&[255, 0, 0, 0, 0, 255, 0, 0, 0], &[])),
+            &[0b0001_1000],
+        );
+        let info = ImageInfo::from_bytes(&file).expect("test: header");
+        assert_eq!((info.width_px, info.height_px), (3, 1));
+        assert_eq!(info.bits_per_component, 2);
+        assert_eq!(info.color_space, "Indexed");
     }
 
     #[test]

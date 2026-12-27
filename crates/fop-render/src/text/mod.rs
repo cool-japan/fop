@@ -1,8 +1,15 @@
 //! Plain text rendering backend
 //!
-//! Generates plain text output from area trees for accessibility and text extraction.
+//! The text of a page is put into reading order by its position: regions from
+//! the header to the footer, columns one after the other, and in each of them
+//! lines from top to bottom. Texts that are next to each other in a line, such
+//! as the cells of a table row, are moved apart with spaces, so that columns
+//! stay columns when the output is shown in a font with a fixed width.
+//!
+//! Only what the area tree contains is written (XSL-FO 1.1, 4.9): there are no
+//! added titles or separators except for the end of a page.
 
-use fop_layout::area::{AreaNode, AreaTree, AreaType};
+use fop_layout::area::{Area, AreaTree, AreaType};
 use fop_layout::AreaId;
 use fop_types::Result;
 
@@ -13,176 +20,62 @@ pub struct TextRenderer {
 }
 
 impl TextRenderer {
-    /// Create a new text renderer
+    /// Create a new text renderer; pages are separated by a form feed
     pub fn new() -> Self {
         Self {
             use_form_feed: true,
         }
     }
 
-    /// Create a text renderer with custom page separator
+    /// Create a text renderer that marks new pages with a form feed or, for
+    /// output that is only looked at, with a line `--- Page 2 ---`.
     pub fn with_page_separator(use_form_feed: bool) -> Self {
         Self { use_form_feed }
     }
 
-    /// Render an area tree to plain text
+    /// Render an area tree to plain text, keeping the arrangement of the page
     pub fn render_to_text(&self, area_tree: &AreaTree) -> Result<String> {
-        let mut output = String::new();
-
-        // Collect all page IDs in tree iteration order
-        let page_ids: Vec<AreaId> = area_tree
-            .iter()
-            .filter_map(|(id, node)| {
-                if matches!(node.area.area_type, AreaType::Page) {
-                    Some(id)
-                } else {
-                    None
-                }
+        let pages: Vec<String> = pages(area_tree)
+            .map(|flows| {
+                let flows: Vec<String> = flows.iter().map(|flow| arrange(flow)).collect();
+                flows.join("\n")
             })
             .collect();
-
-        for (page_num, id) in page_ids.into_iter().enumerate() {
-            if page_num > 0 {
-                // Add page separator between pages
-                if self.use_form_feed {
-                    output.push('\x0C'); // Form feed character
-                } else {
-                    output.push_str("\n\n");
-                }
-                output.push_str(&format!("--- Page {} ---\n\n", page_num + 1));
-            }
-
-            // Render the page content
-            self.render_area(area_tree, id, &mut output);
+        if pages.iter().all(String::is_empty) {
+            return Ok(String::new());
         }
-
-        // Trim trailing whitespace/newlines then add a final newline
-        let trimmed = output.trim_end().to_string();
-        if trimmed.is_empty() {
-            Ok(String::new())
-        } else {
-            Ok(format!("{}\n", trimmed))
-        }
-    }
-
-    /// Render a single area and its children recursively
-    fn render_area(&self, area_tree: &AreaTree, area_id: AreaId, output: &mut String) {
-        let node = match area_tree.get(area_id) {
-            Some(n) => n,
-            None => return,
-        };
-
-        match node.area.area_type {
-            AreaType::Page | AreaType::Region | AreaType::Column => {
-                // Container areas - render children
-                self.render_children(area_tree, area_id, output);
-            }
-            AreaType::Block => {
-                // Block area - render children then add newline
-                self.render_children(area_tree, area_id, output);
-                output.push('\n');
-            }
-            AreaType::Line => {
-                // Line area - render children and add newline
-                self.render_children(area_tree, area_id, output);
-                output.push('\n');
-            }
-            AreaType::Text => {
-                // Text area - extract text content
-                if let Some(text) = node.area.text_content() {
-                    output.push_str(text);
-                }
-            }
-            AreaType::Space => {
-                // Space area - add a space
-                output.push(' ');
-            }
-            AreaType::Inline => {
-                // Inline area - render children
-                self.render_children(area_tree, area_id, output);
-            }
-            AreaType::Viewport => {
-                // Image placeholder
-                if node.area.has_image_data() {
-                    output.push_str("[IMAGE]");
-                } else {
-                    self.render_children(area_tree, area_id, output);
-                }
-            }
-            AreaType::Header => {
-                // Header - render content then add a divider line
-                let start = output.len();
-                self.render_children(area_tree, area_id, output);
-                let header_text = output[start..].trim().to_string();
-                output.truncate(start);
-                if !header_text.is_empty() {
-                    output.push_str(&header_text);
-                    output.push('\n');
-                    output.push_str(&"-".repeat(40));
-                    output.push('\n');
-                }
-            }
-            AreaType::Footer => {
-                // Footer - add a divider line then render content
-                let start = output.len();
-                self.render_children(area_tree, area_id, output);
-                let footer_text = output[start..].trim().to_string();
-                output.truncate(start);
-                if !footer_text.is_empty() {
-                    output.push_str(&"-".repeat(40));
-                    output.push('\n');
-                    output.push_str(&footer_text);
-                    output.push('\n');
-                }
-            }
-            AreaType::Footnote => {
-                // Footnote - render with marker
-                output.push_str("\n[Footnote] ");
-                self.render_children(area_tree, area_id, output);
-                output.push('\n');
-            }
-            AreaType::FootnoteSeparator => {
-                // Footnote separator - use a line
-                output.push_str("\n---\n");
-            }
-            AreaType::FloatArea => {
-                // Float area - render children inline
-                self.render_children(area_tree, area_id, output);
-            }
-            AreaType::SidebarStart | AreaType::SidebarEnd => {
-                // Sidebar markers - render children
-                self.render_children(area_tree, area_id, output);
-            }
-        }
-    }
-
-    /// Render all children of an area
-    fn render_children(&self, area_tree: &AreaTree, parent_id: AreaId, output: &mut String) {
-        let children = area_tree.children(parent_id);
-        for child_id in children {
-            self.render_area(area_tree, child_id, output);
-        }
-    }
-
-    /// Extract text from an area tree without formatting
-    pub fn extract_text(&self, area_tree: &AreaTree) -> Result<String> {
         let mut output = String::new();
-
-        for (id, _node) in area_tree.iter() {
-            self.extract_text_from_area(area_tree, id, &mut output);
+        for (index, page) in pages.iter().enumerate() {
+            if index > 0 && self.use_form_feed {
+                output.push('\x0C');
+            } else if index > 0 {
+                output.push_str(&format!("\n--- Page {} ---\n\n", index + 1));
+            }
+            output.push_str(page);
         }
-
         Ok(output)
     }
 
-    /// Extract raw text from a single area (no formatting)
-    fn extract_text_from_area(&self, area_tree: &AreaTree, area_id: AreaId, output: &mut String) {
-        if let Some(node) = area_tree.get(area_id) {
-            if let Some(text) = node.area.text_content() {
-                output.push_str(text);
-                output.push(' ');
+    /// Extract the text in reading order without any arrangement: every line
+    /// of the document is a line of the result, words have one space between
+    /// them.
+    pub fn extract_text(&self, area_tree: &AreaTree) -> Result<String> {
+        let mut output = String::new();
+        for flows in pages(area_tree) {
+            for line in flows.iter().flat_map(|flow| lines(flow)) {
+                let mut text = String::new();
+                for (index, run) in line.iter().enumerate() {
+                    if index > 0 && line[index - 1].distance_to(run) != Distance::None {
+                        text.push(' ');
+                    }
+                    text.push_str(&run.text);
+                }
+                output.extend(text.split_whitespace().map(|word| format!("{word} ")));
+                output.pop();
+                output.push('\n');
             }
         }
+        Ok(output)
     }
 }
 
@@ -192,13 +85,198 @@ impl Default for TextRenderer {
     }
 }
 
-/// Helper to check if an area should add a line break after
-#[allow(dead_code)]
-fn should_add_line_break(node: &AreaNode) -> bool {
-    matches!(
-        node.area.area_type,
-        AreaType::Block | AreaType::Line | AreaType::Header | AreaType::Footer
-    )
+/// A piece of text with its position on the page in points.
+#[derive(Debug, Clone)]
+struct Run {
+    text: String,
+    x: f64,
+    width: f64,
+    /// Height of the line
+    height: f64,
+    /// Middle of the line, which is the same for all font sizes
+    middle: f64,
+    font_size: f64,
+}
+
+/// The space between two texts of a line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Distance {
+    /// Parts of the same word
+    None,
+    Word,
+    /// Different columns
+    Column,
+}
+
+impl Run {
+    fn new(area: &Area, text: String, x: f64, y: f64) -> Self {
+        let height = area.height().to_pt();
+        let font_size = area.traits.font_size.map_or(12.0, |size| size.to_pt());
+        Self {
+            text,
+            x,
+            width: area.width().to_pt(),
+            height: height.max(font_size),
+            middle: y + height / 2.0,
+            font_size: font_size.max(1.0),
+        }
+    }
+
+    fn distance_to(&self, next: &Self) -> Distance {
+        let em = self.font_size.min(next.font_size);
+        let gap = next.x - (self.x + self.width);
+        if gap > em {
+            Distance::Column
+        } else if gap > 0.15 * em || gap < -0.3 * em {
+            // Areas on top of each other do not belong together either.
+            Distance::Word
+        } else {
+            Distance::None
+        }
+    }
+}
+
+/// The flows of every page. A flow is read from top to bottom.
+fn pages(area_tree: &AreaTree) -> impl Iterator<Item = Vec<Vec<Run>>> + '_ {
+    crate::paint::pages(area_tree).map(|(page, _)| {
+        let mut regions: Vec<(u8, AreaId, &Area)> = area_tree
+            .children(page)
+            .into_iter()
+            .filter_map(|id| {
+                let area = &area_tree.get(id)?.area;
+                let rank = match area.area_type {
+                    AreaType::Header => 0,
+                    AreaType::SidebarStart => 1,
+                    AreaType::SidebarEnd => 3,
+                    AreaType::Footer => 4,
+                    _ => 2,
+                };
+                Some((rank, id, area))
+            })
+            .collect();
+        regions.sort_by_key(|(rank, ..)| *rank);
+
+        let mut flows = Vec::new();
+        for (_, id, area) in regions {
+            flows.push(Vec::new());
+            collect(area_tree, id, area, (0.0, 0.0), &mut flows);
+        }
+        flows.retain(|flow| !flow.is_empty());
+        flows
+    })
+}
+
+/// Append the texts of an area to the last flow.
+fn collect(
+    area_tree: &AreaTree,
+    id: AreaId,
+    area: &Area,
+    origin: (f64, f64),
+    flows: &mut Vec<Vec<Run>>,
+) {
+    let x = origin.0 + area.geometry.x.to_pt();
+    let y = origin.1 + area.geometry.y.to_pt();
+    let text = match area.area_type {
+        AreaType::Text => area.text_content().map(str::to_string),
+        AreaType::Viewport if area.has_image_data() => Some("[IMAGE]".to_string()),
+        AreaType::FootnoteSeparator => {
+            let count = (area.width().to_pt() / 6.0).clamp(3.0, 80.0);
+            Some("-".repeat(count as usize))
+        }
+        _ => None,
+    };
+    if let (Some(text), Some(flow)) = (text, flows.last_mut()) {
+        if !text.trim().is_empty() {
+            flow.push(Run::new(area, text, x, y));
+        }
+    }
+    let is_column = area.area_type == AreaType::Column;
+    if is_column {
+        flows.push(Vec::new());
+    }
+    for child in area_tree.children(id) {
+        if let Some(node) = area_tree.get(child) {
+            collect(area_tree, child, &node.area, (x, y), flows);
+        }
+    }
+    if is_column {
+        flows.push(Vec::new());
+    }
+}
+
+/// Sort the texts of a flow into lines from top to bottom and from left to
+/// right.
+fn lines(flow: &[Run]) -> Vec<Vec<Run>> {
+    let mut runs = flow.to_vec();
+    runs.sort_by(|a, b| a.middle.total_cmp(&b.middle));
+    let mut lines: Vec<Vec<Run>> = Vec::new();
+    for run in runs {
+        match lines.last_mut() {
+            // Superscripts are less than half an em higher.
+            Some(line)
+                if run.middle - line[0].middle <= 0.5 * line[0].font_size.min(run.font_size) =>
+            {
+                line.push(run);
+            }
+            _ => lines.push(vec![run]),
+        }
+    }
+    for line in &mut lines {
+        line.sort_by(|a, b| a.x.total_cmp(&b.x));
+    }
+    lines
+}
+
+/// Write a flow as lines of text that resemble the page.
+fn arrange(flow: &[Run]) -> String {
+    let lines = lines(flow);
+    let left = flow.iter().map(|run| run.x).fold(f64::INFINITY, f64::min);
+    let cell = cell_width(flow, &lines);
+    let mut output = String::new();
+    let mut previous: Option<&Run> = None;
+    for line in &lines {
+        if let Some(previous) = previous {
+            let height = previous.height.max(line[0].height);
+            if line[0].middle - previous.middle > 1.5 * height {
+                output.push('\n');
+            }
+        }
+        previous = line.first();
+
+        let mut text = String::new();
+        let mut length = 0;
+        for (index, run) in line.iter().enumerate() {
+            let column = ((run.x - left) / cell).round() as usize;
+            let spaces = match index.checked_sub(1).map(|i| line[i].distance_to(run)) {
+                Some(Distance::None) => 0,
+                Some(Distance::Word) => usize::from(!text.ends_with(' ')),
+                Some(Distance::Column) => column.saturating_sub(length).max(2),
+                None => column,
+            };
+            text.push_str(&" ".repeat(spaces));
+            text.push_str(&run.text);
+            length += spaces + run.text.chars().count();
+        }
+        output.push_str(text.trim_end());
+        output.push('\n');
+    }
+    output
+}
+
+/// The width in points that one character of the output stands for: that of an
+/// average letter, or less if texts would otherwise run into the next column.
+fn cell_width(flow: &[Run], lines: &[Vec<Run>]) -> f64 {
+    let mut sizes: Vec<f64> = flow.iter().map(|run| run.font_size).collect();
+    sizes.sort_by(f64::total_cmp);
+    let size = sizes.get(sizes.len() / 2).copied().unwrap_or(12.0);
+    let mut cell = 0.5 * size;
+    for pair in lines.iter().flat_map(|line| line.windows(2)) {
+        if pair[0].distance_to(&pair[1]) == Distance::Column {
+            let length = pair[0].text.chars().count() + 3;
+            cell = cell.min((pair[1].x - pair[0].x) / length as f64);
+        }
+    }
+    cell.max(0.25 * size)
 }
 
 #[cfg(test)]
@@ -431,13 +509,11 @@ mod tests {
             .render_to_text(&tree)
             .expect("test: should succeed");
 
-        assert!(result.contains("Body text"), "got: {:?}", result);
-        assert!(result.contains("[Footnote]"), "got: {:?}", result);
-        assert!(result.contains("Footnote content"), "got: {:?}", result);
-        assert!(
-            result.contains("---"),
-            "expected separator, got: {:?}",
-            result
+        // The separator is an area of its own. Rendering shows the areas and
+        // adds nothing (XSL-FO 1.1, 4.9), so there is no "[Footnote]".
+        assert_eq!(
+            result,
+            "Body text\n\n----------------\n\nFootnote content\n"
         );
     }
 
@@ -507,55 +583,30 @@ mod tests {
         );
     }
 
+    /// XSL-FO 1.1, 4.9: rendering shows the areas that there are. Lines of
+    /// dashes next to the header and the footer, which an earlier version of
+    /// these tests wanted, are not among them.
     #[test]
-    fn test_header_with_divider() {
+    fn header_and_footer_enclose_the_body() {
         let mut tree = AreaTree::new();
         let page = tree.add_area(Area::new(AreaType::Page, make_rect(210.0, 297.0)));
-        let header = tree.add_area(Area::new(AreaType::Header, make_rect(210.0, 15.0)));
-        let htext = tree.add_area(Area::text(make_rect(100.0, 12.0), "My Header".to_string()));
-
-        tree.append_child(page, header)
-            .expect("test: should succeed");
-        tree.append_child(header, htext)
-            .expect("test: should succeed");
-
-        let renderer = TextRenderer::new();
-        let result = renderer
+        // The order that the layout engine uses
+        for (area_type, content) in [
+            (AreaType::Footer, "My Footer"),
+            (AreaType::Region, "Body"),
+            (AreaType::Header, "My Header"),
+        ] {
+            let region = tree.add_area(Area::new(area_type, make_rect(210.0, 15.0)));
+            let text = tree.add_area(Area::text(make_rect(100.0, 12.0), content.to_string()));
+            tree.append_child(page, region)
+                .expect("test: should succeed");
+            tree.append_child(region, text)
+                .expect("test: should succeed");
+        }
+        let result = TextRenderer::new()
             .render_to_text(&tree)
             .expect("test: should succeed");
-
-        assert!(result.contains("My Header"), "got: {:?}", result);
-        // Should have a divider after the header
-        assert!(
-            result.contains("---"),
-            "expected divider after header, got: {:?}",
-            result
-        );
-    }
-
-    #[test]
-    fn test_footer_with_divider() {
-        let mut tree = AreaTree::new();
-        let page = tree.add_area(Area::new(AreaType::Page, make_rect(210.0, 297.0)));
-        let footer = tree.add_area(Area::new(AreaType::Footer, make_rect(210.0, 15.0)));
-        let ftext = tree.add_area(Area::text(make_rect(100.0, 12.0), "My Footer".to_string()));
-
-        tree.append_child(page, footer)
-            .expect("test: should succeed");
-        tree.append_child(footer, ftext)
-            .expect("test: should succeed");
-
-        let renderer = TextRenderer::new();
-        let result = renderer
-            .render_to_text(&tree)
-            .expect("test: should succeed");
-
-        assert!(result.contains("My Footer"), "got: {:?}", result);
-        assert!(
-            result.contains("---"),
-            "expected divider before footer, got: {:?}",
-            result
-        );
+        assert_eq!(result, "My Header\n\nBody\n\nMy Footer\n");
     }
 
     #[test]
@@ -589,5 +640,130 @@ mod tests {
             "expected page 3 separator, got: {:?}",
             result
         );
+    }
+}
+
+#[cfg(test)]
+mod arrangement_tests {
+    use super::*;
+    use fop_types::{Length, Rect};
+
+    /// x, y, width, text; font size 10, line height 12
+    type Piece<'a> = (f64, f64, f64, &'a str);
+
+    fn area(area_type: AreaType, x: f64, y: f64, width: f64) -> Area {
+        let rect = Rect::new(
+            Length::from_pt(x),
+            Length::from_pt(y),
+            Length::from_pt(width),
+            Length::from_pt(12.0),
+        );
+        Area::new(area_type, rect)
+    }
+
+    fn append(tree: &mut AreaTree, parent: AreaId, pieces: &[Piece<'_>]) {
+        for (x, y, width, text) in pieces {
+            let mut piece = area(AreaType::Text, *x, *y, *width);
+            piece.traits.font_size = Some(Length::from_pt(10.0));
+            piece.content = Some(fop_layout::area::AreaContent::Text((*text).to_string()));
+            let id = tree.add_area(piece);
+            tree.append_child(parent, id).expect("test: append");
+        }
+    }
+
+    fn page(pieces: &[Piece<'_>]) -> AreaTree {
+        let mut tree = AreaTree::new();
+        let page = tree.add_area(area(AreaType::Page, 0.0, 0.0, 400.0));
+        let region = tree.add_area(area(AreaType::Region, 50.0, 50.0, 300.0));
+        tree.append_child(page, region).expect("test: append");
+        append(&mut tree, region, pieces);
+        tree
+    }
+
+    fn rendered(tree: &AreaTree) -> String {
+        TextRenderer::new().render_to_text(tree).expect("test")
+    }
+
+    fn extracted(tree: &AreaTree) -> String {
+        TextRenderer::new().extract_text(tree).expect("test")
+    }
+
+    #[test]
+    fn lines_are_separated_and_sorted_by_position() {
+        let tree = page(&[
+            (0.0, 36.0, 50.0, "after a gap"),
+            (0.0, 0.0, 200.0, "one two"),
+            (0.0, 12.0, 80.0, "three"),
+        ]);
+        assert_eq!(rendered(&tree), "one two\nthree\n\nafter a gap\n");
+        assert_eq!(extracted(&tree), "one two\nthree\nafter a gap\n");
+    }
+
+    #[test]
+    fn parts_of_a_word_stay_together() {
+        // "f" + "oo" is one word in two styles, then a space of 2.8pt; the
+        // superscript is 4pt higher.
+        let tree = page(&[
+            (0.0, 0.0, 3.0, "f"),
+            (3.0, 0.0, 11.0, "oo"),
+            (16.8, 0.0, 15.0, "bar"),
+            (31.8, -4.0, 5.0, "2"),
+        ]);
+        assert_eq!(rendered(&tree), "foo bar2\n");
+        assert_eq!(extracted(&tree), "foo bar2\n");
+    }
+
+    #[test]
+    fn cells_of_a_table_are_aligned() {
+        let tree = page(&[
+            (0.0, 0.0, 20.0, "Item"),
+            (0.0, 12.0, 60.0, "Long name"),
+            (0.0, 24.0, 20.0, "wraps"),
+            (100.0, 0.0, 20.0, "Price"),
+            (100.0, 12.0, 20.0, "9.99"),
+        ]);
+        // One character stands for half an em, 5pt; 100pt are 20 characters.
+        assert_eq!(
+            rendered(&tree),
+            "Item                Price\nLong name           9.99\nwraps\n"
+        );
+        assert_eq!(extracted(&tree), "Item Price\nLong name 9.99\nwraps\n");
+    }
+
+    #[test]
+    fn narrow_letters_do_not_run_into_the_next_column() {
+        let tree = page(&[
+            (0.0, 0.0, 66.0, "illlllllllilllllllllilllllllll"),
+            (100.0, 0.0, 20.0, "x"),
+            (100.0, 12.0, 20.0, "y"),
+        ]);
+        let output = rendered(&tree);
+        let columns: Vec<Option<usize>> = output.lines().map(|l| l.find(['x', 'y'])).collect();
+        assert!(columns[0] > Some(30), "{output}");
+        // The region begins at the "i", so the "y" is below the "x".
+        assert_eq!(columns[0], columns[1], "{output}");
+    }
+
+    #[test]
+    fn columns_are_read_one_after_the_other() {
+        let mut tree = AreaTree::new();
+        let page = tree.add_area(area(AreaType::Page, 0.0, 0.0, 400.0));
+        let region = tree.add_area(area(AreaType::Region, 0.0, 0.0, 400.0));
+        tree.append_child(page, region).expect("test: append");
+        for (x, first, second) in [(0.0, "a1", "a2"), (200.0, "b1", "b2")] {
+            let column = tree.add_area(area(AreaType::Column, x, 0.0, 180.0));
+            tree.append_child(region, column).expect("test: append");
+            let pieces = [(0.0, 0.0, 10.0, first), (0.0, 12.0, 10.0, second)];
+            append(&mut tree, column, &pieces);
+        }
+        assert_eq!(extracted(&tree), "a1\na2\nb1\nb2\n");
+        assert_eq!(rendered(&tree), "a1\na2\n\nb1\nb2\n");
+    }
+
+    #[test]
+    fn empty_pages_count() {
+        let mut tree = page(&[(0.0, 0.0, 10.0, "x")]);
+        tree.add_area(area(AreaType::Page, 0.0, 0.0, 400.0));
+        assert_eq!(rendered(&tree), "x\n\x0C");
     }
 }
