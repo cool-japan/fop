@@ -31,7 +31,8 @@ An audit after 0.1.2 compared the documentation with the output. The entries for
 - **Command line**: options that had no effect are errors now, among them `--font-dir`, `--images-dir`, `--compress` and `--encryption aes256`. Only the document is written to stdout; messages go to stderr. The output appears under its name when it is complete, and a failed run leaves no output file.
 - **PDF reader** (`fop-pdf-renderer`): rewritten. It has limits for damaged or hostile files, reports everything it skips or approximates, and has a strict mode.
 - The `quick-xml` dependency comes from `oxixml-quickxml-compat`.
-- The product is called COOLJAPAN FOP and no longer Apache FOP.
+- The READMEs, the package descriptions and the `fop` command no longer present the product as Apache FOP.
+- `LICENSE` contained a text that differed from the Apache License, Version 2.0 in several clauses. It is replaced by the official text, which is the licence that the packages have always declared.
 - The examples are registered and build again. Those that showed features which do not work are removed.
 
 ### Fixed

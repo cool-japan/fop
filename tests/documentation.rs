@@ -201,6 +201,28 @@ fn every_crate_has_the_licence_and_the_notice() {
     }
 }
 
+/// The packages declare Apache-2.0, so the text has to be that licence, word for
+/// word. Only the line that the licence tells users to fill in may differ. The
+/// hash is that of <https://www.apache.org/licenses/LICENSE-2.0.txt> without its
+/// empty first line.
+#[test]
+fn the_licence_is_the_official_text() {
+    let text: String = read("LICENSE")
+        .lines()
+        .map(|line| {
+            if line.starts_with("   Copyright 2024") {
+                "   Copyright [yyyy] [name of copyright owner]\n".to_string()
+            } else {
+                format!("{line}\n")
+            }
+        })
+        .collect();
+    let hash = text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash: u64, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    });
+    assert_eq!((text.len(), hash), (11_357, 0xf52f_7dd8_cdb5_ce00));
+}
+
 #[test]
 fn readme_lists_the_examples() {
     let readme = read("README.md");

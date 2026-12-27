@@ -29,7 +29,6 @@ license = "Apache-2.0"
 repository = "https://github.com/cool-japan/fop"
 homepage = "https://github.com/cool-japan/fop"
 # The highest rust-version among the dependencies, which aes 0.9 declares.
-# Newer than what the code of this workspace needs by itself.
 rust-version = "1.89"
 
 [package]
