@@ -25,7 +25,8 @@ pub(crate) struct Pixels {
 pub(crate) enum FileFormat {
     Png,
     Jpeg {
-        /// Gray or RGB with 8 bits, which every JPEG reader understands
+        /// Gray or RGB with 8 bits in one of the lossy modes, which every JPEG
+        /// reader understands
         plain: bool,
     },
 }
@@ -108,7 +109,7 @@ fn decode_png(data: &[u8]) -> Result<Pixels> {
 }
 
 fn decode_jpeg(data: &[u8]) -> Result<(FileFormat, Pixels)> {
-    use jpeg_decoder::PixelFormat;
+    use jpeg_decoder::{CodingProcess, PixelFormat};
     let error = |e: jpeg_decoder::Error| FopError::Generic(format!("JPEG decode error: {e}"));
 
     // The decoder fills up missing data without a word.
@@ -124,9 +125,10 @@ fn decode_jpeg(data: &[u8]) -> Result<(FileFormat, Pixels)> {
     check_size(width, height)?;
     let samples = decoder.decode().map_err(error)?;
 
+    let lossy = info.coding_process != CodingProcess::Lossless;
     let (plain, channels, samples) = match info.pixel_format {
-        PixelFormat::L8 => (true, 1, samples),
-        PixelFormat::RGB24 => (true, 3, samples),
+        PixelFormat::L8 => (lossy, 1, samples),
+        PixelFormat::RGB24 => (lossy, 3, samples),
         // Two bytes per sample in the byte order of the machine
         PixelFormat::L16 => (
             false,

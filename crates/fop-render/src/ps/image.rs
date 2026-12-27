@@ -1,6 +1,7 @@
 //! Images in PostScript files.
 
 use crate::image_pixels::{self, FileFormat};
+use crate::paint::number;
 use fop_types::{FopError, Result};
 use oxiarc_deflate::zlib_compress;
 
@@ -37,14 +38,18 @@ impl PsImage {
         })
     }
 
-    /// The program that paints the image into the unit square.
-    pub fn program(&self) -> String {
+    /// The program that paints the image into the unit square, mixed with white
+    /// if the opacity is less than 1.
+    pub fn program(&self, opacity: f64) -> String {
         let (width, height) = (self.width, self.height);
-        let (space, decode) = if self.channels == 1 {
-            ("DeviceGray", "0 1")
+        let black = number(1.0 - opacity);
+        let space = if self.channels == 1 {
+            "DeviceGray"
         } else {
-            ("DeviceRGB", "0 1 0 1 0 1")
+            "DeviceRGB"
         };
+        // The colour values for the smallest and the largest sample
+        let decode = vec![format!("{black} 1"); usize::from(self.channels)].join(" ");
         // ImageMatrix leads from the unit square to the samples, the first row
         // of which is at the top. All tokens up to `exec` are read before the
         // image reads its data from the file; flushfile skips the end marker.
@@ -116,7 +121,7 @@ mod tests {
             None,
             &[0, 50, 100, 150, 200, 250],
         );
-        let program = PsImage::new(&file).expect("test: image").program();
+        let program = PsImage::new(&file).expect("test: image").program(1.0);
         assert!(program.contains("/Width 3 /Height 2"), "{program}");
         assert!(program.contains("/ImageMatrix [3 0 0 -2 0 2]"), "{program}");
         assert!(program.contains("/DeviceGray setcolorspace"), "{program}");

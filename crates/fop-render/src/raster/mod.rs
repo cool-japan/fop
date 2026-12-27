@@ -711,6 +711,33 @@ mod page_tests {
         }
     }
 
+    /// Images are defined once in the SVG document and scaled where they are
+    /// used, which the SVG reader has to understand.
+    #[test]
+    fn an_image_fills_its_area() {
+        let file = crate::image_pixels::tests::png_file(
+            (1, 2),
+            png::ColorType::Rgb,
+            png::BitDepth::Eight,
+            None,
+            &[255, 0, 0, 0, 0, 255],
+        );
+        let image = |x| Area::viewport_with_image(rect(x, 20.0, 30.0, 40.0), file.clone());
+        let tree = document((100.0, 100.0), vec![image(10.0), image(60.0)]);
+        let png = decoded(&first(RasterRenderer::new(72), &tree, RasterFormat::Png));
+        for left in [10, 60] {
+            // The first row is at the top. The middle is smoothed.
+            for x in [left + 2, left + 27] {
+                let (top, bottom) = (png.pixel(x, 22), png.pixel(x, 57));
+                assert!(top[0] > 200 && top[2] < 60, "{top:?}");
+                assert!(bottom[2] > 200 && bottom[0] < 60, "{bottom:?}");
+            }
+            for (x, y) in [(left - 2, 40), (left + 32, 40), (left, 17), (left, 62)] {
+                assert_eq!(png.pixel(x, y), [255, 255, 255], "{x}, {y}");
+            }
+        }
+    }
+
     #[test]
     fn paper_is_white_unless_transparent() {
         let mut area = Area::new(AreaType::Block, rect(0.0, 0.0, 50.0, 100.0));

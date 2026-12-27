@@ -63,11 +63,19 @@ impl PsPage {
         )
     }
 
-    fn set_color(&mut self, color: Color) {
-        let opacity: f64 = f64::from(color.a) / 255.0 * self.opacities.iter().product::<f64>();
-        if opacity < 1.0 {
-            self.has_transparency = true;
+    /// The opacity of something with this alpha value inside of the present
+    /// areas; `None` if it is invisible and must not be painted at all, because
+    /// it would cover what lies beneath with white.
+    fn opacity(&mut self, alpha: u8) -> Option<f64> {
+        let opacity = f64::from(alpha) / 255.0 * self.opacities.iter().product::<f64>();
+        if opacity <= 0.0 {
+            return None;
         }
+        self.has_transparency |= opacity < 1.0;
+        Some(opacity)
+    }
+
+    fn set_color(&mut self, color: Color, opacity: f64) {
         let part = |c: u8| number(f64::from(c) / 255.0 * opacity + 1.0 - opacity);
         self.push(format!(
             "{} {} {} RGB",
@@ -84,13 +92,19 @@ impl PsPage {
     }
 
     pub(super) fn add_shape(&mut self, shape: &Shape) {
+        let (Shape::Rectangle { color, .. }
+        | Shape::Path { color, .. }
+        | Shape::Line { color, .. }) = shape;
+        let Some(opacity) = self.opacity(color.a) else {
+            return;
+        };
         match shape {
             Shape::Rectangle { frame, color } => {
-                self.set_color(*color);
+                self.set_color(*color, opacity);
                 self.fill_rectangle(*frame);
             }
             Shape::Path { segments, color } => {
-                self.set_color(*color);
+                self.set_color(*color, opacity);
                 let path: Vec<String> = segments
                     .iter()
                     .map(|segment| match *segment {
@@ -112,7 +126,7 @@ impl PsPage {
                 dash,
             } => {
                 self.push("gsave");
-                self.set_color(*color);
+                self.set_color(*color, opacity);
                 let dash = match dash {
                     Dash::Dashes { on, off } => {
                         format!("[{} {}] 0 setdash", number(*on), number(*off))
@@ -134,16 +148,24 @@ impl PsPage {
     }
 
     pub(super) fn add_text(&mut self, run: &TextRun<'_>) {
+        let Some(opacity) = self.opacity(run.color.a) else {
+            return;
+        };
+        let font_size = number(run.font_size);
+        if font_size == "0" {
+            // Nothing to be seen, and `show` stops the whole document with an
+            // error if the font matrix cannot be inverted.
+            return;
+        }
         let encoded = encoding::encode(run.text);
         self.missing.extend(&encoded.missing);
-        self.set_color(run.color);
+        self.set_color(run.color, opacity);
         self.push(format!("{} M", self.point((run.x, run.baseline))));
         for (encoding, bytes) in &encoded.parts {
             self.fonts.insert((run.face, *encoding));
             self.push(format!(
-                "/{} {} FN",
-                font_name(run.face, *encoding),
-                number(run.font_size)
+                "/{} {font_size} FN",
+                font_name(run.face, *encoding)
             ));
             let text = encoding::literal(bytes);
             let (word, letter) = (number(run.word_spacing), number(run.letter_spacing));
@@ -219,17 +241,18 @@ impl Painter for PagePainter<'_> {
         let Some(image) = self.images.get(&area) else {
             return;
         };
-        self.page.has_images = true;
-        if self.page.opacities.iter().any(|o| *o < 1.0) {
-            self.page.has_transparency = true;
+        let (width, height) = (number(frame.width), number(frame.height));
+        if [&width, &height].iter().any(|side| *side == "0") {
+            return;
         }
+        let Some(opacity) = self.page.opacity(255) else {
+            return;
+        };
+        self.page.has_images = true;
         let corner = self.page.point((frame.x, frame.y + frame.height));
-        self.page.push(format!(
-            "gsave {corner} translate {} {} scale",
-            number(frame.width),
-            number(frame.height)
-        ));
-        self.page.push(image.program().trim_end());
+        self.page
+            .push(format!("gsave {corner} translate {width} {height} scale"));
+        self.page.push(image.program(opacity).trim_end());
         self.page.push("grestore");
     }
 }

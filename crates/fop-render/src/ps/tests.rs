@@ -222,6 +222,64 @@ fn opacity_is_mixed_with_white() {
     assert!(output.contains("0 0 0 RGB\n20 "), "not after the area");
 }
 
+#[test]
+fn invisible_areas_do_not_cover_others() {
+    let block = |opacity, color| {
+        let mut area = Area::new(AreaType::Block, rect(0.0, 0.0, 10.0, 10.0));
+        area.traits.background_color = Some(color);
+        area.traits.opacity = opacity;
+        area
+    };
+    let transparent = TraitSet {
+        color: Some(Color::rgba(0, 0, 0, 0)),
+        ..helvetica(10.0)
+    };
+    let mut image = Area::viewport_with_image(rect(0.0, 0.0, 9.0, 9.0), four_pixels());
+    image.traits.opacity = Some(0.0);
+    let tree = page_with(vec![
+        block(None, Color::RED),
+        block(Some(0.0), Color::BLACK),
+        text("x", 0.0, transparent),
+        image,
+    ]);
+    let document = PsRenderer::new().render(&tree);
+    assert!(!document.has_transparency());
+    let page = document.to_string();
+    // Only the red area is painted. White would hide it.
+    assert_eq!(page.matches(" RGB\n").count(), 1);
+    assert!(page.contains("1 0 0 RGB\n0 390 10 10 frect"));
+    assert!(!page.contains(" SH\n") && !page.contains("/ImageData"));
+}
+
+/// PostScript stops with "undefinedresult" when text of no size is shown.
+#[test]
+fn text_and_images_without_size_are_left_out() {
+    let flat = Area::viewport_with_image(rect(0.0, 0.0, 9.0, 0.0), four_pixels());
+    let commands = commands(vec![
+        text("nothing", 0.0, helvetica(0.0)),
+        flat,
+        text("something", 20.0, helvetica(10.0)),
+    ]);
+    assert_eq!(with_operator(&commands, "SH"), ["(something) SH"]);
+    assert_eq!(with_operator(&commands, "FN").len(), 1);
+    assert!(with_operator(&commands, "scale").is_empty());
+}
+
+/// `setpagedevice` stops with "configurationerror" for such a size.
+#[test]
+fn a_page_without_size_is_an_error() {
+    let mut tree = page_with(Vec::new());
+    tree.add_area(Area::new(AreaType::Page, rect(0.0, 0.0, 300.0, 0.0)));
+    let error = PsRenderer::new()
+        .render_to_ps(&tree)
+        .expect_err("test: must fail")
+        .to_string();
+    assert!(
+        error.contains("Page 2: a page of 300 x 0 points"),
+        "{error}"
+    );
+}
+
 // ── Structure ────────────────────────────────────────────────────────────────
 
 /// The value of every structuring comment with this keyword.
@@ -329,6 +387,18 @@ fn an_image_fills_its_area() {
     assert!(output.contains("gsave 10 344 translate 72 36 scale\n/DeviceRGB setcolorspace"));
     assert!(output.contains("/ImageMatrix [2 0 0 -2 0 2]"));
     assert_eq!(comments(&output, "LanguageLevel:"), ["3"]);
+}
+
+#[test]
+fn a_translucent_image_is_mixed_with_white() {
+    let mut image = Area::viewport_with_image(rect(0.0, 0.0, 9.0, 9.0), four_pixels());
+    image.traits.opacity = Some(0.25);
+    let document = PsRenderer::new().render(&page_with(vec![image]));
+    assert!(document.has_transparency());
+    // The smallest sample, black, becomes 1 - 0.25.
+    assert!(document
+        .to_string()
+        .contains("/Decode [0.75 1 0.75 1 0.75 1]"));
 }
 
 #[test]
