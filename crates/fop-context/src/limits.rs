@@ -155,6 +155,46 @@ mod tests {
     }
 
     #[test]
+    fn the_values_are_those_of_the_design() {
+        let values = |limits: Limits| {
+            [
+                limits.max_input_bytes,
+                limits.max_nodes,
+                limits.max_pages,
+                limits.max_areas,
+                limits.max_image_pixels,
+                limits.max_resource_bytes,
+                limits.max_output_bytes,
+            ]
+        };
+        assert_eq!(
+            values(Limits::default()),
+            [
+                None,
+                None,
+                None,
+                None,
+                Some(100_000_000),
+                Some(268_435_456),
+                None
+            ]
+        );
+        assert_eq!(
+            values(Limits::strict()),
+            [
+                52_428_800,
+                2_000_000,
+                10_000,
+                10_000_000,
+                50_000_000,
+                33_554_432,
+                536_870_912
+            ]
+            .map(Some)
+        );
+    }
+
+    #[test]
     fn every_setter_sets_the_limit_of_its_resource() {
         let limits = Limits::default()
             .with_max_input_bytes(Some(1))

@@ -105,6 +105,49 @@ fn the_deadline_is_checked_at_every_256th_checkpoint() {
     assert_eq!(context.checkpoint(), Err(StopReason::DeadlineExceeded));
 }
 
+/// Far fewer than 256 pages or pictures can take longer than the deadline allows.
+#[test]
+fn large_objects_check_the_deadline_every_time() {
+    for resource in [
+        Resource::Pages,
+        Resource::Fonts,
+        Resource::ImagePixels,
+        Resource::ResourceBytes,
+    ] {
+        let clock = Arc::new(FakeClock::default());
+        let context = Context::builder()
+            .clock(clock.clone())
+            .deadline(Duration::from_secs(30))
+            .build()
+            .expect("test: context");
+        assert_eq!(context.checkpoint(), Ok(()));
+        clock.seconds.store(29, Ordering::Relaxed);
+        assert_eq!(context.charge(resource, 1), Ok(()), "{resource}");
+        clock.seconds.store(30, Ordering::Relaxed);
+        // The next checkpoint would read the clock 255 calls later.
+        assert_eq!(context.checkpoint(), Ok(()));
+        assert_eq!(context.charge(Resource::Areas, 1), Ok(()));
+        let over = Err(StopReason::DeadlineExceeded);
+        assert_eq!(context.charge(resource, 1), over, "{resource}");
+        assert_eq!(context.checkpoint(), over);
+    }
+}
+
+#[test]
+fn a_step_that_only_charges_can_be_cancelled() {
+    let token = CancelToken::default();
+    let context = Context::builder()
+        .cancel_token(token.clone())
+        .build()
+        .expect("test: context");
+    assert_eq!(context.charge(Resource::Areas, 1), Ok(()));
+    token.cancel();
+    assert_eq!(
+        context.charge(Resource::Areas, 1),
+        Err(StopReason::Cancelled)
+    );
+}
+
 #[test]
 fn time_that_is_already_over_stops_the_first_checkpoint() {
     let context = Context::builder()

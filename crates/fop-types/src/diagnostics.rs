@@ -46,7 +46,7 @@ pub enum DiagnosticCode {
 
 impl DiagnosticCode {
     /// All codes, in the order of their declaration
-    pub const ALL: [Self; 13] = [
+    pub const ALL: &'static [Self] = &[
         Self::InvalidPropertyValue,
         Self::UnsupportedPropertyValue,
         Self::UnknownProperty,
@@ -195,7 +195,7 @@ mod tests {
     #[test]
     fn every_code_has_an_event_id() {
         let mut ids = BTreeSet::new();
-        for (index, code) in DiagnosticCode::ALL.into_iter().enumerate() {
+        for (index, code) in DiagnosticCode::ALL.iter().copied().enumerate() {
             assert_eq!(code as usize, index, "{code:?} is in the wrong place");
             let mut expected = String::from("fo.");
             for c in format!("{code:?}").chars() {

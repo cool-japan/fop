@@ -8,7 +8,9 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 use thiserror::Error;
 
-/// How often [`Context::checkpoint`] reads the clock: at the first of so many calls
+/// How often [`Context::checkpoint`] reads the clock: at the first of so many calls.
+/// A few hundred steps can take long, so [`Context::charge`] reads it for whatever
+/// is large and rare.
 const CLOCK_INTERVAL: u32 = 256;
 
 /// Why a [`Context`] cannot be built
@@ -76,6 +78,15 @@ impl Totals {
             _ => None,
         }
     }
+}
+
+/// Whether one unit of this is so much work that reading the clock costs nothing
+/// in comparison
+fn is_large(resource: Resource) -> bool {
+    matches!(
+        resource,
+        Resource::Pages | Resource::ImagePixels | Resource::ResourceBytes | Resource::Fonts
+    )
 }
 
 #[derive(Default)]
@@ -147,24 +158,38 @@ impl Context {
     /// Whether to go on
     ///
     /// Cheap enough for inner loops. It checks for cancellation every time, and
-    /// for the deadline at the first and then at every 256th call.
+    /// for the deadline at the first and then at every 256th call. So a step that
+    /// takes long between two calls also has to [`charge`](Self::charge) what it
+    /// works on.
     ///
     /// # Errors
     ///
     /// Returns why the job has to stop.
     pub fn checkpoint(&self) -> Result<(), StopReason> {
-        let inner = &*self.0;
-        if let Some(&reason) = inner.stopped.get() {
+        self.check_flags()?;
+        match &self.0.deadline {
+            Some(deadline)
+                if deadline.checkpoints.fetch_add(1, Ordering::Relaxed) % CLOCK_INTERVAL == 0 =>
+            {
+                self.check_clock(deadline)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn check_flags(&self) -> Result<(), StopReason> {
+        if let Some(&reason) = self.0.stopped.get() {
             return Err(reason);
         }
-        if inner.token.is_cancelled() {
+        if self.0.token.is_cancelled() {
             return Err(self.stop(StopReason::Cancelled));
         }
-        if let Some(deadline) = &inner.deadline {
-            let call = deadline.checkpoints.fetch_add(1, Ordering::Relaxed);
-            if call % CLOCK_INTERVAL == 0 && deadline.clock.now() >= deadline.end {
-                return Err(self.stop(StopReason::DeadlineExceeded));
-            }
+        Ok(())
+    }
+
+    fn check_clock(&self, deadline: &Deadline) -> Result<(), StopReason> {
+        if deadline.clock.now() >= deadline.end {
+            return Err(self.stop(StopReason::DeadlineExceeded));
         }
         Ok(())
     }
@@ -178,14 +203,18 @@ impl Context {
     /// an object fails alone; the caller decides whether the job goes on without
     /// it.
     ///
+    /// This checks for cancellation too, and for the deadline at every page, font,
+    /// image and external resource. Call it before the work.
+    ///
     /// # Errors
     ///
     /// Returns [`StopReason::LimitExceeded`] when the maximum is passed, or why
-    /// the job has been stopped before.
+    /// the job has to stop or has been stopped before.
     pub fn charge(&self, resource: Resource, amount: u64) -> Result<(), StopReason> {
+        self.check_flags()?;
         let inner = &*self.0;
-        if let Some(&reason) = inner.stopped.get() {
-            return Err(reason);
+        if let Some(deadline) = inner.deadline.as_ref().filter(|_| is_large(resource)) {
+            self.check_clock(deadline)?;
         }
         let total = inner.totals.of(resource);
         let used = total.map_or(amount, |total| add(total, amount));
@@ -255,13 +284,17 @@ impl Context {
     }
 }
 
-/// Add to a total, which stays at the greatest number instead of starting again
+/// Add to a total, which stays at the greatest number instead of starting again.
+/// No other thread ever sees a total that has started again.
 fn add(total: &AtomicU64, amount: u64) -> u64 {
-    let before = total.fetch_add(amount, Ordering::Relaxed);
-    before.checked_add(amount).unwrap_or_else(|| {
-        total.store(u64::MAX, Ordering::Relaxed);
-        u64::MAX
-    })
+    let mut before = total.load(Ordering::Relaxed);
+    loop {
+        let after = before.saturating_add(amount);
+        match total.compare_exchange_weak(before, after, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return after,
+            Err(current) => before = current,
+        }
+    }
 }
 
 impl Default for Context {
@@ -400,5 +433,20 @@ mod tests {
         assert_eq!(add(&total, 1), u64::MAX);
         assert_eq!(add(&total, 5), u64::MAX);
         assert_eq!(add(&total, 0), u64::MAX);
+    }
+
+    #[test]
+    fn no_thread_sees_a_total_that_has_started_again() {
+        let total = AtomicU64::new(u64::MAX);
+        let least = std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..4)
+                .map(|_| scope.spawn(|| (0..100_000).map(|_| add(&total, 1)).min()))
+                .collect();
+            threads
+                .into_iter()
+                .filter_map(|thread| thread.join().expect("test: thread"))
+                .min()
+        });
+        assert_eq!(least, Some(u64::MAX));
     }
 }
