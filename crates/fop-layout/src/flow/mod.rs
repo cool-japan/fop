@@ -22,12 +22,8 @@ mod tests;
 pub mod tree;
 
 use fop_core::FoTree;
+pub use fop_types::Mpt;
 use page::inserts::Inserts;
-
-/// Millipoints in sums over a paragraph or a flow
-///
-/// A [`Length`](fop_types::Length) would overflow after 2.1 million points.
-pub type Mpt = i64;
 
 /// What the generators and breakers of one page sequence share
 #[derive(Debug)]

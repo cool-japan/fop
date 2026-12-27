@@ -16,13 +16,15 @@ use super::element::{BreakTo, Elastic, Item, Joint, List, Tally};
 use super::frame::Frame;
 use super::page::inserts::Inserts;
 use fop_core::style::{Break, KeepStrength, WritingMode};
+use fop_core::FoTree;
 
-/// Results may be handed to another thread.
+/// Results may be handed to another thread, and threads may share a document.
 const _: () = {
     const fn shared<T: Send + Sync>() {}
     shared::<Frame>();
     shared::<List<BlockItem>>();
     shared::<Inserts>();
+    shared::<FoTree>();
 };
 
 /// 4.8: a weaker keep may fail only for the sake of a stronger one.
