@@ -242,6 +242,12 @@ fn transparency_of_one_colour() {
     assert_eq!(alpha((3, 1, 8, 2, 0), &rgb, &[1, 2, 4]), expected);
     let rgb = [0x100, 2, 3, 0x101, 2, 3, 0x201, 2, 3];
     assert_eq!(alpha((3, 1, 16, 2, 0), &rgb, &[0x101, 2, 3]), expected);
+    // Bits that the samples do not have do not count (11.3.1.1 of the
+    // specification, third edition).
+    assert_eq!(alpha((3, 1, 2, 0, 0), &[0, 2, 3], &[0xfffe]), expected);
+    let rgb = [1, 2, 3, 1, 2, 4, 1, 2, 5];
+    let key = [0x0101, 0xff02, 0x8004];
+    assert_eq!(alpha((3, 1, 8, 2, 0), &rgb, &key), expected);
     // No pixel has the colour, so nothing is transparent.
     assert_eq!(alpha((3, 1, 8, 0, 0), &[7, 8, 9], &[10]), None);
 }
@@ -286,6 +292,75 @@ fn resolution_orientation_and_profile() {
     assert!(probe(&file).expect("test: probe").has_icc);
     let raster = load(&file).expect("test: decode");
     assert_eq!(raster.icc.as_deref(), Some(&profile[..]));
+}
+
+/// What does not belong to the pixels may be damaged, too long, in the wrong place
+/// or there twice.
+#[test]
+fn mistakes_beside_the_pixels_do_not_matter() {
+    let header = (1, 1, 8, 6, 0);
+    let pixel = [0, 1, 2, 3, 4];
+    let whole = load(&file(header, &[], &pixel)).expect("test: decode");
+    let phys = |dots: u32| [&dots.to_be_bytes()[..], &dots.to_be_bytes(), &[1]].concat();
+    let extras: [&[(&[u8; 4], Vec<u8>)]; 6] = [
+        &[(b"iCCP", b"name\0\0this is not compressed".to_vec())],
+        &[(b"sRGB", vec![9]), (b"gAMA", vec![0; 4])],
+        &[(b"eXIf", vec![0; 9 << 20])],
+        &[(b"tRNS", vec![0; 6])],
+        &[(b"zTXt", b"key\0\0?".to_vec()), (b"tEXt", vec![])],
+        &[(b"pHYs", phys(10_000)), (b"pHYs", phys(1))],
+    ];
+    for extra in extras {
+        let file = file(header, extra, &pixel);
+        let kind = String::from_utf8_lossy(extra[0].0);
+        assert_eq!(load(&file).as_ref(), Ok(&whole), "{kind}");
+        let density = probe(&file).expect("test: probe").density;
+        assert_eq!(density.is_some(), &*kind == "pHYs", "{kind}");
+        assert!(density.is_none_or(|density| (density.x - 254.0).abs() < 1e-9));
+    }
+
+    // A part that says itself that it is necessary cannot be left out.
+    let unknown = file(header, &[(b"ABCD", vec![1])], &pixel);
+    assert!(is_damaged(load(&unknown)));
+}
+
+#[test]
+fn a_damaged_chunk_has_no_effect() {
+    let phys = [&10_000u32.to_be_bytes()[..], &10_000u32.to_be_bytes(), &[1]].concat();
+    let mut file = file((1, 1, 8, 0, 0), &[(b"pHYs", phys)], &[0, 9]);
+    assert!(probe(&file).expect("test: probe").density.is_some());
+    // After the signature, the header (25 bytes), length and kind
+    file[8 + 25 + 8] ^= 1;
+    assert_eq!(probe(&file).expect("test: probe").density, None);
+    assert_eq!(
+        load(&file).expect("test: decode").samples,
+        Samples::U8(vec![9])
+    );
+    // The header itself: the width would be 257.
+    file[8 + 8 + 2] ^= 1;
+    let error = probe(&file).expect_err("test: header");
+    assert_eq!(
+        error.to_string(),
+        "the PNG image is damaged: the checksum of the header is wrong"
+    );
+}
+
+#[test]
+fn the_orientation_can_follow_the_pixels() {
+    let mut file = file((1, 1, 8, 0, 0), &[], &[0, 9]);
+    file.truncate(file.len() - 12);
+    let exif = exif::tests::exif(6, 300, 2);
+    for (kind, data) in [(b"eXIf", &exif[..]), (b"IEND", &[])] {
+        let kind = oxiarc_png::chunk::ChunkType(*kind);
+        write_chunk(&mut file, kind, data).expect("test: chunk");
+    }
+    let info = probe(&file).expect("test: probe");
+    assert_eq!(info.orientation, Orientation::Rotate90);
+    assert_eq!(info.density, Density::per_inch(300.0, 300.0));
+    assert_eq!(
+        load(&file).expect("test: decode").samples,
+        Samples::U8(vec![9])
+    );
 }
 
 #[test]

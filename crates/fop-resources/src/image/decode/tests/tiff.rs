@@ -102,6 +102,98 @@ pub(super) fn samples() -> Vec<(&'static str, Vec<u8>)> {
     ]
 }
 
+/// A picture whose only strip has three bytes
+pub(super) fn claiming(side: u16) -> Vec<u8> {
+    by_hand((side, side), &[(BITS, &[8])], &[1, 2, 3])
+}
+
+/// The decoder of the crate makes the pixels black that are not there.
+#[test]
+fn missing_pixels_are_an_error() {
+    let reason = |file: &[u8]| match load(file) {
+        Err(ImageError::Damaged { reason, .. }) => reason,
+        other => panic!("test: {other:?}"),
+    };
+    let short = by_hand((3, 2), &[(BITS, &[8])], &[1, 2, 3, 4, 5]);
+    assert_eq!(reason(&short), "there is not enough data for its size");
+
+    // The strip is a zlib stream or a JPEG image with fewer rows than the picture.
+    let spec = |compression| {
+        ImageSpec::new(4, 16, ColorType::Gray(8))
+            .with_compression(compression)
+            .with_layout(Layout::Strips { rows_per_strip: 8 })
+    };
+    let height = |file: &mut [u8], value: u8| {
+        // The entry for the height: tag 257, type 4, one value
+        let entry = [1, 1, 4, 0, 1, 0, 0, 0];
+        let at = file.windows(8).position(|bytes| bytes == entry);
+        file[at.expect("test: height") + 8] = value;
+    };
+    let deflate = Compression::Deflate { level: 6 };
+    let mut file = encode(Endian::Little, &[(spec(deflate), &[7; 64])]);
+    height(&mut file, 24);
+    assert_eq!(reason(&file), "some of its parts are missing");
+    // Rows 8 to 15 become 8 to 14, and that is fine.
+    height(&mut file, 15);
+    let raster = load(&file).expect("test: decode");
+    assert_eq!(raster.samples, Samples::U8(vec![7; 60]));
+
+    let whole = Compression::Deflate { level: 6 };
+    let spec = ImageSpec::new(4, 16, ColorType::Gray(8)).with_compression(whole);
+    let spec = spec.with_layout(Layout::Strips { rows_per_strip: 99 });
+    let mut file = encode(Endian::Little, &[(spec, &[7; 64])]);
+    height(&mut file, 17);
+    assert_eq!(reason(&file), "there is not enough data for its size");
+}
+
+#[test]
+fn jpeg_data_without_its_end() {
+    let (_, mut file) = samples().swap_remove(2);
+    assert!(load(&file).is_ok());
+    // The tables, which are a JPEG file of their own, have an end too.
+    let position = |marker| file.windows(2).position(|bytes| bytes == [0xff, marker]);
+    let scan = position(0xda).expect("test: scan");
+    let end = file[scan..].windows(2).position(|b| b == [0xff, 0xd9]);
+    file[scan + end.expect("test: end of the JPEG data") + 1] = 0;
+    let error = load(&file).expect_err("test: no end");
+    assert_eq!(
+        error.to_string(),
+        "the TIFF image is damaged: the end of its JPEG data is missing"
+    );
+}
+
+/// The size is known although decoding needs more than the 256 MiB that the
+/// crate allows by default.
+#[test]
+fn a_large_picture_can_be_measured() {
+    let entries = [(BITS, &[16; 4][..]), (PHOTOMETRIC, &[5]), (SAMPLES, &[4])];
+    let info = probe(&by_hand((9000, 9000), &entries, &[0; 8])).expect("test: probe");
+    assert_eq!((info.width, info.height, info.bits), (9000, 9000, 16));
+}
+
+#[test]
+fn pages_are_counted_up_to_the_first_mistake() {
+    // More directories than the crate reads, each on top of the one before: no
+    // entries, and the position of the next one
+    let mut file = by_hand((1, 1), &[(BITS, &[8])], &[9]);
+    let first = u32::from_le_bytes([file[4], file[5], file[6], file[7]]) as usize;
+    let link = first + 2 + 12 * usize::from(file[first]);
+    let start = file.len();
+    file[link..link + 4].copy_from_slice(&(start as u32).to_le_bytes());
+    for page in 1..=2000 {
+        let next = if page == 2000 { 0 } else { start + 6 * page };
+        file.extend([0, 0]);
+        file.extend((next as u32).to_le_bytes());
+    }
+    let pages = |file: &[u8]| probe(file).expect("test: probe").pages;
+    assert_eq!(pages(&file), 2001);
+    // The last one is cut off, and one that leads back
+    assert_eq!(pages(&file[..file.len() - 1]), 2000);
+    let last = file.len() - 4;
+    file[last..].copy_from_slice(&(start as u32).to_le_bytes());
+    assert_eq!(pages(&file), 2001);
+}
+
 #[test]
 fn grey_with_both_meanings_of_0() {
     let decoded = |bits: u16, photometric: u16, pixels: &[u8]| {

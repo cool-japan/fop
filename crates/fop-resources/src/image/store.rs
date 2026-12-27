@@ -253,7 +253,7 @@ impl ImageStore {
     ///
     /// `None` for all formats except JPEG, and for JPEG images that a reader of the
     /// PDF may not be able to decode: arithmetic coding, lossless coding, more than
-    /// 8 bits. They have to be decoded.
+    /// 8 bits, or a file without its end. They have to be decoded.
     #[must_use]
     pub fn jpeg_stream(&self, id: ImageId) -> Option<JpegStream> {
         let entry = self.entry(id)?;

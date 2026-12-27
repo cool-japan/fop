@@ -5,9 +5,12 @@ use super::{allocate, array, be16, be32};
 use crate::image::raster::{separate, stretch, unpack_bits, unpremultiply};
 use crate::image::{ColorModel, Density, ImageError, ImageFormat, ImageInfo};
 use crate::image::{Raster, RasterColor, Samples};
+use oxiarc_png::ancillary::color::parse_iccp;
 use oxiarc_png::chunk::{chunk_crc, ChunkType};
 use oxiarc_png::{BitDepth, ColorType, DecodeLimits, DecodeOptions, Decoder, DecodingError};
+use std::borrow::Cow;
 use std::io::Cursor;
+use std::ops::Range;
 
 const FORMAT: ImageFormat = ImageFormat::Png;
 
@@ -18,42 +21,146 @@ fn damaged(reason: impl ToString) -> ImageError {
     ImageError::damaged(FORMAT, reason)
 }
 
-/// Reads the chunks in front of the pixels.
-pub(super) fn probe(data: &[u8]) -> Result<ImageInfo, ImageError> {
-    let too_short = || damaged("the end of the file is missing");
-    let mut info = None;
+/// A part of the file. If the file ends inside of it, there is no checksum, and
+/// `content` is what is there.
+struct Chunk<'a> {
+    kind: [u8; 4],
+    content: &'a [u8],
+    checksum: Option<u32>,
+    /// Where all of it is in the file
+    range: Range<usize>,
+}
+
+impl Chunk<'_> {
+    fn is(&self, kind: &[u8; 4]) -> bool {
+        self.kind == *kind
+    }
+
+    fn is_intact(&self) -> bool {
+        self.checksum == Some(chunk_crc(ChunkType(self.kind), self.content))
+    }
+
+    /// Whether the picture cannot be decoded without knowing this kind
+    fn is_critical(&self) -> bool {
+        self.kind[0].is_ascii_uppercase()
+    }
+}
+
+fn chunks(data: &[u8]) -> impl Iterator<Item = Chunk<'_>> {
     let mut at = 8;
-    loop {
-        let length = be32(data, at).ok_or_else(too_short)? as usize;
-        let kind: [u8; 4] = array(data, at + 4).ok_or_else(too_short)?;
+    std::iter::from_fn(move || {
+        let length = be32(data, at)? as usize;
+        let kind = array(data, at + 4)?;
         let start = at + 8;
-        if &kind == b"IDAT" {
-            return info.ok_or_else(|| damaged("the header is missing"));
+        let end = start.saturating_add(length);
+        let content = data.get(start..end).unwrap_or(&data[start..]);
+        let checksum = be32(data, end);
+        let after = end.saturating_add(4).min(data.len());
+        let range = std::mem::replace(&mut at, after)..after;
+        Some(Chunk {
+            kind,
+            content,
+            checksum,
+            range,
+        })
+    })
+}
+
+/// Reads all chunks except those with pixels. A chunk that is damaged and not
+/// necessary has no effect, and of several of one kind the first one counts.
+pub(super) fn probe(data: &[u8]) -> Result<ImageInfo, ImageError> {
+    let mut info: Option<ImageInfo> = None;
+    let mut has_pixels = false;
+    let (mut density, mut exif) = (None, None);
+    for chunk in chunks(data) {
+        if chunk.is(b"IDAT") {
+            has_pixels = true;
+            continue;
         }
-        let end = start.checked_add(length).ok_or_else(too_short)?;
-        let content = data.get(start..end).ok_or_else(too_short)?;
-        match (&kind, &mut info) {
-            (b"IHDR", None) => info = Some(header(content)?),
-            (b"IEND", _) => return Err(damaged("there is no picture in it")),
-            (b"tRNS", Some(info)) => info.alpha = true,
-            (b"iCCP", Some(info)) => info.has_icc = true,
-            (b"eXIf", Some(info)) => {
-                let exif = Exif::parse(content);
-                info.orientation = exif.orientation;
-                info.density = info.density.or(exif.density);
+        if chunk.is(b"IEND") {
+            if !has_pixels {
+                return Err(damaged("there is no picture in it"));
             }
-            (b"pHYs", Some(info)) => {
-                if let (Some(x), Some(y), Some(1)) =
-                    (be32(content, 0), be32(content, 4), content.get(8))
-                {
-                    info.density = Density::per_metre(x.into(), y.into());
+            break;
+        }
+        let is_intact = chunk.is_intact();
+        if chunk.is(b"eXIf") && is_intact {
+            // This is the only one that may also follow the pixels.
+            exif.get_or_insert_with(|| Exif::parse(chunk.content));
+        }
+        if has_pixels {
+            continue;
+        }
+        match (&chunk.kind, &mut info) {
+            (b"IHDR", None) if chunk.checksum.is_none() => break,
+            (b"IHDR", None) if !is_intact => {
+                return Err(damaged("the checksum of the header is wrong"));
+            }
+            (b"IHDR", None) => info = Some(header(chunk.content)?),
+            (b"tRNS", Some(info)) if is_intact => info.alpha = true,
+            (b"iCCP", Some(info)) if is_intact => info.has_icc = true,
+            (b"pHYs", _) if is_intact => {
+                if let (None, Some(x), Some(y), Some(1)) = (
+                    density,
+                    be32(chunk.content, 0),
+                    be32(chunk.content, 4),
+                    chunk.content.get(8),
+                ) {
+                    density = Density::per_metre(x.into(), y.into());
                 }
             }
             _ => {}
         }
-        // After the content is a checksum, which the decoder checks.
-        at = end.checked_add(4).ok_or_else(too_short)?;
     }
+    if !has_pixels {
+        return Err(damaged("the end of the file is missing"));
+    }
+    let mut info = info.ok_or_else(|| damaged("the header is missing"))?;
+    let exif = exif.unwrap_or_default();
+    info.orientation = exif.orientation;
+    info.density = density.or(exif.density);
+    Ok(info)
+}
+
+/// The file without what the pixels do not depend on, so that a mistake there, or
+/// its size, is no reason to leave the picture out. Also the frames of an animation
+/// go; the picture for programs that know no animations remains.
+fn essential(data: &[u8]) -> Cow<'_, [u8]> {
+    let mut color_type = None;
+    let (mut has_transparency, mut has_pixels) = (false, false);
+    // Only a file that contains something else is copied.
+    let mut file: Option<Vec<u8>> = None;
+    for chunk in chunks(data) {
+        if chunk.is(b"IHDR") && color_type.is_none() {
+            color_type = chunk.content.get(9).copied();
+        }
+        has_pixels |= chunk.is(b"IDAT");
+        // Pictures with transparency for each pixel cannot have more of it.
+        let is_transparency = chunk.is(b"tRNS")
+            && !has_pixels
+            && !has_transparency
+            && matches!(color_type, Some(0 | 2 | 3))
+            && chunk.is_intact();
+        has_transparency |= is_transparency;
+        let is_kept = chunk.is_critical() || is_transparency;
+        match &mut file {
+            Some(file) if is_kept => file.extend_from_slice(&data[chunk.range]),
+            None if !is_kept => file = Some(data[..chunk.range.start].to_vec()),
+            _ => {}
+        }
+    }
+    file.map_or(Cow::Borrowed(data), Cow::Owned)
+}
+
+/// The ICC profile. One that is damaged or longer than 16 MiB is no reason to
+/// leave the picture out.
+fn profile(data: &[u8]) -> Option<Vec<u8>> {
+    const MOST_BYTES: usize = 16 * 1024 * 1024;
+    let chunk = chunks(data)
+        .take_while(|chunk| !chunk.is(b"IDAT"))
+        .find(|chunk| chunk.is(b"iCCP") && chunk.is_intact())?;
+    let (_, profile) = parse_iccp(chunk.content, MOST_BYTES).ok()?;
+    Some(profile)
 }
 
 fn header(content: &[u8]) -> Result<ImageInfo, ImageError> {
@@ -81,8 +188,6 @@ fn header(content: &[u8]) -> Result<ImageInfo, ImageError> {
 
 pub(super) fn decode(data: &[u8]) -> Result<Raster, ImageError> {
     let mut options = DecodeOptions::default();
-    options.set_ignore_text_chunk(true);
-    options.set_retain_unknown_chunks(false);
     // The number of pixels and the length of the data are checked instead.
     options.set_limits(
         DecodeLimits::default()
@@ -91,7 +196,8 @@ pub(super) fn decode(data: &[u8]) -> Result<Raster, ImageError> {
             .with_max_pixels(u64::MAX)
             .with_max_alloc_bytes(usize::MAX),
     );
-    let mut decoder = Decoder::new_with_options(Cursor::new(data), options);
+    let file = essential(data);
+    let mut decoder = Decoder::new_with_options(Cursor::new(&*file), options);
     decoder.set_limits(oxiarc_png::Limits { bytes: usize::MAX });
 
     let header = decoder.read_header_info().map_err(error)?;
@@ -152,7 +258,7 @@ pub(super) fn decode(data: &[u8]) -> Result<Raster, ImageError> {
         ColorType::Grayscale | ColorType::Rgb => info
             .trns_original
             .as_deref()
-            .map(|key| alpha_of_key(&samples, size, color_type.samples(), key)),
+            .map(|key| alpha_of_key(&samples, size, (color_type.samples(), depth), key)),
     };
 
     let color = match color_type {
@@ -172,28 +278,15 @@ pub(super) fn decode(data: &[u8]) -> Result<Raster, ImageError> {
             RasterColor::Indexed(colors.map(|c| [c[0], c[1], c[2]]).collect())
         }
     };
-    let icc = info.icc_profile.as_deref().map(<[u8]>::to_vec);
-    Ok(Raster::new(size, samples, color, alpha, icc))
+    Ok(Raster::new(size, samples, color, alpha, profile(data)))
 }
 
 /// Compares the checksum of the last chunk with pixels. The decoder checks those
 /// before it, but it does not report what it finds after the last pixel. A checksum
 /// that is missing is not wrong, since all pixels are there.
 fn last_checksum_is_right(data: &[u8]) -> bool {
-    let mut last = None;
-    let mut at = 8;
-    while let (Some(length), Some(kind)) = (be32(data, at), array(data, at + 4)) {
-        let start = at + 8;
-        let end = start.saturating_add(length as usize);
-        let (Some(content), Some(checksum)) = (data.get(start..end), be32(data, end)) else {
-            break;
-        };
-        if &kind == b"IDAT" {
-            last = Some((kind, content, checksum));
-        }
-        at = end + 4;
-    }
-    last.is_none_or(|(kind, content, checksum)| chunk_crc(ChunkType(kind), content) == checksum)
+    let last = chunks(data).filter(|chunk| chunk.is(b"IDAT")).last();
+    last.is_none_or(|chunk| chunk.checksum.is_none() || chunk.is_intact())
 }
 
 fn words(bytes: &[u8]) -> Vec<u16> {
@@ -227,9 +320,17 @@ fn alpha_of_table(samples: &Samples, size: (u32, u32), table: &[u8]) -> Vec<u8> 
 }
 
 /// Transparency where the pixels have exactly the colour `key`, of 16 bits for
-/// each component. The file has as many bits of them as the samples have.
-fn alpha_of_key(samples: &Samples, size: (u32, u32), components: usize, key: &[u8]) -> Vec<u8> {
-    let key: Vec<u16> = (0..components).filter_map(|c| be16(key, c * 2)).collect();
+/// each component. Only as many of the lowest bits count as the samples have.
+fn alpha_of_key(
+    samples: &Samples,
+    size: (u32, u32),
+    (components, depth): (usize, u8),
+    key: &[u8],
+) -> Vec<u8> {
+    let mask = u16::MAX >> (16 - depth);
+    let key: Vec<u16> = (0..components)
+        .filter_map(|component| Some(be16(key, component * 2)? & mask))
+        .collect();
     let opacity = |same: bool| if same { 0 } else { u8::MAX };
     match samples {
         Samples::U8(data) if components > 1 => data

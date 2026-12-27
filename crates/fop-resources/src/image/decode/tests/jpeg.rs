@@ -336,6 +336,17 @@ fn contradictions_are_not_passed_to_a_pdf() {
     assert_eq!(jpeg_stream(&Arc::from(file)), None);
 }
 
+/// Only decoding shows whether the pixels are complete, so a PDF does not get a
+/// file that lacks its end.
+#[test]
+fn a_file_without_its_end_is_not_passed_to_a_pdf() {
+    let file = adobe_cmyk();
+    assert!(jpeg_stream(&Arc::from(&file[..])).is_some());
+    let cut = &file[..file.len() - 2];
+    assert!(load(cut).is_ok(), "all pixels are there");
+    assert_eq!(jpeg_stream(&Arc::from(cut)), None);
+}
+
 #[test]
 fn two_components_are_not_supported() {
     let options = EncodeOptions {

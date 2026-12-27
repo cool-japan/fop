@@ -147,7 +147,9 @@ pub(super) fn decode(data: &[u8]) -> Result<Raster, ImageError> {
     Ok(Raster::new(size, samples, color, None, icc))
 }
 
-/// Whether a PDF can contain the file as it is, and how it has to describe it
+/// Whether a PDF can contain the file as it is, and how it has to describe it. A
+/// file without its end has to be decoded, which finds out whether pixels are
+/// missing.
 pub(in crate::image) fn stream(data: &Arc<[u8]>) -> Option<JpegStream> {
     let mut decoder = open(data);
     let header = decoder.read_info().ok()?;
@@ -157,7 +159,7 @@ pub(in crate::image) fn stream(data: &Arc<[u8]>) -> Option<JpegStream> {
             header.process,
             CodingProcess::Baseline | CodingProcess::Progressive
         );
-    if !usable || height_in_frame(data) == Some(0) {
+    if !usable || height_in_frame(data) == Some(0) || !has_end(data) {
         return None;
     }
     // A reader of the PDF takes the transform from Adobe's marker. Without the
@@ -216,7 +218,7 @@ fn height_in_frame(data: &[u8]) -> Option<u16> {
 
 /// Whether the marker for the end follows the last scan. In front of the scans it
 /// can be the end of a small preview.
-fn has_end(data: &[u8]) -> bool {
+pub(super) fn has_end(data: &[u8]) -> bool {
     let last = |marker: [u8; 2]| data.windows(2).rposition(|bytes| bytes == marker);
     last([0xff, 0xd9]) > last([0xff, 0xda])
 }
@@ -227,6 +229,7 @@ fn error(error: JpegError) -> ImageError {
         JpegError::LimitExceeded(limit) => {
             ImageError::unsupported(FORMAT, format!("too large a {limit}"))
         }
+        JpegError::AbbreviatedWithoutFrame => damaged("the header is missing"),
         error => damaged(error),
     }
 }

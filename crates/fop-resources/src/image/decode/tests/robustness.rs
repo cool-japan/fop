@@ -107,6 +107,8 @@ fn a_header_that_claims_too_much() {
 pub(in crate::image) fn claiming_60000() -> Vec<(&'static str, Vec<u8>)> {
     // Where the size is, by the format
     let mut files = vec![("PNG", png::claiming(60_000))];
+    #[cfg(feature = "tiff")]
+    files.push(("TIFF", tiff::claiming(60_000)));
     for (name, mut file) in samples() {
         let format = ImageFormat::detect(&file);
         let side = 60_000u32;

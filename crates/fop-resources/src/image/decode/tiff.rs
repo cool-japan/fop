@@ -1,12 +1,14 @@
 //! TIFF, through `oxiarc-tiff`
 
+use super::jpeg;
 use crate::image::raster::{pack_bits, separate, stretch, unpremultiply, Sample};
 use crate::image::{ColorModel, Density, ImageError, ImageFormat, ImageInfo, Orientation};
 use crate::image::{Raster, RasterColor, Samples};
 use oxiarc_tiff::{
-    ChunkGeometry, Decoder, ExtraSamples, Limits, PhotometricInterpretation as Photometric,
-    ResolutionUnit, SampleType, Tag, TiffError,
+    ChunkGeometry, CompressionMethod, Decoder, ExtraSamples, Limits,
+    PhotometricInterpretation as Photometric, ResolutionUnit, SampleType, Tag, TiffError,
 };
+use std::collections::HashSet;
 use std::io::Cursor;
 
 const FORMAT: ImageFormat = ImageFormat::Tiff;
@@ -34,10 +36,12 @@ fn error(error: TiffError) -> ImageError {
 }
 
 fn open(data: &[u8]) -> Result<Reader<'_>, ImageError> {
-    // An entry cannot be longer than the file.
+    // An entry cannot be longer than the file. The size of the picture is checked
+    // by the caller, and nothing is allocated for it before.
     let limits = Limits::default()
         .with_ifd_value_size(data.len())
-        .with_max_dimension(u32::MAX);
+        .with_max_dimension(u32::MAX)
+        .with_max_image_bytes(usize::MAX);
     let decoder = Decoder::new(Cursor::new(data)).map_err(error)?;
     Ok(decoder.with_limits(limits))
 }
@@ -160,16 +164,50 @@ pub(super) fn probe(data: &[u8]) -> Result<ImageInfo, ImageError> {
         value.map_or(0.0, |v| f64::from(v.num) / f64::from(v.den) * factor)
     };
     info.density = Density::per_inch(dots(x), dots(y));
-    // The first page can be used, whatever is wrong with the others.
-    info.pages = decoder.image_count().map_or(1, |count| count.max(1) as u32);
+    info.pages = count_pages(data);
     Ok(info)
+}
+
+/// Follows the directories without reading their entries, because a small file can
+/// have many long ones on top of each other. What is wrong with later pages does
+/// not matter for the first one, so only those before it are counted.
+fn count_pages(data: &[u8]) -> u32 {
+    /// No more pages than this are counted.
+    const MOST_PAGES: usize = 1 << 16;
+    let is_little = data.starts_with(b"II");
+    let number = |at: usize, length: usize| {
+        let bytes = data.get(at..at.checked_add(length)?)?;
+        let join = |number: u64, byte: &u8| number << 8 | u64::from(*byte);
+        let number = if is_little {
+            bytes.iter().rev().fold(0, join)
+        } else {
+            bytes.iter().fold(0, join)
+        };
+        usize::try_from(number).ok()
+    };
+    // Lengths of the number of entries, of an entry and of an offset
+    let is_big = number(2, 2) == Some(43);
+    let (count, entry, offset) = if is_big { (8, 20, 8) } else { (2, 12, 4) };
+    let next = |directory: usize| {
+        let entries = number(directory, count)?.checked_mul(entry)?;
+        number(directory.checked_add(count)?.checked_add(entries)?, offset)
+    };
+    let mut seen = HashSet::new();
+    let mut directory = number(if is_big { 8 } else { 4 }, offset);
+    while let Some(at) = directory.filter(|&at| at != 0 && seen.len() < MOST_PAGES) {
+        directory = next(at);
+        if directory.is_none() || !seen.insert(at) {
+            break;
+        }
+    }
+    seen.len().max(1) as u32
 }
 
 pub(super) fn decode(data: &[u8]) -> Result<Raster, ImageError> {
     let mut decoder = open(data)?;
     let layout = Layout::read(&mut decoder)?;
     let header = decoder.info().map_err(error)?.clone();
-    let unpacked = check_chunks(&header, data.len())?;
+    let unpacked = check_chunks(&header, data)?;
 
     let size = (header.width, header.height);
     let pixels = u64::from(header.width) * u64::from(header.height);
@@ -183,7 +221,14 @@ pub(super) fn decode(data: &[u8]) -> Result<Raster, ImageError> {
         .with_decoding_buffer_size(bytes.max(default.decoding_buffer_size))
         .with_intermediate_buffer_size(bytes.max(default.intermediate_buffer_size));
     let mut decoder = decoder.with_limits(limits);
+    decoder.info().map_err(error)?;
+    // While it decodes, it warns only of parts that have too few pixels, and it
+    // makes the others black.
+    let warnings = decoder.warnings().len();
     let decoded = decoder.read_image().map_err(error)?;
+    if decoder.warnings().len() > warnings {
+        return Err(damaged("there is not enough data for its size"));
+    }
     // A profile that cannot be read is no reason to leave the picture out.
     let icc = decoder
         .get_tag_bytes(Tag::InterColorProfile)
@@ -229,14 +274,27 @@ pub(super) fn decode(data: &[u8]) -> Result<Raster, ImageError> {
 /// Refuses files whose parts are much larger than the picture or than the file. A
 /// small file could otherwise keep the decoder busy for hours, since every part is
 /// unpacked as a whole. Returns the number of pixels in all tiles.
-fn check_chunks(header: &oxiarc_tiff::ImageInfo, file: usize) -> Result<u64, ImageError> {
+///
+/// Also refuses files in which parts are missing, since the decoder would leave
+/// their pixels black, and JPEG data without its end, which it would fill up.
+fn check_chunks(header: &oxiarc_tiff::ImageInfo, data: &[u8]) -> Result<u64, ImageError> {
     // Equal parts may be stored once.
     const REPEATS: u64 = 64;
-    let stored = header.chunks.byte_counts().iter();
-    let stored = stored.fold(0u64, |sum, &count| sum.saturating_add(count));
-    if stored > (file as u64).saturating_mul(REPEATS).saturating_add(MIB) {
+    let (offsets, lengths) = (header.chunks.offsets(), header.chunks.byte_counts());
+    let stored = lengths
+        .iter()
+        .fold(0u64, |sum, &length| sum.saturating_add(length));
+    if stored
+        > (data.len() as u64)
+            .saturating_mul(REPEATS)
+            .saturating_add(MIB)
+    {
         return Err(damaged("its parts are longer than the file"));
     }
+    if (offsets.len() as u64) < header.chunk_count() {
+        return Err(damaged("some of its parts are missing"));
+    }
+    let mut in_tiles = 0;
     if let ChunkGeometry::Tiles {
         tile_width,
         tile_length,
@@ -254,9 +312,38 @@ fn check_chunks(header: &oxiarc_tiff::ImageInfo, file: usize) -> Result<u64, Ima
         if unpacked > pixels.saturating_mul(4).saturating_add(16 * MIB) {
             return Err(damaged("its tiles are much larger than the picture"));
         }
-        return Ok(unpacked);
+        in_tiles = unpacked;
     }
-    Ok(0)
+    // The most bytes that one byte can become. The others have no such limit.
+    let ratio = match header.compression {
+        CompressionMethod::None => Some(1),
+        CompressionMethod::PackBits => Some(64),
+        CompressionMethod::Deflate | CompressionMethod::AdobeDeflate8 => Some(1032),
+        CompressionMethod::Lzw => Some(4096),
+        _ => None,
+    };
+    if let Some(ratio) = ratio.filter(|_| !header.is_subsampled()) {
+        let bits = header.bits_per_sample.iter().map(|&bits| u64::from(bits));
+        let row = (u64::from(header.width) * bits.sum::<u64>()).div_ceil(8);
+        if row.saturating_mul(header.height.into()) > stored.saturating_mul(ratio) {
+            return Err(damaged("there is not enough data for its size"));
+        }
+    }
+    if header.compression == CompressionMethod::Jpeg {
+        let has_end = |(&offset, &length): (&u64, &u64)| {
+            let start = usize::try_from(offset).ok()?;
+            let end = start.checked_add(usize::try_from(length).ok()?)?;
+            data.get(start..end).map(jpeg::has_end)
+        };
+        if !offsets
+            .iter()
+            .zip(lengths)
+            .all(|part| has_end(part) == Some(true))
+        {
+            return Err(damaged("the end of its JPEG data is missing"));
+        }
+    }
+    Ok(in_tiles)
 }
 
 /// Brings colours to the full range with 0 as black or as no ink, and returns the

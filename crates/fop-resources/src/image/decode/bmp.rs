@@ -353,7 +353,7 @@ fn run_length(header: &Header, data: &[u8]) -> Result<Vec<u8>, ImageError> {
             }
             (count, value) => {
                 let count = usize::from(count);
-                for index in 0..count {
+                for index in 0..count.min(width.saturating_sub(x)) {
                     put(x + index, y, half(value, index));
                 }
                 x += count;
