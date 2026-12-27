@@ -36,6 +36,11 @@ impl OutputFormat {
         matches!(self, Self::Png | Self::Jpeg)
     }
 
+    /// These formats hold one page; the other pages get files of their own.
+    pub fn has_a_file_per_page(self) -> bool {
+        self.is_raster() || self == Self::Svg
+    }
+
     fn from_mime(mime: &str) -> CliResult<Self> {
         match mime.to_ascii_lowercase().as_str() {
             "application/pdf" => Ok(Self::Pdf),

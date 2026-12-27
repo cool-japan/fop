@@ -229,7 +229,7 @@ fn run(
             let files: Vec<_> = files.into_iter().zip(documents).collect();
             output::write_files(&files)?;
             let next = output::page_file_name(&path, files.len() + 1);
-            if format.is_raster() && next.exists() {
+            if format.has_a_file_per_page() && next.exists() {
                 log::warn!(
                     "{} is left over from another run; this document has only {} page(s)",
                     next.display(),

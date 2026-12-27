@@ -15,8 +15,12 @@ use crate::job::{Job, Metadata, OutputFormat, PdfOptions};
 /// Default resolution of PNG and JPEG output.
 const DEFAULT_DPI: u32 = 96;
 
-/// Render a document. The result has one element per page for PNG and JPEG and
-/// a single element for all other formats; it is never empty.
+/// Render a document. The result has one element for every file to be written:
+/// one per page for SVG, PNG and JPEG, as in Apache FOP, and a single one for all
+/// other formats; it is never empty.
+///
+/// SVG for stdout, which can hold only one document, has the pages below each
+/// other.
 pub fn render(
     job: &Job,
     format: OutputFormat,
@@ -38,7 +42,13 @@ pub fn render(
             .or_error(ErrorKind::Conversion, failed)
     };
     match format {
-        OutputFormat::Svg => single(SvgRenderer::new().render_to_svg(area_tree)),
+        OutputFormat::Svg if job.writes_to_stdout() => {
+            single(SvgRenderer::new().render_to_svg(area_tree))
+        }
+        OutputFormat::Svg => SvgRenderer::new()
+            .render_to_svg_pages(area_tree)
+            .map(|pages| pages.into_iter().map(String::into_bytes).collect())
+            .or_error(ErrorKind::Conversion, failed),
         OutputFormat::PostScript => single(PsRenderer::new().render_to_ps(area_tree)),
         OutputFormat::Text => single(TextRenderer::new().render_to_text(area_tree)),
         OutputFormat::Png => raster(RasterFormat::Png),

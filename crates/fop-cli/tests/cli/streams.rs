@@ -73,7 +73,10 @@ fn stdout_stays_empty_when_the_run_fails() {
     let dir = Dir::new();
     let run = dir.fop(&["bad.fo", "-"]).expect_code(1);
     assert!(run.stdout.is_empty());
-    // One stream cannot hold several images
+    // One stream cannot hold several images, but pages of SVG can be stacked
+    let run = dir.fop(&["two.fo", "--svg", "-"]).expect_code(0);
+    assert!(contains(&run.stdout, r#"viewBox="0 0 300 810""#));
+    assert!(contains(&run.stdout, r#"<svg id="page-2" x="0" y="410""#));
     let run = dir
         .fop(&["two.fo", "--png", "-"])
         .expect_code(1)
