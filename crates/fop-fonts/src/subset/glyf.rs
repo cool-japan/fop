@@ -28,7 +28,11 @@ pub(super) fn add_components(
     let read = |error: ReadError| damaged(error.to_string());
     let count = u16_at(needed(tables, b"maxp")?, 4).ok_or_else(|| short("maxp"))?;
     let long = u16_at(needed(tables, b"head")?, 50).ok_or_else(|| short("head"))?;
-    let loca = Loca::read(needed(tables, b"loca")?.into(), long != 0).map_err(read)?;
+    // Readers do not agree on what other values mean.
+    if long > 1 {
+        return Err(damaged("the format of the table \"loca\" is unknown"));
+    }
+    let loca = Loca::read(needed(tables, b"loca")?.into(), long == 1).map_err(read)?;
     let outlines = needed(tables, b"glyf")?;
     let glyf = Glyf::read(outlines.into()).map_err(read)?;
     // Glyphs do not overlap, so together they are not larger than the table.

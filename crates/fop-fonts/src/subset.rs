@@ -84,7 +84,8 @@ impl FontSubset {
     /// # Errors
     ///
     /// Fails if the licence forbids embedding, or if the outlines are in a table
-    /// that no PDF file may have (`CFF2`, `VARC`).
+    /// that no PDF file may have (`CFF2`, `VARC`). Also if the font has no glyphs, or
+    /// a CFF program that is damaged or has other units than the font.
     pub fn new(face: Arc<LoadedFace>) -> Result<Self, EmbedError> {
         let complete = match embedding(&face) {
             Embedding::Subset => false,
@@ -113,6 +114,12 @@ impl FontSubset {
                 return Err(EmbedError::Unsupported("no outlines for a PDF file"));
             }
         };
+        if face.font().num_glyphs() == 0 {
+            return Err(damaged("it has no glyphs"));
+        }
+        if kind == ProgramKind::CffCid {
+            cff::check_scale(needed(&tables(&face)?, b"CFF ")?, face.units_per_em())?;
+        }
         let glyphs = match kind {
             _ if !complete => Numbering::Subset(GlyphRemapper::new()),
             ProgramKind::TrueType => Numbering::Complete,
@@ -250,6 +257,10 @@ fn subset(
             for tag in [b"glyf", b"loca"] {
                 take(tag, needed(tables, tag)?);
             }
+            // `subsetter` writes version 1.0 in any case, which has 32 bytes.
+            if needed(tables, b"maxp")?.len() < 32 {
+                return Err(damaged("the table \"maxp\" is cut off"));
+            }
             for tag in [b"cvt ", b"fpgm", b"prep"] {
                 table(tables, tag)
                     .into_iter()
@@ -262,9 +273,12 @@ fn subset(
             take(b"CFF ", cff);
         }
     }
-    for tag in [b"head", b"hhea", b"hmtx", b"maxp"] {
+    for tag in [b"head", b"maxp"] {
         take(tag, needed(tables, tag)?);
     }
+    let (hhea, hmtx) = horizontal_metrics(tables, glyphs)?;
+    take(b"hhea", &hhea);
+    take(b"hmtx", &hmtx);
     // It holds the copyright, but the subset is as good without it.
     if let Some(name) = table(tables, b"name").filter(|name| names_are_usable(name)) {
         take(b"name", name);
@@ -284,6 +298,28 @@ fn subset(
             needed(&tables, b"CFF ").map(<[u8]>::to_vec)
         }
     }
+}
+
+/// The tables `hhea` and `hmtx` as `subsetter` needs them
+fn horizontal_metrics(
+    tables: &FontRef<'_>,
+    glyphs: &GlyphRemapper,
+) -> Result<(Vec<u8>, Vec<u8>), EmbedError> {
+    // It takes the last two bytes for `numberOfHMetrics`, so none may follow.
+    let hhea = needed(tables, b"hhea")?.get(..36);
+    let hhea = hhea.ok_or_else(|| damaged("the table \"hhea\" is cut off"))?;
+    let long = usize::from(u16_at(hhea, 34).unwrap_or(0));
+    let mut hmtx = needed(tables, b"hmtx")?.to_vec();
+    if long == 0 || hmtx.len() < 4 * long {
+        return Err(damaged("the table \"hmtx\" is cut off"));
+    }
+    // Some fonts leave out side bearings at the end. They count as 0.
+    let last = glyphs.remapped_gids().max().map_or(0, usize::from);
+    if last >= long {
+        let length = 4 * long + 2 * (last - long + 1);
+        hmtx.resize(hmtx.len().max(length), 0);
+    }
+    Ok((hhea.to_vec(), hmtx))
 }
 
 /// The complete font. A collection cannot be embedded, because there is no way

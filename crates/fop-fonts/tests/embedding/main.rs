@@ -77,12 +77,21 @@ impl Program {
     }
 
     fn path(&self, glyph: u16) -> Option<String> {
+        self.draw(glyph).expect("test: a correct outline")
+    }
+
+    /// `None` for a damaged outline too
+    fn any_path(&self, glyph: u16) -> Option<String> {
+        self.draw(glyph).ok().flatten()
+    }
+
+    fn draw(&self, glyph: u16) -> Result<Option<String>, read_fonts::model::Error> {
         use read_fonts::model::glyph::outline::{DrawMemory, DrawOptions, PathElement as E};
-        let glyph = self.0.outline_glyphs().get(glyph.into())?;
+        let Some(glyph) = self.0.outline_glyphs().get(glyph.into()) else {
+            return Ok(None);
+        };
         let mut elements: Vec<E> = Vec::new();
-        glyph
-            .draw(&DrawOptions::new(), DrawMemory::Scratch, &mut elements)
-            .expect("test: a correct outline");
+        glyph.draw(&DrawOptions::new(), DrawMemory::Scratch, &mut elements)?;
         let mut path = Path::default();
         for element in elements {
             match element {
@@ -94,7 +103,7 @@ impl Program {
                 E::Close => path.close(),
             }
         }
-        Some(path.0).filter(|path| !path.is_empty())
+        Ok(Some(path.0).filter(|path| !path.is_empty()))
     }
 
     fn advance(&self, glyph: u16) -> f64 {
@@ -530,6 +539,32 @@ fn cff2_can_be_drawn_but_not_embedded() {
     let font = font.table(b"CFF ", cff().build());
     let program = check(&face(otto(font.build())), &[1]);
     assert_eq!(program.kind, ProgramKind::CffCid);
+}
+
+/// The index says the same, so that such a font is not chosen for a PDF file.
+#[test]
+fn fonts_without_static_outlines_are_not_embeddable() {
+    let two = |name: &str| {
+        let font = FontBuilder::new(name).char('a', 600);
+        font.table(b"CFF2", cff2(&[Vec::new(), Vec::new()]))
+    };
+    let only = two("Only").without(b"glyf").without(b"loca");
+    let fonts = [
+        only.clone(),
+        only.table(b"CFF ", cff().build()),
+        two("Glyf"),
+        two("Parts").table(b"VARC", vec![0; 24]),
+    ];
+    let (ctx, _) = context();
+    let set = FontSetBuilder::new().add_bytes(collection(&fonts).into());
+    let set = set.build(&ctx).expect("test: not stopped");
+    let embeddable: Vec<_> = set.faces().map(|(_, face)| face.embeddable).collect();
+    assert_eq!(embeddable, [false, true, true, false]);
+    let accepted = set.faces().take(3).map(|(id, _)| {
+        let face = set.face(id).expect("test: a face");
+        FontSubset::new(face).is_ok()
+    });
+    assert_eq!(accepted.collect::<Vec<_>>(), embeddable[..3]);
 }
 
 #[test]

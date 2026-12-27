@@ -23,6 +23,9 @@ const MAX_DEPTH: u8 = 10;
 const MAX_OPERANDS: usize = 48;
 /// Subroutines of all font dictionaries together
 const MAX_SUBROUTINES: usize = 1 << 20;
+/// `subsetter` searches the ranges of glyphs with the same font dictionary from the
+/// first one, for each glyph. All of Noto Serif CJK takes 5 million steps.
+const MAX_RANGE_STEPS: usize = 1 << 28;
 /// Bytes of a private dictionary; real ones have about 100.
 const MAX_PRIVATE: usize = 1 << 16;
 /// Far beyond any useful number, and far enough from the end of `f32` that
@@ -33,15 +36,50 @@ const MAX_REAL: f32 = 1e30;
 const CHAR_STRINGS: u16 = 17;
 const PRIVATE: u16 = 18;
 const SUBRS: u16 = 19;
+const FONT_MATRIX: u16 = 0x0C07;
 const ROS: u16 = 0x0C1E;
 const FD_ARRAY: u16 = 0x0C24;
 const FD_SELECT: u16 = 0x0C25;
+
+/// Fails if the program has another number of units per em than the font.
+///
+/// A font file is drawn by the number in its table `head`, but in a PDF file the
+/// matrices of the program are all there is, and without any it is 1000. The glyphs
+/// would have another size than their advances.
+pub(super) fn check_scale(cff: &[u8], units_per_em: u16) -> Result<(), EmbedError> {
+    let Dictionaries { top, fonts, .. } = Dictionaries::read(cff)?;
+    let scale = |dictionary: &Dictionary| dictionary.get(FONT_MATRIX)?.first().copied();
+    let fits = |font: Option<f64>| {
+        let scale = match scale(&top) {
+            Some(scale) => scale * font.unwrap_or(1.0),
+            None => font.unwrap_or(0.001),
+        };
+        // Some fonts give few digits.
+        (scale * f64::from(units_per_em) - 1.0).abs() < 0.01
+    };
+    // Single font dictionaries may have a scale of their own.
+    let fits = match &fonts {
+        Some(fonts) => fonts.is_empty() || fonts.iter().any(|font| fits(scale(font))),
+        None => fits(None),
+    };
+    if fits {
+        Ok(())
+    } else {
+        Err(EmbedError::Unsupported(
+            "a CFF program for another number of units per em",
+        ))
+    }
+}
 
 /// Fails if the program is damaged, or if one of the glyphs is or needs too much.
 pub(super) fn check(cff: &[u8], glyphs: impl Iterator<Item = u16>) -> Result<(), EmbedError> {
     let font = Font::read(cff)?;
     let mut steps = (FREE_STEPS + STEPS_PER_BYTE * cff.len()).min(MAX_STEPS);
+    let mut range_steps = MAX_RANGE_STEPS;
     for glyph in glyphs {
+        range_steps = range_steps
+            .checked_sub(font.select.steps(glyph))
+            .ok_or_else(|| damaged("its list of font dictionaries is too long"))?;
         let error = |what: &str| damaged(format!("glyph {glyph}: {what}"));
         let program = font.char_strings.get(usize::from(glyph));
         let program = program.ok_or_else(|| error("it has no outline"))?;
@@ -72,6 +110,50 @@ pub(super) fn check(cff: &[u8], glyphs: impl Iterator<Item = u16>) -> Result<(),
     Ok(())
 }
 
+/// The dictionaries that describe the program, and what is found on the way to them
+struct Dictionaries<'a> {
+    top: Dictionary,
+    /// Only a program with CIDs has them.
+    fonts: Option<Vec<Dictionary>>,
+    global: Index<'a>,
+}
+
+impl<'a> Dictionaries<'a> {
+    fn read(cff: &'a [u8]) -> Result<Self, EmbedError> {
+        if cff.first() != Some(&1) {
+            return Err(damaged("the CFF program has an unknown version"));
+        }
+        let header = usize::from(*cff.get(2).ok_or_else(broken)?);
+        let rest = cff.get(header..).ok_or_else(broken)?;
+        let (_names, rest) = Index::read(rest).ok_or_else(broken)?;
+        let (top, rest) = Index::read(rest).ok_or_else(broken)?;
+        // Not used here, but `subsetter` copies strings; none may contain another.
+        let (_strings, rest) = Index::read(rest).ok_or_else(broken)?;
+        let (global, _) = Index::read(rest).ok_or_else(broken)?;
+        let top = Dictionary::read(top.get(0).ok_or_else(broken)?)?;
+        let mut fonts = None;
+        if top.get(ROS).is_some() {
+            let array = Index::at(cff, &top, FD_ARRAY).ok_or_else(broken)?;
+            if array.count > 255 {
+                return Err(damaged("the CFF program has too many font dictionaries"));
+            }
+            let read = |data| Dictionary::read(data);
+            fonts = Some(
+                array
+                    .all()
+                    .into_iter()
+                    .map(read)
+                    .collect::<Result<_, _>>()?,
+            );
+        }
+        Ok(Self { top, fonts, global })
+    }
+}
+
+fn broken() -> EmbedError {
+    damaged("the CFF program is cut off or has wrong offsets")
+}
+
 struct Font<'a> {
     global: Vec<&'a [u8]>,
     char_strings: Index<'a>,
@@ -82,34 +164,12 @@ struct Font<'a> {
 
 impl<'a> Font<'a> {
     fn read(cff: &'a [u8]) -> Result<Self, EmbedError> {
-        let short = || damaged("the CFF program is cut off");
-        if cff.first() != Some(&1) {
-            return Err(damaged("the CFF program has an unknown version"));
-        }
-        let header = usize::from(*cff.get(2).ok_or_else(short)?);
-        let rest = cff.get(header..).ok_or_else(short)?;
-        let (_names, rest) = Index::read(rest).ok_or_else(short)?;
-        let (top, rest) = Index::read(rest).ok_or_else(short)?;
-        let (_strings, rest) = Index::read(rest).ok_or_else(short)?;
-        let (global, _) = Index::read(rest).ok_or_else(short)?;
-        let top = Dictionary::read(top.get(0).ok_or_else(short)?)?;
-        let index_at = |operator| {
-            let data = cff.get(top.offset(operator)?..)?;
-            Some(Index::read(data)?.0)
-        };
-        let char_strings = index_at(CHAR_STRINGS).ok_or_else(short)?;
-        let (dictionaries, select) = if top.get(ROS).is_some() {
-            let mut dictionaries = Vec::new();
-            let array = index_at(FD_ARRAY).ok_or_else(short)?;
-            for number in 0..array.count {
-                dictionaries.push(Dictionary::read(array.get(number).ok_or_else(short)?)?);
-            }
-            if dictionaries.len() > 255 {
-                return Err(damaged("the CFF program has too many font dictionaries"));
-            }
+        let Dictionaries { top, fonts, global } = Dictionaries::read(cff)?;
+        let char_strings = Index::at(cff, &top, CHAR_STRINGS).ok_or_else(broken)?;
+        let (dictionaries, select) = if let Some(fonts) = fonts {
             let select = top.offset(FD_SELECT).and_then(|at| cff.get(at..));
-            let select = Select::read(select.ok_or_else(short)?, char_strings.count);
-            (dictionaries, select.ok_or_else(short)?)
+            let select = Select::read(select.ok_or_else(broken)?, char_strings.count);
+            (fonts, select.ok_or_else(broken)?)
         } else {
             (vec![top], Select::One)
         };
@@ -159,7 +219,7 @@ fn private_subroutines<'a>(
         .ok_or_else(|| damaged("the subroutines of the CFF program are missing"))
 }
 
-/// A list of byte strings
+/// A list of byte strings, one after the other
 struct Index<'a> {
     count: usize,
     offset_size: usize,
@@ -168,6 +228,12 @@ struct Index<'a> {
 }
 
 impl<'a> Index<'a> {
+    /// The list whose place a dictionary names
+    fn at(cff: &'a [u8], dictionary: &Dictionary, operator: u16) -> Option<Self> {
+        let data = cff.get(dictionary.offset(operator)?..)?;
+        Some(Self::read(data)?.0)
+    }
+
     /// The list at the start of `data`, and what follows it
     fn read(data: &'a [u8]) -> Option<(Self, &'a [u8])> {
         let count = usize::from(u16_at(data, 0)?);
@@ -188,6 +254,15 @@ impl<'a> Index<'a> {
         index.offsets = offsets;
         let (data, rest) = rest.split_at_checked(index.offset(count)?)?;
         index.data = data;
+        // Else a small file could hold any number of large entries.
+        let mut last = 0;
+        for number in 0..=count {
+            let offset = index.offset(number)?;
+            if offset < last {
+                return None;
+            }
+            last = offset;
+        }
         Some((index, rest))
     }
 
@@ -209,11 +284,9 @@ impl<'a> Index<'a> {
             .get(self.offset(number)?..self.offset(number + 1)?)
     }
 
-    /// `subsetter` stops at the first damaged entry too; the number of entries
-    /// decides about the numbers of subroutines.
     fn all(&self) -> Vec<&'a [u8]> {
         (0..self.count)
-            .map_while(|number| self.get(number))
+            .filter_map(|number| self.get(number))
             .collect()
     }
 }
@@ -361,6 +434,14 @@ impl<'a> Select<'a> {
                 (ascending && last < end).then_some(Self::Ranges(ranges, end))
             }
             _ => None,
+        }
+    }
+
+    /// How many ranges are before the glyph
+    fn steps(&self, glyph: u16) -> usize {
+        match self {
+            Self::One | Self::Each(_) => 0,
+            Self::Ranges(ranges, _) => ranges.partition_point(|&(first, _)| first <= glyph),
         }
     }
 

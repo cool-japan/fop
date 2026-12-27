@@ -286,8 +286,10 @@ impl FontSetView {
         let allowed = self.set.best(tier, &key, style, |face| self.may_use(face));
         let name = &*excerpt(name);
         if allowed.as_ref().map(|allowed| allowed.face) != Some(wanted.face) {
-            let message =
-                format!("the licence of the font \"{name}\" forbids embedding, so it is not used");
+            let message = format!(
+                "the font \"{name}\" is not used, because it cannot be embedded: its licence \
+                 forbids it, or its outlines are of a kind that PDF does not have"
+            );
             let event = Event::new(EMBEDDING_FORBIDDEN, Severity::Warning, message);
             ctx.report(event.with_param("family", name))?;
         }

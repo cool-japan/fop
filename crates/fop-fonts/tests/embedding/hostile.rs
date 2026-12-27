@@ -218,6 +218,161 @@ fn names_that_overflow() {
     ));
 }
 
+fn words(values: &[(usize, u16)], length: usize) -> Vec<u8> {
+    let mut table = vec![0; length];
+    for &(at, value) in values {
+        table[at..at + 2].copy_from_slice(&value.to_be_bytes());
+    }
+    table
+}
+
+/// An advance and a side bearing for each of the five glyphs of `composites`
+const METRICS: [u16; 10] = [500, 0, 600, 50, 400, 50, 400, 50, 600, 50];
+
+#[test]
+fn metrics_that_are_too_long_or_too_short() {
+    let hmtx = METRICS.map(u16::to_be_bytes).concat();
+    // Bytes after the last field of `hhea`
+    let hhea = |long: u16, length| words(&[(0, 1), (4, 900), (34, long)], length);
+    let font = composites().table(b"hhea", hhea(5, 40));
+    let program = check(&face(font.table(b"hmtx", hmtx.clone()).build()), &[4, 2]);
+    assert_eq!(program.widths, [500.0, 600.0, 400.0, 400.0, 600.0]);
+    // One advance for all glyphs from 2, without the side bearings of 3 and 4
+    let font = composites().table(b"hhea", hhea(3, 36));
+    let program = check(&face(font.table(b"hmtx", hmtx[..12].into()).build()), &[4]);
+    assert_eq!(program.widths, [500.0, 400.0, 400.0, 400.0, 600.0]);
+
+    for (font, message) in [
+        (
+            composites().table(b"hhea", hhea(5, 36)),
+            "the table \"hmtx\" is cut off",
+        ),
+        (
+            composites().table(b"hhea", hhea(0, 36)),
+            "the table \"hmtx\" is cut off",
+        ),
+        (
+            composites().table(b"hhea", hhea(5, 36)[..34].into()),
+            "the table \"hhea\" is cut off",
+        ),
+    ] {
+        let font = font.table(b"hmtx", hmtx[..19].into());
+        assert_eq!(
+            error_of(font.build()),
+            format!("the font is damaged: {message}")
+        );
+    }
+}
+
+#[test]
+fn head_and_maxp() {
+    let head = [(0, 1), (12, 0x5F0F), (14, 0x3CF5), (18, 1000), (50, 2)];
+    for (font, message) in [
+        (
+            composites().table(b"head", words(&head, 54)),
+            "the format of the table \"loca\" is unknown",
+        ),
+        (
+            composites().table(b"maxp", words(&[(2, 0x5000), (4, 5)], 6)),
+            "the table \"maxp\" is cut off",
+        ),
+        (
+            composites().table(b"maxp", words(&[(0, 1)], 32)),
+            "it has no glyphs",
+        ),
+    ] {
+        assert_eq!(
+            error_of(font.build()),
+            format!("the font is damaged: {message}")
+        );
+    }
+}
+
+/// A program without a matrix has 1000 units per em. The advances of a font with
+/// 2000 would be halved in a PDF file, but not the outlines.
+#[test]
+fn units_of_a_cff_program() {
+    let head = [(0, 1), (12, 0x5F0F), (14, 0x3CF5), (18, 2000), (50, 1)];
+    let font = |cff: &Cff| {
+        let font = with_cff(FontBuilder::new("Units").chars("ab", 600), cff);
+        otto(font.table(b"head", words(&head, 54)).build())
+    };
+    let message = "the font cannot be embedded, because it has a CFF program for another number \
+                   of units per em";
+    assert_eq!(error_of(font(&cff())), message);
+    assert_eq!(error_of(font(&cid_keyed())), message);
+
+    // .0005 0 0 .0005 0 0
+    let half = [&[30, 0xA0, 0x00, 0x5F][..], &[139, 139]].concat();
+    let matrix = [&half[..], &half[..4], &[139, 139, 12, 7]].concat();
+    let mut cff = cff();
+    cff.top = matrix.clone();
+    let program = check(&face(font(&cff)), &[1]);
+    assert_eq!(program.widths, [250.0, 300.0]);
+    assert_eq!(Program::new(&program).0.units_per_em(), 2000);
+    let mut cff = cid_keyed();
+    cff.top = matrix;
+    assert_eq!(
+        check(&face(font(&cff)), &[1, 2]).widths,
+        [250.0, 300.0, 300.0]
+    );
+}
+
+/// Entries of lists that contain one another, or that are searched again and again
+#[test]
+fn lists_of_cff_that_multiply() {
+    // The offsets of the two strings are 1, 15 and 14.
+    let mut program = cff().build();
+    let strings = b"AdobeIdentity";
+    let at = program
+        .windows(strings.len())
+        .position(|bytes| bytes == strings)
+        .expect("test: the strings");
+    program[at - 4] = 15;
+    let font = FontBuilder::new("Strings").chars("abc", 600);
+    let font = font.without(b"glyf").without(b"loca");
+    let font = font.table(b"CFF ", program);
+    assert_eq!(
+        error_of(otto(font.build())),
+        "the font is damaged: the CFF program is cut off or has wrong offsets"
+    );
+
+    // 65,000 glyphs, each with a range of its own
+    let count = 65_000u16;
+    let mut cff = Cff::new(vec![vec![14]; count.into()]);
+    cff.private = vec![Private::default(); 2];
+    cff.cids = Some((0..count).map(|glyph| ((glyph % 2) as u8, glyph)).collect());
+    let mut program = cff.build();
+    program.truncate(program.len() - usize::from(count) - 1);
+    program.push(3);
+    program.extend(count.to_be_bytes());
+    for glyph in 0..count {
+        program.extend(glyph.to_be_bytes());
+        program.push((glyph % 2) as u8);
+    }
+    program.extend(count.to_be_bytes());
+    let font = FontBuilder::new("Ranges")
+        .char('a', 600)
+        .without(b"glyf")
+        .without(b"loca")
+        .table(b"CFF ", program)
+        .table(b"maxp", words(&[(2, 0x5000), (4, count)], 6))
+        .table(b"hhea", words(&[(0, 1), (34, 1)], 36))
+        .table(b"hmtx", vec![0; 4]);
+    let face = face(otto(font.build()));
+    let mut subset = FontSubset::new(Arc::clone(&face)).expect("test: may be embedded");
+    for glyph in 0..count {
+        subset.use_glyph(GlyphId(glyph), "x");
+    }
+    let start = Instant::now();
+    assert_eq!(
+        subset.finish().map_err(|error| error.to_string()),
+        Err("the font is damaged: its list of font dictionaries is too long".into())
+    );
+    assert!(start.elapsed() < Duration::from_secs(10));
+    check(&face, &[count - 1, 1]);
+}
+
 fn samples() -> [Vec<u8>; 2] {
     [
         collection(&[composites(), variable().fs_type(0x0100)]),
@@ -229,22 +384,51 @@ fn samples() -> [Vec<u8>; 2] {
     ]
 }
 
-fn exercise(file: Vec<u8>) -> usize {
+/// Embeds the first glyphs. If that works in spite of the damage, the program has
+/// to show the same outlines and advances as `outline` and `advance`. It may show a
+/// damaged glyph that `outline` refuses. Returns the number of the faces, and of the
+/// programs that were compared.
+fn exercise(file: Vec<u8>) -> (usize, usize) {
     let faces = faces(file);
+    let mut compared = 0;
     for face in &faces {
         let _ = (embedding(face), postscript_name(face));
-        for glyph in 0..8 {
-            path(face, glyph);
+        let paths = [0, 1, 2, 3, 4, 5, 6, 7].map(|glyph| path(face, glyph));
+        let Ok(mut subset) = FontSubset::new(Arc::clone(face)) else {
+            continue;
+        };
+        let cids = [0, 1, 2, 3, 4, 5, 6, 7].map(|n| subset.use_glyph(GlyphId(n), "x").cid);
+        let Ok(program) = subset.finish() else {
+            continue;
+        };
+        if program.tag.is_none() {
+            // The bytes of the font itself
+            continue;
         }
-        let _ = embed(Arc::clone(face));
+        compared += 1;
+        let embedded = Program::new(&program);
+        for ((glyph, cid), path) in (0..).zip(cids).zip(paths) {
+            if cid == 0 && glyph != 0 {
+                continue;
+            }
+            if path.is_some() {
+                assert_eq!(embedded.any_path(cid), path, "glyph {glyph}");
+            }
+            let advance = f64::from(face.advance(GlyphId(glyph)));
+            let width = advance * 1000.0 / f64::from(face.units_per_em());
+            assert_eq!(program.widths[usize::from(cid)], width, "glyph {glyph}");
+            if program.kind == ProgramKind::TrueType {
+                assert_eq!(embedded.advance(cid), advance, "glyph {glyph}");
+            }
+        }
     }
-    faces.len()
+    (faces.len(), compared)
 }
 
 #[test]
 fn every_truncation() {
     for (file, count) in samples().into_iter().zip([2, 3]) {
-        assert_eq!(exercise(file.clone()), count);
+        assert_eq!(exercise(file.clone()), (count, count - 1));
         for length in 0..file.len() {
             exercise(file[..length].to_vec());
         }
@@ -262,13 +446,16 @@ fn random_damage() {
         (state % below as u64) as usize
     };
     for file in samples() {
+        let mut compared = 0;
         for _ in 0..3000 {
             let mut damaged = file.clone();
             for _ in 0..=random(4) {
                 let at = random(damaged.len());
                 damaged[at] = [0, 0xFF, 0x7F, 0x80, random(256) as u8][random(5)];
             }
-            exercise(damaged);
+            compared += exercise(damaged).1;
         }
+        // Much of the damage is in tables that a subset does not need.
+        assert!(compared > 1000, "{compared}");
     }
 }
