@@ -7,9 +7,10 @@ mod record;
 #[cfg(feature = "system-fonts")]
 mod scan;
 mod set;
+mod sfnt;
 #[cfg(feature = "woff")]
 mod woff;
 
-// A module that is still empty makes its re-export an unused import.
-#[allow(unused_imports)]
-pub use self::{builder::*, record::*, set::*};
+pub(crate) use self::names::normalise;
+pub(crate) use self::set::Tier;
+pub use self::{builder::FontSetBuilder, record::*, set::FontSet};
