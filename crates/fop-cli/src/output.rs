@@ -75,6 +75,9 @@ impl OutputFile {
             special: false,
         };
         let Ok(metadata) = fs::metadata(path) else {
+            // A failed run removes the file behind a symbolic link; the next one
+            // must create that file again and not replace the link.
+            file.target = follow_links(path).or_error(ErrorKind::Io, || file.failed("resolve"))?;
             return Ok(file);
         };
         if metadata.is_dir() {
@@ -124,10 +127,12 @@ impl OutputFile {
             return Ok(None);
         }
         let (temporary, mut file) = create_temporary(&self.target)?;
-        file.write_all(data)?;
+        // First the permissions: a private document must not be readable by
+        // others while it is being written.
         if let Some(permissions) = &self.permissions {
             file.set_permissions(permissions.clone())?;
         }
+        file.write_all(data)?;
         file.sync_all()?;
         Ok(Some(temporary))
     }
@@ -142,6 +147,25 @@ impl OutputFile {
                 .write_all(data),
         }
     }
+}
+
+/// The path that a symbolic link finally names, whether it exists or not.
+fn follow_links(path: &Path) -> io::Result<PathBuf> {
+    let mut path = path.to_path_buf();
+    // The same limit as in the Linux kernel
+    for _ in 0..40 {
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.is_symlink() => {
+                let target = fs::read_link(&path)?;
+                // An absolute target replaces the whole path.
+                path = path
+                    .parent()
+                    .map_or_else(|| target.clone(), |parent| parent.join(&target));
+            }
+            _ => return Ok(path),
+        }
+    }
+    Err(io::Error::other("too many levels of symbolic links"))
 }
 
 /// Removes the file unless it has been renamed.
@@ -166,14 +190,12 @@ impl Drop for TemporaryFile {
 }
 
 fn create_temporary(target: &Path) -> io::Result<(TemporaryFile, File)> {
-    let name = target
-        .file_name()
-        .ok_or_else(|| io::Error::other("the path has no file name"))?;
+    if target.file_name().is_none() {
+        return Err(io::Error::other("the path has no file name"));
+    }
     for attempt in 0..100 {
-        let mut temporary = OsString::from(".");
-        temporary.push(name);
-        temporary.push(format!(".{}-{attempt}.tmp", std::process::id()));
-        let path = target.with_file_name(temporary);
+        // Not derived from the target, whose name may have the maximum length.
+        let path = target.with_file_name(format!(".fop-{}-{attempt}.tmp", std::process::id()));
         match OpenOptions::new().write(true).create_new(true).open(&path) {
             Ok(file) => return Ok((TemporaryFile(Some(path)), file)),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
@@ -282,5 +304,36 @@ mod tests {
         assert_eq!(fs::read(&real).expect("test: read"), b"new");
         let mode = fs::metadata(&real).expect("test: metadata").permissions();
         assert_eq!(mode.mode() & 0o777, 0o600);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_without_a_file_is_followed() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().expect("test: temp dir");
+        fs::create_dir(dir.path().join("sub")).expect("test: mkdir");
+        let link = dir.path().join("link.pdf");
+        // link.pdf -> sub/second.pdf -> real.pdf (relative to sub)
+        symlink("sub/second.pdf", &link).expect("test: symlink");
+        symlink("real.pdf", dir.path().join("sub/second.pdf")).expect("test: symlink");
+        write(&link, b"new").expect("must write");
+        assert!(link.is_symlink());
+        let real = dir.path().join("sub/real.pdf");
+        assert!(!real.is_symlink());
+        assert_eq!(fs::read(real).expect("test: read"), b"new");
+
+        let circle = dir.path().join("circle.pdf");
+        symlink("circle.pdf", &circle).expect("test: symlink");
+        let error = write(&circle, b"new").expect_err("there is no target");
+        assert_eq!(error.kind, ErrorKind::Io);
+        assert!(circle.is_symlink());
+    }
+
+    #[test]
+    fn a_name_of_the_maximum_length_is_possible() {
+        let dir = tempfile::tempdir().expect("test: temp dir");
+        let path = dir.path().join(format!("{}.pdf", "n".repeat(251)));
+        write(&path, b"new").expect("must write");
+        assert_eq!(fs::read(&path).expect("test: read"), b"new");
     }
 }

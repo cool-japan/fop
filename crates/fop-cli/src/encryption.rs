@@ -56,7 +56,7 @@ impl EncryptionOptions {
         }
         let request = Encryption {
             owner_password: self.owner_password.unwrap_or_default(),
-            user_password: self.user_password.unwrap_or_default(),
+            user_password: self.user_password.clone().unwrap_or_default(),
             algorithm: algorithm.unwrap_or(Algorithm::Rc4),
             permissions: self.permissions,
         };
@@ -65,6 +65,9 @@ impl EncryptionOptions {
             return Err(CliError::usage(
                 "--encryption needs an owner password (-o); without one nothing would be encrypted",
             ));
+        }
+        if self.user_password.as_deref() == Some("") {
+            log::warn!("The user password is empty; the PDF will open without a password");
         }
         Ok(Some(request))
     }
@@ -115,6 +118,14 @@ mod temporary_limits {
             return Err(CliError::usage(
                 "--encryption aes256 is not supported yet: \
                  PDF readers cannot open the files that it would produce. Use rc4",
+            ));
+        }
+        // Revision 3 of the security handler defines passwords in PDFDocEncoding
+        // (ISO 32000-1 algorithm 2, step a), but the writer uses the UTF-8 bytes.
+        if !request.owner_password.is_ascii() || !request.user_password.is_ascii() {
+            return Err(CliError::usage(
+                "PDF passwords with non-ASCII characters are not supported yet: \
+                 PDF readers would not accept them",
             ));
         }
         if request.owner_password.is_empty() {
@@ -203,6 +214,18 @@ mod tests {
             let error = request.into_request().expect_err("must be refused");
             assert_eq!(error.kind, ErrorKind::Usage);
             assert!(error.message().contains("owner password"));
+        }
+    }
+
+    #[test]
+    fn non_ascii_passwords_are_refused() {
+        for request in [
+            options(Some("schlüssel"), None, false),
+            options(Some("own"), Some("schlüssel"), false),
+        ] {
+            let error = request.into_request().expect_err("must be refused");
+            assert_eq!(error.kind, ErrorKind::Usage);
+            assert!(error.message().contains("non-ASCII"));
         }
     }
 

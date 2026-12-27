@@ -4,6 +4,7 @@
 //! other and which are not supported yet is decided in [`crate::job`].
 
 use clap::{ArgAction, Parser};
+use std::ffi::OsString;
 use std::path::PathBuf;
 
 const LONG_ABOUT: &str = "\
@@ -112,8 +113,8 @@ pub struct Cli {
     pub jpeg: Option<PathBuf>,
 
     /// Write the format given as a MIME type, for example image/svg+xml
-    #[arg(long = "out", alias = "at", value_names = ["MIME", "FILE"], num_args = 2)]
-    pub out: Vec<String>,
+    #[arg(long = "out", alias = "at", value_names = ["MIME", "FILE"], num_args = 2, value_parser = clap::value_parser!(OsString))]
+    pub out: Vec<OsString>,
 
     #[arg(long = "pcl", value_name = "FILE", hide = true)]
     pub pcl: Option<PathBuf>,

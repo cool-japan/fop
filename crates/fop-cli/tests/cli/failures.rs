@@ -118,6 +118,59 @@ fn a_full_disk_is_an_input_output_error() {
         .expect_stderr("Failed to write output file: /dev/full");
 }
 
+/// The document must never be under its final name before it is complete. The
+/// limit on the file size stands for a full disk; it is hit while writing.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_interrupted_write_leaves_no_partial_output() {
+    let dir = Dir::new();
+    let run = |signal: &str| {
+        std::process::Command::new("sh")
+            // The unit of `ulimit -f` is at most 1024 bytes
+            .args([
+                "-c",
+                &format!("{signal} ulimit -c 0; ulimit -f 1; exec \"$0\" -q long.fo out.svg"),
+            ])
+            .arg(assert_cmd::cargo::cargo_bin!("fop"))
+            .current_dir(dir.path(""))
+            .output()
+            .expect("test: run sh")
+    };
+    let blocks = "<fo:block>One more line of text</fo:block>".repeat(100);
+    dir.write(
+        "long.fo",
+        ONE_PAGE.replace("</fo:flow>", &format!("{blocks}</fo:flow>")),
+    );
+
+    // Killed by SIGXFSZ in the middle of the write
+    assert_eq!(run("").status.code(), None);
+    assert!(!dir.exists("out.svg"));
+
+    // The write fails
+    for name in dir.files().iter().filter(|name| name.ends_with(".tmp")) {
+        std::fs::remove_file(dir.path(name)).expect("test: remove");
+    }
+    let before = dir.files();
+    let output = run("trap '' XFSZ;");
+    assert_eq!(output.status.code(), Some(4));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("Failed to write output file"));
+    assert_eq!(dir.files(), before);
+}
+
+/// A second run after a failed one must find its way through the link again.
+#[cfg(unix)]
+#[test]
+fn a_symbolic_link_survives_a_failed_run() {
+    let dir = Dir::new();
+    dir.write("real.pdf", "yesterday's document");
+    std::os::unix::fs::symlink("real.pdf", dir.path("out.pdf")).expect("test: symlink");
+    dir.fop(&["bad.fo", "out.pdf"]).expect_code(1);
+    assert!(!dir.exists("real.pdf"));
+    dir.fop(&["input.fo", "out.pdf"]).expect_code(0);
+    assert!(dir.path("out.pdf").is_symlink());
+    assert_eq!(pdf_text(&dir.read("real.pdf")), ["Hello from page one"]);
+}
+
 /// Page 2 cannot be written here, so page 1 must not appear either.
 #[test]
 fn images_are_written_all_or_none() {

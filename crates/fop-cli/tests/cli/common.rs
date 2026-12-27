@@ -108,10 +108,22 @@ impl Dir {
     }
 
     pub fn fop_with_stdin(&self, args: &[&str], stdin: &str) -> Run {
-        let output = cargo_bin_cmd!("fop")
+        self.run(args, stdin, None)
+    }
+
+    pub fn fop_with_rust_log(&self, args: &[&str], rust_log: &str) -> Run {
+        self.run(args, "", Some(rust_log))
+    }
+
+    fn run(&self, args: &[&str], stdin: &str, rust_log: Option<&str>) -> Run {
+        let mut command = cargo_bin_cmd!("fop");
+        command.env_remove("RUST_LOG");
+        if let Some(rust_log) = rust_log {
+            command.env("RUST_LOG", rust_log);
+        }
+        let output = command
             .args(args)
             .current_dir(self.0.path())
-            .env_remove("RUST_LOG")
             .write_stdin(stdin)
             .output()
             .expect("test: run fop");

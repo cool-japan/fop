@@ -350,7 +350,10 @@ impl Job {
         .filter_map(|(format, path)| path.map(|path| (format, path)))
         .collect();
         if let [mime, path] = out.as_slice() {
-            outputs.push((OutputFormat::from_mime(mime)?, path.into()));
+            outputs.push((
+                OutputFormat::from_mime(&mime.to_string_lossy())?,
+                path.into(),
+            ));
         }
         for path in files {
             outputs.push((OutputFormat::from_file_name(&path)?, path));

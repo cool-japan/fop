@@ -7,6 +7,7 @@
 //! its double-dash form and rejects every single-dash word it does not know.
 
 use clap::{ArgAction, CommandFactory};
+use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 
 use crate::cli::Cli;
@@ -181,6 +182,8 @@ pub fn translate(args: Vec<OsString>) -> Result<Vec<OsString>, String> {
 
     let only_argument = args.len() == 1;
     let mut out = Vec::with_capacity(args.len());
+    // Java accepts repeated flags; clap does not.
+    let mut flags = HashSet::new();
     let mut rest = args.into_iter().peekable();
 
     while let Some(arg) = rest.next() {
@@ -207,7 +210,7 @@ pub fn translate(args: Vec<OsString>) -> Result<Vec<OsString>, String> {
 
         let name = arg.to_string_lossy().into_owned();
         match rule {
-            Rule::Flag(option) => out.push(option.into()),
+            Rule::Flag(option) => push_flag(option, &mut flags, &mut out),
             Rule::Verbose if only_argument => out.push("--version".into()),
             Rule::Verbose => out.push("--verbose".into()),
             Rule::Value(option) => {
@@ -226,13 +229,14 @@ pub fn translate(args: Vec<OsString>) -> Result<Vec<OsString>, String> {
             }
             Rule::PdfA1b => {
                 let value = mandatory(&name, rest.next_if(|next| !is_option(next)))?;
-                out.extend([joined("--pdf", &value), "--pdfa".into()]);
+                out.push(joined("--pdf", &value));
+                push_flag("--pdfa", &mut flags, &mut out);
             }
             Rule::PdfProfile => {
                 let value = mandatory(&name, rest.next_if(|next| !is_option(next)))?;
                 match value.to_str() {
-                    Some("PDF/A-1b") => out.push("--pdfa".into()),
-                    Some("PDF/UA-1") => out.push("--pdfua".into()),
+                    Some("PDF/A-1b") => push_flag("--pdfa", &mut flags, &mut out),
+                    Some("PDF/UA-1") => push_flag("--pdfua", &mut flags, &mut out),
                     _ => {
                         return Err(format!(
                             "PDF profile '{}' is not supported yet (supported: PDF/A-1b)",
@@ -249,6 +253,12 @@ pub fn translate(args: Vec<OsString>) -> Result<Vec<OsString>, String> {
         }
     }
     Ok(out)
+}
+
+fn push_flag(option: &'static str, flags: &mut HashSet<&'static str>, out: &mut Vec<OsString>) {
+    if flags.insert(option) {
+        out.push(option.into());
+    }
 }
 
 fn mandatory(name: &str, value: Option<OsString>) -> Result<OsString, String> {
@@ -367,6 +377,18 @@ mod tests {
         );
         check(&["-o", "-noprint"], &["--owner-password=", "--noprint"]);
         check(&["-u"], &["--user-password="]);
+    }
+
+    #[test]
+    fn repeated_flags_count_once() {
+        check(
+            &["-noprint", "-pdfa1b", "b.pdf", "-noprint", "-nocopy"],
+            &["--noprint", "--pdf=b.pdf", "--pdfa", "--nocopy"],
+        );
+        check(
+            &["-pdfprofile", "PDF/A-1b", "-pdfa1b", "b.pdf"],
+            &["--pdfa", "--pdf=b.pdf"],
+        );
     }
 
     #[test]

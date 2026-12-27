@@ -62,8 +62,8 @@ fop input.fo --svg - > output.svg
 | `--title`, `--author`, `--subject` | metadata; a value in the XMP metadata of the document (`fo:declarations`) takes precedence, with a warning |
 | `--pdf-version V` | version in the file header: 1.4 (default), 1.5, 1.6 or 1.7 |
 | `--pdfa` | adds the metadata and the output intent of PDF/A-1b; conformance is not checked |
-| `-j N`, `--jobs N` | threads for rendering pages; 0 means one per processor |
-| `--validate` | check the structure of the PDF; `--strict` turns its warnings into failures |
+| `-j N`, `--jobs N` | threads for rendering pages; 0 means one per processor. For now, every number except 1 (the default) starts one thread per page |
+| `--validate` | check the structure of the PDF; `--strict` turns its warnings into failures. For now, the check gives false warnings for every PDF, so `--strict` always fails |
 | `--render-verify` | read the PDF back and rasterize it |
 
 ```bash
@@ -87,7 +87,7 @@ fop input.fo output.pdf -o owner-secret -u user-secret --noprint --nocopy
 The algorithm is RC4 with 128 bits, which is no longer considered secure. For
 now, the following is refused, because the file would be unreadable or not
 protected at all: `--encryption aes256`, a user password or restrictions without
-an owner password, and documents with bookmarks, links, images or XMP metadata.
+an owner password, passwords with non-ASCII characters, and documents with bookmarks, links, images or XMP metadata.
 
 ## Messages and reports
 

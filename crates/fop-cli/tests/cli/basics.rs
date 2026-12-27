@@ -182,6 +182,20 @@ fn quiet_is_silent() {
         .expect_stderr("Failed to parse");
 }
 
+/// Fatal errors used to go through the logger, so this printed only the causes.
+#[test]
+fn errors_do_not_depend_on_the_log_level() {
+    let run = Dir::new()
+        .fop_with_rust_log(&["-q", "bad.fo", "out.pdf"], "off")
+        .expect_code(1);
+    assert!(
+        run.stderr
+            .starts_with("Error: Failed to parse XSL-FO document bad.fo\n"),
+        "{}",
+        run.stderr
+    );
+}
+
 #[test]
 fn no_progress_hides_the_phases() {
     let dir = Dir::new();

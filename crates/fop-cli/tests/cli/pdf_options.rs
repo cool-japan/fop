@@ -112,6 +112,11 @@ fn encryption() {
         pdf[start..start + 40].to_vec()
     };
     assert_ne!(id(&a), id(&b));
+
+    // As in Apache FOP, `-u` may stand alone, but that protects nothing
+    dir.fop(&["-q", "input.fo", "c.pdf", "-o", "own", "-u"])
+        .expect_code(0)
+        .expect_stderr("The user password is empty");
 }
 
 /// These gave files that no reader can open, or that open without a password.
@@ -131,6 +136,7 @@ fn requests_that_would_not_protect_the_document_are_refused() {
             "aes256 is not supported yet",
         ),
         (&["input.fo", "-u", "usr"], 2, "without any password"),
+        (&["input.fo", "-o", "pässwort"], 2, "non-ASCII"),
         (&["input.fo", "--noprint"], 2, "without any password"),
         (&["input.fo", "--encryption", "rc4"], 2, "owner password"),
         // Only page contents are encrypted; the title would become garbage
