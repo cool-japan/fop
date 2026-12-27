@@ -12,6 +12,9 @@ mod png;
 #[cfg(feature = "tiff")]
 mod tiff;
 
+#[cfg(test)]
+pub(super) mod tests;
+
 pub(super) use jpeg::stream as jpeg_stream;
 
 use super::{ImageError, ImageFormat, ImageInfo, Raster};

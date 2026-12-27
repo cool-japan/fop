@@ -482,3 +482,6 @@ impl RasterCache {
         self.rasters.insert(id, (self.uses, Arc::clone(raster)));
     }
 }
+
+#[cfg(test)]
+mod tests;
