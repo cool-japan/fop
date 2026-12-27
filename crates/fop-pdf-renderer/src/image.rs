@@ -947,6 +947,24 @@ mod tests {
         assert_eq!(jpeg_pixels(&marked), [204, 153, 255, 255]);
     }
 
+    /// Transform 2 in the Adobe marker: C, M and Y are stored as the YCbCr of
+    /// their complements, K as it is (Adobe Technical Note 5116).
+    #[test]
+    fn test_jpeg_ycck() {
+        let options = EncodeOptions {
+            write_adobe: MarkerPolicy::Never,
+            ..exact()
+        };
+        for (k, gray) in [(0, 204), (51, 163)] {
+            // Y 204 without chrominance is C = M = Y = 51; 163 is 204 * 204 / 255.
+            let samples = [204, 128, 128, k].repeat(27);
+            let file = jpeg(&samples, (9, 3), InputColor::Cmyk, &options);
+            let marker = b"\xFF\xEE\x00\x0EAdobe\x00\x64\x00\x00\x00\x00\x02";
+            let file = [&file[..2], marker, &file[2..]].concat();
+            assert_eq!(jpeg_pixels(&file), [gray, gray, gray, 255]);
+        }
+    }
+
     #[test]
     fn test_jpeg_errors() {
         let two_components = EncodeOptions {

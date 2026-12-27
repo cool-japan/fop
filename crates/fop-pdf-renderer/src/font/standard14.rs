@@ -229,6 +229,29 @@ mod tests {
         assert_eq!(symbol.width(128), None);
     }
 
+    /// The same sums for WinAnsiEncoding, calculated from the glyph widths of the
+    /// metric-compatible URW fonts. All codes from 32 on have a width.
+    #[test]
+    fn test_latin_fonts_are_complete() {
+        for (name, expected) in [
+            ("Helvetica", (120_823, 17_589_399)),
+            ("Helvetica-Bold", (125_109, 18_191_999)),
+            ("Helvetica-Oblique", (120_823, 17_589_399)),
+            ("Helvetica-BoldOblique", (125_109, 18_191_999)),
+            ("Times-Roman", (115_160, 16_604_792)),
+            ("Times-Bold", (119_951, 17_275_691)),
+            ("Times-Italic", (114_393, 16_501_424)),
+            ("Times-BoldItalic", (116_587, 16_820_302)),
+            ("Courier-Bold", (224 * 600, 19_286_400)),
+        ] {
+            let font = Standard14::from_name(name).expect("test: standard font");
+            let width = |code: u8| u32::from(font.width(code).expect("test: width"));
+            let sum = (32..=255).map(width).sum::<u32>();
+            let weighted = (32..=255).map(|code| u32::from(code) * width(code)).sum();
+            assert_eq!((sum, weighted), expected, "{name}");
+        }
+    }
+
     /// What `fop-types` has is not repeated here.
     #[test]
     fn test_there_is_one_source_for_each_width() {

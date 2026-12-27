@@ -652,7 +652,7 @@ pub fn ttf_advance_width(font_data: &[u8], glyph_id: u16, units_per_em: u16) -> 
 
 /// Get the box around all points of a TrueType glyph, control points included:
 /// left, bottom, right, top in design units. `None` if the glyph is empty,
-/// damaged or too large to be drawn.
+/// damaged or too large to be drawn, and for fonts with CFF outlines.
 pub fn ttf_glyph_bbox(font_data: &[u8], glyph_id: u16) -> Option<[f32; 4]> {
     let face = Face::parse(font_data, 0).ok()?;
     GlyphCosts::default().drawable_points(&face, glyph_id)?;
