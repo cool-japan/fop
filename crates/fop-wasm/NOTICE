@@ -1,0 +1,45 @@
+COOLJAPAN FOP
+Copyright 2024-2026 COOLJAPAN OU (Team KitaSan)
+
+This is an independent implementation of XSL-FO in Rust. It is not a product of
+The Apache Software Foundation and is not endorsed by it. "Apache", "Apache FOP"
+and the Apache feather logo are trademarks of The Apache Software Foundation.
+
+------------------------------------------------------------------------------
+Parts derived from Apache FOP
+
+Some source files are derived from, or follow, Apache FOP
+(https://xmlgraphics.apache.org/fop/), which is licensed under the Apache
+License, Version 2.0. They have been changed: rewritten in Rust and extended.
+
+  crates/fop-core/src/properties/property_id.rs
+      names and numbers of the properties, from Constants.java
+  crates/fop-core/src/properties/initial_values.rs
+      enumeration constants modelled on Constants.java; the numbers differ
+      from current versions of Apache FOP
+  crates/fop-layout/src/layout/table/column.rs
+      distribution of column widths, after AutoLayoutAlgorithm.java
+
+The NOTICE file of Apache FOP reads:
+
+  Apache FOP
+  Copyright 1999-2026 The Apache Software Foundation
+
+  This product includes software developed at
+  The Apache Software Foundation (http://www.apache.org/).
+
+------------------------------------------------------------------------------
+Font metrics
+
+The character widths of the 14 standard PDF fonts in
+crates/fop-types/src/font_metrics.rs and
+crates/fop-pdf-renderer/src/font/standard14.rs follow the Adobe Font Metrics
+files of the Core 14 fonts, Copyright (c) 1985-1997 Adobe Systems Incorporated.
+All rights reserved. The fonts themselves are not included. Helvetica and Times
+are trademarks of their owners.
+
+------------------------------------------------------------------------------
+JPEG encoder
+
+Binaries with raster output contain the crate jpeg-encoder: this software is
+based in part on the work of the Independent JPEG Group.

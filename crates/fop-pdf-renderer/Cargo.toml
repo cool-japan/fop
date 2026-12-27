@@ -2,8 +2,9 @@
 name = "fop-pdf-renderer"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 authors.workspace = true
-description = "Pure Rust PDF-to-image renderer for fop"
+description = "PDF reader and rasterizer in Rust, made to verify the output of the fop XSL-FO processor"
 documentation = "https://docs.rs/fop-pdf-renderer"
 license.workspace = true
 repository.workspace = true
