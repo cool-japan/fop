@@ -1,7 +1,6 @@
 //! Tests of what ends up in the tree: text, foreign content and encodings
 
 use super::*;
-use crate::properties::PropertyId;
 use crate::xml::ParseLimits;
 use fop_types::Color;
 
@@ -17,7 +16,7 @@ fn document_with(prolog: &str, body: &str) -> String {
     )
 }
 
-fn parse(document: &str) -> FoArena<'static> {
+fn parse(document: &str) -> FoTree {
     FoTreeBuilder::new()
         .parse(document.as_bytes())
         .expect("test: valid document")
@@ -26,13 +25,11 @@ fn parse(document: &str) -> FoArena<'static> {
 fn parse_error(document: impl AsRef<[u8]>) -> FopError {
     FoTreeBuilder::new()
         .parse(document.as_ref())
-        .err()
-        .expect("test: invalid document")
+        .expect_err("test: invalid document")
 }
 
-fn texts(arena: &FoArena<'_>) -> Vec<String> {
-    arena
-        .iter()
+fn texts(tree: &FoTree) -> Vec<String> {
+    tree.iter()
         .filter_map(|(_, node)| match &node.data {
             FoNodeData::Text(text) => Some(text.clone()),
             _ => None,
@@ -40,13 +37,12 @@ fn texts(arena: &FoArena<'_>) -> Vec<String> {
         .collect()
 }
 
-fn codes(arena: &FoArena<'_>) -> Vec<DiagnosticCode> {
-    arena.diagnostics.iter().map(|d| d.code).collect()
+fn codes(tree: &FoTree) -> Vec<DiagnosticCode> {
+    tree.diagnostics.iter().map(|d| d.code).collect()
 }
 
-fn foreign_xml(arena: &FoArena<'_>) -> String {
-    arena
-        .iter()
+fn foreign_xml(tree: &FoTree) -> String {
+    tree.iter()
         .find_map(|(_, node)| match &node.data {
             FoNodeData::InstreamForeignObject { foreign_xml, .. } => Some(foreign_xml.clone()),
             _ => None,
@@ -58,52 +54,52 @@ fn foreign_xml(arena: &FoArena<'_>) -> String {
 
 #[test]
 fn references_are_part_of_the_text() {
-    let arena = parse(&document(
+    let tree = parse(&document(
         "<fo:block>Tom &amp; Jerry &#8212; 5 &lt; 6 &gt; caf&#xE9; &quot;q&quot; &apos;a&apos;</fo:block>",
     ));
     assert_eq!(
-        texts(&arena),
+        texts(&tree),
         ["Tom & Jerry \u{2014} 5 < 6 > café \"q\" 'a'"]
     );
 }
 
 #[test]
 fn text_is_one_node_across_comments_instructions_and_cdata() {
-    let arena = parse(&document(
+    let tree = parse(&document(
         "<fo:block>foo <!-- c -->bar<?pi x?> <![CDATA[<cd> & ]]>baz</fo:block>",
     ));
-    assert_eq!(texts(&arena), ["foo bar <cd> & baz"]);
+    assert_eq!(texts(&tree), ["foo bar <cd> & baz"]);
 }
 
 #[test]
 fn white_space_around_inlines_is_kept() {
-    let arena = parse(&document(
+    let tree = parse(&document(
         "<fo:block>one <fo:inline>two</fo:inline> <fo:inline>three</fo:inline> four</fo:block>",
     ));
-    assert_eq!(texts(&arena), ["one ", "two", " ", "three", " four"]);
+    assert_eq!(texts(&tree), ["one ", "two", " ", "three", " four"]);
 }
 
 #[test]
 fn white_space_is_dropped_only_without_pcdata() {
-    let arena = parse(&document(
+    let tree = parse(&document(
         "\n <fo:table>\n <fo:table-body>\n <fo:table-row>\n <fo:table-cell>\n <fo:block> x </fo:block>\n </fo:table-cell>\n </fo:table-row>\n </fo:table-body>\n </fo:table>\n",
     ));
-    assert_eq!(texts(&arena), [" x "]);
-    assert!(arena.diagnostics.is_empty());
+    assert_eq!(texts(&tree), [" x "]);
+    assert!(tree.diagnostics.is_empty());
 }
 
 #[test]
 fn no_break_space_is_content() {
-    let arena = parse(&document("<fo:block>&#160;</fo:block>"));
-    assert_eq!(texts(&arena), ["\u{A0}"]);
+    let tree = parse(&document("<fo:block>&#160;</fo:block>"));
+    assert_eq!(texts(&tree), ["\u{A0}"]);
 }
 
 #[test]
 fn text_without_pcdata_is_reported() {
-    let arena = parse(&document("lost &#160;<fo:block>kept</fo:block>"));
-    assert_eq!(texts(&arena), ["kept"]);
-    assert_eq!(codes(&arena), [DiagnosticCode::MisplacedContent]);
-    let warning = arena.diagnostics.iter().next().expect("test: warning");
+    let tree = parse(&document("lost &#160;<fo:block>kept</fo:block>"));
+    assert_eq!(texts(&tree), ["kept"]);
+    assert_eq!(codes(&tree), [DiagnosticCode::MisplacedContent]);
+    let warning = tree.diagnostics.iter().next().expect("test: warning");
     assert!(warning.message.contains("fo:flow"), "{warning}");
     assert!(warning.message.contains("\"lost"), "{warning}");
 }
@@ -111,11 +107,11 @@ fn text_without_pcdata_is_reported() {
 #[test]
 fn wrapper_takes_text_where_its_parent_does() {
     // XSL-FO 1.1 section 6.13.3
-    let arena = parse(&document(
+    let tree = parse(&document(
         "<fo:wrapper color=\"red\"> <fo:block>a<fo:wrapper>b</fo:wrapper></fo:block> </fo:wrapper>",
     ));
-    assert_eq!(texts(&arena), ["a", "b"]);
-    assert!(arena.diagnostics.is_empty());
+    assert_eq!(texts(&tree), ["a", "b"]);
+    assert!(tree.diagnostics.is_empty());
 }
 
 #[test]
@@ -142,30 +138,30 @@ fn bookmark_titles_are_normalized() {
 
 #[test]
 fn internal_entities_are_expanded() {
-    let arena = parse(&document_with(
+    let tree = parse(&document_with(
         r#"<!DOCTYPE fo:root [<!ENTITY nbsp "&#160;"><!ENTITY co "A&#38;#38;C &x;"><!ENTITY x "X">]>"#,
         r#"<fo:block id="i-&x;">a&nbsp;b &co;</fo:block>"#,
     ));
-    assert_eq!(texts(&arena), ["a\u{A0}b A&C X"]);
-    assert!(arena.id_registry().has_id("i-X"));
+    assert_eq!(texts(&tree), ["a\u{A0}b A&C X"]);
+    assert!(tree.id_registry().has_id("i-X"));
 }
 
 #[test]
 fn entities_may_contain_elements() {
-    let arena = parse(&document_with(
+    let tree = parse(&document_with(
         r#"<!DOCTYPE fo:root [<!ENTITY note "see <fo:inline color='red'>R&#38;#38;D</fo:inline>!">]>"#,
         "<fo:block>a &note; b</fo:block>",
     ));
-    assert_eq!(texts(&arena), ["a see ", "R&D", "! b"]);
+    assert_eq!(texts(&tree), ["a see ", "R&D", "! b"]);
 }
 
 #[test]
 fn attribute_defaults_apply() {
-    let arena = parse(&document_with(
+    let tree = parse(&document_with(
         r#"<!DOCTYPE fo:root [<!ATTLIST fo:block id CDATA "from-dtd">]>"#,
         "<fo:block>x</fo:block>",
     ));
-    assert!(arena.id_registry().has_id("from-dtd"));
+    assert!(tree.id_registry().has_id("from-dtd"));
 }
 
 #[test]
@@ -182,12 +178,12 @@ fn undeclared_entities_are_located_errors() {
 
 #[test]
 fn external_entities_are_not_read() {
-    let arena = parse(&document_with(
+    let tree = parse(&document_with(
         r#"<!DOCTYPE fo:root [<!ENTITY secret SYSTEM "file:///etc/passwd">]>"#,
         "<fo:block>a&secret;b</fo:block>",
     ));
-    assert_eq!(texts(&arena), ["ab"]);
-    assert_eq!(codes(&arena), [DiagnosticCode::ExternalEntity]);
+    assert_eq!(texts(&tree), ["ab"]);
+    assert_eq!(codes(&tree), [DiagnosticCode::ExternalEntity]);
 }
 
 #[test]
@@ -214,11 +210,11 @@ fn a_long_document_may_use_entities_often() {
     };
     let dtd = r#"<!DOCTYPE fo:root [<!ENTITY nbsp "&#160;">]>"#;
     let body = "<fo:block>a&nbsp;b</fo:block>".repeat(2000);
-    let arena = FoTreeBuilder::new()
+    let tree = FoTreeBuilder::new()
         .with_limits(limits)
         .parse(document_with(dtd, &body).as_bytes())
         .expect("test: nothing multiplies");
-    assert_eq!(texts(&arena), vec!["a\u{A0}b"; 2000]);
+    assert_eq!(texts(&tree), vec!["a\u{A0}b"; 2000]);
 }
 
 #[test]
@@ -245,18 +241,12 @@ fn attribute_defaults_are_bounded() {
         max_expanded_entity_bytes: 0,
         ..ParseLimits::default()
     };
-    let arena = FoTreeBuilder::new()
+    let tree = FoTreeBuilder::new()
         .with_limits(limits)
         .parse(document_with(dtd, &"<fo:block/>".repeat(2000)).as_bytes())
         .expect("test: small defaults");
-    let is_red = |node: &FoNode<'_>| {
-        let color = node.data.properties()?.get(PropertyId::Color).ok()?;
-        (color.as_color() == Some(Color::RED)).then_some(())
-    };
-    assert_eq!(
-        arena.iter().filter_map(|(_, node)| is_red(node)).count(),
-        2000
-    );
+    let is_red = |(_, node): &(NodeId, &FoNode)| node.style.text.color == Color::RED;
+    assert_eq!(tree.iter().filter(is_red).count(), 2000);
 }
 
 #[test]
@@ -272,14 +262,14 @@ fn recursive_entities_are_errors() {
 
 #[test]
 fn foreign_objects_are_complete_xml() {
-    let arena = parse(&document(
+    let tree = parse(&document(
         r#"<fo:block><fo:instream-foreign-object><svg xmlns="http://www.w3.org/2000/svg" a="1 &lt; 2"><text>R&amp;D &#233; <![CDATA[<x>]]></text><g/></svg></fo:instream-foreign-object></fo:block>"#,
     ));
     assert_eq!(
-        foreign_xml(&arena),
+        foreign_xml(&tree),
         r#"<svg xmlns="http://www.w3.org/2000/svg" a="1 &lt; 2"><text>R&amp;D é <![CDATA[<x>]]></text><g></g></svg>"#
     );
-    assert!(texts(&arena).is_empty());
+    assert!(texts(&tree).is_empty());
 }
 
 #[test]
@@ -323,14 +313,14 @@ fn xmp_packets_keep_references_and_the_end_tag() {
 
 #[test]
 fn unknown_foreign_elements_do_not_leak_into_the_text() {
-    let arena = parse(
+    let tree = parse(
         &document("<fo:block>a<e:x>leak<fo:inline>leak</fo:inline></e:x>b<e:x/><e:y/></fo:block>")
             .replacen("<fo:root ", "<fo:root xmlns:e=\"urn:e\" ", 1),
     );
-    assert_eq!(texts(&arena), ["a", "b"]);
+    assert_eq!(texts(&tree), ["a", "b"]);
     // Once for each element name
     assert_eq!(
-        codes(&arena),
+        codes(&tree),
         [DiagnosticCode::UnsupportedExtensionElement; 2]
     );
 }
@@ -351,11 +341,11 @@ fn declared_encodings_are_decoded() {
         ("Shift_JIS", b"\x93\xFA\x96\x7B", "日本"),
         ("UTF-8", "日本".as_bytes(), "日本"),
     ] {
-        let arena = FoTreeBuilder::new()
+        let tree = FoTreeBuilder::new()
             .parse(&encoded(encoding, bytes)[..])
             .expect("test: decodes");
-        assert_eq!(texts(&arena), [text], "{encoding}");
-        assert!(arena.diagnostics.is_empty(), "{encoding}");
+        assert_eq!(texts(&tree), [text], "{encoding}");
+        assert!(tree.diagnostics.is_empty(), "{encoding}");
     }
 }
 
@@ -376,10 +366,10 @@ fn utf16_is_decoded() {
         .flat_map(u16::to_be_bytes)
         .collect();
     for bytes in [little, big] {
-        let arena = FoTreeBuilder::new()
+        let tree = FoTreeBuilder::new()
             .parse(&bytes[..])
             .expect("test: decodes");
-        assert_eq!(texts(&arena), ["日本 é"]);
+        assert_eq!(texts(&tree), ["日本 é"]);
     }
 }
 
@@ -389,10 +379,10 @@ fn strings_are_not_decoded_again() {
         "<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?>",
         "<fo:block>é</fo:block>",
     );
-    let arena = FoTreeBuilder::new()
+    let tree = FoTreeBuilder::new()
         .parse_str(&document)
         .expect("test: valid document");
-    assert_eq!(texts(&arena), ["é"]);
+    assert_eq!(texts(&tree), ["é"]);
 }
 
 #[test]

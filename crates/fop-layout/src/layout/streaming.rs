@@ -7,10 +7,10 @@ use crate::area::{Area, AreaId, AreaTree, AreaType, TraitSet};
 use crate::layout::{
     engine::has_nested_blocks, extract_break_after, extract_break_before, extract_column_count,
     extract_column_gap, extract_keep_constraint, extract_space_after, extract_space_before,
-    extract_traits, BlockLayoutContext, BreakValue, KnuthPlassBreaker, LayoutEngine,
-    MultiColumnLayout, PageBreaker, PageNumberResolver, TextAlign,
+    extract_traits, BlockLayoutContext, BreakValue, Input, KnuthPlassBreaker, LayoutEngine,
+    LayoutInput, MultiColumnLayout, PageBreaker, PageNumberResolver, TextAlign,
 };
-use fop_core::{FoArena, FoNodeData, NodeId, PropertyId};
+use fop_core::legacy::{FoArena, FoNodeData, NodeId, PropertyId};
 use fop_types::{FontRegistry, Length, Point, Rect, Result, Size};
 
 mod fragments;
@@ -73,11 +73,13 @@ impl StreamingLayoutEngine {
     /// This method returns an iterator that produces one AreaTree per page.
     /// Each AreaTree contains only the areas for that single page and can be
     /// immediately rendered and discarded to minimize memory usage.
-    pub fn layout_streaming<'a, 'b>(
+    ///
+    /// The tree is a [`FoTree`](fop_core::FoTree).
+    pub fn layout_streaming<'a, 'b, T: LayoutInput + ?Sized>(
         &'a self,
-        fo_tree: &'b FoArena<'b>,
+        fo_tree: &'b T,
     ) -> StreamingLayoutIterator<'a, 'b> {
-        StreamingLayoutIterator::new(self, fo_tree)
+        StreamingLayoutIterator::new(self, fo_tree.input())
     }
 
     /// Resolve the region-body rectangle used for the flow content.
@@ -836,7 +838,7 @@ impl Default for StreamingLayoutEngine {
 /// Iterator that yields one page at a time from an FO tree
 pub struct StreamingLayoutIterator<'a, 'b> {
     engine: &'a StreamingLayoutEngine,
-    fo_tree: &'b FoArena<'b>,
+    input: Input<'b>,
     resolver: PageNumberResolver,
     page_sequences: Vec<NodeId>,
     current_seq_index: usize,
@@ -845,7 +847,8 @@ pub struct StreamingLayoutIterator<'a, 'b> {
 }
 
 impl<'a, 'b> StreamingLayoutIterator<'a, 'b> {
-    fn new(engine: &'a StreamingLayoutEngine, fo_tree: &'b FoArena<'b>) -> Self {
+    fn new(engine: &'a StreamingLayoutEngine, input: Input<'b>) -> Self {
+        let fo_tree = input.arena();
         // Collect all page-sequence nodes
         let mut page_sequences = Vec::new();
         if let Some((root_id, _)) = fo_tree.root() {
@@ -864,7 +867,7 @@ impl<'a, 'b> StreamingLayoutIterator<'a, 'b> {
 
         Self {
             engine,
-            fo_tree,
+            input,
             resolver: PageNumberResolver::new(),
             page_sequences,
             current_seq_index: 0,
@@ -881,7 +884,7 @@ impl<'a, 'b> StreamingLayoutIterator<'a, 'b> {
         let seq_id = self.page_sequences[self.current_seq_index];
         self.current_page_buffer =
             self.engine
-                .layout_page_sequence(self.fo_tree, seq_id, &mut self.resolver)?;
+                .layout_page_sequence(self.input.arena(), seq_id, &mut self.resolver)?;
         self.current_page_index = 0;
         self.current_seq_index += 1;
 
@@ -918,7 +921,7 @@ impl<'a, 'b> Iterator for StreamingLayoutIterator<'a, 'b> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fop_core::{FoNode, FoNodeData, PropertyList};
+    use fop_core::legacy::{FoNode, FoNodeData, PropertyList};
 
     #[test]
     fn test_streaming_engine_creation() {
@@ -1082,7 +1085,7 @@ mod tests {
 #[cfg(test)]
 mod extended_tests {
     use super::*;
-    use fop_core::{FoArena, FoNode, FoNodeData, PropertyList};
+    use fop_core::legacy::{FoArena, FoNode, FoNodeData, PropertyList};
 
     // ---- Helper ----
 
@@ -1411,7 +1414,7 @@ mod extended_tests {
 mod pagination_parity_tests {
     use super::*;
     use crate::area::AreaType;
-    use fop_core::{FoArena, FoNode, FoNodeData, PropertyId, PropertyList, PropertyValue};
+    use fop_core::legacy::{FoArena, FoNode, FoNodeData, PropertyId, PropertyList, PropertyValue};
     use fop_types::Length;
 
     /// Count the `Block` areas directly under the (single) region-body of a page.

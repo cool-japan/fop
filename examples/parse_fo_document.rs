@@ -1,6 +1,6 @@
 //! Example demonstrating full FO document parsing
 
-use fop_core::{FoTreeBuilder, PropertyId};
+use fop_core::FoTreeBuilder;
 use std::io::Cursor;
 
 fn main() {
@@ -61,15 +61,9 @@ fn main() {
 
                 println!("{}{} (depth: {})", indent, element_name, depth);
 
-                // Show properties for some nodes
-                if let Some(props) = node.data.properties() {
-                    if let Ok(font_size) = props.get(PropertyId::FontSize) {
-                        println!("{}  └─ font-size: {:?}", indent, font_size);
-                    }
-                    if let Ok(color) = props.get(PropertyId::Color) {
-                        println!("{}  └─ color: {:?}", indent, color);
-                    }
-                }
+                // Show some computed values
+                println!("{}  └─ font-size: {}", indent, node.style.font.size);
+                println!("{}  └─ color: {}", indent, node.style.text.color);
             }
 
             println!();
@@ -93,8 +87,7 @@ fn main() {
 
             // Get root and its children
             if let Some((root_id, _)) = arena.root() {
-                let children = arena.children(root_id);
-                println!("  Root children: {}", children.len());
+                println!("  Root children: {}", arena.children(root_id).count());
             }
         }
         Err(e) => {

@@ -9,7 +9,7 @@ use crate::layout::{
     extract_start_indent, extract_text_indent, extract_traits, BlockLayoutContext,
     PageNumberResolver, TextAlign,
 };
-use fop_core::{FoArena, FoNodeData, NodeId, PropertyId, PropertyList, PropertyValue};
+use fop_core::legacy::{FoArena, FoNodeData, NodeId, PropertyId, PropertyList, PropertyValue};
 use fop_types::{Length, Point, Rect, Result, Size};
 
 use super::inline_layout::inline_content;
@@ -994,8 +994,8 @@ impl LayoutEngine {
 mod tests {
     use super::*;
     use crate::area::{AreaContent, AreaType};
-    use fop_core::tree::RetrievePosition;
-    use fop_core::{FoNode, FoNodeData, PropertyList};
+    use fop_core::legacy::RetrievePosition;
+    use fop_core::legacy::{FoNode, FoNodeData, PropertyList};
 
     fn make_engine() -> LayoutEngine {
         LayoutEngine::new()

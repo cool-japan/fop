@@ -1,114 +1,52 @@
-//! Example demonstrating shorthand property expansion
+//! Shows what shorthands set
 
-use fop_core::{Length, PropertyId, PropertyList, PropertyValue, ShorthandExpander};
+use fop_core::{FoNodeData, FoTreeBuilder};
 
-fn main() {
-    println!("=== Shorthand Property Expansion ===\n");
-
-    // Single value margin
-    println!("1. margin=\"10pt\" expands to:");
-    let mut props = PropertyList::new();
-    let value = PropertyValue::Length(Length::from_pt(10.0));
-    ShorthandExpander::expand(&mut props, "margin", &value).expect("bench/example: should succeed");
-
-    print_margin(&props);
-
-    // Two value margin
-    println!("\n2. margin=\"10pt 20pt\" expands to:");
-    let mut props = PropertyList::new();
-    let value = PropertyValue::List(vec![
-        PropertyValue::Length(Length::from_pt(10.0)),
-        PropertyValue::Length(Length::from_pt(20.0)),
-    ]);
-    ShorthandExpander::expand(&mut props, "margin", &value).expect("bench/example: should succeed");
-
-    print_margin(&props);
-
-    // Four value margin
-    println!("\n3. margin=\"10pt 20pt 30pt 40pt\" expands to:");
-    let mut props = PropertyList::new();
-    let value = PropertyValue::List(vec![
-        PropertyValue::Length(Length::from_pt(10.0)),
-        PropertyValue::Length(Length::from_pt(20.0)),
-        PropertyValue::Length(Length::from_pt(30.0)),
-        PropertyValue::Length(Length::from_pt(40.0)),
-    ]);
-    ShorthandExpander::expand(&mut props, "margin", &value).expect("bench/example: should succeed");
-
-    print_margin(&props);
-
-    // Padding expansion
-    println!("\n4. padding=\"5pt\" expands to:");
-    let mut props = PropertyList::new();
-    let value = PropertyValue::Length(Length::from_pt(5.0));
-    ShorthandExpander::expand(&mut props, "padding", &value)
-        .expect("bench/example: should succeed");
-
-    println!(
-        "  padding-top: {}",
-        props
-            .get(PropertyId::PaddingTop)
-            .expect("bench/example: should succeed")
-            .as_length()
-            .expect("bench/example: should succeed")
-    );
-    println!(
-        "  padding-right: {}",
-        props
-            .get(PropertyId::PaddingRight)
-            .expect("bench/example: should succeed")
-            .as_length()
-            .expect("bench/example: should succeed")
-    );
-    println!(
-        "  padding-bottom: {}",
-        props
-            .get(PropertyId::PaddingBottom)
-            .expect("bench/example: should succeed")
-            .as_length()
-            .expect("bench/example: should succeed")
-    );
-    println!(
-        "  padding-left: {}",
-        props
-            .get(PropertyId::PaddingLeft)
-            .expect("bench/example: should succeed")
-            .as_length()
-            .expect("bench/example: should succeed")
-    );
+fn main() -> fop_types::Result<()> {
+    for attributes in [
+        r#"padding="10pt""#,
+        r#"padding="10pt 20pt""#,
+        r#"padding="10pt 20pt 30pt 40pt""#,
+        // The property for one side wins over the one for all sides, wherever it
+        // stands.
+        r#"padding-left="1pt" padding="5pt""#,
+        r#"border="2pt solid red""#,
+    ] {
+        let content = format!("<fo:block {attributes}/>");
+        let tree = FoTreeBuilder::new().parse_str(&document(&content))?;
+        println!("{attributes}");
+        for (_, node) in tree.iter() {
+            if node.data != FoNodeData::Block {
+                continue;
+            }
+            let border = &node.style.border;
+            let writing_mode = node.style.language.writing_mode;
+            let sides = border.sides.physical(writing_mode);
+            let padding = border.padding.physical(writing_mode);
+            for (name, (side, padding)) in ["top", "right", "bottom", "left"]
+                .into_iter()
+                .zip(sides.into_iter().zip(padding))
+            {
+                println!(
+                    "  {name}: padding {}, border {} {:?} {}",
+                    padding.length.length, side.width.length.length, side.style, side.color
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
-fn print_margin(props: &PropertyList) {
-    println!(
-        "  margin-top: {}",
-        props
-            .get(PropertyId::MarginTop)
-            .expect("bench/example: should succeed")
-            .as_length()
-            .expect("bench/example: should succeed")
-    );
-    println!(
-        "  margin-right: {}",
-        props
-            .get(PropertyId::MarginRight)
-            .expect("bench/example: should succeed")
-            .as_length()
-            .expect("bench/example: should succeed")
-    );
-    println!(
-        "  margin-bottom: {}",
-        props
-            .get(PropertyId::MarginBottom)
-            .expect("bench/example: should succeed")
-            .as_length()
-            .expect("bench/example: should succeed")
-    );
-    println!(
-        "  margin-left: {}",
-        props
-            .get(PropertyId::MarginLeft)
-            .expect("bench/example: should succeed")
-            .as_length()
-            .expect("bench/example: should succeed")
-    );
+/// A document with this content in its flow
+fn document(content: &str) -> String {
+    format!(
+        r#"<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
+  <fo:layout-master-set>
+    <fo:simple-page-master master-name="page"><fo:region-body/></fo:simple-page-master>
+  </fo:layout-master-set>
+  <fo:page-sequence master-reference="page">
+    <fo:flow flow-name="xsl-region-body">{content}</fo:flow>
+  </fo:page-sequence>
+</fo:root>"#
+    )
 }

@@ -25,7 +25,7 @@
 use crate::area::TraitSet;
 use crate::layout::properties::measure_text_metrics;
 use crate::layout::{extract_traits, ColumnInfo, ColumnWidth, TableLayout};
-use fop_core::{FoArena, FoNodeData, NodeId, PropertyId};
+use fop_core::legacy::{FoArena, FoNodeData, NodeId, PropertyId};
 use fop_types::Length;
 
 use super::LayoutEngine;
@@ -366,7 +366,10 @@ impl LayoutEngine {
 /// otherwise the inherited (parent) value is kept.  This makes inheritance work
 /// for both real parsed trees (which also chain their property lists) and
 /// hand-built ones (which do not).
-fn resolve_text_traits(parent: &TraitSet, props: Option<&fop_core::PropertyList>) -> TraitSet {
+fn resolve_text_traits(
+    parent: &TraitSet,
+    props: Option<&fop_core::legacy::PropertyList>,
+) -> TraitSet {
     let mut traits = parent.clone();
     if let Some(props) = props {
         let own = extract_traits(props);
@@ -527,7 +530,7 @@ fn distribute_span(arr: &mut [Length], start: usize, span: usize, required: Leng
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fop_core::{FoNode, PropertyList, PropertyValue};
+    use fop_core::legacy::{FoNode, PropertyList, PropertyValue};
 
     /// Build a `block → text` cell and return its node id, appended to `parent`.
     fn add_text_cell(fo: &mut FoArena<'static>, parent: NodeId, text: &str) -> NodeId {

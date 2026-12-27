@@ -9,7 +9,7 @@ use crate::layout::{
     extract_text_indent, extract_traits, extract_widows, BlockLayoutContext, BreakValue,
     PageNumberResolver, TextAlign,
 };
-use fop_core::{FoArena, FoNodeData, NodeId};
+use fop_core::legacy::{FoArena, FoNodeData, NodeId};
 use fop_types::{Length, Rect, Result};
 
 use super::has_nested_blocks;
@@ -829,7 +829,7 @@ mod tests {
     use super::*;
     use crate::area::{Area, AreaTree, AreaType};
     use crate::layout::PageNumberResolver;
-    use fop_core::{FoArena, FoNode, FoNodeData, PropertyList, PropertyValue};
+    use fop_core::legacy::{FoArena, FoNode, FoNodeData, PropertyList, PropertyValue};
     use fop_types::{Length, Rect};
 
     fn make_engine() -> LayoutEngine {
@@ -863,11 +863,11 @@ mod tests {
         // font-size=12pt, line-height=18pt → block height must be 18pt
         let mut props = PropertyList::new();
         props.set(
-            fop_core::PropertyId::FontSize,
+            fop_core::legacy::PropertyId::FontSize,
             PropertyValue::Length(Length::from_pt(12.0)),
         );
         props.set(
-            fop_core::PropertyId::LineHeight,
+            fop_core::legacy::PropertyId::LineHeight,
             PropertyValue::Length(Length::from_pt(18.0)),
         );
 
@@ -906,7 +906,7 @@ mod tests {
         // font-size=14pt, no line-height → block height must be 14pt
         let mut props = PropertyList::new();
         props.set(
-            fop_core::PropertyId::FontSize,
+            fop_core::legacy::PropertyId::FontSize,
             PropertyValue::Length(Length::from_pt(14.0)),
         );
 
@@ -981,10 +981,13 @@ mod tests {
         // extract_line_height resolves the multiplier against font-size in the properties
         let mut props = PropertyList::new();
         props.set(
-            fop_core::PropertyId::FontSize,
+            fop_core::legacy::PropertyId::FontSize,
             PropertyValue::Length(Length::from_pt(10.0)),
         );
-        props.set(fop_core::PropertyId::LineHeight, PropertyValue::Number(1.5));
+        props.set(
+            fop_core::legacy::PropertyId::LineHeight,
+            PropertyValue::Number(1.5),
+        );
 
         let (fo_tree, node_id) = make_block_arena(props);
         let mut area_tree = AreaTree::new();
@@ -1026,11 +1029,11 @@ mod tests {
         // font-size=12pt, line-height=18pt → block height must be 18pt in multi-col path
         let mut props = PropertyList::new();
         props.set(
-            fop_core::PropertyId::FontSize,
+            fop_core::legacy::PropertyId::FontSize,
             PropertyValue::Length(Length::from_pt(12.0)),
         );
         props.set(
-            fop_core::PropertyId::LineHeight,
+            fop_core::legacy::PropertyId::LineHeight,
             PropertyValue::Length(Length::from_pt(18.0)),
         );
 
@@ -1071,7 +1074,7 @@ mod tests {
         // font-size=16pt, no line-height → block height must be 16pt in multi-col path
         let mut props = PropertyList::new();
         props.set(
-            fop_core::PropertyId::FontSize,
+            fop_core::legacy::PropertyId::FontSize,
             PropertyValue::Length(Length::from_pt(16.0)),
         );
 

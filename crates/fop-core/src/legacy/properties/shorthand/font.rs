@@ -3,7 +3,7 @@
 //! Handles the `font` shorthand which expands to font-style, font-variant,
 //! font-weight, font-size, line-height, and font-family.
 
-use crate::properties::{PropertyId, PropertyList, PropertyValue};
+use crate::legacy::{PropertyId, PropertyList, PropertyValue};
 use crate::Result;
 use fop_types::Length;
 

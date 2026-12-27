@@ -3,7 +3,7 @@
 //! Handles `border`, `border-top`, `border-right`, `border-bottom`, `border-left`,
 //! `border-width`, `border-color`, `border-style`.
 
-use crate::properties::{PropertyId, PropertyList, PropertyValue};
+use crate::legacy::{PropertyId, PropertyList, PropertyValue};
 use crate::Result;
 
 /// Expand a border shorthand property (border, border-top, etc.)

@@ -7,7 +7,6 @@ to = "TWO"
 dx = 30
 dy = 27
 derivation = "margin-left becomes start-indent (30), margin-top becomes space-before: 12 + 15."
-known_failure = ["block-05"]
 
 [[check]]
 kind = "offset"
@@ -24,4 +23,3 @@ kind = "anchor"
 word = "FOUR"
 right = 240
 derivation = "The right edge of the body is 280, less an end-indent of 40."
-known_failure = ["block-05"]

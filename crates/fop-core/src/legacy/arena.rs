@@ -3,34 +3,9 @@
 //! Uses index-based handles instead of Rc<RefCell<>> for better performance
 //! and memory efficiency.
 
-use super::id_registry::IdRegistry;
 use super::node::FoNode;
+use crate::tree::{IdRegistry, NodeId};
 use fop_types::Diagnostics;
-use std::fmt;
-
-/// Index-based handle to a node in the arena
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
-pub struct NodeId(usize);
-
-impl NodeId {
-    /// Get the raw index value
-    #[inline]
-    pub fn index(self) -> usize {
-        self.0
-    }
-
-    /// Create a NodeId from a raw index (unsafe - use with caution)
-    #[inline]
-    pub const fn from_index(index: usize) -> Self {
-        Self(index)
-    }
-}
-
-impl fmt::Display for NodeId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Node({})", self.0)
-    }
-}
 
 /// Arena allocator for FO tree nodes
 ///
@@ -84,19 +59,19 @@ impl<'a> FoArena<'a> {
 
     /// Add a node to the arena and return its ID
     pub fn add_node(&mut self, node: FoNode<'a>) -> NodeId {
-        let id = NodeId(self.nodes.len());
+        let id = NodeId::from_index(self.nodes.len());
         self.nodes.push(node);
         id
     }
 
     /// Get a reference to a node by ID
     pub fn get(&self, id: NodeId) -> Option<&FoNode<'a>> {
-        self.nodes.get(id.0)
+        self.nodes.get(id.index())
     }
 
     /// Get a mutable reference to a node by ID
     pub fn get_mut(&mut self, id: NodeId) -> Option<&mut FoNode<'a>> {
-        self.nodes.get_mut(id.0)
+        self.nodes.get_mut(id.index())
     }
 
     /// Get the number of nodes in the arena
@@ -116,7 +91,7 @@ impl<'a> FoArena<'a> {
         self.nodes
             .iter()
             .enumerate()
-            .map(|(i, node)| (NodeId(i), node))
+            .map(|(i, node)| (NodeId::from_index(i), node))
     }
 
     /// Get the root node (first node in arena)
@@ -124,46 +99,46 @@ impl<'a> FoArena<'a> {
         if self.nodes.is_empty() {
             None
         } else {
-            Some((NodeId(0), &self.nodes[0]))
+            Some((NodeId::from_index(0), &self.nodes[0]))
         }
     }
 
     /// Set parent-child relationship
     pub fn set_parent(&mut self, child: NodeId, parent: NodeId) -> Result<(), String> {
-        if child.0 >= self.nodes.len() {
-            return Err(format!("Child node {} does not exist", child.0));
+        if child.index() >= self.nodes.len() {
+            return Err(format!("Child node {} does not exist", child.index()));
         }
-        if parent.0 >= self.nodes.len() {
-            return Err(format!("Parent node {} does not exist", parent.0));
+        if parent.index() >= self.nodes.len() {
+            return Err(format!("Parent node {} does not exist", parent.index()));
         }
 
         // Set parent of child
-        self.nodes[child.0].parent = Some(parent);
+        self.nodes[child.index()].parent = Some(parent);
 
         Ok(())
     }
 
     /// Append a child to a parent node
     pub fn append_child(&mut self, parent: NodeId, child: NodeId) -> Result<(), String> {
-        if child.0 >= self.nodes.len() {
-            return Err(format!("Child node {} does not exist", child.0));
+        if child.index() >= self.nodes.len() {
+            return Err(format!("Child node {} does not exist", child.index()));
         }
-        if parent.0 >= self.nodes.len() {
-            return Err(format!("Parent node {} does not exist", parent.0));
+        if parent.index() >= self.nodes.len() {
+            return Err(format!("Parent node {} does not exist", parent.index()));
         }
 
         // Set parent of child
-        self.nodes[child.0].parent = Some(parent);
+        self.nodes[child.index()].parent = Some(parent);
 
         // Update parent's children list
-        let parent_node = &mut self.nodes[parent.0];
+        let parent_node = &mut self.nodes[parent.index()];
         if let Some(first_child) = parent_node.first_child {
             // Find last sibling and append
             let mut last_sibling = first_child;
-            while let Some(next) = self.nodes[last_sibling.0].next_sibling {
+            while let Some(next) = self.nodes[last_sibling.index()].next_sibling {
                 last_sibling = next;
             }
-            self.nodes[last_sibling.0].next_sibling = Some(child);
+            self.nodes[last_sibling.index()].next_sibling = Some(child);
         } else {
             // First child
             parent_node.first_child = Some(child);
@@ -205,7 +180,7 @@ impl<'a> Default for FoArena<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tree::node::FoNodeData;
+    use crate::legacy::FoNodeData;
 
     #[test]
     fn test_arena_creation() {
@@ -232,7 +207,7 @@ mod tests {
         // Create root and child nodes
         let root = arena.add_node(FoNode::new(FoNodeData::Root));
         let child = arena.add_node(FoNode::new(FoNodeData::Block {
-            properties: crate::properties::PropertyList::new(),
+            properties: crate::legacy::PropertyList::new(),
         }));
 
         // Set up relationship
@@ -257,13 +232,13 @@ mod tests {
 
         let root = arena.add_node(FoNode::new(FoNodeData::Root));
         let child1 = arena.add_node(FoNode::new(FoNodeData::Block {
-            properties: crate::properties::PropertyList::new(),
+            properties: crate::legacy::PropertyList::new(),
         }));
         let child2 = arena.add_node(FoNode::new(FoNodeData::Block {
-            properties: crate::properties::PropertyList::new(),
+            properties: crate::legacy::PropertyList::new(),
         }));
         let child3 = arena.add_node(FoNode::new(FoNodeData::Block {
-            properties: crate::properties::PropertyList::new(),
+            properties: crate::legacy::PropertyList::new(),
         }));
 
         arena
@@ -289,10 +264,10 @@ mod tests {
 
         let root = arena.add_node(FoNode::new(FoNodeData::Root));
         let child = arena.add_node(FoNode::new(FoNodeData::Block {
-            properties: crate::properties::PropertyList::new(),
+            properties: crate::legacy::PropertyList::new(),
         }));
         let grandchild = arena.add_node(FoNode::new(FoNodeData::Inline {
-            properties: crate::properties::PropertyList::new(),
+            properties: crate::legacy::PropertyList::new(),
         }));
 
         arena
@@ -313,10 +288,10 @@ mod tests {
 
         arena.add_node(FoNode::new(FoNodeData::Root));
         arena.add_node(FoNode::new(FoNodeData::Block {
-            properties: crate::properties::PropertyList::new(),
+            properties: crate::legacy::PropertyList::new(),
         }));
         arena.add_node(FoNode::new(FoNodeData::Inline {
-            properties: crate::properties::PropertyList::new(),
+            properties: crate::legacy::PropertyList::new(),
         }));
 
         let count = arena.iter().count();
@@ -467,10 +442,10 @@ mod tests {
         let mut arena = FoArena::new();
         let root = arena.add_node(FoNode::new(FoNodeData::Root));
         let child = arena.add_node(FoNode::new(FoNodeData::Block {
-            properties: crate::properties::PropertyList::new(),
+            properties: crate::legacy::PropertyList::new(),
         }));
         let grandchild = arena.add_node(FoNode::new(FoNodeData::Inline {
-            properties: crate::properties::PropertyList::new(),
+            properties: crate::legacy::PropertyList::new(),
         }));
         let great_grandchild = arena.add_node(FoNode::new(FoNodeData::Text("hi".to_string())));
 
@@ -498,7 +473,7 @@ mod tests {
         let mut ids = vec![];
         for _ in 0..5 {
             let child = arena.add_node(FoNode::new(FoNodeData::Block {
-                properties: crate::properties::PropertyList::new(),
+                properties: crate::legacy::PropertyList::new(),
             }));
             arena
                 .append_child(parent, child)

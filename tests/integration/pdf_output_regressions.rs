@@ -17,7 +17,7 @@ use crate::support::pipeline::{
     for_both, page_streams, painted_pages, run, standard_pdf, streaming_pdf, text_runs,
 };
 use crate::support::probe::{differences, Probe};
-use fop_core::{FoTreeBuilder, PropertyId};
+use fop_core::FoTreeBuilder;
 use fop_layout::LayoutEngine;
 use fop_render::{PsRenderer, SvgRenderer};
 use fop_types::DiagnosticCode;
@@ -35,18 +35,18 @@ fn document(flow: &str) -> String {
     document_with(flow, "")
 }
 
-fn document_with(flow: &str, flow_attrs: &str) -> String {
+fn document_with(flow: &str, region_attrs: &str) -> String {
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
   <fo:layout-master-set>
     <fo:simple-page-master master-name="A4" page-width="210mm" page-height="297mm"
         margin-top="72pt" margin-bottom="72pt" margin-left="72pt" margin-right="72pt">
-      <fo:region-body/>
+      <fo:region-body {region_attrs}/>
     </fo:simple-page-master>
   </fo:layout-master-set>
   <fo:page-sequence master-reference="A4">
-    <fo:flow flow-name="xsl-region-body" {flow_attrs}>{flow}</fo:flow>
+    <fo:flow flow-name="xsl-region-body">{flow}</fo:flow>
   </fo:page-sequence>
 </fo:root>"#
     )
@@ -241,8 +241,8 @@ fn negative_line_height_is_ignored_with_a_warning() {
         let line_height = tree
             .iter()
             .find(|(_, node)| node.data.element_name() == "block")
-            .and_then(|(_, node)| node.data.properties()?.get(PropertyId::LineHeight).ok())
-            .expect("test: line-height of the block");
+            .map(|(_, node)| node.style.text.line_height)
+            .expect("test: the block");
         let codes: Vec<_> = tree.diagnostics.iter().map(|d| d.code).collect();
         (line_height, codes)
     };
@@ -251,7 +251,7 @@ fn negative_line_height_is_ignored_with_a_warning() {
     for value in ["-1pt", "-1", "-0.5", "-10%"] {
         assert_eq!(
             block(&format!(r#"line-height="{value}""#)),
-            (initial.clone(), vec![DiagnosticCode::InvalidPropertyValue]),
+            (initial, vec![DiagnosticCode::InvalidPropertyValue]),
             "{value}"
         );
     }
@@ -673,9 +673,9 @@ fn standard_font_text_is_win_ansi_encoded() {
     for family in ["Helvetica", "Times-Roman", "Courier"] {
         let blocks: String = WIN_ANSI_SAMPLES
             .iter()
-            .map(|(text, _)| format!("<fo:block>{text}</fo:block>"))
+            .map(|(text, _)| format!(r#"<fo:block font-family="{family}">{text}</fo:block>"#))
             .collect();
-        let fo = document_with(&blocks, &format!(r#"font-family="{family}""#));
+        let fo = document(&blocks);
         for_both(&fo, |name, pdf| {
             assert!(
                 find(pdf, b"/Encoding /WinAnsiEncoding", 0).is_some(),

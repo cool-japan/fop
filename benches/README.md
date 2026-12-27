@@ -108,7 +108,7 @@ Original comprehensive benchmarks covering:
 - Parsing (small/medium/large documents, scaling)
 - Layout (blocks, inline, tables, lists, multi-page)
 - Rendering (text, styled, complete pipeline)
-- Property system (parsing, access, inheritance, length conversions)
+- Style computation (different and equal styles), length conversions
 
 ### `comparison_benchmarks.rs`
 Comparative benchmarks for different approaches and optimizations.

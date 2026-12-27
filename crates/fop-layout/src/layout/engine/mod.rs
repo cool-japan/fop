@@ -17,9 +17,9 @@ pub(super) mod types;
 use crate::area::{Area, AreaContent, AreaTree, AreaType, TraitSet};
 use crate::layout::{
     extract_clear, extract_column_count, extract_column_gap, extract_traits, BlockLayoutContext,
-    PageNumberResolver,
+    LayoutInput, PageNumberResolver,
 };
-use fop_core::{FoArena, FoNodeData, NodeId, PropertyId};
+use fop_core::legacy::{FoArena, FoNodeData, NodeId, PropertyId};
 use fop_types::{FontRegistry, Length, Point, Rect, Result, Size};
 
 use markers::DocumentMarkerState;
@@ -70,7 +70,13 @@ impl LayoutEngine {
     }
 
     /// Perform layout on an FO tree, producing an area tree
-    pub fn layout(&self, fo_tree: &FoArena) -> Result<AreaTree> {
+    ///
+    /// The tree is a [`FoTree`](fop_core::FoTree).
+    pub fn layout<T: LayoutInput + ?Sized>(&self, fo_tree: &T) -> Result<AreaTree> {
+        self.layout_arena(fo_tree.input().arena())
+    }
+
+    fn layout_arena(&self, fo_tree: &FoArena) -> Result<AreaTree> {
         let mut area_tree = AreaTree::new();
         let mut resolver = PageNumberResolver::new();
         let mut doc_markers = DocumentMarkerState::new();
@@ -473,7 +479,7 @@ impl Default for LayoutEngine {
 mod tests {
     use super::types::{FloatInfo, FloatSide};
     use super::*;
-    use fop_core::{FoNode, FoNodeData, PropertyList, PropertyValue};
+    use fop_core::legacy::{FoNode, FoNodeData, PropertyList, PropertyValue};
 
     #[test]
     fn test_engine_creation() {
@@ -1271,7 +1277,7 @@ mod tests {
 
     #[test]
     fn test_page_region_geometry_from_simple_page_master() {
-        use fop_core::PropertyValue;
+        use fop_core::legacy::PropertyValue;
         use fop_types::Length;
 
         let mut fo_tree = FoArena::new();

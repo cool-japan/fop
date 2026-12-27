@@ -3,10 +3,8 @@
 //! Provides `FopConverter` class that can be used from JavaScript to convert
 //! XSL-FO documents to PDF or SVG.
 //!
-//! Because `FoArena<'a>` has a lifetime parameter (for property inheritance),
-//! it cannot be stored directly in `#[wasm_bindgen]` structs. Instead, we
-//! parse + layout + render in a single function call, which keeps the lifetime
-//! contained within the call stack.
+//! Each call parses, lays out and renders the document; nothing is kept between
+//! calls.
 
 use crate::error::fop_error_to_js;
 use fop_core::FoTreeBuilder;

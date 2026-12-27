@@ -17,7 +17,7 @@ mod four_sides;
 #[cfg(test)]
 mod tests;
 
-use crate::properties::{PropertyId, PropertyList, PropertyValue};
+use crate::legacy::{PropertyId, PropertyList, PropertyValue};
 use crate::Result;
 
 /// Expand shorthand properties into their component properties

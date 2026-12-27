@@ -87,7 +87,6 @@ word = "Alpha"
 left = 65
 derivation = """
 body-start() is the start-indent plus provisional-distance-between-starts, 1.5em = 15pt."""
-known_failure = ["block-28", "block-04"]
 
 [[check]]
 kind = "offset"
@@ -96,7 +95,6 @@ to = "Omega"
 dx = 0
 dy = 19
 derivation = "One line and 0.5em."
-known_failure = ["block-03", "inherit-02"]
 
 [[check]]
 kind = "offset"

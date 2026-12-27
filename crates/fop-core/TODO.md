@@ -12,10 +12,11 @@
 - [x] Implement `font` shorthand (font-style, font-variant, font-weight, font-size, font-family)
 - [x] Add `background` shorthand expansion
 - [x] Implement property validation (range checks, allowed enum values)
-- [x] Add initial value defaults for all 294 properties
-- [x] Support `inherit` keyword as property value (audit 2026-06-23: verified — inheritance now covers the full ~60 XSL-FO 1.1 inheritable properties; was previously limited to 14)
+- [x] Initial values and inheritance of all 272 properties, compared with the property table of XSL-FO 1.1 by a test
+- [x] Support `inherit` keyword as property value
 - [x] Support relative property values (e.g., `font-size="larger"`)
-- [x] Support `from-parent()` / `from-nearest-specified-value()` functions (treated as `inherit`)
+- [x] Support `from-parent()` / `from-nearest-specified-value()` and the other property value functions of XSL-FO 1.1
+- [ ] Remove `legacy` when `fop-layout` reads `ComputedStyle`
 
 ## FO Tree
 - [x] Add `fo:marker` and `fo:retrieve-marker` support (audit 2026-06-23: verified — running headers/footers now resolve per page with all four `retrieve-position` values; was previously returning the same marker on every page)
@@ -35,6 +36,7 @@
 - [x] Validate required properties per element type
 - [x] Validate property value ranges
 - [x] Validate mutual exclusion constraints
+- [x] Validate content models (reported as warnings)
 - [x] Warn on unsupported but valid XSL-FO elements
 
 ## Quality

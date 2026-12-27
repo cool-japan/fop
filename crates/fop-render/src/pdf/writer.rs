@@ -62,7 +62,7 @@ impl PdfRenderer {
     pub fn render_with_fo(
         &self,
         area_tree: &AreaTree,
-        fo_tree: &fop_core::FoArena,
+        fo_tree: &fop_core::FoTree,
     ) -> Result<PdfDocument> {
         let mut doc = self.render(area_tree)?;
         // Extract bookmarks from the FO tree and add to document

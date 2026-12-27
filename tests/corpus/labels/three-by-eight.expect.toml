@@ -102,4 +102,3 @@ word = "Street01"
 font = "Helvetica"
 size = 9
 derivation = "Inherited from fo:root."
-known_failure = ["inherit-02"]

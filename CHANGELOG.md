@@ -36,7 +36,9 @@ This version reworks styling, layout and rendering, and breaks API compatibility
 ### Changed
 
 - The 14 standard PDF fonts now carry distinct bold/italic AFM metrics; previously bold/italic variants reused the regular widths (wrong text measurement).
-- Property inheritance now covers the full set of ~60 XSL-FO 1.1 inheritable properties; previously only 14 were inherited.
+- **Styles are computed while the document is read**, for all 272 properties of XSL-FO 1.1, by the property engine of `oxixml-fo`. Inheritance (also from `fo:root` and `fo:wrapper`), initial values, expressions, property value functions, shorthands, compound properties and the correspondence of absolute and relative sides follow the specification. Values that XSL-FO does not have but Apache FOP accepts (numbers without a unit, `ex`, alpha values) still work.
+- **`FoTree` replaces `FoArena`** and has no lifetime parameter. A node has a `ComputedStyle` and the line and column of its element instead of a property list. `PropertyList`, `PropertyId`, `PropertyValue`, `PropertyValidator`, `ShorthandExpander` and `NestingValidator` are no longer public.
+- Invalid values are ignored one by one, with the attribute as it is written in the warning. New warnings: a property does not apply to an object, and an object is not allowed where it is.
 - The `quick-xml` dependency is now sourced via `oxixml-quickxml-compat` (a drop-in compatibility shim over the Pure-Rust `oxixml-xml` crate); no API or behavior change.
 
 ### Security

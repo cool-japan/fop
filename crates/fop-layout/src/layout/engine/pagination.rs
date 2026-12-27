@@ -41,7 +41,7 @@ use crate::layout::{
     extract_column_gap, extract_space_after, extract_space_before, extract_traits, BreakValue,
     PageBreaker,
 };
-use fop_core::{FoArena, FoNodeData, NodeId, PropertyId};
+use fop_core::legacy::{FoArena, FoNodeData, NodeId, PropertyId};
 use fop_types::{Length, Point, Rect, Result, Size};
 
 use super::markers::{collect_sequence_markers, DocumentMarkerState, PageMarkerView};

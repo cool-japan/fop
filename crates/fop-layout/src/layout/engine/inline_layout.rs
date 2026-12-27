@@ -5,7 +5,7 @@
 
 use crate::area::{Area, AreaTree, AreaType, TraitSet};
 use crate::layout::extract_traits;
-use fop_core::{FoArena, FoNodeData, NodeId, PropertyId};
+use fop_core::legacy::{FoArena, FoNodeData, NodeId, PropertyId};
 use fop_types::{Length, Rect, Result};
 
 use super::types::parse_fo_length;
@@ -109,7 +109,7 @@ impl LayoutEngine {
         &self,
         _fo_tree: &FoArena,
         _node_id: NodeId,
-        properties: &fop_core::PropertyList,
+        properties: &fop_core::legacy::PropertyList,
         area_tree: &mut AreaTree,
         parent_area: crate::area::AreaId,
         available_width: Length,
@@ -117,7 +117,7 @@ impl LayoutEngine {
         parent_traits: &TraitSet,
         y_offset: Length,
     ) -> Result<()> {
-        use fop_core::PropertyId;
+        use fop_core::legacy::PropertyId;
 
         // Extract leader properties
         let leader_pattern = properties
@@ -217,7 +217,7 @@ impl LayoutEngine {
         content_width_attr: Option<&str>,
         content_height_attr: Option<&str>,
         scaling_attr: Option<&str>,
-        properties: &fop_core::PropertyList,
+        properties: &fop_core::legacy::PropertyList,
         area_tree: &mut AreaTree,
         parent_area: crate::area::AreaId,
     ) -> Option<crate::area::AreaId> {

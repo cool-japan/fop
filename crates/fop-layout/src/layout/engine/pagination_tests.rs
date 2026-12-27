@@ -1,6 +1,6 @@
 use super::*;
 use crate::area::AreaType;
-use fop_core::{FoNode, PropertyList, PropertyValue};
+use fop_core::legacy::{FoNode, PropertyList, PropertyValue};
 use std::borrow::Cow;
 
 /// Specification for one flow block: its (line-)height in points and an
@@ -983,7 +983,7 @@ fn test_multicolumn_forced_column_break_honoured_under_balancing() {
 // Page-accurate fo:marker / fo:retrieve-marker (running headers)
 // -----------------------------------------------------------------------
 
-use fop_core::tree::RetrievePosition;
+use fop_core::legacy::RetrievePosition;
 
 /// Build a paginated document whose region-before header retrieves the
 /// `sec` marker, and whose flow stacks one block per `block_markers` entry —
@@ -1339,7 +1339,7 @@ fn test_marker_carryover_when_page_has_no_fresh_marker() {
 // used for overflow — each page's resolved geometry is asserted via its
 // top-level `Page` area width.
 
-use fop_core::tree::{BlankOrNotBlank, OddOrEven, PagePosition};
+use fop_core::legacy::{BlankOrNotBlank, OddOrEven, PagePosition};
 
 /// One simple-page-master to register in the layout-master-set.
 struct MasterSpec {

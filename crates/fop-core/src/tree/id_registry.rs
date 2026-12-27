@@ -14,7 +14,7 @@ use std::collections::HashMap;
 /// - Validates ID uniqueness (duplicate IDs are errors)
 /// - Enables cross-reference resolution for fo:page-number-citation
 /// - Enables internal link resolution for fo:basic-link
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct IdRegistry {
     /// Maps element ID to its node location in the tree
     id_to_node: HashMap<String, NodeId>,

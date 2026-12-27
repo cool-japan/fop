@@ -1,11 +1,11 @@
 //! PDF outline (bookmarks) extraction from FO tree
 
 use super::document::{PdfOutline, PdfOutlineItem};
-use fop_core::{FoArena, FoNodeData, NodeId};
+use fop_core::{FoNodeData, FoTree, NodeId};
 use fop_types::Result;
 
 /// Extract PDF outline from FO tree
-pub fn extract_outline_from_fo_tree(fo_tree: &FoArena) -> Result<Option<PdfOutline>> {
+pub fn extract_outline_from_fo_tree(fo_tree: &FoTree) -> Result<Option<PdfOutline>> {
     // Find the bookmark-tree element
     if let Some((root_id, _)) = fo_tree.root() {
         if let Some(bookmark_tree_id) = find_bookmark_tree(fo_tree, root_id) {
@@ -20,11 +20,11 @@ pub fn extract_outline_from_fo_tree(fo_tree: &FoArena) -> Result<Option<PdfOutli
 }
 
 /// Find the bookmark-tree node in the FO tree
-fn find_bookmark_tree(fo_tree: &FoArena, node_id: NodeId) -> Option<NodeId> {
+fn find_bookmark_tree(fo_tree: &FoTree, node_id: NodeId) -> Option<NodeId> {
     let node = fo_tree.get(node_id)?;
 
     // Check if this is a bookmark-tree
-    if matches!(node.data, FoNodeData::BookmarkTree { .. }) {
+    if matches!(node.data, FoNodeData::BookmarkTree) {
         return Some(node_id);
     }
 
@@ -39,7 +39,7 @@ fn find_bookmark_tree(fo_tree: &FoArena, node_id: NodeId) -> Option<NodeId> {
 }
 
 /// Extract outline items from bookmark-tree children
-fn extract_outline_items(fo_tree: &FoArena, parent_id: NodeId) -> Result<Vec<PdfOutlineItem>> {
+fn extract_outline_items(fo_tree: &FoTree, parent_id: NodeId) -> Result<Vec<PdfOutlineItem>> {
     let mut items = Vec::new();
 
     for child_id in fo_tree.children(parent_id) {
@@ -78,7 +78,7 @@ fn extract_outline_items(fo_tree: &FoArena, parent_id: NodeId) -> Result<Vec<Pdf
 }
 
 /// Extract nested bookmarks (child fo:bookmark elements)
-fn extract_nested_bookmarks(fo_tree: &FoArena, bookmark_id: NodeId) -> Result<Vec<PdfOutlineItem>> {
+fn extract_nested_bookmarks(fo_tree: &FoTree, bookmark_id: NodeId) -> Result<Vec<PdfOutlineItem>> {
     let mut items = Vec::new();
 
     for child_id in fo_tree.children(bookmark_id) {
@@ -114,12 +114,12 @@ fn extract_nested_bookmarks(fo_tree: &FoArena, bookmark_id: NodeId) -> Result<Ve
 }
 
 /// Extract the title text from a bookmark's bookmark-title child
-fn extract_bookmark_title(fo_tree: &FoArena, bookmark_id: NodeId) -> Result<String> {
+fn extract_bookmark_title(fo_tree: &FoTree, bookmark_id: NodeId) -> Result<String> {
     let mut title = String::new();
 
     for child_id in fo_tree.children(bookmark_id) {
         if let Some(node) = fo_tree.get(child_id) {
-            if matches!(node.data, FoNodeData::BookmarkTitle { .. }) {
+            if matches!(node.data, FoNodeData::BookmarkTitle) {
                 // Extract text from bookmark-title children
                 title = extract_text_content(fo_tree, child_id);
                 break;
@@ -135,7 +135,7 @@ fn extract_bookmark_title(fo_tree: &FoArena, bookmark_id: NodeId) -> Result<Stri
 }
 
 /// Extract text content from a node and its children
-fn extract_text_content(fo_tree: &FoArena, node_id: NodeId) -> String {
+fn extract_text_content(fo_tree: &FoTree, node_id: NodeId) -> String {
     let mut text = String::new();
 
     for child_id in fo_tree.children(node_id) {
@@ -252,7 +252,7 @@ mod tests_outline_comprehensive {
     use fop_types::Length;
     use std::io::Cursor;
 
-    fn parse_fo(xml: &'static str) -> fop_core::FoArena<'static> {
+    fn parse_fo(xml: &'static str) -> fop_core::FoTree {
         let cursor = Cursor::new(xml);
         let builder = FoTreeBuilder::new();
         builder.parse(cursor).expect("test: should succeed")

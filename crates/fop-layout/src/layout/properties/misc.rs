@@ -1,6 +1,6 @@
 //! Miscellaneous property extraction: overflow, border-radius, column layout, opacity, clear
 
-use fop_core::{PropertyId, PropertyList};
+use fop_core::legacy::{PropertyId, PropertyList};
 use fop_types::Length;
 
 pub use super::types::OverflowBehavior;
@@ -13,7 +13,7 @@ pub use super::types::OverflowBehavior;
 /// # Examples
 ///
 /// ```
-/// use fop_core::{PropertyList, PropertyId, PropertyValue};
+/// use fop_core::legacy::{PropertyList, PropertyId, PropertyValue};
 /// use fop_layout::layout::extract_overflow;
 /// use std::borrow::Cow;
 ///
@@ -91,7 +91,7 @@ pub fn extract_border_radius(properties: &PropertyList) -> Option<[Length; 4]> {
 /// # Examples
 ///
 /// ```
-/// use fop_core::{PropertyList, PropertyId, PropertyValue};
+/// use fop_core::legacy::{PropertyList, PropertyId, PropertyValue};
 /// use fop_layout::layout::extract_column_count;
 ///
 /// let mut props = PropertyList::new();
@@ -117,7 +117,7 @@ pub fn extract_column_count(properties: &PropertyList) -> i32 {
 /// # Examples
 ///
 /// ```
-/// use fop_core::{PropertyList, PropertyId, PropertyValue};
+/// use fop_core::legacy::{PropertyList, PropertyId, PropertyValue};
 /// use fop_layout::layout::extract_column_gap;
 /// use fop_types::Length;
 ///
@@ -144,7 +144,7 @@ pub fn extract_column_gap(properties: &PropertyList) -> Length {
 /// # Examples
 ///
 /// ```
-/// use fop_core::{PropertyList, PropertyId, PropertyValue};
+/// use fop_core::legacy::{PropertyList, PropertyId, PropertyValue};
 /// use fop_layout::layout::extract_opacity;
 ///
 /// let props = PropertyList::new();

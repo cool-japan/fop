@@ -1,11 +1,11 @@
 //! Tests of elements and property values: legal ones are kept, others reported
 
 use super::*;
-use crate::properties::{PropertyId, PropertyValue};
+use crate::style::{BorderStyle, ComputedStyle, FontFamily, LengthPercent, Overflow, TextAlign};
 use crate::tree::PagePosition;
-use fop_types::{Color, Length};
+use fop_types::{Color, Diagnostic, Length};
 
-fn parse(content: &str) -> FoArena<'static> {
+fn parse(content: &str) -> FoTree {
     let document = format!(
         r#"<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format" xmlns:fox="http://xmlgraphics.apache.org/fop/extensions">{content}</fo:root>"#
     );
@@ -14,179 +14,158 @@ fn parse(content: &str) -> FoArena<'static> {
         .expect("test: document is not aborted")
 }
 
-/// Parse a block with these attributes; return its explicit properties by name
-/// and the warnings.
-fn block(attributes: &str) -> (FoArena<'static>, Vec<(DiagnosticCode, String)>) {
-    let arena = parse(&format!("<fo:block {attributes}/>"));
-    let warnings = arena
-        .diagnostics
+/// The warnings about anything but the place of an object, since the documents
+/// here are fragments
+fn warnings(tree: &FoTree) -> Vec<(DiagnosticCode, String)> {
+    tree.diagnostics
         .iter()
+        .filter(|d| d.code != DiagnosticCode::InvalidNesting)
         .map(|d| (d.code, d.message.clone()))
-        .collect();
-    (arena, warnings)
+        .collect()
 }
 
-fn explicit(arena: &FoArena<'_>, property: PropertyId) -> Option<PropertyValue> {
-    let (_, node) = arena
-        .iter()
-        .find(|(_, node)| matches!(node.data, FoNodeData::Block { .. }))
-        .expect("test: block");
-    let properties = node.data.properties().expect("test: properties");
-    properties
-        .is_explicit(property)
-        .then(|| properties.get(property).expect("test: value"))
+fn codes(tree: &FoTree) -> Vec<DiagnosticCode> {
+    warnings(tree).into_iter().map(|(code, _)| code).collect()
 }
 
-/// The value of a property of a block that must not cause a warning.
-fn accepted(attributes: &str, property: PropertyId) -> Option<PropertyValue> {
-    let (arena, warnings) = block(attributes);
+/// The style of an element with these attributes, and the warnings about it
+fn element(name: &str, attributes: &str) -> (Arc<ComputedStyle>, Vec<(DiagnosticCode, String)>) {
+    let tree = parse(&format!("<fo:{name} {attributes}/>"));
+    let (_, node) = tree.iter().next_back().expect("test: an element");
+    (Arc::clone(&node.style), warnings(&tree))
+}
+
+/// The style of a block with attributes that must not cause a warning
+fn accepted(attributes: &str) -> Arc<ComputedStyle> {
+    let (style, warnings) = element("block", attributes);
     assert!(warnings.is_empty(), "{attributes}: {warnings:?}");
-    explicit(&arena, property)
+    style
 }
 
-/// Check that an attribute is reported and leaves the property unset.
-fn rejected(attributes: &str, property: PropertyId, code: DiagnosticCode) {
-    let (arena, warnings) = block(attributes);
-    assert_eq!(explicit(&arena, property), None, "{attributes}");
+/// Check that an attribute of an element is reported once and has no effect.
+fn rejected_on(name: &str, attributes: &str, code: DiagnosticCode) -> String {
+    let (style, warnings) = element(name, attributes);
+    assert_eq!(style, element(name, "").0, "{attributes}");
     assert_eq!(warnings.len(), 1, "{attributes}: {warnings:?}");
     assert_eq!(warnings[0].0, code, "{attributes}: {warnings:?}");
+    warnings[0].1.clone()
 }
 
-fn pt(points: f64) -> Option<PropertyValue> {
-    Some(PropertyValue::Length(Length::from_pt(points)))
+fn rejected(attributes: &str) -> String {
+    rejected_on("block", attributes, DiagnosticCode::InvalidPropertyValue)
 }
 
-fn color(red: u8, green: u8, blue: u8) -> Option<PropertyValue> {
-    Some(PropertyValue::Color(Color::rgb(red, green, blue)))
+fn pt(points: f64) -> LengthPercent {
+    LengthPercent::fixed(Length::from_pt(points))
 }
-
-fn string(text: &'static str) -> Option<PropertyValue> {
-    Some(PropertyValue::String(text.into()))
-}
-
-const INVALID: DiagnosticCode = DiagnosticCode::InvalidPropertyValue;
-const UNSUPPORTED: DiagnosticCode = DiagnosticCode::UnsupportedPropertyValue;
 
 #[test]
 fn colors() {
     for (value, expected) in [
-        ("#ccc", color(204, 204, 204)),
-        ("green", color(0, 128, 0)),
-        ("darkred", color(139, 0, 0)),
-        ("rgb(1, 2, 3)", color(1, 2, 3)),
-        ("rgb(100%, 0%, 0%)", color(255, 0, 0)),
+        ("#ccc", Color::rgb(204, 204, 204)),
+        ("green", Color::rgb(0, 128, 0)),
+        ("darkred", Color::rgb(139, 0, 0)),
+        ("rgb(1, 2, 3)", Color::rgb(1, 2, 3)),
+        ("rgb(100%, 0%, 0%)", Color::RED),
+        ("cmyk(0, 1, 1, 0)", Color::RED),
+        ("rgb-icc(1, 2, 3, #CMYK, 1, 1, 1, 0)", Color::rgb(1, 2, 3)),
     ] {
-        let attributes = format!("color='{value}'");
-        assert_eq!(
-            accepted(&attributes, PropertyId::Color),
-            expected,
-            "{value}"
-        );
+        let style = accepted(&format!("color='{value}'"));
+        assert_eq!(style.text.color, expected, "{value}");
     }
     for value in ["bogus", "#日本", "#é12345", "rgb(1,2)", "12pt", ""] {
-        rejected(&format!("color='{value}'"), PropertyId::Color, INVALID);
+        rejected(&format!("color='{value}'"));
     }
-}
-
-#[test]
-fn color_names_are_words_elsewhere() {
-    assert_eq!(
-        accepted("font-family='red'", PropertyId::FontFamily),
-        string("red")
+    let message = rejected("color='bogus'");
+    assert!(
+        message.ends_with("invalid value \"bogus\" for color: not a color"),
+        "{message}"
     );
 }
 
 #[test]
+fn color_names_are_words_elsewhere() {
+    let family = &accepted("font-family='red'").font.family;
+    assert_eq!(**family, [FontFamily::Name("red".into())]);
+}
+
+#[test]
 fn border_shorthands() {
-    for (value, width, style, expected) in [
-        (
-            "0.5pt solid #ccc",
-            pt(0.5),
-            string("solid"),
-            color(204, 204, 204),
-        ),
+    let gray = Color::rgb(204, 204, 204);
+    for (value, width, style, color) in [
+        ("0.5pt solid #ccc", 0.5, BorderStyle::Solid, gray),
         (
             "lightgray 1pt solid",
-            pt(1.0),
-            string("solid"),
-            color(211, 211, 211),
+            1.0,
+            BorderStyle::Solid,
+            Color::rgb(211, 211, 211),
         ),
         (
             "thick dashed rgb(1, 2, 3)",
-            pt(2.0),
-            string("dashed"),
-            color(1, 2, 3),
+            2.0,
+            BorderStyle::Dashed,
+            Color::rgb(1, 2, 3),
         ),
-        ("0 solid black", pt(0.0), string("solid"), color(0, 0, 0)),
-        ("0", pt(0.0), None, None),
-        ("1pt hidden", pt(1.0), string("hidden"), None),
-        ("1pt none red", pt(1.0), string("none"), color(255, 0, 0)),
+        ("0 solid black", 0.0, BorderStyle::Solid, Color::BLACK),
+        ("0", 0.0, BorderStyle::None, Color::BLACK),
+        // XSL-FO 1.1 section 7.8.9: the width is zero without a visible style.
+        ("1pt hidden", 0.0, BorderStyle::Hidden, Color::BLACK),
+        ("1pt none red", 0.0, BorderStyle::None, Color::BLACK),
     ] {
         for shorthand in ["border", "border-left"] {
-            let attributes = format!("{shorthand}='{value}'");
-            let (arena, warnings) = block(&attributes);
-            assert!(warnings.is_empty(), "{attributes}: {warnings:?}");
-            assert_eq!(
-                explicit(&arena, PropertyId::BorderLeftWidth),
-                width,
-                "{value}"
-            );
-            assert_eq!(
-                explicit(&arena, PropertyId::BorderLeftStyle),
-                style,
-                "{value}"
-            );
-            assert_eq!(
-                explicit(&arena, PropertyId::BorderLeftColor),
-                expected,
-                "{value}"
-            );
+            let side = accepted(&format!("{shorthand}='{value}'"))
+                .border
+                .sides
+                .start;
+            assert_eq!(side.width.length, pt(width), "{value}");
+            assert_eq!(side.style, style, "{value}");
+            assert_eq!(side.color, color, "{value}");
         }
     }
     for value in ["1pt solid bogus", "1pt 2pt solid", "-1pt solid", ""] {
-        let attributes = format!("border='{value}'");
-        rejected(&attributes, PropertyId::BorderTopWidth, INVALID);
+        rejected(&format!("border='{value}'"));
     }
 }
 
 #[test]
 fn four_sided_shorthands() {
-    let (arena, warnings) = block("border-color='#abc rgb(0, 128, 0)' margin='0 1pc'");
-    assert!(warnings.is_empty(), "{warnings:?}");
-    for (property, expected) in [
-        (PropertyId::BorderTopColor, color(0xAA, 0xBB, 0xCC)),
-        (PropertyId::BorderLeftColor, color(0, 128, 0)),
-        (PropertyId::MarginBottom, pt(0.0)),
-        (PropertyId::MarginRight, pt(12.0)),
-    ] {
-        assert_eq!(explicit(&arena, property), expected, "{property:?}");
-    }
-    rejected(
-        "margin='1pt 2pt 3pt 4pt 5pt'",
-        PropertyId::MarginTop,
-        INVALID,
+    let style = accepted(
+        "border-style='solid' border-color='#abc rgb(0, 128, 0)' margin='0 1pc' padding='1pt 2pt 3pt'",
     );
-    rejected("padding='1pt -2pt'", PropertyId::PaddingTop, INVALID);
+    let sides = style.border.sides;
+    assert_eq!(sides.before.color, Color::rgb(0xAA, 0xBB, 0xCC));
+    assert_eq!(sides.start.color, Color::rgb(0, 128, 0));
+    assert_eq!(style.border.padding.after.length, pt(3.0));
+    assert_eq!(style.border.padding.end.length, pt(2.0));
+    assert_eq!(style.margin.space_after.optimum, pt(0.0));
+    // The margin, the border and the padding
+    assert_eq!(style.stacking.end_indent, pt(15.0));
+    rejected("margin='1pt 2pt 3pt 4pt 5pt'");
+    rejected("padding='1pt -2pt'");
     // The message names the attribute that was written.
-    let (_, warnings) = block("border-style='solid wavy'");
+    let message = rejected("border-style='solid wavy'");
     assert!(
-        warnings[0].1.contains("\"solid wavy\" for border-style"),
-        "{warnings:?}"
+        message.contains("\"solid wavy\" for border-style"),
+        "{message}"
     );
 }
 
 #[test]
 fn lengths() {
-    use PropertyId::MarginLeft;
+    // XSL-FO 1.1 section 5.9 defines the expressions.
     for (value, expected) in [
-        ("0", pt(0.0)),
-        ("1pc", pt(12.0)),
-        ("-1in", pt(-72.0)),
-        (" 2.54cm ", pt(72.0)),
-        ("auto", Some(PropertyValue::Auto)),
+        ("0", 0.0),
+        ("1pc", 12.0),
+        ("-1in", -72.0),
+        (" 2.54cm ", 72.0),
+        ("auto", 0.0),
+        ("10pt + 4pt", 14.0),
+        ("10pt+4pt", 14.0),
+        ("max(1pt, 2pt) * 3", 6.0),
+        ("from-parent(margin-right)", 0.0),
     ] {
-        let attributes = format!("margin-left='{value}'");
-        assert_eq!(accepted(&attributes, MarginLeft), expected, "{value}");
+        let style = accepted(&format!("margin-left='{value}'"));
+        assert_eq!(style.stacking.start_indent, pt(expected), "{value}");
     }
     for value in [
         "abc",
@@ -196,133 +175,182 @@ fn lengths() {
         "NaN",
         "inf",
         "99999999999in",
+        "10pt +",
+        "1pt * 1pt",
     ] {
-        rejected(&format!("margin-left='{value}'"), MarginLeft, INVALID);
-    }
-    for value in [
-        "10pt + 4pt",
-        "10pt+4pt",
-        "from-parent(margin-right)",
-        "max(1pt, 2pt)",
-    ] {
-        rejected(&format!("margin-left='{value}'"), MarginLeft, UNSUPPORTED);
+        rejected(&format!("margin-left='{value}'"));
     }
     // A number without a unit is an error in XSL-FO, but Apache FOP reads pixels.
-    let (arena, warnings) = block("margin-left='8'");
-    assert_eq!(explicit(&arena, MarginLeft), pt(6.0));
+    let (style, warnings) = element("block", "margin-left='8'");
+    assert_eq!(style.stacking.start_indent, pt(6.0));
     assert_eq!(warnings.len(), 1);
     // That goes for shorthands, too.
     for attributes in ["margin='0 8'", "border-left='8 solid'"] {
-        let (_, warnings) = block(attributes);
+        let (_, warnings) = element("block", attributes);
         assert_eq!(warnings.len(), 1, "{attributes}: {warnings:?}");
         assert!(warnings[0].1.contains("read as 8px"), "{warnings:?}");
     }
     // A rejected value is not read as anything.
-    rejected("padding-left='-5'", PropertyId::PaddingLeft, INVALID);
+    rejected("padding-left='-5'");
 }
 
 #[test]
 fn legal_keywords_do_not_abort() {
-    for value in ["inside", "outside", "start", "end", "justify"] {
-        let attributes = format!("text-align='{value}'");
-        assert_eq!(accepted(&attributes, PropertyId::TextAlign), string(value));
+    for (value, expected) in [
+        ("inside", TextAlign::Inside),
+        ("outside", TextAlign::Outside),
+        ("start", TextAlign::Start),
+        ("end", TextAlign::End),
+        ("justify", TextAlign::Justify),
+        ("left", TextAlign::Start),
+        ("right", TextAlign::End),
+    ] {
+        let style = accepted(&format!("text-align='{value}'"));
+        assert_eq!(style.text.align, expected);
     }
-    for value in ["error-if-overflow", "repeat"] {
-        let attributes = format!("overflow='{value}'");
-        assert_eq!(accepted(&attributes, PropertyId::Overflow), string(value));
+    for (value, expected) in [
+        ("error-if-overflow", Overflow::ErrorIfOverflow),
+        ("repeat", Overflow::Repeat),
+    ] {
+        let (style, warnings) = element("block-container", &format!("overflow='{value}'"));
+        assert_eq!(style.dimensions.overflow, expected);
+        assert!(warnings.is_empty(), "{warnings:?}");
     }
-    assert_eq!(accepted("font-size='0pt'", PropertyId::FontSize), pt(0.0));
-    assert_eq!(
-        accepted("line-height='1pc'", PropertyId::LineHeight),
-        pt(12.0)
-    );
-    assert_eq!(
-        accepted("font-size='from-parent(font-size)'", PropertyId::FontSize),
-        accepted("font-size='inherit'", PropertyId::FontSize)
-    );
+    assert_eq!(accepted("font-size='0pt'").font.size, Length::ZERO);
 }
 
 #[test]
 fn counts_are_rounded_to_positive_integers() {
-    let integer = |n| Some(PropertyValue::Integer(n));
     // XSL-FO 1.1 section 7.27.2
-    for (value, expected) in [("3", 3), ("2.4", 2), ("0", 1), ("-3", 1)] {
-        let attributes = format!("column-count='{value}'");
-        assert_eq!(
-            accepted(&attributes, PropertyId::ColumnCount),
-            integer(expected),
-            "{value}"
-        );
+    for (value, expected) in [("3", 3), ("2.4", 2), ("0", 1), ("-3", 1), ("1 + 1", 2)] {
+        let (style, warnings) = element("region-body", &format!("column-count='{value}'"));
+        assert_eq!(style.page.column_count, expected, "{value}");
+        assert!(warnings.is_empty(), "{warnings:?}");
     }
     // Falling back to the initial value, 2, would be the opposite of the request.
-    assert_eq!(accepted("orphans='0'", PropertyId::Orphans), integer(1));
-    assert_eq!(accepted("widows='0'", PropertyId::Widows), integer(1));
+    assert_eq!(accepted("orphans='0'").stacking.orphans, 1);
+    assert_eq!(accepted("widows='0'").stacking.widows, 1);
 }
 
 #[test]
-fn functions_that_need_the_expression_language_are_reported() {
-    rejected(
-        "text-align='from-table-column()'",
-        PropertyId::TextAlign,
-        UNSUPPORTED,
-    );
-    rejected(
-        "line-height='100%+4pt'",
-        PropertyId::LineHeight,
-        UNSUPPORTED,
-    );
+fn system_colors_are_not_supported() {
+    let code = DiagnosticCode::UnsupportedPropertyValue;
+    rejected_on("block", "color='system-color(menu)'", code);
 }
 
 #[test]
 fn invalid_values_fall_back_to_the_initial_value() {
-    for (attributes, property) in [
-        ("line-height='-1pt'", PropertyId::LineHeight),
-        ("orphans='-1'", PropertyId::Orphans),
-        ("break-before='always'", PropertyId::BreakBefore),
-        ("text-align='middle'", PropertyId::TextAlign),
-        ("font-size='-3pt'", PropertyId::FontSize),
-        (
-            "number-columns-spanned='1e30'",
-            PropertyId::NumberColumnsSpanned,
-        ),
+    for attributes in [
+        "line-height='-1pt'",
+        "line-height='-1'",
+        "orphans='-1'",
+        "break-before='always'",
+        "text-align='middle'",
+        "font-size='-3pt'",
+        "font-size='1pt - 4pt'",
+        "font-weight='5000'",
+        "border=' '",
+        "background-image='linear-gradient(red)x'",
+        "opacity='much'",
+        "x-border-radius='-1pt'",
     ] {
-        rejected(attributes, property, INVALID);
+        rejected(attributes);
     }
+    let code = DiagnosticCode::InvalidPropertyValue;
+    rejected_on("table-cell", "number-columns-spanned='1e30'", code);
+    rejected_on("table-cell", "number-columns-spanned='10001'", code);
+}
+
+#[test]
+fn a_table_grid_has_a_limited_size() {
+    let cell = "<fo:table-cell number-columns-spanned='10000'/>".repeat(1000);
+    let content =
+        format!("<fo:table-row><fo:table-cell column-number='2147483647'/>{cell}</fo:table-row>");
+    let tree = parse(&content);
+    assert_eq!(codes(&tree), [DiagnosticCode::InvalidPropertyValue]);
+    let columns: Vec<u32> = tree
+        .iter()
+        .filter(|(_, node)| node.data == FoNodeData::TableCell)
+        .map(|(_, node)| node.style.table.column_number)
+        .collect();
+    assert_eq!(columns[..3], [1, 2, 10_000]);
+    assert_eq!(columns.last(), Some(&10_000));
+}
+
+#[test]
+fn invalid_values_fall_back_to_the_inherited_value() {
+    let tree = parse("<fo:block font-size='20pt'><fo:block font-size='huge'/></fo:block>");
+    let (_, inner) = tree.iter().next_back().expect("test: a block");
+    assert_eq!(inner.style.font.size, Length::from_pt(20.0));
+    assert_eq!(codes(&tree), [DiagnosticCode::InvalidPropertyValue]);
+}
+
+#[test]
+fn one_invalid_value_does_not_affect_the_others() {
+    let (style, warnings) = element(
+        "block",
+        "border='nonsense' border-left='1pt solid red' padding='1pt - 2pt' color='#12' margin-left='2pt'",
+    );
+    assert_eq!(warnings.len(), 3, "{warnings:?}");
+    assert_eq!(style.border.sides.start.color, Color::RED);
+    assert_eq!(style.border.sides.end.style, BorderStyle::None);
+    assert_eq!(style.border.padding.start.length, pt(0.0));
+    assert_eq!(style.stacking.start_indent, pt(3.0));
+}
+
+#[test]
+fn every_occurrence_of_an_invalid_value_is_reported() {
+    let tree = parse(&"<fo:block color='bogus'/>\n".repeat(3));
+    let lines: Vec<usize> = tree
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == DiagnosticCode::InvalidPropertyValue)
+        .map(|d| d.location.line)
+        .collect();
+    assert_eq!(lines, [1, 2, 3]);
 }
 
 #[test]
 fn deeply_nested_calc_is_rejected() {
     let value = format!("calc({}1pt{})", "(".repeat(20_000), ")".repeat(20_000));
-    rejected(&format!("width='{value}'"), PropertyId::Width, INVALID);
-    // Parentheses and spaces do not split a legal one.
-    let width = accepted("width='calc(100% - 20pt)'", PropertyId::Width);
-    assert!(
-        matches!(width, Some(PropertyValue::Expression(_))),
-        "{width:?}"
-    );
+    let code = DiagnosticCode::InvalidPropertyValue;
+    rejected_on("block-container", &format!("width='{value}'"), code);
+}
+
+#[test]
+fn properties_that_do_not_apply_are_reported_once() {
+    let tree = parse("<fo:block column-count='2'/><fo:block column-count='2'/>");
+    assert_eq!(codes(&tree), [DiagnosticCode::InapplicableProperty]);
+    // An inherited property can be written anywhere (XSL-FO 1.1 section 6.3).
+    let tree = parse("<fo:table-row text-indent='2pt'/><fo:block text-decoration='underline'/>");
+    assert_eq!(codes(&tree), []);
 }
 
 #[test]
 fn unknown_attributes_are_reported_once() {
-    let arena = parse(
+    let tree = parse(
         "<fo:block fnot-size='1pt' fox:alt-text='x' space-before.optimum='1pt' xml:space='default'/>
          <fo:block fnot-size='1pt' fox:alt-text='x' space-before.optimum='1pt'/>",
     );
-    let codes: Vec<_> = arena.diagnostics.iter().map(|d| d.code).collect();
+    // XSL-FO 1.1 section 5.11: space-before.optimum is a property.
     assert_eq!(
-        codes,
+        codes(&tree),
         [
             DiagnosticCode::UnknownProperty,
             DiagnosticCode::UnsupportedExtensionAttribute,
-            DiagnosticCode::UnsupportedPropertyValue,
         ]
     );
 }
 
 #[test]
 fn warnings_have_a_location() {
-    let arena = parse("\n  <fo:block color='bogus'/>");
-    let warning = arena.diagnostics.iter().next().expect("test: warning");
+    let tree = parse("\n  <fo:block color='bogus'/>");
+    let is_value = |d: &&Diagnostic| d.code == DiagnosticCode::InvalidPropertyValue;
+    let warning = tree
+        .diagnostics
+        .iter()
+        .find(is_value)
+        .expect("test: warning");
     assert_eq!((warning.location.line, warning.location.column), (2, 3));
     assert!(warning.message.contains("fo:block"), "{warning}");
     assert!(warning.message.contains("\"bogus\" for color"), "{warning}");
@@ -330,17 +358,16 @@ fn warnings_have_a_location() {
 
 #[test]
 fn ids() {
-    let arena = parse("<fo:block id=''/><fo:block id=''/><fo:block id=' a '/><fo:inline id='a'/>");
-    assert!(!arena.id_registry().has_id(""));
-    let ids: Vec<_> = arena.iter().filter_map(|(_, n)| n.id.clone()).collect();
+    let tree = parse("<fo:block id=''/><fo:block id=''/><fo:block id=' a '/><fo:inline id='a'/>");
+    assert!(!tree.id_registry().has_id(""));
+    let ids: Vec<_> = tree.iter().filter_map(|(_, n)| n.id.clone()).collect();
     assert_eq!(ids, ["a"]);
-    let codes: Vec<_> = arena.diagnostics.iter().map(|d| d.code).collect();
-    assert_eq!(codes, [DiagnosticCode::DuplicateId]);
+    assert_eq!(codes(&tree), [DiagnosticCode::DuplicateId]);
 }
 
 #[test]
 fn page_master_references() {
-    let arena = parse(
+    let tree = parse(
         r#"<fo:layout-master-set><fo:page-sequence-master master-name="m">
              <fo:single-page-master-reference master-reference="a"/>
              <fo:repeatable-page-master-reference master-reference="b" maximum-repeats="2"/>
@@ -352,7 +379,7 @@ fn page_master_references() {
            </fo:page-sequence-master></fo:layout-master-set>"#,
     );
     let mut references = Vec::new();
-    for (_, node) in arena.iter() {
+    for (_, node) in tree.iter() {
         match &node.data {
             FoNodeData::SinglePageMasterReference { master_reference } => {
                 references.push((master_reference.as_str(), Some(1)));
@@ -372,7 +399,7 @@ fn page_master_references() {
         references,
         [("a", Some(1)), ("b", Some(2)), ("c", None), ("d", Some(0))]
     );
-    assert!(arena.diagnostics.is_empty());
+    assert_eq!(codes(&tree), []);
 }
 
 #[test]
@@ -400,10 +427,10 @@ fn every_formatting_object_is_kept() {
         ("index-page-citation-list-separator", ""),
         ("index-page-citation-range-separator", ""),
     ] {
-        let arena = parse(&format!("<fo:{name} {attributes}><fo:block/></fo:{name}>"));
-        let names: Vec<_> = arena.iter().map(|(_, n)| n.data.element_name()).collect();
+        let tree = parse(&format!("<fo:{name} {attributes}><fo:block/></fo:{name}>"));
+        let names: Vec<_> = tree.iter().map(|(_, n)| n.data.element_name()).collect();
         assert_eq!(names, ["root", name, "block"]);
-        let codes: Vec<_> = arena.diagnostics.iter().map(|d| d.code).collect();
+        let codes = codes(&tree);
         if name == "page-sequence-wrapper" {
             assert!(codes.is_empty());
         } else {
@@ -414,9 +441,96 @@ fn every_formatting_object_is_kept() {
 
 #[test]
 fn unknown_formatting_objects_are_reported_and_kept() {
-    let arena = parse("<fo:blok my='1'><fo:block>x</fo:block></fo:blok>");
-    let names: Vec<_> = arena.iter().map(|(_, n)| n.data.element_name()).collect();
+    let tree = parse("<fo:blok my='1'><fo:block>x</fo:block></fo:blok>");
+    let names: Vec<_> = tree.iter().map(|(_, n)| n.data.element_name()).collect();
     assert_eq!(names, ["root", "blok", "block", "#text"]);
-    let codes: Vec<_> = arena.diagnostics.iter().map(|d| d.code).collect();
-    assert!(codes.contains(&DiagnosticCode::UnknownElement), "{codes:?}");
+    assert_eq!(codes(&tree), [DiagnosticCode::UnknownElement]);
+}
+
+// ── nesting ─────────────────────────────────────────────────────────────────
+
+/// The warnings about nesting for the content of a flow in a complete document
+fn nesting(content: &str) -> Vec<String> {
+    let tree = parse(&format!(
+        r#"<fo:layout-master-set><fo:simple-page-master master-name="p"><fo:region-body/><fo:region-before/></fo:simple-page-master></fo:layout-master-set>
+        <fo:page-sequence master-reference="p"><fo:static-content flow-name="xsl-region-before"><fo:block><fo:retrieve-marker retrieve-class-name="m"/></fo:block></fo:static-content>
+        <fo:flow flow-name="xsl-region-body">{content}</fo:flow></fo:page-sequence>"#
+    ));
+    assert_eq!(codes(&tree), [], "{content}");
+    tree.diagnostics.iter().map(|d| d.message.clone()).collect()
+}
+
+#[test]
+fn legal_nesting_is_not_reported() {
+    for content in [
+        // Section 6.2: neutral objects stand wherever their content does.
+        "<fo:wrapper><fo:block/></fo:wrapper>",
+        "<fo:block><fo:wrapper><fo:inline>a</fo:inline></fo:wrapper><fo:block/></fo:block>",
+        "<fo:block><fo:multi-switch><fo:multi-case><fo:block/></fo:multi-case></fo:multi-switch></fo:block>",
+        "<fo:block><fo:marker marker-class-name='m'>a</fo:marker><fo:initial-property-set/>b<fo:float><fo:block/></fo:float></fo:block>",
+        "<fo:block><fo:inline><fo:block/></fo:inline></fo:block>",
+        "<fo:table><fo:table-column/><fo:table-header><fo:table-row><fo:table-cell><fo:block/></fo:table-cell></fo:table-row></fo:table-header><fo:table-body><fo:table-cell><fo:block/></fo:table-cell></fo:table-body></fo:table>",
+        "<fo:list-block><fo:change-bar-begin change-bar-class='c'/><fo:list-item><fo:list-item-label><fo:block/></fo:list-item-label><fo:list-item-body><fo:block/></fo:list-item-body></fo:list-item><fo:change-bar-end change-bar-class='c'/></fo:list-block>",
+        "<fo:block><fo:multi-properties><fo:multi-property-set active-state='link'/><fo:wrapper>a</fo:wrapper></fo:multi-properties></fo:block>",
+    ] {
+        assert_eq!(nesting(content), [""; 0], "{content}");
+    }
+}
+
+#[test]
+fn illegal_nesting_is_reported() {
+    let cell = "<fo:table-cell><fo:block/></fo:table-cell>";
+    let body = format!("<fo:table-body>{cell}</fo:table-body>");
+    for (content, expected) in [
+        ("<fo:inline/>".to_string(), "fo:inline: it is not allowed in fo:flow"),
+        (
+            "<fo:wrapper><fo:inline/></fo:wrapper>".to_string(),
+            "fo:inline: it is not allowed in fo:flow",
+        ),
+        (
+            format!("<fo:block><fo:table-row>{cell}</fo:table-row></fo:block>"),
+            "fo:table-row: it is not allowed in fo:block",
+        ),
+        (
+            "<fo:block>a<fo:marker marker-class-name='m'/></fo:block>".to_string(),
+            "fo:marker: it must come before the other content of fo:block",
+        ),
+        (
+            "<fo:block><fo:retrieve-marker retrieve-class-name='m'/></fo:block>".to_string(),
+            "fo:retrieve-marker: it is only allowed in fo:static-content",
+        ),
+        (
+            "<fo:block><fo:float><fo:block><fo:footnote><fo:inline/><fo:footnote-body><fo:block/></fo:footnote-body></fo:footnote></fo:block></fo:float></fo:block>".to_string(),
+            "fo:footnote: it is not allowed in fo:float",
+        ),
+        (
+            format!("<fo:table>{body}<fo:table-footer>{cell}</fo:table-footer></fo:table>"),
+            "fo:table-footer: it must come before fo:table-body in fo:table",
+        ),
+        (
+            format!("<fo:table><fo:table-header>{cell}</fo:table-header><fo:table-header>{cell}</fo:table-header>{body}</fo:table>"),
+            "fo:table-header: fo:table can have only one",
+        ),
+        (
+            format!("<fo:table><fo:table-body>{cell}<fo:table-row>{cell}</fo:table-row></fo:table-body></fo:table>"),
+            "fo:table-row: the children of fo:table-body must all be of the same kind",
+        ),
+        (
+            "<fo:table><fo:table-column/></fo:table>".to_string(),
+            "fo:table: it needs fo:table-body",
+        ),
+        (
+            "<fo:list-block/>".to_string(),
+            "fo:list-block: it needs fo:list-item",
+        ),
+    ] {
+        let messages = nesting(&content);
+        assert_eq!(messages.len(), 1, "{content}: {messages:?}");
+        assert!(messages[0].starts_with(expected), "{messages:?}");
+    }
+}
+
+#[test]
+fn a_kind_of_illegal_nesting_is_reported_once() {
+    assert_eq!(nesting("<fo:inline/><fo:block/><fo:inline/>").len(), 1);
 }

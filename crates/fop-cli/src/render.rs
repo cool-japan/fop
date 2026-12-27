@@ -1,6 +1,6 @@
 //! From the area tree to the bytes of the output files.
 
-use fop_core::FoArena;
+use fop_core::FoTree;
 use fop_layout::{AreaTree, AreaType};
 use fop_render::pdf::compliance::extract_dc_fields;
 use fop_render::{
@@ -20,7 +20,7 @@ const DEFAULT_DPI: u32 = 96;
 pub fn render(
     job: &Job,
     format: OutputFormat,
-    fo_tree: &FoArena,
+    fo_tree: &FoTree,
     area_tree: &AreaTree,
 ) -> CliResult<Vec<Vec<u8>>> {
     if page_count(area_tree) == 0 {
@@ -56,7 +56,7 @@ pub fn page_count(area_tree: &AreaTree) -> usize {
         .count()
 }
 
-fn pdf(options: &PdfOptions, fo_tree: &FoArena, area_tree: &AreaTree) -> CliResult<Vec<u8>> {
+fn pdf(options: &PdfOptions, fo_tree: &FoTree, area_tree: &AreaTree) -> CliResult<Vec<u8>> {
     let mut document = if options.jobs == 1 {
         PdfRenderer::new().render_with_fo(area_tree, fo_tree)
     } else {
@@ -89,7 +89,7 @@ fn pdf(options: &PdfOptions, fo_tree: &FoArena, area_tree: &AreaTree) -> CliResu
 /// which is given no pages to render.
 fn render_in_parallel(
     jobs: usize,
-    fo_tree: &FoArena,
+    fo_tree: &FoTree,
     area_tree: &AreaTree,
 ) -> fop_render::Result<PdfDocument> {
     let renderer = ParallelRenderer::new(jobs);

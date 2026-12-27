@@ -2,7 +2,7 @@
 //!
 //! XSL-FO follows CSS conventions for multi-value shorthand properties.
 
-use crate::properties::{PropertyId, PropertyList, PropertyValue};
+use crate::legacy::{PropertyId, PropertyList, PropertyValue};
 use crate::Result;
 
 /// Expand a four-sided property (margin, padding, border-width, etc.)

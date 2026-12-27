@@ -64,24 +64,24 @@ fn bench_parsing(c: &mut Criterion) {
     group.finish();
 }
 
-fn bench_property_access(c: &mut Criterion) {
-    use fop_core::{Length, PropertyId, PropertyList, PropertyValue};
+/// The time that computing styles takes: every block has properties of its own,
+/// which refer to those of its parent.
+fn bench_computed_styles(c: &mut Criterion) {
+    use fop_core::FoTreeBuilder;
 
-    let mut props = PropertyList::new();
-    props.set(
-        PropertyId::FontSize,
-        PropertyValue::Length(Length::from_pt(12.0)),
+    let blocks: String = (0..100)
+        .map(|n| {
+            format!(
+                r#"<fo:block font-size="{}pt" margin="1em 2em" border="1pt solid gray"><fo:inline font-size="80%" color="red">x</fo:inline></fo:block>"#,
+                8 + n % 10
+            )
+        })
+        .collect();
+    let document = format!(
+        r#"<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format"><fo:layout-master-set><fo:simple-page-master master-name="p"><fo:region-body/></fo:simple-page-master></fo:layout-master-set><fo:page-sequence master-reference="p"><fo:flow flow-name="xsl-region-body">{blocks}</fo:flow></fo:page-sequence></fo:root>"#
     );
-    props.set(
-        PropertyId::Color,
-        PropertyValue::Color(fop_core::Color::BLACK),
-    );
-
-    c.bench_function("property_get", |b| {
-        b.iter(|| {
-            let _ = black_box(props.get(PropertyId::FontSize));
-            let _ = black_box(props.get(PropertyId::Color));
-        });
+    c.bench_function("computed_styles", |b| {
+        b.iter(|| FoTreeBuilder::new().parse_str(black_box(&document)));
     });
 }
 
@@ -107,7 +107,7 @@ fn bench_length_conversions(c: &mut Criterion) {
 criterion_group!(
     benches,
     bench_parsing,
-    bench_property_access,
+    bench_computed_styles,
     bench_length_conversions
 );
 criterion_main!(benches);

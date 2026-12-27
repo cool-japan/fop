@@ -1,7 +1,7 @@
 summary = "Milestone M1 of finding sc-08: a letter as mail-merge systems produce it."
 
-[recall]
-known_failure = ["table-06"]
+[overprint]
+known_failure = ["table-02"]
 
 [[check]]
 kind = "page-count"
@@ -46,7 +46,6 @@ from_nth = 2
 to = "Re:"
 dy = 40
 derivation = "One line and 24pt."
-known_failure = ["table-06"]
 
 [[check]]
 kind = "style"
@@ -90,7 +89,6 @@ to = "Dear"
 dx = 0
 dy = 28
 derivation = "Two lines of text; the subject line and 12pt of space above it."
-known_failure = ["inherit-02"]
 
 [[check]]
 kind = "offset"
@@ -108,7 +106,6 @@ to = "J."
 dx = 0
 dy = 64
 derivation = "One line and 48pt of space."
-known_failure = ["inherit-02"]
 
 [[check]]
 kind = "image"

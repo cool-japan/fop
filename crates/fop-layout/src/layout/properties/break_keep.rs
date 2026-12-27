@@ -1,6 +1,6 @@
 //! Break and keep property extraction
 
-use fop_core::{PropertyId, PropertyList};
+use fop_core::legacy::{PropertyId, PropertyList};
 
 use super::types::{BreakValue, Keep, KeepConstraint};
 
@@ -12,7 +12,7 @@ use super::types::{BreakValue, Keep, KeepConstraint};
 /// # Examples
 ///
 /// ```
-/// use fop_core::{PropertyList, PropertyId, PropertyValue};
+/// use fop_core::legacy::{PropertyList, PropertyId, PropertyValue};
 /// use fop_layout::layout::extract_keep_constraint;
 /// use std::borrow::Cow;
 ///
@@ -48,7 +48,7 @@ pub fn extract_keep_constraint(properties: &PropertyList) -> KeepConstraint {
 /// # Examples
 ///
 /// ```
-/// use fop_core::{PropertyList, PropertyId, PropertyValue};
+/// use fop_core::legacy::{PropertyList, PropertyId, PropertyValue};
 /// use fop_layout::layout::extract_break_before;
 /// use std::borrow::Cow;
 ///
@@ -71,7 +71,7 @@ pub fn extract_break_before(properties: &PropertyList) -> BreakValue {
 /// # Examples
 ///
 /// ```
-/// use fop_core::{PropertyList, PropertyId, PropertyValue};
+/// use fop_core::legacy::{PropertyList, PropertyId, PropertyValue};
 /// use fop_layout::layout::extract_break_after;
 /// use std::borrow::Cow;
 ///
@@ -97,7 +97,7 @@ pub fn extract_break_after(properties: &PropertyList) -> BreakValue {
 /// # Examples
 ///
 /// ```
-/// use fop_core::{PropertyList, PropertyId, PropertyValue};
+/// use fop_core::legacy::{PropertyList, PropertyId, PropertyValue};
 /// use fop_layout::layout::extract_widows;
 ///
 /// let mut props = PropertyList::new();
@@ -122,7 +122,7 @@ pub fn extract_widows(properties: &PropertyList) -> i32 {
 /// # Examples
 ///
 /// ```
-/// use fop_core::{PropertyList, PropertyId, PropertyValue};
+/// use fop_core::legacy::{PropertyList, PropertyId, PropertyValue};
 /// use fop_layout::layout::extract_orphans;
 ///
 /// let mut props = PropertyList::new();

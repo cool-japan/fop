@@ -10,7 +10,7 @@
 
 #![allow(dead_code)] // Many enum constants are placeholders for future property support
 
-use crate::properties::{PropertyId, PropertyValue};
+use crate::legacy::{PropertyId, PropertyValue};
 use fop_types::{Color, Length};
 use std::borrow::Cow;
 

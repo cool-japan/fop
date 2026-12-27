@@ -1,9 +1,7 @@
 //! Property list with inheritance support
 
-use crate::properties::{PropertyId, PropertyValue};
+use crate::legacy::{PropertyId, PropertyValue};
 use fop_types::{FopError, Result};
-use std::cell::RefCell;
-use std::collections::HashMap;
 
 /// Number of slots needed to index by property ID. IDs start at 1, so this is
 /// one more than the last ID.
@@ -12,7 +10,7 @@ const MAX_PROPERTY_ID: usize = PropertyId::Opacity as usize + 1;
 /// Property inheritance flags.
 ///
 /// Every `true` entry corresponds to a property whose XSL-FO 1.1 specification
-/// table row carries "Inherited: yes" (https://www.w3.org/TR/xsl11/#property-index).
+/// table row carries "Inherited: yes" (<https://www.w3.org/TR/xsl11/#property-index>).
 /// Properties absent from this table use their initial values when no explicit
 /// value is set and there is no explicit `inherit` keyword in the source.
 static INHERITABLE_PROPERTIES: [bool; MAX_PROPERTY_ID] = {
@@ -132,42 +130,47 @@ static INHERITABLE_PROPERTIES: [bool; MAX_PROPERTY_ID] = {
 /// 2. Inherited from parent (if inheritable)
 /// 3. Use initial/default value
 pub struct PropertyList<'a> {
-    /// Explicitly set properties (sparse array, None = not set)
-    explicit: Box<[Option<PropertyValue>]>,
+    /// Explicitly set properties, in the order of their IDs
+    explicit: Vec<(PropertyId, PropertyValue)>,
 
     /// Parent property list for inheritance
     parent: Option<&'a PropertyList<'a>>,
-
-    /// Cache for computed/inherited values to avoid repeated lookups
-    computed_cache: RefCell<HashMap<PropertyId, PropertyValue>>,
 }
 
 impl<'a> PropertyList<'a> {
     /// Create a new empty property list
     pub fn new() -> Self {
         Self {
-            explicit: vec![None; MAX_PROPERTY_ID].into_boxed_slice(),
+            explicit: Vec::new(),
             parent: None,
-            computed_cache: RefCell::new(HashMap::new()),
         }
     }
 
     /// Create a new property list with a parent for inheritance
     pub fn with_parent(parent: &'a PropertyList<'a>) -> Self {
         Self {
-            explicit: vec![None; MAX_PROPERTY_ID].into_boxed_slice(),
+            explicit: Vec::new(),
             parent: Some(parent),
-            computed_cache: RefCell::new(HashMap::new()),
         }
+    }
+
+    /// Where the value of a property is, or where it would have to be inserted
+    fn position(&self, id: PropertyId) -> std::result::Result<usize, usize> {
+        self.explicit
+            .binary_search_by_key(&(id as usize), |(id, _)| *id as usize)
+    }
+
+    /// The explicit value of a property
+    fn explicit(&self, id: PropertyId) -> Option<&PropertyValue> {
+        let index = self.position(id).ok()?;
+        self.explicit.get(index).map(|(_, value)| value)
     }
 
     /// Set an explicit property value
     pub fn set(&mut self, id: PropertyId, value: PropertyValue) {
-        let index = id as usize;
-        if index < MAX_PROPERTY_ID {
-            self.explicit[index] = Some(value);
-            // Invalidate cache for this property
-            self.computed_cache.borrow_mut().remove(&id);
+        match self.position(id) {
+            Ok(index) => self.explicit[index].1 = value,
+            Err(index) => self.explicit.insert(index, (id, value)),
         }
     }
 
@@ -178,68 +181,25 @@ impl<'a> PropertyList<'a> {
     /// 2. Inherited value from parent (if property is inheritable)
     /// 3. Initial/default value
     pub fn get(&self, id: PropertyId) -> Result<PropertyValue> {
-        let index = id as usize;
-        if index >= MAX_PROPERTY_ID {
-            return Err(FopError::UnknownProperty(format!("{:?}", id)));
+        let inherits = match self.explicit(id) {
+            Some(value) if !value.is_inherit() => return Ok(value.clone()),
+            Some(_) => true,
+            None => Self::is_inheritable(id),
+        };
+        match self.parent {
+            Some(parent) if inherits => parent.get(id),
+            _ => Ok(self.get_initial_value(id)),
         }
-
-        // Check cache first
-        if let Some(cached) = self.computed_cache.borrow().get(&id) {
-            return Ok(cached.clone());
-        }
-
-        // Check explicit value
-        if let Some(ref value) = self.explicit[index] {
-            // If explicit value is "inherit", get from parent
-            if value.is_inherit() {
-                if let Some(parent) = self.parent {
-                    // Recursively get from parent (handles nested inherits)
-                    if let Ok(inherited) = parent.get(id) {
-                        self.computed_cache
-                            .borrow_mut()
-                            .insert(id, inherited.clone());
-                        return Ok(inherited);
-                    }
-                }
-                // No parent - use initial value
-                let initial = self.get_initial_value(id);
-                self.computed_cache.borrow_mut().insert(id, initial.clone());
-                return Ok(initial);
-            }
-
-            // Not inherit - cache and return
-            self.computed_cache.borrow_mut().insert(id, value.clone());
-            return Ok(value.clone());
-        }
-
-        // Check if inheritable and has parent
-        if INHERITABLE_PROPERTIES[index] {
-            if let Some(parent) = self.parent {
-                if let Ok(inherited) = parent.get(id) {
-                    // Cache inherited value
-                    self.computed_cache
-                        .borrow_mut()
-                        .insert(id, inherited.clone());
-                    return Ok(inherited);
-                }
-            }
-        }
-
-        // Return initial value
-        let initial = self.get_initial_value(id);
-        self.computed_cache.borrow_mut().insert(id, initial.clone());
-        Ok(initial)
     }
 
     /// Get the initial/default value for a property
     fn get_initial_value(&self, id: PropertyId) -> PropertyValue {
-        crate::properties::get_initial_value(id)
+        crate::legacy::get_initial_value(id)
     }
 
     /// Check if a property is explicitly set
     pub fn is_explicit(&self, id: PropertyId) -> bool {
-        let index = id as usize;
-        index < MAX_PROPERTY_ID && self.explicit[index].is_some()
+        self.explicit(id).is_some()
     }
 
     /// Check if a property is inheritable
@@ -256,24 +216,23 @@ impl<'a> PropertyList<'a> {
     /// Remove an explicit property value, so that the property has its inherited
     /// or initial value again
     pub fn unset(&mut self, id: PropertyId) {
-        if let Some(value) = self.explicit.get_mut(id as usize) {
-            *value = None;
-            self.computed_cache.borrow_mut().remove(&id);
+        if let Ok(index) = self.position(id) {
+            self.explicit.remove(index);
         }
     }
 
     /// The explicitly set properties whose value is not valid, with the reason
     ///
-    /// Only properties that [`PropertyValidator`](crate::PropertyValidator) has
+    /// Only properties that [`PropertyValidator`](crate::legacy::PropertyValidator) has
     /// rules for are checked.
     pub fn invalid_properties(&self) -> Vec<(PropertyId, FopError)> {
-        use crate::properties::validation::PropertyValidator;
+        use crate::legacy::PropertyValidator;
 
         let validator = PropertyValidator::shared();
         validator
             .validated_properties()
             .filter_map(|id| {
-                let value = self.explicit.get(id as usize)?.as_ref()?;
+                let value = self.explicit(id)?;
                 Some((id, validator.validate(id, value).err()?))
             })
             .collect()

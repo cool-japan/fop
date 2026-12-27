@@ -14,14 +14,24 @@
 //!
 //! # Example
 //!
-//! ```no_run
+//! ```
+//! use fop_core::FoTreeBuilder;
 //! use fop_layout::LayoutEngine;
-//! use fop_core::FoArena;
 //!
-//! // Assume we have an FO tree in `arena`
-//! # let arena = FoArena::new();
-//! let engine = LayoutEngine::new();
-//! let area_tree = engine.layout(&arena).unwrap();
+//! # fn main() -> fop_types::Result<()> {
+//! let document = r#"<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
+//!   <fo:layout-master-set>
+//!     <fo:simple-page-master master-name="page"><fo:region-body/></fo:simple-page-master>
+//!   </fo:layout-master-set>
+//!   <fo:page-sequence master-reference="page">
+//!     <fo:flow flow-name="xsl-region-body"><fo:block>Hello</fo:block></fo:flow>
+//!   </fo:page-sequence>
+//! </fo:root>"#;
+//! let tree = FoTreeBuilder::new().parse_str(document)?;
+//! let area_tree = LayoutEngine::new().layout(&tree)?;
+//! assert!(!area_tree.is_empty());
+//! # Ok(())
+//! # }
 //! ```
 
 pub mod area;

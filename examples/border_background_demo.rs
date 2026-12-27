@@ -1,9 +1,9 @@
 //! Demonstration of border and background color property parsing
 //!
 //! This example shows how properties flow through the system:
-//! FO tree (XML) → PropertyList → TraitSet → Area → PDF rendering
+//! XML → computed styles in the FO tree → TraitSet → Area → PDF rendering
 
-use fop_core::{FoTreeBuilder, PropertyId};
+use fop_core::FoTreeBuilder;
 use fop_layout::LayoutEngine;
 use fop_types::{Color, Length};
 use std::io::Cursor;
@@ -27,10 +27,10 @@ fn main() {
             <fo:block background-color="blue" padding="10pt">
                 Blue background (named color)
             </fo:block>
-            <fo:block border-top-width="2pt" border-top-color="green">
+            <fo:block border-top-width="2pt" border-top-color="green" border-top-style="solid">
                 Green top border
             </fo:block>
-            <fo:block border-width="2pt" border-color="red">
+            <fo:block border-width="2pt" border-color="red" border-style="solid">
                 Red border all around
             </fo:block>
             <fo:block background-color="orange" padding="8pt">
@@ -53,24 +53,19 @@ fn main() {
     let mut border_count = 0;
 
     for (id, node) in arena.iter() {
-        if let Some(props) = node.data.properties() {
-            // Check background color
-            if let Ok(bg) = props.get(PropertyId::BackgroundColor) {
-                if let Some(color) = bg.as_color() {
-                    println!("  Node {:?}: background-color = {}", id, color);
-                    bg_count += 1;
-                }
-            }
-
-            // Check border properties
-            if let Ok(top_width) = props.get(PropertyId::BorderTopWidth) {
-                if let Some(width) = top_width.as_length() {
-                    if width != Length::ZERO {
-                        println!("  Node {:?}: border-top-width = {}", id, width);
-                        border_count += 1;
-                    }
-                }
-            }
+        // Text has the style of the element that it is in.
+        if node.data.element_name() == "#text" {
+            continue;
+        }
+        let color = node.style.background.color;
+        if color != Color::TRANSPARENT {
+            println!("  {}: background-color = {}", id, color);
+            bg_count += 1;
+        }
+        let width = node.style.border.sides.before.width.length.length;
+        if width != Length::ZERO {
+            println!("  {}: border-before-width = {}", id, width);
+            border_count += 1;
         }
     }
     println!(
@@ -118,11 +113,11 @@ fn main() {
     // Summary
     println!("=== Summary ===");
     println!("✓ Step 1: XML parsed to FO tree");
-    println!("✓ Step 2: Properties stored in PropertyList");
+    println!("✓ Step 2: Styles computed");
     println!("✓ Step 3: Layout created, properties extracted");
     println!("✓ Step 4: TraitSet populated with border/background properties");
     println!("\nProperty flow complete!");
-    println!("  FO tree → PropertyList → TraitSet → Area → (ready for PDF rendering)");
+    println!("  FO tree with computed styles → TraitSet → Area → (ready for PDF rendering)");
 
     // Test shorthand expansion
     println!("\n=== Testing Shorthand Expansion ===");
@@ -135,7 +130,7 @@ fn main() {
     </fo:layout-master-set>
     <fo:page-sequence master-reference="A4">
         <fo:flow flow-name="xsl-region-body">
-            <fo:block border-width="2pt" border-color="red">Test</fo:block>
+            <fo:block border-width="2pt" border-color="red" border-style="solid">Test</fo:block>
         </fo:flow>
     </fo:page-sequence>
 </fo:root>"###;
@@ -145,43 +140,17 @@ fn main() {
     let arena2 = builder2.parse(cursor2).expect("Failed to parse");
 
     for (_id, node) in arena2.iter() {
-        if let Some(props) = node.data.properties() {
-            let top = props
-                .get(PropertyId::BorderTopWidth)
-                .ok()
-                .and_then(|v| v.as_length());
-            let right = props
-                .get(PropertyId::BorderRightWidth)
-                .ok()
-                .and_then(|v| v.as_length());
-            let bottom = props
-                .get(PropertyId::BorderBottomWidth)
-                .ok()
-                .and_then(|v| v.as_length());
-            let left = props
-                .get(PropertyId::BorderLeftWidth)
-                .ok()
-                .and_then(|v| v.as_length());
-
-            if let (Some(t), Some(r), Some(b), Some(l)) = (top, right, bottom, left) {
-                println!("Border shorthand expanded to:");
-                println!("  Top: {}, Right: {}, Bottom: {}, Left: {}", t, r, b, l);
-                if t == Length::from_pt(2.0) && r == t && b == t && l == t {
-                    println!("  ✓ All sides correctly set to 2pt");
-                }
-            }
-
-            let top_color = props
-                .get(PropertyId::BorderTopColor)
-                .ok()
-                .and_then(|v| v.as_color());
-            if let Some(color) = top_color {
-                if color == Color::RED {
-                    println!("  ✓ Border color correctly set to red");
-                }
-            }
+        if node.data.element_name() != "block" {
+            continue;
+        }
+        let sides = node.style.border.sides;
+        println!("Border shorthand expanded to:");
+        for side in sides.physical(node.style.language.writing_mode) {
+            println!("  {} {}", side.width.length.length, side.color);
+            assert_eq!(side.width.length.length, Length::from_pt(2.0));
+            assert_eq!(side.color, Color::RED);
         }
     }
 
-    println!("\n=== All tests passed! ===");
+    println!("\n=== Done ===");
 }

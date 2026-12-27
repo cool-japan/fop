@@ -1,7 +1,7 @@
 #![no_main]
 //! Property values. The input has lines of the form `name=value`.
 
-use fop_core::{FoTreeBuilder, PropertyId};
+use fop_core::FoTreeBuilder;
 use fop_types::{Color, Expression};
 use libfuzzer_sys::fuzz_target;
 use std::fmt::Write;
@@ -15,8 +15,13 @@ fuzz_target!(|data: &str| {
         let _ = Color::parse(value);
         let _ = Color::from_hex(value);
         let _ = Expression::parse(value);
-        // An attribute may occur only once.
-        if PropertyId::from_name(name).is_none() || names.contains(&name) {
+        // An attribute may occur only once. The dot separates the components of
+        // compound properties.
+        let is_name = name.starts_with(|c: char| c.is_ascii_lowercase())
+            && name
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || matches!(c, '-' | '.'));
+        if !is_name || names.contains(&name) {
             continue;
         }
         names.push(name);
@@ -27,8 +32,7 @@ fuzz_target!(|data: &str| {
             .replace('"', "&quot;");
         let _ = write!(attributes, " {name}=\"{value}\"");
     }
-    // The parser for property values, shorthands and inheritance is reached
-    // through the tree builder.
+    // Styles are computed while the tree is built.
     let document = format!(
         r#"<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format"><fo:layout-master-set><fo:simple-page-master master-name="p"><fo:region-body/></fo:simple-page-master></fo:layout-master-set><fo:page-sequence master-reference="p"><fo:flow flow-name="xsl-region-body"><fo:block{attributes}><fo:inline>x</fo:inline></fo:block></fo:flow></fo:page-sequence></fo:root>"#
     );

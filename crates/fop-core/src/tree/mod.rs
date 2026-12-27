@@ -1,44 +1,43 @@
-//! FO tree data structures
+//! The FO tree
 //!
-//! This module provides the tree structure for storing formatting objects.
-//! Uses arena allocation with index-based handles for memory efficiency.
+//! [`FoTreeBuilder`] reads an XSL-FO document and builds an [`FoTree`]. Nodes are
+//! addressed by a [`NodeId`], and each has its
+//! [`ComputedStyle`](crate::style::ComputedStyle).
 //!
-//! # Architecture
+//! ```
+//! use fop_core::{FoNodeData, FoTreeBuilder};
 //!
-//! - **Arena allocation**: All nodes stored in contiguous memory (cache-friendly)
-//! - **Index-based handles**: NodeId is just usize (no Rc/RefCell overhead)
-//! - **Tree builder**: SAX-like parser that constructs tree from XML events
-//! - **Validation**: Element nesting rules enforcement
-//!
-//! # Example
-//!
-//! ```no_run
-//! use fop_core::FoTreeBuilder;
-//! use std::io::Cursor;
-//!
-//! let xml = r#"<?xml version="1.0"?>
-//! <fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
-//!     <fo:layout-master-set>
-//!         <fo:simple-page-master master-name="A4">
-//!             <fo:region-body/>
-//!         </fo:simple-page-master>
-//!     </fo:layout-master-set>
+//! let document = r#"<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
+//!   <fo:layout-master-set>
+//!     <fo:simple-page-master master-name="A4">
+//!       <fo:region-body/>
+//!     </fo:simple-page-master>
+//!   </fo:layout-master-set>
+//!   <fo:page-sequence master-reference="A4">
+//!     <fo:flow flow-name="xsl-region-body">
+//!       <fo:block>Hello</fo:block>
+//!     </fo:flow>
+//!   </fo:page-sequence>
 //! </fo:root>"#;
+//! let tree = FoTreeBuilder::new().parse_str(document)?;
 //!
-//! let builder = FoTreeBuilder::new();
-//! let arena = builder.parse(Cursor::new(xml)).unwrap();
-//!
-//! println!("Parsed {} nodes", arena.len());
+//! assert!(tree.diagnostics.is_empty());
+//! let (_, last) = tree.iter().next_back().expect("a root");
+//! assert_eq!(last.data, FoNodeData::Text("Hello".to_string()));
+//! assert_eq!(last.location.line, 9);
+//! # Ok::<(), fop_core::FopError>(())
 //! ```
 
-pub mod arena;
-pub mod builder;
-pub mod id_registry;
-pub mod node;
-pub mod validation;
+mod builder;
+mod fo_tree;
+mod id_registry;
+mod node;
+mod validation;
 
-pub use arena::{FoArena, NodeId};
 pub use builder::FoTreeBuilder;
+pub use fo_tree::{FoTree, NodeId};
 pub use id_registry::IdRegistry;
-pub use node::{BlankOrNotBlank, FoNode, FoNodeData, OddOrEven, PagePosition, RetrievePosition};
-pub use validation::NestingValidator;
+pub use node::{
+    BlankOrNotBlank, FoNode, FoNodeData, OddOrEven, PagePosition, RetrieveBoundary,
+    RetrievePosition,
+};

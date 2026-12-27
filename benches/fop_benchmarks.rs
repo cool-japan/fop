@@ -13,10 +13,9 @@
 //! - Total: <10ms per page for simple documents
 
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion};
-use fop_core::{Color, FoTreeBuilder, Length, PropertyId, PropertyList, PropertyValue};
+use fop_core::{FoTreeBuilder, Length};
 use fop_layout::LayoutEngine;
 use fop_render::PdfRenderer;
-use std::borrow::Cow;
 use std::hint::black_box;
 use std::io::Cursor;
 
@@ -465,50 +464,31 @@ fn bench_property_parsing(c: &mut Criterion) {
     });
 }
 
-fn bench_property_access(c: &mut Criterion) {
-    let mut props = PropertyList::new();
-    props.set(
-        PropertyId::FontSize,
-        PropertyValue::Length(Length::from_pt(12.0)),
+/// Parses `count` blocks with these attributes, which includes computing their
+/// styles.
+fn bench_styles(c: &mut Criterion, name: &str, count: usize, attributes: impl Fn(usize) -> String) {
+    let blocks: String = (0..count)
+        .map(|n| format!("<fo:block {}>x</fo:block>", attributes(n)))
+        .collect();
+    let document = format!(
+        r#"<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format"><fo:layout-master-set><fo:simple-page-master master-name="p"><fo:region-body/></fo:simple-page-master></fo:layout-master-set><fo:page-sequence master-reference="p" font-size="11pt"><fo:flow flow-name="xsl-region-body">{blocks}</fo:flow></fo:page-sequence></fo:root>"#
     );
-    props.set(PropertyId::Color, PropertyValue::Color(Color::BLACK));
-    props.set(
-        PropertyId::MarginTop,
-        PropertyValue::Length(Length::from_pt(10.0)),
-    );
-
-    c.bench_function("property/access_get", |b| {
-        b.iter(|| {
-            let _ = black_box(props.get(PropertyId::FontSize));
-            let _ = black_box(props.get(PropertyId::Color));
-            let _ = black_box(props.get(PropertyId::MarginTop));
-        });
+    c.bench_function(name, |b| {
+        b.iter(|| FoTreeBuilder::new().parse_str(black_box(&document)));
     });
 }
 
-fn bench_property_inheritance(c: &mut Criterion) {
-    // Create parent property list
-    let mut parent = PropertyList::new();
-    parent.set(
-        PropertyId::FontSize,
-        PropertyValue::Length(Length::from_pt(12.0)),
-    );
-    parent.set(PropertyId::Color, PropertyValue::Color(Color::BLACK));
+/// Every block has other values.
+fn bench_different_styles(c: &mut Criterion) {
+    bench_styles(c, "style/different", 1000, |n| {
+        format!(r#"font-size="1em + {n}pt" margin="{n}pt 2em" border="1pt solid gray""#)
+    });
+}
 
-    // Create child that inherits
-    let mut child = PropertyList::new();
-    child.set(
-        PropertyId::FontWeight,
-        PropertyValue::String(Cow::Borrowed("bold")),
-    );
-
-    c.bench_function("property/inheritance_lookup", |b| {
-        b.iter(|| {
-            // Simulate inheritance lookup
-            let _ = black_box(child.get(PropertyId::FontWeight));
-            let _ = black_box(parent.get(PropertyId::FontSize));
-            let _ = black_box(parent.get(PropertyId::Color));
-        });
+/// All blocks have the same values, as in the rows of a table.
+fn bench_equal_styles(c: &mut Criterion) {
+    bench_styles(c, "style/equal", 1000, |_| {
+        r#"font-size="1.2em" margin="3pt 2em" border="1pt solid gray""#.to_string()
     });
 }
 
@@ -560,8 +540,8 @@ criterion_group!(
 criterion_group!(
     property_benches,
     bench_property_parsing,
-    bench_property_access,
-    bench_property_inheritance,
+    bench_different_styles,
+    bench_equal_styles,
     bench_length_conversions
 );
 

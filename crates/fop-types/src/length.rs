@@ -73,7 +73,7 @@ impl FontContext {
 /// Font-relative units:
 /// - 1em = current font-size
 /// - 1ex = x-height of current font (typically ~0.5em)
-#[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Copy, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Length {
     millipoints: i32,
 }

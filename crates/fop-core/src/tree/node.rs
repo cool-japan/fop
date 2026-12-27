@@ -1,387 +1,351 @@
-//! FO tree node data structures
+//! The nodes of the FO tree
 
-use super::arena::NodeId;
-use crate::properties::PropertyList;
+use super::NodeId;
+use crate::style::ComputedStyle;
+use fop_types::Location;
+use oxixml_fo::FoElement;
+use std::sync::Arc;
 
-/// A node in the FO tree
-pub struct FoNode<'a> {
-    /// The FO data for this node
-    pub data: FoNodeData<'a>,
+/// A node of the [`FoTree`](super::FoTree): a formatting object or text
+#[derive(Debug, Clone)]
+pub struct FoNode {
+    /// What the node is, with the attributes that belong to the formatting
+    /// object itself
+    pub data: FoNodeData,
 
-    /// Optional element ID for cross-references and linking
-    /// Per XSL-FO spec section 5.2.2, the "id" property uniquely identifies an element
+    /// The values of all other properties. Text has the style of its parent.
+    pub style: Arc<ComputedStyle>,
+
+    /// The attribute `id`
     pub id: Option<String>,
 
-    /// Parent node ID (None for root)
-    pub parent: Option<NodeId>,
+    /// Where the start tag or the text begins
+    pub location: Location,
 
-    /// First child node ID
-    pub first_child: Option<NodeId>,
+    /// The attributes as they are written, on formatting objects in an
+    /// `fo:marker`. Their style depends on where they are retrieved.
+    pub(crate) specified: Option<Box<[(String, String)]>>,
 
-    /// Next sibling node ID
-    pub next_sibling: Option<NodeId>,
+    pub(crate) parent: Option<NodeId>,
+    pub(crate) first_child: Option<NodeId>,
+    pub(crate) last_child: Option<NodeId>,
+    pub(crate) next_sibling: Option<NodeId>,
 }
 
-impl<'a> FoNode<'a> {
-    /// Create a new node with the given data
-    pub fn new(data: FoNodeData<'a>) -> Self {
+impl FoNode {
+    /// A node that is not in a tree yet
+    #[must_use]
+    pub fn new(data: FoNodeData, style: Arc<ComputedStyle>, location: Location) -> Self {
         Self {
             data,
+            style,
             id: None,
+            location,
+            specified: None,
             parent: None,
             first_child: None,
+            last_child: None,
             next_sibling: None,
         }
     }
 
-    /// Create a new node with the given data and ID
-    pub fn new_with_id(data: FoNodeData<'a>, id: Option<String>) -> Self {
-        Self {
-            data,
-            id,
-            parent: None,
-            first_child: None,
-            next_sibling: None,
-        }
+    /// The parent, unless this is the root
+    #[must_use]
+    pub fn parent(&self) -> Option<NodeId> {
+        self.parent
     }
 
-    /// Get the element ID if present
-    pub fn id(&self) -> Option<&str> {
-        self.id.as_deref()
+    /// The first child
+    #[must_use]
+    pub fn first_child(&self) -> Option<NodeId> {
+        self.first_child
     }
 
-    /// Set the element ID
-    pub fn set_id(&mut self, id: Option<String>) {
-        self.id = id;
+    /// The next child of the same parent
+    #[must_use]
+    pub fn next_sibling(&self) -> Option<NodeId> {
+        self.next_sibling
     }
 
-    /// Check if this node has children
-    #[inline]
+    /// Whether the node has children
+    #[must_use]
     pub fn has_children(&self) -> bool {
         self.first_child.is_some()
     }
 
-    /// Check if this node is a root node
-    #[inline]
+    /// Whether the node has no parent
+    #[must_use]
     pub fn is_root(&self) -> bool {
         self.parent.is_none()
     }
 }
 
-/// FO node data - the actual formatting object information
-pub enum FoNodeData<'a> {
-    /// fo:root - document root
+/// What a node is
+///
+/// Only attributes that have no place in a style are here: names, references and
+/// content.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FoNodeData {
+    /// `fo:root`
     Root,
-
-    /// fo:layout-master-set - page layout definitions
+    /// `fo:layout-master-set`
     LayoutMasterSet,
-
-    /// fo:simple-page-master - single page layout
+    /// `fo:simple-page-master`
     SimplePageMaster {
+        /// `master-name`
         master_name: String,
-        properties: PropertyList<'a>,
     },
-
-    /// fo:repeatable-page-master-alternatives - conditional page master selection
+    /// `fo:repeatable-page-master-alternatives`
     RepeatablePageMasterAlternatives {
-        /// Maximum number of times this can be used (None = unlimited)
+        /// `maximum-repeats`; `None` is `no-limit`
         maximum_repeats: Option<i32>,
     },
-
-    /// fo:conditional-page-master-reference - conditional reference to page master
+    /// `fo:conditional-page-master-reference`
     ConditionalPageMasterReference {
-        /// Reference to the simple-page-master to use
+        /// `master-reference`
         master_reference: String,
-        /// Page position constraint (first, last, rest, any)
+        /// `page-position`
         page_position: PagePosition,
-        /// Odd or even constraint (odd, even, any)
+        /// `odd-or-even`
         odd_or_even: OddOrEven,
-        /// Blank or not blank constraint (blank, not-blank, any)
+        /// `blank-or-not-blank`
         blank_or_not_blank: BlankOrNotBlank,
     },
-
-    /// fo:single-page-master-reference - a page master used once
+    /// `fo:single-page-master-reference`
     SinglePageMasterReference {
-        /// Reference to the simple-page-master to use
+        /// `master-reference`
         master_reference: String,
     },
-
-    /// fo:repeatable-page-master-reference - a page master used repeatedly
+    /// `fo:repeatable-page-master-reference`
     RepeatablePageMasterReference {
-        /// Reference to the simple-page-master to use
+        /// `master-reference`
         master_reference: String,
-        /// Maximum number of times this can be used (None = unlimited)
+        /// `maximum-repeats`; `None` is `no-limit`
         maximum_repeats: Option<i32>,
     },
-
-    /// fo:region-body - main content region
-    RegionBody { properties: PropertyList<'a> },
-
-    /// fo:region-before - header region
-    RegionBefore { properties: PropertyList<'a> },
-
-    /// fo:region-after - footer region
-    RegionAfter { properties: PropertyList<'a> },
-
-    /// fo:region-start - left sidebar region
-    RegionStart { properties: PropertyList<'a> },
-
-    /// fo:region-end - right sidebar region
-    RegionEnd { properties: PropertyList<'a> },
-
-    /// fo:page-sequence - sequence of pages
+    /// `fo:region-body`
+    RegionBody {
+        /// `region-name`
+        region_name: String,
+    },
+    /// `fo:region-before`
+    RegionBefore {
+        /// `region-name`
+        region_name: String,
+    },
+    /// `fo:region-after`
+    RegionAfter {
+        /// `region-name`
+        region_name: String,
+    },
+    /// `fo:region-start`
+    RegionStart {
+        /// `region-name`
+        region_name: String,
+    },
+    /// `fo:region-end`
+    RegionEnd {
+        /// `region-name`
+        region_name: String,
+    },
+    /// `fo:page-sequence`
     PageSequence {
+        /// `master-reference`
         master_reference: String,
-        format: String,
-        grouping_separator: Option<char>,
-        grouping_size: Option<usize>,
-        properties: PropertyList<'a>,
     },
-
-    /// fo:flow - flowing content
+    /// `fo:flow`
     Flow {
+        /// `flow-name`
         flow_name: String,
-        properties: PropertyList<'a>,
     },
-
-    /// fo:static-content - static content (headers/footers)
+    /// `fo:static-content`
     StaticContent {
+        /// `flow-name`
         flow_name: String,
-        properties: PropertyList<'a>,
     },
-
-    /// fo:block - block-level element
-    Block { properties: PropertyList<'a> },
-
-    /// fo:inline - inline-level element
-    Inline { properties: PropertyList<'a> },
-
-    /// fo:list-block - list container
-    ListBlock { properties: PropertyList<'a> },
-
-    /// fo:list-item - list item
-    ListItem { properties: PropertyList<'a> },
-
-    /// fo:list-item-label - list item label (bullet/number)
-    ListItemLabel { properties: PropertyList<'a> },
-
-    /// fo:list-item-body - list item content
-    ListItemBody { properties: PropertyList<'a> },
-
-    /// fo:table - table container
-    Table { properties: PropertyList<'a> },
-
-    /// fo:table-column - table column definition
-    TableColumn { properties: PropertyList<'a> },
-
-    /// fo:table-header - table header
-    TableHeader { properties: PropertyList<'a> },
-
-    /// fo:table-footer - table footer
-    TableFooter { properties: PropertyList<'a> },
-
-    /// fo:table-body - table body
-    TableBody { properties: PropertyList<'a> },
-
-    /// fo:table-row - table row
-    TableRow { properties: PropertyList<'a> },
-
-    /// fo:table-cell - table cell
-    TableCell { properties: PropertyList<'a> },
-
-    /// fo:external-graphic - image reference
+    /// `fo:block`
+    Block,
+    /// `fo:inline`
+    Inline,
+    /// `fo:list-block`
+    ListBlock,
+    /// `fo:list-item`
+    ListItem,
+    /// `fo:list-item-label`
+    ListItemLabel,
+    /// `fo:list-item-body`
+    ListItemBody,
+    /// `fo:table`
+    Table,
+    /// `fo:table-column`
+    TableColumn,
+    /// `fo:table-header`
+    TableHeader,
+    /// `fo:table-footer`
+    TableFooter,
+    /// `fo:table-body`
+    TableBody,
+    /// `fo:table-row`
+    TableRow,
+    /// `fo:table-cell`
+    TableCell,
+    /// `fo:external-graphic`
     ExternalGraphic {
+        /// `src`
         src: String,
-        /// content-width: explicit length, "scale-to-fit", "scale-down-to-fit", "scale-up-to-fit", or "auto"
-        content_width: Option<String>,
-        /// content-height: explicit length, "scale-to-fit", "scale-down-to-fit", "scale-up-to-fit", or "auto"
-        content_height: Option<String>,
-        /// scaling: "uniform" or "non-uniform"
-        scaling: Option<String>,
-        properties: PropertyList<'a>,
     },
-
-    /// fo:instream-foreign-object - embedded content (SVG, etc.)
+    /// `fo:instream-foreign-object`
     InstreamForeignObject {
-        content_width: Option<String>,
-        content_height: Option<String>,
-        scaling: Option<String>,
+        /// The content, as a complete XML document element
         foreign_xml: String,
-        properties: PropertyList<'a>,
     },
-
-    /// fo:basic-link - hyperlink
+    /// `fo:basic-link`
     BasicLink {
+        /// `internal-destination`
         internal_destination: Option<String>,
+        /// `external-destination`
         external_destination: Option<String>,
-        properties: PropertyList<'a>,
     },
-
-    /// fo:bookmark-tree - document outline root
-    BookmarkTree { properties: PropertyList<'a> },
-
-    /// fo:bookmark - bookmark entry
+    /// `fo:bookmark-tree`
+    BookmarkTree,
+    /// `fo:bookmark`
     Bookmark {
+        /// `internal-destination`
         internal_destination: Option<String>,
+        /// `external-destination`
         external_destination: Option<String>,
-        properties: PropertyList<'a>,
     },
-
-    /// fo:bookmark-title - bookmark title text
-    BookmarkTitle { properties: PropertyList<'a> },
-
-    /// fo:page-number-citation - reference to page number of an element
+    /// `fo:bookmark-title`
+    BookmarkTitle,
+    /// `fo:page-number-citation`
     PageNumberCitation {
+        /// `ref-id`
         ref_id: String,
-        properties: PropertyList<'a>,
     },
-
-    /// fo:page-number-citation-last - reference to last page of an element (Section 8.10)
+    /// `fo:page-number-citation-last`
     PageNumberCitationLast {
+        /// `ref-id`
         ref_id: String,
-        properties: PropertyList<'a>,
     },
-
-    /// fo:leader - visual separator (dots, lines, etc.)
-    Leader { properties: PropertyList<'a> },
-
-    /// fo:marker - content for running headers/footers
+    /// `fo:leader`
+    Leader,
+    /// `fo:marker`
     Marker {
+        /// `marker-class-name`
         marker_class_name: String,
-        properties: PropertyList<'a>,
     },
-
-    /// fo:retrieve-marker - retrieves marker content
+    /// `fo:retrieve-marker`
     RetrieveMarker {
+        /// `retrieve-class-name`
         retrieve_class_name: String,
+        /// `retrieve-position`
         retrieve_position: RetrievePosition,
-        properties: PropertyList<'a>,
+        /// How far back markers are looked for
+        retrieve_boundary: RetrieveBoundary,
     },
-
-    /// fo:footnote - footnote container
-    Footnote { properties: PropertyList<'a> },
-
-    /// fo:footnote-body - footnote content
-    FootnoteBody { properties: PropertyList<'a> },
-
-    /// fo:float - floating element (like CSS floats)
-    Float { properties: PropertyList<'a> },
-
-    /// fo:page-number - inline element inserting the current page number
-    PageNumber { properties: PropertyList<'a> },
-
-    /// fo:block-container - block-level container with absolute/fixed positioning
-    BlockContainer { properties: PropertyList<'a> },
-
-    /// fo:inline-container - inline-level block container (Section 8.13)
-    InlineContainer { properties: PropertyList<'a> },
-
-    /// fo:table-and-caption - table with an associated caption (Section 9.3.3)
-    TableAndCaption { properties: PropertyList<'a> },
-
-    /// fo:table-caption - caption for a table (Section 9.4)
-    TableCaption { properties: PropertyList<'a> },
-
-    /// fo:page-sequence-master - sequence of page master alternatives
-    PageSequenceMaster { master_name: String },
-
-    /// fo:declarations - document-level declarations (color profiles, etc.)
+    /// `fo:footnote`
+    Footnote,
+    /// `fo:footnote-body`
+    FootnoteBody,
+    /// `fo:float`
+    Float,
+    /// `fo:page-number`
+    PageNumber,
+    /// `fo:block-container`
+    BlockContainer,
+    /// `fo:inline-container`
+    InlineContainer,
+    /// `fo:table-and-caption`
+    TableAndCaption,
+    /// `fo:table-caption`
+    TableCaption,
+    /// `fo:page-sequence-master`
+    PageSequenceMaster {
+        /// `master-name`
+        master_name: String,
+    },
+    /// `fo:declarations`
     Declarations,
-
-    /// fo:color-profile - ICC color profile declaration
+    /// `fo:color-profile`
     ColorProfile {
+        /// `src`
         src: String,
+        /// `color-profile-name`
         color_profile_name: String,
     },
-
-    /// fo:title - title of a page sequence
-    Title { properties: PropertyList<'a> },
-
-    /// fo:page-sequence-wrapper - property-setting container of page sequences
-    PageSequenceWrapper { properties: PropertyList<'a> },
-
-    /// fo:retrieve-table-marker - retrieves marker content in table headers and footers
+    /// `fo:title`
+    Title,
+    /// `fo:page-sequence-wrapper`
+    PageSequenceWrapper,
+    /// `fo:retrieve-table-marker`
     RetrieveTableMarker {
+        /// `retrieve-class-name`
         retrieve_class_name: String,
-        properties: PropertyList<'a>,
     },
-
-    /// fo:folio-prefix - content before the page numbers of a page sequence
-    FolioPrefix { properties: PropertyList<'a> },
-
-    /// fo:folio-suffix - content after the page numbers of a page sequence
-    FolioSuffix { properties: PropertyList<'a> },
-
-    /// fo:scaling-value-citation - reference to the scale of a graphic
+    /// `fo:folio-prefix`
+    FolioPrefix,
+    /// `fo:folio-suffix`
+    FolioSuffix,
+    /// `fo:scaling-value-citation`
     ScalingValueCitation {
+        /// `ref-id`
         ref_id: String,
-        properties: PropertyList<'a>,
     },
-
-    /// An element of the XSL-FO namespace that has no node type of its own: a
-    /// formatting object that is not supported, or one that does not exist
-    UnsupportedElement {
-        /// The local name of the element
-        element_name: String,
-        /// All attributes as they are in the document
-        attributes: Vec<(String, String)>,
-        properties: PropertyList<'a>,
-    },
-
-    /// fo:multi-switch - container for multiple alternatives (Section 11.1)
-    MultiSwitch { properties: PropertyList<'a> },
-
-    /// fo:multi-case - one alternative within a multi-switch (Section 11.2)
+    /// `fo:multi-switch`
+    MultiSwitch,
+    /// `fo:multi-case`
     MultiCase {
-        /// Whether this case is visible ("visible" or "hidden")
+        /// `starting-state`
         starting_state: String,
-        properties: PropertyList<'a>,
     },
-
-    /// fo:multi-toggle - interactive trigger within multi-case (Section 11.3)
-    MultiToggle { properties: PropertyList<'a> },
-
-    /// fo:multi-properties - property-switching element (Section 11.4)
-    MultiProperties { properties: PropertyList<'a> },
-
-    /// fo:multi-property-set - one set of properties within multi-properties (Section 11.5)
-    MultiPropertySet { properties: PropertyList<'a> },
-
-    /// fo:wrapper - transparent property-setting container (Section 8.12)
-    Wrapper { properties: PropertyList<'a> },
-
-    /// fo:character - single character with full property control (Section 8.5)
+    /// `fo:multi-toggle`
+    MultiToggle,
+    /// `fo:multi-properties`
+    MultiProperties,
+    /// `fo:multi-property-set`
+    MultiPropertySet,
+    /// `fo:wrapper`
+    Wrapper,
+    /// `fo:character`
     Character {
-        /// The character to render
+        /// `character`
         character: char,
-        properties: PropertyList<'a>,
     },
-
-    /// fo:bidi-override - bidirectional text override (Section 8.11)
-    BidiOverride {
-        /// Direction: "ltr" or "rtl"
-        direction: String,
-        properties: PropertyList<'a>,
-    },
-
-    /// fo:initial-property-set - first line property overrides (Section 8.6)
-    InitialPropertySet { properties: PropertyList<'a> },
-
-    /// fo:change-bar-begin - marks start of changed region (Section 12.1)
+    /// `fo:bidi-override`
+    BidiOverride,
+    /// `fo:initial-property-set`
+    InitialPropertySet,
+    /// `fo:change-bar-begin`
     ChangeBarBegin {
-        /// Unique identifier linking begin/end pair
+        /// `change-bar-class`
         change_bar_class: String,
-        properties: PropertyList<'a>,
     },
-
-    /// fo:change-bar-end - marks end of changed region (Section 12.2)
+    /// `fo:change-bar-end`
     ChangeBarEnd {
-        /// Unique identifier linking begin/end pair
+        /// `change-bar-class`
         change_bar_class: String,
     },
-
-    /// Text content
+    /// An element in the namespace of XSL-FO that has no variant of its own
+    UnsupportedElement {
+        /// The local name
+        element_name: String,
+        /// The attributes as they are written
+        attributes: Vec<(String, String)>,
+    },
+    /// Character data
     Text(String),
+}
+
+/// `retrieve-boundary`: where markers are looked for
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RetrieveBoundary {
+    /// On the page
+    Page,
+    /// In the page sequence, up to the page
+    #[default]
+    PageSequence,
+    /// In the document, up to the page
+    Document,
 }
 
 /// Position for retrieving markers from the page
@@ -434,262 +398,138 @@ pub enum BlankOrNotBlank {
     Any,
 }
 
-impl<'a> FoNodeData<'a> {
-    /// Get the element name for this node
+impl FoNodeData {
+    /// The formatting object, unless this is text or not a formatting object
+    pub(crate) fn element(&self) -> Option<FoElement> {
+        Some(match self {
+            Self::Root => FoElement::Root,
+            Self::LayoutMasterSet => FoElement::LayoutMasterSet,
+            Self::SimplePageMaster { .. } => FoElement::SimplePageMaster,
+            Self::RepeatablePageMasterAlternatives { .. } => {
+                FoElement::RepeatablePageMasterAlternatives
+            }
+            Self::ConditionalPageMasterReference { .. } => {
+                FoElement::ConditionalPageMasterReference
+            }
+            Self::SinglePageMasterReference { .. } => FoElement::SinglePageMasterReference,
+            Self::RepeatablePageMasterReference { .. } => FoElement::RepeatablePageMasterReference,
+            Self::RegionBody { .. } => FoElement::RegionBody,
+            Self::RegionBefore { .. } => FoElement::RegionBefore,
+            Self::RegionAfter { .. } => FoElement::RegionAfter,
+            Self::RegionStart { .. } => FoElement::RegionStart,
+            Self::RegionEnd { .. } => FoElement::RegionEnd,
+            Self::PageSequence { .. } => FoElement::PageSequence,
+            Self::Flow { .. } => FoElement::Flow,
+            Self::StaticContent { .. } => FoElement::StaticContent,
+            Self::Block => FoElement::Block,
+            Self::Inline => FoElement::Inline,
+            Self::ListBlock => FoElement::ListBlock,
+            Self::ListItem => FoElement::ListItem,
+            Self::ListItemLabel => FoElement::ListItemLabel,
+            Self::ListItemBody => FoElement::ListItemBody,
+            Self::Table => FoElement::Table,
+            Self::TableColumn => FoElement::TableColumn,
+            Self::TableHeader => FoElement::TableHeader,
+            Self::TableFooter => FoElement::TableFooter,
+            Self::TableBody => FoElement::TableBody,
+            Self::TableRow => FoElement::TableRow,
+            Self::TableCell => FoElement::TableCell,
+            Self::ExternalGraphic { .. } => FoElement::ExternalGraphic,
+            Self::InstreamForeignObject { .. } => FoElement::InstreamForeignObject,
+            Self::BasicLink { .. } => FoElement::BasicLink,
+            Self::BookmarkTree => FoElement::BookmarkTree,
+            Self::Bookmark { .. } => FoElement::Bookmark,
+            Self::BookmarkTitle => FoElement::BookmarkTitle,
+            Self::PageNumberCitation { .. } => FoElement::PageNumberCitation,
+            Self::PageNumberCitationLast { .. } => FoElement::PageNumberCitationLast,
+            Self::Leader => FoElement::Leader,
+            Self::Marker { .. } => FoElement::Marker,
+            Self::RetrieveMarker { .. } => FoElement::RetrieveMarker,
+            Self::Footnote => FoElement::Footnote,
+            Self::FootnoteBody => FoElement::FootnoteBody,
+            Self::Float => FoElement::Float,
+            Self::PageNumber => FoElement::PageNumber,
+            Self::BlockContainer => FoElement::BlockContainer,
+            Self::InlineContainer => FoElement::InlineContainer,
+            Self::TableAndCaption => FoElement::TableAndCaption,
+            Self::TableCaption => FoElement::TableCaption,
+            Self::PageSequenceMaster { .. } => FoElement::PageSequenceMaster,
+            Self::Declarations => FoElement::Declarations,
+            Self::ColorProfile { .. } => FoElement::ColorProfile,
+            Self::Title => FoElement::Title,
+            Self::PageSequenceWrapper => FoElement::PageSequenceWrapper,
+            Self::RetrieveTableMarker { .. } => FoElement::RetrieveTableMarker,
+            Self::FolioPrefix => FoElement::FolioPrefix,
+            Self::FolioSuffix => FoElement::FolioSuffix,
+            Self::ScalingValueCitation { .. } => FoElement::ScalingValueCitation,
+            Self::MultiSwitch => FoElement::MultiSwitch,
+            Self::MultiCase { .. } => FoElement::MultiCase,
+            Self::MultiToggle => FoElement::MultiToggle,
+            Self::MultiProperties => FoElement::MultiProperties,
+            Self::MultiPropertySet => FoElement::MultiPropertySet,
+            Self::Wrapper => FoElement::Wrapper,
+            Self::Character { .. } => FoElement::Character,
+            Self::BidiOverride => FoElement::BidiOverride,
+            Self::InitialPropertySet => FoElement::InitialPropertySet,
+            Self::ChangeBarBegin { .. } => FoElement::ChangeBarBegin,
+            Self::ChangeBarEnd { .. } => FoElement::ChangeBarEnd,
+            Self::UnsupportedElement { element_name, .. } => {
+                return FoElement::parse(element_name);
+            }
+            Self::Text(_) => return None,
+        })
+    }
+
+    /// The local name of the element, or `#text`
+    #[must_use]
     pub fn element_name(&self) -> &str {
         match self {
-            FoNodeData::Root => "root",
-            FoNodeData::LayoutMasterSet => "layout-master-set",
-            FoNodeData::SimplePageMaster { .. } => "simple-page-master",
-            FoNodeData::RepeatablePageMasterAlternatives { .. } => {
-                "repeatable-page-master-alternatives"
-            }
-            FoNodeData::ConditionalPageMasterReference { .. } => {
-                "conditional-page-master-reference"
-            }
-            FoNodeData::SinglePageMasterReference { .. } => "single-page-master-reference",
-            FoNodeData::RepeatablePageMasterReference { .. } => "repeatable-page-master-reference",
-            FoNodeData::Title { .. } => "title",
-            FoNodeData::PageSequenceWrapper { .. } => "page-sequence-wrapper",
-            FoNodeData::RetrieveTableMarker { .. } => "retrieve-table-marker",
-            FoNodeData::FolioPrefix { .. } => "folio-prefix",
-            FoNodeData::FolioSuffix { .. } => "folio-suffix",
-            FoNodeData::ScalingValueCitation { .. } => "scaling-value-citation",
-            FoNodeData::RegionBody { .. } => "region-body",
-            FoNodeData::RegionBefore { .. } => "region-before",
-            FoNodeData::RegionAfter { .. } => "region-after",
-            FoNodeData::RegionStart { .. } => "region-start",
-            FoNodeData::RegionEnd { .. } => "region-end",
-            FoNodeData::PageSequence { .. } => "page-sequence",
-            FoNodeData::Flow { .. } => "flow",
-            FoNodeData::StaticContent { .. } => "static-content",
-            FoNodeData::Block { .. } => "block",
-            FoNodeData::Inline { .. } => "inline",
-            FoNodeData::ListBlock { .. } => "list-block",
-            FoNodeData::ListItem { .. } => "list-item",
-            FoNodeData::ListItemLabel { .. } => "list-item-label",
-            FoNodeData::ListItemBody { .. } => "list-item-body",
-            FoNodeData::Table { .. } => "table",
-            FoNodeData::TableColumn { .. } => "table-column",
-            FoNodeData::TableHeader { .. } => "table-header",
-            FoNodeData::TableFooter { .. } => "table-footer",
-            FoNodeData::TableBody { .. } => "table-body",
-            FoNodeData::TableRow { .. } => "table-row",
-            FoNodeData::TableCell { .. } => "table-cell",
-            FoNodeData::ExternalGraphic { .. } => "external-graphic",
-            FoNodeData::InstreamForeignObject { .. } => "instream-foreign-object",
-            FoNodeData::BasicLink { .. } => "basic-link",
-            FoNodeData::BookmarkTree { .. } => "bookmark-tree",
-            FoNodeData::Bookmark { .. } => "bookmark",
-            FoNodeData::BookmarkTitle { .. } => "bookmark-title",
-            FoNodeData::PageNumberCitation { .. } => "page-number-citation",
-            FoNodeData::PageNumberCitationLast { .. } => "page-number-citation-last",
-            FoNodeData::Leader { .. } => "leader",
-            FoNodeData::Marker { .. } => "marker",
-            FoNodeData::RetrieveMarker { .. } => "retrieve-marker",
-            FoNodeData::Footnote { .. } => "footnote",
-            FoNodeData::FootnoteBody { .. } => "footnote-body",
-            FoNodeData::Float { .. } => "float",
-            FoNodeData::PageNumber { .. } => "page-number",
-            FoNodeData::BlockContainer { .. } => "block-container",
-            FoNodeData::InlineContainer { .. } => "inline-container",
-            FoNodeData::TableAndCaption { .. } => "table-and-caption",
-            FoNodeData::TableCaption { .. } => "table-caption",
-            FoNodeData::PageSequenceMaster { .. } => "page-sequence-master",
-            FoNodeData::Declarations => "declarations",
-            FoNodeData::ColorProfile { .. } => "color-profile",
-            FoNodeData::UnsupportedElement { element_name, .. } => element_name,
-            FoNodeData::MultiSwitch { .. } => "multi-switch",
-            FoNodeData::MultiCase { .. } => "multi-case",
-            FoNodeData::MultiToggle { .. } => "multi-toggle",
-            FoNodeData::MultiProperties { .. } => "multi-properties",
-            FoNodeData::MultiPropertySet { .. } => "multi-property-set",
-            FoNodeData::Wrapper { .. } => "wrapper",
-            FoNodeData::Character { .. } => "character",
-            FoNodeData::BidiOverride { .. } => "bidi-override",
-            FoNodeData::InitialPropertySet { .. } => "initial-property-set",
-            FoNodeData::ChangeBarBegin { .. } => "change-bar-begin",
-            FoNodeData::ChangeBarEnd { .. } => "change-bar-end",
-            FoNodeData::Text(_) => "#text",
+            Self::UnsupportedElement { element_name, .. } => element_name,
+            Self::Text(_) => "#text",
+            _ => self.element().map_or("", FoElement::local_name),
         }
     }
 
-    /// Get mutable property list if this node has one
-    pub fn properties_mut(&mut self) -> Option<&mut PropertyList<'a>> {
-        match self {
-            FoNodeData::SimplePageMaster { properties, .. }
-            | FoNodeData::RegionBody { properties }
-            | FoNodeData::RegionBefore { properties }
-            | FoNodeData::RegionAfter { properties }
-            | FoNodeData::RegionStart { properties }
-            | FoNodeData::RegionEnd { properties }
-            | FoNodeData::PageSequence { properties, .. }
-            | FoNodeData::Flow { properties, .. }
-            | FoNodeData::StaticContent { properties, .. }
-            | FoNodeData::Block { properties }
-            | FoNodeData::Inline { properties }
-            | FoNodeData::ListBlock { properties }
-            | FoNodeData::ListItem { properties }
-            | FoNodeData::ListItemLabel { properties }
-            | FoNodeData::ListItemBody { properties }
-            | FoNodeData::Table { properties }
-            | FoNodeData::TableColumn { properties }
-            | FoNodeData::TableHeader { properties }
-            | FoNodeData::TableFooter { properties }
-            | FoNodeData::TableBody { properties }
-            | FoNodeData::TableRow { properties }
-            | FoNodeData::TableCell { properties }
-            | FoNodeData::ExternalGraphic { properties, .. }
-            | FoNodeData::InstreamForeignObject { properties, .. }
-            | FoNodeData::BasicLink { properties, .. }
-            | FoNodeData::BookmarkTree { properties }
-            | FoNodeData::Bookmark { properties, .. }
-            | FoNodeData::BookmarkTitle { properties }
-            | FoNodeData::PageNumberCitation { properties, .. }
-            | FoNodeData::PageNumberCitationLast { properties, .. }
-            | FoNodeData::Leader { properties }
-            | FoNodeData::Marker { properties, .. }
-            | FoNodeData::RetrieveMarker { properties, .. }
-            | FoNodeData::Footnote { properties }
-            | FoNodeData::FootnoteBody { properties }
-            | FoNodeData::Float { properties }
-            | FoNodeData::Wrapper { properties }
-            | FoNodeData::Character { properties, .. }
-            | FoNodeData::BidiOverride { properties, .. }
-            | FoNodeData::InitialPropertySet { properties }
-            | FoNodeData::PageNumber { properties }
-            | FoNodeData::BlockContainer { properties }
-            | FoNodeData::InlineContainer { properties }
-            | FoNodeData::TableAndCaption { properties }
-            | FoNodeData::TableCaption { properties }
-            | FoNodeData::MultiSwitch { properties }
-            | FoNodeData::MultiCase { properties, .. }
-            | FoNodeData::MultiToggle { properties }
-            | FoNodeData::MultiProperties { properties }
-            | FoNodeData::MultiPropertySet { properties }
-            | FoNodeData::Title { properties }
-            | FoNodeData::PageSequenceWrapper { properties }
-            | FoNodeData::RetrieveTableMarker { properties, .. }
-            | FoNodeData::FolioPrefix { properties }
-            | FoNodeData::FolioSuffix { properties }
-            | FoNodeData::ScalingValueCitation { properties, .. }
-            | FoNodeData::UnsupportedElement { properties, .. }
-            | FoNodeData::ChangeBarBegin { properties, .. } => Some(properties),
-            FoNodeData::ChangeBarEnd { .. } => None,
-            _ => None,
-        }
-    }
-
-    /// Get immutable property list if this node has one
-    pub fn properties(&self) -> Option<&PropertyList<'a>> {
-        match self {
-            FoNodeData::SimplePageMaster { properties, .. }
-            | FoNodeData::RegionBody { properties }
-            | FoNodeData::RegionBefore { properties }
-            | FoNodeData::RegionAfter { properties }
-            | FoNodeData::RegionStart { properties }
-            | FoNodeData::RegionEnd { properties }
-            | FoNodeData::PageSequence { properties, .. }
-            | FoNodeData::Flow { properties, .. }
-            | FoNodeData::StaticContent { properties, .. }
-            | FoNodeData::Block { properties }
-            | FoNodeData::Inline { properties }
-            | FoNodeData::ListBlock { properties }
-            | FoNodeData::ListItem { properties }
-            | FoNodeData::ListItemLabel { properties }
-            | FoNodeData::ListItemBody { properties }
-            | FoNodeData::Table { properties }
-            | FoNodeData::TableColumn { properties }
-            | FoNodeData::TableHeader { properties }
-            | FoNodeData::TableFooter { properties }
-            | FoNodeData::TableBody { properties }
-            | FoNodeData::TableRow { properties }
-            | FoNodeData::TableCell { properties }
-            | FoNodeData::ExternalGraphic { properties, .. }
-            | FoNodeData::InstreamForeignObject { properties, .. }
-            | FoNodeData::BasicLink { properties, .. }
-            | FoNodeData::BookmarkTree { properties }
-            | FoNodeData::Bookmark { properties, .. }
-            | FoNodeData::BookmarkTitle { properties }
-            | FoNodeData::PageNumberCitation { properties, .. }
-            | FoNodeData::PageNumberCitationLast { properties, .. }
-            | FoNodeData::Leader { properties }
-            | FoNodeData::Marker { properties, .. }
-            | FoNodeData::RetrieveMarker { properties, .. }
-            | FoNodeData::Footnote { properties }
-            | FoNodeData::FootnoteBody { properties }
-            | FoNodeData::Float { properties }
-            | FoNodeData::Wrapper { properties }
-            | FoNodeData::Character { properties, .. }
-            | FoNodeData::BidiOverride { properties, .. }
-            | FoNodeData::InitialPropertySet { properties }
-            | FoNodeData::PageNumber { properties }
-            | FoNodeData::BlockContainer { properties }
-            | FoNodeData::InlineContainer { properties }
-            | FoNodeData::TableAndCaption { properties }
-            | FoNodeData::TableCaption { properties }
-            | FoNodeData::MultiSwitch { properties }
-            | FoNodeData::MultiCase { properties, .. }
-            | FoNodeData::MultiToggle { properties }
-            | FoNodeData::MultiProperties { properties }
-            | FoNodeData::MultiPropertySet { properties }
-            | FoNodeData::Title { properties }
-            | FoNodeData::PageSequenceWrapper { properties }
-            | FoNodeData::RetrieveTableMarker { properties, .. }
-            | FoNodeData::FolioPrefix { properties }
-            | FoNodeData::FolioSuffix { properties }
-            | FoNodeData::ScalingValueCitation { properties, .. }
-            | FoNodeData::UnsupportedElement { properties, .. }
-            | FoNodeData::ChangeBarBegin { properties, .. } => Some(properties),
-            FoNodeData::ChangeBarEnd { .. } => None,
-            _ => None,
-        }
-    }
-
-    /// Check if this node type can contain text
+    /// Whether the content model of the object in XSL-FO 1.1 has #PCDATA
     ///
-    /// These are the objects whose content model in XSL-FO 1.1 has #PCDATA. For
-    /// `fo:wrapper` and `fo:multi-case` that depends on where they stand.
+    /// For `fo:wrapper` and `fo:multi-case` that depends on where they stand.
+    #[must_use]
     pub fn can_contain_text(&self) -> bool {
-        matches!(
-            self,
-            FoNodeData::Block { .. }
-                | FoNodeData::Inline { .. }
-                | FoNodeData::BasicLink { .. }
-                | FoNodeData::BookmarkTitle { .. }
-                | FoNodeData::Marker { .. }
-                | FoNodeData::Leader { .. }
-                | FoNodeData::Title { .. }
-                | FoNodeData::BidiOverride { .. }
-                | FoNodeData::MultiToggle { .. }
-                | FoNodeData::FolioPrefix { .. }
-                | FoNodeData::FolioSuffix { .. }
-                | FoNodeData::UnsupportedElement { .. }
-        )
+        match self {
+            Self::Wrapper | Self::MultiCase { .. } => false,
+            // The content of an element without a meaning is kept.
+            Self::UnsupportedElement { .. } => true,
+            _ => self
+                .element()
+                .is_some_and(|element| element.content_model().text),
+        }
     }
 
-    /// Check if this node type is a layout master
+    /// Whether this defines page masters
+    #[must_use]
     pub fn is_layout_master(&self) -> bool {
         matches!(
             self,
-            FoNodeData::LayoutMasterSet
-                | FoNodeData::SimplePageMaster { .. }
-                | FoNodeData::RepeatablePageMasterAlternatives { .. }
-                | FoNodeData::ConditionalPageMasterReference { .. }
-                | FoNodeData::SinglePageMasterReference { .. }
-                | FoNodeData::RepeatablePageMasterReference { .. }
+            Self::LayoutMasterSet
+                | Self::SimplePageMaster { .. }
+                | Self::PageSequenceMaster { .. }
+                | Self::RepeatablePageMasterAlternatives { .. }
+                | Self::ConditionalPageMasterReference { .. }
+                | Self::SinglePageMasterReference { .. }
+                | Self::RepeatablePageMasterReference { .. }
         )
     }
 
-    /// Check if this node type is a region
+    /// Whether this is a region of a page master
+    #[must_use]
     pub fn is_region(&self) -> bool {
         matches!(
             self,
-            FoNodeData::RegionBody { .. }
-                | FoNodeData::RegionBefore { .. }
-                | FoNodeData::RegionAfter { .. }
-                | FoNodeData::RegionStart { .. }
-                | FoNodeData::RegionEnd { .. }
+            Self::RegionBody { .. }
+                | Self::RegionBefore { .. }
+                | Self::RegionAfter { .. }
+                | Self::RegionStart { .. }
+                | Self::RegionEnd { .. }
         )
     }
 }
@@ -699,837 +539,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_node_creation() {
-        let node = FoNode::new(FoNodeData::Root);
-        assert!(node.is_root());
-        assert!(!node.has_children());
-    }
-
-    #[test]
-    fn test_element_names() {
-        assert_eq!(FoNodeData::Root.element_name(), "root");
-        assert_eq!(
-            FoNodeData::LayoutMasterSet.element_name(),
-            "layout-master-set"
-        );
-        assert_eq!(FoNodeData::Text(String::new()).element_name(), "#text");
-    }
-
-    #[test]
-    fn test_property_access() {
-        let props = PropertyList::new();
-        let mut data = FoNodeData::Block { properties: props };
-
-        assert!(data.properties().is_some());
-        assert!(data.properties_mut().is_some());
-
-        let root = FoNodeData::Root;
-        assert!(root.properties().is_none());
-    }
-
-    #[test]
-    fn test_node_type_checks() {
-        let layout = FoNodeData::LayoutMasterSet;
-        assert!(layout.is_layout_master());
-
+    fn names_come_from_the_element() {
         let region = FoNodeData::RegionBody {
-            properties: PropertyList::new(),
+            region_name: "xsl-region-body".to_string(),
         };
+        assert_eq!(region.element_name(), "region-body");
         assert!(region.is_region());
-
-        let block = FoNodeData::Block {
-            properties: PropertyList::new(),
-        };
-        assert!(block.can_contain_text());
-    }
-}
-
-#[cfg(test)]
-mod tests_extended {
-    use super::*;
-
-    fn props() -> PropertyList<'static> {
-        PropertyList::new()
-    }
-
-    // -----------------------------------------------------------------------
-    // element_name() coverage for every variant
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_element_name_root() {
-        assert_eq!(FoNodeData::Root.element_name(), "root");
-    }
-
-    #[test]
-    fn test_element_name_layout_master_set() {
-        assert_eq!(
-            FoNodeData::LayoutMasterSet.element_name(),
-            "layout-master-set"
-        );
-    }
-
-    #[test]
-    fn test_element_name_simple_page_master() {
-        let data = FoNodeData::SimplePageMaster {
-            master_name: "A4".to_string(),
-            properties: props(),
-        };
-        assert_eq!(data.element_name(), "simple-page-master");
-    }
-
-    #[test]
-    fn test_element_name_page_sequence() {
-        let data = FoNodeData::PageSequence {
-            master_reference: "A4".to_string(),
-            format: "1".to_string(),
-            grouping_separator: None,
-            grouping_size: None,
-            properties: props(),
-        };
-        assert_eq!(data.element_name(), "page-sequence");
-    }
-
-    #[test]
-    fn test_element_name_flow() {
-        let data = FoNodeData::Flow {
-            flow_name: "xsl-region-body".to_string(),
-            properties: props(),
-        };
-        assert_eq!(data.element_name(), "flow");
-    }
-
-    #[test]
-    fn test_element_name_static_content() {
-        let data = FoNodeData::StaticContent {
-            flow_name: "xsl-region-before".to_string(),
-            properties: props(),
-        };
-        assert_eq!(data.element_name(), "static-content");
-    }
-
-    #[test]
-    fn test_element_name_block() {
-        assert_eq!(
-            FoNodeData::Block {
-                properties: props()
-            }
-            .element_name(),
-            "block"
-        );
-    }
-
-    #[test]
-    fn test_element_name_inline() {
-        assert_eq!(
-            FoNodeData::Inline {
-                properties: props()
-            }
-            .element_name(),
-            "inline"
-        );
-    }
-
-    #[test]
-    fn test_element_name_list_elements() {
-        assert_eq!(
-            FoNodeData::ListBlock {
-                properties: props()
-            }
-            .element_name(),
-            "list-block"
-        );
-        assert_eq!(
-            FoNodeData::ListItem {
-                properties: props()
-            }
-            .element_name(),
-            "list-item"
-        );
-        assert_eq!(
-            FoNodeData::ListItemLabel {
-                properties: props()
-            }
-            .element_name(),
-            "list-item-label"
-        );
-        assert_eq!(
-            FoNodeData::ListItemBody {
-                properties: props()
-            }
-            .element_name(),
-            "list-item-body"
-        );
-    }
-
-    #[test]
-    fn test_element_name_table_elements() {
-        assert_eq!(
-            FoNodeData::Table {
-                properties: props()
-            }
-            .element_name(),
-            "table"
-        );
-        assert_eq!(
-            FoNodeData::TableColumn {
-                properties: props()
-            }
-            .element_name(),
-            "table-column"
-        );
-        assert_eq!(
-            FoNodeData::TableHeader {
-                properties: props()
-            }
-            .element_name(),
-            "table-header"
-        );
-        assert_eq!(
-            FoNodeData::TableFooter {
-                properties: props()
-            }
-            .element_name(),
-            "table-footer"
-        );
-        assert_eq!(
-            FoNodeData::TableBody {
-                properties: props()
-            }
-            .element_name(),
-            "table-body"
-        );
-        assert_eq!(
-            FoNodeData::TableRow {
-                properties: props()
-            }
-            .element_name(),
-            "table-row"
-        );
-        assert_eq!(
-            FoNodeData::TableCell {
-                properties: props()
-            }
-            .element_name(),
-            "table-cell"
-        );
-    }
-
-    #[test]
-    fn test_element_name_graphic() {
-        let data = FoNodeData::ExternalGraphic {
-            src: "img.png".to_string(),
-            content_width: None,
-            content_height: None,
-            scaling: None,
-            properties: props(),
-        };
-        assert_eq!(data.element_name(), "external-graphic");
-    }
-
-    #[test]
-    fn test_element_name_basic_link() {
-        let data = FoNodeData::BasicLink {
-            internal_destination: None,
-            external_destination: Some("http://example.com".to_string()),
-            properties: props(),
-        };
-        assert_eq!(data.element_name(), "basic-link");
-    }
-
-    #[test]
-    fn test_element_name_page_number() {
-        assert_eq!(
-            FoNodeData::PageNumber {
-                properties: props()
-            }
-            .element_name(),
-            "page-number"
-        );
-    }
-
-    #[test]
-    fn test_element_name_page_number_citation() {
-        let data = FoNodeData::PageNumberCitation {
-            ref_id: "sec1".to_string(),
-            properties: props(),
-        };
-        assert_eq!(data.element_name(), "page-number-citation");
-    }
-
-    #[test]
-    fn test_element_name_page_number_citation_last() {
-        let data = FoNodeData::PageNumberCitationLast {
-            ref_id: "sec1".to_string(),
-            properties: props(),
-        };
-        assert_eq!(data.element_name(), "page-number-citation-last");
-    }
-
-    #[test]
-    fn test_element_name_block_container() {
-        assert_eq!(
-            FoNodeData::BlockContainer {
-                properties: props()
-            }
-            .element_name(),
-            "block-container"
-        );
-    }
-
-    #[test]
-    fn test_element_name_inline_container() {
-        assert_eq!(
-            FoNodeData::InlineContainer {
-                properties: props()
-            }
-            .element_name(),
-            "inline-container"
-        );
-    }
-
-    #[test]
-    fn test_element_name_wrapper() {
-        assert_eq!(
-            FoNodeData::Wrapper {
-                properties: props()
-            }
-            .element_name(),
-            "wrapper"
-        );
-    }
-
-    #[test]
-    fn test_element_name_character() {
-        let data = FoNodeData::Character {
-            character: 'A',
-            properties: props(),
-        };
-        assert_eq!(data.element_name(), "character");
-    }
-
-    #[test]
-    fn test_element_name_bidi_override() {
-        let data = FoNodeData::BidiOverride {
-            direction: "rtl".to_string(),
-            properties: props(),
-        };
-        assert_eq!(data.element_name(), "bidi-override");
-    }
-
-    #[test]
-    fn test_element_name_initial_property_set() {
-        assert_eq!(
-            FoNodeData::InitialPropertySet {
-                properties: props()
-            }
-            .element_name(),
-            "initial-property-set"
-        );
-    }
-
-    #[test]
-    fn test_element_name_declarations() {
-        assert_eq!(FoNodeData::Declarations.element_name(), "declarations");
-    }
-
-    #[test]
-    fn test_element_name_color_profile() {
-        let data = FoNodeData::ColorProfile {
-            src: "profile.icc".to_string(),
-            color_profile_name: "cmyk".to_string(),
-        };
-        assert_eq!(data.element_name(), "color-profile");
-    }
-
-    #[test]
-    fn test_element_name_unsupported() {
-        let data = FoNodeData::UnsupportedElement {
-            element_name: "index-key-reference".to_string(),
+        assert_eq!(FoNodeData::Text(String::new()).element_name(), "#text");
+        let unknown = FoNodeData::UnsupportedElement {
+            element_name: "blok".to_string(),
             attributes: Vec::new(),
-            properties: props(),
         };
-        // The name of the element in the document, for messages about it
-        assert_eq!(data.element_name(), "index-key-reference");
+        assert_eq!(unknown.element_name(), "blok");
+        assert_eq!(unknown.element(), None);
     }
 
     #[test]
-    fn test_element_name_text() {
-        assert_eq!(
-            FoNodeData::Text("hello".to_string()).element_name(),
-            "#text"
-        );
-    }
-
-    #[test]
-    fn test_element_name_leader() {
-        assert_eq!(
-            FoNodeData::Leader {
-                properties: props()
-            }
-            .element_name(),
-            "leader"
-        );
-    }
-
-    #[test]
-    fn test_element_name_footnote() {
-        assert_eq!(
-            FoNodeData::Footnote {
-                properties: props()
-            }
-            .element_name(),
-            "footnote"
-        );
-        assert_eq!(
-            FoNodeData::FootnoteBody {
-                properties: props()
-            }
-            .element_name(),
-            "footnote-body"
-        );
-    }
-
-    #[test]
-    fn test_element_name_bookmark() {
-        assert_eq!(
-            FoNodeData::BookmarkTree {
-                properties: props()
-            }
-            .element_name(),
-            "bookmark-tree"
-        );
-        let bm = FoNodeData::Bookmark {
-            internal_destination: Some("intro".to_string()),
-            external_destination: None,
-            properties: props(),
-        };
-        assert_eq!(bm.element_name(), "bookmark");
-        assert_eq!(
-            FoNodeData::BookmarkTitle {
-                properties: props()
-            }
-            .element_name(),
-            "bookmark-title"
-        );
-    }
-
-    #[test]
-    fn test_element_name_marker() {
-        let data = FoNodeData::Marker {
-            marker_class_name: "header".to_string(),
-            properties: props(),
-        };
-        assert_eq!(data.element_name(), "marker");
-    }
-
-    #[test]
-    fn test_element_name_retrieve_marker() {
-        let data = FoNodeData::RetrieveMarker {
-            retrieve_class_name: "header".to_string(),
-            retrieve_position: RetrievePosition::FirstStartingWithinPage,
-            properties: props(),
-        };
-        assert_eq!(data.element_name(), "retrieve-marker");
-    }
-
-    #[test]
-    fn test_element_name_page_sequence_master() {
-        let data = FoNodeData::PageSequenceMaster {
-            master_name: "alternating".to_string(),
-        };
-        assert_eq!(data.element_name(), "page-sequence-master");
-    }
-
-    #[test]
-    fn test_element_name_change_bar() {
-        let begin = FoNodeData::ChangeBarBegin {
-            change_bar_class: "c1".to_string(),
-            properties: props(),
-        };
-        let end = FoNodeData::ChangeBarEnd {
-            change_bar_class: "c1".to_string(),
-        };
-        assert_eq!(begin.element_name(), "change-bar-begin");
-        assert_eq!(end.element_name(), "change-bar-end");
-    }
-
-    // -----------------------------------------------------------------------
-    // FoNode struct API
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_fo_node_new_with_id() {
-        let node = FoNode::new_with_id(FoNodeData::Root, Some("root-id".to_string()));
-        assert_eq!(node.id(), Some("root-id"));
-        assert!(node.is_root());
-    }
-
-    #[test]
-    fn test_fo_node_new_no_id() {
-        let node = FoNode::new(FoNodeData::LayoutMasterSet);
-        assert!(node.id().is_none());
-    }
-
-    #[test]
-    fn test_fo_node_set_id() {
-        let mut node = FoNode::new(FoNodeData::Root);
-        assert!(node.id().is_none());
-        node.set_id(Some("my-id".to_string()));
-        assert_eq!(node.id(), Some("my-id"));
-        node.set_id(None);
-        assert!(node.id().is_none());
-    }
-
-    #[test]
-    fn test_fo_node_has_children() {
-        use super::super::arena::NodeId;
-        let mut node = FoNode::new(FoNodeData::Root);
-        assert!(!node.has_children());
-        // Simulate having a first_child
-        node.first_child = Some(NodeId::from_index(1));
-        assert!(node.has_children());
-    }
-
-    #[test]
-    fn test_fo_node_is_root_with_parent() {
-        use super::super::arena::NodeId;
-        let mut node = FoNode::new(FoNodeData::Block {
-            properties: props(),
-        });
-        assert!(node.is_root()); // no parent set yet
-        node.parent = Some(NodeId::from_index(0));
-        assert!(!node.is_root());
-    }
-
-    // -----------------------------------------------------------------------
-    // can_contain_text(), is_layout_master(), is_region()
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_can_contain_text_block_level() {
-        assert!(FoNodeData::Block {
-            properties: props()
-        }
-        .can_contain_text());
-        assert!(FoNodeData::Inline {
-            properties: props()
-        }
-        .can_contain_text());
-    }
-
-    #[test]
-    fn test_cannot_contain_text_non_text_containers() {
-        assert!(!FoNodeData::Table {
-            properties: props()
-        }
-        .can_contain_text());
-        assert!(!FoNodeData::TableRow {
-            properties: props()
-        }
-        .can_contain_text());
-        assert!(!FoNodeData::Root.can_contain_text());
-        assert!(!FoNodeData::LayoutMasterSet.can_contain_text());
-        assert!(!FoNodeData::ListBlock {
-            properties: props()
-        }
-        .can_contain_text());
-    }
-
-    #[test]
-    fn test_is_layout_master_variants() {
-        assert!(FoNodeData::LayoutMasterSet.is_layout_master());
-        assert!(FoNodeData::SimplePageMaster {
-            master_name: "A4".to_string(),
-            properties: props(),
-        }
-        .is_layout_master());
-        assert!(FoNodeData::RepeatablePageMasterAlternatives {
-            maximum_repeats: None,
-        }
-        .is_layout_master());
-        assert!(FoNodeData::ConditionalPageMasterReference {
-            master_reference: "A4".to_string(),
-            page_position: PagePosition::Any,
-            odd_or_even: OddOrEven::Any,
-            blank_or_not_blank: BlankOrNotBlank::Any,
-        }
-        .is_layout_master());
-    }
-
-    #[test]
-    fn test_is_not_layout_master() {
-        assert!(!FoNodeData::Root.is_layout_master());
-        assert!(!FoNodeData::Block {
-            properties: props()
-        }
-        .is_layout_master());
-    }
-
-    #[test]
-    fn test_is_region_all_variants() {
-        assert!(FoNodeData::RegionBody {
-            properties: props()
-        }
-        .is_region());
-        assert!(FoNodeData::RegionBefore {
-            properties: props()
-        }
-        .is_region());
-        assert!(FoNodeData::RegionAfter {
-            properties: props()
-        }
-        .is_region());
-        assert!(FoNodeData::RegionStart {
-            properties: props()
-        }
-        .is_region());
-        assert!(FoNodeData::RegionEnd {
-            properties: props()
-        }
-        .is_region());
-    }
-
-    #[test]
-    fn test_is_not_region() {
-        assert!(!FoNodeData::Root.is_region());
-        assert!(!FoNodeData::Block {
-            properties: props()
-        }
-        .is_region());
-        assert!(!FoNodeData::LayoutMasterSet.is_region());
-    }
-
-    // -----------------------------------------------------------------------
-    // properties() / properties_mut()
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_properties_none_for_propertyless_variants() {
-        assert!(FoNodeData::Root.properties().is_none());
-        assert!(FoNodeData::LayoutMasterSet.properties().is_none());
-        assert!(FoNodeData::Declarations.properties().is_none());
-        assert!(FoNodeData::Text("hi".to_string()).properties().is_none());
-        let cbe = FoNodeData::ChangeBarEnd {
-            change_bar_class: "c1".to_string(),
-        };
-        assert!(cbe.properties().is_none());
-    }
-
-    #[test]
-    fn test_properties_some_for_property_bearing_variants() {
-        assert!(FoNodeData::Block {
-            properties: props()
-        }
-        .properties()
-        .is_some());
-        assert!(FoNodeData::Inline {
-            properties: props()
-        }
-        .properties()
-        .is_some());
-        assert!(FoNodeData::Table {
-            properties: props()
-        }
-        .properties()
-        .is_some());
-        assert!(FoNodeData::PageNumber {
-            properties: props()
-        }
-        .properties()
-        .is_some());
-        assert!(FoNodeData::BlockContainer {
-            properties: props()
-        }
-        .properties()
-        .is_some());
-        assert!(FoNodeData::Wrapper {
-            properties: props()
-        }
-        .properties()
-        .is_some());
-    }
-
-    #[test]
-    fn test_properties_mut_some() {
-        let mut data = FoNodeData::Inline {
-            properties: props(),
-        };
-        assert!(data.properties_mut().is_some());
-    }
-
-    #[test]
-    fn test_properties_mut_none_for_text() {
-        let mut data = FoNodeData::Text("hello".to_string());
-        assert!(data.properties_mut().is_none());
-    }
-
-    // -----------------------------------------------------------------------
-    // Enum helper types
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_page_position_equality() {
-        assert_eq!(PagePosition::First, PagePosition::First);
-        assert_ne!(PagePosition::First, PagePosition::Last);
-        assert_ne!(PagePosition::Rest, PagePosition::Any);
-    }
-
-    #[test]
-    fn test_odd_or_even_equality() {
-        assert_eq!(OddOrEven::Odd, OddOrEven::Odd);
-        assert_ne!(OddOrEven::Odd, OddOrEven::Even);
-    }
-
-    #[test]
-    fn test_blank_or_not_blank_equality() {
-        assert_eq!(BlankOrNotBlank::Blank, BlankOrNotBlank::Blank);
-        assert_ne!(BlankOrNotBlank::Blank, BlankOrNotBlank::NotBlank);
-    }
-
-    #[test]
-    fn test_retrieve_position_copy() {
-        let p1 = RetrievePosition::FirstStartingWithinPage;
-        let p2 = p1;
-        assert_eq!(p1, p2);
-    }
-
-    #[test]
-    fn test_region_element_names() {
-        assert_eq!(
-            FoNodeData::RegionBody {
-                properties: props()
-            }
-            .element_name(),
-            "region-body"
-        );
-        assert_eq!(
-            FoNodeData::RegionBefore {
-                properties: props()
-            }
-            .element_name(),
-            "region-before"
-        );
-        assert_eq!(
-            FoNodeData::RegionAfter {
-                properties: props()
-            }
-            .element_name(),
-            "region-after"
-        );
-        assert_eq!(
-            FoNodeData::RegionStart {
-                properties: props()
-            }
-            .element_name(),
-            "region-start"
-        );
-        assert_eq!(
-            FoNodeData::RegionEnd {
-                properties: props()
-            }
-            .element_name(),
-            "region-end"
-        );
-    }
-
-    #[test]
-    fn test_multi_element_names() {
-        assert_eq!(
-            FoNodeData::MultiSwitch {
-                properties: props()
-            }
-            .element_name(),
-            "multi-switch"
-        );
-        assert_eq!(
-            FoNodeData::MultiCase {
-                starting_state: "visible".to_string(),
-                properties: props(),
-            }
-            .element_name(),
-            "multi-case"
-        );
-        assert_eq!(
-            FoNodeData::MultiToggle {
-                properties: props()
-            }
-            .element_name(),
-            "multi-toggle"
-        );
-        assert_eq!(
-            FoNodeData::MultiProperties {
-                properties: props()
-            }
-            .element_name(),
-            "multi-properties"
-        );
-        assert_eq!(
-            FoNodeData::MultiPropertySet {
-                properties: props()
-            }
-            .element_name(),
-            "multi-property-set"
-        );
-    }
-
-    #[test]
-    fn test_float_element_name() {
-        assert_eq!(
-            FoNodeData::Float {
-                properties: props()
-            }
-            .element_name(),
-            "float"
-        );
-    }
-
-    #[test]
-    fn test_table_and_caption_element_names() {
-        assert_eq!(
-            FoNodeData::TableAndCaption {
-                properties: props()
-            }
-            .element_name(),
-            "table-and-caption"
-        );
-        assert_eq!(
-            FoNodeData::TableCaption {
-                properties: props()
-            }
-            .element_name(),
-            "table-caption"
-        );
-    }
-
-    #[test]
-    fn test_instream_foreign_object_element_name() {
-        let data = FoNodeData::InstreamForeignObject {
-            content_width: None,
-            content_height: None,
-            scaling: None,
-            foreign_xml: "<svg/>".to_string(),
-            properties: props(),
-        };
-        assert_eq!(data.element_name(), "instream-foreign-object");
-    }
-
-    #[test]
-    fn test_repeatable_page_master_alternatives_element_name() {
-        let data = FoNodeData::RepeatablePageMasterAlternatives {
-            maximum_repeats: Some(3),
-        };
-        assert_eq!(data.element_name(), "repeatable-page-master-alternatives");
-    }
-
-    #[test]
-    fn test_conditional_page_master_reference_element_name() {
-        let data = FoNodeData::ConditionalPageMasterReference {
-            master_reference: "A4".to_string(),
-            page_position: PagePosition::First,
-            odd_or_even: OddOrEven::Odd,
-            blank_or_not_blank: BlankOrNotBlank::NotBlank,
-        };
-        assert_eq!(data.element_name(), "conditional-page-master-reference");
+    fn content_models_decide_about_text() {
+        assert!(FoNodeData::Block.can_contain_text());
+        assert!(FoNodeData::BookmarkTitle.can_contain_text());
+        assert!(!FoNodeData::BlockContainer.can_contain_text());
+        assert!(!FoNodeData::TableCell.can_contain_text());
+        assert!(!FoNodeData::Wrapper.can_contain_text());
     }
 }

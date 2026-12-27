@@ -17,7 +17,6 @@ kind = "anchor"
 word = "RIGHT"
 right = 280
 derivation = "The line ends at the right edge."
-known_failure = ["page-v07"]
 
 [[check]]
 kind = "anchor"

@@ -5,7 +5,7 @@ use crate::area::{
     TraitSet, WritingMode,
 };
 use crate::layout::TextAlign;
-use fop_core::{PropertyId, PropertyList};
+use fop_core::legacy::{PropertyId, PropertyList};
 use fop_types::{FontRegistry, Length};
 
 use super::misc::{extract_border_radius, extract_opacity, extract_overflow, OverflowBehavior};
@@ -43,7 +43,7 @@ fn resolve_parent_font_size(properties: &PropertyList) -> Length {
 /// 4. Any other variant returns `None`.
 pub(super) fn extract_font_size(
     properties: &PropertyList,
-    value: &fop_core::PropertyValue,
+    value: &fop_core::legacy::PropertyValue,
 ) -> Option<Length> {
     // 1. Direct absolute length — no parent lookup needed.
     if let Some(len) = value.as_length() {
@@ -549,7 +549,7 @@ pub(crate) fn measure_text_metrics(
 #[cfg(test)]
 mod em_tests {
     use super::{extract_font_size, resolve_parent_font_size};
-    use fop_core::{PropertyId, PropertyList, PropertyValue};
+    use fop_core::legacy::{PropertyId, PropertyList, PropertyValue};
     use fop_types::{Length, Percentage};
 
     fn pt(v: f64) -> Length {

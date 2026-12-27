@@ -2,7 +2,7 @@
 //!
 //! Handles `fo:page-sequence-master` and the sub-sequence specifiers in it.
 
-use fop_core::{FoArena, FoNodeData, NodeId};
+use fop_core::legacy::{FoArena, FoNodeData, NodeId};
 use fop_types::Result;
 
 use super::types::PageContext;
@@ -227,10 +227,10 @@ impl LayoutEngine {
     /// Check if page position matches
     pub(super) fn matches_page_position(
         &self,
-        page_position: &fop_core::tree::PagePosition,
+        page_position: &fop_core::legacy::PagePosition,
         context: &PageContext,
     ) -> bool {
-        use fop_core::tree::PagePosition;
+        use fop_core::legacy::PagePosition;
         match page_position {
             PagePosition::First => context.is_first_page(),
             PagePosition::Last => context.is_last_page(),
@@ -243,10 +243,10 @@ impl LayoutEngine {
     /// Check if odd/even matches
     pub(super) fn matches_odd_or_even(
         &self,
-        odd_or_even: &fop_core::tree::OddOrEven,
+        odd_or_even: &fop_core::legacy::OddOrEven,
         context: &PageContext,
     ) -> bool {
-        use fop_core::tree::OddOrEven;
+        use fop_core::legacy::OddOrEven;
         match odd_or_even {
             OddOrEven::Odd => context.is_odd_page(),
             OddOrEven::Even => context.is_even_page(),
@@ -257,10 +257,10 @@ impl LayoutEngine {
     /// Check if blank/not-blank matches
     pub(super) fn matches_blank_or_not_blank(
         &self,
-        blank_or_not_blank: &fop_core::tree::BlankOrNotBlank,
+        blank_or_not_blank: &fop_core::legacy::BlankOrNotBlank,
         is_blank: bool,
     ) -> bool {
-        use fop_core::tree::BlankOrNotBlank;
+        use fop_core::legacy::BlankOrNotBlank;
         match blank_or_not_blank {
             BlankOrNotBlank::Blank => is_blank,
             BlankOrNotBlank::NotBlank => !is_blank,

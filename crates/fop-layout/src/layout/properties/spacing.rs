@@ -1,6 +1,6 @@
 //! Spacing and indent property extraction
 
-use fop_core::{PropertyId, PropertyList};
+use fop_core::legacy::{PropertyId, PropertyList};
 use fop_types::Length;
 
 use super::extraction::extract_font_size;

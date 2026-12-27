@@ -1,55 +1,38 @@
-//! Example demonstrating the property system
+//! Shows computed values
 
-use fop_core::{Color, Length, PropertyId, PropertyValue};
-use std::borrow::Cow;
+use fop_core::{FoNodeData, FoTreeBuilder};
 
-fn main() {
-    println!("=== Property System ===");
-
-    // Property IDs
-    println!("\nProperty IDs:");
-    let font_size = PropertyId::FontSize;
-    let color_prop = PropertyId::Color;
-    println!("  {} (id: {:?})", font_size.name(), font_size as u16);
-    println!("  {} (id: {:?})", color_prop.name(), color_prop as u16);
-
-    // Parse property names
-    if let Some(prop) = PropertyId::from_name("margin-top") {
-        println!("  Parsed 'margin-top': {}", prop.name());
+fn main() -> fop_types::Result<()> {
+    let content = r#"<fo:block font-size="10pt" color="navy" line-height="1.5">
+      <fo:block font-size="1.2em + 2pt" margin-left="5mm" width="50% - 1cm"/>
+    </fo:block>"#;
+    let tree = FoTreeBuilder::new().parse_str(&document(content))?;
+    let blocks = tree
+        .iter()
+        .filter(|(_, node)| node.data == FoNodeData::Block);
+    for (_, block) in blocks {
+        println!("fo:block at {}", block.location);
+        println!("  font-size:    {}", block.style.font.size);
+        println!("  color:        {}", block.style.text.color);
+        println!("  line-height:  {:?}", block.style.text.line_height);
+        println!("  start-indent: {:?}", block.style.stacking.start_indent);
     }
-
-    // Property values
-    println!("\nProperty Values:");
-    let length_val = PropertyValue::Length(Length::from_pt(12.0));
-    println!("  Font size: {:?}", length_val);
-
-    let color_val = PropertyValue::Color(Color::rgb(255, 0, 0));
-    println!("  Color: {:?}", color_val);
-
-    let string_val = PropertyValue::String(Cow::Borrowed("Arial"));
-    println!("  Font family: {:?}", string_val);
-
-    let auto_val = PropertyValue::Auto;
-    println!("  Width: {:?}", auto_val);
-
-    // Extract values
-    println!("\nExtracting Values:");
-    if let Some(len) = length_val.as_length() {
-        println!("  Length value: {}", len);
+    for diagnostic in tree.diagnostics.iter() {
+        println!("{diagnostic}");
     }
+    Ok(())
+}
 
-    if let Some(s) = string_val.as_string() {
-        println!("  String value: {}", s);
-    }
-
-    println!("  Is auto? {}", auto_val.is_auto());
-
-    // List of values
-    let list_val = PropertyValue::List(vec![
-        PropertyValue::Length(Length::from_pt(10.0)),
-        PropertyValue::Length(Length::from_pt(20.0)),
-        PropertyValue::Length(Length::from_pt(10.0)),
-        PropertyValue::Length(Length::from_pt(20.0)),
-    ]);
-    println!("\nMargin (top right bottom left): {:?}", list_val);
+/// A document with this content in its flow
+fn document(content: &str) -> String {
+    format!(
+        r#"<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
+  <fo:layout-master-set>
+    <fo:simple-page-master master-name="page"><fo:region-body/></fo:simple-page-master>
+  </fo:layout-master-set>
+  <fo:page-sequence master-reference="page">
+    <fo:flow flow-name="xsl-region-body">{content}</fo:flow>
+  </fo:page-sequence>
+</fo:root>"#
+    )
 }

@@ -21,6 +21,8 @@ pub enum DiagnosticCode {
     UnsupportedPropertyValue,
     /// An attribute is not an XSL-FO property and is ignored
     UnknownProperty,
+    /// A property does not apply to the formatting object it is written on
+    InapplicableProperty,
     /// An attribute from another namespace is ignored
     UnsupportedExtensionAttribute,
     /// An element of the XSL-FO namespace does not exist in XSL-FO 1.1
@@ -31,6 +33,9 @@ pub enum DiagnosticCode {
     UnsupportedExtensionElement,
     /// Content is not allowed where it stands and is dropped
     MisplacedContent,
+    /// A formatting object is where its parent does not allow it, or a required
+    /// child is missing
+    InvalidNesting,
     /// An `id` is used more than once; the first element keeps it
     DuplicateId,
     /// An external entity or DTD subset is not read

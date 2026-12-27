@@ -3,7 +3,7 @@
 //! Handles the `background` shorthand which expands to background-color,
 //! background-image, background-repeat, background-attachment, background-position.
 
-use crate::properties::{PropertyId, PropertyList, PropertyValue};
+use crate::legacy::{PropertyId, PropertyList, PropertyValue};
 use crate::Result;
 
 /// Expand the background shorthand property

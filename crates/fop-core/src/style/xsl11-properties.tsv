@@ -1,0 +1,277 @@
+# The properties of XSL-FO 1.1, from appendix B.2, "Property Table: Part I", of
+# https://www.w3.org/TR/2006/REC-xsl11-20061205/
+#
+# name, inherited, initial value as printed there, the same as an attribute
+# value, some other value
+absolute-position	no	auto	auto	fixed
+active-state	no	no, a value is required	-	focus
+alignment-adjust	no	auto	auto	7pt
+alignment-baseline	no	auto	auto	middle
+allowed-height-scale	yes	any	any	50%
+allowed-width-scale	yes	any	any	50%
+auto-restore	yes	false	false	true
+azimuth	yes	center	center	-
+background	no	not defined for shorthand properties	-	red
+background-attachment	no	scroll	scroll	fixed
+background-color	no	transparent	transparent	red
+background-image	no	none	none	url(a.png)
+background-position	no	0% 0%	0% 0%	7pt
+background-position-horizontal	no	0%	0%	7pt
+background-position-vertical	no	0%	0%	7pt
+background-repeat	no	repeat	repeat	no-repeat
+baseline-shift	no	baseline	baseline	super
+blank-or-not-blank	no	any	any	not-blank
+block-progression-dimension	no	auto	auto	70pt
+border	no	see individual properties	-	7pt solid red
+border-after-color	no	the value of the 'color' property	black	red
+border-after-precedence	no	fo:table: 6, fo:table-cell: 5, fo:table-column: 4, fo:table-row: 3, fo:table-body: 2, fo:table-header: 1, fo:table-footer: 0	-	9
+border-after-style	no	none	none	solid
+border-after-width	no	medium	medium	7pt
+border-before-color	no	the value of the 'color' property	black	red
+border-before-precedence	no	fo:table: 6, fo:table-cell: 5, fo:table-column: 4, fo:table-row: 3, fo:table-body: 2, fo:table-header: 1, fo:table-footer: 0	-	9
+border-before-style	no	none	none	solid
+border-before-width	no	medium	medium	7pt
+border-bottom	no	see individual properties	-	7pt solid red
+border-bottom-color	no	the value of the 'color' property	black	red
+border-bottom-style	no	none	none	solid
+border-bottom-width	no	medium	medium	7pt
+border-collapse	yes	collapse	collapse	separate
+border-color	no	see individual properties	-	red
+border-end-color	no	the value of the 'color' property	black	red
+border-end-precedence	no	fo:table: 6, fo:table-cell: 5, fo:table-column: 4, fo:table-row: 3, fo:table-body: 2, fo:table-header: 1, fo:table-footer: 0	-	9
+border-end-style	no	none	none	solid
+border-end-width	no	medium	medium	7pt
+border-left	no	see individual properties	-	7pt solid red
+border-left-color	no	the value of the 'color' property	black	red
+border-left-style	no	none	none	solid
+border-left-width	no	medium	medium	7pt
+border-right	no	see individual properties	-	7pt solid red
+border-right-color	no	the value of the 'color' property	black	red
+border-right-style	no	none	none	solid
+border-right-width	no	medium	medium	7pt
+border-separation	yes	.block-progression-direction="0pt" .inline-progression-direction="0pt"	0pt	7pt
+border-spacing	yes	0pt	0pt	7pt
+border-start-color	no	the value of the 'color' property	black	red
+border-start-precedence	no	fo:table: 6, fo:table-cell: 5, fo:table-column: 4, fo:table-row: 3, fo:table-body: 2, fo:table-header: 1, fo:table-footer: 0	-	9
+border-start-style	no	none	none	solid
+border-start-width	no	medium	medium	7pt
+border-style	no	see individual properties	-	solid
+border-top	no	see individual properties	-	7pt solid red
+border-top-color	no	the value of the 'color' property	black	red
+border-top-style	no	none	none	solid
+border-top-width	no	medium	medium	7pt
+border-width	no	see individual properties	-	7pt
+bottom	no	auto	auto	7pt
+break-after	no	auto	auto	odd-page
+break-before	no	auto	auto	odd-page
+caption-side	yes	before	before	right
+case-name	no	none, a value is required	-	-
+case-title	no	none, a value is required	-	-
+change-bar-class	no	none, value required	-	-
+change-bar-color	yes	the value of the color property	black	red
+change-bar-offset	yes	6pt	6pt	7pt
+change-bar-placement	yes	start	start	alternate
+change-bar-style	yes	none	none	solid
+change-bar-width	yes	medium	medium	7pt
+character	no	N/A, value is required	-	-
+clear	no	none	none	both
+clip	no	auto	auto	rect(1pt 2pt 3pt 4pt)
+color	yes	depends on user agent	black	red
+color-profile-name	no	N/A, value is required	-	-
+column-count	no	1	1	2
+column-gap	no	12.0pt	12.0pt	7pt
+column-number	no	see prose	-	3
+column-width	no	see prose	-	70pt
+content-height	no	auto	auto	scale-up-to-fit
+content-type	no	auto	auto	image/png
+content-width	no	auto	auto	scale-up-to-fit
+country	yes	none	none	JP
+cue	no	not defined for shorthand properties	-	-
+cue-after	no	none	none	-
+cue-before	no	none	none	-
+destination-placement-offset	no	0pt	0pt	7pt
+direction	yes	ltr	ltr	rtl
+display-align	yes	auto	auto	center
+dominant-baseline	no	auto	auto	text-before-edge
+elevation	yes	level	level	-
+empty-cells	yes	show	show	hide
+end-indent	yes	0pt	0pt	7pt
+ends-row	no	false	false	true
+extent	no	0.0pt	0.0pt	70pt
+external-destination	no	empty string	-	-
+float	no	none	none	start
+flow-map-name	no	none, a value is required	-	-
+flow-map-reference	no	see prose	-	-
+flow-name	no	an empty name	-	-
+flow-name-reference	no	none, a value is required	-	-
+font	yes	see individual properties	-	italic 7pt monospace
+font-family	yes	depends on user agent	serif	monospace
+font-selection-strategy	yes	auto	auto	character-by-character
+font-size	yes	medium	medium	7pt
+font-size-adjust	yes	none	none	0.5
+font-stretch	yes	normal	normal	condensed
+font-style	yes	normal	normal	italic
+font-variant	yes	normal	normal	small-caps
+font-weight	yes	normal	normal	bold
+force-page-count	no	auto	auto	no-force
+format	no	1	1	i
+glyph-orientation-horizontal	yes	0deg	0deg	90deg
+glyph-orientation-vertical	yes	auto	auto	90deg
+grouping-separator	no	no separator	-	,
+grouping-size	no	no grouping	-	3
+height	no	auto	auto	70pt
+hyphenate	yes	false	false	true
+hyphenation-character	yes	The Unicode hyphen character U+2010	‐	~
+hyphenation-keep	yes	auto	auto	page
+hyphenation-ladder-count	yes	no-limit	no-limit	3
+hyphenation-push-character-count	yes	2	2	3
+hyphenation-remain-character-count	yes	2	2	3
+id	no	see prose	-	-
+index-class	no	empty string	-	-
+index-key	no	none	-	-
+indicate-destination	no	false	false	true
+initial-page-number	no	auto	auto	5
+inline-progression-dimension	no	auto	auto	70pt
+internal-destination	no	empty string	-	-
+intrinsic-scale-value	yes	100%	100%	50%
+intrusion-displace	yes	auto	auto	block
+keep-together	yes	.within-line=auto, .within-column=auto, .within-page=auto	auto	always
+keep-with-next	no	.within-line=auto, .within-column=auto, .within-page=auto	auto	always
+keep-with-previous	no	.within-line=auto, .within-column=auto, .within-page=auto	auto	always
+language	yes	none	none	ja
+last-line-end-indent	yes	0pt	0pt	7pt
+leader-alignment	yes	none	none	page
+leader-length	yes	leader-length.minimum=0pt, .optimum=12.0pt, .maximum=100%	-	70pt
+leader-pattern	yes	space	space	use-content
+leader-pattern-width	yes	use-font-metrics	use-font-metrics	7pt
+left	no	auto	auto	7pt
+letter-spacing	yes	normal	normal	1pt
+letter-value	no	auto	auto	traditional
+line-height	yes	normal	normal	2
+line-height-shift-adjustment	yes	consider-shifts	consider-shifts	disregard-shifts
+line-stacking-strategy	yes	max-height	max-height	font-height
+linefeed-treatment	yes	treat-as-space	treat-as-space	treat-as-zero-width-space
+margin	no	not defined for shorthand properties	-	7pt
+margin-bottom	no	0pt	0pt	7pt
+margin-left	no	0pt	0pt	7pt
+margin-right	no	0pt	0pt	7pt
+margin-top	no	0pt	0pt	7pt
+marker-class-name	no	an empty name	-	-
+master-name	no	an empty name	-	-
+master-reference	no	an empty name	-	-
+max-height	no	none	none	70pt
+max-width	no	none	none	70pt
+maximum-repeats	no	no-limit	no-limit	-
+media-usage	no	auto	auto	unbounded
+merge-pages-across-index-key-references	yes	merge	merge	leave-separate
+merge-ranges-across-index-key-references	yes	merge	merge	leave-separate
+merge-sequential-page-numbers	yes	merge	merge	leave-separate
+min-height	no	0pt	0pt	7pt
+min-width	no	depends on UA	0pt	7pt
+number-columns-repeated	no	1	1	2
+number-columns-spanned	no	1	1	2
+number-rows-spanned	no	1	1	2
+odd-or-even	no	any	any	even
+orphans	yes	2	2	5
+overflow	no	auto	auto	hidden
+padding	no	not defined for shorthand properties	-	7pt
+padding-after	no	0pt	0pt	7pt
+padding-before	no	0pt	0pt	7pt
+padding-bottom	no	0pt	0pt	7pt
+padding-end	no	0pt	0pt	7pt
+padding-left	no	0pt	0pt	7pt
+padding-right	no	0pt	0pt	7pt
+padding-start	no	0pt	0pt	7pt
+padding-top	no	0pt	0pt	7pt
+page-break-after	no	auto	auto	always
+page-break-before	no	auto	auto	always
+page-break-inside	yes	auto	auto	avoid
+page-citation-strategy	no	all	all	non-blank
+page-height	no	auto	auto	700pt
+page-number-treatment	yes	no-link	no-link	link
+page-position	no	any	any	rest
+page-width	no	auto	auto	700pt
+pause	no	depends on user agent	-	-
+pause-after	no	depends on user agent	-	-
+pause-before	no	depends on user agent	-	-
+pitch	yes	medium	medium	-
+pitch-range	yes	50	50	-
+play-during	no	auto	auto	-
+position	no	static	static	absolute
+precedence	no	false	false	true
+provisional-distance-between-starts	yes	24.0pt	24.0pt	70pt
+provisional-label-separation	yes	6.0pt	6.0pt	7pt
+ref-id	no	none, value required	-	-
+ref-index-key	no	none, value required	-	-
+reference-orientation	no	0	0	90
+region-name	no	see prose	-	xsl-region-after
+region-name-reference	no	none, a value is required	-	-
+relative-align	yes	before	before	baseline
+relative-position	no	static	static	relative
+rendering-intent	no	auto	auto	absolute-colorimetric
+retrieve-boundary	no	page-sequence	page-sequence	document
+retrieve-boundary-within-table	no	table	table	page
+retrieve-class-name	no	an empty name	-	-
+retrieve-position	no	first-starting-within-page	first-starting-within-page	last-ending-within-page
+retrieve-position-within-table	no	first-starting	first-starting	last-ending
+richness	yes	50	50	-
+right	no	auto	auto	7pt
+role	no	none	none	note
+rule-style	yes	solid	solid	ridge
+rule-thickness	yes	1.0pt	1.0pt	7pt
+scale-option	yes	width	width	height
+scaling	no	uniform	uniform	non-uniform
+scaling-method	no	auto	auto	resample-any-method
+score-spaces	yes	true	true	false
+script	yes	auto	auto	Jpan
+show-destination	no	replace	replace	new
+size	no	auto	auto	700pt 500pt
+source-document	no	none	none	a.xml
+space-after	no	space.minimum=0pt, .optimum=0pt, .maximum=0pt, .conditionality=discard, .precedence=0	0pt	7pt
+space-before	no	space.minimum=0pt, .optimum=0pt, .maximum=0pt, .conditionality=discard, .precedence=0	0pt	7pt
+space-end	no	space.minimum=0pt, .optimum=0pt, .maximum=0pt, .conditionality=discard, .precedence=0	0pt	7pt
+space-start	no	space.minimum=0pt, .optimum=0pt, .maximum=0pt, .conditionality=discard, .precedence=0	0pt	7pt
+span	no	none	none	all
+speak	yes	normal	normal	-
+speak-header	yes	once	once	-
+speak-numeral	yes	continuous	continuous	-
+speak-punctuation	yes	none	none	-
+speech-rate	yes	medium	medium	-
+src	no	none, value required	-	-
+start-indent	yes	0pt	0pt	7pt
+starting-state	no	show	show	hide
+starts-row	no	false	false	true
+stress	yes	50	50	-
+suppress-at-line-break	no	auto	auto	retain
+switch-to	no	xsl-any	xsl-any	xsl-following
+table-layout	no	auto	auto	fixed
+table-omit-footer-at-break	no	false	false	true
+table-omit-header-at-break	no	false	false	true
+target-presentation-context	no	use-target-processing-context	use-target-processing-context	a.xml
+target-processing-context	no	document-root	document-root	a.xml
+target-stylesheet	no	use-normal-stylesheet	use-normal-stylesheet	a.xsl
+text-align	yes	start	start	center
+text-align-last	yes	relative	relative	center
+text-altitude	no	use-font-metrics	use-font-metrics	7pt
+text-decoration	no	none	none	underline
+text-depth	no	use-font-metrics	use-font-metrics	7pt
+text-indent	yes	0pt	0pt	7pt
+text-shadow	no	none	none	red 1pt 1pt
+text-transform	yes	none	none	lowercase
+top	no	auto	auto	7pt
+treat-as-word-space	no	auto	auto	false
+unicode-bidi	no	normal	normal	bidi-override
+vertical-align	no	baseline	baseline	super
+visibility	yes	visible	visible	hidden
+voice-family	yes	depends on user agent	-	-
+volume	yes	medium	medium	-
+white-space	yes	normal	normal	pre
+white-space-collapse	yes	true	true	false
+white-space-treatment	yes	ignore-if-surrounding-linefeed	ignore-if-surrounding-linefeed	ignore-if-after-linefeed
+widows	yes	2	2	5
+width	no	auto	auto	70pt
+word-spacing	yes	normal	normal	1pt
+wrap-option	yes	wrap	wrap	no-wrap
+writing-mode	yes	lr-tb	lr-tb	rl-tb
+xml:lang	yes	not defined for shorthand properties	-	ja
+z-index	no	auto	auto	5

@@ -17,7 +17,7 @@
 //! own) is handled for the `page-sequence` and `document` boundaries.
 
 use crate::area::{AreaId, AreaTree};
-use fop_core::{tree::RetrievePosition, FoArena, FoNodeData, NodeId, PropertyId, PropertyList};
+use fop_core::legacy::{FoArena, FoNodeData, NodeId, PropertyId, PropertyList, RetrievePosition};
 use std::collections::HashMap;
 
 /// `retrieve-boundary` scope (XSL-FO 1.1 §6.11.4).
@@ -39,7 +39,7 @@ pub(super) enum RetrieveBoundaryScope {
 impl RetrieveBoundaryScope {
     /// Read the `retrieve-boundary` off an `fo:retrieve-marker`'s property list.
     ///
-    /// The value is stored as a [`PropertyValue::String`](fop_core::PropertyValue)
+    /// The value is stored as a [`PropertyValue::String`](fop_core::legacy::PropertyValue)
     /// when written explicitly, and as the initial `Enum` (`page-sequence`) when
     /// omitted, so both encodings are accepted.
     pub(super) fn from_properties(properties: &PropertyList<'_>) -> Self {
@@ -276,7 +276,7 @@ fn collect_markers_in_subtree(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fop_core::tree::RetrievePosition;
+    use fop_core::legacy::RetrievePosition;
 
     /// Marker node ids are fabricated from raw indices; only their identity
     /// (not any arena lookup) matters for the resolution table.
@@ -485,7 +485,7 @@ mod tests {
     /// initial enum value, defaulting to `page-sequence`.
     #[test]
     fn retrieve_boundary_parses_string_and_default() {
-        use fop_core::{PropertyList, PropertyValue};
+        use fop_core::legacy::{PropertyList, PropertyValue};
         use std::borrow::Cow;
 
         let mut explicit = PropertyList::new();

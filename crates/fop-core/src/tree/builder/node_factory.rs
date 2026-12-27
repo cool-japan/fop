@@ -4,22 +4,22 @@
 //! XSL-FO element names to their corresponding `FoNodeData` variants.
 
 use super::report::Report;
-use crate::properties::PropertyList;
-use crate::tree::{BlankOrNotBlank, FoNodeData, OddOrEven, PagePosition, RetrievePosition};
+use crate::style::Problems;
+use crate::tree::{
+    BlankOrNotBlank, FoNodeData, OddOrEven, PagePosition, RetrieveBoundary, RetrievePosition,
+};
 use crate::{FopError, Result};
 use fop_types::DiagnosticCode;
 
-/// Create `FoNodeData` from an element name, its parsed attributes, and a pre-allocated
-/// property list that has already been populated with common property attributes.
+/// Create `FoNodeData` from an element name and its attributes.
 ///
 /// Elements that have no effect on the output yet are reported; they stay in the
 /// tree. A missing attribute that the element is useless without is an error.
-pub(super) fn create_node_data<'a>(
+pub(super) fn create_node_data(
     name: &str,
     attributes: &[(String, String)],
-    properties: PropertyList<'a>,
     report: &mut Report<'_>,
-) -> Result<FoNodeData<'a>> {
+) -> Result<FoNodeData> {
     let get = |attribute: &str| {
         let (_, value) = attributes.iter().find(|(key, _)| key == attribute)?;
         Some(value.as_str())
@@ -31,6 +31,8 @@ pub(super) fn create_node_data<'a>(
             attribute: attribute.to_string(),
         })
     };
+    // XSL-FO 1.1 section 7.27.17: the name of a region has a default.
+    let region_name = || optional("region-name").unwrap_or_else(|| format!("xsl-{name}"));
     match name {
         "root" => Ok(FoNodeData::Root),
         "layout-master-set" => Ok(FoNodeData::LayoutMasterSet),
@@ -84,88 +86,59 @@ pub(super) fn create_node_data<'a>(
         "simple-page-master" => {
             let master_name = required("master-name")?;
 
-            Ok(FoNodeData::SimplePageMaster {
-                master_name,
-                properties,
-            })
+            Ok(FoNodeData::SimplePageMaster { master_name })
         }
-        "region-body" => Ok(FoNodeData::RegionBody { properties }),
-        "region-before" => Ok(FoNodeData::RegionBefore { properties }),
-        "region-after" => Ok(FoNodeData::RegionAfter { properties }),
-        "region-start" => Ok(FoNodeData::RegionStart { properties }),
-        "region-end" => Ok(FoNodeData::RegionEnd { properties }),
+        "region-body" => Ok(FoNodeData::RegionBody {
+            region_name: region_name(),
+        }),
+        "region-before" => Ok(FoNodeData::RegionBefore {
+            region_name: region_name(),
+        }),
+        "region-after" => Ok(FoNodeData::RegionAfter {
+            region_name: region_name(),
+        }),
+        "region-start" => Ok(FoNodeData::RegionStart {
+            region_name: region_name(),
+        }),
+        "region-end" => Ok(FoNodeData::RegionEnd {
+            region_name: region_name(),
+        }),
         "page-sequence" => {
             let master_reference = required("master-reference")?;
 
-            let format = optional("format").unwrap_or_else(|| "1".to_string());
-
-            let grouping_separator = get("grouping-separator").and_then(|v| v.chars().next());
-            let grouping_size = get("grouping-size").and_then(|v| v.trim().parse::<usize>().ok());
-
-            Ok(FoNodeData::PageSequence {
-                master_reference,
-                format,
-                grouping_separator,
-                grouping_size,
-                properties,
-            })
+            Ok(FoNodeData::PageSequence { master_reference })
         }
         "flow" => {
             let flow_name = required("flow-name")?;
 
-            Ok(FoNodeData::Flow {
-                flow_name,
-                properties,
-            })
+            Ok(FoNodeData::Flow { flow_name })
         }
         "static-content" => {
             let flow_name = required("flow-name")?;
 
-            Ok(FoNodeData::StaticContent {
-                flow_name,
-                properties,
-            })
+            Ok(FoNodeData::StaticContent { flow_name })
         }
-        "block" => Ok(FoNodeData::Block { properties }),
-        "inline" => Ok(FoNodeData::Inline { properties }),
-        "list-block" => Ok(FoNodeData::ListBlock { properties }),
-        "list-item" => Ok(FoNodeData::ListItem { properties }),
-        "list-item-label" => Ok(FoNodeData::ListItemLabel { properties }),
-        "list-item-body" => Ok(FoNodeData::ListItemBody { properties }),
-        "table" => Ok(FoNodeData::Table { properties }),
-        "table-column" => Ok(FoNodeData::TableColumn { properties }),
-        "table-header" => Ok(FoNodeData::TableHeader { properties }),
-        "table-footer" => Ok(FoNodeData::TableFooter { properties }),
-        "table-body" => Ok(FoNodeData::TableBody { properties }),
-        "table-row" => Ok(FoNodeData::TableRow { properties }),
-        "table-cell" => Ok(FoNodeData::TableCell { properties }),
+        "block" => Ok(FoNodeData::Block),
+        "inline" => Ok(FoNodeData::Inline),
+        "list-block" => Ok(FoNodeData::ListBlock),
+        "list-item" => Ok(FoNodeData::ListItem),
+        "list-item-label" => Ok(FoNodeData::ListItemLabel),
+        "list-item-body" => Ok(FoNodeData::ListItemBody),
+        "table" => Ok(FoNodeData::Table),
+        "table-column" => Ok(FoNodeData::TableColumn),
+        "table-header" => Ok(FoNodeData::TableHeader),
+        "table-footer" => Ok(FoNodeData::TableFooter),
+        "table-body" => Ok(FoNodeData::TableBody),
+        "table-row" => Ok(FoNodeData::TableRow),
+        "table-cell" => Ok(FoNodeData::TableCell),
         "external-graphic" => {
             let src = required("src")?;
 
-            let content_width = optional("content-width");
-            let content_height = optional("content-height");
-            let scaling = optional("scaling");
-
-            Ok(FoNodeData::ExternalGraphic {
-                src,
-                content_width,
-                content_height,
-                scaling,
-                properties,
-            })
+            Ok(FoNodeData::ExternalGraphic { src })
         }
-        "instream-foreign-object" => {
-            let content_width = optional("content-width");
-            let content_height = optional("content-height");
-            let scaling = optional("scaling");
-            Ok(FoNodeData::InstreamForeignObject {
-                content_width,
-                content_height,
-                scaling,
-                foreign_xml: String::new(),
-                properties,
-            })
-        }
+        "instream-foreign-object" => Ok(FoNodeData::InstreamForeignObject {
+            foreign_xml: String::new(),
+        }),
         "basic-link" => {
             let internal_destination = optional("internal-destination");
 
@@ -174,10 +147,9 @@ pub(super) fn create_node_data<'a>(
             Ok(FoNodeData::BasicLink {
                 internal_destination,
                 external_destination,
-                properties,
             })
         }
-        "bookmark-tree" => Ok(FoNodeData::BookmarkTree { properties }),
+        "bookmark-tree" => Ok(FoNodeData::BookmarkTree),
         "bookmark" => {
             let internal_destination = optional("internal-destination");
 
@@ -186,31 +158,27 @@ pub(super) fn create_node_data<'a>(
             Ok(FoNodeData::Bookmark {
                 internal_destination,
                 external_destination,
-                properties,
             })
         }
-        "bookmark-title" => Ok(FoNodeData::BookmarkTitle { properties }),
+        "bookmark-title" => Ok(FoNodeData::BookmarkTitle),
         "page-number-citation" => {
             let ref_id = required("ref-id")?;
 
-            Ok(FoNodeData::PageNumberCitation { ref_id, properties })
+            Ok(FoNodeData::PageNumberCitation { ref_id })
         }
         "page-number-citation-last" => {
             let ref_id = optional("ref-id").unwrap_or_default();
 
-            Ok(FoNodeData::PageNumberCitationLast { ref_id, properties })
+            Ok(FoNodeData::PageNumberCitationLast { ref_id })
         }
-        "leader" => Ok(FoNodeData::Leader { properties }),
-        "footnote" => Ok(FoNodeData::Footnote { properties }),
-        "footnote-body" => Ok(FoNodeData::FootnoteBody { properties }),
-        "float" => Ok(FoNodeData::Float { properties }),
+        "leader" => Ok(FoNodeData::Leader),
+        "footnote" => Ok(FoNodeData::Footnote),
+        "footnote-body" => Ok(FoNodeData::FootnoteBody),
+        "float" => Ok(FoNodeData::Float),
         "marker" => {
             let marker_class_name = required("marker-class-name")?;
 
-            Ok(FoNodeData::Marker {
-                marker_class_name,
-                properties,
-            })
+            Ok(FoNodeData::Marker { marker_class_name })
         }
         "retrieve-marker" => {
             let retrieve_class_name = required("retrieve-class-name")?;
@@ -239,33 +207,38 @@ pub(super) fn create_node_data<'a>(
                 report,
             );
 
+            let retrieve_boundary = keyword(
+                "retrieve-boundary",
+                get("retrieve-boundary"),
+                &[
+                    ("page-sequence", RetrieveBoundary::PageSequence),
+                    ("page", RetrieveBoundary::Page),
+                    ("document", RetrieveBoundary::Document),
+                ],
+                report,
+            );
+
             Ok(FoNodeData::RetrieveMarker {
                 retrieve_class_name,
                 retrieve_position,
-                properties,
+                retrieve_boundary,
             })
         }
-        "bidi-override" => {
-            let direction = optional("direction").unwrap_or_else(|| "ltr".to_string());
-            Ok(FoNodeData::BidiOverride {
-                direction,
-                properties,
-            })
-        }
+        "bidi-override" => Ok(FoNodeData::BidiOverride),
 
-        "initial-property-set" => Ok(FoNodeData::InitialPropertySet { properties }),
+        "initial-property-set" => Ok(FoNodeData::InitialPropertySet),
 
-        "wrapper" => Ok(FoNodeData::Wrapper { properties }),
+        "wrapper" => Ok(FoNodeData::Wrapper),
 
-        "page-number" => Ok(FoNodeData::PageNumber { properties }),
+        "page-number" => Ok(FoNodeData::PageNumber),
 
-        "block-container" => Ok(FoNodeData::BlockContainer { properties }),
+        "block-container" => Ok(FoNodeData::BlockContainer),
 
-        "inline-container" => Ok(FoNodeData::InlineContainer { properties }),
+        "inline-container" => Ok(FoNodeData::InlineContainer),
 
-        "table-and-caption" => Ok(FoNodeData::TableAndCaption { properties }),
+        "table-and-caption" => Ok(FoNodeData::TableAndCaption),
 
-        "table-caption" => Ok(FoNodeData::TableCaption { properties }),
+        "table-caption" => Ok(FoNodeData::TableCaption),
 
         "page-sequence-master" => {
             let master_name = optional("master-name").unwrap_or_default();
@@ -290,32 +263,24 @@ pub(super) fn create_node_data<'a>(
                 .unwrap_or('\u{FFFD}');
             Ok(FoNodeData::Character {
                 character: char_value,
-                properties,
             })
         }
 
-        "multi-switch" => Ok(FoNodeData::MultiSwitch { properties }),
+        "multi-switch" => Ok(FoNodeData::MultiSwitch),
 
         "multi-case" => {
-            let starting_state =
-                optional("starting-state").unwrap_or_else(|| "visible".to_string());
-            Ok(FoNodeData::MultiCase {
-                starting_state,
-                properties,
-            })
+            let starting_state = optional("starting-state").unwrap_or_else(|| "show".to_string());
+            Ok(FoNodeData::MultiCase { starting_state })
         }
 
-        "multi-toggle" => Ok(FoNodeData::MultiToggle { properties }),
-        "multi-properties" => Ok(FoNodeData::MultiProperties { properties }),
-        "multi-property-set" => Ok(FoNodeData::MultiPropertySet { properties }),
+        "multi-toggle" => Ok(FoNodeData::MultiToggle),
+        "multi-properties" => Ok(FoNodeData::MultiProperties),
+        "multi-property-set" => Ok(FoNodeData::MultiPropertySet),
 
         "change-bar-begin" => {
             let change_bar_class =
                 optional("change-bar-class").unwrap_or_else(|| "default".to_string());
-            Ok(FoNodeData::ChangeBarBegin {
-                change_bar_class,
-                properties,
-            })
+            Ok(FoNodeData::ChangeBarBegin { change_bar_class })
         }
 
         "change-bar-end" => {
@@ -331,31 +296,29 @@ pub(super) fn create_node_data<'a>(
             master_reference: required("master-reference")?,
             maximum_repeats: maximum_repeats(get("maximum-repeats"), report),
         }),
-        "page-sequence-wrapper" => Ok(FoNodeData::PageSequenceWrapper { properties }),
+        "page-sequence-wrapper" => Ok(FoNodeData::PageSequenceWrapper),
         "title" => {
             unsupported(name, report);
-            Ok(FoNodeData::Title { properties })
+            Ok(FoNodeData::Title)
         }
         "retrieve-table-marker" => {
             unsupported(name, report);
             Ok(FoNodeData::RetrieveTableMarker {
                 retrieve_class_name: required("retrieve-class-name")?,
-                properties,
             })
         }
         "folio-prefix" => {
             unsupported(name, report);
-            Ok(FoNodeData::FolioPrefix { properties })
+            Ok(FoNodeData::FolioPrefix)
         }
         "folio-suffix" => {
             unsupported(name, report);
-            Ok(FoNodeData::FolioSuffix { properties })
+            Ok(FoNodeData::FolioSuffix)
         }
         "scaling-value-citation" => {
             unsupported(name, report);
             Ok(FoNodeData::ScalingValueCitation {
                 ref_id: required("ref-id")?,
-                properties,
             })
         }
 
@@ -372,7 +335,6 @@ pub(super) fn create_node_data<'a>(
             Ok(FoNodeData::UnsupportedElement {
                 element_name: name.to_string(),
                 attributes: attributes.to_vec(),
-                properties,
             })
         }
     }

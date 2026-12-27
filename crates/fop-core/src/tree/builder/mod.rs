@@ -3,28 +3,27 @@
 //! Splits into:
 //! - `mod.rs` (this file): `FoTreeBuilder` struct, XML parsing loop, element lifecycle
 //! - `node_factory`: FO node creation from element names/attributes
-//! - `property_parser`: Property value parsing (length, color, gradient, etc.)
-//! - `property_types`: Checks of parsed values against the type of the property
 //! - `capture`: Recording of XMP packets and foreign objects
 //! - `report`: Warnings about the element being built
 
 mod capture;
 mod node_factory;
-mod property_parser;
-mod property_types;
 mod report;
 mod xmlns;
 
-use crate::properties::PropertyList;
-use crate::tree::{FoArena, FoNode, FoNodeData, NodeId};
+use super::validation::NestingValidator;
+use crate::style::StyleResolver;
+use crate::tree::{FoNode, FoNodeData, FoTree, NodeId};
 use crate::xml::{Namespace, ParseLimits, XmlParser};
 use crate::{FopError, Result};
 use capture::FragmentRecorder;
 use fop_types::{DiagnosticCode, Location};
+use oxixml_fo::FoElement;
 use quick_xml::events::{BytesStart, Event};
 use report::{excerpt, Report};
 use std::collections::HashSet;
 use std::io::BufRead;
+use std::sync::Arc;
 
 /// What happens to the events of the subtree being read
 enum Mode {
@@ -39,7 +38,7 @@ enum Mode {
 /// Where a recorded subtree goes
 #[derive(Clone, Copy)]
 enum CaptureTarget {
-    /// [`FoArena::xmp_packets`]
+    /// [`FoTree::xmp_packets`]
     XmpPacket,
     /// This `fo:instream-foreign-object`
     ForeignObject(NodeId),
@@ -57,9 +56,11 @@ struct PendingText {
 ///
 /// Input that is not well-formed, or is not an XSL-FO document, is an error with
 /// a line and column. Problems with single elements and values are not: they are
-/// recorded in [`FoArena::diagnostics`], and the document is built without them.
-pub struct FoTreeBuilder<'a> {
-    arena: FoArena<'a>,
+/// recorded in [`FoTree::diagnostics`], and the document is built without them.
+pub struct FoTreeBuilder {
+    tree: FoTree,
+    styles: StyleResolver,
+    nesting: NestingValidator,
     limits: ParseLimits,
     current_node: Option<NodeId>,
     mode: Mode,
@@ -68,11 +69,13 @@ pub struct FoTreeBuilder<'a> {
     reported: HashSet<String>,
 }
 
-impl<'a> FoTreeBuilder<'a> {
+impl FoTreeBuilder {
     /// Create a new tree builder
     pub fn new() -> Self {
         Self {
-            arena: FoArena::new(),
+            tree: FoTree::new(),
+            styles: StyleResolver::new(),
+            nesting: NestingValidator::default(),
             limits: ParseLimits::default(),
             current_node: None,
             mode: Mode::Build,
@@ -92,7 +95,7 @@ impl<'a> FoTreeBuilder<'a> {
     ///
     /// The document may be in any encoding that a byte order mark or the XML
     /// declaration names. Use [`Self::parse_str`] for text that is decoded.
-    pub fn parse<R: BufRead>(self, reader: R) -> Result<FoArena<'a>> {
+    pub fn parse<R: BufRead>(self, reader: R) -> Result<FoTree> {
         let parser = XmlParser::with_limits(reader, self.limits);
         self.build(parser)
     }
@@ -100,16 +103,16 @@ impl<'a> FoTreeBuilder<'a> {
     /// Parse an XSL-FO document held in a string and build the tree
     ///
     /// The encoding named in the XML declaration is ignored.
-    pub fn parse_str(self, document: &str) -> Result<FoArena<'a>> {
+    pub fn parse_str(self, document: &str) -> Result<FoTree> {
         let parser = XmlParser::from_utf8(document.as_bytes(), self.limits);
         self.build(parser)
     }
 
-    fn build<R: BufRead>(mut self, mut parser: XmlParser<R>) -> Result<FoArena<'a>> {
+    fn build<R: BufRead>(mut self, mut parser: XmlParser<R>) -> Result<FoTree> {
         loop {
             let event = parser.read_event()?;
             for (code, message, location) in parser.take_warnings() {
-                self.arena.diagnostics.warn(code, message, location);
+                self.tree.diagnostics.warn(code, message, location);
             }
 
             // The scope of an element includes its own start and end tags. The
@@ -125,13 +128,13 @@ impl<'a> FoTreeBuilder<'a> {
             }
         }
 
-        if self.arena.is_empty() {
+        if self.tree.is_empty() {
             return Err(FopError::NotAnFoDocument {
                 found: "missing".to_string(),
                 location: parser.location(),
             });
         }
-        Ok(self.arena)
+        Ok(self.tree)
     }
 
     /// Dispatch a single parse event according to the current mode.
@@ -228,7 +231,7 @@ impl<'a> FoTreeBuilder<'a> {
     ) -> Result<()> {
         let parent = self
             .current_node
-            .and_then(|id| Some((id, self.arena.get(id)?)));
+            .and_then(|id| Some((id, self.tree.get(id)?)));
         let target = match parent {
             Some((id, node)) => match &node.data {
                 FoNodeData::InstreamForeignObject { foreign_xml, .. } if foreign_xml.is_empty() => {
@@ -250,7 +253,7 @@ impl<'a> FoTreeBuilder<'a> {
             DiagnosticCode::UnsupportedExtensionElement
         );
         if self.reported.insert(subject) {
-            self.arena.diagnostics.warn(
+            self.tree.diagnostics.warn(
                 DiagnosticCode::UnsupportedExtensionElement,
                 format!(
                     "the element {qualified} is not supported here; it is ignored with its content"
@@ -269,10 +272,10 @@ impl<'a> FoTreeBuilder<'a> {
         };
         let xml = recorder.finish();
         match target {
-            CaptureTarget::XmpPacket => self.arena.xmp_packets.push(xml),
+            CaptureTarget::XmpPacket => self.tree.xmp_packets.push(xml),
             CaptureTarget::ForeignObject(id) => {
                 if let Some(FoNodeData::InstreamForeignObject { foreign_xml, .. }) =
-                    self.arena.get_mut(id).map(|node| &mut node.data)
+                    self.tree.get_mut(id).map(|node| &mut node.data)
                 {
                     *foreign_xml = xml;
                 }
@@ -288,11 +291,11 @@ impl<'a> FoTreeBuilder<'a> {
         parser: &XmlParser<R>,
     ) -> Result<()> {
         let location = parser.location();
-        let parent = self.current_node.and_then(|id| self.arena.get(id));
+        let parent = self.current_node.and_then(|id| self.tree.get(id));
         if parent.is_some_and(|p| matches!(p.data, FoNodeData::InstreamForeignObject { .. })) {
             // XSL-FO 1.1 section 6.6.6: the content is one element from a
             // non-XSL namespace.
-            self.arena.diagnostics.warn(
+            self.tree.diagnostics.warn(
                 DiagnosticCode::MisplacedContent,
                 format!("fo:{name} is not allowed in fo:instream-foreign-object and is ignored"),
                 location,
@@ -306,77 +309,62 @@ impl<'a> FoTreeBuilder<'a> {
             let (_, value) = attributes.iter().find(|(key, _)| key == name)?;
             Some(value.as_str())
         };
+        // Whatever is in a marker gets another style where it is retrieved.
+        let is_in_marker = parent
+            .is_some_and(|p| p.specified.is_some() || matches!(p.data, FoNodeData::Marker { .. }));
 
         let mut report = Report {
-            diagnostics: &mut self.arena.diagnostics,
+            diagnostics: &mut self.tree.diagnostics,
             reported: &mut self.reported,
             element: name,
             location,
         };
-        // Inheritance is resolved when properties are accessed.
-        let mut properties = PropertyList::new();
-        for (key, value) in &attributes {
-            property_parser::parse_property(&mut properties, key, value, &mut report)?;
+        let element = FoElement::parse(name);
+        for violation in self.nesting.enter(element) {
+            report.nesting(&violation);
         }
-        for (property, error) in properties.invalid_properties() {
-            let reason = match error {
-                FopError::PropertyValidation { reason, .. } => reason,
-                error => error.to_string(),
-            };
-            // The attribute itself, or the shorthand that the value comes from
-            let key = property.name();
-            let (key, value) = match find(key) {
-                Some(value) => (key, value),
-                None => attributes
-                    .iter()
-                    .rev()
-                    .find(|(k, _)| {
-                        key.starts_with(k.as_str())
-                            || (k == "border-style" && key.ends_with("-style"))
-                    })
-                    .map_or((key, ""), |(k, v)| (k.as_str(), v.as_str())),
-            };
-            report.invalid(key, value, &reason);
-            properties.unset(property);
-        }
-        let node_data = node_factory::create_node_data(name, &attributes, properties, &mut report)?;
+        let style = self.styles.start(element, &attributes, &mut report);
+        let node_data = node_factory::create_node_data(name, &attributes, &mut report)?;
 
-        // Handle xml:lang on fo:root for document language metadata
-        if name == "root" {
-            if let Some(language) = find("xml:lang").or_else(|| find("xml-lang")) {
-                self.arena.document_lang = Some(language.to_string());
-            }
-        }
-
+        let mut node = FoNode::new(node_data, style, location);
         // Stylesheets write id="" when they have no value.
-        let id = find("id").map(str::trim).filter(|id| !id.is_empty());
-        let node_id = self
-            .arena
-            .add_node(FoNode::new_with_id(node_data, id.map(str::to_string)));
-        if let Some(id) = id {
-            if self.arena.id_registry().has_id(id) {
-                self.arena.diagnostics.warn(
-                    DiagnosticCode::DuplicateId,
-                    format!(
-                        "fo:{name}: the id \"{}\" is used already; references go to its first use",
-                        excerpt(id)
-                    ),
-                    location,
-                );
-                if let Some(node) = self.arena.get_mut(node_id) {
-                    node.id = None;
-                }
-            } else {
-                self.arena
-                    .id_registry_mut()
-                    .register_id(id.to_string(), node_id)?;
-            }
+        node.id = find("id")
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string);
+        if let Some(id) = node
+            .id
+            .take_if(|id| self.tree.id_registry().has_id(id.as_str()))
+        {
+            self.tree.diagnostics.warn(
+                DiagnosticCode::DuplicateId,
+                format!(
+                    "fo:{name}: the id \"{}\" is used already; references go to its first use",
+                    excerpt(&id)
+                ),
+                location,
+            );
+        }
+        if name == "root" {
+            self.tree.document_lang = find("xml:lang")
+                .or_else(|| find("xml-lang"))
+                .map(str::to_string);
         }
 
-        if let Some(parent_id) = self.current_node {
-            self.arena
-                .append_child(parent_id, node_id)
-                .map_err(FopError::Generic)?;
+        let id = node.id.clone();
+        let retrieves = matches!(
+            node.data,
+            FoNodeData::RetrieveMarker { .. } | FoNodeData::RetrieveTableMarker { .. }
+        );
+        if is_in_marker {
+            node.specified = Some(attributes.into_boxed_slice());
+        }
+        let node_id = self.tree.append(self.current_node, node)?;
+        if let Some(id) = id {
+            self.tree.id_registry_mut().register_id(id, node_id)?;
+        }
+        if let Some(context) = self.styles.context().filter(|_| retrieves) {
+            self.tree.set_retrieval(node_id, context);
         }
         self.current_node = Some(node_id);
         Ok(())
@@ -386,9 +374,23 @@ impl<'a> FoTreeBuilder<'a> {
     fn end_element(&mut self) {
         // Nodes are entered and left in pairs: foreign elements are handled by
         // the other modes.
+        self.styles.end();
+        let violations = self.nesting.leave();
+        if let Some(node) = self.current_node.and_then(|id| self.tree.get(id)) {
+            let name = node.data.element_name().to_string();
+            let mut report = Report {
+                location: node.location,
+                diagnostics: &mut self.tree.diagnostics,
+                reported: &mut self.reported,
+                element: &name,
+            };
+            for violation in violations {
+                report.nesting(&violation);
+            }
+        }
         self.current_node = self
             .current_node
-            .and_then(|current| self.arena.get(current))
+            .and_then(|current| self.tree.get(current))
             .and_then(|node| node.parent);
     }
 
@@ -409,7 +411,7 @@ impl<'a> FoTreeBuilder<'a> {
         let Some(parent_id) = self.current_node.filter(|_| !text.is_empty()) else {
             return Ok(());
         };
-        let Some(parent) = self.arena.get(parent_id) else {
+        let Some(parent) = self.tree.get(parent_id) else {
             return Ok(());
         };
 
@@ -420,7 +422,7 @@ impl<'a> FoTreeBuilder<'a> {
                     parent.data.element_name(),
                     excerpt(&text)
                 );
-                self.arena.diagnostics.warn(
+                self.tree.diagnostics.warn(
                     DiagnosticCode::MisplacedContent,
                     message,
                     location.unwrap_or_else(Location::unknown),
@@ -428,7 +430,7 @@ impl<'a> FoTreeBuilder<'a> {
             }
             return Ok(());
         }
-        if matches!(parent.data, FoNodeData::BookmarkTitle { .. }) {
+        if matches!(parent.data, FoNodeData::BookmarkTitle) {
             // XSL-FO 1.1 section 6.11.3: a title is a string for the user agent,
             // and none of the white space properties apply to it.
             let words: Vec<&str> = text.split(is_xml_space).filter(|w| !w.is_empty()).collect();
@@ -438,29 +440,38 @@ impl<'a> FoTreeBuilder<'a> {
             }
         }
 
-        let text_id = self.arena.add_node(FoNode::new(FoNodeData::Text(text)));
-        self.arena
-            .append_child(parent_id, text_id)
-            .map_err(FopError::Generic)
+        if !text.chars().all(is_xml_space) {
+            self.nesting.text();
+        }
+        let node = FoNode::new(
+            FoNodeData::Text(text),
+            Arc::clone(&parent.style),
+            location.unwrap_or_else(Location::unknown),
+        );
+        self.tree.append(Some(parent_id), node)?;
+        Ok(())
     }
 
     /// Whether text is allowed in a node. Some objects allow only what their
     /// parent does.
     fn accepts_text(&self, mut id: NodeId) -> bool {
-        while let Some(node) = self.arena.get(id) {
+        while let Some(node) = self.tree.get(id) {
             let transparent = matches!(
                 node.data,
-                // XSL-FO 1.1 sections 6.13.3 and 6.9.4
-                FoNodeData::Wrapper { .. } | FoNodeData::MultiCase { .. }
+                // XSL-FO 1.1 sections 6.13.3, 6.9.4 and 6.9.6
+                FoNodeData::Wrapper | FoNodeData::MultiCase { .. }
             );
             match node.parent {
                 Some(parent) if transparent => {
-                    // A case has the content model of the parent of its switch.
-                    let switch = self
-                        .arena
-                        .get(parent)
-                        .filter(|p| matches!(p.data, FoNodeData::MultiSwitch { .. }));
-                    id = switch.and_then(|s| s.parent).unwrap_or(parent);
+                    // The content of a case or of the wrapper in multi-properties
+                    // is what the parent of the object around it allows.
+                    let around = self.tree.get(parent).filter(|p| {
+                        matches!(
+                            p.data,
+                            FoNodeData::MultiSwitch | FoNodeData::MultiProperties
+                        )
+                    });
+                    id = around.and_then(|p| p.parent).unwrap_or(parent);
                 }
                 _ => return node.data.can_contain_text(),
             }
@@ -475,7 +486,7 @@ fn is_xml_space(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\n' | '\r')
 }
 
-impl<'a> Default for FoTreeBuilder<'a> {
+impl Default for FoTreeBuilder {
     fn default() -> Self {
         Self::new()
     }

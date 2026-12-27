@@ -94,7 +94,9 @@ mod tests {
     use crate::area::{Area, AreaTree, AreaType};
     use crate::layout::engine::LayoutEngine;
     use crate::layout::PageNumberResolver;
-    use fop_core::{FoArena, FoNode, FoNodeData, NodeId, PropertyId, PropertyList, PropertyValue};
+    use fop_core::legacy::{
+        FoArena, FoNode, FoNodeData, NodeId, PropertyId, PropertyList, PropertyValue,
+    };
     use fop_types::{Length, Rect};
 
     /// Build an `fo:block` with the given font-size, line-height and a single

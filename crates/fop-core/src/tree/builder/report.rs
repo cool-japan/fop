@@ -1,5 +1,7 @@
 //! Reporting of problems in the element being built
 
+use crate::style::Problems;
+use crate::tree::validation::Violation;
 use fop_types::{DiagnosticCode, Diagnostics, Location};
 use std::collections::HashSet;
 
@@ -29,8 +31,18 @@ impl Report<'_> {
         }
     }
 
-    /// Warn that an attribute has an invalid value.
-    pub(super) fn invalid(&mut self, attribute: &str, value: &str, reason: &str) {
+    /// Warn about a formatting object in the wrong place, once for each kind.
+    pub(super) fn nesting(&mut self, violation: &Violation) {
+        self.warn_once(
+            DiagnosticCode::InvalidNesting,
+            &format!("{} {}", self.element, violation.message),
+            &violation.message,
+        );
+    }
+}
+
+impl Problems for Report<'_> {
+    fn invalid(&mut self, attribute: &str, value: &str, reason: &str) {
         self.warn(
             DiagnosticCode::InvalidPropertyValue,
             &format!(
@@ -40,14 +52,51 @@ impl Report<'_> {
         );
     }
 
-    /// Warn that an attribute has a value that cannot be evaluated yet.
-    pub(super) fn unsupported(&mut self, attribute: &str, value: &str) {
+    fn unsupported(&mut self, attribute: &str, value: &str) {
         self.warn(
             DiagnosticCode::UnsupportedPropertyValue,
             &format!(
-                "the value \"{}\" of {attribute} is not supported yet; the initial value is used",
+                "the value \"{}\" of {attribute} is not supported yet and is ignored",
                 excerpt(value)
             ),
+        );
+    }
+
+    fn unitless(&mut self, attribute: &str, number: &str) {
+        self.warn(
+            DiagnosticCode::InvalidPropertyValue,
+            &format!("{attribute}=\"{number}\" has no unit and is read as {number}px"),
+        );
+    }
+
+    fn approximated(&mut self, attribute: &str, reason: &str) {
+        self.warn(
+            DiagnosticCode::UnsupportedPropertyValue,
+            &format!("the value of {attribute} is not exact: {reason}"),
+        );
+    }
+
+    fn unknown(&mut self, attribute: &str) {
+        if attribute.contains(':') {
+            self.warn_once(
+                DiagnosticCode::UnsupportedExtensionAttribute,
+                attribute,
+                &format!("the extension attribute {attribute} is not supported and is ignored"),
+            );
+        } else {
+            self.warn_once(
+                DiagnosticCode::UnknownProperty,
+                attribute,
+                &format!("{attribute} is not an XSL-FO property and is ignored"),
+            );
+        }
+    }
+
+    fn inapplicable(&mut self, attribute: &str) {
+        self.warn_once(
+            DiagnosticCode::InapplicableProperty,
+            &format!("{} {attribute}", self.element),
+            &format!("the property {attribute} does not apply to this object and is ignored"),
         );
     }
 }

@@ -1,0 +1,554 @@
+//! Attribute values, before and after the property engine evaluates them
+//!
+//! Before: Apache FOP and the stylesheets written for it accept some values that
+//! XSL-FO does not have. [`normalize`] rewrites them. After: [`check`] finds
+//! computed values that a property does not allow.
+
+use super::convert::ALPHA_PROFILE;
+use super::gradient;
+use super::keyword::{FontStretch, Keyword};
+use fop_types::Color;
+use oxixml_fo::property::shorthand::expansion_targets;
+use oxixml_fo::property::{forms, Measure, PropertyId as P, PropertyKey, PropertySpec, Value};
+use std::borrow::Cow;
+
+/// Tables are laid out on a grid, so its size has to be bounded.
+pub(super) const MAX_COUNT: u32 = 10_000;
+
+/// The largest length that [`fop_types::Length`] can represent, in points
+const MAX_LENGTH: f64 = i32::MAX as f64 / 1000.0;
+
+/// Why a value cannot be used
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Rejection {
+    /// Not a value of the property, with the reason
+    Invalid(String),
+    /// Legal, but not implemented
+    Unsupported,
+}
+
+fn invalid<T>(reason: impl Into<String>) -> Result<T, Rejection> {
+    Err(Rejection::Invalid(reason.into()))
+}
+
+/// A value the property engine understands
+#[derive(Debug)]
+pub(super) struct Normalized<'v> {
+    pub(super) value: Cow<'v, str>,
+    /// Numbers without a unit where a length is needed; they are taken as pixels
+    pub(super) unitless: Vec<&'v str>,
+}
+
+/// Rewrites the value of an attribute for the property engine.
+///
+/// `parent_stretch` is the `font-stretch` of the parent.
+pub(super) fn normalize<'v>(
+    key: PropertyKey,
+    value: &'v str,
+    parent_stretch: FontStretch,
+) -> Result<Normalized<'v>, Rejection> {
+    let spec = key.id.spec();
+    let trimmed = value.trim();
+    let plain = |value| {
+        Ok(Normalized {
+            value,
+            unitless: Vec::new(),
+        })
+    };
+    if trimmed.is_empty() {
+        // A space is a character.
+        if spec.accepts(forms::CHARACTER) && !value.is_empty() {
+            return plain(Cow::Borrowed(value));
+        }
+        return invalid("the value is empty");
+    }
+    if trimmed == "inherit" {
+        return plain(Cow::Borrowed(trimmed));
+    }
+    if trimmed.contains("system-color(") {
+        return Err(Rejection::Unsupported);
+    }
+    match key.id {
+        // Stylesheets write 0 to allow a break anywhere, which asks for no more
+        // than the least number of lines there is: one.
+        P::Orphans | P::Widows if trimmed == "0" => return plain(Cow::Borrowed("1")),
+        P::FontStretch if matches!(trimmed, "wider" | "narrower") => {
+            let stretch = parent_stretch.step(trimmed == "wider");
+            return plain(Cow::Borrowed(stretch.as_str()));
+        }
+        // XSL-FO 1.1 section 7.16.9: any other string has to be quoted.
+        P::TextAlign
+            if !trimmed.starts_with(['"', '\''])
+                && !trimmed.contains('(')
+                && !spec.accepts_keyword(trimmed) =>
+        {
+            return invalid(use_one_of(spec));
+        }
+        _ => {}
+    }
+
+    let mut rewriter = Rewriter {
+        spec,
+        key,
+        unitless: Vec::new(),
+    };
+    if key.id == P::TextShadow && trimmed != "none" && !trimmed.starts_with("from-") {
+        let value = Cow::Owned(rewriter.shadows(trimmed)?);
+        let unitless = rewriter.unitless;
+        return Ok(Normalized { value, unitless });
+    }
+    let tokens = tokenize(trimmed);
+    let mut rewritten = String::new();
+    let mut end = 0;
+    for (index, &(start, token)) in tokens.iter().enumerate() {
+        let neighbor = |index: Option<usize>| index.and_then(|index| tokens.get(index));
+        let is_operand = neighbor(index.checked_sub(1)).is_some_and(|(_, t)| ends_open(t))
+            || neighbor(Some(index + 1)).is_some_and(|(_, t)| continues(t));
+        if is_operand && token.parse::<f64>().is_ok() {
+            // The operators decide what a number in an expression means.
+            continue;
+        }
+        if let Cow::Owned(replacement) = rewriter.token(token)? {
+            rewritten.push_str(&trimmed[end..start]);
+            rewritten.push_str(&replacement);
+            end = start + token.len();
+        }
+    }
+    let unitless = rewriter.unitless;
+    let value = if end == 0 {
+        Cow::Borrowed(trimmed)
+    } else {
+        rewritten.push_str(&trimmed[end..]);
+        Cow::Owned(rewritten)
+    };
+    Ok(Normalized { value, unitless })
+}
+
+/// Whether the part of a value after this one belongs to the same expression.
+fn ends_open(token: &str) -> bool {
+    token.ends_with(['*', '+', '-']) || matches!(token, "div" | "mod")
+}
+
+/// Whether the part of a value before this one belongs to the same expression.
+fn continues(token: &str) -> bool {
+    token.starts_with(['*', '+']) || matches!(token, "-" | "div" | "mod")
+}
+
+struct Rewriter<'s, 'v> {
+    spec: &'s PropertySpec,
+    key: PropertyKey,
+    unitless: Vec<&'v str>,
+}
+
+impl<'v> Rewriter<'_, 'v> {
+    /// Rewrites one of the parts of a value that white space separates.
+    fn token(&mut self, token: &'v str) -> Result<Cow<'v, str>, Rejection> {
+        let spec = self.spec;
+        if token.contains("gradient(") && spec.accepts(forms::URI) {
+            if gradient::parse(token).is_none() {
+                return invalid(format!("'{token}' is not a gradient"));
+            }
+            return Ok(Cow::Owned(format!("url(\"{token}\")")));
+        }
+        if spec.accepts(forms::COLOR) {
+            if let Some(color) = extended_color(token) {
+                return Ok(Cow::Owned(color));
+            }
+        }
+        // `font` has a grammar of its own, where a number is a weight.
+        if !spec.accepts(forms::LENGTH) || self.key.component == Some("precedence") {
+            return Ok(Cow::Borrowed(token));
+        }
+
+        let number = token.parse::<f64>().ok().filter(|n| n.is_finite());
+        let takes_numbers = spec.accepts(forms::NUMBER | forms::INTEGER);
+        if let Some(number) = number.filter(|n| *n != 0.0 && !takes_numbers) {
+            self.not_negative(token)?;
+            self.unitless.push(token);
+            return Ok(Cow::Owned(format!("{number}px")));
+        }
+        self.not_negative(token)?;
+        if token.starts_with(['"', '\'']) || token.starts_with("url(") {
+            return Ok(Cow::Borrowed(token));
+        }
+        let mut value = Cow::Borrowed(token);
+        if value.contains("calc(") {
+            // `calc()` is not part of XSL-FO, whose expressions need no
+            // function and have `div` instead of a slash.
+            value = Cow::Owned(value.replace("calc(", "(").replace('/', " div "));
+        }
+        if let Some(replaced) = replace_ex(&value) {
+            value = Cow::Owned(replaced);
+        }
+        Ok(value)
+    }
+
+    /// Writes shadows, `red 1pt 2pt, blue 3pt 4pt 5pt`, as the flat list that the
+    /// engine can read: for each shadow the color, if it has one, and always
+    /// three lengths.
+    fn shadows(&mut self, value: &'v str) -> Result<String, Rejection> {
+        let mut parts: Vec<Cow<'v, str>> = Vec::new();
+        for shadow in split_at_commas(value) {
+            let tokens = tokenize(shadow);
+            let is_color = |token: &str| token.contains("rgb") || Color::parse(token).is_some();
+            let (colors, lengths): (Vec<_>, Vec<_>) =
+                tokens.iter().partition(|(_, token)| is_color(token));
+            let is_first_or_last = colors
+                .iter()
+                .all(|color| tokens.first() == Some(color) || tokens.last() == Some(color));
+            if colors.len() > 1 || !is_first_or_last || !(2..=3).contains(&lengths.len()) {
+                return invalid(format!(
+                    "'{}' is not a shadow, which has a color and two or three lengths",
+                    shadow.trim()
+                ));
+            }
+            for (_, token) in colors.into_iter().chain(lengths.iter().copied()) {
+                parts.push(self.token(token)?);
+            }
+            if lengths.len() == 2 {
+                parts.push(Cow::Borrowed("0pt"));
+            }
+        }
+        Ok(parts.join(", "))
+    }
+
+    /// Rejects a literal below zero, in case the property needs a positive one.
+    fn not_negative(&self, token: &str) -> Result<(), Rejection> {
+        let is_literal = token.strip_prefix('-').is_some_and(|rest| {
+            rest.starts_with(|c: char| c.is_ascii_digit() || c == '.')
+                && !rest.contains(['+', '-', '*', '('])
+        });
+        let id = self.key.id;
+        if is_literal && targets(&id).iter().any(|id| !allows_negative(*id)) {
+            return invalid("the length must not be negative");
+        }
+        Ok(())
+    }
+}
+
+/// The properties that an attribute sets.
+pub(super) fn targets(id: &P) -> &[P] {
+    if id.is_shorthand() {
+        expansion_targets(*id)
+    } else {
+        std::slice::from_ref(id)
+    }
+}
+
+/// Rewrites colors that XSL-FO does not have: names in capital letters, colors
+/// with an alpha value, and `fop-rgb-icc()`.
+fn extended_color(token: &str) -> Option<String> {
+    let has_alpha = token.starts_with('#') && matches!(token.len(), 5 | 9)
+        || token.starts_with("rgb(")
+        || token.starts_with("rgba(");
+    let is_capitalized = token.contains(|c: char| c.is_ascii_uppercase())
+        && token.chars().all(|c| c.is_ascii_alphabetic());
+    if !has_alpha && !is_capitalized && !token.starts_with("fop-rgb-icc(") {
+        return None;
+    }
+    let color = Color::parse(token)?;
+    if color.is_opaque() {
+        // The engine reads `rgb()` itself, with expressions as arguments.
+        return (!token.starts_with("rgb(")).then(|| color.to_hex());
+    }
+    let Color { r, g, b, a } = color;
+    Some(format!("rgb-icc({r}, {g}, {b}, {ALPHA_PROFILE}, {a})"))
+}
+
+/// Replaces lengths in `ex` by half as many `em`, which is what CSS suggests if
+/// the height of an x is not known.
+fn replace_ex(value: &str) -> Option<String> {
+    let is_number = |c: char| c.is_ascii_digit() || c == '.';
+    let mut result = String::new();
+    let mut rest = value;
+    while let Some(unit) = rest.find("ex") {
+        let (before, after) = rest.split_at(unit);
+        let after = &after[2..];
+        let number = &before[before.trim_end_matches(is_number).len()..];
+        let is_unit = !after.starts_with(|c: char| c.is_alphanumeric() || matches!(c, '-' | '_'));
+        match number.parse::<f64>() {
+            Ok(ex) if is_unit => {
+                result.push_str(&before[..before.len() - number.len()]);
+                result.push_str(&format!("{}em", ex * 0.5));
+            }
+            _ => {
+                result.push_str(before);
+                result.push_str("ex");
+            }
+        }
+        rest = after;
+    }
+    (!result.is_empty()).then(|| result + rest)
+}
+
+/// Splits a value at commas outside of parentheses.
+fn split_at_commas(value: &str) -> impl Iterator<Item = &str> {
+    let mut depth = 0_i32;
+    value.split(move |c| {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            _ => {}
+        }
+        c == ',' && depth == 0
+    })
+}
+
+/// Splits a value at white space outside of parentheses and quotes. Gives the
+/// offset and the text of each part.
+pub(super) fn tokenize(value: &str) -> Vec<(usize, &str)> {
+    let mut tokens = Vec::new();
+    let mut start = None;
+    let mut depth = 0_usize;
+    let mut quote = None;
+    for (position, c) in value.char_indices() {
+        match (quote, c) {
+            (Some(open), c) if c == open => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'') => quote = Some(c),
+            (None, '(') => depth += 1,
+            (None, ')') => depth = depth.saturating_sub(1),
+            (None, c) if c.is_ascii_whitespace() && depth == 0 => {
+                if let Some(start) = start.take() {
+                    tokens.push((start, &value[start..position]));
+                }
+                continue;
+            }
+            _ => {}
+        }
+        start.get_or_insert(position);
+    }
+    tokens.extend(start.map(|start| (start, &value[start..])));
+    tokens
+}
+
+/// Whether a property takes values below zero.
+fn allows_negative(id: P) -> bool {
+    !matches!(
+        id,
+        P::BlockProgressionDimension
+            | P::BorderAfterWidth
+            | P::BorderBeforeWidth
+            | P::BorderBottomWidth
+            | P::BorderEndWidth
+            | P::BorderLeftWidth
+            | P::BorderRightWidth
+            | P::BorderSeparation
+            | P::BorderStartWidth
+            | P::BorderTopWidth
+            | P::ChangeBarWidth
+            | P::ColumnGap
+            | P::ColumnWidth
+            | P::ContentHeight
+            | P::ContentWidth
+            | P::Extent
+            | P::FontSize
+            | P::FontSizeAdjust
+            | P::Height
+            | P::InlineProgressionDimension
+            | P::LeaderLength
+            | P::LeaderPatternWidth
+            | P::LineHeight
+            | P::MaxHeight
+            | P::MaxWidth
+            | P::MinHeight
+            | P::MinWidth
+            | P::Orphans
+            | P::PaddingAfter
+            | P::PaddingBefore
+            | P::PaddingBottom
+            | P::PaddingEnd
+            | P::PaddingLeft
+            | P::PaddingRight
+            | P::PaddingStart
+            | P::PaddingTop
+            | P::PageHeight
+            | P::PageWidth
+            | P::RuleThickness
+            | P::Widows
+            | P::Width
+    )
+}
+
+/// Why a computed value is not one that the property can have, if so.
+pub(super) fn check(id: P, value: &Value) -> Option<&'static str> {
+    if let Some(number) = value.as_number() {
+        let is_count = matches!(
+            id,
+            P::ColumnCount
+                | P::ColumnNumber
+                | P::NumberColumnsRepeated
+                | P::NumberColumnsSpanned
+                | P::NumberRowsSpanned
+        );
+        return if is_count && number > f64::from(MAX_COUNT) {
+            Some("the maximum is 10000")
+        } else if id == P::FontWeight && !(1.0..=1000.0).contains(&number) {
+            Some("use a number from 100 to 900")
+        } else if number < 0.0 && !allows_negative(id) {
+            Some("the number must not be negative")
+        } else {
+            None
+        };
+    }
+    let none = Measure::Auto;
+    let measures = match value {
+        Value::LengthConditional(value) => [value.length, none, none],
+        Value::Space(value) => [value.minimum, value.optimum, value.maximum],
+        Value::LengthRange(value) => [value.minimum, value.optimum, value.maximum],
+        Value::LengthBpIp(value) => [
+            value.block_progression_direction,
+            value.inline_progression_direction,
+            none,
+        ],
+        Value::ProportionalColumnWidth(share) | Value::ColumnWidth { share, .. }
+            if *share < 0.0 =>
+        {
+            return Some("the length must not be negative");
+        }
+        value => [value.as_measure().unwrap_or(none), none, none],
+    };
+    for measure in measures {
+        let (length, percent) = match measure {
+            Measure::Auto => continue,
+            Measure::Length(length) => (length.points(), 0.0),
+            Measure::Percent(percent) => (0.0, percent),
+            // Whether the sum is below zero is up to layout.
+            Measure::Linear(sum) => {
+                let length = sum.length.points();
+                let percent = f64::from(sum.percent);
+                if percent > 0.0 {
+                    (length.max(0.0), percent)
+                } else {
+                    (length, percent)
+                }
+            }
+        };
+        let is_representable = length.abs() <= MAX_LENGTH && percent.is_finite();
+        if !is_representable {
+            return Some("the length is out of range");
+        }
+        if (length < 0.0 || percent < 0.0) && !allows_negative(id) {
+            return Some("the length must not be negative");
+        }
+    }
+    None
+}
+
+/// Puts a message of the property engine in the words of the other warnings.
+pub(super) fn explain(id: P, message: &str) -> String {
+    if !message.contains("is not one of [") {
+        return message.replace('`', "'");
+    }
+    let spec = id.spec();
+    if spec.keywords.is_empty() || spec.accepts(forms::COLOR | forms::LENGTH) {
+        let what = if spec.accepts(forms::COLOR) && !spec.accepts(forms::LENGTH) {
+            "a color"
+        } else if spec.accepts(forms::LENGTH) && !spec.accepts(forms::COLOR) {
+            "a length"
+        } else if spec.accepts(forms::NUMBER | forms::INTEGER) {
+            "a number"
+        } else {
+            return message
+                .split(" is not one of [")
+                .next()
+                .map(|word| format!("{} cannot be used here", word.replace('`', "'")))
+                .unwrap_or_default();
+        };
+        return format!("not {what}");
+    }
+    use_one_of(spec)
+}
+
+fn use_one_of(spec: &PropertySpec) -> String {
+    format!("use one of: {}", spec.keywords.join(", "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn normalized(name: &str, value: &str) -> Result<String, Rejection> {
+        let key = PropertyKey::parse(name).expect("test: a property");
+        normalize(key, value, FontStretch::Condensed).map(|n| n.value.into_owned())
+    }
+
+    #[test]
+    fn values_of_xsl_fo_are_not_changed() {
+        for (name, value) in [
+            ("margin", "1pt 2mm 0 auto"),
+            ("line-height", "1.2"),
+            ("width", "3 * 4pt div 2 - 1pt"),
+            ("font", "bold 12pt/1.5 \"Next Exit\", serif"),
+            (
+                "start-indent",
+                "body-start() + 2 * from-parent('start-indent')",
+            ),
+            ("color", "rgb(10%, 20%, 30%)"),
+            ("background", "url('calc(2ex).png') red"),
+            ("space-before.precedence", "3"),
+            ("font-family", "Vertex2ex"),
+        ] {
+            assert_eq!(normalized(name, value).as_deref(), Ok(value), "{name}");
+        }
+    }
+
+    #[test]
+    fn extensions_are_rewritten() {
+        for (name, value, expected) in [
+            ("margin", "8 0 2.5", "8px 0 2.5px"),
+            ("text-indent", "3ex", "1.5em"),
+            ("text-indent", "1pt+2ex", "1pt+1em"),
+            ("width", "calc(100% - 20pt / 2)", "(100% - 20pt  div  2)"),
+            ("color", "Navy", "#000080"),
+            ("color", "#ff000080", "rgb-icc(255, 0, 0, fop-alpha, 128)"),
+            (
+                "border",
+                "1pt solid rgba(0, 0, 255, 0.5)",
+                "1pt solid rgb-icc(0, 0, 255, fop-alpha, 128)",
+            ),
+            ("font-stretch", "wider", "semi-condensed"),
+            ("font-stretch", "narrower", "extra-condensed"),
+            ("orphans", "0", "1"),
+            ("text-shadow", "1pt 2pt", "1pt, 2pt, 0pt"),
+            (
+                "text-shadow",
+                "rgb(1, 2, 3) 1pt 2pt,4 5pt 1ex Red",
+                "rgb(1, 2, 3), 1pt, 2pt, 0pt, #FF0000, 4px, 5pt, 0.5em",
+            ),
+        ] {
+            assert_eq!(normalized(name, value).as_deref(), Ok(expected), "{value}");
+        }
+    }
+
+    #[test]
+    fn numbers_read_as_pixels_are_listed() {
+        let key = PropertyKey::whole(P::Padding);
+        let padding = normalize(key, "0 4 1pt 6", FontStretch::Normal).expect("test: valid");
+        assert_eq!(padding.unitless, ["4", "6"]);
+    }
+
+    #[test]
+    fn invalid_values_are_rejected() {
+        for (name, value, reason) in [
+            ("border", "", "the value is empty"),
+            ("padding", "1pt -2pt", "the length must not be negative"),
+            ("font-size", "-3", "the length must not be negative"),
+            (
+                "background-image",
+                "linear-gradient(red, nonsense)",
+                "'linear-gradient(red, nonsense)' is not a gradient",
+            ),
+        ] {
+            let expected = Err(Rejection::Invalid(reason.to_string()));
+            assert_eq!(normalized(name, value), expected, "{name}={value}");
+        }
+        assert_eq!(
+            normalized("color", "system-color('menu')"),
+            Err(Rejection::Unsupported)
+        );
+        assert!(normalized("text-align", "middle").is_err());
+        assert_eq!(normalized("text-align", "'.'").as_deref(), Ok("'.'"));
+        assert_eq!(normalized("margin-left", "-3pt").as_deref(), Ok("-3pt"));
+    }
+}

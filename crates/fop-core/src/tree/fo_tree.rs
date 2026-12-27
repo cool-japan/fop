@@ -1,0 +1,250 @@
+//! The FO tree
+
+use super::id_registry::IdRegistry;
+use super::node::FoNode;
+use crate::style::{ComputedStyle, Context, StyleResolver};
+use crate::{FopError, Result};
+use fop_types::Diagnostics;
+use std::collections::HashMap;
+use std::fmt;
+use std::sync::Arc;
+
+/// The position of a node in its [`FoTree`]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct NodeId(u32);
+
+impl NodeId {
+    /// The position as a number, counted from zero
+    #[inline]
+    #[must_use]
+    pub const fn index(self) -> usize {
+        self.0 as usize
+    }
+
+    /// The node at a position
+    ///
+    /// Positions beyond four billion, which no tree reaches, name no node.
+    #[inline]
+    #[must_use]
+    pub const fn from_index(index: usize) -> Self {
+        if index < u32::MAX as usize {
+            Self(index as u32)
+        } else {
+            Self(u32::MAX)
+        }
+    }
+}
+
+impl fmt::Display for NodeId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Node({})", self.0)
+    }
+}
+
+/// An XSL-FO document: formatting objects with their computed styles
+///
+/// The tree owns everything in it. It can be sent to other threads, and shared
+/// between them.
+///
+/// Nodes are in document order; the root is the first.
+#[derive(Debug, Default)]
+pub struct FoTree {
+    nodes: Vec<FoNode>,
+    id_registry: IdRegistry,
+    /// What the content of a marker inherits from, for each node that retrieves
+    /// one
+    retrieval: HashMap<NodeId, Context>,
+    /// The attribute `xml:lang` of `fo:root`, for example `en` or `ja`
+    pub document_lang: Option<String>,
+    /// The `x:xmpmeta` elements in `fo:declarations`, each as XML
+    pub xmp_packets: Vec<String>,
+    /// Problems in the document that did not keep the tree from being built
+    pub diagnostics: Diagnostics,
+}
+
+impl FoTree {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    /// The elements with an `id`
+    #[must_use]
+    pub fn id_registry(&self) -> &IdRegistry {
+        &self.id_registry
+    }
+
+    pub(crate) fn id_registry_mut(&mut self) -> &mut IdRegistry {
+        &mut self.id_registry
+    }
+
+    /// The node with an id
+    #[inline]
+    #[must_use]
+    pub fn get(&self, id: NodeId) -> Option<&FoNode> {
+        self.nodes.get(id.index())
+    }
+
+    pub(crate) fn get_mut(&mut self, id: NodeId) -> Option<&mut FoNode> {
+        self.nodes.get_mut(id.index())
+    }
+
+    /// The number of nodes
+    #[inline]
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.nodes.len()
+    }
+
+    /// Whether there are no nodes. A tree that was built has at least a root.
+    #[inline]
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.nodes.is_empty()
+    }
+
+    /// All nodes in document order
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = (NodeId, &FoNode)> + DoubleEndedIterator {
+        self.nodes
+            .iter()
+            .enumerate()
+            .map(|(index, node)| (NodeId::from_index(index), node))
+    }
+
+    /// The node of `fo:root`
+    #[must_use]
+    pub fn root(&self) -> Option<(NodeId, &FoNode)> {
+        self.nodes.first().map(|node| (NodeId(0), node))
+    }
+
+    /// The children of a node
+    pub fn children(&self, parent: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+        let first = self.get(parent).and_then(|node| node.first_child);
+        std::iter::successors(first, |child| self.get(*child)?.next_sibling)
+    }
+
+    /// The number of ancestors of a node
+    #[must_use]
+    pub fn depth(&self, node: NodeId) -> usize {
+        let parent = |id: NodeId| self.get(id)?.parent;
+        std::iter::successors(parent(node), |id| parent(*id)).count()
+    }
+
+    /// Adds a node as the last child of `parent`, or as the root.
+    pub(crate) fn append(&mut self, parent: Option<NodeId>, mut node: FoNode) -> Result<NodeId> {
+        let id = NodeId::from_index(self.nodes.len());
+        if id.0 == u32::MAX {
+            return Err(FopError::Generic("the document is too large".to_string()));
+        }
+        node.parent = parent;
+        self.nodes.push(node);
+        let previous = parent
+            .and_then(|parent| self.get_mut(parent))
+            .and_then(|parent| {
+                parent.first_child.get_or_insert(id);
+                parent.last_child.replace(id)
+            });
+        if let Some(previous) = previous.and_then(|previous| self.get_mut(previous)) {
+            previous.next_sibling = Some(id);
+        }
+        Ok(id)
+    }
+
+    pub(crate) fn set_retrieval(&mut self, retriever: NodeId, context: Context) {
+        self.retrieval.insert(retriever, context);
+    }
+
+    /// The styles that the content of a marker has where it is retrieved
+    ///
+    /// The descendants of an `fo:marker` do not inherit from the ancestors of
+    /// the marker, but from the `fo:retrieve-marker` or
+    /// `fo:retrieve-table-marker` (XSL-FO 1.1 sections 6.13.5 to 6.13.7). So
+    /// their styles in the tree are of no use, and this computes the right ones
+    /// for the node `retriever`. The result has all descendants of `marker`, and
+    /// is empty if `retriever` does not retrieve markers.
+    #[must_use]
+    pub fn retrieved_styles(
+        &self,
+        marker: NodeId,
+        retriever: NodeId,
+    ) -> HashMap<NodeId, Arc<ComputedStyle>> {
+        let mut styles = HashMap::new();
+        let Some(context) = self.retrieval.get(&retriever) else {
+            return styles;
+        };
+        let root_style = Arc::clone(context.style());
+        let mut resolver = StyleResolver::within(context.clone());
+        let mut current = self.get(marker).and_then(|marker| marker.first_child);
+        // Walks the subtree without recursion, so that its depth does not matter
+        while let Some((id, node)) = current.and_then(|id| Some((id, self.get(id)?))) {
+            let parent_style = || node.parent.and_then(|parent| styles.get(&parent));
+            let style = match &node.specified {
+                Some(attributes) => resolver.start(node.data.element(), attributes, &mut ()),
+                None => Arc::clone(parent_style().unwrap_or(&root_style)),
+            };
+            styles.insert(id, style);
+            if node.first_child.is_some() {
+                current = node.first_child;
+                continue;
+            }
+            if node.specified.is_some() {
+                resolver.end();
+            }
+            current = node.next_sibling;
+            let mut parent = node.parent;
+            while let (None, Some(id)) = (current, parent.filter(|id| *id != marker)) {
+                resolver.end();
+                let ancestor = self.get(id);
+                current = ancestor.and_then(|node| node.next_sibling);
+                parent = ancestor.and_then(|node| node.parent);
+            }
+        }
+        styles
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tree::FoNodeData;
+    use fop_types::Location;
+
+    fn add(tree: &mut FoTree, parent: Option<NodeId>, text: &str) -> NodeId {
+        let node = FoNode::new(
+            FoNodeData::Text(text.to_string()),
+            Arc::clone(ComputedStyle::initial()),
+            Location::unknown(),
+        );
+        tree.append(parent, node).expect("test: small tree")
+    }
+
+    #[test]
+    fn a_tree_can_cross_threads() {
+        fn check<T: Send + Sync + 'static>() {}
+        check::<FoTree>();
+        check::<ComputedStyle>();
+    }
+
+    #[test]
+    fn children_are_in_the_order_in_which_they_are_added() {
+        let mut tree = FoTree::new();
+        let root = add(&mut tree, None, "root");
+        let first = add(&mut tree, Some(root), "first");
+        let grandchild = add(&mut tree, Some(first), "grandchild");
+        let second = add(&mut tree, Some(root), "second");
+        let third = add(&mut tree, Some(root), "third");
+        let children: Vec<NodeId> = tree.children(root).collect();
+        assert_eq!(children, [first, second, third]);
+        assert_eq!(tree.children(first).collect::<Vec<_>>(), [grandchild]);
+        assert_eq!(tree.children(grandchild).count(), 0);
+        assert_eq!(tree.depth(root), 0);
+        assert_eq!(tree.depth(grandchild), 2);
+        assert_eq!(tree.root().map(|(id, _)| id), Some(root));
+    }
+
+    #[test]
+    fn ids_beyond_the_range_name_no_node() {
+        let tree = FoTree::new();
+        assert!(tree.get(NodeId::from_index(usize::MAX)).is_none());
+        assert_eq!(NodeId::from_index(7).to_string(), "Node(7)");
+    }
+}

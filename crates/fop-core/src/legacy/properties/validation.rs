@@ -10,7 +10,7 @@
 //! - Mutual exclusion constraints
 //! - Detailed error messages with suggestions
 
-use crate::properties::{PropertyId, PropertyValue};
+use crate::legacy::{PropertyId, PropertyValue};
 use fop_types::{FopError, Result};
 use std::collections::HashMap;
 use std::sync::OnceLock;

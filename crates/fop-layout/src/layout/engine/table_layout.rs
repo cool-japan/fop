@@ -7,7 +7,7 @@ use crate::area::{Area, AreaTree, AreaType, TraitSet};
 use crate::layout::{
     extract_traits, BorderCollapse, ColumnWidth, PageNumberResolver, TableLayout, TableLayoutMode,
 };
-use fop_core::{FoArena, FoNodeData, NodeId, PropertyId, PropertyList};
+use fop_core::legacy::{FoArena, FoNodeData, NodeId, PropertyId, PropertyList};
 use fop_types::{Color, Length, Point, Rect, Result, Size};
 
 use super::LayoutEngine;

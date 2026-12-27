@@ -400,7 +400,7 @@ The underlying rendering engine supports the following XSL-FO 1.1 elements:
 - `fo:list-block`, `fo:list-item`, `fo:list-item-label`, `fo:list-item-body`
 - `fo:external-graphic`, `fo:basic-link`
 
-294 XSL-FO 1.1 properties are supported with full inheritance semantics.
+All 272 properties of XSL-FO 1.1 are computed; layout does not use all of them yet.
 
 ---
 

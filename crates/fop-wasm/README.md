@@ -402,11 +402,11 @@ fop-core   fop-layout  fop-render  fop-types
 
 The conversion pipeline in each method follows three deterministic steps:
 
-1. **Parse** -- `FoTreeBuilder::new().parse(cursor)` produces an arena-allocated FO tree
-2. **Layout** -- `LayoutEngine::new().layout(&arena)` produces an area tree
+1. **Parse** -- `FoTreeBuilder::new().parse(cursor)` produces the FO tree
+2. **Layout** -- `LayoutEngine::new().layout(&tree)` produces an area tree
 3. **Render** -- `PdfRenderer` / `SvgRenderer` / `TextRenderer` serializes the area tree to the target format
 
-Because `FoArena` carries a lifetime parameter for property inheritance, the entire parse-layout-render pipeline executes within a single function call, keeping lifetimes on the stack.
+Each call runs the entire pipeline; nothing is kept between calls.
 
 ---
 

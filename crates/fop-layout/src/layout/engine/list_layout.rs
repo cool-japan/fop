@@ -16,7 +16,7 @@ use crate::layout::{
     extract_end_indent, extract_keep_constraint, extract_space_after, extract_space_before,
     extract_start_indent, extract_traits, ListLayout, PageNumberResolver,
 };
-use fop_core::{FoArena, FoNodeData, NodeId, PropertyId, PropertyList};
+use fop_core::legacy::{FoArena, FoNodeData, NodeId, PropertyId, PropertyList};
 use fop_types::{Length, Rect, Result};
 
 use super::LayoutEngine;

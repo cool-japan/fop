@@ -27,7 +27,7 @@ pub use types::{BreakValue, Keep, KeepConstraint};
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fop_core::{Color, PropertyId, PropertyList, PropertyValue};
+    use fop_core::legacy::{Color, PropertyId, PropertyList, PropertyValue};
     use fop_types::Length;
 
     #[test]
@@ -310,7 +310,7 @@ mod tests {
         let mut child = PropertyList::with_parent(&parent);
         child.set(
             PropertyId::FontSize,
-            PropertyValue::RelativeFontSize(fop_core::RelativeFontSize::Larger),
+            PropertyValue::RelativeFontSize(fop_core::legacy::RelativeFontSize::Larger),
         );
 
         let traits = extract_traits(&child);
@@ -331,7 +331,7 @@ mod tests {
         let mut child = PropertyList::with_parent(&parent);
         child.set(
             PropertyId::FontSize,
-            PropertyValue::RelativeFontSize(fop_core::RelativeFontSize::Smaller),
+            PropertyValue::RelativeFontSize(fop_core::legacy::RelativeFontSize::Smaller),
         );
 
         let traits = extract_traits(&child);
@@ -344,7 +344,7 @@ mod tests {
         let mut props = PropertyList::new();
         props.set(
             PropertyId::FontSize,
-            PropertyValue::RelativeFontSize(fop_core::RelativeFontSize::Medium),
+            PropertyValue::RelativeFontSize(fop_core::legacy::RelativeFontSize::Medium),
         );
 
         let traits = extract_traits(&props);
@@ -357,7 +357,7 @@ mod tests {
         let mut props = PropertyList::new();
         props.set(
             PropertyId::FontSize,
-            PropertyValue::RelativeFontSize(fop_core::RelativeFontSize::Large),
+            PropertyValue::RelativeFontSize(fop_core::legacy::RelativeFontSize::Large),
         );
 
         let traits = extract_traits(&props);
@@ -370,7 +370,7 @@ mod tests {
         let mut props = PropertyList::new();
         props.set(
             PropertyId::FontSize,
-            PropertyValue::RelativeFontSize(fop_core::RelativeFontSize::Small),
+            PropertyValue::RelativeFontSize(fop_core::legacy::RelativeFontSize::Small),
         );
 
         let traits = extract_traits(&props);
@@ -383,7 +383,7 @@ mod tests {
         let mut props = PropertyList::new();
         props.set(
             PropertyId::FontSize,
-            PropertyValue::RelativeFontSize(fop_core::RelativeFontSize::XxSmall),
+            PropertyValue::RelativeFontSize(fop_core::legacy::RelativeFontSize::XxSmall),
         );
 
         let traits = extract_traits(&props);
@@ -396,7 +396,7 @@ mod tests {
         let mut props = PropertyList::new();
         props.set(
             PropertyId::FontSize,
-            PropertyValue::RelativeFontSize(fop_core::RelativeFontSize::XxLarge),
+            PropertyValue::RelativeFontSize(fop_core::legacy::RelativeFontSize::XxLarge),
         );
 
         let traits = extract_traits(&props);
@@ -410,7 +410,7 @@ mod tests {
         let mut props = PropertyList::new();
         props.set(
             PropertyId::FontSize,
-            PropertyValue::RelativeFontSize(fop_core::RelativeFontSize::Larger),
+            PropertyValue::RelativeFontSize(fop_core::legacy::RelativeFontSize::Larger),
         );
 
         let traits = extract_traits(&props);
@@ -431,14 +431,14 @@ mod tests {
         let mut parent = PropertyList::with_parent(&grandparent);
         parent.set(
             PropertyId::FontSize,
-            PropertyValue::RelativeFontSize(fop_core::RelativeFontSize::Larger),
+            PropertyValue::RelativeFontSize(fop_core::legacy::RelativeFontSize::Larger),
         );
 
         // Child with larger (12 * 1.2 = 14.4)
         let mut child = PropertyList::with_parent(&parent);
         child.set(
             PropertyId::FontSize,
-            PropertyValue::RelativeFontSize(fop_core::RelativeFontSize::Larger),
+            PropertyValue::RelativeFontSize(fop_core::legacy::RelativeFontSize::Larger),
         );
 
         let traits = extract_traits(&child);
@@ -838,7 +838,7 @@ mod tests {
 #[cfg(test)]
 mod extended_tests {
     use super::*;
-    use fop_core::{PropertyId, PropertyList, PropertyValue};
+    use fop_core::legacy::{PropertyId, PropertyList, PropertyValue};
     use fop_types::Length;
 
     // ---- extract_line_height tests ----

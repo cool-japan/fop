@@ -3,7 +3,7 @@
 //! This example shows how to use the streaming API to process large documents
 //! efficiently with bounded memory usage.
 
-use fop_core::{FoArena, FoNode, FoNodeData, PropertyList, PropertyValue};
+use fop_core::{FoTree, FoTreeBuilder};
 use fop_layout::layout::{StreamingConfig, StreamingLayoutEngine};
 use fop_render::pdf::StreamingPdfRenderer;
 use fop_types::Length;
@@ -33,7 +33,7 @@ fn basic_streaming_example() -> Result<(), Box<dyn std::error::Error>> {
     println!("1. Basic Streaming Example (50 pages)");
 
     // Create FO tree with 50 pages
-    let fo_tree = create_fo_tree(50);
+    let fo_tree = create_fo_tree(50)?;
 
     // Create streaming layout engine
     let layout_engine = StreamingLayoutEngine::new();
@@ -58,12 +58,12 @@ fn basic_streaming_example() -> Result<(), Box<dyn std::error::Error>> {
     println!("   Total pages: {}", pdf_renderer.page_count());
 
     // Write to file
-    let output_path = "/tmp/streaming_basic.pdf";
-    let file = File::create(output_path)?;
+    let output_path = std::env::temp_dir().join("streaming_basic.pdf");
+    let file = File::create(&output_path)?;
     let mut writer = BufWriter::new(file);
     pdf_renderer.write_to(&mut writer)?;
 
-    println!("   Output written to: {}\n", output_path);
+    println!("   Output written to: {}\n", output_path.display());
     Ok(())
 }
 
@@ -72,7 +72,7 @@ fn custom_config_example() -> Result<(), Box<dyn std::error::Error>> {
     println!("2. Custom Configuration Example (1000 pages)");
 
     // Create FO tree with 1000 pages (simulating a large document)
-    let fo_tree = create_fo_tree(1000);
+    let fo_tree = create_fo_tree(1000)?;
 
     // Create streaming layout engine with small buffer
     let config = StreamingConfig {
@@ -102,12 +102,12 @@ fn custom_config_example() -> Result<(), Box<dyn std::error::Error>> {
     println!("   Total pages: {}", pdf_renderer.page_count());
 
     // Write to file
-    let output_path = "/tmp/streaming_large.pdf";
-    let file = File::create(output_path)?;
+    let output_path = std::env::temp_dir().join("streaming_large.pdf");
+    let file = File::create(&output_path)?;
     let mut writer = BufWriter::new(file);
     pdf_renderer.write_to(&mut writer)?;
 
-    println!("   Output written to: {}\n", output_path);
+    println!("   Output written to: {}\n", output_path.display());
     Ok(())
 }
 
@@ -129,7 +129,10 @@ fn memory_comparison_example() -> Result<(), Box<dyn std::error::Error>> {
         // Estimate memory for streaming mode: O(k) where k = buffer size
         // With buffer size of 10 pages
         let streaming_memory_kb = (10 * 4 * 500) / 1024;
-        println!("     - Streaming mode (estimated): ~{} KB", streaming_memory_kb);
+        println!(
+            "     - Streaming mode (estimated): ~{} KB",
+            streaming_memory_kb
+        );
 
         let savings_percent =
             ((normal_memory_kb - streaming_memory_kb) as f64 / normal_memory_kb as f64) * 100.0;
@@ -147,63 +150,37 @@ fn memory_comparison_example() -> Result<(), Box<dyn std::error::Error>> {
     let normal_memory_mb = (5000 * 4 * 500) / (1024 * 1024);
     let streaming_memory_mb = (10 * 4 * 500) / (1024 * 1024);
     println!("     - Normal mode (estimated): ~{} MB", normal_memory_mb);
-    println!("     - Streaming mode (estimated): <{} MB", streaming_memory_mb.max(1));
-    println!("     - Memory savings: ~{}x reduction\n", normal_memory_mb / streaming_memory_mb.max(1));
+    println!(
+        "     - Streaming mode (estimated): <{} MB",
+        streaming_memory_mb.max(1)
+    );
+    println!(
+        "     - Memory savings: ~{}x reduction\n",
+        normal_memory_mb / streaming_memory_mb.max(1)
+    );
 
     Ok(())
 }
 
 /// Create an FO tree with the specified number of pages
-fn create_fo_tree(page_count: usize) -> FoArena<'static> {
-    let mut fo_tree = FoArena::new();
-
-    // Create root
-    let root = fo_tree.add_node(FoNode::new(FoNodeData::Root));
-
-    // Create layout-master-set
-    let master_set = fo_tree.add_node(FoNode::new(FoNodeData::LayoutMasterSet));
-    fo_tree.append_child(root, master_set).expect("bench/example: should succeed");
-
-    // Create page sequences (one per page)
-    for i in 0..page_count {
-        let mut properties = PropertyList::new();
-        properties.set(
-            fop_core::PropertyId::BackgroundColor,
-            PropertyValue::Color(fop_types::Color::WHITE),
-        );
-
-        let page_seq = fo_tree.add_node(FoNode::new(FoNodeData::PageSequence {
-            master_reference: format!("page-{}", i),
-            properties,
-        }));
-        fo_tree.append_child(root, page_seq).expect("bench/example: should succeed");
-
-        // Create flow
-        let flow = fo_tree.add_node(FoNode::new(FoNodeData::Flow {
-            flow_name: "xsl-region-body".to_string(),
-            properties: PropertyList::new(),
-        }));
-        fo_tree.append_child(page_seq, flow).expect("bench/example: should succeed");
-
-        // Add a block with content
-        let mut block_props = PropertyList::new();
-        block_props.set(
-            fop_core::PropertyId::FontSize,
-            PropertyValue::Length(Length::from_pt(12.0)),
-        );
-
-        let block = fo_tree.add_node(FoNode::new(FoNodeData::Block {
-            properties: block_props,
-        }));
-        fo_tree.append_child(flow, block).expect("bench/example: should succeed");
-
-        // Add text content
-        let text = fo_tree.add_node(FoNode::new(FoNodeData::Text(format!(
-            "This is page {} of the streaming demo document.",
-            i + 1
-        ))));
-        fo_tree.append_child(block, text).expect("bench/example: should succeed");
-    }
-
-    fo_tree
+fn create_fo_tree(page_count: usize) -> fop_types::Result<FoTree> {
+    let pages: String = (1..=page_count)
+        .map(|page| {
+            format!(
+                r#"<fo:page-sequence master-reference="page">
+  <fo:flow flow-name="xsl-region-body">
+    <fo:block font-size="12pt">This is page {page} of the streaming demo document.</fo:block>
+  </fo:flow>
+</fo:page-sequence>
+"#
+            )
+        })
+        .collect();
+    FoTreeBuilder::new().parse_str(&format!(
+        r#"<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
+<fo:layout-master-set>
+  <fo:simple-page-master master-name="page"><fo:region-body/></fo:simple-page-master>
+</fo:layout-master-set>
+{pages}</fo:root>"#
+    ))
 }

@@ -31,7 +31,7 @@ pub enum Keep {
 
 impl Keep {
     /// Create a Keep value from a property value
-    pub fn from_property_value(value: &fop_core::PropertyValue) -> Self {
+    pub fn from_property_value(value: &fop_core::legacy::PropertyValue) -> Self {
         if value.is_auto() {
             Keep::Auto
         } else if let Some(s) = value.as_string() {
@@ -162,7 +162,7 @@ pub enum BreakValue {
 
 impl BreakValue {
     /// Create a BreakValue from a property value
-    pub fn from_property_value(value: &fop_core::PropertyValue) -> Self {
+    pub fn from_property_value(value: &fop_core::legacy::PropertyValue) -> Self {
         if value.is_auto() {
             BreakValue::Auto
         } else if let Some(s) = value.as_string() {
@@ -247,7 +247,7 @@ pub enum OverflowBehavior {
 
 impl OverflowBehavior {
     /// Create an OverflowBehavior from a property value
-    pub fn from_property_value(value: &fop_core::PropertyValue) -> Self {
+    pub fn from_property_value(value: &fop_core::legacy::PropertyValue) -> Self {
         if let Some(s) = value.as_string() {
             match s {
                 "hidden" => OverflowBehavior::Hidden,

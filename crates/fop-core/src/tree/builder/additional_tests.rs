@@ -273,23 +273,26 @@ fn test_parse_document_with_static_content() {
 }
 
 #[test]
-fn test_parse_document_returns_non_empty_arena() {
+fn test_parse_document_returns_non_empty_tree() {
     let xml = make_minimal_fo("<fo:block>Content</fo:block>");
     let cursor = Cursor::new(xml);
-    let arena = FoTreeBuilder::new()
+    let tree = FoTreeBuilder::new()
         .parse(cursor)
         .expect("test: should succeed");
-    assert!(!arena.is_empty(), "Arena should not be empty after parsing");
+    assert!(
+        !tree.is_empty(),
+        "The tree should not be empty after parsing"
+    );
 }
 
 #[test]
 fn test_parse_document_root_is_fo_root() {
     let xml = make_minimal_fo("<fo:block>Content</fo:block>");
     let cursor = Cursor::new(xml);
-    let arena = FoTreeBuilder::new()
+    let tree = FoTreeBuilder::new()
         .parse(cursor)
         .expect("test: should succeed");
-    let (_, root_node) = arena.root().expect("Should have root node");
+    let (_, root_node) = tree.root().expect("Should have root node");
     assert!(matches!(root_node.data, FoNodeData::Root));
 }
 
@@ -424,20 +427,20 @@ fn test_parse_xml_lang_sets_document_lang() {
     </fo:page-sequence>
 </fo:root>"#;
     let cursor = Cursor::new(xml);
-    let arena = FoTreeBuilder::new()
+    let tree = FoTreeBuilder::new()
         .parse(cursor)
         .expect("test: should succeed");
-    assert_eq!(arena.document_lang, Some("en".to_string()));
+    assert_eq!(tree.document_lang, Some("en".to_string()));
 }
 
 #[test]
 fn test_parse_document_without_lang_has_none() {
     let xml = make_minimal_fo("<fo:block>Text</fo:block>");
     let cursor = Cursor::new(xml);
-    let arena = FoTreeBuilder::new()
+    let tree = FoTreeBuilder::new()
         .parse(cursor)
         .expect("test: should succeed");
-    assert!(arena.document_lang.is_none());
+    assert!(tree.document_lang.is_none());
 }
 
 #[test]
@@ -476,18 +479,18 @@ fn test_xmp_packet_captured_from_declarations() {
 </fo:root>"##;
 
     let cursor = Cursor::new(xml);
-    let arena = FoTreeBuilder::new()
+    let tree = FoTreeBuilder::new()
         .parse(cursor)
         .expect("FO with fo:declarations + XMP metadata should parse successfully");
 
     // Verify the XMP packet was captured
     assert_eq!(
-        arena.xmp_packets.len(),
+        tree.xmp_packets.len(),
         1,
         "Should have exactly one XMP packet captured from fo:declarations"
     );
 
-    let packet = &arena.xmp_packets[0];
+    let packet = &tree.xmp_packets[0];
     assert!(
         packet.contains("xmpmeta"),
         "XMP packet should contain the xmpmeta element: {}",
@@ -500,7 +503,7 @@ fn test_xmp_packet_captured_from_declarations() {
     );
 
     // Verify the document also has the correct page-sequence structure
-    let page_seq_count = arena
+    let page_seq_count = tree
         .iter()
         .filter(|(_, n)| matches!(n.data, FoNodeData::PageSequence { .. }))
         .count();
@@ -553,12 +556,12 @@ fn test_xmp_namespace_inheritance_captures_inherited_xmlns() {
     );
 
     let cursor = Cursor::new(fo);
-    let arena = FoTreeBuilder::new()
+    let tree = FoTreeBuilder::new()
         .parse(cursor)
         .expect("FO with inherited xmlns should parse");
 
-    assert_eq!(arena.xmp_packets.len(), 1, "should have one XMP packet");
-    let packet = &arena.xmp_packets[0];
+    assert_eq!(tree.xmp_packets.len(), 1, "should have one XMP packet");
+    let packet = &tree.xmp_packets[0];
 
     // All three prefixes must be declared on the captured root
     assert!(packet.contains("xmlns:x="), "missing xmlns:x in: {packet}");
@@ -604,11 +607,11 @@ fn test_xmp_well_formed_via_ns_reader() {
     );
 
     let cursor = Cursor::new(fo);
-    let arena = FoTreeBuilder::new()
+    let tree = FoTreeBuilder::new()
         .parse(cursor)
         .expect("FO with inherited xmlns should parse");
 
-    let packet = &arena.xmp_packets[0];
+    let packet = &tree.xmp_packets[0];
 
     use quick_xml::name::ResolveResult;
     use quick_xml::NsReader;
@@ -641,15 +644,15 @@ fn test_xmp_capture_round_trips_cdata() {
     );
 
     let cursor = Cursor::new(fo);
-    let arena = FoTreeBuilder::new()
+    let tree = FoTreeBuilder::new()
         .parse(cursor)
         .expect("FO with CDATA in XMP should parse");
 
-    assert_eq!(arena.xmp_packets.len(), 1);
+    assert_eq!(tree.xmp_packets.len(), 1);
     assert!(
-        arena.xmp_packets[0].contains("<![CDATA[<not-an-element/>]]>"),
+        tree.xmp_packets[0].contains("<![CDATA[<not-an-element/>]]>"),
         "CDATA dropped: {}",
-        arena.xmp_packets[0]
+        tree.xmp_packets[0]
     );
 }
 
@@ -663,12 +666,12 @@ fn test_xmp_capture_round_trips_comment() {
     );
 
     let cursor = Cursor::new(fo);
-    let arena = FoTreeBuilder::new()
+    let tree = FoTreeBuilder::new()
         .parse(cursor)
         .expect("FO with comment in XMP should parse");
 
-    assert_eq!(arena.xmp_packets.len(), 1);
-    let packet = &arena.xmp_packets[0];
+    assert_eq!(tree.xmp_packets.len(), 1);
+    let packet = &tree.xmp_packets[0];
     // Comment content should be preserved (with or without surrounding spaces depending on trim)
     assert!(
         packet.contains("<!-- intentional comment -->")
@@ -707,12 +710,12 @@ fn test_xmp_no_injection_when_all_declared_locally() {
 </fo:root>"##;
 
     let cursor = Cursor::new(fo);
-    let arena = FoTreeBuilder::new()
+    let tree = FoTreeBuilder::new()
         .parse(cursor)
         .expect("locally-declared prefixes should parse");
 
-    assert_eq!(arena.xmp_packets.len(), 1);
-    let packet = &arena.xmp_packets[0];
+    assert_eq!(tree.xmp_packets.len(), 1);
+    let packet = &tree.xmp_packets[0];
     // xmlns:x is declared on the root — count must remain exactly 1 (no injection)
     assert_eq!(
         packet.matches("xmlns:x=").count(),

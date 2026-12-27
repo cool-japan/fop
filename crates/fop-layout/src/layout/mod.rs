@@ -7,6 +7,7 @@ pub mod block;
 pub mod engine;
 pub mod inline;
 pub mod knuth_plass;
+mod legacy_input;
 pub mod list;
 pub mod page_break;
 pub mod page_number_resolver;
@@ -18,6 +19,8 @@ pub use block::BlockLayoutContext;
 pub use engine::{LayoutEngine, MultiColumnLayout};
 pub use inline::{InlineArea, InlineLayoutContext, LineBreaker, TextAlign};
 pub use knuth_plass::KnuthPlassBreaker;
+#[doc(hidden)]
+pub use legacy_input::{Input, LayoutInput};
 pub use list::{ListLayout, ListMarkerStyle};
 pub use page_break::PageBreaker;
 pub use page_number_resolver::PageNumberResolver;

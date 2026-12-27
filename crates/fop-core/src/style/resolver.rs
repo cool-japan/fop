@@ -1,0 +1,877 @@
+//! Computes the style of each element while a document is read
+
+use super::convert::{computed_style, Extensions};
+use super::groups::CornerRadii;
+use super::normalize::{check, explain, normalize, targets, Rejection, MAX_COUNT};
+use super::table_grid::TableGrid;
+use super::{ComputedStyle, StylePool};
+use fop_types::Length;
+use oxixml_fo::property::{
+    refine_element, Conditionality, Precedence, PropertyId as P, PropertyKey, RefineOptions,
+    StyleScope, Value,
+};
+use oxixml_fo::{FoElement, FoError, ResolvedProperties};
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+use std::sync::Arc;
+
+/// The name of an attribute as it is written, and its value
+pub(crate) type Attribute = (String, String);
+
+/// Receives what is wrong with the attributes of an element
+///
+/// The attribute is always named as it is written in the document.
+pub(crate) trait Problems {
+    /// The value is ignored.
+    fn invalid(&mut self, attribute: &str, value: &str, reason: &str);
+    /// The value is legal, but ignored because it is not implemented.
+    fn unsupported(&mut self, attribute: &str, value: &str);
+    /// A length has no unit and is taken as this number of pixels.
+    fn unitless(&mut self, attribute: &str, number: &str);
+    /// A value is not computed exactly.
+    fn approximated(&mut self, attribute: &str, reason: &str);
+    /// The attribute is not a property of XSL-FO.
+    fn unknown(&mut self, attribute: &str);
+    /// The property has no meaning for the element.
+    fn inapplicable(&mut self, attribute: &str);
+}
+
+/// Ignores all problems, for elements that are resolved a second time
+impl Problems for () {
+    fn invalid(&mut self, _: &str, _: &str, _: &str) {}
+    fn unsupported(&mut self, _: &str, _: &str) {}
+    fn unitless(&mut self, _: &str, _: &str) {}
+    fn approximated(&mut self, _: &str, _: &str) {}
+    fn unknown(&mut self, _: &str) {}
+    fn inapplicable(&mut self, _: &str) {}
+}
+
+/// What the children of an element inherit from
+#[derive(Debug, Clone)]
+pub(crate) struct Context {
+    properties: Arc<ResolvedProperties>,
+    style: Arc<ComputedStyle>,
+}
+
+impl Context {
+    pub(crate) fn style(&self) -> &Arc<ComputedStyle> {
+        &self.style
+    }
+}
+
+/// Computes styles from the start and end tags of a document
+pub(crate) struct StyleResolver {
+    options: RefineOptions,
+    open: Vec<Frame>,
+    masters: HashMap<String, Master>,
+    pool: StylePool,
+    cache: HashMap<CacheKey, Context>,
+}
+
+/// An open element
+struct Frame {
+    /// `None` for an element that is not a formatting object. It hands on the
+    /// style of its parent.
+    element: Option<FoElement>,
+    context: Option<Context>,
+    /// The properties on the start tag
+    specified: Vec<P>,
+    /// `master-reference` of a page sequence, `flow-name` of a flow,
+    /// `master-name` of a master
+    name: Option<String>,
+    /// The rows of a table body, header or footer
+    grid: TableGrid,
+    /// The columns of a table
+    columns: Vec<Column>,
+    /// The `fo:multi-property-set` children
+    property_sets: Vec<(Vec<P>, Arc<ResolvedProperties>)>,
+}
+
+/// An `fo:table-column`
+struct Column {
+    first: u32,
+    repeated: u32,
+    spanned: u32,
+    properties: Arc<ResolvedProperties>,
+}
+
+/// A page master
+enum Master {
+    /// The regions of an `fo:simple-page-master`, with their names
+    Page(Vec<(String, Arc<ResolvedProperties>)>),
+    /// The first master that an `fo:page-sequence-master` refers to
+    Sequence(Option<String>),
+}
+
+/// Everything that the style of an element depends on, except for the few
+/// functions that [`is_shareable`] excludes
+#[derive(PartialEq, Eq, Hash)]
+struct CacheKey {
+    parent: Option<ByAddress>,
+    element: FoElement,
+    column: u32,
+    specified: Vec<(PropertyKey, String)>,
+    extensions: Vec<Attribute>,
+}
+
+/// Compares the address, which stays taken for as long as this exists.
+///
+/// The style of the parent is unique to its chain of ancestors, because it comes
+/// from the cache itself.
+#[derive(Clone)]
+struct ByAddress(Arc<ResolvedProperties>);
+
+impl PartialEq for ByAddress {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for ByAddress {}
+
+impl Hash for ByAddress {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        Arc::as_ptr(&self.0).hash(state);
+    }
+}
+
+/// The surroundings of an element, for the property engine
+struct Scope<'a> {
+    open: &'a [Frame],
+    masters: &'a HashMap<String, Master>,
+    /// The column of the table that the element is in, and how many it spans
+    column: u32,
+    span: u32,
+    is_cell: bool,
+}
+
+impl Scope<'_> {
+    fn nearest(&self, element: FoElement) -> Option<&Frame> {
+        let mut open = self.open.iter().rev();
+        open.find(|frame| frame.element == Some(element))
+    }
+}
+
+impl StyleScope for Scope<'_> {
+    fn parent(&self) -> Option<&ResolvedProperties> {
+        self.open
+            .last()?
+            .properties()
+            .map(|properties| &**properties)
+    }
+
+    fn nearest_specified(&self, property: P) -> Option<&Value> {
+        let is_specified = |frame: &&Frame| {
+            frame
+                .specified
+                .iter()
+                .any(|id| targets(id).contains(&property))
+        };
+        let frame = self.open.iter().rev().find(is_specified)?;
+        frame.properties()?.get(property)
+    }
+
+    fn list_block(&self) -> Option<&ResolvedProperties> {
+        let list = self.nearest(FoElement::ListBlock)?;
+        list.properties().map(|properties| &**properties)
+    }
+
+    fn region(&self) -> Option<&ResolvedProperties> {
+        let flow = self
+            .nearest(FoElement::Flow)
+            .or_else(|| self.nearest(FoElement::StaticContent))?;
+        let flow_name = flow.name.as_ref()?;
+        let master = self.nearest(FoElement::PageSequence)?.name.as_ref()?;
+        let mut master = self.masters.get(master)?;
+        if let Master::Sequence(first) = master {
+            master = self.masters.get(first.as_ref()?)?;
+        }
+        let Master::Page(regions) = master else {
+            return None;
+        };
+        let region = regions.iter().find(|(name, _)| name == flow_name);
+        region.map(|(_, properties)| &**properties)
+    }
+
+    /// XSL-FO 1.1 section 5.10.4: the column with the number and the span of the
+    /// cell, or else the one with the number that spans a single column
+    fn table_column(&self) -> Option<&ResolvedProperties> {
+        let table = self.nearest(FoElement::Table)?;
+        let (column, span) = if self.is_cell {
+            (self.column, self.span)
+        } else {
+            let cell = self.nearest(FoElement::TableCell)?;
+            let cell = &cell.context.as_ref()?.style.table;
+            (cell.column_number, cell.number_columns_spanned)
+        };
+        let find = |span: u32| {
+            table.columns.iter().find(|c| {
+                c.spanned == span && (c.first..c.first.saturating_add(c.repeated)).contains(&column)
+            })
+        };
+        find(span).or_else(|| find(1)).map(|c| &*c.properties)
+    }
+
+    fn merged(&self, property: P) -> Option<&Value> {
+        let sets = &self.open.last()?.property_sets;
+        let is_specified = |(specified, _): &&(Vec<P>, _)| {
+            specified.iter().any(|id| targets(id).contains(&property))
+        };
+        sets.iter().rev().find(is_specified)?.1.get(property)
+    }
+
+    fn implied_column_number(&self) -> i64 {
+        i64::from(self.column)
+    }
+}
+
+/// The scope of a value on an element whose own style is known
+struct Own<'a>(&'a ResolvedProperties);
+
+impl StyleScope for Own<'_> {
+    fn parent(&self) -> Option<&ResolvedProperties> {
+        Some(self.0)
+    }
+}
+
+impl Frame {
+    fn new(element: Option<FoElement>, context: Option<Context>) -> Self {
+        Self {
+            element,
+            context,
+            specified: Vec::new(),
+            name: None,
+            grid: TableGrid::default(),
+            columns: Vec::new(),
+            property_sets: Vec::new(),
+        }
+    }
+
+    fn properties(&self) -> Option<&Arc<ResolvedProperties>> {
+        self.context.as_ref().map(|context| &context.properties)
+    }
+}
+
+/// The attributes of an element, sorted by what evaluates them
+#[derive(Default)]
+struct Specified<'a> {
+    /// For the property engine, with rewritten values
+    properties: Vec<(PropertyKey, String)>,
+    /// Names and values as they are written, in the same order
+    written: Vec<&'a Attribute>,
+    /// Properties that are not in XSL-FO
+    extensions: Vec<&'a Attribute>,
+    /// Whether there has been nothing to report
+    is_clean: bool,
+}
+
+impl StyleResolver {
+    /// How many styles are remembered. Each takes about ten kilobytes in the
+    /// form that the property engine has.
+    const CACHE_SIZE: usize = 1024;
+
+    pub(crate) fn new() -> Self {
+        Self {
+            options: RefineOptions {
+                // As CSS and Apache FOP have it: 1px is 0.75pt.
+                pixels_per_inch: 96.0,
+                validate_applicability: false,
+                ..RefineOptions::default()
+            },
+            open: Vec::new(),
+            masters: HashMap::new(),
+            pool: StylePool::default(),
+            cache: HashMap::new(),
+        }
+    }
+
+    /// Computes styles for a subtree whose root inherits from `context`.
+    pub(crate) fn within(context: Context) -> Self {
+        let mut resolver = Self::new();
+        resolver.open.push(Frame::new(None, Some(context)));
+        resolver
+    }
+
+    /// What children of the innermost open element inherit from.
+    pub(crate) fn context(&self) -> Option<Context> {
+        self.open.last()?.context.clone()
+    }
+
+    /// Leaves the innermost open element.
+    pub(crate) fn end(&mut self) {
+        self.open.pop();
+    }
+
+    /// Enters an element, `None` for one that is not a formatting object, and
+    /// computes its style.
+    pub(crate) fn start(
+        &mut self,
+        element: Option<FoElement>,
+        attributes: &[Attribute],
+        problems: &mut dyn Problems,
+    ) -> Arc<ComputedStyle> {
+        let parent = self.context();
+        let Some(element) = element else {
+            let style = parent.as_ref().map(|context| Arc::clone(&context.style));
+            self.open.push(Frame::new(None, parent));
+            return style.unwrap_or_else(|| Arc::clone(ComputedStyle::initial()));
+        };
+        let attribute = |name: &str| {
+            let (_, value) = attributes.iter().find(|(key, _)| key == name)?;
+            Some(value.trim())
+        };
+
+        if element == FoElement::TableRow {
+            if let Some(body) = self.open.last_mut() {
+                body.grid.start_row();
+            }
+        }
+        let starts_row = attribute("starts-row") == Some("true");
+        // A number that is too large is rejected later, and counts as absent.
+        let number = |name| {
+            let number = attribute(name)?.parse::<u32>().ok()?;
+            (number <= MAX_COUNT).then_some(number)
+        };
+        let implied = match element {
+            FoElement::TableColumn => self.open.last().and_then(|table| {
+                let previous = table.columns.last()?;
+                Some(previous.first.saturating_add(previous.repeated))
+            }),
+            FoElement::TableCell => self.grid().map(|grid| grid.implied_column(starts_row)),
+            _ => None,
+        };
+        let scope = Scope {
+            open: &self.open,
+            masters: &self.masters,
+            column: number("column-number")
+                .or(implied)
+                .unwrap_or(1)
+                .clamp(1, MAX_COUNT),
+            span: number("number-columns-spanned").unwrap_or(1).max(1),
+            is_cell: element == FoElement::TableCell,
+        };
+
+        let specified = sort_attributes(element, attributes, parent.as_ref(), problems);
+        let Specified {
+            properties,
+            written,
+            extensions,
+            is_clean,
+        } = specified;
+        let ids: Vec<P> = properties.iter().map(|(key, _)| key.id).collect();
+        let key = (is_clean && properties.iter().all(is_shareable)).then(|| CacheKey {
+            parent: parent
+                .as_ref()
+                .map(|p| ByAddress(Arc::clone(&p.properties))),
+            element,
+            column: if implied.is_some() { scope.column } else { 0 },
+            specified: properties.clone(),
+            extensions: extensions.iter().map(|&e| e.clone()).collect(),
+        });
+        let known = key.as_ref().and_then(|key| self.cache.get(key)).cloned();
+        let context = known.unwrap_or_else(|| {
+            let mut refinement = Refinement {
+                options: &self.options,
+                scope: &scope,
+                problems,
+                is_clean: true,
+            };
+            let context = refinement.run(
+                element,
+                properties,
+                written,
+                &extensions,
+                parent.as_ref(),
+                &mut self.pool,
+            );
+            // Problems have to be reported at each place.
+            if let Some(key) = key.filter(|_| refinement.is_clean) {
+                if self.cache.len() >= Self::CACHE_SIZE {
+                    self.cache.clear();
+                }
+                self.cache.insert(key, context.clone());
+            }
+            context
+        });
+
+        self.enter(element, &context, &ids, starts_row);
+        self.remember_master(element, &context, &attribute);
+        let mut frame = Frame::new(Some(element), Some(context.clone()));
+        frame.specified = ids;
+        frame.name = match element {
+            FoElement::PageSequence => attribute("master-reference"),
+            FoElement::Flow | FoElement::StaticContent => attribute("flow-name"),
+            FoElement::SimplePageMaster | FoElement::PageSequenceMaster => attribute("master-name"),
+            _ => None,
+        }
+        .map(str::to_string);
+        self.open.push(frame);
+        context.style
+    }
+
+    /// The rows that a new cell is in.
+    fn grid(&mut self) -> Option<&mut TableGrid> {
+        let mut open = self.open.iter_mut().rev();
+        let mut frame = open.next()?;
+        if frame.element == Some(FoElement::TableRow) {
+            frame = open.next()?;
+        }
+        Some(&mut frame.grid)
+    }
+
+    /// Tells the parent about its new child.
+    fn enter(&mut self, element: FoElement, context: &Context, ids: &[P], starts_row: bool) {
+        let table = &context.style.table;
+        match element {
+            FoElement::TableCell => {
+                if let Some(grid) = self.grid() {
+                    grid.place(
+                        table.column_number,
+                        table.number_columns_spanned,
+                        table.number_rows_spanned,
+                        starts_row,
+                        table.ends_row,
+                    );
+                }
+            }
+            FoElement::TableColumn => {
+                if let Some(parent) = self.open.last_mut() {
+                    parent.columns.push(Column {
+                        first: table.column_number,
+                        repeated: table.number_columns_repeated,
+                        spanned: table.number_columns_spanned,
+                        properties: Arc::clone(&context.properties),
+                    });
+                }
+            }
+            FoElement::MultiPropertySet => {
+                if let Some(parent) = self.open.last_mut() {
+                    let set = (ids.to_vec(), Arc::clone(&context.properties));
+                    parent.property_sets.push(set);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Keeps what `from-page-master-region()` looks up.
+    fn remember_master<'a>(
+        &mut self,
+        element: FoElement,
+        context: &Context,
+        attribute: &dyn Fn(&str) -> Option<&'a str>,
+    ) {
+        let default_name = match element {
+            FoElement::SimplePageMaster | FoElement::PageSequenceMaster => {
+                if let Some(name) = attribute("master-name") {
+                    let master = if element == FoElement::SimplePageMaster {
+                        Master::Page(Vec::new())
+                    } else {
+                        Master::Sequence(None)
+                    };
+                    self.masters.entry(name.to_string()).or_insert(master);
+                }
+                return;
+            }
+            FoElement::SinglePageMasterReference
+            | FoElement::RepeatablePageMasterReference
+            | FoElement::ConditionalPageMasterReference => {
+                if let Some(Master::Sequence(first @ None)) = self.open_master() {
+                    *first = attribute("master-reference").map(str::to_string);
+                }
+                return;
+            }
+            FoElement::RegionBody => "xsl-region-body",
+            FoElement::RegionBefore => "xsl-region-before",
+            FoElement::RegionAfter => "xsl-region-after",
+            FoElement::RegionStart => "xsl-region-start",
+            FoElement::RegionEnd => "xsl-region-end",
+            _ => return,
+        };
+        let name = attribute("region-name").unwrap_or(default_name).to_string();
+        if let Some(Master::Page(regions)) = self.open_master() {
+            regions.push((name, Arc::clone(&context.properties)));
+        }
+    }
+
+    /// The page master that is being read.
+    fn open_master(&mut self) -> Option<&mut Master> {
+        let is_master = |frame: &&Frame| {
+            matches!(
+                frame.element,
+                Some(FoElement::SimplePageMaster | FoElement::PageSequenceMaster)
+            )
+        };
+        let frame = self.open.iter().rev().find(is_master)?;
+        self.masters.get_mut(frame.name.as_ref()?)
+    }
+}
+
+/// Whether a value depends on nothing but the parent.
+///
+/// The other functions look at ancestors, which are the same if the parent is.
+fn is_shareable((_, value): &(PropertyKey, String)) -> bool {
+    !["from-page-master", "from-table", "merge-"]
+        .iter()
+        .any(|function| value.contains(function))
+}
+
+/// Whether an attribute identifies something or belongs to the element itself.
+/// Such attributes are kept in the tree, not in the style.
+fn is_element_specific(id: P) -> bool {
+    matches!(
+        id,
+        P::Id
+            | P::ActiveState
+            | P::BlankOrNotBlank
+            | P::CaseName
+            | P::CaseTitle
+            | P::ChangeBarClass
+            | P::Character
+            | P::ColorProfileName
+            | P::ExternalDestination
+            | P::FlowMapName
+            | P::FlowMapReference
+            | P::FlowName
+            | P::FlowNameReference
+            | P::IndexClass
+            | P::IndexKey
+            | P::InternalDestination
+            | P::MarkerClassName
+            | P::MasterName
+            | P::MasterReference
+            | P::MaximumRepeats
+            | P::OddOrEven
+            | P::PagePosition
+            | P::RefId
+            | P::RefIndexKey
+            | P::RegionName
+            | P::RegionNameReference
+            | P::RetrieveBoundary
+            | P::RetrieveBoundaryWithinTable
+            | P::RetrieveClassName
+            | P::RetrievePosition
+            | P::RetrievePositionWithinTable
+            | P::Src
+            | P::StartingState
+            | P::SwitchTo
+    )
+}
+
+/// Whether an attribute is one of the extensions that [`extensions`] evaluates.
+fn is_extension(name: &str) -> bool {
+    matches!(
+        name,
+        "opacity"
+            | "x-border-radius"
+            | "x-border-before-start-radius"
+            | "x-border-before-end-radius"
+            | "x-border-after-start-radius"
+            | "x-border-after-end-radius"
+    )
+}
+
+fn sort_attributes<'a>(
+    element: FoElement,
+    attributes: &'a [Attribute],
+    parent: Option<&Context>,
+    problems: &mut dyn Problems,
+) -> Specified<'a> {
+    let mut specified = Specified {
+        is_clean: true,
+        ..Specified::default()
+    };
+    let parent_stretch = parent.map_or_else(Default::default, |p| p.style.font.stretch);
+    for attribute in attributes {
+        let (name, value) = attribute;
+        let is_language = matches!(name.as_str(), "xml:lang" | "xml-lang");
+        let key = if is_language {
+            Some(PropertyKey::whole(P::XmlLang))
+        } else {
+            PropertyKey::parse(name)
+        };
+        let Some(key) = key else {
+            if is_extension(name) {
+                specified.extensions.push(attribute);
+            } else if !name.starts_with("xml:") {
+                problems.unknown(name);
+            }
+            continue;
+        };
+        // An `id` is useful on every element, for example as the target of a
+        // link.
+        if key.id == P::Id {
+            continue;
+        }
+        // XSL-FO 1.1 leaves out many objects where Apache FOP and stylesheets
+        // have a decoration.
+        if !element.accepts_property(key.id) && key.id != P::TextDecoration {
+            problems.inapplicable(name);
+            continue;
+        }
+        if is_element_specific(key.id) || specified.properties.iter().any(|(k, _)| *k == key) {
+            continue;
+        }
+        match normalize(key, value, parent_stretch) {
+            Ok(normalized) => {
+                for number in normalized.unitless {
+                    problems.unitless(name, number);
+                    specified.is_clean = false;
+                }
+                let value = normalized.value.into_owned();
+                specified.properties.push((key, value));
+                specified.written.push(attribute);
+            }
+            Err(rejection) => {
+                match rejection {
+                    Rejection::Invalid(reason) => problems.invalid(name, value, &reason),
+                    Rejection::Unsupported => problems.unsupported(name, value),
+                }
+                specified.is_clean = false;
+            }
+        }
+    }
+    specified
+}
+
+/// The evaluation of the properties of one element
+struct Refinement<'a> {
+    options: &'a RefineOptions,
+    scope: &'a dyn StyleScope,
+    problems: &'a mut dyn Problems,
+    /// Whether there has been nothing to report
+    is_clean: bool,
+}
+
+impl Refinement<'_> {
+    fn run(
+        &mut self,
+        element: FoElement,
+        mut properties: Vec<(PropertyKey, String)>,
+        mut written: Vec<&Attribute>,
+        extensions: &[&Attribute],
+        parent: Option<&Context>,
+        pool: &mut StylePool,
+    ) -> Context {
+        let is_decoration = |(key, _): &(PropertyKey, String)| key.id == P::TextDecoration;
+        let decoration = properties
+            .iter()
+            .position(is_decoration)
+            .filter(|_| !element.accepts_property(P::TextDecoration))
+            .map(|index| (properties.remove(index), written.remove(index)));
+
+        let mut computed = self.refine(element, properties, written);
+        if let Some((property, written)) = decoration {
+            // An element for which the property is defined evaluates it.
+            let inline = self.refine(FoElement::Inline, vec![property], vec![written]);
+            let value = inline.value(P::TextDecoration).clone();
+            computed.set(P::TextDecoration, value);
+        }
+        let extensions = self.extensions(extensions, &computed);
+        let parent = parent.map(|context| &context.style);
+        let parts = computed_style(&computed, parent.map(|style| &**style), &extensions);
+        Context {
+            style: pool.share(parts, parent),
+            properties: Arc::new(computed),
+        }
+    }
+
+    /// Evaluates properties as if those with invalid values were not there.
+    fn refine(
+        &mut self,
+        element: FoElement,
+        mut properties: Vec<(PropertyKey, String)>,
+        mut written: Vec<&Attribute>,
+    ) -> ResolvedProperties {
+        loop {
+            let mut failed = Vec::new();
+            let mut on_error = |error: FoError| {
+                let (name, message) = match &error {
+                    FoError::Expression { property, message }
+                    | FoError::InvalidPropertyValue {
+                        property, message, ..
+                    } => (property, message),
+                    FoError::MixedPercentages { property, .. } => {
+                        let reason = "it adds up percentages of different things, \
+                                      which are taken to be the same";
+                        self.problems.approximated(property, reason);
+                        self.is_clean = false;
+                        return Ok(());
+                    }
+                    // Nothing else can go wrong with an attribute.
+                    _ => return Ok(()),
+                };
+                let is_culprit = |(key, _): &(PropertyKey, String)| key.to_string() == *name;
+                if let Some(index) = properties.iter().position(is_culprit) {
+                    let (name, value) = written[index];
+                    let reason = explain(properties[index].0.id, message);
+                    self.problems.invalid(name, value, &reason);
+                    self.is_clean = false;
+                    failed.push(index);
+                }
+                Ok(())
+            };
+            let computed = refine_element(
+                element,
+                &properties,
+                self.scope,
+                self.options,
+                &mut on_error,
+            );
+            let mut computed = computed.unwrap_or_default();
+
+            // What the engine accepts is not always a value of the property.
+            for (index, (key, _)) in properties.iter().enumerate() {
+                if failed.contains(&index) {
+                    continue;
+                }
+                let targets = targets(&key.id).iter();
+                let violation = targets
+                    .filter_map(|id| check(*id, computed.get(*id)?))
+                    .next();
+                if let Some(reason) = violation {
+                    let (name, value) = written[index];
+                    self.problems.invalid(name, value, reason);
+                    self.is_clean = false;
+                    failed.push(index);
+                    break;
+                }
+            }
+            if failed.is_empty() {
+                self.complete_line_height(&properties, &mut computed);
+                return computed;
+            }
+            failed.sort_unstable();
+            for index in failed.into_iter().rev() {
+                properties.remove(index);
+                written.remove(index);
+            }
+        }
+    }
+
+    /// The initial `.precedence` of `line-height` is `force` and the initial
+    /// `.conditionality` is `retain` (XSL-FO 1.1 section 7.16.4), unlike those
+    /// of other spaces.
+    fn complete_line_height(
+        &self,
+        properties: &[(PropertyKey, String)],
+        computed: &mut ResolvedProperties,
+    ) {
+        let Value::Space(mut space) = *computed.value(P::LineHeight) else {
+            return;
+        };
+        let has = |component| {
+            let is_set = |(key, _): &(PropertyKey, String)| {
+                key.id == P::LineHeight && key.component == Some(component)
+            };
+            properties.iter().any(is_set)
+        };
+        let short_form = properties
+            .iter()
+            .find(|(key, _)| key.component.is_none() && targets(&key.id).contains(&P::LineHeight));
+        let is_inherited = match short_form {
+            Some((_, value)) => value == "inherit" || value.contains("from-"),
+            None => {
+                let parent = self.scope.parent().map(|p| p.value(P::LineHeight));
+                matches!(parent, Some(Value::Space(_)))
+            }
+        };
+        if is_inherited {
+            return;
+        }
+        if !has("precedence") {
+            space.precedence = Precedence::Force;
+        }
+        if !has("conditionality") {
+            space.conditionality = Conditionality::Retain;
+        }
+        computed.set(P::LineHeight, Value::Space(space));
+    }
+
+    /// Evaluates the properties that are not in XSL-FO.
+    fn extensions(
+        &mut self,
+        attributes: &[&Attribute],
+        computed: &ResolvedProperties,
+    ) -> Extensions {
+        let mut extensions = Extensions::default();
+        // The shorthand first, so that the others override it
+        for is_shorthand in [true, false] {
+            for attribute in attributes {
+                let (name, value) = *attribute;
+                if (name == "x-border-radius") != is_shorthand {
+                    continue;
+                }
+                if name == "opacity" {
+                    extensions.opacity = parse_opacity(value);
+                    if extensions.opacity.is_none() {
+                        let reason = "use a number from 0 to 1";
+                        self.problems.invalid(name, value, reason);
+                        self.is_clean = false;
+                    }
+                } else if let Some(radius) = self.radius(attribute, computed) {
+                    let radii = &mut extensions.radii;
+                    match name.as_str() {
+                        "x-border-before-start-radius" => radii.before_start = radius,
+                        "x-border-before-end-radius" => radii.before_end = radius,
+                        "x-border-after-start-radius" => radii.after_start = radius,
+                        "x-border-after-end-radius" => radii.after_end = radius,
+                        _ => {
+                            *radii = CornerRadii {
+                                before_start: radius,
+                                before_end: radius,
+                                after_end: radius,
+                                after_start: radius,
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        extensions
+    }
+
+    fn radius(&mut self, attribute: &Attribute, computed: &ResolvedProperties) -> Option<Length> {
+        // Any property that takes a single length can evaluate the expression.
+        const LENGTH: PropertyKey = PropertyKey::whole(P::RuleThickness);
+        let (name, value) = attribute;
+        let normalized = match normalize(LENGTH, value, Default::default()) {
+            Ok(normalized) => normalized,
+            Err(rejection) => {
+                match rejection {
+                    Rejection::Invalid(reason) => self.problems.invalid(name, value, &reason),
+                    Rejection::Unsupported => self.problems.unsupported(name, value),
+                }
+                self.is_clean = false;
+                return None;
+            }
+        };
+        for number in normalized.unitless {
+            self.problems.unitless(name, number);
+            self.is_clean = false;
+        }
+        let property = (LENGTH, normalized.value.into_owned());
+        let mut evaluation = Refinement {
+            options: self.options,
+            scope: &Own(computed),
+            problems: &mut *self.problems,
+            is_clean: true,
+        };
+        let evaluated = evaluation.refine(FoElement::Leader, vec![property], vec![attribute]);
+        let is_valid = evaluation.is_clean;
+        self.is_clean &= is_valid;
+        let length = evaluated.value(LENGTH.id).as_length();
+        length
+            .filter(|_| is_valid)
+            .map(|length| Length::from_pt(length.points()))
+    }
+}
+
+fn parse_opacity(value: &str) -> Option<f32> {
+    let value = value.trim();
+    let opacity = match value.strip_suffix('%') {
+        Some(percent) => percent.parse::<f32>().ok()? / 100.0,
+        None => value.parse::<f32>().ok()?,
+    };
+    opacity.is_finite().then(|| opacity.clamp(0.0, 1.0))
+}

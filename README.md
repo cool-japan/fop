@@ -28,7 +28,7 @@ A high-performance, pure Rust reimplementation of [Apache FOP](https://xmlgraphi
 ## Key Features
 
 ### XSL-FO Processing
-- **294 XSL-FO 1.1 properties** with full inheritance and shorthand expansion
+- **All 272 XSL-FO 1.1 properties** computed with inheritance, expressions and shorthands (layout does not use all of them yet)
 - **29 FO element types** — blocks, inlines, tables, lists, graphics, links, page masters
 - **Knuth-Plass optimal line breaking** — same algorithm as TeX for publication-quality typography
 - **Multi-page breaking** with widow/orphan control and overflow detection
@@ -300,7 +300,7 @@ All 23 examples can be run with `cargo run --example <name>`:
 | `pdf_encryption` | PDF encryption with RC4-128 |
 | `phase5_complete_demo` | Phase 5 complete feature demonstration |
 | `phase5_features` | Phase 5 individual features |
-| `properties` | Property system and inheritance |
+| `properties` | Computed property values |
 | `ps_output_demo` | PostScript output generation |
 | `shorthand` | Shorthand property expansion (margin, padding, border) |
 | `streaming_demo` | Streaming mode for large documents |
