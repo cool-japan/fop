@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/fop-types",
+    "crates/fop-context",
     "crates/fop-core",
     "crates/fop-layout",
     "crates/fop-render",
@@ -14,6 +15,7 @@ members = [
 default-members = [
     ".",
     "crates/fop-types",
+    "crates/fop-context",
     "crates/fop-core",
     "crates/fop-layout",
     "crates/fop-render",
@@ -65,6 +67,7 @@ fop-pdf-renderer = { workspace = true }
 [workspace.dependencies]
 # Internal fop-* crates
 fop-types = { path = "crates/fop-types", version = "0.2.0" }
+fop-context = { path = "crates/fop-context", version = "0.2.0" }
 fop-core = { path = "crates/fop-core", version = "0.2.0" }
 fop-layout = { path = "crates/fop-layout", version = "0.2.0" }
 fop-render = { path = "crates/fop-render", version = "0.2.0", default-features = false }

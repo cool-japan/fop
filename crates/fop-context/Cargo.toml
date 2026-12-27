@@ -1,0 +1,23 @@
+[package]
+name = "fop-context"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+description = "Limits, cancellation, deadlines and events of a job of the fop XSL-FO processor"
+documentation = "https://docs.rs/fop-context"
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+categories = ["text-processing"]
+keywords = ["xsl-fo", "cancellation", "limits", "events"]
+readme = "README.md"
+
+[dependencies]
+fop-types = { workspace = true }
+log = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+# The limit of the parser that `Limits` repeats
+fop-core = { workspace = true }
