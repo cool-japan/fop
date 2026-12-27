@@ -212,6 +212,23 @@ mod tests {
         } // expected: Err case is acceptable
     }
 
+    /// The message quotes the document, so it can hold any character.
+    #[test]
+    fn validate_returns_json_whatever_the_message_contains() {
+        let converter = FopConverter::new();
+        // A backslash, a line break, and a quotation mark
+        for document in ["<a\\x/>", "<a b=\"&c\nd;\"/>", "<a xmlns='\"\\x'/>"] {
+            let json = converter.validate(document).expect("test: JSON");
+            let value: serde_json::Value = serde_json::from_str(&json)
+                .unwrap_or_else(|error| panic!("{document:?}: {error} in {json}"));
+            assert_eq!(value["valid"], false);
+            let message = fop_core::FoTreeBuilder::new()
+                .parse_str(document)
+                .map_or_else(|error| error.to_string(), |_| String::new());
+            assert_eq!(value["error"], message.as_str());
+        }
+    }
+
     // ------------------------------------------------------------------
     // convert_fo_to_text_internal
     // ------------------------------------------------------------------

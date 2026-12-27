@@ -55,6 +55,7 @@ An audit after 0.1.2 compared the documentation with the output. The entries for
 - **`fo:leader`** with a `leader-pattern-width` of zero no longer ends the program.
 - **`fo:basic-link` in an inline** or link is laid out.
 - **Long expressions** with more than 500 operators in a property value are reported as invalid; they could exhaust the stack.
+- **WebAssembly**: `validate()` returns valid JSON whatever the error message contains.
 - **Text**: `&amp;`, `&#160;` and other references, text after comments and CDATA sections are no longer lost. Entities of the DTD and other encodings than UTF-8 are read.
 - **Whole documents are no longer rejected** for `#ccc`, `rgb()`, `fo:title`, `single-page-master-reference`, `text-align="inside"` or an invalid value. Invalid values are reported and ignored.
 - **Unspecified backgrounds and borders** are no longer painted: a transparent background used to be a black box. Borders of `fo:table` and `fo:table-cell` and `border-before/after/start/end-*` are painted.

@@ -133,8 +133,8 @@ impl FopConverter {
         match builder.parse_str(fo_xml) {
             Ok(arena) => Ok(format!(r#"{{"valid": true, "nodes": {}}}"#, arena.len())),
             Err(e) => Ok(format!(
-                r#"{{"valid": false, "error": "{}"}}"#,
-                e.to_string().replace('"', "\\\"")
+                r#"{{"valid": false, "error": {}}}"#,
+                serde_json::Value::from(e.to_string())
             )),
         }
     }
