@@ -45,7 +45,7 @@ wasm-pack build crates/fop-wasm --release --target nodejs   # CommonJS, for requ
 | Function | Result |
 |---|---|
 | `convertFoToPdf(fo)` | `Uint8Array` |
-| `convertFoToSvg(fo)` | string; the pages of a longer document are drawn over each other |
+| `convertFoToSvg(fo)` | string; the pages of a longer document are below each other |
 | `supportedFormats()` | `["pdf", "svg", "text"]` |
 
 | Method of `FopConverter` | Result |

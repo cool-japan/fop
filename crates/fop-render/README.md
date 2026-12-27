@@ -17,24 +17,24 @@ programming interface will change. What does not work yet is in
 
 | Type | Output | Main gaps |
 |---|---|---|
-| `PdfRenderer` | PDF 1.4 | all text is black Helvetica; no images; no compression; links inside the document are dead |
-| `SvgRenderer` | SVG | `render_to_svg` draws all pages over each other; `render_to_svg_pages` gives one file per page |
-| `PsRenderer` | PostScript | the page is upside down |
-| `RasterRenderer` | PNG, JPEG (feature `raster`, on by default) | text is missing |
-| `TextRenderer` | plain text | inline elements run together |
-| `ParallelRenderer` | PDF, one thread per page | as `PdfRenderer` |
+| `PdfRenderer` | PDF 1.4 to 1.7 | no images from XSL-FO documents; standard fonts are not embedded |
+| `SvgRenderer` | SVG; `render_to_svg_pages` gives one document per page, `render_to_svg` one with the pages below each other | no embedded fonts |
+| `PsRenderer` | PostScript | the standard fonts only |
+| `RasterRenderer` | PNG, JPEG (feature `raster`, on by default) | fonts of the system only |
+| `TextRenderer` | plain text | no borders |
+| `ParallelRenderer` | PDF with several threads | as `PdfRenderer` |
 | `pdf::StreamingPdfRenderer` | PDF, page by page | keeps all pages in memory until the end |
 
 `PdfRenderer::render_with_fo` also writes bookmarks, the document language and XMP
 metadata, which are in the formatting object tree; `render` does not.
 
-Not ready for use:
-
-- `with_font_config` and `with_system_fonts` of `PdfRenderer` produce unreadable
-  text. `PdfDocument::embed_font` works on its own, with wrong character widths.
-- `PdfSecurity` encrypts page contents only. Files with AES-256 cannot be opened.
-- `PdfCompliance::PdfA1b` writes metadata, but the file does not conform to PDF/A.
-- `PdfValidator` gives warnings for correct files.
+`PdfRenderer::with_font_config` embeds the glyphs in use of the fonts in a
+`FontConfig`, and `with_system_fonts` those of the system. Layout does not measure
+with these fonts yet. `PdfDocument::encrypt` encrypts the whole document with
+AES-256, AES-128 or RC4. With `PdfCompliance::PdfA1b`, `to_bytes` fails and lists
+the reasons if the document does not conform; the result was not checked with an
+independent validator. `PdfValidator` checks the structure of a file, not its
+conformance to PDF/A.
 
 ## Example
 

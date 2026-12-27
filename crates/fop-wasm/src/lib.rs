@@ -1,4 +1,4 @@
-//! WebAssembly bindings for Apache FOP
+//! WebAssembly bindings for the fop XSL-FO processor
 //!
 //! Provides XSL-FO to PDF/SVG conversion in the browser via wasm-bindgen.
 //!

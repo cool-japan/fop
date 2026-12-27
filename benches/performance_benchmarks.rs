@@ -1,4 +1,4 @@
-//! Comprehensive Performance Benchmarking Suite for Apache FOP Rust
+//! Performance benchmarks of all major subsystems of COOLJAPAN FOP
 //!
 //! This suite provides detailed performance metrics across all major subsystems:
 //!

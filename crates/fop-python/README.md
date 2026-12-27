@@ -61,7 +61,7 @@ else:
 | Function | Result |
 |---|---|
 | `convert_to_pdf(fo)` | `bytes` |
-| `convert_to_svg(fo)` | `str`; the pages of a longer document are drawn over each other |
+| `convert_to_svg(fo)` | `str`; the pages of a longer document are below each other |
 | `version()` | `str` |
 
 `FopConverter()` has the same methods, and:

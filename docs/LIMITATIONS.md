@@ -85,10 +85,11 @@ still be unusable.
 
 ## Text and inline content
 
-- Lines are broken with the widths of the font that the document asks for, or of
-  Times if it names none, but PDF text is painted in Helvetica. Lines can
-  therefore run over the right margin or end too early, unless the document asks
-  for Helvetica or Arial.
+- `font-weight="bold"`, `font-style="italic"` and font names with spaces or
+  quotes are lost before the text is laid out. `font-weight="700"` works.
+- Lines are broken with the widths of the standard fonts. Text in an embedded
+  font can therefore run over the right margin or end too early. The same holds
+  for text with `letter-spacing`, which is not measured.
 - Each `fo:inline`, `fo:basic-link`, `fo:page-number` and
   `fo:page-number-citation` starts a new line, and so does the text after it.
 - The following is lost without a warning: `fo:character`, the content of
@@ -96,11 +97,12 @@ still be unusable.
   leaders with `leader-pattern="use-content"`, and
   `fo:page-number-citation-last`. A block inside of an inline is lost with a
   warning.
-- `text-decoration`, hyphenation, `text-align="justify"` and `text-align-last`
-  have no effect. White space is always collapsed, also with
+- `text-decoration`, hyphenation, `text-align="end"` and `text-align-last` have
+  no effect. White space is always collapsed, also with
   `white-space="pre"`.
 - A leader takes a line of its own. Rules go over the whole width, whatever
-  `leader-length` says, and dots are not visible in PDF.
+  `leader-length` says. `leader-pattern-width="0pt"` ends the program with an
+  internal error, and a very small width takes very long.
 - Languages and fonts: see [I18N_CAPABILITIES.md](I18N_CAPABILITIES.md).
 
 ## Blocks and pages
@@ -108,7 +110,6 @@ still be unusable.
 - Margins, padding and `space-after` have no effect on the position of the
   content. `space-before` is kept at the top of a page, where it should be
   discarded.
-- The baseline of a line is not where the Recommendation puts it.
 - `fo:block-container` is laid out like a block: its position, size and
   rotation are ignored, and its background and border enclose the laid out
   content instead of the specified area.
@@ -154,20 +155,20 @@ still be unusable.
 
 | Format | Limits |
 |---|---|
-| PDF | Text is always black Helvetica. Fonts are not embedded. Page contents are not compressed. Links work only to plain addresses such as `https://example.org/`, not in the form `url(...)` and not inside the document. Every bookmark leads to the first page. Tagged PDF, PDF/UA, PDF/X and forms are missing |
-| PDF/A | `--pdfa` adds metadata and an output intent, but fonts are not embedded, so the file **does not conform** to PDF/A |
-| Encryption | RC4 with 128 bits only, which is no longer secure, and only for documents without bookmarks, links, images and XMP metadata; the command refuses the others |
-| SVG | Several pages are drawn over each other in one file, which has no size then |
-| PostScript | The page is upside down |
-| PNG, JPEG | Text is missing. The background of PNG files is transparent |
-| Plain text | Inline elements run into their neighbours without a space |
+| PDF | The standard fonts are not embedded; `--font-dir` embeds others, but no WOFF, Type 1 or CFF2 fonts. Partly transparent text is opaque. A character without a font is printed as a box. The starting state, colour and style of bookmarks are ignored. Tagged PDF, PDF/UA, PDF/X, forms and PDF 2.0 are missing |
+| PDF/A | `--pdfa` writes PDF/A-1b, or fails with a list of what stands in the way. All text has to be in embedded TrueType fonts. The files were **not checked with an independent validator** such as veraPDF |
+| Encryption | Passwords can be given on the command line only, where other users of the computer can see them. Encrypted files cannot be checked with `--render-verify` |
+| SVG | No fonts are embedded; the viewer has to supply them. Links inside the document are missing |
+| PostScript | No fonts are embedded. Characters that the standard fonts lack, such as Japanese, are printed as `?` with a warning. Transparent colours are mixed with white, not with what lies beneath. No EPS, duplex or tray options |
+| PNG, JPEG | Text uses the fonts of the system, not those of `--font-dir`; without any, the conversion of a text fails |
+| Plain text | Borders are not drawn, and there are no options for the encoding or the pitch |
 
 ## Command line, XSLT and bindings
 
 - Options that are not implemented are errors; see
   [USAGE.md](../crates/fop-cli/USAGE.md#not-supported-yet). Among them are the
-  configuration file (`fop.xconf`), the font and image directories and the
-  accessibility options.
+  configuration file (`fop.xconf`), the image directory and the accessibility
+  options.
 - `-xml` and `-xsl` need the external program `xsltproc`.
 - `--validate-only` checks that the document can be read, not that its elements
   are allowed where they are.

@@ -20,7 +20,7 @@ programming interface will change. What does not work yet is in
 | `Length` | a length as a whole number of 1/1000 pt |
 | `Color`, `Gradient` | RGBA colours, also from CSS and XSL-FO notations; colour gradients |
 | `Point`, `Size`, `Rect` | geometry |
-| `FontMetrics`, `FontRegistry` | character widths of the 14 standard PDF fonts. Widths outside ASCII are only an average, and some of Times Bold and the italic Times faces are wrong |
+| `StandardFont`, `FontMetrics`, `FontRegistry` | selection, metrics and character widths of the 14 standard PDF fonts |
 | `FopError`, `Result`, `Location` | errors with the place in the document |
 | `Diagnostic`, `Diagnostics` | collected warnings |
 | `Percentage`, `Expression` | percentages and arithmetic on lengths |

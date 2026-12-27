@@ -1,4 +1,4 @@
-//! Python bindings for Apache FOP
+//! Python bindings for the fop XSL-FO processor
 //!
 //! Provides XSL-FO to PDF/SVG/text conversion from Python.
 //!

@@ -1,4 +1,4 @@
-//! Core types for Apache FOP Rust implementation
+//! Core types of the fop XSL-FO processor
 //!
 //! This crate provides foundational types used throughout the FOP system:
 //! - Length: Dimensional measurements with various units

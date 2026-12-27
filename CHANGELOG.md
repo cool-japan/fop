@@ -14,13 +14,15 @@ In development. This version replaces styling, layout and rendering, and breaks 
 An audit after 0.1.2 compared the documentation with the output. The entries for 0.1.0 to 0.1.2 below are left as they were published, but these statements in them, or in the documentation of those versions, were wrong:
 
 - "Production ready", "10-1200x faster than Java FOP" and all other performance figures. No comparison was ever made.
-- Support for 16 languages, right-to-left text and automatic font fallback. The converted PDF is always in black Helvetica, and characters outside Windows-1252 become `?`.
+- Support for 16 languages, right-to-left text and automatic font fallback. The converted PDF was always in black Helvetica, and characters outside Windows-1252 became `?`.
 - Property inheritance: it does not work in converted documents.
 - Images, table page breaks, streaming with bounded memory, PDF/A conformance, and a matrix of CI jobs.
 
 ### Added
 
 - Command lines of Apache FOP (`-fo in.fo -pdf out.pdf` and so on), `--title`, `--author`, `--subject`, `--pdf-version`, and exit codes for the kinds of failure.
+- `--font-dir` embeds the fonts of a directory in PDF files, `--keywords`, `--no-compress` and `--encryption aes256|aes128|rc4`.
+- `PdfDocument::encrypt`, `PdfDocument::destinations`, `FontManager::standard_font`, and the complete metrics of the 14 standard fonts (`StandardFont` in `fop-types`).
 - Warnings with line and column for input that is unknown, invalid or not supported.
 - An acceptance corpus of whole documents, with expectations derived by hand from the XSL-FO Recommendation (`tests/corpus`), and fuzz targets for layout and the PDF reader.
 - `NOTICE`, with the parts derived from Apache FOP, and the licence text in every crate.
@@ -28,7 +30,11 @@ An audit after 0.1.2 compared the documentation with the output. The entries for
 
 ### Changed
 
-- **Command line**: options that had no effect are errors now, among them `--font-dir`, `--images-dir`, `--compress` and `--encryption aes256`. Only the document is written to stdout; messages go to stderr. The output appears under its name when it is complete, and a failed run leaves no output file.
+- **Command line**: options that had no effect are errors now, among them `--config` and `--images-dir`. Only the document is written to stdout; messages go to stderr. The output appears under its name when it is complete, and a failed run leaves no output file.
+- **PDF files** are compressed and contain the time of the conversion; `SOURCE_DATE_EPOCH` sets it. Encryption uses AES-256 by default.
+- **PDF/A**: `--pdfa` fails with a list of reasons if the document cannot conform, instead of writing a file that claims conformance.
+- **SVG** has one file per page (`out.svg`, `out-page2.svg`); on stdout and with `render_to_svg` the pages are below each other. PNG files have a white background unless `with_transparent_background` is used.
+- **Library**: `SimpleDocumentBuilder::save`, `PdfSecurity::compute_encryption_dict`, `EncryptionDict::encrypt_data` and `generate_xmp_metadata` return a `Result`. `PdfObject`, `FontSubsetter`, `PdfPage::add_text_with_font`, `generate_cidtogidmap_stream` and the functions that wrote font objects as text are gone; `add_text_with_font_tracked` adds text in an embedded font. `SvgDocument::add_page` takes an `SvgGraphics`.
 - **PDF reader** (`fop-pdf-renderer`): rewritten. It has limits for damaged or hostile files, reports everything it skips or approximates, and has a strict mode.
 - The `quick-xml` dependency comes from `oxixml-quickxml-compat`.
 - The READMEs, the package descriptions and the `fop` command no longer present the product as Apache FOP.
@@ -48,14 +54,18 @@ An audit after 0.1.2 compared the documentation with the output. The entries for
 - **Lines** are broken with the Knuth-Plass algorithm; there was no line breaking before.
 - **`fo:retrieve-marker`** takes the marker of its page, if the content of the marker is a block.
 - **`table-layout="auto"`** measures the cells. Tables directly in `fo:flow` appear.
-- **Latin text outside ASCII** is encoded as WinAnsi, so `Übersicht`, `€` or `–` display and extract correctly in PDF.
+- **Text in PDF files** is painted in its `color` and in the standard font that `font-family` and a numeric `font-weight` select. Latin text outside ASCII, Greek letters and many signs display and extract correctly. A character that no font has is printed as a box, with a warning. `letter-spacing` and `word-spacing` end with their text, `text-align="justify"` reaches the right edge, baselines are where the Recommendation puts them, and dots of leaders are visible.
+- **Embedded fonts** show the right glyphs with the right widths, as compressed subsets. OpenType fonts with CFF outlines and faces of collections are supported, and embedding permissions are respected.
+- **Links and bookmarks** lead to the page and position of their element, accept `url(...)`, and have readable titles outside ASCII.
+- **PDF documents** have no made-up title.
+- **SVG, PostScript, PNG, JPEG and plain text**: PostScript pages are no longer upside down, PNG and JPEG have text, SVG pages are no longer drawn over each other, and words in plain text are separated and in reading order.
 - **Deep nesting, huge lengths and invalid colours** no longer end the program.
-- **Metrics**: the bold and italic standard fonts have widths of their own. Characters outside ASCII, and some in Times Bold, still have wrong widths.
-- **Library only**, without effect on the `fop` command yet: glyph subsetting of embedded fonts, columns on `fo:flow` that continue on the next page, and custom fonts with parallel rendering.
+- **Metrics**: the bold and italic standard fonts have widths of their own. The widths of all characters are right.
+- **Library only**, without effect on the `fop` command yet: columns on `fo:flow` that continue on the next page.
 
 ### Security
 
-- **Encryption**: the command refuses documents of which parts would stay unencrypted. Different documents no longer share one RC4 key. The AES-256 code of the library uses random salts, but its files cannot be opened by other programs yet.
+- **Encryption** covers all text, images, fonts and metadata, and different documents no longer share one key. Before, only page contents were encrypted, and files with AES-256 could not be opened. A user password alone protects the file as well.
 - **PDF/UA-1** returns an error instead of a file that falsely claims conformance.
 
 ## [0.1.2] - 2026-05-16

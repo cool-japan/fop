@@ -31,13 +31,15 @@ The NOTICE file of Apache FOP reads:
 ------------------------------------------------------------------------------
 Font metrics
 
-The character widths of the 14 standard PDF fonts in
-crates/fop-types/src/font_metrics.rs and
-crates/fop-pdf-renderer/src/font/standard14.rs follow the Adobe Font Metrics
-files of the Core 14 fonts, Copyright (c) 1985, 1987, 1989, 1990, 1993, 1997
-Adobe Systems Incorporated. All Rights Reserved. They are modified: rewritten as
-Rust tables, without most of the characters outside ASCII, and with some widths
-that differ. The fonts themselves are not included. Helvetica and Times are
+The metrics of the 14 standard PDF fonts in
+crates/fop-types/src/font_metrics/standard14.rs and the character widths in
+crates/fop-pdf-renderer/src/font/standard14.rs come from the Adobe Font Metrics
+files of the Core 14 fonts, Copyright (c) 1985, 1987, 1988, 1989, 1990, 1991,
+1992, 1993, 1997 Adobe Systems Incorporated. All Rights Reserved. They are
+modified: rewritten as Rust tables with a part of the data; the table in
+fop-pdf-renderer is without most of the characters outside ASCII, and some of
+its widths differ. The first file names the source and the copyright of each
+font. The fonts themselves are not included. Helvetica and Times are
 trademarks of their owners. The files come with this statement:
 
   This file and the 14 PostScript(R) AFM files it accompanies may be used,
@@ -47,6 +49,11 @@ trademarks of their owners. The files come with this statement:
   file or any of the AFM files are prominently noted in the modified file(s);
   and that this paragraph is not modified. Adobe Systems has no responsibility
   or obligation to support the use of the AFM files.
+
+The characters of Symbol and ZapfDingbats in the first file come from mapping
+tables that are Copyright (c) 1991-2011 Unicode, Inc., which grants the right to
+freely use the information supplied in them in the creation of products
+supporting the Unicode Standard.
 
 ------------------------------------------------------------------------------
 JPEG encoder
