@@ -14,5 +14,6 @@ readme = "README.md"
 
 [dependencies]
 thiserror = { workspace = true }
+log = { workspace = true }
 
 [dev-dependencies]

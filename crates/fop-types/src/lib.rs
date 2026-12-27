@@ -5,8 +5,10 @@
 //! - Color: RGBA color values
 //! - Geometry: Points, rectangles, and sizes
 //! - Errors: Base error types
+//! - Diagnostics: Collected warnings about a document
 
 pub mod color;
+pub mod diagnostics;
 pub mod error;
 pub mod expression;
 pub mod font_metrics;
@@ -16,6 +18,7 @@ pub mod length;
 pub mod percentage;
 
 pub use color::Color;
+pub use diagnostics::{Diagnostic, DiagnosticCode, Diagnostics};
 pub use error::{FopError, Location, Result};
 pub use expression::{EvalContext, Expression};
 pub use font_metrics::{FontMetrics, FontRegistry};

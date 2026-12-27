@@ -108,7 +108,19 @@ impl EvalContext {
 }
 
 impl Expression {
+    /// Greatest number of parentheses that may be open at once
+    pub const MAX_NESTING: usize = 64;
+
+    /// Greatest height of the operator tree
+    ///
+    /// `a + b + c + ...` is a left-leaning tree, as high as the number of its
+    /// operators, and evaluating or dropping it recurses to that depth.
+    pub const MAX_TREE_HEIGHT: usize = 512;
+
     /// Parse a calc() expression from a string
+    ///
+    /// Returns [`FopError::ParseError`] for malformed input, and for expressions
+    /// that exceed [`Self::MAX_NESTING`] or [`Self::MAX_TREE_HEIGHT`].
     ///
     /// # Examples
     ///
@@ -121,144 +133,24 @@ impl Expression {
     /// ```
     pub fn parse(input: &str) -> Result<Self> {
         let input = input.trim();
-
-        // Check for calc() wrapper
-        if let Some(stripped) = input.strip_prefix("calc(") {
-            if let Some(content) = stripped.strip_suffix(')') {
-                return Self::parse_expression(content.trim());
-            }
-        }
-
-        Err(FopError::ParseError(format!(
-            "Expression must be wrapped in calc(): {}",
-            input
-        )))
-    }
-
-    /// Parse an expression (internal)
-    fn parse_expression(input: &str) -> Result<Self> {
-        // Try to parse as addition/subtraction first (lowest precedence)
-        if let Some(pos) = Self::find_operator(input, &['+', '-']) {
-            let op = input.chars().nth(pos).ok_or_else(|| {
-                FopError::ParseError(format!(
-                    "Operator not found at position {} in: {}",
-                    pos, input
-                ))
-            })?;
-            let left = Self::parse_expression(input[..pos].trim())?;
-            let right = Self::parse_expression(input[pos + 1..].trim())?;
-
-            return match op {
-                '+' => Ok(Expression::Add(Box::new(left), Box::new(right))),
-                '-' => Ok(Expression::Sub(Box::new(left), Box::new(right))),
-                _ => unreachable!(),
-            };
-        }
-
-        // Try to parse as multiplication/division (higher precedence)
-        if let Some(pos) = Self::find_operator(input, &['*', '/']) {
-            let op = input.chars().nth(pos).ok_or_else(|| {
-                FopError::ParseError(format!(
-                    "Operator not found at position {} in: {}",
-                    pos, input
-                ))
-            })?;
-            let left = Self::parse_expression(input[..pos].trim())?;
-            let right_str = input[pos + 1..].trim();
-
-            // Right side of * or / must be a number
-            let scalar = right_str.parse::<f64>().map_err(|_| {
-                FopError::ParseError(format!(
-                    "Right side of {} must be a number: {}",
-                    op, right_str
-                ))
+        let content = input
+            .strip_prefix("calc(")
+            .and_then(|rest| rest.strip_suffix(')'))
+            .ok_or_else(|| {
+                FopError::ParseError(format!("Expression must be wrapped in calc(): {}", input))
             })?;
 
-            return match op {
-                '*' => Ok(Expression::Mul(Box::new(left), scalar)),
-                '/' => {
-                    if scalar == 0.0 {
-                        Err(FopError::ParseError("Division by zero".to_string()))
-                    } else {
-                        Ok(Expression::Div(Box::new(left), scalar))
-                    }
-                }
-                _ => unreachable!(),
-            };
+        let mut parser = ExpressionParser { rest: content };
+        let (expression, _) = parser.sum(0)?;
+        parser.skip_space();
+        if parser.rest.is_empty() {
+            Ok(expression)
+        } else {
+            Err(FopError::ParseError(format!(
+                "Unexpected text in expression: {}",
+                parser.rest
+            )))
         }
-
-        // Try to parse parenthesized expression
-        if let Some(stripped) = input.strip_prefix('(') {
-            if let Some(content) = stripped.strip_suffix(')') {
-                return Self::parse_expression(content.trim());
-            }
-        }
-
-        // Try to parse as percentage
-        if input.ends_with('%') {
-            let pct_str = input.trim_end_matches('%').trim();
-            let pct_value = pct_str
-                .parse::<f64>()
-                .map_err(|_| FopError::ParseError(format!("Invalid percentage: {}", input)))?;
-            return Ok(Expression::Percentage(Percentage::from_percent(pct_value)));
-        }
-
-        // Try to parse as length
-        Self::parse_length(input)
-    }
-
-    /// Find the position of an operator at the top level (not in parentheses)
-    fn find_operator(input: &str, operators: &[char]) -> Option<usize> {
-        let mut depth = 0;
-        let mut last_op_pos = None;
-
-        for (i, c) in input.chars().enumerate() {
-            match c {
-                '(' => depth += 1,
-                ')' => depth -= 1,
-                _ if depth == 0 && operators.contains(&c) => {
-                    last_op_pos = Some(i);
-                }
-                _ => {}
-            }
-        }
-
-        last_op_pos
-    }
-
-    /// Parse a length value with units
-    fn parse_length(input: &str) -> Result<Self> {
-        let input = input.trim();
-
-        // Find where the number ends and the unit begins
-        let mut split_pos = 0;
-        for (i, c) in input.chars().enumerate() {
-            if !c.is_numeric() && c != '.' && c != '-' && c != '+' {
-                split_pos = i;
-                break;
-            }
-        }
-
-        if split_pos == 0 {
-            return Err(FopError::ParseError(format!("Invalid length: {}", input)));
-        }
-
-        let value_str = &input[..split_pos];
-        let unit = &input[split_pos..];
-
-        let value = value_str
-            .parse::<f64>()
-            .map_err(|_| FopError::ParseError(format!("Invalid number: {}", value_str)))?;
-
-        let length = match unit {
-            "pt" => Length::from_pt(value),
-            "mm" => Length::from_mm(value),
-            "cm" => Length::from_cm(value),
-            "in" => Length::from_inch(value),
-            _ => return Err(FopError::ParseError(format!("Unknown unit: {}", unit))),
-        };
-
-        Ok(Expression::Literal(length))
     }
 
     /// Evaluate the expression to a concrete length
@@ -312,6 +204,152 @@ impl Expression {
     }
 }
 
+/// Recursive-descent parser for the content of `calc(...)`
+///
+/// `rest` is always a suffix of the input, cut at character boundaries, so
+/// non-ASCII input cannot cause a slicing panic. The recursion is bounded by
+/// [`Expression::MAX_NESTING`].
+struct ExpressionParser<'s> {
+    rest: &'s str,
+}
+
+/// An expression and the height of its tree.
+type Measured = (Expression, usize);
+
+impl<'s> ExpressionParser<'s> {
+    fn skip_space(&mut self) {
+        self.rest = self.rest.trim_start();
+    }
+
+    /// Consume and return the next character when it is one of `expected`.
+    fn accept(&mut self, expected: &[char]) -> Option<char> {
+        self.skip_space();
+        let found = self.rest.chars().next().filter(|c| expected.contains(c))?;
+        self.rest = &self.rest[found.len_utf8()..];
+        Some(found)
+    }
+
+    /// `sum := product (('+' | '-') product)*`
+    fn sum(&mut self, nesting: usize) -> Result<Measured> {
+        let (mut left, mut height) = self.product(nesting)?;
+        while let Some(operator) = self.accept(&['+', '-']) {
+            let (right, right_height) = self.product(nesting)?;
+            height = Self::raise(height.max(right_height))?;
+            left = if operator == '+' {
+                Expression::Add(Box::new(left), Box::new(right))
+            } else {
+                Expression::Sub(Box::new(left), Box::new(right))
+            };
+        }
+        Ok((left, height))
+    }
+
+    /// `product := operand (('*' | '/') number)*`
+    fn product(&mut self, nesting: usize) -> Result<Measured> {
+        let (mut left, mut height) = self.operand(nesting)?;
+        while let Some(operator) = self.accept(&['*', '/']) {
+            let scalar = self.number().map_err(|_| {
+                FopError::ParseError(format!(
+                    "Right side of {} must be a number: {}",
+                    operator, self.rest
+                ))
+            })?;
+            height = Self::raise(height)?;
+            left = if operator == '*' {
+                Expression::Mul(Box::new(left), scalar)
+            } else if scalar == 0.0 {
+                return Err(FopError::ParseError("Division by zero".to_string()));
+            } else {
+                Expression::Div(Box::new(left), scalar)
+            };
+        }
+        Ok((left, height))
+    }
+
+    /// `operand := '(' sum ')' | number '%' | number unit`
+    fn operand(&mut self, nesting: usize) -> Result<Measured> {
+        if self.accept(&['(']).is_some() {
+            if nesting >= Expression::MAX_NESTING {
+                return Err(FopError::ParseError(format!(
+                    "Expression has more than {} nested parentheses",
+                    Expression::MAX_NESTING
+                )));
+            }
+            let inner = self.sum(nesting + 1)?;
+            if self.accept(&[')']).is_none() {
+                return Err(FopError::ParseError(format!(
+                    "Expected ')' in expression, found: {}",
+                    self.rest
+                )));
+            }
+            return Ok(inner);
+        }
+
+        let value = self.number()?;
+        if self.accept(&['%']).is_some() {
+            return Ok((Expression::Percentage(Percentage::from_percent(value)), 1));
+        }
+        let unit_end = self
+            .rest
+            .find(|c: char| !c.is_alphabetic())
+            .unwrap_or(self.rest.len());
+        let (unit, rest) = self.rest.split_at(unit_end);
+        let points = match unit {
+            "pt" => value,
+            "pc" => value * 12.0,
+            "px" => value * 0.75,
+            "mm" | "cm" | "in" => {
+                let length = match unit {
+                    "mm" => Length::from_mm(value),
+                    "cm" => Length::from_cm(value),
+                    _ => Length::from_inch(value),
+                };
+                length.to_pt()
+            }
+            _ => return Err(FopError::ParseError(format!("Unknown unit: {}", unit))),
+        };
+        self.rest = rest;
+        let length = Length::try_from_pt(points).ok_or_else(|| {
+            FopError::ParseError(format!("Length out of range: {}{}", value, unit))
+        })?;
+        Ok((Expression::Literal(length), 1))
+    }
+
+    /// `number := ('+' | '-')? (digit | '.')+`
+    fn number(&mut self) -> Result<f64> {
+        self.skip_space();
+        let unsigned = self.rest.strip_prefix(['+', '-']).unwrap_or(self.rest);
+        let digits = unsigned
+            .find(|c: char| !c.is_ascii_digit() && c != '.')
+            .unwrap_or(unsigned.len());
+        let (number, rest) = self
+            .rest
+            .split_at(self.rest.len() - unsigned.len() + digits);
+        let value = number.parse::<f64>().ok().filter(|v| v.is_finite());
+        match value {
+            Some(value) => {
+                self.rest = rest;
+                Ok(value)
+            }
+            None => Err(FopError::ParseError(format!(
+                "Expected a number, found: {}",
+                self.rest
+            ))),
+        }
+    }
+
+    /// The height of a tree whose highest child has the given height.
+    fn raise(height: usize) -> Result<usize> {
+        if height >= Expression::MAX_TREE_HEIGHT {
+            return Err(FopError::ParseError(format!(
+                "Expression has more than {} operators in sequence",
+                Expression::MAX_TREE_HEIGHT
+            )));
+        }
+        Ok(height + 1)
+    }
+}
+
 impl fmt::Display for Expression {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -333,6 +371,85 @@ mod tests {
     fn test_parse_literal() {
         let expr = Expression::parse("calc(20pt)").expect("test: should succeed");
         assert_eq!(expr, Expression::Literal(Length::from_pt(20.0)));
+    }
+
+    fn evaluate_on_200pt(input: &str) -> Length {
+        let context = EvalContext::with_width(Length::from_pt(200.0), Length::from_pt(12.0));
+        Expression::parse(input)
+            .and_then(|e| e.evaluate(&context))
+            .unwrap_or_else(|e| panic!("test: {input}: {e}"))
+    }
+
+    #[test]
+    fn test_precedence_and_associativity() {
+        for (input, points) in [
+            ("calc(10pt - 4pt - 3pt)", 3.0),
+            ("calc(10pt + 4pt * 3)", 22.0),
+            ("calc((10pt + 4pt) * 3 / 2)", 21.0),
+            ("calc(-5pt + 100%)", 195.0),
+            ("calc(10pt - -5pt)", 15.0),
+            ("calc(10pt+5pt)", 15.0),
+            ("calc((10pt) + (5pt))", 15.0),
+            ("calc(1pc + 4px)", 15.0),
+        ] {
+            assert_eq!(evaluate_on_200pt(input), Length::from_pt(points), "{input}");
+        }
+    }
+
+    /// Thousands of nested parentheses used to overflow the stack.
+    #[test]
+    fn test_nesting_is_bounded() {
+        let nested = |depth: usize| {
+            Expression::parse(&format!(
+                "calc({}1pt{})",
+                "(".repeat(depth),
+                ")".repeat(depth)
+            ))
+        };
+        assert_eq!(
+            nested(Expression::MAX_NESTING).expect("test: at the limit"),
+            Expression::Literal(Length::from_pt(1.0))
+        );
+        for depth in [Expression::MAX_NESTING + 1, 100_000] {
+            let error = nested(depth).expect_err("test: beyond the limit");
+            assert!(error.to_string().contains("nested parentheses"), "{error}");
+        }
+    }
+
+    #[test]
+    fn test_operator_count_is_bounded() {
+        let sum = |terms: usize| Expression::parse(&format!("calc(1pt{})", " + 1pt".repeat(terms)));
+        let context = EvalContext::with_width(Length::ZERO, Length::ZERO);
+        assert_eq!(
+            sum(500)
+                .and_then(|e| e.evaluate(&context))
+                .expect("test: 500 terms"),
+            Length::from_pt(501.0)
+        );
+        let error = sum(100_000).expect_err("test: too many operators");
+        assert!(error.to_string().contains("operators"), "{error}");
+    }
+
+    #[test]
+    fn test_malformed_and_non_ascii_input_is_an_error() {
+        for input in [
+            "calc(é/2)",
+            "calc(é + 1pt)",
+            "calc(1pt + é)",
+            "calc(１２pt)",
+            "calc(٣pt)",
+            "calc(1é)",
+            "calc()",
+            "calc(1pt +)",
+            "calc((1pt)",
+            "calc(1pt))",
+            "calc(1pt 2pt)",
+            "calc(1)",
+            "calc(1pt * é)",
+            "calc(99999999999pt)",
+        ] {
+            assert!(Expression::parse(input).is_err(), "{input}");
+        }
     }
 
     #[test]
