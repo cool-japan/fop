@@ -1,0 +1,37 @@
+summary = "Region placement (XSL-FO 1.1, 6.4.14 to 6.4.18)."
+
+[[check]]
+kind = "anchor"
+word = "BODY"
+left = 30
+baseline = 48.55
+derivation = """
+The extents of the other regions do not move the body: left margin 30, top margin 40 +
+8.555."""
+known_failure = ["page-09", "block-09"]
+
+[[check]]
+kind = "anchor"
+word = "HEADER"
+left = 20
+baseline = 8.55
+derivation = """
+precedence is false, so region-before leaves the corner to region-start: 20 from the
+left."""
+known_failure = ["page-09", "block-09"]
+
+[[check]]
+kind = "anchor"
+word = "FOOTER"
+left = 20
+baseline = 188.56
+derivation = "region-after starts at 200 - 20 and also leaves the corner."
+known_failure = ["page-09", "block-09"]
+
+[[check]]
+kind = "anchor"
+word = "S"
+left = 0
+baseline = 8.55
+derivation = "region-start takes the full height from the top left corner."
+known_failure = ["page-09", "block-09"]

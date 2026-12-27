@@ -1,0 +1,46 @@
+summary = """
+References in text (XML 1.0, 4.4): no character is lost and no line is broken at a
+reference."""
+
+[recall]
+known_failure = ["text-01"]
+
+[[check]]
+kind = "same-line"
+expect = "café naïve €5 a—b"
+derivation = "The references stand for e acute, i diaeresis, euro and em dash."
+known_failure = ["text-01"]
+
+[[check]]
+kind = "same-line"
+expect = "Tom & Jerry <x>"
+derivation = "Predefined entities."
+known_failure = ["text-01"]
+
+[[check]]
+kind = "same-line"
+expect = "AT&T R&D \"quoted\""
+derivation = "A reference inside a word does not split it."
+known_failure = ["text-01"]
+
+[[check]]
+kind = "words"
+expect = "café naïve €5 a—b Tom & Jerry <x> AT&T R&D \"quoted\""
+derivation = "Three blocks, one line each."
+known_failure = ["text-01"]
+
+[[check]]
+kind = "anchor"
+word = "Jerry"
+left = 52.23
+derivation = "After \"Tom & \" in Helvetica: 20 + 32.23."
+known_failure = ["text-01"]
+
+[[check]]
+kind = "offset"
+from = "café"
+to = "AT&T"
+dx = 0
+dy = 24
+derivation = "Two single lines of 12pt."
+known_failure = ["text-01"]

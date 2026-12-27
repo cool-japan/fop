@@ -1,0 +1,72 @@
+summary = "Block areas with border and padding (XSL-FO 1.1, 4.2.3 and 7.8)."
+
+[[check]]
+kind = "anchor"
+word = "BOXED"
+left = 20
+baseline = 38.55
+derivation = """
+start-indent is 0, so the content rectangle starts at the edge of the reference area and
+border and padding hang out to the left. Vertically the text starts below them: 20 + 2 +
+8 + 8.555."""
+known_failure = ["block-06", "block-09"]
+
+[[check]]
+kind = "offset"
+from = "BOXED"
+to = "NEXT"
+dx = 0
+dy = 22
+derivation = "12pt line + 8pt padding + 2pt border, then the next line starts."
+known_failure = ["block-06"]
+
+[[check]]
+kind = "fill"
+colour = "#dddddd"
+area = [12, 22, 288, 50]
+derivation = "The padding rectangle: content 20..280 by 30..42, enlarged by 8pt on every side."
+known_failure = ["block-06"]
+
+[[check]]
+kind = "rule"
+orientation = "horizontal"
+at = 21
+from = 10
+to = 290
+colour = "#cc0000"
+tolerance = 1.1
+derivation = "border-before: centre line of the 2pt border around the padding rectangle."
+known_failure = ["block-06", "pdf-22"]
+
+[[check]]
+kind = "rule"
+orientation = "horizontal"
+at = 51
+from = 10
+to = 290
+colour = "#cc0000"
+tolerance = 1.1
+derivation = "border-after: centre line of the 2pt border around the padding rectangle."
+known_failure = ["block-06", "pdf-22"]
+
+[[check]]
+kind = "rule"
+orientation = "vertical"
+at = 11
+from = 20
+to = 52
+colour = "#cc0000"
+tolerance = 1.1
+derivation = "border-start: centre line of the 2pt border around the padding rectangle."
+known_failure = ["block-06", "pdf-22"]
+
+[[check]]
+kind = "rule"
+orientation = "vertical"
+at = 289
+from = 20
+to = 52
+colour = "#cc0000"
+tolerance = 1.1
+derivation = "border-end: centre line of the 2pt border around the padding rectangle."
+known_failure = ["block-06", "pdf-22"]

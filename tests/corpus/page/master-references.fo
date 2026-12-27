@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- A different first page through single and repeatable master references. -->
+<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
+  <fo:layout-master-set>
+    <fo:simple-page-master master-name="first" page-width="300pt" page-height="200pt"
+        margin-top="20pt" margin-bottom="20pt" margin-left="20pt" margin-right="20pt">
+      <fo:region-body/>
+    </fo:simple-page-master>
+    <fo:simple-page-master master-name="rest" page-width="200pt" page-height="300pt"
+        margin-top="40pt" margin-bottom="40pt" margin-left="40pt" margin-right="40pt">
+      <fo:region-body/>
+    </fo:simple-page-master>
+    <fo:page-sequence-master master-name="document">
+      <fo:single-page-master-reference master-reference="first"/>
+      <fo:repeatable-page-master-reference master-reference="rest"/>
+    </fo:page-sequence-master>
+  </fo:layout-master-set>
+  <fo:page-sequence master-reference="document">
+    <fo:flow flow-name="xsl-region-body">
+      <fo:block font-family="Helvetica" font-size="10pt" line-height="12pt">ONE</fo:block>
+      <fo:block font-family="Helvetica" font-size="10pt" line-height="12pt" break-before="page">TWO</fo:block>
+      <fo:block font-family="Helvetica" font-size="10pt" line-height="12pt" break-before="page">THREE</fo:block>
+    </fo:flow>
+  </fo:page-sequence>
+</fo:root>

@@ -1,0 +1,146 @@
+summary = """
+Milestone M3 of finding sc-08, reduced to one page: an article as the DocBook XSL 1.x
+stylesheets write it."""
+
+[recall]
+known_failure = ["page-01", "text-01", "inline-01"]
+
+[[check]]
+kind = "page-count"
+expect = 1
+derivation = "Seven lines."
+
+[[check]]
+kind = "anchor"
+word = "1."
+left = 50
+baseline = 64.09
+derivation = """
+The space before the title is discarded at the top of the page: body top 50. Helvetica
+16pt in 20: (20 + 0.511 x 16) / 2 = 14.09."""
+known_failure = ["block-02", "page-09", "block-09"]
+
+[[check]]
+kind = "style"
+word = "Introduction"
+font = "Helvetica-Bold"
+size = 16
+derivation = "sans-serif is Helvetica among the standard fonts."
+known_failure = ["emp-basic-04", "text-05"]
+
+[[check]]
+kind = "same-line"
+expect = "The program fop formats objects; see Tips."
+derivation = """
+The sentence fits: inline elements do not break it. The footnote mark follows the full
+stop on a raised baseline."""
+known_failure = ["inline-01"]
+
+[[check]]
+kind = "anchor"
+word = "The"
+left = 50
+baseline = 89.33
+derivation = "Title 20 high, then 1em = 10pt of space. Times 10pt in 14: (14 + 4.66) / 2 = 9.33."
+known_failure = ["page-09", "block-03", "block-09"]
+
+[[check]]
+kind = "style"
+word = "fop"
+font = "Courier"
+size = 10
+derivation = "monospace is Courier."
+known_failure = ["emp-basic-04", "inline-02"]
+
+[[check]]
+kind = "style"
+word = "objects;"
+font = "Times-Italic"
+derivation = "serif is Times; the style is set on the inline."
+known_failure = ["inline-01", "text-06"]
+
+[[check]]
+kind = "link"
+word = "Tips."
+to_page = 1
+derivation = "The code block has the id; there is one page."
+known_failure = ["inline-01", "pdf-15"]
+
+[[check]]
+kind = "anchor"
+word = "•"
+nth = 1
+left = 50
+baseline = 113.33
+derivation = "The label starts at the edge; one line and 1em of space further down: 104 + 9.33."
+known_failure = ["text-01"]
+
+[[check]]
+kind = "same-line"
+expect = "• Alpha"
+derivation = "Label and body of an item share the first line."
+known_failure = ["text-01"]
+
+[[check]]
+kind = "anchor"
+word = "Alpha"
+left = 65
+derivation = """
+body-start() is the start-indent plus provisional-distance-between-starts, 1.5em = 15pt."""
+known_failure = ["block-28", "block-04"]
+
+[[check]]
+kind = "offset"
+from = "Alpha"
+to = "Omega"
+dx = 0
+dy = 19
+derivation = "One line and 0.5em."
+known_failure = ["block-03", "inherit-02"]
+
+[[check]]
+kind = "offset"
+from = "fn"
+to = "run();"
+dx = 21.6
+dy = 12
+derivation = "Blanks are preserved: four characters of 0.6 x 9."
+known_failure = ["text-19"]
+
+[[check]]
+kind = "style"
+word = "run();"
+font = "Courier"
+size = 9
+derivation = "Set on the block."
+known_failure = ["emp-basic-04"]
+
+[[check]]
+kind = "anchor"
+word = "A"
+left = 56
+baseline = 446.86
+derivation = """
+The footnote stands at the bottom of the body, 500 - 50, less one line of 10. Times 8pt:
+6.86."""
+known_failure = ["page-09", "page-13"]
+
+[[check]]
+kind = "anchor"
+word = "—"
+nth = 1
+baseline = 29.33
+centre = 201.12
+derivation = "Header, centred on the page."
+known_failure = ["page-01", "text-01"]
+
+[[check]]
+kind = "anchor"
+word = "1"
+nth = 3
+centre = 200
+baseline = 475.33
+derivation = """
+After the footnote mark and the number in the footnote, the third "1" is the page number
+in region-after: centred, at the bottom of the region: 480 - 14."""
+known_failure = ["page-01"]

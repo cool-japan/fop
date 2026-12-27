@@ -1,0 +1,34 @@
+summary = "fo:basic-link (XSL-FO 1.1, 6.9.2) with the uri-specification forms of 5.11."
+
+[[check]]
+kind = "link"
+word = "BARE"
+uri = "https://example.org/a?b=1&c=2"
+derivation = "A bare URI is accepted by every formatter; the reference stands for an ampersand."
+
+[[check]]
+kind = "link"
+word = "FUNCTION"
+uri = "https://example.org/quoted"
+derivation = "url() and the quotes are syntax, not part of the address."
+known_failure = ["pdf-15"]
+
+[[check]]
+kind = "link"
+word = "INTERNAL"
+to_page = 2
+derivation = "The block with the id is on page 2."
+known_failure = ["pdf-15"]
+
+[[check]]
+kind = "same-line"
+expect = "See INTERNAL now"
+derivation = "A link is an inline."
+known_failure = ["inline-01"]
+
+[[check]]
+kind = "anchor"
+word = "FUNCTION"
+left = 40.57
+derivation = "After \"See \": 20 + 20.57."
+known_failure = ["inline-01"]

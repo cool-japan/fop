@@ -1,0 +1,146 @@
+summary = "Milestone M1 of finding sc-08: a letter as mail-merge systems produce it."
+
+[recall]
+known_failure = ["table-06", "text-01"]
+
+[[check]]
+kind = "page-count"
+expect = 1
+derivation = "The text takes less than half of the page."
+
+[[check]]
+kind = "page-size"
+width = 612
+height = 792
+derivation = "8.5in by 11in."
+
+[[check]]
+kind = "anchor"
+word = "Jane"
+left = 72
+baseline = 118.56
+derivation = "Body top 36 + 72 = 108. Times 11pt in a 16pt line: (16 + 0.466 x 11) / 2 = 10.56."
+known_failure = ["page-09", "inherit-02", "block-09"]
+
+[[check]]
+kind = "offset"
+from = "Jane"
+to = "Springfield"
+dx = 0
+dy = 32
+derivation = "linefeed-treatment=\"preserve\" keeps the two line ends of the address."
+known_failure = ["text-19"]
+
+[[check]]
+kind = "anchor"
+word = "2025"
+right = 540
+baseline = 190.56
+derivation = "Right margin 612 - 72; three address lines of 16 and 24 of space above."
+known_failure = ["text-19", "page-09", "inline-04"]
+
+[[check]]
+kind = "offset"
+from = "1"
+from_nth = 2
+to = "Re:"
+dy = 40
+derivation = "One line and 24pt."
+known_failure = ["table-06"]
+
+[[check]]
+kind = "style"
+word = "enquiry"
+font = "Times-Bold"
+size = 11
+derivation = "Set on the subject block."
+known_failure = ["inherit-02", "emp-basic-04"]
+
+[[check]]
+kind = "style"
+word = "your"
+font = "Times-Italic"
+size = 11
+colour = "#000000"
+derivation = "Set on the inline."
+known_failure = ["inherit-02", "emp-basic-04"]
+
+[[check]]
+kind = "same-line"
+expect = "Dear Ms Doe, thank you for your letter"
+derivation = """
+A no-break space separates the words like a blank, but the line may not end there. The
+paragraph is 636pt long, so it needs two lines of 468."""
+known_failure = ["inline-01"]
+
+[[check]]
+kind = "anchor"
+word = "will"
+right = 540
+derivation = """
+A justified line ends at the right margin; the first line holds " great pleasure and
+will" and is 440.2pt long before stretching."""
+known_failure = ["text-22"]
+
+[[check]]
+kind = "offset"
+from = "Re:"
+to = "Dear"
+dx = 0
+dy = 28
+derivation = "Two lines of text; the subject line and 12pt of space above it."
+known_failure = ["inherit-02"]
+
+[[check]]
+kind = "offset"
+from = "Dear"
+to = "Yours"
+dx = 0
+dy = 56
+derivation = "Two lines of 16 and 24 of space."
+known_failure = ["inline-01", "inherit-02"]
+
+[[check]]
+kind = "offset"
+from = "Yours"
+to = "J."
+dx = 0
+dy = 64
+derivation = "One line and 48pt of space."
+known_failure = ["inherit-02"]
+
+[[check]]
+kind = "image"
+area = [72, 36, 144, 72]
+derivation = """
+The logo is the tallest item of the first line, so its top is the top of the header:
+page margins 72 and 36, size 72 by 36."""
+known_failure = ["graphics-01"]
+
+[[check]]
+kind = "anchor"
+word = "Ltd"
+right = 540
+baseline = 46.56
+derivation = "Second column, right-aligned: the header is as wide as the body."
+known_failure = ["table-06"]
+
+[[check]]
+kind = "style"
+word = "Road"
+font = "Times-Roman"
+size = 8
+colour = "#666666"
+derivation = "Set on the block."
+known_failure = ["table-06"]
+
+[[check]]
+kind = "offset"
+from = "Sender"
+to = "1"
+to_nth = 1
+dy = 15.3
+derivation = """
+Both lines of the sender are 16pt high; the smaller type sits (0.466 x 3) / 2 = 0.70
+higher in its line."""
+known_failure = ["table-06"]

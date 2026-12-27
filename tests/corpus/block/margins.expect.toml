@@ -1,0 +1,27 @@
+summary = "Corresponding properties (XSL-FO 1.1, 5.3.2)."
+
+[[check]]
+kind = "offset"
+from = "ONE"
+to = "TWO"
+dx = 30
+dy = 27
+derivation = "margin-left becomes start-indent (30), margin-top becomes space-before: 12 + 15."
+known_failure = ["block-05"]
+
+[[check]]
+kind = "offset"
+from = "TWO"
+to = "THREE"
+dx = -30
+dy = 22
+derivation = """
+margin-bottom becomes space-after: 12 + 10. The margin does not apply to the next block."""
+known_failure = ["block-05"]
+
+[[check]]
+kind = "anchor"
+word = "FOUR"
+right = 240
+derivation = "The right edge of the body is 280, less an end-indent of 40."
+known_failure = ["block-05"]

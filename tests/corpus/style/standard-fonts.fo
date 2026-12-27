@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The twelve text faces of the standard 14 fonts. -->
+<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
+  <fo:layout-master-set>
+    <fo:simple-page-master master-name="page" page-width="300pt" page-height="200pt"
+        margin-top="20pt" margin-bottom="20pt" margin-left="20pt" margin-right="20pt">
+      <fo:region-body/>
+    </fo:simple-page-master>
+  </fo:layout-master-set>
+  <fo:page-sequence master-reference="page">
+    <fo:flow flow-name="xsl-region-body">
+      <fo:block font-family="Helvetica" font-size="10pt" line-height="12pt" font-weight="normal"
+          font-style="normal">F01</fo:block>
+      <fo:block font-family="Helvetica" font-size="10pt" line-height="12pt" font-weight="bold"
+          font-style="normal">F02</fo:block>
+      <fo:block font-family="Helvetica" font-size="10pt" line-height="12pt" font-weight="normal"
+          font-style="italic">F03</fo:block>
+      <fo:block font-family="Helvetica" font-size="10pt" line-height="12pt" font-weight="700"
+          font-style="oblique">F04</fo:block>
+      <fo:block font-family="Times" font-size="10pt" line-height="12pt" font-weight="normal"
+          font-style="normal">F05</fo:block>
+      <fo:block font-family="Times" font-size="10pt" line-height="12pt" font-weight="bold"
+          font-style="normal">F06</fo:block>
+      <fo:block font-family="Times" font-size="10pt" line-height="12pt" font-weight="normal"
+          font-style="italic">F07</fo:block>
+      <fo:block font-family="Times" font-size="10pt" line-height="12pt" font-weight="700"
+          font-style="oblique">F08</fo:block>
+      <fo:block font-family="Courier" font-size="10pt" line-height="12pt" font-weight="normal"
+          font-style="normal">F09</fo:block>
+      <fo:block font-family="Courier" font-size="10pt" line-height="12pt" font-weight="bold"
+          font-style="normal">F10</fo:block>
+      <fo:block font-family="Courier" font-size="10pt" line-height="12pt" font-weight="normal"
+          font-style="italic">F11</fo:block>
+      <fo:block font-family="Courier" font-size="10pt" line-height="12pt" font-weight="700"
+          font-style="oblique">F12</fo:block>
+      <fo:block font-family="NoSuchFont, Courier" font-size="10pt" line-height="12pt">F13</fo:block>
+    </fo:flow>
+  </fo:page-sequence>
+</fo:root>

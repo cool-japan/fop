@@ -1,0 +1,13 @@
+summary = """
+Deep nesting must not exhaust the stack. FOP may refuse the document with an error, but
+it must not crash."""
+
+[output]
+or_error = true
+derivation = "A nesting limit reported as an error is acceptable, a stack overflow is not."
+known_failure = ["robust-01"]
+
+[[check]]
+kind = "words"
+expect = "CORE"
+derivation = "Blocks without text of their own add nothing."

@@ -1,0 +1,15 @@
+summary = "A colour value with multi-byte characters is invalid, not a reason to crash."
+
+[output]
+known_failure = ["robust-03"]
+
+[[check]]
+kind = "words"
+expect = "BEFORE BAD AFTER"
+derivation = "The text is painted in the fallback colour."
+
+[[check]]
+kind = "style"
+word = "BAD"
+colour = "#000000"
+derivation = "Fallback to the inherited colour."

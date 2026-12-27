@@ -1,0 +1,18 @@
+summary = "letter-spacing is part of the PDF text state and must be reset (XSL-FO 1.1, 7.17.2)."
+
+[[check]]
+kind = "anchor"
+word = "SPACED"
+left = 20
+right = 76.12
+derivation = """
+SPACED is 41.12 wide plus 3pt between its six letters (the space after the last letter
+is not part of the word): 20 + 41.12 + 15."""
+
+[[check]]
+kind = "anchor"
+word = "NORMAL"
+left = 20
+right = 62.78
+derivation = "letter-spacing is not set here: 20 + 42.78."
+known_failure = ["pdf-05"]

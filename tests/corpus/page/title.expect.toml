@@ -1,0 +1,11 @@
+summary = """
+fo:title in a page-sequence (XSL-FO 1.1, 6.4.20). Its content does not appear on the
+page."""
+
+[output]
+known_failure = ["page-15"]
+
+[[check]]
+kind = "words"
+expect = "Body text"
+derivation = "Only the flow is painted."

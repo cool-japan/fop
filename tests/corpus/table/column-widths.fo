@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Proportional and percentage column widths. -->
+<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
+  <fo:layout-master-set>
+    <fo:simple-page-master master-name="page" page-width="300pt" page-height="200pt"
+        margin-top="20pt" margin-bottom="20pt" margin-left="20pt" margin-right="20pt">
+      <fo:region-body/>
+    </fo:simple-page-master>
+  </fo:layout-master-set>
+  <fo:page-sequence master-reference="page" font-family="Helvetica" font-size="10pt"
+      line-height="12pt">
+    <fo:flow flow-name="xsl-region-body">
+      <fo:table table-layout="fixed" width="260pt">
+        <fo:table-column column-width="60pt"/>
+        <fo:table-column column-width="proportional-column-width(1)"/>
+        <fo:table-column column-width="proportional-column-width(3)"/>
+        <fo:table-body>
+          <fo:table-row>
+            <fo:table-cell><fo:block>A1</fo:block></fo:table-cell>
+            <fo:table-cell><fo:block>A2</fo:block></fo:table-cell>
+            <fo:table-cell><fo:block>A3</fo:block></fo:table-cell>
+          </fo:table-row>
+        </fo:table-body>
+      </fo:table>
+      <fo:table table-layout="fixed" width="260pt">
+        <fo:table-column column-width="25%"/>
+        <fo:table-column column-width="75%"/>
+        <fo:table-body>
+          <fo:table-row>
+            <fo:table-cell><fo:block>B1</fo:block></fo:table-cell>
+            <fo:table-cell><fo:block>B2</fo:block></fo:table-cell>
+          </fo:table-row>
+        </fo:table-body>
+      </fo:table>
+      <fo:table table-layout="fixed" width="260pt">
+        <fo:table-column column-width="65pt" number-columns-repeated="4"/>
+        <fo:table-body>
+          <fo:table-row>
+            <fo:table-cell number-columns-spanned="2"><fo:block>C1</fo:block></fo:table-cell>
+            <fo:table-cell><fo:block>C2</fo:block></fo:table-cell>
+            <fo:table-cell><fo:block>C3</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row>
+            <fo:table-cell><fo:block>D1</fo:block></fo:table-cell>
+            <fo:table-cell><fo:block>D2</fo:block></fo:table-cell>
+            <fo:table-cell><fo:block>D3</fo:block></fo:table-cell>
+            <fo:table-cell><fo:block>D4</fo:block></fo:table-cell>
+          </fo:table-row>
+        </fo:table-body>
+      </fo:table>
+    </fo:flow>
+  </fo:page-sequence>
+</fo:root>

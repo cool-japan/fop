@@ -1,0 +1,209 @@
+summary = "Milestone M2 of finding sc-08: an invoice of four pages."
+
+[output]
+known_failure = ["page-02"]
+
+[recall]
+known_failure = ["page-01", "text-01"]
+
+[overprint]
+known_failure = ["table-02"]
+
+[on-page]
+known_failure = ["table-03"]
+
+[[check]]
+kind = "page-count"
+expect = 4
+derivation = """
+Body height on page 1: 841.89 - 72 - 280 = 489.89, less the title (20 + 14) and the
+header row (12 + 10 of padding) = 433.89. A row is 10 + 12 + 10 = 32 high, so 13 rows
+fit. Body height on the other pages: 841.89 - 72 - 120 = 649.89, less the repeated
+header row = 627.89, so 19 rows of 32 fit; 13 + 19 + 19 = 51. The last nine rows and the
+total need 22 + 288 + 12 + 24 on page 4."""
+known_failure = ["table-01", "table-03"]
+
+[[check]]
+kind = "page-size"
+width = 595.28
+height = 841.89
+derivation = "A4."
+
+[[check]]
+kind = "words"
+page = 1
+expect = "Sender Ltd, 1 Road, City Invoice no. 4711 Customer & Sons Street 9 Rechnung Item Description Qty Amount A001 Widget no. 1 1 2.50 € packed in a box A002 Widget no. 2 2 5.00 € packed in a box A003 Widget no. 3 3 7.50 € packed in a box A004 Widget no. 4 4 10.00 € packed in a box A005 Widget no. 5 5 12.50 € packed in a box A006 Widget no. 6 6 15.00 € packed in a box A007 Widget no. 7 7 17.50 € packed in a box A008 Widget no. 8 8 20.00 € packed in a box A009 Widget no. 9 9 22.50 € packed in a box A010 Widget no. 10 10 25.00 € packed in a box A011 Widget no. 11 11 27.50 € packed in a box A012 Widget no. 12 12 30.00 € packed in a box A013 Widget no. 13 13 32.50 € packed in a box Page 1 of 4"
+derivation = """
+Body height on page 1: 841.89 - 72 - 280 = 489.89, less the title (20 + 14) and the
+header row (12 + 10 of padding) = 433.89. A row is 10 + 12 + 10 = 32 high, so 13 rows
+fit. The two containers start at the same height; the 7pt line has its baseline higher
+than the 10pt line."""
+known_failure = ["page-01", "table-03", "table-06"]
+
+[[check]]
+kind = "same-line"
+page = 1
+expect = "Page 1 of 4"
+derivation = "Footer: number of this page and of the page with the last block."
+known_failure = ["page-01"]
+
+[[check]]
+kind = "words"
+page = 2
+expect = "Invoice 4711 continued Item Description Qty Amount A014 Widget no. 14 14 35.00 € packed in a box A015 Widget no. 15 15 37.50 € packed in a box A016 Widget no. 16 16 40.00 € packed in a box A017 Widget no. 17 17 42.50 € packed in a box A018 Widget no. 18 18 45.00 € packed in a box A019 Widget no. 19 19 47.50 € packed in a box A020 Widget no. 20 20 50.00 € packed in a box A021 Widget no. 21 21 52.50 € packed in a box A022 Widget no. 22 22 55.00 € packed in a box A023 Widget no. 23 23 57.50 € packed in a box A024 Widget no. 24 24 60.00 € packed in a box A025 Widget no. 25 25 62.50 € packed in a box A026 Widget no. 26 26 65.00 € packed in a box A027 Widget no. 27 27 67.50 € packed in a box A028 Widget no. 28 28 70.00 € packed in a box A029 Widget no. 29 29 72.50 € packed in a box A030 Widget no. 30 30 75.00 € packed in a box A031 Widget no. 31 31 77.50 € packed in a box A032 Widget no. 32 32 80.00 € packed in a box Page 2 of 4"
+derivation = """
+Body height on the other pages: 841.89 - 72 - 120 = 649.89, less the repeated header row
+= 627.89, so 19 rows of 32 fit; 13 + 19 + 19 = 51. The header row is repeated."""
+known_failure = ["page-01", "table-03", "table-06"]
+
+[[check]]
+kind = "same-line"
+page = 2
+expect = "Page 2 of 4"
+derivation = "Footer: number of this page and of the page with the last block."
+known_failure = ["page-01"]
+
+[[check]]
+kind = "words"
+page = 3
+expect = "Invoice 4711 continued Item Description Qty Amount A033 Widget no. 33 33 82.50 € packed in a box A034 Widget no. 34 34 85.00 € packed in a box A035 Widget no. 35 35 87.50 € packed in a box A036 Widget no. 36 36 90.00 € packed in a box A037 Widget no. 37 37 92.50 € packed in a box A038 Widget no. 38 38 95.00 € packed in a box A039 Widget no. 39 39 97.50 € packed in a box A040 Widget no. 40 40 100.00 € packed in a box A041 Widget no. 41 41 102.50 € packed in a box A042 Widget no. 42 42 105.00 € packed in a box A043 Widget no. 43 43 107.50 € packed in a box A044 Widget no. 44 44 110.00 € packed in a box A045 Widget no. 45 45 112.50 € packed in a box A046 Widget no. 46 46 115.00 € packed in a box A047 Widget no. 47 47 117.50 € packed in a box A048 Widget no. 48 48 120.00 € packed in a box A049 Widget no. 49 49 122.50 € packed in a box A050 Widget no. 50 50 125.00 € packed in a box A051 Widget no. 51 51 127.50 € packed in a box Page 3 of 4"
+derivation = """
+Body height on the other pages: 841.89 - 72 - 120 = 649.89, less the repeated header row
+= 627.89, so 19 rows of 32 fit; 13 + 19 + 19 = 51. The header row is repeated."""
+known_failure = ["page-01", "table-03", "table-06"]
+
+[[check]]
+kind = "same-line"
+page = 3
+expect = "Page 3 of 4"
+derivation = "Footer: number of this page and of the page with the last block."
+known_failure = ["page-01"]
+
+[[check]]
+kind = "words"
+page = 4
+expect = "Invoice 4711 continued Item Description Qty Amount A052 Widget no. 52 52 130.00 € packed in a box A053 Widget no. 53 53 132.50 € packed in a box A054 Widget no. 54 54 135.00 € packed in a box A055 Widget no. 55 55 137.50 € packed in a box A056 Widget no. 56 56 140.00 € packed in a box A057 Widget no. 57 57 142.50 € packed in a box A058 Widget no. 58 58 145.00 € packed in a box A059 Widget no. 59 59 147.50 € packed in a box A060 Widget no. 60 60 150.00 € packed in a box Total 4575.00 € Payable within 30 days Page 4 of 4"
+derivation = "The remaining rows. The header row is repeated."
+known_failure = ["page-01", "table-03", "table-06"]
+
+[[check]]
+kind = "same-line"
+page = 4
+expect = "Page 4 of 4"
+derivation = "Footer: number of this page and of the page with the last block."
+known_failure = ["page-01"]
+
+[[check]]
+kind = "anchor"
+word = "Customer"
+left = 48
+baseline = 136.56
+derivation = """
+Absolutely positioned in region-before: 36 + 80, and below the 12pt line of the sender.
+Baseline +8.555."""
+known_failure = ["page-01", "block-16"]
+
+[[check]]
+kind = "anchor"
+word = "4711"
+left = 399.14
+baseline = 124.56
+derivation = "Second container: 48 + 300."
+known_failure = ["page-01", "block-16"]
+
+[[check]]
+kind = "style"
+word = "Rechnung"
+font = "Helvetica-Bold"
+size = 16
+derivation = "Set on the title block; Helvetica is the first family of the inherited list."
+known_failure = ["emp-basic-04", "text-05"]
+
+[[check]]
+kind = "anchor"
+word = "A001"
+left = 53
+baseline = 325.56
+derivation = "Body top 36 + 220 = 256, title and space 34, header row 22, padding 5."
+known_failure = ["page-09", "table-03"]
+
+[[check]]
+kind = "offset"
+from = "A001"
+to = "A002"
+dx = 0
+dy = 32
+derivation = "A row holds a 12pt and a 10pt line and 2 x 5pt of padding."
+known_failure = ["table-01", "table-03"]
+
+[[check]]
+kind = "offset"
+from = "A001"
+to = "Widget"
+to_nth = 1
+dx = 60
+dy = 0
+derivation = "Second column: 60pt after the first."
+known_failure = ["table-06", "table-03"]
+
+[[check]]
+kind = "anchor"
+word = "Qty"
+right = 452.28
+derivation = "Third column, right-aligned: right edge 595.28 - 48 - 90 - 5 of padding."
+known_failure = ["table-03", "table-06"]
+
+[[check]]
+kind = "anchor"
+word = "Amount"
+right = 542.28
+derivation = "Fourth column: right edge of the body less 5 of padding."
+known_failure = ["table-03", "table-06"]
+
+[[check]]
+kind = "style"
+word = "Amount"
+font = "Helvetica-Bold"
+size = 10
+colour = "#000000"
+derivation = "font-weight of the header row reaches the cells; the text colour is the initial one."
+known_failure = ["table-03", "table-16"]
+
+[[check]]
+kind = "style"
+word = "packed"
+nth = 1
+font = "Helvetica"
+size = 8
+colour = "#666666"
+derivation = "color=\"#666\" is short for #666666."
+known_failure = ["table-03", "emp-basic-03", "emp-basic-09"]
+
+[[check]]
+kind = "anchor"
+page = 2
+word = "A014"
+left = 53
+baseline = 131.56
+derivation = "Page 2: body top 36 + 60, header row 22, padding 5."
+known_failure = ["table-03", "table-04", "table-09"]
+
+[[check]]
+kind = "fill"
+colour = "#eeeeee"
+area = [48, 290, 547.28, 312]
+derivation = """
+The background of the header row covers its four cells, painted as one area or cell by
+cell."""
+known_failure = ["table-10", "emp-basic-09"]
+
+[[check]]
+kind = "anchor"
+page = 4
+word = "Total"
+right = 500.02
+baseline = 426.56
+derivation = """
+Total, right-aligned with the body: nine rows, the header and 12pt of space below the
+body top."""
+known_failure = ["table-03"]
