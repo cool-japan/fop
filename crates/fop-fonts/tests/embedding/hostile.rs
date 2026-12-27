@@ -1,0 +1,274 @@
+//! Damaged and malicious fonts give errors, without a panic and without much
+//! time or memory.
+
+use super::build_outlines::{charstring, composite, glyf, rectangle, Cff, Private};
+use super::*;
+use std::time::{Duration, Instant};
+
+/// Embeds the first glyphs of the font.
+fn embed(face: Arc<LoadedFace>) -> Result<EmbeddedProgram, EmbedError> {
+    let mut subset = FontSubset::new(face)?;
+    for glyph in 0..8 {
+        subset.use_glyph(GlyphId(glyph), "x");
+    }
+    subset.finish()
+}
+
+fn error_of(file: Vec<u8>) -> String {
+    let start = Instant::now();
+    let error = embed(face(file)).expect_err("test: a damaged font");
+    assert!(start.elapsed() < Duration::from_secs(10), "{error}");
+    error.to_string()
+}
+
+fn cff_error(cff: &Cff) -> String {
+    error_of(otto(
+        with_cff(FontBuilder::new("Bad").char('a', 600), cff).build(),
+    ))
+}
+
+fn glyf_error(glyphs: &[Vec<u8>]) -> String {
+    let (glyphs, offsets) = glyf(glyphs);
+    let font = FontBuilder::new("Bad").chars("abc", 600);
+    error_of(font.table(b"glyf", glyphs).table(b"loca", offsets).build())
+}
+
+#[test]
+fn parts_of_glyphs() {
+    let itself = [Vec::new(), composite(&[(1, 0, 0)]), Vec::new(), Vec::new()];
+    assert_eq!(
+        glyf_error(&itself),
+        "the font is damaged: glyph 1 is a part of itself"
+    );
+    let circle = [
+        Vec::new(),
+        composite(&[(2, 0, 0)]),
+        composite(&[(3, 0, 0), (3, 0, 0)]),
+        composite(&[(1, 0, 0)]),
+    ];
+    assert_eq!(
+        glyf_error(&circle),
+        "the font is damaged: glyph 1 is a part of itself"
+    );
+    let missing = [Vec::new(), composite(&[(4, 0, 0)]), Vec::new(), Vec::new()];
+    let message = "the font is damaged: glyph 1 has a part that does not exist";
+    assert_eq!(glyf_error(&missing), message);
+}
+
+/// Each glyph names the next one 10,000 times. Reading a glyph again for each
+/// place would take 100 million steps per level.
+#[test]
+fn many_parts() {
+    let mut glyphs = vec![Vec::new()];
+    glyphs.extend((2..=20).map(|next| composite(&vec![(next, 0, 0); 10_000])));
+    glyphs.push(rectangle(0, 0, 10, 10));
+    let chars: String = ('a'..='t').collect();
+    let (glyphs, offsets) = glyf(&glyphs);
+    let font = FontBuilder::new("Many").chars(&chars, 600);
+    let font = font.table(b"glyf", glyphs).table(b"loca", offsets);
+    let start = Instant::now();
+    let program = embed(face(font.build())).expect("test: a correct font");
+    assert_eq!(program.widths.len(), 21);
+    assert!(start.elapsed() < Duration::from_secs(10));
+}
+
+/// Nine levels, each calling the next one 100 times: 10^18 numbers
+#[test]
+fn subroutines_that_multiply() {
+    let mut cff = Cff::new(vec![vec![14], charstring(&[(&[-107], &[29])])]);
+    for next in 1..9 {
+        let next = [-107 + next];
+        let calls = vec![(&next[..], &[29][..]); 100];
+        cff.global.push(charstring(&calls));
+    }
+    cff.global
+        .push(charstring(&[(&[1, 1][..], &[21][..]); 100]));
+    assert_eq!(
+        cff_error(&cff),
+        "the font is damaged: its outlines are too large"
+    );
+}
+
+/// 200 masks of 1000 bytes each, in a subroutine that is called 1000 times
+#[test]
+fn masks_that_multiply() {
+    let hints = [(&[1; 32][..], &[18][..]); 500];
+    let mask = [&[19][..], &[0xFF; 1000]].concat();
+    let glyph = [
+        charstring(&hints),
+        charstring(&[(&[-107][..], &[29][..]); 1000]),
+    ];
+    let mut cff = Cff::new(vec![vec![14], glyph.concat()]);
+    cff.global = vec![mask.repeat(200)];
+    assert_eq!(
+        cff_error(&cff),
+        "the font is damaged: its outlines are too large"
+    );
+}
+
+/// The offsets go up and down, so that each second glyph is the whole table.
+#[test]
+fn glyphs_and_tables_that_overlap() {
+    let glyphs = rectangle(0, 0, 10, 10);
+    let end = glyphs.len() as u32;
+    let offsets = [0, end, 0, end, 0].map(u32::to_be_bytes).concat();
+    let font = FontBuilder::new("Bad").chars("abc", 600);
+    let font = font.table(b"glyf", glyphs).table(b"loca", offsets);
+    let mut subset = FontSubset::new(face(font.build())).expect("test: may be embedded");
+    subset.use_glyph(GlyphId(2), "b");
+    let error = subset.finish().expect_err("test: a damaged font");
+    let message = "the font is damaged: the outlines of glyphs overlap";
+    assert_eq!(error.to_string(), message);
+
+    // The first table reaches over all others.
+    let mut file = collection(&[composites().fs_type(0x0100)]);
+    let record = 16 + 12;
+    let offset = &file[record + 8..record + 12];
+    let offset = u32::from_be_bytes([offset[0], offset[1], offset[2], offset[3]]);
+    let length = (file.len() as u32 - offset).to_be_bytes();
+    file[record + 12..record + 16].copy_from_slice(&length);
+    assert_eq!(error_of(file), "the font is damaged: its tables overlap");
+}
+
+#[test]
+fn outlines_of_cff() {
+    let glyph = |code: Vec<u8>| Cff::new(vec![vec![14], code]);
+    let damaged = |what: &str| format!("the font is damaged: glyph 1: {what}");
+    for (code, message) in [
+        (charstring(&[(&[0], &[10])]), "a subroutine is missing"),
+        (vec![10], "a subroutine is missing"),
+        (vec![28, 1], "its outline is cut off"),
+        (
+            charstring(&[(&[1; 16], &[18, 19])]),
+            "its outline is cut off",
+        ),
+        (
+            charstring(&[(&[1; 49], &[5])]),
+            "its outline has too many operands",
+        ),
+        // "add" and a reserved operator
+        (
+            vec![140, 140, 12, 10],
+            "its outline has an unknown operator",
+        ),
+        (vec![2], "its outline has an unknown operator"),
+    ] {
+        assert_eq!(cff_error(&glyph(code)), damaged(message));
+    }
+    let mut cff = glyph(charstring(&[(&[-107], &[10])]));
+    cff.private[0].subroutines = vec![charstring(&[(&[-107], &[10])])];
+    assert_eq!(
+        cff_error(&cff),
+        damaged("its subroutines are nested too deeply")
+    );
+    // 65536 hints
+    let hints = vec![(&[1; 48][..], &[1][..]); 2731];
+    assert_eq!(
+        cff_error(&glyph(charstring(&hints))),
+        damaged("its outline has too many hints")
+    );
+
+    let seac = glyph(charstring(&[(&[0, 0, 65, 66], &[14])]));
+    let message = "the font cannot be embedded, because it has a glyph made of two others by \
+                   \"endchar\"";
+    assert_eq!(cff_error(&seac), message);
+}
+
+/// `subsetter` 0.2.6 panics for the first two, and for the last one if a document
+/// uses a glyph of each dictionary.
+#[test]
+fn dictionaries_of_cff() {
+    let message = "the font is damaged: a dictionary of the CFF program is not correct";
+    // 1E99 as StdHW and as an element of FontMatrix
+    let huge = [30, 0x1B, 0x99, 0xFF];
+    let mut cff = cff();
+    cff.private[0].entries = [&huge[..], &[10]].concat();
+    assert_eq!(cff_error(&cff), message);
+    let mut cff = super::cff();
+    cff.top = [&huge[..], &[139, 139, 140, 139, 139, 12, 7]].concat();
+    assert_eq!(cff_error(&cff), message);
+
+    let mut cff = Cff::new(vec![vec![14]; 257]);
+    cff.private = vec![Private::default(); 256];
+    cff.cids = Some((0..257).map(|glyph| (glyph as u8, glyph)).collect());
+    let message = "the font is damaged: the CFF program has too many font dictionaries";
+    assert_eq!(cff_error(&cff), message);
+}
+
+/// Strings beyond the reach of 16 bits, where sums would overflow. The subset is
+/// made without the names.
+#[test]
+fn names_that_overflow() {
+    for (count, length, offset) in [(1u16, 0xFFFFu16, 0xFFFFu16), (6000, 0, 0), (1, 9, 9)] {
+        let mut name = Vec::new();
+        for value in [0, count, 6] {
+            name.extend(u16::to_be_bytes(value));
+        }
+        for _ in 0..count {
+            for value in [3, 1, 0x0409, 0, length, offset] {
+                name.extend(value.to_be_bytes());
+            }
+        }
+        let program = check(&face(composites().table(b"name", name).build()), &[1]);
+        assert!(!has_table(&program, b"name"));
+    }
+    assert!(has_table(
+        &check(&face(composites().build()), &[1]),
+        b"name"
+    ));
+}
+
+fn samples() -> [Vec<u8>; 2] {
+    [
+        collection(&[composites(), variable().fs_type(0x0100)]),
+        otto(collection(&[
+            cff_font(),
+            cid_font(),
+            cid_font().fs_type(0x0100),
+        ])),
+    ]
+}
+
+fn exercise(file: Vec<u8>) -> usize {
+    let faces = faces(file);
+    for face in &faces {
+        let _ = (embedding(face), postscript_name(face));
+        for glyph in 0..8 {
+            path(face, glyph);
+        }
+        let _ = embed(Arc::clone(face));
+    }
+    faces.len()
+}
+
+#[test]
+fn every_truncation() {
+    for (file, count) in samples().into_iter().zip([2, 3]) {
+        assert_eq!(exercise(file.clone()), count);
+        for length in 0..file.len() {
+            exercise(file[..length].to_vec());
+        }
+    }
+}
+
+#[test]
+fn random_damage() {
+    let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut random = |below: usize| {
+        // xorshift64
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % below as u64) as usize
+    };
+    for file in samples() {
+        for _ in 0..3000 {
+            let mut damaged = file.clone();
+            for _ in 0..=random(4) {
+                let at = random(damaged.len());
+                damaged[at] = [0, 0xFF, 0x7F, 0x80, random(256) as u8][random(5)];
+            }
+            exercise(damaged);
+        }
+    }
+}
