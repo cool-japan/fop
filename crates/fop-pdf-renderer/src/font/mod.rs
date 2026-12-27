@@ -13,6 +13,7 @@ pub(crate) use standard14::{Family, Standard14};
 use crate::diagnostics::{printable, Diagnostics};
 use crate::error::{PdfRenderError, Result};
 use crate::face::Face;
+use crate::glyph::GlyphCosts;
 use crate::parser::{FontFile, Objects, PdfDictionary, PdfDocument, PdfObject};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -650,9 +651,11 @@ pub fn ttf_advance_width(font_data: &[u8], glyph_id: u16, units_per_em: u16) -> 
 }
 
 /// Get the box around all points of a TrueType glyph, control points included:
-/// left, bottom, right, top in design units
+/// left, bottom, right, top in design units. `None` if the glyph is empty,
+/// damaged or too large to be drawn.
 pub fn ttf_glyph_bbox(font_data: &[u8], glyph_id: u16) -> Option<[f32; 4]> {
     let face = Face::parse(font_data, 0).ok()?;
+    GlyphCosts::default().drawable_points(&face, glyph_id)?;
     let bounds = face.outline(glyph_id).ok()??.bounds();
     // In the coordinates of the font, the smaller y is at the bottom.
     Some([bounds.left(), bounds.top(), bounds.right(), bounds.bottom()])

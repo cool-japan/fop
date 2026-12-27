@@ -211,6 +211,24 @@ fn components_are_attached_at_points() {
     assert_eq!(face.outline(2), Err(InvalidGlyph));
 }
 
+/// 25 glyphs, each of which contains the one before twice, stand for 2^25
+/// triangles.
+#[test]
+fn box_of_a_glyph_is_limited() {
+    let mut glyphs = vec![triangle()];
+    for i in 0..25 {
+        glyphs.push(composite(&[
+            (WORDS | OFFSETS, i, &[0, 0]),
+            (WORDS | OFFSETS, i, &[10, -5]),
+        ]));
+    }
+    let data = truetype(&glyphs);
+    let bbox = |glyph| crate::font::ttf_glyph_bbox(&data, glyph);
+    assert_eq!(bbox(0), Some([0.0, 0.0, 100.0, 200.0]));
+    assert_eq!(bbox(2), Some([0.0, -10.0, 120.0, 200.0]));
+    assert_eq!(bbox(25), None);
+}
+
 #[test]
 fn empty_and_damaged_glyphs() {
     let mut truncated = triangle();
