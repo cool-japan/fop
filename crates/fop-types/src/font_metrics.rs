@@ -464,9 +464,12 @@ pub fn equivalent(c: char) -> Option<char> {
     }
 }
 
-/// Whether nothing is painted for `c` in any font: controls, joiners, marks of
-/// direction, variation selectors (also those of ideographs) and possible breaks,
-/// which Unicode lists as `Default_Ignorable_Code_Point`. A soft hyphen shows only where a line is
+/// Whether nothing is painted for `c` in any font: controls, and what Unicode
+/// lists as `Default_Ignorable_Code_Point`, such as joiners, marks of direction,
+/// variation selectors (also those of ideographs) and possible breaks.
+///
+/// Two groups of that list do not count: the fillers of Hangul, which take up
+/// space, and the controls of shorthand. A soft hyphen shows only where a line is
 /// broken at it, and lines are not broken there.
 pub fn is_invisible(c: char) -> bool {
     match c {
@@ -474,12 +477,15 @@ pub fn is_invisible(c: char) -> bool {
         '\u{AD}'
         | '\u{34F}'
         | '\u{61C}'
+        | '\u{17B4}'..='\u{17B5}'
         | '\u{180B}'..='\u{180F}'
         | '\u{200B}'..='\u{200F}'
         | '\u{202A}'..='\u{202E}'
         | '\u{2060}'..='\u{206F}'
         | '\u{FE00}'..='\u{FE0F}'
         | '\u{FEFF}'
+        | '\u{FFF0}'..='\u{FFF8}'
+        | '\u{1D173}'..='\u{1D17A}'
         | '\u{E0000}'..='\u{E0FFF}' => true,
         _ => c.is_control(),
     }
@@ -607,6 +613,36 @@ impl Default for FontRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `DerivedCoreProperties.txt`, `Default_Ignorable_Code_Point`, with the
+    /// controls of category Cc
+    #[test]
+    fn invisible_characters_are_those_of_unicode() {
+        let ranges = [
+            (0x00, 0x08),
+            (0x0B, 0x0C),
+            (0x0E, 0x1F),
+            (0x7F, 0x9F),
+            (0xAD, 0xAD),
+            (0x34F, 0x34F),
+            (0x61C, 0x61C),
+            (0x17B4, 0x17B5),
+            (0x180B, 0x180F),
+            (0x200B, 0x200F),
+            (0x202A, 0x202E),
+            (0x2060, 0x206F),
+            (0xFE00, 0xFE0F),
+            (0xFEFF, 0xFEFF),
+            (0xFFF0, 0xFFF8),
+            (0x1D173, 0x1D17A),
+            (0xE0000, 0xE0FFF),
+        ];
+        for c in '\0'..=char::MAX {
+            let code = u32::from(c);
+            let expected = ranges.iter().any(|&(a, b)| (a..=b).contains(&code));
+            assert_eq!(is_invisible(c), expected, "U+{code:04X}");
+        }
+    }
 
     #[test]
     fn test_helvetica_char_width() {

@@ -138,11 +138,6 @@ fn compare(chars: &str, texts: &[String]) -> Vec<(bool, bool)> {
 /// the shaper has no rule for them and must not get them.
 #[test]
 fn the_shaper_agrees_about_every_character() {
-    let ignorable = |c| {
-        // Default_Ignorable_Code_Point that `is_invisible` does not have: vowels
-        // of old Khmer, unassigned specials, marks of musical notation
-        matches!(c, '\u{17B4}'..='\u{17B5}' | '\u{FFF0}'..='\u{FFF8}' | '\u{1D173}'..='\u{1D17A}')
-    };
     let blocks = [
         '\u{20}'..='\u{33FF}',
         '\u{F900}'..='\u{FFFF}',
@@ -151,7 +146,7 @@ fn the_shaper_agrees_about_every_character() {
     let texts: Vec<String> = blocks
         .into_iter()
         .flatten()
-        .filter(|&c| !c.is_control() && !ignorable(c))
+        .filter(|&c| !c.is_control())
         .map(String::from)
         .collect();
     for chars in [" A-", "\u{A0}\u{2010}", "e\u{301}", "é", "\u{1100}\u{1161}"] {
