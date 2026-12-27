@@ -1,0 +1,387 @@
+//! Where the lines of a paragraph end
+//!
+//! This is the total fit of Knuth and Plass (1981) with a result for every
+//! paragraph: nothing is impossible, only expensive. A loose line costs
+//! demerits; a violated keep, a break inside of a word and a word that sticks
+//! out are ranks above them.
+
+use crate::flow::element::{BreakTo, Elastic, List, Payload, Tally};
+use crate::flow::Mpt;
+use std::ops::Add;
+
+/// A line may be this much too long, which nobody can see. It absorbs rounded
+/// widths of the glyph runs.
+const TOLERANCE: Mpt = 50;
+
+/// The demerits for neighbours whose spaces differ by more than one class
+const UNEVEN: u64 = 10_000;
+
+/// What the lines of a paragraph cost
+///
+/// The order is that of the fields: nothing makes up for a field above it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct LineCost {
+    /// How far boxes that are wider than their line stick out
+    pub overflow: Mpt,
+    /// Breaks inside of words
+    pub emergency: u32,
+    /// Violated conditions of `keep-together.within-line` and its neighbours
+    pub keeps: Tally,
+    /// Loose and tight lines, and neighbours that are uneven
+    pub demerits: u64,
+}
+
+impl Add for LineCost {
+    type Output = Self;
+    fn add(self, other: Self) -> Self {
+        Self {
+            overflow: self.overflow.saturating_add(other.overflow),
+            emergency: self.emergency + other.emergency,
+            keeps: self.keeps + other.keeps,
+            demerits: self.demerits.saturating_add(other.demerits),
+        }
+    }
+}
+
+/// The widths of the lines
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Widths<'a> {
+    /// Of the first lines, if they differ: for `text-indent` and beside floats
+    pub first: &'a [Mpt],
+    /// Of all others
+    pub rest: Mpt,
+}
+
+impl Widths<'_> {
+    fn get(&self, line: usize) -> Mpt {
+        self.first.get(line).copied().unwrap_or(self.rest)
+    }
+}
+
+/// The lines of a paragraph
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Broken {
+    /// The joints at which the lines end; the last one is the end of the list.
+    pub ends: Vec<usize>,
+    /// What the lines cost
+    pub cost: LineCost,
+    /// How many lines have been considered, a measure for the work
+    pub looks: u64,
+}
+
+/// A state of the search: a joint at which a line may begin
+#[derive(Clone, Copy, Debug)]
+struct Node {
+    joint: usize,
+    /// The number of the line that begins there, but no more than there are
+    /// special widths
+    line: usize,
+    /// The class of the line that ends there: 0 is tight, 3 very loose.
+    fitness: usize,
+    cost: LineCost,
+    previous: usize,
+    /// The lines from here that are considered although they are short
+    short: ShortLines,
+}
+
+/// Which lines that are less than half full may begin at a joint
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ShortLines {
+    /// All of them
+    All,
+    /// Those that cost less than this, apart from demerits. This is the cost of
+    /// the best line, which is the one to the given joint.
+    Cheaper(LineCost, usize),
+}
+
+/// The search for the lines of one paragraph
+struct Search<'a, P> {
+    list: &'a List<P>,
+    widths: Widths<'a>,
+    justify: bool,
+    /// For every joint the next one after it at which a line must end
+    forced: Vec<usize>,
+    from: usize,
+    looks: u64,
+}
+
+/// Breaks the content of a closed list into lines.
+///
+/// `from` is the joint at which the first line begins, so that a paragraph can
+/// go on with other widths after a page break. `justify` tells whether spaces
+/// take up the room left over in a line.
+#[must_use]
+pub fn break_lines<P: Payload>(
+    list: &List<P>,
+    from: usize,
+    widths: Widths<'_>,
+    justify: bool,
+) -> Broken {
+    Search::new(list, from, widths, justify).run()
+}
+
+impl<'a, P: Payload> Search<'a, P> {
+    fn new(list: &'a List<P>, from: usize, widths: Widths<'a>, justify: bool) -> Self {
+        let end = list.len();
+        let mut search = Self {
+            list,
+            widths,
+            justify,
+            forced: vec![end; end.saturating_sub(from) + 1],
+            from,
+            looks: 0,
+        };
+        let mut next = end;
+        for joint in (from..end).rev() {
+            search.forced[joint - from] = next;
+            if search.is_forced(joint) {
+                next = joint;
+            }
+        }
+        search
+    }
+
+    fn is_forced(&self, joint: usize) -> bool {
+        let forced = |cost: BreakTo| cost != BreakTo::None;
+        joint == self.list.len()
+            || self
+                .list
+                .joint(joint)
+                .is_some_and(|j| forced(j.cost.forced))
+    }
+
+    /// What a break costs, without the demerits of the line before it
+    fn rank(&self, joint: usize) -> LineCost {
+        if self.is_forced(joint) {
+            return LineCost::default();
+        }
+        self.list
+            .joint(joint)
+            .map_or_else(LineCost::default, |joint| LineCost {
+                emergency: u32::from(joint.cost.emergency),
+                keeps: joint.cost.column,
+                ..LineCost::default()
+            })
+    }
+
+    /// The length of a line. Only justified lines have elastic spaces.
+    fn extent(&self, a: usize, b: usize) -> Elastic {
+        let len = self.list.extent(a, b);
+        if self.justify {
+            len
+        } else {
+            Elastic::rigid(len.opt)
+        }
+    }
+
+    /// Whether a line is too long, and all longer ones are as well
+    fn is_too_long(&self, a: usize, b: usize, width: Mpt) -> bool {
+        let start = self.list.joint(a).map_or(Elastic::ZERO, |j| j.after);
+        let inner = start + self.list.inner(a, b);
+        let inner = if self.justify { inner.min } else { inner.opt };
+        inner > width + TOLERANCE
+    }
+
+    /// The cost of one line and its class, or `None` if it is too long
+    fn line(&self, a: usize, b: usize, width: Mpt) -> Option<(LineCost, usize)> {
+        let len = self.extent(a, b);
+        let mut cost = self.rank(b);
+        if len.min > width + TOLERANCE {
+            // A line takes one box, whether it fits or not.
+            cost.overflow = len.min - width;
+            return (b == a + 1).then_some((cost, 0));
+        }
+        let slack = (width - len.opt) as f64;
+        let give = (len.opt - len.min) as f64;
+        let room = if self.justify {
+            (len.max - len.opt) as f64
+        } else {
+            width as f64 / 6.0
+        };
+        let ratio = if slack < 0.0 && give > 0.0 {
+            (slack / give).max(-1.0)
+        } else if slack <= 0.0 || self.is_forced(b) {
+            0.0
+        } else {
+            slack / room.max(width as f64 / 200.0)
+        };
+        let badness = (100.0 * ratio.abs().powi(3)).min(1_000_000.0);
+        cost.demerits = (10.0 + badness).powi(2) as u64;
+        let fitness = match ratio {
+            r if r < -0.5 => 0,
+            r if r <= 0.5 => 1,
+            r if r <= 1.0 => 2,
+            _ => 3,
+        };
+        Some((cost, fitness))
+    }
+
+    /// Finds out which short lines may begin at a joint. Lines that are less
+    /// than half full are of use only if a longer one costs more; so few lines
+    /// are open, however wide they are.
+    fn short_lines(&mut self, a: usize, line: usize) -> ShortLines {
+        if line < self.widths.first.len() || a == self.list.len() {
+            return ShortLines::All;
+        }
+        let width = self.widths.rest;
+        // The last joint that is not too far
+        let (mut fits, mut over) = (a + 1, self.forced[a - self.from] + 1);
+        while over - fits > 1 {
+            self.looks += 1;
+            let middle = fits + (over - fits) / 2;
+            if self.is_too_long(a, middle, width) {
+                over = middle;
+            } else {
+                fits = middle;
+            }
+        }
+        // From there back to one that costs nothing
+        let mut least: Option<(LineCost, usize)> = None;
+        let mut b = fits;
+        while b > a {
+            self.looks += 1;
+            if let Some((cost, _)) = self.line(a, b, width) {
+                let cost = LineCost {
+                    demerits: 0,
+                    ..cost
+                };
+                if least.is_none_or(|(l, _)| cost < l) {
+                    least = Some((cost, b));
+                }
+                if cost == LineCost::default() || self.is_short(a, b, width) {
+                    break;
+                }
+            }
+            b -= 1;
+        }
+        least.map_or(ShortLines::All, |(cost, at)| ShortLines::Cheaper(cost, at))
+    }
+
+    fn is_short(&self, a: usize, b: usize, width: Mpt) -> bool {
+        2 * self.list.extent(a, b).opt < width
+    }
+
+    fn run(mut self) -> Broken {
+        let end = self.list.len();
+        let special = self.widths.first.len();
+        let short = self.short_lines(self.from, 0);
+        let mut nodes = vec![Node {
+            joint: self.from,
+            line: 0,
+            fitness: 1,
+            cost: LineCost::default(),
+            previous: 0,
+            short,
+        }];
+        let mut active = vec![0];
+        for b in self.from + 1..=end {
+            let forced = self.is_forced(b);
+            let mut best: Vec<Node> = Vec::new();
+            let mut still = Vec::with_capacity(active.len());
+            for at in active {
+                let node = nodes[at];
+                let width = self.widths.get(node.line);
+                self.looks += 1;
+                if let Some((cost, fitness)) = self.line(node.joint, b, width) {
+                    let uneven = u64::from(fitness.abs_diff(node.fitness) > 1) * UNEVEN;
+                    let rank = LineCost {
+                        demerits: 0,
+                        ..cost
+                    };
+                    let useful = match node.short {
+                        ShortLines::All => true,
+                        ShortLines::Cheaper(least, last) => {
+                            forced
+                                || b >= last
+                                || rank < least
+                                || !self.is_short(node.joint, b, width)
+                        }
+                    };
+                    if useful {
+                        let mut cost = node.cost + cost;
+                        cost.demerits = cost.demerits.saturating_add(uneven);
+                        offer(
+                            &mut best,
+                            Node {
+                                joint: b,
+                                line: (node.line + 1).min(special),
+                                fitness,
+                                cost,
+                                previous: at,
+                                short: ShortLines::All,
+                            },
+                        );
+                    }
+                }
+                // With negative spaces a line can be too long at first and fit
+                // later. Every open joint has to lead on.
+                let waits = matches!(node.short, ShortLines::Cheaper(_, last) if b < last);
+                if !forced && (waits || !self.is_too_long(node.joint, b, width)) {
+                    still.push(at);
+                }
+            }
+            active = still;
+            for mut node in best {
+                if self.crowded(&nodes, &mut active, &node) {
+                    continue;
+                }
+                node.short = self.short_lines(b, node.line);
+                active.push(nodes.len());
+                nodes.push(node);
+            }
+        }
+        let last = active.into_iter().min_by_key(|&at| nodes[at].cost);
+        let mut at = last.unwrap_or(0);
+        let cost = nodes[at].cost;
+        let mut ends = Vec::new();
+        while at != 0 {
+            ends.push(nodes[at].joint);
+            at = nodes[at].previous;
+        }
+        ends.reverse();
+        Broken {
+            ends,
+            cost,
+            looks: self.looks,
+        }
+    }
+
+    /// Breaks closer than 1/256 of the line count as one, so that a very wide
+    /// line does not keep thousands of them open.
+    ///
+    /// Returns whether an open break near `node` is at least as cheap and leads
+    /// on beyond it; one that is more expensive is closed.
+    fn crowded(&self, nodes: &[Node], active: &mut Vec<usize>, node: &Node) -> bool {
+        if node.joint == self.list.len() {
+            return false;
+        }
+        let near = self.widths.get(node.line) / 256;
+        let alike = active.iter().rposition(|&at| {
+            let other = &nodes[at];
+            other.joint > self.from
+                && matches!(other.short, ShortLines::Cheaper(_, last) if last > node.joint)
+                && (other.fitness, other.line) == (node.fitness, node.line)
+                && self.list.origin(node.joint).opt - self.list.origin(other.joint).opt < near
+        });
+        let Some(alike) = alike else {
+            return false;
+        };
+        if nodes[active[alike]].cost <= node.cost {
+            return true;
+        }
+        active.remove(alike);
+        false
+    }
+}
+
+/// Keeps the cheapest state of each class and line number.
+fn offer(best: &mut Vec<Node>, node: Node) {
+    let same = best
+        .iter_mut()
+        .find(|n| (n.fitness, n.line) == (node.fitness, node.line));
+    match same {
+        Some(old) if old.cost <= node.cost => {}
+        Some(old) => *old = node,
+        None => best.push(node),
+    }
+}

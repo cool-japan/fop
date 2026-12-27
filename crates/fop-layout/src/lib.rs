@@ -35,6 +35,8 @@
 //! ```
 
 pub mod area;
+#[doc(hidden)]
+pub mod flow;
 pub mod layout;
 
 pub use area::{Area, AreaId, AreaTree, AreaType};
