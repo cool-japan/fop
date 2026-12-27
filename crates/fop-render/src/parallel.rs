@@ -8,6 +8,7 @@ use crate::pdf::FontConfig;
 use crate::{PdfDocument, PdfRenderer, Result};
 use fop_layout::AreaTree;
 use fop_types::FopError;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// More threads than this are never started.
@@ -15,7 +16,8 @@ const MAX_THREADS: usize = 256;
 
 /// Apply `work` to all items with at most `threads` threads, one of which is
 /// the calling one. The results are in the order of the items; an error is that
-/// of the first item that failed.
+/// of the first item that failed. A panic becomes an error, whichever thread it
+/// happens in.
 fn in_parallel<T: Sync, R: Send>(
     threads: usize,
     items: &[T],
@@ -28,7 +30,10 @@ fn in_parallel<T: Sync, R: Send>(
             let index = next.fetch_add(1, Ordering::Relaxed);
             items.get(index).map(|item| (index, item))
         } {
-            let result = work(item);
+            // Nothing that `work` may have left half done is used afterwards.
+            let result = catch_unwind(AssertUnwindSafe(|| work(item))).unwrap_or_else(|_| {
+                Err(FopError::Generic("a rendering thread panicked".to_string()))
+            });
             let failed = result.is_err();
             done.push((index, result));
             if failed {
@@ -222,21 +227,15 @@ mod tests {
 
     #[test]
     fn a_panic_becomes_an_error() {
-        // The calling thread waits, so that the item is taken by the other one.
-        let caller = std::thread::current().id();
-        let panicked = std::sync::atomic::AtomicBool::new(false);
-        let result = in_parallel(2, &[1, 2], |_| {
-            if std::thread::current().id() != caller {
-                panicked.store(true, Ordering::SeqCst);
-                panic!("test: intended");
-            }
-            while !panicked.load(Ordering::SeqCst) {
-                std::thread::yield_now();
-            }
-            Ok(())
-        });
-        let error = result.expect_err("test: must fail").to_string();
-        assert!(error.contains("panicked"), "{error}");
+        // With one thread it happens in the calling one.
+        for threads in [1, 2] {
+            let result = in_parallel(threads, &[1, 2, 3], |item| {
+                assert!(*item != 2, "test: intended");
+                Ok(())
+            });
+            let error = result.expect_err("test: must fail").to_string();
+            assert!(error.contains("panicked"), "{error}");
+        }
     }
 
     #[test]
