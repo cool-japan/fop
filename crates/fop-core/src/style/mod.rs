@@ -168,7 +168,13 @@ impl StylePool {
 }
 
 #[cfg(test)]
+mod field_tests;
+
+#[cfg(test)]
 mod property_table_tests;
+
+#[cfg(test)]
+mod shorthand_tests;
 
 #[cfg(test)]
 mod tests;

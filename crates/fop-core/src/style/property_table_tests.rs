@@ -30,17 +30,17 @@ impl Problems for NoProblems {
 }
 
 /// A row of the table
-struct Row {
-    name: &'static str,
+pub(super) struct Row {
+    pub(super) name: &'static str,
     id: PropertyId,
     inherited: bool,
     /// The initial value, if it can be written
     initial: Option<&'static str>,
     /// Another value, for the properties that a style has
-    sample: Option<&'static str>,
+    pub(super) sample: Option<&'static str>,
 }
 
-fn table() -> Vec<Row> {
+pub(super) fn table() -> Vec<Row> {
     let optional = |value| (value != "-").then_some(value);
     include_str!("xsl11-properties.tsv")
         .lines()
@@ -63,7 +63,7 @@ fn table() -> Vec<Row> {
 
 /// The style of the last of these elements, each of which is a child of the one
 /// before
-fn style(elements: &[(FoElement, &[(&str, &str)])]) -> Arc<ComputedStyle> {
+pub(super) fn style(elements: &[(FoElement, &[(&str, &str)])]) -> Arc<ComputedStyle> {
     let mut resolver = StyleResolver::new();
     let mut style = Arc::clone(ComputedStyle::initial());
     for (element, attributes) in elements {
@@ -77,7 +77,7 @@ fn style(elements: &[(FoElement, &[(&str, &str)])]) -> Arc<ComputedStyle> {
 }
 
 /// The lines in which the debug output of two styles differs
-fn difference(left: &ComputedStyle, right: &ComputedStyle) -> Vec<(String, String)> {
+pub(super) fn difference(left: &ComputedStyle, right: &ComputedStyle) -> Vec<(String, String)> {
     let (left, right) = (format!("{left:#?}"), format!("{right:#?}"));
     let pairs = left.lines().zip(right.lines());
     pairs
@@ -87,7 +87,7 @@ fn difference(left: &ComputedStyle, right: &ComputedStyle) -> Vec<(String, Strin
 }
 
 /// An element that a property applies to
-fn subject(row: &Row) -> FoElement {
+pub(super) fn subject(row: &Row) -> FoElement {
     if row.name == "position" {
         // The values of `absolute-position` need a container.
         return FoElement::BlockContainer;
@@ -100,7 +100,7 @@ fn subject(row: &Row) -> FoElement {
 }
 
 /// What a property has no effect without
-fn requirement(name: &str) -> Option<(&'static str, &'static str)> {
+pub(super) fn requirement(name: &str) -> Option<(&'static str, &'static str)> {
     // Section 5.3.2: margins become spaces that are retained.
     match name {
         "margin-top" => return Some(("space-before.conditionality", "retain")),
@@ -212,7 +212,7 @@ fn the_root_has_initial_values() {
 }
 
 /// Whether [`crate::FoNodeData`] has the attribute, or nothing reads it.
-fn is_kept_elsewhere(name: &str) -> bool {
+pub(super) fn is_kept_elsewhere(name: &str) -> bool {
     matches!(
         name,
         "active-state"

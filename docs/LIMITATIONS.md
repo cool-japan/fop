@@ -97,6 +97,8 @@ still be unusable.
 - Hyphenation and `text-align-last` have no effect, and `text-align` has none on
   inline elements. White space is always collapsed, also with
   `white-space="pre"`.
+- `text-transform`, `font-variant="small-caps"` and `visibility` have no effect:
+  text that should be hidden is printed.
 - A leader takes a line of its own. Rules go over the whole width, whatever
   `leader-length` says.
 - Links, bookmarks and page number citations do not find an `id` on `fo:inline`,
@@ -112,8 +114,8 @@ still be unusable.
 - `fo:block-container` is laid out like a block: its position, size and
   rotation are ignored, and its background and border enclose the laid out
   content instead of the specified area.
-- `fo:float` is laid out like a block: nothing flows around it, and a float
-  inside of a block is lost.
+- `fo:float` is laid out like a block: nothing flows around it. A float inside of
+  a block is lost, and so is one with `float="before"` or `float="none"`.
 - Page numbers are always 1, 2, 3 and so on: `format`, `initial-page-number` and
   `force-page-count` have no effect.
 - The content of a retrieved marker takes a line of its own.

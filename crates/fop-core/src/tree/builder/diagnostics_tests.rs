@@ -514,6 +514,46 @@ fn every_formatting_object_is_kept() {
     }
 }
 
+/// The node of every formatting object of XSL-FO 1.1 has its name.
+#[test]
+fn every_formatting_object_has_its_name() {
+    // What some of the objects require
+    let attributes = r#"master-name="m" master-reference="m" flow-name="f" ref-id="r" src="s" character="c" marker-class-name="c" retrieve-class-name="c" change-bar-class="b" index-key="k" ref-index-key="k" color-profile-name="p" internal-destination="i""#;
+    let mut regions = Vec::new();
+    let mut masters = Vec::new();
+    for element in oxixml_fo::FoElement::all() {
+        let name = element.local_name();
+        if name == "root" {
+            continue;
+        }
+        let tree = parse(&format!("<fo:{name} {attributes}/>"));
+        let (_, node) = tree.iter().next_back().expect("test: an element");
+        assert_eq!(node.data.element_name(), name);
+        if node.data.is_region() {
+            regions.push(name);
+        }
+        if node.data.is_layout_master() {
+            masters.push(name);
+        }
+    }
+    regions.sort_unstable();
+    masters.sort_unstable();
+    let expected = ["after", "before", "body", "end", "start"].map(|side| format!("region-{side}"));
+    assert_eq!(regions, expected);
+    assert_eq!(
+        masters,
+        [
+            "conditional-page-master-reference",
+            "layout-master-set",
+            "page-sequence-master",
+            "repeatable-page-master-alternatives",
+            "repeatable-page-master-reference",
+            "simple-page-master",
+            "single-page-master-reference",
+        ]
+    );
+}
+
 #[test]
 fn unknown_formatting_objects_are_reported_and_kept() {
     let tree = parse("<fo:blok my='1'><fo:block>x</fo:block></fo:blok>");

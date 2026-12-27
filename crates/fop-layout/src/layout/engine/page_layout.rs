@@ -377,4 +377,21 @@ mod tests {
         assert_eq!(geometry.column_count, 2);
         assert_eq!(geometry.column_gap, Length::from_pt(5.0));
     }
+
+    /// Both have to be zero for this region (XSL-FO 1.1 section 6.4.14). They
+    /// used to move the body out of the page, together with its text.
+    #[test]
+    fn borders_and_padding_of_the_body_have_no_effect() {
+        for (margin, expected) in [
+            ("", [0.0, 0.0, 200.0, 500.0]),
+            ("margin='30pt 20pt'", [20.0, 30.0, 160.0, 440.0]),
+            ("margin-left='20pt'", [20.0, 0.0, 180.0, 500.0]),
+        ] {
+            let master = format!(
+                r#"<fo:simple-page-master master-name="m" page-width="200pt" page-height="500pt"><fo:region-body padding="10pt" border="5pt solid red" {margin}/></fo:simple-page-master>"#
+            );
+            let geometry = geometry(&document(&master, ""));
+            assert_eq!(points(geometry.body_rect), expected, "{margin}");
+        }
+    }
 }
