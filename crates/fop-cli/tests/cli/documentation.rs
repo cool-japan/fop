@@ -1,4 +1,4 @@
-//! The command lines in `--help` must work.
+//! The command lines in README.md, USAGE.md and `--help` must work.
 
 #![cfg(unix)]
 
@@ -61,6 +61,27 @@ fn run_commands(source: &str, text: &str) -> usize {
         }
     }
     commands.len()
+}
+
+/// Contents of the ```bash blocks of a Markdown file.
+fn bash_blocks(markdown: &str) -> String {
+    let mut text = String::new();
+    for block in markdown.split("```bash\n").skip(1) {
+        text.push_str(block.split("```").next().unwrap_or_default());
+    }
+    text
+}
+
+#[test]
+fn commands_in_the_readme() {
+    let text = bash_blocks(include_str!("../../README.md"));
+    assert!(run_commands("README.md", &text) >= 10);
+}
+
+#[test]
+fn commands_in_the_usage_guide() {
+    let text = bash_blocks(include_str!("../../USAGE.md"));
+    assert!(run_commands("USAGE.md", &text) >= 25);
 }
 
 #[test]
