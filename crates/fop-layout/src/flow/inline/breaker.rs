@@ -313,7 +313,10 @@ impl<'a, P: Payload> Search<'a, P> {
                         );
                     }
                 }
-                if !forced && !self.is_too_long(node.joint, b, width) {
+                // With negative spaces a line can be too long at first and fit
+                // later. Every open joint has to lead on.
+                let waits = matches!(node.short, ShortLines::Cheaper(_, last) if b < last);
+                if !forced && (waits || !self.is_too_long(node.joint, b, width)) {
                     still.push(at);
                 }
             }

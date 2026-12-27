@@ -123,6 +123,47 @@ fn a_kept_group_goes_to_the_next_line() {
     assert!(broken.cost.keeps.is_free());
 }
 
+/// With a negative `letter-spacing` or indent a longer line can be shorter. The
+/// lines still hold every word, whatever the lengths are.
+#[test]
+fn no_word_is_lost_with_negative_spaces() {
+    let mut rng = Rng(5);
+    for n in 0..5_000 {
+        let count = 1 + rng.below(20) as usize;
+        let mut list = List::new();
+        for _ in 0..count {
+            let mut len = || {
+                let opt = 1_000 * rng.below(60) as Mpt - 30_000;
+                Elastic {
+                    min: opt - 500 * rng.below(3) as Mpt,
+                    opt,
+                    max: opt + 500 * rng.below(3) as Mpt,
+                }
+            };
+            let mut joint = Joint {
+                none: len(),
+                before: len(),
+                after: len(),
+                ..Joint::default()
+            };
+            joint.cost.emergency = rng.one_in(3);
+            if rng.one_in(15) {
+                joint.cost.forced = BreakTo::Column;
+            }
+            let item = Item {
+                len: Elastic::rigid(1_000 * rng.below(40) as Mpt),
+                inserts: 0..0,
+                payload: (),
+            };
+            list.push(joint, item);
+        }
+        list.close(Joint::default());
+        let broken = break_lines(&list, 0, all(1_000 * rng.below(80) as Mpt), rng.one_in(2));
+        assert_eq!(broken.ends.last(), Some(&count), "list {n}");
+        assert!(broken.ends.is_sorted_by(|a, b| a < b), "list {n}");
+    }
+}
+
 /// `text-indent`, and going on at another width after a page break
 #[test]
 fn lines_have_different_widths() {
