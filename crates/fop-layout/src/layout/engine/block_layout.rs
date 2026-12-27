@@ -13,6 +13,7 @@ use fop_core::{FoArena, FoNodeData, NodeId};
 use fop_types::{Length, Rect, Result};
 
 use super::has_nested_blocks;
+use super::inline_layout::inline_content;
 use super::types::MultiColumnLayout;
 use super::LayoutEngine;
 
@@ -167,7 +168,7 @@ impl LayoutEngine {
                                     .or_else(|| internal_destination.clone());
 
                                 // Process link children (usually Inline or Text)
-                                let link_children = fo_tree.children(child_id);
+                                let link_children = inline_content(fo_tree, child_id);
                                 let had_children = !link_children.is_empty();
                                 for link_child_id in link_children {
                                     self.layout_inline(
@@ -196,7 +197,7 @@ impl LayoutEngine {
                             } => {
                                 // Process inline element
                                 let inline_traits = extract_traits(inline_props);
-                                let link_children = fo_tree.children(child_id);
+                                let link_children = inline_content(fo_tree, child_id);
                                 let had_children = !link_children.is_empty();
                                 for inline_child_id in link_children {
                                     self.layout_inline(
@@ -641,7 +642,7 @@ impl LayoutEngine {
                                     .clone()
                                     .or_else(|| internal_destination.clone());
 
-                                let link_children = fo_tree.children(child_id);
+                                let link_children = inline_content(fo_tree, child_id);
                                 let had_children = !link_children.is_empty();
                                 for link_child_id in link_children {
                                     self.layout_inline(
@@ -669,7 +670,7 @@ impl LayoutEngine {
                                 properties: inline_props,
                             } => {
                                 let inline_traits = extract_traits(inline_props);
-                                let link_children = fo_tree.children(child_id);
+                                let link_children = inline_content(fo_tree, child_id);
                                 let had_children = !link_children.is_empty();
                                 for inline_child_id in link_children {
                                     self.layout_inline(

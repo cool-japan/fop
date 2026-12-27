@@ -326,8 +326,8 @@ impl FloatManager {
 pub(super) struct PageContext {
     /// Absolute page number (1-based) carried by the page-number resolver.
     pub(super) page_number: usize,
-    /// Whether this is the first page of the sequence
-    pub(super) is_first: bool,
+    /// Index of this page within the page-sequence (0-based)
+    pub(super) sequence_index: usize,
     /// Whether this is the last page (only known once the sequence's total page
     /// count is established, after the forward pagination pass).
     pub(super) is_last: bool,
@@ -339,14 +339,15 @@ impl PageContext {
     ///
     /// * `page_number` — the absolute page number (resolver value) used for
     ///   `odd`/`even` parity.
-    /// * `is_first` — whether this is the first page of the page-sequence.
+    /// * `sequence_index` — the 0-based index of the page within the
+    ///   page-sequence; page 0 is the `first` page.
     /// * `is_last` — whether this is known to be the last page.  During the
     ///   forward pass this is `false`; it is set true only when re-resolving the
     ///   final page after the total count is known.
-    pub(super) fn for_page(page_number: usize, is_first: bool, is_last: bool) -> Self {
+    pub(super) fn for_page(page_number: usize, sequence_index: usize, is_last: bool) -> Self {
         Self {
             page_number,
-            is_first,
+            sequence_index,
             is_last,
         }
     }
@@ -363,7 +364,7 @@ impl PageContext {
 
     /// Check if this is the first page
     pub(super) fn is_first_page(&self) -> bool {
-        self.is_first
+        self.sequence_index == 0
     }
 
     /// Check if this is the last page

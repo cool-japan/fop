@@ -9,12 +9,23 @@ use crate::layout::{
     extract_start_indent, extract_text_indent, extract_traits, BlockLayoutContext,
     PageNumberResolver, TextAlign,
 };
-use fop_core::{FoArena, FoNodeData, NodeId, PropertyId};
+use fop_core::{FoArena, FoNodeData, NodeId, PropertyId, PropertyList, PropertyValue};
 use fop_types::{Length, Point, Rect, Result, Size};
 
+use super::inline_layout::inline_content;
 use super::markers::{PageMarkerView, RetrieveBoundaryScope};
 use super::types::{FloatInfo, FloatManager, FloatSide, PageRegionGeometry};
 use super::LayoutEngine;
+
+/// A margin of a page master. Percentages refer to the page width (XSL-FO 1.1
+/// §7.11.1). A value that cannot be resolved counts as the initial value, zero.
+fn page_margin(properties: &PropertyList, margin: PropertyId, page_width: Length) -> Length {
+    match properties.get(margin) {
+        Ok(PropertyValue::Length(length)) => length,
+        Ok(PropertyValue::Percentage(percentage)) => percentage.of(page_width),
+        _ => Length::ZERO,
+    }
+}
 
 impl LayoutEngine {
     /// Extract page region geometry from the FO tree for a given master reference.
@@ -31,7 +42,6 @@ impl LayoutEngine {
         // Defaults: A4, 72pt (1 inch) margins, zero region extents
         let default_pw = self.page_width;
         let default_ph = self.page_height;
-        let default_margin = Length::from_pt(72.0);
         let zero = Length::ZERO;
 
         // Try to find the simple-page-master node
@@ -62,26 +72,11 @@ impl LayoutEngine {
                                     .ok()
                                     .and_then(|v| v.as_length())
                                     .unwrap_or(default_ph);
-                                let m_top = properties
-                                    .get(PropertyId::MarginTop)
-                                    .ok()
-                                    .and_then(|v| v.as_length())
-                                    .unwrap_or(default_margin);
-                                let m_bottom = properties
-                                    .get(PropertyId::MarginBottom)
-                                    .ok()
-                                    .and_then(|v| v.as_length())
-                                    .unwrap_or(default_margin);
-                                let m_left = properties
-                                    .get(PropertyId::MarginLeft)
-                                    .ok()
-                                    .and_then(|v| v.as_length())
-                                    .unwrap_or(default_margin);
-                                let m_right = properties
-                                    .get(PropertyId::MarginRight)
-                                    .ok()
-                                    .and_then(|v| v.as_length())
-                                    .unwrap_or(default_margin);
+                                let m_top = page_margin(properties, PropertyId::MarginTop, pw);
+                                let m_bottom =
+                                    page_margin(properties, PropertyId::MarginBottom, pw);
+                                let m_left = page_margin(properties, PropertyId::MarginLeft, pw);
+                                let m_right = page_margin(properties, PropertyId::MarginRight, pw);
 
                                 // Region extents from child region nodes
                                 let mut before_extent = zero;
@@ -217,6 +212,8 @@ impl LayoutEngine {
         }
 
         // Fallback: A4 with 1-inch margins, no regions
+        log::warn!("there is no fo:simple-page-master \"{master_reference}\"; an A4 page is used");
+        let default_margin = Length::from_pt(72.0);
         let body_rect = Rect::from_point_size(
             Point::new(default_margin, default_margin),
             Size::new(
@@ -761,7 +758,7 @@ impl LayoutEngine {
                                     .clone()
                                     .or_else(|| internal_destination.clone());
 
-                                let link_children = fo_tree.children(child_id);
+                                let link_children = inline_content(fo_tree, child_id);
                                 let had_children = !link_children.is_empty();
                                 for link_child_id in link_children {
                                     self.layout_inline(
@@ -791,7 +788,7 @@ impl LayoutEngine {
                                 properties: inline_props,
                             } => {
                                 let inline_traits = extract_traits(inline_props);
-                                let inline_children = fo_tree.children(child_id);
+                                let inline_children = inline_content(fo_tree, child_id);
                                 let had_children = !inline_children.is_empty();
                                 for inline_child_id in inline_children {
                                     self.layout_inline(

@@ -1,7 +1,6 @@
 //! Page master selection logic for the layout engine.
 //!
-//! Handles `fo:page-sequence-master`, `fo:repeatable-page-master-alternatives`,
-//! and `fo:conditional-page-master-reference` processing.
+//! Handles `fo:page-sequence-master` and the sub-sequence specifiers in it.
 
 use fop_core::{FoArena, FoNodeData, NodeId};
 use fop_types::Result;
@@ -16,10 +15,11 @@ impl LayoutEngine {
     /// * When `master_reference` names a `fo:simple-page-master` directly, that
     ///   name is returned unchanged (the common case — behaviour identical to
     ///   the pre-conditional path).
-    /// * When it names a `fo:page-sequence-master`, its
-    ///   `fo:repeatable-page-master-alternatives` are evaluated against `context`
-    ///   / `is_blank` and the first matching
-    ///   `fo:conditional-page-master-reference` wins.  If no alternative matches
+    /// * When it names a `fo:page-sequence-master`, the sub-sequence specifier
+    ///   for the index of the page is looked up; in a
+    ///   `fo:repeatable-page-master-alternatives` the first
+    ///   `fo:conditional-page-master-reference` that matches `context` /
+    ///   `is_blank` wins.  If no alternative matches
     ///   (a malformed master with no `any` fallback), the original reference is
     ///   returned so geometry resolution degrades to the A4 fallback rather than
     ///   panicking.
@@ -128,25 +128,8 @@ impl LayoutEngine {
                     FoNodeData::PageSequenceMaster { master_name, .. }
                         if master_name == master_reference =>
                     {
-                        // Look through alternatives to find matching conditions
-                        let alternatives = fo_tree.children(child_id);
-                        for alt_id in alternatives {
-                            if let Some(alt) = fo_tree.get(alt_id) {
-                                // fo:single-page-master-reference and
-                                // fo:repeatable-page-master-reference are not yet
-                                // represented as distinct FoNodeData variants;
-                                // they are handled by falling through to the default.
-                                if let FoNodeData::RepeatablePageMasterAlternatives { .. } =
-                                    &alt.data
-                                {
-                                    if let Some(selected) = self.evaluate_conditional_masters(
-                                        fo_tree, alt_id, context, is_blank,
-                                    )? {
-                                        return Ok(Some(selected));
-                                    }
-                                }
-                            }
-                        }
+                        return self
+                            .select_from_sequence_master(fo_tree, child_id, context, is_blank);
                     }
                     _ => {}
                 }
@@ -154,6 +137,58 @@ impl LayoutEngine {
         }
 
         Ok(None)
+    }
+
+    /// Select the page master for a page from a `fo:page-sequence-master`.
+    ///
+    /// Its children are sub-sequence specifiers that are used one after the
+    /// other, each for the number of pages it allows (XSL-FO 1.1 §6.4.8). When
+    /// all of them are used up, the last one is used again.
+    fn select_from_sequence_master(
+        &self,
+        fo_tree: &FoArena,
+        sequence_master_id: NodeId,
+        context: &PageContext,
+        is_blank: bool,
+    ) -> Result<Option<String>> {
+        // Pages between the start of the current specifier and this page
+        let mut pages = context.sequence_index;
+        let mut last = None;
+        for specifier_id in fo_tree.children(sequence_master_id) {
+            let (master, limit) = match fo_tree.get(specifier_id).map(|n| &n.data) {
+                Some(FoNodeData::SinglePageMasterReference { master_reference }) => {
+                    (Some(master_reference.clone()), Some(1))
+                }
+                Some(FoNodeData::RepeatablePageMasterReference {
+                    master_reference,
+                    maximum_repeats,
+                }) => (Some(master_reference.clone()), *maximum_repeats),
+                Some(FoNodeData::RepeatablePageMasterAlternatives { maximum_repeats }) => (
+                    self.evaluate_conditional_masters(fo_tree, specifier_id, context, is_blank)?,
+                    *maximum_repeats,
+                ),
+                _ => continue,
+            };
+            let limit = limit.map(|limit| usize::try_from(limit).unwrap_or(0));
+            if let Some(limit) = limit.filter(|limit| *limit <= pages) {
+                pages -= limit;
+                last = master.or(last);
+                continue;
+            }
+            if master.is_some() {
+                return Ok(master);
+            }
+            // No alternative matches; try the next specifier for this page.
+            pages = 0;
+        }
+        if last.is_some() {
+            log::warn!(
+                "page {}: the fo:page-sequence-master has no page master left; \
+                 the last one is used again",
+                context.page_number
+            );
+        }
+        Ok(last)
     }
 
     /// Evaluate conditional page master references and return the first matching one
@@ -199,6 +234,7 @@ impl LayoutEngine {
         match page_position {
             PagePosition::First => context.is_first_page(),
             PagePosition::Last => context.is_last_page(),
+            PagePosition::Only => context.is_first_page() && context.is_last_page(),
             PagePosition::Rest => !context.is_first_page() && !context.is_last_page(),
             PagePosition::Any => true,
         }

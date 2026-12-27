@@ -223,8 +223,11 @@ pub fn extract_traits(properties: &PropertyList) -> TraitSet {
     if let Ok(value) = properties.get(PropertyId::TextAlign) {
         if let Some(s) = value.as_string() {
             traits.text_align = match s {
-                "left" => Some(TextAlign::Left),
-                "right" => Some(TextAlign::Right),
+                // The binding edge is on the left of a page that is not part of a
+                // double-page spread (XSL-FO 1.1 §7.16.9); which pages are is not
+                // known here.
+                "left" | "inside" => Some(TextAlign::Left),
+                "right" | "outside" => Some(TextAlign::Right),
                 "center" => Some(TextAlign::Center),
                 "justify" => Some(TextAlign::Justify),
                 _ => None,
