@@ -279,11 +279,11 @@ impl FontSetView {
         style: Style,
     ) -> Result<Option<FontKey>, StopReason> {
         let key = normalise(name);
-        let found = self.best(tier, &key, style, |_| true);
+        let found = self.set.best(tier, &key, style, |_| true);
         let Some(wanted) = found else {
             return Ok(None);
         };
-        let allowed = self.best(tier, &key, style, |face| self.may_use(face));
+        let allowed = self.set.best(tier, &key, style, |face| self.may_use(face));
         let name = &*excerpt(name);
         if allowed.as_ref().map(|allowed| allowed.face) != Some(wanted.face) {
             let message =
@@ -311,24 +311,6 @@ impl FontSetView {
         Ok(Some(FontKey::Face(face)))
     }
 
-    /// The best face with this normalised name. Among equal ones the first wins.
-    fn best(
-        &self,
-        tier: Tier,
-        name: &str,
-        style: Style,
-        allowed: impl Fn(&FaceRecord) -> bool,
-    ) -> Option<Match> {
-        let (ids, by_family) = self.set.find(tier, name)?;
-        let faces = ids
-            .iter()
-            .filter_map(|&id| Some((id, self.set.record(id)?)));
-        faces
-            .filter(|(_, face)| allowed(face))
-            .min_by_key(|(_, face)| style.distance(face))
-            .map(|(face, _)| Match { face, by_family })
-    }
-
     /// Whether the output may contain the font, if it has to.
     pub(crate) fn may_use(&self, face: &FaceRecord) -> bool {
         face.embeddable || !self.policy.need_embedding
@@ -336,11 +318,7 @@ impl FontSetView {
 
     /// The best face of a family in all fonts, without any event.
     pub(crate) fn quietly(&self, name: &str, style: Style) -> Option<FaceId> {
-        let key = normalise(name);
-        [Tier::Own, Tier::System].into_iter().find_map(|tier| {
-            let found = self.best(tier, &key, style, |face| self.may_use(face));
-            found.map(|found| found.face)
-        })
+        self.set.quietly(name, style, |face| self.may_use(face))
     }
 
     /// The standard font that `name` stands for, or its substitute
@@ -380,9 +358,7 @@ impl FontSetView {
     /// A font with the widths of a standard font that the output may use
     #[must_use = "the result should be used"]
     pub fn compatible(&self, font: StandardFont) -> Option<FaceId> {
-        let style = Style::of_standard(font);
-        let mut names = compatible_families(font).iter();
-        names.find_map(|name| self.quietly(name, style))
+        self.set.compatible(font, |face| self.may_use(face))
     }
 
     /// Reports a substitute in another style: a family can be installed without its
@@ -444,6 +420,53 @@ impl FontSetView {
                 .and_then(|face| face.families.first())
                 .map_or_else(|| "a font without name".to_owned(), ToString::to_string),
         }
+    }
+}
+
+impl FontSet {
+    /// The best face with this normalised name. Among equal ones the first wins.
+    fn best(
+        &self,
+        tier: Tier,
+        name: &str,
+        style: Style,
+        allowed: impl Fn(&FaceRecord) -> bool,
+    ) -> Option<Match> {
+        let (ids, by_family) = self.find(tier, name)?;
+        let faces = ids.iter().filter_map(|&id| Some((id, self.record(id)?)));
+        faces
+            .filter(|(_, face)| allowed(face))
+            .min_by_key(|(_, face)| style.distance(face))
+            .map(|(face, _)| Match { face, by_family })
+    }
+
+    /// The best face of a family that is `allowed`; fonts that the caller added
+    /// come first.
+    fn quietly(
+        &self,
+        name: &str,
+        style: Style,
+        allowed: impl Fn(&FaceRecord) -> bool,
+    ) -> Option<FaceId> {
+        let key = normalise(name);
+        [Tier::Own, Tier::System].into_iter().find_map(|tier| {
+            let found = self.best(tier, &key, style, &allowed);
+            found.map(|found| found.face)
+        })
+    }
+
+    /// A font with the widths of a standard font that is `allowed`
+    ///
+    /// An output of pixels may use any font, others go through
+    /// [`FontSetView::compatible`].
+    pub(crate) fn compatible(
+        &self,
+        font: StandardFont,
+        allowed: impl Fn(&FaceRecord) -> bool,
+    ) -> Option<FaceId> {
+        let style = Style::of_standard(font);
+        let mut names = compatible_families(font).iter();
+        names.find_map(|name| self.quietly(name, style, &allowed))
     }
 }
 

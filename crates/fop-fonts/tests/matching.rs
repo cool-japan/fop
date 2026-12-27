@@ -4,12 +4,20 @@
 mod support;
 
 use fop_fonts::{
-    FontError, FontKey, FontPolicy, FontRequest, FontSetBuilder, FontSetView, FontSource,
-    FontTriplet, GenericFamily, HanForms, Slant, StandardFonts, Stretch,
+    ChosenFonts, FontError, FontKey, FontPolicy, FontRequest, FontSetBuilder, FontSetView,
+    FontSource, FontTriplet, GenericFamily, HanForms, LoadedFace, Slant, StandardFonts, Stretch,
 };
 use fop_types::font_metrics::StandardFont;
 use support::build_font::{collection, FontBuilder};
 use support::{context, events, pdf};
+
+/// A session that several threads share holds these.
+const _: () = {
+    const fn shared<T: Send + Sync>() {}
+    shared::<FontSetView>();
+    shared::<ChosenFonts>();
+    shared::<LoadedFace>();
+};
 
 fn request(families: &str, weight: u16, slant: Slant, stretch: u16) -> FontRequest {
     FontRequest {
