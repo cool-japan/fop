@@ -42,6 +42,7 @@ pub mod diagnostics;
 pub mod error;
 mod filters;
 pub mod font;
+mod geometry;
 pub mod glyph;
 pub mod graphics;
 pub mod image;

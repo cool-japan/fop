@@ -624,6 +624,15 @@ impl<'a> ContentInterpreter<'a> {
                 })?;
             }
         }
+        let is_finite = |segment: &PathSegment| match *segment {
+            PathSegment::MoveTo(x, y) | PathSegment::LineTo(x, y) => (x + y).is_finite(),
+            PathSegment::CurveTo(a, b, c, d, e, f) => (a + b + c + d + e + f).is_finite(),
+            _ => true,
+        };
+        if path.is_none() && !self.path.segments.iter().all(is_finite) {
+            self.diagnostics
+                .malformed("a path with excessive coordinates is not drawn");
+        }
         if let Some(even_odd) = self.pending_clip.take() {
             if !self.path.is_empty() {
                 // A path without extent clips everything.

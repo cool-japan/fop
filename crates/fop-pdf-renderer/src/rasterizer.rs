@@ -8,6 +8,7 @@ use crate::content::{ContentInterpreter, DrawCommand, FillRule};
 use crate::diagnostics::{printable, Diagnostic, Diagnostics};
 use crate::error::{PdfRenderError, Result};
 use crate::font::LoadedFont;
+use crate::geometry::{is_near_page, limit_to_page};
 use crate::glyph::{self, GlyphCosts, OutlinePathBuilder};
 use crate::graphics::{ClipState, LineCap, LineJoin, Matrix};
 use crate::image::DecodedImage;
@@ -223,22 +224,12 @@ impl Canvas<'_> {
                 fill_rule,
                 clip,
             } => {
-                let Some(path) = path.transform(to_pixels) else {
-                    return Ok(());
-                };
-                self.spend_path(&path, 0.0)?;
-                self.prepare_mask(&clip)?;
                 let fill_rule = match fill_rule {
                     FillRule::NonZero => tiny_skia::FillRule::Winding,
                     FillRule::EvenOdd => tiny_skia::FillRule::EvenOdd,
                 };
-                self.pixmap.fill_path(
-                    &path,
-                    &paint_from_color(color.to_tiny_skia_color()),
-                    fill_rule,
-                    tiny_skia::Transform::identity(),
-                    active_mask(&self.masks, &clip),
-                );
+                let paint = paint_from_color(color.to_tiny_skia_color());
+                self.fill(path.transform(to_pixels), &paint, fill_rule, &clip)?;
             }
 
             DrawCommand::StrokePath {
@@ -275,18 +266,32 @@ impl Canvas<'_> {
                     dash: None,
                 };
                 let dashes = self.apply_dash(&mut stroke, dash, &path);
-                let Some(outline) = path.clone().transform(to_pixels) else {
+                self.spend(dashes * DASH_COST)?;
+                let Some(on_page) = path.clone().transform(to_pixels) else {
                     return Ok(());
                 };
-                self.spend(dashes * DASH_COST)?;
                 let scale =
                     (to_pixels.sx.hypot(to_pixels.ky)).max(to_pixels.kx.hypot(to_pixels.sy));
                 // Miter joins reach further than half the width.
-                self.spend_path(&outline, width * scale * miter_limit.max(1.5) / 2.0)?;
+                let reach = width * scale * miter_limit.max(1.5) / 2.0;
+                let paint = paint_from_color(color.to_tiny_skia_color());
+                if !is_near_page(&on_page, reach, self.page_size()) {
+                    // Fill the outline of the stroke, which can be cut off.
+                    stroke.width = width.max(1.0 / scale);
+                    let dashed = match &stroke.dash {
+                        Some(dash) => path.dash(dash, scale),
+                        None => Some(path),
+                    };
+                    let outline = dashed
+                        .and_then(|path| path.stroke(&stroke, scale))
+                        .and_then(|path| path.transform(to_pixels));
+                    return self.fill(outline, &paint, tiny_skia::FillRule::Winding, &clip);
+                }
+                self.spend_path(&on_page, reach)?;
                 self.prepare_mask(&clip)?;
                 self.pixmap.stroke_path(
                     &path,
-                    &paint_from_color(color.to_tiny_skia_color()),
+                    &paint,
                     &stroke,
                     to_pixels,
                     active_mask(&self.masks, &clip),
@@ -305,6 +310,34 @@ impl Canvas<'_> {
                 self.draw_image(&image, to_pixels, opacity, &clip)?;
             }
         }
+        Ok(())
+    }
+
+    fn page_size(&self) -> (u32, u32) {
+        (self.pixmap.width(), self.pixmap.height())
+    }
+
+    /// Fill a path in pixel coordinates. `None` is a path without extent.
+    fn fill(
+        &mut self,
+        path: Option<tiny_skia::Path>,
+        paint: &tiny_skia::Paint<'_>,
+        fill_rule: tiny_skia::FillRule,
+        clip: &ClipState,
+    ) -> Result<()> {
+        self.spend(0.0)?;
+        let Some(path) = path.and_then(|path| limit_to_page(path, self.page_size())) else {
+            return Ok(());
+        };
+        self.spend_path(&path, 0.0)?;
+        self.prepare_mask(clip)?;
+        self.pixmap.fill_path(
+            &path,
+            paint,
+            fill_rule,
+            tiny_skia::Transform::identity(),
+            active_mask(&self.masks, clip),
+        );
         Ok(())
     }
 
@@ -409,10 +442,17 @@ impl Canvas<'_> {
             } else {
                 tiny_skia::FillRule::Winding
             };
-            let Some(path) = outline.path.clone().transform(to_pixels) else {
+            self.spend(f64::from(width) * f64::from(height))?;
+            let path = outline
+                .path
+                .clone()
+                .transform(to_pixels)
+                .and_then(|path| limit_to_page(path, (width, height)));
+            let Some(path) = path else {
+                // Nothing of the region is on the page.
+                mask = tiny_skia::Mask::new(width, height);
                 continue;
             };
-            self.spend(f64::from(width) * f64::from(height))?;
             self.spend_path(&path, 0.0)?;
             let identity = tiny_skia::Transform::identity();
             match &mut mask {
@@ -498,19 +538,8 @@ impl Canvas<'_> {
             .builder
             .finish()
             .and_then(|path| path.transform(to_pixels));
-        let Some(path) = path else {
-            return Ok(());
-        };
-        self.spend_path(&path, 0.0)?;
-        self.prepare_mask(clip)?;
-        self.pixmap.fill_path(
-            &path,
-            &paint_from_color(glyph.color.to_tiny_skia_color()),
-            tiny_skia::FillRule::Winding,
-            tiny_skia::Transform::identity(),
-            active_mask(&self.masks, clip),
-        );
-        Ok(())
+        let paint = paint_from_color(glyph.color.to_tiny_skia_color());
+        self.fill(path, &paint, tiny_skia::FillRule::Winding, clip)
     }
 
     /// Find the outlines for a font: the embedded font program, or an installed
@@ -578,12 +607,7 @@ impl Canvas<'_> {
         let unit_square = tiny_skia::Rect::from_xywh(0.0, 0.0, 1.0, 1.0)
             .map(tiny_skia::PathBuilder::from_rect)
             .and_then(|path| path.transform(to_pixels));
-        let Some(path) = unit_square else {
-            return Ok(());
-        };
         self.spend(image.pixel_count() as f64)?;
-        self.spend_path(&path, 0.0)?;
-        self.prepare_mask(clip)?;
 
         // tiny-skia needs premultiplied colours.
         let mut premultiplied = Vec::new();
@@ -623,14 +647,7 @@ impl Canvas<'_> {
             anti_alias: true,
             ..Default::default()
         };
-        self.pixmap.fill_path(
-            &path,
-            &paint,
-            tiny_skia::FillRule::Winding,
-            tiny_skia::Transform::identity(),
-            active_mask(&self.masks, clip),
-        );
-        Ok(())
+        self.fill(unit_square, &paint, tiny_skia::FillRule::Winding, clip)
     }
 }
 

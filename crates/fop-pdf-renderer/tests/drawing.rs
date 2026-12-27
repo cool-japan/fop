@@ -144,6 +144,33 @@ fn strokes_scale_with_the_matrix() {
     assert_eq!(pixel(&page, 40, 200), BLACK);
 }
 
+/// tiny-skia overflows on such coordinates, so they are cut off before.
+#[test]
+fn shapes_far_larger_than_the_page() {
+    let page = Pdf::page(
+        "1 0 0 RG 40 w 1 J 1 j -999999999 100 m 999999999 100 l S \
+         0 0 1 RG 20 w 0 J [30 10] 0 d 0 200 m 100000 200 l S \
+         0 1 0 rg -99999999 0 m 0 -99999999 l 99999999 0 l 0 20 l f",
+    )
+    .render();
+    assert_eq!(page.diagnostics, []);
+    let column = [185, 195, 215, 225].map(|y| pixel(&page, 200, y));
+    assert_eq!(column, [RED, RED, RED, WHITE]);
+    assert_eq!(pixel(&page, 200, 175), WHITE);
+    let row = [25, 35, 45, 385, 395].map(|x| pixel(&page, x, 100));
+    assert_eq!(row, [BLUE, WHITE, BLUE, BLUE, WHITE]);
+    assert_eq!(pixel(&page, 200, 290), GREEN);
+    assert_eq!(pixel(&page, 200, 270), WHITE);
+
+    // Found by fuzzing
+    let page = Pdf::page(
+        "[3 1] 0 d 5 w 0 0 m 1 2 3 42222222222.2222222222 5 6 c b* \
+         0 0 1 rg 100 100 50 50 re f",
+    )
+    .render();
+    assert_eq!(pixel(&page, 120, 170), BLUE);
+}
+
 /// A rotated rectangle used to be replaced by its bounding box.
 #[test]
 fn rotated_rectangle() {
