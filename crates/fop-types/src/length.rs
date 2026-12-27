@@ -8,6 +8,12 @@
 
 use std::fmt;
 
+/// Millipoints in sums over a paragraph or a flow
+///
+/// [`Length`] ends at 2.1 million points. One paragraph with 50 000 inlines of 40
+/// characters is longer when it is measured as a single line.
+pub type Mpt = i64;
+
 /// Unit type for length measurements
 ///
 /// Supports both absolute units (stored as millipoints) and font-relative
@@ -91,6 +97,26 @@ impl Length {
     pub const MIN: Self = Self {
         millipoints: i32::MIN,
     };
+
+    /// Create a length from a sum of millipoints
+    ///
+    /// Sums beyond [`Length::MIN`] and [`Length::MAX`] give these values, as in
+    /// the arithmetic of lengths.
+    #[inline]
+    #[must_use = "this returns a new value without modifying anything"]
+    pub fn from_mpt(sum: Mpt) -> Self {
+        let bounded = sum.clamp(i32::MIN.into(), i32::MAX.into());
+        Self {
+            millipoints: bounded as i32,
+        }
+    }
+
+    /// This length as the start of, or a part of, a longer sum
+    #[inline]
+    #[must_use = "the result should be used"]
+    pub const fn to_mpt(self) -> Mpt {
+        self.millipoints as Mpt
+    }
 
     /// Conversion factor: points to millipoints
     const PT_TO_MILLI: f64 = 1000.0;
@@ -963,6 +989,19 @@ mod length_extra_tests {
     fn test_display_fractional() {
         let len = Length::from_pt(1.5);
         assert_eq!(format!("{}", len), "1.5pt");
+    }
+
+    // --- Sums ---
+
+    #[test]
+    fn sums_beyond_the_range_of_a_length_are_exact_until_converted() {
+        // 50 000 inlines of 40 characters, each 5pt wide: 10 000 000pt
+        let width: Mpt = (0..50_000).map(|_| Length::from_pt(200.0).to_mpt()).sum();
+        assert_eq!(width, 10_000_000_000);
+        assert_eq!(Length::from_mpt(width), Length::MAX);
+        assert_eq!(Length::from_mpt(-width), Length::MIN);
+        assert_eq!(Length::from_mpt(-1500), Length::from_pt(-1.5));
+        assert_eq!(Length::from_mpt(Length::MIN.to_mpt()), Length::MIN);
     }
 
     // --- LengthUnit Debug ---

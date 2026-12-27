@@ -6,10 +6,12 @@
 //! - Geometry: Points, rectangles, and sizes
 //! - Errors: Base error types
 //! - Diagnostics: Collected warnings about a document
+//! - Events: Names of events, limited resources and reasons to stop a job
 
 pub mod color;
 pub mod diagnostics;
 pub mod error;
+pub mod event;
 pub mod expression;
 pub mod font_metrics;
 pub mod geometry;
@@ -20,9 +22,10 @@ pub mod percentage;
 pub use color::Color;
 pub use diagnostics::{Diagnostic, DiagnosticCode, Diagnostics};
 pub use error::{FopError, Location, Result};
+pub use event::{EventId, Resource, StopReason};
 pub use expression::{EvalContext, Expression};
 pub use font_metrics::{FontMetrics, FontRegistry};
 pub use geometry::{Point, Rect, Size};
 pub use gradient::{ColorStop, Gradient};
-pub use length::{FontContext, Length, LengthUnit};
+pub use length::{FontContext, Length, LengthUnit, Mpt};
 pub use percentage::Percentage;

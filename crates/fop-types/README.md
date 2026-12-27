@@ -17,12 +17,13 @@ programming interface will change. What does not work yet is in
 
 | Type | Purpose |
 |---|---|
-| `Length` | a length as a whole number of 1/1000 pt |
+| `Length` | a length as a whole number of 1/1000 pt; `Mpt` for long sums |
 | `Color`, `Gradient` | RGBA colours, also from CSS and XSL-FO notations; colour gradients |
 | `Point`, `Size`, `Rect` | geometry |
 | `StandardFont`, `FontMetrics`, `FontRegistry` | selection, metrics and character widths of the 14 standard PDF fonts |
 | `FopError`, `Result`, `Location` | errors with the place in the document |
 | `Diagnostic`, `Diagnostics` | collected warnings |
+| `EventId`, `Resource`, `StopReason` | names of events, what can be limited, and why a job stopped |
 | `Percentage`, `Expression` | percentages and arithmetic on lengths |
 
 ```rust
