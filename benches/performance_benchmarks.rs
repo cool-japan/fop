@@ -811,7 +811,9 @@ fn bench_encryption_encrypt_data(c: &mut Criterion) {
     let permissions = PdfPermissions::default();
     let security = PdfSecurity::new("owner", "user", permissions);
     let file_id = fop_render::pdf::security::generate_file_id("test-doc");
-    let encryption_dict = security.compute_encryption_dict(&file_id);
+    let encryption_dict = security
+        .compute_encryption_dict(&file_id)
+        .expect("bench/example: should succeed");
 
     let test_data = b"This is a sample PDF stream content that needs to be encrypted. It contains multiple sentences and should be representative of typical PDF content.";
 
@@ -829,7 +831,9 @@ fn bench_encryption_encrypt_large_data(c: &mut Criterion) {
     let permissions = PdfPermissions::default();
     let security = PdfSecurity::new("owner", "user", permissions);
     let file_id = fop_render::pdf::security::generate_file_id("test-doc");
-    let encryption_dict = security.compute_encryption_dict(&file_id);
+    let encryption_dict = security
+        .compute_encryption_dict(&file_id)
+        .expect("bench/example: should succeed");
 
     let mut group = c.benchmark_group("encryption/encrypt_large_data");
 
@@ -896,10 +900,8 @@ fn bench_encryption_complete_pipeline_overhead(c: &mut Criterion) {
                 .expect("bench/example: should succeed");
 
             // Apply encryption to the document
-            let file_id = fop_render::pdf::security::generate_file_id("benchmark-doc");
-            let encryption_dict = black_box(security.clone()).compute_encryption_dict(&file_id);
             pdf_doc
-                .set_encryption(encryption_dict, file_id)
+                .encrypt(black_box(security.clone()))
                 .expect("bench/example: should succeed");
 
             pdf_doc.to_bytes().expect("bench/example: should succeed")

@@ -61,7 +61,7 @@ fop input.fo --svg - > output.svg
 |---|---|
 | `--title`, `--author`, `--subject` | metadata; a value in the XMP metadata of the document (`fo:declarations`) takes precedence, with a warning |
 | `--pdf-version V` | version in the file header: 1.4 (default), 1.5, 1.6 or 1.7 |
-| `--pdfa` | adds the metadata and the output intent of PDF/A-1b; conformance is not checked |
+| `--pdfa` | writes PDF/A-1b. If the document cannot conform, the conversion fails and lists all reasons. For now, text in the standard fonts is such a reason, because they are not embedded |
 | `-j N`, `--jobs N` | threads for rendering pages; 0 means one per processor. For now, every number except 1 (the default) starts one thread per page |
 | `--validate` | check the structure of the PDF; `--strict` turns its warnings into failures. For now, the check gives false warnings for every PDF, so `--strict` always fails |
 | `--render-verify` | read the PDF back and rasterize it |
@@ -69,7 +69,7 @@ fop input.fo --svg - > output.svg
 ```bash
 fop input.fo output.pdf --title "Technical Manual" --author "Jane Doe" --subject "Version 2"
 fop input.fo output.pdf --pdf-version 1.7 --jobs 4
-fop input.fo output.pdf --pdfa --validate
+fop drawing.fo output.pdf --pdfa --validate
 ```
 
 ### Encryption
@@ -159,7 +159,7 @@ fop -fo input.fo -out image/png output.png
 fop -d -dpi 150 -fo input.fo -png output.png
 fop -xml data.xml -xsl style.xsl -param name value -pdf output.pdf
 fop -fo input.fo -pdf output.pdf -o owner -u user -noprint -nocopy -noedit -noannotations
-fop -fo input.fo -pdfa1b output.pdf
+fop -fo drawing.fo -pdfa1b output.pdf
 fop -version
 ```
 

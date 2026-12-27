@@ -11,7 +11,9 @@ use super::process_fo_document;
 
 #[test]
 fn conformance_pdfa_output() {
-    // PDF/A mode should produce valid PDF with XMP metadata
+    // ISO 19005-1, 6.3.4: "The font programs for all fonts used within a conforming file
+    // shall be embedded within that file". Text in Helvetica, which is not embedded, can
+    // not conform, so claiming PDF/A for it (as earlier versions did) is wrong.
     use fop_render::{PdfCompliance, PdfRenderer};
 
     let fo_xml = r##"<?xml version="1.0" encoding="UTF-8"?>
@@ -45,19 +47,32 @@ fn conformance_pdfa_output() {
     pdf_doc.info.title = Some("PDF/A Test Document".to_string());
     pdf_doc.info.author = Some("Test Suite".to_string());
 
-    let bytes = pdf_doc.to_bytes().expect("to_bytes should succeed");
-
-    assert!(!bytes.is_empty(), "PDF/A output should not be empty");
-    assert!(bytes.starts_with(b"%PDF-"), "Should start with PDF header");
-    // PDF/A should include XMP metadata
-    let pdf_str = String::from_utf8_lossy(&bytes);
+    let error = pdf_doc.to_bytes().expect_err("Helvetica is not embedded");
+    let error = error.to_string();
     assert!(
-        pdf_str.contains("PDF/A")
-            || pdf_str.contains("pdfa")
-            || pdf_str.contains("XMP")
-            || bytes.len() > 1000,
-        "PDF/A output should be non-trivial"
+        error.contains("Helvetica is used on page 1 but not embedded"),
+        "{error}"
     );
+
+    // Without the text the document conforms and says so, with the same metadata in
+    // XMP and in the information dictionary (6.7.3).
+    for page in &mut pdf_doc.pages {
+        page.content.clear();
+    }
+    let bytes = pdf_doc.to_bytes().expect("to_bytes should succeed");
+    let pdf = String::from_utf8_lossy(&bytes);
+    assert!(pdf.starts_with("%PDF-1.4"));
+    for entry in [
+        "<pdfaid:part>1</pdfaid:part>",
+        "<pdfaid:conformance>B</pdfaid:conformance>",
+        "/S /GTS_PDFA1",
+        "/Title (PDF/A Test Document)",
+        "PDF/A Test Document</rdf:li>",
+        "/Author (Test Suite)",
+        "<rdf:li>Test Suite</rdf:li>",
+    ] {
+        assert!(pdf.contains(entry), "{entry} is missing");
+    }
 }
 
 #[test]

@@ -64,7 +64,7 @@ fn bookmarks_language_and_xmp_with_and_without_threads() {
         "/Outlines",
         "/Title (Chapter Two)",
         "/Lang (de)",
-        "<dc:title>From XMP</dc:title>",
+        "<rdf:li xml:lang=\"x-default\">From XMP</rdf:li>",
         "/Title (From XMP)",
     ] {
         assert!(contains(&pdf, entry), "{entry}");

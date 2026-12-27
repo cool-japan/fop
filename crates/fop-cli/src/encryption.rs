@@ -98,7 +98,11 @@ impl Encryption {
             hasher.finish()
         ));
 
-        let dictionary = security.compute_encryption_dict(&file_id);
+        let dictionary = security
+            .compute_encryption_dict(&file_id)
+            .or_error(ErrorKind::Conversion, || {
+                "Failed to encrypt PDF".to_string()
+            })?;
         document
             .set_encryption(dictionary, file_id)
             .or_error(ErrorKind::Conversion, || {

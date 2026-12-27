@@ -1,205 +1,154 @@
-//! PDF gradient shading object generation
-//!
-//! Functions to write gradient shading and interpolation function objects into a PDF byte stream.
+//! Shading and function dictionaries of gradients (ISO 32000-1, 7.10 and 8.7.4.5)
 
-use fop_types::{ColorStop, Gradient};
+use fop_types::{Color, ColorStop, FopError, Gradient, Result};
 
-/// Write gradient shading objects to PDF
-///
-/// Generates two objects per gradient:
-/// 1. Function object (Type 2 exponential interpolation function)
-/// 2. Shading object (Type 2 for axial/linear, Type 3 for radial)
-///
-/// # Arguments
-/// * `gradient` - The gradient definition
-/// * `function_obj_id` - Object ID for the function
-/// * `shading_obj_id` - Object ID for the shading dictionary
-/// * `bytes` - Output buffer
-/// * `xref_offsets` - Cross-reference table offsets
-pub(super) fn write_gradient_objects(
-    gradient: &Gradient,
-    function_obj_id: usize,
-    shading_obj_id: usize,
-    bytes: &mut Vec<u8>,
-    xref_offsets: &mut Vec<usize>,
-) {
-    match gradient {
+use super::object::{ObjectRef, PdfDict, PdfValue};
+
+/// The shading dictionary of a gradient, whose colours come from `function`
+pub(super) fn shading(gradient: &Gradient, function: ObjectRef) -> PdfDict {
+    let (kind, coordinates) = match gradient {
+        // Axial
         Gradient::Linear {
             start_point,
             end_point,
-            color_stops,
-        } => {
-            // For linear gradients, we create a Type 2 shading (axial)
-            // with a Type 2 function (exponential interpolation) for each color segment
-
-            if color_stops.len() < 2 {
-                return; // Need at least 2 stops
-            }
-
-            // Generate function object(s)
-            // For simplicity, we'll use a stitching function if there are multiple segments
-            write_gradient_function(function_obj_id, color_stops, bytes, xref_offsets);
-
-            // Generate shading object (Type 2 - Axial)
-            xref_offsets.push(bytes.len());
-            bytes.extend_from_slice(format!("{} 0 obj\n", shading_obj_id).as_bytes());
-            bytes.extend_from_slice(b"<<\n");
-            bytes.extend_from_slice(b"/ShadingType 2\n"); // Axial shading
-            bytes.extend_from_slice(b"/ColorSpace /DeviceRGB\n");
-
-            // Coords: [x0 y0 x1 y1] - start and end points in user space
-            // Use normalized coordinates (0-100 range)
-            bytes.extend_from_slice(
-                format!(
-                    "/Coords [{:.3} {:.3} {:.3} {:.3}]\n",
-                    start_point.x.to_pt(),
-                    start_point.y.to_pt(),
-                    end_point.x.to_pt(),
-                    end_point.y.to_pt()
-                )
-                .as_bytes(),
-            );
-
-            bytes.extend_from_slice(format!("/Function {} 0 R\n", function_obj_id).as_bytes());
-            bytes.extend_from_slice(b"/Extend [true true]\n"); // Extend beyond gradient line
-            bytes.extend_from_slice(b">>\n");
-            bytes.extend_from_slice(b"endobj\n");
+            ..
+        } => (
+            2,
+            PdfValue::numbers(&[
+                start_point.x.to_pt(),
+                start_point.y.to_pt(),
+                end_point.x.to_pt(),
+                end_point.y.to_pt(),
+            ]),
+        ),
+        // Radial, from a point to a circle around it
+        Gradient::Radial { center, radius, .. } => {
+            let (x, y) = (center.x.to_pt(), center.y.to_pt());
+            // The radius is normalised; the other lengths are in units of 1/100.
+            (3, PdfValue::numbers(&[x, y, 0.0, x, y, radius * 100.0]))
         }
-        Gradient::Radial {
-            center,
-            radius,
-            color_stops,
-        } => {
-            // For radial gradients, we create a Type 3 shading (radial)
-            if color_stops.len() < 2 {
-                return;
-            }
-
-            // Generate function object(s)
-            write_gradient_function(function_obj_id, color_stops, bytes, xref_offsets);
-
-            // Generate shading object (Type 3 - Radial)
-            xref_offsets.push(bytes.len());
-            bytes.extend_from_slice(format!("{} 0 obj\n", shading_obj_id).as_bytes());
-            bytes.extend_from_slice(b"<<\n");
-            bytes.extend_from_slice(b"/ShadingType 3\n"); // Radial shading
-            bytes.extend_from_slice(b"/ColorSpace /DeviceRGB\n");
-
-            // Coords: [x0 y0 r0 x1 y1 r1] - start circle and end circle
-            // For a simple radial gradient, start radius is 0
-            let center_x = center.x.to_pt();
-            let center_y = center.y.to_pt();
-            let end_radius = radius * 100.0; // Scale from normalized to user space
-
-            bytes.extend_from_slice(
-                format!(
-                    "/Coords [{:.3} {:.3} 0 {:.3} {:.3} {:.3}]\n",
-                    center_x, center_y, center_x, center_y, end_radius
-                )
-                .as_bytes(),
-            );
-
-            bytes.extend_from_slice(format!("/Function {} 0 R\n", function_obj_id).as_bytes());
-            bytes.extend_from_slice(b"/Extend [true true]\n");
-            bytes.extend_from_slice(b">>\n");
-            bytes.extend_from_slice(b"endobj\n");
-        }
-    }
+    };
+    PdfDict::new()
+        .with("ShadingType", kind)
+        .with("ColorSpace", PdfValue::name("DeviceRGB"))
+        .with("Coords", coordinates)
+        .with("Function", function)
+        .with("Extend", vec![true.into(), true.into()])
 }
 
-/// Write gradient interpolation function
+/// The function that gives the colours of a gradient between 0 and 1.
 ///
-/// Creates either a Type 2 (exponential) function for simple 2-color gradients,
-/// or a Type 3 (stitching) function for multi-stop gradients.
-fn write_gradient_function(
-    function_obj_id: usize,
-    color_stops: &[ColorStop],
-    bytes: &mut Vec<u8>,
-    xref_offsets: &mut Vec<usize>,
-) {
-    xref_offsets.push(bytes.len());
-    bytes.extend_from_slice(format!("{} 0 obj\n", function_obj_id).as_bytes());
-    bytes.extend_from_slice(b"<<\n");
-
-    if color_stops.len() == 2 {
-        // Simple Type 2 function (exponential interpolation)
-        bytes.extend_from_slice(b"/FunctionType 2\n");
-        bytes.extend_from_slice(b"/Domain [0 1]\n");
-        bytes.extend_from_slice(b"/N 1\n"); // Linear interpolation
-
-        let c0 = &color_stops[0].color;
-        let c1 = &color_stops[1].color;
-
-        bytes.extend_from_slice(
-            format!(
-                "/C0 [{:.3} {:.3} {:.3}]\n",
-                c0.r_f32(),
-                c0.g_f32(),
-                c0.b_f32()
-            )
-            .as_bytes(),
-        );
-        bytes.extend_from_slice(
-            format!(
-                "/C1 [{:.3} {:.3} {:.3}]\n",
-                c1.r_f32(),
-                c1.g_f32(),
-                c1.b_f32()
-            )
-            .as_bytes(),
-        );
-    } else {
-        // Type 3 stitching function for multi-stop gradients
-        bytes.extend_from_slice(b"/FunctionType 3\n");
-        bytes.extend_from_slice(b"/Domain [0 1]\n");
-
-        // Build bounds array (boundaries between segments)
-        bytes.extend_from_slice(b"/Bounds [");
-        for stop in color_stops.iter().skip(1).take(color_stops.len() - 2) {
-            bytes.extend_from_slice(format!("{:.3} ", stop.offset).as_bytes());
-        }
-        bytes.extend_from_slice(b"]\n");
-
-        // Build encode array (map domain to function domains)
-        bytes.extend_from_slice(b"/Encode [");
-        for _ in 0..color_stops.len() - 1 {
-            bytes.extend_from_slice(b"0 1 ");
-        }
-        bytes.extend_from_slice(b"]\n");
-
-        // Build functions array (one function per segment)
-        bytes.extend_from_slice(b"/Functions [\n");
-        for i in 0..color_stops.len() - 1 {
-            let c0 = &color_stops[i].color;
-            let c1 = &color_stops[i + 1].color;
-
-            bytes.extend_from_slice(b"  <<\n");
-            bytes.extend_from_slice(b"    /FunctionType 2\n");
-            bytes.extend_from_slice(b"    /Domain [0 1]\n");
-            bytes.extend_from_slice(b"    /N 1\n");
-            bytes.extend_from_slice(
-                format!(
-                    "    /C0 [{:.3} {:.3} {:.3}]\n",
-                    c0.r_f32(),
-                    c0.g_f32(),
-                    c0.b_f32()
-                )
-                .as_bytes(),
-            );
-            bytes.extend_from_slice(
-                format!(
-                    "    /C1 [{:.3} {:.3} {:.3}]\n",
-                    c1.r_f32(),
-                    c1.g_f32(),
-                    c1.b_f32()
-                )
-                .as_bytes(),
-            );
-            bytes.extend_from_slice(b"  >>\n");
-        }
-        bytes.extend_from_slice(b"]\n");
+/// Before the first and after the last stop the colour does not change, so a single
+/// stop gives one colour.
+///
+/// # Errors
+///
+/// When the gradient has no stop.
+pub(super) fn function(gradient: &Gradient) -> Result<PdfDict> {
+    let (Gradient::Linear { color_stops, .. } | Gradient::Radial { color_stops, .. }) = gradient;
+    let (Some(first), Some(last)) = (color_stops.first(), color_stops.last()) else {
+        return Err(FopError::Generic(
+            "a gradient has no colour stops".to_string(),
+        ));
+    };
+    let mut stops: Vec<ColorStop> = Vec::with_capacity(color_stops.len() + 2);
+    if first.offset > 0.0 {
+        stops.push(ColorStop::new(0.0, first.color));
+    }
+    for stop in color_stops {
+        // Offsets never go back; one that does counts as the one before it.
+        let offset = stops
+            .last()
+            .map_or(stop.offset, |previous| stop.offset.max(previous.offset));
+        stops.push(ColorStop::new(offset, stop.color));
+    }
+    if stops.len() == 1 || stops.last().is_some_and(|stop| stop.offset < 1.0) {
+        stops.push(ColorStop::new(1.0, last.color));
     }
 
-    bytes.extend_from_slice(b">>\n");
-    bytes.extend_from_slice(b"endobj\n");
+    let mut functions: Vec<PdfDict> = stops
+        .windows(2)
+        .map(|pair| interpolation(pair[0].color, pair[1].color))
+        .collect();
+    if functions.len() == 1 {
+        return Ok(functions.remove(0));
+    }
+    let bounds: Vec<f64> = stops[1..stops.len() - 1].iter().map(|s| s.offset).collect();
+    let encode = [0.0, 1.0].repeat(functions.len());
+    Ok(PdfDict::new()
+        .with("FunctionType", 3)
+        .with("Domain", PdfValue::numbers(&[0.0, 1.0]))
+        .with(
+            "Functions",
+            functions
+                .into_iter()
+                .map(PdfValue::from)
+                .collect::<Vec<_>>(),
+        )
+        .with("Bounds", PdfValue::numbers(&bounds))
+        .with("Encode", PdfValue::numbers(&encode)))
+}
+
+/// Linear interpolation between two colours
+fn interpolation(from: Color, to: Color) -> PdfDict {
+    let components =
+        |c: Color| PdfValue::numbers(&[c.r_f32(), c.g_f32(), c.b_f32()].map(f64::from));
+    PdfDict::new()
+        .with("FunctionType", 2)
+        .with("Domain", PdfValue::numbers(&[0.0, 1.0]))
+        .with("C0", components(from))
+        .with("C1", components(to))
+        .with("N", 1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fop_types::{Length, Point};
+
+    fn linear(stops: &[(f64, Color)]) -> Gradient {
+        let point = |x| Point::new(Length::from_pt(x), Length::ZERO);
+        let stops = stops.iter().map(|&(o, c)| ColorStop::new(o, c)).collect();
+        Gradient::linear(point(0.0), point(100.0), stops)
+    }
+
+    fn numbers(dict: &PdfDict, key: &str) -> Vec<f64> {
+        let array = dict.get(key).and_then(PdfValue::as_array);
+        let array = array.unwrap_or_else(|| panic!("test: /{key}"));
+        array.iter().filter_map(PdfValue::as_number).collect()
+    }
+
+    #[test]
+    fn two_stops_give_one_interpolation() {
+        let gradient = linear(&[(0.0, Color::BLACK), (1.0, Color::WHITE)]);
+        let function = function(&gradient).expect("test: two stops");
+        assert_eq!(function.get("FunctionType"), Some(&PdfValue::Integer(2)));
+        assert_eq!(numbers(&function, "C0"), [0.0; 3]);
+        assert_eq!(numbers(&function, "C1"), [1.0; 3]);
+    }
+
+    /// ISO 32000-1, 7.10.4: `k - 1` bounds and `2k` numbers in `/Encode` for `k`
+    /// functions, which together cover the domain.
+    #[test]
+    fn stops_inside_the_range_are_continued_to_its_ends() {
+        let gradient = linear(&[(0.25, Color::BLACK), (0.75, Color::WHITE)]);
+        let function = function(&gradient).expect("test: two stops");
+        assert_eq!(numbers(&function, "Bounds"), [0.25, 0.75]);
+        assert_eq!(numbers(&function, "Encode"), [0.0, 1.0, 0.0, 1.0, 0.0, 1.0]);
+        let functions = function
+            .get("Functions")
+            .and_then(PdfValue::as_array)
+            .expect("test: functions");
+        let first = functions[0].as_dict().expect("test: dictionary");
+        assert_eq!(numbers(first, "C0"), numbers(first, "C1"));
+    }
+
+    #[test]
+    fn one_stop_is_one_colour_and_none_is_an_error() {
+        for offset in [0.0, 0.5, 1.0] {
+            let function = function(&linear(&[(offset, Color::WHITE)])).expect("test: one stop");
+            assert!(!format!("{function:?}").contains("Real(0.0), Real(0.0), Real(0.0)"));
+        }
+        assert!(function(&linear(&[])).is_err());
+    }
 }

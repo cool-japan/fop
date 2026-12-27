@@ -1,57 +1,59 @@
-//! PDF security and encryption support
+//! Encryption with the standard security handler (ISO 32000-1, 7.6; ISO 32000-2, 7.6)
 //!
-//! Implements PDF encryption per PDF specification:
-//!   - RC4-128  (PDF 1.4, /V 2 /R 3)
-//!   - AES-256  (PDF 2.0, /V 5 /R 6)
+//! - RC4 with a 128-bit key (`/V 2 /R 3`, PDF 1.4). Broken; only for old readers.
+//! - AES-128 (`/V 4 /R 4`, PDF 1.6)
+//! - AES-256 (`/V 5 /R 6`, PDF 2.0, and in PDF 1.7 with extension level 8)
 //!
-//! Supports owner/user passwords and permission flags (PDF spec Table 3.20).
-//!
-//! Pure Rust implementation using `aes`, `cbc`, `sha2`, and `md5` crates — no C FFI.
+//! Keys, salts and initialisation vectors come from the entropy source of the
+//! operating system.
 
-use aes::cipher::{BlockCipherEncrypt, KeyInit};
-use aes::{Aes128, Aes256};
-use cbc::cipher::KeyIvInit;
-use md5::Md5;
-use sha2::Digest as _;
-use sha2::Sha256;
+mod primitives;
 
-// ---------------------------------------------------------------------------
-// OS CSPRNG wrapper
-// ---------------------------------------------------------------------------
+use fop_types::{FopError, Result};
 
-/// Fill `buf` with cryptographically secure random bytes from the OS entropy source.
-///
-/// Wraps `getrandom::fill` and terminates the process via `expect` on failure,
-/// because an unavailable OS random source is a catastrophic security failure —
-/// continuing without genuine entropy is never safe.
-fn csprng_fill(buf: &mut [u8]) {
-    getrandom::fill(buf)
-        .expect("OS entropy source unavailable: cannot generate cryptographic random bytes");
-}
-
-// ---------------------------------------------------------------------------
-// Encryption algorithm selector
-// ---------------------------------------------------------------------------
+use crate::pdf::document::object::{encode_pdf_doc, PdfDict, PdfValue};
+use primitives::{
+    cbc_decrypt, cbc_encrypt, decrypt_padded, encrypt_padded, hash_revision_6, md5, random, rc4,
+    sha256,
+};
 
 /// PDF encryption algorithm
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum EncryptionAlgorithm {
-    /// RC4-128 (PDF 1.4, /V 2 /R 3) — legacy, default for backwards compatibility
-    #[default]
+    /// RC4 with a 128-bit key (`/V 2 /R 3`).
+    ///
+    /// RC4 is broken and the password hash is fast to try. Use it only when a reader
+    /// that knows nothing newer has to open the file.
     Rc4128,
-    /// AES-256 (PDF 2.0, /V 5 /R 6) — modern, recommended
+    /// AES-128 (`/V 4 /R 4`)
+    Aes128,
+    /// AES-256 (`/V 5 /R 6`)
+    #[default]
     Aes256,
 }
 
-// ---------------------------------------------------------------------------
-// PDF permission flags
-// ---------------------------------------------------------------------------
+impl EncryptionAlgorithm {
+    /// The first PDF version that has the algorithm, as major and minor number
+    pub(crate) fn required_version(self) -> (u32, u32) {
+        match self {
+            Self::Rc4128 => (1, 4),
+            Self::Aes128 => (1, 6),
+            // With the developer extension that `needs_extension` is about
+            Self::Aes256 => (1, 7),
+        }
+    }
+
+    /// Whether PDF 1.7 has the algorithm only as an extension
+    pub(crate) fn needs_extension(self) -> bool {
+        self == Self::Aes256
+    }
+}
 
 /// PDF permission flags per PDF spec Table 3.20
 ///
 /// These flags control what operations are allowed when the document
 /// is opened with the user password.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PdfPermissions {
     /// Allow printing (bit 3)
     pub allow_print: bool,
@@ -126,700 +128,544 @@ impl PdfPermissions {
     }
 }
 
-// ---------------------------------------------------------------------------
-// PdfSecurity
-// ---------------------------------------------------------------------------
-
 /// PDF encryption settings
 #[derive(Debug, Clone)]
 pub struct PdfSecurity {
-    /// Owner password (controls permissions)
+    /// Password that gives all rights.
+    ///
+    /// When it is empty the user password takes its place, or a random one when
+    /// permissions are withheld, because the user password would lift them.
     pub owner_password: String,
-    /// User password (required to open document)
+    /// Password required to open the document; empty when anybody may open it
     pub user_password: String,
-    /// Permission flags
+    /// What a reader who has only the user password may do
     pub permissions: PdfPermissions,
-    /// Encryption key length in bits (40 or 128 for RC4; 256 for AES)
-    pub key_length: u32,
     /// Encryption algorithm
     pub algorithm: EncryptionAlgorithm,
 }
 
 impl PdfSecurity {
-    /// Create new security settings with RC4-128 encryption (legacy default)
+    /// Settings for RC4-128, which is broken: prefer [`Self::new_aes256`]
     pub fn new(owner_password: &str, user_password: &str, permissions: PdfPermissions) -> Self {
-        Self {
-            owner_password: owner_password.to_string(),
-            user_password: user_password.to_string(),
+        Self::with_algorithm(
+            owner_password,
+            user_password,
             permissions,
-            key_length: 128,
-            algorithm: EncryptionAlgorithm::Rc4128,
-        }
+            EncryptionAlgorithm::Rc4128,
+        )
     }
 
-    /// Create new security settings with AES-256 encryption (PDF 2.0)
+    /// Settings for AES-128
+    pub fn new_aes128(
+        owner_password: &str,
+        user_password: &str,
+        permissions: PdfPermissions,
+    ) -> Self {
+        Self::with_algorithm(
+            owner_password,
+            user_password,
+            permissions,
+            EncryptionAlgorithm::Aes128,
+        )
+    }
+
+    /// Settings for AES-256
     pub fn new_aes256(
         owner_password: &str,
         user_password: &str,
         permissions: PdfPermissions,
     ) -> Self {
+        Self::with_algorithm(
+            owner_password,
+            user_password,
+            permissions,
+            EncryptionAlgorithm::Aes256,
+        )
+    }
+
+    /// Settings for an algorithm
+    pub fn with_algorithm(
+        owner_password: &str,
+        user_password: &str,
+        permissions: PdfPermissions,
+        algorithm: EncryptionAlgorithm,
+    ) -> Self {
         Self {
             owner_password: owner_password.to_string(),
             user_password: user_password.to_string(),
             permissions,
-            key_length: 256,
-            algorithm: EncryptionAlgorithm::Aes256,
+            algorithm,
         }
     }
 
-    /// Compute the encryption dictionary entries
+    /// Compute the encryption dictionary and the key of a file.
     ///
-    /// Dispatches to the appropriate algorithm implementation.
-    pub fn compute_encryption_dict(&self, file_id: &[u8]) -> EncryptionDict {
-        match self.algorithm {
-            EncryptionAlgorithm::Rc4128 => self.compute_rc4_encryption_dict(file_id),
-            EncryptionAlgorithm::Aes256 => self.compute_aes256_encryption_dict(),
-        }
-    }
-
-    // ------------------------------------------------------------------
-    // RC4-128 implementation (PDF 1.4, /V 2 /R 3)
-    // ------------------------------------------------------------------
-
-    /// Compute RC4-128 encryption dictionary (Algorithms 3.2–3.5)
-    fn compute_rc4_encryption_dict(&self, file_id: &[u8]) -> EncryptionDict {
-        let p_value = self.permissions.to_p_value();
-        let revision = if self.key_length > 40 { 3 } else { 2 };
-        let version = if self.key_length > 40 { 2 } else { 1 };
-        let key_len_bytes = (self.key_length / 8) as usize;
-
-        // Step 1: Compute O value (Algorithm 3.3)
-        let o_value = self.compute_o_value(revision, key_len_bytes);
-
-        // Step 2: Compute encryption key (Algorithm 3.2)
-        let encryption_key =
-            self.compute_encryption_key(&o_value, p_value, file_id, revision, key_len_bytes);
-
-        // Step 3: Compute U value (Algorithm 3.4/3.5)
-        let u_value = self.compute_u_value(&encryption_key, file_id, revision);
-
-        EncryptionDict {
-            o_value,
-            u_value,
-            oe_value: None,
-            ue_value: None,
-            perms_value: None,
-            p_value,
-            encryption_key,
-            key_length: self.key_length,
-            revision: revision as u32,
-            version: version as u32,
-            algorithm: EncryptionAlgorithm::Rc4128,
-        }
-    }
-
-    /// Compute O value (owner password hash) per Algorithm 3.3
-    fn compute_o_value(&self, revision: usize, key_len_bytes: usize) -> Vec<u8> {
-        // Step a: Pad or truncate owner password
-        let owner_padded = pad_password(&self.owner_password);
-
-        // Step b: MD5 hash of padded password
-        let mut hash = md5_hash(&owner_padded);
-
-        // Step c: For revision 3, rehash 50 times
-        if revision >= 3 {
-            for _ in 0..50 {
-                hash = md5_hash(&hash[..key_len_bytes]);
-            }
-        }
-
-        // Step d: Use first key_len_bytes as RC4 key
-        let key = &hash[..key_len_bytes];
-
-        // Step e: Pad or truncate user password
-        let user_padded = pad_password(&self.user_password);
-
-        // Step f: RC4-encrypt the padded user password
-        let mut result = rc4_encrypt(key, &user_padded);
-
-        // Step g: For revision 3, iterate RC4 with XOR'd keys
-        if revision >= 3 {
-            for i in 1..=19 {
-                let derived_key: Vec<u8> = key.iter().map(|&b| b ^ (i as u8)).collect();
-                result = rc4_encrypt(&derived_key, &result);
-            }
-        }
-
-        result
-    }
-
-    /// Compute encryption key per Algorithm 3.2
-    fn compute_encryption_key(
-        &self,
-        o_value: &[u8],
-        p_value: i32,
-        file_id: &[u8],
-        revision: usize,
-        key_len_bytes: usize,
-    ) -> Vec<u8> {
-        let mut hasher = Md5::new();
-
-        // Step a: Pad the user password
-        let user_padded = pad_password(&self.user_password);
-        hasher.update(&user_padded);
-
-        // Step b: O value
-        hasher.update(o_value);
-
-        // Step c: P value as 4 little-endian bytes
-        hasher.update((p_value as u32).to_le_bytes());
-
-        // Step d: File ID (first element)
-        hasher.update(file_id);
-
-        let mut hash = hasher.finalize().to_vec();
-
-        // Step e: For revision 3, rehash 50 times
-        if revision >= 3 {
-            for _ in 0..50 {
-                hash = md5_hash(&hash[..key_len_bytes]);
-            }
-        }
-
-        hash[..key_len_bytes].to_vec()
-    }
-
-    /// Compute U value per Algorithm 3.4 (rev 2) or 3.5 (rev 3)
-    fn compute_u_value(&self, encryption_key: &[u8], file_id: &[u8], revision: usize) -> Vec<u8> {
-        if revision >= 3 {
-            // Algorithm 3.5 (revision 3)
-            let mut hasher = Md5::new();
-            hasher.update(PADDING);
-            hasher.update(file_id);
-            let hash = hasher.finalize().to_vec();
-
-            let mut result = rc4_encrypt(encryption_key, &hash);
-
-            for i in 1..=19 {
-                let derived_key: Vec<u8> = encryption_key.iter().map(|&b| b ^ (i as u8)).collect();
-                result = rc4_encrypt(&derived_key, &result);
-            }
-
-            // Pad to 32 bytes with arbitrary data
-            result.resize(32, 0);
-            result
+    /// `file_id` is the first string of `/ID`; AES-256 does not depend on it.
+    ///
+    /// # Errors
+    ///
+    /// When a password has characters that the algorithm cannot represent, or when the
+    /// operating system has no random numbers.
+    pub fn compute_encryption_dict(&self, file_id: &[u8]) -> Result<EncryptionDict> {
+        let user = encode_password(&self.user_password, self.algorithm)?;
+        let owner = if !self.owner_password.is_empty() {
+            encode_password(&self.owner_password, self.algorithm)?
+        } else if self.permissions == PdfPermissions::default() {
+            user.clone()
         } else {
-            // Algorithm 3.4 (revision 2)
-            rc4_encrypt(encryption_key, &PADDING)
+            hex(&random::<16>()?).into_bytes()
+        };
+        if owner == user && self.permissions != PdfPermissions::default() {
+            log::warn!(
+                "PDF encryption: the owner password is the user password, so whoever opens \
+                 the document has all permissions"
+            );
         }
-    }
-
-    // ------------------------------------------------------------------
-    // AES-256 implementation (PDF 2.0, /V 5 /R 6)
-    // ------------------------------------------------------------------
-
-    /// Compute AES-256 encryption dictionary (PDF 2.0 spec Algorithm 8/9/10)
-    fn compute_aes256_encryption_dict(&self) -> EncryptionDict {
         let p_value = self.permissions.to_p_value();
-
-        // Generate random salts (8 bytes each) per PDF 2.0 §7.6.4.3.3.
-        // Each salt MUST be drawn from a CSPRNG — deterministic salts allow
-        // an attacker to correlate U/O/UE/OE across documents encrypted with
-        // the same password.
-        let mut user_validation_salt = [0u8; 8];
-        csprng_fill(&mut user_validation_salt);
-        let mut user_key_salt = [0u8; 8];
-        csprng_fill(&mut user_key_salt);
-        let mut owner_validation_salt = [0u8; 8];
-        csprng_fill(&mut owner_validation_salt);
-        let mut owner_key_salt = [0u8; 8];
-        csprng_fill(&mut owner_key_salt);
-
-        // --- Algorithm 8: Compute U and UE ---
-        // U = SHA-256(user_password + user_validation_salt) || user_validation_salt || user_key_salt
-        // (total 48 bytes: 32 hash + 8 validation salt + 8 key salt)
-        let u_hash = sha256_hash_parts(&[self.user_password.as_bytes(), &user_validation_salt]);
-        let mut u_value = u_hash.clone();
-        u_value.extend_from_slice(&user_validation_salt);
-        u_value.extend_from_slice(&user_key_salt);
-        // u_value is 48 bytes
-
-        // File encryption key: 32 fresh random bytes per PDF 2.0 §7.6.4.3.3.
-        let mut file_enc_key_arr = [0u8; 32];
-        csprng_fill(&mut file_enc_key_arr);
-        let file_enc_key: Vec<u8> = file_enc_key_arr.to_vec();
-
-        // UE: encrypt file_enc_key with AES-256-CBC, key = SHA-256(user_password + user_key_salt)
-        let ue_key = sha256_hash_parts(&[self.user_password.as_bytes(), &user_key_salt]);
-        let ue_value = aes256_cbc_encrypt_no_iv(&file_enc_key, &ue_key);
-        // ue_value is 32 bytes (no IV — ECB-like, single block)
-
-        // --- Algorithm 9: Compute O and OE ---
-        // O = SHA-256(owner_password + owner_validation_salt + u_value[0..48]) || owner_validation_salt || owner_key_salt
-        let o_hash = sha256_hash_parts(&[
-            self.owner_password.as_bytes(),
-            &owner_validation_salt,
-            &u_value,
-        ]);
-        let mut o_value = o_hash;
-        o_value.extend_from_slice(&owner_validation_salt);
-        o_value.extend_from_slice(&owner_key_salt);
-        // o_value is 48 bytes
-
-        // OE: encrypt file_enc_key with AES-256-CBC, key = SHA-256(owner_password + owner_key_salt + u_value[0..48])
-        let oe_key =
-            sha256_hash_parts(&[self.owner_password.as_bytes(), &owner_key_salt, &u_value]);
-        let oe_value = aes256_cbc_encrypt_no_iv(&file_enc_key, &oe_key);
-
-        // --- Algorithm 10: Compute Perms ---
-        // Perms: encrypt 16-byte block with AES-256-ECB using file_enc_key
-        // Bytes: P as 4 LE bytes | 0xFF 0xFF 0xFF 0xFF | T/F for metadata | 'adb' | 4 random bytes
-        let mut perms_plain = [0u8; 16];
-        let p_bytes = (p_value as u32).to_le_bytes();
-        perms_plain[0..4].copy_from_slice(&p_bytes);
-        perms_plain[4] = 0xFF;
-        perms_plain[5] = 0xFF;
-        perms_plain[6] = 0xFF;
-        perms_plain[7] = 0xFF;
-        perms_plain[8] = b'T'; // encrypt metadata = true
-        perms_plain[9] = b'a';
-        perms_plain[10] = b'd';
-        perms_plain[11] = b'b';
-        // bytes 12-15: 4 random padding bytes per PDF 2.0 §7.6.4.3.3
-        let mut perms_pad = [0u8; 4];
-        csprng_fill(&mut perms_pad);
-        perms_plain[12] = perms_pad[0];
-        perms_plain[13] = perms_pad[1];
-        perms_plain[14] = perms_pad[2];
-        perms_plain[15] = perms_pad[3];
-
-        let perms_value = aes256_ecb_encrypt_block(&perms_plain, &file_enc_key);
-
-        EncryptionDict {
-            o_value,
-            u_value,
-            oe_value: Some(oe_value),
-            ue_value: Some(ue_value),
-            perms_value: Some(perms_value.to_vec()),
-            p_value,
-            encryption_key: file_enc_key,
-            key_length: 256,
-            revision: 6,
-            version: 5,
-            algorithm: EncryptionAlgorithm::Aes256,
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// EncryptionDict
-// ---------------------------------------------------------------------------
-
-/// Computed encryption dictionary and keys
-#[derive(Debug, Clone)]
-pub struct EncryptionDict {
-    /// The /O value (owner password hash, 32 bytes for RC4; 48 bytes for AES-256)
-    pub o_value: Vec<u8>,
-    /// The /U value (user password hash, 32 bytes for RC4; 48 bytes for AES-256)
-    pub u_value: Vec<u8>,
-    /// The /OE value (owner key, 32 bytes; AES-256 only)
-    pub oe_value: Option<Vec<u8>>,
-    /// The /UE value (user key, 32 bytes; AES-256 only)
-    pub ue_value: Option<Vec<u8>>,
-    /// The /Perms value (encrypted permissions, 16 bytes; AES-256 only)
-    pub perms_value: Option<Vec<u8>>,
-    /// The /P value (permission flags)
-    pub p_value: i32,
-    /// The encryption key (for encrypting streams/strings)
-    pub encryption_key: Vec<u8>,
-    /// Key length in bits
-    pub key_length: u32,
-    /// Revision number (2 for RC4-40, 3 for RC4-128, 6 for AES-256)
-    pub revision: u32,
-    /// Version number (1 for RC4-40, 2 for RC4-128, 5 for AES-256)
-    pub version: u32,
-    /// Encryption algorithm
-    pub algorithm: EncryptionAlgorithm,
-}
-
-impl EncryptionDict {
-    /// Encrypt a PDF stream or string for a specific object
-    ///
-    /// For RC4: derives per-object key (Algorithm 3.1) then RC4-encrypts.
-    /// For AES-256: encrypts with AES-256-CBC, prepending a 16-byte IV.
-    pub fn encrypt_data(&self, data: &[u8], obj_num: u32, gen_num: u16) -> Vec<u8> {
         match self.algorithm {
-            EncryptionAlgorithm::Rc4128 => {
-                let key = self.derive_object_key(obj_num, gen_num);
-                rc4_encrypt(&key, data)
+            EncryptionAlgorithm::Rc4128 | EncryptionAlgorithm::Aes128 => {
+                Ok(legacy_dict(self.algorithm, &owner, &user, p_value, file_id))
             }
-            EncryptionAlgorithm::Aes256 => {
-                // AES-256-CBC with a fresh random IV per PDF 2.0 §7.6.4.3.3.
-                // The IV is prepended to the ciphertext (16 bytes || ciphertext).
-                encrypt_aes256_cbc(data, &self.encryption_key)
-            }
+            EncryptionAlgorithm::Aes256 => revision_6_dict(&owner, &user, p_value),
         }
-    }
-
-    /// Derive per-object encryption key (Algorithm 3.1) — RC4 only
-    fn derive_object_key(&self, obj_num: u32, gen_num: u16) -> Vec<u8> {
-        let mut hasher = Md5::new();
-        hasher.update(&self.encryption_key);
-        hasher.update(&obj_num.to_le_bytes()[..3]);
-        hasher.update(gen_num.to_le_bytes());
-        let hash = hasher.finalize();
-
-        // Key length is min(encryption_key.len() + 5, 16) bytes
-        let key_len = std::cmp::min(self.encryption_key.len() + 5, 16);
-        hash[..key_len].to_vec()
-    }
-
-    /// Generate the /Encrypt dictionary PDF object content
-    pub fn to_pdf_dict(&self, encrypt_obj_id: usize) -> String {
-        match self.algorithm {
-            EncryptionAlgorithm::Rc4128 => self.to_rc4_pdf_dict(encrypt_obj_id),
-            EncryptionAlgorithm::Aes256 => self.to_aes256_pdf_dict(encrypt_obj_id),
-        }
-    }
-
-    /// Generate RC4-128 /Encrypt dictionary
-    fn to_rc4_pdf_dict(&self, encrypt_obj_id: usize) -> String {
-        let mut dict = String::new();
-        dict.push_str(&format!("{} 0 obj\n", encrypt_obj_id));
-        dict.push_str("<<\n");
-        dict.push_str("/Filter /Standard\n");
-        dict.push_str(&format!("/V {}\n", self.version));
-        dict.push_str(&format!("/R {}\n", self.revision));
-        dict.push_str(&format!("/Length {}\n", self.key_length));
-        dict.push_str(&format!("/P {}\n", self.p_value));
-        dict.push_str(&format!("/O <{}>\n", hex_encode(&self.o_value)));
-        dict.push_str(&format!("/U <{}>\n", hex_encode(&self.u_value)));
-        dict.push_str(">>\n");
-        dict.push_str("endobj\n");
-        dict
-    }
-
-    /// Generate AES-256 /Encrypt dictionary (PDF 2.0 / PDF 1.7 extension)
-    fn to_aes256_pdf_dict(&self, encrypt_obj_id: usize) -> String {
-        let mut dict = String::new();
-        dict.push_str(&format!("{} 0 obj\n", encrypt_obj_id));
-        dict.push_str("<<\n");
-        dict.push_str("/Filter /Standard\n");
-        dict.push_str("/V 5\n");
-        dict.push_str("/R 6\n");
-        dict.push_str("/Length 256\n");
-        dict.push_str(&format!("/P {}\n", self.p_value));
-
-        // /O and /U are 48 bytes in AES-256 (32-byte hash + 8 validation salt + 8 key salt)
-        dict.push_str(&format!("/O <{}>\n", hex_encode(&self.o_value)));
-        dict.push_str(&format!("/U <{}>\n", hex_encode(&self.u_value)));
-
-        if let Some(ref oe) = self.oe_value {
-            dict.push_str(&format!("/OE <{}>\n", hex_encode(oe)));
-        }
-        if let Some(ref ue) = self.ue_value {
-            dict.push_str(&format!("/UE <{}>\n", hex_encode(ue)));
-        }
-        if let Some(ref perms) = self.perms_value {
-            dict.push_str(&format!("/Perms <{}>\n", hex_encode(perms)));
-        }
-
-        // Crypt filter for AES-256
-        dict.push_str("/CF <<\n");
-        dict.push_str("  /StdCF <<\n");
-        dict.push_str("    /AuthEvent /DocOpen\n");
-        dict.push_str("    /CFM /AESV3\n");
-        dict.push_str("    /Length 32\n");
-        dict.push_str("  >>\n");
-        dict.push_str(">>\n");
-        dict.push_str("/StmF /StdCF\n");
-        dict.push_str("/StrF /StdCF\n");
-        dict.push_str(">>\n");
-        dict.push_str("endobj\n");
-        dict
-    }
-
-    /// Encrypt data using AES-128-ECB for a single block
-    ///
-    /// Used for encrypting individual 16-byte blocks when needed.
-    #[allow(dead_code)]
-    pub fn aes128_encrypt_block(&self, data: &[u8; 16]) -> [u8; 16] {
-        let cipher = Aes128::new_from_slice(&self.encryption_key[..16])
-            .expect("AES-128 key length is 16 bytes");
-        let mut block = aes::Block::try_from(data.as_slice()).expect("block is exactly 16 bytes");
-        cipher.encrypt_block(&mut block);
-        block.into()
-    }
-
-    /// Encrypt data using AES-256-CBC with a fresh random IV prepended to the output.
-    ///
-    /// For AES-256 encryption of PDF streams and strings.
-    /// Returns IV (16 bytes) || ciphertext.
-    ///
-    /// The IV is generated from the OS CSPRNG on every call, so two invocations
-    /// with the same `data` and `key` will produce different ciphertext — this is
-    /// the correct and required behaviour per PDF 2.0 §7.6.4.3.3.
-    #[allow(dead_code)]
-    pub fn encrypt_aes256(data: &[u8], key: &[u8]) -> Vec<u8> {
-        // Fresh random IV per PDF 2.0 §7.6.4.3.3.
-        let mut iv_arr = [0u8; 16];
-        csprng_fill(&mut iv_arr);
-
-        type Aes256Cbc = cbc::Encryptor<Aes256>;
-        let cipher =
-            Aes256Cbc::new_from_slices(&key[..32], &iv_arr).expect("AES-256 key/IV lengths valid");
-        let ciphertext = aes256_cbc_encrypt_with_pkcs7(cipher, data);
-
-        let mut result = iv_arr.to_vec();
-        result.extend_from_slice(&ciphertext);
-        result
     }
 }
 
-// ---------------------------------------------------------------------------
-// PDF password padding string (RC4 only)
-// ---------------------------------------------------------------------------
+/// The bytes of a password (Algorithm 2, step a, and Algorithm 2.A, step a)
+fn encode_password(password: &str, algorithm: EncryptionAlgorithm) -> Result<Vec<u8>> {
+    if algorithm == EncryptionAlgorithm::Aes256 {
+        let prepared = stringprep::saslprep(password).map_err(|_| {
+            FopError::Generic(
+                "the password has characters that AES-256 encryption does not allow \
+                 (ISO 32000-2, 7.6.4.3.3: SASLprep)"
+                    .to_string(),
+            )
+        })?;
+        let mut bytes = prepared.as_bytes().to_vec();
+        bytes.truncate(127);
+        return Ok(bytes);
+    }
+    encode_pdf_doc(password).ok_or_else(|| {
+        FopError::Generic(
+            "the password has characters outside PDFDocEncoding, which RC4 and AES-128 \
+             encryption need; AES-256 allows them"
+                .to_string(),
+        )
+    })
+}
 
-/// PDF password padding string (32 bytes) per PDF spec Algorithm 3.2
+/// Padding of short passwords (Algorithm 2, step a)
 const PADDING: [u8; 32] = [
     0x28, 0xBF, 0x4E, 0x5E, 0x4E, 0x75, 0x8A, 0x41, 0x64, 0x00, 0x4E, 0x56, 0xFF, 0xFA, 0x01, 0x08,
     0x2E, 0x2E, 0x00, 0xB6, 0xD0, 0x68, 0x3E, 0x80, 0x2F, 0x0C, 0xA9, 0xFE, 0x64, 0x53, 0x69, 0x7A,
 ];
 
-// ---------------------------------------------------------------------------
-// Helper functions
-// ---------------------------------------------------------------------------
-
-/// Pad or truncate a password to 32 bytes using the PDF padding string (RC4)
-fn pad_password(password: &str) -> Vec<u8> {
-    let pwd_bytes = password.as_bytes();
-    let mut padded = Vec::with_capacity(32);
-
-    if pwd_bytes.len() >= 32 {
-        padded.extend_from_slice(&pwd_bytes[..32]);
-    } else {
-        padded.extend_from_slice(pwd_bytes);
-        let remaining = 32 - pwd_bytes.len();
-        padded.extend_from_slice(&PADDING[..remaining]);
-    }
-
-    padded
-}
-
-/// MD5 hash helper
-fn md5_hash(data: &[u8]) -> Vec<u8> {
-    let mut hasher = Md5::new();
-    hasher.update(data);
-    hasher.finalize().to_vec()
-}
-
-/// SHA-256 hash of multiple parts concatenated
-fn sha256_hash_parts(parts: &[&[u8]]) -> Vec<u8> {
-    let mut hasher = Sha256::new();
-    for part in parts {
-        hasher.update(part);
-    }
-    hasher.finalize().to_vec()
-}
-
-/// RC4 encryption (symmetric — same function for encrypt and decrypt)
-fn rc4_encrypt(key: &[u8], data: &[u8]) -> Vec<u8> {
-    // Key Scheduling Algorithm (KSA)
-    let mut s: Vec<u8> = (0..=255).map(|i| i as u8).collect();
-    let mut j: usize = 0;
-    for i in 0..256 {
-        j = (j + s[i] as usize + key[i % key.len()] as usize) % 256;
-        s.swap(i, j);
-    }
-
-    // Pseudo-Random Generation Algorithm (PRGA)
-    let mut output = Vec::with_capacity(data.len());
-    let mut i: usize = 0;
-    j = 0;
-    for &byte in data {
-        i = (i + 1) % 256;
-        j = (j + s[i] as usize) % 256;
-        s.swap(i, j);
-        let k = s[(s[i] as usize + s[j] as usize) % 256];
-        output.push(byte ^ k);
-    }
-
-    output
-}
-
-/// AES-256-CBC encrypt with PKCS7 padding; fresh random IV prepended to output.
-///
-/// Returns IV (16 bytes) || ciphertext.
-///
-/// Per PDF 2.0 §7.6.4.3.3, the IV MUST be drawn from a CSPRNG for each
-/// encryption operation.  Deterministic IVs allow cross-document ciphertext
-/// correlation and known-plaintext attacks against objects encrypted with the
-/// same file-encryption key.
-fn encrypt_aes256_cbc(data: &[u8], key: &[u8]) -> Vec<u8> {
-    // Fresh random IV per PDF 2.0 §7.6.4.3.3.
-    let mut iv = [0u8; 16];
-    csprng_fill(&mut iv);
-
-    type Aes256Cbc = cbc::Encryptor<Aes256>;
-    let cipher = Aes256Cbc::new_from_slices(&key[..32], &iv).expect("AES-256 key/IV lengths valid");
-    let ciphertext = aes256_cbc_encrypt_with_pkcs7(cipher, data);
-
-    let mut result = iv.to_vec();
-    result.extend_from_slice(&ciphertext);
-    result
-}
-
-/// AES-256-CBC encrypt a single 32-byte key block (no IV) for /UE and /OE
-///
-/// Uses a zero IV (as per PDF 2.0 spec for key wrapping).
-fn aes256_cbc_encrypt_no_iv(data: &[u8], key: &[u8]) -> Vec<u8> {
-    let iv = [0u8; 16];
-    type Aes256Cbc = cbc::Encryptor<Aes256>;
-    let cipher = Aes256Cbc::new_from_slices(&key[..32], &iv).expect("AES-256 key/IV lengths valid");
-    aes256_cbc_encrypt_with_pkcs7(cipher, data)
-}
-
-/// AES-256-ECB encrypt a single 16-byte block (for /Perms)
-fn aes256_ecb_encrypt_block(data: &[u8; 16], key: &[u8]) -> [u8; 16] {
-    let cipher = Aes256::new_from_slice(&key[..32]).expect("AES-256 key length is 32 bytes");
-    let mut block = aes::Block::try_from(data.as_slice()).expect("block is exactly 16 bytes");
-    cipher.encrypt_block(&mut block);
-    block.into()
-}
-
-/// PKCS7 pad data to a multiple of block_size
-fn pkcs7_pad(data: &[u8], block_size: usize) -> Vec<u8> {
-    let pad_len = block_size - (data.len() % block_size);
-    let mut padded = data.to_vec();
-    for _ in 0..pad_len {
-        padded.push(pad_len as u8);
+/// Pad or cut a password to 32 bytes
+fn pad_password(password: &[u8]) -> [u8; 32] {
+    let mut padded = [0; 32];
+    for (target, &byte) in padded.iter_mut().zip(password.iter().chain(&PADDING)) {
+        *target = byte;
     }
     padded
 }
 
-/// AES-256-CBC encrypt `data` with PKCS7 padding using the given encryptor.
+/// RC4 with the key and then with 19 keys derived from it.
 ///
-/// This avoids the `cipher/alloc` feature requirement by manually padding
-/// and encrypting 16-byte blocks.
-fn aes256_cbc_encrypt_with_pkcs7(mut cipher: cbc::Encryptor<Aes256>, data: &[u8]) -> Vec<u8> {
-    use cbc::cipher::BlockModeEncrypt;
-    let padded = pkcs7_pad(data, 16);
-    // Process blocks in-place
-    let mut out = padded;
-    let block_count = out.len() / 16;
-    for i in 0..block_count {
-        let start = i * 16;
-        let end = start + 16;
-        let mut block = aes::Block::try_from(&out[start..end]).expect("block is exactly 16 bytes");
-        cipher.encrypt_block(&mut block);
-        out[start..end].copy_from_slice(&block);
+/// This is its own inverse: each pass is an exclusive or with a key stream.
+fn rc4_twenty_times(key: &[u8], data: &[u8]) -> Vec<u8> {
+    (0..20u8).fold(data.to_vec(), |data, i| {
+        let key: Vec<u8> = key.iter().map(|byte| byte ^ i).collect();
+        rc4(&key, &data)
+    })
+}
+
+/// The RC4 key that an owner password gives (Algorithm 3, steps a to d)
+fn owner_key(owner: &[u8]) -> [u8; 16] {
+    (0..50).fold(md5(&[&pad_password(owner)]), |hash, _| md5(&[&hash]))
+}
+
+/// The key of a file for revisions 3 and 4 (Algorithm 2), with a padded user password
+fn legacy_file_key(user: &[u8; 32], o_value: &[u8], p_value: i32, file_id: &[u8]) -> [u8; 16] {
+    let hash = md5(&[user, o_value, &p_value.to_le_bytes(), file_id]);
+    (0..50).fold(hash, |hash, _| md5(&[&hash]))
+}
+
+/// The part of `/U` that is checked for revisions 3 and 4 (Algorithm 5)
+fn legacy_user_check(key: &[u8], file_id: &[u8]) -> Vec<u8> {
+    rc4_twenty_times(key, &md5(&[&PADDING, file_id]))
+}
+
+fn legacy_dict(
+    algorithm: EncryptionAlgorithm,
+    owner: &[u8],
+    user: &[u8],
+    p_value: i32,
+    file_id: &[u8],
+) -> EncryptionDict {
+    let user = pad_password(user);
+    let o_value = rc4_twenty_times(&owner_key(owner), &user);
+    let key = legacy_file_key(&user, &o_value, p_value, file_id);
+    let mut u_value = legacy_user_check(&key, file_id);
+    // The rest is arbitrary.
+    u_value.resize(32, 0);
+    let (version, revision) = match algorithm {
+        EncryptionAlgorithm::Rc4128 => (2, 3),
+        _ => (4, 4),
+    };
+    EncryptionDict {
+        o_value,
+        u_value,
+        oe_value: None,
+        ue_value: None,
+        perms_value: None,
+        p_value,
+        encryption_key: key.to_vec(),
+        key_length: 128,
+        revision,
+        version,
+        algorithm,
     }
-    out
 }
 
-/// Encode bytes as hexadecimal string (uppercase)
-fn hex_encode(data: &[u8]) -> String {
-    data.iter().map(|b| format!("{:02X}", b)).collect()
+/// Algorithms 8, 9 and 10 of ISO 32000-2
+fn revision_6_dict(owner: &[u8], user: &[u8], p_value: i32) -> Result<EncryptionDict> {
+    let file_key = random::<32>()?;
+    // The hash, the validation salt and the key salt; and the encrypted file key
+    let value = |password: &[u8], user_value: &[u8]| -> Result<(Vec<u8>, Vec<u8>)> {
+        let validation_salt = random::<8>()?;
+        let key_salt = random::<8>()?;
+        let mut value = hash_revision_6(password, &validation_salt, user_value)?.to_vec();
+        value.extend_from_slice(&validation_salt);
+        value.extend_from_slice(&key_salt);
+        let mut encrypted_key = file_key.to_vec();
+        let key = hash_revision_6(password, &key_salt, user_value)?;
+        cbc_encrypt(&key, &[0; 16], &mut encrypted_key)?;
+        Ok((value, encrypted_key))
+    };
+    let (u_value, ue_value) = value(user, &[])?;
+    let (o_value, oe_value) = value(owner, &u_value)?;
+
+    let mut perms = [0xFF; 16];
+    perms[..4].copy_from_slice(&p_value.to_le_bytes());
+    // Metadata is encrypted, too.
+    perms[8..12].copy_from_slice(b"Tadb");
+    perms[12..].copy_from_slice(&random::<4>()?);
+    // One block with an initialisation vector of zeros is ECB mode.
+    cbc_encrypt(&file_key, &[0; 16], &mut perms)?;
+
+    Ok(EncryptionDict {
+        o_value,
+        u_value,
+        oe_value: Some(oe_value),
+        ue_value: Some(ue_value),
+        perms_value: Some(perms.to_vec()),
+        p_value,
+        encryption_key: file_key.to_vec(),
+        key_length: 256,
+        revision: 6,
+        version: 5,
+        algorithm: EncryptionAlgorithm::Aes256,
+    })
 }
 
-/// Generate a PDF file ID (two identical 16-byte MD5 hashes)
-///
-/// In practice, the file ID should be based on file content,
-/// creation time, file size, etc. For simplicity, we generate
-/// from a seed string.
-pub fn generate_file_id(seed: &str) -> Vec<u8> {
-    md5_hash(seed.as_bytes())
+/// Entries of the encryption dictionary, and the key of the file
+#[derive(Clone)]
+pub struct EncryptionDict {
+    /// `/O`: 32 bytes, for AES-256 48 bytes
+    pub o_value: Vec<u8>,
+    /// `/U`: 32 bytes, for AES-256 48 bytes
+    pub u_value: Vec<u8>,
+    /// `/OE`: the file key encrypted for the owner (32 bytes, AES-256 only)
+    pub oe_value: Option<Vec<u8>>,
+    /// `/UE`: the file key encrypted for the user (32 bytes, AES-256 only)
+    pub ue_value: Option<Vec<u8>>,
+    /// `/Perms`: the encrypted permissions (16 bytes, AES-256 only)
+    pub perms_value: Option<Vec<u8>>,
+    /// `/P`: the permission flags
+    pub p_value: i32,
+    /// The key of the file
+    pub encryption_key: Vec<u8>,
+    /// Length of the key in bits
+    pub key_length: u32,
+    /// `/R`
+    pub revision: u32,
+    /// `/V`
+    pub version: u32,
+    /// Encryption algorithm
+    pub algorithm: EncryptionAlgorithm,
 }
 
-// ---------------------------------------------------------------------------
-// Test helpers (compile only for tests)
-// ---------------------------------------------------------------------------
+impl std::fmt::Debug for EncryptionDict {
+    /// Everything but the key of the file
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EncryptionDict")
+            .field("algorithm", &self.algorithm)
+            .field("revision", &self.revision)
+            .field("p_value", &self.p_value)
+            .finish_non_exhaustive()
+    }
+}
 
-/// Decrypt AES-256-CBC ciphertext whose first 16 bytes are the IV.
-///
-/// This is the inverse of `encrypt_aes256_cbc` / `EncryptionDict::encrypt_aes256`,
-/// used exclusively by round-trip tests.  It implements CBC by chaining AES
-/// block decryption + XOR with the previous ciphertext block (IV for the first
-/// block), then strips PKCS7 padding.
-#[cfg(test)]
-fn decrypt_aes256_cbc(ciphertext_with_iv: &[u8], key: &[u8]) -> Vec<u8> {
-    use aes::cipher::BlockCipherDecrypt;
-
-    assert!(
-        ciphertext_with_iv.len() >= 16,
-        "ciphertext_with_iv too short to contain a 16-byte IV"
-    );
-    let iv = &ciphertext_with_iv[..16];
-    let ciphertext = &ciphertext_with_iv[16..];
-
-    let cipher = Aes256::new_from_slice(&key[..32]).expect("AES-256 key is 32 bytes");
-
-    let mut out = Vec::with_capacity(ciphertext.len());
-    // prev starts as IV; updated to the current ciphertext block after each iteration
-    let mut prev = [0u8; 16];
-    prev.copy_from_slice(iv);
-
-    let block_count = ciphertext.len() / 16;
-    for i in 0..block_count {
-        let start = i * 16;
-        let end = start + 16;
-        // Save ciphertext block before AES decryption (it becomes the next prev)
-        let mut ct_block = [0u8; 16];
-        ct_block.copy_from_slice(&ciphertext[start..end]);
-
-        // AES block decrypt in-place
-        let mut block =
-            aes::Block::try_from(&ciphertext[start..end]).expect("block is exactly 16 bytes");
-        cipher.decrypt_block(&mut block);
-        let pt: [u8; 16] = block.into();
-
-        // XOR with previous ciphertext block to complete CBC
-        for j in 0..16 {
-            out.push(pt[j] ^ prev[j]);
+impl EncryptionDict {
+    /// Encrypt a string or the data of a stream of an object (Algorithm 1 and 1.A)
+    ///
+    /// # Errors
+    ///
+    /// When the operating system has no random numbers for the initialisation vector.
+    pub fn encrypt_data(&self, data: &[u8], obj_num: u32, gen_num: u16) -> Result<Vec<u8>> {
+        match self.algorithm {
+            EncryptionAlgorithm::Rc4128 => Ok(rc4(&self.object_key(obj_num, gen_num), data)),
+            EncryptionAlgorithm::Aes128 => encrypt_padded(&self.object_key(obj_num, gen_num), data),
+            EncryptionAlgorithm::Aes256 => encrypt_padded(&self.encryption_key, data),
         }
-        prev = ct_block;
     }
 
-    // Strip PKCS7 padding
-    if out.is_empty() {
-        return out;
+    /// The inverse of [`Self::encrypt_data`]
+    ///
+    /// # Errors
+    ///
+    /// When the data is not what an encryption with this key gives.
+    pub fn decrypt_data(&self, data: &[u8], obj_num: u32, gen_num: u16) -> Result<Vec<u8>> {
+        match self.algorithm {
+            EncryptionAlgorithm::Rc4128 => Ok(rc4(&self.object_key(obj_num, gen_num), data)),
+            EncryptionAlgorithm::Aes128 => decrypt_padded(&self.object_key(obj_num, gen_num), data),
+            EncryptionAlgorithm::Aes256 => decrypt_padded(&self.encryption_key, data),
+        }
     }
-    let pad_len = *out.last().expect("output is non-empty") as usize;
-    if pad_len > 0 && pad_len <= 16 && pad_len <= out.len() {
-        out.truncate(out.len() - pad_len);
+
+    /// The key of an object for RC4 and AES-128 (Algorithm 1)
+    fn object_key(&self, obj_num: u32, gen_num: u16) -> [u8; 16] {
+        let salt: &[u8] = match self.algorithm {
+            EncryptionAlgorithm::Rc4128 => b"",
+            _ => b"sAlT",
+        };
+        md5(&[
+            &self.encryption_key,
+            &obj_num.to_le_bytes()[..3],
+            &gen_num.to_le_bytes(),
+            salt,
+        ])
     }
-    out
+
+    /// The `/Encrypt` dictionary
+    pub(crate) fn to_dict(&self) -> PdfDict {
+        let mut dict = PdfDict::new()
+            .with("Filter", PdfValue::name("Standard"))
+            .with("V", i64::from(self.version))
+            .with("R", i64::from(self.revision))
+            .with("Length", i64::from(self.key_length))
+            .with("P", i64::from(self.p_value))
+            .with("O", PdfValue::Bytes(self.o_value.clone()))
+            .with("U", PdfValue::Bytes(self.u_value.clone()));
+        for (key, value) in [
+            ("OE", &self.oe_value),
+            ("UE", &self.ue_value),
+            ("Perms", &self.perms_value),
+        ] {
+            if let Some(value) = value {
+                dict.insert(key, PdfValue::Bytes(value.clone()));
+            }
+        }
+        let (method, length) = match self.algorithm {
+            EncryptionAlgorithm::Rc4128 => return dict,
+            EncryptionAlgorithm::Aes128 => ("AESV2", 16i64),
+            EncryptionAlgorithm::Aes256 => ("AESV3", 32),
+        };
+        let filter = PdfDict::new()
+            .with("AuthEvent", PdfValue::name("DocOpen"))
+            .with("CFM", PdfValue::name(method))
+            .with("Length", length);
+        dict.with("CF", PdfDict::new().with("StdCF", filter))
+            .with("StmF", PdfValue::name("StdCF"))
+            .with("StrF", PdfValue::name("StdCF"))
+    }
+
+    /// Read an `/Encrypt` dictionary and check that its entries belong together.
+    ///
+    /// The key of the file is missing in the result; see [`Self::unlock`].
+    ///
+    /// # Errors
+    ///
+    /// Everything that is wrong with the dictionary.
+    pub(crate) fn from_dict(dict: &PdfDict) -> std::result::Result<Self, String> {
+        let integer = |key: &str| {
+            dict.get(key)
+                .and_then(PdfValue::as_integer)
+                .ok_or_else(|| format!("/{key} is missing or not an integer"))
+        };
+        let string = |key: &str, length: usize| {
+            let bytes = dict
+                .get(key)
+                .and_then(PdfValue::as_bytes)
+                .ok_or_else(|| format!("/{key} is missing or not a string"))?;
+            if bytes.len() == length {
+                Ok(bytes.to_vec())
+            } else {
+                Err(format!(
+                    "/{key} has {} bytes instead of {length}",
+                    bytes.len()
+                ))
+            }
+        };
+        if dict.get("Filter").and_then(PdfValue::as_name) != Some("Standard") {
+            return Err("/Filter is not /Standard".to_string());
+        }
+        let (version, revision) = (integer("V")?, integer("R")?);
+        let method = || {
+            let filter = dict.get("StmF").and_then(PdfValue::as_name)?;
+            if dict.get("StrF").and_then(PdfValue::as_name) != Some(filter) {
+                return None;
+            }
+            dict.get("CF")?
+                .as_dict()?
+                .get(filter)?
+                .as_dict()?
+                .get("CFM")?
+                .as_name()
+        };
+        let (algorithm, expected_length) = match (version, revision) {
+            (2, 3) => (EncryptionAlgorithm::Rc4128, 128),
+            (4, 4) if method() == Some("AESV2") => (EncryptionAlgorithm::Aes128, 128),
+            (5, 6) if method() == Some("AESV3") => (EncryptionAlgorithm::Aes256, 256),
+            (4, 4) | (5, 6) => {
+                return Err("/StmF and /StrF do not name one AES crypt filter".to_string())
+            }
+            _ => return Err(format!("/V {version} /R {revision} is not supported")),
+        };
+        let key_length = match dict.get("Length") {
+            None if version == 2 => 40,
+            None => expected_length,
+            Some(_) => integer("Length")?,
+        };
+        if key_length != expected_length {
+            return Err(format!(
+                "/Length is {key_length} instead of {expected_length}"
+            ));
+        }
+        let permissions = integer("P")?;
+        // Signed in PDF 1.7, unsigned in PDF 2.0
+        let p_value = i32::try_from(permissions)
+            .or_else(|_| u32::try_from(permissions).map(|flags| flags as i32))
+            .map_err(|_| format!("/P {permissions} is not a 32-bit number"))?;
+        let is_aes_256 = algorithm == EncryptionAlgorithm::Aes256;
+        let hash_length = if is_aes_256 { 48 } else { 32 };
+        let optional = |key, length| is_aes_256.then(|| string(key, length)).transpose();
+        Ok(Self {
+            o_value: string("O", hash_length)?,
+            u_value: string("U", hash_length)?,
+            oe_value: optional("OE", 32)?,
+            ue_value: optional("UE", 32)?,
+            perms_value: optional("Perms", 16)?,
+            p_value,
+            encryption_key: Vec::new(),
+            key_length: expected_length as u32,
+            revision: revision as u32,
+            version: version as u32,
+            algorithm,
+        })
+    }
+
+    /// Find the key of the file with the user or the owner password.
+    ///
+    /// Returns whether the password is right (Algorithms 6, 7, 11, 12 and 13).
+    pub(crate) fn unlock(&mut self, password: &str, file_id: &[u8]) -> Result<bool> {
+        let Ok(password) = encode_password(password, self.algorithm) else {
+            return Ok(false);
+        };
+        if self.algorithm == EncryptionAlgorithm::Aes256 {
+            return self.unlock_revision_6(&password);
+        }
+        let from_owner = rc4_twenty_times(&owner_key(&password), &self.o_value);
+        for user in [pad_password(&password), pad_password(&from_owner)] {
+            let key = legacy_file_key(&user, &self.o_value, self.p_value, file_id);
+            if self.u_value.starts_with(&legacy_user_check(&key, file_id)) {
+                self.encryption_key = key.to_vec();
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn unlock_revision_6(&mut self, password: &[u8]) -> Result<bool> {
+        for (value, encrypted_key, user_value) in [
+            (&self.u_value, &self.ue_value, &[][..]),
+            (&self.o_value, &self.oe_value, self.u_value.as_slice()),
+        ] {
+            let (Some(hash), Some(validation_salt), Some(key_salt), Some(encrypted_key)) = (
+                value.get(..32),
+                value.get(32..40),
+                value.get(40..48),
+                encrypted_key,
+            ) else {
+                return Ok(false);
+            };
+            if hash_revision_6(password, validation_salt, user_value)? != hash {
+                continue;
+            }
+            let key = hash_revision_6(password, key_salt, user_value)?;
+            let mut file_key = encrypted_key.clone();
+            cbc_decrypt(&key, &[0; 16], &mut file_key)?;
+            let mut perms = self.perms_value.clone().unwrap_or_default();
+            cbc_decrypt(&file_key, &[0; 16], &mut perms)?;
+            if perms.get(..4) != Some(&self.p_value.to_le_bytes())
+                || perms.get(9..12) != Some(b"adb")
+            {
+                return Err(FopError::Generic(
+                    "/Perms does not agree with /P: the permissions were changed".to_string(),
+                ));
+            }
+            self.encryption_key = file_key;
+            return Ok(true);
+        }
+        Ok(false)
+    }
 }
 
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// A 16-byte file identifier that depends only on a seed.
+///
+/// Documents get an identifier of their own when none is set; use this one for tests
+/// and for output that has to be reproducible.
+pub fn generate_file_id(seed: &str) -> Vec<u8> {
+    md5(&[seed.as_bytes()]).to_vec()
+}
+
+/// A file identifier from the content of a file
+pub(crate) fn digest_file_id(parts: &[&[u8]]) -> Vec<u8> {
+    sha256(parts)[..16].to_vec()
+}
+
+/// A random file identifier
+pub(crate) fn random_file_id() -> Result<Vec<u8>> {
+    random::<16>().map(|id| id.to_vec())
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn test_pad_password_empty() {
-        let padded = pad_password("");
-        assert_eq!(padded.len(), 32);
-        assert_eq!(padded, PADDING.to_vec());
+    const ALGORITHMS: [EncryptionAlgorithm; 3] = [
+        EncryptionAlgorithm::Rc4128,
+        EncryptionAlgorithm::Aes128,
+        EncryptionAlgorithm::Aes256,
+    ];
+
+    fn restricted() -> PdfPermissions {
+        PdfPermissions {
+            allow_print: false,
+            ..Default::default()
+        }
     }
 
-    #[test]
-    fn test_pad_password_short() {
-        let padded = pad_password("test");
-        assert_eq!(padded.len(), 32);
-        assert_eq!(&padded[..4], b"test");
-        assert_eq!(&padded[4..], &PADDING[..28]);
-    }
-
-    #[test]
-    fn test_pad_password_long() {
-        let long_pwd = "a".repeat(40);
-        let padded = pad_password(&long_pwd);
-        assert_eq!(padded.len(), 32);
-        assert_eq!(padded, vec![b'a'; 32]);
+    fn unlock(dict: &EncryptionDict, password: &str, id: &[u8]) -> Option<Vec<u8>> {
+        let mut dict = EncryptionDict::from_dict(&dict.to_dict()).expect("test: consistent");
+        assert!(dict.encryption_key.is_empty());
+        dict.unlock(password, id)
+            .expect("test: no damage")
+            .then_some(dict.encryption_key)
     }
 
     #[test]
@@ -848,182 +694,6 @@ mod tests {
         assert!(p & (1 << 4) == 0); // no copy
         assert!(p & (1 << 5) == 0); // no annotations
     }
-
-    #[test]
-    fn test_rc4_encrypt_decrypt_roundtrip() {
-        let key = b"testkey123456789";
-        let plaintext = b"Hello, World! This is a PDF encryption test.";
-        let encrypted = rc4_encrypt(key, plaintext);
-        let decrypted = rc4_encrypt(key, &encrypted);
-        assert_eq!(decrypted, plaintext);
-    }
-
-    #[test]
-    fn test_rc4_encryption_dict_computation() {
-        let security = PdfSecurity::new("owner", "user", PdfPermissions::default());
-        let file_id = generate_file_id("test-document");
-        let dict = security.compute_encryption_dict(&file_id);
-
-        assert_eq!(dict.o_value.len(), 32);
-        assert_eq!(dict.u_value.len(), 32);
-        assert_eq!(dict.key_length, 128);
-        assert_eq!(dict.revision, 3);
-        assert_eq!(dict.version, 2);
-        assert_eq!(dict.algorithm, EncryptionAlgorithm::Rc4128);
-    }
-
-    #[test]
-    fn test_rc4_object_encryption_roundtrip() {
-        let security = PdfSecurity::new("owner", "user", PdfPermissions::default());
-        let file_id = generate_file_id("test-doc");
-        let dict = security.compute_encryption_dict(&file_id);
-
-        let plaintext = b"This is a test stream content for PDF object.";
-        let encrypted = dict.encrypt_data(plaintext, 5, 0);
-        let decrypted = dict.encrypt_data(&encrypted, 5, 0);
-        assert_eq!(decrypted, plaintext);
-    }
-
-    #[test]
-    fn test_rc4_encryption_dict_pdf_output() {
-        let security = PdfSecurity::new("owner", "", PdfPermissions::default());
-        let file_id = generate_file_id("test");
-        let dict = security.compute_encryption_dict(&file_id);
-        let pdf_str = dict.to_pdf_dict(10);
-
-        assert!(pdf_str.contains("/Filter /Standard"));
-        assert!(pdf_str.contains("/V 2"));
-        assert!(pdf_str.contains("/R 3"));
-        assert!(pdf_str.contains("/Length 128"));
-        assert!(pdf_str.contains("/O <"));
-        assert!(pdf_str.contains("/U <"));
-    }
-
-    #[test]
-    fn test_aes256_encryption_dict_computation() {
-        let security =
-            PdfSecurity::new_aes256("owner_pass", "user_pass", PdfPermissions::default());
-        let dict = security.compute_encryption_dict(&[]);
-
-        // /O and /U are 48 bytes each (32-byte hash + 8 validation salt + 8 key salt)
-        assert_eq!(dict.o_value.len(), 48);
-        assert_eq!(dict.u_value.len(), 48);
-        assert_eq!(dict.key_length, 256);
-        assert_eq!(dict.revision, 6);
-        assert_eq!(dict.version, 5);
-        assert_eq!(dict.algorithm, EncryptionAlgorithm::Aes256);
-
-        // OE and UE should be present
-        assert!(dict.oe_value.is_some());
-        assert!(dict.ue_value.is_some());
-        assert!(dict.perms_value.is_some());
-
-        // /Perms is 16 bytes
-        assert_eq!(
-            dict.perms_value
-                .as_ref()
-                .expect("test: should succeed")
-                .len(),
-            16
-        );
-    }
-
-    #[test]
-    fn test_aes256_encryption_dict_pdf_output() {
-        let security =
-            PdfSecurity::new_aes256("owner_pass", "user_pass", PdfPermissions::default());
-        let dict = security.compute_encryption_dict(&[]);
-        let pdf_str = dict.to_pdf_dict(10);
-
-        assert!(pdf_str.contains("/Filter /Standard"));
-        assert!(pdf_str.contains("/V 5"));
-        assert!(pdf_str.contains("/R 6"));
-        assert!(pdf_str.contains("/Length 256"));
-        assert!(pdf_str.contains("/O <"));
-        assert!(pdf_str.contains("/U <"));
-        assert!(pdf_str.contains("/OE <"));
-        assert!(pdf_str.contains("/UE <"));
-        assert!(pdf_str.contains("/Perms <"));
-        assert!(pdf_str.contains("/CFM /AESV3"));
-        assert!(pdf_str.contains("/StmF /StdCF"));
-        assert!(pdf_str.contains("/StrF /StdCF"));
-    }
-
-    #[test]
-    fn test_aes256_stream_encryption() {
-        let security =
-            PdfSecurity::new_aes256("owner_pass", "user_pass", PdfPermissions::default());
-        let dict = security.compute_encryption_dict(&[]);
-
-        let plaintext = b"Sensitive PDF stream content.";
-        let encrypted = dict.encrypt_data(plaintext, 10, 0);
-
-        // Encrypted data should be longer (IV + padded ciphertext)
-        assert!(encrypted.len() > plaintext.len());
-        // Should not equal plaintext
-        assert_ne!(&encrypted[16..16 + plaintext.len()], plaintext.as_slice());
-    }
-
-    #[test]
-    fn test_aes256_encrypt_decrypt_roundtrip() {
-        // Round-trip: encrypt → decrypt must recover the exact original plaintext.
-        let security =
-            PdfSecurity::new_aes256("owner_pass", "user_pass", PdfPermissions::default());
-        let dict = security.compute_encryption_dict(&[]);
-
-        let plaintext = b"Round-trip test: AES-256-CBC with CSPRNG IV.";
-        let ciphertext = dict.encrypt_data(plaintext, 5, 0);
-        let recovered = decrypt_aes256_cbc(&ciphertext, &dict.encryption_key);
-        assert_eq!(recovered, plaintext.as_slice());
-    }
-
-    #[test]
-    fn test_aes256_two_encryptions_of_same_input_differ() {
-        // Same plaintext + same key must produce distinct ciphertexts due to random IV.
-        let security =
-            PdfSecurity::new_aes256("owner_pass", "user_pass", PdfPermissions::default());
-        let dict = security.compute_encryption_dict(&[]);
-
-        let plaintext = b"Identical input encrypted twice must differ.";
-        let enc1 = dict.encrypt_data(plaintext, 5, 0);
-        let enc2 = dict.encrypt_data(plaintext, 5, 0);
-        // With independent 16-byte random IVs the probability of collision is 2^-128.
-        assert_ne!(enc1, enc2, "random IVs must produce distinct ciphertexts");
-    }
-
-    #[test]
-    fn test_hex_encode() {
-        assert_eq!(hex_encode(&[0xFF, 0x00, 0xAB]), "FF00AB");
-        assert_eq!(hex_encode(&[]), "");
-    }
-
-    #[test]
-    fn test_file_id_generation() {
-        let id1 = generate_file_id("doc1");
-        let id2 = generate_file_id("doc2");
-        assert_eq!(id1.len(), 16);
-        assert_ne!(id1, id2);
-    }
-
-    #[test]
-    fn test_encryption_algorithm_default() {
-        let algo = EncryptionAlgorithm::default();
-        assert_eq!(algo, EncryptionAlgorithm::Rc4128);
-    }
-
-    #[test]
-    fn test_pkcs7_pad() {
-        // 13 bytes padded to 16 → pad = 3 bytes of value 3
-        let data = b"Hello, World!";
-        let padded = pkcs7_pad(data, 16);
-        assert_eq!(padded.len(), 16);
-        assert_eq!(&padded[13..], &[3u8, 3, 3]);
-    }
-}
-
-#[cfg(test)]
-mod tests_extended {
-    use super::*;
 
     #[test]
     fn test_permissions_all_denied() {
@@ -1068,102 +738,192 @@ mod tests_extended {
     }
 
     #[test]
-    fn test_pdf_security_new_stores_passwords() {
-        let perms = PdfPermissions::default();
-        let sec = PdfSecurity::new("owner_pw", "user_pw", perms);
-        assert_eq!(sec.owner_password, "owner_pw");
-        assert_eq!(sec.user_password, "user_pw");
-        assert_eq!(sec.key_length, 128);
-        assert_eq!(sec.algorithm, EncryptionAlgorithm::Rc4128);
+    fn passwords_are_padded_or_cut() {
+        assert_eq!(pad_password(b""), PADDING);
+        let short = pad_password(b"test");
+        assert_eq!(&short[..4], b"test");
+        assert_eq!(&short[4..], &PADDING[..28]);
+        assert_eq!(pad_password(&[b'a'; 40]), [b'a'; 32]);
     }
 
     #[test]
-    fn test_pdf_security_aes256_stores_correct_length() {
-        let perms = PdfPermissions::default();
-        let sec = PdfSecurity::new_aes256("owner", "user", perms);
-        assert_eq!(sec.key_length, 256);
-        assert_eq!(sec.algorithm, EncryptionAlgorithm::Aes256);
+    fn only_the_right_passwords_open() {
+        let id = generate_file_id("doc");
+        for algorithm in ALGORITHMS {
+            let security = PdfSecurity::with_algorithm("owner", "user", restricted(), algorithm);
+            let dict = security.compute_encryption_dict(&id).expect("test: valid");
+            for right in ["owner", "user"] {
+                assert_eq!(unlock(&dict, right, &id), Some(dict.encryption_key.clone()));
+            }
+            for wrong in ["", "User", "owner ", "\u{65E5}"] {
+                assert_eq!(unlock(&dict, wrong, &id), None, "{algorithm:?} {wrong:?}");
+            }
+        }
+    }
+
+    /// ISO 32000-1, 7.6.3.4, Algorithm 3, step a: without an owner password the user
+    /// password takes its place. An empty owner password must not open the document.
+    #[test]
+    fn a_user_password_alone_is_required() {
+        let id = generate_file_id("doc");
+        for algorithm in ALGORITHMS {
+            for permissions in [PdfPermissions::default(), restricted()] {
+                let security = PdfSecurity::with_algorithm("", "secret", permissions, algorithm);
+                let dict = security.compute_encryption_dict(&id).expect("test: valid");
+                assert_eq!(unlock(&dict, "", &id), None, "{algorithm:?}");
+                assert!(unlock(&dict, "secret", &id).is_some());
+            }
+        }
     }
 
     #[test]
-    fn test_rc4_different_objects_produce_different_ciphertext() {
-        let sec = PdfSecurity::new("owner", "user", PdfPermissions::default());
-        let file_id = generate_file_id("doc");
-        let dict = sec.compute_encryption_dict(&file_id);
-
-        let plaintext = b"same plaintext for both objects";
-        let enc_obj1 = dict.encrypt_data(plaintext, 1, 0);
-        let enc_obj2 = dict.encrypt_data(plaintext, 2, 0);
-        // Different encrypt_data calls → independent random IVs → different ciphertext.
-        assert_ne!(enc_obj1, enc_obj2);
+    fn without_an_owner_password_the_user_password_does_not_lift_restrictions() {
+        for algorithm in [EncryptionAlgorithm::Rc4128, EncryptionAlgorithm::Aes128] {
+            let security = PdfSecurity::with_algorithm("", "secret", restricted(), algorithm);
+            let dict = security
+                .compute_encryption_dict(b"id")
+                .expect("test: valid");
+            let as_owner = rc4_twenty_times(&owner_key(b"secret"), &dict.o_value);
+            assert_ne!(as_owner, pad_password(b"secret"));
+        }
+        let security = PdfSecurity::new_aes256("", "secret", restricted());
+        let dict = security.compute_encryption_dict(&[]).expect("test: valid");
+        let as_owner = hash_revision_6(b"secret", &dict.o_value[32..40], &dict.u_value);
+        assert_ne!(as_owner.expect("test: hashes")[..], dict.o_value[..32]);
     }
 
     #[test]
-    fn test_aes256_different_objects_produce_different_ciphertext() {
-        let sec = PdfSecurity::new_aes256("owner", "user", PdfPermissions::default());
-        let dict = sec.compute_encryption_dict(&[]);
-
-        let plaintext = b"same plaintext";
-        let enc_obj1 = dict.encrypt_data(plaintext, 1, 0);
-        let enc_obj2 = dict.encrypt_data(plaintext, 2, 0);
-        assert_ne!(enc_obj1, enc_obj2);
+    fn data_survives_encryption_and_differs_between_objects() {
+        for algorithm in ALGORITHMS {
+            let security = PdfSecurity::with_algorithm("o", "u", restricted(), algorithm);
+            let dict = security
+                .compute_encryption_dict(b"id")
+                .expect("test: valid");
+            for data in [&b""[..], b"16 bytes exactly", b"some text that is longer"] {
+                let first = dict.encrypt_data(data, 5, 0).expect("test: encrypts");
+                let second = dict.encrypt_data(data, 6, 0).expect("test: encrypts");
+                assert_eq!(dict.decrypt_data(&first, 5, 0).expect("test"), data);
+                if !data.is_empty() {
+                    assert_ne!(first, second);
+                    assert!(!first.windows(data.len()).any(|part| part == data));
+                }
+            }
+        }
     }
 
     #[test]
-    fn test_rc4_empty_plaintext() {
-        let sec = PdfSecurity::new("owner", "user", PdfPermissions::default());
-        let file_id = generate_file_id("doc");
-        let dict = sec.compute_encryption_dict(&file_id);
+    fn two_documents_with_one_password_share_nothing() {
+        let security = PdfSecurity::new_aes256("owner", "user", restricted());
+        let a = security.compute_encryption_dict(b"").expect("test: valid");
+        let b = security.compute_encryption_dict(b"").expect("test: valid");
+        assert_ne!(a.u_value, b.u_value);
+        assert_ne!(a.o_value, b.o_value);
+        assert_ne!(a.ue_value, b.ue_value);
+        assert_ne!(a.encryption_key, b.encryption_key);
+        assert_ne!(
+            a.encrypt_data(b"same", 1, 0).expect("test"),
+            a.encrypt_data(b"same", 1, 0).expect("test"),
+            "initialisation vectors are random"
+        );
+    }
 
-        let encrypted = dict.encrypt_data(b"", 1, 0);
-        // RC4 of empty input is empty
-        assert!(encrypted.is_empty());
+    /// ISO 32000-2, table 21: `/O` and `/U` have 48 bytes, `/OE` and `/UE` 32 bytes and
+    /// `/Perms` 16 bytes.
+    #[test]
+    fn lengths_of_the_entries() {
+        let dict = PdfSecurity::new_aes256("owner", "user", restricted())
+            .compute_encryption_dict(&[])
+            .expect("test: valid");
+        let length = |value: &Option<Vec<u8>>| value.as_ref().map(Vec::len);
+        assert_eq!((dict.o_value.len(), dict.u_value.len()), (48, 48));
+        assert_eq!(length(&dict.oe_value), Some(32));
+        assert_eq!(length(&dict.ue_value), Some(32));
+        assert_eq!(length(&dict.perms_value), Some(16));
+        assert_eq!((dict.version, dict.revision, dict.key_length), (5, 6, 256));
+
+        for (algorithm, numbers) in [
+            (EncryptionAlgorithm::Rc4128, (2, 3, 128)),
+            (EncryptionAlgorithm::Aes128, (4, 4, 128)),
+        ] {
+            let dict = PdfSecurity::with_algorithm("o", "u", restricted(), algorithm)
+                .compute_encryption_dict(b"id")
+                .expect("test: valid");
+            assert_eq!((dict.o_value.len(), dict.u_value.len()), (32, 32));
+            assert_eq!((dict.version, dict.revision, dict.key_length), numbers);
+        }
     }
 
     #[test]
-    fn test_generate_file_id_is_16_bytes() {
-        let id = generate_file_id("test");
-        assert_eq!(id.len(), 16);
+    fn damaged_dictionaries_are_refused() {
+        let dict = PdfSecurity::new_aes256("owner", "user", restricted())
+            .compute_encryption_dict(&[])
+            .expect("test: valid")
+            .to_dict();
+        for (key, value, message) in [
+            ("UE", PdfValue::Bytes(vec![0; 48]), "/UE has 48 bytes"),
+            ("O", PdfValue::Null, "/O is missing"),
+            ("StrF", PdfValue::name("Identity"), "crypt filter"),
+            ("R", PdfValue::Integer(5), "not supported"),
+            ("Length", PdfValue::Integer(128), "/Length is 128"),
+            ("P", PdfValue::Integer(4_294_967_296), "32-bit"),
+        ] {
+            let error = EncryptionDict::from_dict(&dict.clone().with(key, value))
+                .expect_err("test: damaged");
+            assert!(error.contains(message), "{error}");
+        }
+        let changed = dict.with("P", PdfValue::Integer(-4));
+        let mut changed = EncryptionDict::from_dict(&changed).expect("test: consistent");
+        let error = changed.unlock("user", &[]).expect_err("test: changed");
+        assert!(error.to_string().contains("/Perms"));
     }
 
     #[test]
-    fn test_generate_file_id_different_seeds_differ() {
-        let a = generate_file_id("seed_a");
-        let b = generate_file_id("seed_b");
-        assert_ne!(a, b);
+    fn passwords_outside_the_encoding() {
+        for algorithm in [EncryptionAlgorithm::Rc4128, EncryptionAlgorithm::Aes128] {
+            let security = PdfSecurity::with_algorithm("", "\u{65E5}", restricted(), algorithm);
+            let error = security
+                .compute_encryption_dict(b"id")
+                .expect_err("test: not in PDFDocEncoding");
+            assert!(error.to_string().contains("AES-256"));
+        }
+        assert_eq!(
+            encode_password("\u{E9}\u{20AC}", EncryptionAlgorithm::Rc4128).expect("test"),
+            [0xE9, 0xA0]
+        );
+        // SASLprep composes characters and turns a no-break space into a space.
+        assert_eq!(
+            encode_password("e\u{301}\u{A0}x", EncryptionAlgorithm::Aes256).expect("test"),
+            "\u{E9} x".as_bytes()
+        );
+        assert!(encode_password("a\u{7}", EncryptionAlgorithm::Aes256).is_err());
+        let long = encode_password(&"\u{65E5}".repeat(100), EncryptionAlgorithm::Aes256);
+        assert_eq!(long.expect("test: valid").len(), 127);
     }
 
     #[test]
-    fn test_hex_encode_all_bytes() {
-        let data: Vec<u8> = (0..=15).collect();
-        let hex = hex_encode(&data);
-        assert_eq!(hex, "000102030405060708090A0B0C0D0E0F");
+    fn the_key_is_not_in_debug_output() {
+        let dict = PdfSecurity::new_aes256("owner", "user", restricted())
+            .compute_encryption_dict(&[])
+            .expect("test: valid");
+        let text = format!("{dict:?}");
+        assert!(
+            !text.contains("encryption_key") && !text.contains("ue_value"),
+            "{text}"
+        );
     }
 
     #[test]
-    fn test_pkcs7_pad_exact_block() {
-        // Exactly 16 bytes: padding block of 16 bytes with value 16 is added
-        let data = b"1234567890123456";
-        let padded = pkcs7_pad(data, 16);
-        assert_eq!(padded.len(), 32);
-        assert_eq!(&padded[16..], &[16u8; 16]);
+    fn the_strongest_algorithm_is_the_default() {
+        assert_eq!(EncryptionAlgorithm::default(), EncryptionAlgorithm::Aes256);
     }
 
     #[test]
-    fn test_encryption_dict_clone() {
-        let sec = PdfSecurity::new("o", "u", PdfPermissions::default());
-        let file_id = generate_file_id("clone");
-        let dict = sec.compute_encryption_dict(&file_id);
-        let dict2 = dict.clone();
-        assert_eq!(dict.key_length, dict2.key_length);
-        assert_eq!(dict.algorithm, dict2.algorithm);
-    }
-
-    #[test]
-    fn test_encryption_algorithm_debug() {
-        let rc4 = EncryptionAlgorithm::Rc4128;
-        let aes = EncryptionAlgorithm::Aes256;
-        assert!(format!("{:?}", rc4).contains("Rc4"));
-        assert!(format!("{:?}", aes).contains("Aes"));
+    fn file_ids_depend_on_the_seed() {
+        assert_eq!(generate_file_id("doc1").len(), 16);
+        assert_ne!(generate_file_id("doc1"), generate_file_id("doc2"));
+        assert_ne!(
+            random_file_id().expect("test"),
+            random_file_id().expect("test")
+        );
     }
 }

@@ -42,13 +42,14 @@ fn test_production_invoice() {
 
     // Render to PDF
     let renderer = PdfRenderer::new();
-    let pdf = renderer
+    let mut pdf = renderer
         .render(&area_tree)
         .expect("Failed to render invoice PDF");
 
     assert_eq!(pdf.pages.len(), 1, "Invoice should be 1 page");
 
-    // Generate bytes
+    // Generate bytes, with page contents that can be read without decompression
+    pdf.compress = false;
     let bytes = pdf.to_bytes().expect("Failed to serialize PDF");
 
     let content = String::from_utf8_lossy(&bytes);

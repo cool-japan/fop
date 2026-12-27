@@ -1,8 +1,15 @@
 //! PDF compliance modes (PDF/A-1b and PDF/UA-1)
 //!
-//! Implements ISO 19005-1 (PDF/A-1b) and ISO 14289-1 (PDF/UA-1) compliance.
+//! Implements ISO 19005-1 (PDF/A-1b). ISO 14289-1 (PDF/UA-1) is not implemented and
+//! refused.
 
 use std::sync::LazyLock;
+
+use fop_types::Result;
+
+use crate::pdf::document::info::Metadata;
+use crate::pdf::document::xmp::{self, Packet};
+use crate::pdf::document::PdfInfo;
 
 /// PDF compliance mode
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -186,60 +193,23 @@ fn make_srgb_profile() -> Vec<u8> {
     profile
 }
 
-/// Generate XMP metadata stream for PDF/A compliance.
+/// Generate an XMP packet with a title and the name of the creating software.
 ///
-/// Returns the complete XMP packet as a UTF-8 string, including the required
-/// Adobe XML namespace declarations and optional PDF/A and PDF/UA identifiers.
+/// The packet of a document is made by [`PdfDocument::to_bytes`], which knows the rest
+/// of the document information.
+///
+/// [`PdfDocument::to_bytes`]: crate::pdf::PdfDocument::to_bytes
 pub fn generate_xmp_metadata(
     title: Option<&str>,
     creator_tool: &str,
     compliance: PdfCompliance,
-) -> String {
-    let title_str = title.unwrap_or("Untitled");
-
-    let pdfa_part = if compliance.requires_pdfa() {
-        r#"  <rdf:Description rdf:about=""
-     xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/">
-   <pdfaid:part>1</pdfaid:part>
-   <pdfaid:conformance>B</pdfaid:conformance>
-  </rdf:Description>
-"#
-    } else {
-        ""
+) -> Result<String> {
+    let metadata = Metadata {
+        title: title.map(str::to_string),
+        creator: Some(creator_tool.to_string()),
+        ..Default::default()
     };
-
-    let pdfua_part = if compliance.requires_pdfua() {
-        r#"  <rdf:Description rdf:about=""
-     xmlns:pdfuaid="http://www.aiim.org/pdfua/ns/id/">
-   <pdfuaid:part>1</pdfuaid:part>
-  </rdf:Description>
-"#
-    } else {
-        ""
-    };
-
-    format!(
-        "<?xpacket begin=\"\u{FEFF}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n\
-<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n \
-<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n  \
-<rdf:Description rdf:about=\"\"\n     \
-xmlns:dc=\"http://purl.org/dc/elements/1.1/\"\n     \
-xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\">\n   \
-<dc:title>\n    <rdf:Alt>\n     \
-<rdf:li xml:lang=\"x-default\">{title}</rdf:li>\n    \
-</rdf:Alt>\n   </dc:title>\n   \
-<dc:format>application/pdf</dc:format>\n   \
-<xmp:CreatorTool>{tool}</xmp:CreatorTool>\n  \
-</rdf:Description>\n\
-{pdfa}{pdfua}\
-</rdf:RDF>\n\
-</x:xmpmeta>\n\
-<?xpacket end=\"w\"?>",
-        title = title_str,
-        tool = creator_tool,
-        pdfa = pdfa_part,
-        pdfua = pdfua_part,
-    )
+    xmp::build(None, &metadata, compliance)
 }
 
 /// Extracted Dublin Core fields from an XMP packet.
@@ -260,126 +230,42 @@ pub struct DcFields {
     pub rights: Option<String>,
     /// `dc:language` — document language (e.g. "en", "fr")
     pub language: Option<String>,
+    /// `pdf:Keywords`, which is not Dublin Core, but the source of `/Keywords`
+    pub keywords: Option<String>,
 }
 
-/// Extract Dublin Core metadata fields from a raw XMP packet string.
+/// Extract Dublin Core fields from an XMP packet.
 ///
-/// Uses lightweight text-search heuristics rather than a full XML parser so
-/// that there are no additional dependencies.  This is intentionally
-/// best-effort: if a field uses a non-standard layout it may not be found.
+/// Several creators are joined with `; `. The result is empty when the packet is not
+/// well-formed; writing such a packet to a PDF fails.
 pub fn extract_dc_fields(xmp: &str) -> DcFields {
-    DcFields {
-        title: extract_dc_value(xmp, "title"),
-        creator: extract_dc_value(xmp, "creator"),
-        description: extract_dc_value(xmp, "description"),
-        date: extract_dc_value(xmp, "date"),
-        rights: extract_dc_value(xmp, "rights"),
-        language: extract_dc_value(xmp, "language"),
-    }
-}
-
-/// Extract the text value of a `dc:<tag>` element from an XMP string.
-///
-/// Handles the common `<rdf:Alt><rdf:li ...>VALUE</rdf:li></rdf:Alt>` pattern
-/// (used by dc:title) as well as the simpler `<dc:TAG>VALUE</dc:TAG>` pattern.
-fn extract_dc_value(xmp: &str, tag: &str) -> Option<String> {
-    // Pattern 1: <dc:TAG> ... </dc:TAG>  (simple or with nested rdf:Alt/li)
-    let open_tag = format!("<dc:{}>", tag);
-    let close_tag = format!("</dc:{}>", tag);
-
-    let start_pos = xmp.find(&open_tag)?;
-    let after_open = start_pos + open_tag.len();
-    let end_pos = xmp[after_open..].find(&close_tag)?;
-    let inner = &xmp[after_open..after_open + end_pos];
-
-    // If the inner content contains <rdf:li, extract the text content of the
-    // first <rdf:li> element (the x-default or first available value).
-    if let Some(li_start) = inner.find("<rdf:li") {
-        let after_li_open = li_start + 7; // len("<rdf:li")
-                                          // Skip past the closing '>' of the opening <rdf:li ...> tag
-        let tag_close = inner[after_li_open..].find('>')?;
-        let val_start = after_li_open + tag_close + 1;
-        let val_end = inner[val_start..].find("</rdf:li")?;
-        let value = inner[val_start..val_start + val_end].trim().to_string();
-        if !value.is_empty() {
-            return Some(value);
-        }
-    }
-
-    // Plain text content directly inside <dc:TAG>...</dc:TAG>
-    let value = inner.trim().to_string();
-    if value.is_empty() {
-        None
-    } else {
-        Some(value)
-    }
-}
-
-/// Reconcile a user-supplied XMP packet for embedding in a PDF.
-///
-/// Performs the following transformations:
-/// 1. Wraps the packet in `<?xpacket begin="…" id="…"?>` / `<?xpacket end="w"?>`
-///    headers if they are absent.
-/// 2. Splices compliance identifiers (`pdfaid` for PDF/A-1b, `pdfuaid` for
-///    PDF/UA-1) into the RDF graph when the corresponding compliance mode is
-///    active and those blocks are not already present.
-///
-/// # Arguments
-/// * `source` — raw XMP XML string (must contain `<x:xmpmeta ...>`)
-/// * `compliance` — current PDF compliance mode
-pub fn reconcile_xmp(source: &str, compliance: PdfCompliance) -> String {
-    // Step 1: Ensure <?xpacket?> wrappers are present
-    let with_wrappers = if source.contains("<?xpacket") {
-        source.to_string()
-    } else {
-        // Wrap the entire source in xpacket processing instructions
-        format!(
-            "<?xpacket begin=\"\u{FEFF}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n{}\n<?xpacket end=\"w\"?>",
-            source
-        )
+    let Ok(packet) = Packet::parse(xmp) else {
+        return DcFields::default();
     };
-
-    // Step 2: Splice in compliance identifiers if not already present
-    let pdfa_block = r#"  <rdf:Description rdf:about=""
-     xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/">
-   <pdfaid:part>1</pdfaid:part>
-   <pdfaid:conformance>B</pdfaid:conformance>
-  </rdf:Description>"#;
-
-    let pdfua_block = r#"  <rdf:Description rdf:about=""
-     xmlns:pdfuaid="http://www.aiim.org/pdfua/ns/id/">
-   <pdfuaid:part>1</pdfuaid:part>
-  </rdf:Description>"#;
-
-    // Determine which blocks need to be injected
-    let needs_pdfa = compliance.requires_pdfa() && !with_wrappers.contains("pdfaid:part");
-    let needs_pdfua = compliance.requires_pdfua() && !with_wrappers.contains("pdfuaid:part");
-
-    if !needs_pdfa && !needs_pdfua {
-        return with_wrappers;
+    DcFields {
+        title: xmp::first_value(&packet, "title"),
+        creator: xmp::authors(&packet),
+        description: xmp::first_value(&packet, "description"),
+        date: xmp::first_value(&packet, "date"),
+        rights: xmp::first_value(&packet, "rights"),
+        language: xmp::first_value(&packet, "language"),
+        keywords: packet.fields().keywords,
     }
+}
 
-    // Inject just before </rdf:RDF>
-    let injection_point = "</rdf:RDF>";
-    if let Some(rdf_close_pos) = with_wrappers.find(injection_point) {
-        let mut injected = String::with_capacity(with_wrappers.len() + 256);
-        injected.push_str(&with_wrappers[..rdf_close_pos]);
-        if needs_pdfa {
-            injected.push('\n');
-            injected.push_str(pdfa_block);
-            injected.push('\n');
-        }
-        if needs_pdfua {
-            injected.push('\n');
-            injected.push_str(pdfua_block);
-            injected.push('\n');
-        }
-        injected.push_str(&with_wrappers[rdf_close_pos..]);
-        injected
-    } else {
-        // No </rdf:RDF> found — return with wrappers only, no injection
-        with_wrappers
-    }
+/// Prepare an XMP packet of a user for a PDF.
+///
+/// Adds the `<?xpacket?>` around it, missing namespace declarations and the
+/// identification of the compliance mode. A claim of conformance that the packet makes
+/// itself is removed.
+///
+/// # Errors
+///
+/// When the packet is not well-formed or not XMP.
+pub fn reconcile_xmp(source: &str, compliance: PdfCompliance) -> Result<String> {
+    let packet = Packet::parse(source)?;
+    let metadata = Metadata::new(&PdfInfo::default(), &packet.fields())?;
+    xmp::build(Some(&packet), &metadata, compliance)
 }
 
 #[cfg(test)]
@@ -403,7 +289,8 @@ mod tests {
 
     #[test]
     fn test_xmp_metadata_pdfa() {
-        let xmp = generate_xmp_metadata(Some("Test Doc"), "fop-rs", PdfCompliance::PdfA1b);
+        let xmp = generate_xmp_metadata(Some("Test Doc"), "fop-rs", PdfCompliance::PdfA1b)
+            .expect("test: valid");
         assert!(xmp.contains("pdfaid:part"));
         assert!(xmp.contains("<pdfaid:conformance>B</pdfaid:conformance>"));
         assert!(!xmp.contains("pdfuaid"));
@@ -411,14 +298,16 @@ mod tests {
 
     #[test]
     fn test_xmp_metadata_pdfua() {
-        let xmp = generate_xmp_metadata(None, "fop-rs", PdfCompliance::PdfUA1);
+        let xmp =
+            generate_xmp_metadata(None, "fop-rs", PdfCompliance::PdfUA1).expect("test: valid");
         assert!(!xmp.contains("pdfaid:part"));
         assert!(xmp.contains("pdfuaid:part"));
     }
 
     #[test]
     fn test_xmp_metadata_combined() {
-        let xmp = generate_xmp_metadata(Some("Test"), "fop-rs", PdfCompliance::PdfA1bUA1);
+        let xmp = generate_xmp_metadata(Some("Test"), "fop-rs", PdfCompliance::PdfA1bUA1)
+            .expect("test: valid");
         assert!(xmp.contains("pdfaid:part"));
         assert!(xmp.contains("pdfuaid:part"));
     }
@@ -532,38 +421,43 @@ mod tests_extended {
 
     #[test]
     fn test_xmp_standard_contains_no_compliance_ids() {
-        let xmp = generate_xmp_metadata(Some("Doc"), "fop-rs", PdfCompliance::Standard);
+        let xmp = generate_xmp_metadata(Some("Doc"), "fop-rs", PdfCompliance::Standard)
+            .expect("test: valid");
         assert!(!xmp.contains("pdfaid"));
         assert!(!xmp.contains("pdfuaid"));
     }
 
     #[test]
     fn test_xmp_metadata_contains_title() {
-        let xmp = generate_xmp_metadata(Some("My Title"), "fop-rs", PdfCompliance::Standard);
+        let xmp = generate_xmp_metadata(Some("My Title"), "fop-rs", PdfCompliance::Standard)
+            .expect("test: valid");
         assert!(xmp.contains("My Title"));
     }
 
     #[test]
     fn test_xmp_metadata_contains_creator_tool() {
-        let xmp = generate_xmp_metadata(None, "fop-render v1.0", PdfCompliance::Standard);
+        let xmp = generate_xmp_metadata(None, "fop-render v1.0", PdfCompliance::Standard)
+            .expect("test: valid");
         assert!(xmp.contains("fop-render v1.0"));
     }
 
     #[test]
-    fn test_xmp_metadata_no_title_uses_untitled() {
-        let xmp = generate_xmp_metadata(None, "fop", PdfCompliance::Standard);
-        assert!(xmp.contains("Untitled"));
+    /// ISO 19005-1, 6.7.3: `dc:title` is the equivalent of `/Title`, so it must not be
+    /// there when the document information has no title.
+    fn test_xmp_metadata_no_title_has_no_dc_title() {
+        let xmp = generate_xmp_metadata(None, "fop", PdfCompliance::Standard).expect("test: valid");
+        assert!(!xmp.contains("title"), "{xmp}");
     }
 
     #[test]
     fn test_xmp_metadata_starts_with_xpacket() {
-        let xmp = generate_xmp_metadata(None, "fop", PdfCompliance::Standard);
+        let xmp = generate_xmp_metadata(None, "fop", PdfCompliance::Standard).expect("test: valid");
         assert!(xmp.starts_with("<?xpacket"));
     }
 
     #[test]
     fn test_xmp_metadata_ends_with_xpacket() {
-        let xmp = generate_xmp_metadata(None, "fop", PdfCompliance::Standard);
+        let xmp = generate_xmp_metadata(None, "fop", PdfCompliance::Standard).expect("test: valid");
         assert!(xmp.ends_with("?>"));
     }
 
@@ -579,7 +473,7 @@ mod tests_extended {
     #[test]
     fn test_reconcile_xmp_adds_xpacket_wrappers() {
         let source = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"></rdf:RDF></x:xmpmeta>"#;
-        let result = reconcile_xmp(source, PdfCompliance::Standard);
+        let result = reconcile_xmp(source, PdfCompliance::Standard).expect("test: valid");
         assert!(
             result.starts_with("<?xpacket"),
             "Should start with <?xpacket"
@@ -590,7 +484,7 @@ mod tests_extended {
     #[test]
     fn test_reconcile_xmp_keeps_existing_wrappers() {
         let source = "<?xpacket begin=\"\u{FEFF}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"></rdf:RDF></x:xmpmeta>\n<?xpacket end=\"w\"?>";
-        let result = reconcile_xmp(source, PdfCompliance::Standard);
+        let result = reconcile_xmp(source, PdfCompliance::Standard).expect("test: valid");
         // Should not double-wrap
         let count = result.matches("<?xpacket").count();
         assert_eq!(count, 2, "Should have exactly two xpacket PIs");
@@ -599,7 +493,7 @@ mod tests_extended {
     #[test]
     fn test_reconcile_xmp_splices_pdfa() {
         let source = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"></rdf:RDF></x:xmpmeta>"#;
-        let result = reconcile_xmp(source, PdfCompliance::PdfA1b);
+        let result = reconcile_xmp(source, PdfCompliance::PdfA1b).expect("test: valid");
         assert!(result.contains("pdfaid:part"), "Should contain pdfaid:part");
         assert!(
             result.contains("pdfaid:conformance"),
@@ -610,7 +504,7 @@ mod tests_extended {
     #[test]
     fn test_reconcile_xmp_splices_pdfua() {
         let source = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"></rdf:RDF></x:xmpmeta>"#;
-        let result = reconcile_xmp(source, PdfCompliance::PdfUA1);
+        let result = reconcile_xmp(source, PdfCompliance::PdfUA1).expect("test: valid");
         assert!(
             result.contains("pdfuaid:part"),
             "Should contain pdfuaid:part"
@@ -624,7 +518,7 @@ mod tests_extended {
     #[test]
     fn test_reconcile_xmp_splices_both_for_combined() {
         let source = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"></rdf:RDF></x:xmpmeta>"#;
-        let result = reconcile_xmp(source, PdfCompliance::PdfA1bUA1);
+        let result = reconcile_xmp(source, PdfCompliance::PdfA1bUA1).expect("test: valid");
         assert!(result.contains("pdfaid:part"), "Should contain pdfaid:part");
         assert!(
             result.contains("pdfuaid:part"),
@@ -641,7 +535,7 @@ mod tests_extended {
     <pdfaid:conformance>B</pdfaid:conformance>
   </rdf:Description>
 </rdf:RDF></x:xmpmeta>"#;
-        let result = reconcile_xmp(source, PdfCompliance::PdfA1b);
+        let result = reconcile_xmp(source, PdfCompliance::PdfA1b).expect("test: valid");
         // Should not inject a second <pdfaid:part> block.
         // The open tag "<pdfaid:part>" should appear exactly once in the output.
         let count = result.matches("<pdfaid:part>").count();

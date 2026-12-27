@@ -5,11 +5,12 @@
 //! This example shows:
 //! - Owner and user passwords
 //! - Permission flags (print, copy, edit, annotations)
-//! - RC4-128 encryption
+//! - AES-256, AES-128 and RC4-128 encryption
 //! - Different security levels
 
 use fop_core::FoTreeBuilder;
 use fop_layout::LayoutEngine;
+use fop_render::pdf::security::EncryptionAlgorithm;
 use fop_render::{PdfPermissions, PdfRenderer, PdfSecurity};
 use fop_types::Result;
 use std::io::Cursor;
@@ -88,10 +89,9 @@ fn main() -> Result<()> {
         "owner123",
         "user123",
         max_security,
-        "max_security",
+        EncryptionAlgorithm::Aes256,
     )?;
-    std::fs::write("/tmp/encrypted_max_security.pdf", pdf_doc.to_bytes()?)?;
-    println!("   → Saved to: /tmp/encrypted_max_security.pdf");
+    save(&pdf_doc, "encrypted_max_security.pdf")?;
     println!("   → Owner password: owner123");
     println!("   → User password: user123");
     println!("   → Permissions: All restricted\n");
@@ -117,10 +117,9 @@ fn main() -> Result<()> {
         "ownerview",
         "userview",
         view_only,
-        "view_only",
+        EncryptionAlgorithm::Aes128,
     )?;
-    std::fs::write("/tmp/encrypted_view_only.pdf", pdf_doc.to_bytes()?)?;
-    println!("   → Saved to: /tmp/encrypted_view_only.pdf");
+    save(&pdf_doc, "encrypted_view_only.pdf")?;
     println!("   → Owner password: ownerview");
     println!("   → User password: userview");
     println!("   → Permissions: Print + Accessibility allowed\n");
@@ -146,10 +145,9 @@ fn main() -> Result<()> {
         "ownercollab",
         "usercollab",
         collab,
-        "collaboration",
+        EncryptionAlgorithm::Rc4128,
     )?;
-    std::fs::write("/tmp/encrypted_collaboration.pdf", pdf_doc.to_bytes()?)?;
-    println!("   → Saved to: /tmp/encrypted_collaboration.pdf");
+    save(&pdf_doc, "encrypted_collaboration.pdf")?;
     println!("   → Owner password: ownercollab");
     println!("   → User password: usercollab");
     println!("   → Permissions: Print, Annotations, Forms allowed\n");
@@ -167,16 +165,15 @@ fn main() -> Result<()> {
         ..Default::default()
     };
 
-    apply_encryption(&mut pdf_doc, "owneronly", "", restricted, "no_user_pwd")?;
-    std::fs::write("/tmp/encrypted_no_user_password.pdf", pdf_doc.to_bytes()?)?;
-    println!("   → Saved to: /tmp/encrypted_no_user_password.pdf");
+    apply_encryption(&mut pdf_doc, "owneronly", "", restricted, EncryptionAlgorithm::Aes256)?;
+    save(&pdf_doc, "encrypted_no_user_password.pdf")?;
     println!("   → Owner password: owneronly");
     println!("   → User password: (none - opens without password)");
     println!("   → Permissions: View and print, no editing\n");
 
     println!("✓ All encrypted PDFs generated successfully!");
     println!("\nNotes:");
-    println!("- RC4-128 bit encryption is used");
+    println!("- AES-256 is the default; RC4 is broken and only for old readers");
     println!("- Owner password controls security settings");
     println!("- User password is required to open the document");
     println!("- Permissions control what users can do after opening");
@@ -190,15 +187,22 @@ fn apply_encryption(
     owner_pwd: &str,
     user_pwd: &str,
     permissions: PdfPermissions,
-    label: &str,
+    algorithm: EncryptionAlgorithm,
 ) -> Result<()> {
-    let security = PdfSecurity::new(owner_pwd, user_pwd, permissions);
-    let file_id = fop_render::pdf::security::generate_file_id(&format!("example-{}", label));
-    let encryption_dict = security.compute_encryption_dict(&file_id);
+    println!("   → Algorithm: {algorithm:?}");
+    println!("   → P value: {}", permissions.to_p_value());
+    pdf_doc.encrypt(PdfSecurity::with_algorithm(
+        owner_pwd,
+        user_pwd,
+        permissions,
+        algorithm,
+    ))
+}
 
-    println!("   → Encryption key length: {} bits", encryption_dict.key_length);
-    println!("   → P value: {}", encryption_dict.p_value);
-
-    pdf_doc.set_encryption(encryption_dict, file_id)?;
+/// Write a document to the directory for temporary files
+fn save(pdf_doc: &fop_render::PdfDocument, name: &str) -> Result<()> {
+    let path = std::env::temp_dir().join(name);
+    std::fs::write(&path, pdf_doc.to_bytes()?)?;
+    println!("   → Saved to: {}", path.display());
     Ok(())
 }
