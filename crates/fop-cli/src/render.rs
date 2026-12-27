@@ -1,0 +1,135 @@
+//! From the area tree to the bytes of the output files.
+
+use fop_core::FoArena;
+use fop_layout::{AreaTree, AreaType};
+use fop_render::pdf::compliance::extract_dc_fields;
+use fop_render::{
+    ParallelRenderer, PdfDocument, PdfRenderer, PsRenderer, RasterFormat, RasterRenderer,
+    SvgRenderer, TextRenderer,
+};
+use log::{info, warn};
+
+use crate::error::{CliError, CliResult, ErrorContext, ErrorKind};
+use crate::job::{Job, Metadata, OutputFormat, PdfOptions};
+
+/// Default resolution of PNG and JPEG output.
+const DEFAULT_DPI: u32 = 96;
+
+/// Render a document. The result has one element per page for PNG and JPEG and
+/// a single element for all other formats; it is never empty.
+pub fn render(
+    job: &Job,
+    format: OutputFormat,
+    fo_tree: &FoArena,
+    area_tree: &AreaTree,
+) -> CliResult<Vec<Vec<u8>>> {
+    if page_count(area_tree) == 0 {
+        return Err(CliError::conversion("The document has no pages"));
+    }
+    let failed = || format!("Failed to render {}", format.name());
+    let raster = |raster_format| {
+        RasterRenderer::new(job.dpi.unwrap_or(DEFAULT_DPI))
+            .render_to_raster(area_tree, raster_format)
+            .or_error(ErrorKind::Conversion, failed)
+    };
+    let single = |result: fop_render::Result<String>| {
+        result
+            .map(|text| vec![text.into_bytes()])
+            .or_error(ErrorKind::Conversion, failed)
+    };
+    match format {
+        OutputFormat::Svg => single(SvgRenderer::new().render_to_svg(area_tree)),
+        OutputFormat::PostScript => single(PsRenderer::new().render_to_ps(area_tree)),
+        OutputFormat::Text => single(TextRenderer::new().render_to_text(area_tree)),
+        OutputFormat::Png => raster(RasterFormat::Png),
+        OutputFormat::Jpeg => raster(RasterFormat::Jpeg {
+            quality: job.jpeg_quality,
+        }),
+        OutputFormat::Pdf => Ok(vec![pdf(&job.pdf, fo_tree, area_tree)?]),
+    }
+}
+
+pub fn page_count(area_tree: &AreaTree) -> usize {
+    area_tree
+        .iter()
+        .filter(|(_, node)| matches!(node.area.area_type, AreaType::Page))
+        .count()
+}
+
+fn pdf(options: &PdfOptions, fo_tree: &FoArena, area_tree: &AreaTree) -> CliResult<Vec<u8>> {
+    let mut document = if options.jobs == 1 {
+        PdfRenderer::new().render_with_fo(area_tree, fo_tree)
+    } else {
+        render_in_parallel(options.jobs, fo_tree, area_tree)
+    }
+    .or_error(ErrorKind::Conversion, || "Failed to render PDF".to_string())?;
+
+    if let Some(version) = &options.version {
+        document.version.clone_from(version);
+    }
+    apply_metadata(&mut document, &options.metadata);
+    if let Some(compliance) = options.compliance {
+        document
+            .set_compliance(compliance)
+            .or_error(ErrorKind::Conversion, || {
+                "Failed to apply the PDF compliance mode".to_string()
+            })?;
+        info!("PDF compliance mode: {compliance:?}");
+    }
+    if let Some(encryption) = &options.encryption {
+        encryption.apply(&mut document)?;
+    }
+    document
+        .to_bytes()
+        .or_error(ErrorKind::Conversion, || "Failed to write PDF".to_string())
+}
+
+/// The parallel renderer knows only the area tree. Bookmarks, language and XMP
+/// metadata come from the FO tree, so they are taken from the normal renderer,
+/// which is given no pages to render.
+fn render_in_parallel(
+    jobs: usize,
+    fo_tree: &FoArena,
+    area_tree: &AreaTree,
+) -> fop_render::Result<PdfDocument> {
+    let renderer = ParallelRenderer::new(jobs);
+    info!("Rendering with {} threads", renderer.effective_threads());
+    let mut document = renderer.render(area_tree)?;
+    let from_fo = PdfRenderer::new().render_with_fo(&AreaTree::new(), fo_tree)?;
+    document.info = from_fo.info;
+    document.outline = from_fo.outline;
+    document.xmp_metadata = from_fo.xmp_metadata;
+    Ok(document)
+}
+
+/// Metadata in the document takes precedence over the command line, as in
+/// Apache FOP.
+fn apply_metadata(document: &mut PdfDocument, metadata: &Metadata) {
+    let own = document
+        .xmp_metadata
+        .as_deref()
+        .map(extract_dc_fields)
+        .unwrap_or_default();
+    let info = &mut document.info;
+    for (option, value, own, target) in [
+        ("--title", &metadata.title, own.title, &mut info.title),
+        ("--author", &metadata.author, own.creator, &mut info.author),
+        (
+            "--subject",
+            &metadata.subject,
+            own.description,
+            &mut info.subject,
+        ),
+    ] {
+        let Some(value) = value else { continue };
+        if let Some(own) = own {
+            warn!("{option} is ignored, because the document defines it as '{own}'");
+            continue;
+        }
+        if !value.is_ascii() {
+            // The PDF writer copies the UTF-8 bytes into a PDFDocEncoding string.
+            warn!("{option} contains non-ASCII characters, which PDF readers may show wrongly");
+        }
+        *target = Some(value.clone());
+    }
+}

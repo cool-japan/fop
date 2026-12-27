@@ -1,0 +1,140 @@
+//! Error categories of the `fop` command and the process exit codes they map to.
+
+use std::fmt;
+
+/// Why a run failed. Every category has its own process exit code, so that
+/// scripts can tell a typing mistake from a broken document or a full disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorKind {
+    /// The document could not be parsed, laid out or rendered.
+    Conversion,
+    /// The command line is wrong or asks for something that is not supported.
+    Usage,
+    /// `--validate-only`, `--validate` or `--render-verify` found a problem.
+    Validation,
+    /// A file, stdin or stdout could not be read or written.
+    Io,
+    /// A bug in the program itself (a panic).
+    Internal,
+}
+
+impl ErrorKind {
+    /// Process exit code of this category. Documented in USAGE.md and `--help`.
+    pub fn exit_code(self) -> i32 {
+        match self {
+            Self::Conversion => 1,
+            Self::Usage => 2,
+            Self::Validation => 3,
+            Self::Io => 4,
+            Self::Internal => 70,
+        }
+    }
+}
+
+/// An error together with its category.
+#[derive(Debug)]
+pub struct CliError {
+    pub kind: ErrorKind,
+    /// The reader of our stdout went away. Nobody is left to read a message,
+    /// so only the exit code reports it.
+    pub broken_pipe: bool,
+    source: anyhow::Error,
+}
+
+/// Result type of the command-line front end.
+pub type CliResult<T> = Result<T, CliError>;
+
+impl CliError {
+    fn new(kind: ErrorKind, source: anyhow::Error) -> Self {
+        Self {
+            kind,
+            broken_pipe: false,
+            source,
+        }
+    }
+
+    pub fn usage(message: impl fmt::Display) -> Self {
+        Self::new(ErrorKind::Usage, anyhow::anyhow!("{message}"))
+    }
+
+    pub fn conversion(message: impl fmt::Display) -> Self {
+        Self::new(ErrorKind::Conversion, anyhow::anyhow!("{message}"))
+    }
+
+    pub fn validation(message: impl fmt::Display) -> Self {
+        Self::new(ErrorKind::Validation, anyhow::anyhow!("{message}"))
+    }
+
+    pub fn io(message: impl fmt::Display) -> Self {
+        Self::new(ErrorKind::Io, anyhow::anyhow!("{message}"))
+    }
+
+    pub fn internal(message: impl fmt::Display) -> Self {
+        Self::new(ErrorKind::Internal, anyhow::anyhow!("{message}"))
+    }
+
+    /// The reader at the other end of stdout has gone away.
+    pub fn broken_pipe() -> Self {
+        Self {
+            broken_pipe: true,
+            ..Self::io("The reader of the output closed the pipe")
+        }
+    }
+
+    /// The top-level message.
+    pub fn message(&self) -> String {
+        self.source.to_string()
+    }
+
+    /// The messages of the underlying errors, outermost first.
+    pub fn causes(&self) -> Vec<String> {
+        self.source
+            .chain()
+            .skip(1)
+            .map(ToString::to_string)
+            .collect()
+    }
+}
+
+/// Attach a category and a message to an underlying error.
+pub trait ErrorContext<T> {
+    fn or_error(self, kind: ErrorKind, message: impl FnOnce() -> String) -> CliResult<T>;
+}
+
+impl<T, E> ErrorContext<T> for Result<T, E>
+where
+    E: std::error::Error + Send + Sync + 'static,
+{
+    fn or_error(self, kind: ErrorKind, message: impl FnOnce() -> String) -> CliResult<T> {
+        self.map_err(|e| CliError::new(kind, anyhow::Error::new(e).context(message())))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exit_codes_are_distinct_and_stable() {
+        let codes = [
+            ErrorKind::Conversion,
+            ErrorKind::Usage,
+            ErrorKind::Validation,
+            ErrorKind::Io,
+            ErrorKind::Internal,
+        ]
+        .map(ErrorKind::exit_code);
+        assert_eq!(codes, [1, 2, 3, 4, 70]);
+    }
+
+    #[test]
+    fn context_keeps_the_underlying_message() {
+        let result: Result<(), _> = Err(std::io::Error::other("disk on fire"));
+        let error = result
+            .or_error(ErrorKind::Io, || "Failed to write x.pdf".to_string())
+            .expect_err("the error must be kept");
+        assert_eq!(error.message(), "Failed to write x.pdf");
+        assert_eq!(error.causes(), ["disk on fire"]);
+        assert_eq!(error.kind, ErrorKind::Io);
+    }
+}
