@@ -494,7 +494,7 @@ impl PageBreaker {
     /// block to the next page.
     ///
     /// Areas with block-level children (lists, nested blocks) are broken by
-    /// [`Self::split_nested`], which may also shorten the area when only its
+    /// `split_nested`, which may also shorten the area when only its
     /// trailing space overflows; re-read its height after `Ok(None)`.
     ///
     /// `available_height` is the space the block may occupy on the current page
