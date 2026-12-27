@@ -1,0 +1,35 @@
+[package]
+name = "fop-resources"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+description = "URIs, access policy, resource loading and image decoding for the fop XSL-FO processor"
+documentation = "https://docs.rs/fop-resources"
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+categories = ["multimedia::images", "text-processing"]
+keywords = ["xsl-fo", "uri", "images", "resources"]
+readme = "README.md"
+
+[features]
+default = ["fs", "gif", "tiff"]
+# Reading files below directories that the caller allows
+fs = []
+gif = ["dep:oxiarc-lzw"]
+tiff = ["dep:oxiarc-tiff"]
+
+[dependencies]
+fop-types = { workspace = true }
+fop-context = { workspace = true }
+log = { workspace = true }
+oxiarc-jpeg = { workspace = true }
+oxiarc-lzw = { workspace = true, optional = true }
+oxiarc-png = { workspace = true }
+oxiarc-tiff = { workspace = true, optional = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

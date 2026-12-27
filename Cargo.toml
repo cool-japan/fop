@@ -3,6 +3,8 @@ resolver = "2"
 members = [
     "crates/fop-types",
     "crates/fop-context",
+    "crates/fop-resources",
+    "crates/fop-fonts",
     "crates/fop-core",
     "crates/fop-layout",
     "crates/fop-render",
@@ -16,6 +18,8 @@ default-members = [
     ".",
     "crates/fop-types",
     "crates/fop-context",
+    "crates/fop-resources",
+    "crates/fop-fonts",
     "crates/fop-core",
     "crates/fop-layout",
     "crates/fop-render",
@@ -51,6 +55,9 @@ exclude = ["/.github", "/.gitignore", "/TODO.md", "/deny.toml"]
 
 [dependencies]
 fop-types = { workspace = true }
+fop-context = { workspace = true }
+fop-resources = { workspace = true, features = ["fs", "gif", "tiff"] }
+fop-fonts = { workspace = true, features = ["segment-icu", "system-fonts"] }
 fop-core = { workspace = true }
 fop-layout = { workspace = true }
 fop-render = { workspace = true, features = ["raster"] }
@@ -68,6 +75,11 @@ fop-pdf-renderer = { workspace = true }
 # Internal fop-* crates
 fop-types = { path = "crates/fop-types", version = "0.2.0" }
 fop-context = { path = "crates/fop-context", version = "0.2.0" }
+# Features add up over the whole tree, so the libraries take these two without
+# their defaults, and only the front ends switch features on. Otherwise fop-wasm
+# would contain the access to files and the tables of ICU.
+fop-resources = { path = "crates/fop-resources", version = "0.2.0", default-features = false }
+fop-fonts = { path = "crates/fop-fonts", version = "0.2.0", default-features = false }
 fop-core = { path = "crates/fop-core", version = "0.2.0" }
 fop-layout = { path = "crates/fop-layout", version = "0.2.0" }
 fop-render = { path = "crates/fop-render", version = "0.2.0", default-features = false }
@@ -82,11 +94,27 @@ criterion = "0.8"
 png = "0.18"
 jpeg-decoder = "0.3"
 oxiarc-deflate = "0.4.2"
+oxiarc-jpeg = "0.4.2"
+oxiarc-lzw = "0.4.2"
+oxiarc-png = "0.4.2"
+oxiarc-tiff = { version = "0.4.2", features = ["jpeg"] }
 ttf-parser = "0.25"
-subsetter = "0.2.6"
+# Its default, variable-fonts, brings a second version of skrifa and write-fonts
+subsetter = { version = "0.2.6", default-features = false }
+# harfrust takes the `Font` of this version of read-fonts: upgrade them together
+harfrust = "0.16.2"
+read-fonts = "0.47"
+unicode-bidi = "0.3.18"
+unicode-normalization = "0.1.26"
+unicode-script = "0.5.9"
+unicode-segmentation = "1.14"
+unicode-linebreak = "0.1.5"
+icu_segmenter = { version = "2.4", default-features = false, features = ["compiled_data"] }
+oxifont-webfont = { version = "0.2.2", features = ["woff1", "woff2"] }
 pyo3 = { version = "0.29", features = ["abi3-py38"] }
 env_logger = "0.11"
-tiny-skia = "0.12"
+# The default png-format brings png and flate2; nothing here uses it
+tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
 tempfile = "3.27"
 anyhow = "1.0"
 clap = { version = "4.6", features = ["derive", "cargo"] }

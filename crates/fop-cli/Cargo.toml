@@ -21,9 +21,12 @@ doc = false
 
 [dependencies]
 # FOP crates
+fop-context = { workspace = true }
+fop-resources = { workspace = true }
+fop-fonts = { workspace = true }
 fop-core = { workspace = true }
 fop-layout = { workspace = true }
-fop-render = { workspace = true, features = ["raster"] }
+fop-render = { workspace = true, features = ["raster", "fs", "gif", "segment-icu", "system-fonts", "tiff"] }
 fop-pdf-renderer = { workspace = true }
 
 # CLI and argument parsing
