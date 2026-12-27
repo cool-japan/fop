@@ -2,8 +2,8 @@
 //!
 //! Generators turn formatting objects into boxes. What is between two boxes is
 //! a [`Joint`](element::Joint), which follows from the [frames](frame::Frame)
-//! that close and open there.
-//! Lines and pages are broken on the same [`List`](element::List).
+//! that close and open there. The breakers for [lines](inline::breaker) and
+//! [pages](page::breaker) work on the same [`List`](element::List).
 //!
 //! The front ends do not use this module yet.
 
