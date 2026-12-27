@@ -35,7 +35,7 @@ Body height on page 1: 841.89 - 72 - 280 = 489.89, less the title (20 + 14) and 
 header row (12 + 10 of padding) = 433.89. A row is 10 + 12 + 10 = 32 high, so 13 rows
 fit. The two containers start at the same height; the 7pt line has its baseline higher
 than the 10pt line."""
-known_failure = ["page-01", "table-03", "table-06"]
+known_failure = ["page-01", "table-03"]
 
 [[check]]
 kind = "same-line"
@@ -51,7 +51,7 @@ expect = "Invoice 4711 continued Item Description Qty Amount A014 Widget no. 14 
 derivation = """
 Body height on the other pages: 841.89 - 72 - 120 = 649.89, less the repeated header row
 = 627.89, so 19 rows of 32 fit; 13 + 19 + 19 = 51. The header row is repeated."""
-known_failure = ["page-01", "table-03", "table-06"]
+known_failure = ["page-01", "table-03"]
 
 [[check]]
 kind = "same-line"
@@ -67,7 +67,7 @@ expect = "Invoice 4711 continued Item Description Qty Amount A033 Widget no. 33 
 derivation = """
 Body height on the other pages: 841.89 - 72 - 120 = 649.89, less the repeated header row
 = 627.89, so 19 rows of 32 fit; 13 + 19 + 19 = 51. The header row is repeated."""
-known_failure = ["page-01", "table-03", "table-06"]
+known_failure = ["page-01", "table-03"]
 
 [[check]]
 kind = "same-line"
@@ -81,7 +81,7 @@ kind = "words"
 page = 4
 expect = "Invoice 4711 continued Item Description Qty Amount A052 Widget no. 52 52 130.00 € packed in a box A053 Widget no. 53 53 132.50 € packed in a box A054 Widget no. 54 54 135.00 € packed in a box A055 Widget no. 55 55 137.50 € packed in a box A056 Widget no. 56 56 140.00 € packed in a box A057 Widget no. 57 57 142.50 € packed in a box A058 Widget no. 58 58 145.00 € packed in a box A059 Widget no. 59 59 147.50 € packed in a box A060 Widget no. 60 60 150.00 € packed in a box Total 4575.00 € Payable within 30 days Page 4 of 4"
 derivation = "The remaining rows. The header row is repeated."
-known_failure = ["page-01", "table-03", "table-06"]
+known_failure = ["page-01", "table-03"]
 
 [[check]]
 kind = "same-line"
@@ -141,21 +141,21 @@ to_nth = 1
 dx = 60
 dy = 0
 derivation = "Second column: 60pt after the first."
-known_failure = ["table-06", "table-03"]
+known_failure = ["table-03"]
 
 [[check]]
 kind = "anchor"
 word = "Qty"
 right = 452.28
 derivation = "Third column, right-aligned: right edge 595.28 - 48 - 90 - 5 of padding."
-known_failure = ["table-03", "table-06"]
+known_failure = ["table-03"]
 
 [[check]]
 kind = "anchor"
 word = "Amount"
 right = 542.28
 derivation = "Fourth column: right edge of the body less 5 of padding."
-known_failure = ["table-03", "table-06"]
+known_failure = ["table-03"]
 
 [[check]]
 kind = "style"

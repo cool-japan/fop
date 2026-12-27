@@ -1,1112 +1,525 @@
 //! Block-level layout methods for the layout engine.
 //!
-//! Handles `fo:block`, `fo:block-container` in single-column and multi-column contexts.
+//! Handles `fo:block`, `fo:block-container` and what they contain, in
+//! single-column and multi-column contexts.
 
-use crate::area::{Area, AreaTree, AreaType, ChildFlow};
-use crate::layout::{
-    extract_break_after, extract_break_before, extract_end_indent, extract_keep_constraint,
-    extract_orphans, extract_space_after, extract_space_before, extract_start_indent,
-    extract_text_indent, extract_traits, extract_widows, BlockLayoutContext, BreakValue,
-    PageNumberResolver, TextAlign,
-};
-use fop_core::legacy::{FoArena, FoNodeData, NodeId};
+use crate::area::{Area, AreaId, AreaTree, AreaType, ChildFlow, TraitSet};
+use crate::layout::properties::{keep_constraint, line_height, space, text_align, traits};
+use crate::layout::view::{FoView, Frame, RetrievedStyles};
+use crate::layout::{BlockLayoutContext, BreakValue, PageNumberResolver, TextAlign};
+use fop_core::{FoNodeData, NodeId};
 use fop_types::{Length, Rect, Result};
 
-use super::has_nested_blocks;
-use super::inline_layout::inline_content;
+use super::inline_layout::InlineContext;
+use super::markers::PageMarkerView;
 use super::types::MultiColumnLayout;
 use super::LayoutEngine;
 
+/// The content of a block while it is being filled
+pub(super) struct BlockContent<'m> {
+    /// The area of the block
+    pub(super) area: AreaId,
+    /// The area that the block is in
+    pub(super) parent_area: AreaId,
+    pub(super) frame: Frame,
+    /// The height of its lines
+    pub(super) line_height: Length,
+    pub(super) text_align: TextAlign,
+    text_indent: Length,
+    /// In static content, the markers of the page
+    markers: Option<&'m PageMarkerView<'m>>,
+    /// The vertical position after the content so far
+    y: Length,
+    is_first_line: bool,
+    contains_blocks: bool,
+}
+
+impl BlockContent<'_> {
+    /// The indent of the current line
+    pub(super) fn line_indent(&self) -> Length {
+        if self.is_first_line {
+            self.text_indent
+        } else {
+            Length::ZERO
+        }
+    }
+
+    /// The rectangle of the current line
+    pub(super) fn line(&self) -> Rect {
+        let indent = self.line_indent();
+        let width = self.frame.width() - indent;
+        Rect::new(indent, self.y, width, self.line_height)
+    }
+
+    fn end_line(&mut self) {
+        self.y += self.line_height;
+        self.is_first_line = false;
+    }
+}
+
 impl LayoutEngine {
-    /// Layout a block-level element
+    /// Lay out a block-level object with its top edge (before `space-before`) at
+    /// `y_offset` in an area that fills `frame`.
+    ///
+    /// In static content, `markers` has what `fo:retrieve-marker` retrieves.
     #[allow(clippy::too_many_arguments)]
     pub(in crate::layout) fn layout_block(
         &self,
-        fo_tree: &FoArena,
+        fo_tree: FoView<'_>,
         node_id: NodeId,
         area_tree: &mut AreaTree,
-        parent_area: crate::area::AreaId,
+        parent_area: AreaId,
         y_offset: Length,
-        available_width: Length,
+        frame: Frame,
         resolver: &mut PageNumberResolver,
-    ) -> Result<Option<crate::area::AreaId>> {
-        let node = fo_tree
-            .get(node_id)
-            .ok_or_else(|| fop_types::FopError::Generic(format!("Node {} not found", node_id)))?;
-
-        match &node.data {
-            FoNodeData::Block { properties } | FoNodeData::BlockContainer { properties } => {
-                // Extract properties using the properties module
-                let traits = extract_traits(properties);
-
-                // Extract spacing properties
-                let space_before = extract_space_before(properties);
-                let space_after = extract_space_after(properties);
-
-                // Extract indent properties
-                let start_indent = extract_start_indent(properties);
-                let end_indent = extract_end_indent(properties);
-                let text_indent = extract_text_indent(properties);
-
-                // Extract keep constraints
-                let keep_constraint = extract_keep_constraint(properties);
-
-                // Extract break properties
-                let break_before = extract_break_before(properties);
-                let break_after = extract_break_after(properties);
-
-                // Extract widow and orphan constraints
-                let widows = extract_widows(properties);
-                let orphans = extract_orphans(properties);
-
-                // Determine the per-line height: prefer the resolved line-height property
-                // (already multiplied against font-size for unitless values by extract_line_height),
-                // then fall back to font-size, then to the 12pt default.
-                let line_height = traits
-                    .line_height
-                    .or(traits.font_size)
-                    .unwrap_or(Length::from_pt(12.0));
-
-                // Calculate the adjusted width and x-position based on indents
-                // start-indent acts as left margin, end-indent as right margin
-                let content_width = available_width - start_indent - end_indent;
-
-                // Use BlockLayoutContext for spacing
-                let mut block_ctx = BlockLayoutContext::new(content_width);
+        markers: Option<&PageMarkerView>,
+    ) -> Result<Option<AreaId>> {
+        match fo_tree.data(node_id) {
+            Some(FoNodeData::Block | FoNodeData::BlockContainer) => {
+                let style = fo_tree.style(node_id);
+                let inner = frame.indented(style);
+                let mut block_ctx = BlockLayoutContext::new(inner.width());
                 block_ctx.current_y = y_offset;
                 let mut block_rect = block_ctx.allocate_with_spacing(
-                    content_width,
-                    line_height,
-                    space_before,
-                    space_after,
+                    inner.width(),
+                    line_height(style),
+                    space(&style.margin.space_before, frame.width()),
+                    space(&style.margin.space_after, frame.width()),
                 );
-
-                // Adjust x position for start-indent
-                block_rect.x = start_indent;
-
-                let mut area = Area::new(AreaType::Block, block_rect).with_traits(traits.clone());
-
-                // Set keep constraint if active
-                if keep_constraint.has_constraint() {
-                    area = area.with_keep_constraint(keep_constraint);
-                }
-
-                // Set break-before if specified
-                if break_before.forces_break() {
-                    area = area.with_break_before(break_before);
-                }
-
-                // Set break-after if specified
-                if break_after.forces_break() {
-                    area = area.with_break_after(break_after);
-                }
-
-                // Set widows and orphans constraints
-                area = area.with_widows(widows).with_orphans(orphans);
-
-                let area_id = area_tree.add_area(area);
-                area_tree
-                    .append_child(parent_area, area_id)
-                    .map_err(fop_types::FopError::Generic)?;
-
-                // Get text alignment from traits
-                let text_align = traits.text_align.unwrap_or(TextAlign::Left);
-
-                // Process text children and inline elements (including BasicLink).
-                // `content_y` is the running vertical cursor inside the block:
-                // wrapped text advances it per line, inline children per line each.
-                let children = fo_tree.children(node_id);
-                let mut is_first_line = true;
-                let mut content_y = Length::ZERO;
-                let mut contains_blocks = false;
-                for child_id in children {
-                    if let Some(child_node) = fo_tree.get(child_id) {
-                        match &child_node.data {
-                            FoNodeData::Text(text) => {
-                                // Break the text run into optimal lines (Knuth-Plass)
-                                // and emit one positioned area per line.
-                                let mut text_traits = traits.clone();
-                                text_traits.text_align = Some(text_align);
-
-                                let first_indent = if is_first_line {
-                                    text_indent
-                                } else {
-                                    Length::ZERO
-                                };
-
-                                let new_y = self.emit_text_lines(
-                                    area_tree,
-                                    area_id,
-                                    text,
-                                    &text_traits,
-                                    text_align,
-                                    content_width,
-                                    first_indent,
-                                    content_y,
-                                    line_height,
-                                )?;
-
-                                // Whitespace-only runs emit nothing and must not
-                                // consume the first-line indent.
-                                if let Some(new_y) = new_y {
-                                    is_first_line = false;
-                                    content_y = new_y;
-                                }
-                            }
-                            FoNodeData::BasicLink {
-                                external_destination,
-                                internal_destination,
-                                properties: link_props,
-                            } => {
-                                // Process basic-link as inline with link trait
-                                let mut link_traits = extract_traits(link_props);
-                                link_traits.text_align = Some(text_align);
-
-                                // Set link destination (prefer external over internal)
-                                link_traits.link_destination = external_destination
-                                    .clone()
-                                    .or_else(|| internal_destination.clone());
-
-                                // Process link children (usually Inline or Text)
-                                let link_children = inline_content(fo_tree, child_id);
-                                let had_children = !link_children.is_empty();
-                                for link_child_id in link_children {
-                                    self.layout_inline(
-                                        fo_tree,
-                                        link_child_id,
-                                        area_tree,
-                                        area_id,
-                                        content_width,
-                                        line_height,
-                                        &link_traits,
-                                        if is_first_line {
-                                            text_indent
-                                        } else {
-                                            Length::ZERO
-                                        },
-                                        content_y,
-                                    )?;
-                                    is_first_line = false;
-                                }
-                                if had_children {
-                                    content_y += line_height;
-                                }
-                            }
-                            FoNodeData::Inline {
-                                properties: inline_props,
-                            } => {
-                                // Process inline element
-                                let inline_traits = extract_traits(inline_props);
-                                let link_children = inline_content(fo_tree, child_id);
-                                let had_children = !link_children.is_empty();
-                                for inline_child_id in link_children {
-                                    self.layout_inline(
-                                        fo_tree,
-                                        inline_child_id,
-                                        area_tree,
-                                        area_id,
-                                        content_width,
-                                        line_height,
-                                        &inline_traits,
-                                        if is_first_line {
-                                            text_indent
-                                        } else {
-                                            Length::ZERO
-                                        },
-                                        content_y,
-                                    )?;
-                                    is_first_line = false;
-                                }
-                                if had_children {
-                                    content_y += line_height;
-                                }
-                            }
-                            FoNodeData::Leader {
-                                properties: leader_props,
-                            } => {
-                                // Process leader element
-                                self.layout_leader(
-                                    fo_tree,
-                                    child_id,
-                                    leader_props,
-                                    area_tree,
-                                    area_id,
-                                    content_width,
-                                    line_height,
-                                    &traits,
-                                    content_y,
-                                )?;
-                                is_first_line = false;
-                                content_y += line_height;
-                            }
-                            FoNodeData::PageNumberCitation {
-                                ref_id,
-                                properties: citation_props,
-                            } => {
-                                // Process page-number-citation
-                                let mut citation_traits = extract_traits(citation_props);
-                                citation_traits.text_align = Some(text_align);
-
-                                // Apply text-indent to the first line
-                                let x_offset = if is_first_line {
-                                    text_indent
-                                } else {
-                                    Length::ZERO
-                                };
-                                let line_width = if is_first_line {
-                                    content_width - text_indent
-                                } else {
-                                    content_width
-                                };
-
-                                // Create placeholder text area (will be resolved in second pass)
-                                let text_rect =
-                                    Rect::new(x_offset, content_y, line_width, line_height);
-                                let citation_area = Area::text(text_rect, "0".to_string())
-                                    .with_traits(citation_traits);
-                                let citation_id = area_tree.add_area(citation_area);
-
-                                // Register this citation for later resolution
-                                resolver.register_citation(citation_id, ref_id.clone());
-
-                                area_tree
-                                    .append_child(area_id, citation_id)
-                                    .map_err(fop_types::FopError::Generic)?;
-
-                                is_first_line = false;
-                                content_y += line_height;
-                            }
-                            FoNodeData::Footnote { .. } => {
-                                // fo:footnote: render inline reference mark, collect body at page bottom
-                                self.layout_footnote(
-                                    fo_tree,
-                                    child_id,
-                                    area_tree,
-                                    area_id,
-                                    parent_area,
-                                    content_width,
-                                    line_height,
-                                    &traits,
-                                    if is_first_line {
-                                        text_indent
-                                    } else {
-                                        Length::ZERO
-                                    },
-                                    content_y,
-                                    resolver,
-                                )?;
-                                is_first_line = false;
-                                content_y += line_height;
-                            }
-                            FoNodeData::PageNumber {
-                                properties: page_num_props,
-                            } => {
-                                // fo:page-number: render current page number as inline text
-                                let mut pn_traits = extract_traits(page_num_props);
-                                pn_traits.text_align = Some(text_align);
-
-                                let x_offset = if is_first_line {
-                                    text_indent
-                                } else {
-                                    Length::ZERO
-                                };
-                                let line_width = if is_first_line {
-                                    content_width - text_indent
-                                } else {
-                                    content_width
-                                };
-
-                                // Use current page number from resolver
-                                let page_num_str = resolver.current_page().to_string();
-                                let pn_rect =
-                                    Rect::new(x_offset, content_y, line_width, line_height);
-                                let pn_area =
-                                    Area::text(pn_rect, page_num_str).with_traits(pn_traits);
-                                let pn_id = area_tree.add_area(pn_area);
-                                area_tree
-                                    .append_child(area_id, pn_id)
-                                    .map_err(fop_types::FopError::Generic)?;
-                                is_first_line = false;
-                                content_y += line_height;
-                            }
-                            FoNodeData::Block { .. }
-                            | FoNodeData::BlockContainer { .. }
-                            | FoNodeData::ListBlock { .. }
-                            | FoNodeData::Table { .. } => {
-                                if let Some(bottom) = self.layout_nested_block(
-                                    fo_tree,
-                                    child_id,
-                                    area_tree,
-                                    area_id,
-                                    content_y,
-                                    content_width,
-                                    resolver,
-                                )? {
-                                    content_y = bottom;
-                                    contains_blocks = true;
-                                    is_first_line = false;
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-
-                // Set the block's content height to the stacked line total. An
-                // empty/whitespace-only block keeps one line of height so its
-                // geometry matches the resolved line-height (historic behaviour).
-                let content_height = if contains_blocks {
-                    content_y
-                } else {
-                    content_y.max(line_height)
-                };
-                if let Some(block_node) = area_tree.get_mut(area_id) {
-                    block_node.area.geometry.height = content_height;
-                    if contains_blocks {
-                        block_node.area.child_flow = ChildFlow::Stacked;
-                    }
-                }
-
-                // Register ID if present in block
-                if let Some(id) = &node.id {
-                    resolver.register_element(id.clone(), area_id);
-                }
-
-                Ok(Some(area_id))
+                block_rect.x = frame.offset_of(inner);
+                self.emit_block(
+                    fo_tree,
+                    node_id,
+                    area_tree,
+                    parent_area,
+                    block_rect,
+                    inner,
+                    resolver,
+                    markers,
+                )
+                .map(Some)
             }
-            // An fo:table that is a direct child of an fo:flow arrives here (the
-            // flow dispatches every child through layout_block).  Route it to the
-            // shared table entry point so it actually produces a table area at the
-            // current flow y-offset, rather than being silently dropped (GAP 2).
-            FoNodeData::Table { properties } => self.layout_table_node(
-                fo_tree,
-                node_id,
-                properties,
-                area_tree,
-                Some(parent_area),
-                available_width,
-                y_offset,
-                resolver,
-            ),
-            FoNodeData::ListBlock { properties } => self.layout_list_block(
-                fo_tree,
-                node_id,
-                properties,
-                area_tree,
-                Some(parent_area),
-                y_offset,
-                available_width,
-                resolver,
-            ),
+            Some(FoNodeData::Table) => self
+                .layout_table_node(
+                    fo_tree,
+                    node_id,
+                    area_tree,
+                    parent_area,
+                    y_offset,
+                    frame,
+                    resolver,
+                    markers,
+                )
+                .map(Some),
+            Some(FoNodeData::ListBlock) => self
+                .layout_list_block(
+                    fo_tree,
+                    node_id,
+                    area_tree,
+                    parent_area,
+                    y_offset,
+                    frame,
+                    resolver,
+                    markers,
+                )
+                .map(Some),
             _ => Ok(None),
         }
     }
 
-    /// Layout a block-level element in multi-column context (single page).
-    ///
-    /// Drives the **single-page** column flow: applies `space-before` /
-    /// `space-after`, advances to the next column when the current one is full
-    /// (overflowing the *last* column, which is the legacy single-page
-    /// behaviour), and delegates the actual block placement to
-    /// [`Self::emit_multicolumn_block`].  Cross-page column flow is driven by the
-    /// paginator (`pagination.rs`), which shares the same placement primitive but
-    /// starts a new page instead of overflowing the last column.
+    /// Lay out the block-level children of `node_id` from `y` on, which is left at
+    /// the bottom edge of the last one.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn layout_block_multicolumn(
+    pub(super) fn stack_blocks(
         &self,
-        fo_tree: &FoArena,
+        fo_tree: FoView<'_>,
         node_id: NodeId,
         area_tree: &mut AreaTree,
-        parent_area: crate::area::AreaId,
-        multi_col: &mut MultiColumnLayout,
+        area_id: AreaId,
+        y: &mut Length,
+        frame: Frame,
         resolver: &mut PageNumberResolver,
-    ) -> Result<Option<crate::area::AreaId>> {
-        let node = fo_tree
-            .get(node_id)
-            .ok_or_else(|| fop_types::FopError::Generic(format!("Node {} not found", node_id)))?;
-
-        match &node.data {
-            FoNodeData::Block { properties } | FoNodeData::BlockContainer { properties } => {
-                // Flow-control measurements only; the actual block placement (area
-                // creation + inline content + height) is delegated to
-                // emit_multicolumn_block so it is shared with the paginator.
-                let traits = extract_traits(properties);
-                let space_before = extract_space_before(properties);
-                let space_after = extract_space_after(properties);
-                let break_before = extract_break_before(properties);
-                let break_after = extract_break_after(properties);
-
-                // Determine the per-line height: prefer the resolved line-height property
-                // (already multiplied against font-size for unitless values by extract_line_height),
-                // then fall back to font-size, then to the 12pt default.
-                let line_height = traits
-                    .line_height
-                    .or(traits.font_size)
-                    .unwrap_or(Length::from_pt(12.0));
-
-                // Apply space-before.
-                multi_col.allocate(space_before);
-
-                // Forced break-before: a non-column forced break is treated as a
-                // column break here (real page breaks belong to the paginator,
-                // which owns page geometry); preserves legacy single-page behaviour.
-                if break_before.forces_break() && !matches!(break_before, BreakValue::Column) {
-                    multi_col.next_column();
-                }
-
-                // Move to the next column when the current one is full.  On the
-                // last column this is a no-op and the block overflows (single-page
-                // legacy behaviour; the paginator instead starts a new page).
-                let total_height = space_before + line_height + space_after;
-                if multi_col.is_column_filled(total_height) {
-                    multi_col.next_column();
-                }
-
-                // Place the block in the current column.
-                let area_id_opt = self.emit_multicolumn_block(
-                    fo_tree,
-                    node_id,
-                    area_tree,
-                    parent_area,
-                    multi_col,
-                    resolver,
+        markers: Option<&PageMarkerView>,
+    ) -> Result<()> {
+        for child_id in fo_tree.children(node_id) {
+            if let Some((marker, styles)) = retrieve(fo_tree, child_id, markers) {
+                let fo_tree = fo_tree.with_retrieved(&styles);
+                // A marker is in a flow, where nothing is retrieved.
+                self.stack_blocks(
+                    fo_tree, marker, area_tree, area_id, y, frame, resolver, None,
                 )?;
-
-                // Apply space-after.
-                multi_col.allocate(space_after);
-
-                // Forced column break-after.
-                if break_after.forces_break() && matches!(break_after, BreakValue::Column) {
-                    multi_col.next_column();
-                }
-
-                Ok(area_id_opt)
+                continue;
             }
-            FoNodeData::ListBlock { properties } | FoNodeData::Table { properties } => {
-                multi_col.allocate(extract_space_before(properties));
-                self.emit_multicolumn_block(
-                    fo_tree,
-                    node_id,
-                    area_tree,
-                    parent_area,
-                    multi_col,
-                    resolver,
-                )
+            let child = self.layout_block(
+                fo_tree, child_id, area_tree, area_id, *y, frame, resolver, markers,
+            )?;
+            if let Some(child) = child.and_then(|id| area_tree.get(id)) {
+                *y = bottom(&child.area);
             }
-            _ => Ok(None),
         }
+        Ok(())
     }
 
-    /// Place a single block into the **current** column of `multi_col` under
-    /// `parent_area`, laying out its inline content and advancing the column
-    /// cursor by the block's resolved height.
+    /// Create the area of an `fo:block` or `fo:block-container` at `rect`, which
+    /// is one line high, and fill it.
+    #[allow(clippy::too_many_arguments)]
+    fn emit_block(
+        &self,
+        fo_tree: FoView<'_>,
+        node_id: NodeId,
+        area_tree: &mut AreaTree,
+        parent_area: AreaId,
+        rect: Rect,
+        frame: Frame,
+        resolver: &mut PageNumberResolver,
+        markers: Option<&PageMarkerView>,
+    ) -> Result<AreaId> {
+        let style = fo_tree.style(node_id);
+        let mut area = Area::new(AreaType::Block, rect)
+            .with_traits(traits(style))
+            .with_widows(count(style.stacking.widows))
+            .with_orphans(count(style.stacking.orphans));
+        let keep = keep_constraint(style);
+        if keep.has_constraint() {
+            area = area.with_keep_constraint(keep);
+        }
+        let break_before = BreakValue::from(style.breaks.before);
+        if break_before.forces_break() {
+            area = area.with_break_before(break_before);
+        }
+        let break_after = BreakValue::from(style.breaks.after);
+        if break_after.forces_break() {
+            area = area.with_break_after(break_after);
+        }
+        let area_id = append(area_tree, parent_area, area)?;
+
+        // The content of a container is measured from the container.
+        let frame = match fo_tree.data(node_id) {
+            Some(FoNodeData::BlockContainer) => Frame::reference_area(frame.width()),
+            _ => frame,
+        };
+        let mut content = BlockContent {
+            area: area_id,
+            parent_area,
+            frame,
+            line_height: line_height(style),
+            text_align: text_align(style),
+            text_indent: style.text.indent.resolve(frame.width()),
+            markers,
+            y: Length::ZERO,
+            is_first_line: true,
+            contains_blocks: false,
+        };
+        self.fill_block(fo_tree, node_id, area_tree, &mut content, resolver)?;
+
+        // A block without content is one line high, like before it was filled.
+        let height = if content.contains_blocks {
+            content.y
+        } else {
+            content.y.max(content.line_height)
+        };
+        if let Some(block) = area_tree.get_mut(area_id) {
+            block.area.geometry.height = height;
+            if content.contains_blocks {
+                block.area.child_flow = ChildFlow::Stacked;
+            }
+        }
+        if let Some(id) = fo_tree.get(node_id).and_then(|node| node.id.clone()) {
+            resolver.register_element(id, area_id);
+        }
+        Ok(area_id)
+    }
+
+    /// Add the children of `node_id` to a block. The node is the block, or a
+    /// marker that is retrieved in it.
+    fn fill_block(
+        &self,
+        fo_tree: FoView<'_>,
+        node_id: NodeId,
+        area_tree: &mut AreaTree,
+        content: &mut BlockContent<'_>,
+        resolver: &mut PageNumberResolver,
+    ) -> Result<()> {
+        for child_id in fo_tree.children(node_id) {
+            let Some(data) = fo_tree.data(child_id) else {
+                continue;
+            };
+            let line_traits = || TraitSet {
+                text_align: Some(content.text_align),
+                ..traits(fo_tree.style(child_id))
+            };
+            match data {
+                FoNodeData::Text(text) => {
+                    let end = self.emit_text_lines(
+                        area_tree,
+                        content.area,
+                        text,
+                        &line_traits(),
+                        content.text_align,
+                        content.frame.width(),
+                        content.line_indent(),
+                        content.y,
+                        content.line_height,
+                    )?;
+                    // White space emits nothing, and must not take the indent of
+                    // the first line.
+                    if let Some(end) = end {
+                        content.is_first_line = false;
+                        content.y = end;
+                    }
+                }
+                FoNodeData::Inline | FoNodeData::BasicLink { .. } => {
+                    let context = InlineContext::of_block(content);
+                    if self.layout_inline(fo_tree, child_id, area_tree, content, &context)? {
+                        content.end_line();
+                    }
+                }
+                FoNodeData::Leader => {
+                    self.layout_leader(fo_tree, child_id, area_tree, content)?;
+                    content.end_line();
+                }
+                FoNodeData::PageNumberCitation { ref_id } => {
+                    // The number is filled in when all pages are known.
+                    let area =
+                        Area::text(content.line(), "0".to_string()).with_traits(line_traits());
+                    let citation = append(area_tree, content.area, area)?;
+                    resolver.register_citation(citation, ref_id.clone());
+                    content.end_line();
+                }
+                FoNodeData::PageNumber => {
+                    let number = resolver.current_page().to_string();
+                    let area = Area::text(content.line(), number).with_traits(line_traits());
+                    append(area_tree, content.area, area)?;
+                    content.end_line();
+                }
+                FoNodeData::Footnote => {
+                    self.layout_footnote(fo_tree, child_id, area_tree, content, resolver)?;
+                    content.end_line();
+                }
+                FoNodeData::Block
+                | FoNodeData::BlockContainer
+                | FoNodeData::ListBlock
+                | FoNodeData::Table => {
+                    let area = self.layout_block(
+                        fo_tree,
+                        child_id,
+                        area_tree,
+                        content.area,
+                        content.y,
+                        content.frame,
+                        resolver,
+                        content.markers,
+                    )?;
+                    if let Some(area) = area.and_then(|id| area_tree.get(id)) {
+                        content.y = bottom(&area.area);
+                        content.contains_blocks = true;
+                        content.is_first_line = false;
+                    }
+                }
+                FoNodeData::RetrieveMarker { .. } => {
+                    if let Some((marker, styles)) = retrieve(fo_tree, child_id, content.markers) {
+                        let fo_tree = fo_tree.with_retrieved(&styles);
+                        // A marker is in a flow, where nothing is retrieved.
+                        let markers = content.markers.take();
+                        self.fill_block(fo_tree, marker, area_tree, content, resolver)?;
+                        content.markers = markers;
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Place an `fo:block` or `fo:block-container` that holds a single run of
+    /// lines into the **current** column of `multi_col` under
+    /// `parent_area`, laying out its content and advancing the column cursor by
+    /// the block's resolved height.
     ///
-    /// This is the shared placement primitive used by both the single-page column
-    /// flow ([`Self::layout_block_multicolumn`]) and the cross-page column
-    /// paginator (`pagination.rs`).  Column selection, inter-block spacing
-    /// (`space-before` / `space-after`) and column / page breaks are the
-    /// **caller's** responsibility; this method only allocates one line for the
-    /// block, emits its content, then grows the column cursor by any extra
-    /// (wrapped) height.  Sharing it guarantees a block's geometry is produced
-    /// identically regardless of which page it lands on.
+    /// Column selection, inter-block spacing (`space-before` / `space-after`) and
+    /// column / page breaks are the responsibility of the paginator
+    /// (`pagination.rs`).
     pub(super) fn emit_multicolumn_block(
         &self,
-        fo_tree: &FoArena,
+        fo_tree: FoView<'_>,
         node_id: NodeId,
         area_tree: &mut AreaTree,
-        parent_area: crate::area::AreaId,
+        parent_area: AreaId,
         multi_col: &mut MultiColumnLayout,
         resolver: &mut PageNumberResolver,
-    ) -> Result<Option<crate::area::AreaId>> {
-        let node = fo_tree
-            .get(node_id)
-            .ok_or_else(|| fop_types::FopError::Generic(format!("Node {} not found", node_id)))?;
-
-        if has_nested_blocks(fo_tree, node_id) {
-            // `layout_block` applies space-before itself; take back the caller's.
-            let space_before = node
-                .data
-                .properties()
-                .map_or(Length::ZERO, extract_space_before);
-            let area_id = self.layout_block(
-                fo_tree,
-                node_id,
-                area_tree,
-                parent_area,
-                multi_col.column_y - space_before,
-                multi_col.column_width(),
-                resolver,
-            )?;
-            if let Some(area) = area_id.and_then(|id| area_tree.get_mut(id)) {
-                area.area.geometry.x += multi_col.current_column_x();
-                multi_col.column_y = area.area.geometry.y + area.area.height();
-            }
-            return Ok(area_id);
+    ) -> Result<AreaId> {
+        let column = Frame::reference_area(multi_col.column_width());
+        let style = fo_tree.style(node_id);
+        let inner = column.indented(style);
+        let line_height = line_height(style);
+        let (x, y) = multi_col.allocate(line_height);
+        let rect = Rect::new(x + column.offset_of(inner), y, inner.width(), line_height);
+        let area_id = self.emit_block(
+            fo_tree,
+            node_id,
+            area_tree,
+            parent_area,
+            rect,
+            inner,
+            resolver,
+            None,
+        )?;
+        // One line is allocated already.
+        if let Some(block) = area_tree.get(area_id) {
+            multi_col.column_y += (block.area.height() - line_height).max(Length::ZERO);
         }
-
-        match &node.data {
-            FoNodeData::Block { properties } | FoNodeData::BlockContainer { properties } => {
-                // Extract properties
-                let traits = extract_traits(properties);
-                let start_indent = extract_start_indent(properties);
-                let end_indent = extract_end_indent(properties);
-                let text_indent = extract_text_indent(properties);
-                let keep_constraint = extract_keep_constraint(properties);
-                let break_before = extract_break_before(properties);
-                let break_after = extract_break_after(properties);
-                let widows = extract_widows(properties);
-                let orphans = extract_orphans(properties);
-
-                // Determine the per-line height: prefer the resolved line-height property
-                // (already multiplied against font-size for unitless values by extract_line_height),
-                // then fall back to font-size, then to the 12pt default.
-                let line_height = traits
-                    .line_height
-                    .or(traits.font_size)
-                    .unwrap_or(Length::from_pt(12.0));
-                let content_width = multi_col.column_width() - start_indent - end_indent;
-
-                // Allocate one line for the block at the current column cursor.
-                let (block_x, block_y) = multi_col.allocate(line_height);
-
-                // Create block area with column offset
-                let block_rect =
-                    Rect::new(block_x + start_indent, block_y, content_width, line_height);
-
-                let mut area = Area::new(AreaType::Block, block_rect).with_traits(traits.clone());
-
-                // Set constraints
-                if keep_constraint.has_constraint() {
-                    area = area.with_keep_constraint(keep_constraint);
-                }
-                if break_before.forces_break() {
-                    area = area.with_break_before(break_before);
-                }
-                if break_after.forces_break() {
-                    area = area.with_break_after(break_after);
-                }
-                area = area.with_widows(widows).with_orphans(orphans);
-
-                let area_id = area_tree.add_area(area);
-                area_tree
-                    .append_child(parent_area, area_id)
-                    .map_err(fop_types::FopError::Generic)?;
-
-                // Get text alignment from traits
-                let text_align = traits.text_align.unwrap_or(TextAlign::Left);
-
-                // Process text children and inline elements. `content_y` is the
-                // vertical cursor inside the block (relative to its top).
-                let children = fo_tree.children(node_id);
-                let mut is_first_line = true;
-                let mut content_y = Length::ZERO;
-                for child_id in children {
-                    if let Some(child_node) = fo_tree.get(child_id) {
-                        match &child_node.data {
-                            FoNodeData::Text(text) => {
-                                // Break the text run into optimal lines (Knuth-Plass).
-                                let mut text_traits = traits.clone();
-                                text_traits.text_align = Some(text_align);
-
-                                let first_indent = if is_first_line {
-                                    text_indent
-                                } else {
-                                    Length::ZERO
-                                };
-
-                                let new_y = self.emit_text_lines(
-                                    area_tree,
-                                    area_id,
-                                    text,
-                                    &text_traits,
-                                    text_align,
-                                    content_width,
-                                    first_indent,
-                                    content_y,
-                                    line_height,
-                                )?;
-
-                                if let Some(new_y) = new_y {
-                                    is_first_line = false;
-                                    content_y = new_y;
-                                }
-                            }
-                            FoNodeData::BasicLink {
-                                external_destination,
-                                internal_destination,
-                                properties: link_props,
-                            } => {
-                                let mut link_traits = extract_traits(link_props);
-                                link_traits.text_align = Some(text_align);
-                                link_traits.link_destination = external_destination
-                                    .clone()
-                                    .or_else(|| internal_destination.clone());
-
-                                let link_children = inline_content(fo_tree, child_id);
-                                let had_children = !link_children.is_empty();
-                                for link_child_id in link_children {
-                                    self.layout_inline(
-                                        fo_tree,
-                                        link_child_id,
-                                        area_tree,
-                                        area_id,
-                                        content_width,
-                                        line_height,
-                                        &link_traits,
-                                        if is_first_line {
-                                            text_indent
-                                        } else {
-                                            Length::ZERO
-                                        },
-                                        content_y,
-                                    )?;
-                                    is_first_line = false;
-                                }
-                                if had_children {
-                                    content_y += line_height;
-                                }
-                            }
-                            FoNodeData::Inline {
-                                properties: inline_props,
-                            } => {
-                                let inline_traits = extract_traits(inline_props);
-                                let link_children = inline_content(fo_tree, child_id);
-                                let had_children = !link_children.is_empty();
-                                for inline_child_id in link_children {
-                                    self.layout_inline(
-                                        fo_tree,
-                                        inline_child_id,
-                                        area_tree,
-                                        area_id,
-                                        content_width,
-                                        line_height,
-                                        &inline_traits,
-                                        if is_first_line {
-                                            text_indent
-                                        } else {
-                                            Length::ZERO
-                                        },
-                                        content_y,
-                                    )?;
-                                    is_first_line = false;
-                                }
-                                if had_children {
-                                    content_y += line_height;
-                                }
-                            }
-                            FoNodeData::Leader {
-                                properties: leader_props,
-                            } => {
-                                self.layout_leader(
-                                    fo_tree,
-                                    child_id,
-                                    leader_props,
-                                    area_tree,
-                                    area_id,
-                                    content_width,
-                                    line_height,
-                                    &traits,
-                                    content_y,
-                                )?;
-                                is_first_line = false;
-                                content_y += line_height;
-                            }
-                            FoNodeData::PageNumberCitation {
-                                ref_id,
-                                properties: citation_props,
-                            } => {
-                                let mut citation_traits = extract_traits(citation_props);
-                                citation_traits.text_align = Some(text_align);
-
-                                let x_offset = if is_first_line {
-                                    text_indent
-                                } else {
-                                    Length::ZERO
-                                };
-                                let line_width = if is_first_line {
-                                    content_width - text_indent
-                                } else {
-                                    content_width
-                                };
-
-                                let text_rect =
-                                    Rect::new(x_offset, content_y, line_width, line_height);
-                                let citation_area = Area::text(text_rect, "0".to_string())
-                                    .with_traits(citation_traits);
-                                let citation_id = area_tree.add_area(citation_area);
-
-                                resolver.register_citation(citation_id, ref_id.clone());
-
-                                area_tree
-                                    .append_child(area_id, citation_id)
-                                    .map_err(fop_types::FopError::Generic)?;
-
-                                is_first_line = false;
-                                content_y += line_height;
-                            }
-                            FoNodeData::Footnote { .. } => {
-                                // fo:footnote in multi-column: render reference mark inline, collect body
-                                self.layout_footnote(
-                                    fo_tree,
-                                    child_id,
-                                    area_tree,
-                                    area_id,
-                                    parent_area,
-                                    content_width,
-                                    line_height,
-                                    &traits,
-                                    if is_first_line {
-                                        text_indent
-                                    } else {
-                                        Length::ZERO
-                                    },
-                                    content_y,
-                                    resolver,
-                                )?;
-                                is_first_line = false;
-                                content_y += line_height;
-                            }
-                            FoNodeData::PageNumber {
-                                properties: page_num_props,
-                            } => {
-                                // fo:page-number: render current page number as inline text
-                                let mut pn_traits = extract_traits(page_num_props);
-                                pn_traits.text_align = Some(text_align);
-
-                                let x_offset = if is_first_line {
-                                    text_indent
-                                } else {
-                                    Length::ZERO
-                                };
-                                let line_width = if is_first_line {
-                                    content_width - text_indent
-                                } else {
-                                    content_width
-                                };
-
-                                let page_num_str = resolver.current_page().to_string();
-                                let pn_rect =
-                                    Rect::new(x_offset, content_y, line_width, line_height);
-                                let pn_area =
-                                    Area::text(pn_rect, page_num_str).with_traits(pn_traits);
-                                let pn_id = area_tree.add_area(pn_area);
-                                area_tree
-                                    .append_child(area_id, pn_id)
-                                    .map_err(fop_types::FopError::Generic)?;
-                                is_first_line = false;
-                                content_y += line_height;
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-
-                // Resolve the block's true content height and push the column
-                // cursor down by any height beyond the single line already
-                // allocated, so following blocks stack below the wrapped text.
-                let content_height = content_y.max(line_height);
-                if let Some(block_node) = area_tree.get_mut(area_id) {
-                    block_node.area.geometry.height = content_height;
-                }
-                if content_height > line_height {
-                    multi_col.column_y += content_height - line_height;
-                }
-
-                // Register ID if present
-                if let Some(id) = &node.id {
-                    resolver.register_element(id.clone(), area_id);
-                }
-
-                Ok(Some(area_id))
-            }
-            _ => Ok(None),
-        }
+        Ok(area_id)
     }
+}
+
+/// The marker that `node_id` retrieves, if it is an `fo:retrieve-marker`
+///
+/// The children of the marker take the place of the object that retrieves it, and
+/// inherit from there (XSL-FO 1.1 section 6.13.6). Their styles come along.
+fn retrieve(
+    fo_tree: FoView<'_>,
+    node_id: NodeId,
+    markers: Option<&PageMarkerView>,
+) -> Option<(NodeId, RetrievedStyles)> {
+    let Some(FoNodeData::RetrieveMarker {
+        retrieve_class_name,
+        retrieve_position,
+        retrieve_boundary,
+    }) = fo_tree.data(node_id)
+    else {
+        return None;
+    };
+    let marker = markers?.resolve(retrieve_class_name, *retrieve_position, *retrieve_boundary)?;
+    Some((marker, fo_tree.retrieved_styles(marker, node_id)))
+}
+
+/// `orphans` or `widows` as the area tree has them
+fn count(lines: u32) -> i32 {
+    i32::try_from(lines).unwrap_or(i32::MAX)
+}
+
+/// The position of the bottom edge of an area in its parent
+pub(super) fn bottom(area: &Area) -> Length {
+    area.geometry.y + area.height()
+}
+
+/// Add an area as the last child of `parent`.
+pub(super) fn append(area_tree: &mut AreaTree, parent: AreaId, area: Area) -> Result<AreaId> {
+    let id = area_tree.add_area(area);
+    area_tree
+        .append_child(parent, id)
+        .map_err(fop_types::FopError::Generic)?;
+    Ok(id)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::area::{Area, AreaTree, AreaType};
-    use crate::layout::PageNumberResolver;
-    use fop_core::legacy::{FoArena, FoNode, FoNodeData, PropertyList, PropertyValue};
-    use fop_types::{Length, Rect};
+    use crate::layout::test_support::{areas, body, children, flow, node, sequence, text};
 
-    fn make_engine() -> LayoutEngine {
-        LayoutEngine::new()
-    }
-
-    /// Build a minimal FoArena containing a single `fo:block` with the given properties.
-    fn make_block_arena(props: PropertyList) -> (FoArena, NodeId) {
-        let mut fo_tree = FoArena::new();
-        let node_id = fo_tree.add_node(FoNode::new(FoNodeData::Block { properties: props }));
-        (fo_tree, node_id)
-    }
-
-    /// Add a dummy page-sized parent to the area tree and return its id.
-    fn add_parent(area_tree: &mut AreaTree) -> crate::area::AreaId {
-        let page_rect = Rect::new(
+    /// The size of the area of the block with the id `b`
+    fn block_height(content: &str) -> f64 {
+        let tree = flow(content);
+        let mut areas = AreaTree::new();
+        let page = Rect::new(
             Length::ZERO,
             Length::ZERO,
             Length::from_pt(400.0),
             Length::from_pt(600.0),
         );
-        area_tree.add_area(Area::new(AreaType::Page, page_rect))
+        let parent = areas.add_area(Area::new(AreaType::Page, page));
+        let id = LayoutEngine::new()
+            .layout_block(
+                FoView::new(&tree),
+                node(&tree, "b"),
+                &mut areas,
+                parent,
+                Length::ZERO,
+                Frame::reference_area(page.width),
+                &mut PageNumberResolver::new(),
+                None,
+            )
+            .expect("test: layout")
+            .expect("test: an area");
+        areas.get(id).expect("test: the area").area.height().to_pt()
     }
-
-    // -----------------------------------------------------------------------
-    // layout_block — line-height property
-    // -----------------------------------------------------------------------
 
     #[test]
     fn test_layout_block_uses_line_height_property() {
-        // font-size=12pt, line-height=18pt → block height must be 18pt
-        let mut props = PropertyList::new();
-        props.set(
-            fop_core::legacy::PropertyId::FontSize,
-            PropertyValue::Length(Length::from_pt(12.0)),
-        );
-        props.set(
-            fop_core::legacy::PropertyId::LineHeight,
-            PropertyValue::Length(Length::from_pt(18.0)),
-        );
-
-        let (fo_tree, node_id) = make_block_arena(props);
-        let mut area_tree = AreaTree::new();
-        let parent_id = add_parent(&mut area_tree);
-        let engine = make_engine();
-        let mut resolver = PageNumberResolver::new();
-
-        let result = engine
-            .layout_block(
-                &fo_tree,
-                node_id,
-                &mut area_tree,
-                parent_id,
-                Length::ZERO,
-                Length::from_pt(400.0),
-                &mut resolver,
-            )
-            .expect("test: layout_block should succeed");
-
-        let area_id = result.expect("test: layout_block should return an area id");
-        let node = area_tree
-            .get(area_id)
-            .expect("test: area should exist in tree");
-
-        assert_eq!(
-            node.area.geometry.height,
-            Length::from_pt(18.0),
-            "block height must equal line-height (18pt) not font-size (12pt)"
-        );
+        let block = r#"<fo:block id="b" font-size="12pt" line-height="18pt"/>"#;
+        assert_eq!(block_height(block), 18.0);
     }
 
     #[test]
     fn test_layout_block_falls_back_to_font_size_when_line_height_absent() {
-        // font-size=14pt, no line-height → block height must be 14pt
-        let mut props = PropertyList::new();
-        props.set(
-            fop_core::legacy::PropertyId::FontSize,
-            PropertyValue::Length(Length::from_pt(14.0)),
-        );
-
-        let (fo_tree, node_id) = make_block_arena(props);
-        let mut area_tree = AreaTree::new();
-        let parent_id = add_parent(&mut area_tree);
-        let engine = make_engine();
-        let mut resolver = PageNumberResolver::new();
-
-        let result = engine
-            .layout_block(
-                &fo_tree,
-                node_id,
-                &mut area_tree,
-                parent_id,
-                Length::ZERO,
-                Length::from_pt(400.0),
-                &mut resolver,
-            )
-            .expect("test: layout_block should succeed");
-
-        let area_id = result.expect("test: layout_block should return an area id");
-        let node = area_tree
-            .get(area_id)
-            .expect("test: area should exist in tree");
-
-        assert_eq!(
-            node.area.geometry.height,
-            Length::from_pt(14.0),
-            "block height must equal font-size (14pt) when no line-height is set"
-        );
+        assert_eq!(block_height(r#"<fo:block id="b" font-size="14pt"/>"#), 14.0);
     }
 
+    /// The initial font size is `medium`, 12pt here (XSL-FO 1.1 section 7.9.4).
     #[test]
     fn test_layout_block_defaults_to_12pt_when_neither_set() {
-        // no properties → block height must be 12pt
-        let props = PropertyList::new();
-
-        let (fo_tree, node_id) = make_block_arena(props);
-        let mut area_tree = AreaTree::new();
-        let parent_id = add_parent(&mut area_tree);
-        let engine = make_engine();
-        let mut resolver = PageNumberResolver::new();
-
-        let result = engine
-            .layout_block(
-                &fo_tree,
-                node_id,
-                &mut area_tree,
-                parent_id,
-                Length::ZERO,
-                Length::from_pt(400.0),
-                &mut resolver,
-            )
-            .expect("test: layout_block should succeed");
-
-        let area_id = result.expect("test: layout_block should return an area id");
-        let node = area_tree
-            .get(area_id)
-            .expect("test: area should exist in tree");
-
-        assert_eq!(
-            node.area.geometry.height,
-            Length::from_pt(12.0),
-            "block height must default to 12pt when no font-size or line-height is set"
-        );
+        assert_eq!(block_height(r#"<fo:block id="b"/>"#), 12.0);
     }
 
     #[test]
     fn test_layout_block_unitless_line_height_multiplier() {
-        // font-size=10pt, line-height=1.5 (unitless) → block height must be ~15pt
-        // extract_line_height resolves the multiplier against font-size in the properties
-        let mut props = PropertyList::new();
-        props.set(
-            fop_core::legacy::PropertyId::FontSize,
-            PropertyValue::Length(Length::from_pt(10.0)),
-        );
-        props.set(
-            fop_core::legacy::PropertyId::LineHeight,
-            PropertyValue::Number(1.5),
-        );
-
-        let (fo_tree, node_id) = make_block_arena(props);
-        let mut area_tree = AreaTree::new();
-        let parent_id = add_parent(&mut area_tree);
-        let engine = make_engine();
-        let mut resolver = PageNumberResolver::new();
-
-        let result = engine
-            .layout_block(
-                &fo_tree,
-                node_id,
-                &mut area_tree,
-                parent_id,
-                Length::ZERO,
-                Length::from_pt(400.0),
-                &mut resolver,
-            )
-            .expect("test: layout_block should succeed");
-
-        let area_id = result.expect("test: layout_block should return an area id");
-        let node = area_tree
-            .get(area_id)
-            .expect("test: area should exist in tree");
-
-        let height_pt = node.area.geometry.height.to_pt();
-        assert!(
-            (height_pt - 15.0).abs() < 0.5,
-            "block height should be ~15pt for font-size=10pt, line-height=1.5 (unitless), got {}pt",
-            height_pt
-        );
+        let block = r#"<fo:block id="b" font-size="10pt" line-height="1.5"/>"#;
+        assert_eq!(block_height(block), 15.0);
     }
 
-    // -----------------------------------------------------------------------
-    // layout_block_multicolumn — line-height property
-    // -----------------------------------------------------------------------
+    /// A number is inherited as such, while a length or percentage is inherited
+    /// as the length that it is there (XSL-FO 1.1 section 7.16.4).
+    #[test]
+    fn inherited_line_heights() {
+        for (line_height, expected) in [("1.5", 30.0), ("150%", 15.0), ("1.5em", 15.0)] {
+            let content = format!(
+                r#"<fo:block font-size="10pt" line-height="{line_height}"><fo:block id="b" font-size="20pt"/></fo:block>"#
+            );
+            assert_eq!(block_height(&content), expected, "{line_height}");
+        }
+    }
+
+    /// The heights of the blocks of a flow with two columns
+    fn heights_in_columns(blocks: &str) -> Vec<f64> {
+        let master = r#"<fo:simple-page-master master-name="m" page-width="412pt" page-height="600pt"><fo:region-body column-count="2" column-gap="12pt"/></fo:simple-page-master>"#;
+        let tree = sequence(master, &body(blocks));
+        let tree = LayoutEngine::new().layout(&tree).expect("test: layout");
+        let blocks = areas(&tree, AreaType::Block);
+        assert!(blocks.iter().all(|area| area.width().to_pt() == 200.0));
+        blocks.iter().map(|area| area.height().to_pt()).collect()
+    }
 
     #[test]
     fn test_layout_block_multicolumn_uses_line_height_property() {
-        // font-size=12pt, line-height=18pt → block height must be 18pt in multi-col path
-        let mut props = PropertyList::new();
-        props.set(
-            fop_core::legacy::PropertyId::FontSize,
-            PropertyValue::Length(Length::from_pt(12.0)),
-        );
-        props.set(
-            fop_core::legacy::PropertyId::LineHeight,
-            PropertyValue::Length(Length::from_pt(18.0)),
-        );
-
-        let (fo_tree, node_id) = make_block_arena(props);
-        let mut area_tree = AreaTree::new();
-        let parent_id = add_parent(&mut area_tree);
-        let engine = make_engine();
-        let mut resolver = PageNumberResolver::new();
-
-        let mut multi_col =
-            MultiColumnLayout::new(2, Length::from_pt(12.0), Length::from_pt(400.0));
-
-        let result = engine
-            .layout_block_multicolumn(
-                &fo_tree,
-                node_id,
-                &mut area_tree,
-                parent_id,
-                &mut multi_col,
-                &mut resolver,
-            )
-            .expect("test: layout_block_multicolumn should succeed");
-
-        let area_id = result.expect("test: layout_block_multicolumn should return an area id");
-        let node = area_tree
-            .get(area_id)
-            .expect("test: area should exist in tree");
-
-        assert_eq!(
-            node.area.geometry.height,
-            Length::from_pt(18.0),
-            "multicolumn block height must equal line-height (18pt) not font-size (12pt)"
-        );
+        let block = r#"<fo:block font-size="12pt" line-height="18pt"/>"#;
+        assert_eq!(heights_in_columns(block), [18.0]);
     }
 
     #[test]
     fn test_layout_block_multicolumn_falls_back_to_font_size() {
-        // font-size=16pt, no line-height → block height must be 16pt in multi-col path
-        let mut props = PropertyList::new();
-        props.set(
-            fop_core::legacy::PropertyId::FontSize,
-            PropertyValue::Length(Length::from_pt(16.0)),
-        );
-
-        let (fo_tree, node_id) = make_block_arena(props);
-        let mut area_tree = AreaTree::new();
-        let parent_id = add_parent(&mut area_tree);
-        let engine = make_engine();
-        let mut resolver = PageNumberResolver::new();
-
-        let mut multi_col =
-            MultiColumnLayout::new(2, Length::from_pt(12.0), Length::from_pt(400.0));
-
-        let result = engine
-            .layout_block_multicolumn(
-                &fo_tree,
-                node_id,
-                &mut area_tree,
-                parent_id,
-                &mut multi_col,
-                &mut resolver,
-            )
-            .expect("test: layout_block_multicolumn should succeed");
-
-        let area_id = result.expect("test: layout_block_multicolumn should return an area id");
-        let node = area_tree
-            .get(area_id)
-            .expect("test: area should exist in tree");
-
         assert_eq!(
-            node.area.geometry.height,
-            Length::from_pt(16.0),
-            "multicolumn block height must equal font-size (16pt) when no line-height is set"
+            heights_in_columns(r#"<fo:block font-size="16pt"/>"#),
+            [16.0]
         );
+    }
+
+    /// The content of a marker may contain an `fo:retrieve-marker` for the marker
+    /// itself, which must not go on for ever.
+    #[test]
+    fn a_marker_that_retrieves_itself_ends() {
+        let master = r#"<fo:simple-page-master master-name="m" page-width="400pt" page-height="600pt"><fo:region-body/><fo:region-before extent="50pt"/></fo:simple-page-master>"#;
+        let retrieve = r#"<fo:retrieve-marker retrieve-class-name="c"/>"#;
+        let header = format!(
+            r#"<fo:static-content flow-name="xsl-region-before"><fo:block>{retrieve}</fo:block></fo:static-content>"#
+        );
+        let flow = body(&format!(
+            r#"<fo:block><fo:marker marker-class-name="c"><fo:block>once{retrieve}</fo:block></fo:marker>text</fo:block>"#
+        ));
+        let tree = sequence(master, &(header + &flow));
+        let tree = LayoutEngine::new().layout(&tree).expect("test: layout");
+        let (page, _) = tree.root().expect("test: a page");
+        let headers = children(&tree, page, AreaType::Header);
+        assert_eq!(headers.len(), 1);
+        assert_eq!(text(&tree, headers[0]), "once");
     }
 }

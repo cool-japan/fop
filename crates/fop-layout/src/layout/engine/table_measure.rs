@@ -23,9 +23,10 @@
 //! agree with the Knuth-Plass line breaker and the rendered area geometry.
 
 use crate::area::TraitSet;
-use crate::layout::properties::measure_text_metrics;
-use crate::layout::{extract_traits, ColumnInfo, ColumnWidth, TableLayout};
-use fop_core::legacy::{FoArena, FoNodeData, NodeId, PropertyId};
+use crate::layout::properties::{measure_text_metrics, traits};
+use crate::layout::view::FoView;
+use crate::layout::{ColumnInfo, ColumnWidth, TableLayout};
+use fop_core::{FoNodeData, NodeId};
 use fop_types::Length;
 
 use super::LayoutEngine;
@@ -47,9 +48,7 @@ impl LayoutEngine {
     /// Compute final column widths for an automatic-layout table by measuring
     /// the real content of every cell.
     ///
-    /// `column_specs` carries the explicitly declared `<fo:table-column>` widths
-    /// (in document order).  Undeclared trailing columns — needed when rows hold
-    /// more cells than there are column declarations — are treated as `Auto`.
+    /// `column_specs` has the width that each column asks for.
     ///
     /// The returned vector always has one entry per grid column and, whenever the
     /// content fits, sums to exactly the table's content width so the table fills
@@ -57,76 +56,32 @@ impl LayoutEngine {
     /// auto columns in proportion to their maximum content width).
     pub(super) fn measure_auto_column_widths(
         &self,
-        fo_tree: &FoArena,
-        table_node_id: NodeId,
+        fo_tree: FoView<'_>,
+        sections: &[NodeId],
         column_specs: &[ColumnWidth],
         table_layout: &TableLayout,
     ) -> Vec<Length> {
-        let declared = column_specs.len();
-        let section_rows = collect_section_rows(fo_tree, table_node_id);
-        let measured_cols = max_columns(fo_tree, &section_rows);
-        let n_cols = declared.max(measured_cols).max(1);
+        let n_cols = column_specs.len();
 
         // Per-column intrinsic widths gathered from non-spanning cells.
         let mut col_min = vec![Length::ZERO; n_cols];
         let mut col_max = vec![Length::ZERO; n_cols];
         let mut spanning: Vec<SpanMeasure> = Vec::new();
 
-        // Walk every section independently — row spans never cross a header/body/
-        // footer boundary, so the occupancy bookkeeping resets per section.
-        for rows in &section_rows {
-            let mut occupied = vec![0usize; n_cols];
-
-            for &row_id in rows {
-                let mut col = 0usize;
-
-                for cell_id in fo_tree.children(row_id) {
-                    let is_cell = fo_tree
-                        .get(cell_id)
-                        .map(|n| matches!(n.data, FoNodeData::TableCell { .. }))
-                        .unwrap_or(false);
-                    if !is_cell {
-                        continue;
-                    }
-
-                    // Skip columns still occupied by a row-spanning cell from above.
-                    while col < n_cols && occupied[col] > 0 {
-                        col += 1;
-                    }
-                    if col >= n_cols {
-                        break;
-                    }
-
-                    let (colspan, rowspan) = cell_spans(fo_tree, cell_id);
-                    let span = colspan.min(n_cols - col).max(1);
-                    let (cell_min, cell_max) = self.measure_cell_content_widths(fo_tree, cell_id);
-
-                    if span == 1 {
-                        col_min[col] = col_min[col].max(cell_min);
-                        col_max[col] = col_max[col].max(cell_max);
-                    } else {
-                        spanning.push(SpanMeasure {
-                            start: col,
-                            span,
-                            min: cell_min,
-                            max: cell_max,
-                        });
-                    }
-
-                    // Mark the covered columns as occupied for the next rowspan-1 rows.
-                    let occ = rowspan.max(1);
-                    for slot in occupied.iter_mut().skip(col).take(span) {
-                        *slot = occ;
-                    }
-                    col += span;
+        let rows = sections.iter().flat_map(|id| place_cells(fo_tree, *id));
+        for cell in rows.flatten() {
+            let (min, max) = self.measure_block_context(fo_tree, cell.id);
+            match (cell.columns, cell.column) {
+                (1, column) if column < n_cols => {
+                    col_min[column] = col_min[column].max(min);
+                    col_max[column] = col_max[column].max(max);
                 }
-
-                // Advance the rowspan occupancy to the next row.
-                for slot in occupied.iter_mut() {
-                    if *slot > 0 {
-                        *slot -= 1;
-                    }
-                }
+                (span, start) => spanning.push(SpanMeasure {
+                    start,
+                    span,
+                    min,
+                    max,
+                }),
             }
         }
 
@@ -142,16 +97,10 @@ impl LayoutEngine {
             }
         }
 
-        // Build column info: declared specs first, undeclared columns are auto.
-        let column_info: Vec<ColumnInfo> = (0..n_cols)
-            .map(|i| {
-                let spec = if i < declared {
-                    column_specs[i].clone()
-                } else {
-                    ColumnWidth::Auto
-                };
-                ColumnInfo::with_widths(spec, col_min[i], col_max[i])
-            })
+        let column_info: Vec<ColumnInfo> = column_specs
+            .iter()
+            .zip(col_min.iter().zip(&col_max))
+            .map(|(spec, (min, max))| ColumnInfo::with_widths(spec.clone(), *min, *max))
             .collect();
 
         let mut widths = table_layout.compute_auto_widths(&column_info);
@@ -213,126 +162,65 @@ impl LayoutEngine {
         }
     }
 
-    /// Measure the intrinsic `(min, max)` content widths of a single table cell.
-    ///
-    /// `min` is the widest unbreakable unit anywhere in the cell; `max` is the
-    /// widest single-line width of any block-level descendant (blocks stack
-    /// vertically, so the cell only needs to be as wide as its widest block).
-    pub(super) fn measure_cell_content_widths(
-        &self,
-        fo_tree: &FoArena,
-        cell_id: NodeId,
-    ) -> (Length, Length) {
-        let cell_props = fo_tree.get(cell_id).and_then(|n| n.data.properties());
-        let cell_traits = resolve_text_traits(&TraitSet::default(), cell_props);
-        self.measure_block_context(fo_tree, cell_id, &cell_traits)
-    }
-
-    /// Measure a block formatting context rooted at `node_id`.
+    /// Measure the intrinsic `(min, max)` content widths of the block formatting
+    /// context rooted at `node_id`, such as a table cell.
     ///
     /// Inline siblings accumulate into a running line; block-level siblings flush
-    /// that line and recurse, because each block starts on a fresh line.  Returns
-    /// `(min, max)` where `max` is the widest completed line.
-    fn measure_block_context(
-        &self,
-        fo_tree: &FoArena,
-        node_id: NodeId,
-        traits: &TraitSet,
-    ) -> (Length, Length) {
+    /// that line and recurse, because each block starts on a fresh line. `min` is
+    /// the widest unbreakable unit; `max` is the widest completed line.
+    fn measure_block_context(&self, fo_tree: FoView<'_>, node_id: NodeId) -> (Length, Length) {
         let mut min = Length::ZERO;
         let mut block_max = Length::ZERO;
         let mut run = Length::ZERO;
 
         for child_id in fo_tree.children(node_id) {
-            let child = match fo_tree.get(child_id) {
-                Some(c) => c,
-                None => continue,
+            let Some(data) = fo_tree.data(child_id) else {
+                continue;
             };
-
-            match &child.data {
-                FoNodeData::Text(text) => {
-                    let (word_min, run_width) = self.measure_text_run(text, traits);
-                    min = min.max(word_min);
-                    run += run_width;
-                }
-                data if is_inline_level(data) => {
-                    let child_traits = resolve_text_traits(traits, data.properties());
-                    let (child_min, child_run) =
-                        self.measure_inline_run(fo_tree, child_id, &child_traits);
-                    min = min.max(child_min);
-                    run += child_run;
-                }
-                data => {
-                    // Block-level (or unknown container): flush the current line.
-                    block_max = block_max.max(run);
-                    run = Length::ZERO;
-                    let child_traits = resolve_text_traits(traits, data.properties());
-                    let (child_min, child_max) =
-                        self.measure_block_context(fo_tree, child_id, &child_traits);
-                    min = min.max(child_min);
-                    block_max = block_max.max(child_max);
-                }
+            let child_min;
+            if is_inline_level(data) {
+                let child_run;
+                (child_min, child_run) = self.measure_inline_run(fo_tree, child_id);
+                run += child_run;
+            } else {
+                // Block-level (or unknown container): flush the current line.
+                block_max = block_max.max(run);
+                run = Length::ZERO;
+                let child_max;
+                (child_min, child_max) = self.measure_block_context(fo_tree, child_id);
+                block_max = block_max.max(child_max);
             }
+            min = min.max(child_min);
         }
 
-        block_max = block_max.max(run);
-        (min, block_max)
+        (min, block_max.max(run))
     }
 
-    /// Measure an inline formatting context rooted at `node_id`, flattening the
-    /// whole subtree onto one notional line.  Returns `(min, total)` where `min`
-    /// is the widest unbreakable word and `total` is the un-wrapped line width.
-    fn measure_inline_run(
-        &self,
-        fo_tree: &FoArena,
-        node_id: NodeId,
-        traits: &TraitSet,
-    ) -> (Length, Length) {
-        let mut min = Length::ZERO;
-        let mut total = Length::ZERO;
-
-        // fo:character is itself the atomic content (it has no Text children).
-        if let Some(node) = fo_tree.get(node_id) {
-            if let FoNodeData::Character { character, .. } = &node.data {
+    /// Measure the text of an inline-level node, flattening the whole subtree
+    /// onto one notional line. Returns `(min, total)` where `min` is the widest
+    /// unbreakable word and `total` is the un-wrapped line width.
+    fn measure_inline_run(&self, fo_tree: FoView<'_>, node_id: NodeId) -> (Length, Length) {
+        match fo_tree.data(node_id) {
+            Some(FoNodeData::Text(text)) => {
+                self.measure_text_run(text, &traits(fo_tree.style(node_id)))
+            }
+            // It is the atomic content itself.
+            Some(FoNodeData::Character { character }) => {
+                let traits = traits(fo_tree.style(node_id));
                 let glyph = character.to_string();
-                let width = measure_text_metrics(&glyph, traits, &self.font_registry);
-                return (width, width);
+                let width = measure_text_metrics(&glyph, &traits, &self.font_registry);
+                (width, width)
+            }
+            // Leaders are elastic: they contribute no intrinsic width.
+            Some(FoNodeData::Leader) => (Length::ZERO, Length::ZERO),
+            _ => {
+                let children = fo_tree.children(node_id).into_iter();
+                children.fold((Length::ZERO, Length::ZERO), |(min, total), child_id| {
+                    let (child_min, child_total) = self.measure_inline_run(fo_tree, child_id);
+                    (min.max(child_min), total + child_total)
+                })
             }
         }
-
-        for child_id in fo_tree.children(node_id) {
-            let child = match fo_tree.get(child_id) {
-                Some(c) => c,
-                None => continue,
-            };
-
-            match &child.data {
-                FoNodeData::Text(text) => {
-                    let (word_min, run_width) = self.measure_text_run(text, traits);
-                    min = min.max(word_min);
-                    total += run_width;
-                }
-                FoNodeData::Character { character, .. } => {
-                    let glyph = character.to_string();
-                    let child_traits = resolve_text_traits(traits, child.data.properties());
-                    let width = measure_text_metrics(&glyph, &child_traits, &self.font_registry);
-                    min = min.max(width);
-                    total += width;
-                }
-                FoNodeData::Leader { .. } => {
-                    // Leaders are elastic: they contribute no intrinsic width.
-                }
-                data => {
-                    let child_traits = resolve_text_traits(traits, data.properties());
-                    let (child_min, child_total) =
-                        self.measure_inline_run(fo_tree, child_id, &child_traits);
-                    min = min.max(child_min);
-                    total += child_total;
-                }
-            }
-        }
-
-        (min, total)
     }
 
     /// Measure a single text run with the real font metrics.
@@ -357,143 +245,80 @@ impl LayoutEngine {
     }
 }
 
-/// Resolve the font traits used for measuring a node's text, inheriting the
-/// parent's font and overlaying only the font properties the node sets itself.
-///
-/// `PropertyList::get` falls back to a property's *initial* value when it is
-/// absent, so the overlay is gated on [`PropertyList::is_explicit`]: a font
-/// property is taken from the node only when the author actually set it,
-/// otherwise the inherited (parent) value is kept.  This makes inheritance work
-/// for both real parsed trees (which also chain their property lists) and
-/// hand-built ones (which do not).
-fn resolve_text_traits(
-    parent: &TraitSet,
-    props: Option<&fop_core::legacy::PropertyList>,
-) -> TraitSet {
-    let mut traits = parent.clone();
-    if let Some(props) = props {
-        let own = extract_traits(props);
-        if props.is_explicit(PropertyId::FontFamily) {
-            traits.font_family = own.font_family;
-        }
-        if props.is_explicit(PropertyId::FontSize) {
-            traits.font_size = own.font_size;
-        }
-        if props.is_explicit(PropertyId::FontWeight) {
-            traits.font_weight = own.font_weight;
-        }
-        if props.is_explicit(PropertyId::FontStyle) {
-            traits.font_style = own.font_style;
-        }
-    }
-    traits
-}
-
 /// Is this node laid out inline (contributing to the current line) rather than
 /// starting a new block-level line?
 fn is_inline_level(data: &FoNodeData) -> bool {
     matches!(
         data,
-        FoNodeData::Inline { .. }
-            | FoNodeData::InlineContainer { .. }
+        FoNodeData::Text(_)
+            | FoNodeData::Inline
+            | FoNodeData::InlineContainer
             | FoNodeData::BasicLink { .. }
             | FoNodeData::Character { .. }
-            | FoNodeData::PageNumber { .. }
+            | FoNodeData::PageNumber
             | FoNodeData::PageNumberCitation { .. }
             | FoNodeData::PageNumberCitationLast { .. }
-            | FoNodeData::Leader { .. }
-            | FoNodeData::Wrapper { .. }
-            | FoNodeData::BidiOverride { .. }
+            | FoNodeData::Leader
+            | FoNodeData::BidiOverride
     )
 }
 
-/// Extract `(number-columns-spanned, number-rows-spanned)` for a cell, mirroring
-/// the extraction used by the cell-area layout pass.
-fn cell_spans(fo_tree: &FoArena, cell_id: NodeId) -> (usize, usize) {
-    let props = match fo_tree.get(cell_id).and_then(|n| n.data.properties()) {
-        Some(p) => p,
-        None => return (1, 1),
+/// The sections of a table in the order of their areas: the header, the bodies,
+/// and the footer
+pub(super) fn sections(fo_tree: FoView<'_>, table_id: NodeId) -> Vec<NodeId> {
+    let order = |id: &NodeId| match fo_tree.data(*id) {
+        Some(FoNodeData::TableHeader) => Some(0),
+        Some(FoNodeData::TableBody) => Some(1),
+        Some(FoNodeData::TableFooter) => Some(2),
+        _ => None,
     };
-    let cols = props
-        .get(PropertyId::NumberColumnsSpanned)
-        .ok()
-        .and_then(|v| v.as_number())
-        .map(|n| n.max(1.0) as usize)
-        .unwrap_or(1);
-    let rows = props
-        .get(PropertyId::NumberRowsSpanned)
-        .ok()
-        .and_then(|v| v.as_number())
-        .map(|n| n.max(1.0) as usize)
-        .unwrap_or(1);
-    (cols, rows)
-}
-
-/// Collect the table's rows grouped by section, in visual order
-/// (header, then each body, then footer).  Row spans are confined to a section,
-/// so each group can be processed with its own occupancy state.
-fn collect_section_rows(fo_tree: &FoArena, table_node_id: NodeId) -> Vec<Vec<NodeId>> {
-    let mut header: Option<NodeId> = None;
-    let mut footer: Option<NodeId> = None;
-    let mut bodies: Vec<NodeId> = Vec::new();
-
-    for child_id in fo_tree.children(table_node_id) {
-        if let Some(child) = fo_tree.get(child_id) {
-            match child.data {
-                FoNodeData::TableHeader { .. } => header = Some(child_id),
-                FoNodeData::TableFooter { .. } => footer = Some(child_id),
-                FoNodeData::TableBody { .. } => bodies.push(child_id),
-                _ => {}
-            }
-        }
-    }
-
-    let rows_of = |section_id: NodeId| -> Vec<NodeId> {
-        fo_tree
-            .children(section_id)
-            .into_iter()
-            .filter(|row_id| {
-                fo_tree
-                    .get(*row_id)
-                    .map(|n| matches!(n.data, FoNodeData::TableRow { .. }))
-                    .unwrap_or(false)
-            })
-            .collect()
-    };
-
-    let mut sections = Vec::new();
-    if let Some(h) = header {
-        sections.push(rows_of(h));
-    }
-    for b in bodies {
-        sections.push(rows_of(b));
-    }
-    if let Some(f) = footer {
-        sections.push(rows_of(f));
-    }
+    let mut sections = fo_tree.children(table_id);
+    sections.retain(|id| order(id).is_some());
+    sections.sort_by_key(order);
     sections
 }
 
-/// The number of grid columns implied by the cells: the maximum, over all rows,
-/// of the sum of `number-columns-spanned` of that row's cells.
-fn max_columns(fo_tree: &FoArena, section_rows: &[Vec<NodeId>]) -> usize {
-    let mut max_cols = 0usize;
-    for rows in section_rows {
-        for &row_id in rows {
-            let mut count = 0usize;
-            for cell_id in fo_tree.children(row_id) {
-                let is_cell = fo_tree
-                    .get(cell_id)
-                    .map(|n| matches!(n.data, FoNodeData::TableCell { .. }))
-                    .unwrap_or(false);
-                if is_cell {
-                    count += cell_spans(fo_tree, cell_id).0;
-                }
+/// A cell in the grid of a table section
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct PlacedCell {
+    pub(super) id: NodeId,
+    /// The first column, counted from zero
+    pub(super) column: usize,
+    /// How many columns it spans
+    pub(super) columns: usize,
+    /// How many rows it spans, all of which exist
+    pub(super) rows: i32,
+}
+
+/// The cells of a table section by the row in which they start
+pub(super) fn place_cells(fo_tree: FoView<'_>, section_id: NodeId) -> Vec<Vec<PlacedCell>> {
+    let mut rows = fo_tree.children(section_id);
+    rows.retain(|id| matches!(fo_tree.data(*id), Some(FoNodeData::TableRow)));
+    let row_count = rows.len();
+    let place_row = |(index, row_id): (usize, NodeId)| {
+        let cells = fo_tree.children(row_id).into_iter();
+        let cells = cells.filter(|id| matches!(fo_tree.data(*id), Some(FoNodeData::TableCell)));
+        let place = |id| {
+            let cell = &fo_tree.style(id).table;
+            let rows = (cell.number_rows_spanned as usize).min(row_count - index);
+            PlacedCell {
+                id,
+                // Cells of rows above are taken into account.
+                column: cell.column_number.saturating_sub(1) as usize,
+                columns: cell.number_columns_spanned.max(1) as usize,
+                rows: i32::try_from(rows).unwrap_or(i32::MAX),
             }
-            max_cols = max_cols.max(count);
-        }
-    }
-    max_cols
+        };
+        cells.map(place).collect()
+    };
+    rows.into_iter().enumerate().map(place_row).collect()
+}
+
+/// The number of columns that the cells of a table take
+pub(super) fn column_count(fo_tree: FoView<'_>, sections: &[NodeId]) -> usize {
+    let rows = sections.iter().flat_map(|id| place_cells(fo_tree, *id));
+    let ends = rows.flatten().map(|cell| cell.column + cell.columns);
+    ends.max().unwrap_or(0).max(1)
 }
 
 /// Raise the sum of `arr[start..start+span]` to at least `required`, distributing
@@ -530,51 +355,34 @@ fn distribute_span(arr: &mut [Length], start: usize, span: usize, required: Leng
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fop_core::legacy::{FoNode, PropertyList, PropertyValue};
+    use crate::layout::test_support::{flow, node};
+    use fop_core::FoTree;
 
-    /// Build a `block → text` cell and return its node id, appended to `parent`.
-    fn add_text_cell(fo: &mut FoArena<'static>, parent: NodeId, text: &str) -> NodeId {
-        let cell = fo.add_node(FoNode::new(FoNodeData::TableCell {
-            properties: PropertyList::new(),
-        }));
-        fo.append_child(parent, cell).expect("append cell");
-        let block = fo.add_node(FoNode::new(FoNodeData::Block {
-            properties: PropertyList::new(),
-        }));
-        fo.append_child(cell, block).expect("append block");
-        let t = fo.add_node(FoNode::new(FoNodeData::Text(text.to_string())));
-        fo.append_child(block, t).expect("append text");
-        cell
+    /// A table with the id `t` that has the given rows
+    fn table(columns: &str, rows: &str) -> FoTree {
+        flow(&format!(
+            r#"<fo:table id="t" table-layout="auto" width="100%">{columns}<fo:table-body>{rows}</fo:table-body></fo:table>"#
+        ))
     }
 
-    /// A 2-column auto table: column A has short text, column B long text.
-    fn build_two_column_table(fo: &mut FoArena<'static>, short: &str, long: &str) -> NodeId {
-        let mut table_props = PropertyList::new();
-        // table-layout="auto" (EN_AUTO = 9)
-        table_props.set(PropertyId::TableLayout, PropertyValue::Enum(9));
-        let table = fo.add_node(FoNode::new(FoNodeData::Table {
-            properties: table_props,
-        }));
+    fn cell(id: &str, text: &str) -> String {
+        format!(r#"<fo:table-cell id="{id}"><fo:block>{text}</fo:block></fo:table-cell>"#)
+    }
 
-        for _ in 0..2 {
-            // <fo:table-column/> with no column-width → auto column.
-            let col = fo.add_node(FoNode::new(FoNodeData::TableColumn {
-                properties: PropertyList::new(),
-            }));
-            fo.append_child(table, col).expect("append column");
-        }
+    /// The narrowest and the greatest width of the content of an object
+    fn content_widths(tree: &FoTree, id: &str) -> (Length, Length) {
+        LayoutEngine::new().measure_block_context(FoView::new(tree), node(tree, id))
+    }
 
-        let body = fo.add_node(FoNode::new(FoNodeData::TableBody {
-            properties: PropertyList::new(),
-        }));
-        fo.append_child(table, body).expect("append body");
-        let row = fo.add_node(FoNode::new(FoNodeData::TableRow {
-            properties: PropertyList::new(),
-        }));
-        fo.append_child(body, row).expect("append row");
-        add_text_cell(fo, row, short);
-        add_text_cell(fo, row, long);
-        table
+    /// The widths of the columns of the table in 451pt
+    fn auto_widths(tree: &FoTree) -> Vec<Length> {
+        let layout = TableLayout::new(Length::from_pt(451.0))
+            .with_border_spacing(Length::ZERO)
+            .with_layout_mode(crate::layout::TableLayoutMode::Auto);
+        let view = FoView::new(tree);
+        let sections = sections(view, node(tree, "t"));
+        let specs = vec![ColumnWidth::Auto; column_count(view, &sections)];
+        LayoutEngine::new().measure_auto_column_widths(view, &sections, &specs, &layout)
     }
 
     #[test]
@@ -591,163 +399,60 @@ mod tests {
 
     #[test]
     fn test_cell_min_le_max_and_positive() {
-        let mut fo = FoArena::new();
-        let table = fo.add_node(FoNode::new(FoNodeData::Table {
-            properties: PropertyList::new(),
-        }));
-        let row = fo.add_node(FoNode::new(FoNodeData::TableRow {
-            properties: PropertyList::new(),
-        }));
-        fo.append_child(table, row).expect("append row");
-        let cell = add_text_cell(&mut fo, row, "longer phrase here");
-
-        let engine = LayoutEngine::new();
-        let (min, max) = engine.measure_cell_content_widths(&fo, cell);
+        let row = format!(
+            "<fo:table-row>{}</fo:table-row>",
+            cell("c", "longer phrase here")
+        );
+        let (min, max) = content_widths(&table("", &row), "c");
         assert!(min > Length::ZERO, "min should be positive");
-        assert!(max >= min, "max {:?} >= min {:?}", max, min);
+        assert!(max > min, "max {max:?} > min {min:?}");
     }
 
     #[test]
     fn test_auto_widths_short_lt_long_and_fill_table() {
-        let mut fo = FoArena::new();
-        let short = "Hi";
-        let long = "a much longer cell value that needs more width";
-        let table = build_two_column_table(&mut fo, short, long);
-
-        let engine = LayoutEngine::new();
-        let available = engine.page_width - Length::from_pt(144.0);
-        // Mirror the Table arm: separate borders, 0pt border-spacing.
-        let table_layout = TableLayout::new(available)
-            .with_border_spacing(Length::ZERO)
-            .with_layout_mode(crate::layout::TableLayoutMode::Auto);
-
-        let specs = vec![ColumnWidth::Auto, ColumnWidth::Auto];
-        let widths = engine.measure_auto_column_widths(&fo, table, &specs, &table_layout);
-
+        let row = format!(
+            "<fo:table-row>{}{}</fo:table-row>",
+            cell("a", "Hi"),
+            cell("b", "a much longer cell value that needs more width")
+        );
+        let tree = table("<fo:table-column/><fo:table-column/>", &row);
+        let widths = auto_widths(&tree);
         assert_eq!(widths.len(), 2);
-        // GAP 1 core guarantee: content-sized columns, narrow < wide.
-        assert!(
-            widths[0] < widths[1],
-            "short column {:?} must be narrower than long column {:?}",
-            widths[0],
-            widths[1]
-        );
-
-        // Both columns are at least their min content width.
-        let cells = collect_section_rows(&fo, table);
-        let row = cells[0][0];
-        let cell_ids: Vec<NodeId> = fo.children(row);
-        let (min_a, _) = engine.measure_cell_content_widths(&fo, cell_ids[0]);
-        let (min_b, _) = engine.measure_cell_content_widths(&fo, cell_ids[1]);
-        assert!(widths[0] >= min_a, "col A below its min content width");
-        assert!(widths[1] >= min_b, "col B below its min content width");
-
-        // The columns fill the whole content width (border-spacing is 0).
-        let total = widths[0] + widths[1];
-        let target = table_layout.content_width_for_columns(2);
-        assert!(
-            (total.to_pt() - target.to_pt()).abs() < 0.05,
-            "columns ({:?}) should sum to the table content width {:?}",
-            total,
-            target
-        );
+        // Columns have the size of their content, so the first is narrower.
+        assert!(widths[0] < widths[1], "{widths:?}");
+        for (width, id) in widths.iter().zip(["a", "b"]) {
+            assert!(*width >= content_widths(&tree, id).0, "column of {id}");
+        }
+        // The columns fill the whole content width.
+        assert_eq!(widths[0] + widths[1], Length::from_pt(451.0));
     }
 
     #[test]
     fn test_undeclared_columns_default_to_auto() {
-        // No <fo:table-column> elements: the column count comes from the cells.
-        let mut fo = FoArena::new();
-        let table = fo.add_node(FoNode::new(FoNodeData::Table {
-            properties: PropertyList::new(),
-        }));
-        let body = fo.add_node(FoNode::new(FoNodeData::TableBody {
-            properties: PropertyList::new(),
-        }));
-        fo.append_child(table, body).expect("append body");
-        let row = fo.add_node(FoNode::new(FoNodeData::TableRow {
-            properties: PropertyList::new(),
-        }));
-        fo.append_child(body, row).expect("append row");
-        add_text_cell(&mut fo, row, "x");
-        add_text_cell(&mut fo, row, "a long stretch of words here");
-
-        let engine = LayoutEngine::new();
-        let available = engine.page_width - Length::from_pt(144.0);
-        let table_layout = TableLayout::new(available)
-            .with_border_spacing(Length::ZERO)
-            .with_layout_mode(crate::layout::TableLayoutMode::Auto);
-
-        // No declared specs at all.
-        let widths = engine.measure_auto_column_widths(&fo, table, &[], &table_layout);
+        let row = format!(
+            "<fo:table-row>{}{}</fo:table-row>",
+            cell("a", "x"),
+            cell("b", "a long stretch of words here")
+        );
+        let widths = auto_widths(&table("", &row));
         assert_eq!(widths.len(), 2, "column count derived from cells");
         assert!(widths[0] < widths[1]);
     }
 
     #[test]
     fn test_colspan_raises_covered_columns() {
-        // A header cell spanning two columns must lift the *sum* of the two
-        // covered columns to at least the spanning cell's content width.
-        let mut fo = FoArena::new();
-        let mut table_props = PropertyList::new();
-        table_props.set(PropertyId::TableLayout, PropertyValue::Enum(9));
-        let table = fo.add_node(FoNode::new(FoNodeData::Table {
-            properties: table_props,
-        }));
-        for _ in 0..2 {
-            let col = fo.add_node(FoNode::new(FoNodeData::TableColumn {
-                properties: PropertyList::new(),
-            }));
-            fo.append_child(table, col).expect("append column");
-        }
-        let body = fo.add_node(FoNode::new(FoNodeData::TableBody {
-            properties: PropertyList::new(),
-        }));
-        fo.append_child(table, body).expect("append body");
-
-        // Row 1: a single cell spanning both columns with a long phrase.
-        let row1 = fo.add_node(FoNode::new(FoNodeData::TableRow {
-            properties: PropertyList::new(),
-        }));
-        fo.append_child(body, row1).expect("append row1");
-        let mut span_props = PropertyList::new();
-        span_props.set(PropertyId::NumberColumnsSpanned, PropertyValue::Number(2.0));
-        let span_cell = fo.add_node(FoNode::new(FoNodeData::TableCell {
-            properties: span_props,
-        }));
-        fo.append_child(row1, span_cell).expect("append span cell");
-        let block = fo.add_node(FoNode::new(FoNodeData::Block {
-            properties: PropertyList::new(),
-        }));
-        fo.append_child(span_cell, block).expect("append block");
-        let long = "a wide spanning header that covers both columns";
-        let t = fo.add_node(FoNode::new(FoNodeData::Text(long.to_string())));
-        fo.append_child(block, t).expect("append text");
-
-        // Row 2: two narrow cells.
-        let row2 = fo.add_node(FoNode::new(FoNodeData::TableRow {
-            properties: PropertyList::new(),
-        }));
-        fo.append_child(body, row2).expect("append row2");
-        add_text_cell(&mut fo, row2, "a");
-        add_text_cell(&mut fo, row2, "b");
-
-        let engine = LayoutEngine::new();
-        let available = engine.page_width - Length::from_pt(144.0);
-        let table_layout = TableLayout::new(available)
-            .with_border_spacing(Length::ZERO)
-            .with_layout_mode(crate::layout::TableLayoutMode::Auto);
-        let specs = vec![ColumnWidth::Auto, ColumnWidth::Auto];
-        let widths = engine.measure_auto_column_widths(&fo, table, &specs, &table_layout);
-
-        // The spanning content's max width is imposed on the two columns' sum.
-        let (_, span_max) = engine.measure_cell_content_widths(&fo, span_cell);
-        let total = widths[0] + widths[1];
-        assert!(
-            total.to_pt() + 0.05 >= span_max.to_pt(),
-            "covered columns ({:?}) must hold the spanning cell max {:?}",
-            total,
-            span_max
+        // A cell spanning two columns lifts the *sum* of the covered columns to at
+        // least the content width of the cell.
+        let rows = format!(
+            r#"<fo:table-row><fo:table-cell id="s" number-columns-spanned="2"><fo:block>a wide spanning header that covers both columns</fo:block></fo:table-cell></fo:table-row><fo:table-row>{}{}</fo:table-row>"#,
+            cell("a", "a"),
+            cell("b", "b")
         );
+        let tree = table("", &rows);
+        let widths = auto_widths(&tree);
+        assert_eq!(widths.len(), 2);
+        let (_, span_max) = content_widths(&tree, "s");
+        assert!(widths[0] + widths[1] >= span_max, "{widths:?} {span_max:?}");
     }
 
     #[test]
@@ -760,44 +465,37 @@ mod tests {
         assert!(arr[0] < arr[1]);
     }
 
+    /// The font size of a cell reaches the text in its blocks.
     #[test]
     fn test_font_size_widens_measurement() {
-        // A larger font-size on the cell must widen the measured content.
-        let mut fo = FoArena::new();
-        let table = fo.add_node(FoNode::new(FoNodeData::Table {
-            properties: PropertyList::new(),
-        }));
-        let row = fo.add_node(FoNode::new(FoNodeData::TableRow {
-            properties: PropertyList::new(),
-        }));
-        fo.append_child(table, row).expect("append row");
-
-        let mut big_props = PropertyList::new();
-        big_props.set(
-            PropertyId::FontSize,
-            PropertyValue::Length(Length::from_pt(24.0)),
+        let row = format!(
+            r#"<fo:table-row><fo:table-cell id="big" font-size="24pt"><fo:block>Word</fo:block></fo:table-cell>{}</fo:table-row>"#,
+            cell("small", "Word")
         );
-        let big_cell = fo.add_node(FoNode::new(FoNodeData::TableCell {
-            properties: big_props,
-        }));
-        fo.append_child(row, big_cell).expect("append big cell");
-        let big_block = fo.add_node(FoNode::new(FoNodeData::Block {
-            properties: PropertyList::new(),
-        }));
-        fo.append_child(big_cell, big_block).expect("append block");
-        let bt = fo.add_node(FoNode::new(FoNodeData::Text("Word".to_string())));
-        fo.append_child(big_block, bt).expect("append text");
+        let tree = table("", &row);
+        let (_, big) = content_widths(&tree, "big");
+        let (_, small) = content_widths(&tree, "small");
+        assert!(small > Length::ZERO);
+        assert!((big.to_pt() - 2.0 * small.to_pt()).abs() < 0.01);
+    }
 
-        let small_cell = add_text_cell(&mut fo, row, "Word");
-
-        let engine = LayoutEngine::new();
-        let (_, big_max) = engine.measure_cell_content_widths(&fo, big_cell);
-        let (_, small_max) = engine.measure_cell_content_widths(&fo, small_cell);
-        assert!(
-            big_max > small_max,
-            "24pt cell ({:?}) should be wider than 12pt cell ({:?})",
-            big_max,
-            small_max
-        );
+    #[test]
+    fn cells_are_placed_below_cells_that_span_rows() {
+        let rows = r#"<fo:table-row><fo:table-cell number-rows-spanned="9"><fo:block/></fo:table-cell><fo:table-cell><fo:block/></fo:table-cell></fo:table-row><fo:table-row><fo:table-cell number-columns-spanned="2"><fo:block/></fo:table-cell></fo:table-row>"#;
+        let tree = table("", rows);
+        let view = FoView::new(&tree);
+        let sections = sections(view, node(&tree, "t"));
+        let rows = place_cells(view, sections[0]);
+        let places: Vec<Vec<_>> = rows
+            .iter()
+            .map(|row| {
+                row.iter()
+                    .map(|cell| (cell.column, cell.columns, cell.rows))
+                    .collect()
+            })
+            .collect();
+        // The first cell ends with the last row.
+        assert_eq!(places, [vec![(0, 1, 2), (1, 1, 1)], vec![(1, 2, 1)]]);
+        assert_eq!(column_count(view, &sections), 3);
     }
 }

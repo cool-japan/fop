@@ -93,41 +93,24 @@ impl LayoutEngine {
 mod tests {
     use crate::area::{Area, AreaTree, AreaType};
     use crate::layout::engine::LayoutEngine;
+    use crate::layout::test_support::{children, flow, node};
+    use crate::layout::view::{FoView, Frame};
     use crate::layout::PageNumberResolver;
-    use fop_core::legacy::{
-        FoArena, FoNode, FoNodeData, NodeId, PropertyId, PropertyList, PropertyValue,
-    };
+    use fop_core::{FoTree, NodeId};
     use fop_types::{Length, Rect};
 
-    /// Build an `fo:block` with the given font-size, line-height and a single
-    /// text child, returning the arena and the block node id.
+    /// A document with one `fo:block`, and the node of the block
     fn make_text_block(
         text: &str,
         font_size_pt: f64,
         line_height_pt: f64,
         text_align: Option<&str>,
-    ) -> (FoArena<'static>, NodeId) {
-        let mut props = PropertyList::new();
-        props.set(
-            PropertyId::FontSize,
-            PropertyValue::Length(Length::from_pt(font_size_pt)),
-        );
-        props.set(
-            PropertyId::LineHeight,
-            PropertyValue::Length(Length::from_pt(line_height_pt)),
-        );
-        if let Some(align) = text_align {
-            props.set(
-                PropertyId::TextAlign,
-                PropertyValue::String(std::borrow::Cow::Owned(align.to_string())),
-            );
-        }
-        let mut fo_tree = FoArena::new();
-        let block = fo_tree.add_node(FoNode::new(FoNodeData::Block { properties: props }));
-        let text_node = fo_tree.add_node(FoNode::new(FoNodeData::Text(text.to_string())));
-        fo_tree
-            .append_child(block, text_node)
-            .expect("test: append text child");
+    ) -> (FoTree, NodeId) {
+        let align = text_align.unwrap_or("start");
+        let fo_tree = flow(&format!(
+            r#"<fo:block id="b" font-size="{font_size_pt}pt" line-height="{line_height_pt}pt" text-align="{align}">{text}</fo:block>"#
+        ));
+        let block = node(&fo_tree, "b");
         (fo_tree, block)
     }
 
@@ -143,7 +126,7 @@ mod tests {
 
     /// Lay out a single block and return (block area id, area tree).
     fn layout_one_block(
-        fo_tree: &FoArena,
+        fo_tree: &FoTree,
         block: NodeId,
         available_width_pt: f64,
     ) -> (crate::area::AreaId, AreaTree) {
@@ -153,13 +136,14 @@ mod tests {
         let mut resolver = PageNumberResolver::new();
         let area_id = engine
             .layout_block(
-                fo_tree,
+                FoView::new(fo_tree),
                 block,
                 &mut area_tree,
                 parent,
                 Length::ZERO,
-                Length::from_pt(available_width_pt),
+                Frame::reference_area(Length::from_pt(available_width_pt)),
                 &mut resolver,
+                None,
             )
             .expect("test: layout_block ok")
             .expect("test: block area id");
@@ -170,16 +154,7 @@ mod tests {
         area_tree: &AreaTree,
         block_id: crate::area::AreaId,
     ) -> Vec<crate::area::AreaId> {
-        area_tree
-            .children(block_id)
-            .into_iter()
-            .filter(|id| {
-                area_tree
-                    .get(*id)
-                    .map(|n| n.area.area_type == AreaType::Text)
-                    .unwrap_or(false)
-            })
-            .collect()
+        children(area_tree, block_id, AreaType::Text)
     }
 
     // ── A long paragraph wraps into multiple line areas ──────────────────────
@@ -335,13 +310,7 @@ mod tests {
 
     #[test]
     fn test_empty_block_keeps_one_line_height() {
-        let mut props = PropertyList::new();
-        props.set(
-            PropertyId::LineHeight,
-            PropertyValue::Length(Length::from_pt(16.0)),
-        );
-        let mut fo_tree = FoArena::new();
-        let block = fo_tree.add_node(FoNode::new(FoNodeData::Block { properties: props }));
+        let (fo_tree, block) = make_text_block("", 12.0, 16.0, None);
         let (block_id, area_tree) = layout_one_block(&fo_tree, block, 200.0);
 
         assert!(text_children(&area_tree, block_id).is_empty());

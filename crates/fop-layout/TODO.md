@@ -9,7 +9,14 @@
 - [x] Support `line-height` property in line box calculation (audit 2026-06-23: verified — block height now honors line-height; was previously always one font-size)
 - [x] Support `letter-spacing` and `word-spacing`
 
+- [x] Read computed styles only: no inheritance, defaults or parsing of values in layout
+- [ ] Put inline objects on the lines of their block (each takes a line of its own, at the start)
+- [ ] Lay out images, page numbers and other objects inside `fo:inline`
+
 ## Table Layout
+- [x] Honour percentages, proportional widths and `number-columns-repeated` of `fo:table-column`
+- [ ] Stack the blocks of a cell, and give rows the height of their content (all are 30pt high)
+- [ ] Use the padding of cells and the `width` of the table
 - [x] Implement `number-columns-spanned` (colspan)
 - [x] Implement `number-rows-spanned` (rowspan)
 - [x] Support `fo:table-header` and `fo:table-footer` repetition across pages

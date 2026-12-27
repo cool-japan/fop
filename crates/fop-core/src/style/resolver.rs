@@ -558,7 +558,7 @@ fn is_element_specific(id: P) -> bool {
     )
 }
 
-/// Whether an attribute is one of the extensions that [`extensions`] evaluates.
+/// Whether an attribute is one of the extensions that [`StyleResolver`] evaluates.
 fn is_extension(name: &str) -> bool {
     matches!(
         name,

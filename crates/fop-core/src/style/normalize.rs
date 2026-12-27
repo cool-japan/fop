@@ -15,6 +15,10 @@ use std::borrow::Cow;
 /// Tables are laid out on a grid, so its size has to be bounded.
 pub(super) const MAX_COUNT: u32 = 10_000;
 
+/// The property engine evaluates `a + b + c` by recursion, one level for each
+/// operator, so their number has to be bounded.
+const MAX_OPERATORS: usize = 500;
+
 /// The largest length that [`fop_types::Length`] can represent, in points
 const MAX_LENGTH: f64 = i32::MAX as f64 / 1000.0;
 
@@ -67,6 +71,11 @@ pub(super) fn normalize<'v>(
     }
     if trimmed.contains("system-color(") {
         return Err(Rejection::Unsupported);
+    }
+    if operators(trimmed) > MAX_OPERATORS {
+        return invalid(format!(
+            "the expression has more than {MAX_OPERATORS} operators"
+        ));
     }
     match key.id {
         // Stylesheets write 0 to allow a break anywhere, which asks for no more
@@ -122,6 +131,27 @@ pub(super) fn normalize<'v>(
         Cow::Owned(rewritten)
     };
     Ok(Normalized { value, unitless })
+}
+
+/// How many operators a value has at most; those in strings and URIs are none.
+fn operators(value: &str) -> usize {
+    let mut count = 0;
+    let mut end = None;
+    for (index, character) in value.char_indices() {
+        match end {
+            Some(delimiter) if character == delimiter => end = None,
+            Some(_) => {}
+            None => match character {
+                '"' | '\'' => end = Some(character),
+                '(' if value[..index].ends_with("url") => end = Some(')'),
+                '+' | '-' | '*' | '/' => count += 1,
+                'v' if value[..index].ends_with("di") => count += 1,
+                'd' if value[..index].ends_with("mo") => count += 1,
+                _ => {}
+            },
+        }
+    }
+    count
 }
 
 /// Whether the part of a value after this one belongs to the same expression.
@@ -519,6 +549,23 @@ mod tests {
         ] {
             assert_eq!(normalized(name, value).as_deref(), Ok(expected), "{value}");
         }
+    }
+
+    #[test]
+    fn long_expressions_do_not_exhaust_the_stack() {
+        let sum = |terms: usize| format!("1pt{}", " + 1pt".repeat(terms - 1));
+        assert_eq!(normalized("width", &sum(501)), Ok(sum(501)));
+        let too_long = Err(Rejection::Invalid(
+            "the expression has more than 500 operators".to_string(),
+        ));
+        assert_eq!(normalized("width", &sum(502)), too_long);
+        for operator in ["-", "*", "/", "div", "mod"] {
+            let value = format!("1{}", format!(" {operator} 1").repeat(100_000));
+            assert_eq!(normalized("width", &format!("calc({value})")), too_long);
+        }
+        // The same characters in a URI are no operators.
+        let uri = format!("url(data:image/png;base64,{})", "+/".repeat(2_000));
+        assert_eq!(normalized("background-image", &uri), Ok(uri.clone()));
     }
 
     #[test]

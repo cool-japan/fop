@@ -17,7 +17,6 @@ fop-types = { workspace = true }
 fop-core = { workspace = true }
 thiserror = { workspace = true }
 log = { workspace = true }
-image = { workspace = true }
 
 [dev-dependencies]
 env_logger = { workspace = true }

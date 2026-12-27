@@ -11,7 +11,7 @@ use fop_types::Length;
 /// Dimensions are computed from the page-master's page size, margins, and
 /// region extents.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct PageRegionGeometry {
+pub(in crate::layout) struct PageRegionGeometry {
     /// Total page width (from page-master page-width attribute)
     pub page_width: Length,
     /// Total page height (from page-master page-height attribute)
@@ -26,6 +26,10 @@ pub(super) struct PageRegionGeometry {
     pub end_rect: fop_types::Rect,
     /// Rectangle for region-body (main content)
     pub body_rect: fop_types::Rect,
+    /// `column-count` of region-body
+    pub column_count: i32,
+    /// `column-gap` of region-body
+    pub column_gap: Length,
 }
 
 /// Multi-column layout configuration
@@ -370,23 +374,5 @@ impl PageContext {
     /// Check if this is the last page
     pub(super) fn is_last_page(&self) -> bool {
         self.is_last
-    }
-}
-
-/// Parse an XSL-FO length string (e.g., "10mm", "72pt") to a Length value.
-#[allow(dead_code)]
-pub(super) fn parse_fo_length(s: &str) -> Option<Length> {
-    if let Some(v) = s.strip_suffix("pt") {
-        v.parse::<f64>().ok().map(Length::from_pt)
-    } else if let Some(v) = s.strip_suffix("mm") {
-        v.parse::<f64>().ok().map(Length::from_mm)
-    } else if let Some(v) = s.strip_suffix("cm") {
-        v.parse::<f64>().ok().map(Length::from_cm)
-    } else if let Some(v) = s.strip_suffix("in") {
-        v.parse::<f64>().ok().map(Length::from_inch)
-    } else if let Some(v) = s.strip_suffix("px") {
-        v.parse::<f64>().ok().map(|px| Length::from_pt(px * 0.75))
-    } else {
-        None
     }
 }

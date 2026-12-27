@@ -24,8 +24,6 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
-#[doc(hidden)]
-pub mod legacy;
 pub mod style;
 pub mod tree;
 pub mod xml;

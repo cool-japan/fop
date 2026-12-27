@@ -16,7 +16,7 @@
 - [x] Support `inherit` keyword as property value
 - [x] Support relative property values (e.g., `font-size="larger"`)
 - [x] Support `from-parent()` / `from-nearest-specified-value()` and the other property value functions of XSL-FO 1.1
-- [ ] Remove `legacy` when `fop-layout` reads `ComputedStyle`
+- [x] Remove the property lists now that `fop-layout` reads `ComputedStyle`
 
 ## FO Tree
 - [x] Add `fo:marker` and `fo:retrieve-marker` support (audit 2026-06-23: verified — running headers/footers now resolve per page with all four `retrieve-position` values; was previously returning the same marker on every page)

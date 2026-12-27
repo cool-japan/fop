@@ -1,8 +1,5 @@
 summary = "Milestone M7 of finding sc-08: thirty address labels on two sheets."
 
-[recall]
-known_failure = ["table-07"]
-
 [overprint]
 known_failure = ["table-02"]
 
@@ -24,7 +21,7 @@ derivation = "A4."
 kind = "words"
 expect = "Label01 Label02 Label03 Street01 Street02 Street03 City01 City02 City03 Label04 Label05 Label06 Street04 Street05 Street06 City04 City05 City06 Label07 Label08 Label09 Street07 Street08 Street09 City07 City08 City09 Label10 Label11 Label12 Street10 Street11 Street12 City10 City11 City12 Label13 Label14 Label15 Street13 Street14 Street15 City13 City14 City15 Label16 Label17 Label18 Street16 Street17 Street18 City16 City17 City18 Label19 Label20 Label21 Street19 Street20 Street21 City19 City20 City21 Label22 Label23 Label24 Street22 Street23 Street24 City22 City23 City24"
 derivation = "Eight rows of three labels."
-known_failure = ["table-07", "table-02"]
+known_failure = ["table-02"]
 
 [[check]]
 kind = "words"
@@ -50,7 +47,6 @@ to = "Label02"
 dx = 198
 dy = 0
 derivation = "Columns of 198pt."
-known_failure = ["table-07"]
 
 [[check]]
 kind = "offset"
@@ -68,7 +64,7 @@ to = "Label24"
 dx = 396
 dy = 693
 derivation = "Seven rows and two columns."
-known_failure = ["table-07", "table-03"]
+known_failure = ["table-03"]
 
 [[check]]
 kind = "offset"
@@ -94,7 +90,7 @@ word = "Label01"
 font = "Helvetica-Bold"
 size = 9
 derivation = "Set on the first block."
-known_failure = ["emp-basic-04", "inherit-02"]
+known_failure = ["emp-basic-04"]
 
 [[check]]
 kind = "style"

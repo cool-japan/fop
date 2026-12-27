@@ -2,7 +2,7 @@
 //!
 //! The streaming engine's own emitter handles blocks that consist of a run of
 //! text. Everything built from block-level parts is laid out by the main
-//! [`LayoutEngine`](crate::layout::LayoutEngine) into a scratch tree, broken
+//! [`LayoutEngine`] into a scratch tree, broken
 //! there by the same [`PageBreaker`], and copied piece by piece into the
 //! independent page trees. Both engines therefore produce the same geometry.
 
@@ -140,9 +140,9 @@ pub(super) struct FlowContext<'t> {
 
 impl StreamingLayoutEngine {
     /// Lay out a flow child with the main engine, detached from any page.
-    fn layout_unplaced<'b>(
+    fn layout_unplaced(
         &self,
-        fo_tree: &FoArena<'b>,
+        fo_tree: FoView<'_>,
         node_id: NodeId,
         width: Length,
         page_number: usize,
@@ -157,13 +157,14 @@ impl StreamingLayoutEngine {
             &mut tree,
             region,
             Length::ZERO,
-            width,
+            Frame::reference_area(width),
             &mut resolver,
+            None,
         )?;
         // A list's height already includes its space-after.
-        let space_after = match fo_tree.get(node_id).map(|node| &node.data) {
-            Some(FoNodeData::ListBlock { .. }) | None => Length::ZERO,
-            Some(data) => data.properties().map_or(Length::ZERO, extract_space_after),
+        let space_after = match fo_tree.data(node_id) {
+            Some(FoNodeData::ListBlock) | None => Length::ZERO,
+            Some(_) => space(&fo_tree.style(node_id).margin.space_after, width),
         };
         Ok(root.map(|root| Unplaced {
             tree,
@@ -175,9 +176,9 @@ impl StreamingLayoutEngine {
     /// Place a flow child with nested blocks at the cursor of a single-column
     /// flow, continuing on new pages as needed. Returns the new cursor.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn place_nested_block<'b>(
+    pub(super) fn place_nested_block(
         &self,
-        fo_tree: &FoArena<'b>,
+        fo_tree: FoView<'_>,
         node_id: NodeId,
         pages: &mut Vec<PageScaffold>,
         page_blocks: &mut Vec<PlacedBlock>,
@@ -233,9 +234,9 @@ impl StreamingLayoutEngine {
     }
 
     /// Multi-column counterpart of [`Self::place_nested_block`].
-    pub(super) fn place_nested_in_columns<'b>(
+    pub(super) fn place_nested_in_columns(
         &self,
-        fo_tree: &FoArena<'b>,
+        fo_tree: FoView<'_>,
         node_id: NodeId,
         pages: &mut Vec<PageScaffold>,
         multi_col: &mut MultiColumnLayout,
@@ -271,9 +272,9 @@ impl StreamingLayoutEngine {
 
     /// Emit a placed block again on the current page at `y`; returns the block
     /// and the height it takes up, or `None` when it produces no area.
-    pub(super) fn emit_again<'b>(
+    pub(super) fn emit_again(
         &self,
-        fo_tree: &FoArena<'b>,
+        fo_tree: FoView<'_>,
         source: PlacedSource,
         pages: &mut [PageScaffold],
         y: Length,

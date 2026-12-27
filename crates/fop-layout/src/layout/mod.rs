@@ -7,30 +7,25 @@ pub mod block;
 pub mod engine;
 pub mod inline;
 pub mod knuth_plass;
-mod legacy_input;
 pub mod list;
 pub mod page_break;
 pub mod page_number_resolver;
 pub mod properties;
 pub mod streaming;
 pub mod table;
+mod view;
+
+#[cfg(test)]
+mod test_support;
 
 pub use block::BlockLayoutContext;
 pub use engine::{LayoutEngine, MultiColumnLayout};
 pub use inline::{InlineArea, InlineLayoutContext, LineBreaker, TextAlign};
 pub use knuth_plass::KnuthPlassBreaker;
-#[doc(hidden)]
-pub use legacy_input::{Input, LayoutInput};
 pub use list::{ListLayout, ListMarkerStyle};
 pub use page_break::PageBreaker;
 pub use page_number_resolver::PageNumberResolver;
-pub use properties::{
-    extract_break_after, extract_break_before, extract_clear, extract_column_count,
-    extract_column_gap, extract_end_indent, extract_keep_constraint, extract_letter_spacing,
-    extract_line_height, extract_opacity, extract_orphans, extract_overflow, extract_space_after,
-    extract_space_before, extract_start_indent, extract_text_indent, extract_traits,
-    extract_widows, extract_word_spacing, BreakValue, Keep, KeepConstraint, OverflowBehavior,
-};
+pub use properties::{BreakValue, Keep, KeepConstraint, OverflowBehavior};
 pub use streaming::{StreamingConfig, StreamingLayoutEngine, StreamingLayoutIterator};
 pub use table::{
     BorderCollapse, CellCollapsedBorders, CollapsedBorder, ColumnInfo, ColumnWidth, TableLayout,

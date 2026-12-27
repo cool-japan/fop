@@ -88,18 +88,22 @@ Each area has a `Rect` (position + size) and an optional `TraitSet` for styling 
 
 ### `layout/` — Layout Algorithms
 
-| File | Lines | Description |
-|------|------:|-------------|
-| `engine.rs` | 533 | `LayoutEngine` — main coordinator, wires all algorithms |
-| `block.rs` | 100 | `BlockLayoutContext` — vertical block stacking |
-| `inline.rs` | 238 | `InlineArea`, `InlineLayoutContext`, `LineBreaker` |
-| `knuth_plass.rs` | 336 | `KnuthPlassBreaker` — optimal line breaking algorithm |
-| `table.rs` | 421 | `TableLayout`, `ColumnWidth` — table column computation |
-| `list.rs` | 362 | `ListLayout`, `ListMarkerStyle` — list positioning |
-| `page_break.rs` | 283 | `PageBreaker` — multi-page content splitting |
-| `properties.rs` | 210 | Property extraction (FO properties → area traits) |
+| File | Description |
+|------|-------------|
+| `view.rs` | What the engines see of the FO tree: computed styles, `fo:wrapper` transparent, marker content with the styles of where it is retrieved; the reference area that indents are measured from |
+| `properties/` | `traits.rs` translates a `ComputedStyle` into the traits of areas, and is the only place that does; keep, break and overflow types; text measurement |
+| `engine/` | `LayoutEngine` — page masters, pagination, blocks, inlines, lists, tables, floats, footnotes, markers |
+| `streaming.rs`, `streaming/` | `StreamingLayoutEngine` — one page at a time |
+| `block.rs` | `BlockLayoutContext` — vertical block stacking |
+| `inline.rs` | `InlineArea`, `InlineLayoutContext`, `LineBreaker` |
+| `knuth_plass.rs` | `KnuthPlassBreaker` — optimal line breaking algorithm |
+| `table/` | `TableLayout`, `ColumnWidth` — table column computation |
+| `list.rs` | `ListLayout`, `ListMarkerStyle` — list positioning |
+| `page_break.rs` | `PageBreaker` — multi-page content splitting |
 
-**Total: 2,994 lines across 11 files**
+Layout does not interpret property values: inheritance, initial values and
+expressions are done when `fop-core` builds the FO tree. Percentages arrive with
+the percentage and are resolved here, against the box that the property names.
 
 ### Key Algorithms
 
@@ -196,7 +200,7 @@ fn page_break_demo() -> Result<(), Box<dyn std::error::Error>> {
 - List layout (all 9 marker styles, positioning)
 - Page breaking (overflow detection, multi-page, area splitting)
 - Area tree construction and traversal
-- Property extraction from FO nodes
+- Translation of computed styles into traits
 
 ## Dependencies
 

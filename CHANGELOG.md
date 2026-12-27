@@ -11,6 +11,13 @@ This version reworks styling, layout and rendering, and breaks API compatibility
 
 ### Fixed
 
+- **Inheritance**: `font-size`, `line-height`, `color`, `font-family`, `font-weight`, `text-align` and all other inherited properties set on `fo:root`, `fo:page-sequence`, `fo:flow`, `fo:wrapper`, tables, lists or blocks reach the text of the blocks and inlines in them. Layout used to look at some properties of the nearest block only, with 12pt as the font size otherwise.
+- **`fo:wrapper`** no longer hides its content.
+- **Column widths of tables** in percent or `proportional-column-width()`, and `number-columns-repeated`, are honoured. Cells in columns without a usable width were dropped.
+- **Percentages** in indents, margins, spaces and the margins and extents of page masters refer to the size that XSL-FO names. `column-count` and `column-gap` are read from the page master of the page sequence.
+- **`fo:leader`** with a `leader-pattern-width` of zero no longer panics, and dots have the distance of the pattern.
+- **`fo:basic-link` in an inline** or link, and text directly in an `fo:marker`, are laid out. The content of a marker has the styles of the place that retrieves it.
+- **Long expressions** with more than 500 operators in a property value are reported as invalid; they could exhaust the stack.
 - **Unspecified backgrounds** no longer paint black boxes over the page: a transparent `background-color` is skipped by the PDF (standard and streaming), SVG and PostScript renderers, and a painted background no longer changes the colour of the text that follows.
 - **Unspecified borders** are no longer painted; a side without a `border-*-style` has no border. Borders specified on `fo:table` and `fo:table-cell` are now painted, as are `border="solid"` and the `border-before/after/start/end-*` properties.
 - **`opacity`** now takes effect; its property ID was out of range and every value was dropped. It applies to the area and its content only.

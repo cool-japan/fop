@@ -7,7 +7,7 @@ font = "Helvetica-Bold"
 size = 14
 colour = "#336699"
 derivation = "Size from the page-sequence, colour from the flow, weight from the block itself."
-known_failure = ["inherit-01", "emp-basic-03", "emp-basic-04"]
+known_failure = ["emp-basic-03", "emp-basic-04"]
 
 [[check]]
 kind = "style"
@@ -16,7 +16,7 @@ font = "Helvetica-Bold"
 size = 14
 colour = "#336699"
 derivation = "Everything is inherited."
-known_failure = ["inherit-01", "emp-basic-03", "emp-basic-04"]
+known_failure = ["emp-basic-03", "emp-basic-04"]
 
 [[check]]
 kind = "style"
@@ -25,7 +25,7 @@ font = "Helvetica-Bold"
 size = 7
 colour = "#336699"
 derivation = "A percentage font-size refers to the parent font size: 50% of 14pt."
-known_failure = ["inherit-01", "emp-basic-03", "emp-basic-04"]
+known_failure = ["emp-basic-03", "emp-basic-04"]
 
 [[check]]
 kind = "style"
@@ -34,7 +34,7 @@ font = "Helvetica"
 size = 14
 colour = "#336699"
 derivation = "The weight is reset, the rest is inherited."
-known_failure = ["inherit-01", "emp-basic-03"]
+known_failure = ["emp-basic-03"]
 
 [[check]]
 kind = "style"
@@ -43,7 +43,7 @@ font = "Helvetica-Oblique"
 size = 14
 colour = "#336699"
 derivation = "The inline inherits the normal weight of its parent block and sets the style."
-known_failure = ["inherit-01", "emp-basic-03", "emp-basic-04"]
+known_failure = ["emp-basic-03", "emp-basic-04"]
 
 [[check]]
 kind = "style"
@@ -52,7 +52,7 @@ font = "Helvetica"
 size = 14
 colour = "#336699"
 derivation = "The bold outer block does not affect its sibling."
-known_failure = ["inherit-01", "emp-basic-03"]
+known_failure = ["emp-basic-03"]
 
 [[check]]
 kind = "anchor"
@@ -98,4 +98,4 @@ from = "OUTER"
 to = "AFTER"
 dy = 80
 derivation = "Every line is 20pt high, also the one with 7pt text; OUTER to AFTER is four lines."
-known_failure = ["inherit-01"]
+known_failure = ["inline-01"]

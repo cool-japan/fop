@@ -30,23 +30,6 @@ pub enum Keep {
 }
 
 impl Keep {
-    /// Create a Keep value from a property value
-    pub fn from_property_value(value: &fop_core::legacy::PropertyValue) -> Self {
-        if value.is_auto() {
-            Keep::Auto
-        } else if let Some(s) = value.as_string() {
-            if s == "always" {
-                Keep::Always
-            } else {
-                Keep::Auto
-            }
-        } else if let Some(i) = value.as_integer() {
-            Keep::Integer(i)
-        } else {
-            Keep::Auto
-        }
-    }
-
     /// Check if this is a keep constraint (not Auto)
     pub fn is_active(&self) -> bool {
         !matches!(self, Keep::Auto)
@@ -148,8 +131,6 @@ pub enum BreakValue {
     /// auto - no forced break
     #[default]
     Auto,
-    /// always - force break (deprecated, use page)
-    Always,
     /// page - force page break
     Page,
     /// column - force column break
@@ -161,24 +142,6 @@ pub enum BreakValue {
 }
 
 impl BreakValue {
-    /// Create a BreakValue from a property value
-    pub fn from_property_value(value: &fop_core::legacy::PropertyValue) -> Self {
-        if value.is_auto() {
-            BreakValue::Auto
-        } else if let Some(s) = value.as_string() {
-            match s {
-                "always" => BreakValue::Always,
-                "page" => BreakValue::Page,
-                "column" => BreakValue::Column,
-                "even-page" => BreakValue::EvenPage,
-                "odd-page" => BreakValue::OddPage,
-                _ => BreakValue::Auto,
-            }
-        } else {
-            BreakValue::Auto
-        }
-    }
-
     /// Check if this value forces a break
     pub fn forces_break(&self) -> bool {
         !matches!(self, BreakValue::Auto)
@@ -188,7 +151,7 @@ impl BreakValue {
     pub fn forces_page_break(&self) -> bool {
         matches!(
             self,
-            BreakValue::Always | BreakValue::Page | BreakValue::EvenPage | BreakValue::OddPage
+            BreakValue::Page | BreakValue::EvenPage | BreakValue::OddPage
         )
     }
 
@@ -207,7 +170,6 @@ impl fmt::Display for BreakValue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             BreakValue::Auto => write!(f, "auto"),
-            BreakValue::Always => write!(f, "always"),
             BreakValue::Page => write!(f, "page"),
             BreakValue::Column => write!(f, "column"),
             BreakValue::EvenPage => write!(f, "even-page"),
@@ -246,21 +208,6 @@ pub enum OverflowBehavior {
 }
 
 impl OverflowBehavior {
-    /// Create an OverflowBehavior from a property value
-    pub fn from_property_value(value: &fop_core::legacy::PropertyValue) -> Self {
-        if let Some(s) = value.as_string() {
-            match s {
-                "hidden" => OverflowBehavior::Hidden,
-                "scroll" => OverflowBehavior::Scroll,
-                "auto" => OverflowBehavior::Auto,
-                "visible" => OverflowBehavior::Visible,
-                _ => OverflowBehavior::Visible,
-            }
-        } else {
-            OverflowBehavior::Visible
-        }
-    }
-
     /// Check if this overflow behavior requires clipping
     pub fn clips_content(&self) -> bool {
         matches!(self, OverflowBehavior::Hidden | OverflowBehavior::Scroll)
@@ -275,5 +222,170 @@ impl fmt::Display for OverflowBehavior {
             OverflowBehavior::Scroll => write!(f, "scroll"),
             OverflowBehavior::Auto => write!(f, "auto"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_keep_auto() {
+        let keep = Keep::Auto;
+        assert!(!keep.is_active());
+        assert_eq!(keep.strength(), 0);
+    }
+
+    #[test]
+    fn test_keep_always() {
+        let keep = Keep::Always;
+        assert!(keep.is_active());
+        assert_eq!(keep.strength(), i32::MAX);
+    }
+
+    #[test]
+    fn test_keep_integer() {
+        let keep = Keep::Integer(10);
+        assert!(keep.is_active());
+        assert_eq!(keep.strength(), 10);
+    }
+
+    #[test]
+    fn test_keep_constraint_empty() {
+        let constraint = KeepConstraint::new();
+        assert!(!constraint.has_constraint());
+        assert!(!constraint.must_keep_together());
+        assert!(!constraint.must_keep_with_next());
+        assert!(!constraint.must_keep_with_previous());
+    }
+
+    #[test]
+    fn test_keep_constraint_together() {
+        let mut constraint = KeepConstraint::new();
+        constraint.keep_together = Keep::Always;
+        assert!(constraint.has_constraint());
+        assert!(constraint.must_keep_together());
+        assert!(!constraint.must_keep_with_next());
+        assert!(!constraint.must_keep_with_previous());
+    }
+
+    #[test]
+    fn test_keep_constraint_with_next() {
+        let mut constraint = KeepConstraint::new();
+        constraint.keep_with_next = Keep::Always;
+        assert!(constraint.has_constraint());
+        assert!(!constraint.must_keep_together());
+        assert!(constraint.must_keep_with_next());
+        assert!(!constraint.must_keep_with_previous());
+    }
+
+    #[test]
+    fn test_keep_constraint_with_previous() {
+        let mut constraint = KeepConstraint::new();
+        constraint.keep_with_previous = Keep::Always;
+        assert!(constraint.has_constraint());
+        assert!(!constraint.must_keep_together());
+        assert!(!constraint.must_keep_with_next());
+        assert!(constraint.must_keep_with_previous());
+    }
+
+    #[test]
+    fn test_keep_display() {
+        assert_eq!(format!("{}", Keep::Auto), "auto");
+        assert_eq!(format!("{}", Keep::Always), "always");
+        assert_eq!(format!("{}", Keep::Integer(5)), "5");
+        assert_eq!(format!("{}", Keep::Integer(100)), "100");
+        assert_eq!(format!("{}", Keep::Integer(0)), "0");
+    }
+
+    #[test]
+    fn test_break_value_display() {
+        assert_eq!(format!("{}", BreakValue::Auto), "auto");
+        assert_eq!(format!("{}", BreakValue::Page), "page");
+        assert_eq!(format!("{}", BreakValue::Column), "column");
+        assert_eq!(format!("{}", BreakValue::EvenPage), "even-page");
+        assert_eq!(format!("{}", BreakValue::OddPage), "odd-page");
+    }
+
+    #[test]
+    fn test_overflow_behavior_display() {
+        assert_eq!(format!("{}", OverflowBehavior::Visible), "visible");
+        assert_eq!(format!("{}", OverflowBehavior::Hidden), "hidden");
+        assert_eq!(format!("{}", OverflowBehavior::Scroll), "scroll");
+        assert_eq!(format!("{}", OverflowBehavior::Auto), "auto");
+    }
+
+    #[test]
+    fn test_overflow_visible_does_not_clip() {
+        assert!(!OverflowBehavior::Visible.clips_content());
+        assert!(!OverflowBehavior::Auto.clips_content());
+    }
+
+    #[test]
+    fn test_break_value_auto_does_not_force() {
+        assert!(!BreakValue::Auto.forces_break());
+        assert!(!BreakValue::Auto.forces_page_break());
+    }
+
+    #[test]
+    fn test_break_value_page_forces_break() {
+        assert!(BreakValue::Page.forces_break());
+        assert!(BreakValue::Page.forces_page_break());
+        assert!(!BreakValue::Page.requires_even_page());
+        assert!(!BreakValue::Page.requires_odd_page());
+    }
+
+    #[test]
+    fn test_break_value_column_forces_break_not_page() {
+        assert!(BreakValue::Column.forces_break());
+        assert!(!BreakValue::Column.forces_page_break());
+    }
+
+    #[test]
+    fn test_break_value_even_page() {
+        assert!(BreakValue::EvenPage.forces_page_break());
+        assert!(BreakValue::EvenPage.requires_even_page());
+        assert!(!BreakValue::EvenPage.requires_odd_page());
+    }
+
+    #[test]
+    fn test_break_value_odd_page() {
+        assert!(BreakValue::OddPage.forces_page_break());
+        assert!(!BreakValue::OddPage.requires_even_page());
+        assert!(BreakValue::OddPage.requires_odd_page());
+    }
+
+    #[test]
+    fn test_keep_strength_ordering() {
+        assert!(Keep::Always.strength() > Keep::Integer(100).strength());
+        assert!(Keep::Integer(100).strength() > Keep::Integer(1).strength());
+        assert!(Keep::Integer(1).strength() > Keep::Auto.strength());
+    }
+
+    #[test]
+    fn test_keep_constraint_has_constraint_false_when_all_auto() {
+        let constraint = KeepConstraint::new();
+        assert!(!constraint.has_constraint());
+    }
+
+    #[test]
+    fn test_keep_constraint_has_constraint_true_when_keep_together() {
+        let mut constraint = KeepConstraint::new();
+        constraint.keep_together = Keep::Always;
+        assert!(constraint.has_constraint());
+    }
+
+    #[test]
+    fn test_keep_constraint_has_constraint_true_when_keep_with_next() {
+        let mut constraint = KeepConstraint::new();
+        constraint.keep_with_next = Keep::Integer(5);
+        assert!(constraint.has_constraint());
+    }
+
+    #[test]
+    fn test_keep_constraint_has_constraint_true_when_keep_with_previous() {
+        let mut constraint = KeepConstraint::new();
+        constraint.keep_with_previous = Keep::Always;
+        assert!(constraint.has_constraint());
     }
 }

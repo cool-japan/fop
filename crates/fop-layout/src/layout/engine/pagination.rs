@@ -35,17 +35,14 @@
 //! [`LayoutEngine::balance_multicolumn_page`].
 
 use crate::area::{Area, AreaId, AreaTree, AreaType, TraitSet};
-use crate::layout::PageNumberResolver;
-use crate::layout::{
-    extract_break_after, extract_break_before, extract_clear, extract_column_count,
-    extract_column_gap, extract_space_after, extract_space_before, extract_traits, BreakValue,
-    PageBreaker,
-};
-use fop_core::legacy::{FoArena, FoNodeData, NodeId, PropertyId};
+use crate::layout::properties::{line_height, space};
+use crate::layout::view::{FoView, Frame};
+use crate::layout::{BreakValue, PageBreaker, PageNumberResolver};
+use fop_core::{FoNodeData, NodeId};
 use fop_types::{Length, Point, Rect, Result, Size};
 
 use super::markers::{collect_sequence_markers, DocumentMarkerState, PageMarkerView};
-use super::types::{FloatManager, MultiColumnLayout, PageContext, PageRegionGeometry};
+use super::types::{ClearSide, FloatManager, MultiColumnLayout, PageContext, PageRegionGeometry};
 use super::{has_nested_blocks, LayoutEngine};
 
 use std::cell::RefCell;
@@ -64,7 +61,7 @@ use std::cell::RefCell;
 /// When the reference names a `fo:page-sequence-master`, `conditional` is
 /// `true` and each constructed page additionally resolves its *own*
 /// [`PageRegionGeometry`] from the conditional alternative that matches that
-/// page's [`PageContext`](super::types::PageContext) — used for the page rect,
+/// page's [`PageContext`] — used for the page rect,
 /// the region-body area rect and the static-content regions.  `geom` (resolved
 /// from the *first* page's selected master) still governs flow pagination, so
 /// the forward pass remains stable; this is exactly correct whenever the
@@ -88,7 +85,7 @@ struct SequenceLayout {
     page_geoms: RefCell<Vec<PageRegionGeometry>>,
     /// Traits applied to every page area (e.g. page background colour).
     page_traits: TraitSet,
-    /// Traits applied to every region-body area (e.g. inherited text colour).
+    /// Traits applied to every region-body area (the text colour of the flow).
     body_traits: TraitSet,
     /// `static-content` node for `xsl-region-before` (header), if present.
     static_before: Option<NodeId>,
@@ -104,10 +101,8 @@ struct SequenceLayout {
 /// FO node up front so the multi-column paginator can decide column/page breaks
 /// without holding a borrow into the FO tree across area-tree mutations.
 ///
-/// These mirror exactly the values the single-page placement primitive
-/// ([`LayoutEngine::emit_multicolumn_block`]) and column flow-control
-/// ([`LayoutEngine::layout_block_multicolumn`]) derive, so the paginated and
-/// single-page column paths agree on where a column fills.
+/// [`LayoutEngine::emit_multicolumn_block`] places the block with the same
+/// values.
 struct MultiColumnMetrics {
     /// `space-before` applied before the block.
     space_before: Length,
@@ -150,7 +145,7 @@ impl LayoutEngine {
     /// area tree as additional top-level `Page` areas.
     pub(in crate::layout::engine) fn layout_page_sequence(
         &self,
-        fo_tree: &FoArena,
+        fo_tree: FoView<'_>,
         node_id: NodeId,
         area_tree: &mut AreaTree,
         resolver: &mut PageNumberResolver,
@@ -160,19 +155,14 @@ impl LayoutEngine {
             .get(node_id)
             .ok_or_else(|| fop_types::FopError::Generic(format!("Node {} not found", node_id)))?;
 
-        let (master_reference, node_user_id, page_traits) = match &node.data {
-            FoNodeData::PageSequence {
-                properties,
-                master_reference,
-                ..
-            } => {
-                let mut page_traits = TraitSet::default();
-                if let Ok(color) = properties.get(PropertyId::BackgroundColor) {
-                    page_traits.background_color = color.as_color();
-                }
-                (master_reference.clone(), node.id.clone(), page_traits)
-            }
-            _ => return Ok(None),
+        let FoNodeData::PageSequence { master_reference } = &node.data else {
+            return Ok(None);
+        };
+        let master_reference = master_reference.clone();
+        let node_user_id = node.id.clone();
+        let page_traits = TraitSet {
+            background_color: Some(fo_tree.style(node_id).background.color),
+            ..TraitSet::default()
         };
 
         // Decide whether per-page conditional master selection is needed. When
@@ -189,14 +179,7 @@ impl LayoutEngine {
         // render exactly correctly, and a differing body geometry is the
         // recorded reflow residual (see the deferred sub-item).
         let first_page_number = resolver.current_page();
-        let geom = if conditional {
-            let first_ctx = PageContext::for_page(first_page_number, 0, false);
-            let first_master =
-                self.resolve_page_master_for_page(fo_tree, &master_reference, &first_ctx, false);
-            self.extract_page_region_geometry(fo_tree, &first_master)
-        } else {
-            self.extract_page_region_geometry(fo_tree, &master_reference)
-        };
+        let geom = self.first_page_geometry(fo_tree, &master_reference, first_page_number);
 
         // Classify the page-sequence children into the static-content regions
         // and the principal flow.
@@ -221,18 +204,10 @@ impl LayoutEngine {
             }
         }
 
-        // Body region inherits the flow's text colour (matching the previous
-        // single-page behaviour).
-        let mut body_traits = TraitSet::default();
-        if let Some(flow_node_id) = flow_id {
-            if let Some(flow_node) = fo_tree.get(flow_node_id) {
-                if let FoNodeData::Flow { properties, .. } = &flow_node.data {
-                    if let Ok(color) = properties.get(PropertyId::Color) {
-                        body_traits.color = color.as_color();
-                    }
-                }
-            }
-        }
+        let body_traits = TraitSet {
+            color: flow_id.map(|flow| fo_tree.style(flow).text.color),
+            ..TraitSet::default()
+        };
 
         let seq = SequenceLayout {
             geom,
@@ -350,6 +325,18 @@ impl LayoutEngine {
         Ok(Some(first_page_id))
     }
 
+    /// The geometry of the first page of a page-sequence
+    pub(in crate::layout) fn first_page_geometry(
+        &self,
+        fo_tree: FoView<'_>,
+        master_reference: &str,
+        page_number: usize,
+    ) -> PageRegionGeometry {
+        let context = PageContext::for_page(page_number, 0, false);
+        let master = self.resolve_page_master_for_page(fo_tree, master_reference, &context, false);
+        self.extract_page_region_geometry(fo_tree, &master)
+    }
+
     /// Apply the `last`-page conditional master to the final page of a
     /// conditional sequence, now that the total page count is known.
     ///
@@ -370,7 +357,7 @@ impl LayoutEngine {
     ///   content no longer matches its region — an honest, recorded residual.
     fn apply_last_page_master(
         &self,
-        fo_tree: &FoArena,
+        fo_tree: FoView<'_>,
         area_tree: &mut AreaTree,
         seq: &SequenceLayout,
         page_ids: &[AreaId],
@@ -444,7 +431,7 @@ impl LayoutEngine {
     #[allow(clippy::too_many_arguments)]
     fn layout_page_static_content(
         &self,
-        fo_tree: &FoArena,
+        fo_tree: FoView<'_>,
         area_tree: &mut AreaTree,
         seq: &SequenceLayout,
         geom: &PageRegionGeometry,
@@ -522,7 +509,7 @@ impl LayoutEngine {
     ///   [`Self::layout_page_sequence`].
     fn resolve_and_record_page_geom(
         &self,
-        fo_tree: &FoArena,
+        fo_tree: FoView<'_>,
         seq: &SequenceLayout,
         page_number: usize,
         is_blank: bool,
@@ -573,7 +560,7 @@ impl LayoutEngine {
     #[allow(clippy::too_many_arguments)]
     fn paginate_flow(
         &self,
-        fo_tree: &FoArena,
+        fo_tree: FoView<'_>,
         flow_node_id: NodeId,
         area_tree: &mut AreaTree,
         seq: &SequenceLayout,
@@ -582,18 +569,6 @@ impl LayoutEngine {
         resolver: &mut PageNumberResolver,
         placements: &mut Vec<(AreaId, NodeId)>,
     ) -> Result<()> {
-        let flow_node = fo_tree.get(flow_node_id).ok_or_else(|| {
-            fop_types::FopError::Generic(format!("Flow node {} not found", flow_node_id))
-        })?;
-        let column_count = match &flow_node.data {
-            FoNodeData::Flow { properties, .. } => extract_column_count(properties),
-            _ => return Ok(()),
-        };
-        let column_gap = match &flow_node.data {
-            FoNodeData::Flow { properties, .. } => extract_column_gap(properties),
-            _ => Length::ZERO,
-        };
-
         let body_rect = seq.geom.body_rect;
         let body_width = body_rect.width;
         let body_height = body_rect.height;
@@ -603,12 +578,10 @@ impl LayoutEngine {
         // right on each page, and a new page is started (repeating static
         // content) once the last column of the current page is full.  Handled by
         // a sibling driver that shares this module's page-construction machinery.
-        if column_count > 1 {
+        if seq.geom.column_count > 1 {
             return self.paginate_multicolumn_flow(
                 fo_tree,
                 &children,
-                column_count,
-                column_gap,
                 area_tree,
                 seq,
                 first_region_id,
@@ -630,19 +603,10 @@ impl LayoutEngine {
         for child_id in children {
             float_manager.remove_floats_above(current_y);
 
-            // Pull everything we need off the FO node up front so we hold no
-            // borrow into `fo_tree` across the area-tree mutations below.
-            let (is_float, break_before, break_after) = match fo_tree.get(child_id) {
-                Some(n) => {
-                    let is_float = matches!(n.data, FoNodeData::Float { .. });
-                    let (bb, ba) = match n.data.properties() {
-                        Some(p) => (extract_break_before(p), extract_break_after(p)),
-                        None => (BreakValue::Auto, BreakValue::Auto),
-                    };
-                    (is_float, bb, ba)
-                }
-                None => continue,
-            };
+            let is_float = matches!(fo_tree.data(child_id), Some(FoNodeData::Float));
+            let style = fo_tree.style(child_id);
+            let break_before = BreakValue::from(style.breaks.before);
+            let break_after = BreakValue::from(style.breaks.after);
 
             if is_float {
                 let is_odd_page = resolver.current_page() % 2 == 1;
@@ -683,23 +647,26 @@ impl LayoutEngine {
             }
 
             // Apply `clear`: advance past active floats if requested.
-            if let Some(props) = fo_tree.get(child_id).and_then(|n| n.data.properties()) {
-                current_y = float_manager.get_clear_position(extract_clear(props), current_y);
-            }
+            let clear = ClearSide::from(style.position.clear);
+            current_y = float_manager.get_clear_position(clear, current_y);
 
             // Float-aware horizontal offset and available width.
             let (left_offset, avail_width) = float_manager.available_width(current_y, body_width);
 
-            let block_id_opt = self.layout_block_float_aware(
+            let block_id_opt = self.layout_block(
                 fo_tree,
                 child_id,
                 area_tree,
                 current_region_id,
                 current_y,
-                avail_width,
-                left_offset,
+                Frame::reference_area(avail_width),
                 resolver,
+                None,
             )?;
+            // Shift it past the floats on the left.
+            if let Some(block) = block_id_opt.and_then(|id| area_tree.get_mut(id)) {
+                block.area.geometry.x += left_offset;
+            }
 
             if let Some(block_id) = block_id_opt {
                 page_blocks.push(block_id);
@@ -776,10 +743,8 @@ impl LayoutEngine {
     #[allow(clippy::too_many_arguments)]
     fn paginate_multicolumn_flow(
         &self,
-        fo_tree: &FoArena,
+        fo_tree: FoView<'_>,
         children: &[NodeId],
-        column_count: i32,
-        column_gap: Length,
         area_tree: &mut AreaTree,
         seq: &SequenceLayout,
         first_region_id: AreaId,
@@ -788,8 +753,10 @@ impl LayoutEngine {
         placements: &mut Vec<(AreaId, NodeId)>,
     ) -> Result<()> {
         let body_rect = seq.geom.body_rect;
-        let mut multi_col = MultiColumnLayout::new(column_count, column_gap, body_rect.width)
-            .with_max_height(body_rect.height);
+        let column_count = seq.geom.column_count;
+        let mut multi_col =
+            MultiColumnLayout::new(column_count, seq.geom.column_gap, body_rect.width)
+                .with_max_height(body_rect.height);
         let mut current_region_id = first_region_id;
 
         // Blocks placed on the page currently being filled, recorded so the
@@ -804,24 +771,9 @@ impl LayoutEngine {
         let mut pending_column_boundary = false;
 
         for &child_id in children {
-            // Non-block flow children (e.g. floats/tables) have no column
-            // flow-control; emit them in place (the placement primitive returns
-            // `None` for them, matching the legacy single-page behaviour).
-            let metrics = match self.measure_multicolumn_block(fo_tree, child_id) {
-                Some(metrics) => metrics,
-                None => {
-                    if let Some(area_id) = self.emit_multicolumn_block(
-                        fo_tree,
-                        child_id,
-                        area_tree,
-                        current_region_id,
-                        &mut multi_col,
-                        resolver,
-                    )? {
-                        placements.push((area_id, child_id));
-                    }
-                    continue;
-                }
+            // Other children, such as floats, have no place in columns.
+            let Some(metrics) = measure_multicolumn_block(fo_tree, child_id, &multi_col) else {
+                continue;
             };
 
             // Track whether this block is preceded by a mandatory column
@@ -880,7 +832,7 @@ impl LayoutEngine {
                 // `layout_list_block` includes space-after in the list's height.
                 if !matches!(
                     fo_tree.get(child_id).map(|n| &n.data),
-                    Some(FoNodeData::ListBlock { .. })
+                    Some(FoNodeData::ListBlock)
                 ) {
                     multi_col.allocate(metrics.space_after);
                 }
@@ -913,26 +865,23 @@ impl LayoutEngine {
                 // Place the block in the current column of the current page, capturing
                 // the exact vertical extent it consumes (for the balance partition).
                 let column_y_before = multi_col.column_y - metrics.space_before;
-                if let Some(area_id) = self.emit_multicolumn_block(
+                let area_id = self.emit_multicolumn_block(
                     fo_tree,
                     child_id,
                     area_tree,
                     current_region_id,
                     &mut multi_col,
                     resolver,
-                )? {
-                    placements.push((area_id, child_id));
-                    // Apply space-after, then record what the block consumed.
-                    multi_col.allocate(metrics.space_after);
-                    let occupied = (multi_col.column_y - column_y_before).max(Length::ZERO);
-                    page_entries.push(BalanceEntry {
-                        area_id,
-                        occupied,
-                        forces_column_boundary: forces_boundary,
-                    });
-                } else {
-                    multi_col.allocate(metrics.space_after);
-                }
+                )?;
+                placements.push((area_id, child_id));
+                // Apply space-after, then record what the block consumed.
+                multi_col.allocate(metrics.space_after);
+                let occupied = (multi_col.column_y - column_y_before).max(Length::ZERO);
+                page_entries.push(BalanceEntry {
+                    area_id,
+                    occupied,
+                    forces_column_boundary: forces_boundary,
+                });
             }
 
             // Forced break-after: a page break starts a fresh page for the next
@@ -981,7 +930,7 @@ impl LayoutEngine {
     #[allow(clippy::too_many_arguments)]
     fn place_nested_in_columns(
         &self,
-        fo_tree: &FoArena,
+        fo_tree: FoView<'_>,
         node_id: NodeId,
         area_tree: &mut AreaTree,
         seq: &SequenceLayout,
@@ -1001,8 +950,9 @@ impl LayoutEngine {
             area_tree,
             region_id,
             multi_col.column_y,
-            multi_col.column_width(),
+            Frame::reference_area(multi_col.column_width()),
             resolver,
+            None,
         )?
         else {
             return Ok(region_id);
@@ -1166,7 +1116,7 @@ impl LayoutEngine {
     #[allow(clippy::too_many_arguments)]
     fn advance_multicolumn(
         &self,
-        fo_tree: &FoArena,
+        fo_tree: FoView<'_>,
         area_tree: &mut AreaTree,
         seq: &SequenceLayout,
         page_ids: &mut Vec<AreaId>,
@@ -1183,38 +1133,6 @@ impl LayoutEngine {
             multi_col.reset();
             Ok(new_region)
         }
-    }
-
-    /// Pull the column flow-control measurements off a flow child, or `None` when
-    /// the child is not a block (and therefore takes part in no column logic).
-    ///
-    /// The resolved values mirror exactly those derived by the single-page column
-    /// placement so the paginated and single-page paths agree on column fill.
-    fn measure_multicolumn_block(
-        &self,
-        fo_tree: &FoArena,
-        node_id: NodeId,
-    ) -> Option<MultiColumnMetrics> {
-        let node = fo_tree.get(node_id)?;
-        let properties = match &node.data {
-            FoNodeData::Block { properties }
-            | FoNodeData::BlockContainer { properties }
-            | FoNodeData::ListBlock { properties }
-            | FoNodeData::Table { properties } => properties,
-            _ => return None,
-        };
-        let traits = extract_traits(properties);
-        let line_height = traits
-            .line_height
-            .or(traits.font_size)
-            .unwrap_or(Length::from_pt(12.0));
-        Some(MultiColumnMetrics {
-            space_before: extract_space_before(properties),
-            space_after: extract_space_after(properties),
-            line_height,
-            break_before: extract_break_before(properties),
-            break_after: extract_break_after(properties),
-        })
     }
 
     /// Increment the page counter, build the next page (empty region-body, no
@@ -1247,7 +1165,7 @@ impl LayoutEngine {
     #[allow(clippy::too_many_arguments)]
     fn place_overflowing_block(
         &self,
-        fo_tree: &FoArena,
+        fo_tree: FoView<'_>,
         area_tree: &mut AreaTree,
         seq: &SequenceLayout,
         page_ids: &mut Vec<AreaId>,
@@ -1346,7 +1264,7 @@ impl LayoutEngine {
 
     fn start_new_page(
         &self,
-        fo_tree: &FoArena,
+        fo_tree: FoView<'_>,
         area_tree: &mut AreaTree,
         seq: &SequenceLayout,
         page_ids: &mut Vec<AreaId>,
@@ -1360,7 +1278,7 @@ impl LayoutEngine {
     /// must be matched by `blank-or-not-blank="blank"` conditionals).
     fn start_new_page_inner(
         &self,
-        fo_tree: &FoArena,
+        fo_tree: FoView<'_>,
         area_tree: &mut AreaTree,
         seq: &SequenceLayout,
         page_ids: &mut Vec<AreaId>,
@@ -1380,7 +1298,7 @@ impl LayoutEngine {
     /// even-page | odd-page`) that the freshly created page does not satisfy.
     fn start_new_page_for_break(
         &self,
-        fo_tree: &FoArena,
+        fo_tree: FoView<'_>,
         area_tree: &mut AreaTree,
         seq: &SequenceLayout,
         page_ids: &mut Vec<AreaId>,
@@ -1419,6 +1337,29 @@ impl LayoutEngine {
             [margin_top, margin_right, margin_bottom, margin_left],
         )
     }
+}
+
+/// The measurements that decide in which column or page a flow child goes, or
+/// `None` when it is no block-level object.
+fn measure_multicolumn_block(
+    fo_tree: FoView<'_>,
+    node_id: NodeId,
+    columns: &MultiColumnLayout,
+) -> Option<MultiColumnMetrics> {
+    let Some(
+        FoNodeData::Block | FoNodeData::BlockContainer | FoNodeData::ListBlock | FoNodeData::Table,
+    ) = fo_tree.data(node_id)
+    else {
+        return None;
+    };
+    let style = fo_tree.style(node_id);
+    Some(MultiColumnMetrics {
+        space_before: space(&style.margin.space_before, columns.column_width()),
+        space_after: space(&style.margin.space_after, columns.column_width()),
+        line_height: line_height(style),
+        break_before: style.breaks.before.into(),
+        break_after: style.breaks.after.into(),
+    })
 }
 
 /// Whether two [`PageRegionGeometry`] values describe identical page/region

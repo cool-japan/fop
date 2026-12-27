@@ -4,13 +4,14 @@
 //! yielding one page at a time to minimize memory usage for large documents (1000+ pages).
 
 use crate::area::{Area, AreaId, AreaTree, AreaType, TraitSet};
+use crate::layout::engine::has_nested_blocks;
+use crate::layout::properties::{keep_constraint, line_height, space, text_align, traits};
+use crate::layout::view::{FoView, Frame};
 use crate::layout::{
-    engine::has_nested_blocks, extract_break_after, extract_break_before, extract_column_count,
-    extract_column_gap, extract_keep_constraint, extract_space_after, extract_space_before,
-    extract_traits, BlockLayoutContext, BreakValue, Input, KnuthPlassBreaker, LayoutEngine,
-    LayoutInput, MultiColumnLayout, PageBreaker, PageNumberResolver, TextAlign,
+    BlockLayoutContext, BreakValue, KnuthPlassBreaker, LayoutEngine, MultiColumnLayout,
+    PageBreaker, PageNumberResolver, TextAlign,
 };
-use fop_core::legacy::{FoArena, FoNodeData, NodeId, PropertyId};
+use fop_core::{FoNodeData, FoTree, NodeId};
 use fop_types::{FontRegistry, Length, Point, Rect, Result, Size};
 
 mod fragments;
@@ -73,13 +74,11 @@ impl StreamingLayoutEngine {
     /// This method returns an iterator that produces one AreaTree per page.
     /// Each AreaTree contains only the areas for that single page and can be
     /// immediately rendered and discarded to minimize memory usage.
-    ///
-    /// The tree is a [`FoTree`](fop_core::FoTree).
-    pub fn layout_streaming<'a, 'b, T: LayoutInput + ?Sized>(
+    pub fn layout_streaming<'a, 'b>(
         &'a self,
-        fo_tree: &'b T,
+        fo_tree: &'b FoTree,
     ) -> StreamingLayoutIterator<'a, 'b> {
-        StreamingLayoutIterator::new(self, fo_tree.input())
+        StreamingLayoutIterator::new(self, FoView::new(fo_tree))
     }
 
     /// Resolve the region-body rectangle used for the flow content.
@@ -145,9 +144,9 @@ impl StreamingLayoutEngine {
     /// the region-body starts a new page (migrating any keep-glued trailing
     /// group); a multi-column flow fills columns left-to-right and starts a new
     /// page once the last column is full.
-    fn layout_page_sequence<'b>(
+    fn layout_page_sequence(
         &self,
-        fo_tree: &FoArena<'b>,
+        fo_tree: FoView<'_>,
         page_seq_id: NodeId,
         resolver: &mut PageNumberResolver,
     ) -> Result<Vec<AreaTree>> {
@@ -156,30 +155,21 @@ impl StreamingLayoutEngine {
             .get(page_seq_id)
             .ok_or_else(|| fop_types::FopError::Generic("Page sequence not found".to_string()))?;
 
-        let properties = match &page_seq_node.data {
-            FoNodeData::PageSequence { properties, .. } => properties,
-            _ => return Ok(Vec::new()),
+        let FoNodeData::PageSequence { master_reference } = &page_seq_node.data else {
+            return Ok(Vec::new());
         };
-
-        let mut page_traits = TraitSet::default();
-        if let Ok(color) = properties.get(PropertyId::BackgroundColor) {
-            page_traits.background_color = color.as_color();
-        }
-
-        // Find the principal flow and derive the body text colour from it.
-        let mut flow_id = None;
-        let mut body_traits = TraitSet::default();
-        for child_id in fo_tree.children(page_seq_id) {
-            if let Some(child) = fo_tree.get(child_id) {
-                if let FoNodeData::Flow { properties, .. } = &child.data {
-                    if let Ok(color) = properties.get(PropertyId::Color) {
-                        body_traits.color = color.as_color();
-                    }
-                    flow_id = Some(child_id);
-                    break;
-                }
-            }
-        }
+        let page_traits = TraitSet {
+            background_color: Some(fo_tree.style(page_seq_id).background.color),
+            ..TraitSet::default()
+        };
+        let flow_id = fo_tree
+            .children(page_seq_id)
+            .into_iter()
+            .find(|id| matches!(fo_tree.data(*id), Some(FoNodeData::Flow { .. })));
+        let body_traits = TraitSet {
+            color: flow_id.map(|flow| fo_tree.style(flow).text.color),
+            ..TraitSet::default()
+        };
 
         // The first page of the sequence; even an empty / flow-less sequence
         // produces exactly one page (matching the previous behaviour and tests).
@@ -194,59 +184,35 @@ impl StreamingLayoutEngine {
         let mut pages: Vec<PageScaffold> = vec![first];
 
         if let Some(flow_node_id) = flow_id {
-            self.paginate_flow(
-                fo_tree,
-                flow_node_id,
-                &mut pages,
-                &FlowContext {
-                    page_traits: &page_traits,
-                    body_traits: &body_traits,
-                    breaker: &self.page_breaker(),
-                    first_page_number: resolver.current_page(),
-                },
-            )?;
+            let first_page_number = resolver.current_page();
+            let geometry =
+                self.block_engine
+                    .first_page_geometry(fo_tree, master_reference, first_page_number);
+            let context = FlowContext {
+                page_traits: &page_traits,
+                body_traits: &body_traits,
+                breaker: &self.page_breaker(),
+                first_page_number,
+            };
+            let children = fo_tree.children(flow_node_id);
+            if geometry.column_count > 1 {
+                self.paginate_multicolumn_flow(
+                    fo_tree,
+                    &children,
+                    geometry.column_count,
+                    geometry.column_gap,
+                    &mut pages,
+                    &context,
+                )?;
+            } else {
+                self.paginate_single_column_flow(fo_tree, &children, &mut pages, &context)?;
+            }
         }
 
         // Advance the page counter past this sequence's pages.
         resolver.set_current_page(resolver.current_page() + pages.len());
 
         Ok(pages.into_iter().map(|scaffold| scaffold.tree).collect())
-    }
-
-    /// Dispatch a flow's block children to either single-column overflow
-    /// pagination or multi-column pagination based on `column-count`.
-    fn paginate_flow<'b>(
-        &self,
-        fo_tree: &FoArena<'b>,
-        flow_node_id: NodeId,
-        pages: &mut Vec<PageScaffold>,
-        context: &FlowContext<'_>,
-    ) -> Result<()> {
-        let flow_node = fo_tree.get(flow_node_id).ok_or_else(|| {
-            fop_types::FopError::Generic(format!("Flow node {} not found", flow_node_id))
-        })?;
-        let (column_count, column_gap) = match &flow_node.data {
-            FoNodeData::Flow { properties, .. } => (
-                extract_column_count(properties),
-                extract_column_gap(properties),
-            ),
-            _ => return Ok(()),
-        };
-
-        let children = fo_tree.children(flow_node_id);
-
-        if column_count > 1 {
-            self.paginate_multicolumn_flow(
-                fo_tree,
-                &children,
-                column_count,
-                column_gap,
-                pages,
-                context,
-            )
-        } else {
-            self.paginate_single_column_flow(fo_tree, &children, pages, context)
-        }
     }
 
     /// Single-column height-overflow pagination.
@@ -258,9 +224,9 @@ impl StreamingLayoutEngine {
     /// `keep-with-previous` / `keep-with-next` constraints — is re-emitted at the
     /// top of the new page (mirroring `paginate_flow`'s keep-group migration).
     /// Forced `break-before` / `break-after` page breaks also start a fresh page.
-    fn paginate_single_column_flow<'b>(
+    fn paginate_single_column_flow(
         &self,
-        fo_tree: &FoArena<'b>,
+        fo_tree: FoView<'_>,
         children: &[NodeId],
         pages: &mut Vec<PageScaffold>,
         context: &FlowContext<'_>,
@@ -366,9 +332,9 @@ impl StreamingLayoutEngine {
     /// place), which both drops the migrated head areas cleanly and keeps the
     /// surviving page geometry identical to a page that was filled directly.
     #[allow(clippy::too_many_arguments)]
-    fn migrate_overflow_group<'b>(
+    fn migrate_overflow_group(
         &self,
-        fo_tree: &FoArena<'b>,
+        fo_tree: FoView<'_>,
         page_blocks: &mut Vec<PlacedBlock>,
         pages: &mut Vec<PageScaffold>,
         body_width: Length,
@@ -402,9 +368,9 @@ impl StreamingLayoutEngine {
     /// Move `page_blocks[start..]` to the top of a new page, leaving the current
     /// page with the blocks before them. `page_blocks` then describes the new
     /// page, whose stacking cursor is returned.
-    fn move_blocks_to_new_page<'b>(
+    fn move_blocks_to_new_page(
         &self,
-        fo_tree: &FoArena<'b>,
+        fo_tree: FoView<'_>,
         page_blocks: &mut Vec<PlacedBlock>,
         start: usize,
         pages: &mut Vec<PageScaffold>,
@@ -455,9 +421,9 @@ impl StreamingLayoutEngine {
     /// Newspaper-style final-page balancing is **not** performed here — see the
     /// module documentation residual note.
     #[allow(clippy::too_many_arguments)]
-    fn paginate_multicolumn_flow<'b>(
+    fn paginate_multicolumn_flow(
         &self,
-        fo_tree: &FoArena<'b>,
+        fo_tree: FoView<'_>,
         children: &[NodeId],
         column_count: i32,
         column_gap: Length,
@@ -597,39 +563,29 @@ impl StreamingLayoutEngine {
     /// The line count, and therefore `total_height`, is computed with exactly the
     /// same Knuth-Plass breaking used by [`Self::emit_block`], so the measured
     /// height matches what is emitted.
-    fn measure_block<'b>(
+    fn measure_block(
         &self,
-        fo_tree: &FoArena<'b>,
+        fo_tree: FoView<'_>,
         node_id: NodeId,
         available_width: Length,
     ) -> Option<BlockMetrics> {
-        let node = fo_tree.get(node_id)?;
-        let properties = match &node.data {
-            FoNodeData::Block { properties } => properties,
-            data if has_nested_blocks(fo_tree, node_id) => data.properties()?,
-            _ => return None,
-        };
-
-        let traits = extract_traits(properties);
-        let space_before = extract_space_before(properties);
-        let space_after = extract_space_after(properties);
-        let line_height = traits
-            .line_height
-            .or(traits.font_size)
-            .unwrap_or(Length::from_pt(12.0));
-        let text_align = traits.text_align.unwrap_or(TextAlign::Left);
-        let justify = matches!(text_align, TextAlign::Justify);
+        let is_block = matches!(fo_tree.data(node_id), Some(FoNodeData::Block));
+        if !is_block && !has_nested_blocks(fo_tree, node_id) {
+            return None;
+        }
+        let style = fo_tree.style(node_id);
+        let space_before = space(&style.margin.space_before, available_width);
+        let space_after = space(&style.margin.space_after, available_width);
+        let line_height = line_height(style);
+        let justify = text_align(style) == TextAlign::Justify;
 
         // Count the wrapped lines exactly as emission will.
         let mut line_count = 0usize;
         for child_id in fo_tree.children(node_id) {
-            if let Some(child_node) = fo_tree.get(child_id) {
-                if let FoNodeData::Text(text) = &child_node.data {
-                    let mut text_traits = traits.clone();
-                    text_traits.text_align = Some(text_align);
-                    let breaker = KnuthPlassBreaker::new(available_width).with_justify(justify);
-                    line_count += breaker.break_into_lines(text, &text_traits).len();
-                }
+            if let Some(FoNodeData::Text(text)) = fo_tree.data(child_id) {
+                let breaker = KnuthPlassBreaker::new(available_width).with_justify(justify);
+                let text_traits = traits(fo_tree.style(child_id));
+                line_count += breaker.break_into_lines(text, &text_traits).len();
             }
         }
 
@@ -641,16 +597,16 @@ impl StreamingLayoutEngine {
             space_before,
             space_after,
             total_height: space_before + content_height + space_after,
-            break_before: extract_break_before(properties),
-            break_after: extract_break_after(properties),
+            break_before: style.breaks.before.into(),
+            break_after: style.breaks.after.into(),
         })
     }
 
     /// Emit a block at `y_offset` (x = 0) under `parent_area`, returning the block
     /// area id, or `None` for a non-block node.
-    fn emit_block<'b>(
+    fn emit_block(
         &self,
-        fo_tree: &FoArena<'b>,
+        fo_tree: FoView<'_>,
         node_id: NodeId,
         area_tree: &mut AreaTree,
         parent_area: AreaId,
@@ -675,9 +631,9 @@ impl StreamingLayoutEngine {
     /// column and multi-column paths (the latter passes the column origin as
     /// `x_offset`).
     #[allow(clippy::too_many_arguments)]
-    fn emit_block_at<'b>(
+    fn emit_block_at(
         &self,
-        fo_tree: &FoArena<'b>,
+        fo_tree: FoView<'_>,
         node_id: NodeId,
         area_tree: &mut AreaTree,
         parent_area: AreaId,
@@ -685,22 +641,13 @@ impl StreamingLayoutEngine {
         y_offset: Length,
         available_width: Length,
     ) -> Result<Option<AreaId>> {
-        let node = fo_tree
-            .get(node_id)
-            .ok_or_else(|| fop_types::FopError::Generic(format!("Node {} not found", node_id)))?;
-
-        let properties = match &node.data {
-            FoNodeData::Block { properties } => properties,
-            _ => return Ok(None),
-        };
-
-        let traits = extract_traits(properties);
-        let space_before = extract_space_before(properties);
-        let space_after = extract_space_after(properties);
-        let line_height = traits
-            .line_height
-            .or(traits.font_size)
-            .unwrap_or(Length::from_pt(12.0));
+        if !matches!(fo_tree.data(node_id), Some(FoNodeData::Block)) {
+            return Ok(None);
+        }
+        let style = fo_tree.style(node_id);
+        let space_before = space(&style.margin.space_before, available_width);
+        let space_after = space(&style.margin.space_after, available_width);
+        let line_height = line_height(style);
 
         let mut block_ctx = BlockLayoutContext::new(available_width);
         block_ctx.current_y = y_offset;
@@ -712,52 +659,50 @@ impl StreamingLayoutEngine {
         );
         block_rect.x += x_offset;
 
-        let area = Area::new(AreaType::Block, block_rect).with_traits(traits.clone());
+        let area = Area::new(AreaType::Block, block_rect).with_traits(traits(style));
         let area_id = area_tree.add_area(area);
         area_tree
             .append_child(parent_area, area_id)
             .map_err(fop_types::FopError::Generic)?;
 
-        let text_align = traits.text_align.unwrap_or(TextAlign::Left);
+        let text_align = text_align(style);
         let justify = matches!(text_align, TextAlign::Justify);
 
         let children = fo_tree.children(node_id);
         let mut content_y = Length::ZERO;
         for child_id in children {
-            if let Some(child_node) = fo_tree.get(child_id) {
-                if let FoNodeData::Text(text) = &child_node.data {
-                    let mut text_traits = traits.clone();
-                    text_traits.text_align = Some(text_align);
+            if let Some(FoNodeData::Text(text)) = fo_tree.data(child_id) {
+                let mut text_traits = traits(fo_tree.style(child_id));
+                text_traits.text_align = Some(text_align);
 
-                    let breaker = KnuthPlassBreaker::new(available_width).with_justify(justify);
-                    let lines = breaker.break_into_lines(text, &text_traits);
-                    let line_count = lines.len();
-                    for (i, line) in lines.iter().enumerate() {
-                        let natural = line.natural_width;
-                        let is_last = i + 1 == line_count;
-                        let (x, width) = match text_align {
-                            TextAlign::Left => (Length::ZERO, natural),
-                            TextAlign::Right => (available_width - natural, natural),
-                            TextAlign::Center => ((available_width - natural) / 2, natural),
-                            TextAlign::Justify => {
-                                if is_last {
-                                    (Length::ZERO, natural)
-                                } else {
-                                    (Length::ZERO, available_width)
-                                }
+                let breaker = KnuthPlassBreaker::new(available_width).with_justify(justify);
+                let lines = breaker.break_into_lines(text, &text_traits);
+                let line_count = lines.len();
+                for (i, line) in lines.iter().enumerate() {
+                    let natural = line.natural_width;
+                    let is_last = i + 1 == line_count;
+                    let (x, width) = match text_align {
+                        TextAlign::Left => (Length::ZERO, natural),
+                        TextAlign::Right => (available_width - natural, natural),
+                        TextAlign::Center => ((available_width - natural) / 2, natural),
+                        TextAlign::Justify => {
+                            if is_last {
+                                (Length::ZERO, natural)
+                            } else {
+                                (Length::ZERO, available_width)
                             }
-                        };
+                        }
+                    };
 
-                        let text_rect = Rect::new(x, content_y, width, line_height);
-                        let text_area = Area::text(text_rect, line.text.clone())
-                            .with_traits(text_traits.for_text());
-                        let text_id = area_tree.add_area(text_area);
-                        area_tree
-                            .append_child(area_id, text_id)
-                            .map_err(fop_types::FopError::Generic)?;
+                    let text_rect = Rect::new(x, content_y, width, line_height);
+                    let text_area = Area::text(text_rect, line.text.clone())
+                        .with_traits(text_traits.for_text());
+                    let text_id = area_tree.add_area(text_area);
+                    area_tree
+                        .append_child(area_id, text_id)
+                        .map_err(fop_types::FopError::Generic)?;
 
-                        content_y += line_height;
-                    }
+                    content_y += line_height;
                 }
             }
         }
@@ -767,8 +712,7 @@ impl StreamingLayoutEngine {
         if let Some(block_node) = area_tree.get_mut(area_id) {
             block_node.area.geometry.height = content_height;
             // Carry the keep constraint so overflow keep-group detection works.
-            let keep = extract_keep_constraint(properties);
-            block_node.area.keep_constraint = Some(keep);
+            block_node.area.keep_constraint = Some(keep_constraint(style));
         }
 
         Ok(Some(area_id))
@@ -838,7 +782,7 @@ impl Default for StreamingLayoutEngine {
 /// Iterator that yields one page at a time from an FO tree
 pub struct StreamingLayoutIterator<'a, 'b> {
     engine: &'a StreamingLayoutEngine,
-    input: Input<'b>,
+    fo_tree: FoView<'b>,
     resolver: PageNumberResolver,
     page_sequences: Vec<NodeId>,
     current_seq_index: usize,
@@ -847,8 +791,7 @@ pub struct StreamingLayoutIterator<'a, 'b> {
 }
 
 impl<'a, 'b> StreamingLayoutIterator<'a, 'b> {
-    fn new(engine: &'a StreamingLayoutEngine, input: Input<'b>) -> Self {
-        let fo_tree = input.arena();
+    fn new(engine: &'a StreamingLayoutEngine, fo_tree: FoView<'b>) -> Self {
         // Collect all page-sequence nodes
         let mut page_sequences = Vec::new();
         if let Some((root_id, _)) = fo_tree.root() {
@@ -857,7 +800,7 @@ impl<'a, 'b> StreamingLayoutIterator<'a, 'b> {
             while let Some(id) = pending.pop() {
                 match fo_tree.get(id).map(|node| &node.data) {
                     Some(FoNodeData::PageSequence { .. }) => page_sequences.push(id),
-                    Some(FoNodeData::Root | FoNodeData::PageSequenceWrapper { .. }) => {
+                    Some(FoNodeData::Root | FoNodeData::PageSequenceWrapper) => {
                         pending.extend(fo_tree.children(id).into_iter().rev());
                     }
                     _ => {}
@@ -867,7 +810,7 @@ impl<'a, 'b> StreamingLayoutIterator<'a, 'b> {
 
         Self {
             engine,
-            input,
+            fo_tree,
             resolver: PageNumberResolver::new(),
             page_sequences,
             current_seq_index: 0,
@@ -884,7 +827,7 @@ impl<'a, 'b> StreamingLayoutIterator<'a, 'b> {
         let seq_id = self.page_sequences[self.current_seq_index];
         self.current_page_buffer =
             self.engine
-                .layout_page_sequence(self.input.arena(), seq_id, &mut self.resolver)?;
+                .layout_page_sequence(self.fo_tree, seq_id, &mut self.resolver)?;
         self.current_page_index = 0;
         self.current_seq_index += 1;
 
@@ -921,7 +864,14 @@ impl<'a, 'b> Iterator for StreamingLayoutIterator<'a, 'b> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fop_core::legacy::{FoNode, FoNodeData, PropertyList};
+    use crate::layout::test_support::{areas, document, flow};
+
+    /// A document with `count` empty page sequences
+    pub(super) fn page_sequences(count: usize) -> FoTree {
+        let master = r#"<fo:simple-page-master master-name="m" page-width="400pt" page-height="600pt"><fo:region-body/></fo:simple-page-master>"#;
+        let sequence = r#"<fo:page-sequence master-reference="m"><fo:flow flow-name="xsl-region-body"/></fo:page-sequence>"#;
+        document(master, &sequence.repeat(count))
+    }
 
     #[test]
     fn test_streaming_engine_creation() {
@@ -946,8 +896,7 @@ mod tests {
     #[test]
     fn test_streaming_layout_empty_tree() {
         let engine = StreamingLayoutEngine::new();
-        let fo_tree = FoArena::new();
-
+        let fo_tree = document("", "");
         let mut iter = engine.layout_streaming(&fo_tree);
         assert!(iter.next().is_none());
     }
@@ -955,78 +904,19 @@ mod tests {
     #[test]
     fn test_streaming_layout_single_page() {
         let engine = StreamingLayoutEngine::new();
-        let mut fo_tree = FoArena::new();
-
-        // Create simple FO tree: root -> page-sequence -> flow -> block
-        let root = fo_tree.add_node(FoNode::new(FoNodeData::Root));
-
-        let page_seq = fo_tree.add_node(FoNode::new(FoNodeData::PageSequence {
-            master_reference: "A4".to_string(),
-            format: "1".to_string(),
-            grouping_separator: None,
-            grouping_size: None,
-            properties: PropertyList::new(),
-        }));
-        fo_tree
-            .append_child(root, page_seq)
+        let fo_tree = flow("<fo:block/>");
+        let pages: Vec<_> = engine
+            .layout_streaming(&fo_tree)
+            .collect::<Result<_>>()
             .expect("test: should succeed");
-
-        let flow = fo_tree.add_node(FoNode::new(FoNodeData::Flow {
-            flow_name: "xsl-region-body".to_string(),
-            properties: PropertyList::new(),
-        }));
-        fo_tree
-            .append_child(page_seq, flow)
-            .expect("test: should succeed");
-
-        let block = fo_tree.add_node(FoNode::new(FoNodeData::Block {
-            properties: PropertyList::new(),
-        }));
-        fo_tree
-            .append_child(flow, block)
-            .expect("test: should succeed");
-
-        // Layout in streaming mode
-        let mut page_count = 0;
-        for page_result in engine.layout_streaming(&fo_tree) {
-            let page = page_result.expect("test: should succeed");
-            assert!(!page.is_empty());
-            page_count += 1;
-        }
-
-        assert_eq!(page_count, 1);
+        assert_eq!(pages.len(), 1);
+        assert_eq!(areas(&pages[0], crate::area::AreaType::Block).len(), 1);
     }
 
     #[test]
     fn test_streaming_layout_multiple_pages() {
         let engine = StreamingLayoutEngine::new();
-        let mut fo_tree = FoArena::new();
-
-        let root = fo_tree.add_node(FoNode::new(FoNodeData::Root));
-
-        // Create 3 page sequences (simulating 3 pages)
-        for i in 0..3 {
-            let page_seq = fo_tree.add_node(FoNode::new(FoNodeData::PageSequence {
-                master_reference: format!("page-{}", i),
-                format: "1".to_string(),
-                grouping_separator: None,
-                grouping_size: None,
-                properties: PropertyList::new(),
-            }));
-            fo_tree
-                .append_child(root, page_seq)
-                .expect("test: should succeed");
-
-            let flow = fo_tree.add_node(FoNode::new(FoNodeData::Flow {
-                flow_name: "xsl-region-body".to_string(),
-                properties: PropertyList::new(),
-            }));
-            fo_tree
-                .append_child(page_seq, flow)
-                .expect("test: should succeed");
-        }
-
-        // Layout in streaming mode
+        let fo_tree = page_sequences(3);
         let mut page_count = 0;
         for page_result in engine.layout_streaming(&fo_tree) {
             let page = page_result.expect("test: should succeed");
@@ -1034,7 +924,6 @@ mod tests {
             page_count += 1;
             // Page should be dropped here, freeing memory
         }
-
         assert_eq!(page_count, 3);
     }
 
@@ -1045,31 +934,7 @@ mod tests {
             ..Default::default()
         };
         let engine = StreamingLayoutEngine::with_config(config);
-        let mut fo_tree = FoArena::new();
-
-        let root = fo_tree.add_node(FoNode::new(FoNodeData::Root));
-
-        // Create 10 page sequences
-        for i in 0..10 {
-            let page_seq = fo_tree.add_node(FoNode::new(FoNodeData::PageSequence {
-                master_reference: format!("page-{}", i),
-                format: "1".to_string(),
-                grouping_separator: None,
-                grouping_size: None,
-                properties: PropertyList::new(),
-            }));
-            fo_tree
-                .append_child(root, page_seq)
-                .expect("test: should succeed");
-
-            let flow = fo_tree.add_node(FoNode::new(FoNodeData::Flow {
-                flow_name: "xsl-region-body".to_string(),
-                properties: PropertyList::new(),
-            }));
-            fo_tree
-                .append_child(page_seq, flow)
-                .expect("test: should succeed");
-        }
+        let fo_tree = page_sequences(10);
 
         // Process all pages - memory should stay bounded
         let mut page_count = 0;
@@ -1077,42 +942,15 @@ mod tests {
             let _page = page_result.expect("test: should succeed");
             page_count += 1;
         }
-
         assert_eq!(page_count, 10);
     }
 }
 
 #[cfg(test)]
 mod extended_tests {
+    use super::tests::page_sequences;
     use super::*;
-    use fop_core::legacy::{FoArena, FoNode, FoNodeData, PropertyList};
-
-    // ---- Helper ----
-
-    fn make_fo_tree_with_n_page_sequences(n: usize) -> FoArena<'static> {
-        let mut fo_tree = FoArena::new();
-        let root = fo_tree.add_node(FoNode::new(FoNodeData::Root));
-        for i in 0..n {
-            let page_seq = fo_tree.add_node(FoNode::new(FoNodeData::PageSequence {
-                master_reference: format!("master-{}", i),
-                format: "1".to_string(),
-                grouping_separator: None,
-                grouping_size: None,
-                properties: PropertyList::new(),
-            }));
-            fo_tree
-                .append_child(root, page_seq)
-                .expect("test: should succeed");
-            let flow = fo_tree.add_node(FoNode::new(FoNodeData::Flow {
-                flow_name: "xsl-region-body".to_string(),
-                properties: PropertyList::new(),
-            }));
-            fo_tree
-                .append_child(page_seq, flow)
-                .expect("test: should succeed");
-        }
-        fo_tree
-    }
+    use crate::layout::test_support::{areas, document, flow, sequence};
 
     // ---- StreamingConfig tests ----
 
@@ -1198,32 +1036,22 @@ mod extended_tests {
     #[test]
     fn test_layout_page_has_root_area() {
         let engine = StreamingLayoutEngine::new();
-        let mut fo_tree = FoArena::new();
-        let root = fo_tree.add_node(FoNode::new(FoNodeData::Root));
-        let ps = fo_tree.add_node(FoNode::new(FoNodeData::PageSequence {
-            master_reference: "A4".to_string(),
-            format: "1".to_string(),
-            grouping_separator: None,
-            grouping_size: None,
-            properties: PropertyList::new(),
-        }));
-        fo_tree
-            .append_child(root, ps)
-            .expect("test: should succeed");
-
+        let fo_tree = page_sequences(1);
         let pages: Vec<_> = engine
             .layout_streaming(&fo_tree)
             .collect::<Result<Vec<_>>>()
             .expect("test: should succeed");
         assert_eq!(pages.len(), 1);
-        // Root area should exist in the page tree
-        assert!(!pages[0].is_empty());
+        let (_, page) = pages[0].root().expect("test: a page");
+        // This engine has the size of its pages from its configuration.
+        assert_eq!(page.area.width(), engine.config.page_width);
+        assert_eq!(page.area.height(), engine.config.page_height);
     }
 
     #[test]
     fn test_layout_page_area_count_at_least_one() {
         let engine = StreamingLayoutEngine::new();
-        let fo_tree = make_fo_tree_with_n_page_sequences(1);
+        let fo_tree = page_sequences(1);
         let pages: Vec<_> = engine
             .layout_streaming(&fo_tree)
             .collect::<Result<Vec<_>>>()
@@ -1234,7 +1062,7 @@ mod extended_tests {
     #[test]
     fn test_layout_five_page_sequences() {
         let engine = StreamingLayoutEngine::new();
-        let fo_tree = make_fo_tree_with_n_page_sequences(5);
+        let fo_tree = page_sequences(5);
         let pages: Vec<_> = engine
             .layout_streaming(&fo_tree)
             .collect::<Result<Vec<_>>>()
@@ -1245,7 +1073,7 @@ mod extended_tests {
     #[test]
     fn test_layout_twenty_page_sequences() {
         let engine = StreamingLayoutEngine::new();
-        let fo_tree = make_fo_tree_with_n_page_sequences(20);
+        let fo_tree = page_sequences(20);
         let count = engine
             .layout_streaming(&fo_tree)
             .filter(|r| r.is_ok())
@@ -1256,7 +1084,7 @@ mod extended_tests {
     #[test]
     fn test_each_page_is_independent() {
         let engine = StreamingLayoutEngine::new();
-        let fo_tree = make_fo_tree_with_n_page_sequences(3);
+        let fo_tree = page_sequences(3);
 
         let pages: Vec<_> = engine
             .layout_streaming(&fo_tree)
@@ -1273,56 +1101,24 @@ mod extended_tests {
     #[test]
     fn test_streaming_with_block_text() {
         let engine = StreamingLayoutEngine::new();
-        let mut fo_tree = FoArena::new();
-
-        let root = fo_tree.add_node(FoNode::new(FoNodeData::Root));
-        let ps = fo_tree.add_node(FoNode::new(FoNodeData::PageSequence {
-            master_reference: "A4".to_string(),
-            format: "1".to_string(),
-            grouping_separator: None,
-            grouping_size: None,
-            properties: PropertyList::new(),
-        }));
-        fo_tree
-            .append_child(root, ps)
-            .expect("test: should succeed");
-
-        let flow = fo_tree.add_node(FoNode::new(FoNodeData::Flow {
-            flow_name: "xsl-region-body".to_string(),
-            properties: PropertyList::new(),
-        }));
-        fo_tree
-            .append_child(ps, flow)
-            .expect("test: should succeed");
-
-        let block = fo_tree.add_node(FoNode::new(FoNodeData::Block {
-            properties: PropertyList::new(),
-        }));
-        fo_tree
-            .append_child(flow, block)
-            .expect("test: should succeed");
-
-        let text = fo_tree.add_node(FoNode::new(FoNodeData::Text("Hello, World!".to_string())));
-        fo_tree
-            .append_child(block, text)
-            .expect("test: should succeed");
-
+        let fo_tree = flow("<fo:block>Hello, World!</fo:block>");
         let pages: Vec<_> = engine
             .layout_streaming(&fo_tree)
             .collect::<Result<Vec<_>>>()
             .expect("test: should succeed");
         assert_eq!(pages.len(), 1);
-        // Text area should be present
-        assert!(!pages[0].is_empty());
+        let texts = areas(&pages[0], crate::area::AreaType::Text);
+        let texts: Vec<_> = texts
+            .iter()
+            .filter_map(|area| area.text_content())
+            .collect();
+        assert_eq!(texts, ["Hello, World!"]);
     }
 
     #[test]
     fn test_streaming_no_page_sequences_in_root() {
         let engine = StreamingLayoutEngine::new();
-        let mut fo_tree = FoArena::new();
-        // Only a root with no page sequences
-        fo_tree.add_node(FoNode::new(FoNodeData::Root));
-
+        let fo_tree = document("", "");
         let pages: Vec<_> = engine
             .layout_streaming(&fo_tree)
             .collect::<Result<Vec<_>>>()
@@ -1333,24 +1129,14 @@ mod extended_tests {
     #[test]
     fn test_streaming_page_sequence_without_flow() {
         let engine = StreamingLayoutEngine::new();
-        let mut fo_tree = FoArena::new();
-        let root = fo_tree.add_node(FoNode::new(FoNodeData::Root));
-        let ps = fo_tree.add_node(FoNode::new(FoNodeData::PageSequence {
-            master_reference: "A4".to_string(),
-            format: "1".to_string(),
-            grouping_separator: None,
-            grouping_size: None,
-            properties: PropertyList::new(),
-        }));
-        fo_tree
-            .append_child(root, ps)
-            .expect("test: should succeed");
-        // No flow child – should produce one page but minimal area tree
+        // No flow child: one page with nothing on it
+        let fo_tree = sequence("", "");
         let pages: Vec<_> = engine
             .layout_streaming(&fo_tree)
             .collect::<Result<Vec<_>>>()
             .expect("test: should succeed");
         assert_eq!(pages.len(), 1);
+        assert!(areas(&pages[0], crate::area::AreaType::Block).is_empty());
     }
 
     #[test]
@@ -1358,7 +1144,7 @@ mod extended_tests {
         // The iterator should not lay out ALL pages when constructed
         // We can verify by checking that it yields items one by one
         let engine = StreamingLayoutEngine::new();
-        let fo_tree = make_fo_tree_with_n_page_sequences(5);
+        let fo_tree = page_sequences(5);
         let mut iter = engine.layout_streaming(&fo_tree);
 
         // First next() should return Some
@@ -1370,7 +1156,7 @@ mod extended_tests {
     #[test]
     fn test_streaming_iterator_terminates() {
         let engine = StreamingLayoutEngine::new();
-        let fo_tree = make_fo_tree_with_n_page_sequences(3);
+        let fo_tree = page_sequences(3);
         let iter = engine.layout_streaming(&fo_tree);
 
         // Collect all and verify termination
@@ -1385,7 +1171,7 @@ mod extended_tests {
     #[test]
     fn test_streaming_zero_page_sequences() {
         let engine = StreamingLayoutEngine::new();
-        let fo_tree = FoArena::new();
+        let fo_tree = document("", "");
         let count = engine.layout_streaming(&fo_tree).count();
         assert_eq!(count, 0);
     }
@@ -1393,7 +1179,7 @@ mod extended_tests {
     #[test]
     fn test_streaming_produces_page_area_type() {
         let engine = StreamingLayoutEngine::new();
-        let fo_tree = make_fo_tree_with_n_page_sequences(1);
+        let fo_tree = page_sequences(1);
         let pages: Vec<_> = engine
             .layout_streaming(&fo_tree)
             .collect::<Result<Vec<_>>>()
@@ -1414,7 +1200,7 @@ mod extended_tests {
 mod pagination_parity_tests {
     use super::*;
     use crate::area::AreaType;
-    use fop_core::legacy::{FoArena, FoNode, FoNodeData, PropertyId, PropertyList, PropertyValue};
+    use crate::layout::test_support::{body, sequence};
     use fop_types::Length;
 
     /// Count the `Block` areas directly under the (single) region-body of a page.
@@ -1458,48 +1244,16 @@ mod pagination_parity_tests {
         out
     }
 
-    /// Build a page-sequence whose flow holds `n` tall blocks (each one
-    /// `font_size` pt high), optionally multi-column.
-    fn flow_of_tall_blocks(
-        n: usize,
-        font_size_pt: f64,
-        column_count: Option<i32>,
-    ) -> FoArena<'static> {
-        let mut fo_tree = FoArena::new();
-        let root = fo_tree.add_node(FoNode::new(FoNodeData::Root));
-        let ps = fo_tree.add_node(FoNode::new(FoNodeData::PageSequence {
-            master_reference: "A4".to_string(),
-            format: "1".to_string(),
-            grouping_separator: None,
-            grouping_size: None,
-            properties: PropertyList::new(),
-        }));
-        fo_tree
-            .append_child(root, ps)
-            .expect("append page-sequence");
-
-        let mut flow_props = PropertyList::new();
-        if let Some(cc) = column_count {
-            flow_props.set(PropertyId::ColumnCount, PropertyValue::Integer(cc));
-        }
-        let flow = fo_tree.add_node(FoNode::new(FoNodeData::Flow {
-            flow_name: "xsl-region-body".to_string(),
-            properties: flow_props,
-        }));
-        fo_tree.append_child(ps, flow).expect("append flow");
-
-        for _ in 0..n {
-            let mut block_props = PropertyList::new();
-            block_props.set(
-                PropertyId::FontSize,
-                PropertyValue::Length(Length::from_pt(font_size_pt)),
-            );
-            let block = fo_tree.add_node(FoNode::new(FoNodeData::Block {
-                properties: block_props,
-            }));
-            fo_tree.append_child(flow, block).expect("append block");
-        }
-        fo_tree
+    /// A flow of `n` tall blocks, each one `font_size` pt high, on A4 pages with
+    /// margins of 72pt and possibly several columns, which belong to the
+    /// region-body (XSL-FO 1.1 section 7.27.2)
+    fn flow_of_tall_blocks(n: usize, font_size_pt: f64, column_count: Option<i32>) -> FoTree {
+        let columns = column_count.unwrap_or(1);
+        let master = format!(
+            r#"<fo:simple-page-master master-name="m" page-width="210mm" page-height="297mm" margin="72pt"><fo:region-body column-count="{columns}"/></fo:simple-page-master>"#
+        );
+        let block = format!(r#"<fo:block font-size="{font_size_pt}pt"/>"#);
+        sequence(&master, &body(&block.repeat(n)))
     }
 
     #[test]

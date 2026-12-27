@@ -109,7 +109,6 @@ fn main() -> fop_types::Result<()> {
 | `tree` | `FoTree`, `FoNode`, `FoNodeData`; `FoTreeBuilder`; content models |
 | `style` | `ComputedStyle` and its groups, the types of the values, and their computation |
 | `xml` | `XmlParser`, namespaces, limits for untrusted documents |
-| `legacy` | Hidden; the property lists that `fop-layout` still reads. It goes away when layout reads `ComputedStyle` |
 
 ## Dependencies
 

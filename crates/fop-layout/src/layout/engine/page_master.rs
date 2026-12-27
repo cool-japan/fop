@@ -2,7 +2,8 @@
 //!
 //! Handles `fo:page-sequence-master` and the sub-sequence specifiers in it.
 
-use fop_core::legacy::{FoArena, FoNodeData, NodeId};
+use crate::layout::view::FoView;
+use fop_core::{FoNodeData, NodeId};
 use fop_types::Result;
 
 use super::types::PageContext;
@@ -29,7 +30,7 @@ impl LayoutEngine {
     /// should be asked to resolve.
     pub(super) fn resolve_page_master_for_page(
         &self,
-        fo_tree: &FoArena,
+        fo_tree: FoView<'_>,
         master_reference: &str,
         context: &PageContext,
         is_blank: bool,
@@ -51,7 +52,7 @@ impl LayoutEngine {
     /// it names a simple-page-master the legacy single-geometry path is kept.
     pub(super) fn is_page_sequence_master(
         &self,
-        fo_tree: &FoArena,
+        fo_tree: FoView<'_>,
         master_reference: &str,
     ) -> bool {
         if let Some((root_id, _)) = fo_tree.root() {
@@ -78,7 +79,7 @@ impl LayoutEngine {
     /// Select the appropriate page master based on page context and conditions
     pub(super) fn select_page_master(
         &self,
-        fo_tree: &FoArena,
+        fo_tree: FoView<'_>,
         master_reference: &str,
         context: &PageContext,
         _is_blank: bool,
@@ -107,7 +108,7 @@ impl LayoutEngine {
     /// Find the page master within the layout-master-set
     pub(super) fn find_page_master(
         &self,
-        fo_tree: &FoArena,
+        fo_tree: FoView<'_>,
         layout_master_set_id: NodeId,
         master_reference: &str,
         context: &PageContext,
@@ -146,7 +147,7 @@ impl LayoutEngine {
     /// all of them are used up, the last one is used again.
     fn select_from_sequence_master(
         &self,
-        fo_tree: &FoArena,
+        fo_tree: FoView<'_>,
         sequence_master_id: NodeId,
         context: &PageContext,
         is_blank: bool,
@@ -194,7 +195,7 @@ impl LayoutEngine {
     /// Evaluate conditional page master references and return the first matching one
     pub(super) fn evaluate_conditional_masters(
         &self,
-        fo_tree: &FoArena,
+        fo_tree: FoView<'_>,
         alternatives_id: NodeId,
         context: &PageContext,
         is_blank: bool,
@@ -227,10 +228,10 @@ impl LayoutEngine {
     /// Check if page position matches
     pub(super) fn matches_page_position(
         &self,
-        page_position: &fop_core::legacy::PagePosition,
+        page_position: &fop_core::tree::PagePosition,
         context: &PageContext,
     ) -> bool {
-        use fop_core::legacy::PagePosition;
+        use fop_core::tree::PagePosition;
         match page_position {
             PagePosition::First => context.is_first_page(),
             PagePosition::Last => context.is_last_page(),
@@ -243,10 +244,10 @@ impl LayoutEngine {
     /// Check if odd/even matches
     pub(super) fn matches_odd_or_even(
         &self,
-        odd_or_even: &fop_core::legacy::OddOrEven,
+        odd_or_even: &fop_core::tree::OddOrEven,
         context: &PageContext,
     ) -> bool {
-        use fop_core::legacy::OddOrEven;
+        use fop_core::tree::OddOrEven;
         match odd_or_even {
             OddOrEven::Odd => context.is_odd_page(),
             OddOrEven::Even => context.is_even_page(),
@@ -257,10 +258,10 @@ impl LayoutEngine {
     /// Check if blank/not-blank matches
     pub(super) fn matches_blank_or_not_blank(
         &self,
-        blank_or_not_blank: &fop_core::legacy::BlankOrNotBlank,
+        blank_or_not_blank: &fop_core::tree::BlankOrNotBlank,
         is_blank: bool,
     ) -> bool {
-        use fop_core::legacy::BlankOrNotBlank;
+        use fop_core::tree::BlankOrNotBlank;
         match blank_or_not_blank {
             BlankOrNotBlank::Blank => is_blank,
             BlankOrNotBlank::NotBlank => !is_blank,

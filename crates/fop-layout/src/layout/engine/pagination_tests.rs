@@ -1,7 +1,8 @@
 use super::*;
 use crate::area::AreaType;
-use fop_core::legacy::{FoNode, PropertyList, PropertyValue};
-use std::borrow::Cow;
+use crate::layout::test_support::{body, children, sequence, text};
+use fop_core::tree::RetrievePosition;
+use fop_core::FoTree;
 
 /// Specification for one flow block: its (line-)height in points and an
 /// optional forced `break-before` value (e.g. `"page"`).
@@ -38,7 +39,7 @@ fn build_doc(
     before_extent_pt: f64,
     header: bool,
     blocks: &[BlockSpec],
-) -> FoArena<'static> {
+) -> FoTree {
     build_doc_columns(
         page_w_pt,
         page_h_pt,
@@ -50,8 +51,8 @@ fn build_doc(
     )
 }
 
-/// Like [`build_doc`], but sets `column-count` / `column-gap` on the flow so
-/// the multi-column paginator is exercised.  `column_count <= 1` yields a
+/// Like [`build_doc`], but sets `column-count` / `column-gap` on the region-body
+/// (XSL-FO 1.1 section 7.27.2) so the multi-column paginator is exercised.  `column_count <= 1` yields a
 /// single-column flow identical to [`build_doc`].
 #[allow(clippy::too_many_arguments)]
 fn build_doc_columns(
@@ -62,118 +63,29 @@ fn build_doc_columns(
     column_count: i32,
     column_gap_pt: f64,
     blocks: &[BlockSpec],
-) -> FoArena<'static> {
-    let mut fo = FoArena::new();
-    let root = fo.add_node(FoNode::new(FoNodeData::Root));
-
-    // --- layout-master-set / simple-page-master ---
-    let lms = fo.add_node(FoNode::new(FoNodeData::LayoutMasterSet));
-    fo.append_child(root, lms).expect("test: append lms");
-
-    let mut spm_props = PropertyList::new();
-    spm_props.set(
-        PropertyId::PageWidth,
-        PropertyValue::Length(Length::from_pt(page_w_pt)),
+) -> FoTree {
+    let before = if before_extent_pt > 0.0 {
+        format!(r#"<fo:region-before extent="{before_extent_pt}pt"/>"#)
+    } else {
+        String::new()
+    };
+    let master = format!(
+        r#"<fo:simple-page-master master-name="m" page-width="{page_w_pt}pt" page-height="{page_h_pt}pt"><fo:region-body column-count="{column_count}" column-gap="{column_gap_pt}pt"/>{before}</fo:simple-page-master>"#
     );
-    spm_props.set(
-        PropertyId::PageHeight,
-        PropertyValue::Length(Length::from_pt(page_h_pt)),
-    );
-    for margin in [
-        PropertyId::MarginTop,
-        PropertyId::MarginBottom,
-        PropertyId::MarginLeft,
-        PropertyId::MarginRight,
-    ] {
-        spm_props.set(margin, PropertyValue::Length(Length::ZERO));
-    }
-    let spm = fo.add_node(FoNode::new(FoNodeData::SimplePageMaster {
-        master_name: "pm".to_string(),
-        properties: spm_props,
-    }));
-    fo.append_child(lms, spm).expect("test: append spm");
-
-    if before_extent_pt > 0.0 {
-        let mut rb_props = PropertyList::new();
-        rb_props.set(
-            PropertyId::Extent,
-            PropertyValue::Length(Length::from_pt(before_extent_pt)),
-        );
-        let rb = fo.add_node(FoNode::new(FoNodeData::RegionBefore {
-            properties: rb_props,
-        }));
-        fo.append_child(spm, rb)
-            .expect("test: append region-before");
-    }
-    let body = fo.add_node(FoNode::new(FoNodeData::RegionBody {
-        properties: PropertyList::new(),
-    }));
-    fo.append_child(spm, body)
-        .expect("test: append region-body");
-
-    // --- page-sequence ---
-    let ps = fo.add_node(FoNode::new(FoNodeData::PageSequence {
-        master_reference: "pm".to_string(),
-        format: "1".to_string(),
-        grouping_separator: None,
-        grouping_size: None,
-        properties: PropertyList::new(),
-    }));
-    fo.append_child(root, ps)
-        .expect("test: append page-sequence");
-
-    if header {
-        let sc = fo.add_node(FoNode::new(FoNodeData::StaticContent {
-            flow_name: "xsl-region-before".to_string(),
-            properties: PropertyList::new(),
-        }));
-        fo.append_child(ps, sc)
-            .expect("test: append static-content");
-        let mut hp = PropertyList::new();
-        hp.set(
-            PropertyId::LineHeight,
-            PropertyValue::Length(Length::from_pt(20.0)),
-        );
-        let hb = fo.add_node(FoNode::new(FoNodeData::Block { properties: hp }));
-        fo.append_child(sc, hb).expect("test: append header block");
-        let ht = fo.add_node(FoNode::new(FoNodeData::Text("HEADER".to_string())));
-        fo.append_child(hb, ht).expect("test: append header text");
-    }
-
-    let mut flow_props = PropertyList::new();
-    if column_count > 1 {
-        flow_props.set(
-            PropertyId::ColumnCount,
-            PropertyValue::Integer(column_count),
-        );
-        flow_props.set(
-            PropertyId::ColumnGap,
-            PropertyValue::Length(Length::from_pt(column_gap_pt)),
-        );
-    }
-    let flow = fo.add_node(FoNode::new(FoNodeData::Flow {
-        flow_name: "xsl-region-body".to_string(),
-        properties: flow_props,
-    }));
-    fo.append_child(ps, flow).expect("test: append flow");
-
-    for spec in blocks {
-        let mut bp = PropertyList::new();
-        bp.set(
-            PropertyId::LineHeight,
-            PropertyValue::Length(Length::from_pt(spec.height_pt)),
-        );
-        if let Some(bb) = spec.break_before {
-            bp.set(
-                PropertyId::BreakBefore,
-                PropertyValue::String(Cow::Borrowed(bb)),
-            );
-        }
-        let b = fo.add_node(FoNode::new(FoNodeData::Block { properties: bp }));
-        fo.append_child(flow, b).expect("test: append flow block");
-    }
-
-    fo
+    let header = if header {
+        r#"<fo:static-content flow-name="xsl-region-before"><fo:block line-height="20pt">HEADER</fo:block></fo:static-content>"#
+    } else {
+        ""
+    };
+    let blocks: String = blocks
+        .iter()
+        .map(|block| {
+            let break_before = block.break_before.unwrap_or("auto");
+            let height = block.height_pt;
+            format!(r#"<fo:block line-height="{height}pt" break-before="{break_before}"/>"#)
+        })
+        .collect();
+    sequence(&master, &format!("{header}{}", body(&blocks)))
 }
 
 /// All top-level `Page` areas in tree order.
@@ -198,14 +110,7 @@ fn region_of(tree: &AreaTree, page_id: AreaId) -> AreaId {
 
 /// The `Block` children of a region-body.
 fn blocks_of(tree: &AreaTree, region_id: AreaId) -> Vec<AreaId> {
-    tree.children(region_id)
-        .into_iter()
-        .filter(|c| {
-            tree.get(*c)
-                .map(|n| n.area.area_type == AreaType::Block)
-                .unwrap_or(false)
-        })
-        .collect()
+    children(tree, region_id, AreaType::Block)
 }
 
 /// Tall flow ⇒ ≥2 pages, real reparenting, and every page's content fits
@@ -412,70 +317,9 @@ fn test_forced_break_before_starts_new_page() {
 /// the b2+b3 pair migrates together ⇒ page 1 = [b1], page 2 = [b2, b3].
 #[test]
 fn test_keep_with_previous_migrates_pair() {
-    let mut fo = FoArena::new();
-    let root = fo.add_node(FoNode::new(FoNodeData::Root));
-    let lms = fo.add_node(FoNode::new(FoNodeData::LayoutMasterSet));
-    fo.append_child(root, lms).expect("test: append lms");
-
-    let mut spm_props = PropertyList::new();
-    spm_props.set(
-        PropertyId::PageWidth,
-        PropertyValue::Length(Length::from_pt(200.0)),
-    );
-    spm_props.set(
-        PropertyId::PageHeight,
-        PropertyValue::Length(Length::from_pt(250.0)),
-    );
-    for margin in [
-        PropertyId::MarginTop,
-        PropertyId::MarginBottom,
-        PropertyId::MarginLeft,
-        PropertyId::MarginRight,
-    ] {
-        spm_props.set(margin, PropertyValue::Length(Length::ZERO));
-    }
-    let spm = fo.add_node(FoNode::new(FoNodeData::SimplePageMaster {
-        master_name: "pm".to_string(),
-        properties: spm_props,
-    }));
-    fo.append_child(lms, spm).expect("test: append spm");
-    let body = fo.add_node(FoNode::new(FoNodeData::RegionBody {
-        properties: PropertyList::new(),
-    }));
-    fo.append_child(spm, body)
-        .expect("test: append region-body");
-
-    let ps = fo.add_node(FoNode::new(FoNodeData::PageSequence {
-        master_reference: "pm".to_string(),
-        format: "1".to_string(),
-        grouping_separator: None,
-        grouping_size: None,
-        properties: PropertyList::new(),
-    }));
-    fo.append_child(root, ps)
-        .expect("test: append page-sequence");
-    let flow = fo.add_node(FoNode::new(FoNodeData::Flow {
-        flow_name: "xsl-region-body".to_string(),
-        properties: PropertyList::new(),
-    }));
-    fo.append_child(ps, flow).expect("test: append flow");
-
-    // b1, b2 (plain 100pt) and b3 (100pt, keep-with-previous=always).
-    for keep in [false, false, true] {
-        let mut bp = PropertyList::new();
-        bp.set(
-            PropertyId::LineHeight,
-            PropertyValue::Length(Length::from_pt(100.0)),
-        );
-        if keep {
-            bp.set(
-                PropertyId::KeepWithPrevious,
-                PropertyValue::String(Cow::Borrowed("always")),
-            );
-        }
-        let b = fo.add_node(FoNode::new(FoNodeData::Block { properties: bp }));
-        fo.append_child(flow, b).expect("test: append block");
-    }
+    let master = r#"<fo:simple-page-master master-name="m" page-width="200pt" page-height="250pt"><fo:region-body/></fo:simple-page-master>"#;
+    let blocks = r#"<fo:block line-height="100pt"/><fo:block line-height="100pt"/><fo:block line-height="100pt" keep-with-previous="always"/>"#;
+    let fo = sequence(master, &body(blocks));
 
     let engine = LayoutEngine::new();
     let tree = engine.layout(&fo).expect("test: layout should succeed");
@@ -983,8 +827,6 @@ fn test_multicolumn_forced_column_break_honoured_under_balancing() {
 // Page-accurate fo:marker / fo:retrieve-marker (running headers)
 // -----------------------------------------------------------------------
 
-use fop_core::legacy::RetrievePosition;
-
 /// Build a paginated document whose region-before header retrieves the
 /// `sec` marker, and whose flow stacks one block per `block_markers` entry —
 /// each `Some(text)` block carrying an `fo:marker marker-class-name="sec"`
@@ -1005,148 +847,40 @@ fn build_marker_doc(
     retrieve_boundary: &'static str,
     block_height_pt: f64,
     block_markers: &[Option<&str>],
-) -> FoArena<'static> {
-    let mut fo = FoArena::new();
-    let root = fo.add_node(FoNode::new(FoNodeData::Root));
-
-    let lms = fo.add_node(FoNode::new(FoNodeData::LayoutMasterSet));
-    fo.append_child(root, lms).expect("test: append lms");
-
-    let mut spm_props = PropertyList::new();
-    spm_props.set(
-        PropertyId::PageWidth,
-        PropertyValue::Length(Length::from_pt(page_w_pt)),
+) -> FoTree {
+    let master = format!(
+        r#"<fo:simple-page-master master-name="m" page-width="{page_w_pt}pt" page-height="{page_h_pt}pt"><fo:region-body/><fo:region-before extent="{before_extent_pt}pt"/></fo:simple-page-master>"#
     );
-    spm_props.set(
-        PropertyId::PageHeight,
-        PropertyValue::Length(Length::from_pt(page_h_pt)),
+    let position = match retrieve_position {
+        RetrievePosition::FirstStartingWithinPage => "first-starting-within-page",
+        RetrievePosition::FirstIncludingCarryover => "first-including-carryover",
+        RetrievePosition::LastStartingWithinPage => "last-starting-within-page",
+        RetrievePosition::LastEndingWithinPage => "last-ending-within-page",
+    };
+    let header = format!(
+        r#"<fo:static-content flow-name="xsl-region-before"><fo:retrieve-marker retrieve-class-name="sec" retrieve-position="{position}" retrieve-boundary="{retrieve_boundary}"/></fo:static-content>"#
     );
-    for margin in [
-        PropertyId::MarginTop,
-        PropertyId::MarginBottom,
-        PropertyId::MarginLeft,
-        PropertyId::MarginRight,
-    ] {
-        spm_props.set(margin, PropertyValue::Length(Length::ZERO));
-    }
-    let spm = fo.add_node(FoNode::new(FoNodeData::SimplePageMaster {
-        master_name: "pm".to_string(),
-        properties: spm_props,
-    }));
-    fo.append_child(lms, spm).expect("test: append spm");
-
-    let mut rb_props = PropertyList::new();
-    rb_props.set(
-        PropertyId::Extent,
-        PropertyValue::Length(Length::from_pt(before_extent_pt)),
-    );
-    let rb = fo.add_node(FoNode::new(FoNodeData::RegionBefore {
-        properties: rb_props,
-    }));
-    fo.append_child(spm, rb)
-        .expect("test: append region-before");
-
-    let body = fo.add_node(FoNode::new(FoNodeData::RegionBody {
-        properties: PropertyList::new(),
-    }));
-    fo.append_child(spm, body)
-        .expect("test: append region-body");
-
-    let ps = fo.add_node(FoNode::new(FoNodeData::PageSequence {
-        master_reference: "pm".to_string(),
-        format: "1".to_string(),
-        grouping_separator: None,
-        grouping_size: None,
-        properties: PropertyList::new(),
-    }));
-    fo.append_child(root, ps)
-        .expect("test: append page-sequence");
-
-    // Header: a static-content whose direct child is the retrieve-marker.
-    let sc = fo.add_node(FoNode::new(FoNodeData::StaticContent {
-        flow_name: "xsl-region-before".to_string(),
-        properties: PropertyList::new(),
-    }));
-    fo.append_child(ps, sc)
-        .expect("test: append static-content");
-    let mut rm_props = PropertyList::new();
-    rm_props.set(
-        PropertyId::RetrieveBoundary,
-        PropertyValue::String(Cow::Borrowed(retrieve_boundary)),
-    );
-    let rm = fo.add_node(FoNode::new(FoNodeData::RetrieveMarker {
-        retrieve_class_name: "sec".to_string(),
-        retrieve_position,
-        properties: rm_props,
-    }));
-    fo.append_child(sc, rm)
-        .expect("test: append retrieve-marker");
-
-    // Flow: one block per entry, optionally carrying a `sec` marker.
-    let flow = fo.add_node(FoNode::new(FoNodeData::Flow {
-        flow_name: "xsl-region-body".to_string(),
-        properties: PropertyList::new(),
-    }));
-    fo.append_child(ps, flow).expect("test: append flow");
-
-    for marker_text in block_markers {
-        let mut bp = PropertyList::new();
-        bp.set(
-            PropertyId::LineHeight,
-            PropertyValue::Length(Length::from_pt(block_height_pt)),
-        );
-        let block = fo.add_node(FoNode::new(FoNodeData::Block { properties: bp }));
-        fo.append_child(flow, block)
-            .expect("test: append flow block");
-
-        if let Some(text) = marker_text {
-            let marker = fo.add_node(FoNode::new(FoNodeData::Marker {
-                marker_class_name: "sec".to_string(),
-                properties: PropertyList::new(),
-            }));
-            fo.append_child(block, marker).expect("test: append marker");
-            let mut mbp = PropertyList::new();
-            mbp.set(
-                PropertyId::LineHeight,
-                PropertyValue::Length(Length::from_pt(12.0)),
-            );
-            let marker_block = fo.add_node(FoNode::new(FoNodeData::Block { properties: mbp }));
-            fo.append_child(marker, marker_block)
-                .expect("test: append marker block");
-            let marker_text_node = fo.add_node(FoNode::new(FoNodeData::Text(text.to_string())));
-            fo.append_child(marker_block, marker_text_node)
-                .expect("test: append marker text");
-        }
-    }
-
-    fo
+    let blocks: String = block_markers
+        .iter()
+        .map(|marker| {
+            let marker = marker.map_or(String::new(), |text| {
+                format!(
+                    r#"<fo:marker marker-class-name="sec"><fo:block line-height="12pt">{text}</fo:block></fo:marker>"#
+                )
+            });
+            format!(r#"<fo:block line-height="{block_height_pt}pt">{marker}</fo:block>"#)
+        })
+        .collect();
+    sequence(&master, &format!("{header}{}", body(&blocks)))
 }
 
 /// Concatenated, trimmed text rendered into a page's `Header` area (the
 /// content the running header's retrieve-marker resolved to).
 fn header_text(tree: &AreaTree, page_id: AreaId) -> String {
-    let header = tree.children(page_id).into_iter().find(|&child| {
-        tree.get(child)
-            .map(|n| n.area.area_type == AreaType::Header)
-            .unwrap_or(false)
-    });
-    let mut out = String::new();
-    if let Some(header_id) = header {
-        collect_area_text(tree, header_id, &mut out);
-    }
-    out.trim().to_string()
-}
-
-/// Append all `Text` content under `id` (depth-first) to `out`.
-fn collect_area_text(tree: &AreaTree, id: AreaId, out: &mut String) {
-    if let Some(node) = tree.get(id) {
-        if let Some(text) = node.area.text_content() {
-            out.push_str(text);
-        }
-        for child_id in tree.children(id) {
-            collect_area_text(tree, child_id, out);
-        }
-    }
+    children(tree, page_id, AreaType::Header)
+        .first()
+        .map(|header| text(tree, *header))
+        .unwrap_or_default()
 }
 
 /// Each page's running header shows the marker that starts on *that* page —
@@ -1339,7 +1073,7 @@ fn test_marker_carryover_when_page_has_no_fresh_marker() {
 // used for overflow — each page's resolved geometry is asserted via its
 // top-level `Page` area width.
 
-use fop_core::legacy::{BlankOrNotBlank, OddOrEven, PagePosition};
+use fop_core::tree::{BlankOrNotBlank, OddOrEven, PagePosition};
 
 /// One simple-page-master to register in the layout-master-set.
 struct MasterSpec {
@@ -1359,115 +1093,61 @@ struct AltSpec {
     blank_or_not_blank: BlankOrNotBlank,
 }
 
-fn add_simple_master(fo: &mut FoArena<'static>, lms: NodeId, spec: &MasterSpec) {
-    let mut props = PropertyList::new();
-    props.set(
-        PropertyId::PageWidth,
-        PropertyValue::Length(Length::from_pt(spec.page_w_pt)),
-    );
-    // A tall page so the short flows below never overflow — page count is
-    // driven purely by the explicit forced breaks.
-    props.set(
-        PropertyId::PageHeight,
-        PropertyValue::Length(Length::from_pt(2000.0)),
-    );
-    for margin in [
-        PropertyId::MarginTop,
-        PropertyId::MarginBottom,
-        PropertyId::MarginLeft,
-    ] {
-        props.set(margin, PropertyValue::Length(Length::ZERO));
-    }
-    props.set(
-        PropertyId::MarginRight,
-        PropertyValue::Length(Length::from_pt(spec.margin_right_pt)),
-    );
-    let spm = fo.add_node(FoNode::new(FoNodeData::SimplePageMaster {
-        master_name: spec.name.to_string(),
-        properties: props,
-    }));
-    fo.append_child(lms, spm).expect("test: append spm");
-    let body = fo.add_node(FoNode::new(FoNodeData::RegionBody {
-        properties: PropertyList::new(),
-    }));
-    fo.append_child(spm, body)
-        .expect("test: append region-body");
+/// A tall page, so that the short flows below never overflow: the page count is
+/// driven purely by the explicit forced breaks.
+fn simple_master(spec: &MasterSpec) -> String {
+    let MasterSpec {
+        name,
+        page_w_pt,
+        margin_right_pt,
+    } = spec;
+    format!(
+        r#"<fo:simple-page-master master-name="{name}" page-width="{page_w_pt}pt" page-height="2000pt" margin-right="{margin_right_pt}pt"><fo:region-body/></fo:simple-page-master>"#
+    )
+}
+
+/// `<fo:conditional-page-master-reference>` for an alternative
+fn conditional_reference(alternative: &AltSpec) -> String {
+    let position = match alternative.page_position {
+        PagePosition::First => "first",
+        PagePosition::Last => "last",
+        PagePosition::Rest => "rest",
+        PagePosition::Only => "only",
+        PagePosition::Any => "any",
+    };
+    let parity = match alternative.odd_or_even {
+        OddOrEven::Odd => "odd",
+        OddOrEven::Even => "even",
+        OddOrEven::Any => "any",
+    };
+    let blank = match alternative.blank_or_not_blank {
+        BlankOrNotBlank::Blank => "blank",
+        BlankOrNotBlank::NotBlank => "not-blank",
+        BlankOrNotBlank::Any => "any",
+    };
+    let master = alternative.master_reference;
+    format!(
+        r#"<fo:conditional-page-master-reference master-reference="{master}" page-position="{position}" odd-or-even="{parity}" blank-or-not-blank="{blank}"/>"#
+    )
 }
 
 /// Build a document whose single page-sequence references a
-/// `page-sequence-master` (named `"seqmaster"`) made of the supplied
+/// `page-sequence-master` made of the supplied
 /// conditional alternatives, with `n_pages` flow blocks each separated by a
 /// forced page break (so exactly `n_pages` pages are produced).
 fn build_conditional_doc(
     masters: &[MasterSpec],
     alternatives: &[AltSpec],
     n_pages: usize,
-) -> FoArena<'static> {
-    let mut fo = FoArena::new();
-    let root = fo.add_node(FoNode::new(FoNodeData::Root));
-
-    let lms = fo.add_node(FoNode::new(FoNodeData::LayoutMasterSet));
-    fo.append_child(root, lms).expect("test: append lms");
-
-    for m in masters {
-        add_simple_master(&mut fo, lms, m);
-    }
-
-    // page-sequence-master with repeatable-page-master-alternatives.
-    let psm = fo.add_node(FoNode::new(FoNodeData::PageSequenceMaster {
-        master_name: "seqmaster".to_string(),
-    }));
-    fo.append_child(lms, psm).expect("test: append psm");
-    let rpma = fo.add_node(FoNode::new(FoNodeData::RepeatablePageMasterAlternatives {
-        maximum_repeats: None,
-    }));
-    fo.append_child(psm, rpma).expect("test: append rpma");
-    for alt in alternatives {
-        let cpmr = fo.add_node(FoNode::new(FoNodeData::ConditionalPageMasterReference {
-            master_reference: alt.master_reference.to_string(),
-            page_position: alt.page_position,
-            odd_or_even: alt.odd_or_even,
-            blank_or_not_blank: alt.blank_or_not_blank,
-        }));
-        fo.append_child(rpma, cpmr).expect("test: append cpmr");
-    }
-
-    // page-sequence referencing the page-sequence-master.
-    let ps = fo.add_node(FoNode::new(FoNodeData::PageSequence {
-        master_reference: "seqmaster".to_string(),
-        format: "1".to_string(),
-        grouping_separator: None,
-        grouping_size: None,
-        properties: PropertyList::new(),
-    }));
-    fo.append_child(root, ps)
-        .expect("test: append page-sequence");
-
-    let flow = fo.add_node(FoNode::new(FoNodeData::Flow {
-        flow_name: "xsl-region-body".to_string(),
-        properties: PropertyList::new(),
-    }));
-    fo.append_child(ps, flow).expect("test: append flow");
-
-    // `n_pages` blocks; every block after the first forces a page break, so
-    // the sequence produces exactly `n_pages` pages.
-    for i in 0..n_pages {
-        let mut bp = PropertyList::new();
-        bp.set(
-            PropertyId::LineHeight,
-            PropertyValue::Length(Length::from_pt(20.0)),
-        );
-        if i > 0 {
-            bp.set(
-                PropertyId::BreakBefore,
-                PropertyValue::String(Cow::Borrowed("page")),
-            );
-        }
-        let b = fo.add_node(FoNode::new(FoNodeData::Block { properties: bp }));
-        fo.append_child(flow, b).expect("test: append flow block");
-    }
-
-    fo
+) -> FoTree {
+    let mut layout_masters: String = masters.iter().map(simple_master).collect();
+    let alternatives: String = alternatives.iter().map(conditional_reference).collect();
+    layout_masters += &format!(
+        r#"<fo:page-sequence-master master-name="m"><fo:repeatable-page-master-alternatives>{alternatives}</fo:repeatable-page-master-alternatives></fo:page-sequence-master>"#
+    );
+    let first = r#"<fo:block line-height="20pt"/>"#.to_string();
+    let others = r#"<fo:block line-height="20pt" break-before="page"/>"#.repeat(n_pages - 1);
+    sequence(&layout_masters, &body(&(first + &others)))
 }
 
 /// The width of a top-level `Page` area (its resolved page-width).

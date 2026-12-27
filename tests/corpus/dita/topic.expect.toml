@@ -2,14 +2,11 @@ summary = """
 Milestone M5 of finding sc-08, reduced to one page: a topic as the DITA-OT PDF plug-in
 writes it."""
 
-[recall]
-known_failure = ["text-v01", "table-06", "table-07"]
-
 [[check]]
 kind = "words"
 expect = "Installing 1 Installing Wrapped paragraph Computed Key Value Left Right"
 derivation = "Header, title, two paragraphs, two tables."
-known_failure = ["page-01", "text-v01", "table-06", "table-07"]
+known_failure = ["page-01"]
 
 [[check]]
 kind = "anchor"
@@ -43,7 +40,7 @@ word = "Wrapped"
 left = 50
 baseline = 92.56
 derivation = "Title 18 high, space of 0.6em = 6pt; the wrapper has no effect of its own."
-known_failure = ["text-v01"]
+known_failure = ["page-09", "block-09"]
 
 [[check]]
 kind = "offset"
@@ -52,7 +49,6 @@ to = "Computed"
 dx = 15
 dy = 20
 derivation = "Lengths may be computed: indent 10 + 5, space 12 - 4."
-known_failure = ["text-v01", "block-v06"]
 
 [[check]]
 kind = "offset"
@@ -70,7 +66,6 @@ to = "Value"
 dx = 75
 dy = 0
 derivation = "25% of the 300pt wide table."
-known_failure = ["table-06"]
 
 [[check]]
 kind = "offset"
@@ -79,4 +74,3 @@ to = "Right"
 dx = 150
 dy = 0
 derivation = "A table without fo:table-column shares its width equally between the two columns."
-known_failure = ["table-07"]

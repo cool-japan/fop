@@ -17,51 +17,10 @@
 //! own) is handled for the `page-sequence` and `document` boundaries.
 
 use crate::area::{AreaId, AreaTree};
-use fop_core::legacy::{FoArena, FoNodeData, NodeId, PropertyId, PropertyList, RetrievePosition};
+use crate::layout::view::FoView;
+use fop_core::tree::{RetrieveBoundary, RetrievePosition};
+use fop_core::{FoNodeData, NodeId};
 use std::collections::HashMap;
-
-/// `retrieve-boundary` scope (XSL-FO 1.1 §6.11.4).
-///
-/// Controls how far back carry-over markers are searched for when the page
-/// being formatted does not itself set a qualifying marker.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum RetrieveBoundaryScope {
-    /// `page` — only markers that start on the page being formatted qualify;
-    /// no carry-over.
-    Page,
-    /// `page-sequence` — carry-over is searched within the current
-    /// `fo:page-sequence` (the default).
-    PageSequence,
-    /// `document` — carry-over may reach back into earlier page-sequences.
-    Document,
-}
-
-impl RetrieveBoundaryScope {
-    /// Read the `retrieve-boundary` off an `fo:retrieve-marker`'s property list.
-    ///
-    /// The value is stored as a [`PropertyValue::String`](fop_core::legacy::PropertyValue)
-    /// when written explicitly, and as the initial `Enum` (`page-sequence`) when
-    /// omitted, so both encodings are accepted.
-    pub(super) fn from_properties(properties: &PropertyList<'_>) -> Self {
-        if let Ok(value) = properties.get(PropertyId::RetrieveBoundary) {
-            if let Some(text) = value.as_string() {
-                return match text {
-                    "page" => Self::Page,
-                    "document" => Self::Document,
-                    _ => Self::PageSequence,
-                };
-            }
-            if let Some(enum_val) = value.as_enum() {
-                return match enum_val {
-                    96 => Self::Page,        // EN_PAGE
-                    34 => Self::Document,    // EN_DOCUMENT
-                    _ => Self::PageSequence, // EN_PAGE_SEQUENCE (97) and any other
-                };
-            }
-        }
-        Self::PageSequence
-    }
-}
 
 /// Document-level marker carry-over threaded across `fo:page-sequence`s.
 ///
@@ -144,16 +103,16 @@ impl SequenceMarkers {
         page_idx: usize,
         class: &str,
         position: RetrievePosition,
-        boundary: RetrieveBoundaryScope,
+        boundary: RetrieveBoundary,
     ) -> Option<NodeId> {
         let on_page = self.pages.get(page_idx).and_then(|page| page.get(class));
         let first_on_page = on_page.and_then(|markers| markers.first().copied());
         let last_on_page = on_page.and_then(|markers| markers.last().copied());
 
         let carryover = match boundary {
-            RetrieveBoundaryScope::Page => None,
-            RetrieveBoundaryScope::PageSequence => self.carryover_within_sequence(page_idx, class),
-            RetrieveBoundaryScope::Document => self
+            RetrieveBoundary::Page => None,
+            RetrieveBoundary::PageSequence => self.carryover_within_sequence(page_idx, class),
+            RetrieveBoundary::Document => self
                 .carryover_within_sequence(page_idx, class)
                 .or_else(|| self.incoming.get(class).copied()),
         };
@@ -191,7 +150,7 @@ impl SequenceMarkers {
 /// A read-only view of one page's marker context, handed to static-content
 /// layout so each `fo:retrieve-marker` resolves against the page it is repeated
 /// on.
-pub(super) struct PageMarkerView<'a> {
+pub(in crate::layout) struct PageMarkerView<'a> {
     markers: &'a SequenceMarkers,
     page_idx: usize,
 }
@@ -207,7 +166,7 @@ impl<'a> PageMarkerView<'a> {
         &self,
         class: &str,
         position: RetrievePosition,
-        boundary: RetrieveBoundaryScope,
+        boundary: RetrieveBoundary,
     ) -> Option<NodeId> {
         self.markers
             .resolve(self.page_idx, class, position, boundary)
@@ -223,7 +182,7 @@ impl<'a> PageMarkerView<'a> {
 /// subtree is recorded against that page — yielding, per page, the markers that
 /// start on it in document order.
 pub(super) fn collect_sequence_markers(
-    fo_tree: &FoArena,
+    fo_tree: FoView<'_>,
     area_tree: &AreaTree,
     page_ids: &[AreaId],
     placements: &[(AreaId, NodeId)],
@@ -256,7 +215,7 @@ pub(super) fn collect_sequence_markers(
 /// Visit every `fo:marker` in `node_id`'s subtree in document order, invoking
 /// `sink(marker_class_name, marker_node_id)` for each.
 fn collect_markers_in_subtree(
-    fo_tree: &FoArena,
+    fo_tree: FoView<'_>,
     node_id: NodeId,
     sink: &mut impl FnMut(&str, NodeId),
 ) {
@@ -276,7 +235,7 @@ fn collect_markers_in_subtree(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fop_core::legacy::RetrievePosition;
+    use fop_core::tree::RetrievePosition;
 
     /// Marker node ids are fabricated from raw indices; only their identity
     /// (not any arena lookup) matters for the resolution table.
@@ -308,7 +267,7 @@ mod tests {
                 0,
                 "sec",
                 RetrievePosition::FirstStartingWithinPage,
-                RetrieveBoundaryScope::PageSequence,
+                RetrieveBoundary::PageSequence,
             ),
             Some(nid(10)),
             "first-starting must select the first marker on the page"
@@ -318,7 +277,7 @@ mod tests {
                 0,
                 "sec",
                 RetrievePosition::LastStartingWithinPage,
-                RetrieveBoundaryScope::PageSequence,
+                RetrieveBoundary::PageSequence,
             ),
             Some(nid(11)),
             "last-starting must select the last marker on the page"
@@ -335,7 +294,7 @@ mod tests {
                 1,
                 "sec",
                 RetrievePosition::FirstStartingWithinPage,
-                RetrieveBoundaryScope::PageSequence,
+                RetrieveBoundary::PageSequence,
             ),
             None,
             "first-starting must not see the previous page's marker"
@@ -345,7 +304,7 @@ mod tests {
                 1,
                 "sec",
                 RetrievePosition::LastStartingWithinPage,
-                RetrieveBoundaryScope::PageSequence,
+                RetrieveBoundary::PageSequence,
             ),
             None,
             "last-starting must not see the previous page's marker"
@@ -363,7 +322,7 @@ mod tests {
                 1,
                 "sec",
                 RetrievePosition::FirstIncludingCarryover,
-                RetrieveBoundaryScope::PageSequence,
+                RetrieveBoundary::PageSequence,
             ),
             Some(nid(11)),
             "carryover is the last marker in effect at the end of the prior page"
@@ -373,7 +332,7 @@ mod tests {
                 1,
                 "sec",
                 RetrievePosition::LastEndingWithinPage,
-                RetrieveBoundaryScope::PageSequence,
+                RetrieveBoundary::PageSequence,
             ),
             Some(nid(11)),
             "last-ending falls back to the carried-over marker"
@@ -392,7 +351,7 @@ mod tests {
                 1,
                 "sec",
                 RetrievePosition::FirstIncludingCarryover,
-                RetrieveBoundaryScope::PageSequence,
+                RetrieveBoundary::PageSequence,
             ),
             Some(nid(10)),
             "carryover (previous chapter) is first in document order"
@@ -402,7 +361,7 @@ mod tests {
                 1,
                 "sec",
                 RetrievePosition::FirstStartingWithinPage,
-                RetrieveBoundaryScope::PageSequence,
+                RetrieveBoundary::PageSequence,
             ),
             Some(nid(20)),
             "first-starting picks the marker that starts on this page"
@@ -419,7 +378,7 @@ mod tests {
                 1,
                 "sec",
                 RetrievePosition::FirstIncludingCarryover,
-                RetrieveBoundaryScope::Page,
+                RetrieveBoundary::Page,
             ),
             None,
             "boundary=page must not reach the previous page's marker"
@@ -441,7 +400,7 @@ mod tests {
                 0,
                 "sec",
                 RetrievePosition::FirstIncludingCarryover,
-                RetrieveBoundaryScope::Document,
+                RetrieveBoundary::Document,
             ),
             Some(nid(99)),
             "document boundary reaches a prior sequence's trailing marker"
@@ -451,7 +410,7 @@ mod tests {
                 0,
                 "sec",
                 RetrievePosition::FirstIncludingCarryover,
-                RetrieveBoundaryScope::PageSequence,
+                RetrieveBoundary::PageSequence,
             ),
             None,
             "page-sequence boundary stops at the start of this sequence"
@@ -481,28 +440,29 @@ mod tests {
         );
     }
 
-    /// `retrieve-boundary` parses from both the explicit string encoding and the
-    /// initial enum value, defaulting to `page-sequence`.
+    /// The page sequence is the boundary unless `retrieve-boundary` says otherwise
+    /// (XSL-FO 1.1 section 7.25.5).
     #[test]
-    fn retrieve_boundary_parses_string_and_default() {
-        use fop_core::legacy::{PropertyList, PropertyValue};
-        use std::borrow::Cow;
-
-        let mut explicit = PropertyList::new();
-        explicit.set(
-            PropertyId::RetrieveBoundary,
-            PropertyValue::String(Cow::Borrowed("page")),
-        );
-        assert_eq!(
-            RetrieveBoundaryScope::from_properties(&explicit),
-            RetrieveBoundaryScope::Page
-        );
-
-        // Unset → initial value (page-sequence).
-        let defaulted = PropertyList::new();
-        assert_eq!(
-            RetrieveBoundaryScope::from_properties(&defaulted),
-            RetrieveBoundaryScope::PageSequence
-        );
+    fn the_boundary_of_a_document_is_used() {
+        for (attribute, expected) in [
+            ("", RetrieveBoundary::PageSequence),
+            (r#"retrieve-boundary="page""#, RetrieveBoundary::Page),
+            (
+                r#"retrieve-boundary="document""#,
+                RetrieveBoundary::Document,
+            ),
+        ] {
+            let content = format!(
+                r#"<fo:static-content flow-name="xsl-region-before"><fo:block><fo:retrieve-marker retrieve-class-name="m" {attribute}/></fo:block></fo:static-content><fo:flow flow-name="xsl-region-body"/>"#
+            );
+            let tree = crate::layout::test_support::sequence("", &content);
+            let boundary = tree.iter().find_map(|(_, node)| match &node.data {
+                FoNodeData::RetrieveMarker {
+                    retrieve_boundary, ..
+                } => Some(*retrieve_boundary),
+                _ => None,
+            });
+            assert_eq!(boundary, Some(expected), "{attribute}");
+        }
     }
 }

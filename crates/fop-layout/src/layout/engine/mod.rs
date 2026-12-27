@@ -14,16 +14,13 @@ mod table_layout;
 mod table_measure;
 pub(super) mod types;
 
-use crate::area::{Area, AreaContent, AreaTree, AreaType, TraitSet};
-use crate::layout::{
-    extract_clear, extract_column_count, extract_column_gap, extract_traits, BlockLayoutContext,
-    LayoutInput, PageNumberResolver,
-};
-use fop_core::legacy::{FoArena, FoNodeData, NodeId, PropertyId};
-use fop_types::{FontRegistry, Length, Point, Rect, Result, Size};
+use crate::area::{AreaContent, AreaTree};
+use crate::layout::view::FoView;
+use crate::layout::PageNumberResolver;
+use fop_core::{FoNodeData, FoTree, NodeId};
+use fop_types::{FontRegistry, Length, Result};
 
 use markers::DocumentMarkerState;
-use types::FloatManager;
 
 pub(super) use list_layout::has_nested_blocks;
 pub use types::{ClearSide, FloatSide, MultiColumnLayout};
@@ -70,24 +67,18 @@ impl LayoutEngine {
     }
 
     /// Perform layout on an FO tree, producing an area tree
-    ///
-    /// The tree is a [`FoTree`](fop_core::FoTree).
-    pub fn layout<T: LayoutInput + ?Sized>(&self, fo_tree: &T) -> Result<AreaTree> {
-        self.layout_arena(fo_tree.input().arena())
-    }
-
-    fn layout_arena(&self, fo_tree: &FoArena) -> Result<AreaTree> {
+    pub fn layout(&self, fo_tree: &FoTree) -> Result<AreaTree> {
+        let fo_tree = FoView::new(fo_tree);
         let mut area_tree = AreaTree::new();
         let mut resolver = PageNumberResolver::new();
         let mut doc_markers = DocumentMarkerState::new();
 
         // First pass: Layout everything and track IDs
         if let Some((root_id, _)) = fo_tree.root() {
-            self.layout_node(
+            self.layout_page_sequences(
                 fo_tree,
                 root_id,
                 &mut area_tree,
-                None,
                 &mut resolver,
                 &mut doc_markers,
             )?;
@@ -121,351 +112,27 @@ impl LayoutEngine {
         Ok(())
     }
 
-    /// Layout a single FO node and its children
-    pub(in crate::layout::engine) fn layout_node(
+    /// Lay out the page sequences in an `fo:root` or `fo:page-sequence-wrapper`
+    fn layout_page_sequences(
         &self,
-        fo_tree: &FoArena,
+        fo_tree: FoView<'_>,
         node_id: NodeId,
         area_tree: &mut AreaTree,
-        parent_area: Option<crate::area::AreaId>,
         resolver: &mut PageNumberResolver,
         doc_markers: &mut DocumentMarkerState,
-    ) -> Result<Option<crate::area::AreaId>> {
-        let node = fo_tree
-            .get(node_id)
-            .ok_or_else(|| fop_types::FopError::Generic(format!("Node {} not found", node_id)))?;
-
-        let area_id = match &node.data {
-            FoNodeData::Root | FoNodeData::PageSequenceWrapper { .. } => {
-                // These don't produce an area, just process children
-                let children = fo_tree.children(node_id);
-                for child_id in children {
-                    self.layout_node(
-                        fo_tree,
-                        child_id,
-                        area_tree,
-                        parent_area,
-                        resolver,
-                        doc_markers,
-                    )?;
+    ) -> Result<()> {
+        for child_id in fo_tree.children(node_id) {
+            match fo_tree.data(child_id) {
+                Some(FoNodeData::PageSequence { .. }) => {
+                    self.layout_page_sequence(fo_tree, child_id, area_tree, resolver, doc_markers)?;
                 }
-                None
-            }
-
-            FoNodeData::LayoutMasterSet => {
-                // Layout master set doesn't produce areas
-                None
-            }
-
-            FoNodeData::PageSequence { .. } => {
-                // Delegate to the pagination driver, which instantiates one or
-                // more pages from the page master, repeats the static-content
-                // regions on each, and lays out the flow with height-overflow
-                // pagination (reparenting overflowing blocks onto new pages).
-                self.layout_page_sequence(fo_tree, node_id, area_tree, resolver, doc_markers)?
-            }
-
-            FoNodeData::Flow { properties, .. } => {
-                // Flow creates a region area
-                let flow_rect = Rect::from_point_size(
-                    Point::new(Length::from_pt(72.0), Length::from_pt(72.0)), // 1 inch margins
-                    Size::new(
-                        self.page_width - Length::from_pt(144.0),
-                        self.page_height - Length::from_pt(144.0),
-                    ),
-                );
-
-                let mut traits = TraitSet::default();
-                if let Ok(color) = properties.get(PropertyId::Color) {
-                    traits.color = color.as_color();
+                Some(FoNodeData::PageSequenceWrapper) => {
+                    self.layout_page_sequences(fo_tree, child_id, area_tree, resolver, doc_markers)?
                 }
-
-                let area = Area::new(AreaType::Region, flow_rect).with_traits(traits);
-                let area_id = area_tree.add_area(area);
-
-                if let Some(parent) = parent_area {
-                    area_tree
-                        .append_child(parent, area_id)
-                        .map_err(fop_types::FopError::Generic)?;
-                }
-
-                // Check for multi-column layout
-                let column_count = extract_column_count(properties);
-                let column_gap = extract_column_gap(properties);
-
-                let children = fo_tree.children(node_id);
-
-                if column_count > 1 {
-                    // Use multi-column layout
-                    let mut multi_col =
-                        MultiColumnLayout::new(column_count, column_gap, flow_rect.width)
-                            .with_max_height(flow_rect.height);
-
-                    for child_id in children {
-                        self.layout_block_multicolumn(
-                            fo_tree,
-                            child_id,
-                            area_tree,
-                            area_id,
-                            &mut multi_col,
-                            resolver,
-                        )?;
-                    }
-                } else {
-                    // Single column layout with float support
-                    let mut block_ctx = BlockLayoutContext::new(flow_rect.width);
-                    let mut float_manager = FloatManager::new();
-                    let is_odd_page = resolver.current_page() % 2 == 1;
-
-                    for child_id in children {
-                        // Remove floats that have ended before the current Y position
-                        float_manager.remove_floats_above(block_ctx.current_y);
-
-                        let child_is_float = fo_tree
-                            .get(child_id)
-                            .map(|n| matches!(n.data, FoNodeData::Float { .. }))
-                            .unwrap_or(false);
-
-                        if child_is_float {
-                            self.layout_float_in_flow(
-                                fo_tree,
-                                child_id,
-                                area_tree,
-                                area_id,
-                                block_ctx.current_y,
-                                flow_rect.width,
-                                is_odd_page,
-                                &mut float_manager,
-                                resolver,
-                            )?;
-                        } else {
-                            // Apply `clear` property: advance past active floats if requested
-                            if let Some(child_node) = fo_tree.get(child_id) {
-                                if let Some(props) = child_node.data.properties() {
-                                    let clear = extract_clear(props);
-                                    block_ctx.current_y = float_manager
-                                        .get_clear_position(clear, block_ctx.current_y);
-                                }
-                            }
-
-                            let (left_offset, avail_width) =
-                                float_manager.available_width(block_ctx.current_y, flow_rect.width);
-
-                            if let Some(child_area_id) = self.layout_block_float_aware(
-                                fo_tree,
-                                child_id,
-                                area_tree,
-                                area_id,
-                                block_ctx.current_y,
-                                avail_width,
-                                left_offset,
-                                resolver,
-                            )? {
-                                if let Some(child_area) = area_tree.get(child_area_id) {
-                                    // Update context with actual height used
-                                    block_ctx.current_y =
-                                        child_area.area.geometry.y + child_area.area.height();
-                                }
-                            }
-                        }
-                    }
-
-                    float_manager.clear();
-                }
-
-                Some(area_id)
+                _ => {}
             }
-
-            FoNodeData::Table { properties } => {
-                // Tables reached directly through layout_node (e.g. a child of
-                // fo:root or fo:block-container) lay out at the region origin and
-                // span the body's content width.  Tables that appear inside an
-                // fo:flow are routed through layout_block (block_layout.rs) so they
-                // stack with surrounding blocks at the correct y-offset; both paths
-                // share layout_table_node, including content-measured auto widths.
-                let available_width = self.page_width - Length::from_pt(144.0);
-                self.layout_table_node(
-                    fo_tree,
-                    node_id,
-                    properties,
-                    area_tree,
-                    parent_area,
-                    available_width,
-                    Length::ZERO,
-                    resolver,
-                )?
-            }
-
-            FoNodeData::ExternalGraphic {
-                src,
-                content_width,
-                content_height,
-                scaling,
-                properties,
-            } => {
-                // Layout external-graphic as Viewport area with image data
-                if let Some(parent) = parent_area {
-                    self.layout_external_graphic(
-                        fo_tree,
-                        node_id,
-                        src,
-                        content_width.as_deref(),
-                        content_height.as_deref(),
-                        scaling.as_deref(),
-                        properties,
-                        area_tree,
-                        parent,
-                    )
-                } else {
-                    None
-                }
-            }
-
-            FoNodeData::ListBlock { properties } => {
-                // Lists in a flow are reached through layout_block; both paths
-                // share layout_list_block.
-                let available_width = parent_area
-                    .and_then(|parent| area_tree.get(parent))
-                    .map(|n| n.area.width())
-                    .filter(|w| *w > Length::ZERO)
-                    .unwrap_or_else(|| self.page_width - Length::from_pt(144.0));
-                self.layout_list_block(
-                    fo_tree,
-                    node_id,
-                    properties,
-                    area_tree,
-                    parent_area,
-                    Length::ZERO,
-                    available_width,
-                    resolver,
-                )?
-            }
-
-            FoNodeData::Float { properties } => {
-                // Extract float property to determine side
-                let float_side = if let Ok(prop) = properties.get(PropertyId::Float) {
-                    if let Some(enum_val) = prop.as_enum() {
-                        // Float enum values from XSL-FO:
-                        // EN_BEFORE = 11, EN_START = 104, EN_END = 45, EN_LEFT = 66, EN_RIGHT = 96, EN_NONE = 77
-                        match enum_val {
-                            66 => FloatSide::Left,
-                            96 => FloatSide::Right,
-                            104 => FloatSide::Start,
-                            45 => FloatSide::End,
-                            _ => FloatSide::None,
-                        }
-                    } else if let Some(string_val) = prop.as_string() {
-                        match string_val {
-                            "left" => FloatSide::Left,
-                            "right" => FloatSide::Right,
-                            "start" => FloatSide::Start,
-                            "end" => FloatSide::End,
-                            "inside" => FloatSide::Inside,
-                            "outside" => FloatSide::Outside,
-                            _ => FloatSide::None,
-                        }
-                    } else {
-                        FloatSide::None
-                    }
-                } else {
-                    FloatSide::None
-                };
-
-                // If float is None, treat as regular block
-                if float_side == FloatSide::None {
-                    return Ok(None);
-                }
-
-                // Create a float area with measured width
-                let traits = extract_traits(properties);
-
-                // Measure float width from children (fallback: 1/3 of page width)
-                let container_w = self.page_width - Length::from_pt(144.0);
-                let float_width = self.measure_float_width(fo_tree, node_id, container_w);
-
-                // X-position defaults to left edge; proper positioning is handled
-                // in layout_float_in_flow when called from a flow context.
-                let float_rect = Rect::from_point_size(
-                    Point::ZERO,
-                    Size::new(float_width, Length::from_pt(1.0)),
-                );
-
-                let area = Area::new(AreaType::FloatArea, float_rect).with_traits(traits);
-                let float_area_id = area_tree.add_area(area);
-
-                if let Some(parent) = parent_area {
-                    area_tree
-                        .append_child(parent, float_area_id)
-                        .map_err(fop_types::FopError::Generic)?;
-                }
-
-                // Layout children within the float
-                let children = fo_tree.children(node_id);
-                let mut float_ctx = BlockLayoutContext::new(float_width);
-
-                for child_id in children {
-                    if let Some(child_area_id) = self.layout_block(
-                        fo_tree,
-                        child_id,
-                        area_tree,
-                        float_area_id,
-                        float_ctx.current_y,
-                        float_width,
-                        resolver,
-                    )? {
-                        if let Some(child_area) = area_tree.get(child_area_id) {
-                            float_ctx.current_y =
-                                child_area.area.geometry.y + child_area.area.height();
-                        }
-                    }
-                }
-
-                // Update float area height based on content
-                let float_height = if float_ctx.current_y > Length::ZERO {
-                    float_ctx.current_y
-                } else {
-                    Length::from_pt(50.0)
-                };
-                if let Some(float_area_node) = area_tree.get_mut(float_area_id) {
-                    float_area_node.area.geometry.height = float_height;
-                }
-
-                Some(float_area_id)
-            }
-
-            FoNodeData::BlockContainer { .. } => {
-                // fo:block-container: process children in current context
-                // (absolute positioning would be handled separately)
-                let children = fo_tree.children(node_id);
-                for child_id in children {
-                    self.layout_node(
-                        fo_tree,
-                        child_id,
-                        area_tree,
-                        parent_area,
-                        resolver,
-                        doc_markers,
-                    )?;
-                }
-                None
-            }
-
-            FoNodeData::Wrapper { .. }
-            | FoNodeData::Declarations
-            | FoNodeData::ColorProfile { .. }
-            | FoNodeData::PageSequenceMaster { .. }
-            | FoNodeData::UnsupportedElement { .. } => {
-                // These elements don't directly produce areas
-                None
-            }
-
-            _ => {
-                // Other nodes don't produce areas yet
-                None
-            }
-        };
-
-        Ok(area_id)
+        }
+        Ok(())
     }
 }
 
@@ -477,286 +144,26 @@ impl Default for LayoutEngine {
 
 #[cfg(test)]
 mod tests {
-    use super::types::{FloatInfo, FloatSide};
+    use super::types::{FloatInfo, FloatManager};
     use super::*;
-    use fop_core::legacy::{FoNode, FoNodeData, PropertyList, PropertyValue};
+    use crate::area::AreaType;
+    use crate::layout::test_support::{areas, body, children, flow, sequence, text};
+
+    fn layout(tree: &FoTree) -> AreaTree {
+        LayoutEngine::new().layout(tree).expect("test: layout")
+    }
+
+    /// The position and the size of an area in points
+    fn rect(area: &crate::area::Area) -> [f64; 4] {
+        let rect = area.geometry;
+        [rect.x, rect.y, rect.width, rect.height].map(Length::to_pt)
+    }
 
     #[test]
     fn test_engine_creation() {
         let engine = LayoutEngine::new();
         assert_eq!(engine.page_width, Length::from_mm(210.0));
         assert_eq!(engine.page_height, Length::from_mm(297.0));
-    }
-
-    #[test]
-    fn test_simple_layout() {
-        let mut fo_tree = FoArena::new();
-
-        // Create simple FO tree: root -> page-sequence -> flow -> block
-        let root = fo_tree.add_node(FoNode::new(FoNodeData::Root));
-
-        let page_seq = fo_tree.add_node(FoNode::new(FoNodeData::PageSequence {
-            master_reference: "A4".to_string(),
-            format: "1".to_string(),
-            grouping_separator: None,
-            grouping_size: None,
-            properties: PropertyList::new(),
-        }));
-        fo_tree
-            .append_child(root, page_seq)
-            .expect("test: should succeed");
-
-        let flow = fo_tree.add_node(FoNode::new(FoNodeData::Flow {
-            flow_name: "xsl-region-body".to_string(),
-            properties: PropertyList::new(),
-        }));
-        fo_tree
-            .append_child(page_seq, flow)
-            .expect("test: should succeed");
-
-        let block = fo_tree.add_node(FoNode::new(FoNodeData::Block {
-            properties: PropertyList::new(),
-        }));
-        fo_tree
-            .append_child(flow, block)
-            .expect("test: should succeed");
-
-        // Layout
-        let engine = LayoutEngine::new();
-        let area_tree = engine.layout(&fo_tree).expect("test: should succeed");
-
-        // Should have created areas
-        assert!(!area_tree.is_empty());
-    }
-
-    #[test]
-    fn test_static_content_header() {
-        let mut fo_tree = FoArena::new();
-
-        // Create FO tree with header static-content
-        let root = fo_tree.add_node(FoNode::new(FoNodeData::Root));
-
-        let page_seq = fo_tree.add_node(FoNode::new(FoNodeData::PageSequence {
-            master_reference: "A4".to_string(),
-            format: "1".to_string(),
-            grouping_separator: None,
-            grouping_size: None,
-            properties: PropertyList::new(),
-        }));
-        fo_tree
-            .append_child(root, page_seq)
-            .expect("test: should succeed");
-
-        // Add static-content for header
-        let header = fo_tree.add_node(FoNode::new(FoNodeData::StaticContent {
-            flow_name: "xsl-region-before".to_string(),
-            properties: PropertyList::new(),
-        }));
-        fo_tree
-            .append_child(page_seq, header)
-            .expect("test: should succeed");
-
-        // Add block to header
-        let header_block = fo_tree.add_node(FoNode::new(FoNodeData::Block {
-            properties: PropertyList::new(),
-        }));
-        fo_tree
-            .append_child(header, header_block)
-            .expect("test: should succeed");
-
-        // Add text to header block
-        let header_text =
-            fo_tree.add_node(FoNode::new(FoNodeData::Text("Header Text".to_string())));
-        fo_tree
-            .append_child(header_block, header_text)
-            .expect("test: should succeed");
-
-        // Add flow
-        let flow = fo_tree.add_node(FoNode::new(FoNodeData::Flow {
-            flow_name: "xsl-region-body".to_string(),
-            properties: PropertyList::new(),
-        }));
-        fo_tree
-            .append_child(page_seq, flow)
-            .expect("test: should succeed");
-
-        let block = fo_tree.add_node(FoNode::new(FoNodeData::Block {
-            properties: PropertyList::new(),
-        }));
-        fo_tree
-            .append_child(flow, block)
-            .expect("test: should succeed");
-
-        // Layout
-        let engine = LayoutEngine::new();
-        let area_tree = engine.layout(&fo_tree).expect("test: should succeed");
-
-        // Check for header area
-        let mut has_header = false;
-        for (_, node) in area_tree.iter() {
-            if matches!(node.area.area_type, AreaType::Header) {
-                has_header = true;
-                break;
-            }
-        }
-        assert!(has_header, "Should have created a header area");
-    }
-
-    #[test]
-    fn test_static_content_footer() {
-        let mut fo_tree = FoArena::new();
-
-        // Create FO tree with footer static-content
-        let root = fo_tree.add_node(FoNode::new(FoNodeData::Root));
-
-        let page_seq = fo_tree.add_node(FoNode::new(FoNodeData::PageSequence {
-            master_reference: "A4".to_string(),
-            format: "1".to_string(),
-            grouping_separator: None,
-            grouping_size: None,
-            properties: PropertyList::new(),
-        }));
-        fo_tree
-            .append_child(root, page_seq)
-            .expect("test: should succeed");
-
-        // Add static-content for footer
-        let footer = fo_tree.add_node(FoNode::new(FoNodeData::StaticContent {
-            flow_name: "xsl-region-after".to_string(),
-            properties: PropertyList::new(),
-        }));
-        fo_tree
-            .append_child(page_seq, footer)
-            .expect("test: should succeed");
-
-        // Add block to footer
-        let footer_block = fo_tree.add_node(FoNode::new(FoNodeData::Block {
-            properties: PropertyList::new(),
-        }));
-        fo_tree
-            .append_child(footer, footer_block)
-            .expect("test: should succeed");
-
-        // Add text to footer block
-        let footer_text =
-            fo_tree.add_node(FoNode::new(FoNodeData::Text("Footer Text".to_string())));
-        fo_tree
-            .append_child(footer_block, footer_text)
-            .expect("test: should succeed");
-
-        // Add flow
-        let flow = fo_tree.add_node(FoNode::new(FoNodeData::Flow {
-            flow_name: "xsl-region-body".to_string(),
-            properties: PropertyList::new(),
-        }));
-        fo_tree
-            .append_child(page_seq, flow)
-            .expect("test: should succeed");
-
-        let block = fo_tree.add_node(FoNode::new(FoNodeData::Block {
-            properties: PropertyList::new(),
-        }));
-        fo_tree
-            .append_child(flow, block)
-            .expect("test: should succeed");
-
-        // Layout
-        let engine = LayoutEngine::new();
-        let area_tree = engine.layout(&fo_tree).expect("test: should succeed");
-
-        // Check for footer area
-        let mut has_footer = false;
-        for (_, node) in area_tree.iter() {
-            if matches!(node.area.area_type, AreaType::Footer) {
-                has_footer = true;
-                break;
-            }
-        }
-        assert!(has_footer, "Should have created a footer area");
-    }
-
-    #[test]
-    fn test_static_content_both_header_and_footer() {
-        let mut fo_tree = FoArena::new();
-
-        // Create FO tree with both header and footer
-        let root = fo_tree.add_node(FoNode::new(FoNodeData::Root));
-
-        let page_seq = fo_tree.add_node(FoNode::new(FoNodeData::PageSequence {
-            master_reference: "A4".to_string(),
-            format: "1".to_string(),
-            grouping_separator: None,
-            grouping_size: None,
-            properties: PropertyList::new(),
-        }));
-        fo_tree
-            .append_child(root, page_seq)
-            .expect("test: should succeed");
-
-        // Add header
-        let header = fo_tree.add_node(FoNode::new(FoNodeData::StaticContent {
-            flow_name: "xsl-region-before".to_string(),
-            properties: PropertyList::new(),
-        }));
-        fo_tree
-            .append_child(page_seq, header)
-            .expect("test: should succeed");
-
-        let header_block = fo_tree.add_node(FoNode::new(FoNodeData::Block {
-            properties: PropertyList::new(),
-        }));
-        fo_tree
-            .append_child(header, header_block)
-            .expect("test: should succeed");
-
-        // Add footer
-        let footer = fo_tree.add_node(FoNode::new(FoNodeData::StaticContent {
-            flow_name: "xsl-region-after".to_string(),
-            properties: PropertyList::new(),
-        }));
-        fo_tree
-            .append_child(page_seq, footer)
-            .expect("test: should succeed");
-
-        let footer_block = fo_tree.add_node(FoNode::new(FoNodeData::Block {
-            properties: PropertyList::new(),
-        }));
-        fo_tree
-            .append_child(footer, footer_block)
-            .expect("test: should succeed");
-
-        // Add flow
-        let flow = fo_tree.add_node(FoNode::new(FoNodeData::Flow {
-            flow_name: "xsl-region-body".to_string(),
-            properties: PropertyList::new(),
-        }));
-        fo_tree
-            .append_child(page_seq, flow)
-            .expect("test: should succeed");
-
-        let block = fo_tree.add_node(FoNode::new(FoNodeData::Block {
-            properties: PropertyList::new(),
-        }));
-        fo_tree
-            .append_child(flow, block)
-            .expect("test: should succeed");
-
-        // Layout
-        let engine = LayoutEngine::new();
-        let area_tree = engine.layout(&fo_tree).expect("test: should succeed");
-
-        // Check for both header and footer areas
-        let mut has_header = false;
-        let mut has_footer = false;
-        for (_, node) in area_tree.iter() {
-            match node.area.area_type {
-                AreaType::Header => has_header = true,
-                AreaType::Footer => has_footer = true,
-                _ => {}
-            }
-        }
-        assert!(has_header, "Should have created a header area");
-        assert!(has_footer, "Should have created a footer area");
     }
 
     #[test]
@@ -844,85 +251,6 @@ mod tests {
     }
 
     #[test]
-    fn test_layout_with_float_node() {
-        let mut fo_tree = FoArena::new();
-
-        // Build: root -> page-sequence -> flow -> [float(left), block]
-        let root = fo_tree.add_node(FoNode::new(FoNodeData::Root));
-
-        let page_seq = fo_tree.add_node(FoNode::new(FoNodeData::PageSequence {
-            master_reference: "A4".to_string(),
-            format: "1".to_string(),
-            grouping_separator: None,
-            grouping_size: None,
-            properties: PropertyList::new(),
-        }));
-        fo_tree
-            .append_child(root, page_seq)
-            .expect("test: should succeed");
-
-        let flow = fo_tree.add_node(FoNode::new(FoNodeData::Flow {
-            flow_name: "xsl-region-body".to_string(),
-            properties: PropertyList::new(),
-        }));
-        fo_tree
-            .append_child(page_seq, flow)
-            .expect("test: should succeed");
-
-        // Add a float element with "left" side (EN_LEFT = 66)
-        let mut float_props = PropertyList::new();
-        float_props.set(PropertyId::Float, PropertyValue::Enum(66));
-        let float_node = fo_tree.add_node(FoNode::new(FoNodeData::Float {
-            properties: float_props,
-        }));
-        fo_tree
-            .append_child(flow, float_node)
-            .expect("test: should succeed");
-
-        // Add a block inside the float
-        let float_block = fo_tree.add_node(FoNode::new(FoNodeData::Block {
-            properties: PropertyList::new(),
-        }));
-        fo_tree
-            .append_child(float_node, float_block)
-            .expect("test: should succeed");
-        let float_text =
-            fo_tree.add_node(FoNode::new(FoNodeData::Text("Float content".to_string())));
-        fo_tree
-            .append_child(float_block, float_text)
-            .expect("test: should succeed");
-
-        // Add a regular block after the float
-        let block = fo_tree.add_node(FoNode::new(FoNodeData::Block {
-            properties: PropertyList::new(),
-        }));
-        fo_tree
-            .append_child(flow, block)
-            .expect("test: should succeed");
-        let text = fo_tree.add_node(FoNode::new(FoNodeData::Text("Normal text".to_string())));
-        fo_tree
-            .append_child(block, text)
-            .expect("test: should succeed");
-
-        // Layout
-        let engine = LayoutEngine::new();
-        let area_tree = engine.layout(&fo_tree).expect("test: should succeed");
-
-        // Should have produced areas
-        assert!(!area_tree.is_empty());
-
-        // Should have a FloatArea
-        let mut has_float_area = false;
-        for (_, node) in area_tree.iter() {
-            if matches!(node.area.area_type, AreaType::FloatArea) {
-                has_float_area = true;
-                break;
-            }
-        }
-        assert!(has_float_area, "Should have created a FloatArea");
-    }
-
-    #[test]
     fn test_float_manager_clear_position() {
         let mut fm = FloatManager::new();
 
@@ -977,850 +305,210 @@ mod tests {
     }
 
     #[test]
-    fn test_layout_with_float_and_clear() {
-        let mut fo_tree = FoArena::new();
+    fn test_simple_layout() {
+        let tree = layout(&flow(r#"<fo:block line-height="20pt">text</fo:block>"#));
+        assert_eq!(areas(&tree, AreaType::Page).len(), 1);
+        let blocks = areas(&tree, AreaType::Block);
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(rect(blocks[0]), [0.0, 0.0, 400.0, 20.0]);
+    }
 
-        // Build: root -> page-sequence -> flow -> [float(right), block(clear:right)]
-        let root = fo_tree.add_node(FoNode::new(FoNodeData::Root));
+    /// Lay out a page of 400pt by 600pt that has static content in the given
+    /// regions, each with a size of 50pt.
+    fn with_static_content(regions: &[&str]) -> AreaTree {
+        let master: String = regions
+            .iter()
+            .map(|region| format!(r#"<fo:region-{region} extent="50pt"/>"#))
+            .collect();
+        let master = format!(
+            r#"<fo:simple-page-master master-name="m" page-width="400pt" page-height="600pt"><fo:region-body/>{master}</fo:simple-page-master>"#
+        );
+        let content: String = regions
+            .iter()
+            .map(|region| {
+                format!(
+                    r#"<fo:static-content flow-name="xsl-region-{region}"><fo:block>{region}</fo:block></fo:static-content>"#
+                )
+            })
+            .collect();
+        layout(&sequence(
+            &master,
+            &(content + &body("<fo:block>body</fo:block>")),
+        ))
+    }
 
-        let page_seq = fo_tree.add_node(FoNode::new(FoNodeData::PageSequence {
-            master_reference: "A4".to_string(),
-            format: "1".to_string(),
-            grouping_separator: None,
-            grouping_size: None,
-            properties: PropertyList::new(),
-        }));
-        fo_tree
-            .append_child(root, page_seq)
-            .expect("test: should succeed");
-
-        let flow = fo_tree.add_node(FoNode::new(FoNodeData::Flow {
-            flow_name: "xsl-region-body".to_string(),
-            properties: PropertyList::new(),
-        }));
-        fo_tree
-            .append_child(page_seq, flow)
-            .expect("test: should succeed");
-
-        // Float on the right
-        let mut float_props = PropertyList::new();
-        float_props.set(PropertyId::Float, PropertyValue::Enum(96)); // EN_RIGHT = 96
-        let float_node = fo_tree.add_node(FoNode::new(FoNodeData::Float {
-            properties: float_props,
-        }));
-        fo_tree
-            .append_child(flow, float_node)
-            .expect("test: should succeed");
-
-        let float_block = fo_tree.add_node(FoNode::new(FoNodeData::Block {
-            properties: PropertyList::new(),
-        }));
-        fo_tree
-            .append_child(float_node, float_block)
-            .expect("test: should succeed");
-
-        // Block with clear:right (EN_RIGHT = 96)
-        let mut clear_props = PropertyList::new();
-        clear_props.set(PropertyId::Clear, PropertyValue::Enum(96)); // EN_RIGHT = 96
-        let clear_block = fo_tree.add_node(FoNode::new(FoNodeData::Block {
-            properties: clear_props,
-        }));
-        fo_tree
-            .append_child(flow, clear_block)
-            .expect("test: should succeed");
-        let text = fo_tree.add_node(FoNode::new(FoNodeData::Text("After float".to_string())));
-        fo_tree
-            .append_child(clear_block, text)
-            .expect("test: should succeed");
-
-        // Layout – should not panic
-        let engine = LayoutEngine::new();
-        let area_tree = engine.layout(&fo_tree).expect("test: should succeed");
-
-        assert!(!area_tree.is_empty());
-
-        // Should have a FloatArea
-        let mut has_float = false;
-        for (_, node) in area_tree.iter() {
-            if matches!(node.area.area_type, AreaType::FloatArea) {
-                has_float = true;
-                break;
-            }
-        }
-        assert!(has_float, "Expected a FloatArea in the area tree");
+    /// The text and the rectangle of the only area of a type
+    fn region(tree: &AreaTree, area_type: AreaType) -> (String, [f64; 4]) {
+        let (page, _) = tree.root().expect("test: a page");
+        let regions = children(tree, page, area_type);
+        assert_eq!(regions.len(), 1, "{area_type:?}");
+        let area = &tree.get(regions[0]).expect("test: the region").area;
+        (text(tree, regions[0]), rect(area))
     }
 
     #[test]
-    fn test_layout_with_footnote() {
-        let mut fo_tree = FoArena::new();
+    fn test_static_content_header() {
+        let tree = with_static_content(&["before"]);
+        let expected = ("before".to_string(), [0.0, 0.0, 400.0, 50.0]);
+        assert_eq!(region(&tree, AreaType::Header), expected);
+        assert!(areas(&tree, AreaType::Footer).is_empty());
+    }
 
-        // Build: root -> page-sequence -> flow -> block -> footnote
-        let root = fo_tree.add_node(FoNode::new(FoNodeData::Root));
+    #[test]
+    fn test_static_content_footer() {
+        let tree = with_static_content(&["after"]);
+        let expected = ("after".to_string(), [0.0, 550.0, 400.0, 50.0]);
+        assert_eq!(region(&tree, AreaType::Footer), expected);
+        assert!(areas(&tree, AreaType::Header).is_empty());
+    }
 
-        let page_seq = fo_tree.add_node(FoNode::new(FoNodeData::PageSequence {
-            master_reference: "A4".to_string(),
-            format: "1".to_string(),
-            grouping_separator: None,
-            grouping_size: None,
-            properties: PropertyList::new(),
-        }));
-        fo_tree
-            .append_child(root, page_seq)
-            .expect("test: should succeed");
-
-        let flow = fo_tree.add_node(FoNode::new(FoNodeData::Flow {
-            flow_name: "xsl-region-body".to_string(),
-            properties: PropertyList::new(),
-        }));
-        fo_tree
-            .append_child(page_seq, flow)
-            .expect("test: should succeed");
-
-        let block = fo_tree.add_node(FoNode::new(FoNodeData::Block {
-            properties: PropertyList::new(),
-        }));
-        fo_tree
-            .append_child(flow, block)
-            .expect("test: should succeed");
-
-        // Add text before footnote
-        let text_before = fo_tree.add_node(FoNode::new(FoNodeData::Text("Text with ".to_string())));
-        fo_tree
-            .append_child(block, text_before)
-            .expect("test: should succeed");
-
-        // Add fo:footnote with inline reference mark and body
-        let footnote = fo_tree.add_node(FoNode::new(FoNodeData::Footnote {
-            properties: PropertyList::new(),
-        }));
-        fo_tree
-            .append_child(block, footnote)
-            .expect("test: should succeed");
-
-        // fo:inline child (reference mark "1")
-        let ref_mark = fo_tree.add_node(FoNode::new(FoNodeData::Inline {
-            properties: PropertyList::new(),
-        }));
-        fo_tree
-            .append_child(footnote, ref_mark)
-            .expect("test: should succeed");
-
-        let ref_text = fo_tree.add_node(FoNode::new(FoNodeData::Text("1".to_string())));
-        fo_tree
-            .append_child(ref_mark, ref_text)
-            .expect("test: should succeed");
-
-        // fo:footnote-body child
-        let footnote_body = fo_tree.add_node(FoNode::new(FoNodeData::FootnoteBody {
-            properties: PropertyList::new(),
-        }));
-        fo_tree
-            .append_child(footnote, footnote_body)
-            .expect("test: should succeed");
-
-        // Block inside footnote-body
-        let body_block = fo_tree.add_node(FoNode::new(FoNodeData::Block {
-            properties: PropertyList::new(),
-        }));
-        fo_tree
-            .append_child(footnote_body, body_block)
-            .expect("test: should succeed");
-
-        let body_text = fo_tree.add_node(FoNode::new(FoNodeData::Text(
-            "1. The footnote text.".to_string(),
-        )));
-        fo_tree
-            .append_child(body_block, body_text)
-            .expect("test: should succeed");
-
-        // Layout
-        let engine = LayoutEngine::new();
-        let area_tree = engine.layout(&fo_tree).expect("test: should succeed");
-
-        // Should have produced areas
-        assert!(!area_tree.is_empty());
-
-        // Should have a Footnote area
-        let mut has_footnote_area = false;
-        for (_, node) in area_tree.iter() {
-            if matches!(node.area.area_type, AreaType::Footnote) {
-                has_footnote_area = true;
-                break;
-            }
-        }
-        assert!(has_footnote_area, "Should have created a Footnote area");
+    #[test]
+    fn test_static_content_both_header_and_footer() {
+        let tree = with_static_content(&["before", "after"]);
+        assert_eq!(region(&tree, AreaType::Header).0, "before");
+        assert_eq!(region(&tree, AreaType::Footer).0, "after");
     }
 
     #[test]
     fn test_static_content_sidebar_start() {
-        let mut fo_tree = FoArena::new();
-
-        let root = fo_tree.add_node(FoNode::new(FoNodeData::Root));
-
-        let page_seq = fo_tree.add_node(FoNode::new(FoNodeData::PageSequence {
-            master_reference: "A4".to_string(),
-            format: "1".to_string(),
-            grouping_separator: None,
-            grouping_size: None,
-            properties: PropertyList::new(),
-        }));
-        fo_tree
-            .append_child(root, page_seq)
-            .expect("test: should succeed");
-
-        // Add static-content for region-start (left sidebar)
-        let sidebar_start = fo_tree.add_node(FoNode::new(FoNodeData::StaticContent {
-            flow_name: "xsl-region-start".to_string(),
-            properties: PropertyList::new(),
-        }));
-        fo_tree
-            .append_child(page_seq, sidebar_start)
-            .expect("test: should succeed");
-
-        let sidebar_block = fo_tree.add_node(FoNode::new(FoNodeData::Block {
-            properties: PropertyList::new(),
-        }));
-        fo_tree
-            .append_child(sidebar_start, sidebar_block)
-            .expect("test: should succeed");
-
-        // Add flow
-        let flow = fo_tree.add_node(FoNode::new(FoNodeData::Flow {
-            flow_name: "xsl-region-body".to_string(),
-            properties: PropertyList::new(),
-        }));
-        fo_tree
-            .append_child(page_seq, flow)
-            .expect("test: should succeed");
-
-        let block = fo_tree.add_node(FoNode::new(FoNodeData::Block {
-            properties: PropertyList::new(),
-        }));
-        fo_tree
-            .append_child(flow, block)
-            .expect("test: should succeed");
-
-        let engine = LayoutEngine::new();
-        let area_tree = engine.layout(&fo_tree).expect("test: should succeed");
-
-        let mut has_sidebar_start = false;
-        for (_, node) in area_tree.iter() {
-            if matches!(node.area.area_type, AreaType::SidebarStart) {
-                has_sidebar_start = true;
-                break;
-            }
-        }
-        assert!(has_sidebar_start, "Should have created a SidebarStart area");
+        let tree = with_static_content(&["start"]);
+        let expected = ("start".to_string(), [0.0, 0.0, 50.0, 600.0]);
+        assert_eq!(region(&tree, AreaType::SidebarStart), expected);
     }
 
     #[test]
     fn test_static_content_sidebar_end() {
-        let mut fo_tree = FoArena::new();
-
-        let root = fo_tree.add_node(FoNode::new(FoNodeData::Root));
-
-        let page_seq = fo_tree.add_node(FoNode::new(FoNodeData::PageSequence {
-            master_reference: "A4".to_string(),
-            format: "1".to_string(),
-            grouping_separator: None,
-            grouping_size: None,
-            properties: PropertyList::new(),
-        }));
-        fo_tree
-            .append_child(root, page_seq)
-            .expect("test: should succeed");
-
-        // Add static-content for region-end (right sidebar)
-        let sidebar_end = fo_tree.add_node(FoNode::new(FoNodeData::StaticContent {
-            flow_name: "xsl-region-end".to_string(),
-            properties: PropertyList::new(),
-        }));
-        fo_tree
-            .append_child(page_seq, sidebar_end)
-            .expect("test: should succeed");
-
-        let sidebar_block = fo_tree.add_node(FoNode::new(FoNodeData::Block {
-            properties: PropertyList::new(),
-        }));
-        fo_tree
-            .append_child(sidebar_end, sidebar_block)
-            .expect("test: should succeed");
-
-        // Add flow
-        let flow = fo_tree.add_node(FoNode::new(FoNodeData::Flow {
-            flow_name: "xsl-region-body".to_string(),
-            properties: PropertyList::new(),
-        }));
-        fo_tree
-            .append_child(page_seq, flow)
-            .expect("test: should succeed");
-
-        let block = fo_tree.add_node(FoNode::new(FoNodeData::Block {
-            properties: PropertyList::new(),
-        }));
-        fo_tree
-            .append_child(flow, block)
-            .expect("test: should succeed");
-
-        let engine = LayoutEngine::new();
-        let area_tree = engine.layout(&fo_tree).expect("test: should succeed");
-
-        let mut has_sidebar_end = false;
-        for (_, node) in area_tree.iter() {
-            if matches!(node.area.area_type, AreaType::SidebarEnd) {
-                has_sidebar_end = true;
-                break;
-            }
-        }
-        assert!(has_sidebar_end, "Should have created a SidebarEnd area");
-    }
-
-    #[test]
-    fn test_page_region_geometry_from_simple_page_master() {
-        use fop_core::legacy::PropertyValue;
-        use fop_types::Length;
-
-        let mut fo_tree = FoArena::new();
-
-        // Build: root -> layout-master-set -> simple-page-master
-        //           with: region-before(extent=30pt), region-after(extent=20pt),
-        //                 region-start(extent=50pt), region-end(extent=40pt)
-        let root = fo_tree.add_node(FoNode::new(FoNodeData::Root));
-
-        let lms = fo_tree.add_node(FoNode::new(FoNodeData::LayoutMasterSet));
-        fo_tree
-            .append_child(root, lms)
-            .expect("test: should succeed");
-
-        let mut spm_props = PropertyList::new();
-        spm_props.set(
-            PropertyId::PageWidth,
-            PropertyValue::Length(Length::from_pt(595.0)),
-        );
-        spm_props.set(
-            PropertyId::PageHeight,
-            PropertyValue::Length(Length::from_pt(842.0)),
-        );
-        spm_props.set(
-            PropertyId::MarginTop,
-            PropertyValue::Length(Length::from_pt(50.0)),
-        );
-        spm_props.set(
-            PropertyId::MarginBottom,
-            PropertyValue::Length(Length::from_pt(50.0)),
-        );
-        spm_props.set(
-            PropertyId::MarginLeft,
-            PropertyValue::Length(Length::from_pt(60.0)),
-        );
-        spm_props.set(
-            PropertyId::MarginRight,
-            PropertyValue::Length(Length::from_pt(60.0)),
-        );
-
-        let spm = fo_tree.add_node(FoNode::new(FoNodeData::SimplePageMaster {
-            master_name: "test-master".to_string(),
-            properties: spm_props,
-        }));
-        fo_tree
-            .append_child(lms, spm)
-            .expect("test: should succeed");
-
-        // region-before extent=30pt
-        let mut rb_props = PropertyList::new();
-        rb_props.set(
-            PropertyId::Extent,
-            PropertyValue::Length(Length::from_pt(30.0)),
-        );
-        let rb = fo_tree.add_node(FoNode::new(FoNodeData::RegionBefore {
-            properties: rb_props,
-        }));
-        fo_tree.append_child(spm, rb).expect("test: should succeed");
-
-        // region-after extent=20pt
-        let mut ra_props = PropertyList::new();
-        ra_props.set(
-            PropertyId::Extent,
-            PropertyValue::Length(Length::from_pt(20.0)),
-        );
-        let ra = fo_tree.add_node(FoNode::new(FoNodeData::RegionAfter {
-            properties: ra_props,
-        }));
-        fo_tree.append_child(spm, ra).expect("test: should succeed");
-
-        // region-start extent=50pt
-        let mut rs_props = PropertyList::new();
-        rs_props.set(
-            PropertyId::Extent,
-            PropertyValue::Length(Length::from_pt(50.0)),
-        );
-        let rs = fo_tree.add_node(FoNode::new(FoNodeData::RegionStart {
-            properties: rs_props,
-        }));
-        fo_tree.append_child(spm, rs).expect("test: should succeed");
-
-        // region-end extent=40pt
-        let mut re_props = PropertyList::new();
-        re_props.set(
-            PropertyId::Extent,
-            PropertyValue::Length(Length::from_pt(40.0)),
-        );
-        let re = fo_tree.add_node(FoNode::new(FoNodeData::RegionEnd {
-            properties: re_props,
-        }));
-        fo_tree.append_child(spm, re).expect("test: should succeed");
-
-        // region-body (no inner margins)
-        let body_region = fo_tree.add_node(FoNode::new(FoNodeData::RegionBody {
-            properties: PropertyList::new(),
-        }));
-        fo_tree
-            .append_child(spm, body_region)
-            .expect("test: should succeed");
-
-        let engine = LayoutEngine::new();
-        let geom = engine.extract_page_region_geometry(&fo_tree, "test-master");
-
-        // Page dimensions
-        assert_eq!(geom.page_width, Length::from_pt(595.0));
-        assert_eq!(geom.page_height, Length::from_pt(842.0));
-
-        // Content area: x=60, y=50, w=595-120=475, h=842-100=742
-        // region-before: x=60, y=50, w=475, h=30
-        assert_eq!(geom.before_rect.x, Length::from_pt(60.0));
-        assert_eq!(geom.before_rect.y, Length::from_pt(50.0));
-        assert_eq!(geom.before_rect.width, Length::from_pt(475.0));
-        assert_eq!(geom.before_rect.height, Length::from_pt(30.0));
-
-        // region-after: x=60, y=50+742-20=772, w=475, h=20
-        assert_eq!(geom.after_rect.x, Length::from_pt(60.0));
-        assert_eq!(geom.after_rect.y, Length::from_pt(772.0));
-        assert_eq!(geom.after_rect.width, Length::from_pt(475.0));
-        assert_eq!(geom.after_rect.height, Length::from_pt(20.0));
-
-        // sidebar top = 50+30=80, sidebar h = 742-30-20=692
-        // region-start: x=60, y=80, w=50, h=692
-        assert_eq!(geom.start_rect.x, Length::from_pt(60.0));
-        assert_eq!(geom.start_rect.y, Length::from_pt(80.0));
-        assert_eq!(geom.start_rect.width, Length::from_pt(50.0));
-        assert_eq!(geom.start_rect.height, Length::from_pt(692.0));
-
-        // region-end: x=60+475-40=495, y=80, w=40, h=692
-        assert_eq!(geom.end_rect.x, Length::from_pt(495.0));
-        assert_eq!(geom.end_rect.y, Length::from_pt(80.0));
-        assert_eq!(geom.end_rect.width, Length::from_pt(40.0));
-        assert_eq!(geom.end_rect.height, Length::from_pt(692.0));
-
-        // region-body: x=60+50=110, y=80, w=475-50-40=385, h=692
-        assert_eq!(geom.body_rect.x, Length::from_pt(110.0));
-        assert_eq!(geom.body_rect.y, Length::from_pt(80.0));
-        assert_eq!(geom.body_rect.width, Length::from_pt(385.0));
-        assert_eq!(geom.body_rect.height, Length::from_pt(692.0));
+        let tree = with_static_content(&["end"]);
+        let expected = ("end".to_string(), [350.0, 0.0, 50.0, 600.0]);
+        assert_eq!(region(&tree, AreaType::SidebarEnd), expected);
     }
 
     #[test]
     fn test_all_five_regions_layout() {
-        let mut fo_tree = FoArena::new();
-
-        let root = fo_tree.add_node(FoNode::new(FoNodeData::Root));
-
-        let page_seq = fo_tree.add_node(FoNode::new(FoNodeData::PageSequence {
-            master_reference: "A4".to_string(),
-            format: "1".to_string(),
-            grouping_separator: None,
-            grouping_size: None,
-            properties: PropertyList::new(),
-        }));
-        fo_tree
-            .append_child(root, page_seq)
-            .expect("test: should succeed");
-
-        // Add all four static-content regions
-        for flow_name in &[
-            "xsl-region-before",
-            "xsl-region-after",
-            "xsl-region-start",
-            "xsl-region-end",
+        let tree = with_static_content(&["before", "after", "start", "end"]);
+        for (area_type, expected) in [
+            (AreaType::Header, "before"),
+            (AreaType::Footer, "after"),
+            (AreaType::SidebarStart, "start"),
+            (AreaType::SidebarEnd, "end"),
         ] {
-            let sc = fo_tree.add_node(FoNode::new(FoNodeData::StaticContent {
-                flow_name: flow_name.to_string(),
-                properties: PropertyList::new(),
-            }));
-            fo_tree
-                .append_child(page_seq, sc)
-                .expect("test: should succeed");
-            let sc_block = fo_tree.add_node(FoNode::new(FoNodeData::Block {
-                properties: PropertyList::new(),
-            }));
-            fo_tree
-                .append_child(sc, sc_block)
-                .expect("test: should succeed");
+            assert_eq!(region(&tree, area_type).0, expected);
         }
-
-        // Add flow (region-body)
-        let flow = fo_tree.add_node(FoNode::new(FoNodeData::Flow {
-            flow_name: "xsl-region-body".to_string(),
-            properties: PropertyList::new(),
-        }));
-        fo_tree
-            .append_child(page_seq, flow)
-            .expect("test: should succeed");
-
-        let block = fo_tree.add_node(FoNode::new(FoNodeData::Block {
-            properties: PropertyList::new(),
-        }));
-        fo_tree
-            .append_child(flow, block)
-            .expect("test: should succeed");
-
-        let engine = LayoutEngine::new();
-        let area_tree = engine.layout(&fo_tree).expect("test: should succeed");
-
-        let mut has_header = false;
-        let mut has_footer = false;
-        let mut has_sidebar_start = false;
-        let mut has_sidebar_end = false;
-        let mut has_region = false;
-
-        for (_, node) in area_tree.iter() {
-            match node.area.area_type {
-                AreaType::Header => has_header = true,
-                AreaType::Footer => has_footer = true,
-                AreaType::SidebarStart => has_sidebar_start = true,
-                AreaType::SidebarEnd => has_sidebar_end = true,
-                AreaType::Region => has_region = true,
-                _ => {}
-            }
-        }
-
-        assert!(has_header, "Should have a header area");
-        assert!(has_footer, "Should have a footer area");
-        assert!(has_sidebar_start, "Should have a sidebar-start area");
-        assert!(has_sidebar_end, "Should have a sidebar-end area");
-        assert!(has_region, "Should have a body region area");
+        let expected = ("body".to_string(), [50.0, 50.0, 300.0, 500.0]);
+        assert_eq!(region(&tree, AreaType::Region), expected);
     }
 
-    /// Verify that the outer table `Block` area's height equals the sum of all row
-    /// heights after layout, not the old hard-coded 100pt placeholder.
-    ///
-    /// Setup: fo:root → fo:table → fo:table-body → 5×(fo:table-row → fo:table-cell)
-    ///
-    /// The Root handler in `layout_node` dispatches each child directly through
-    /// `layout_node`, which reaches the `FoNodeData::Table` arm and calls
-    /// `layout_table`.  The default `row_height` in `layout_table_body` is 30pt,
-    /// so 5 rows → 150pt total.
+    #[test]
+    fn test_layout_with_float_node() {
+        let tree = layout(&flow(
+            r#"<fo:float float="left"><fo:block>float</fo:block></fo:float><fo:block>text</fo:block>"#,
+        ));
+        let floats = areas(&tree, AreaType::FloatArea);
+        assert_eq!(floats.len(), 1);
+        assert_eq!(floats[0].geometry.x, Length::ZERO);
+    }
+
+    #[test]
+    fn test_layout_with_float_and_clear() {
+        let tree = layout(&flow(
+            r#"<fo:float float="right"><fo:block line-height="30pt">float</fo:block></fo:float><fo:block clear="right">text</fo:block>"#,
+        ));
+        let floats = areas(&tree, AreaType::FloatArea);
+        assert_eq!(floats.len(), 1);
+        let float = floats[0].geometry;
+        assert_eq!(float.x + float.width, Length::from_pt(400.0));
+        let (page, _) = tree.root().expect("test: a page");
+        let region = children(&tree, page, AreaType::Region)[0];
+        let block = children(&tree, region, AreaType::Block)[0];
+        let block = tree.get(block).expect("test: the block");
+        assert_eq!(block.area.geometry.y, float.y + float.height);
+    }
+
+    #[test]
+    fn test_layout_with_footnote() {
+        let tree = layout(&flow(
+            r#"<fo:block>Text<fo:footnote><fo:inline>1</fo:inline><fo:footnote-body><fo:block>1. The footnote text.</fo:block></fo:footnote-body></fo:footnote></fo:block>"#,
+        ));
+        let (page, _) = tree.root().expect("test: a page");
+        let ids: Vec<_> = tree
+            .iter()
+            .filter(|(_, node)| node.area.area_type == AreaType::Footnote)
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(ids.len(), 1);
+        assert_eq!(text(&tree, ids[0]), "1. The footnote text.");
+        assert_eq!(text(&tree, page).matches("footnote").count(), 1);
+    }
+
+    /// The widths of the areas in the rows of the only table, and its rectangle
+    fn table(table: &str) -> ([f64; 4], Vec<Vec<f64>>) {
+        let tree = layout(&flow(table));
+        let (page, _) = tree.root().expect("test: a page");
+        let region = children(&tree, page, AreaType::Region)[0];
+        let tables = children(&tree, region, AreaType::Block);
+        assert_eq!(tables.len(), 1);
+        let rows = children(&tree, tables[0], AreaType::Block);
+        let width = |id| tree.get(id).expect("test: a cell").area.width().to_pt();
+        let widths = rows
+            .into_iter()
+            .map(|row| {
+                let cells = children(&tree, row, AreaType::Block);
+                cells.into_iter().map(width).collect()
+            })
+            .collect();
+        let area = &tree.get(tables[0]).expect("test: the table").area;
+        (rect(area), widths)
+    }
+
+    fn cell(text: &str) -> String {
+        format!("<fo:table-cell><fo:block>{text}</fo:block></fo:table-cell>")
+    }
+
+    /// The area of a table is as high as its rows, each of which has 30pt.
     #[test]
     fn test_table_outer_area_height_matches_row_count() {
-        let mut fo_tree = FoArena::new();
-
-        // Root → Table: Root's handler calls layout_node on every direct child, which
-        // routes through the FoNodeData::Table arm (and then layout_table).
-        let root = fo_tree.add_node(FoNode::new(FoNodeData::Root));
-
-        let table = fo_tree.add_node(FoNode::new(FoNodeData::Table {
-            properties: PropertyList::new(),
-        }));
-        fo_tree
-            .append_child(root, table)
-            .expect("test: should succeed");
-
-        // Create fo:table-body with 5 rows, each having one cell.
-        let table_body = fo_tree.add_node(FoNode::new(FoNodeData::TableBody {
-            properties: PropertyList::new(),
-        }));
-        fo_tree
-            .append_child(table, table_body)
-            .expect("test: should succeed");
-
-        const ROW_COUNT: usize = 5;
-        // Default row_height in layout_table_body is 30pt → 5 rows = 150pt.
-        let default_row_height_pt = 30.0_f64;
-        let expected_table_height = Length::from_pt(default_row_height_pt * ROW_COUNT as f64);
-
-        for _ in 0..ROW_COUNT {
-            let row = fo_tree.add_node(FoNode::new(FoNodeData::TableRow {
-                properties: PropertyList::new(),
-            }));
-            fo_tree
-                .append_child(table_body, row)
-                .expect("test: should succeed");
-
-            let cell = fo_tree.add_node(FoNode::new(FoNodeData::TableCell {
-                properties: PropertyList::new(),
-            }));
-            fo_tree
-                .append_child(row, cell)
-                .expect("test: should succeed");
-        }
-
-        let engine = LayoutEngine::new();
-        let area_tree = engine.layout(&fo_tree).expect("test: should succeed");
-
-        // The outer table area is the Block whose height must equal ROW_COUNT × 30pt.
-        // Row areas and cell areas each have 30pt height.
-        let mut found_correct_height = false;
-        let mut found_old_placeholder = false;
-        let mut block_heights: Vec<f64> = Vec::new();
-
-        for (_, node) in area_tree.iter() {
-            if matches!(node.area.area_type, AreaType::Block) {
-                let h_pt = node.area.geometry.height.to_pt();
-                block_heights.push(h_pt);
-
-                if (node.area.geometry.height - expected_table_height)
-                    .to_pt()
-                    .abs()
-                    < 0.001
-                {
-                    found_correct_height = true;
-                }
-                // 100pt was the old hard-coded placeholder value — must no longer appear.
-                if (h_pt - 100.0_f64).abs() < 0.001 {
-                    found_old_placeholder = true;
-                }
-            }
-        }
-
-        assert!(
-            found_correct_height,
-            "Expected a Block area with height ≈{expected_pt}pt ({row_count}×{row_h}pt rows), \
-             but found Block heights: {heights:?}",
-            expected_pt = expected_table_height.to_pt(),
-            row_count = ROW_COUNT,
-            row_h = default_row_height_pt,
-            heights = block_heights,
-        );
-        assert!(
-            !found_old_placeholder,
-            "Found a Block area still at the old placeholder height of 100pt; \
-             the fix did not propagate correctly. Block heights: {block_heights:?}",
-        );
+        let rows = format!("<fo:table-row>{}</fo:table-row>", cell("c")).repeat(5);
+        let (rect, rows) = table(&format!(
+            "<fo:table><fo:table-body>{rows}</fo:table-body></fo:table>"
+        ));
+        assert_eq!(rect, [0.0, 0.0, 400.0, 150.0]);
+        assert_eq!(rows.len(), 5);
     }
 
-    /// Append `<fo:table-cell><fo:block>text</fo:block></fo:table-cell>` to `row`.
-    fn add_table_cell(fo: &mut FoArena<'static>, row: NodeId, text: &str) {
-        let cell = fo.add_node(FoNode::new(FoNodeData::TableCell {
-            properties: PropertyList::new(),
-        }));
-        fo.append_child(row, cell).expect("test: append cell");
-        let block = fo.add_node(FoNode::new(FoNodeData::Block {
-            properties: PropertyList::new(),
-        }));
-        fo.append_child(cell, block).expect("test: append block");
-        let t = fo.add_node(FoNode::new(FoNodeData::Text(text.to_string())));
-        fo.append_child(block, t).expect("test: append text");
+    /// A table with one row, whose second cell has far more text
+    fn unequal_cells(layout: &str) -> Vec<f64> {
+        let cells = cell("Hi") + &cell("a much longer cell value that needs more width");
+        let (rect, mut rows) = table(&format!(
+            r#"<fo:table table-layout="{layout}" width="100%"><fo:table-column/><fo:table-column/><fo:table-body><fo:table-row>{cells}</fo:table-row></fo:table-body></fo:table>"#
+        ));
+        assert_eq!(rect[2], 400.0);
+        assert_eq!(rows.len(), 1);
+        rows.remove(0)
     }
 
-    /// The two cell-area widths of a single-row, two-cell table, ordered by
-    /// x-position (left cell first).  The row is the only `Block` area with
-    /// exactly two `Block` children: cells hold a single content block, the table
-    /// holds a single row, and wrapped text lines are `Text` areas, not `Block`s.
-    fn single_row_cell_widths(tree: &AreaTree) -> Option<(Length, Length)> {
-        for (id, node) in tree.iter() {
-            if node.area.area_type != AreaType::Block {
-                continue;
-            }
-            let mut cells: Vec<(f64, Length)> = tree
-                .children(id)
-                .into_iter()
-                .filter_map(|c| tree.get(c))
-                .filter(|n| n.area.area_type == AreaType::Block)
-                .map(|n| (n.area.geometry.x.to_pt(), n.area.width()))
-                .collect();
-            if cells.len() == 2 {
-                cells.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-                return Some((cells[0].1, cells[1].1));
-            }
-        }
-        None
-    }
-
-    /// GAP 2 + GAP 1, end-to-end: a `table-layout="auto"` table that is a direct
-    /// child of `fo:flow` must actually produce a table area (the flow dispatch
-    /// used to drop it) and size its columns to content, so the short "Hi" column
-    /// is narrower than the long-text column while the two together fill the table.
+    /// A `table-layout="auto"` table in a flow has columns of the size of their
+    /// content that fill the table together.
     #[test]
     fn test_auto_table_in_flow_renders_and_sizes_columns() {
-        let mut fo = FoArena::new();
-        let root = fo.add_node(FoNode::new(FoNodeData::Root));
-
-        // layout-master-set / simple-page-master (400×600pt, zero margins).
-        let lms = fo.add_node(FoNode::new(FoNodeData::LayoutMasterSet));
-        fo.append_child(root, lms).expect("test: lms");
-        let mut spm_props = PropertyList::new();
-        spm_props.set(
-            PropertyId::PageWidth,
-            PropertyValue::Length(Length::from_pt(400.0)),
-        );
-        spm_props.set(
-            PropertyId::PageHeight,
-            PropertyValue::Length(Length::from_pt(600.0)),
-        );
-        for m in [
-            PropertyId::MarginTop,
-            PropertyId::MarginBottom,
-            PropertyId::MarginLeft,
-            PropertyId::MarginRight,
-        ] {
-            spm_props.set(m, PropertyValue::Length(Length::ZERO));
-        }
-        let spm = fo.add_node(FoNode::new(FoNodeData::SimplePageMaster {
-            master_name: "pm".to_string(),
-            properties: spm_props,
-        }));
-        fo.append_child(lms, spm).expect("test: spm");
-        let body = fo.add_node(FoNode::new(FoNodeData::RegionBody {
-            properties: PropertyList::new(),
-        }));
-        fo.append_child(spm, body).expect("test: region-body");
-
-        // page-sequence → flow → table(auto, 2 columns, short + long cell).
-        let ps = fo.add_node(FoNode::new(FoNodeData::PageSequence {
-            master_reference: "pm".to_string(),
-            format: "1".to_string(),
-            grouping_separator: None,
-            grouping_size: None,
-            properties: PropertyList::new(),
-        }));
-        fo.append_child(root, ps).expect("test: page-sequence");
-        let flow = fo.add_node(FoNode::new(FoNodeData::Flow {
-            flow_name: "xsl-region-body".to_string(),
-            properties: PropertyList::new(),
-        }));
-        fo.append_child(ps, flow).expect("test: flow");
-
-        let mut table_props = PropertyList::new();
-        table_props.set(PropertyId::TableLayout, PropertyValue::Enum(9)); // auto
-        let table = fo.add_node(FoNode::new(FoNodeData::Table {
-            properties: table_props,
-        }));
-        fo.append_child(flow, table).expect("test: table");
-        for _ in 0..2 {
-            let col = fo.add_node(FoNode::new(FoNodeData::TableColumn {
-                properties: PropertyList::new(),
-            }));
-            fo.append_child(table, col).expect("test: column");
-        }
-        let tbody = fo.add_node(FoNode::new(FoNodeData::TableBody {
-            properties: PropertyList::new(),
-        }));
-        fo.append_child(table, tbody).expect("test: tbody");
-        let row = fo.add_node(FoNode::new(FoNodeData::TableRow {
-            properties: PropertyList::new(),
-        }));
-        fo.append_child(tbody, row).expect("test: row");
-        add_table_cell(&mut fo, row, "Hi");
-        add_table_cell(
-            &mut fo,
-            row,
-            "a much longer cell value that needs more width",
-        );
-
-        let engine = LayoutEngine::new();
-        let area_tree = engine.layout(&fo).expect("test: layout");
-
-        // (a) GAP 2: the flow produced a table area — a Block child of a Region.
-        let region = area_tree
-            .iter()
-            .find(|(_, n)| n.area.area_type == AreaType::Region)
-            .map(|(id, _)| id)
-            .expect("test: a region-body area must exist");
-        let table_area = area_tree
-            .children(region)
-            .into_iter()
-            .find(|c| {
-                area_tree
-                    .get(*c)
-                    .map(|n| n.area.area_type == AreaType::Block)
-                    .unwrap_or(false)
-            })
-            .expect("GAP 2: a table inside fo:flow must produce a table area");
-        let table_w = area_tree
-            .get(table_area)
-            .expect("test: table area node")
-            .area
-            .width();
-        assert!(table_w > Length::ZERO, "table area must have a width");
-
-        // (b) GAP 1: columns are content-sized — short < long — and fill the table.
-        let (w_a, w_b) = single_row_cell_widths(&area_tree).expect("test: two cell areas expected");
-        assert!(
-            w_a < w_b,
-            "auto layout: short column {:?} must be narrower than long column {:?}",
-            w_a,
-            w_b
-        );
-        let sum = w_a + w_b;
-        assert!(
-            (sum.to_pt() - table_w.to_pt()).abs() < 0.1,
-            "auto columns ({:?}) must fill the table width {:?}",
-            sum,
-            table_w
-        );
+        let widths = unequal_cells("auto");
+        assert_eq!(widths.len(), 2);
+        assert!(widths[0] < widths[1], "{widths:?}");
+        assert!((widths[0] + widths[1] - 400.0).abs() < 0.1, "{widths:?}");
     }
 
-    /// `table-layout="fixed"` is unaffected by the auto-measurement work: two
-    /// undeclared-width columns still receive an equal share of the table width,
-    /// even though one cell holds far more text than the other.
     #[test]
     fn test_fixed_table_columns_remain_equal_split() {
-        let mut fo = FoArena::new();
-        let root = fo.add_node(FoNode::new(FoNodeData::Root));
-
-        let mut table_props = PropertyList::new();
-        table_props.set(PropertyId::TableLayout, PropertyValue::Enum(51)); // fixed
-        let table = fo.add_node(FoNode::new(FoNodeData::Table {
-            properties: table_props,
-        }));
-        fo.append_child(root, table).expect("test: table");
-        for _ in 0..2 {
-            let col = fo.add_node(FoNode::new(FoNodeData::TableColumn {
-                properties: PropertyList::new(),
-            }));
-            fo.append_child(table, col).expect("test: column");
-        }
-        let tbody = fo.add_node(FoNode::new(FoNodeData::TableBody {
-            properties: PropertyList::new(),
-        }));
-        fo.append_child(table, tbody).expect("test: tbody");
-        let row = fo.add_node(FoNode::new(FoNodeData::TableRow {
-            properties: PropertyList::new(),
-        }));
-        fo.append_child(tbody, row).expect("test: row");
-        add_table_cell(&mut fo, row, "Hi");
-        add_table_cell(
-            &mut fo,
-            row,
-            "a much longer cell value that needs more width",
-        );
-
-        let engine = LayoutEngine::new();
-        let area_tree = engine.layout(&fo).expect("test: layout");
-
-        let (w_a, w_b) = single_row_cell_widths(&area_tree).expect("test: two cell areas expected");
-        assert!(
-            (w_a.to_pt() - w_b.to_pt()).abs() < 0.1,
-            "fixed layout must split columns equally regardless of content: {:?} vs {:?}",
-            w_a,
-            w_b
-        );
+        assert_eq!(unequal_cells("fixed"), [200.0, 200.0]);
     }
 
-    /// Parse a length string like "10mm", "72pt", "1.5in" to a Length value
-    #[allow(dead_code)]
-    fn parse_fo_length_str(s: &str) -> Option<Length> {
-        if let Some(v) = s.strip_suffix("pt") {
-            v.parse::<f64>().ok().map(Length::from_pt)
-        } else if let Some(v) = s.strip_suffix("mm") {
-            v.parse::<f64>().ok().map(Length::from_mm)
-        } else if let Some(v) = s.strip_suffix("cm") {
-            v.parse::<f64>().ok().map(Length::from_cm)
-        } else if let Some(v) = s.strip_suffix("in") {
-            v.parse::<f64>().ok().map(Length::from_inch)
-        } else if let Some(v) = s.strip_suffix("px") {
-            v.parse::<f64>().ok().map(|px| Length::from_pt(px * 0.75))
-        } else {
-            None
-        }
+    /// Percentages refer to the width of the table, and proportional widths share
+    /// what is left (XSL-FO 1.1 sections 7.28.4 and 5.10.4).
+    #[test]
+    fn the_widths_of_columns_are_used() {
+        let cells = cell("c").repeat(4);
+        let (_, rows) = table(&format!(
+            r#"<fo:table table-layout="fixed" width="100%"><fo:table-column column-width="25%"/><fo:table-column column-width="proportional-column-width(1)" number-columns-repeated="2"/><fo:table-column column-width="proportional-column-width(4)"/><fo:table-body><fo:table-row>{cells}</fo:table-row></fo:table-body></fo:table>"#
+        ));
+        assert_eq!(rows, [[100.0, 50.0, 50.0, 200.0]]);
     }
 }

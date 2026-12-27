@@ -330,3 +330,79 @@ fn the_deepest_accepted_nesting_fits_the_stack() {
         1
     );
 }
+
+/// XSL-FO 1.1 section 7.22.4: a pattern is at least as wide as its content.
+#[test]
+fn leaders_with_a_pattern_width_of_zero() {
+    for (width, dots) in [("0pt", 90), ("use-font-metrics", 90), ("10pt", 30)] {
+        let tree = layout(
+            PLAIN,
+            &format!(
+                r#"<fo:block font-family="Helvetica" font-size="12pt"><fo:leader leader-pattern="dots" leader-pattern-width="{width}"/></fo:block>"#
+            ),
+        );
+        // A dot is 0.278em, 3.336pt, wide and the line 300pt.
+        let expected = if dots == 90 { 300_000 / 3_336 } else { dots };
+        assert_eq!(texts(&tree), [(".".repeat(expected), 0.0)], "{width}");
+    }
+}
+
+/// Every object on the way to the text has its own indents, relative to the page
+/// or the cell (XSL-FO 1.1 section 7.11.7).
+#[test]
+fn indents_of_nested_objects_are_applied_once() {
+    let edges = |flow: &str, text: &str| -> (f64, f64) {
+        let tree = layout(PLAIN, flow);
+        let (id, _) = tree
+            .iter()
+            .find(|(_, node)| node.area.text_content() == Some(text))
+            .expect("test: the text");
+        let mut next = tree.get(id).and_then(|node| node.parent);
+        let block = next.and_then(|id| tree.get(id)).expect("test: a block");
+        let width = block.area.geometry.width.to_pt();
+        let mut left = 0.0;
+        while let Some(node) = next.and_then(|id| tree.get(id)) {
+            left += node.area.geometry.x.to_pt();
+            next = node.parent;
+        }
+        (left, left + width)
+    };
+    let nested = r#"<fo:block start-indent="10pt" end-indent="5pt"><fo:block><fo:block margin-left="5pt">a</fo:block></fo:block></fo:block>"#;
+    // `margin-left` is added to the inherited indent and resets nothing on the right.
+    assert_eq!(edges(nested, "a"), (15.0, 295.0));
+    let list = r#"<fo:list-block start-indent="10pt" end-indent="7pt"><fo:list-item><fo:list-item-label end-indent="label-end()"><fo:block>l</fo:block></fo:list-item-label><fo:list-item-body start-indent="body-start()"><fo:block>b</fo:block></fo:list-item-body></fo:list-item></fo:list-block>"#;
+    // The initial provisional-distance-between-starts is 24pt, and the separation
+    // 6pt.
+    assert_eq!(edges(list, "l"), (10.0, 28.0));
+    assert_eq!(edges(list, "b"), (34.0, 293.0));
+    let cell = format!(
+        r#"<fo:table table-layout="fixed" width="100%" start-indent="20pt"><fo:table-body start-indent="0pt"><fo:table-row><fo:table-cell>{nested}</fo:table-cell></fo:table-row></fo:table-body></fo:table>"#
+    );
+    assert_eq!(edges(&cell, "a"), (35.0, 295.0));
+    let container = format!(
+        r#"<fo:block start-indent="50pt"><fo:block-container start-indent="10%">{nested}</fo:block-container></fo:block>"#
+    );
+    // 10% of the width of the page
+    assert_eq!(edges(&container, "a"), (45.0, 295.0));
+}
+
+/// XSL-FO 1.1 section 6.13.6: marker content inherits from the place that
+/// retrieves it, here with a different size on each of them.
+#[test]
+fn marker_content_is_styled_where_it_is_retrieved() {
+    let masters = r#"<fo:simple-page-master master-name="m" page-width="300pt" page-height="200pt"><fo:region-body/><fo:region-before extent="20pt"/><fo:region-after extent="20pt"/></fo:simple-page-master>"#;
+    let retrieve = r#"<fo:retrieve-marker retrieve-class-name="c"/>"#;
+    let sequence = format!(
+        r#"<fo:page-sequence master-reference="m"><fo:static-content flow-name="xsl-region-before"><fo:block font-size="8pt">{retrieve}</fo:block></fo:static-content><fo:static-content flow-name="xsl-region-after"><fo:block font-size="16pt">{retrieve}</fo:block></fo:static-content><fo:flow flow-name="xsl-region-body"><fo:block font-size="30pt"><fo:marker marker-class-name="c"><fo:inline font-size="50%">title</fo:inline></fo:marker>text</fo:block></fo:flow></fo:page-sequence>"#
+    );
+    let tree = layout_root(masters, &sequence);
+    let mut sizes: Vec<(String, f64)> = areas(&tree)
+        .filter_map(|area| {
+            let size = area.traits.font_size?.to_pt();
+            Some((area.text_content()?.to_string(), size))
+        })
+        .collect();
+    sizes.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let expected = [("title", 4.0), ("title", 8.0), ("text", 30.0)];
+    assert_eq!(sizes, expected.map(|(text, size)| (text.to_string(), size)));
+}
