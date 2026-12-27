@@ -8,7 +8,7 @@ use super::object::{ObjectRef, ObjectWriter, PdfDict, PdfValue, StreamData};
 use super::outline::write_outline;
 use super::parse::ContentUse;
 use super::pdfa;
-use super::types::{LinkAnnotation, LinkDestination, PdfDocument};
+use super::types::{LinkAnnotation, LinkDestination, PdfDocument, Targets};
 use super::xmp::{self, Packet};
 use crate::pdf::compliance::srgb_icc_profile;
 use crate::pdf::font::FontObjects;
@@ -191,8 +191,13 @@ impl PdfDocument {
 
         let mut root = PdfDict::of_type("Catalog").with("Pages", page_tree);
         if let Some((outline, target)) = outline {
-            write_outline(&mut writer, outline, target, &page_refs)?;
+            let targets = Targets {
+                pages: &page_refs,
+                destinations: &self.destinations,
+            };
+            write_outline(&mut writer, outline, target, &targets)?;
             root.insert("Outlines", target);
+            root.insert("PageMode", PdfValue::name("UseOutlines"));
         }
         let metadata = writer.allocate();
         let packet = xmp::build(
@@ -324,9 +329,13 @@ impl PdfDocument {
         parent: ObjectRef,
         shared: &SharedObjects,
     ) -> Result<Vec<ObjectRef>> {
-        let mut pages = Vec::with_capacity(self.pages.len());
-        for (page, content_use) in self.pages.iter().zip(&prepared.content) {
-            let target = writer.allocate();
+        // Links lead to any page, also to later ones.
+        let pages = writer.allocate_many(self.pages.len());
+        let targets = Targets {
+            pages: &pages,
+            destinations: &self.destinations,
+        };
+        for ((page, content_use), &target) in self.pages.iter().zip(&prepared.content).zip(&pages) {
             let content = writer.allocate();
             let annotations = writer.allocate_many(page.link_annotations.len());
 
@@ -364,9 +373,8 @@ impl PdfDocument {
                 StreamData::Compressible,
             )?;
             for (annotation, link) in annotations.iter().zip(&page.link_annotations) {
-                writer.write_dict(*annotation, link_annotation(link, target))?;
+                writer.write_dict(*annotation, link_annotation(link, target, &targets))?;
             }
-            pages.push(target);
         }
         Ok(pages)
     }
@@ -410,7 +418,7 @@ fn write_output_intent(writer: &mut ObjectWriter) -> Result<ObjectRef> {
     Ok(intent)
 }
 
-fn link_annotation(link: &LinkAnnotation, page: ObjectRef) -> PdfDict {
+fn link_annotation(link: &LinkAnnotation, page: ObjectRef, targets: &Targets) -> PdfDict {
     let dict = PdfDict::of_type("Annot")
         .with("Subtype", PdfValue::name("Link"))
         .with("Rect", PdfValue::numbers(&link.rect))
@@ -425,7 +433,7 @@ fn link_annotation(link: &LinkAnnotation, page: ObjectRef) -> PdfDict {
                 .with("S", PdfValue::name("URI"))
                 .with("URI", PdfValue::Bytes(ascii_uri(uri))),
         ),
-        LinkDestination::Internal(id) => dict.with("Dest", PdfValue::Bytes(id.as_bytes().to_vec())),
+        LinkDestination::Internal(id) => dict.with("Dest", targets.destination(id, "a link")),
     }
 }
 

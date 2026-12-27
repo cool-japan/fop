@@ -17,7 +17,6 @@ kind = "link"
 word = "INTERNAL"
 to_page = 2
 derivation = "The block with the id is on page 2."
-known_failure = ["pdf-15"]
 
 [[check]]
 kind = "same-line"

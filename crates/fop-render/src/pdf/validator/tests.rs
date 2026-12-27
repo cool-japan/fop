@@ -332,6 +332,7 @@ fn what_this_crate_writes_is_valid() {
     let item = |title: &str, page, children| PdfOutlineItem {
         title: title.to_string(),
         page_index: Some(page),
+        internal_destination: None,
         external_destination: None,
         children,
     };

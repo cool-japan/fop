@@ -90,6 +90,7 @@ fn secret_document() -> (PdfDocument, Vec<&'static [u8]>) {
         items: vec![PdfOutlineItem {
             title: "SECRETBOOKMARK".to_string(),
             page_index: Some(0),
+            internal_destination: None,
             external_destination: None,
             children: vec![],
         }],
@@ -275,6 +276,7 @@ fn text_strings_are_encoded() {
         items: vec![PdfOutlineItem {
             title: "Übersicht (1) 日本".to_string(),
             page_index: Some(0),
+            internal_destination: None,
             external_destination: None,
             children: vec![],
         }],

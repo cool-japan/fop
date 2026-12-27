@@ -4,4 +4,3 @@ summary = "fo:bookmark-tree (XSL-FO 1.1, 6.11)."
 kind = "bookmarks"
 expect = ["1 First @1", "2 Second & nested @2", "1 Übersicht @3"]
 derivation = "Level, title and page of the target block."
-known_failure = ["pdf-14"]

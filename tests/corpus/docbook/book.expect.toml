@@ -87,7 +87,6 @@ page = 2
 word = "Beginnings"
 to_page = 3
 derivation = "Page 3 of the file is page 1 of the book."
-known_failure = ["pdf-15"]
 
 [[check]]
 kind = "link"
@@ -95,7 +94,6 @@ page = 2
 word = "1.1."
 to_page = 4
 derivation = "Second page of chapter 1."
-known_failure = ["pdf-15"]
 
 [[check]]
 kind = "link"

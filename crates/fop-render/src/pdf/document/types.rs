@@ -3,7 +3,9 @@
 //! Defines the fundamental data structures used throughout the PDF document module.
 
 use fop_types::{Gradient, Length};
+use std::collections::HashMap;
 
+use super::object::{ObjectRef, PdfValue};
 use crate::pdf::compliance::PdfCompliance;
 use crate::pdf::font::FontManager;
 use crate::pdf::image::ImageXObject;
@@ -43,14 +45,59 @@ pub struct PdfOutlineItem {
     /// Bookmark title
     pub title: String,
 
-    /// Internal destination (page index for now)
+    /// Page to open at its upper edge, unless there is another destination
     pub page_index: Option<usize>,
+
+    /// The `id` that the bookmark leads to; see [`PdfDocument::destinations`]
+    pub internal_destination: Option<String>,
 
     /// External destination URL
     pub external_destination: Option<String>,
 
     /// Nested child bookmarks
     pub children: Vec<PdfOutlineItem>,
+}
+
+/// A place in the document that links and bookmarks can lead to
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Destination {
+    /// Index of the page
+    pub page_index: usize,
+    /// Distance from the left edge of the page in points
+    pub left: f64,
+    /// Distance from the lower edge of the page in points
+    pub top: f64,
+}
+
+/// Where links and bookmarks can lead to when the file is written
+pub(super) struct Targets<'a> {
+    pub pages: &'a [ObjectRef],
+    /// Places by the `id` of their element
+    pub destinations: &'a HashMap<String, Destination>,
+}
+
+impl Targets<'_> {
+    /// The value of `/Dest` for an `id`: an explicit destination that keeps the zoom
+    /// factor of the reader (ISO 32000-1, 12.3.2.2).
+    ///
+    /// For an unknown `id` it is a name that leads nowhere, which
+    /// [`PdfValidator`](crate::pdf::PdfValidator) reports. `what` is the source.
+    pub fn destination(&self, id: &str, what: &str) -> PdfValue {
+        let place = self.destinations.get(id);
+        match place.and_then(|place| Some((place, self.pages.get(place.page_index)?))) {
+            Some((place, &page)) => PdfValue::Array(vec![
+                page.into(),
+                PdfValue::name("XYZ"),
+                place.left.into(),
+                place.top.into(),
+                PdfValue::Null,
+            ]),
+            None => {
+                log::warn!("{what} leads to the unknown id \"{id}\"");
+                PdfValue::Bytes(id.as_bytes().to_vec())
+            }
+        }
+    }
 }
 
 /// Link annotation (hyperlink)
@@ -149,6 +196,10 @@ pub struct PdfDocument {
 
     /// Document outline (bookmarks)
     pub outline: Option<PdfOutline>,
+
+    /// Where the elements with an `id` are; internal links and bookmarks are
+    /// resolved with it when the file is written
+    pub destinations: HashMap<String, Destination>,
 
     /// Font manager for embedded fonts
     pub font_manager: FontManager,

@@ -133,6 +133,7 @@ impl PdfRenderer {
     /// A family of the [`FontConfig`] is embedded; other families are taken from
     /// the standard 14 fonts, by the same rules as in the layout.
     fn build_font_cache(&self, area_tree: &AreaTree, doc: &mut PdfDocument) -> Result<TextFonts> {
+        doc.destinations = links::destinations(area_tree);
         let mut fonts = TextFonts::default();
         fonts.collect(&self.font_config, area_tree, doc);
         Ok(fonts)

@@ -2,7 +2,7 @@
 
 use super::object::{ObjectRef, ObjectWriter, PdfDict, PdfValue};
 use super::serialize::ascii_uri;
-use super::types::{PdfOutline, PdfOutlineItem};
+use super::types::{PdfOutline, PdfOutlineItem, Targets};
 use fop_types::Result;
 
 /// The number of items and all their descendants. All of them are open, so that is
@@ -17,10 +17,10 @@ pub(super) fn write_outline(
     writer: &mut ObjectWriter,
     outline: &PdfOutline,
     root: ObjectRef,
-    pages: &[ObjectRef],
+    targets: &Targets,
 ) -> Result<()> {
     let mut dict = PdfDict::of_type("Outlines");
-    write_items(writer, &outline.items, root, &mut dict, pages)?;
+    write_items(writer, &outline.items, root, &mut dict, targets)?;
     writer.write_dict(root, dict)
 }
 
@@ -30,7 +30,7 @@ fn write_items(
     items: &[PdfOutlineItem],
     parent: ObjectRef,
     parent_dict: &mut PdfDict,
-    pages: &[ObjectRef],
+    targets: &Targets,
 ) -> Result<()> {
     let objects = writer.allocate_many(items.len());
     let (Some(&first), Some(&last)) = (objects.first(), objects.last()) else {
@@ -54,14 +54,16 @@ fn write_items(
                 .with("S", PdfValue::name("URI"))
                 .with("URI", PdfValue::Bytes(ascii_uri(uri)));
             dict.insert("A", action);
-        } else if let Some(&page) = item.page_index.and_then(|index| pages.get(index)) {
+        } else if let Some(id) = &item.internal_destination {
+            dict.insert("Dest", targets.destination(id, "a bookmark"));
+        } else if let Some(&page) = item.page_index.and_then(|i| targets.pages.get(i)) {
             // The page as the reader shows it
             let fit = [PdfValue::Null, PdfValue::Null, PdfValue::Null];
             let mut destination = vec![page.into(), PdfValue::name("XYZ")];
             destination.extend(fit);
             dict.insert("Dest", destination);
         }
-        write_items(writer, &item.children, object, &mut dict, pages)?;
+        write_items(writer, &item.children, object, &mut dict, targets)?;
         writer.write_dict(object, dict)?;
     }
     Ok(())
@@ -69,12 +71,15 @@ fn write_items(
 
 #[cfg(test)]
 mod tests {
+    use super::super::types::Destination;
     use super::*;
+    use std::collections::HashMap;
 
     fn item(title: &str, children: Vec<PdfOutlineItem>) -> PdfOutlineItem {
         PdfOutlineItem {
             title: title.to_string(),
             page_index: Some(0),
+            internal_destination: None,
             external_destination: None,
             children,
         }
@@ -85,7 +90,16 @@ mod tests {
         let mut writer = ObjectWriter::new("1.4", false, None);
         let pages = writer.allocate_many(2);
         let root = writer.allocate();
-        write_outline(&mut writer, &PdfOutline { items }, root, &pages).expect("test: writable");
+        let chapter = Destination {
+            page_index: 1,
+            left: 72.0,
+            top: 600.5,
+        };
+        let targets = Targets {
+            pages: &pages,
+            destinations: &HashMap::from([("ch2".to_string(), chapter)]),
+        };
+        write_outline(&mut writer, &PdfOutline { items }, root, &targets).expect("test: writable");
         let text = String::from_utf8_lossy(writer.written()).into_owned();
         let mut objects = text.split("endobj").filter(|object| object.contains(entry));
         let object = objects.next().expect("test: object").to_string();
@@ -116,5 +130,21 @@ mod tests {
         let web = written(vec![external], "/Title (web)");
         assert!(web.contains("/URI (https://example.org/\\(x\\))"), "{web}");
         assert!(web.contains("/S /URI") && !web.contains("/Dest"));
+    }
+
+    /// ISO 32000-1, 12.3.2.2
+    #[test]
+    fn an_internal_bookmark_leads_to_its_element() {
+        let to = |id: &str| PdfOutlineItem {
+            internal_destination: Some(id.to_string()),
+            ..item(id, vec![])
+        };
+        let known = written(vec![to("ch2"), to("nowhere")], "/Title (ch2)");
+        assert!(
+            known.contains("/Dest [2 0 R /XYZ 72 600.5 null]\n"),
+            "{known}"
+        );
+        let unknown = written(vec![to("ch2"), to("nowhere")], "/Title (nowhere)");
+        assert!(unknown.contains("/Dest (nowhere)\n"), "{unknown}");
     }
 }

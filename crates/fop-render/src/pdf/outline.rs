@@ -53,8 +53,8 @@ fn extract_outline_items(fo_tree: &FoArena, parent_id: NodeId) -> Result<Vec<Pdf
         };
         items.push(PdfOutlineItem {
             title: extract_bookmark_title(fo_tree, child_id),
-            // The area tree does not tell where the destination is.
-            page_index: internal_destination.is_some().then_some(0),
+            page_index: None,
+            internal_destination: internal_destination.clone(),
             external_destination: external_destination.as_deref().map(external_uri),
             children: extract_outline_items(fo_tree, child_id)?,
         });
@@ -217,6 +217,7 @@ mod tests_outline_comprehensive {
         let item = PdfOutlineItem {
             title: "Introduction".to_string(),
             page_index: Some(0),
+            internal_destination: None,
             external_destination: None,
             children: vec![],
         };
@@ -231,6 +232,7 @@ mod tests_outline_comprehensive {
         let item = PdfOutlineItem {
             title: "External Link".to_string(),
             page_index: None,
+            internal_destination: None,
             external_destination: Some("https://example.com".to_string()),
             children: vec![],
         };
@@ -246,6 +248,7 @@ mod tests_outline_comprehensive {
         let item = PdfOutlineItem {
             title: "Chapter".to_string(),
             page_index: Some(2),
+            internal_destination: None,
             external_destination: None,
             children: vec![],
         };
@@ -333,6 +336,7 @@ mod tests_outline_comprehensive {
             items: vec![PdfOutlineItem {
                 title: "Only Chapter".to_string(),
                 page_index: Some(0),
+                internal_destination: None,
                 external_destination: None,
                 children: vec![],
             }],
@@ -351,6 +355,7 @@ mod tests_outline_comprehensive {
             items: vec![PdfOutlineItem {
                 title: "Intro".to_string(),
                 page_index: Some(0),
+                internal_destination: None,
                 external_destination: None,
                 children: vec![],
             }],
@@ -371,12 +376,14 @@ mod tests_outline_comprehensive {
                 PdfOutlineItem {
                     title: "Alpha Chapter".to_string(),
                     page_index: Some(0),
+                    internal_destination: None,
                     external_destination: None,
                     children: vec![],
                 },
                 PdfOutlineItem {
                     title: "Beta Chapter".to_string(),
                     page_index: Some(0),
+                    internal_destination: None,
                     external_destination: None,
                     children: vec![],
                 },
@@ -401,12 +408,14 @@ mod tests_outline_comprehensive {
                 PdfOutlineItem {
                     title: "Item A".to_string(),
                     page_index: Some(0),
+                    internal_destination: None,
                     external_destination: None,
                     children: vec![],
                 },
                 PdfOutlineItem {
                     title: "Item B".to_string(),
                     page_index: Some(0),
+                    internal_destination: None,
                     external_destination: None,
                     children: vec![],
                 },
@@ -439,18 +448,21 @@ mod tests_outline_comprehensive {
                 PdfOutlineItem {
                     title: "A".to_string(),
                     page_index: Some(0),
+                    internal_destination: None,
                     external_destination: None,
                     children: vec![],
                 },
                 PdfOutlineItem {
                     title: "B".to_string(),
                     page_index: Some(1),
+                    internal_destination: None,
                     external_destination: None,
                     children: vec![],
                 },
                 PdfOutlineItem {
                     title: "C".to_string(),
                     page_index: Some(2),
+                    internal_destination: None,
                     external_destination: None,
                     children: vec![],
                 },

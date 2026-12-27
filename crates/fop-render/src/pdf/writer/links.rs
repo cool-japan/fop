@@ -1,7 +1,45 @@
 //! Destinations of links.
 
-use crate::pdf::document::LinkDestination;
+use crate::pdf::document::{Destination, LinkDestination};
+use fop_layout::{AreaId, AreaTree, AreaType};
+use fop_types::Length;
+use std::collections::HashMap;
 use std::fmt::Write;
+
+/// The upper left corners of the areas of all elements with an `id`.
+pub(super) fn destinations(area_tree: &AreaTree) -> HashMap<String, Destination> {
+    if area_tree.id_areas.is_empty() {
+        return HashMap::new();
+    }
+    let mut places: HashMap<AreaId, Destination> = HashMap::new();
+    let pages = area_tree
+        .iter()
+        .filter(|(_, node)| matches!(node.area.area_type, AreaType::Page));
+    for (page_index, (page, node)) in pages.enumerate() {
+        let height = node.area.height();
+        // Coordinates are relative to the parent; those of the page do not count.
+        let mut open = vec![(page, Length::ZERO, Length::ZERO)];
+        while let Some((id, x, y)) = open.pop() {
+            let place = Destination {
+                page_index,
+                left: x.to_pt(),
+                top: (height - y).to_pt(),
+            };
+            places.insert(id, place);
+            for child in area_tree.children(id) {
+                if let Some(node) = area_tree.get(child) {
+                    let geometry = &node.area.geometry;
+                    open.push((child, x + geometry.x, y + geometry.y));
+                }
+            }
+        }
+    }
+    area_tree
+        .id_areas
+        .iter()
+        .filter_map(|(id, area)| Some((id.clone(), *places.get(area)?)))
+        .collect()
+}
 
 /// The destination that a link trait stands for.
 ///

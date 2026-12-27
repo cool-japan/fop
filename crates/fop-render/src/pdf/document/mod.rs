@@ -16,8 +16,8 @@ pub(crate) mod xmp;
 pub use object::{ObjectRef, PdfDict, PdfValue};
 
 pub use types::{
-    LinkAnnotation, LinkDestination, PdfDocument, PdfExtGState, PdfGradient, PdfInfo, PdfOutline,
-    PdfOutlineItem, PdfPage,
+    Destination, LinkAnnotation, LinkDestination, PdfDocument, PdfExtGState, PdfGradient, PdfInfo,
+    PdfOutline, PdfOutlineItem, PdfPage,
 };
 
 use fop_types::{FopError, Gradient, Result};
@@ -38,6 +38,7 @@ impl PdfDocument {
             gradients: Vec::new(),
             ext_g_states: Vec::new(),
             outline: None,
+            destinations: std::collections::HashMap::new(),
             font_manager: crate::pdf::font::FontManager::new(),
             standard_fonts: Vec::new(),
             encryption: None,
@@ -453,12 +454,14 @@ mod tests_extended {
                 PdfOutlineItem {
                     title: "Chapter 1".to_string(),
                     page_index: Some(0),
+                    internal_destination: None,
                     external_destination: None,
                     children: vec![],
                 },
                 PdfOutlineItem {
                     title: "Chapter 2".to_string(),
                     page_index: Some(1),
+                    internal_destination: None,
                     external_destination: None,
                     children: vec![],
                 },

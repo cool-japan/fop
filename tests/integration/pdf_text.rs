@@ -423,3 +423,27 @@ fn bookmarks_have_readable_titles_and_external_destinations() {
     let uri = Target::Uri("https://example.org/x".to_string());
     assert_eq!(outline[0].target, Some(uri));
 }
+
+/// XSL-FO 1.1, 7.23.6 and 6.11.1: links and bookmarks lead to the first area of
+/// the element, on its page.
+#[test]
+fn internal_links_and_bookmarks_lead_to_their_element() {
+    let fo = document(
+        r#"<fo:block><fo:basic-link internal-destination="there">go</fo:basic-link></fo:block>
+           <fo:block break-before="page" line-height="30pt">before</fo:block>
+           <fo:block id="there">there</fo:block>"#,
+    )
+    .replace(
+        "<fo:page-sequence",
+        r#"<fo:bookmark-tree><fo:bookmark internal-destination="there">
+             <fo:bookmark-title>There</fo:bookmark-title>
+           </fo:bookmark></fo:bookmark-tree>
+           <fo:page-sequence"#,
+    );
+    let pdf = crate::support::pipeline::standard_pdf(&fo);
+    let probe = Probe::load(&pdf).expect("test: readable PDF");
+    // On the second page, below 20pt of margin and 30pt of the block before it
+    let there = Target::Page(1, Some(50.0));
+    assert_eq!(probe.pages[0].links[0].target, there);
+    assert_eq!(probe.outline[0].target, Some(there));
+}
