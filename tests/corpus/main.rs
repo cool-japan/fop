@@ -47,6 +47,11 @@ corpus! {
         space_conditionality => "space-conditionality",
         widows_orphans => "widows-orphans",
     }
+    container {
+        side_floats => "side-floats",
+        turned => "turned",
+        window_letter => "window-letter",
+    }
     dita {
         topic => "topic",
     }

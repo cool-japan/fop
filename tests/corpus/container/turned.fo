@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Block-containers with a size: aligned, turned, clipped and in each other. -->
+<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format" font-family="Courier" font-size="10pt" line-height="12pt">
+  <fo:layout-master-set>
+    <fo:simple-page-master master-name="page" page-width="400pt" page-height="300pt" margin="50pt">
+      <fo:region-body/>
+    </fo:simple-page-master>
+  </fo:layout-master-set>
+  <fo:page-sequence master-reference="page">
+    <fo:flow flow-name="xsl-region-body">
+      <fo:block-container width="200pt" height="60pt" display-align="center">
+        <fo:block>centre</fo:block>
+      </fo:block-container>
+      <fo:block-container width="100pt" height="60pt" reference-orientation="90">
+        <fo:block>up</fo:block>
+        <fo:block text-align="end">end</fo:block>
+        <fo:block-container width="36pt" height="30pt" reference-orientation="90">
+          <fo:block>half</fo:block>
+        </fo:block-container>
+      </fo:block-container>
+      <fo:block-container width="120pt" height="40pt" reference-orientation="180">
+        <fo:block>down</fo:block>
+      </fo:block-container>
+      <fo:block-container width="48pt" height="36pt" reference-orientation="270">
+        <fo:block>right</fo:block>
+      </fo:block-container>
+      <fo:block-container break-before="page" width="90pt" height="24pt" overflow="hidden">
+        <fo:block-container height="36pt" background-color="#ffcc00">
+          <fo:block>one</fo:block>
+          <fo:block>two</fo:block>
+        </fo:block-container>
+      </fo:block-container>
+      <fo:block>after</fo:block>
+      <fo:block-container width="200pt" height="60pt">
+        <fo:block-container width="50%" height="50%" display-align="after">
+          <fo:block>low</fo:block>
+        </fo:block-container>
+        <fo:block-container absolute-position="absolute" right="10pt" bottom="6pt" width="60pt" height="12pt">
+          <fo:block>inner</fo:block>
+        </fo:block-container>
+      </fo:block-container>
+    </fo:flow>
+  </fo:page-sequence>
+</fo:root>

@@ -474,10 +474,18 @@ fn corpus_documents_keep_their_text() {
             }
             assert!(!fo.contains("<fo:page-number/>"));
         }
-        let is_beside = ["list/", "table/", "invoice/", "labels/", "dita/"];
+        let is_beside = [
+            "container/",
+            "list/",
+            "table/",
+            "invoice/",
+            "labels/",
+            "dita/",
+        ];
         if is_beside.iter().any(|family| name.starts_with(family)) {
             // The cells of a row, or a label and its body, go on side by side on the next
-            // page, so that the text is not in the order of the document.
+            // page, so that the text is not in the order of the document. Containers with a
+            // position are painted after the rest of their area.
             let probe = Probe::load(&pdf).expect("test: read");
             let words = probe.pages.iter().flat_map(|page| &page.words);
             let words = words.filter(|word| word.visible);
