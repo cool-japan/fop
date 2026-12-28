@@ -12,3 +12,18 @@ line-breaking.fo
   source: written for this corpus by the FOP project
   licence: Apache-2.0, as the rest of the repository
   kind: written
+
+mixed-sizes.fo
+  source: written for this corpus by the FOP project
+  licence: Apache-2.0, as the rest of the repository
+  kind: written
+
+long-words.fo
+  source: written for this corpus by the FOP project
+  licence: Apache-2.0, as the rest of the repository
+  kind: written
+
+japanese-latin.fo
+  source: written for this corpus by the FOP project
+  licence: Apache-2.0, as the rest of the repository
+  kind: written

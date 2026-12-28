@@ -1,6 +1,7 @@
 summary = """
 White space at inline boundaries (XSL-FO 1.1, 7.16.8: only space around line ends is
 removed)."""
+new_engine = true
 
 [recall]
 known_failure = ["inline-01"]

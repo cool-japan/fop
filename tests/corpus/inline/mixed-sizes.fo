@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Larger and smaller type in a line, with each line-stacking-strategy. -->
+<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
+  <fo:layout-master-set>
+    <fo:simple-page-master master-name="page" page-width="300pt" page-height="300pt"
+        margin-top="20pt" margin-bottom="20pt" margin-left="20pt" margin-right="20pt">
+      <fo:region-body/>
+    </fo:simple-page-master>
+  </fo:layout-master-set>
+  <fo:page-sequence master-reference="page">
+    <fo:flow flow-name="xsl-region-body">
+      <fo:block font-family="Times" font-size="10pt" line-height="14pt" line-stacking-strategy="max-height">Small1 <fo:inline font-size="20pt">GIANT1</fo:inline> end1</fo:block>
+      <fo:block font-family="Times" font-size="10pt" line-height="14pt">next1</fo:block>
+      <fo:block font-family="Times" font-size="10pt" line-height="14pt" line-stacking-strategy="font-height">Small2 <fo:inline font-size="20pt">GIANT2</fo:inline> end2</fo:block>
+      <fo:block font-family="Times" font-size="10pt" line-height="14pt">next2</fo:block>
+      <fo:block font-family="Times" font-size="10pt" line-height="14pt" line-stacking-strategy="line-height">Small3 <fo:inline font-size="20pt">GIANT3</fo:inline> end3</fo:block>
+      <fo:block font-family="Times" font-size="10pt" line-height="14pt">next3</fo:block>
+      <fo:block font-family="Times" font-size="10pt" line-height="14pt" line-stacking-strategy="line-height">Small4 <fo:inline font-size="20pt" line-height="24pt">GIANT4</fo:inline> end4</fo:block>
+      <fo:block font-family="Times" font-size="10pt" line-height="14pt">next4</fo:block>
+      <fo:block font-family="Times" font-size="10pt" line-height="14pt">Small5 <fo:inline font-size="6pt" line-height="30pt">tiny5</fo:inline> end5</fo:block>
+      <fo:block font-family="Times" font-size="10pt" line-height="14pt">next5</fo:block>
+    </fo:flow>
+  </fo:page-sequence>
+</fo:root>

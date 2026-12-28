@@ -1,0 +1,66 @@
+summary = "Lines of Japanese and Latin text, justified (XSL-FO 1.1, 7.16.9 and 7.16.4)."
+new_engine = true
+
+[recall]
+known_failure = ["text-14", "emp-basic-07"]
+known_failure_new = ["S3-08"]
+
+[[check]]
+kind = "same-line"
+expect = "日本語の文書を組版する処理は Format7"
+derivation = """
+Fourteen ideographs of 10, a space of 6 and 7 letters of 6 take 188. The next space and
+character would make 204, more than 200. Without the word only 140 would be filled."""
+known_failure = ["text-14", "emp-basic-07"]
+known_failure_new = ["S3-08"]
+
+[[check]]
+kind = "same-line"
+expect = "と日本の規則で改行する場合は Layout2"
+derivation = "As in the first line."
+known_failure = ["text-14", "emp-basic-07"]
+known_failure_new = ["S3-08"]
+
+[[check]]
+kind = "anchor"
+word = "Format7"
+right = 220
+derivation = "A justified line ends at the edge."
+known_failure = ["inline-05"]
+
+[[check]]
+kind = "anchor"
+word = "Layout2"
+right = 220
+derivation = "A justified line ends at the edge."
+known_failure = ["inline-05"]
+
+[[check]]
+kind = "anchor"
+word = "last"
+left = 46
+derivation = """
+text-align-last is relative: the last line is not justified. Two ideographs and a space:
+20 + 20 + 6."""
+
+[[check]]
+kind = "anchor"
+word = "Format7"
+baseline = 30.36
+derivation = """
+(16 + 0.472 x 10) / 2 = 10.36 below the top. The height of a line comes from the font of
+the block, not from the one that has the ideographs."""
+
+[[check]]
+kind = "offset"
+from = "Format7"
+to = "Layout2"
+dx = 0
+dy = 16
+derivation = "Lines of 16; both words are 42 wide and end at the edge."
+
+[[check]]
+kind = "anchor"
+word = "last"
+baseline = 62.36
+derivation = "Two lines of 16 further down."
