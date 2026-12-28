@@ -49,7 +49,7 @@ fn a_page_made_by_hand_is_painted_where_it_says() {
     let fo = FoTreeBuilder::new().parse_str(STYLES);
     let fo = fo.expect("test: a valid document");
     let mut pixel = Vec::new();
-    let writer = png::Encoder::new(&mut pixel, 1, 1).write_header();
+    let writer = oxiarc_png::Encoder::new(&mut pixel, 1, 1).write_header();
     let mut writer = writer.expect("test: header");
     writer.write_image_data(&[0]).expect("test: pixel");
     drop(writer);

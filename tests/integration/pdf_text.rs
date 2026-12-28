@@ -17,6 +17,7 @@ use fop_layout::{Area, AreaTree, AreaType, LayoutEngine};
 use fop_render::{Engine, PdfRenderer};
 use fop_types::font_metrics::{win_ansi_code, StandardFont};
 use fop_types::{Color, Length, Point, Rect, Size};
+use read_fonts::{FontRef, TableProvider};
 use std::io::Cursor;
 use std::path::Path;
 
@@ -261,11 +262,13 @@ fn embedded_fonts_are_shown_with_their_own_glyphs_and_widths() {
            <fo:block font-family="Times" font-size="10pt">Aж</fo:block>"#,
     ));
     let data = std::fs::read(DEJAVU_SANS).expect("test: font");
-    let face = ttf_parser::Face::parse(&data, 0).expect("test: font");
-    let advance = |c| {
-        let glyph = face.glyph_index(c).expect("test: glyph");
-        let units = face.glyph_hor_advance(glyph).expect("test: advance");
-        f64::from(units) / f64::from(face.units_per_em()) * 10.0
+    let font = FontRef::new(&data).expect("test: font");
+    let units_per_em = font.head().expect("test: font").units_per_em();
+    let (cmap, hmtx) = (font.cmap().expect("test"), font.hmtx().expect("test"));
+    let advance = |c: char| {
+        let glyph = cmap.map_codepoint(c).expect("test: glyph");
+        let units = hmtx.advance(glyph).expect("test: advance");
+        f64::from(units) / f64::from(units_per_em) * 10.0
     };
     let runs = text_runs(&pdf);
     let glyphs: Vec<_> = runs.iter().flat_map(|run| run.glyphs.clone()).collect();

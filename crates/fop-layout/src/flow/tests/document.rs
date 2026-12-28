@@ -730,7 +730,7 @@ fn many_areas_keep_their_order() {
 #[test]
 fn images_are_the_bytes_of_the_store() {
     let mut png = Vec::new();
-    let writer = png::Encoder::new(&mut png, 1, 1).write_header();
+    let writer = oxiarc_png::Encoder::new(&mut png, 1, 1).write_header();
     let mut writer = writer.expect("test: header");
     writer.write_image_data(&[0]).expect("test: pixel");
     drop(writer);

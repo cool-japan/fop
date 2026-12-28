@@ -65,10 +65,10 @@ fop-render = { workspace = true, features = ["raster"] }
 [dev-dependencies]
 criterion = { workspace = true }
 oxiarc-deflate = { workspace = true }
-png = { workspace = true }
+oxiarc-png = { workspace = true }
 quick-xml = { workspace = true }
 tempfile = { workspace = true }
-ttf-parser = { workspace = true }
+read-fonts = { workspace = true }
 fop-pdf-renderer = { workspace = true }
 
 [workspace.dependencies]
@@ -84,21 +84,17 @@ fop-core = { path = "crates/fop-core", version = "0.2.0" }
 fop-layout = { path = "crates/fop-layout", version = "0.2.0" }
 fop-render = { path = "crates/fop-render", version = "0.2.0", default-features = false }
 fop-pdf-renderer = { path = "crates/fop-pdf-renderer", version = "0.2.0" }
-fop-cli = { path = "crates/fop-cli", version = "0.2.0" }
 # External dependencies
 thiserror = "2.0"
 log = "0.4"
-quick-xml = { package = "oxixml-quickxml-compat", version = "0.2.0", features = ["serialize"] }
+quick-xml = { package = "oxixml-quickxml-compat", version = "0.2.0" }
 oxixml-fo = "0.2.0"
 criterion = "0.8"
-png = "0.18"
-jpeg-decoder = "0.3"
 oxiarc-deflate = "0.4.2"
 oxiarc-jpeg = "0.4.2"
 oxiarc-lzw = "0.4.2"
 oxiarc-png = "0.4.2"
 oxiarc-tiff = { version = "0.4.2", features = ["jpeg"] }
-ttf-parser = "0.25"
 # Its default, variable-fonts, brings a second version of skrifa and write-fonts
 subsetter = { version = "0.2.6", default-features = false }
 # harfrust takes the `Font` of this version of read-fonts: upgrade them together
@@ -111,7 +107,7 @@ unicode-segmentation = "1.14"
 unicode-linebreak = "0.1.5"
 icu_segmenter = { version = "2.4", default-features = false, features = ["compiled_data"] }
 oxifont-webfont = { version = "0.2.2", features = ["woff1", "woff2"] }
-pyo3 = { version = "0.29", features = ["abi3-py38"] }
+pyo3 = { version = "0.30", features = ["abi3-py39"] }
 env_logger = "0.11"
 # The default png-format brings png and flate2; nothing here uses it
 tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
@@ -120,8 +116,6 @@ anyhow = "1.0"
 clap = { version = "4.6", features = ["derive", "cargo"] }
 indicatif = "0.18"
 console = "0.16"
-humantime = "2.3"
-bytesize = "2.4"
 serde_json = "1.0"
 aes = "0.9"
 cbc = { version = "0.2", features = ["alloc"] }
@@ -132,7 +126,6 @@ js-sys = "0.3"
 serde-wasm-bindgen = "0.6"
 wasm-bindgen-test = "0.3"
 assert_cmd = "2.2"
-predicates = "3.1"
 getrandom = "0.4"
 stringprep = "0.1.5"
 

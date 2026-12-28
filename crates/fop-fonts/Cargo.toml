@@ -25,7 +25,6 @@ woff = ["dep:oxifont-webfont"]
 [dependencies]
 fop-types = { workspace = true }
 fop-context = { workspace = true }
-fop-resources = { workspace = true }
 harfrust = { workspace = true }
 icu_segmenter = { workspace = true, optional = true }
 log = { workspace = true }

@@ -4,11 +4,12 @@
 //! PDF/A mode fails with a list of everything that stands in the way.
 
 use fop_types::{FopError, Result};
+use read_fonts::ps::cff::CffFontRef;
 
 use super::object::{encode_text_string, PdfValue};
 use super::serialize::{ascii_uri, managed_font_name, Prepared};
 use super::types::{LinkDestination, PdfDocument, PdfOutlineItem};
-use crate::pdf::font::FontObjects;
+use crate::pdf::font::{FontObjects, TrueTypeProgram};
 use crate::pdf::simple::BuiltinFont;
 
 /// Longest array (ISO 19005-1, 6.1.12, and PDF Reference 1.4, Appendix C)
@@ -270,15 +271,15 @@ fn font_problems(font: &FontObjects) -> Vec<String> {
         );
         return problems;
     }
-    let Ok(face) = ttf_parser::Face::parse(&program.data, 0) else {
+    let Ok(file) = TrueTypeProgram::parse(&program.data) else {
         problems.push("the embedded font file cannot be read (6.3.2)".to_string());
         return problems;
     };
     // Widths of the dictionary and of the font file have to agree (6.3.6); widths in
     // PDF are in thousandths of the font size. CIDs are glyph numbers.
-    let scale = 1000.0 / f64::from(face.units_per_em().max(1));
+    let scale = 1000.0 / f64::from(file.units_per_em);
     let is_wrong = |&&(cid, width): &&(u16, f64)| {
-        let advance = face.glyph_hor_advance(ttf_parser::GlyphId(cid));
+        let advance = file.advance(cid);
         advance.is_none_or(|a| (f64::from(a) * scale - width).abs() > 1.0)
     };
     let wrong = program.widths.iter().filter(is_wrong).count();
@@ -298,13 +299,11 @@ fn font_problems(font: &FontObjects) -> Vec<String> {
 pub(super) fn cid_set(font: &FontObjects) -> Option<Vec<u8>> {
     let program = font.program().filter(|program| program.is_subset)?;
     let count = if program.is_cff {
-        ttf_parser::cff::Table::parse(&program.data)?.number_of_glyphs()
+        let cff = CffFontRef::new_cff(&program.data, 0, None).ok()?;
+        usize::try_from(cff.num_glyphs()).ok()?
     } else {
-        ttf_parser::Face::parse(&program.data, 0)
-            .ok()?
-            .number_of_glyphs()
+        usize::from(TrueTypeProgram::parse(&program.data).ok()?.glyph_count)
     };
-    let count = usize::from(count);
     let mut bits = vec![0xFF; count / 8];
     if count % 8 > 0 {
         bits.push(!(0xFF >> (count % 8)));

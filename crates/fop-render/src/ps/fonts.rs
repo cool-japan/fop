@@ -16,10 +16,10 @@ use fop_fonts::{
 use fop_layout::AreaTree;
 use fop_types::font_metrics::StandardFont;
 use fop_types::{Length, Result};
+use read_fonts::{FontRef, TableProvider};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::{Display, Formatter};
 use std::sync::Arc;
-use ttf_parser::{RawFace, Tag};
 
 /// Codes of one font
 const CODES: usize = 256;
@@ -253,10 +253,9 @@ fn extended(glyphs: &[PlacedGlyph<'_>], index: usize, text: &str, backwards: boo
 }
 
 fn glyph_count(face: &LoadedFace) -> u16 {
-    let tables = RawFace::parse(face.data(), face.index()).ok();
-    let table = tables.and_then(|tables| tables.table(Tag::from_bytes(b"maxp")));
-    let count = table.and_then(|table| table.get(4..6));
-    count.map_or(0, |count| u16::from_be_bytes([count[0], count[1]]))
+    let tables = FontRef::from_index(face.data(), face.index());
+    let maxp = tables.and_then(|tables| tables.maxp());
+    maxp.map_or(0, |maxp| maxp.num_glyphs())
 }
 
 /// The name for a glyph: `uni` and the text in UTF-16. What follows a full stop does not

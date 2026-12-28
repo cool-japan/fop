@@ -21,7 +21,7 @@ PNG, JPEG and PostScript output, encryption, PDF/A or a title; the `fop` command
 pip install fop2                 # the published version
 ```
 
-or from the source, with Rust 1.89, Python 3.8 or later and
+or from the source, with Rust 1.89, Python 3.9 or later and
 [maturin](https://www.maturin.rs/), in a virtual environment:
 
 ```bash

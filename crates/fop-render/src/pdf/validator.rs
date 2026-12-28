@@ -12,6 +12,7 @@ use std::collections::HashSet;
 
 use crate::pdf::document::object::{ObjectRef, PdfDict, PdfValue};
 use crate::pdf::document::xmp::Packet;
+use crate::pdf::font::TrueTypeProgram;
 use file::{Object, PdfFile};
 
 /// Depth of the page tree and of the outline beyond which a file is refused
@@ -528,7 +529,7 @@ impl<'a> Checker<'a, '_> {
             .stream(program)
             .ok_or("/FontFile2 does not refer to a stream")?;
         if let Ok(Some(data)) = file.decode(stream) {
-            ttf_parser::Face::parse(&data, 0)
+            TrueTypeProgram::parse(&data)
                 .map_err(|error| format!("the embedded font file is damaged: {error}"))?;
         }
         Ok(())

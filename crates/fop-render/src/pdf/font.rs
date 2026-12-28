@@ -22,13 +22,16 @@ use fop_fonts::{
 };
 use fop_types::font_metrics::{StandardFont, StandardGlyph};
 use fop_types::{FopError, Result};
+use read_fonts::types::Tag;
+use read_fonts::FontRef;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write;
 use std::sync::Arc;
-use ttf_parser::{RawFace, Tag};
 
 mod objects;
+mod truetype;
 pub(super) use objects::FontObjects;
+pub(super) use truetype::TrueTypeProgram;
 
 /// Bits of `/Flags` in a font descriptor (ISO 32000-1, table 123)
 mod flags {
@@ -145,10 +148,10 @@ impl PdfFont {
         let record = set.record(id).ok_or_else(unreadable)?;
         let mut font_flags = 0;
         let metrics = set.metrics(FontKey::Face(id));
-        let is_script = RawFace::parse(face.data(), face.index())
+        let is_script = FontRef::from_index(face.data(), face.index())
             .ok()
-            .and_then(|tables| tables.table(Tag::from_bytes(b"OS/2")))
-            .is_some_and(is_script);
+            .and_then(|tables| tables.table_data(Tag::new(b"OS/2")))
+            .is_some_and(|os2| is_script(os2.as_bytes()));
         for (is_set, flag) in [
             (metrics.fixed_pitch, flags::FIXED_PITCH),
             (record.serif == Some(true), flags::SERIF),

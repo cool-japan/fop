@@ -15,8 +15,8 @@ use fop_types::{FopError, Length, Result};
 use std::sync::Arc;
 
 /// Estimate the pixel width of a text string given font properties.
-/// Uses approximate character width metrics — a full implementation would
-/// use actual TTF glyph advances via `ttf-parser`.
+/// Uses approximate character width metrics. The layout measures with the fonts
+/// of the job instead, see [`Services`](crate::Services).
 ///
 /// Returns estimated width in points.
 ///

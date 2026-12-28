@@ -72,12 +72,12 @@ pub(super) fn text(text: &str, left: i32, top: i32) -> Area {
 /// A grey image of this many pixels, without a resolution or with one in dots per metre
 pub(super) fn png(width: u32, height: u32, per_metre: Option<u32>) -> String {
     let mut bytes = Vec::new();
-    let mut encoder = png::Encoder::new(&mut bytes, width, height);
-    encoder.set_color(png::ColorType::Grayscale);
-    encoder.set_pixel_dims(per_metre.map(|density| png::PixelDimensions {
+    let mut encoder = oxiarc_png::Encoder::new(&mut bytes, width, height);
+    encoder.set_color(oxiarc_png::ColorType::Grayscale);
+    encoder.set_pixel_dims(per_metre.map(|density| oxiarc_png::PixelDimensions {
         xppu: density,
         yppu: density,
-        unit: png::Unit::Meter,
+        unit: oxiarc_png::Unit::Meter,
     }));
     let mut writer = encoder.write_header().expect("test: a header");
     let data = vec![128; (width * height) as usize];

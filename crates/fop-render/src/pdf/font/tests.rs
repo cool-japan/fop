@@ -7,7 +7,9 @@ use crate::pdf::document::object::{ObjectRef, PdfDict, PdfValue};
 use crate::pdf::document::{PdfDocument, PdfPage};
 use fop_pdf_renderer::PdfRenderer;
 use fop_types::Length;
-use ttf_parser::Face;
+use read_fonts::model::glyph::outline::{DrawMemory, DrawOptions, PathElement};
+use read_fonts::model::Font;
+use read_fonts::FileRef;
 
 const DEJAVU_SANS: &str = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf";
 
@@ -294,9 +296,10 @@ fn a_face_of_a_collection_is_embedded_alone() {
     // Advance of A in DejaVu Sans Bold: 1585 units
     assert_entries(&cid_font(&objects), &[("W", width_list(1, &[773.93]))]);
     let program = program(&objects);
-    assert!(ttf_parser::fonts_in_collection(&program).is_none());
-    let face = Face::parse(&program, 0).expect("test: embedded program");
-    assert_eq!(face.glyph_hor_advance(ttf_parser::GlyphId(1)), Some(1585));
+    assert!(matches!(FileRef::new(&program), Ok(FileRef::Font(_))));
+    let file = TrueTypeProgram::parse(&program).expect("test: embedded program");
+    assert_eq!(file.advance(1), Some(1585));
+    assert_eq!((file.glyph_count, file.advance(2)), (2, None));
 }
 
 // ── Embedding permissions ────────────────────────────────────────────────────
@@ -325,12 +328,9 @@ fn a_font_that_forbids_subsets_is_embedded_as_a_whole() {
     assert_eq!(objects.base_font, "DejaVuSans");
     assert_eq!(program(&objects), font);
     // The glyph number of A in the font
-    let glyph = Face::parse(&font, 0)
-        .expect("test: font")
-        .glyph_index('A')
-        .expect("test: glyph")
-        .0;
-    let widths = width_list(glyph.into(), &[684.08]);
+    let glyph = self::font(&font).charmap().map_unicode('A');
+    let glyph = glyph.expect("test: glyph").to_u32();
+    let widths = width_list(glyph as i32, &[684.08]);
     assert_entries(&cid_font(&objects), &[("W", widths)]);
     assert!(dark_pixels(&pdf_with(font, 0, "Hello Subset")) > 200);
 }
@@ -416,11 +416,12 @@ fn cff_fonts_are_embedded_as_cid_font_type_0() {
     let stream = objects.program().expect("test: embedded").stream_dict();
     assert_entries(&stream, &[("Subtype", PdfValue::name("CIDFontType0C"))]);
     let program = program(&objects);
-    let cff = ttf_parser::cff::Table::parse(&program).expect("test: bare CFF program");
-    assert_eq!(cff.number_of_glyphs(), 8);
-    for (cid, c) in (1..).zip("Hamburg".chars()) {
+    let cff = self::font(&program);
+    assert!(cff.is_cid_keyed() && FileRef::new(&program).is_err());
+    assert_eq!(cff.num_glyphs(), 8);
+    for (cid, c) in (1u16..).zip("Hamburg".chars()) {
         // CIDs are glyph numbers, and the width is that of the original font.
-        assert_eq!(cff.glyph_cid(ttf_parser::GlyphId(cid)), Some(cid));
+        assert_eq!(cff.glyph_by_cid(cid.into()), Some(cid.into()));
         let listed = match &objects.kind {
             ObjectKind::Embedded(program) => program.widths[usize::from(cid) - 1],
             ObjectKind::Standard(_) => panic!("must be embedded"),
@@ -428,23 +429,25 @@ fn cff_fonts_are_embedded_as_cid_font_type_0() {
         assert_eq!(Some(listed.1), font.char_width(c));
     }
     // The outline of H is the one of the original font.
-    let original = Face::parse(&data, 0).expect("test: original font");
-    let glyph = original.glyph_index('H').expect("test: glyph");
-    let mut ignored = NoOutline;
-    let expected = original.outline_glyph(glyph, &mut ignored);
-    assert_eq!(
-        cff.outline(ttf_parser::GlyphId(1), &mut ignored).ok(),
-        expected
-    );
-    assert!(expected.is_some_and(|bbox| bbox.y_max > 500));
+    let original = self::font(&data);
+    let glyph = original.charmap().map_unicode('H').expect("test: glyph");
+    let expected = outline(&original, glyph.to_u32());
+    assert_eq!(outline(&cff, 1), expected);
+    assert!(expected.len() > 8);
 }
 
-struct NoOutline;
+/// A font file, or a bare CFF program
+fn font(data: &[u8]) -> Font {
+    let bytes: Arc<dyn AsRef<[u8]> + Send + Sync> = Arc::new(data.to_vec());
+    Font::new(bytes, 0).expect("test: a font")
+}
 
-impl ttf_parser::OutlineBuilder for NoOutline {
-    fn move_to(&mut self, _: f32, _: f32) {}
-    fn line_to(&mut self, _: f32, _: f32) {}
-    fn quad_to(&mut self, _: f32, _: f32, _: f32, _: f32) {}
-    fn curve_to(&mut self, _: f32, _: f32, _: f32, _: f32, _: f32, _: f32) {}
-    fn close(&mut self) {}
+fn outline(font: &Font, glyph: u32) -> Vec<PathElement> {
+    let glyph = font.outline_glyphs().get(glyph.into());
+    let mut path: Vec<PathElement> = Vec::new();
+    glyph
+        .expect("test: a glyph")
+        .draw(&DrawOptions::new(), DrawMemory::Scratch, &mut path)
+        .expect("test: an outline");
+    path
 }

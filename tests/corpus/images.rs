@@ -17,8 +17,8 @@ const POLICY: FontPolicy = FontPolicy {
 /// A red image of 3 x 2 pixels
 fn red() -> String {
     let mut bytes = Vec::new();
-    let mut encoder = png::Encoder::new(&mut bytes, 3, 2);
-    encoder.set_color(png::ColorType::Rgb);
+    let mut encoder = oxiarc_png::Encoder::new(&mut bytes, 3, 2);
+    encoder.set_color(oxiarc_png::ColorType::Rgb);
     let mut writer = encoder.write_header().expect("test: header");
     writer
         .write_image_data(&[255, 0, 0].repeat(6))
@@ -41,7 +41,7 @@ fn numbers(text: &str, before: &str, after: &str) -> Vec<f64> {
 
 /// Left, top, right and bottom of the red pixels
 fn red_pixels(png: &[u8]) -> [u32; 4] {
-    let mut reader = png::Decoder::new(Cursor::new(png))
+    let mut reader = oxiarc_png::Decoder::new(Cursor::new(png))
         .read_info()
         .expect("test: header");
     let mut data = vec![0; reader.output_buffer_size().expect("test: a small page")];

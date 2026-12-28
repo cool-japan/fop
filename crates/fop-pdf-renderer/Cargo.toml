@@ -26,6 +26,3 @@ tiny-skia = { workspace = true }
 [[bin]]
 name = "fop-render-pdf"
 path = "src/bin/fop_render_pdf.rs"
-
-[dev-dependencies]
-env_logger = { workspace = true }

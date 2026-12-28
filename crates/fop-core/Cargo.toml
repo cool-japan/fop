@@ -17,10 +17,3 @@ readme = "README.md"
 fop-types = { workspace = true }
 oxixml-fo = { workspace = true }
 quick-xml = { workspace = true, features = ["encoding"] }
-thiserror = { workspace = true }
-log = { workspace = true }
-
-[dev-dependencies]
-env_logger = { workspace = true }
-criterion = { workspace = true }
-
