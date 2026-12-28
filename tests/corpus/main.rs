@@ -36,12 +36,15 @@ macro_rules! corpus {
 corpus! {
     block {
         baseline => "baseline",
+        borders_at_breaks => "borders-at-breaks",
         empty => "empty",
+        keeps => "keeps",
         margins => "margins",
         nested_spaces => "nested-spaces",
         padding_and_border => "padding-and-border",
         space_after => "space-after",
         space_conditionality => "space-conditionality",
+        widows_orphans => "widows-orphans",
     }
     dita {
         topic => "topic",
@@ -76,6 +79,7 @@ corpus! {
         link_targets => "link-targets",
     }
     page {
+        body_sizes => "body-sizes",
         inside_outside => "inside-outside",
         master_references => "master-references",
         page_x_of_y => "page-x-of-y",

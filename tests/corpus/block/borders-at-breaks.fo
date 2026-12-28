@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Four blocks of eight lines, each on two pages. -->
+<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
+  <fo:layout-master-set>
+    <fo:simple-page-master master-name="page" page-width="100pt" page-height="110pt"
+        margin-top="20pt" margin-bottom="20pt" margin-left="20pt" margin-right="20pt">
+      <fo:region-body/>
+    </fo:simple-page-master>
+  </fo:layout-master-set>
+  <fo:page-sequence master-reference="page">
+    <fo:flow flow-name="xsl-region-body" font-family="Courier" font-size="10pt" line-height="12pt">
+      <!-- Padding is discarded at a page break, -->
+      <fo:block padding-before="5pt" padding-after="5pt" background-color="#ffcc00">ABSURDITY BACTERIAL CACOPHONY DANGEROUS ECCENTRIC FABRICATE GALLANTRY HABITUATE</fo:block>
+      <!-- or retained. -->
+      <fo:block break-before="page" padding-before="5pt" padding-after="5pt"
+          padding-before.conditionality="retain" padding-after.conditionality="retain" background-color="#99ccff">IGNORANCE JUDICIARY KNOWLEDGE LABYRINTH MACHINERY NARRATIVE OBJECTIVE PALATABLE</fo:block>
+      <!-- The same with borders. -->
+      <fo:block break-before="page"
+          border-before-style="solid" border-before-width="3pt" border-before-color="#0000ff" border-after-style="solid" border-after-width="3pt" border-after-color="#0000ff">QUADRUPLE RADIATION SABOTEURS TANGERINE ULTIMATUM VEGETABLE WAREHOUSE XENOPHOBE</fo:block>
+      <fo:block>NEXT</fo:block>
+      <fo:block break-before="page"
+          border-before-style="solid" border-before-width="3pt" border-before-color="#0000ff" border-after-style="solid" border-after-width="3pt" border-after-color="#0000ff"
+          border-before-width.conditionality="retain" border-after-width.conditionality="retain">YESTERDAY ZIRCONIUM ALLIGATOR BLUEBERRY CHAMELEON DECEPTION ELEVATION FRAGRANCE</fo:block>
+      <fo:block>LAST</fo:block>
+    </fo:flow>
+  </fo:page-sequence>
+</fo:root>

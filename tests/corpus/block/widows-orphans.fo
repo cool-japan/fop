@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Every page has place for five lines, and every line for one long word. -->
+<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
+  <fo:layout-master-set>
+    <fo:simple-page-master master-name="page" page-width="100pt" page-height="100pt"
+        margin-top="20pt" margin-bottom="20pt" margin-left="20pt" margin-right="20pt">
+      <fo:region-body/>
+    </fo:simple-page-master>
+  </fo:layout-master-set>
+  <fo:page-sequence master-reference="page">
+    <fo:flow flow-name="xsl-region-body" font-family="Courier" font-size="10pt" line-height="12pt">
+      <!-- One line would fit here, but two orphans are asked for. -->
+      <fo:block>ALFA</fo:block>
+      <fo:block>BRAVO</fo:block>
+      <fo:block>CHARLIE</fo:block>
+      <fo:block>DELTA</fo:block>
+      <fo:block>ABSURDITY BACTERIAL CACOPHONY DANGEROUS</fo:block>
+      <!-- Two lines would fit, but leave one widow. -->
+      <fo:block break-before="page">ECHO</fo:block>
+      <fo:block>FOXTROT</fo:block>
+      <fo:block>GOLF</fo:block>
+      <fo:block>ECCENTRIC FABRICATE GALLANTRY</fo:block>
+      <!-- Five of six lines fit, but one of them goes with the widow. -->
+      <fo:block break-before="page">HABITUATE IGNORANCE JUDICIARY KNOWLEDGE LABYRINTH MACHINERY</fo:block>
+      <!-- No limits -->
+      <fo:block break-before="page">HOTEL</fo:block>
+      <fo:block>INDIA</fo:block>
+      <fo:block>JULIET</fo:block>
+      <fo:block>KILO</fo:block>
+      <fo:block orphans="1" widows="1">NARRATIVE OBJECTIVE</fo:block>
+      <!-- Two lines fit, but three are asked for. -->
+      <fo:block break-before="page">LIMA</fo:block>
+      <fo:block>MIKE</fo:block>
+      <fo:block>NOVEMBER</fo:block>
+      <fo:block orphans="3">PALATABLE QUADRUPLE RADIATION SABOTEURS TANGERINE</fo:block>
+    </fo:flow>
+  </fo:page-sequence>
+</fo:root>

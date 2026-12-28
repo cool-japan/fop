@@ -89,7 +89,7 @@ fn parse(fo: &str) -> Result<FoTree, String> {
 }
 
 /// Like [`convert`], with the new engine
-fn convert_new(fo: &str) -> Result<Vec<u8>, String> {
+pub fn convert_new(fo: &str) -> Result<Vec<u8>, String> {
     let fo = parse(fo)?;
     paint(&with_services(|services| lay_out_new(&fo, services))?, &fo)
 }

@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Every page has place for five lines. -->
+<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
+  <fo:layout-master-set>
+    <fo:simple-page-master master-name="page" page-width="140pt" page-height="100pt"
+        margin-top="20pt" margin-bottom="20pt" margin-left="20pt" margin-right="20pt">
+      <fo:region-body/>
+    </fo:simple-page-master>
+  </fo:layout-master-set>
+  <fo:page-sequence master-reference="page">
+    <fo:flow flow-name="xsl-region-body" font-family="Courier" font-size="10pt" line-height="12pt">
+      <!-- Three blocks that are kept together do not fit below three lines. -->
+      <fo:block>ALFA</fo:block>
+      <fo:block>BRAVO</fo:block>
+      <fo:block>CHARLIE</fo:block>
+      <fo:block keep-together.within-page="always">
+        <fo:block>DELTA</fo:block>
+        <fo:block>ECHO</fo:block>
+        <fo:block>FOXTROT</fo:block>
+      </fo:block>
+      <fo:block>GOLF</fo:block>
+      <!-- A heading does not stay alone at the end of a page. -->
+      <fo:block break-before="page">HOTEL</fo:block>
+      <fo:block>INDIA</fo:block>
+      <fo:block>JULIET</fo:block>
+      <fo:block>KILO</fo:block>
+      <fo:block keep-with-next.within-page="always">LIMA</fo:block>
+      <fo:block>MIKE</fo:block>
+      <!-- The last line takes the one before it along. -->
+      <fo:block break-before="page">NOVEMBER</fo:block>
+      <fo:block>OSCAR</fo:block>
+      <fo:block>PAPA</fo:block>
+      <fo:block>QUEBEC</fo:block>
+      <fo:block>ROMEO</fo:block>
+      <fo:block keep-with-previous.within-page="always">SIERRA</fo:block>
+      <!-- Six lines do not fit. The weakest of the keeps gives way. -->
+      <fo:block break-before="page" keep-with-next.within-page="5">TANGO</fo:block>
+      <fo:block keep-with-next.within-page="5">UNIFORM</fo:block>
+      <fo:block keep-with-next.within-page="2">VICTOR</fo:block>
+      <fo:block keep-with-next.within-page="5">WHISKEY</fo:block>
+      <fo:block keep-with-next.within-page="5">XRAY</fo:block>
+      <fo:block>YANKEE</fo:block>
+      <!-- With one column, every page break is a column break too. -->
+      <fo:block break-before="page">ZULU</fo:block>
+      <fo:block>ONE</fo:block>
+      <fo:block>TWO</fo:block>
+      <fo:block keep-together.within-column="always">
+        <fo:block>THREE</fo:block>
+        <fo:block>FOUR</fo:block>
+        <fo:block>FIVE</fo:block>
+      </fo:block>
+    </fo:flow>
+  </fo:page-sequence>
+</fo:root>

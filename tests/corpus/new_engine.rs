@@ -2,7 +2,8 @@
 //! tree into a PDF file, and the marks for the new engine work like the others.
 
 use crate::expect::{self, Engine};
-use crate::runner::{judge, paint, with_services, Case};
+use crate::runner::{convert_file, convert_new, documents, judge, paint, with_services, Case};
+use crate::source::painted_words;
 use crate::support::probe::{Probe, Target, Word};
 use fop_core::{ComputedStyle, FoTree, FoTreeBuilder};
 use fop_fonts::{FontRequest, TextStyle};
@@ -346,4 +347,124 @@ fn marks_of_the_new_engine_are_checked() {
     assert!(error(&shipped).contains("finding id"));
     let finding = good.replace("S4-I2", "table-01");
     assert!(expect::parse(&finding).is_ok());
+}
+
+/// The visible text of a PDF file, or of a document, without white space and in order
+fn letters<'w>(words: impl IntoIterator<Item = &'w str>) -> String {
+    let letters = words.into_iter().flat_map(str::chars);
+    // Dots can come from a leader, a soft hyphen is seen only at the end of a line, and
+    // the standard fonts have no ideographs.
+    let is_seen = |c: &char| !matches!(c, '.' | '\u{AD}' | '\u{3000}'..='\u{9FFF}');
+    letters.filter(is_seen).collect()
+}
+
+fn painted(pdf: &[u8]) -> String {
+    let probe = Probe::load(pdf).expect("test: read");
+    let words = probe.pages.iter().flat_map(|page| &page.words);
+    let words = words.filter(|word| word.visible);
+    letters(words.map(|word| word.text.as_str()))
+}
+
+fn asked_for(fo: &str) -> String {
+    let words = painted_words(fo).expect("test: words");
+    letters(words.iter().map(String::as_str))
+}
+
+/// No text is lost, doubled or moved at a line or page end. Words that are broken at
+/// the end of a line are whole here.
+#[test]
+fn corpus_documents_keep_their_text() {
+    let mut count = 0;
+    for name in documents() {
+        let case = Case::load(&name).expect("test: a document");
+        if !case.new_engine {
+            continue;
+        }
+        let pdf = convert_file(&case.path, Engine::New);
+        let Ok(pdf) = pdf else {
+            continue;
+        };
+        assert_eq!(painted(&pdf), asked_for(&case.fo), "{name}");
+        count += 1;
+    }
+    assert!(count > 20, "{count}");
+}
+
+/// Random numbers that are the same in every run (xorshift)
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, n: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 11) % n
+    }
+
+    fn one_of<'t>(&mut self, choices: &[&'t str]) -> &'t str {
+        choices[self.below(choices.len() as u64) as usize]
+    }
+}
+
+/// Nested blocks on pages of two sizes. Every word has its number.
+fn random_document(random: &mut Random) -> String {
+    let mut masters = String::new();
+    for name in ["odd", "even"] {
+        let (width, height) = (160 + random.below(200), 90 + random.below(200));
+        masters += &format!(
+            r#"<fo:simple-page-master master-name="{name}" page-width="{width}pt" page-height="{height}pt" margin="20pt"><fo:region-body/></fo:simple-page-master>"#
+        );
+    }
+    let (mut content, mut depth, mut number) = (String::new(), 0, 0);
+    for _ in 0..4 + random.below(12) {
+        let font = random.one_of(&["Times", "Helvetica", "Courier"]);
+        let size = 7 + random.below(8);
+        let limits = random.below(4) + 1;
+        let others = [
+            random.one_of(&["", r#"text-align="justify""#, r#"text-align="end""#]),
+            random.one_of(&[
+                "",
+                "",
+                "",
+                r#"break-before="page""#,
+                r#"break-before="even-page""#,
+            ]),
+            random.one_of(&["", "", r#"keep-together.within-page="always""#]),
+            random.one_of(&["", "", r#"keep-with-next.within-page="7""#]),
+            random.one_of(&["", r#"space-before="9pt""#, r#"space-after="4pt""#]),
+            random.one_of(&["", "", r#"padding="3pt" border="1pt solid black""#]),
+            random.one_of(&["", r#"start-indent="8%""#, r#"text-indent="9pt""#]),
+        ];
+        content += &format!(
+            r#"<fo:block font-family="{font}" font-size="{size}pt" line-height="1.2" widows="{limits}" {}>"#,
+            others.join(" ")
+        );
+        for _ in 0..random.below(80) {
+            number += 1;
+            content += &match random.below(8) {
+                0 => format!("<fo:inline font-weight=\"bold\">b{number}</fo:inline> "),
+                1 => format!("half<fo:inline>word{number}</fo:inline> "),
+                2 => format!("two-parts{number} "),
+                _ => format!("w{number} "),
+            };
+        }
+        depth += 1;
+        while depth > 0 && random.below(3) > 0 {
+            content += "</fo:block>";
+            depth -= 1;
+        }
+    }
+    content += &"</fo:block>".repeat(depth);
+    format!(
+        r#"<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format"><fo:layout-master-set>{masters}<fo:page-sequence-master master-name="both"><fo:repeatable-page-master-alternatives><fo:conditional-page-master-reference master-reference="odd" odd-or-even="odd"/><fo:conditional-page-master-reference master-reference="even"/></fo:repeatable-page-master-alternatives></fo:page-sequence-master></fo:layout-master-set><fo:page-sequence master-reference="both"><fo:flow flow-name="xsl-region-body">{content}</fo:flow></fo:page-sequence></fo:root>"#
+    )
+}
+
+#[test]
+fn random_documents_keep_their_text() {
+    for seed in 1..=60 {
+        let fo = random_document(&mut Random(seed * 0x9e37_79b9));
+        let pdf = convert_new(&fo).expect("test: converted");
+        assert_eq!(painted(&pdf), asked_for(&fo), "seed {seed}: {fo}");
+    }
 }
