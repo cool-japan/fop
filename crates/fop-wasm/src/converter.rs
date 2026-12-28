@@ -4,12 +4,17 @@
 //! XSL-FO documents to PDF or SVG.
 //!
 //! Each call parses, lays out and renders the document; nothing is kept between
-//! calls.
+//! calls. The options are in [`FopProcessor`](crate::FopProcessor).
 
-use crate::error::fop_error_to_js;
+use crate::error::error_to_js;
+use crate::job::{self, Document, Format};
+use crate::js::ConsoleSink;
+use crate::processor;
+use fop_context::{CollectSink, EventSink};
 use fop_core::FoTreeBuilder;
-use fop_layout::LayoutEngine;
-use fop_render::{PdfRenderer, SvgRenderer, TextRenderer};
+use fop_fonts::FontSet;
+use fop_resources::MemoryResolver;
+use std::sync::Arc;
 use wasm_bindgen::prelude::*;
 
 /// FOP converter for JavaScript
@@ -19,12 +24,12 @@ use wasm_bindgen::prelude::*;
 /// import init, { FopConverter } from 'fop-wasm';
 /// await init();
 /// const fop = new FopConverter();
-/// const pdfBytes = fop.convert_to_pdf(foXmlString);
-/// const svgString = fop.convert_to_svg(foXmlString);
+/// const pdfBytes = fop.convertToPdf(foXmlString);
+/// const svgString = fop.convertToSvg(foXmlString);
 /// ```
 #[wasm_bindgen]
 pub struct FopConverter {
-    /// Whether to enable verbose logging
+    /// Whether problems with the document are written to the console
     verbose: bool,
 }
 
@@ -36,7 +41,7 @@ impl FopConverter {
         Self { verbose: false }
     }
 
-    /// Enable or disable verbose logging
+    /// Sets whether problems with the document are written to the console
     #[wasm_bindgen(js_name = setVerbose)]
     pub fn set_verbose(&mut self, verbose: bool) {
         self.verbose = verbose;
@@ -51,22 +56,7 @@ impl FopConverter {
     /// PDF bytes as Uint8Array
     #[wasm_bindgen(js_name = convertToPdf)]
     pub fn convert_to_pdf(&self, fo_xml: &str) -> Result<Vec<u8>, JsValue> {
-        // Parse
-        let builder = FoTreeBuilder::new();
-        let arena = builder.parse_str(fo_xml).map_err(fop_error_to_js)?;
-
-        // Layout
-        let engine = LayoutEngine::new();
-        let area_tree = engine.layout(&arena).map_err(fop_error_to_js)?;
-
-        // Render
-        let renderer = PdfRenderer::new();
-        let pdf_doc = renderer.render(&area_tree).map_err(fop_error_to_js)?;
-
-        // Serialize
-        let pdf_bytes = pdf_doc.to_bytes().map_err(fop_error_to_js)?;
-
-        Ok(pdf_bytes)
+        self.convert(fo_xml, Format::Pdf).map_err(error_to_js)
     }
 
     /// Convert XSL-FO to SVG string (one-shot conversion)
@@ -78,21 +68,8 @@ impl FopConverter {
     /// SVG content as a string
     #[wasm_bindgen(js_name = convertToSvg)]
     pub fn convert_to_svg(&self, fo_xml: &str) -> Result<String, JsValue> {
-        // Parse
-        let builder = FoTreeBuilder::new();
-        let arena = builder.parse_str(fo_xml).map_err(fop_error_to_js)?;
-
-        // Layout
-        let engine = LayoutEngine::new();
-        let area_tree = engine.layout(&arena).map_err(fop_error_to_js)?;
-
-        // Render
-        let renderer = SvgRenderer::new();
-        let svg_content = renderer
-            .render_to_svg(&area_tree)
-            .map_err(fop_error_to_js)?;
-
-        Ok(svg_content)
+        self.convert_to_string(fo_xml, Format::Svg)
+            .map_err(error_to_js)
     }
 
     /// Convert XSL-FO to plain text (one-shot conversion)
@@ -104,21 +81,8 @@ impl FopConverter {
     /// Plain text content
     #[wasm_bindgen(js_name = convertToText)]
     pub fn convert_to_text(&self, fo_xml: &str) -> Result<String, JsValue> {
-        // Parse
-        let builder = FoTreeBuilder::new();
-        let arena = builder.parse_str(fo_xml).map_err(fop_error_to_js)?;
-
-        // Layout
-        let engine = LayoutEngine::new();
-        let area_tree = engine.layout(&arena).map_err(fop_error_to_js)?;
-
-        // Render
-        let renderer = TextRenderer::new();
-        let text = renderer
-            .render_to_text(&area_tree)
-            .map_err(fop_error_to_js)?;
-
-        Ok(text)
+        self.convert_to_string(fo_xml, Format::Text)
+            .map_err(error_to_js)
     }
 
     /// Validate an XSL-FO document without rendering
@@ -178,46 +142,39 @@ pub fn supported_formats() -> Vec<String> {
 // ============================================================================
 
 impl FopConverter {
+    fn convert(&self, fo_xml: &str, format: Format) -> std::result::Result<Vec<u8>, String> {
+        let sink: Arc<dyn EventSink> = if self.verbose {
+            Arc::new(ConsoleSink)
+        } else {
+            Arc::new(CollectSink::default())
+        };
+        let engine = processor::engine(FontSet::standard_only(), MemoryResolver::new())?;
+        let context = processor::context(&engine);
+        job::convert(&engine, context, sink, Document::Text(fo_xml), None, format)
+            .map_err(|error| error.to_string())
+    }
+
+    fn convert_to_string(
+        &self,
+        fo_xml: &str,
+        format: Format,
+    ) -> std::result::Result<String, String> {
+        String::from_utf8(self.convert(fo_xml, format)?).map_err(|error| error.to_string())
+    }
+
     /// Convert XSL-FO string to PDF bytes (native Rust API)
     pub fn fo_to_pdf(fo_xml: &str) -> std::result::Result<Vec<u8>, String> {
-        let builder = FoTreeBuilder::new();
-        let arena = builder.parse_str(fo_xml).map_err(|e| e.to_string())?;
-
-        let engine = LayoutEngine::new();
-        let area_tree = engine.layout(&arena).map_err(|e| e.to_string())?;
-
-        let renderer = PdfRenderer::new();
-        let pdf_doc = renderer.render(&area_tree).map_err(|e| e.to_string())?;
-
-        pdf_doc.to_bytes().map_err(|e| e.to_string())
+        Self::new().convert(fo_xml, Format::Pdf)
     }
 
     /// Convert XSL-FO string to SVG string (native Rust API)
     pub fn fo_to_svg(fo_xml: &str) -> std::result::Result<String, String> {
-        let builder = FoTreeBuilder::new();
-        let arena = builder.parse_str(fo_xml).map_err(|e| e.to_string())?;
-
-        let engine = LayoutEngine::new();
-        let area_tree = engine.layout(&arena).map_err(|e| e.to_string())?;
-
-        let renderer = SvgRenderer::new();
-        renderer
-            .render_to_svg(&area_tree)
-            .map_err(|e| e.to_string())
+        Self::new().convert_to_string(fo_xml, Format::Svg)
     }
 
     /// Convert XSL-FO string to plain text (native Rust API)
     pub fn fo_to_text(fo_xml: &str) -> std::result::Result<String, String> {
-        let builder = FoTreeBuilder::new();
-        let arena = builder.parse_str(fo_xml).map_err(|e| e.to_string())?;
-
-        let engine = LayoutEngine::new();
-        let area_tree = engine.layout(&arena).map_err(|e| e.to_string())?;
-
-        let renderer = TextRenderer::new();
-        renderer
-            .render_to_text(&area_tree)
-            .map_err(|e| e.to_string())
+        Self::new().convert_to_string(fo_xml, Format::Text)
     }
 
     /// Validate XSL-FO document and return node count (native Rust API)

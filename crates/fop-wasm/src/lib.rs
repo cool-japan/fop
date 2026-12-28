@@ -16,11 +16,17 @@
 //! // One-shot function API
 //! const pdfBytes = convertFoToPdf(foXmlString);
 //! ```
+//!
+//! [`FopProcessor`] takes fonts, pictures, limits and a function for events.
 
 pub mod converter;
 pub mod error;
+pub mod job;
+mod js;
+pub mod processor;
 
 pub use converter::{convert_fo_to_pdf, convert_fo_to_svg, supported_formats, FopConverter};
+pub use processor::FopProcessor;
 
 // ============================================================================
 // Unit tests for lib.rs (module-level re-exports and public surface)
