@@ -5,7 +5,7 @@ use fop_context::{
     StopReason,
 };
 use fop_core::xml::ParseLimits;
-use fop_core::{FoNodeData, FoTree, FoTreeBuilder};
+use fop_core::{FoNodeData, FoTree, FoTreeBuilder, NodeId};
 use fop_layout::Services;
 use fop_resources::ImageError;
 use std::io::{Cursor, Read};
@@ -124,7 +124,7 @@ impl Session {
             let element = match &node.data {
                 FoNodeData::ExternalGraphic { src } => {
                     self.events.set_place(Some(node.location));
-                    let loaded = services.load_image(tree, id, src);
+                    let loaded = load_image(tree, id, src, services);
                     self.events.set_place(None);
                     match loaded {
                         Ok(_) => "external-graphic",
@@ -146,6 +146,27 @@ impl Session {
         }
         Ok(())
     }
+}
+
+/// Loads the picture of a node. One with too many pixels is refused, as it will be when
+/// it is drawn.
+fn load_image(
+    tree: &FoTree,
+    node: NodeId,
+    src: &str,
+    services: Services<'_>,
+) -> Result<(), ImageError> {
+    let image = services.load_image(tree, node, src)?;
+    let maximum = services.ctx.limits().max_image_pixels.unwrap_or(u64::MAX);
+    if services
+        .images
+        .info(image)
+        .is_some_and(|info| info.pixels() > maximum)
+    {
+        // This looks at the limit first, and reports the problem.
+        services.images.decode(services.ctx, image)?;
+    }
+    Ok(())
 }
 
 /// Receives the events of a run: writes them to the log, and keeps them for the

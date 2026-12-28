@@ -251,6 +251,8 @@ fn a_picture_beyond_a_limit_is_left_out() {
     };
     run("resource-bytes=353").expect_stderr("more than 353 bytes");
     assert!(!run("resource-bytes=354").stderr.contains("bytes"));
+    run("image-pixels=99").expect_stderr("[images.too-large]");
+    assert!(!run("image-pixels=100").stderr.contains("images."));
     assert_eq!(pdf_text(&dir.read("o.pdf")), ["Hello from page one"]);
 }
 
