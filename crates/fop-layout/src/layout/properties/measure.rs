@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 /// Estimate the pixel width of a text string given font properties.
 /// Uses approximate character width metrics. The layout measures with the fonts
-/// of the job instead, see [`Services`](crate::Services).
+/// of the job instead, see [`Services`].
 ///
 /// Returns estimated width in points.
 ///
