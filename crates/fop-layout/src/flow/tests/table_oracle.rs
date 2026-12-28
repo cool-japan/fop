@@ -339,6 +339,11 @@ fn random_grids_keep_their_text_on_all_pages() {
     assert!(count > 700 && turned > 60, "{count}, {turned}");
 }
 
+/// The content of one of these documents
+pub(super) fn random_table(rng: &mut Rng) -> String {
+    Random::new(rng, Kind::Everything).content()
+}
+
 fn check_cells(tree: &FoTree, page: &PageArea, place: &str) {
     let boxes: Vec<_> = areas(tree, page)
         .into_iter()

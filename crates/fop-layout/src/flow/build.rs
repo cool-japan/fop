@@ -11,7 +11,6 @@ use super::block::table::paint::{close_row, Meets, OnPage, Rows};
 use super::block::{BlockItem, Bound, BoxContent};
 use super::element::{Elastic, List};
 use super::frame::{Between, Case, Frame, FrameId, FrameKind, Mark, MarkKind, SpaceSpec};
-use super::inline::leader::limit_areas;
 use super::inline::place::{place_line, Reference};
 use super::page::breaker::Chosen;
 use super::reference::{LateLine, References};
@@ -40,6 +39,7 @@ pub fn build_part(
     references: &mut References<'_>,
     services: Services<'_>,
 ) -> Result<()> {
+    references.begin_areas(nodes.len());
     let mut builder = AreaBuilder {
         nodes,
         list,
@@ -129,6 +129,9 @@ impl<'l> AreaBuilder<'_, '_, 'l> {
             };
             let case = if next == to { Case::Before } else { Case::None };
             self.joint(next, case, services)?;
+            // The work stops with the limit, not only the page.
+            self.references
+                .count_areas(self.nodes.len(), services.ctx)?;
         }
         Ok(())
     }
@@ -350,7 +353,6 @@ impl<'l> AreaBuilder<'_, '_, 'l> {
                 for (anchor, at) in placed.bound {
                     self.references.anchor(anchor, at);
                 }
-                limit_areas(services, self.nodes)?;
             }
         }
         self.at += height;
@@ -566,6 +568,9 @@ impl<'l> AreaBuilder<'_, '_, 'l> {
         } else {
             bottom
         };
+        if frame.kind == FrameKind::Table && !goes_on {
+            self.references.end_table(frame.id);
+        }
         let rect = self.rect(frame.inline.clone(), open.top..bottom);
         if !self.is_box_of_cell() {
             let broken = [open.goes_on, goes_on];

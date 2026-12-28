@@ -548,6 +548,23 @@ impl Random {
     }
 }
 
+/// Blocks, lists and tables in each other, each with an id `b...` and a marker, and how many
+/// there are
+pub(super) fn random_objects(rng: Rng) -> (String, usize) {
+    let mut random = Random {
+        rng,
+        fo: String::new(),
+        objects: Vec::new(),
+        words: 0,
+        is_once: false,
+        is_in_list: false,
+    };
+    while random.words < 40 {
+        random.content(2);
+    }
+    (random.fo, random.objects.len())
+}
+
 /// Ids, last pages and markers follow from the words on each page, whatever is broken or
 /// repeated around them.
 #[test]

@@ -214,10 +214,15 @@ impl Table {
 
     /// The cells whose content has a say in the widths of the columns
     pub(super) fn measured_cells(&self) -> Vec<usize> {
-        let is_content = |column: &Width| matches!(column, Width::Content(_));
-        let cells = self.grid.cells.iter().enumerate();
-        let cells = cells.filter(|(_, c)| self.columns[c.columns.clone()].iter().any(is_content));
-        cells.map(|(number, _)| number).collect()
+        let cells = 0..self.grid.cells.len();
+        cells.filter(|&cell| self.is_measured_cell(cell)).collect()
+    }
+
+    /// Whether the content of a cell has a say in the widths of the columns
+    pub(super) fn is_measured_cell(&self, cell: usize) -> bool {
+        let columns = self.grid.cells[cell].columns.clone();
+        let mut columns = self.columns[columns].iter();
+        columns.any(|column| matches!(column, Width::Content(_)))
     }
 
     /// The `fo:table`
@@ -388,13 +393,19 @@ impl Table {
         (!section.rows.is_empty()).then(|| SectionRows::of(section))
     }
 
-    /// The parts of the table that are not repeated
-    pub(super) fn sections(&self) -> Vec<SectionRows> {
+    /// The numbers of the parts of the table that are not repeated
+    pub(super) fn sections(&self) -> Range<usize> {
         let rows = self.ordinary_rows(self.settled().repeated);
-        let sections = self.grid.sections.iter();
-        let sections = sections
-            .filter(|section| section.rows.start >= rows.start && section.rows.end <= rows.end);
-        sections.map(SectionRows::of).collect()
+        // They are in the order of their rows.
+        let sections = &self.grid.sections;
+        let first = sections.partition_point(|section| section.rows.start < rows.start);
+        let end = sections.partition_point(|section| section.rows.end <= rows.end);
+        first..end.max(first)
+    }
+
+    /// The part of the table with a number
+    pub(super) fn section(&self, number: usize) -> Option<SectionRows> {
+        self.grid.sections.get(number).map(SectionRows::of)
     }
 
     /// The width between the indents of the table

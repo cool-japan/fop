@@ -321,6 +321,7 @@ impl<'t> FlowSource<'t> {
         let mut list = List::new();
         source.make_all(len, &mut list, cx)?;
         source.rest();
+        self.is_measuring |= source.is_measuring;
         let cell = Cell::new(frame, space.start, space.measure.column, list);
         Ok((source, cell))
     }

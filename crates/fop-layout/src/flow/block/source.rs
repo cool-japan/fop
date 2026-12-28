@@ -21,7 +21,7 @@ use crate::flow::inline::items::Paragraph;
 use crate::flow::inline::metrics::BlockLines;
 use crate::flow::style::{inline_edges, space_spec};
 use crate::flow::tree::{anchors, anchors_of_all, Visit, Walk};
-use crate::flow::{LayoutContext, Mpt};
+use crate::flow::{keeps_all, LayoutContext, Mpt};
 use crate::Services;
 use fop_context::{Event, Severity};
 use fop_core::style::{Conditionality, Keep, LengthConditional};
@@ -77,6 +77,8 @@ pub struct FlowSource<'t> {
     to_restore: Option<Before>,
     /// The tables that have begun
     tables: Tables<'t>,
+    /// Whether the widths of the columns of a table in it come from their content
+    is_measuring: bool,
 }
 
 /// A block, or another object with the frame of one, at any width
@@ -384,6 +386,7 @@ impl<'t> FlowSource<'t> {
             is_cut_off: false,
             to_restore: None,
             tables: Tables::default(),
+            is_measuring: false,
         };
         (source, frame)
     }
@@ -670,9 +673,19 @@ impl<'t> FlowSource<'t> {
             let last = done.boxes.clone().next_back();
             last.is_none_or(|last| out.get(last).is_none())
         };
-        while self.done.front().is_some_and(is_final) {
+        let count = self.done.len();
+        while !keeps_all() && self.done.front().is_some_and(is_final) {
             self.done.pop_front();
         }
+        if self.done.len() < count {
+            self.tables.forget();
+        }
+    }
+
+    /// How many steps that are done and that are to come it knows, and how many tables
+    #[cfg(test)]
+    pub(in crate::flow) fn kept(&self) -> [usize; 3] {
+        [self.done.len(), self.again.len(), self.tables.len()]
     }
 
     /// Makes boxes from lines of the innermost block. If the text goes on after a page

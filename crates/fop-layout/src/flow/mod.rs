@@ -22,7 +22,7 @@ pub mod style;
 mod tests;
 pub mod tree;
 
-use crate::area::page::{append, close, PageArea, PageSink};
+use crate::area::page::{append, close, PageArea, PageNode, PageSink};
 use crate::Services;
 use block::source::{report_lines, FlowSource};
 use block::{BlockItem, Measure};
@@ -179,7 +179,11 @@ impl<'d> DocumentLayout<'d> {
 
     /// Hands over the lines that have waited for page numbers that are known now.
     fn deliver(&mut self, sink: &mut dyn PageSink) -> Result<()> {
-        let take = |page, number, nodes| sink.late(page, number, nodes);
+        let ctx = self.services.ctx;
+        let take = |page, number, nodes: Vec<PageNode>| {
+            ctx.charge(Resource::Areas, nodes.len() as u64)?;
+            sink.late(page, number, nodes)
+        };
         self.references.deliver(self.services, take)
     }
 
@@ -371,7 +375,13 @@ impl<'d> DocumentLayout<'d> {
                 let page = self.body_page(sequence, part, &list)?;
                 self.finish(sequence, page, sink)?;
             }
-            list.drop_before(last.to);
+            #[cfg(test)]
+            tests::window::count(&list, &source, &breaker, &inserts, &self.references);
+            if !keeps_all() {
+                // The numbers of the boxes and of the footnotes stay valid.
+                list.drop_before(last.to);
+                inserts.drop_before(last.inserts.to.0);
+            }
         }
     }
 
@@ -452,6 +462,8 @@ impl<'d> DocumentLayout<'d> {
         geometry: &PageGeometry,
         content: Option<(&List<BlockItem>, &Chosen)>,
     ) -> Result<PageArea> {
+        // A page over the limit is not made.
+        self.services.ctx.charge(Resource::Pages, 1)?;
         let number = sequence.pages.numbering.number(sequence.made);
         let bound_at_end = is_bound_at_end(number);
         let label = sequence.format.label(number);
@@ -500,6 +512,7 @@ impl<'d> DocumentLayout<'d> {
         if content.is_some() || sequence.made == 0 {
             sequence.labels[1] = Arc::clone(&label);
         }
+        references.count_others(nodes.len(), self.services.ctx)?;
         let (ids, late) = references.end_page();
         Ok(PageArea {
             index: self.index,
@@ -577,22 +590,41 @@ impl<'d> DocumentLayout<'d> {
         Ok(self.services.ctx.report(event)?)
     }
 
-    /// Counts a page against the limits and hands it over.
+    /// Hands a page over.
     fn finish(
         &mut self,
         sequence: &mut Sequence<'_>,
         page: PageArea,
         sink: &mut dyn PageSink,
     ) -> Result<()> {
-        let ctx = self.services.ctx;
-        ctx.checkpoint()?;
-        ctx.charge(Resource::Pages, 1)?;
-        ctx.charge(Resource::Areas, page.nodes.len() as u64)?;
         self.index += 1;
         sequence.made += 1;
         sink.page(page)?;
         self.deliver(sink)
     }
+}
+
+/// Whether nothing is dropped before the end of a page sequence. The tests compare the pages
+/// with those of a layout that keeps only what it needs.
+#[cfg(not(test))]
+const fn keeps_all() -> bool {
+    false
+}
+
+#[cfg(test)]
+fn keeps_all() -> bool {
+    tests::window::KEEPS_ALL.with(std::cell::Cell::get)
+}
+
+/// Whether a page sequence is loaded at once, also only for tests
+#[cfg(not(test))]
+const fn loads_all() -> bool {
+    false
+}
+
+#[cfg(test)]
+fn loads_all() -> bool {
+    tests::window::LOADS_ALL.with(std::cell::Cell::get)
 }
 
 /// How bad a fault is: with `overflow="error-if-overflow"`, content that is higher than its
