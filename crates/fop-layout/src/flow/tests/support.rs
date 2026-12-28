@@ -236,6 +236,7 @@ pub fn solve_in(
         inserts,
         ids: &mut FrameIds::default(),
         markers: &HashMap::new(),
+        numbers: crate::flow::Numbers::default(),
     };
     let mut source = Ready {
         list: list.clone(),

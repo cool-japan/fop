@@ -6,7 +6,7 @@
 //! shaped a second time then, and nothing is reported twice.
 
 use super::{float, list, table, viewport};
-use super::{Anchor, BlockItem, BlockSource, BoxContent, Measure, Progress, Resume};
+use super::{Anchor, BlockItem, BlockSource, Bound, BoxContent, Measure, Progress, Resume};
 use crate::flow::build::work;
 use crate::flow::element::{Elastic, Item, Joint, List};
 use crate::flow::frame::{
@@ -17,7 +17,7 @@ use crate::flow::inline::collect::{Collected, Collector};
 use crate::flow::inline::items::Paragraph;
 use crate::flow::inline::metrics::BlockLines;
 use crate::flow::style::{inline_edges, space_spec};
-use crate::flow::tree::{anchors, Visit, Walk};
+use crate::flow::tree::{anchors, anchors_within, Visit, Walk};
 use crate::flow::{LayoutContext, Mpt};
 use crate::Services;
 use fop_context::{Event, Severity};
@@ -53,7 +53,7 @@ pub struct FlowSource<'t> {
     /// The same blocks at any width
     empty_blocks: Vec<Arc<Block>>,
     /// What is bound to them and to paragraphs without text
-    anchors: Vec<Anchor>,
+    anchors: Vec<Bound>,
     /// The empty blocks that have got a box in the present step
     alone: Vec<FrameId>,
     /// The steps from which the last boxes come
@@ -94,6 +94,8 @@ struct Open {
     has_box: bool,
     /// Whether there is an empty block in it
     has_empty: bool,
+    /// The number of empty blocks before it since the last box
+    empty_before: usize,
 }
 
 /// Text of the innermost block
@@ -137,7 +139,7 @@ struct Done {
 struct Before {
     innermost: Option<Arc<Block>>,
     empty: Vec<Arc<Block>>,
-    anchors: Vec<Anchor>,
+    anchors: Vec<Bound>,
 }
 
 /// Frees the blocks around it one after the other, as [`Frame`] does.
@@ -226,6 +228,7 @@ impl Open {
             at_start: true,
             has_box: false,
             has_empty: false,
+            empty_before: 0,
         }
     }
 
@@ -310,7 +313,8 @@ impl<'t> FlowSource<'t> {
         );
         let event = event.with_param("element", name).at(node.location);
         cx.services.ctx.report(event)?;
-        self.leave_ids(anchors(self.walk.tree(), id));
+        let tree = self.walk.tree();
+        self.leave_ids([anchors(tree, id), anchors_within(tree, id)].concat());
         self.walk.skip_content();
         self.walk.next();
         Ok(())
@@ -412,7 +416,10 @@ impl<'t> FlowSource<'t> {
             &around.made
         });
         let made = block.make(self.walk.tree(), around, self.measure);
-        self.open.push(Open::new(Arc::clone(&block), made));
+        self.open.push(Open {
+            empty_before: self.empty.len(),
+            ..Open::new(Arc::clone(&block), made)
+        });
         self.log(Step::Begin(block), 0..0, None);
     }
 
@@ -430,12 +437,27 @@ impl<'t> FlowSource<'t> {
         let frame = block.made.frame;
         if !block.has_box && has_edge {
             self.push(out, Elastic::ZERO, frame, BoxContent::Empty, None);
-        } else if !block.has_box {
-            // No box is inside of it, so nothing else leads to these.
-            self.anchors.extend(&frame.anchors);
-            if !block.has_empty {
-                self.empty.push(frame);
+        } else {
+            if block.has_box || block.has_empty {
+                // What is bound to a place at its end stays with it.
+                let end = 2 * self.empty.len() as u32;
+                let at_end = self.anchors.iter_mut().rev();
+                for bound in at_end.take_while(|bound| bound.at > end) {
+                    bound.at = end;
+                }
+            } else {
+                self.empty.push(Arc::clone(&frame));
                 self.empty_blocks.push(block.block);
+            }
+            if !block.has_box {
+                // No box is inside of it, so nothing else leads to these.
+                let first = 2 * block.empty_before as u32 + 1;
+                let last = 2 * self.empty.len() as u32;
+                self.anchors
+                    .extend(frame.anchors.iter().map(|&anchor| Bound {
+                        anchor,
+                        at: if anchor.is_start() { first } else { last },
+                    }));
             }
         }
         if let Some(around) = self.open.last_mut() {
@@ -446,11 +468,30 @@ impl<'t> FlowSource<'t> {
     }
 
     fn leave_ids(&mut self, anchors: Vec<Anchor>) {
-        self.anchors.extend(&anchors);
+        self.bind(&anchors);
         if let Some(open) = self.open.last_mut() {
             open.at_start = false;
         }
         self.log(Step::LeaveOut(anchors), 0..0, None);
+    }
+
+    /// Notes what is bound to this place. An object that begins here belongs to what
+    /// follows, one that has begun before and ends here to what was before it.
+    fn bind(&mut self, anchors: &[Anchor]) {
+        let after = 2 * self.empty.len() as u32 + 1;
+        let starts: HashSet<Anchor> = anchors.iter().copied().filter(Anchor::is_start).collect();
+        self.anchors.extend(anchors.iter().map(|&anchor| {
+            let start = match anchor {
+                Anchor::IdEnd(node) => Anchor::Id(node),
+                Anchor::MarkerEnd(node) => Anchor::Marker(node),
+                other => other,
+            };
+            let begins_here = anchor.is_start() || starts.contains(&start);
+            Bound {
+                anchor,
+                at: after - u32::from(!begins_here),
+            }
+        }));
     }
 
     /// What a step has to begin with if it is done again
@@ -493,11 +534,15 @@ impl<'t> FlowSource<'t> {
         cx: &LayoutContext<'_>,
     ) -> Result<()> {
         if text.collected.text.is_empty() {
-            self.anchors.extend(anchors_of(&text.collected));
+            self.bind(&anchors_of(&text.collected));
             self.log(Step::Text(text), 0..0, None);
             return Ok(());
         }
         let (start, before) = (out.len(), self.before());
+        if text.from.is_none() {
+            let ended: Vec<Anchor> = text.collected.text.ended.iter().copied().collect();
+            self.bind(&ended);
+        }
         let around = self.open.len().checked_sub(2);
         let around = around.and_then(|around| self.open.get(around));
         let around = around.map_or(0, |around| around.made.width);
@@ -563,6 +608,9 @@ impl<'t> FlowSource<'t> {
             let frame = Arc::clone(&frame);
             self.push(out, line.height, frame, content, Some((line.leading, few)));
         }
+        if next.is_none() {
+            self.bind(&text.collected.text.begun);
+        }
         self.log(Step::Text(text), start..out.len(), Some(before));
         if let Some(next) = next {
             self.again.push_front(Step::Text(next));
@@ -618,10 +666,12 @@ impl<'t> FlowSource<'t> {
         };
         let after = self.empty.split_off(at + 1);
         self.empty.pop();
+        let later = bound_after(&mut self.anchors, at + 1);
         let frame = Arc::clone(alone);
         self.alone.push(frame.id);
         self.push_box(out, Elastic::ZERO, frame, BoxContent::Empty, None);
         self.empty = after;
+        self.anchors = later;
     }
 
     fn push_box(
@@ -673,7 +723,11 @@ impl<'t> FlowSource<'t> {
         self.empty_blocks.clear();
         if let (Some(joint), Some(last)) = (joint, out.last_payload_mut()) {
             last.trailing = std::mem::take(&mut self.empty);
-            last.anchors.append(&mut self.anchors);
+            let anchors = std::mem::take(&mut self.anchors).into_iter();
+            last.anchors.extend(anchors.map(|bound| Bound {
+                at: Bound::AT_END,
+                ..bound
+            }));
             out.close(joint);
         }
         self.log(Step::Finish, start..out.len(), Some(before));
@@ -781,10 +835,16 @@ impl BlockSource for FlowSource<'_> {
             // The empty blocks up to the box before have been in it.
             let last = done.alone.get(last);
             let last = last.and_then(|id| before.empty.iter().position(|b| b.id == *id));
-            before
-                .empty
-                .drain(..last.map_or(before.empty.len(), |at| at + 1));
-            before.anchors.clear();
+            match last {
+                Some(at) => {
+                    before.empty.drain(..=at);
+                    before.anchors = bound_after(&mut before.anchors, at + 1);
+                }
+                None => {
+                    before.empty.clear();
+                    before.anchors.clear();
+                }
+            }
         }
         self.restore(before);
         let mut step = done.step;
@@ -909,6 +969,19 @@ fn anchors_of(collected: &Collected) -> Vec<Anchor> {
         anchors.extend(inlines.flat_map(|frame| &frame.anchors));
     }
     anchors
+}
+
+/// Takes what is bound to places after the first `count` empty blocks out of `anchors`. The
+/// blocks after them are counted anew.
+fn bound_after(anchors: &mut Vec<Bound>, count: usize) -> Vec<Bound> {
+    let (later, before): (Vec<_>, Vec<_>) = anchors.iter().partition(|bound| bound.is_after(count));
+    *anchors = before;
+    let shift = 2 * count as u32;
+    let later = later.into_iter().map(|bound| Bound {
+        at: bound.at - shift,
+        ..bound
+    });
+    later.collect()
 }
 
 /// Reports what is wrong in the lines between two joints, when it is known that they

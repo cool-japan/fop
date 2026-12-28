@@ -37,3 +37,13 @@ precedence.fo
   source: written for this corpus by the FOP project
   licence: Apache-2.0, as the rest of the repository
   kind: written
+
+markers.fo
+  source: written for this corpus by the FOP project
+  licence: Apache-2.0, as the rest of the repository
+  kind: written
+
+citation-last.fo
+  source: written for this corpus by the FOP project
+  licence: Apache-2.0, as the rest of the repository
+  kind: written

@@ -22,7 +22,7 @@ pub mod style;
 mod tests;
 pub mod tree;
 
-use crate::area::page::{close, PageArea, PageSink};
+use crate::area::page::{append, close, PageArea, PageSink};
 use crate::Services;
 use block::source::{report_lines, FlowSource};
 use block::{BlockItem, Measure};
@@ -41,10 +41,13 @@ use page::master::{
 };
 use page::number::{more_than_text, NumberFormat, Numbering};
 use page::parts::{Pages, LAST_PAGE_TOO_SMALL, TOO_FEW_LINES};
-use std::collections::HashMap;
+use page::regions::Statics;
+use reference::References;
+use std::collections::{HashMap, HashSet};
+use std::iter::successors;
 use std::sync::Arc;
 use style::{CONTENT_OVERFLOW, KEEP_BROKEN};
-use tree::{FrameIds, Visit, Walk};
+use tree::FrameIds;
 
 /// What the generators and breakers of one page sequence share
 #[derive(Debug)]
@@ -61,6 +64,8 @@ pub struct LayoutContext<'d> {
     /// Which `fo:marker` each `fo:retrieve-marker` shows. In static content this
     /// depends on the page, and in the flow there is none.
     pub markers: &'d HashMap<NodeId, NodeId>,
+    /// The page numbers that are known when lines are broken
+    pub numbers: Numbers<'d>,
 }
 
 impl LayoutContext<'_> {
@@ -70,6 +75,7 @@ impl LayoutContext<'_> {
             services: self.services,
             ids: self.ids,
             markers: self.markers,
+            numbers: self.numbers,
         }
     }
 }
@@ -77,7 +83,7 @@ impl LayoutContext<'_> {
 /// Lays out a document, one page sequence after the other
 ///
 /// So far only blocks with their text, borders and backgrounds are laid out, in one
-/// column. Other formatting objects are reported.
+/// column, and static content around them. Other formatting objects are reported.
 #[derive(Debug)]
 pub struct DocumentLayout<'d> {
     tree: &'d FoTree,
@@ -85,6 +91,7 @@ pub struct DocumentLayout<'d> {
     masters: PageMasters<'d>,
     /// Number of the next page in the document, from 0
     index: u32,
+    references: References<'d>,
     /// The page number of the last page
     last_number: Option<u64>,
 }
@@ -95,6 +102,11 @@ struct Sequence<'d> {
     master_reference: &'d str,
     pages: Pages<'d>,
     format: NumberFormat,
+    statics: Statics<'d>,
+    /// The numbers of the frames
+    ids: FrameIds,
+    /// The numbers of the last page and of the last one that is not blank
+    labels: [Arc<str>; 2],
     /// How many of its pages there are already
     made: u32,
     /// Whether a page without a master of its own has been reported
@@ -110,6 +122,7 @@ impl<'d> DocumentLayout<'d> {
             services,
             masters: PageMasters::compile(tree),
             index: 0,
+            references: References::new(tree),
             last_number: None,
         }
     }
@@ -137,43 +150,77 @@ impl<'d> DocumentLayout<'d> {
         let mut sequences = sequences.peekable();
         while let Some((id, master_reference, _)) = sequences.next() {
             let following = sequences.peek().map(|(_, _, first)| *first);
-            self.sequence(id, master_reference, following, sink)?;
+            let next = sequences.peek().map(|(id, ..)| *id);
+            self.references.begin_sequence();
+            let [last, filled] = self.sequence(id, master_reference, following, sink)?;
+            // What is around the pages ends with the last page sequence in it.
+            let goes_on: HashSet<NodeId> = next
+                .map(|id| self.around(id))
+                .into_iter()
+                .flatten()
+                .collect();
+            for node in self.around(id) {
+                if !goes_on.contains(&node) {
+                    self.references.end_pages(node, &last, &filled);
+                }
+            }
+            self.deliver(sink)?;
         }
-        Ok(())
+        self.references.complete(self.services)?;
+        self.deliver(sink)
+    }
+
+    /// A page sequence and the objects around it
+    fn around(&self, sequence: NodeId) -> impl Iterator<Item = NodeId> + 'd {
+        let tree = self.tree;
+        successors(Some(sequence), |id| tree.get(*id)?.parent())
+    }
+
+    /// Hands over the lines that have waited for page numbers that are known now.
+    fn deliver(&mut self, sink: &mut dyn PageSink) -> Result<()> {
+        let take = |page, number, nodes| sink.late(page, number, nodes);
+        self.references.deliver(self.services, take)
     }
 
     /// Lays out a page sequence. `following` is the `initial-page-number` of the next one.
+    /// The results are the numbers of its last page and of the last one that is not blank.
     fn sequence(
         &mut self,
         id: NodeId,
         master_reference: &'d str,
         following: Option<InitialPageNumber>,
         sink: &mut dyn PageSink,
-    ) -> Result<()> {
+    ) -> Result<[Arc<str>; 2]> {
         let flow = self.children(id)?;
         let Some(node) = self.tree.get(id) else {
-            return Ok(());
+            return Ok(Default::default());
         };
         let flow_name = flow.map(|(_, name)| name);
+        let masters = self
+            .masters
+            .select(&node.style, master_reference, flow_name);
         let mut sequence = Sequence {
             node: id,
             master_reference,
             pages: Pages {
-                masters: self
-                    .masters
-                    .select(&node.style, master_reference, flow_name),
+                masters,
                 numbering: Numbering::new(&node.style.page, self.last_number, following),
             },
             format: NumberFormat::new(self.tree, id),
+            statics: Statics::default(),
+            ids: FrameIds::default(),
+            labels: Default::default(),
             made: 0,
             lacks_master: false,
         };
         self.report_sequence(&sequence)?;
+        let masters = &sequence.pages.masters;
+        sequence.statics = Statics::new(self.tree, id, masters, self.services)?;
         match flow {
             Some((flow, _)) => self.flow(&mut sequence, flow, sink)?,
             None => {
                 let master = self.master(&mut sequence, true, false)?;
-                let page = self.page(&sequence, &master.geometry(0));
+                let page = self.page(&mut sequence, &master.geometry(0), None)?;
                 self.finish(&mut sequence, page, sink)?;
             }
         }
@@ -184,7 +231,7 @@ impl<'d> DocumentLayout<'d> {
             }
             self.last_number = Some(numbering.number(sequence.made - 1));
         }
-        Ok(())
+        Ok(sequence.labels)
     }
 
     /// The flow of a page sequence with its name. Reports the other children that are not
@@ -217,6 +264,7 @@ impl<'d> DocumentLayout<'d> {
                         self.services.ctx.report(event)?;
                     }
                 }
+                FoNodeData::StaticContent { .. } => {}
                 _ => self.unsupported(node)?,
             }
         }
@@ -263,27 +311,49 @@ impl<'d> DocumentLayout<'d> {
         sink: &mut dyn PageSink,
     ) -> Result<()> {
         let tree = self.tree;
-        self.report_unpainted(flow)?;
         let first = Arc::clone(sequence.pages.master(0, false, false).0);
         self.check_room(&first, sequence.node)?;
 
-        let (mut inserts, mut ids, markers) = Default::default();
-        let mut cx = LayoutContext {
-            tree,
-            services: self.services,
-            inserts: &mut inserts,
-            ids: &mut ids,
-            markers: &markers,
-        };
         let width = first.room().i;
         let measure = Measure {
             column: width,
             span: width,
         };
-        let mut source = FlowSource::new(tree, flow, measure, &mut cx);
+        let separator = sequence.statics.footnote_separator(
+            width,
+            &mut sequence.ids,
+            &self.references,
+            self.services,
+        )?;
+        let markers = HashMap::new();
+        let mut inserts = Inserts::default();
+        inserts.separator = separator;
+        let mut source = {
+            let mut cx = LayoutContext {
+                tree,
+                services: self.services,
+                inserts: &mut inserts,
+                ids: &mut sequence.ids,
+                markers: &markers,
+                numbers: Numbers::default(),
+            };
+            FlowSource::new(tree, flow, measure, &mut cx)
+        };
         let mut list = List::new();
         let mut breaker = PageBreaker::new(Place::default());
         loop {
+            let mut cx = LayoutContext {
+                tree,
+                services: self.services,
+                inserts: &mut inserts,
+                ids: &mut sequence.ids,
+                markers: &markers,
+                numbers: Numbers {
+                    page: None,
+                    references: Some(&self.references),
+                    closed_only: true,
+                },
+            };
             let chosen = breaker.next(&mut list, &mut source, &sequence.pages, &mut cx)?;
             for fault in breaker.take_faults() {
                 let severity = severity(fault, &chosen, &sequence.pages);
@@ -306,7 +376,7 @@ impl<'d> DocumentLayout<'d> {
 
     /// The next page, with a part of the flow
     fn body_page(
-        &self,
+        &mut self,
         sequence: &mut Sequence<'d>,
         part: &Chosen,
         list: &List<BlockItem>,
@@ -314,18 +384,7 @@ impl<'d> DocumentLayout<'d> {
         let master = self.master(sequence, part.last, false)?;
         self.check_room(&master, sequence.node)?;
         let height = build::height(list, part);
-        let geometry = master.geometry(height);
-        let mut page = self.page(sequence, &geometry);
-        let body = &geometry.body;
-        let number = sequence.pages.numbering.number(part.place.page);
-        let reference = body.reference(body.display_align(height), is_bound_at_end(number));
-        let numbers = Numbers { page: &page.label };
-        let nodes = &mut page.nodes;
-        let viewport = body.begin(nodes);
-        build::build_part(nodes, list, part, &reference, numbers, self.services)?;
-        if let Some(viewport) = viewport {
-            close(nodes, viewport);
-        }
+        let page = self.page(sequence, &master.geometry(height), Some((list, part)))?;
         report_lines(list, part.from..part.to, self.tree, self.services)?;
         Ok(page)
     }
@@ -341,7 +400,7 @@ impl<'d> DocumentLayout<'d> {
         let master = self.master(sequence, ends_text, true)?;
         let page = PageArea {
             blank: true,
-            ..self.page(sequence, &master.geometry(0))
+            ..self.page(sequence, &master.geometry(0), None)?
         };
         self.finish(sequence, page, sink)
     }
@@ -384,38 +443,72 @@ impl<'d> DocumentLayout<'d> {
         )))
     }
 
-    /// The next page, with the backgrounds of its regions
-    fn page(&self, sequence: &Sequence<'_>, geometry: &PageGeometry) -> PageArea {
+    /// The next page with its regions: their backgrounds, the static content, and `content`,
+    /// a part of the flow
+    fn page(
+        &mut self,
+        sequence: &mut Sequence<'d>,
+        geometry: &PageGeometry,
+        content: Option<(&List<BlockItem>, &Chosen)>,
+    ) -> Result<PageArea> {
         let number = sequence.pages.numbering.number(sequence.made);
-        let mut nodes = Vec::new();
-        for region in geometry.sides.iter().chain([&geometry.body]) {
-            region.add_background(&mut nodes);
-        }
-        PageArea {
-            index: self.index,
-            label: sequence.format.label(number),
-            size: geometry.size,
-            nodes,
-            ..PageArea::default()
-        }
-    }
-
-    /// Reports the objects in a flow that get room but are not painted. Those that
-    /// get none are reported where they are left out.
-    fn report_unpainted(&self, flow: NodeId) -> Result<()> {
-        for step in Walk::inside(self.tree, flow) {
-            self.services.ctx.checkpoint()?;
-            if let Visit::Enter(_, node) = step {
-                if matches!(
-                    node.data,
-                    FoNodeData::PageNumberCitation { .. }
-                        | FoNodeData::PageNumberCitationLast { .. }
-                ) {
-                    self.unsupported(node)?;
-                }
+        let bound_at_end = is_bound_at_end(number);
+        let label = sequence.format.label(number);
+        let references = &mut self.references;
+        references.begin_page(self.index, Arc::clone(&label));
+        if sequence.made == 0 {
+            let tree = self.tree;
+            for node in successors(Some(sequence.node), |id| tree.get(*id)?.parent()) {
+                references.begin(node, [0; 2]);
             }
         }
-        Ok(())
+
+        // The markers of the page are known after the body, which is painted last.
+        let body = &geometry.body;
+        let mut body_nodes = Vec::new();
+        body.add_background(&mut body_nodes);
+        if let Some((list, part)) = content {
+            let height = build::height(list, part);
+            let reference = body.reference(body.display_align(height), bound_at_end);
+            let nodes = &mut body_nodes;
+            let viewport = body.begin(nodes);
+            references.turn(body.transform());
+            build::build_part(nodes, list, part, &reference, references, self.services)?;
+            references.turn(None);
+            if let Some(viewport) = viewport {
+                close(nodes, viewport);
+            }
+        }
+        let mut nodes = Vec::new();
+        for region in &geometry.sides {
+            region.add_background(&mut nodes);
+            sequence.statics.add(
+                &mut nodes,
+                region,
+                bound_at_end,
+                &mut sequence.ids,
+                references,
+                self.services,
+            )?;
+        }
+        append(&mut nodes, body_nodes);
+        for region in geometry.sides.iter().chain([body]) {
+            references.region(region);
+        }
+        sequence.labels[0] = Arc::clone(&label);
+        if content.is_some() || sequence.made == 0 {
+            sequence.labels[1] = Arc::clone(&label);
+        }
+        let (ids, late) = references.end_page();
+        Ok(PageArea {
+            index: self.index,
+            label,
+            size: geometry.size,
+            nodes,
+            late,
+            ids,
+            ..PageArea::default()
+        })
     }
 
     /// Reports something about the object `node`.
@@ -488,7 +581,8 @@ impl<'d> DocumentLayout<'d> {
         ctx.charge(Resource::Areas, page.nodes.len() as u64)?;
         self.index += 1;
         sequence.made += 1;
-        sink.page(page)
+        sink.page(page)?;
+        self.deliver(sink)
     }
 }
 

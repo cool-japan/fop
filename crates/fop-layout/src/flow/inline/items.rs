@@ -12,6 +12,7 @@ use super::graphic::Graphic;
 use super::metrics;
 use super::white_space::RemovedCounts;
 use crate::area::page::LinkTarget;
+use crate::flow::block::Anchor;
 use crate::flow::element::{BreakTo, Elastic, Item, Joint, List, Payload};
 use crate::flow::frame::{between, Frame, SpaceSpec};
 use crate::flow::Mpt;
@@ -19,7 +20,7 @@ use crate::Services;
 use fop_core::{NodeId, Result};
 use fop_fonts::{BreakKind, BreakOpportunity, JustifyRule, LineEnd, ShapedParagraph};
 use fop_resources::ImageId;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -152,6 +153,12 @@ pub struct ParagraphText {
     pub(super) has_elastic_leader: bool,
     /// Where the link around the block leads
     pub(super) link: Option<LinkTarget>,
+    /// The ends of objects around the block before the text that have nothing after that
+    /// block. They belong to what is before the first line.
+    pub(in crate::flow) ended: HashSet<Anchor>,
+    /// The starts of objects around the block after the text that have nothing before that
+    /// block. They belong to what follows the last line.
+    pub(in crate::flow) begun: Vec<Anchor>,
 }
 
 impl ParagraphText {

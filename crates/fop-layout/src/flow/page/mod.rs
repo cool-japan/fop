@@ -6,3 +6,4 @@ pub mod inserts;
 pub mod master;
 pub mod number;
 pub mod parts;
+pub mod regions;

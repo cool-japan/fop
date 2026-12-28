@@ -4,16 +4,20 @@ use super::graphic::{svg_size, Graphic, DEFAULT_DPI};
 use super::items::{InlineKind, Object, Paragraph, ParagraphText, Piece, Slot};
 use super::leader;
 use super::metrics::set_reach;
+use super::slot::Numbers;
 use super::white_space::{is_line_end, linefeed, treat, Removed, RemovedCounts, Unit, UnitKind};
 use crate::area::page::LinkTarget;
 use crate::flow::block::Anchor;
 use crate::flow::element::Elastic;
 use crate::flow::frame::{Edge, Frame, FrameId, FrameKind, SpaceSpec};
 use crate::flow::page::number::NumberFormat;
+use crate::flow::reference::check_citation;
 use crate::flow::style::{
     base_direction, inline_edges, inline_spaces, FontStyles, TextStyles, CONTENT_OVERFLOW,
 };
-use crate::flow::tree::{anchors, is_block_level, page_sequence, FrameIds, Visit, Walk};
+use crate::flow::tree::{
+    anchors, anchors_within, is_block_level, page_sequence, FrameIds, Visit, Walk,
+};
 use crate::flow::Mpt;
 use crate::Services;
 use fop_context::{Event, Severity};
@@ -25,7 +29,7 @@ use fop_fonts::{JustifyRule, LineBreakRule, ParagraphInput, TextSpan, TextStyle}
 use fop_resources::{uri_specification, ImageError, ImageId};
 use fop_types::{DiagnosticCode, Length};
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// The end of an embedding or override of the bidi algorithm
@@ -97,6 +101,8 @@ pub struct Sources<'c> {
     pub ids: &'c mut FrameIds,
     /// Which `fo:marker` each `fo:retrieve-marker` shows; the others show nothing
     pub markers: &'c HashMap<NodeId, NodeId>,
+    /// The page numbers that are known. The others get reserved text.
+    pub numbers: Numbers<'c>,
 }
 
 /// One paragraph of a [`Collector`] while its text is collected
@@ -105,6 +111,7 @@ struct Gather<'g> {
     services: Services<'g>,
     ids: &'g mut FrameIds,
     markers: &'g HashMap<NodeId, NodeId>,
+    numbers: Numbers<'g>,
     /// What stays from one paragraph to the next
     all: &'g mut Collector,
     /// The frame that stands for the paragraph
@@ -116,6 +123,9 @@ struct Gather<'g> {
     in_word: bool,
     /// Where the links lead that are open here
     links: HashMap<NodeId, LinkTarget>,
+    /// The starts of the objects around the next block that have had no content yet. The
+    /// last piece has them as well.
+    begun: Vec<Anchor>,
 }
 
 impl Collector {
@@ -209,6 +219,7 @@ impl Collector {
             services: sources.services,
             ids: sources.ids,
             markers: sources.markers,
+            numbers: sources.numbers,
             all: self,
             root,
             drafts: Vec::new(),
@@ -216,6 +227,7 @@ impl Collector {
             removed: RemovedCounts::default(),
             in_word: false,
             links: HashMap::new(),
+            begun: Vec::new(),
         }
         .run(walk)
     }
@@ -279,15 +291,15 @@ impl Gather<'_> {
             }
             FoNodeData::PageNumber => {
                 let sequence = walk.page_sequence(id);
-                self.slot(walk.tree(), id, &style, Slot::PageNumber, sequence);
+                self.slot(walk.tree(), id, &style, Slot::PageNumber, sequence)?;
             }
             FoNodeData::PageNumberCitation { ref_id } => {
                 let sequence = cited_sequence(walk, id, ref_id);
-                self.slot(walk.tree(), id, &style, Slot::Citation(id), sequence);
+                self.slot(walk.tree(), id, &style, Slot::Citation(id), sequence)?;
             }
             FoNodeData::PageNumberCitationLast { ref_id } => {
                 let sequence = cited_sequence(walk, id, ref_id);
-                self.slot(walk.tree(), id, &style, Slot::CitationLast(id), sequence);
+                self.slot(walk.tree(), id, &style, Slot::CitationLast(id), sequence)?;
             }
             // It must not be inside of another one (6.6.9), where the patterns of both would
             // multiply.
@@ -297,7 +309,7 @@ impl Gather<'_> {
                 self.open(walk.tree(), id, &style, false);
             }
             FoNodeData::Leader => {
-                self.open(walk.tree(), id, &style, true);
+                self.open_whole(walk.tree(), id, &style, true);
                 self.leader(walk, id, &style)?;
             }
             FoNodeData::ExternalGraphic { src } => {
@@ -334,13 +346,22 @@ impl Gather<'_> {
             FoNodeData::Footnote => {
                 self.unsupported(node)?;
                 self.open(walk.tree(), id, &style, false);
+                let tree = walk.tree();
+                let is_body = |id: &NodeId| {
+                    let node = tree.get(*id);
+                    node.is_some_and(|node| node.data == FoNodeData::FootnoteBody)
+                };
+                for body in tree.children(id).filter(is_body) {
+                    self.bind(anchors(tree, body));
+                    self.bind(anchors_within(tree, body));
+                }
             }
             FoNodeData::InlineContainer
             | FoNodeData::ScalingValueCitation { .. }
             | FoNodeData::Float
             | FoNodeData::InitialPropertySet => {
                 self.unsupported(node)?;
-                self.open(walk.tree(), id, &style, false);
+                self.open_whole(walk.tree(), id, &style, false);
                 walk.skip_content();
             }
             // Those without any effect are reported by the parser.
@@ -396,6 +417,22 @@ impl Gather<'_> {
             bidi: None,
             used: false,
         });
+    }
+
+    /// The same for an object whose content is left out or has no place of its own.
+    /// References to what is in it lead to the object.
+    fn open_whole(&mut self, tree: &FoTree, node: NodeId, style: &Arc<ComputedStyle>, areas: bool) {
+        self.open(tree, node, style, areas);
+        self.bind(anchors_within(tree, node));
+    }
+
+    /// Adds ids to those of the innermost object, which has no content yet.
+    fn bind(&mut self, anchors: Vec<Anchor>) {
+        if let Some(open) = self.all.open.last_mut().filter(|_| !anchors.is_empty()) {
+            let mut frame = Frame::clone(&open.frame);
+            frame.anchors.extend(anchors);
+            open.frame = Arc::new(frame);
+        }
     }
 
     /// Ends the innermost object. If it is empty, a piece without text stands for
@@ -510,7 +547,8 @@ impl Gather<'_> {
 
     /// Puts the ids and markers of objects that have had no content yet before the
     /// block that comes now; a reference to them leads to its start, not to what
-    /// follows it. Their edges wait for content.
+    /// follows it. Their edges wait for content. If there is text before the block,
+    /// [`Self::finish`] takes them out of it again.
     fn begin_marks(&mut self) {
         let mut parent = Arc::clone(&self.root);
         let mut style = None;
@@ -519,13 +557,18 @@ impl Gather<'_> {
                 parent = Arc::clone(&open.frame);
                 continue;
             }
-            let (starts, others): (Vec<_>, Vec<_>) = open.frame.anchors.iter().partition(starts);
+            let (starts, others): (Vec<_>, Vec<_>) = open
+                .frame
+                .anchors
+                .iter()
+                .partition(|anchor| anchor.is_start());
             if starts.is_empty() {
                 continue;
             }
             let frame = &open.frame;
             let (id, style_of) = (frame.id, Arc::clone(&frame.style));
             let mut mark = Frame::new(id, frame.node, style_of, frame.kind, Some(&parent));
+            self.begun.extend(&starts);
             mark.anchors = starts;
             parent = mark.seal(Keep::default());
             style = Some(Arc::clone(&frame.style));
@@ -645,7 +688,7 @@ impl Gather<'_> {
         }
     }
 
-    /// Text that stands for a number that is not known yet
+    /// The number of a page, or text that stands for it as long as it is not known
     fn slot(
         &mut self,
         tree: &FoTree,
@@ -653,12 +696,19 @@ impl Gather<'_> {
         style: &Arc<ComputedStyle>,
         slot: Slot,
         sequence: Option<NodeId>,
-    ) {
+    ) -> Result<()> {
+        if let (Slot::Citation(id) | Slot::CitationLast(id), Some(_)) =
+            (slot, self.numbers.references)
+        {
+            check_citation(self.services, tree, id)?;
+        }
         self.open(tree, id, style, true);
         self.in_word = true;
-        let text = reserved(tree, sequence);
+        let known = self.numbers.text(slot, style);
+        let text = known.unwrap_or_else(|| reserved(tree, sequence).into());
         let fonts = self.style(style);
         self.fixed(&text, InlineKind::Slot(slot), &fonts.normal, Elastic::ZERO);
+        Ok(())
     }
 
     /// Adds a leader, and takes its content from the walk.
@@ -699,6 +749,7 @@ impl Gather<'_> {
             services: self.services,
             ids: &mut *self.ids,
             markers: self.markers,
+            numbers: self.numbers,
         };
         let mut inner = Collector::new((id, Arc::clone(style)), None, self.all.base);
         inner.in_leader = true;
@@ -842,6 +893,17 @@ impl Gather<'_> {
         let mut vanishing = [Vec::new(), Vec::new()];
         let mut pieces = Vec::with_capacity(drafts.len());
         let mut spans = Vec::with_capacity(drafts.len());
+        // An object is where its content is, not at white space that has been removed.
+        let mut seen = vec![false; drafts.len()];
+        for unit in &units {
+            seen[unit.piece as usize] = true;
+        }
+        let mut known = HashSet::new();
+        for (draft, seen) in drafts.iter().zip(seen) {
+            if seen || draft.kind != InlineKind::Text {
+                adds_marks(&draft.frame, &mut known);
+            }
+        }
         let mut units = units.into_iter().peekable();
         for (number, draft) in drafts.into_iter().enumerate() {
             let start = text.len() as u32;
@@ -860,9 +922,10 @@ impl Gather<'_> {
             }
             let range = start..text.len() as u32;
             let mut kind = draft.kind;
-            if range.is_empty() {
-                // All of its text was white space. The edges and ids stay.
-                if !has_marks_around(&draft.frame) {
+            if range.is_empty() && kind == InlineKind::Text {
+                // All of its text was white space. The edges and ids of objects without
+                // anything else stay.
+                if !adds_marks(&draft.frame, &mut known) {
                     continue;
                 }
                 kind = InlineKind::Nothing;
@@ -884,6 +947,19 @@ impl Gather<'_> {
         }
         if pieces.is_empty() {
             return Ok(None);
+        }
+        // Without a line there is no other place for what is bound to objects.
+        let mut begun = Vec::new();
+        let mut ended = HashSet::new();
+        let others = pieces.len() - usize::from(!self.begun.is_empty());
+        if let Some(first) = pieces[..others].iter().position(is_visible) {
+            if others < pieces.len() {
+                // The block can be on another page than the line.
+                begun = std::mem::take(&mut self.begun);
+                pieces.pop();
+                spans.pop();
+            }
+            ended = ended_before(&pieces[..=first]);
         }
 
         let services = self.services;
@@ -911,6 +987,8 @@ impl Gather<'_> {
             links: std::mem::take(&mut self.links),
             has_elastic_leader,
             link: self.all.link.clone(),
+            ended,
+            begun,
         });
         Ok(Some(Collected {
             text,
@@ -994,7 +1072,15 @@ fn cut(frame: &Frame, side: Option<usize>, parent: &Arc<Frame>) -> Arc<Frame> {
         } else {
             part.keep_next = Keep::default();
         }
-        part.anchors.retain(|anchor| starts(&anchor) != (side == 0));
+        let is_away = |anchor: &Anchor| anchor.is_start() == (side == 0);
+        let away = part.anchors.iter().copied().filter(is_away);
+        let away: Vec<NodeId> = away.filter_map(|anchor| anchor.marker()).collect();
+        part.anchors.retain(|anchor| !is_away(anchor));
+        for marker in away {
+            if !part.anchors.iter().any(|a| a.marker() == Some(marker)) {
+                part.anchors.push(Anchor::MarkerWithin(marker));
+            }
+        }
     }
     // Only a frame that adds a condition of its own gets it again.
     let outer = frame.around().map(|around| around.keep_together);
@@ -1003,25 +1089,61 @@ fn cut(frame: &Frame, side: Option<usize>, parent: &Arc<Frame>) -> Arc<Frame> {
     part.seal(if own { keep } else { Keep::default() })
 }
 
-/// Whether an anchor is for the first area of its object, not for the last one
-fn starts(anchor: &&Anchor) -> bool {
-    matches!(anchor, Anchor::Id(_) | Anchor::Marker(_))
-}
-
 /// Whether an empty inline with this frame leaves something on its line
 fn has_marks(frame: &Frame) -> bool {
-    !frame.anchors.is_empty()
+    let is_end = |anchor: &Anchor| !matches!(anchor, Anchor::MarkerWithin(_));
+    frame.anchors.iter().any(is_end)
         || frame.edge.iter().any(|edge| !edge.is_empty())
         || frame.space.iter().any(|space| space.len != Elastic::ZERO)
 }
 
-/// The same for the frame and those around it, up to the paragraph
-fn has_marks_around(frame: &Arc<Frame>) -> bool {
-    let mut frames = std::iter::successors(Some(frame), |frame| frame.around());
-    frames.any(|frame| {
+/// Whether a piece has text or an edge of an object around it, so that it makes a line
+fn is_visible(piece: &Piece) -> bool {
+    let mut frames = std::iter::successors(Some(&piece.frame), |frame| frame.around());
+    !piece.range.is_empty()
+        || frames.any(|frame| {
+            work(1);
+            frame.edge.iter().any(|edge| !edge.is_empty())
+        })
+}
+
+/// The ends of the objects that have begun before the paragraph and end before the last of
+/// these pieces, which is the first that can be seen: a block was the last content of them.
+fn ended_before(pieces: &[Piece]) -> HashSet<Anchor> {
+    let Some((first, before)) = pieces.split_last() else {
+        return HashSet::new();
+    };
+    if before.is_empty() {
+        return HashSet::new();
+    }
+    let around = std::iter::successors(Some(&first.frame), |frame| frame.around());
+    let mut known: HashSet<FrameId> = around.map(|frame| frame.id).collect();
+    let mut ended = HashSet::new();
+    for piece in before {
+        let mut next = Some(&piece.frame);
+        while let Some(frame) = next.filter(|frame| known.insert(frame.id)) {
+            work(1);
+            // Objects that begin here as well are empty and stay in the line.
+            if !frame.anchors.iter().any(Anchor::is_start) {
+                ended.extend(&frame.anchors);
+            }
+            next = frame.around();
+        }
+    }
+    ended
+}
+
+/// Adds a frame and those around it to the ones that have a piece. Tells whether one of
+/// those that had none leaves something on its line.
+fn adds_marks(frame: &Arc<Frame>, known: &mut HashSet<FrameId>) -> bool {
+    let mut found = false;
+    let mut next = Some(frame);
+    while let Some(frame) = next.filter(|frame| known.insert(frame.id)) {
         work(1);
-        has_marks(frame)
-    })
+        found |= has_marks(frame);
+        next = frame.around();
+    }
+    found
 }
 
 /// Adds a range to others, as one with the last if they touch.
@@ -1039,7 +1161,7 @@ fn extend(ranges: &mut Vec<std::ops::Range<u32>>, range: Option<std::ops::Range<
 /// object with the id, or, while no such object is known, that of the citation
 fn cited_sequence(walk: &Walk<'_>, citation: NodeId, id: &str) -> Option<NodeId> {
     let tree = walk.tree();
-    let cited = tree.id_registry().lookup_id(id);
+    let cited = tree.id_registry().lookup_id(id.trim());
     cited
         .and_then(|cited| page_sequence(tree, cited))
         .or_else(|| walk.page_sequence(citation))

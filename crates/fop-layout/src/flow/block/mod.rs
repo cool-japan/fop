@@ -26,10 +26,54 @@ pub enum Anchor {
     Marker(NodeId),
     /// Its last area
     MarkerEnd(NodeId),
+    /// An area of the parent of an `fo:marker` that is neither its first nor its last one,
+    /// because the parent goes on around blocks on both sides
+    MarkerWithin(NodeId),
     /// The citation of a footnote or float, by number
     Insert(u32),
     /// A container with an absolute position
     Placed(NodeId),
+}
+
+impl Anchor {
+    /// Whether it is for the first area of its object, not for the last one
+    #[must_use]
+    pub const fn is_start(&self) -> bool {
+        matches!(self, Self::Id(_) | Self::Marker(_))
+    }
+
+    /// The marker, if it is for one
+    #[must_use]
+    pub const fn marker(&self) -> Option<NodeId> {
+        match self {
+            Self::Marker(node) | Self::MarkerEnd(node) | Self::MarkerWithin(node) => Some(*node),
+            _ => None,
+        }
+    }
+}
+
+/// An [`Anchor`] between two boxes
+///
+/// If a page ends there, the empty blocks between the boxes stay with one side or the
+/// other, and so do the anchors. `at` counts the steps: the empty block with the number `n`
+/// is `2 * n + 1`, what ends before it `2 * n`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Bound {
+    /// What is bound to the place
+    pub anchor: Anchor,
+    /// The place among the empty blocks
+    pub at: u32,
+}
+
+impl Bound {
+    /// The place after the last box of a list
+    pub const AT_END: u32 = u32::MAX;
+
+    /// Whether it is after a break that the empty block with this number follows
+    #[must_use]
+    pub const fn is_after(&self, empty: usize) -> bool {
+        self.at as usize > 2 * empty
+    }
 }
 
 /// A box of a flow
@@ -45,8 +89,9 @@ pub struct BlockItem {
     /// The empty blocks after it. Only the last box of a list has any; those
     /// between two boxes belong to the second one.
     pub trailing: Vec<Arc<Frame>>,
-    /// Ids, markers and citations
-    pub anchors: Vec<Anchor>,
+    /// Ids and markers of what has no box between this one and the one before. After
+    /// the last box of a list there are more, at [`Bound::AT_END`].
+    pub anchors: Vec<Bound>,
 }
 
 impl BlockItem {
