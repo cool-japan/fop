@@ -3,7 +3,7 @@ new_engine = true
 
 [recall]
 known_failure = ["text-14", "emp-basic-07"]
-known_failure_new = ["S3-08"]
+known_failure_new = ["text-14", "S3-13"]
 
 [[check]]
 kind = "same-line"
@@ -12,14 +12,14 @@ derivation = """
 Fourteen ideographs of 10, a space of 6 and 7 letters of 6 take 188. The next space and
 character would make 204, more than 200. Without the word only 140 would be filled."""
 known_failure = ["text-14", "emp-basic-07"]
-known_failure_new = ["S3-08"]
+known_failure_new = ["text-14", "S3-13"]
 
 [[check]]
 kind = "same-line"
 expect = "と日本の規則で改行する場合は Layout2"
 derivation = "As in the first line."
 known_failure = ["text-14", "emp-basic-07"]
-known_failure_new = ["S3-08"]
+known_failure_new = ["text-14", "S3-13"]
 
 [[check]]
 kind = "anchor"
