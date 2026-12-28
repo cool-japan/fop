@@ -110,7 +110,7 @@ impl<'t> FlowSource<'t> {
     ) -> Result<()> {
         match &node.data {
             FoNodeData::Block => {
-                self.enter(id, node, cx);
+                self.enter(id, node, FrameKind::Block, cx);
                 Ok(())
             }
             FoNodeData::ListBlock => list::list_block(self, id, node, out, cx),
@@ -150,8 +150,15 @@ impl<'t> FlowSource<'t> {
         Ok(())
     }
 
-    /// Begins a block.
-    fn enter(&mut self, id: NodeId, node: &'t FoNode, cx: &mut LayoutContext<'_>) {
+    /// Begins a block or another object with the spaces, borders, indents, breaks and
+    /// keeps of a block. Its content is laid out inside of it until [`Self::leave`].
+    pub(super) fn enter(
+        &mut self,
+        id: NodeId,
+        node: &'t FoNode,
+        kind: FrameKind,
+        cx: &mut LayoutContext<'_>,
+    ) {
         let style = Arc::clone(self.walk.style(id, node));
         let Some(around) = self.open.last_mut() else {
             return;
@@ -164,7 +171,7 @@ impl<'t> FlowSource<'t> {
         let parent = around.collector.frame();
         let number = cx.ids.assign();
         let shared = Arc::clone(&style);
-        let mut frame = Frame::new(number, id, shared, FrameKind::Block, parent);
+        let mut frame = Frame::new(number, id, shared, kind, parent);
         // Indents are measured from the reference-area to the content (4.4.1).
         let stacking = &style.stacking;
         let start = stacking.start_indent.resolve(column).to_mpt();
@@ -198,7 +205,7 @@ impl<'t> FlowSource<'t> {
 
     /// Ends the innermost block. One without any content has a box only if it has a
     /// border or padding.
-    fn leave(&mut self, out: &mut List<BlockItem>) {
+    pub(super) fn leave(&mut self, out: &mut List<BlockItem>) {
         let Some(block) = self.open.pop() else {
             return;
         };
@@ -273,7 +280,8 @@ impl<'t> FlowSource<'t> {
         Ok(())
     }
 
-    /// Adds a box with the empty blocks before it.
+    /// Adds a box of the innermost block, `frame`, with the empty blocks before it. For a
+    /// line there is its half-leading, and whether a break before it leaves too few lines.
     fn push(
         &mut self,
         out: &mut List<BlockItem>,

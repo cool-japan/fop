@@ -18,7 +18,6 @@ use fop_core::style::Sides;
 use fop_core::Result;
 use fop_types::Length;
 use std::collections::HashSet;
-use std::iter::successors;
 use std::sync::Arc;
 
 /// Adds the areas of a part to a page. `reference` is the column that it fills.
@@ -119,7 +118,7 @@ impl<'l> AreaBuilder<'_, 'l> {
         let broken: Vec<&'l Frame> = if case == Case::None {
             Vec::new()
         } else {
-            successors(around.broken_frame(), |frame| frame.around().map(|f| &**f)).collect()
+            around.broken_frames().collect()
         };
         let known: HashSet<FrameId> = broken.iter().map(|frame| frame.id).collect();
         if case == Case::After {

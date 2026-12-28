@@ -10,7 +10,7 @@ use crate::area::page::PageNodeKind;
 use crate::flow::axes::Axes;
 use crate::flow::block::{BlockItem, BoxContent};
 use crate::flow::build::build_part;
-use crate::flow::element::{Elastic, List};
+use crate::flow::element::{BreakTo, Elastic, List};
 use crate::flow::frame::{Edge, Frame, FrameKind, Repeat, SpaceSpec};
 use crate::flow::inline::place::Reference;
 use crate::flow::page::breaker::{Chosen, Place};
@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 /// What begins, ends or stands somewhere in the content
 #[derive(Clone)]
-enum Event {
+pub(super) enum Event {
     Open(Arc<Frame>),
     Close(Arc<Frame>),
     Box(Mpt),
@@ -45,16 +45,25 @@ enum Thing {
 }
 
 /// A flow with what is needed to compute it in both ways
-struct Flow {
+pub(super) struct Flow {
     list: List<BlockItem>,
-    events: Vec<Event>,
+    pub(super) events: Vec<Event>,
     empty: Vec<Arc<Frame>>,
+    /// Whether one of these asks for a break. Two breaks would have a box between them.
+    has_break: bool,
     id: u32,
 }
 
 impl Flow {
-    fn frame(&mut self, rng: &mut Rng, parent: Option<&Arc<Frame>>, plain: bool) -> Arc<Frame> {
+    fn frame(
+        &mut self,
+        rng: &mut Rng,
+        parent: Option<&Arc<Frame>>,
+        [leaf, plain]: [bool; 2],
+    ) -> Arc<Frame> {
         self.id += 1;
+        let break_at = (plain && leaf && !self.has_break && rng.one_in(3)).then(|| rng.below(2));
+        self.has_break |= break_at.is_some();
         let kind = match rng.below(6) {
             _ if plain => FrameKind::Block,
             0 => FrameKind::Reference(Axes::default()),
@@ -74,6 +83,11 @@ impl Flow {
                     retain: rng.one_in(3),
                 }
             });
+            match break_at {
+                Some(0) => f.break_before = BreakTo::Page,
+                Some(_) => f.break_after = BreakTo::Page,
+                None => {}
+            }
             if plain {
                 return;
             }
@@ -102,14 +116,15 @@ impl Flow {
         item.empty = std::mem::take(&mut self.empty);
         self.list.append(Elastic::rigid(height), 0..0, false, item);
         self.events.push(Event::Box(height));
+        self.has_break = false;
     }
 
     /// Blocks inside of blocks, some of them empty
     fn fill(&mut self, rng: &mut Rng, parent: Option<&Arc<Frame>>, depth: u32) {
         for _ in 0..1 + rng.below(3) {
             let leaf = depth == 0 || rng.one_in(2);
-            let plain = leaf && rng.one_in(2);
-            let frame = self.frame(rng, parent, plain);
+            let plain = rng.one_in(if leaf { 2 } else { 3 });
+            let frame = self.frame(rng, parent, [leaf, plain]);
             self.events.push(Event::Open(Arc::clone(&frame)));
             let before = self.list.len();
             if !leaf {
@@ -133,13 +148,18 @@ impl Flow {
         }
     }
 
-    fn random(rng: &mut Rng) -> Self {
-        let mut flow = Self {
+    pub(super) fn new(events: Vec<Event>) -> Self {
+        Self {
             list: List::new(),
-            events: Vec::new(),
+            events,
             empty: Vec::new(),
+            has_break: false,
             id: 0,
-        };
+        }
+    }
+
+    fn random(rng: &mut Rng) -> Self {
+        let mut flow = Self::new(Vec::new());
         while flow.list.len() < 6 {
             flow.fill(rng, None, 3);
         }
@@ -147,21 +167,45 @@ impl Flow {
         flow
     }
 
-    /// The place of every joint among the events. Between two boxes it is where
-    /// the blocks that end with the first one have ended.
+    /// The place of every joint among the events. Between two boxes it is where the
+    /// blocks that end with the first one have ended. If a block without a box asks for
+    /// a break, it is there instead.
     fn joints(&self) -> Vec<usize> {
         let boxes = self.events.iter().enumerate();
         let boxes = boxes.filter(|(_, e)| matches!(e, Event::Box(_)));
-        let mut joints: Vec<usize> = boxes
-            .map(|(at, _)| {
-                let after = self.events[at + 1..].iter();
-                let closing = after.take_while(|e| matches!(e, Event::Close(_)));
-                at + 1 + closing.count()
-            })
-            .collect();
-        joints.insert(0, 0);
-        *joints.last_mut().expect("test: joints") = self.events.len();
+        let boxes: Vec<usize> = boxes.map(|(at, _)| at).collect();
+        let mut joints = vec![0];
+        for two in boxes.windows(2) {
+            joints.push(self.break_between(two[0], two[1]));
+        }
+        joints.push(self.events.len());
         joints
+    }
+
+    fn break_between(&self, from: usize, to: usize) -> usize {
+        // Behind everything that ends together with what is at `at`
+        let behind = |at: usize| {
+            let after = self.events[at + 1..].iter();
+            at + 1 + after.take_while(|e| matches!(e, Event::Close(_))).count()
+        };
+        // The box and the blocks without content after it
+        let mut last = from;
+        for at in from + 1..=to {
+            let is_forced = match &self.events[at] {
+                Event::Open(frame) => frame.break_before != BreakTo::None,
+                Event::Close(frame) => frame.break_after != BreakTo::None,
+                Event::Box(_) => false,
+            };
+            if is_forced {
+                return behind(last);
+            }
+            if let [Event::Open(open), Event::Close(close), ..] = &self.events[at..] {
+                if open.id == close.id {
+                    last = at;
+                }
+            }
+        }
+        behind(from)
     }
 
     /// The height of what stands between two places
@@ -236,21 +280,28 @@ impl Flow {
         out
     }
 
+    /// The frames that have a box in them, on whatever page
+    fn frames_with_boxes(&self) -> HashMap<u32, Arc<Frame>> {
+        let mut frames = HashMap::new();
+        let mut open: Vec<&Arc<Frame>> = Vec::new();
+        for event in &self.events {
+            match event {
+                Event::Open(frame) => open.push(frame),
+                Event::Close(_) => drop(open.pop()),
+                Event::Box(_) => frames.extend(open.iter().map(|f| (f.id.0, Arc::clone(f)))),
+            }
+        }
+        frames
+    }
+
     /// The top and the bottom of the area of every frame between two places, and
     /// whether its border is missing there. A frame begins and ends at its border or,
     /// without one, at its content: the spaces are outside. If it is broken, they are
     /// inside of what is broken.
     ///
     /// Frames around empty blocks only have no areas.
-    fn areas(&self, from: usize, to: usize, again: bool) -> Vec<Area> {
-        let mut frames: HashMap<u32, Arc<Frame>> = HashMap::new();
-        for item in (0..self.list.len()).filter_map(|n| self.list.get(n)) {
-            let mut frame = Some(&item.payload.frame);
-            while let Some(f) = frame {
-                frames.insert(f.id.0, Arc::clone(f));
-                frame = f.parent.as_ref();
-            }
-        }
+    pub(super) fn areas(&self, from: usize, to: usize, again: bool) -> Vec<Area> {
+        let frames = self.frames_with_boxes();
         let things = self.things(from, to, again);
         let mut areas: Vec<Area> = Vec::new();
         let (mut at, mut last) = (0, 0);
@@ -290,7 +341,7 @@ impl Flow {
 }
 
 /// The number of a frame, its top and bottom, and whether the border is missing there
-type Area = (u32, [Mpt; 2], [bool; 2]);
+pub(super) type Area = (u32, [Mpt; 2], [bool; 2]);
 
 fn add_up(things: &[Thing]) -> Elastic {
     let mut sum = Elastic::ZERO;

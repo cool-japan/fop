@@ -8,6 +8,7 @@ mod lines;
 mod notes;
 mod oracle;
 mod pages;
+mod random;
 mod rows;
 mod support;
 mod text;

@@ -401,6 +401,21 @@ fn areas_of_empty_blocks() {
     );
 }
 
+/// A block that holds only empty blocks has no area, also if a page ends in it. What
+/// follows is not inside of it and does not get its background.
+#[test]
+fn a_break_between_empty_blocks_does_not_open_the_block_around_them() {
+    let tree = document(
+        (200, 400),
+        r#"<fo:block id="a">a</fo:block><fo:block id="p" background-color="red"><fo:block/><fo:block break-before="page"/></fo:block><fo:block id="b">b</fo:block>"#,
+    );
+    let pages = Job::new().pages(&tree);
+    let found: Vec<_> = pages.iter().map(|page| areas(&tree, page)).collect();
+    let line = |id| vec![closed(id, [0, 0, 200_000, 12_000])];
+    assert_eq!(found, [line("a"), line("b")]);
+    assert_eq!(pages[1].nodes.len(), 3, "b with its line and text");
+}
+
 /// 6.11.2: wrappers give properties and an id, but neither areas nor spaces.
 #[test]
 fn wrappers_leave_no_trace_in_the_layout() {
