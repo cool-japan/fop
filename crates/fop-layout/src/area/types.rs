@@ -49,6 +49,16 @@ impl TextLine {
         let text = Arc::clone(&shaped.text);
         Self { shaped, text }
     }
+
+    /// A part of a line without images and leaders. Every U+FFFC in it comes from the
+    /// user, and stays in the text as in [`Self::whole`].
+    pub(crate) fn with_objects(shaped: Arc<ShapedLine>) -> Self {
+        if shaped.runs.iter().all(|run| run.kind == RunKind::Text) {
+            return shaped.into();
+        }
+        let text = text_of_runs(&shaped, true).into();
+        Self { shaped, text }
+    }
 }
 
 impl From<Arc<ShapedLine>> for TextLine {
@@ -58,16 +68,18 @@ impl From<Arc<ShapedLine>> for TextLine {
         };
         let text = match &shaped.runs[..] {
             [run] if covers_all(run) => Arc::clone(&shaped.text),
-            _ => text_of_runs(&shaped).into(),
+            _ => text_of_runs(&shaped, false).into(),
         };
         Self { shaped, text }
     }
 }
 
 /// The characters of the runs of a line in the order of the paragraph
-fn text_of_runs(line: &ShapedLine) -> String {
+fn text_of_runs(line: &ShapedLine, objects: bool) -> String {
     let runs = line.runs.iter().enumerate();
-    let mut runs: Vec<_> = runs.filter(|(_, run)| run.kind == RunKind::Text).collect();
+    let mut runs: Vec<_> = runs
+        .filter(|(_, run)| objects || run.kind == RunKind::Text)
+        .collect();
     runs.sort_by_key(|(_, run)| (run.range.start, run.range.end));
     let mut text = String::new();
     for (number, run) in runs {

@@ -2,14 +2,15 @@
 
 use crate::runner::{convert_new_with, documents, shipped_with, source_of};
 use crate::support::object::Document;
-use crate::support::pipeline::text_runs;
+use crate::support::pipeline::{page_streams, text_runs};
 use crate::widths::build_font::FontBuilder;
 use crate::widths::engine_with_fonts;
 use crate::written::{ps_pages, svg_letters, Letter};
-use fop_context::Context;
+use fop_context::{CollectSink, Context};
 use fop_fonts::{FontPolicy, FontSetBuilder, StandardFonts};
 use fop_layout::AreaTree;
 use fop_render::{Conversion, Engine, PdfRenderer, PsRenderer, SvgRenderer, TextRenderer};
+use std::sync::Arc;
 
 const POLICY: FontPolicy = FontPolicy {
     need_embedding: true,
@@ -160,6 +161,13 @@ fn block(attributes: &str, text: &str) -> String {
     )
 }
 
+/// The areas of both engines
+fn both(fo: &str, conversion: &Conversion) -> [AreaTree; 2] {
+    let services = conversion.services();
+    [shipped_with(fo, services), convert_new_with(fo, services)]
+        .map(|tree| tree.expect("test: layout"))
+}
+
 fn engine_of(fonts: &[FontBuilder]) -> Engine {
     let fonts = fonts.iter().fold(FontSetBuilder::new(), |all, font| {
         all.add_bytes(font.build().into())
@@ -176,9 +184,14 @@ fn hebrew_is_selected_in_the_order_of_reading() {
     let engine = engine_of(&[hebrew]);
     let conversion = engine.conversion(Context::default(), POLICY);
     let fo = block(r#"font-family="Hebrew""#, "ab \u{5D0}\u{5D1} (\u{5D2})");
-    let tree = shipped_with(&fo, conversion.services()).expect("test: layout");
-    let svg = SvgRenderer::for_conversion(&conversion);
-    let svg = svg.render_to_svg_pages(&tree).expect("test: svg");
+    for tree in both(&fo, &conversion) {
+        hebrew_is_right(&conversion, &tree);
+    }
+}
+
+fn hebrew_is_right(conversion: &Conversion, tree: &AreaTree) {
+    let svg = SvgRenderer::for_conversion(conversion);
+    let svg = svg.render_to_svg_pages(tree).expect("test: svg");
     let letters = svg_letters(&svg[0]);
     let text: String = letters.iter().map(|letter| letter.text.as_str()).collect();
     assert_eq!(text, "ab \u{5D0}\u{5D1} (\u{5D2})");
@@ -191,8 +204,8 @@ fn hebrew_is_selected_in_the_order_of_reading() {
     assert!(svg[0].contains(r#"direction="rtl" unicode-bidi="bidi-override" text-anchor="end""#));
 
     // The same in the file for printers, which has the order of painting
-    let ps = PsRenderer::for_conversion(&conversion);
-    let ps = ps_pages(&ps.render_to_ps(&tree).expect("test: ps"));
+    let ps = PsRenderer::for_conversion(conversion);
+    let ps = ps_pages(&ps.render_to_ps(tree).expect("test: ps"));
     let mut painted: Vec<i64> = places.clone();
     painted.sort_unstable();
     let places: Vec<i64> = ps[0].letters.iter().map(|l| l.x.round() as i64).collect();
@@ -205,8 +218,91 @@ fn plain_text_keeps_its_order() {
     let engine = Engine::default();
     let conversion = engine.conversion(Context::default(), POLICY);
     let text = "ab \u{5D0}\u{5D1} (\u{5D2}) office";
-    let tree = shipped_with(&block("", text), conversion.services()).expect("test: layout");
-    let plain = TextRenderer::new().render_to_text(&tree);
-    let plain = plain.expect("test: text");
-    assert!(plain.contains(text), "{plain:?}");
+    for tree in both(&block("", text), &conversion) {
+        let plain = TextRenderer::new().render_to_text(&tree);
+        let plain = plain.expect("test: text");
+        assert!(plain.contains(text), "{plain:?}");
+    }
+}
+
+/// Lines of the new engine in finished files: 360pt wide, in type of 20pt
+///
+/// Ideographs have 1 em, X, S and L half of it in the Japanese font. The first line takes
+/// 10 + 6 ideographs with the word, and the rest of 10pt goes into its gaps; the second one
+/// takes 18 and is full; the last one has 6 and is not justified.
+#[test]
+fn japanese_lines_of_the_new_engine_are_justified_in_the_file() {
+    let japanese = FontBuilder::new("Japanese").chars("日本語", 1000);
+    let japanese = japanese.chars("XSL", 500).hhea_line([880, -120, 0]);
+    let engine = engine_of(&[japanese]);
+    let text = |count| "日本語".chars().cycle().take(count).collect::<String>();
+    let text = format!("{}XSL{}", text(10), text(30));
+    for (family, first) in [
+        // (30 + (0.88 - 0.12) 20) / 2 below the top
+        ("Japanese", 22.6),
+        // Helvetica: 0.718 and 0.207. The font of the ideographs does not count.
+        ("Helvetica, Japanese", 20.11),
+    ] {
+        let conversion = engine.conversion(Context::default(), POLICY);
+        let attributes = format!(
+            r#"font-family="{family}" line-height="30pt" text-align="justify" xml:lang="ja""#
+        );
+        let fo = block(&attributes, &text);
+        let tree = convert_new_with(&fo, conversion.services()).expect("test: layout");
+        compare(&conversion, &tree).expect("test: alike in all formats");
+        let pages = pdf_pages(&conversion, &tree);
+        let letters: Vec<&Letter> = pages[0].iter().map(|placed| &placed.letter).collect();
+        let found: String = letters.iter().map(|letter| letter.text.as_str()).collect();
+        assert_eq!(found, text);
+        let lines: Vec<_> = letters.chunk_by(|a, b| a.y == b.y).collect();
+        let counts: Vec<usize> = lines.iter().map(|line| line.len()).collect();
+        assert_eq!(counts, [19, 18, 6], "{family}");
+        for (number, line) in (0..).zip(&lines) {
+            let baseline = 200.0 - 20.0 - first - 30.0 * f64::from(number);
+            assert!((line[0].y - baseline).abs() < 0.002, "{family}: {line:?}");
+            // The last ideograph begins 20pt before the margin at 380pt.
+            let last = [360.0, 360.0, 120.0][number as usize];
+            let ends = [line[0].x, line[line.len() - 1].x];
+            let near = (ends[0] - 20.0).abs() < 0.03 && (ends[1] - last).abs() < 0.03;
+            assert!(near, "{family}: {ends:?}");
+        }
+    }
+}
+
+/// A character without a font is reported once by layout and all renderers together, and
+/// so is one that is typed although it stands for images.
+#[test]
+fn the_new_engine_loses_no_character_and_repeats_no_event() {
+    let events = Arc::new(CollectSink::default());
+    let context = Context::builder().sink(events.clone()).build();
+    let engine = Engine::default();
+    let conversion = engine.conversion(context.expect("test: context"), POLICY);
+    let text = "a\u{FFFC}b 語 \u{FFFC}";
+    let fo = block("", text);
+    let tree = convert_new_with(&fo, conversion.services()).expect("test: layout");
+    let pdf = PdfRenderer::for_conversion(&conversion).render(&tree);
+    let pdf = pdf.and_then(|document| document.to_bytes());
+    let content = page_streams(&pdf.expect("test: pdf")).concat();
+    let content = String::from_utf8_lossy(&content);
+    for (code, count) in [("FFFC", 2), ("8A9E", 1)] {
+        let mark = format!("/ActualText <FEFF{code}>");
+        assert_eq!(content.matches(&mark).count(), count, "{code} in {content}");
+    }
+    SvgRenderer::for_conversion(&conversion)
+        .render_to_svg_pages(&tree)
+        .expect("test: svg");
+    PsRenderer::for_conversion(&conversion)
+        .render_to_ps(&tree)
+        .expect("test: ps");
+    let events = events.take();
+    let found: Vec<_> = events
+        .iter()
+        .map(|event| (event.id.as_str(), event.params[0].1.as_str()))
+        .collect();
+    let id = "fonts.glyph-missing";
+    assert_eq!(
+        found,
+        [(id, "U+8A9E in serif"), (id, "U+FFFC")],
+        "{events:?}"
+    );
 }

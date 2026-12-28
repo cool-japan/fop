@@ -1,37 +1,27 @@
 //! Finished pages as the area tree that the renderers read today
 //!
 //! Stage 6 of the plan gives the renderers the pages themselves and deletes this
-//! module. Until then some things are lost or not exact:
+//! module. Texts go over with their glyphs. Until then some things are lost or not exact:
 //!
 //! - An area can be moved, but not turned or scaled. A transform is replaced by its
 //!   translation, with the event [`TRANSFORM_LOST`].
-//! - Text goes over as strings, about one for each word, at the places of its glyphs.
-//!   [`AreaContent::Line`] would keep the glyphs themselves, but the renderers do not
-//!   use the glyphs of an area yet: they would lose the places in a justified line.
-//!   The renderers choose the font again and put the letters of a word side by side,
-//!   so kerning, ligatures, joined letters, accents that are characters of their own
-//!   and glyphs above or below the baseline are not as layout has shaped them. A
-//!   baseline is right if the first font of the style is one of the standard fonts,
-//!   because a renderer takes the font box into account.
-//! - Text from right to left is in the order in which it is painted, not in that of
-//!   reading. PDF and PostScript show it as it should be; SVG viewers turn it round
-//!   once more, and the text output has it backwards.
+//! - The place of a text is that of its line box, from which the renderers compute the
+//!   baseline again. It can be off by half a millipoint.
 
 use super::Mpt;
 use crate::area::page::{
     Decoration, LeaderRun, LinkTarget, PageArea, PageNode, PageNodeKind, PageSink, TextRun,
 };
-use crate::area::{Area, AreaContent, AreaId, AreaTree, AreaType, FontStyle, TraitSet};
+use crate::area::{Area, AreaContent, AreaId, AreaTree, AreaType, TextLine, TraitSet};
 use crate::layout::properties::{traits, OverflowBehavior};
 use crate::Services;
 use fop_context::{Event, EventId, Severity};
 use fop_core::style::{Keyword, RuleStyle};
 use fop_core::{FoNodeData, FoTree, NodeId};
-use fop_fonts::{PlacedGlyph, RunKind};
 use fop_resources::ImageId;
-use fop_types::font_metrics::StandardFont;
 use fop_types::{FopError, Length, Rect, Result};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// Content is turned or scaled, which the renderers cannot paint yet.
 pub const TRANSFORM_LOST: EventId = EventId::new("layout.transform-lost");
@@ -204,44 +194,41 @@ impl<'a> AreaTreeSink<'a> {
         }
     }
 
+    /// Adds glyphs, whose places count from the left edge of the area.
     fn add_text(&mut self, parent: &mut Open, node: &PageNode, run: &TextRun) {
+        let Some(first) = run.line.runs.first() else {
+            return;
+        };
+        // The renderers put the middle of the font box into that of the area. They take
+        // the first font of the style, even if it has none of the characters.
+        let font = self.services.fonts.fonts().set().metrics(first.primary);
+        let units = Mpt::from(font.units_per_em.max(1));
+        let at_size = |height: i32| divided(Mpt::from(height) * first.size.to_mpt(), units);
+        let (above, below) = (at_size(font.ascent), -at_size(font.descent));
+        let rect = [
+            node.rect[0],
+            points(Mpt::from(run.baseline) - above),
+            points(run.line.width().to_mpt()),
+            points(above + below),
+        ];
         let all = traits(&run.style);
-        let slanted = matches!(all.font_style, Some(FontStyle::Italic | FontStyle::Oblique));
-        let face = StandardFont::resolve(all.font_family.as_deref(), all.font_weight, slanted);
-        // Only what a text needs. What acts on whole lines has been done by layout.
-        let base = TraitSet {
+        // Only what a text needs. Spacing and alignment are in the places of the glyphs.
+        let traits = TraitSet {
             color: all.color,
             font_family: all.font_family,
+            font_size: Some(first.size),
             font_weight: all.font_weight,
             font_style: all.font_style,
             font_stretch: all.font_stretch,
+            font_variant: all.font_variant,
             text_decoration: all.text_decoration,
             xml_lang: all.xml_lang,
             ..TraitSet::default()
         };
-        for piece in pieces(run) {
-            let size = piece.size.to_mpt();
-            let (ascent, descent) = (Mpt::from(face.ascender()), Mpt::from(face.descender()));
-            // The renderers put the middle of the font box into that of the area.
-            let height = thousandths((ascent - descent) * size);
-            let above = thousandths(ascent * size);
-            let rect = [
-                piece.x + Mpt::from(node.rect[0]),
-                Mpt::from(run.baseline) - above,
-                piece.width,
-                height,
-            ];
-            let mut area = new(AreaType::Text);
-            area.content = Some(AreaContent::Text(piece.text));
-            area.traits = TraitSet {
-                font_size: Some(piece.size),
-                letter_spacing: given(piece.letter_spacing),
-                word_spacing: given(piece.word_spacing),
-                ..base.clone()
-            };
-            let rect = rect.map(|side| Length::from_mpt(side).millipoints());
-            self.add_area(parent, rect, area);
-        }
+        let mut area = new(AreaType::Text).with_traits(traits);
+        let line = TextLine::with_objects(Arc::clone(&run.line));
+        area.content = Some(AreaContent::Line(line));
+        self.add_area(parent, rect, area);
     }
 
     fn image(&self, image: ImageId) -> Result<Area> {
@@ -329,13 +316,13 @@ fn new(area_type: AreaType) -> Area {
     Area::new(area_type, Rect::new(zero, zero, zero, zero))
 }
 
-fn given(spacing: Mpt) -> Option<Length> {
-    (spacing != 0).then(|| Length::from_mpt(spacing))
+/// Rounds half away from zero.
+fn divided(product: Mpt, by: Mpt) -> Mpt {
+    (product + by / 2 * product.signum()) / by
 }
 
-/// Rounds half away from zero.
-fn thousandths(product: Mpt) -> Mpt {
-    (product + 500 * product.signum()) / 1000
+fn points(length: Mpt) -> i32 {
+    Length::from_mpt(length).millipoints()
 }
 
 /// The traits of a box. Its content does not inherit them.
@@ -401,146 +388,5 @@ fn rule(leader: &LeaderRun, thickness: i32) -> Option<Area> {
             rule_style: Some(style.as_str().into()),
             ..TraitSet::default()
         })),
-    }
-}
-
-/// Characters that a renderer can place with one letter-spacing and word-spacing: a
-/// word with the spaces after it, or less
-#[derive(Debug, PartialEq, Eq)]
-struct Piece {
-    text: String,
-    /// From the left end of the line
-    x: Mpt,
-    width: Mpt,
-    size: Length,
-    letter_spacing: Mpt,
-    /// The room at each space besides that of the font
-    word_spacing: Mpt,
-}
-
-/// The spaces to which the renderers apply word-spacing
-fn is_space(text: &str) -> bool {
-    matches!(text, " " | "\u{A0}")
-}
-
-/// The bracket that shows `c` in text from right to left (UAX #9, L4). The renderers
-/// do not know the direction.
-fn mirrored(c: char) -> char {
-    const PAIRS: [(char, char); 10] = [
-        ('(', ')'),
-        ('<', '>'),
-        ('[', ']'),
-        ('{', '}'),
-        ('\u{AB}', '\u{BB}'),
-        ('\u{2039}', '\u{203A}'),
-        ('\u{2208}', '\u{220B}'),
-        ('\u{2264}', '\u{2265}'),
-        ('\u{2282}', '\u{2283}'),
-        ('\u{2286}', '\u{2287}'),
-    ];
-    let pair = PAIRS.iter().find(|&&(a, b)| c == a || c == b);
-    pair.map_or(c, |&(a, b)| if c == a { b } else { a })
-}
-
-fn pieces(text: &TextRun) -> Vec<Piece> {
-    let mut pieces = Vec::new();
-    let mut start: Mpt = 0;
-    for (number, run) in text.line.runs.iter().enumerate() {
-        let line = text.line.part(number..number + 1);
-        if run.kind == RunKind::Text {
-            let mut builder = PieceBuilder {
-                pieces: &mut pieces,
-                letter_spacing: run.letter_spacing.to_mpt(),
-                right_to_left: run.level % 2 == 1,
-                piece: None,
-            };
-            for glyph in line.positions() {
-                builder.glyph(&glyph, start);
-            }
-            builder.finish(start + line.width().to_mpt());
-        }
-        start += line.width().to_mpt();
-    }
-    pieces
-}
-
-struct PieceBuilder<'a> {
-    pieces: &'a mut Vec<Piece>,
-    letter_spacing: Mpt,
-    right_to_left: bool,
-    piece: Option<Growing>,
-}
-
-struct Growing {
-    piece: Piece,
-    /// Where the next character is without more room
-    end: Mpt,
-    spaces: Mpt,
-    /// The renderer may give the last character another width, so that the next one
-    /// needs a place of its own.
-    ends: bool,
-}
-
-impl PieceBuilder<'_> {
-    fn glyph(&mut self, glyph: &PlacedGlyph<'_>, start: Mpt) {
-        let advance = glyph.advance.to_mpt();
-        if let (false, Some(growing)) = (glyph.first_of_cluster, &mut self.piece) {
-            growing.end += advance;
-            growing.ends = true;
-            return;
-        }
-        let x = start + glyph.x.to_mpt();
-        // A soft hyphen is visible only at the end of a line. The renderers never
-        // paint it.
-        let text = match glyph.cluster_text {
-            "\u{AD}" if advance > 0 => "-",
-            text => text,
-        };
-        let space = is_space(text);
-        // A glyph without a width takes no room, whatever the letter-spacing is.
-        let invisible = advance == 0 && !space;
-        let fits = self.piece.as_ref().is_some_and(|growing| {
-            // The room before a space becomes part of the word-spacing.
-            let place = invisible || space || (x - growing.end).abs() <= 1;
-            !growing.ends && !glyph.missing && place && (space || growing.spaces == 0)
-        });
-        if !fits {
-            self.finish(x);
-        }
-        let growing = self.piece.get_or_insert_with(|| Growing {
-            piece: Piece {
-                text: String::new(),
-                x,
-                width: 0,
-                size: glyph.size,
-                letter_spacing: self.letter_spacing,
-                word_spacing: 0,
-            },
-            end: x,
-            spaces: 0,
-            ends: false,
-        });
-        if self.right_to_left {
-            growing.piece.text.extend(text.chars().map(mirrored));
-        } else {
-            growing.piece.text.push_str(text);
-        }
-        if !invisible {
-            growing.end += advance + self.letter_spacing;
-        }
-        growing.spaces += Mpt::from(space);
-        growing.ends = glyph.missing || text.chars().count() != 1;
-    }
-
-    /// Ends the piece; `next` is where something else begins.
-    fn finish(&mut self, next: Mpt) {
-        if let Some(growing) = self.piece.take() {
-            let mut piece = growing.piece;
-            if growing.spaces > 0 {
-                piece.word_spacing = (next - growing.end) / growing.spaces;
-            }
-            piece.width = growing.end + growing.spaces * piece.word_spacing - piece.x;
-            self.pieces.push(piece);
-        }
     }
 }

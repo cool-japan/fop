@@ -10,7 +10,7 @@ use crate::flow::Mpt;
 use crate::Services;
 use fop_core::style::{TextAlign, TextAlignLast};
 use fop_core::{ComputedStyle, Result};
-use fop_fonts::{RunKind, ShapedLine};
+use fop_fonts::{RunKind, ShapedLine, ShapedRun};
 use fop_types::Length;
 use std::sync::Arc;
 
@@ -125,12 +125,12 @@ pub fn place_line(
         x += rooms.left[run].at(ratio);
         // Runs in one style that touch are one text.
         let mut last = run;
-        while rooms.joins(&shaped, last) {
+        while rooms.joins(paragraph, &shaped, last) {
             last += 1;
         }
         let part = shaped.part(run..last + 1);
         let len = part.width().to_mpt();
-        if shaped.runs[run].kind == RunKind::Text {
+        if is_text(paragraph, &shaped.runs[run]) {
             add_text(&mut nodes, paragraph, part, points(x), baseline);
         }
         x += len + rooms.right[last].at(ratio);
@@ -138,6 +138,12 @@ pub fn place_line(
     }
     close(&mut nodes, line);
     Ok(nodes)
+}
+
+/// Whether a run is text. U+FFFC is, too, if it was typed; it has no appearance then.
+fn is_text(paragraph: &Paragraph, run: &ShapedRun) -> bool {
+    let piece = || paragraph.text.pieces.get(run.span as usize);
+    run.kind == RunKind::Text || piece().is_some_and(|piece| piece.kind == InlineKind::Text)
 }
 
 /// Adds glyphs of one piece.
@@ -290,10 +296,10 @@ impl Rooms {
 
     /// Whether the run after this one belongs to the same text without any room
     /// between them
-    fn joins(&self, shaped: &ShapedLine, run: usize) -> bool {
+    fn joins(&self, paragraph: &Paragraph, shaped: &ShapedLine, run: usize) -> bool {
         let runs = &shaped.runs;
         runs.get(run + 1).is_some_and(|next| {
-            let text = runs[run].kind == RunKind::Text && next.kind == RunKind::Text;
+            let text = is_text(paragraph, &runs[run]) && is_text(paragraph, next);
             text && next.span == runs[run].span
                 && self.right[run] == Elastic::ZERO
                 && self.left[run + 1] == Elastic::ZERO

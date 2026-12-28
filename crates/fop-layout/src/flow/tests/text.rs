@@ -622,6 +622,35 @@ fn japanese_and_latin_lines_are_justified_and_alike() {
     assert_eq!(all.replace(' ', ""), text.replace(' ', ""));
 }
 
+/// U+FFFC stands for an image in the text of a paragraph. One that is typed has no
+/// appearance, but is no less a part of the text; one of a leader is not.
+#[test]
+fn a_typed_object_character_is_part_of_its_text() {
+    let content = "a\u{FFFC}b <fo:inline color=\"red\">\u{FFFC}</fo:inline><fo:leader leader-length=\"9pt\"/>c\u{FFFC}";
+    let job = Job::new();
+    let pages = job.pages(&document(
+        (200, 200),
+        &format!("<fo:block>{content}</fo:block>"),
+    ));
+    let mut found = Vec::new();
+    for node in &pages[0].nodes {
+        if let PageNodeKind::Text(run) = &node.kind {
+            let runs = run.line.runs.iter();
+            let text = runs.map(|r| &run.line.text[r.range.start as usize..r.range.end as usize]);
+            found.push((text.collect::<String>(), node.rect[0] - EDGE, node.rect[2]));
+        }
+    }
+    let expected = [
+        ("a\u{FFFC}b ", 0, 18_000),
+        ("\u{FFFC}", 18_000, 0),
+        ("c\u{FFFC}", 27_000, 6_000),
+    ];
+    assert_eq!(
+        found,
+        expected.map(|(text, x, width)| (text.into(), x, width))
+    );
+}
+
 /// What the breaker has judged is what is placed, with any inlines: a line that is
 /// aligned with the end begins as much further to the right as it is shorter than the
 /// room, and a justified one ends at the edge.

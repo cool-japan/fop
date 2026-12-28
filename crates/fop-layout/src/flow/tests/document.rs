@@ -1,6 +1,6 @@
 //! Pages, the area tree made from them, and the loop over page sequences
 
-use super::support::{Rng, FONT_POLICY};
+use super::support::FONT_POLICY;
 use crate::area::page::{
     self, Decoration, LeaderRun, LinkTarget, PageArea, PageNode, PageNodeKind, PagePoint, PageSink,
     TextRun,
@@ -13,7 +13,6 @@ use fop_context::{CollectSink, Context, Limits};
 use fop_core::{ComputedStyle, FoNodeData, FoTree, FoTreeBuilder, NodeId};
 use fop_fonts::{FontRequest, FontSession, FontSet, JustifyRule, TextStyle};
 use fop_resources::{DenyAll, ImageStore, ImageStoreOptions};
-use fop_types::font_metrics::{StandardFont, StandardGlyph};
 use fop_types::{Color, FopError, Length, Resource, Result, StopReason};
 use std::sync::Arc;
 
@@ -160,20 +159,6 @@ fn outline(tree: &AreaTree) -> Vec<(usize, AreaType, [i32; 4])> {
     out
 }
 
-/// Text, left, top, width, height and word-spacing of all texts
-fn texts(tree: &AreaTree) -> Vec<(&str, [i32; 4], i32)> {
-    tree.iter()
-        .filter_map(|(id, node)| {
-            let spacing = node.area.traits.word_spacing.unwrap_or(Length::ZERO);
-            Some((
-                node.area.text_content()?,
-                rect(tree, id),
-                spacing.millipoints(),
-            ))
-        })
-        .collect()
-}
-
 #[test]
 fn places_on_the_page_become_relative_to_the_parent() {
     let fo = flow("<fo:block/>");
@@ -235,95 +220,76 @@ fn places_on_the_page_become_relative_to_the_parent() {
     assert!(overflow.is_some_and(|overflow| overflow.clips_content()));
 }
 
-/// All characters of Courier are 0.6 em wide, 6pt here. Ascender 629 and descender
-/// -157 give a font box of 7.86pt, of which 6.29pt are above the baseline.
+/// The renderers put the baseline at `y + (height + (ascender + descender) of the first
+/// font) / 2`, and the glyphs at their places from the left edge.
 #[test]
-fn words_are_where_their_glyphs_are() {
+fn text_keeps_its_glyphs_and_its_baseline() {
     let job = Job::new(Limits::default());
-    let courier = style(r#"font-family="Courier""#);
-    let converted = |text: Text<'_>| {
-        let mut page = PageArea::default();
-        add(&mut page, [job.text(&courier, text)]);
-        let tree = job.convert(&FoTree::default(), page);
-        let tree = tree.expect("test: converted");
-        let found = texts(&tree).into_iter();
-        let found = found.map(|(text, rect, spacing)| (text.to_string(), rect, spacing));
-        found.collect::<Vec<_>>()
-    };
-    let word = |text: &str, x, width, spacing| {
-        let rect = [x, 100_000 - 6_290, width, 7_860];
-        (text.to_string(), rect, spacing)
-    };
-
-    let text = Text {
-        text: "ab cde",
-        x: 50_000,
-        baseline: 100_000,
-        ..Text::default()
-    };
-    let plain = [
-        word("ab ", 50_000, 18_000, 0),
-        word("cde", 68_000, 18_000, 0),
-    ];
-    assert_eq!(converted(text), plain);
-
-    // 9pt more for two gaps
-    let text = Text {
-        text: "ab c de",
-        baseline: 100_000,
-        extra: 9_000,
-        ..Text::default()
-    };
-    let justified = [
-        word("ab ", 0, 22_500, 4_500),
-        word("c ", 22_500, 16_500, 4_500),
-        word("de", 39_000, 12_000, 0),
-    ];
-    assert_eq!(converted(text), justified);
-
-    // 7.17.2: half of the 2pt on both sides of each letter, but none at the ends of
-    // the line. a 0-6, b 8-14, the space 15-21, c 22-28, d 30-36. The renderers add
-    // 2pt after the space as well, which the word-spacing takes back.
-    let text = Text {
-        text: "ab cd",
-        baseline: 100_000,
-        letter_spacing: 2_000,
-        ..Text::default()
-    };
-    let spaced = [
-        word("ab ", 0, 22_000, -2_000),
-        word("cd", 22_000, 16_000, 0),
-    ];
-    assert_eq!(converted(text), spaced);
+    // Ascender and descender in thousandths. A character that the font has not changes
+    // neither.
+    for (family, ascender, descender) in [("Courier", 629, -157), ("Times", 683, -217)] {
+        for text in ["ab cde", "a\u{8A9E}b c", "\u{8A9E} b", "\u{5D0} (b"] {
+            let style = style(&format!(r#"font-family="{family}" color="red""#));
+            let node = job.text(
+                &style,
+                Text {
+                    text,
+                    x: 50_000,
+                    baseline: 100_001,
+                    letter_spacing: 500,
+                    extra: 9_000,
+                },
+            );
+            let PageNodeKind::Text(run) = &node.kind else {
+                panic!("test: a text");
+            };
+            let mut page = PageArea::default();
+            add(&mut page, [node.clone()]);
+            let tree = job.convert(&FoTree::default(), page);
+            let tree = tree.expect("test: converted");
+            let page = tree.root().expect("test: a page").0;
+            let [area] = tree.children(page)[..] else {
+                panic!("test: one area");
+            };
+            let [x, y, width, height] = rect(&tree, area).map(f64::from);
+            assert_eq!(x, 50_000.0);
+            assert_eq!(width, f64::from(run.line.width().millipoints()));
+            let baseline = y + (height + f64::from(ascender + descender) * 10.0) / 2.0;
+            assert!((baseline - 100_001.0).abs() <= 0.5, "{family}: {baseline}");
+            let area = &tree.get(area).expect("test: area").area;
+            let line = area.shaped_line().expect("test: glyphs");
+            assert!(Arc::ptr_eq(line, &run.line));
+            assert_eq!(area.text_content(), Some(text));
+            // They are in the places already.
+            let traits = &area.traits;
+            assert_eq!((traits.letter_spacing, traits.word_spacing), (None, None));
+            assert_eq!(traits.color, Some(Color::RED));
+            assert_eq!(traits.font_size, Some(Length::from_pt(10.0)));
+        }
+    }
 }
 
+/// Only those of the user come in a text; images are nodes of their own.
 #[test]
-fn characters_without_a_sure_width_end_a_word() {
+fn a_typed_object_character_stays_in_the_text() {
+    let mut page = PageArea::default();
     let job = Job::new(Limits::default());
-    let courier = style(r#"font-family="Courier""#);
-    // The standard fonts have no ideographs, and U+0301 joins the letter before it.
-    for text in ["a\u{8A9E}b", "ae\u{301}b"] {
-        let node = job.text(
-            &courier,
-            Text {
-                text,
-                ..Text::default()
-            },
-        );
-        let PageNodeKind::Text(run) = &node.kind else {
-            panic!("test: a text");
+    let style = style("");
+    let texts = ["a\u{FFFC} b", "\u{FFFC}"];
+    let node = |text| {
+        let x = 1_000;
+        let text = Text {
+            text,
+            x,
+            ..Text::default()
         };
-        let last = run.line.positions().last().expect("test: glyphs");
-        assert_eq!(last.cluster_text, "b");
-        let mut page = PageArea::default();
-        add(&mut page, [node.clone()]);
-        let tree = job.convert(&FoTree::default(), page);
-        let tree = tree.expect("test: converted");
-        let found = texts(&tree);
-        assert_eq!(found.iter().map(|f| f.0).collect::<String>(), text);
-        let (word, [x, ..], _) = found[found.len() - 1];
-        assert_eq!((word, x), ("b", last.x.millipoints()));
-    }
+        job.text(&style, text)
+    };
+    add(&mut page, texts.map(node));
+    let tree = job.convert(&FoTree::default(), page);
+    let tree = tree.expect("test: converted");
+    let found = tree.iter().filter_map(|(_, node)| node.area.text_content());
+    assert_eq!(found.collect::<Vec<_>>(), texts);
 }
 
 #[test]
@@ -755,99 +721,4 @@ fn images_are_the_bytes_of_the_store() {
     // The number of an image of another job
     let error = Job::new(Limits::default()).convert(&fo, page()).err();
     assert!(matches!(error, Some(FopError::Image(_))));
-}
-
-/// The renderers give every character the width of the standard font and the
-/// letter-spacing after it, and every space the word-spacing. By this rule all glyphs
-/// have to be where the shaped line has them, in either direction.
-#[test]
-fn renderers_paint_every_glyph_where_it_is() {
-    const CHARACTERS: [char; 20] = [
-        'i', 'W', 'a', '(', '>', '\u{BB}', ' ', ' ', '\u{A0}', '\u{AD}', '\u{200B}', '\u{301}',
-        '\u{8A9E}', '\u{202E}', '\u{202C}', '\u{5D0}', '\u{5D1}', 'e', '-', '\t',
-    ];
-    const SPACES: [char; 3] = [' ', '\u{A0}', '\t'];
-    let job = Job::new(Limits::default());
-    let mut rng = Rng(11);
-    let mut pick = |n: usize| rng.below(n as u64) as usize;
-    let families = ["Helvetica", "Courier", "Times"];
-    let styles = families.map(|family| style(&format!(r#"font-family="{family}""#)));
-    let (mut compared, mut turned) = (0, 0);
-    for _ in 0..1_000 {
-        let family = pick(3);
-        let font = StandardFont::resolve(Some(families[family]), None, false);
-        let length = 1 + pick(12);
-        let text: String = (0..length).map(|_| CHARACTERS[pick(20)]).collect();
-        // Some lines are justified; the word in front makes sure that there is a gap.
-        let extra = [0, 0, 8_000][pick(3)];
-        let text = if extra > 0 {
-            format!("a a{text}")
-        } else {
-            text
-        };
-        let line = Text {
-            text: &text,
-            x: 7_000,
-            letter_spacing: [0, 0, 1_500, -700][pick(4)],
-            extra,
-            ..Text::default()
-        };
-        let node = job.text(&styles[family], line);
-        let PageNodeKind::Text(run) = &node.kind else {
-            panic!("test: a text");
-        };
-        let mut expected = Vec::new();
-        for glyph in run.line.positions().filter(|g| g.first_of_cluster) {
-            let single = glyph.cluster_text.chars().count() == 1;
-            for (number, c) in glyph.cluster_text.chars().enumerate() {
-                let visible = number == 0 && glyph.advance > Length::ZERO;
-                expected.push((c, visible.then_some((glyph, single))));
-            }
-        }
-        turned += run
-            .line
-            .runs
-            .iter()
-            .filter(|run| run.level % 2 == 1)
-            .count();
-
-        let mut page = PageArea::default();
-        add(&mut page, [node.clone()]);
-        let tree = job.convert(&FoTree::default(), page);
-        let tree = tree.expect("test: converted");
-        let mut found = Vec::new();
-        for (_, node) in tree.iter() {
-            let traits = &node.area.traits;
-            let spacing = |of: Option<Length>| f64::from(of.map_or(0, Length::millipoints));
-            let mut x = f64::from(node.area.geometry.x.millipoints());
-            for c in node.area.text_content().unwrap_or_default().chars() {
-                found.push((c, x));
-                // 10pt are ten millipoints for each unit of the font.
-                if font.glyph(c) != StandardGlyph::Nothing {
-                    x += f64::from(font.glyph(c).width()) * 10.0 + spacing(traits.letter_spacing);
-                }
-                if SPACES.contains(&c) {
-                    x += spacing(traits.word_spacing);
-                }
-            }
-        }
-        assert_eq!(found.len(), expected.len(), "{text:?}: {found:?}");
-        for ((c, x), (source, glyph)) in found.into_iter().zip(expected) {
-            // Nothing is to be seen of the others.
-            let Some((glyph, single)) = glyph.filter(|_| !SPACES.contains(&source)) else {
-                assert_eq!(c, source, "{text:?}");
-                continue;
-            };
-            let place = f64::from(7_000 + glyph.x.millipoints());
-            assert!((x - place).abs() < 3.0, "{c:?} in {text:?}: {x} != {place}");
-            match font.glyph(c) {
-                StandardGlyph::Painted { code, .. } if single && !glyph.missing => {
-                    assert_eq!(u16::from(code), glyph.glyph.0, "{c:?} in {text:?}");
-                }
-                _ => assert_eq!(c, source, "{text:?}"),
-            }
-            compared += 1;
-        }
-    }
-    assert!(compared > 3_000 && turned > 300, "{compared} {turned}");
 }

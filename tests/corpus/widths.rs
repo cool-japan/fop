@@ -101,10 +101,9 @@ fn compare(engine: &Engine) -> usize {
             let mut area: Area = area.clone();
             area.geometry.x = Length::from_pt(10.0);
             area.geometry.y = Length::from_pt(10.0);
-            let has_spacing = area
-                .traits
-                .letter_spacing
-                .is_some_and(|s| s != Length::ZERO);
+            // The areas of the new engine have it in their lines only.
+            let mut runs = line.runs.iter();
+            let has_spacing = runs.any(|run| run.letter_spacing != Length::ZERO);
             let area = pages.add_area(area);
             pages.append_child(page, area).expect("test: area tree");
             lines.push((name.clone(), line, has_spacing));
@@ -154,11 +153,18 @@ fn compare(engine: &Engine) -> usize {
             count += 1;
             embedded += usize::from(matches!(place.font, FontKey::Face(_)));
         }
-        // Without spacing, nothing comes after the last glyph.
+        // Without spacing, nothing comes after the last glyph, unless it is a space in the
+        // middle of a justified line: the new engine has an area for each style, and such a
+        // space takes its share of what is left.
         if let Some((place, glyph)) = places.last().zip(painted.last()) {
             let off = line.width().to_pt() - (glyph.end.0 - 10.0);
             let limit = 0.001 + 0.001 * place.size.to_pt();
-            if !has_spacing && !place.missing && off.abs() > limit {
+            let ends_inside = line
+                .runs
+                .iter()
+                .all(|run| run.range.end < line.text.len() as u32);
+            let has_room = ends_inside && matches!(place.cluster_text, " " | "\u{A0}");
+            if !has_spacing && !has_room && !place.missing && off.abs() > limit {
                 problems.push(format!("{name}: {text:?}: the width differs by {off}"));
             }
         }

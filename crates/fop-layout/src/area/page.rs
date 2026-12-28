@@ -108,8 +108,9 @@ pub struct Decoration {
 /// Glyphs with their style
 #[derive(Clone, Debug)]
 pub struct TextRun {
-    /// The glyphs. They begin at the left edge of the rectangle of the node. Objects
-    /// in the line are nodes of their own.
+    /// The glyphs. They begin at the left edge of the rectangle of the node. Images and
+    /// leaders are nodes of their own, so a run of the kind
+    /// [`Object`](fop_fonts::RunKind::Object) is a U+FFFC that the user has typed.
     pub line: Arc<ShapedLine>,
     /// `y` of the baseline of these glyphs, after `baseline-shift`
     pub baseline: i32,
