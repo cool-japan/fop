@@ -1,9 +1,10 @@
 //! Glyphs that are painted in several colours, from the table `COLR`.
 
 use super::canvas::Area;
+use super::hsl;
 use super::MAX_PIXELS;
 use fop_context::Context;
-use fop_types::StopReason;
+use fop_types::{FopError, Result};
 use read_fonts::model::glyph::color::{
     Brush, ColorGlyph, ColorStop, CompositeMode, Extend, PaintSink,
 };
@@ -17,10 +18,13 @@ use tiny_skia::{
 };
 
 /// Most pixels of all layers of a glyph together
-const MAX_LAYER_PIXELS: u64 = 2 * MAX_PIXELS;
+pub(super) const MAX_LAYER_PIXELS: u64 = 2 * MAX_PIXELS;
 
 /// This number stands for the colour of the text.
 const TEXT_COLOR: u16 = 0xFFFF;
+
+/// Sweep gradients over a smaller angle, in degrees, are an edge.
+const NARROWEST: f32 = 0.01;
 
 /// Accepts everything, to find out whether a glyph can be painted
 pub(super) struct Nothing;
@@ -35,22 +39,20 @@ impl PaintSink for Nothing {
     fn push_layer(&mut self, _: CompositeMode) {}
 }
 
-/// The part of the page with a glyph. `to_pixels` maps font units to the page. `None`
-/// if there is no room for it.
+/// The part of the page with a glyph. `to_pixels` maps font units to the page.
 ///
 /// # Errors
 ///
-/// Fails if the job is stopped.
+/// Fails if the job is stopped, or if the layers of the glyph need too much memory.
 pub(super) fn painted(
     glyph: &ColorGlyph<'_>,
     font: &Font,
     (area, to_pixels): (Area, Transform),
     text_color: Color,
-    context: &Context,
-) -> Result<Option<Pixmap>, StopReason> {
-    let Some(pixmap) = Pixmap::new(area.width(), area.height()) else {
-        return Ok(None);
-    };
+    (context, maximum): (&Context, u64),
+) -> Result<Pixmap> {
+    let size = (area.width(), area.height());
+    let pixmap = Pixmap::new(size.0, size.1).ok_or_else(|| too_large(1, size))?;
     let colors = font.palettes().get(0);
     let colors = colors.map_or(&[][..], |palette| palette.colors());
     let to_area = to_pixels.post_translate(-(area.left as f32), -(area.top as f32));
@@ -62,23 +64,33 @@ pub(super) fn painted(
             .collect(),
         text_color,
         context,
-        stopped: None,
-        layers: vec![(pixmap, BlendMode::SourceOver)],
+        error: None,
+        size,
+        layers: vec![(pixmap, CompositeMode::SrcOver)],
         transforms: vec![to_area],
         clips: Vec::new(),
         mask: None,
+        maximum,
     };
     // A glyph with a mistake is painted as far as the font can be read; it was tried
     // before with the painter above.
     let result = glyph.paint(&mut painter);
-    if let Some(reason) = painter.stopped {
-        return Err(reason);
+    if let Some(error) = painter.error {
+        return Err(error);
     }
     if let Err(error) = result {
         log::debug!("glyph {} is incomplete: {error}", glyph.glyph());
     }
-    let mut layers = painter.layers.into_iter();
-    Ok(layers.next().map(|(pixmap, _)| pixmap))
+    let result = painter.layers.into_iter().next();
+    result
+        .map(|(pixmap, _)| pixmap)
+        .ok_or_else(|| too_large(1, size))
+}
+
+fn too_large(layers: usize, (width, height): (u32, u32)) -> FopError {
+    FopError::Generic(format!(
+        "a coloured glyph of {width} x {height} pixels needs too much memory for {layers} layers"
+    ))
 }
 
 /// A colour and its place on the colour line
@@ -89,15 +101,20 @@ struct Layers<'a> {
     colors: Vec<Color>,
     text_color: Color,
     context: &'a Context,
-    stopped: Option<StopReason>,
+    /// Why the glyph cannot be finished. Nothing is painted after it.
+    error: Option<FopError>,
+    /// Pixels of each layer
+    size: (u32, u32),
     /// The first one is the result.
-    layers: Vec<(Pixmap, BlendMode)>,
+    layers: Vec<(Pixmap, CompositeMode)>,
     /// To pixels; the last one is in use.
     transforms: Vec<Transform>,
     /// In pixels. `None` hides everything.
     clips: Vec<Option<Path>>,
     /// What the first clips have in common, with their number
     mask: Option<(usize, Mask)>,
+    /// Most pixels of all layers together
+    maximum: u64,
 }
 
 impl Layers<'_> {
@@ -108,10 +125,10 @@ impl Layers<'_> {
     /// Whether to go on. The number of operations of a glyph is limited by the font
     /// library, but each of them can fill the page.
     fn goes_on(&mut self) -> bool {
-        if self.stopped.is_none() {
-            self.stopped = self.context.checkpoint().err();
+        if self.error.is_none() {
+            self.error = self.context.checkpoint().err().map(FopError::from);
         }
-        self.stopped.is_none()
+        self.error.is_none()
     }
 
     fn color(&self, index: u16, alpha: f32) -> Color {
@@ -168,13 +185,14 @@ impl Layers<'_> {
                 color_stops,
                 extend,
             } => {
-                // The angles are clockwise, and so are those of the painter for y
-                // downwards.
-                let center = tiny_skia::Point::from_xy(c0.x, -c0.y);
-                let stops = gradient(&self.stops(color_stops));
-                let transform = transform.pre_scale(1.0, -1.0);
-                let extend = spread(extend);
-                SweepGradient::new(center, start_angle, end_angle, stops, extend, transform)
+                let stops = self.stops(color_stops);
+                sweep(
+                    c0,
+                    (start_angle, end_angle),
+                    &stops,
+                    spread(extend),
+                    transform,
+                )
             }
         }
     }
@@ -198,9 +216,10 @@ impl Layers<'_> {
                 (Some((_, mask)), Some(path)) => mask.intersect_path(path, rule, true, identity),
                 (Some((_, mask)), None) => mask.clear(),
                 (None, clip) => {
-                    let size = self.layers.first().map(|(pixmap, _)| pixmap);
-                    let size = size.map_or((1, 1), |pixmap| (pixmap.width(), pixmap.height()));
-                    let mut mask = Mask::new(size.0, size.1);
+                    let mut mask = Mask::new(self.size.0, self.size.1);
+                    if mask.is_none() {
+                        self.error = Some(too_large(self.layers.len() + 1, self.size));
+                    }
                     if let (Some(mask), Some(path)) = (&mut mask, clip) {
                         mask.fill_path(path, rule, true, identity);
                     }
@@ -216,8 +235,7 @@ impl Layers<'_> {
     }
 
     fn whole(&self) -> Option<Rect> {
-        let (pixmap, _) = self.layers.first()?;
-        Rect::from_xywh(0.0, 0.0, pixmap.width() as f32, pixmap.height() as f32)
+        Rect::from_xywh(0.0, 0.0, self.size.0 as f32, self.size.1 as f32)
     }
 }
 
@@ -278,31 +296,31 @@ impl PaintSink for Layers<'_> {
             .as_ref()
             .filter(|_| is_masked)
             .map(|(_, mask)| mask);
-        if let Some((pixmap, _)) = self.layers.last_mut() {
+        if let (Some((pixmap, _)), None) = (self.layers.last_mut(), &self.error) {
             let identity = Transform::identity();
             pixmap.fill_path(&path, &paint, FillRule::Winding, identity, mask);
         }
     }
 
     fn push_layer(&mut self, mode: CompositeMode) {
-        let Some((first, _)) = self.layers.first() else {
+        // After an error the calls of `pop_layer` do not matter any more.
+        if !self.goes_on() {
             return;
-        };
-        let (width, height) = (first.width(), first.height());
-        let pixels = u64::from(width) * u64::from(height) * (self.layers.len() as u64 + 1);
-        let layer = (pixels <= MAX_LAYER_PIXELS).then(|| Pixmap::new(width, height));
-        // Every call has its `pop_layer`, so there must be one in any case. What does not
-        // fit is painted on one pixel, and lost.
-        let layer = layer.flatten().or_else(|| Pixmap::new(1, 1));
-        self.layers.extend(layer.map(|layer| (layer, blend(mode))));
+        }
+        let ((width, height), count) = (self.size, self.layers.len() + 1);
+        let pixels = u64::from(width) * u64::from(height) * count as u64;
+        let layer = (pixels <= self.maximum).then(|| Pixmap::new(width, height));
+        match layer.flatten() {
+            Some(layer) => self.layers.push((layer, mode)),
+            None => self.error = Some(too_large(count, self.size)),
+        }
     }
 
     fn pop_layer(&mut self) {
         if self.layers.len() < 2 || !self.goes_on() {
-            self.layers.truncate(self.layers.len().max(2) - 1);
             return;
         }
-        let (Some((layer, blend_mode)), Some(whole)) = (self.layers.pop(), self.whole()) else {
+        let (Some((layer, mode)), Some(whole)) = (self.layers.pop(), self.whole()) else {
             return;
         };
         let is_masked = self.make_mask(self.clips.len(), whole);
@@ -311,6 +329,13 @@ impl PaintSink for Layers<'_> {
             .as_ref()
             .filter(|_| is_masked)
             .map(|(_, mask)| mask);
+        let (Some((pixmap, _)), None) = (self.layers.last_mut(), &self.error) else {
+            return;
+        };
+        let blend_mode = match blend(mode) {
+            Blend::Simple(mode) => mode,
+            Blend::Hsl(mode) => return hsl::compose(&layer, mode, mask, pixmap),
+        };
         let identity = Transform::identity();
         let paint = Paint {
             shader: Pattern::new(
@@ -324,9 +349,7 @@ impl PaintSink for Layers<'_> {
             anti_alias: false,
             ..Paint::default()
         };
-        if let Some((pixmap, _)) = self.layers.last_mut() {
-            pixmap.fill_rect(whole, &paint, identity, mask);
-        }
+        pixmap.fill_rect(whole, &paint, identity, mask);
     }
 }
 
@@ -395,6 +418,34 @@ fn is_box_around(path: Option<&Path>, bounds: Rect) -> bool {
         && edges.top() <= bounds.top()
         && edges.right() >= bounds.right()
         && edges.bottom() >= bounds.bottom()
+}
+
+/// A gradient around a point, with angles in degrees clockwise as the font shows it. The
+/// first one is not above the second one.
+fn sweep(
+    center: Point<f32>,
+    (start, end): (f32, f32),
+    stops: &[Stop],
+    mode: SpreadMode,
+    transform: Transform,
+) -> Option<Shader<'static>> {
+    // The angles of the painter are clockwise for y downwards.
+    let transform = transform.pre_scale(1.0, -1.0);
+    let center = tiny_skia::Point::from_xy(center.x, -center.y);
+    if end - start < NARROWEST && mode == SpreadMode::Pad {
+        // All colours are at one angle: the first one is before it, and the last one behind.
+        let (first, last) = (stops.first()?.1, stops.last()?.1);
+        let place = start / 360.0;
+        if place <= 0.0 || place >= 1.0 {
+            let color = if place <= 0.0 { last } else { first };
+            return Some(Shader::SolidColor(color));
+        }
+        let stops = [(0.0, first), (place, first), (place, last), (1.0, last)];
+        return SweepGradient::new(center, 0.0, 360.0, gradient(&stops), mode, transform);
+    }
+    // The painter (tiny-skia 0.12) takes a gradient that begins at 0 for a full circle.
+    let start = if start == 0.0 { -0.001 } else { start };
+    SweepGradient::new(center, start, end, gradient(stops), mode, transform)
 }
 
 /// A gradient between two circles with its stops from 0 to 1. A radius can be negative;
@@ -480,8 +531,13 @@ fn part_of(stops: &[Stop], from: f32, to: f32) -> Option<Vec<Stop>> {
     Some([ends.0].into_iter().chain(inside).chain([ends.1]).collect())
 }
 
-fn blend(mode: CompositeMode) -> BlendMode {
-    match mode {
+enum Blend {
+    Simple(BlendMode),
+    Hsl(hsl::Mode),
+}
+
+fn blend(mode: CompositeMode) -> Blend {
+    let mode = match mode {
         CompositeMode::Clear => BlendMode::Clear,
         CompositeMode::Src => BlendMode::Source,
         CompositeMode::Dest => BlendMode::Destination,
@@ -505,12 +561,13 @@ fn blend(mode: CompositeMode) -> BlendMode {
         CompositeMode::Difference => BlendMode::Difference,
         CompositeMode::Exclusion => BlendMode::Exclusion,
         CompositeMode::Multiply => BlendMode::Multiply,
-        CompositeMode::HslHue => BlendMode::Hue,
-        CompositeMode::HslSaturation => BlendMode::Saturation,
-        CompositeMode::HslColor => BlendMode::Color,
-        CompositeMode::HslLuminosity => BlendMode::Luminosity,
+        CompositeMode::HslHue => return Blend::Hsl(hsl::Mode::Hue),
+        CompositeMode::HslSaturation => return Blend::Hsl(hsl::Mode::Saturation),
+        CompositeMode::HslColor => return Blend::Hsl(hsl::Mode::Color),
+        CompositeMode::HslLuminosity => return Blend::Hsl(hsl::Mode::Luminosity),
         _ => BlendMode::SourceOver,
-    }
+    };
+    Blend::Simple(mode)
 }
 
 #[cfg(test)]

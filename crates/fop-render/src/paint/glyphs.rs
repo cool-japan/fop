@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 const OBJECT: char = '\u{FFFC}';
 
 /// So many damaged glyphs of a font are reported one by one, as with missing ones.
-const MAX_REPORTED: usize = 20;
+pub(crate) const MAX_REPORTED: usize = 20;
 
 /// A part of a line that has a text of its own
 pub(crate) enum Item<'a> {

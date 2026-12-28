@@ -19,6 +19,7 @@ mod canvas;
 mod emoji;
 mod encode;
 mod glyphs;
+mod hsl;
 mod layers;
 mod page;
 mod pictures;

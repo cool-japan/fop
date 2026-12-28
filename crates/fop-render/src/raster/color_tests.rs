@@ -217,6 +217,31 @@ fn sweep_gradients_go_counter_clockwise() {
     assert_colors(&page, &expected, 4);
 }
 
+/// The angles are in half turns, less one. In the glyph, counter-clockwise: right and a
+/// little up, up, left, down, right and a little down.
+#[test]
+fn sweep_gradients_can_have_any_angles() {
+    let halves = |part: f64| [255.0 * (1.0 - part), 0.0, 255.0 * part].map(|v| v.round() as u8);
+    for ((start, end), expected) in [
+        // From 180 to 360 degrees
+        ((0.0, 1.0), [RED, RED, RED, halves(0.5), BLUE]),
+        // From 270 to 360 degrees
+        ((0.5, 1.0), [RED, RED, RED, RED, BLUE]),
+        // From 0 to 180 degrees
+        ((-1.0, 0.0), [RED, halves(0.5), BLUE, BLUE, BLUE]),
+        // An edge at 135, 0 and 360 degrees
+        ((-0.25, -0.25), [RED, RED, BLUE, BLUE, BLUE]),
+        ((-1.0, -1.0), [BLUE; 5]),
+        ((1.0, 1.0), [RED; 5]),
+    ] {
+        let places = [&u16s(&[500, 350])[..], &f2dot14(start), &f2dot14(end)].concat();
+        let font = with_paint(&glyph_paint(glyph('C'), &gradient_paint(8, &places)));
+        let places = [(103, 49), (60, 20), (20, 48), (60, 80), (103, 50)];
+        let expected: Vec<_> = places.into_iter().zip(expected).collect();
+        assert_colors(&page(&font, "A"), &expected, 8);
+    }
+}
+
 /// Two circles around 60, 50 with the radii 0 and 30
 #[test]
 fn radial_gradients_go_from_circle_to_circle() {
@@ -253,6 +278,42 @@ fn layers_are_composed_as_the_font_says() {
     assert_colors(&compose(7), &expected, 0);
 }
 
+/// The page and two layers do not fit where there is only room for two.
+#[test]
+fn layers_without_room_are_an_error() {
+    use read_fonts::model::{Blob, Font};
+    let paint = [
+        &[32][..],
+        &u24(8),
+        &[3],
+        &u24(8 + 11),
+        &glyph_paint(glyph('C'), &solid_paint(0)),
+        &glyph_paint(glyph('B'), &solid_paint(1)),
+    ];
+    let file = with_paint(&paint.concat()).build();
+    let font = Font::new(Blob::Shared(Arc::new(file)), 0).expect("test: font");
+    let glyphs = font.color_glyphs();
+    let glyph = glyphs
+        .get(u32::from(glyph('A')).into())
+        .expect("test: glyph");
+    let place = canvas::Area {
+        left: 0,
+        top: 0,
+        right: 10,
+        bottom: 20,
+    };
+    let scale = tiny_skia::Transform::from_scale(0.01, 0.01);
+    let context = Context::default();
+    let painted = |maximum| {
+        let limits = (&context, maximum);
+        layers::painted(&glyph, &font, (place, scale), Color::BLACK, limits)
+    };
+    assert!(painted(600).is_ok());
+    let error = painted(200).expect_err("test: must fail").to_string();
+    assert!(error.contains("10 x 20 pixels"), "{error}");
+    assert!(error.contains("2 layers"), "{error}");
+}
+
 /// 200 units to the right and 100 up, and only what is in the box of C
 #[test]
 fn clips_and_transformations_are_nested() {
@@ -272,12 +333,24 @@ fn clips_and_transformations_are_nested() {
     assert_colors(&page, &expected, 0);
 }
 
-/// The paint has a format that does not exist. The outline is better than nothing.
+/// A paint has a format that does not exist: the first one, which is like no paint at all,
+/// or one inside of it. The outline is better than nothing.
 #[test]
 fn damaged_colours_leave_the_outline() {
-    let font = with_paint(&[200, 0, 0, 0, 0, 0]);
+    let unknown = [200, 0, 0, 0, 0, 0];
     let expected = [((17, 50), GREEN), ((102, 50), GREEN)];
-    assert_colors(&page(&font, "A"), &expected, 0);
+    assert_colors(&page(&with_paint(&unknown), "A"), &expected, 0);
+
+    let sink = Arc::new(CollectSink::default());
+    let context = Context::builder().sink(Arc::clone(&sink) as _).build();
+    let font = with_paint(&glyph_paint(glyph('C'), &unknown));
+    let page = page_within(&font, "AA", context.expect("test: context"));
+    assert_colors(&page, &expected, 0);
+    let events = sink.take();
+    let damaged = events.iter().filter(|e| e.id == events::GLYPH_DAMAGED);
+    let subjects: Vec<_> = damaged.map(|event| event.param("subject")).collect();
+    let expected = format!("colours of glyph {} of Colours", glyph('A'));
+    assert_eq!(subjects, [Some(&*expected)]);
 }
 
 /// Four pixels in two rows: red above blue

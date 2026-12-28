@@ -167,6 +167,70 @@ fn the_last_dot_is_there() {
     }
 }
 
+/// The centre of the third dot is a point behind the edge, and that of the second one a
+/// point before the other edge.
+#[test]
+fn dots_are_cut_and_not_left_out() {
+    let mut canvas = canvas(50, 10);
+    canvas.begin_clip(Frame::new(11.0, 0.0, 6.0, 10.0));
+    canvas.shape(&Shape::Line {
+        from: (2.0, 2.0),
+        to: (42.0, 2.0),
+        width: 4.0,
+        color: Color::BLACK,
+        dash: Dash::Dots { distance: 8.0 },
+    });
+    let pixmap = canvas.finish().expect("test: page");
+    let columns: Vec<u32> = (0..50).filter(|&x| pixel(&pixmap, x, 2)[3] > 200).collect();
+    assert_eq!(columns, [11, 16]);
+}
+
+/// The clips use one mask in turn, and nothing of the last one stays in it.
+#[test]
+fn each_clip_has_its_own_edges() {
+    let mut canvas = canvas(40, 40);
+    let half = |x, y| {
+        let everywhere = [x, y, 60.0, 60.0];
+        let Shape::Path { segments, .. } = polygon(everywhere) else {
+            panic!("test: a path");
+        };
+        let color = Color {
+            a: 128,
+            ..Color::BLACK
+        };
+        Shape::Path { segments, color }
+    };
+    canvas.begin_clip(Frame::new(2.0, 2.0, 20.0, 20.0));
+    canvas.shape(&half(-5.0, -5.0));
+    canvas.begin_clip(Frame::new(10.5, 10.0, 30.0, 4.0));
+    canvas.shape(&half(-5.0, -5.0));
+    canvas.end_clip();
+    canvas.shape(&half(-5.0, -5.0));
+    canvas.end_clip();
+    canvas.begin_clip(Frame::new(30.0, 30.0, 5.0, 5.0));
+    canvas.shape(&half(-5.0, -5.0));
+    canvas.end_clip();
+    let pixmap = canvas.finish().expect("test: page");
+    // Every layer leaves half of the light: 1/2, 1/4, 1/8 are left, and 3/4 of 1/4 where the
+    // inner clip covers half a pixel.
+    for ((x, y), expected) in [
+        ((1, 5), 0),
+        ((5, 5), 191),
+        ((9, 12), 191),
+        ((10, 12), 207),
+        ((12, 12), 223),
+        ((12, 15), 191),
+        ((21, 21), 191),
+        ((22, 12), 0),
+        ((30, 30), 128),
+        ((34, 34), 128),
+        ((35, 34), 0),
+    ] {
+        let alpha = pixel(&pixmap, x, y)[3];
+        assert!(alpha.abs_diff(expected) <= 2, "{x}, {y}: {alpha}");
+    }
+}
+
 #[test]
 fn dashes_begin_and_end_with_the_line() {
     let mut canvas = canvas(30, 10);

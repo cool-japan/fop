@@ -10,6 +10,8 @@ mod outline;
 mod shape;
 mod text;
 
+#[cfg(feature = "raster")]
+pub(crate) use glyphs::MAX_REPORTED;
 pub(crate) use glyphs::{items, readable, win_ansi_char, FontProblems, Item};
 pub(crate) use outline::{outline_of, Drawing};
 pub(crate) use shape::{Dash, Segment, Shape};

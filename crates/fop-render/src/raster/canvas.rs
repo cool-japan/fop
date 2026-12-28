@@ -61,8 +61,13 @@ impl Area {
 struct Clip {
     /// `None` if nothing is left
     rectangle: Option<Rect>,
-    /// Made for the first shape that crosses the edge
-    mask: Option<Mask>,
+}
+
+/// A mask that is empty outside of `edges`
+#[derive(Debug)]
+struct ClipMask {
+    edges: Rect,
+    mask: Mask,
 }
 
 /// What is painted as one group
@@ -85,6 +90,10 @@ pub(super) struct Canvas {
     /// Empty pictures of groups that are finished
     spare: Vec<Pixmap>,
     clips: Vec<Clip>,
+    /// Made for the first shape that crosses the edge of a clip, and then used again for
+    /// others. It has the size of the page, so there is only one, however deep the clips
+    /// are nested.
+    mask: Option<ClipMask>,
     /// Most pixels of the page and the groups together
     pub(super) maximum: u64,
     /// Why the page cannot be finished
@@ -102,6 +111,7 @@ impl Canvas {
             layers: Vec::new(),
             spare: Vec::new(),
             clips: Vec::new(),
+            mask: None,
             maximum: MAX_LAYER_PIXELS,
             error: None,
         })
@@ -193,10 +203,7 @@ impl Canvas {
             let seen = intersection(frame, self.visible()?)?;
             (seen.width() > 0.0 && seen.height() > 0.0).then_some(seen)
         });
-        self.clips.push(Clip {
-            rectangle,
-            mask: None,
-        });
+        self.clips.push(Clip { rectangle });
     }
 
     pub fn end_clip(&mut self) {
@@ -233,7 +240,8 @@ impl Canvas {
             };
             target.fill_rect(place, &paint, Transform::identity(), None);
         }
-        clear(&mut pixmap, used);
+        let width = pixmap.width();
+        clear(pixmap.data_mut(), width, 4, used);
         self.spare.push(pixmap);
     }
 
@@ -277,40 +285,65 @@ impl Canvas {
         let Some(area) = self.touched(bounds) else {
             return;
         };
-        // The mask leaves its clip while the target is borrowed.
-        let mask = self.take_mask(bounds);
+        // The mask is moved out while the target is borrowed.
+        let mask = match self.crossed_edges(bounds) {
+            None => None,
+            Some(edges) => match self.take_mask(edges) {
+                None => return,
+                mask => mask,
+            },
+        };
         if let Some(target) = self.target(area) {
-            target.fill_path(path, paint, rule, Transform::identity(), mask.as_ref());
+            let mask = mask.as_ref().map(|clip| &clip.mask);
+            target.fill_path(path, paint, rule, Transform::identity(), mask);
         }
-        self.put_back(mask);
+        if mask.is_some() {
+            self.mask = mask;
+        }
     }
 
-    /// The mask of the clip, if a shape crosses its edge
-    fn take_mask(&mut self, bounds: Rect) -> Option<Mask> {
-        let (width, height) = (self.page.width(), self.page.height());
-        let clip = self.clips.last_mut()?;
-        let edges = clip.rectangle?;
-        let page = Rect::from_xywh(0.0, 0.0, width as f32, height as f32)?;
+    /// The clip, if a shape crosses its edge
+    fn crossed_edges(&self, bounds: Rect) -> Option<Rect> {
+        let edges = self.clips.last()?.rectangle?;
+        let (width, height) = (self.page.width() as f32, self.page.height() as f32);
         // An edge of the page needs no mask.
-        let is_inside = (bounds.left() >= edges.left() || edges.left() <= page.left())
-            && (bounds.top() >= edges.top() || edges.top() <= page.top())
-            && (bounds.right() <= edges.right() || edges.right() >= page.right())
-            && (bounds.bottom() <= edges.bottom() || edges.bottom() >= page.bottom());
-        if is_inside {
-            return None;
-        }
-        clip.mask.take().or_else(|| {
-            let mut mask = Mask::new(width, height)?;
-            let path = PathBuilder::from_rect(edges);
-            mask.fill_path(&path, FillRule::Winding, true, Transform::identity());
-            Some(mask)
-        })
+        let is_inside = (bounds.left() >= edges.left() || edges.left() <= 0.0)
+            && (bounds.top() >= edges.top() || edges.top() <= 0.0)
+            && (bounds.right() <= edges.right() || edges.right() >= width)
+            && (bounds.bottom() <= edges.bottom() || edges.bottom() >= height);
+        (!is_inside).then_some(edges)
     }
 
-    fn put_back(&mut self, mask: Option<Mask>) {
-        if let (Some(clip), Some(mask)) = (self.clips.last_mut(), mask) {
-            clip.mask = Some(mask);
-        }
+    /// The mask of a clip. Without memory for it the page fails.
+    fn take_mask(&mut self, edges: Rect) -> Option<ClipMask> {
+        let (width, height) = (self.page.width(), self.page.height());
+        let mut mask = match self.mask.take() {
+            Some(ready) if ready.edges == edges => return Some(ready),
+            Some(ClipMask { edges, mut mask }) => {
+                // Only the pixels that the last clip has touched
+                let area = Area {
+                    left: (edges.left().floor() as u32).min(width),
+                    top: (edges.top().floor() as u32).min(height),
+                    right: (edges.right().ceil() as u32).min(width),
+                    bottom: (edges.bottom().ceil() as u32).min(height),
+                };
+                clear(mask.data_mut(), width, 1, area);
+                mask
+            }
+            None => {
+                let mask = Mask::new(width, height);
+                if mask.is_none() {
+                    self.fail(FopError::Generic(format!(
+                        "not enough memory to cut off areas in an image of {width} x {height} \
+                         pixels"
+                    )));
+                }
+                mask?
+            }
+        };
+        let path = PathBuilder::from_rect(edges);
+        mask.fill_path(&path, FillRule::Winding, true, Transform::identity());
+        Some(ClipMask { edges, mask })
     }
 
     pub fn shape(&mut self, shape: &Shape) {
@@ -402,8 +435,15 @@ impl Canvas {
             let (x, y) = (f64::from(x) / h - from.0, f64::from(y) / v - from.1);
             x * ux + y * uy
         });
-        let nearest = along.into_iter().fold(f64::INFINITY, f64::min);
-        let farthest = along.into_iter().fold(0.0, f64::max).min(length);
+        // A dot is also before and behind its centre.
+        let around = if matches!(dash, Dash::Dots { .. }) {
+            half
+        } else {
+            0.0
+        };
+        let nearest = along.into_iter().fold(f64::INFINITY, f64::min) - around;
+        let farthest = along.into_iter().fold(0.0, f64::max) + around;
+        let farthest = farthest.min(length);
         // Whole periods, and one more on both sides
         let first = (nearest.max(0.0) / period).floor() - 1.0;
         let first = first.max(0.0) as u64;
@@ -483,10 +523,11 @@ fn intersection(a: Rect, b: Rect) -> Option<Rect> {
     )
 }
 
-fn clear(pixmap: &mut Pixmap, area: Area) {
-    let row = pixmap.width() as usize * 4;
-    let columns = area.left as usize * 4..area.right as usize * 4;
-    let rows = pixmap.data_mut().chunks_exact_mut(row.max(4));
+/// Sets a part of a picture to zero that has so many bytes for a pixel.
+fn clear(data: &mut [u8], width: u32, pixel: usize, area: Area) {
+    let row = width as usize * pixel;
+    let columns = area.left as usize * pixel..area.right as usize * pixel;
+    let rows = data.chunks_exact_mut(row.max(1));
     for row in rows.take(area.bottom as usize).skip(area.top as usize) {
         row[columns.clone()].fill(0);
     }

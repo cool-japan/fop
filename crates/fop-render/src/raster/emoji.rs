@@ -5,14 +5,17 @@ use super::canvas::{solid, Canvas};
 use super::pictures;
 use super::{layers, system_fonts};
 use crate::image_pixels::DocumentImages;
-use fop_context::Context;
+use crate::paint::MAX_REPORTED;
+use fop_context::{Context, Event, Severity, StopReason};
+use fop_fonts::events;
 use fop_types::{Color, Result};
 use harfrust::{Buffer, ShapeOptions, ShaperFont};
 use read_fonts::model::glyph::bitmap::{BitmapGlyph, Origin, Pixels};
 use read_fonts::model::glyph::GlyphSourceOrder;
 use read_fonts::model::{Blob, Font};
 use read_fonts::types::GlyphId;
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
+use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -33,6 +36,9 @@ impl AsRef<[u8]> for SharedBytes {
 /// A font with coloured glyphs
 pub(super) struct ColorFont {
     font: Font,
+    name: String,
+    /// Glyphs whose colours cannot be used, as far as they have been reported
+    damaged: RefCell<HashSet<u32>>,
 }
 
 /// How a glyph is shown in its own colours
@@ -70,13 +76,54 @@ pub(super) struct Shown {
 }
 
 impl ColorFont {
-    /// `None` if no glyph has colours
-    pub fn new(file: Arc<[u8]>, index: u32) -> Option<Self> {
+    /// `None` if no glyph has colours. `name` is for messages.
+    pub fn new(file: Arc<[u8]>, index: u32, name: String) -> Option<Self> {
         let font = Font::new(Blob::Shared(Arc::new(SharedBytes(file))), index)?;
         let has_pictures = !font
             .bitmap_strikes_with(GlyphSourceOrder::COLOR_BITMAPS)
             .is_empty();
-        (has_pictures || !font.color_glyphs().is_empty()).then_some(Self { font })
+        (has_pictures || !font.color_glyphs().is_empty()).then(|| Self {
+            font,
+            name,
+            damaged: RefCell::default(),
+        })
+    }
+
+    /// Reports colours that cannot be used, once for a glyph and only the first ones.
+    fn report(
+        &self,
+        glyph: u32,
+        reason: &str,
+        context: &Context,
+    ) -> std::result::Result<(), StopReason> {
+        let name = &self.name;
+        let mut damaged = self.damaged.borrow_mut();
+        if damaged.len() > MAX_REPORTED || !damaged.insert(glyph) {
+            return Ok(());
+        }
+        let (subject, message) = if damaged.len() > MAX_REPORTED {
+            (
+                format!("other colours of {name}"),
+                format!(
+                    "the colours of more than {MAX_REPORTED} glyphs of the font {name} cannot be \
+                     used; the others are not reported"
+                ),
+            )
+        } else {
+            (
+                format!("colours of glyph {glyph} of {name}"),
+                format!(
+                    "the colours of glyph {glyph} of the font {name} cannot be used, and it is \
+                     printed without them: {reason}"
+                ),
+            )
+        };
+        let event = Event::new(events::GLYPH_DAMAGED, Severity::Warning, message);
+        context.report(
+            event
+                .with_param("subject", subject)
+                .with_param("reason", reason),
+        )
     }
 
     pub fn units_per_em(&self) -> f64 {
@@ -102,14 +149,20 @@ impl ColorFont {
             // An incomplete glyph would be worse than one in black.
             match layers.paint(&mut layers::Nothing) {
                 Ok(()) => return Ok(Some(Colored::Layers)),
-                Err(error) => log::warn!("the colours of glyph {glyph} are damaged: {error}"),
+                Err(error) => self.report(glyph, &error.to_string(), context)?,
             }
         }
         let Some(picture) = self.picture(glyph) else {
             return Ok(None);
         };
         let (pixmap, is_mask) = match picture.pixels() {
-            Pixels::Png(file) => (decoded(file, context)?, false),
+            Pixels::Png(file) => match decoded(file, context)? {
+                Ok(pixmap) => (Some(pixmap), false),
+                Err(reason) => {
+                    self.report(glyph, &reason, context)?;
+                    return Ok(None);
+                }
+            },
             Pixels::Bgra(pixels) => {
                 let samples = pixels.data().chunks_exact(4);
                 // A colour above its opacity would not be a colour.
@@ -131,7 +184,7 @@ impl ColorFont {
             }
         };
         let Some(pixmap) = pixmap else {
-            log::warn!("the picture of glyph {glyph} is damaged");
+            self.report(glyph, "its picture is empty", context)?;
             return Ok(None);
         };
         let units = self.units_per_em();
@@ -209,10 +262,9 @@ impl ColorFont {
         let Shader::SolidColor(color) = solid(color).shader else {
             return Ok(());
         };
-        let painted = layers::painted(&glyph, &self.font, (area, to_pixels), color, context)?;
-        if let Some(picture) = painted {
-            canvas.stamp(picture.as_ref(), (area.left, area.top));
-        }
+        let limits = (context, layers::MAX_LAYER_PIXELS);
+        let painted = layers::painted(&glyph, &self.font, (area, to_pixels), color, limits)?;
+        canvas.stamp(painted.as_ref(), (area.left, area.top));
         Ok(())
     }
 
@@ -270,17 +322,15 @@ impl ColorFont {
     }
 }
 
-/// The picture of a glyph. `None` if it is damaged or beyond a limit of the job.
-fn decoded(file: &[u8], context: &Context) -> Result<Option<Pixmap>> {
+/// The picture of a glyph, or why it cannot be used: it is damaged or beyond a limit of the
+/// job.
+fn decoded(file: &[u8], context: &Context) -> Result<std::result::Result<Pixmap, String>> {
     context.checkpoint()?;
     let images = DocumentImages::silent_with_limits(context);
     let raster = images.load(file).and_then(|image| images.decode(&image));
     match raster {
-        Ok(raster) => pictures::pixmap(&raster).map(Some),
-        Err(error) => {
-            log::debug!("the picture of a glyph is damaged: {error}");
-            Ok(None)
-        }
+        Ok(raster) => pictures::pixmap(&raster).map(Ok),
+        Err(error) => Ok(Err(error.to_string())),
     }
 }
 
@@ -311,7 +361,8 @@ impl PictureFonts {
             let fonts = files.filter_map(|path| {
                 let size = std::fs::metadata(path).ok()?.len();
                 let file = (size <= MAX_FILE).then(|| std::fs::read(path).ok())??;
-                ColorFont::new(file.into(), 0).map(Rc::new)
+                let name = path.file_stem().unwrap_or_default().to_string_lossy();
+                ColorFont::new(file.into(), 0, name.into_owned()).map(Rc::new)
             });
             fonts.collect()
         })
@@ -331,7 +382,8 @@ impl PictureFonts {
     #[cfg(test)]
     pub fn of(files: Vec<Vec<u8>>) -> Self {
         let fonts = files.into_iter();
-        let fonts = fonts.filter_map(|file| ColorFont::new(file.into(), 0).map(Rc::new));
+        let fonts = fonts
+            .filter_map(|file| ColorFont::new(file.into(), 0, "Pictures".to_string()).map(Rc::new));
         Self {
             fonts: OnceCell::from(fonts.collect::<Vec<_>>()),
         }

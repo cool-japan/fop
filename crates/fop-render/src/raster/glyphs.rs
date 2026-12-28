@@ -214,7 +214,13 @@ impl<'a> Glyphs<'a> {
             Tier::System => self.system?,
         };
         let face = conversion.services().fonts.fonts().set().face(id);
-        let font = face.and_then(|face| ColorFont::new(Arc::clone(face.data()), face.index()));
+        let font = face.and_then(|face| {
+            ColorFont::new(
+                Arc::clone(face.data()),
+                face.index(),
+                postscript_name(&face),
+            )
+        });
         let font = font.map(Rc::new);
         self.colors.insert(source, font.clone());
         font
@@ -395,10 +401,11 @@ impl<'a> Glyphs<'a> {
             return Ok(());
         };
         for picture in pictures {
-            // The clusters that it stands for
-            let inside = order.iter().zip(&starts);
-            let inside = inside.filter(|(_, start)| picture.text.contains(*start));
-            let numbers: Vec<usize> = inside.map(|(&number, _)| number).collect();
+            // The clusters that it stands for. A row can be long, so they are not all
+            // looked at for each picture.
+            let first_inside = starts.partition_point(|&start| start < picture.text.start);
+            let after = starts.partition_point(|&start| start < picture.text.end);
+            let numbers = order.get(first_inside..after).unwrap_or_default();
             let glyphs = || numbers.iter().flat_map(|&number| &row[number].glyphs);
             let left = glyphs().map(|glyph| glyph.x).min();
             let right = glyphs().map(|glyph| glyph.x + glyph.advance).max();
