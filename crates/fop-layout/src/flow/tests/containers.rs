@@ -247,6 +247,28 @@ fn turned_containers_in_each_other() {
     assert_eq!(pages.lines(0)[2].3, 40.0);
 }
 
+/// The first page of `tests/corpus/container/turned.fo`, 40pt further to the upper left. The
+/// container with "half" is from (0, 24) to (36, 54) in the one around it, which leads (x, y)
+/// to (10 + y, 130 - x): it begins at (0, 54) there.
+#[test]
+fn turned_containers_below_each_other() {
+    let tree = flow(
+        (300, 200),
+        r#"<fo:block-container width="200pt" height="60pt" display-align="center"><fo:block id="centre">centre</fo:block></fo:block-container><fo:block-container width="100pt" height="60pt" reference-orientation="90"><fo:block id="up">up</fo:block><fo:block text-align="end" id="end">end</fo:block><fo:block-container width="36pt" height="30pt" reference-orientation="90"><fo:block id="half">half</fo:block></fo:block-container></fo:block-container><fo:block-container width="120pt" height="40pt" reference-orientation="180"><fo:block id="down">down</fo:block></fo:block-container><fo:block-container width="48pt" height="36pt" reference-orientation="270"><fo:block id="right">right</fo:block></fo:block-container>"#,
+    );
+    let pages = quiet(&tree);
+    for (id, x, y) in [
+        ("centre", 10.0, 34.0),
+        ("up", 10.0, 130.0),
+        ("end", 22.0, 130.0),
+        ("half", 64.0, 130.0),
+        ("down", 130.0, 170.0),
+        ("right", 58.0, 170.0),
+    ] {
+        assert_eq!(pages.id(id), (1, x, y), "{id}");
+    }
+}
+
 /// 7.15.3: a percentage of the height counts where the height around it is given.
 #[test]
 fn percentages_of_heights() {

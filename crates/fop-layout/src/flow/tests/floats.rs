@@ -454,6 +454,15 @@ fn floats_that_are_left_out() {
     let (pages, found) = events(&flow((120, 60), &format!("<fo:block>{before}a</fo:block>")));
     assert_eq!(found, [event("fo.unsupported-element", "float")]);
     assert_eq!(starts(&pages, 0), [at("a", 10.0, 10.0)]);
+
+    let start = float(r#"float="start""#, 12);
+    let leader = format!(
+        r#"<fo:block>a<fo:leader leader-pattern="use-content" leader-length="24pt">{start}-</fo:leader>b</fo:block>"#
+    );
+    let (pages, found) = events(&flow((120, 60), &leader));
+    assert_eq!(found, [event("fo.unsupported-element", "float")]);
+    // Four dashes are 24pt, and no float moves the line.
+    assert_eq!(starts(&pages, 0), [at("a----b", 10.0, 10.0)]);
 }
 
 /// Floats in cells, static content and floats
