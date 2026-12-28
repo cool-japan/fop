@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Figures at the top of the page, one of which has to wait for the next page. -->
+<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format" font-family="Courier" font-size="10pt" line-height="12pt">
+  <fo:layout-master-set>
+    <fo:simple-page-master master-name="page" page-width="300pt" page-height="220pt" margin="50pt">
+      <fo:region-body/>
+    </fo:simple-page-master>
+  </fo:layout-master-set>
+  <fo:page-sequence master-reference="page">
+    <fo:static-content flow-name="xsl-before-float-separator">
+      <fo:block font-size="6pt" line-height="8pt">figures</fo:block>
+    </fo:static-content>
+    <fo:static-content flow-name="xsl-footnote-separator">
+      <fo:block font-size="6pt" line-height="8pt">notes</fo:block>
+    </fo:static-content>
+    <fo:flow flow-name="xsl-region-body">
+      <fo:block><fo:float float="before"><fo:block>f1</fo:block><fo:block>f2</fo:block></fo:float>d01</fo:block>
+      <fo:block>d02</fo:block>
+      <fo:block>d03 <fo:basic-link internal-destination="figure">Figure</fo:basic-link><fo:float float="before"><fo:block id="figure">g1</fo:block><fo:block>g2</fo:block><fo:block>g3</fo:block><fo:block>g4</fo:block><fo:block>g5</fo:block></fo:float></fo:block>
+      <fo:block>d04</fo:block>
+      <fo:block>d05</fo:block>
+      <fo:block>d06</fo:block>
+      <fo:block>d07</fo:block>
+      <fo:block>d08</fo:block>
+      <fo:block>d09 <fo:footnote><fo:inline>(1)</fo:inline><fo:footnote-body><fo:block>n1</fo:block></fo:footnote-body></fo:footnote></fo:block>
+    </fo:flow>
+  </fo:page-sequence>
+</fo:root>

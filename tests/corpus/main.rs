@@ -96,6 +96,10 @@ corpus! {
         labels_and_bodies => "labels-and-bodies",
         page_breaks => "page-breaks",
     }
+    notes {
+        before_floats => "before-floats",
+        footnotes => "footnotes",
+    }
     page {
         body_sizes => "body-sizes",
         citation_last => "citation-last",

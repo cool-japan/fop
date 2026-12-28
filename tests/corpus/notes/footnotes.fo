@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Footnotes of a block and of two cells, and one that goes on on the next page. -->
+<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format" font-family="Courier" font-size="10pt" line-height="12pt">
+  <fo:layout-master-set>
+    <fo:simple-page-master master-name="page" page-width="300pt" page-height="220pt" margin="50pt">
+      <fo:region-body/>
+    </fo:simple-page-master>
+  </fo:layout-master-set>
+  <fo:page-sequence master-reference="page">
+    <fo:static-content flow-name="xsl-footnote-separator">
+      <fo:block font-size="6pt" line-height="8pt">notes</fo:block>
+    </fo:static-content>
+    <fo:flow flow-name="xsl-region-body">
+      <fo:block>a01 <fo:footnote><fo:inline>(1)</fo:inline><fo:footnote-body><fo:block>n101</fo:block></fo:footnote-body></fo:footnote></fo:block>
+      <fo:block>a02</fo:block>
+      <fo:table table-layout="fixed" width="100%">
+        <fo:table-body>
+          <fo:table-row>
+            <fo:table-cell><fo:block>b01 <fo:footnote><fo:inline>(2)</fo:inline><fo:footnote-body><fo:block>n201</fo:block></fo:footnote-body></fo:footnote></fo:block></fo:table-cell>
+            <fo:table-cell><fo:block>b02 <fo:footnote><fo:inline>(3)</fo:inline><fo:footnote-body><fo:block>n301</fo:block><fo:block>n302</fo:block></fo:footnote-body></fo:footnote></fo:block></fo:table-cell>
+          </fo:table-row>
+        </fo:table-body>
+      </fo:table>
+      <fo:block>c01</fo:block>
+      <fo:block>c02</fo:block>
+      <fo:block>c03</fo:block>
+      <fo:block>c04 <fo:footnote><fo:inline>(4)</fo:inline><fo:footnote-body><fo:block id="long" orphans="2" widows="2" linefeed-treatment="preserve">n401
+n402
+n403
+n404
+n405
+n406
+n407
+n408
+n409
+n410</fo:block></fo:footnote-body></fo:footnote></fo:block>
+      <fo:block break-before="page"><fo:basic-link internal-destination="long">c05</fo:basic-link></fo:block>
+    </fo:flow>
+  </fo:page-sequence>
+</fo:root>
