@@ -227,12 +227,13 @@ impl<'t> Floats<'t> {
         next: Option<&'l Arc<Frame>>,
         least: usize,
     ) -> Option<usize> {
-        let last = self.tail.len().checked_sub(1).filter(|_| !self.is_start);
+        let last = self.tail.len().checked_sub(1);
         let last = last.and_then(|last| self.tail.get(last));
+        // Breaks of blocks that the last box is in are behind the start of the part as well.
         let mut before = last.map(|last| &*last.payload.frame);
         // The box, the blocks and the floats in their order. Without anything that has its
         // place in front of it, the first break is the one that the part begins with.
-        let mut has_place = before.is_some();
+        let mut has_place = before.is_some() && !self.is_start;
         let mut is_break = |frame: &'l Arc<Frame>, is_float: bool| {
             let is_forced = between(before, &[], Some(frame)).forced_breaks() > 0;
             before = Some(frame);

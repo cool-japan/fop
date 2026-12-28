@@ -633,3 +633,21 @@ fn a_container_that_is_too_wide_is_reported_once() {
     assert_eq!(pages.pages.len(), 2);
     assert_eq!(found, [event("layout.content-overflow", "block-container")]);
 }
+
+/// The outer block begins with a break and so does the one with the float, so that the first
+/// empty block has a page of its own. However many are there, the table is below the float of
+/// the second page.
+#[test]
+fn a_table_is_below_a_float_behind_two_breaks() {
+    let float = float(r#"float="start""#, 24);
+    let table = "<fo:table><fo:table-body><fo:table-row><fo:table-cell><fo:block>x</fo:block></fo:table-cell></fo:table-row></fo:table-body></fo:table>";
+    for count in 1..=3 {
+        let content = format!(
+            r#"<fo:block break-before="page">{}<fo:block break-before="page">{float}{table}</fo:block></fo:block>"#,
+            "<fo:block/>".repeat(count)
+        );
+        let pages = quiet(&flow((120, 96), &content));
+        assert_eq!(pages.pages.len(), 2, "{count}");
+        assert_eq!(beside(&pages, 1), [at("x", 10.0, 34.0)], "{count}");
+    }
+}
