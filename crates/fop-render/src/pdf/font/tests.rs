@@ -236,8 +236,8 @@ fn embedded_truetype_fonts_have_scaled_metrics() {
             ("Subtype", name("CIDFontType2")),
             ("CIDToGIDMap", name("Identity")),
             ("W", width_list(1, &[684.08, 634.77])),
-            // .notdef: 1229 units
-            ("DW", 600.1.into()),
+            // .notdef: 1229 units, which are 600.1; table 117 asks for an integer.
+            ("DW", 600.into()),
         ],
     );
     // hhea: ascender 1901, descender -483; OS/2: capital height 1493
