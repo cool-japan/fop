@@ -6,6 +6,8 @@
 //! - An area can be moved, but not turned or scaled. A transform is replaced by its
 //!   translation, with the event [`TRANSFORM_LOST`].
 //! - Text goes over as strings, about one for each word, at the places of its glyphs.
+//!   [`AreaContent::Line`] would keep the glyphs themselves, but the renderers do not
+//!   use the glyphs of an area yet: they would lose the places in a justified line.
 //!   The renderers choose the font again and put the letters of a word side by side,
 //!   so kerning, ligatures, joined letters, accents that are characters of their own
 //!   and glyphs above or below the baseline are not as layout has shaped them. A
