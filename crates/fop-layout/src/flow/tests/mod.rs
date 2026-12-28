@@ -18,6 +18,9 @@ mod pages;
 mod random;
 mod rows;
 mod support;
+mod table_breaks;
+mod table_oracle;
+mod tables;
 mod text;
 mod whole;
 

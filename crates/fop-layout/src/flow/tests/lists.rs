@@ -32,13 +32,13 @@ pub(super) fn list(attributes: &str, items: &[String]) -> String {
 }
 
 /// The text of the lines with their left end and top in points
-fn places(page: &PageArea) -> Vec<(String, i32, i32)> {
+pub(super) fn places(page: &PageArea) -> Vec<(String, i32, i32)> {
     let found = lines(page).into_iter();
     let found = found.map(|l| (l.text.trim_end().to_string(), l.left / 1_000, l.top / 1_000));
     found.collect()
 }
 
-fn place(text: &str, left: i32, top: i32) -> (String, i32, i32) {
+pub(super) fn place(text: &str, left: i32, top: i32) -> (String, i32, i32) {
     (text.into(), left, top)
 }
 
@@ -50,9 +50,9 @@ fn first(content: &str) -> Vec<(String, i32, i32)> {
 }
 
 /// Pages of one size
-const SAME: &str = r#"<fo:repeatable-page-master-reference master-reference="a"/>"#;
+pub(super) const SAME: &str = r#"<fo:repeatable-page-master-reference master-reference="a"/>"#;
 
-fn on_pages(job: &Job, (width, height): (u32, u32), content: &str) -> Vec<PageArea> {
+pub(super) fn on_pages(job: &Job, (width, height): (u32, u32), content: &str) -> Vec<PageArea> {
     job.pages(&pages_of(&[("a", width, height)], SAME, content))
 }
 
@@ -402,7 +402,7 @@ fn both_sides_go_on_at_another_width() {
 }
 
 /// The words of every block over all pages, in the order of the document
-fn by_block(pages: &[PageArea]) -> BTreeMap<NodeId, String> {
+pub(super) fn by_block(pages: &[PageArea]) -> BTreeMap<NodeId, String> {
     let mut found: BTreeMap<NodeId, String> = BTreeMap::new();
     for page in pages {
         let nodes = page.nodes.iter();
@@ -776,7 +776,7 @@ fn random_nested_lists_keep_their_text() {
 }
 
 /// No line is outside of the page or the blocks around it, or on another one.
-fn check_page(page: &PageArea, place: &str) {
+pub(super) fn check_page(page: &PageArea, place: &str) {
     let mut boxes: Vec<[i32; 4]> = Vec::new();
     let mut around: Vec<(u32, [i32; 4])> = Vec::new();
     for (index, node) in page.nodes.iter().enumerate() {
