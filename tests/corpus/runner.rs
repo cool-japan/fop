@@ -5,12 +5,13 @@ use crate::support::pipeline::convert;
 use crate::support::probe::Probe;
 use fop_context::Context;
 use fop_core::{FoTree, FoTreeBuilder};
-use fop_fonts::{FontPolicy, FontSession, FontSet, StandardFonts};
+use fop_fonts::{FontPolicy, StandardFonts};
+use fop_layout::area::page::PageSink;
 use fop_layout::flow::compat::AreaTreeSink;
 use fop_layout::flow::DocumentLayout;
 use fop_layout::{AreaTree, LayoutEngine, Services};
-use fop_render::PdfRenderer;
-use fop_resources::{AccessPolicy, ImageStore, ImageStoreOptions, PolicyResolver};
+use fop_render::{Conversion, PdfRenderer};
+use fop_resources::{AccessPolicy, PolicyResolver};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -50,53 +51,53 @@ pub fn documents() -> Vec<String> {
     found
 }
 
-/// Call `work` with the services of a job that can use what the shipped engine can:
-/// the standard fonts by their names, and images in the document itself.
-pub fn with_services<T>(work: impl FnOnce(Services<'_>) -> T) -> T {
+/// A job that can use what the shipped engine can: the standard fonts by their names, and
+/// images in the document itself
+pub fn conversion() -> Conversion {
     let policy = FontPolicy {
         need_embedding: false,
         standard_fonts: StandardFonts::ByName,
     };
     let resolver = PolicyResolver::new(&AccessPolicy::deny_all(), []);
     let resolver = Arc::new(resolver.expect("test: a policy without directories"));
-    work(Services {
-        ctx: &Context::default(),
-        fonts: &FontSession::new(FontSet::standard_only(), policy),
-        images: &ImageStore::new(resolver, ImageStoreOptions::default()),
-        base: None,
-    })
+    let engine = fop_render::Engine::default().with_resolver(resolver);
+    engine.conversion(Context::default(), policy)
 }
 
-/// Paint an area tree of the document `fo`.
-pub fn paint(tree: &AreaTree, fo: &FoTree) -> Result<Vec<u8>, String> {
-    PdfRenderer::new()
-        .render_with_fo(tree, fo)
-        .and_then(|document| document.to_bytes())
-        .map_err(|e| format!("render: {e}"))
+/// The PDF file for the pages that `fill` hands over, which are written one by one
+pub fn write(
+    fo: &FoTree,
+    conversion: &Conversion,
+    fill: impl FnOnce(&mut dyn PageSink) -> fop_types::Result<()>,
+) -> Result<Vec<u8>, String> {
+    let renderer = PdfRenderer::for_conversion(conversion);
+    let sink = renderer.stream(renderer.document(fo), fo, Vec::new());
+    let mut sink = sink.map_err(|e| format!("render: {e}"))?;
+    fill(&mut sink).map_err(|e| format!("layout: {e}"))?;
+    sink.finish().map_err(|e| format!("render: {e}"))
 }
 
-/// The areas of the new engine
-fn lay_out_new(fo: &FoTree, services: Services<'_>) -> Result<AreaTree, String> {
-    let mut sink = AreaTreeSink::new(fo, services);
-    let done = DocumentLayout::new(fo, services).run(&mut sink);
-    done.and_then(|_| sink.finish())
-        .map_err(|e| format!("layout: {e}"))
-}
-
-fn parse(fo: &str) -> Result<FoTree, String> {
+pub fn parse(fo: &str) -> Result<FoTree, String> {
     let fo = FoTreeBuilder::new().parse(fo.as_bytes());
     fo.map_err(|e| format!("parse: {e}"))
 }
 
 /// Like [`convert`], with the new engine
 pub fn convert_new(fo: &str) -> Result<Vec<u8>, String> {
-    let fo = parse(fo)?;
-    paint(&with_services(|services| lay_out_new(&fo, services))?, &fo)
+    let (fo, conversion) = (parse(fo)?, conversion());
+    write(&fo, &conversion, |sink| {
+        let layout = DocumentLayout::new(&fo, conversion.services());
+        layout.run(sink).map(|_| ())
+    })
 }
 
 /// The areas of the new engine for a document
 pub fn convert_new_with(fo: &str, services: Services<'_>) -> Result<AreaTree, String> {
-    lay_out_new(&parse(fo)?, services)
+    let fo = parse(fo)?;
+    let mut sink = AreaTreeSink::new(&fo, services);
+    let done = DocumentLayout::new(&fo, services).run(&mut sink);
+    done.and_then(|_| sink.finish())
+        .map_err(|e| format!("layout: {e}"))
 }
 
 /// The areas of the shipped engine for a document

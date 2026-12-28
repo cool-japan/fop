@@ -127,7 +127,10 @@ fn probe_page(
                 result.fills.push((fill, area));
                 result.rules.extend(thin_rule(fill, area));
             }
-            Painted::Shape { .. } => {}
+            Painted::Shape { fill, rect, side } => {
+                let side = side.and_then(|_| thin_rule(fill, area(rect)));
+                result.rules.extend(side);
+            }
             Painted::Line {
                 stroke,
                 from,

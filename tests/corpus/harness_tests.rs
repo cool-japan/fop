@@ -299,6 +299,33 @@ fn rectangles_strokes_and_clips_are_recorded() {
     assert!(page.words[0].visible && !page.words[1].visible);
 }
 
+/// A border is one path with a hole if all sides are alike, and otherwise a trapezoid for
+/// each side.
+#[test]
+fn the_sides_of_a_border_are_rules() {
+    let page = &probe(&fixtures::page(
+        "1 0 0 rg 10 20 100 50 re 12 22 96 46 re f*\n\
+         0 0 1 rg 200 20 m 300 20 l 297 24 l 204 24 l h f",
+    ))
+    .pages[0];
+    let rules: Vec<_> = page
+        .rules
+        .iter()
+        .map(|r| (r.horizontal, r.at, r.from, r.to, r.width))
+        .collect();
+    // The page is 500pt high.
+    let expected = [
+        (true, 500.0 - 69.0, 10.0, 110.0, 2.0),
+        (false, 109.0, 430.0, 480.0, 2.0),
+        (true, 500.0 - 21.0, 10.0, 110.0, 2.0),
+        (false, 11.0, 430.0, 480.0, 2.0),
+        (true, 500.0 - 22.0, 200.0, 300.0, 4.0),
+    ];
+    assert_eq!(rules, expected);
+    // Nothing is painted in the middle.
+    assert_eq!(page.fills.len(), 4);
+}
+
 #[test]
 fn form_and_image_objects_are_placed() {
     let form = fixtures::stream(
