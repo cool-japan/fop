@@ -138,7 +138,7 @@ pub(super) struct FlowContext<'t> {
     pub(super) first_page_number: usize,
 }
 
-impl StreamingLayoutEngine {
+impl StreamingLayoutEngine<'_> {
     /// Lay out a flow child with the main engine, detached from any page.
     fn layout_unplaced(
         &self,
@@ -283,7 +283,7 @@ impl StreamingLayoutEngine {
         let page = current_page(pages)?;
         let (area_id, height) = match &source {
             PlacedSource::Node(node_id) => {
-                let Some(metrics) = self.measure_block(fo_tree, *node_id, body_width) else {
+                let Some(metrics) = self.measure_block(fo_tree, *node_id, body_width)? else {
                     return Ok(None);
                 };
                 let area_id = self.emit_block(

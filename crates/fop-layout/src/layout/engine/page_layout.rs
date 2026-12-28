@@ -35,7 +35,7 @@ fn specified_width(style: &ComputedStyle) -> Option<Length> {
     fixed(width.optimum)
 }
 
-impl LayoutEngine {
+impl LayoutEngine<'_> {
     /// Compute the rectangles of the regions of the `fo:simple-page-master` with
     /// the name `master_reference`.
     ///

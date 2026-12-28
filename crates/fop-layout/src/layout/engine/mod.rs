@@ -14,11 +14,13 @@ mod table_layout;
 mod table_measure;
 pub(super) mod types;
 
-use crate::area::{AreaContent, AreaTree};
+use crate::area::{Area, AreaContent, AreaTree, TraitSet};
+use crate::layout::properties::{painted_line, EngineServices};
 use crate::layout::view::FoView;
 use crate::layout::PageNumberResolver;
+use crate::Services;
 use fop_core::{FoNodeData, FoTree, NodeId};
-use fop_types::{FontRegistry, Length, Result};
+use fop_types::{Length, Rect, Result};
 
 use markers::DocumentMarkerState;
 
@@ -26,30 +28,51 @@ pub(super) use list_layout::has_nested_blocks;
 pub use types::{ClearSide, FloatSide, MultiColumnLayout};
 
 /// Layout engine - transforms FO tree to area tree
-pub struct LayoutEngine {
+///
+/// [`LayoutEngine::new`] measures with the standard 14 fonts.
+/// [`LayoutEngine::with_services`] measures with the fonts of a job, and stops when
+/// the job does.
+pub struct LayoutEngine<'a> {
     /// Default page width (A4)
     pub(super) page_width: Length,
 
     /// Default page height (A4)
     pub(super) page_height: Length,
 
-    /// Font registry for text measurement
-    pub(super) font_registry: FontRegistry,
+    /// Fonts for measuring text, and limits
+    services: EngineServices<'a>,
 
     /// Enable streaming mode for large documents
     /// When true, prefer using layout_streaming() for memory-efficient processing
     pub(super) streaming_mode: bool,
 }
 
-impl LayoutEngine {
-    /// Create a new layout engine
+impl<'a> LayoutEngine<'a> {
+    /// Create a new layout engine with the standard fonts
+    ///
+    /// Fonts and characters that they do not have are not reported here. That is
+    /// left to the renderer, which may have other fonts.
     pub fn new() -> Self {
+        Self::from_services(EngineServices::standard())
+    }
+
+    /// Create a layout engine that works with the services of a job
+    pub fn with_services(services: Services<'a>) -> Self {
+        Self::from_services(EngineServices::Given(services))
+    }
+
+    fn from_services(services: EngineServices<'a>) -> Self {
         Self {
             page_width: Length::from_mm(210.0),  // A4 width
             page_height: Length::from_mm(297.0), // A4 height
-            font_registry: FontRegistry::new(),
+            services,
             streaming_mode: false,
         }
+    }
+
+    /// What text is measured with
+    pub(super) fn services(&self) -> Services<'_> {
+        self.services.get()
     }
 
     /// Enable streaming mode for large documents
@@ -86,9 +109,34 @@ impl LayoutEngine {
 
         // Second pass: Resolve page number citations
         self.resolve_citations(&mut area_tree, &resolver)?;
+        self.shape_areas(&mut area_tree)?;
         area_tree.id_areas = resolver.into_id_areas();
 
         Ok(area_tree)
+    }
+
+    /// An area with a line of text that has just been measured
+    pub(super) fn text_area(&self, rect: Rect, text: &str, traits: TraitSet) -> Result<Area> {
+        let line = painted_line(text, &traits, rect.width, self.services())?;
+        Ok(Area::line(rect, line).with_traits(traits))
+    }
+
+    /// Replaces the texts of a finished tree by the lines that were measured, so
+    /// that a renderer need not choose fonts and positions. The lines of blocks have
+    /// theirs since [`Self::text_area`], while the session still remembered them.
+    pub(super) fn shape_areas(&self, area_tree: &mut AreaTree) -> Result<()> {
+        let ids: Vec<_> = area_tree.iter().map(|(id, _)| id).collect();
+        for id in ids {
+            let Some(node) = area_tree.get_mut(id) else {
+                continue;
+            };
+            let area = &mut node.area;
+            if let Some(AreaContent::Text(text)) = &area.content {
+                let line = painted_line(text, &area.traits, area.width(), self.services())?;
+                area.content = Some(AreaContent::Line(line.into()));
+            }
+        }
+        Ok(())
     }
 
     /// Resolve page number citations in the area tree
@@ -137,7 +185,7 @@ impl LayoutEngine {
     }
 }
 
-impl Default for LayoutEngine {
+impl Default for LayoutEngine<'_> {
     fn default() -> Self {
         Self::new()
     }

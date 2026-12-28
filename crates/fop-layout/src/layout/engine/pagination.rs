@@ -137,7 +137,7 @@ struct BalanceEntry {
     forces_column_boundary: bool,
 }
 
-impl LayoutEngine {
+impl LayoutEngine<'_> {
     /// Lay out a whole `fo:page-sequence`, producing one or more page areas.
     ///
     /// Returns the id of the **first** page area (the page-sequence's principal

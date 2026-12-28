@@ -25,8 +25,9 @@
 //! than `content_width` in its natural setting.
 
 use crate::area::TraitSet;
-use crate::layout::properties::measure_text_metrics;
-use fop_types::{FontRegistry, Length};
+use crate::layout::properties::{measure_text_metrics, shape_words, EngineServices};
+use crate::Services;
+use fop_types::{Length, Result};
 
 /// Sentinel for an infinitely undesirable (prohibited) break.
 const INFINITE_PENALTY: f64 = 1.0e9;
@@ -87,7 +88,8 @@ struct TextBox {
 /// Glue: a flexible space that can stretch and shrink.
 #[derive(Debug, Clone)]
 struct Glue {
-    /// Natural width.
+    /// Natural width: all the room between the words on both sides, spacing
+    /// included.
     width: Length,
 
     /// How much the glue may grow beyond its natural width.
@@ -171,7 +173,7 @@ struct Node {
 }
 
 /// Knuth-Plass optimal line breaker.
-pub struct KnuthPlassBreaker {
+pub struct KnuthPlassBreaker<'a> {
     /// Available line width (the measure).
     line_width: Length,
 
@@ -181,21 +183,31 @@ pub struct KnuthPlassBreaker {
     /// Whether the paragraph is justified (enables glue shrink).
     justify: bool,
 
-    /// Font registry for text measurement.
-    font_registry: FontRegistry,
+    /// Fonts for measuring text.
+    services: EngineServices<'a>,
 
     /// Tolerance for acceptable lines (0 = strict, 10 = very loose).
     tolerance: u32,
 }
 
-impl KnuthPlassBreaker {
-    /// Create a new Knuth-Plass breaker for the given line width (measure).
+impl<'a> KnuthPlassBreaker<'a> {
+    /// Create a new Knuth-Plass breaker for the given line width (measure) that
+    /// measures with the standard fonts.
     pub fn new(line_width: Length) -> Self {
+        Self::from_services(line_width, EngineServices::standard())
+    }
+
+    /// Create a breaker that measures with the fonts of a job.
+    pub fn with_services(line_width: Length, services: Services<'a>) -> Self {
+        Self::from_services(line_width, EngineServices::Given(services))
+    }
+
+    fn from_services(line_width: Length, services: EngineServices<'a>) -> Self {
         Self {
             line_width,
             first_line_indent: Length::ZERO,
             justify: false,
-            font_registry: FontRegistry::new(),
+            services,
             tolerance: 2, // Default: moderate tolerance
         }
     }
@@ -234,16 +246,37 @@ impl KnuthPlassBreaker {
     /// Break `text` into the optimal sequence of lines, returning each line's
     /// text together with its measured natural width.
     ///
-    /// The natural widths are measured with the same font metrics the breaker
-    /// uses internally, so callers can position and align lines without
-    /// re-deriving glyph advances.
+    /// The natural widths are measured with the same fonts the breaker uses
+    /// internally, so callers can position and align lines without re-deriving
+    /// glyph advances.
+    ///
+    /// Measuring with the standard fonts cannot fail. A breaker with the services
+    /// of a job should use [`Self::try_break_into_lines`]: when these fail, the
+    /// result here is the whole text on one line of width zero.
     pub fn break_into_lines(&self, text: &str, traits: &TraitSet) -> Vec<LineBox> {
-        let items = self.text_to_items(text, traits);
+        self.try_break_into_lines(text, traits)
+            .unwrap_or_else(|error| {
+                log::error!("text cannot be measured, so its lines are not broken: {error}");
+                vec![LineBox {
+                    text: text.to_string(),
+                    natural_width: Length::ZERO,
+                }]
+            })
+    }
+
+    /// Like [`Self::break_into_lines`], but stops when the job is stopped, or when
+    /// it has no font for the text.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`FontSession::shape_line`](fop_fonts::FontSession::shape_line)
+    pub fn try_break_into_lines(&self, text: &str, traits: &TraitSet) -> Result<Vec<LineBox>> {
+        let items = self.text_to_items(text, traits)?;
         if items.is_empty() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let breaks = self.find_breaks(&items);
-        self.items_to_line_boxes(&items, &breaks)
+        self.items_to_line_boxes(&items, &breaks, traits)
     }
 
     /// The target width (measure) for the `line`-th line (1-based). The first
@@ -261,15 +294,24 @@ impl KnuthPlassBreaker {
     /// Each word becomes a box; each inter-word space becomes glue; the
     /// paragraph is terminated by a finishing glue (with near-infinite stretch
     /// so the last line may be short) followed by a forced-break penalty.
-    fn text_to_items(&self, text: &str, traits: &TraitSet) -> Vec<Item> {
+    ///
+    /// The widths are distances in the paragraph as a whole. A line can differ from
+    /// their sum by the kerning between a word and the space where it ends.
+    fn text_to_items(&self, text: &str, traits: &TraitSet) -> Result<Vec<Item>> {
         let mut items = Vec::new();
 
         let words: Vec<&str> = text.split_whitespace().collect();
         if words.is_empty() {
-            return items;
+            return Ok(items);
         }
 
-        let space_width = measure_text_metrics(" ", traits, &self.font_registry);
+        let services = self.services.get();
+        let text = words.join(" ");
+        let paragraph = shape_words(&text, traits, services)?;
+        // Offsets fit: a longer text is refused.
+        let position = |offset: usize| paragraph.position(offset as u32);
+        let distance = |from: usize, to: usize| Length::from_mpt(position(to) - position(from));
+        let space_width = measure_text_metrics(" ", traits, services)?;
         let space_pt = space_width.to_pt();
         // Reasonable inter-word elasticity. Shrink is only enabled when the
         // paragraph is justified; ragged setting keeps lines from overflowing.
@@ -280,20 +322,22 @@ impl KnuthPlassBreaker {
             Length::ZERO
         };
 
+        let mut start = 0;
         for (i, word) in words.iter().enumerate() {
-            let width = measure_text_metrics(word, traits, &self.font_registry);
+            let end = start + word.len();
             items.push(Item::Box(TextBox {
-                width,
+                width: distance(start, end),
                 text: (*word).to_string(),
             }));
 
             if i + 1 < words.len() {
                 items.push(Item::Glue(Glue {
-                    width: space_width,
+                    width: distance(end, end + 1),
                     stretch,
                     shrink,
                 }));
             }
+            start = end + 1;
         }
 
         // Finishing glue: lets the final line stop short without badness.
@@ -309,7 +353,7 @@ impl KnuthPlassBreaker {
             flagged: true,
         }));
 
-        items
+        Ok(items)
     }
 
     /// Run the dynamic program and return the chosen breakpoint item indices,
@@ -549,6 +593,7 @@ impl KnuthPlassBreaker {
     }
 
     /// Sum the natural widths of boxes and glue in `items[start..end]`.
+    #[cfg(test)]
     fn calculate_width(&self, items: &[Item], start: usize, end: usize) -> Length {
         let mut width = Length::ZERO;
         for item in &items[start..end] {
@@ -562,7 +607,12 @@ impl KnuthPlassBreaker {
     }
 
     /// Reconstruct the line strings (and natural widths) from chosen breakpoints.
-    fn items_to_line_boxes(&self, items: &[Item], breaks: &[usize]) -> Vec<LineBox> {
+    fn items_to_line_boxes(
+        &self,
+        items: &[Item],
+        breaks: &[usize],
+        traits: &TraitSet,
+    ) -> Result<Vec<LineBox>> {
         let mut lines = Vec::new();
         let mut start = 0usize;
 
@@ -576,11 +626,9 @@ impl KnuthPlassBreaker {
 
             if !words.is_empty() {
                 let text = words.join(" ");
-                // The natural width is the sum of the boxes and the interior
-                // inter-word glue between this line's breakpoints — exactly what
-                // `calculate_width` accumulates over the half-open item range,
-                // and identical to re-measuring the joined string.
-                let natural_width = self.calculate_width(items, start, end);
+                // Not the sum of its words, which leaves out what changes where
+                // the line begins and ends.
+                let natural_width = measure_text_metrics(&text, traits, self.services.get())?;
                 lines.push(LineBox {
                     text,
                     natural_width,
@@ -590,7 +638,7 @@ impl KnuthPlassBreaker {
             start = end + 1;
         }
 
-        lines
+        Ok(lines)
     }
 }
 
@@ -842,7 +890,9 @@ mod tests {
     fn test_text_to_items_produces_items_for_two_words() {
         let breaker = KnuthPlassBreaker::new(Length::from_pt(200.0));
         let traits = TraitSet::default();
-        let items = breaker.text_to_items("hello world", &traits);
+        let items = breaker
+            .text_to_items("hello world", &traits)
+            .expect("test: items");
         // box + glue + box + finishing-glue + forced-penalty = 5
         assert_eq!(items.len(), 5);
     }
@@ -851,7 +901,9 @@ mod tests {
     fn test_text_to_items_single_word() {
         let breaker = KnuthPlassBreaker::new(Length::from_pt(200.0));
         let traits = TraitSet::default();
-        let items = breaker.text_to_items("hello", &traits);
+        let items = breaker
+            .text_to_items("hello", &traits)
+            .expect("test: items");
         // box + finishing-glue + forced-penalty = 3
         assert_eq!(items.len(), 3);
     }
@@ -860,7 +912,9 @@ mod tests {
     fn test_text_to_items_three_words() {
         let breaker = KnuthPlassBreaker::new(Length::from_pt(200.0));
         let traits = TraitSet::default();
-        let items = breaker.text_to_items("one two three", &traits);
+        let items = breaker
+            .text_to_items("one two three", &traits)
+            .expect("test: items");
         // box,glue,box,glue,box + finishing-glue + forced-penalty = 7
         assert_eq!(items.len(), 7);
     }
@@ -872,8 +926,12 @@ mod tests {
         let justified = KnuthPlassBreaker::new(Length::from_pt(200.0)).with_justify(true);
         let traits = TraitSet::default();
 
-        let ragged_items = ragged.text_to_items("hello world", &traits);
-        let justified_items = justified.text_to_items("hello world", &traits);
+        let ragged_items = ragged
+            .text_to_items("hello world", &traits)
+            .expect("test: items");
+        let justified_items = justified
+            .text_to_items("hello world", &traits)
+            .expect("test: items");
 
         // The inter-word glue is item index 1 in both streams.
         let ragged_shrink = match &ragged_items[1] {
@@ -894,7 +952,9 @@ mod tests {
     fn test_calculate_width_boxes_only() {
         let breaker = KnuthPlassBreaker::new(Length::from_pt(200.0));
         let traits = TraitSet::default();
-        let items = breaker.text_to_items("hello world", &traits);
+        let items = breaker
+            .text_to_items("hello world", &traits)
+            .expect("test: items");
         // Width from position 0 to 1 (just the first Box)
         let w = breaker.calculate_width(&items, 0, 1);
         assert!(w > Length::ZERO);
@@ -904,9 +964,44 @@ mod tests {
     fn test_calculate_width_zero_range() {
         let breaker = KnuthPlassBreaker::new(Length::from_pt(200.0));
         let traits = TraitSet::default();
-        let items = breaker.text_to_items("hello", &traits);
+        let items = breaker
+            .text_to_items("hello", &traits)
+            .expect("test: items");
         let w = breaker.calculate_width(&items, 0, 0);
         assert_eq!(w, Length::ZERO);
+    }
+
+    /// What the breaker adds up is the width that the line has in the end, also with
+    /// letter-spacing, which is missing at both ends of a line.
+    #[test]
+    fn the_sum_over_a_line_is_its_width() {
+        let traits = TraitSet {
+            font_family: Some("Courier".to_string()),
+            font_size: Some(Length::from_pt(10.0)),
+            letter_spacing: Some(Length::from_pt(2.0)),
+            word_spacing: Some(Length::from_pt(3.0)),
+            ..TraitSet::default()
+        };
+        // `ab cd` has 5 * 6pt, and 2 * 2pt within the words, 2pt + 3pt at the space
+        let breaker = KnuthPlassBreaker::new(Length::from_pt(39.0));
+        let items = breaker.text_to_items("ab cd ef", &traits);
+        let items = items.expect("test: items");
+        assert_eq!(breaker.calculate_width(&items, 0, 3), Length::from_pt(39.0));
+        assert_eq!(breaker.calculate_width(&items, 2, 5), Length::from_pt(39.0));
+        assert_eq!(breaker.calculate_width(&items, 0, 5), Length::from_pt(64.0));
+        let line = |text: &str, width| LineBox {
+            text: text.to_string(),
+            natural_width: Length::from_pt(width),
+        };
+        assert_eq!(
+            breaker.break_into_lines("ab cd ef", &traits),
+            [line("ab cd", 39.0), line("ef", 14.0)]
+        );
+        // Three words have 64pt.
+        for (width, expected) in [(64.0, ["ab cd ef", "gh"]), (63.9, ["ab cd", "ef gh"])] {
+            let breaker = KnuthPlassBreaker::new(Length::from_pt(width)).with_tolerance(10);
+            assert_eq!(breaker.break_text("ab cd ef gh", &traits), expected);
+        }
     }
 
     // ── Line widths respect the measure ──────────────────────────────────────

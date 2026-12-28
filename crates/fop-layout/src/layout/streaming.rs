@@ -11,8 +11,9 @@ use crate::layout::{
     BlockLayoutContext, BreakValue, KnuthPlassBreaker, LayoutEngine, MultiColumnLayout,
     PageBreaker, PageNumberResolver, TextAlign,
 };
+use crate::Services;
 use fop_core::{FoNodeData, FoTree, NodeId};
-use fop_types::{FontRegistry, Length, Point, Rect, Result, Size};
+use fop_types::{Length, Point, Rect, Result, Size};
 
 mod fragments;
 
@@ -43,15 +44,14 @@ impl Default for StreamingConfig {
 }
 
 /// Streaming layout engine that yields pages one at a time
-pub struct StreamingLayoutEngine {
+pub struct StreamingLayoutEngine<'s> {
     config: StreamingConfig,
-    #[allow(dead_code)]
-    font_registry: FontRegistry,
-    /// Lays out lists, tables and nested blocks (see [`fragments`]).
-    block_engine: LayoutEngine,
+    /// Lays out lists, tables and nested blocks (see [`fragments`]), and
+    /// has the fonts for all text.
+    block_engine: LayoutEngine<'s>,
 }
 
-impl StreamingLayoutEngine {
+impl<'s> StreamingLayoutEngine<'s> {
     /// Create a new streaming layout engine with default configuration
     pub fn new() -> Self {
         Self::with_config(StreamingConfig::default())
@@ -59,12 +59,19 @@ impl StreamingLayoutEngine {
 
     /// Create a new streaming layout engine with custom configuration
     pub fn with_config(config: StreamingConfig) -> Self {
-        let mut block_engine = LayoutEngine::new();
+        Self::from_engine(config, LayoutEngine::new())
+    }
+
+    /// Create a streaming layout engine that works with the services of a job
+    pub fn with_services(config: StreamingConfig, services: Services<'s>) -> Self {
+        Self::from_engine(config, LayoutEngine::with_services(services))
+    }
+
+    fn from_engine(config: StreamingConfig, mut block_engine: LayoutEngine<'s>) -> Self {
         block_engine.page_width = config.page_width;
         block_engine.page_height = config.page_height;
         Self {
             config,
-            font_registry: FontRegistry::new(),
             block_engine,
         }
     }
@@ -212,7 +219,12 @@ impl StreamingLayoutEngine {
         // Advance the page counter past this sequence's pages.
         resolver.set_current_page(resolver.current_page() + pages.len());
 
-        Ok(pages.into_iter().map(|scaffold| scaffold.tree).collect())
+        let shape = |scaffold: PageScaffold| {
+            let mut tree = scaffold.tree;
+            self.block_engine.shape_areas(&mut tree)?;
+            Ok(tree)
+        };
+        pages.into_iter().map(shape).collect()
     }
 
     /// Single-column height-overflow pagination.
@@ -242,7 +254,7 @@ impl StreamingLayoutEngine {
         let mut current_y = Length::ZERO;
 
         for &child_id in children {
-            let Some(metrics) = self.measure_block(fo_tree, child_id, body_width) else {
+            let Some(metrics) = self.measure_block(fo_tree, child_id, body_width)? else {
                 continue;
             };
 
@@ -436,7 +448,7 @@ impl StreamingLayoutEngine {
         let column_width = multi_col.column_width();
 
         for &child_id in children {
-            let Some(metrics) = self.measure_block(fo_tree, child_id, column_width) else {
+            let Some(metrics) = self.measure_block(fo_tree, child_id, column_width)? else {
                 // Non-block children take no part in column flow-control.
                 continue;
             };
@@ -568,10 +580,10 @@ impl StreamingLayoutEngine {
         fo_tree: FoView<'_>,
         node_id: NodeId,
         available_width: Length,
-    ) -> Option<BlockMetrics> {
+    ) -> Result<Option<BlockMetrics>> {
         let is_block = matches!(fo_tree.data(node_id), Some(FoNodeData::Block));
         if !is_block && !has_nested_blocks(fo_tree, node_id) {
-            return None;
+            return Ok(None);
         }
         let style = fo_tree.style(node_id);
         let space_before = space(&style.margin.space_before, available_width);
@@ -583,15 +595,15 @@ impl StreamingLayoutEngine {
         let mut line_count = 0usize;
         for child_id in fo_tree.children(node_id) {
             if let Some(FoNodeData::Text(text)) = fo_tree.data(child_id) {
-                let breaker = KnuthPlassBreaker::new(available_width).with_justify(justify);
+                let breaker = self.line_breaker(available_width, justify);
                 let text_traits = traits(fo_tree.style(child_id));
-                line_count += breaker.break_into_lines(text, &text_traits).len();
+                line_count += breaker.try_break_into_lines(text, &text_traits)?.len();
             }
         }
 
         // One line minimum (matches the emitter's `content_y.max(line_height)`).
         let content_height = line_height * (line_count.max(1) as i32);
-        Some(BlockMetrics {
+        Ok(Some(BlockMetrics {
             line_height,
             content_height,
             space_before,
@@ -599,7 +611,11 @@ impl StreamingLayoutEngine {
             total_height: space_before + content_height + space_after,
             break_before: style.breaks.before.into(),
             break_after: style.breaks.after.into(),
-        })
+        }))
+    }
+
+    fn line_breaker(&self, width: Length, justify: bool) -> KnuthPlassBreaker<'_> {
+        KnuthPlassBreaker::with_services(width, self.block_engine.services()).with_justify(justify)
     }
 
     /// Emit a block at `y_offset` (x = 0) under `parent_area`, returning the block
@@ -675,8 +691,8 @@ impl StreamingLayoutEngine {
                 let mut text_traits = traits(fo_tree.style(child_id));
                 text_traits.text_align = Some(text_align);
 
-                let breaker = KnuthPlassBreaker::new(available_width).with_justify(justify);
-                let lines = breaker.break_into_lines(text, &text_traits);
+                let breaker = self.line_breaker(available_width, justify);
+                let lines = breaker.try_break_into_lines(text, &text_traits)?;
                 let line_count = lines.len();
                 for (i, line) in lines.iter().enumerate() {
                     let natural = line.natural_width;
@@ -695,8 +711,11 @@ impl StreamingLayoutEngine {
                     };
 
                     let text_rect = Rect::new(x, content_y, width, line_height);
-                    let text_area = Area::text(text_rect, line.text.clone())
-                        .with_traits(text_traits.for_text());
+                    let text_area = self.block_engine.text_area(
+                        text_rect,
+                        &line.text,
+                        text_traits.for_text(),
+                    )?;
                     let text_id = area_tree.add_area(text_area);
                     area_tree
                         .append_child(area_id, text_id)
@@ -773,7 +792,7 @@ fn keep_group_start(breaker: &PageBreaker, area_tree: &AreaTree, blocks: &[AreaI
     start
 }
 
-impl Default for StreamingLayoutEngine {
+impl Default for StreamingLayoutEngine<'_> {
     fn default() -> Self {
         Self::new()
     }
@@ -781,7 +800,7 @@ impl Default for StreamingLayoutEngine {
 
 /// Iterator that yields one page at a time from an FO tree
 pub struct StreamingLayoutIterator<'a, 'b> {
-    engine: &'a StreamingLayoutEngine,
+    engine: &'a StreamingLayoutEngine<'a>,
     fo_tree: FoView<'b>,
     resolver: PageNumberResolver,
     page_sequences: Vec<NodeId>,
@@ -791,7 +810,7 @@ pub struct StreamingLayoutIterator<'a, 'b> {
 }
 
 impl<'a, 'b> StreamingLayoutIterator<'a, 'b> {
-    fn new(engine: &'a StreamingLayoutEngine, fo_tree: FoView<'b>) -> Self {
+    fn new(engine: &'a StreamingLayoutEngine<'a>, fo_tree: FoView<'b>) -> Self {
         // Collect all page-sequence nodes
         let mut page_sequences = Vec::new();
         if let Some((root_id, _)) = fo_tree.root() {

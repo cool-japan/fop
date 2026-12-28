@@ -17,9 +17,8 @@
 //! (`number-columns-spanned`) impose their intrinsic widths on the *set* of
 //! columns they cover, per the standard distribution rule.
 //!
-//! All glyph advances come from the real per-variant Standard-14 metrics in
-//! [`fop_types::FontRegistry`] via
-//! [`crate::layout::properties::measure_text_metrics`], so the column widths
+//! All widths come from [`crate::layout::properties::measure_text_metrics`], so the
+//! column widths
 //! agree with the Knuth-Plass line breaker and the rendered area geometry.
 
 use crate::area::TraitSet;
@@ -27,7 +26,7 @@ use crate::layout::properties::{measure_text_metrics, traits};
 use crate::layout::view::FoView;
 use crate::layout::{ColumnInfo, ColumnWidth, TableLayout};
 use fop_core::{FoNodeData, NodeId};
-use fop_types::Length;
+use fop_types::{Length, Result};
 
 use super::LayoutEngine;
 
@@ -44,7 +43,7 @@ struct SpanMeasure {
     max: Length,
 }
 
-impl LayoutEngine {
+impl LayoutEngine<'_> {
     /// Compute final column widths for an automatic-layout table by measuring
     /// the real content of every cell.
     ///
@@ -60,7 +59,7 @@ impl LayoutEngine {
         sections: &[NodeId],
         column_specs: &[ColumnWidth],
         table_layout: &TableLayout,
-    ) -> Vec<Length> {
+    ) -> Result<Vec<Length>> {
         let n_cols = column_specs.len();
 
         // Per-column intrinsic widths gathered from non-spanning cells.
@@ -70,7 +69,7 @@ impl LayoutEngine {
 
         let rows = sections.iter().flat_map(|id| place_cells(fo_tree, *id));
         for cell in rows.flatten() {
-            let (min, max) = self.measure_block_context(fo_tree, cell.id);
+            let (min, max) = self.measure_block_context(fo_tree, cell.id)?;
             match (cell.columns, cell.column) {
                 (1, column) if column < n_cols => {
                     col_min[column] = col_min[column].max(min);
@@ -105,7 +104,7 @@ impl LayoutEngine {
 
         let mut widths = table_layout.compute_auto_widths(&column_info);
         self.fill_auto_leftover(&mut widths, &column_info, table_layout);
-        widths
+        Ok(widths)
     }
 
     /// Grow auto columns so the column boxes exactly span the table's content
@@ -168,7 +167,11 @@ impl LayoutEngine {
     /// Inline siblings accumulate into a running line; block-level siblings flush
     /// that line and recurse, because each block starts on a fresh line. `min` is
     /// the widest unbreakable unit; `max` is the widest completed line.
-    fn measure_block_context(&self, fo_tree: FoView<'_>, node_id: NodeId) -> (Length, Length) {
+    fn measure_block_context(
+        &self,
+        fo_tree: FoView<'_>,
+        node_id: NodeId,
+    ) -> Result<(Length, Length)> {
         let mut min = Length::ZERO;
         let mut block_max = Length::ZERO;
         let mut run = Length::ZERO;
@@ -180,26 +183,26 @@ impl LayoutEngine {
             let child_min;
             if is_inline_level(data) {
                 let child_run;
-                (child_min, child_run) = self.measure_inline_run(fo_tree, child_id);
+                (child_min, child_run) = self.measure_inline_run(fo_tree, child_id)?;
                 run += child_run;
             } else {
                 // Block-level (or unknown container): flush the current line.
                 block_max = block_max.max(run);
                 run = Length::ZERO;
                 let child_max;
-                (child_min, child_max) = self.measure_block_context(fo_tree, child_id);
+                (child_min, child_max) = self.measure_block_context(fo_tree, child_id)?;
                 block_max = block_max.max(child_max);
             }
             min = min.max(child_min);
         }
 
-        (min, block_max.max(run))
+        Ok((min, block_max.max(run)))
     }
 
     /// Measure the text of an inline-level node, flattening the whole subtree
     /// onto one notional line. Returns `(min, total)` where `min` is the widest
     /// unbreakable word and `total` is the un-wrapped line width.
-    fn measure_inline_run(&self, fo_tree: FoView<'_>, node_id: NodeId) -> (Length, Length) {
+    fn measure_inline_run(&self, fo_tree: FoView<'_>, node_id: NodeId) -> Result<(Length, Length)> {
         match fo_tree.data(node_id) {
             Some(FoNodeData::Text(text)) => {
                 self.measure_text_run(text, &traits(fo_tree.style(node_id)))
@@ -208,17 +211,19 @@ impl LayoutEngine {
             Some(FoNodeData::Character { character }) => {
                 let traits = traits(fo_tree.style(node_id));
                 let glyph = character.to_string();
-                let width = measure_text_metrics(&glyph, &traits, &self.font_registry);
-                (width, width)
+                let width = measure_text_metrics(&glyph, &traits, self.services())?;
+                Ok((width, width))
             }
             // Leaders are elastic: they contribute no intrinsic width.
-            Some(FoNodeData::Leader) => (Length::ZERO, Length::ZERO),
+            Some(FoNodeData::Leader) => Ok((Length::ZERO, Length::ZERO)),
             _ => {
-                let children = fo_tree.children(node_id).into_iter();
-                children.fold((Length::ZERO, Length::ZERO), |(min, total), child_id| {
-                    let (child_min, child_total) = self.measure_inline_run(fo_tree, child_id);
-                    (min.max(child_min), total + child_total)
-                })
+                let children = fo_tree.children(node_id);
+                let mut widths = (Length::ZERO, Length::ZERO);
+                for child_id in children {
+                    let (min, total) = self.measure_inline_run(fo_tree, child_id)?;
+                    widths = (widths.0.max(min), widths.1 + total);
+                }
+                Ok(widths)
             }
         }
     }
@@ -229,19 +234,19 @@ impl LayoutEngine {
     /// * `min_word` — the widest single whitespace-delimited word (the smallest
     ///   width at which the run never overflows); and
     /// * `full` — the advance width of the entire run on one line (its max width).
-    fn measure_text_run(&self, text: &str, traits: &TraitSet) -> (Length, Length) {
+    fn measure_text_run(&self, text: &str, traits: &TraitSet) -> Result<(Length, Length)> {
         // Measured as it is laid out: with its white space collapsed.
         let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
         if text.is_empty() {
-            return (Length::ZERO, Length::ZERO);
+            return Ok((Length::ZERO, Length::ZERO));
         }
-        let full = measure_text_metrics(&text, traits, &self.font_registry);
+        let full = measure_text_metrics(&text, traits, self.services())?;
         let mut min_word = Length::ZERO;
         for word in text.split_whitespace() {
-            let w = measure_text_metrics(word, traits, &self.font_registry);
+            let w = measure_text_metrics(word, traits, self.services())?;
             min_word = min_word.max(w);
         }
-        (min_word, full)
+        Ok((min_word, full))
     }
 }
 
@@ -371,7 +376,8 @@ mod tests {
 
     /// The narrowest and the greatest width of the content of an object
     fn content_widths(tree: &FoTree, id: &str) -> (Length, Length) {
-        LayoutEngine::new().measure_block_context(FoView::new(tree), node(tree, id))
+        let widths = LayoutEngine::new().measure_block_context(FoView::new(tree), node(tree, id));
+        widths.expect("test: widths")
     }
 
     /// The widths of the columns of the table in 451pt
@@ -382,18 +388,25 @@ mod tests {
         let view = FoView::new(tree);
         let sections = sections(view, node(tree, "t"));
         let specs = vec![ColumnWidth::Auto; column_count(view, &sections)];
-        LayoutEngine::new().measure_auto_column_widths(view, &sections, &specs, &layout)
+        let widths =
+            LayoutEngine::new().measure_auto_column_widths(view, &sections, &specs, &layout);
+        widths.expect("test: widths")
     }
 
     #[test]
     fn test_measure_text_run_min_is_widest_word() {
         let engine = LayoutEngine::new();
         let traits = TraitSet::default();
-        let (min, max) = engine.measure_text_run("hi there everyone", &traits);
+        let measure = |text| {
+            engine
+                .measure_text_run(text, &traits)
+                .expect("test: widths")
+        };
+        let (min, max) = measure("hi there everyone");
         // The full single-line width must exceed the widest individual word.
         assert!(max > min, "max {:?} should exceed min {:?}", max, min);
         // The widest word ("everyone") is wider than the narrowest ("hi").
-        let (hi_min, _) = engine.measure_text_run("hi", &traits);
+        let (hi_min, _) = measure("hi");
         assert!(min > hi_min, "widest word should beat a 2-char word");
     }
 
