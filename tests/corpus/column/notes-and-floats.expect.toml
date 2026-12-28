@@ -1,0 +1,105 @@
+summary = "Before-floats are above all columns of a page and footnotes below them (XSL-FO 1.1, 6.4.14 and 6.12.3)."
+new_engine = true
+
+[recall]
+known_failure = ["page-13", "block-18"]
+
+[[check]]
+kind = "page-count"
+expect = 2
+derivation = """
+The body is 120pt high. The figure and its separator take 32pt and the footnote with its
+separator 20pt. 68pt are left, room for five lines in each of the two columns."""
+known_failure = ["page-12", "page-13"]
+
+[[check]]
+kind = "anchor"
+word = "f01"
+left = 50
+baseline = 58.36
+derivation = """
+At the top of the body: 50 + 8.36."""
+known_failure = ["block-18"]
+
+[[check]]
+kind = "anchor"
+word = "figures"
+left = 50
+baseline = 79.416
+derivation = """
+Below the two lines of the figure: 50 + 24. Courier 6pt in 8pt: (8 + 0.472 x 6) / 2 = 5.416."""
+known_failure = ["block-18"]
+
+[[check]]
+kind = "anchor"
+word = "a01"
+left = 50
+baseline = 90.36
+derivation = """
+50 + 32 + 8.36."""
+known_failure = ["block-18"]
+
+[[check]]
+kind = "anchor"
+word = "a05"
+left = 50
+baseline = 138.36
+derivation = """
+The fifth line of the first column."""
+known_failure = ["block-18"]
+
+[[check]]
+kind = "anchor"
+word = "a06"
+left = 170
+baseline = 90.36
+derivation = """
+The second column: 50 + 100 + 20, as high as the first one."""
+known_failure = ["page-12", "block-18"]
+
+[[check]]
+kind = "anchor"
+word = "a10"
+left = 170
+baseline = 138.36
+derivation = """
+The last line of the page."""
+known_failure = ["page-12", "block-18"]
+
+[[check]]
+kind = "anchor"
+word = "notes"
+left = 50
+baseline = 155.416
+derivation = """
+Below both columns: 170 - 12 - 8 + 5.416."""
+known_failure = ["page-13"]
+
+[[check]]
+kind = "anchor"
+word = "n01"
+left = 50
+baseline = 166.36
+derivation = """
+At the end of the body, 170 - 12 + 8.36, and not in the column of its citation."""
+known_failure = ["page-13"]
+
+[[check]]
+kind = "anchor"
+page = 2
+word = "a11"
+left = 50
+baseline = 58.36
+derivation = """
+The first column of the next page."""
+known_failure = ["page-12", "page-13"]
+
+[[check]]
+kind = "anchor"
+page = 2
+word = "a12"
+left = 50
+baseline = 70.36
+derivation = """
+Nothing follows, so the first column is filled first."""
+known_failure = ["page-12", "page-13"]

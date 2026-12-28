@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- A figure above both columns, and a footnote of the second column below them. -->
+<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format" font-family="Courier" font-size="10pt" line-height="12pt">
+  <fo:layout-master-set>
+    <fo:simple-page-master master-name="page" page-width="320pt" page-height="220pt" margin="50pt">
+      <fo:region-body column-count="2" column-gap="20pt"/>
+    </fo:simple-page-master>
+  </fo:layout-master-set>
+  <fo:page-sequence master-reference="page">
+    <fo:static-content flow-name="xsl-before-float-separator">
+      <fo:block font-size="6pt" line-height="8pt">figures</fo:block>
+    </fo:static-content>
+    <fo:static-content flow-name="xsl-footnote-separator">
+      <fo:block font-size="6pt" line-height="8pt">notes</fo:block>
+    </fo:static-content>
+    <fo:flow flow-name="xsl-region-body">
+      <fo:block>a01</fo:block>
+      <fo:block>a02</fo:block>
+      <fo:block>a03</fo:block>
+      <fo:block>a04 <fo:float float="before"><fo:block>f01 a figure over both columns</fo:block><fo:block>f02</fo:block></fo:float></fo:block>
+      <fo:block>a05</fo:block>
+      <fo:block>a06</fo:block>
+      <fo:block>a07</fo:block>
+      <fo:block>a08 <fo:footnote><fo:inline>(1)</fo:inline><fo:footnote-body><fo:block>n01 a footnote over both columns</fo:block></fo:footnote-body></fo:footnote></fo:block>
+      <fo:block>a09</fo:block>
+      <fo:block>a10</fo:block>
+      <fo:block>a11</fo:block>
+      <fo:block>a12</fo:block>
+    </fo:flow>
+  </fo:page-sequence>
+</fo:root>

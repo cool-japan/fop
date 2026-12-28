@@ -50,6 +50,11 @@ corpus! {
         space_conditionality => "space-conditionality",
         widows_orphans => "widows-orphans",
     }
+    column {
+        breaks_and_tables => "breaks-and-tables",
+        notes_and_floats => "notes-and-floats",
+        sections => "sections",
+    }
     container {
         in_rows => "in-rows",
         side_floats => "side-floats",

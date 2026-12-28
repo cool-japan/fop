@@ -372,7 +372,7 @@ fn left_out(document: &str) -> Vec<&'static str> {
     match document {
         "invoice/sixty-rows" => vec!["static-content"; 3],
         "dita/topic" | "notes/footnotes" => vec!["static-content"],
-        "notes/before-floats" => vec!["static-content"; 2],
+        "column/notes-and-floats" | "notes/before-floats" => vec!["static-content"; 2],
         _ => Vec::new(),
     }
 }
@@ -393,6 +393,8 @@ fn notes_last(fo: &str) -> String {
 /// but the first, and those of the static content that is [left out](left_out) of the
 /// document, for all pages
 const REPEATED: &[(&str, &[&str])] = &[
+    ("column/breaks-and-tables", &["head"]),
+    ("column/notes-and-floats", &["figures", "notes"]),
     ("table/page-breaks", &["KEY", "VALUE", "KEY", "VALUE"]),
     (
         "table/nested-on-alternating-pages",
@@ -489,6 +491,7 @@ fn corpus_documents_keep_their_text() {
             assert!(!fo.contains("<fo:page-number/>"));
         }
         let is_beside = [
+            "column/",
             "container/",
             "list/",
             "table/",
