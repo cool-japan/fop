@@ -5,13 +5,21 @@
 //! demerits; a violated keep, a break inside of a word and a word that sticks
 //! out are ranks above them.
 
+use super::items::{InlineKind, Line, Paragraph, Piece};
+use super::metrics::BlockLines;
 use crate::flow::element::{BreakTo, Elastic, List, Payload, Tally};
+use crate::flow::style::{CONTENT_OVERFLOW, WORD_BROKEN};
 use crate::flow::Mpt;
-use std::ops::Add;
+use crate::Services;
+use fop_context::{Event, EventId, Severity};
+use fop_core::style::TextAlign;
+use fop_core::{FoTree, Result};
+use fop_types::Length;
+use std::ops::{Add, Range};
 
 /// A line may be this much too long, which nobody can see. It absorbs rounded
 /// widths of the glyph runs.
-const TOLERANCE: Mpt = 50;
+pub(super) const TOLERANCE: Mpt = 50;
 
 /// The demerits for neighbours whose spaces differ by more than one class
 const UNEVEN: u64 = 10_000;
@@ -67,6 +75,177 @@ pub struct Broken {
     pub cost: LineCost,
     /// How many lines have been considered, a measure for the work
     pub looks: u64,
+}
+
+/// How the block around a paragraph limits its lines
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LineFormat {
+    /// The width of the block's content
+    pub width: Mpt,
+    /// `text-indent`, if the first line of the paragraph is the first one of the
+    /// block (7.16.11)
+    pub indent: Mpt,
+    /// `last-line-end-indent` (7.16.3)
+    pub end_indent: Mpt,
+}
+
+impl LineFormat {
+    /// The width of the narrowest line, for which
+    /// [`Paragraph::new`] has to offer breaks inside of words
+    #[must_use]
+    pub fn narrowest(&self) -> Mpt {
+        let width = self.width.min(self.width - self.indent);
+        width.min(self.width - self.end_indent)
+    }
+}
+
+impl Paragraph {
+    /// Divides the paragraph into lines, with their heights and baselines.
+    pub fn break_lines(&mut self, block: &BlockLines, format: &LineFormat) {
+        let end = self.items.len();
+        self.lines.clear();
+        if end == 0 {
+            return;
+        }
+        let closing = self.items.joint(end).copied().unwrap_or_default();
+        // Room at the end of the last line is as good as a longer line.
+        let mut indented = closing;
+        indented.before += Elastic::rigid(format.end_indent);
+        self.items.close(indented);
+        let first = [(format.width - format.indent).max(0)];
+        let widths = Widths {
+            first: if format.indent == 0 { &[] } else { &first },
+            rest: format.width.max(0),
+        };
+        let broken = break_lines(&self.items, 0, widths, self.is_justified());
+        self.items.close(closing);
+        let mut from = 0;
+        for to in broken.ends {
+            let size = block.line(self.line_pieces(from, to));
+            let start = if from == 0 { format.indent } else { 0 };
+            let end_indent = if to == end { format.end_indent } else { 0 };
+            let forced = self.items.joint(to).map(|joint| joint.cost.forced);
+            self.lines.push(Line {
+                items: from as u32..to as u32,
+                height: size.height,
+                leading: size.leading,
+                baseline: size.baseline,
+                width: format.width - start - end_indent,
+                start,
+                last: to == end || forced.is_some_and(|forced| forced != BreakTo::None),
+            });
+            from = to;
+        }
+    }
+
+    /// The pieces that a line has something of. White space that vanishes at its
+    /// ends does not count.
+    fn line_pieces(&self, from: usize, to: usize) -> impl Iterator<Item = &Piece> + '_ {
+        let text = self.line_text(from, to);
+        let pieces = self.pieces_of(from, to);
+        let pieces = pieces.filter_map(|number| self.text.pieces.get(number));
+        pieces.filter(move |piece| {
+            let range = piece.range.start.max(text.start)..piece.range.end.min(text.end);
+            piece.kind == InlineKind::Nothing || !range.is_empty()
+        })
+    }
+
+    /// The numbers of the pieces in the boxes between two joints
+    pub(super) fn pieces_of(&self, from: usize, to: usize) -> Range<usize> {
+        let pieces = |at: usize| self.items.get(at).map(|item| &item.payload.pieces);
+        let last = to.checked_sub(1).filter(|&last| last >= from);
+        match (pieces(from), last.and_then(pieces)) {
+            (Some(first), Some(last)) => first.start as usize..last.end as usize,
+            _ => 0..0,
+        }
+    }
+
+    /// Reports words that had to be broken, and lines that are too long although
+    /// nothing in them could be broken.
+    ///
+    /// # Errors
+    ///
+    /// If one of the events stops the job
+    pub fn report_lines(&self, tree: &FoTree, services: Services<'_>) -> Result<()> {
+        // The end of the last word that has been reported
+        let mut reported = 0;
+        for line in &self.lines {
+            let (from, to) = (line.items.start as usize, line.items.end as usize);
+            let inside = |at: usize| {
+                let joint = self.items.joint(at);
+                joint.is_some_and(|joint| joint.cost.emergency)
+            };
+            if to > reported && inside(to) {
+                let start = (0..to).rev().find(|&at| !inside(at)).unwrap_or(0);
+                let after = to + 1..self.items.len();
+                let end = after.into_iter().find(|&at| !inside(at));
+                reported = end.unwrap_or(self.items.len());
+                let word = self.excerpt(start, reported);
+                let message = format!("the word \"{word}\" is wider than its line and is broken");
+                self.report(WORD_BROKEN, message, ("word", word), start, tree, services)?;
+            }
+            let len = self.items.extent(from, to);
+            let len = if self.is_justified() {
+                len.min
+            } else {
+                len.opt
+            };
+            let over = len - line.width;
+            if over > TOLERANCE {
+                let text = self.excerpt(from, to);
+                let over = Length::from_mpt(over);
+                let message = format!("the line \"{text}\" is {over} wider than its area");
+                self.report(
+                    CONTENT_OVERFLOW,
+                    message,
+                    ("line", text),
+                    from,
+                    tree,
+                    services,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether spaces take up the room left over in a line
+    pub(super) fn is_justified(&self) -> bool {
+        self.frame.style.text.align == TextAlign::Justify
+    }
+
+    /// The beginning of the text between two joints, for a message
+    fn excerpt(&self, from: usize, to: usize) -> String {
+        const LONGEST: usize = 40;
+        let range = self.line_text(from, to);
+        let text = self.text.shaped.text();
+        let text = text.get(range.start as usize..range.end as usize);
+        let text = text.unwrap_or_default();
+        match text.char_indices().nth(LONGEST) {
+            Some((end, _)) => format!("{}…", &text[..end]),
+            None => text.into(),
+        }
+    }
+
+    /// Reports something about the box after a joint, where its object begins.
+    fn report(
+        &self,
+        id: EventId,
+        message: String,
+        (name, value): (&'static str, String),
+        joint: usize,
+        tree: &FoTree,
+        services: Services<'_>,
+    ) -> Result<()> {
+        let piece = self.items.get(joint).and_then(|item| {
+            let first = item.payload.pieces.start as usize;
+            self.text.pieces.get(first)
+        });
+        let mut event = Event::new(id, Severity::Warning, message).with_param(name, value);
+        if let Some(node) = piece.and_then(|piece| tree.get(piece.frame.node)) {
+            event = event.at(node.location);
+        }
+        Ok(services.ctx.report(event)?)
+    }
 }
 
 /// A state of the search: a joint at which a line may begin

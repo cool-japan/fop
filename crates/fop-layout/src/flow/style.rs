@@ -19,6 +19,8 @@ use std::sync::Arc;
 
 /// Content is larger than the area that it is in.
 pub const CONTENT_OVERFLOW: EventId = EventId::new("layout.content-overflow");
+/// A word is wider than its line and is broken where the rules allow no line end.
+pub const WORD_BROKEN: EventId = EventId::new("layout.word-broken");
 /// A page or column ends where a keep condition forbids it.
 pub const KEEP_BROKEN: EventId = EventId::new("layout.keep-broken");
 /// A table header or footer leaves no room for rows and is not repeated.
