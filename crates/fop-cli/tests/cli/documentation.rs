@@ -33,7 +33,9 @@ fn run_commands(source: &str, text: &str) -> usize {
     dir.write("drawing.fo", drawing());
     dir.write("data.xml", "<data/>");
     dir.write("style.xsl", "<xsl/>");
-    std::fs::create_dir(dir.path("fonts")).expect("test: mkdir");
+    for name in ["fonts", "pictures"] {
+        std::fs::create_dir(dir.path(name)).expect("test: mkdir");
+    }
     std::os::unix::fs::symlink(assert_cmd::cargo::cargo_bin!("fop"), dir.path("bin/fop"))
         .expect("test: symlink");
 
@@ -83,11 +85,11 @@ fn commands_in_the_readme() {
 #[test]
 fn commands_in_the_usage_guide() {
     let text = bash_blocks(include_str!("../../USAGE.md"));
-    assert!(run_commands("USAGE.md", &text) >= 25);
+    assert!(run_commands("USAGE.md", &text) >= 30);
 }
 
 #[test]
 fn commands_in_the_help_text() {
     let help = Dir::new().fop(&["--help"]).expect_code(0);
-    assert!(run_commands("--help", help.stdout_text()) >= 7);
+    assert!(run_commands("--help", help.stdout_text()) >= 9);
 }

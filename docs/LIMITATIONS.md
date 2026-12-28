@@ -148,27 +148,31 @@ still be unusable.
 ## Graphics
 
 - `fo:external-graphic`, `fo:instream-foreign-object` and `background-image` are
-  not shown.
+  not shown. The `fop` command checks whether the pictures of the first two can be
+  loaded, and warns that they are missing in the output.
 
 ## Output formats
 
 | Format | Limits |
 |---|---|
-| PDF | The standard fonts are not embedded, except for PDF/A; fonts of the system and of `--font-dir` are, but no WOFF, Type 1 or CFF2 fonts. Partly transparent text is opaque. A character without a font is printed as a box. The starting state, colour and style of bookmarks are ignored. Tagged PDF, PDF/UA, PDF/X, forms and PDF 2.0 are missing |
+| PDF | The standard fonts are not embedded, except for PDF/A; all others are, but no WOFF, Type 1 or CFF2 fonts. Partly transparent text is opaque. A character without a font is printed as a box. The starting state, colour and style of bookmarks are ignored. Tagged PDF, PDF/UA, PDF/X, forms and PDF 2.0 are missing |
 | PDF/A | `--pdfa` writes PDF/A-1b, or fails with a list of what stands in the way. All text has to be in embedded TrueType fonts. The files were **not checked with an independent validator** such as veraPDF |
 | Encryption | Passwords can be given on the command line only, where other users of the computer can see them. Encrypted files cannot be checked with `--render-verify` |
 | SVG | Fonts are named, not embedded. Without them, a viewer shows other letters, but in the right places; Arabic and Indian words have one place each. Links inside the document are missing |
-| PostScript | The standard fonts have to be in the printer. Other fonts are embedded as outlines (type 3), which printers do not hint. A character without a font is printed as a box. `--font-dir` is not supported. Transparent colours are mixed with white, not with what lies beneath. No EPS, duplex or tray options |
-| PNG, JPEG | The standard fonts are drawn with similar ones of the system, such as Liberation; without any, the conversion of such a text fails. Characters that only a font of coloured pictures has, such as many emoji, are printed as boxes. `--font-dir` is not supported |
+| PostScript | The standard fonts have to be in the printer. Other fonts are embedded as outlines (type 3), which printers do not hint. A character without a font is printed as a box. Transparent colours are mixed with white, not with what lies beneath. No EPS, duplex or tray options |
+| PNG, JPEG | The standard fonts are drawn with similar ones of the system, such as Liberation; without any, the conversion of such a text fails. Characters that only a font of coloured pictures has, such as many emoji, are printed as boxes |
 | Plain text | Borders are not drawn, and there are no options for the encoding or the pitch |
 
 ## Command line, XSLT and bindings
 
 - Options that are not implemented are errors; see
   [USAGE.md](../crates/fop-cli/USAGE.md#not-supported-yet). Among them are the
-  configuration file (`fop.xconf`), the image directory and the accessibility
-  options.
-- `-xml` and `-xsl` need the external program `xsltproc`.
+  configuration file (`fop.xconf`) and the accessibility options.
+- `-xml` and `-xsl` need the external program `xsltproc`, which `--timeout` does
+  not interrupt.
+- Limits for pages, areas and the size of the output are checked when these are
+  complete: they prevent the output file, but not the work. The time limit works at
+  any moment, except while the document is parsed.
 - `--validate-only` calls a document valid if it can be read. Elements that are
   not allowed where they are give a warning only.
 - Python and WebAssembly cannot use fonts or images and do not write bookmarks,

@@ -63,8 +63,7 @@ fop input.fo --svg - > output.svg
 | `--title`, `--author`, `--subject`, `--keywords` | metadata; a value in the XMP metadata of the document (`fo:declarations`) takes precedence, with a warning |
 | `--pdf-version V` | version: 1.4 (default), 1.5, 1.6 or 1.7. Encryption with AES raises a lower version |
 | `--no-compress` | leaves page contents and fonts uncompressed, for example to look at them; `--compress` is the default |
-| `--font-dir DIR` | embeds the TrueType and OpenType fonts of this directory and those below it, see [Fonts](#fonts) |
-| `--pdfa` | writes PDF/A-1b. If the document cannot conform, the conversion fails and lists all reasons. All text has to be in embedded TrueType fonts (`--font-dir`), because the standard fonts are not embedded |
+| `--pdfa` | writes PDF/A-1b. If the document cannot conform, the conversion fails and lists all reasons. All text has to be in embedded TrueType fonts, see [Fonts](#fonts); the standard fonts are not embedded |
 | `-j N`, `--jobs N` | threads for rendering pages; 0 means one per processor. For now, every number except 1 (the default) starts one thread per page |
 | `--validate` | check the PDF: objects, streams, page tree, page contents, fonts, links and bookmarks; `--strict` turns its warnings (such as a link to a missing target) into failures. This is not a check of PDF/A |
 | `--render-verify` | read the PDF back and rasterize it |
@@ -80,25 +79,6 @@ A PDF contains the time of the conversion. The environment variable
 `SOURCE_DATE_EPOCH` (seconds since 1970) sets it, so that the same document gives
 the same file, byte for byte. AES encryption uses random numbers, so files encrypted
 with it always differ.
-
-### Fonts
-
-Without `--font-dir`, a PDF uses the 14 standard fonts (Helvetica, Times, Courier,
-Symbol and ZapfDingbats), which are not embedded. With it, a family in
-`font-family` that is the name of a font in the directory selects that font, and
-characters that no selected font has are taken from any font of the directory that
-has them. Only the glyphs in use are embedded, and fonts whose licence forbids
-embedding are refused with a warning. A character that no font has is printed as a
-box, also with a warning.
-
-```bash
-fop input.fo output.pdf --font-dir fonts
-```
-
-Lines are still broken with the widths of the standard fonts. Text in an embedded
-font of other widths can therefore run over the margin or end too early; full-width
-Japanese, Chinese and Korean characters have the right width. The option has no
-effect on the other formats.
 
 ### Encryption
 
@@ -125,6 +105,82 @@ PDFDocEncoding (roughly those of western European languages); `aes256` has no su
 limit. Only the first 32 characters count, or 127 bytes with `aes256`; a longer
 password gives a warning. Encrypted files cannot be checked with `--render-verify` yet.
 
+## Fonts
+
+| Option | Meaning |
+|---|---|
+| `--font-file FILE` | uses the fonts in this TrueType or OpenType file, which may be a collection (`.ttc`); can be repeated |
+| `--font-dir DIR` | uses the TrueType and OpenType fonts of this directory and those below it; can be repeated |
+| `--no-system-fonts` | does not use the fonts that are installed on the computer |
+
+They apply to all formats except plain text. A family in `font-family` is looked for
+in the files, then in the directories, then in the 14 standard fonts (Helvetica,
+Times, Courier, Symbol and ZapfDingbats), then in the fonts of the system.
+Characters that the selected font does not have are taken from any other font that has
+them, so Japanese text needs no option where a Japanese font is installed. A character
+that no font has is printed as a box, with a warning. Fonts whose licence forbids
+embedding are not used for PDF and PostScript.
+
+In a PDF, the standard fonts are not embedded, and all others are, with only the glyphs
+in use. Without the fonts of the system, the result depends only on the document and
+the options.
+
+```bash
+fop input.fo output.pdf --font-dir fonts
+fop input.fo output.svg --font-dir fonts --no-system-fonts
+```
+
+## Files that the document names
+
+| Option | Meaning |
+|---|---|
+| `--base-uri URI` | what relative references, such as `src="logo.png"`, are relative to: a URI, a file, or a directory. The default is the input file, or the XML file with `--xml`. With stdin there is none, and relative references are errors |
+| `--allow PATH` | lets the document read only this file, or what is below this directory; can be repeated. Without the option, every file that you can read is allowed |
+
+An `xml:base` in the document counts before `--base-uri`. A symbolic link is followed
+only if its target is allowed. Nothing is loaded from the network, and pictures inside
+the document (`data:`) are always allowed.
+
+A picture that is missing or not allowed is reported as an error with its place in the
+document, and the document is written without it: **the exit code is 0**. With
+`--abort-on error` the run stops there, with the exit code 1.
+
+The pictures are loaded and checked, but **the layout does not show them yet**, which
+gives a warning.
+
+```bash
+fop input.fo output.pdf --base-uri pictures
+fop input.fo output.pdf --allow pictures --allow fonts --abort-on error
+```
+
+## Limits
+
+| Option | Meaning |
+|---|---|
+| `--timeout SECONDS` | stops the run after this time, for example `2.5`. The clock is looked at between and within the steps, so it can take a little longer. Reading from stdin and `xsltproc` are not interrupted |
+| `--limit NAME=NUMBER` | stops the run beyond a limit; can be repeated. `none` instead of a number removes the limit |
+| `--strict-limits` | uses the second column of the table below, for documents from strangers. `--limit` changes single values |
+
+| Name | Limits | Default | Strict |
+|---|---|--:|--:|
+| `input-bytes` | size of the XSL-FO document | none | 52428800 |
+| `nodes` | objects and texts in the document | none | 2000000 |
+| `depth` | elements that are open at once; 200 at most | 200 | 200 |
+| `pages` | pages | none | 10000 |
+| `areas` | areas made by the layout | none | 10000000 |
+| `image-pixels` | width times height of one picture | 100000000 | 50000000 |
+| `resource-bytes` | size of one picture or font | 268435456 | 33554432 |
+| `output-bytes` | size of all output files together | none | 536870912 |
+
+A run that is stopped has the exit code 1 (3 with `--validate-only`), and leaves no
+output file. A picture or a font beyond its limit does not stop the run; it is left
+out, with a message. Pages, areas and the output are counted when they are complete, so
+these three limits do not save time or memory yet; use `--timeout` too.
+
+```bash
+fop input.fo output.pdf --strict-limits --limit pages=500 --timeout 60
+```
+
 ## Messages and reports
 
 Banner, progress, statistics, warnings and errors go to stderr.
@@ -133,11 +189,24 @@ Banner, progress, statistics, warnings and errors go to stderr.
 |---|---|
 | `-q`, `--quiet` | warnings and errors only |
 | `--no-progress` | no progress lines |
-| `-v`, `-d` | more messages, debugging messages |
+| `-v`, `--verbose` | more messages |
+| `-d`, `--debug` | debugging messages |
+| `--abort-on SEVERITY` | stops the run at the first message about the document that is as severe as this or more: `info`, `warning`, `error` or `fatal` (the default) |
+| `--severity NAME=SEVERITY` | changes the severity of messages; can be repeated. The name is that of the message or its first part, as in `fonts` for all messages about fonts |
 | `--stats` | times and sizes |
 | `--output-format json` | a report for programs |
+| `-V`, `--version`; `-h`, `--help` | print the version or the options, and convert nothing |
 
-The JSON report is a single object with `status` and `exit_code`; `message` and
+A message about the document is shown once, however often its cause occurs, with the
+line and the column of the element if they are known, and with its name at the end:
+
+```text
+[ERROR fop_context::sink] line 8, column 43: the image logo.png cannot be shown: the resource does not exist (/home/me/logo.png) [resources.not-found]
+```
+
+The JSON report is a single object with `status` and `exit_code`; `events`, a list of
+the messages about the document, each with `id`, `severity`, `message`, `params`, and
+`line` and `column` if they are known; `message` and
 `causes` after a failure; `validation` with `--validate` or `--validate-only`;
 and `parsing`, `layout`, `rendering` and `total` with `--stats`. It is written to
 stdout, even with `--quiet`, or to stderr if the document is written to stdout.
@@ -147,6 +216,7 @@ Mistakes on the command line are reported as text only.
 fop input.fo output.pdf --stats
 fop input.fo output.pdf --stats --output-format json > stats.json
 fop input.fo --validate-only
+fop input.fo output.pdf --severity fonts=info --abort-on error
 ```
 
 `--validate-only` parses the document and writes no output. Problems that do not
@@ -161,7 +231,7 @@ The environment variable `RUST_LOG` selects log messages in detail, for example
 | Code | Meaning |
 |---|---|
 | 0 | success |
-| 1 | the document could not be converted |
+| 1 | the document could not be converted, or the run was stopped by `--timeout`, `--limit` or `--abort-on` |
 | 2 | wrong usage, or an option that is not supported |
 | 3 | the document or the PDF is not valid (`--validate-only`, `--validate`, `--render-verify`) |
 | 4 | a file, stdin or stdout could not be read or written, or the reader of stdout stopped reading |
@@ -211,9 +281,8 @@ fop -version
 
 These options end the program with exit code 2: `-c`/`--config`, `--noconfig`,
 `-r`/`--relaxed`, `-a`/`--accessibility`, `--pdfua`, `--catalog`, `--cache`,
-`--flush`, `--conserve`, `--max-memory`, `--fail-fast` (a run always stops at the
-first error), `--images-dir` (image paths are relative to the
-working directory), `--pcl` and `--pdf-version 2.0`.
+`--flush`, `--conserve`, `--max-memory`, `--fail-fast` (use `--abort-on error`),
+`--images-dir` (use `--base-uri`), `--pcl` and `--pdf-version 2.0`.
 
 An option that has no effect on the chosen format, such as `--dpi` for PDF,
 gives a warning.

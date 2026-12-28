@@ -6,7 +6,8 @@ use std::fmt;
 /// scripts can tell a typing mistake from a broken document or a full disk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErrorKind {
-    /// The document could not be parsed, laid out or rendered.
+    /// The document could not be parsed, laid out or rendered, or the run was stopped
+    /// by a limit or an event.
     Conversion,
     /// The command line is wrong or asks for something that is not supported.
     Usage,
@@ -45,7 +46,7 @@ pub struct CliError {
 pub type CliResult<T> = Result<T, CliError>;
 
 impl CliError {
-    fn new(kind: ErrorKind, source: anyhow::Error) -> Self {
+    pub fn new(kind: ErrorKind, source: anyhow::Error) -> Self {
         Self {
             kind,
             broken_pipe: false,

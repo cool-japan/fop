@@ -24,6 +24,12 @@ EXAMPLES:
     fop -xml data.xml -xsl style.xsl -param name value -pdf output.pdf
     fop -fo input.fo -out image/svg+xml output.svg
 
+    # Fonts and pictures of a document
+    fop input.fo output.pdf --font-dir fonts --base-uri pictures/
+
+    # A document from somebody else
+    fop input.fo output.pdf --allow pictures --strict-limits --timeout 60
+
     # Pipes: stdout receives nothing but the document
     fop - - < input.fo > output.pdf
     fop -fo input.fo -ps - > output.ps
@@ -38,7 +44,8 @@ NOT SUPPORTED YET (rejected with an error):
 
 EXIT CODES:
     0   success
-    1   the document could not be converted
+    1   the document could not be converted, or the conversion was stopped by
+        --timeout, --limit or --abort-on
     2   wrong usage, or an option that is not supported
     3   the document or the generated PDF is not valid
         (--validate-only, --validate, --render-verify)
@@ -144,10 +151,6 @@ pub struct Cli {
     #[arg(long, value_name = "KEYWORDS")]
     pub keywords: Option<String>,
 
-    /// Directory with TrueType and OpenType fonts to embed in the PDF, searched recursively
-    #[arg(long, value_name = "DIR")]
-    pub font_dir: Option<PathBuf>,
-
     /// PDF version (1.4, 1.5, 1.6, 1.7) [default: 1.4, or what the encryption needs]
     #[arg(long, value_name = "VERSION")]
     pub pdf_version: Option<String>,
@@ -215,6 +218,43 @@ pub struct Cli {
     #[arg(long = "noprinthq")]
     pub noprinthq: bool,
 
+    // ========== Fonts ==========
+    /// TrueType or OpenType font, or a collection of them (can be repeated)
+    #[arg(long = "font-file", value_name = "FILE", action = ArgAction::Append)]
+    pub font_files: Vec<PathBuf>,
+
+    /// Directory with TrueType and OpenType fonts, searched recursively (can be repeated)
+    #[arg(long = "font-dir", value_name = "DIR", action = ArgAction::Append)]
+    pub font_dirs: Vec<PathBuf>,
+
+    /// Do not use the fonts of the system, so that the result is the same on every computer
+    #[arg(long)]
+    pub no_system_fonts: bool,
+
+    // ========== Resources ==========
+    /// What relative references in the document are relative to: a URI, a file or a
+    /// directory [default: the input file]
+    #[arg(long, value_name = "URI")]
+    pub base_uri: Option<String>,
+
+    /// Let the document read only this file or what is below this directory
+    /// (can be repeated) [default: every file]
+    #[arg(long, value_name = "PATH", action = ArgAction::Append)]
+    pub allow: Vec<PathBuf>,
+
+    // ========== Limits ==========
+    /// Stop the conversion after this time
+    #[arg(long, value_name = "SECONDS")]
+    pub timeout: Option<f64>,
+
+    /// Stop beyond a limit, for example pages=100 (can be repeated); see USAGE.md
+    #[arg(long = "limit", value_name = "NAME=NUMBER", action = ArgAction::Append)]
+    pub limits: Vec<String>,
+
+    /// Use limits for documents from strangers; --limit changes single ones
+    #[arg(long)]
+    pub strict_limits: bool,
+
     // ========== Checks ==========
     /// Only check that the XSL-FO document can be parsed; write no output
     #[arg(long)]
@@ -249,6 +289,15 @@ pub struct Cli {
     /// Show debugging messages
     #[arg(short = 'd', long = "debug", overrides_with = "debug")]
     pub debug: bool,
+
+    /// Stop at the first message about the document of this severity or a higher one:
+    /// info, warning, error or fatal [default: fatal]
+    #[arg(long, value_name = "SEVERITY")]
+    pub abort_on: Option<String>,
+
+    /// Change the severity of messages by name, for example fonts=info (can be repeated)
+    #[arg(long = "severity", value_name = "NAME=SEVERITY", action = ArgAction::Append)]
+    pub severities: Vec<String>,
 
     /// Do not show the progress of the conversion
     #[arg(long)]
