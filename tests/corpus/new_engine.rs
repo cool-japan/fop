@@ -1,7 +1,7 @@
 //! The new layout engine in the harness: a page made by hand goes through the area
 //! tree into a PDF file, and the marks for the new engine work like the others.
 
-use crate::expect::{self, Engine};
+use crate::expect::{self, Engine, Kind};
 use crate::runner::{convert_file, convert_new, documents, judge, paint, with_services, Case};
 use crate::source::painted_words;
 use crate::support::probe::{Probe, Target, Word};
@@ -377,7 +377,12 @@ fn corpus_documents_keep_their_text() {
     let mut count = 0;
     for name in documents() {
         let case = Case::load(&name).expect("test: a document");
-        if !case.new_engine {
+        // The text of fo:static-content is still to come (S4-P2).
+        let loses_words = case.checks.iter().any(|check| {
+            let waits = check.known.of(Engine::New).iter().any(|id| id == "S4-P2");
+            waits && matches!(check.kind, Kind::Recall { .. })
+        });
+        if !case.new_engine || loses_words {
             continue;
         }
         let pdf = convert_file(&case.path, Engine::New);
@@ -390,6 +395,33 @@ fn corpus_documents_keep_their_text() {
             let once = format!(">{content}</fo:leader>");
             assert_eq!(fo.matches(&once).count(), 1, "{content}");
             fo = fo.replace(&once, &format!(">{}</fo:leader>", content.repeat(3)));
+        }
+        // The numbers of the pages, with their formats, prefixes and suffixes
+        if name == "page/number-formats" {
+            for affix in ["prefix", "suffix"] {
+                let ends = [
+                    format!("<fo:folio-{affix}>"),
+                    format!("</fo:folio-{affix}>"),
+                ];
+                let [start, end] = ends.map(|end| fo.find(&end).expect("test: an affix"));
+                fo.replace_range(start..end, "");
+                fo = fo.replace(&format!("</fo:folio-{affix}>"), "");
+            }
+            let labels = [
+                "i",
+                "ii",
+                "iii",
+                "1",
+                "2",
+                "3",
+                "X-(E)/z",
+                "007",
+                "1,234,567",
+            ];
+            for label in labels {
+                fo = fo.replacen("<fo:page-number/>", label, 1);
+            }
+            assert!(!fo.contains("<fo:page-number/>"));
         }
         assert_eq!(painted(&pdf), asked_for(&fo), "{name}");
         count += 1;

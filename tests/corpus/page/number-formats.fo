@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Roman front matter, a first chapter from page 1, one that begins on an odd page, and an
+     appendix with a high number. The height of a page tells its master. -->
+<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format" font-family="Helvetica" font-size="10pt" line-height="12pt">
+  <fo:layout-master-set>
+    <fo:simple-page-master master-name="other" page-width="200pt" page-height="60pt" margin="10pt">
+      <fo:region-body/>
+    </fo:simple-page-master>
+    <fo:simple-page-master master-name="last" page-width="200pt" page-height="80pt" margin="10pt">
+      <fo:region-body/>
+    </fo:simple-page-master>
+    <fo:simple-page-master master-name="end" page-width="200pt" page-height="120pt" margin="10pt">
+      <fo:region-body/>
+    </fo:simple-page-master>
+    <fo:page-sequence-master master-name="pages">
+      <fo:repeatable-page-master-alternatives>
+        <fo:conditional-page-master-reference master-reference="end" page-position="last" blank-or-not-blank="blank"/>
+        <fo:conditional-page-master-reference master-reference="last" page-position="last"/>
+        <fo:conditional-page-master-reference master-reference="other"/>
+      </fo:repeatable-page-master-alternatives>
+    </fo:page-sequence-master>
+  </fo:layout-master-set>
+  <fo:page-sequence master-reference="pages" format="i" force-page-count="even">
+    <fo:flow flow-name="xsl-region-body">
+      <fo:block>Front <fo:page-number/></fo:block>
+      <fo:block break-before="page">Front <fo:page-number/></fo:block>
+      <fo:block break-before="page">Front <fo:page-number/></fo:block>
+    </fo:flow>
+  </fo:page-sequence>
+  <fo:page-sequence master-reference="pages" format="1" initial-page-number="1">
+    <fo:flow flow-name="xsl-region-body">
+      <fo:block>Main <fo:page-number/></fo:block>
+      <fo:block break-before="page">Main <fo:page-number/></fo:block>
+      <fo:block break-before="page">Main <fo:page-number/></fo:block>
+    </fo:flow>
+  </fo:page-sequence>
+  <fo:page-sequence master-reference="pages" format="(A)" initial-page-number="auto-odd" force-page-count="no-force">
+    <fo:folio-prefix>X-</fo:folio-prefix>
+    <fo:folio-suffix>/z</fo:folio-suffix>
+    <fo:flow flow-name="xsl-region-body">
+      <fo:block>Annex <fo:page-number/></fo:block>
+    </fo:flow>
+  </fo:page-sequence>
+  <fo:page-sequence master-reference="pages" format="001" initial-page-number="7">
+    <fo:flow flow-name="xsl-region-body">
+      <fo:block>Padded <fo:page-number/></fo:block>
+    </fo:flow>
+  </fo:page-sequence>
+  <fo:page-sequence master-reference="pages" initial-page-number="1234567" grouping-separator="," grouping-size="3">
+    <fo:flow flow-name="xsl-region-body">
+      <fo:block>Large <fo:page-number/></fo:block>
+    </fo:flow>
+  </fo:page-sequence>
+</fo:root>
