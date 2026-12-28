@@ -27,3 +27,13 @@ body-sizes.fo
   source: written for this corpus by the FOP project
   licence: Apache-2.0, as the rest of the repository
   kind: written
+
+number-formats.fo
+  source: written for this corpus by the FOP project
+  licence: Apache-2.0, as the rest of the repository
+  kind: written
+
+precedence.fo
+  source: written for this corpus by the FOP project
+  licence: Apache-2.0, as the rest of the repository
+  kind: written

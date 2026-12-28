@@ -86,7 +86,9 @@ corpus! {
         body_sizes => "body-sizes",
         inside_outside => "inside-outside",
         master_references => "master-references",
+        number_formats => "number-formats",
         page_x_of_y => "page-x-of-y",
+        precedence => "precedence",
         region_geometry => "region-geometry",
         title => "title",
     }

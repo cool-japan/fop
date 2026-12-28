@@ -9,6 +9,7 @@ use crate::area::page::LinkTarget;
 use crate::flow::block::Anchor;
 use crate::flow::element::Elastic;
 use crate::flow::frame::{Edge, Frame, FrameId, FrameKind, SpaceSpec};
+use crate::flow::page::number::NumberFormat;
 use crate::flow::style::{
     base_direction, inline_edges, inline_spaces, FontStyles, TextStyles, CONTENT_OVERFLOW,
 };
@@ -1044,62 +1045,12 @@ fn cited_sequence(walk: &Walk<'_>, citation: NodeId, id: &str) -> Option<NodeId>
         .or_else(|| walk.page_sequence(citation))
 }
 
-/// The text that is measured in the place of a page number: three digits, or as
-/// much of another kind, with the prefix and suffix of the page sequence
+/// The text that is measured in the place of a page number: the widest one that is
+/// likely, as the page sequence writes it
 #[must_use]
 pub fn reserved(tree: &FoTree, sequence: Option<NodeId>) -> String {
-    let format = sequence
-        .and_then(|id| tree.get(id))
-        .map(|node| &node.style.page.format);
-    let format = format.map_or("1", |format| &**format);
-    let around = |prefix: bool| -> String {
-        let is_it = |data: &FoNodeData| match data {
-            FoNodeData::FolioPrefix => prefix,
-            FoNodeData::FolioSuffix => !prefix,
-            _ => false,
-        };
-        let children = sequence.into_iter().flat_map(|id| tree.children(id));
-        let found = children.filter(|id| tree.get(*id).is_some_and(|node| is_it(&node.data)));
-        let texts = found.flat_map(|id| Walk::inside(tree, id));
-        texts
-            .filter_map(|step| match step {
-                Visit::Enter(_, node) => match &node.data {
-                    FoNodeData::Text(text) => Some(text.as_str()),
-                    _ => None,
-                },
-                Visit::Leave(..) => None,
-            })
-            .collect()
-    };
-    // Line feeds in it are spaces, and runs of spaces are one.
-    let folded = |text: String| -> String {
-        let mut last = '\0';
-        let spaces = text
-            .chars()
-            .map(|c| if c.is_ascii_whitespace() { ' ' } else { c });
-        spaces
-            .filter(|&c| std::mem::replace(&mut last, c) != ' ' || c != ' ')
-            .collect()
-    };
-    let (prefix, suffix) = (folded(around(true)), folded(around(false)));
-    format!("{prefix}{}{suffix}", widest_number(format))
-}
-
-/// The widest number that is likely in a `format` of XSLT
-fn widest_number(format: &str) -> Cow<'static, str> {
-    let digits = |zero: char, width: usize| zero.to_string().repeat(width.clamp(3, 20)).into();
-    match format {
-        "i" => "xxxviii".into(),
-        "I" => "XXXVIII".into(),
-        "a" => "mm".into(),
-        "A" => "WW".into(),
-        _ => match format.chars().find(|c| c.is_alphanumeric()) {
-            // `01` asks for at least two digits.
-            Some('\0'..='\u{7F}') | None => digits('0', format.chars().count()),
-            Some('\u{FF10}'..='\u{FF19}') => digits('\u{FF10}', format.chars().count()),
-            Some(other) => digits(other, 3),
-        },
-    }
+    let format = sequence.map(|sequence| NumberFormat::new(tree, sequence));
+    format.unwrap_or_default().widest()
 }
 
 /// Whether small and capital letters are those of Turkish, with and without a dot

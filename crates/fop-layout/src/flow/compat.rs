@@ -4,7 +4,8 @@
 //! module. Texts go over with their glyphs. Until then some things are lost or not exact:
 //!
 //! - An area can be moved, but not turned or scaled. A transform is replaced by its
-//!   translation, with the event [`TRANSFORM_LOST`].
+//!   translation, and turned content begins at the upper left corner of its viewport, with
+//!   the event [`TRANSFORM_LOST`].
 //! - The place of a text is that of its line box, from which the renderers compute the
 //!   baseline again. It can be off by half a millipoint.
 
@@ -136,7 +137,7 @@ impl<'a> AreaTreeSink<'a> {
             }
             PageNodeKind::Viewport { transform, clip } => {
                 if let Some(matrix) = transform {
-                    shift = self.translation(node.node, matrix)?;
+                    shift = self.translation(node, matrix)?;
                 }
                 let mut area = new(self.region(node.node));
                 area.traits.overflow = clip.then_some(OverflowBehavior::Hidden);
@@ -244,16 +245,18 @@ impl<'a> AreaTreeSink<'a> {
     }
 
     /// What is left of a transform. Reports if that is not all of it.
-    fn translation(&self, node: Option<NodeId>, matrix: &[f32; 6]) -> Result<[Mpt; 2]> {
+    fn translation(&self, node: &PageNode, matrix: &[f32; 6]) -> Result<[Mpt; 2]> {
         let &[a, b, c, d, e, f] = matrix;
         if [a, b, c, d] != [1.0, 0.0, 0.0, 1.0] {
             let message = "content that is turned or scaled cannot be painted yet; it stands \
                            upright in its place";
             let mut event = Event::new(TRANSFORM_LOST, Severity::Warning, message);
-            if let Some(node) = node.and_then(|node| self.fo.get(node)) {
+            if let Some(node) = node.node.and_then(|node| self.fo.get(node)) {
                 event = event.at(node.location);
             }
             self.services.ctx.report(event)?;
+            // The origin of turned content is another corner.
+            return Ok([node.rect[0], node.rect[1]].map(Mpt::from));
         }
         Ok([e, f].map(|distance| distance.round() as Mpt))
     }

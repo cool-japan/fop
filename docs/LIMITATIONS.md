@@ -61,7 +61,9 @@ fail, and all others must pass. `cargo test --test corpus known_failures --
 | [page/body-sizes](../tests/corpus/page/body-sizes.fo) | A paragraph on pages with bodies of different sizes (XSL-FO 1.1, 6.4.7 to 6.4.12 and 7.20.7) | 17 | 23 |
 | [page/inside-outside](../tests/corpus/page/inside-outside.fo) | text-align inside and outside (XSL-FO 1.1, 7.16.9): the binding edge is the left one on odd pages of an lr-tb document | 6 | 8 |
 | [page/master-references](../tests/corpus/page/master-references.fo) | fo:single-page-master-reference and fo:repeatable-page-master-reference (XSL-FO 1.1, 6.4.9 and 6.4.10) | 11 | 11 |
+| [page/number-formats](../tests/corpus/page/number-formats.fo) | Page numbers and the number of pages (XSL-FO 1.1, 7.26, 7.27.6, 7.27.7 and 6.6.13) | 10 | 26 |
 | [page/page-x-of-y](../tests/corpus/page/page-x-of-y.fo) | fo:page-number and fo:page-number-citation inside a sentence (XSL-FO 1.1, 6.6.10 and 6.6.11) | 3 | 8 |
+| [page/precedence](../tests/corpus/page/precedence.fo) | Corners, backgrounds and display-align of regions (XSL-FO 1.1, 6.4.5, 6.4.14 to 6.4.18, 7.14.4 and 7.27.16) | 4 | 16 |
 | [page/region-geometry](../tests/corpus/page/region-geometry.fo) | Region placement (XSL-FO 1.1, 6.4.14 to 6.4.18) | 4 | 8 |
 | [page/title](../tests/corpus/page/title.fo) | fo:title in a page-sequence (XSL-FO 1.1, 6.4.21) | 5 | 5 |
 | [report/statistics](../tests/corpus/report/statistics.fo) | columns with spanning blocks, a figure and a rotated page | 6 | 17 |
@@ -80,7 +82,7 @@ fail, and all others must pass. `cargo test --test corpus known_failures --
 | [text/cdata-and-comments](../tests/corpus/text/cdata-and-comments.fo) | Text split over several XML events is one run of characters | 6 | 6 |
 | [text/character-references](../tests/corpus/text/character-references.fo) | References in text (XML 1.0, 4.4): no character is lost and no line is broken at a reference | 10 | 10 |
 | [text/spaces-at-inline-boundaries](../tests/corpus/text/spaces-at-inline-boundaries.fo) | White space at inline boundaries (XSL-FO 1.1, 7.16.8: only space around line ends is removed) | 3 | 7 |
-| **Total** | | **358** | **620** |
+| **Total** | | **372** | **662** |
 <!-- end of corpus results -->
 
 The numbers count checks, not features. A document that fails one check may

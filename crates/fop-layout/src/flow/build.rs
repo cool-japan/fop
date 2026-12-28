@@ -63,6 +63,22 @@ pub fn build_part(
     Ok(())
 }
 
+/// How high the content of a part is, with the spaces and edges at its ends. This is where
+/// [`build_part`] ends.
+#[must_use]
+pub fn height(list: &List<BlockItem>, chosen: &Chosen) -> Mpt {
+    let mut extent = list.extent(chosen.from, chosen.to);
+    if !chosen.repeat && chosen.from < chosen.to {
+        let ends = [(chosen.from, 1), (chosen.to, 0)];
+        for (joint, side) in ends {
+            if let Some(joint) = list.joint(joint) {
+                extent = extent - joint.repeated[side];
+            }
+        }
+    }
+    extent.at(chosen.ratio.into())
+}
+
 /// A frame that has begun on this page or goes on from the one before
 struct Open<'l> {
     frame: &'l Frame,

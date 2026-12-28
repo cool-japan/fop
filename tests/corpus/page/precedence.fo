@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Regions whose backgrounds show where they are, first from left to right, then from right
+     to left. -->
+<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format" font-family="Helvetica" font-size="10pt" line-height="12pt">
+  <fo:layout-master-set>
+    <fo:simple-page-master master-name="centre" page-width="300pt" page-height="200pt" margin="10pt 20pt 30pt 40pt">
+      <fo:region-body margin="40pt" background-color="#ffff00" display-align="center"/>
+      <fo:region-before extent="20pt" precedence="true" background-color="#ff0000"/>
+      <fo:region-after extent="10%" background-color="#00ff00"/>
+      <fo:region-start extent="30pt" background-color="#0000ff"/>
+      <fo:region-end extent="10%" background-color="#00ffff"/>
+    </fo:simple-page-master>
+    <fo:simple-page-master master-name="after" page-width="300pt" page-height="200pt" margin="10pt 20pt 30pt 40pt">
+      <fo:region-body margin="40pt" background-color="#ffff00" display-align="after"/>
+      <fo:region-before extent="20pt" precedence="true" background-color="#ff0000"/>
+      <fo:region-after extent="10%" background-color="#00ff00"/>
+      <fo:region-start extent="30pt" background-color="#0000ff"/>
+      <fo:region-end extent="10%" background-color="#00ffff"/>
+    </fo:simple-page-master>
+  </fo:layout-master-set>
+  <fo:page-sequence master-reference="centre">
+    <fo:flow flow-name="xsl-region-body">
+      <fo:block>Centre</fo:block>
+    </fo:flow>
+  </fo:page-sequence>
+  <fo:page-sequence master-reference="after" writing-mode="rl-tb">
+    <fo:flow flow-name="xsl-region-body">
+      <fo:block>After</fo:block>
+    </fo:flow>
+  </fo:page-sequence>
+</fo:root>

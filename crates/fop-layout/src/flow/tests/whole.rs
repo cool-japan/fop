@@ -9,7 +9,7 @@ use super::text::Job;
 use crate::area::page::PageNodeKind;
 use crate::flow::axes::Axes;
 use crate::flow::block::{BlockItem, BoxContent};
-use crate::flow::build::build_part;
+use crate::flow::build::{build_part, height};
 use crate::flow::element::{BreakTo, Elastic, List};
 use crate::flow::frame::{Edge, Frame, FrameKind, Repeat, SpaceSpec};
 use crate::flow::inline::place::Reference;
@@ -445,6 +445,12 @@ fn every_area_is_where_the_model_has_it() {
                     repeat,
                     last: false,
                 };
+                let model = add_up(&flow.things(from, to, repeat));
+                assert_eq!(
+                    height(&flow.list, &chosen),
+                    model.opt,
+                    "flow {n}, {a} to {b}"
+                );
                 let mut nodes = Vec::new();
                 let reference = Reference::default();
                 build_part(
