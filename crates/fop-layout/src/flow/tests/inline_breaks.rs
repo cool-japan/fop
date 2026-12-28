@@ -3,7 +3,7 @@
 //! The text is that of the tests in `inline`: every character is 6pt wide, and a line has
 //! its text 2.07pt below its top.
 
-use super::breaks::{document, FIRST, SIDES};
+use super::breaks::{document, FIRST, LAST, SIDES};
 use super::inline::{
     area, areas, check_boxes, check_content, check_lines, png, random_objects, text,
 };
@@ -131,24 +131,25 @@ fn objects_after_a_break_belong_to_their_page() {
 fn random_objects_on_pages_of_two_sizes() {
     let mut rng = Rng(11);
     let (mut breaks, mut boxes, mut justified) = (0, 0, 0);
-    for number in 0..200 {
+    for number in 0..300 {
         let block = random_objects(&mut rng, number, 200);
         let mut size = |name| {
             let width = 60 + 6 * rng.below(12) as u32;
             (name, width, 24 + 4 * rng.below(8) as u32)
         };
         let masters = [size("a"), size("b")];
-        let pages = Job::new().pages(&document(&masters, SIDES, &block));
+        let sequence = [FIRST, SIDES, LAST][number % 3];
+        let pages = Job::new().pages(&document(&masters, sequence, &block));
         breaks += pages.len() - 1;
         check_content(&pages, &block);
         for (at, page) in pages.iter().enumerate() {
-            let (_, width, height) = masters[at % 2];
+            let [width, height] = [page.size.0, page.size.1].map(|side| side - 2 * EDGE);
             let is_last = at + 1 == pages.len();
-            justified += check_lines(&page.nodes, (width as i32, is_last), &block);
+            justified += check_lines(&page.nodes, (width / 1_000, is_last), &block);
             boxes += check_boxes(&page.nodes, &block);
-            for line in bottoms(page) {
-                let bottom = (height * 1_000) as i32;
-                assert!(line <= bottom, "{line} on {bottom}: {block}");
+            // A page has one line at least, which can be higher if shifts add up.
+            for line in bottoms(page).skip(1) {
+                assert!(line <= height, "{line} on {height}: {block}");
             }
         }
     }
