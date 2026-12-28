@@ -20,20 +20,19 @@ programming interface will change. What does not work yet is in
 | `Length` | a length as a whole number of 1/1000 pt; `Mpt` for long sums |
 | `Color`, `Gradient` | RGBA colours, also from CSS and XSL-FO notations; colour gradients |
 | `Point`, `Size`, `Rect` | geometry |
-| `StandardFont`, `FontMetrics`, `FontRegistry` | selection, metrics and character widths of the 14 standard PDF fonts |
+| `StandardFont`, `FontMetrics` | selection, metrics and character widths of the 14 standard PDF fonts |
 | `FopError`, `Result`, `Location` | errors with the place in the document |
 | `Diagnostic`, `Diagnostics` | collected warnings |
 | `EventId`, `Resource`, `StopReason` | names of events, what can be limited, and why a job stopped |
 | `Percentage`, `Expression` | percentages and arithmetic on lengths |
 
 ```rust
-use fop_types::{Color, FontRegistry, Length};
+use fop_types::{Color, FontMetrics, Length, StandardFont};
 
 assert_eq!(Length::from_inch(1.0), Length::from_pt(72.0));
 assert_eq!(Color::parse("#f80"), Some(Color::rgb(255, 136, 0)));
 
-let fonts = FontRegistry::new();
-let helvetica = fonts.get_or_default("Helvetica");
+let helvetica = FontMetrics::of(StandardFont::Helvetica);
 let width = helvetica.measure_text("Hello", Length::from_pt(10.0));
 assert_eq!(width, Length::from_pt(22.78));
 ```

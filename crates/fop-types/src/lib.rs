@@ -24,7 +24,7 @@ pub use diagnostics::{Diagnostic, DiagnosticCode, Diagnostics};
 pub use error::{FopError, Location, Result};
 pub use event::{EventId, Resource, StopReason};
 pub use expression::{EvalContext, Expression};
-pub use font_metrics::{FontMetrics, FontRegistry};
+pub use font_metrics::{FontMetrics, StandardFont};
 pub use geometry::{Point, Rect, Size};
 pub use gradient::{ColorStop, Gradient};
 pub use length::{FontContext, Length, LengthUnit, Mpt};
