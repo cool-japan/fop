@@ -1,6 +1,6 @@
 //! From the area tree to the bytes of the output files.
 
-use fop_core::FoTree;
+use fop_core::{FoTree, FopError};
 use fop_fonts::{FontPolicy, FontSet, FontSetBuilder, Origin, StandardFonts};
 use fop_layout::{AreaTree, AreaType};
 use fop_render::pdf::compliance::extract_dc_fields;
@@ -18,9 +18,10 @@ use crate::session::Session;
 /// Default resolution of PNG and JPEG output.
 const DEFAULT_DPI: u32 = 96;
 
-/// Render a document. The result has one element for every file to be written:
-/// one per page for SVG, PNG and JPEG, as in Apache FOP, and a single one for all
-/// other formats; it is never empty.
+/// Render a document and give the content of every file to be written to `each`: one
+/// per page for SVG, PNG and JPEG, as in Apache FOP, and a single one for all other
+/// formats. The images come one after the other, so that only one of them has to be in
+/// memory.
 ///
 /// `conversion` is the one that the document was laid out with, see [`conversion`].
 ///
@@ -32,39 +33,57 @@ pub fn render(
     fo_tree: &FoTree,
     area_tree: &AreaTree,
     conversion: &Conversion,
-) -> CliResult<Vec<Vec<u8>>> {
+    each: &mut dyn FnMut(Vec<u8>) -> CliResult<()>,
+) -> CliResult<()> {
     if page_count(area_tree) == 0 {
         return Err(CliError::conversion("The document has no pages"));
     }
     let failed = || format!("Failed to render {}", format.name());
-    let raster = |raster_format| {
-        RasterRenderer::new(job.dpi.unwrap_or(DEFAULT_DPI))
-            .with_conversion(conversion)
-            .render_to_raster(area_tree, raster_format)
-            .or_error(ErrorKind::Conversion, failed)
+    let mut raster = |raster_format| {
+        let renderer =
+            RasterRenderer::new(job.dpi.unwrap_or(DEFAULT_DPI)).with_conversion(conversion);
+        // An error of `each` is no failure of the renderer, which only passes it on.
+        let mut stopped = None;
+        let result = renderer.render_pages(area_tree, raster_format, |_, file| {
+            each(file).map_err(|error| {
+                let message = error.message();
+                stopped = Some(error);
+                FopError::Generic(message)
+            })
+        });
+        match stopped {
+            Some(error) => Err(error),
+            None => result.or_error(ErrorKind::Conversion, failed),
+        }
     };
-    let single = |result: fop_render::Result<String>| {
+    let text = |result: fop_render::Result<String>| {
         result
-            .map(|text| vec![text.into_bytes()])
+            .map(String::into_bytes)
             .or_error(ErrorKind::Conversion, failed)
     };
     let svg = || SvgRenderer::for_conversion(conversion);
-    match format {
-        OutputFormat::Svg if job.writes_to_stdout() => single(svg().render_to_svg(area_tree)),
-        OutputFormat::Svg => svg()
-            .render_to_svg_pages(area_tree)
-            .map(|pages| pages.into_iter().map(String::into_bytes).collect())
-            .or_error(ErrorKind::Conversion, failed),
-        OutputFormat::PostScript => {
-            single(PsRenderer::for_conversion(conversion).render_to_ps(area_tree))
+    let single = match format {
+        OutputFormat::Svg if job.writes_to_stdout() => text(svg().render_to_svg(area_tree)),
+        OutputFormat::Svg => {
+            let pages = svg().render_to_svg_pages(area_tree);
+            let pages = pages.or_error(ErrorKind::Conversion, failed)?;
+            return pages
+                .into_iter()
+                .try_for_each(|page| each(page.into_bytes()));
         }
-        OutputFormat::Text => single(TextRenderer::new().render_to_text(area_tree)),
-        OutputFormat::Png => raster(RasterFormat::Png),
-        OutputFormat::Jpeg => raster(RasterFormat::Jpeg {
-            quality: job.jpeg_quality,
-        }),
-        OutputFormat::Pdf => Ok(vec![pdf(&job.pdf, fo_tree, area_tree, conversion)?]),
-    }
+        OutputFormat::PostScript => {
+            text(PsRenderer::for_conversion(conversion).render_to_ps(area_tree))
+        }
+        OutputFormat::Text => text(TextRenderer::new().render_to_text(area_tree)),
+        OutputFormat::Png => return raster(RasterFormat::Png),
+        OutputFormat::Jpeg => {
+            return raster(RasterFormat::Jpeg {
+                quality: job.jpeg_quality,
+            })
+        }
+        OutputFormat::Pdf => pdf(&job.pdf, fo_tree, area_tree, conversion),
+    };
+    each(single?)
 }
 
 pub fn page_count(area_tree: &AreaTree) -> usize {

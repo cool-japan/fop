@@ -231,6 +231,46 @@ fn a_run_that_is_stopped_leaves_no_file() {
         .expect_code(3);
 }
 
+/// The first image is written before the second one is painted, but nobody sees it if
+/// that fails.
+#[test]
+fn images_are_visible_when_all_are_complete() {
+    let dir = Dir::new();
+    let before = dir.files();
+    for format in ["png", "jpg"] {
+        let (first, second) = (format!("o.{format}"), format!("o-page2.{format}"));
+        dir.fop(&["-q", "two.fo", &first]).expect_code(0);
+        let sizes = [&first, &second].map(|name| dir.read(name).len());
+        for name in [&first, &second] {
+            std::fs::remove_file(dir.path(name)).expect("test: remove");
+        }
+        let run = |limit: usize| {
+            let limit = format!("output-bytes={limit}");
+            dir.fop(&["-q", "two.fo", &first, "--limit", &limit])
+        };
+        run(sizes[0] + sizes[1] - 1)
+            .expect_code(1)
+            .expect_stderr("output bytes (maximum");
+        assert_eq!(dir.files(), before, "{format}");
+
+        // A directory in the place of the second page
+        std::fs::create_dir(dir.path(&second)).expect("test: mkdir");
+        let failed = run(sizes[0] + sizes[1]);
+        std::fs::remove_dir(dir.path(&second)).expect("test: rmdir");
+        assert_eq!(count(&failed.stderr, "Error: "), 1);
+        failed
+            .expect_code(4)
+            .expect_stderr("Output path is a directory");
+        assert_eq!(dir.files(), before, "{format}");
+
+        run(sizes[0] + sizes[1]).expect_code(0);
+        for (name, size) in [&first, &second].into_iter().zip(sizes) {
+            assert_eq!(dir.read(name).len(), size);
+            std::fs::remove_file(dir.path(name)).expect("test: remove");
+        }
+    }
+}
+
 /// A picture beyond a limit is left out, and the run goes on.
 #[test]
 fn a_picture_beyond_a_limit_is_left_out() {

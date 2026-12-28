@@ -23,28 +23,46 @@ pub fn write_stdout(data: &[u8]) -> CliResult<()> {
     }
 }
 
-/// Write several files; either all of them appear under their final names or
-/// none does.
-pub fn write_files(files: &[(OutputFile, Vec<u8>)]) -> CliResult<()> {
-    let staged = files
-        .iter()
-        .map(|(file, data)| {
-            file.stage(data)
-                .or_error(ErrorKind::Io, || file.failed("write"))
-        })
-        .collect::<CliResult<Vec<_>>>()?;
+/// Several files that are written one after the other. Either all of them appear under
+/// their final names or none does.
+#[derive(Default)]
+pub struct Staging(Vec<(OutputFile, Staged)>);
 
-    let mut done: Vec<&Path> = Vec::new();
-    for (temporary, (file, data)) in staged.into_iter().zip(files) {
-        if let Err(e) = file.commit(temporary, data) {
-            done.into_iter().for_each(remove_quietly);
-            return Err(e).or_error(ErrorKind::Io, || file.failed("write"));
-        }
-        if !file.special {
-            done.push(&file.target);
-        }
+impl Staging {
+    /// Write a file under a temporary name. It is removed again if there is no
+    /// [`Self::commit`].
+    pub fn add(&mut self, file: OutputFile, data: Vec<u8>) -> CliResult<()> {
+        let staged = file
+            .stage(data)
+            .or_error(ErrorKind::Io, || file.failed("write"))?;
+        self.0.push((file, staged));
+        Ok(())
     }
-    Ok(())
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Give all files their final names, which are returned.
+    pub fn commit(self) -> CliResult<Vec<PathBuf>> {
+        let mut done: Vec<OutputFile> = Vec::new();
+        for (file, staged) in self.0 {
+            if let Err(e) = file.commit(staged) {
+                let written = done.iter().filter(|file| !file.special);
+                written.for_each(|file| remove_quietly(&file.target));
+                return Err(e).or_error(ErrorKind::Io, || file.failed("write"));
+            }
+            done.push(file);
+        }
+        Ok(done.into_iter().map(|file| file.path).collect())
+    }
+}
+
+/// What a file has before it gets its final name
+enum Staged {
+    Temporary(TemporaryFile),
+    /// The data for a device or a pipe, which cannot take them back
+    Held(Vec<u8>),
 }
 
 fn remove_quietly(path: &Path) {
@@ -123,9 +141,9 @@ impl OutputFile {
     }
 
     /// Write the data under a temporary name.
-    fn stage(&self, data: &[u8]) -> io::Result<Option<TemporaryFile>> {
+    fn stage(&self, data: Vec<u8>) -> io::Result<Staged> {
         if self.special {
-            return Ok(None);
+            return Ok(Staged::Held(data));
         }
         let (temporary, mut file) = create_temporary(&self.target)?;
         // First the permissions: a private document must not be readable by
@@ -133,19 +151,19 @@ impl OutputFile {
         if let Some(permissions) = &self.permissions {
             file.set_permissions(permissions.clone())?;
         }
-        file.write_all(data)?;
+        file.write_all(&data)?;
         file.sync_all()?;
-        Ok(Some(temporary))
+        Ok(Staged::Temporary(temporary))
     }
 
     /// Give the file its final name.
-    fn commit(&self, temporary: Option<TemporaryFile>, data: &[u8]) -> io::Result<()> {
-        match temporary {
-            Some(temporary) => temporary.rename(&self.target),
-            None => OpenOptions::new()
+    fn commit(&self, staged: Staged) -> io::Result<()> {
+        match staged {
+            Staged::Temporary(temporary) => temporary.rename(&self.target),
+            Staged::Held(data) => OpenOptions::new()
                 .write(true)
                 .open(&self.target)?
-                .write_all(data),
+                .write_all(&data),
         }
     }
 }
@@ -256,10 +274,33 @@ mod tests {
         assert_eq!(name("out", 2), Path::new("out-page2"));
     }
 
+    fn write_files(files: impl IntoIterator<Item = (OutputFile, Vec<u8>)>) -> CliResult<()> {
+        let mut staging = Staging::default();
+        for (file, data) in files {
+            staging.add(file, data)?;
+        }
+        staging.commit().map(|_| ())
+    }
+
     fn write(path: &Path, data: &[u8]) -> CliResult<()> {
         let file = OutputFile::new(path)?;
         file.remove_old()?;
-        write_files(&[(file, data.to_vec())])
+        write_files([(file, data.to_vec())])
+    }
+
+    /// Nobody sees a page before all are complete, and nothing is left of a run that
+    /// stops before that.
+    #[test]
+    fn files_that_are_not_committed_vanish() {
+        let dir = tempfile::tempdir().expect("test: temp dir");
+        let path = dir.path().join("1.png");
+        let mut staging = Staging::default();
+        let file = OutputFile::new(&path).expect("test: new");
+        staging.add(file, b"x".to_vec()).expect("must write");
+        assert!(!path.exists());
+        assert_eq!((staging.len(), names(dir.path()).len()), (1, 1));
+        drop(staging);
+        assert!(names(dir.path()).is_empty());
     }
 
     #[test]
@@ -277,7 +318,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("test: temp dir");
         let files = [dir.path().join("1.png"), dir.path().join("missing/2.png")]
             .map(|path| (OutputFile::new(&path).expect("test: new"), b"x".to_vec()));
-        let error = write_files(&files).expect_err("the directory does not exist");
+        let error = write_files(files).expect_err("the directory does not exist");
         assert_eq!(error.kind, ErrorKind::Io);
         assert!(names(dir.path()).is_empty());
     }
@@ -292,7 +333,7 @@ mod tests {
                 (file, page.to_string().into_bytes())
             })
             .collect();
-        write_files(&files).expect("must write");
+        write_files(files).expect("must write");
         assert_eq!(names(dir.path()).len(), 250);
         let last = fs::read(dir.path().join("out-page250.svg")).expect("test: read");
         assert_eq!(last, b"250");

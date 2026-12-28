@@ -168,7 +168,7 @@ still be unusable.
 | Encryption | Passwords can be given on the command line only, where other users of the computer can see them. Encrypted files cannot be checked with `--render-verify` |
 | SVG | Fonts are named, not embedded. Without them, a viewer shows other letters, but in the right places; Arabic and Indian words have one place each. Links inside the document are missing |
 | PostScript | The standard fonts have to be in the printer. Other fonts are embedded as outlines (type 3), which printers do not hint. A character without a font is printed as a box. Transparent colours are mixed with white, not with what lies beneath. No EPS, duplex or tray options |
-| PNG, JPEG | The standard fonts are drawn with similar ones of the system, such as Liberation; without any, the conversion of such a text fails. Characters that only a font of coloured pictures has, such as many emoji, are printed as boxes |
+| PNG, JPEG | The standard fonts are drawn with similar ones of the system, such as Liberation; without any, the conversion of such a text fails. Characters that only a coloured font of the system has, such as many emoji, are shown, but with the warning `fonts.glyph-missing`; glyphs of the font table `SVG ` have one colour |
 | Plain text | Borders are not drawn, and there are no options for the encoding or the pitch |
 
 ## Command line, XSLT and bindings
@@ -179,7 +179,8 @@ still be unusable.
 - `-xml` and `-xsl` need the external program `xsltproc`, which `--timeout` does
   not interrupt.
 - Limits for pages, areas and the size of the output are checked when these are
-  complete: they prevent the output file, but not the work. The time limit works at
+  complete: they prevent the output file, but not the work. Only PNG and JPEG output
+  stops at the page that is too much for the size. The time limit works at
   any moment, except while the document is parsed.
 - `--validate-only` calls a document valid if it can be read. Elements that are
   not allowed where they are give a warning only.
@@ -188,7 +189,8 @@ still be unusable.
 
 ## Memory and speed
 
-- The whole document, its areas and the whole output file are kept in memory.
+- The whole document, its areas and the whole output file are kept in memory. Of PNG
+  and JPEG output, there is only one page at a time.
   There is a streaming engine in `fop-layout`, but it is a prototype with more
   limits (it ignores page masters and headers), the `fop` command does not use
   it, and it does not bound the memory either.

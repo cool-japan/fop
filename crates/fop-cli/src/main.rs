@@ -26,7 +26,7 @@ use cli::Cli;
 use encryption::Encryption;
 use error::{CliError, CliResult, ErrorContext, ErrorKind};
 use job::{Input, Job, Location};
-use output::OutputFile;
+use output::{OutputFile, Staging};
 use report::{Reporter, Stats, ValidationReport, Verbosity};
 use session::{EventLog, Session};
 
@@ -209,11 +209,41 @@ fn run(
     let format = output.format;
     reporter.start_phase(&format!("Rendering {}...", format.name()));
     let phase = Instant::now();
-    let documents = render::render(job, format, &fo_tree, &area_tree, &conversion);
-    let documents = session.finish(documents)?;
+    // Images are written at once, under temporary names. The other formats are complete
+    // in memory in any case.
+    let is_image = matches!(format, job::OutputFormat::Png | job::OutputFormat::Jpeg);
+    let path = output_file.as_ref().map(|file| file.path().to_path_buf());
+    let mut first = output_file;
+    let mut staging = Staging::default();
+    let mut stage = |data| {
+        let file = match (first.take(), &path) {
+            (Some(first), _) => first,
+            (None, Some(path)) => {
+                OutputFile::new(&output::page_file_name(path, staging.len() + 1))?
+            }
+            (None, None) => return Err(CliError::internal("There is no output file")),
+        };
+        staging.add(file, data)
+    };
+    let mut documents = Vec::new();
+    let rendered = render::render(
+        job,
+        format,
+        &fo_tree,
+        &area_tree,
+        &conversion,
+        &mut |data| {
+            stats.output_size += data.len() as u64;
+            session.charge(Resource::OutputBytes, data.len())?;
+            if is_image && path.is_some() {
+                return stage(data);
+            }
+            documents.push(data);
+            Ok(())
+        },
+    );
+    session.finish(rendered)?;
     stats.pages = render::page_count(&area_tree);
-    stats.output_size = documents.iter().map(|data| data.len() as u64).sum();
-    session.charge(Resource::OutputBytes, documents.iter().map(Vec::len).sum())?;
     stats.render = phase.elapsed();
     reporter.finish_phase(
         &format!("{} rendered ({} pages)", format.name(), stats.pages),
@@ -228,7 +258,7 @@ fn run(
     session.check()?;
 
     let phase = Instant::now();
-    match output_file {
+    match &path {
         None => {
             let [document] = documents.as_slice() else {
                 return Err(CliError::conversion(format!(
@@ -241,15 +271,10 @@ fn run(
             output::write_stdout(document)?;
             reporter.finish_phase("Written to stdout", phase.elapsed());
         }
-        Some(first) => {
-            let path = first.path().to_path_buf();
-            let mut files = vec![first];
-            for page in 2..=documents.len() {
-                files.push(OutputFile::new(&output::page_file_name(&path, page))?);
-            }
-            let files: Vec<_> = files.into_iter().zip(documents).collect();
-            output::write_files(&files)?;
-            let next = output::page_file_name(&path, files.len() + 1);
+        Some(path) => {
+            documents.into_iter().try_for_each(stage)?;
+            let files = staging.commit()?;
+            let next = output::page_file_name(path, files.len() + 1);
             if format.has_a_file_per_page() && next.exists() {
                 log::warn!(
                     "{} is left over from another run; this document has only {} page(s)",
@@ -257,11 +282,8 @@ fn run(
                     files.len()
                 );
             }
-            for (file, _) in &files {
-                reporter.finish_phase(
-                    &format!("Saved to {}", file.path().display()),
-                    phase.elapsed(),
-                );
+            for file in &files {
+                reporter.finish_phase(&format!("Saved to {}", file.display()), phase.elapsed());
             }
         }
     }
