@@ -15,7 +15,7 @@ use fop_types::Color;
 
 /// The left, top, right and bottom edge of the border rectangle of a block, and the
 /// sides without a border: top, right, bottom, left
-type Area = ([i32; 4], [bool; 4]);
+pub(super) type Area = ([i32; 4], [bool; 4]);
 
 const CLOSED: [bool; 4] = [false; 4];
 
@@ -25,7 +25,7 @@ fn name(tree: &FoTree, node: Option<NodeId>) -> String {
 }
 
 /// The blocks on a page by their ids, in document order
-fn areas(tree: &FoTree, page: &PageArea) -> Vec<(String, Area)> {
+pub(super) fn areas(tree: &FoTree, page: &PageArea) -> Vec<(String, Area)> {
     let blocks = page.nodes.iter().filter_map(|node| match &node.kind {
         PageNodeKind::Block(decoration) => {
             let [x, y, width, height] = node.rect;

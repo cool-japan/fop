@@ -32,3 +32,18 @@ empty.fo
   source: written for this corpus by the FOP project
   licence: Apache-2.0, as the rest of the repository
   kind: written
+
+borders-at-breaks.fo
+  source: written for this corpus by the FOP project
+  licence: Apache-2.0, as the rest of the repository
+  kind: written
+
+keeps.fo
+  source: written for this corpus by the FOP project
+  licence: Apache-2.0, as the rest of the repository
+  kind: written
+
+widows-orphans.fo
+  source: written for this corpus by the FOP project
+  licence: Apache-2.0, as the rest of the repository
+  kind: written

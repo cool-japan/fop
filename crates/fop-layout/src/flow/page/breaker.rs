@@ -6,12 +6,17 @@
 //! are taken in the order of their joints, so the content is needed only a
 //! little ahead, and a part is returned as soon as all open ways share it.
 //!
+//! The boxes are made for one width. A way that leads to a part of another width waits
+//! there. When all of them wait, the best one is final, and the source goes on at its
+//! end with the new width.
+//!
 //! This breaks flows with one column; joints with
 //! [`section`](crate::flow::element::BreakCost::section) are not special.
 
 use super::inserts::{InsertAt, InsertRange, Inserts};
-use crate::flow::block::{BlockItem, BlockSource, Progress};
+use crate::flow::block::{BlockItem, BlockSource, BoxContent, Measure, Progress};
 use crate::flow::element::{add_integers, BreakTo, Elastic, Integers, List};
+use crate::flow::frame::too_few_lines;
 use crate::flow::{LayoutContext, Mpt};
 use fop_core::Result;
 use std::cmp::Ordering;
@@ -127,8 +132,8 @@ pub struct Chosen {
     pub inserts: InsertRange,
     /// Whether table headers and footers are repeated in it
     pub repeat: bool,
-    /// Whether nothing follows, neither text nor footnotes: it is the part that
-    /// was asked for with `last`
+    /// Whether it is the part that was asked for with `last`. Neither text nor
+    /// footnotes follow then. If they do not fit it at its width, there is none.
     pub last: bool,
 }
 
@@ -143,6 +148,13 @@ pub enum Fault {
     /// `layout.keep-broken`: there is a break at a joint, although a keep of
     /// strength `always` forbids it.
     KeepBroken(usize),
+    /// `layout.too-few-lines`: there is a break at a joint, although it leaves fewer
+    /// lines than `orphans` or `widows` ask for.
+    TooFewLines(usize),
+    /// `layout.last-page-too-small`: the last page has another width, at which not even
+    /// the box after a joint fits it, which is all that is left. It is laid out like a
+    /// page before the last one.
+    LastPageTooSmall(usize),
     /// `layout.keep-broken`: the same inside of a footnote.
     InsertKeepBroken(InsertAt),
     /// `layout.header-not-repeated`: table headers and footers would leave no
@@ -161,9 +173,14 @@ struct Step {
     /// Whether a keep of strength `always` is violated at the joint, and at the
     /// one in a footnote
     broken: [bool; 2],
+    /// Whether too few lines are on one side of the joint
+    few: bool,
     to: BreakTo,
     /// Whether nothing follows
     last: bool,
+    /// Whether the part has another width than the boxes, so that its content is only
+    /// known when it is laid out again
+    unsure: bool,
 }
 
 /// A state of the search with the way that leads to it
@@ -185,6 +202,10 @@ struct Node {
 /// What two states must share so that their futures are equal
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Key {
+    /// Whether the next part has another width than the boxes, or the last one had it.
+    /// These states come after all others.
+    waits: bool,
+    /// For a last part that had another width, the joint where it begins
     joint: usize,
     /// Whether the flow and its footnotes are at their end
     done: bool,
@@ -205,6 +226,16 @@ pub struct PageBreaker {
     faults: Vec<Fault>,
     start: Place,
     begun: bool,
+    /// The width for which the boxes are made
+    width: Mpt,
+    /// The page that is the last one although the text does not fit its master for the
+    /// last page
+    refused: Option<u32>,
+    /// A joint after which the text does not fit the master for the last page, so that
+    /// another page has to come first
+    too_much: Option<usize>,
+    /// Whether the text from the root on is to be laid out for the last part
+    unsure: bool,
     /// The first page from which on all parts are known to be the same
     alike: Option<u32>,
     looks: u64,
@@ -220,6 +251,10 @@ impl PageBreaker {
             faults: Vec::new(),
             start,
             begun: false,
+            width: 0,
+            refused: None,
+            too_much: None,
+            unsure: false,
             alike: None,
             looks: 0,
         }
@@ -253,17 +288,54 @@ impl PageBreaker {
         parts: &dyn Parts,
         cx: &mut LayoutContext<'_>,
     ) -> Result<Vec<Chosen>> {
+        let chosen = self.choose(list, source, parts, cx)?;
+        // The lines after a break are known now, with the width that they have.
+        for part in chosen.iter().filter(|part| part.to > part.from) {
+            let cost = list.joint(part.from).map(|joint| joint.cost);
+            if cost.is_some_and(|cost| cost.lines && cost.forced == BreakTo::None) {
+                self.faults.push(Fault::TooFewLines(part.from));
+            }
+        }
+        Ok(chosen)
+    }
+
+    fn choose(
+        &mut self,
+        list: &mut List<BlockItem>,
+        source: &mut dyn BlockSource,
+        parts: &dyn Parts,
+        cx: &mut LayoutContext<'_>,
+    ) -> Result<Vec<Chosen>> {
         if !self.begun {
+            self.width = width(parts, self.start);
             let longest = longest(parts, self.start);
             fill(list, source, cx, longest, |l| !l.is_empty())?;
             self.begin(list, parts);
         }
         loop {
-            let Some(key) = self.open.keys().next() else {
+            if self.unsure {
+                let last = self.last_part(list, source, parts, cx)?;
+                if !last.is_empty() {
+                    return Ok(last);
+                }
+            }
+            let Some((&key, &first)) = self.open.first_key_value() else {
                 return Ok(Vec::new());
             };
-            if key.done {
-                return Ok(self.end());
+            if key.done && first == 0 {
+                // There is nothing to break.
+                return Ok(Vec::new());
+            }
+            if key.waits && first == 0 {
+                self.turn(width(parts, self.nodes[0].place), list, source, parts)?;
+                continue;
+            }
+            if key.waits || key.done {
+                let chosen = self.settle(list, source, parts, cx)?;
+                if chosen.is_empty() {
+                    continue;
+                }
+                return Ok(chosen);
             }
             let shared = self.common();
             if shared != 0 {
@@ -281,7 +353,7 @@ impl PageBreaker {
             }
             let ahead = self.load(at, list, source, parts, cx)?;
             for step in self.steps(at, ahead, list, parts, cx.inserts) {
-                self.add(at, step, parts);
+                self.add(at, step, list, parts);
             }
         }
     }
@@ -308,8 +380,10 @@ impl PageBreaker {
             ratio: 0.0,
             repeat: true,
             broken: [false; 2],
+            few: false,
             to: BreakTo::None,
             last: false,
+            unsure: false,
         };
         self.nodes.push(Node {
             joint: 0,
@@ -321,20 +395,229 @@ impl PageBreaker {
             step,
         });
         let key = Key {
-            joint: 0,
             done: list.is_empty(),
-            class: self.class(place, parts),
-            column: place.column,
-            used: place.used,
-            notes: place.notes,
-            inserts,
+            ..self.key(0, list, parts)
         };
         self.open.insert(key, 0);
     }
 
+    /// The key of a state at which something follows
+    fn key(&mut self, at: usize, list: &List<BlockItem>, parts: &dyn Parts) -> Key {
+        let node = self.nodes[at];
+        let place = node.place;
+        Key {
+            // Footnotes have a width of their own.
+            waits: width(parts, place) != self.width && !is_end(list, node.joint),
+            joint: node.joint,
+            done: false,
+            class: self.class(place, parts),
+            column: place.column,
+            used: place.used,
+            notes: place.notes,
+            inserts: node.inserts,
+        }
+    }
+
+    /// Lets the content from the root on be made again at another width.
+    fn turn(
+        &mut self,
+        width: Mpt,
+        list: &mut List<BlockItem>,
+        source: &mut dyn BlockSource,
+        parts: &dyn Parts,
+    ) -> Result<()> {
+        if let Some(at) = list
+            .resume(self.nodes[0].joint)
+            .filter(|_| width != self.width)
+        {
+            list.truncate(at.joint);
+            source.resume(&at, measure(width))?;
+        }
+        self.width = width;
+        self.open.clear();
+        let key = self.key(0, list, parts);
+        self.open.insert(key, 0);
+        Ok(())
+    }
+
+    /// Chooses the best way when all of them are at the end or wait, and returns its
+    /// parts. If there are none, the root waits or is before an unsure part.
+    fn settle(
+        &mut self,
+        list: &List<BlockItem>,
+        source: &dyn BlockSource,
+        parts: &dyn Parts,
+        cx: &LayoutContext<'_>,
+    ) -> Result<Vec<Chosen>> {
+        self.count_lines(list, source, parts, cx)?;
+        let best = self.best();
+        let node = self.nodes[best];
+        if !node.step.last {
+            return Ok(self.commit_to(best));
+        }
+        if !node.step.unsure {
+            self.open.clear();
+            return Ok(self.path(best));
+        }
+        self.unsure = true;
+        let before = node.previous;
+        let key = self.key(before, list, parts);
+        self.open.clear();
+        self.open.insert(key, before);
+        Ok(self.commit_to(before))
+    }
+
+    /// Ends all ways but the one to a state, and returns the parts up to there.
+    fn commit_to(&mut self, at: usize) -> Vec<Chosen> {
+        self.open.retain(|_, &mut open| open == at);
+        if at == 0 {
+            Vec::new()
+        } else {
+            self.commit(at)
+        }
+    }
+
+    /// Finds out for the ways that wait inside of a paragraph whether there are too few
+    /// lines after the break, now that it is known how wide they are.
+    fn count_lines(
+        &mut self,
+        list: &List<BlockItem>,
+        source: &dyn BlockSource,
+        parts: &dyn Parts,
+        cx: &LayoutContext<'_>,
+    ) -> Result<()> {
+        // The ways into one paragraph for pages of one width, in the order of the joints
+        // where these begin
+        let mut groups: BTreeMap<_, Vec<(usize, usize)>> = BTreeMap::new();
+        for (&key, &at) in self.open.iter().filter(|(key, _)| key.waits) {
+            let node = &self.nodes[at];
+            let (joint, width) = if key.done {
+                if node.previous == 0 {
+                    // The break before it is final.
+                    continue;
+                }
+                let place = self.nodes[node.previous].place;
+                (key.joint, parts.part(place, section(), true).width)
+            } else {
+                (node.joint, width(parts, node.place))
+            };
+            let content = list.get(joint).map(|item| &item.payload.content);
+            let Some(BoxContent::Line { paragraph, line }) = content else {
+                continue;
+            };
+            if paragraph.lines_before + line > 0 {
+                let group = (width, paragraph.frame.id);
+                groups.entry(group).or_default().push((joint, at));
+            }
+        }
+        for ((width, _), mut ways) in groups {
+            ways.sort_unstable();
+            let Some(item) = list.get(ways[0].0) else {
+                continue;
+            };
+            let stacking = &item.payload.frame.style.stacking;
+            let (orphans, widows) = (stacking.orphans, stacking.widows);
+            let mut has_enough = |(joint, _): (usize, usize)| -> Result<bool> {
+                let Some(resume) = list.resume(joint) else {
+                    return Ok(true);
+                };
+                self.looks += 1;
+                Ok(source.lines_after(&resume, measure(width), widows, cx)? >= widows)
+            };
+            // The further on a break is, the fewer lines are after it.
+            let (mut enough, mut few) = (0, ways.len());
+            if has_enough(ways[few - 1])? {
+                enough = few;
+            }
+            while enough < few {
+                let middle = enough + (few - enough) / 2;
+                if has_enough(ways[middle])? {
+                    enough = middle + 1;
+                } else {
+                    few = middle;
+                }
+            }
+            for (number, &(joint, at)) in ways.iter().enumerate() {
+                let before = list.resume(joint);
+                let before = before.map_or(0, |resume| resume.lines_before);
+                let after = if number < enough { widows } else { 0 };
+                let few = too_few_lines(before, after.max(1), orphans, widows);
+                // For a last part, the way to the break before it can be that of others.
+                // The difference is on its own step then.
+                let node = &self.nodes[at];
+                let before = &self.nodes[node.previous].step;
+                let was = if node.step.last {
+                    before.few
+                } else {
+                    node.step.few
+                };
+                let node = &mut self.nodes[at];
+                node.cost.lines = node.cost.lines + u32::from(few) - u32::from(was);
+            }
+        }
+        Ok(())
+    }
+
+    /// Lays out the last part at its own width. Returns nothing if the text does not
+    /// fit it. Then the part ends earlier and another one follows, or it is a part like
+    /// the others if only one box is left.
+    fn last_part(
+        &mut self,
+        list: &mut List<BlockItem>,
+        source: &mut dyn BlockSource,
+        parts: &dyn Parts,
+        cx: &mut LayoutContext<'_>,
+    ) -> Result<Vec<Chosen>> {
+        self.unsure = false;
+        let root = self.nodes[0];
+        let part = parts.part(root.place, section(), true);
+        let is_single = is_end(list, root.joint + 1);
+        self.turn(part.width, list, source, parts)?;
+        let end = self.load_part(root.joint, part.len, list, source, cx)?;
+        if is_end(list, end) {
+            let mut open = Open::new(list, cx.inserts, &root);
+            if end > root.joint + 1 {
+                // This tells whether table headers are repeated.
+                open.end_at(root.joint + 1, part, Follows::Text);
+                open.steps.clear();
+            }
+            open.end_at(end, part, Follows::Nothing);
+            let step = open.steps.into_iter().min_by_key(|step| step.cost);
+            if let Some(step) = step.filter(|step| step.cost.overflow == 0) {
+                self.nodes.push(Node {
+                    joint: end,
+                    inserts: step.inserts,
+                    step,
+                    previous: 0,
+                    ..root
+                });
+                self.open.clear();
+                return Ok(self.path(self.nodes.len() - 1));
+            }
+        }
+        if is_single {
+            self.faults.push(Fault::LastPageTooSmall(root.joint));
+            self.refused = Some(root.place.page);
+        } else {
+            self.too_much = Some(root.joint);
+        }
+        self.turn(width(parts, root.place), list, source, parts)?;
+        Ok(Vec::new())
+    }
+
+    /// The part at a place, and that for the end of the text
+    fn both(&self, place: Place, parts: &dyn Parts) -> [Part; 2] {
+        let normal = parts.part(place, section(), false);
+        if self.refused == Some(place.page) {
+            [normal; 2]
+        } else {
+            [normal, parts.part(place, section(), true)]
+        }
+    }
+
     /// Takes as many boxes from the source as the steps from a state depend on.
     ///
-    /// Returns the joint up to which footnotes matter: about two parts ahead.
+    /// Returns what is ahead of it.
     fn load(
         &mut self,
         at: usize,
@@ -342,21 +625,65 @@ impl PageBreaker {
         source: &mut dyn BlockSource,
         parts: &dyn Parts,
         cx: &mut LayoutContext<'_>,
-    ) -> Result<usize> {
+    ) -> Result<Ahead> {
         let node = self.nodes[at];
-        let longest = longest(parts, node.place);
-        let mut end = node.joint + 1;
+        let [normal, last] = self.both(node.place, parts);
+        let longest = normal.len.max(self.room(last));
+        let end = self.load_part(node.joint, longest, list, source, cx)?;
+        let next = parts.after(node.place, section(), BreakTo::None);
+        if width(parts, next) != self.width {
+            // What is behind the next break is made again.
+            return Ok(Ahead {
+                notes: end,
+                is_last_near: false,
+            });
+        }
+        let last = parts.part(next, section(), true);
+        let is_last_near = last.width != self.width && {
+            let mut end = self.load_part(node.joint, normal.len, list, source, cx)?;
+            if end < list.len() {
+                end = self.load_part(end, self.room(last), list, source, cx)?;
+            }
+            end >= list.len()
+        };
+        let ahead = end + (end - node.joint);
+        fill(list, source, cx, longest, |l| ahead < l.len())?;
+        Ok(Ahead {
+            notes: ahead.min(list.len()),
+            is_last_near,
+        })
+    }
+
+    /// How high the boxes can be, at the width that they have now, that fit a part of
+    /// another width. This is about right for full lines.
+    fn room(&self, part: Part) -> Mpt {
+        if part.width <= self.width {
+            return part.len;
+        }
+        let scale = part.width as f64 / self.width.max(1) as f64;
+        ((part.len as f64 * scale) as Mpt).clamp(part.len, Part::UNLIMITED)
+    }
+
+    /// Takes boxes until a part that begins at `from` is too long or the flow ends, and
+    /// returns this joint.
+    fn load_part(
+        &mut self,
+        from: usize,
+        longest: Mpt,
+        list: &mut List<BlockItem>,
+        source: &mut dyn BlockSource,
+        cx: &mut LayoutContext<'_>,
+    ) -> Result<usize> {
+        let mut end = from + 1;
         while {
             // Joint `end` has to be known, and whether the flow ends there.
             self.looks += 1;
             fill(list, source, cx, longest, |l| end < l.len())?;
-            end < list.len() && !is_too_long(list, node.joint, end, longest)
+            end < list.len() && !is_too_long(list, from, end, longest)
         } {
             end += 1;
         }
-        let ahead = end + (end - node.joint);
-        fill(list, source, cx, longest, |l| ahead < l.len())?;
-        Ok(ahead.min(list.len()))
+        Ok(end)
     }
 
     /// The class of a place for the [`Key`] of a state
@@ -370,7 +697,7 @@ impl PageBreaker {
         None
     }
 
-    fn add(&mut self, at: usize, step: Step, parts: &dyn Parts) {
+    fn add(&mut self, at: usize, step: Step, list: &List<BlockItem>, parts: &dyn Parts) {
         let from = self.nodes[at];
         let place = parts.after(from.place, section(), step.to);
         let node = Node {
@@ -382,17 +709,15 @@ impl PageBreaker {
             previous: at,
             step,
         };
-        let key = Key {
-            joint: step.joint,
-            done: step.last,
-            class: self.class(place, parts),
-            column: place.column,
-            used: place.used,
-            notes: place.notes,
-            inserts: step.inserts,
-        };
         self.nodes.push(node);
         let new = self.nodes.len() - 1;
+        let mut key = self.key(new, list, parts);
+        key.done = step.last;
+        if step.unsure {
+            // The part is laid out again from its beginning.
+            key.waits = true;
+            key.joint = from.joint;
+        }
         match self.open.get(&key) {
             Some(&old) if !self.is_better(new, old) => {
                 self.nodes.pop();
@@ -404,27 +729,19 @@ impl PageBreaker {
     }
 
     /// The ways to end the part that begins at a state.
-    ///
-    /// `ahead` is the joint up to which footnotes matter.
     fn steps(
         &mut self,
         at: usize,
-        ahead: usize,
+        ahead: Ahead,
         list: &List<BlockItem>,
         parts: &dyn Parts,
         inserts: &Inserts,
     ) -> Vec<Step> {
         let node = self.nodes[at];
         let from = node.joint;
-        let [normal, last] = [false, true].map(|l| parts.part(node.place, section(), l));
-        let mut open = Open {
-            list,
-            inserts,
-            node: &node,
-            repeat: true,
-            wholes: Vec::new(),
-            steps: Vec::new(),
-        };
+        let [normal, last] = self.both(node.place, parts);
+        let mut open = Open::new(list, inserts, &node);
+        open.width = self.width;
         if is_end(list, from) {
             // Only footnotes are left.
             self.looks += 1;
@@ -432,11 +749,14 @@ impl PageBreaker {
             open.end_at(from, normal, Follows::Notes);
             return open.steps;
         }
-        let longest = normal.len.max(last.len);
+        let longest = normal.len.max(self.room(last));
+        let is_too_much = self.too_much == Some(from);
         for to in from + 1..=list.len() {
             self.looks += 1;
             if is_end(list, to) {
-                open.end_at(to, last, Follows::Nothing);
+                if !is_too_much {
+                    open.end_at(to, last, Follows::Nothing);
+                }
                 open.end_at(to, normal, Follows::Notes);
             } else {
                 open.end_at(to, normal, Follows::Text);
@@ -452,9 +772,14 @@ impl PageBreaker {
         let mut steps = open.steps;
         // A later break leaves less for the parts after it, so an earlier one
         // is of use only if it costs less. This holds as long as the parts are
-        // alike and no footnote changes the room in them.
+        // alike and no footnote changes the room in them. In front of a last part of
+        // another width, the lines after a break are not yet known.
         let next = parts.after(node.place, section(), BreakTo::None);
-        if node.inserts.0 >= list.cited(ahead) && all_alike(parts, next) {
+        if node.inserts.0 >= list.cited(ahead.notes)
+            && !ahead.is_last_near
+            && width(parts, next) == self.width
+            && all_alike(parts, next)
+        {
             let next = [false, true].map(|l| parts.part(next, section(), l).len);
             prune(&mut steps, list, next[0].min(next[1]));
         }
@@ -530,8 +855,11 @@ impl PageBreaker {
     /// The way with the fewest parts counts. Others may have many parts that
     /// are nearly empty, but not more content.
     fn is_too_wide(&self) -> bool {
-        let depths = self.open.values().map(|&at| self.nodes[at].depth);
-        self.open.len() > STATES || depths.min().is_some_and(|depth| depth > WINDOW)
+        // Those that wait make no work.
+        let open = self.open.iter().take_while(|(key, _)| !key.waits);
+        let depths = open.map(|(_, &at)| self.nodes[at].depth);
+        let (count, least) = depths.fold((0, u32::MAX), |(n, least), d| (n + 1, least.min(d)));
+        count > STATES || count > 0 && least > WINDOW
     }
 
     /// Enough looking ahead: keeps only the ways that begin like the best one.
@@ -550,13 +878,6 @@ impl PageBreaker {
             at = self.nodes[at].previous;
         }
         at
-    }
-
-    /// All ways are at the end of the flow: returns the rest of the best one.
-    fn end(&mut self) -> Vec<Chosen> {
-        let best = self.best();
-        self.open.clear();
-        self.path(best)
     }
 
     /// Returns the parts up to a state that all open ways share, and makes it
@@ -618,7 +939,7 @@ impl PageBreaker {
                     to: node.inserts,
                 },
                 repeat: node.step.repeat,
-                last: node.step.last,
+                last: node.step.last && self.refused != Some(from.place.page),
             });
             steps.push((from, node.step));
             at = node.previous;
@@ -659,6 +980,19 @@ const fn section() -> Section {
 
 fn is_end(list: &List<BlockItem>, joint: usize) -> bool {
     list.is_closed() && joint == list.len()
+}
+
+/// The width of the part at a place, unless it is the last one
+fn width(parts: &dyn Parts, place: Place) -> Mpt {
+    parts.part(place, section(), false).width
+}
+
+/// The widths of a region body with one column
+const fn measure(width: Mpt) -> Measure {
+    Measure {
+        column: width,
+        span: width,
+    }
 }
 
 fn longest(parts: &dyn Parts, place: Place) -> Mpt {
@@ -754,12 +1088,24 @@ struct Open<'a> {
     list: &'a List<BlockItem>,
     inserts: &'a Inserts,
     node: &'a Node,
+    /// The width for which the boxes are made; 0 if that is the one of the part
+    width: Mpt,
     /// Whether table headers and footers are repeated in this part
     repeat: bool,
     /// For each footnote from the first unfinished one on: the height of the
     /// footnotes up to its end, and the greatest height up to there
     wholes: Vec<(Mpt, Mpt)>,
     steps: Vec<Step>,
+}
+
+/// What follows a state
+#[derive(Clone, Copy)]
+struct Ahead {
+    /// The joint up to which footnotes matter: about two parts ahead
+    notes: usize,
+    /// Whether the part after the next break can be the last one and have a width of its
+    /// own
+    is_last_near: bool,
 }
 
 /// What comes after a part
@@ -781,7 +1127,19 @@ struct Notes {
     cost: Cost,
 }
 
-impl Open<'_> {
+impl<'a> Open<'a> {
+    fn new(list: &'a List<BlockItem>, inserts: &'a Inserts, node: &'a Node) -> Self {
+        Self {
+            list,
+            inserts,
+            node,
+            width: 0,
+            repeat: true,
+            wholes: Vec::new(),
+            steps: Vec::new(),
+        }
+    }
+
     /// Adds the ways in which the part can end at a joint.
     fn end_at(&mut self, to: usize, part: Part, follows: Follows) {
         let from = self.node.joint;
@@ -802,10 +1160,16 @@ impl Open<'_> {
                 body = body - repeated;
             }
         }
+        let unsure = last && to > from && self.width != 0 && self.width != part.width;
+        if unsure {
+            // Whether they fit is tried out later.
+            body += self.list.least_growth(from, to, part.width - self.width);
+        }
         if body.min > part.len && !first {
             return;
         }
         let mut cost = Cost::default();
+        let mut few = false;
         let mut to_place = BreakTo::None;
         if let Some(joint) = self.list.joint(to).filter(|_| follows == Follows::Text) {
             to_place = joint.cost.forced;
@@ -817,7 +1181,8 @@ impl Open<'_> {
                 };
                 cost.always = u32::from(keeps.always);
                 cost.keeps = keeps.integers;
-                cost.lines = u32::from(joint.cost.lines);
+                few = joint.cost.lines;
+                cost.lines = u32::from(few);
             }
         }
         let broken = cost.always > 0;
@@ -871,8 +1236,10 @@ impl Open<'_> {
                 ratio,
                 repeat: self.repeat,
                 broken: [broken, notes.cost.always > 0],
+                few,
                 to: to_place,
                 last,
+                unsure,
             });
         }
     }

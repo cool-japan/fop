@@ -24,9 +24,9 @@ pub mod tree;
 
 use crate::area::page::{PageArea, PageSink};
 use crate::Services;
-use block::source::FlowSource;
+use block::source::{report_lines, FlowSource};
 use block::{BlockItem, Measure};
-use element::{BreakTo, List};
+use element::List;
 use fop_context::{Event, EventId, Severity};
 use fop_core::style::{AutoLength, PageSize};
 use fop_core::{FoNode, FoNodeData, FoTree, NodeId};
@@ -34,8 +34,9 @@ pub use fop_types::Mpt;
 use fop_types::{DiagnosticCode, Length, Resource, Result};
 use inline::collect::Sources;
 use inline::place::Reference;
-use page::breaker::{Fault, PageBreaker, Part, Parts, Place, Section};
+use page::breaker::{Fault, PageBreaker, Place};
 use page::inserts::Inserts;
+use page::parts::{Pages, Run, LAST_PAGE_TOO_SMALL, NO_MASTER_LEFT, TOO_FEW_LINES, UNKNOWN_MASTER};
 use std::collections::HashMap;
 use style::{CONTENT_OVERFLOW, KEEP_BROKEN};
 use tree::{FrameIds, Visit, Walk};
@@ -71,13 +72,15 @@ impl LayoutContext<'_> {
 /// Lays out a document, one page sequence after the other
 ///
 /// So far only blocks with their text, borders and backgrounds are laid out, in one
-/// column on pages that are all alike. Other formatting objects are reported.
+/// column. Other formatting objects are reported.
 #[derive(Debug)]
 pub struct DocumentLayout<'d> {
     tree: &'d FoTree,
     services: Services<'d>,
     /// Every `fo:simple-page-master`, by name
     masters: HashMap<&'d str, Master>,
+    /// What every `fo:page-sequence-master` consists of, by name
+    runs: HashMap<&'d str, Vec<Run<'d>>>,
     /// Number of the next page in the document, from 0
     index: u32,
 }
@@ -93,10 +96,12 @@ impl<'d> DocumentLayout<'d> {
                 masters.entry(master_name.as_str()).or_insert_with(master);
             }
         }
+        let runs = page::parts::sequence_masters(tree);
         Self {
             tree,
             services,
             masters,
+            runs,
             index: 0,
         }
     }
@@ -135,22 +140,28 @@ impl<'d> DocumentLayout<'d> {
                 self.unsupported(node)?;
             }
         }
-        let master = self.masters.get(master_reference).copied();
-        if master.is_none() {
-            let message = format!(
-                "\"{master_reference}\" is no fo:simple-page-master; the pages are A4 for now"
-            );
+        let parts = Pages::new(&self.masters, &self.runs, master_reference, self.index);
+        if parts.is_unknown() {
+            let message =
+                format!("there is no page master \"{master_reference}\"; the pages are A4");
             let id = DiagnosticCode::UnsupportedElement.event_id();
             self.warn(id, message, ("element", "page-sequence-master"), sequence)?;
         }
-        let master = master.unwrap_or_default();
-        if let Some((region, property)) = master.ignored {
+        for name in parts.missing().iter().filter(|_| !parts.is_unknown()) {
+            let message = format!(
+                "there is no page master \"{name}\"; the references to it in \
+                 \"{master_reference}\" are left out"
+            );
+            self.warn(UNKNOWN_MASTER, message, ("master", name), sequence)?;
+        }
+        for (region, property) in parts.ignored() {
             let message = format!("{property} of the region body has no effect yet");
             let id = DiagnosticCode::UnsupportedPropertyValue.event_id();
             self.warn(id, message, ("property", property), region)?;
         }
         let Some(flow) = flow else {
-            return self.finish(self.page(&master), sink);
+            let master = parts.master(0, true, false).0;
+            return self.finish(self.page(master), sink);
         };
         self.report_unpainted(flow)?;
 
@@ -162,11 +173,8 @@ impl<'d> DocumentLayout<'d> {
             ids: &mut ids,
             markers: &markers,
         };
-        let parts = Alike {
-            body: master.body,
-            first: self.index,
-        };
-        let width = master.body.size.i;
+        let first = self.index;
+        let width = parts.master(0, false, false).0.body.size.i;
         let measure = Measure {
             column: width,
             span: width,
@@ -174,6 +182,8 @@ impl<'d> DocumentLayout<'d> {
         let mut source = FlowSource::new(tree, flow, measure, &mut cx);
         let mut list = List::new();
         let mut breaker = PageBreaker::new(Place::default());
+        // The first page without a master of its own is reported.
+        let mut has_masters = true;
         loop {
             let chosen = breaker.next(&mut list, &mut source, &parts, &mut cx)?;
             for fault in breaker.take_faults() {
@@ -184,17 +194,30 @@ impl<'d> DocumentLayout<'d> {
             };
             for part in &chosen {
                 // Pages that a break to an odd or even page leaves out
-                while self.index - parts.first < part.place.page {
-                    let mut blank = self.page(&master);
+                while self.index - first < part.place.page {
+                    let (master, _) = parts.master(self.index - first, false, true);
+                    let mut blank = self.page(master);
                     blank.blank = true;
                     self.finish(blank, sink)?;
                 }
-                let mut page = self.page(&master);
+                let (master, fits) = parts.master(part.place.page, part.last, false);
+                if has_masters && !fits {
+                    has_masters = false;
+                    let page = u64::from(self.index) + 1;
+                    let message = format!(
+                        "\"{master_reference}\" has no page master for page {page}; \
+                         the last one of it is used"
+                    );
+                    let page = page.to_string();
+                    self.warn(NO_MASTER_LEFT, message, ("page", &page), sequence)?;
+                }
+                let mut page = self.page(master);
                 let reference = Reference {
                     bound_at_end: is_bound_at_end(self.index),
                     ..master.body
                 };
                 build::build_part(&mut page.nodes, &list, part, &reference, self.services)?;
+                report_lines(&list, part.from..part.to, tree, self.services)?;
                 self.finish(page, sink)?;
             }
             list.drop_before(last.to);
@@ -265,6 +288,16 @@ impl<'d> DocumentLayout<'d> {
             Fault::KeepBroken(joint) => {
                 let message = "a page ends where a keep forbids it".into();
                 (KEEP_BROKEN, joint, message)
+            }
+            Fault::TooFewLines(joint) => {
+                let message = "a page ends where fewer lines are on one side than orphans \
+                               or widows ask for";
+                (TOO_FEW_LINES, joint, message.into())
+            }
+            Fault::LastPageTooSmall(joint) => {
+                let message = "the end of the text does not fit the master of the last page, \
+                               and that of the other pages is used";
+                (LAST_PAGE_TOO_SMALL, joint, message.into())
             }
             // There are neither footnotes nor tables yet.
             Fault::InsertOverflow(..)
@@ -381,42 +414,4 @@ impl Master {
 /// from there on it changes.
 fn is_bound_at_end(index: u32) -> bool {
     index % 2 == 1
-}
-
-/// Pages that are all alike, with one column
-#[derive(Debug)]
-struct Alike {
-    body: Reference,
-    /// The index of the first page of the sequence in the document
-    first: u32,
-}
-
-impl Alike {
-    /// Whether the number of a page is odd, counted from 1 in the whole document
-    fn is_odd(&self, page: u32) -> bool {
-        (self.first + page).is_multiple_of(2)
-    }
-}
-
-impl Parts for Alike {
-    fn part(&self, _: Place, _: Section, _: bool) -> Part {
-        Part {
-            len: self.body.size.b,
-            width: self.body.size.i,
-            ends_page: true,
-        }
-    }
-
-    fn after(&self, at: Place, _: Section, to: BreakTo) -> Place {
-        let mut page = at.page + 1;
-        let odd = self.is_odd(page);
-        if to == BreakTo::OddPage && !odd || to == BreakTo::EvenPage && odd {
-            page += 1;
-        }
-        Place { page, ..at }
-    }
-
-    fn class(&self, page: u32) -> u32 {
-        page % 2
-    }
 }

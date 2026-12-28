@@ -22,3 +22,8 @@ inside-outside.fo
   source: written for this corpus by the FOP project
   licence: Apache-2.0, as the rest of the repository
   kind: written
+
+body-sizes.fo
+  source: written for this corpus by the FOP project
+  licence: Apache-2.0, as the rest of the repository
+  kind: written

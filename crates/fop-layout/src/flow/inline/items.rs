@@ -28,6 +28,11 @@ pub struct Paragraph {
     pub items: List<Pieces>,
     /// The lines, when they are known
     pub lines: Vec<Line>,
+    /// The joint at which the first line begins. A paragraph that
+    /// [goes on](Paragraph::rest) has a box in front of it for the text before.
+    pub first: usize,
+    /// How many lines of the paragraph are before the first one
+    pub lines_before: u32,
     /// The frame that stands for the paragraph, of kind
     /// [`FrameKind::Inline`](crate::flow::frame::FrameKind::Inline)
     pub frame: Arc<Frame>,
@@ -47,8 +52,45 @@ impl Paragraph {
             text: Arc::clone(&collected.text),
             items: items(&collected.text, services, width)?,
             lines: Vec::new(),
+            first: 0,
+            lines_before: 0,
             frame: Arc::clone(&collected.frame),
         })
+    }
+
+    /// The boxes from the byte `from` on, where a line begins after a page break
+    ///
+    /// `from` is not 0, and `lines_before` is the number of lines before it. The boxes
+    /// end when they are as long as `most`; the second value tells whether they reach
+    /// the end of the paragraph.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Paragraph::new`]
+    pub fn rest(
+        collected: &Collected,
+        services: Services<'_>,
+        width: Mpt,
+        (from, lines_before): (u32, u32),
+        most: Mpt,
+    ) -> Result<(Self, bool)> {
+        let (items, complete) = rest(&collected.text, services, width, (from, most))?;
+        let paragraph = Self {
+            text: Arc::clone(&collected.text),
+            items,
+            lines: Vec::new(),
+            first: 1,
+            lines_before,
+            frame: Arc::clone(&collected.frame),
+        };
+        Ok((paragraph, complete))
+    }
+
+    /// The byte of the text at which a line begins
+    #[must_use]
+    pub fn line_offset(&self, line: usize) -> Option<u32> {
+        let item = self.items.get(self.lines.get(line)?.items.start as usize)?;
+        Some(item.payload.text.start)
     }
 
     /// The text of a line from joint `from` to joint `to`, without what vanishes at
@@ -264,43 +306,49 @@ fn items(text: &ParagraphText, services: Services<'_>, width: Mpt) -> Result<Lis
         state: State::default(),
     };
     let breaks = text.shaped.breaks();
-    for at in breaks {
-        services.ctx.checkpoint()?;
-        let is_last = at.offset as usize == text.shaped.text().len();
-        if !is_last && at.kind != BreakKind::Mandatory && !text.wraps(at.offset) {
-            continue;
-        }
-        let before = boxes.state.clone();
-        boxes.add(at)?;
-        if boxes.last_extent() > width {
-            // The same again, with places inside of the word
-            // behind the first character that can be seen
-            let start = text.start_after(before.start);
-            let content = start..text.end_before(at.offset).max(start);
-            let inside = text.shaped.emergency_breaks(content);
-            let mut inside = inside.filter(|&at| text.wraps(at)).peekable();
-            if inside.peek().is_some() {
-                boxes.list.truncate(boxes.list.len() - 1);
-                boxes.state = before;
-                for offset in inside {
-                    boxes.add(&BreakOpportunity {
-                        offset,
-                        content_end: offset,
-                        kind: BreakKind::Emergency,
-                    })?;
-                }
-                boxes.add(at)?;
-            }
-        }
-    }
+    boxes.fill(breaks, width, None)?;
     if breaks.is_empty() && !text.pieces.is_empty() {
         boxes.push(0..0, text.pieces.len());
     }
-    let last = boxes.state.previous.map(|last| &*text.pieces[last].frame);
-    let mut joint = between(last, &[], None).joint(false);
-    joint.before += boxes.state.gap.before;
-    boxes.list.close(joint);
-    Ok(boxes.list)
+    Ok(boxes.close())
+}
+
+/// The boxes from a byte on until they are as long as `most`, after one for the
+/// character before that byte. Tells whether they reach the end.
+fn rest(
+    text: &ParagraphText,
+    services: Services<'_>,
+    width: Mpt,
+    (from, most): (u32, Mpt),
+) -> Result<(List<Pieces>, bool)> {
+    let before = text.shaped.text().get(..from as usize);
+    let last = before.and_then(|text| text.char_indices().next_back());
+    let start = last.map_or(0, |(at, _)| at as u32);
+    let next = text.pieces.partition_point(|p| p.range.end <= start);
+    let mut boxes = Boxes {
+        text,
+        services,
+        list: List::new(),
+        state: State {
+            start,
+            line_start: start,
+            next,
+            previous: next.checked_sub(1),
+            gap: Joint::default(),
+        },
+    };
+    let breaks = text.shaped.breaks();
+    let known = breaks.partition_point(|at| at.offset < from);
+    let after = breaks.partition_point(|at| at.offset <= from);
+    let inside = BreakOpportunity {
+        offset: from,
+        content_end: from,
+        kind: BreakKind::Emergency,
+    };
+    boxes.add(breaks[known..after].first().unwrap_or(&inside))?;
+    boxes.state.line_start = from;
+    let complete = boxes.fill(&breaks[after..], width, Some(most))?;
+    Ok((boxes.close(), complete))
 }
 
 struct Boxes<'t> {
@@ -326,6 +374,62 @@ struct State {
 }
 
 impl Boxes<'_> {
+    /// Adds the boxes that end at `breaks`. If there is a limit, no more are added when
+    /// all of them are longer. Tells whether the last break has been reached.
+    fn fill(&mut self, breaks: &[BreakOpportunity], width: Mpt, most: Option<Mpt>) -> Result<bool> {
+        let text = self.text;
+        for at in breaks {
+            self.services.ctx.checkpoint()?;
+            let is_last = at.offset as usize == text.shaped.text().len();
+            if !is_last && at.kind != BreakKind::Mandatory && !text.wraps(at.offset) {
+                continue;
+            }
+            if self.is_longer(most) {
+                return Ok(false);
+            }
+            let before = self.state.clone();
+            self.add(at)?;
+            if self.last_extent() > width {
+                // The same again, with places inside of the word
+                // behind the first character that can be seen
+                let start = text.start_after(before.start);
+                let content = start..text.end_before(at.offset).max(start);
+                let inside = text.shaped.emergency_breaks(content);
+                let mut inside = inside.filter(|&at| text.wraps(at)).peekable();
+                if inside.peek().is_some() {
+                    self.list.truncate(self.list.len() - 1);
+                    self.state = before;
+                    for offset in inside {
+                        self.add(&BreakOpportunity {
+                            offset,
+                            content_end: offset,
+                            kind: BreakKind::Emergency,
+                        })?;
+                        if self.is_longer(most) {
+                            return Ok(false);
+                        }
+                    }
+                    self.add(at)?;
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    fn is_longer(&self, most: Option<Mpt>) -> bool {
+        most.is_some_and(|most| self.list.inner(0, self.list.len()).opt > most)
+    }
+
+    /// Ends the list with the joint after its last box.
+    fn close(mut self) -> List<Pieces> {
+        let last = self.state.previous;
+        let last = last.map(|last| &*self.text.pieces[last].frame);
+        let mut joint = between(last, &[], None).joint(false);
+        joint.before += self.state.gap.before;
+        self.list.close(joint);
+        self.list
+    }
+
     /// The length of a line with the last box alone
     fn last_extent(&self) -> Mpt {
         let Some(last) = self.list.len().checked_sub(1) else {

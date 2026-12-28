@@ -193,10 +193,12 @@ impl BlockSource for Ready {
         Ok(Progress::More)
     }
 
-    fn resume(&mut self, _: &Resume, _: Measure) {}
+    fn resume(&mut self, _: &Resume, _: Measure) -> Result<()> {
+        Ok(())
+    }
 
-    fn lines_after(&self, _: &Resume, _: Measure, _: u32) -> u32 {
-        0
+    fn lines_after(&self, _: &Resume, _: Measure, _: u32, _: &LayoutContext<'_>) -> Result<u32> {
+        Ok(0)
     }
 }
 

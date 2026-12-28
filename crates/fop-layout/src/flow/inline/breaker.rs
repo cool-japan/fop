@@ -100,11 +100,12 @@ impl LineFormat {
 }
 
 impl Paragraph {
-    /// Divides the paragraph into lines, with their heights and baselines.
+    /// Divides the paragraph into lines, with their heights and baselines. The rest of a
+    /// paragraph has no indent.
     pub fn break_lines(&mut self, block: &BlockLines, format: &LineFormat) {
         let end = self.items.len();
         self.lines.clear();
-        if end == 0 {
+        if end <= self.first {
             return;
         }
         let closing = self.items.joint(end).copied().unwrap_or_default();
@@ -117,13 +118,13 @@ impl Paragraph {
             first: if format.indent == 0 { &[] } else { &first },
             rest: format.width.max(0),
         };
-        let broken = break_lines(&self.items, 0, widths, self.is_justified());
+        let broken = break_lines(&self.items, self.first, widths, self.is_justified());
         super::collect::work(broken.looks);
         self.items.close(closing);
-        let mut from = 0;
+        let mut from = self.first;
         for to in broken.ends {
             let size = block.line(self.line_pieces(from, to));
-            let start = if from == 0 { format.indent } else { 0 };
+            let start = if from == self.first { format.indent } else { 0 };
             let end_indent = if to == end { format.end_indent } else { 0 };
             let forced = self.items.joint(to).map(|joint| joint.cost.forced);
             self.lines.push(Line {
@@ -162,9 +163,9 @@ impl Paragraph {
         }
     }
 
-    /// Reports words that had to be broken, lines that are too long although nothing
-    /// in them could be broken, and those that end where a keep of an inline with the
-    /// strength `always` forbids it.
+    /// Reports words that had to be broken in some of the lines, lines that are too long
+    /// although nothing in them could be broken, and those that end where a keep of an
+    /// inline with the strength `always` forbids it.
     ///
     /// There is no event if the block has the same keep: `keep-together="always"` sets
     /// it as well (5.11), usually for the sake of pages, and all inlines inherit it.
@@ -173,20 +174,31 @@ impl Paragraph {
     /// # Errors
     ///
     /// If one of the events stops the job
-    pub fn report_lines(&self, tree: &FoTree, services: Services<'_>) -> Result<()> {
-        // The end of the last word that has been reported
-        let mut reported = 0;
-        for line in &self.lines {
+    pub fn report_lines(
+        &self,
+        lines: Range<usize>,
+        tree: &FoTree,
+        services: Services<'_>,
+    ) -> Result<()> {
+        let inside = |at: usize| {
+            let joint = self.items.joint(at);
+            joint.is_some_and(|joint| joint.cost.emergency)
+        };
+        let word_end = |at: usize| {
+            let mut after = at + 1..self.items.len();
+            let end = after.find(|&at| !inside(at));
+            end.unwrap_or(self.items.len())
+        };
+        let lines = self.lines.get(lines).unwrap_or_default();
+        // The end of the last word that has been reported. One that goes on from the
+        // line before has been reported with that line.
+        let first = lines.first().map(|line| line.items.start as usize);
+        let mut reported = first.filter(|&at| inside(at)).map_or(0, word_end);
+        for line in lines {
             let (from, to) = (line.items.start as usize, line.items.end as usize);
-            let inside = |at: usize| {
-                let joint = self.items.joint(at);
-                joint.is_some_and(|joint| joint.cost.emergency)
-            };
             if to > reported && inside(to) {
                 let start = (0..to).rev().find(|&at| !inside(at)).unwrap_or(0);
-                let after = to + 1..self.items.len();
-                let end = after.into_iter().find(|&at| !inside(at));
-                reported = end.unwrap_or(self.items.len());
+                reported = word_end(to);
                 let word = self.excerpt(start, reported);
                 let message = format!("the word \"{word}\" is wider than its line and is broken");
                 self.report(WORD_BROKEN, message, ("word", word), start, tree, services)?;

@@ -652,7 +652,9 @@ fn page_masters_without_effect_are_reported() {
             "a",
             Some(("property", "reference-orientation")),
         ),
-        ("", "s", Some(("element", "page-sequence-master"))),
+        // 6.4.9: the page masters of the sequence are used.
+        ("", "s", None),
+        ("", "t", Some(("element", "page-sequence-master"))),
     ] {
         let fo = document(
             &region(attributes),

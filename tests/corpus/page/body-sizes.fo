@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The first page is wide in one sequence, and the last one is narrow in the other. -->
+<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
+  <fo:layout-master-set>
+    <fo:simple-page-master master-name="wide" page-width="146pt" page-height="76pt"
+        margin-top="20pt" margin-bottom="20pt" margin-left="20pt" margin-right="20pt">
+      <fo:region-body/>
+    </fo:simple-page-master>
+    <fo:simple-page-master master-name="narrow" page-width="98pt" page-height="140pt"
+        margin-top="20pt" margin-bottom="20pt" margin-left="20pt" margin-right="20pt">
+      <fo:region-body/>
+    </fo:simple-page-master>
+    <fo:simple-page-master master-name="end" page-width="98pt" page-height="76pt"
+        margin-top="20pt" margin-bottom="20pt" margin-left="20pt" margin-right="20pt">
+      <fo:region-body/>
+    </fo:simple-page-master>
+    <fo:page-sequence-master master-name="first-wide">
+      <fo:single-page-master-reference master-reference="wide"/>
+      <fo:repeatable-page-master-reference master-reference="narrow"/>
+    </fo:page-sequence-master>
+    <fo:page-sequence-master master-name="last-narrow">
+      <fo:repeatable-page-master-alternatives>
+        <fo:conditional-page-master-reference master-reference="end" page-position="last"/>
+        <fo:conditional-page-master-reference master-reference="wide"/>
+      </fo:repeatable-page-master-alternatives>
+    </fo:page-sequence-master>
+  </fo:layout-master-set>
+  <fo:page-sequence master-reference="first-wide">
+    <fo:flow flow-name="xsl-region-body" font-family="Courier" font-size="10pt" line-height="12pt">
+      <fo:block start-indent="12pt" background-color="#ffcc00">ace act add age aid aim air ale all and ant any ape</fo:block>
+    </fo:flow>
+  </fo:page-sequence>
+  <fo:page-sequence master-reference="last-narrow">
+    <fo:flow flow-name="xsl-region-body" font-family="Courier" font-size="10pt" line-height="12pt">
+      <fo:block start-indent="12pt">arm art ash ask bad bag bat bay bed bee beg bet big bit bow box boy bug</fo:block>
+    </fo:flow>
+  </fo:page-sequence>
+</fo:root>

@@ -8,7 +8,7 @@ pub mod table;
 pub mod viewport;
 
 use super::element::{Elastic, Item, Joint, List, Payload};
-use super::frame::{between, Between, Frame};
+use super::frame::{between, Between, Frame, SpaceSpec};
 use super::inline::items::Paragraph;
 use super::{LayoutContext, Mpt};
 use fop_core::{NodeId, Result};
@@ -84,6 +84,65 @@ pub enum BoxContent {
     Empty,
 }
 
+/// Lines without a line feed between them
+#[derive(Default)]
+struct Run {
+    count: Mpt,
+    height: Mpt,
+    /// The width of what is in them
+    text: Mpt,
+    /// The width of the widest one
+    width: Mpt,
+}
+
+impl Run {
+    fn add(&mut self, text: Mpt, width: Mpt, height: Mpt) {
+        self.count += 1;
+        self.height += height;
+        self.text = self.text.saturating_add(text.max(0));
+        self.width = self.width.max(width);
+    }
+
+    fn growth(&self, wider: Mpt) -> Mpt {
+        if self.count == 0 {
+            return 0;
+        }
+        let width = (self.width + wider).max(1);
+        // `Mpt` has no stable division that rounds up.
+        let lines = (self.text / width + Mpt::from(self.text % width > 0)).max(1);
+        (self.height / self.count).saturating_mul(lines - self.count)
+    }
+}
+
+impl BoxContent {
+    /// The width of the text in a line, with its spaces as narrow as they can be
+    fn natural_width(&self) -> Mpt {
+        let Self::Line { paragraph, line } = self else {
+            return 0;
+        };
+        let line = paragraph.lines.get(*line as usize);
+        line.map_or(0, |line| {
+            let items = &line.items;
+            let len = paragraph
+                .items
+                .extent(items.start as usize, items.end as usize);
+            len.min
+        })
+    }
+
+    /// The half-leading of a line that is no part of its height
+    #[must_use]
+    pub fn leading(&self) -> Option<[SpaceSpec; 2]> {
+        match self {
+            Self::Line { paragraph, line } => {
+                let line = paragraph.lines.get(*line as usize)?;
+                Some(line.leading)
+            }
+            Self::Cut { .. } | Self::Empty => None,
+        }
+    }
+}
+
 impl Payload for BlockItem {
     fn within(first: &Self, last: &Self) -> Option<Elastic> {
         let (
@@ -144,6 +203,64 @@ impl List<BlockItem> {
         self.close(joint);
     }
 
+    /// How much higher the boxes from `a` to `b` are at least if every line is `wider`;
+    /// negative if they are lower
+    ///
+    /// Lines are filled without any room left over, and percentages do not change.
+    #[must_use]
+    pub fn least_growth(&self, a: usize, b: usize, wider: Mpt) -> Elastic {
+        let mut growth = 0;
+        // The lines up to the end of a paragraph or a line feed in it
+        let mut run = Run::default();
+        let mut paragraph_before = None;
+        for number in a..b {
+            let Some(item) = self.get(number) else {
+                continue;
+            };
+            let BoxContent::Line { paragraph, line } = &item.payload.content else {
+                continue;
+            };
+            let Some(line) = paragraph.lines.get(*line as usize) else {
+                continue;
+            };
+            let paragraph = Arc::as_ptr(&paragraph.text);
+            if paragraph_before.replace(paragraph) != Some(paragraph) {
+                growth += std::mem::take(&mut run).growth(wider);
+            }
+            run.add(
+                item.payload.content.natural_width(),
+                line.width,
+                item.len.opt,
+            );
+            if line.last {
+                growth += std::mem::take(&mut run).growth(wider);
+            }
+        }
+        Elastic::rigid(growth + run.growth(wider))
+    }
+
+    /// The place of a joint in the content, unless the box after it is dropped or not
+    /// there yet
+    #[must_use]
+    pub fn resume(&self, joint: usize) -> Option<Resume> {
+        let item = &self.get(joint)?.payload;
+        let (offset, lines_before) = match &item.content {
+            BoxContent::Line { paragraph, line } => (
+                paragraph.line_offset(*line as usize)?,
+                paragraph.lines_before + line,
+            ),
+            // No source makes cuts so far.
+            BoxContent::Cut { .. } | BoxContent::Empty => (0, 0),
+        };
+        Some(Resume {
+            joint,
+            node: item.frame.node,
+            offset,
+            cells: Vec::new(),
+            lines_before,
+        })
+    }
+
     /// The frames that end and begin at a joint, unless the boxes around it are
     /// dropped or not there yet
     #[must_use]
@@ -185,6 +302,9 @@ pub struct Measure {
 /// A place in the content where a [`BlockSource`] can go on
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Resume {
+    /// The joint in the list of the source. It has been truncated there, so that this
+    /// is the number of the next box.
+    pub joint: usize,
     /// The formatting object
     pub node: NodeId,
     /// The byte in the text of the paragraph where the next line begins
@@ -212,13 +332,29 @@ pub trait BlockSource {
         cx: &mut LayoutContext<'_>,
     ) -> Result<Progress>;
 
-    /// Goes on from a place, usually at another width.
+    /// Goes on from a place, usually at another width. The list to which boxes are
+    /// added from then on ends there.
     ///
     /// Frames that are open there are made again with the same
     /// [`FrameId`](super::frame::FrameId).
-    fn resume(&mut self, at: &Resume, measure: Measure);
+    ///
+    /// # Errors
+    ///
+    /// If the source does not know how the box after the joint was made. The content
+    /// from there on would be lost.
+    fn resume(&mut self, at: &Resume, measure: Measure) -> Result<()>;
 
-    /// The number of lines that a paragraph still has after a place if it goes
-    /// on at a width; counts up to `most`.
-    fn lines_after(&self, at: &Resume, measure: Measure, most: u32) -> u32;
+    /// The number of lines that a paragraph still has after a place inside of it if
+    /// it goes on at a width; counts up to `most`.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`BlockSource::more`]
+    fn lines_after(
+        &self,
+        at: &Resume,
+        measure: Measure,
+        most: u32,
+        cx: &LayoutContext<'_>,
+    ) -> Result<u32>;
 }

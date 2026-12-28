@@ -170,15 +170,7 @@ impl<'l> AreaBuilder<'_, 'l> {
     /// The half-leading that is no part of the lines around a joint: right after the
     /// line before, and right before the line after
     fn leading(&self, number: usize, around: &Between<'_>, case: Case) -> [Mpt; 2] {
-        let of = |number: usize| -> Option<[SpaceSpec; 2]> {
-            match &self.list.get(number)?.payload.content {
-                BoxContent::Line { paragraph, line } => {
-                    let line = paragraph.lines.get(*line as usize)?;
-                    Some(line.leading)
-                }
-                BoxContent::Cut { .. } | BoxContent::Empty => None,
-            }
-        };
+        let of = |number: usize| self.list.get(number)?.payload.content.leading();
         let before = number.checked_sub(1).and_then(of).map(|spaces| spaces[1]);
         let after = of(number).map(|spaces| spaces[0]);
         let has_len = |space: &SpaceSpec| space.len != Elastic::ZERO;
