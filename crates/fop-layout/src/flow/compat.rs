@@ -7,9 +7,13 @@
 //!   translation, with the event [`TRANSFORM_LOST`].
 //! - Text goes over as strings, about one for each word, at the places of its glyphs.
 //!   The renderers choose the font again and put the letters of a word side by side,
-//!   so kerning, ligatures and joined letters are lost. A baseline is right if the
-//!   first font of the style is one of the standard fonts, because a renderer takes
-//!   the font box into account.
+//!   so kerning, ligatures, joined letters, accents that are characters of their own
+//!   and glyphs above or below the baseline are not as layout has shaped them. A
+//!   baseline is right if the first font of the style is one of the standard fonts,
+//!   because a renderer takes the font box into account.
+//! - Text from right to left is in the order in which it is painted, not in that of
+//!   reading. PDF and PostScript show it as it should be; SVG viewers turn it round
+//!   once more, and the text output has it backwards.
 
 use super::Mpt;
 use crate::area::page::{
@@ -417,6 +421,25 @@ fn is_space(text: &str) -> bool {
     matches!(text, " " | "\u{A0}")
 }
 
+/// The bracket that shows `c` in text from right to left (UAX #9, L4). The renderers
+/// do not know the direction.
+fn mirrored(c: char) -> char {
+    const PAIRS: [(char, char); 10] = [
+        ('(', ')'),
+        ('<', '>'),
+        ('[', ']'),
+        ('{', '}'),
+        ('\u{AB}', '\u{BB}'),
+        ('\u{2039}', '\u{203A}'),
+        ('\u{2208}', '\u{220B}'),
+        ('\u{2264}', '\u{2265}'),
+        ('\u{2282}', '\u{2283}'),
+        ('\u{2286}', '\u{2287}'),
+    ];
+    let pair = PAIRS.iter().find(|&&(a, b)| c == a || c == b);
+    pair.map_or(c, |&(a, b)| if c == a { b } else { a })
+}
+
 fn pieces(text: &TextRun) -> Vec<Piece> {
     let mut pieces = Vec::new();
     let mut start: Mpt = 0;
@@ -426,6 +449,7 @@ fn pieces(text: &TextRun) -> Vec<Piece> {
             let mut builder = PieceBuilder {
                 pieces: &mut pieces,
                 letter_spacing: run.letter_spacing.to_mpt(),
+                right_to_left: run.level % 2 == 1,
                 piece: None,
             };
             for glyph in line.positions() {
@@ -441,6 +465,7 @@ fn pieces(text: &TextRun) -> Vec<Piece> {
 struct PieceBuilder<'a> {
     pieces: &'a mut Vec<Piece>,
     letter_spacing: Mpt,
+    right_to_left: bool,
     piece: Option<Growing>,
 }
 
@@ -493,7 +518,11 @@ impl PieceBuilder<'_> {
             spaces: 0,
             ends: false,
         });
-        growing.piece.text.push_str(text);
+        if self.right_to_left {
+            growing.piece.text.extend(text.chars().map(mirrored));
+        } else {
+            growing.piece.text.push_str(text);
+        }
         if !invisible {
             growing.end += advance + self.letter_spacing;
         }

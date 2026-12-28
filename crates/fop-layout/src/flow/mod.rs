@@ -30,6 +30,7 @@ use fop_core::{FoNodeData, FoTree, NodeId};
 pub use fop_types::Mpt;
 use fop_types::{DiagnosticCode, Length, Resource, Result};
 use page::inserts::Inserts;
+use std::collections::HashMap;
 
 /// What the generators and breakers of one page sequence share
 #[derive(Debug)]
@@ -50,6 +51,8 @@ pub struct LayoutContext<'d> {
 pub struct DocumentLayout<'d> {
     tree: &'d FoTree,
     services: Services<'d>,
+    /// The size of every `fo:simple-page-master`, by name
+    sizes: HashMap<&'d str, (i32, i32)>,
     /// Number of the next page in the document, from 0
     index: u32,
 }
@@ -58,9 +61,18 @@ impl<'d> DocumentLayout<'d> {
     /// The layout of `tree` with the services of one job
     #[must_use]
     pub fn new(tree: &'d FoTree, services: Services<'d>) -> Self {
+        let mut sizes = HashMap::new();
+        for (_, node) in tree.iter() {
+            if let FoNodeData::SimplePageMaster { master_name } = &node.data {
+                let page = &node.style.page;
+                let size = page_size(Some(page.width), Some(page.height));
+                sizes.entry(master_name.as_str()).or_insert(size);
+            }
+        }
         Self {
             tree,
             services,
+            sizes,
             index: 0,
         }
     }
@@ -101,7 +113,11 @@ impl<'d> DocumentLayout<'d> {
         let page = PageArea {
             index: self.index,
             label: (u64::from(self.index) + 1).to_string().into(),
-            size: self.page_size(master_reference),
+            // Until there are page masters, A4 stands for everything else.
+            size: match self.sizes.get(master_reference) {
+                Some(size) => *size,
+                None => page_size(None, None),
+            },
             ..PageArea::default()
         };
         self.finish(page, sink)
@@ -116,21 +132,13 @@ impl<'d> DocumentLayout<'d> {
         self.index += 1;
         sink.page(page)
     }
+}
 
-    /// The size of the `fo:simple-page-master` with this name. Until there are page
-    /// masters, A4 stands for everything else.
-    fn page_size(&self, name: &str) -> (i32, i32) {
-        let master = self.tree.iter().find(|(_, node)| {
-            matches!(&node.data, FoNodeData::SimplePageMaster { master_name } if master_name == name)
-        });
-        let page = master.map(|(_, node)| &node.style.page);
-        let side = |size: Option<PageSize>, default: f64| match size {
-            Some(PageSize::Length(length)) => length.millipoints(),
-            _ => Length::from_mm(default).millipoints(),
-        };
-        (
-            side(page.map(|page| page.width), 210.0),
-            side(page.map(|page| page.height), 297.0),
-        )
-    }
+/// The size of a page, A4 where it is not given
+fn page_size(width: Option<PageSize>, height: Option<PageSize>) -> (i32, i32) {
+    let side = |size: Option<PageSize>, default: f64| match size {
+        Some(PageSize::Length(length)) => length.millipoints(),
+        _ => Length::from_mm(default).millipoints(),
+    };
+    (side(width, 210.0), side(height, 297.0))
 }

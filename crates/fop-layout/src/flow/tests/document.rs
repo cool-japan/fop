@@ -1,6 +1,6 @@
 //! Pages, the area tree made from them, and the loop over page sequences
 
-use super::support::FONT_POLICY;
+use super::support::{Rng, FONT_POLICY};
 use crate::area::page::{
     self, Decoration, LeaderRun, LinkTarget, PageArea, PageNode, PageNodeKind, PagePoint, PageSink,
     TextRun,
@@ -13,6 +13,7 @@ use fop_context::{CollectSink, Context, Limits};
 use fop_core::{ComputedStyle, FoNodeData, FoTree, FoTreeBuilder, NodeId};
 use fop_fonts::{FontRequest, FontSession, FontSet, JustifyRule, TextStyle};
 use fop_resources::{DenyAll, ImageStore, ImageStoreOptions};
+use fop_types::font_metrics::{StandardFont, StandardGlyph};
 use fop_types::{Color, FopError, Length, Resource, Result, StopReason};
 use std::sync::Arc;
 
@@ -703,4 +704,99 @@ fn images_are_the_bytes_of_the_store() {
     // The number of an image of another job
     let error = Job::new(Limits::default()).convert(&fo, page()).err();
     assert!(matches!(error, Some(FopError::Image(_))));
+}
+
+/// The renderers give every character the width of the standard font and the
+/// letter-spacing after it, and every space the word-spacing. By this rule all glyphs
+/// have to be where the shaped line has them, in either direction.
+#[test]
+fn renderers_paint_every_glyph_where_it_is() {
+    const CHARACTERS: [char; 20] = [
+        'i', 'W', 'a', '(', '>', '\u{BB}', ' ', ' ', '\u{A0}', '\u{AD}', '\u{200B}', '\u{301}',
+        '\u{8A9E}', '\u{202E}', '\u{202C}', '\u{5D0}', '\u{5D1}', 'e', '-', '\t',
+    ];
+    const SPACES: [char; 3] = [' ', '\u{A0}', '\t'];
+    let job = Job::new(Limits::default());
+    let mut rng = Rng(11);
+    let mut pick = |n: usize| rng.below(n as u64) as usize;
+    let families = ["Helvetica", "Courier", "Times"];
+    let styles = families.map(|family| style(&format!(r#"font-family="{family}""#)));
+    let (mut compared, mut turned) = (0, 0);
+    for _ in 0..1_000 {
+        let family = pick(3);
+        let font = StandardFont::resolve(Some(families[family]), None, false);
+        let length = 1 + pick(12);
+        let text: String = (0..length).map(|_| CHARACTERS[pick(20)]).collect();
+        // Some lines are justified; the word in front makes sure that there is a gap.
+        let extra = [0, 0, 8_000][pick(3)];
+        let text = if extra > 0 {
+            format!("a a{text}")
+        } else {
+            text
+        };
+        let line = Text {
+            text: &text,
+            x: 7_000,
+            letter_spacing: [0, 0, 1_500, -700][pick(4)],
+            extra,
+            ..Text::default()
+        };
+        let node = job.text(&styles[family], line);
+        let PageNodeKind::Text(run) = &node.kind else {
+            panic!("test: a text");
+        };
+        let mut expected = Vec::new();
+        for glyph in run.line.positions().filter(|g| g.first_of_cluster) {
+            let single = glyph.cluster_text.chars().count() == 1;
+            for (number, c) in glyph.cluster_text.chars().enumerate() {
+                let visible = number == 0 && glyph.advance > Length::ZERO;
+                expected.push((c, visible.then_some((glyph, single))));
+            }
+        }
+        turned += run
+            .line
+            .runs
+            .iter()
+            .filter(|run| run.level % 2 == 1)
+            .count();
+
+        let mut page = PageArea::default();
+        add(&mut page, [node.clone()]);
+        let tree = job.convert(&FoTree::default(), page);
+        let tree = tree.expect("test: converted");
+        let mut found = Vec::new();
+        for (_, node) in tree.iter() {
+            let traits = &node.area.traits;
+            let spacing = |of: Option<Length>| f64::from(of.map_or(0, Length::millipoints));
+            let mut x = f64::from(node.area.geometry.x.millipoints());
+            for c in node.area.text_content().unwrap_or_default().chars() {
+                found.push((c, x));
+                // 10pt are ten millipoints for each unit of the font.
+                if font.glyph(c) != StandardGlyph::Nothing {
+                    x += f64::from(font.glyph(c).width()) * 10.0 + spacing(traits.letter_spacing);
+                }
+                if SPACES.contains(&c) {
+                    x += spacing(traits.word_spacing);
+                }
+            }
+        }
+        assert_eq!(found.len(), expected.len(), "{text:?}: {found:?}");
+        for ((c, x), (source, glyph)) in found.into_iter().zip(expected) {
+            // Nothing is to be seen of the others.
+            let Some((glyph, single)) = glyph.filter(|_| !SPACES.contains(&source)) else {
+                assert_eq!(c, source, "{text:?}");
+                continue;
+            };
+            let place = f64::from(7_000 + glyph.x.millipoints());
+            assert!((x - place).abs() < 3.0, "{c:?} in {text:?}: {x} != {place}");
+            match font.glyph(c) {
+                StandardGlyph::Painted { code, .. } if single && !glyph.missing => {
+                    assert_eq!(u16::from(code), glyph.glyph.0, "{c:?} in {text:?}");
+                }
+                _ => assert_eq!(c, source, "{text:?}"),
+            }
+            compared += 1;
+        }
+    }
+    assert!(compared > 3_000 && turned > 300, "{compared} {turned}");
 }

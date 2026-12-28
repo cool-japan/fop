@@ -11,6 +11,7 @@ use fop_layout::area::page::{
     TextRun,
 };
 use fop_layout::flow::compat::AreaTreeSink;
+use fop_resources::{ImageError, ResourceError};
 use fop_types::Length;
 use std::sync::Arc;
 
@@ -199,6 +200,20 @@ fn a_page_made_by_hand_is_painted_where_it_says() {
         &probe.pages[1].images[0],
         &[10.0, 20.0, 60.0, 45.0],
     );
+}
+
+/// The letter of the corpus has its logo in a data: URI.
+#[test]
+fn the_new_engine_can_load_images_in_the_document_only() {
+    let gif = "data:image/gif;base64,R0lGODlhAgABAIAAAP///wAAACwAAAAAAgABAAACAoRRADs=";
+    with_services(|services| {
+        let load = |src| services.images.load(services.ctx, None, src);
+        let info = load(gif).map(|image| services.images.info(image));
+        let size = info.map(|info| info.map(|info| (info.width, info.height)));
+        assert_eq!(size, Ok(Some((2, 1))));
+        let denied = ImageError::Resource(ResourceError::Denied);
+        assert_eq!(load("file:///logo.gif"), Err(denied));
+    });
 }
 
 const FO: &str = r#"<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">

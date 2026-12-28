@@ -10,7 +10,7 @@ use fop_layout::flow::compat::AreaTreeSink;
 use fop_layout::flow::DocumentLayout;
 use fop_layout::{AreaTree, Services};
 use fop_render::PdfRenderer;
-use fop_resources::{DenyAll, ImageStore, ImageStoreOptions};
+use fop_resources::{AccessPolicy, ImageStore, ImageStoreOptions, PolicyResolver};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -57,10 +57,12 @@ pub fn with_services<T>(work: impl FnOnce(Services<'_>) -> T) -> T {
         need_embedding: false,
         standard_fonts: StandardFonts::ByName,
     };
+    let resolver = PolicyResolver::new(&AccessPolicy::deny_all(), []);
+    let resolver = Arc::new(resolver.expect("test: a policy without directories"));
     work(Services {
         ctx: &Context::default(),
         fonts: &FontSession::new(FontSet::standard_only(), policy),
-        images: &ImageStore::new(Arc::new(DenyAll), ImageStoreOptions::default()),
+        images: &ImageStore::new(resolver, ImageStoreOptions::default()),
         base: None,
     })
 }
@@ -99,7 +101,8 @@ fn convert_in_child_process() {
     let output = PathBuf::from(output);
     let result = match std::env::var(ENGINE).as_deref() {
         Ok("new") => convert_new(&fo),
-        _ => convert(&fo),
+        Ok("shipped") => convert(&fo),
+        other => panic!("test: no such engine: {other:?}"),
     };
     match result {
         Ok(pdf) => std::fs::write(output, pdf).expect("test: write PDF"),
@@ -196,14 +199,17 @@ impl Case {
         Probe::load(&pdf).map_err(Failure::Unreadable)
     }
 
+    /// The engines that this document is for
+    pub fn engines(&self) -> impl Iterator<Item = Engine> {
+        let new = self.new_engine.then_some(Engine::New);
+        std::iter::once(Engine::Shipped).chain(new)
+    }
+
     /// Convert the document and judge the results, with the new engine only if the
     /// expectation file asks for it.
     pub fn run(&self) -> Report {
         let mut whole = Report::default();
-        for engine in [Engine::Shipped, Engine::New] {
-            if engine == Engine::New && !self.new_engine {
-                continue;
-            }
+        for engine in self.engines() {
             let converted = self.convert(engine);
             let report = judge(&self.id, &self.fo, &self.checks, &converted, engine);
             whole.text.push_str(&report.text);
@@ -221,8 +227,8 @@ pub struct Report {
     pub problems: usize,
 }
 
-/// Judge every check for one engine. A failure without a finding id is a problem, and so is a
-/// known failure that passes: its mark has to be removed.
+/// Judge every check for one engine. A failure without a finding id is a problem, and
+/// so is a known failure that passes: its mark has to be removed.
 pub fn judge(
     id: &str,
     fo: &str,
