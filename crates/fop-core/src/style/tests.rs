@@ -631,6 +631,28 @@ fn sizes_correspond_to_the_writing_mode() {
     }
 }
 
+/// 7.31.21: the sheet that the formatter takes is A4.
+#[test]
+fn sheets_are_turned_by_their_size() {
+    let [narrow, wide] = [210.0, 297.0].map(|mm| PageSize::Length(Length::from_mm(mm)));
+    for (size, expected) in [
+        ("landscape", (wide, narrow)),
+        ("portrait", (narrow, wide)),
+        ("auto", (PageSize::Auto, PageSize::Auto)),
+    ] {
+        let document = format!(
+            r#"<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format"><fo:layout-master-set><fo:simple-page-master master-name="m" size="{size}"><fo:region-body/></fo:simple-page-master></fo:layout-master-set><fo:page-sequence master-reference="m"><fo:flow flow-name="xsl-region-body"><fo:block/></fo:flow></fo:page-sequence></fo:root>"#
+        );
+        let tree = FoTreeBuilder::new()
+            .parse_str(&document)
+            .expect("test: a document");
+        assert!(tree.diagnostics.is_empty());
+        let mut nodes = tree.iter().map(|(_, node)| &node.style.page);
+        let page = nodes.nth(2).expect("test: a page master");
+        assert_eq!((page.width, page.height), expected, "{size}");
+    }
+}
+
 #[test]
 fn minima_and_maxima_are_kept() {
     let style = style(

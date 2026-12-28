@@ -1,14 +1,14 @@
 //! Computes the style of each element while a document is read
 
-use super::convert::{computed_style, percent_of_line_height, Extensions};
+use super::convert::{self, computed_style, percent_of_line_height};
 use super::groups::CornerRadii;
 use super::normalize::{check, explain, normalize, targets, Rejection, MAX_COUNT};
 use super::table_grid::TableGrid;
 use super::{ComputedStyle, LengthPercent, PercentBase, StylePool};
 use fop_types::Length;
 use oxixml_fo::property::{
-    refine_element, Conditionality, Measure, Precedence, PropertyId as P, PropertyKey,
-    RefineOptions, StyleScope, Value,
+    refine_element, Conditionality, Extensions, Measure, Precedence, PropertyId as P, PropertyKey,
+    RefineOptions, StyleScope, Unit, Value,
 };
 use oxixml_fo::{FoElement, FoError, ResolvedProperties};
 use std::collections::HashMap;
@@ -285,11 +285,19 @@ impl StyleResolver {
     const CACHE_SIZE: usize = 1024;
 
     pub(crate) fn new() -> Self {
+        let mut extensions = Extensions::default();
+        // `xml:lang="zh-Hant-TW"` chooses the fonts for the script, too.
+        extensions.script_from_xml_lang = true;
+        let mm = |value| oxixml_fo::property::Length::from_unit(value, Unit::Mm);
         Self {
             options: RefineOptions {
                 // As CSS and Apache FOP have it: 1px is 0.75pt.
                 pixels_per_inch: 96.0,
                 validate_applicability: false,
+                // A4, which layout takes for a page without a size
+                sheet_width: mm(210.0),
+                sheet_height: mm(297.0),
+                extensions,
                 ..RefineOptions::default()
             },
             open: Vec::new(),
@@ -937,8 +945,8 @@ impl Refinement<'_> {
         &mut self,
         attributes: &[&Attribute],
         computed: &ResolvedProperties,
-    ) -> Extensions {
-        let mut extensions = Extensions::default();
+    ) -> convert::Extensions {
+        let mut extensions = convert::Extensions::default();
         // The shorthand first, so that the others override it
         for is_shorthand in [true, false] {
             for attribute in attributes {

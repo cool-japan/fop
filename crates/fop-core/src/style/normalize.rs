@@ -508,6 +508,7 @@ pub(super) fn check(id: P, value: &Value) -> Option<&'static str> {
                     (length, percent)
                 }
             }
+            _ => return Some("this form of a length is not supported"),
         };
         let is_representable = length.abs() <= MAX_LENGTH && percent.is_finite();
         if !is_representable {
@@ -532,11 +533,17 @@ pub(super) fn explain(id: P, message: &str) -> String {
     if message.starts_with("expected an integer, got ") {
         return "not an integer".to_string();
     }
-    if ["trailing ", "unexpected ", "expected ", "cannot negate "]
+    if message.ends_with(" is not a colour") {
+        return "not a color".to_string();
+    }
+    if message.contains("% of ") && message.ends_with(" is not a value of this property") {
+        return "a length cannot be used here".to_string();
+    }
+    let is_cut = ["trailing ", "unexpected ", "cannot negate "]
         .iter()
         .any(|start| message.starts_with(start))
-        && !message.starts_with("unexpected character ")
-    {
+        && !message.starts_with("unexpected character ");
+    if is_cut || message.starts_with("expected `") && message.contains(", found ") {
         return "the expression is not complete, or goes on after its end".to_string();
     }
     if !message.contains("is not one of [") {
@@ -552,7 +559,7 @@ pub(super) fn explain(id: P, message: &str) -> String {
             "a number"
         } else {
             return message
-                .split(" is not one of [")
+                .split(" is not ")
                 .next()
                 .map(|word| format!("{} cannot be used here", word.replace('`', "'")))
                 .unwrap_or_default();
@@ -636,6 +643,45 @@ mod tests {
             ("inherit", "inherit"),
         ] {
             assert_eq!(normalized("format", value).as_deref(), Ok(expected));
+        }
+    }
+
+    /// The first message of each pair is from the property engine.
+    #[test]
+    fn messages_of_the_engine_are_explained() {
+        let incomplete = "the expression is not complete, or goes on after its end";
+        for (id, message, expected) in [
+            (P::Color, "`redd` is not a colour", "not a color"),
+            (P::Width, "expected a length, got `3`", "not a length"),
+            (P::Width, "expected `)`, found the end", incomplete),
+            (P::Width, "unexpected `*`", incomplete),
+            (
+                P::Width,
+                "unexpected character `;`",
+                "unexpected character ';'",
+            ),
+            (
+                P::PageBreakAfter,
+                "expected auto, always, avoid, left or right",
+                "expected auto, always, avoid, left or right",
+            ),
+            (
+                P::Width,
+                "`red` is not a length, and it is not one of [auto]",
+                "not a length",
+            ),
+            (
+                P::LineHeight,
+                "`red` is not a length, and it is not one of [normal]",
+                "not a length",
+            ),
+            (
+                P::ColumnCount,
+                "`4pt + 100% of InlineProgressionDimension` is not a value of this property",
+                "a length cannot be used here",
+            ),
+        ] {
+            assert_eq!(explain(id, message), expected, "{message}");
         }
     }
 

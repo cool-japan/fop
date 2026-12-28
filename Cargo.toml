@@ -88,8 +88,8 @@ fop-cli = { path = "crates/fop-cli", version = "0.2.0" }
 # External dependencies
 thiserror = "2.0"
 log = "0.4"
-quick-xml = { package = "oxixml-quickxml-compat", version = "0.1.4", features = ["serialize"] }
-oxixml-fo = "0.1.4"
+quick-xml = { package = "oxixml-quickxml-compat", version = "0.2.0", features = ["serialize"] }
+oxixml-fo = "0.2.0"
 criterion = "0.8"
 png = "0.18"
 jpeg-decoder = "0.3"
@@ -136,12 +136,12 @@ predicates = "3.1"
 getrandom = "0.4"
 stringprep = "0.1.5"
 
-# FOP needs oxixml 0.1.4, which is not on crates.io yet. Until it is published,
+# FOP needs oxixml 0.2.0, which is not on crates.io yet. Until it is published,
 # its crates come from the branch of that version; remove this section then, and
 # the one in fuzz/Cargo.toml.
 [patch.crates-io]
-oxixml-fo = { git = "https://github.com/cool-japan/oxixml", branch = "0.1.4" }
-oxixml-quickxml-compat = { git = "https://github.com/cool-japan/oxixml", branch = "0.1.4" }
+oxixml-fo = { git = "https://github.com/cool-japan/oxixml", branch = "0.2.0" }
+oxixml-quickxml-compat = { git = "https://github.com/cool-japan/oxixml", branch = "0.2.0" }
 
 [[bench]]
 name = "fop_benchmarks"

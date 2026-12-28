@@ -31,7 +31,6 @@ programming interface will change. What does not work yet is in
 Known to the parser does not mean supported in the output. The main gaps of this
 crate:
 
-- `size="landscape"` does not set the size of the page.
 - The fonts of the system (`font="caption"`, `system-font()`) are not known.
 - `active-state`, `switch-to`, `case-name` and the properties of
   `fo:retrieve-table-marker` are not stored.

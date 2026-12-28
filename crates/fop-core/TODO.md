@@ -2,7 +2,6 @@
 
 The plan is in [TODO.md](../../TODO.md) of the repository. Open here:
 
-- [ ] `size="landscape"`
 - [ ] The fonts of the system: `font="caption"`, `system-font()`
 - [ ] Store `active-state`, `switch-to`, `case-name` and the properties of
   `fo:retrieve-table-marker`

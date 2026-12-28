@@ -101,8 +101,7 @@ still be unusable.
 - Styles are computed as the Recommendation says, with inheritance, expressions
   and compound properties. The layout engine does not use all of them, and does
   not always say so.
-- `size="landscape"` does not set the size of the page, and the fonts of the
-  system (`font="caption"`, `system-font()`) are not known (warning).
+- The fonts of the system (`font="caption"`, `system-font()`) are not known (warning).
 
 ## Text and inline content
 

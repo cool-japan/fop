@@ -223,6 +223,9 @@ fn measure(value: Measure, id: P) -> AutoLength {
             LengthPercent::new(Length::ZERO, percent as f32, percent_base(base))
         }
         Measure::Linear(sum) => linear(sum),
+        // The property engine has no other forms today, and `check` reports a value in
+        // a form that is new to FOP.
+        _ => return AutoLength::Auto,
     })
 }
 
