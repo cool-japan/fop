@@ -3,6 +3,7 @@
 use super::breaks::{document as pages_of, words, FIRST, LAST, SIDES};
 use super::floats::random_floats;
 use super::lists::{random_blocks, Kind};
+use super::notes_on_pages::random_notes;
 use super::references::{alternating, before, sequence, Pages, REGIONS};
 use super::references_in_cells::random_objects;
 use super::support::{in_parallel, Rng};
@@ -68,7 +69,7 @@ pub(in crate::flow) fn count(
     let mut known = std::collections::HashSet::new();
     let boxes = boxes(list, &mut known);
     let [done, to_come, tables] = source.kept();
-    let notes = (0..inserts.end()).filter(|&note| inserts.get(note).is_some());
+    let notes = [&inserts.notes, &inserts.floats].map(|series| series.end() - series.start());
     KEPT.with(|kept| {
         let mut kept = kept.borrow_mut();
         let Some(kept) = kept.as_mut() else {
@@ -81,7 +82,7 @@ pub(in crate::flow) fn count(
             to_come: kept.to_come.max(to_come),
             tables: kept.tables.max(tables),
             states: kept.states.max(breaker.kept()),
-            notes: kept.notes.max(notes.count() as u32),
+            notes: kept.notes.max(notes.iter().sum()),
             rows: kept.rows.max(references.kept()),
         };
     });
@@ -150,7 +151,7 @@ impl PageSink for Counted {
 }
 
 /// Kinds of documents, for [`long`]
-pub(super) const KINDS: [&str; 14] = [
+pub(super) const KINDS: [&str; 16] = [
     "blocks",
     "paragraphs",
     "list",
@@ -165,6 +166,8 @@ pub(super) const KINDS: [&str; 14] = [
     "containers",
     "windows",
     "floats",
+    "notes",
+    "before",
 ];
 
 /// One page sequence with about so many pages. The body has room for ten lines, each of
@@ -295,6 +298,29 @@ pub(super) fn long(kind: &str, pages: usize) -> FoTree {
                 let _ = write!(
                     fo,
                     r#"<fo:block><fo:float float="start"><fo:block>f</fo:block></fo:float>w{n}</fo:block><fo:block clear="both">c</fo:block>"#
+                );
+            }
+        }
+        // One line and three of its footnote, so that every fifth footnote is on two pages
+        "notes" => {
+            for n in 0..5 * pages / 2 {
+                let note = "<fo:block>n</fo:block>".repeat(3);
+                let _ = write!(
+                    fo,
+                    r#"<fo:block>w{n}<fo:footnote><fo:inline>*</fo:inline><fo:footnote-body>{note}</fo:footnote-body></fo:footnote></fo:block>"#
+                );
+            }
+        }
+        // A line in one cell, its footnote and its before-float
+        "before" => {
+            for n in 0..10 * pages / 3 {
+                let cell = format!(
+                    r#"w{n}<fo:footnote><fo:inline>*</fo:inline><fo:footnote-body><fo:block>n</fo:block></fo:footnote-body></fo:footnote><fo:float float="before"><fo:block>f</fo:block></fo:float>"#
+                );
+                let _ = write!(
+                    fo,
+                    "{TABLE}<fo:table-body>{}</fo:table-body></fo:table>",
+                    row(&cell, "a")
                 );
             }
         }
@@ -464,10 +490,6 @@ fn dropping_changes_nothing_of_containers_and_floats() {
 
 /// Floats that are beside several blocks, lists, tables and containers, on pages of one or two
 /// widths
-///
-/// They are not loaded at once: what is made again after a break beside a float remembers
-/// whether its floats had a box of their own and what was too wide, and both depend on how much
-/// there was already.
 #[test]
 fn dropping_changes_nothing_beside_floats() {
     let [pages, loaded] = compare_kept(|seed| {
@@ -480,9 +502,20 @@ fn dropping_changes_nothing_beside_floats() {
         });
         let content = sequence("", "", &parts.concat());
         let sizes = [(180, height), (other, height)];
-        (alternating(sizes, "<fo:region-body/>", &content), false)
+        (
+            alternating(sizes, "<fo:region-body/>", &content),
+            other == 180,
+        )
     });
-    assert!(pages > 3_000 && loaded == 0, "{pages} {loaded}");
+    assert!(pages > 3_000 && loaded == 120, "{pages} {loaded}");
+}
+
+/// Footnotes and before-floats in blocks, lists, tables and containers, on pages of one or two
+/// sizes
+#[test]
+fn dropping_changes_nothing_with_notes() {
+    let [pages, loaded] = compare_kept(|seed| random_notes(1_000 + seed));
+    assert!(pages > 1_500 && loaded > 120, "{pages} {loaded}");
 }
 
 /// The pages of the documents, and how many of these have been loaded at once

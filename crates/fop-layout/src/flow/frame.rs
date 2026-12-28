@@ -172,6 +172,8 @@ pub struct Frame {
     pub inner: [Mpt; 2],
     /// Whether it is a container that hides what is outside of its content-rectangle
     pub is_clipped: bool,
+    /// How far a container reaches beyond the end of the area that it is in
+    pub over: Mpt,
     /// `space-before` and `space-after`
     pub space: [SpaceSpec; 2],
     /// Border and padding
@@ -275,6 +277,7 @@ impl Frame {
             within: None,
             inner: [0; 2],
             is_clipped: false,
+            over: 0,
             space: [SpaceSpec::NONE; 2],
             edge: [Edge::default(); 2],
             repeat: [None, None],
@@ -809,6 +812,20 @@ impl<'f> Between<'f> {
             is_inside && !self.has_box(frame, 0) && !self.has_box(frame, 1)
         };
         successors(self.breaking().common, around).skip_while(is_bare)
+    }
+
+    /// The frames that begin here, those of the empty blocks as well: after a break, before
+    /// one, or all of them without a break
+    pub fn begun(&self, case: Case) -> impl Iterator<Item = &'f Frame> + '_ {
+        let steps = match case {
+            Case::None => 0..self.steps.len(),
+            Case::Before => 0..self.place,
+            Case::After => self.place..self.steps.len(),
+        };
+        self.steps[steps]
+            .iter()
+            .flat_map(|step| &step.opening)
+            .copied()
     }
 
     /// How many of the empty blocks stay with the box before if the break is made here

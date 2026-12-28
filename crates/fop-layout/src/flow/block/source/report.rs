@@ -1,7 +1,9 @@
 //! The events for what is wrong in boxes, when their place is final
 
+use super::super::viewport::report_reach;
 use super::super::{BlockItem, BoxContent};
 use crate::flow::element::List;
+use crate::flow::frame::Case;
 use crate::flow::inline::items::Paragraph;
 use crate::Services;
 use fop_core::{FoTree, Result};
@@ -25,6 +27,13 @@ pub fn report_lines(
     while next < joints.end {
         let number = next;
         next += 1;
+        // It is known only now beside which floats a container is.
+        let case = if number == joints.start {
+            Case::After
+        } else {
+            Case::None
+        };
+        report_begun(list, number, case, tree, services)?;
         if let Some(row) = list.row(number, joints.end) {
             for share in row.group.shares(row.from, row.to) {
                 report_lines(&share.cell.list, share.from..share.to, tree, services)?;
@@ -52,10 +61,28 @@ pub fn report_lines(
             }
         }
     }
+    if joints.start < joints.end {
+        report_begun(list, joints.end, Case::Before, tree, services)?;
+    }
     match found {
         Some((paragraph, lines)) => paragraph.report_lines(lines, tree, services),
         None => Ok(()),
     }
+}
+
+/// Reports the containers that begin at a joint and are too wide.
+fn report_begun(
+    list: &List<BlockItem>,
+    joint: usize,
+    case: Case,
+    tree: &FoTree,
+    services: Services<'_>,
+) -> Result<()> {
+    let around = list.between(joint);
+    for frame in around.iter().flat_map(|around| around.begun(case)) {
+        report_reach(frame, tree, services)?;
+    }
+    Ok(())
 }
 
 /// Reports what is wrong in the containers with an absolute position at these boxes.

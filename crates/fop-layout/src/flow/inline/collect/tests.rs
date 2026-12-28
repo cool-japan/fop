@@ -513,7 +513,9 @@ fn objects_that_are_left_out_are_reported_with_their_place() {
         "<fo:block id=\"b\">a<fo:footnote><fo:inline>1</fo:inline><fo:footnote-body><fo:block>n</fo:block></fo:footnote-body></fo:footnote>\n<fo:external-graphic src=\"x.png\" id=\"g\"/></fo:block>",
     );
     let (word, nothing) = (InlineKind::Text, InlineKind::Nothing);
-    assert_eq!(pieces(&found[0]), [("a", word), ("1", word), ("", nothing)]);
+    // The body is a block of its own between two paragraphs.
+    assert_eq!(pieces(&found[0]), [("a", word), ("1", word)]);
+    assert_eq!(pieces(&found[1]), [("", nothing)]);
     let events = job.sink.take();
     let events: Vec<_> = events
         .iter()
@@ -525,11 +527,11 @@ fn objects_that_are_left_out_are_reported_with_their_place() {
             )
         })
         .collect();
-    let id = "fo.unsupported-element";
+    // A paragraph by itself has no page for the footnote (6.12.3).
     assert_eq!(
         events,
         [
-            (id, Some("footnote"), Some(1)),
+            ("layout.misplaced-note", Some("footnote"), Some(1)),
             // The store of the images reports what it cannot get.
             ("resources.not-found", None, None)
         ]

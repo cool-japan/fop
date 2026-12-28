@@ -61,6 +61,7 @@ fn page(
         place: Place::default(),
         ratio: 0.0,
         inserts: InsertRange::default(),
+        floats: InsertRange::default(),
         repeat: true,
         last: false,
     };

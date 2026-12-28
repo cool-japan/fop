@@ -915,6 +915,7 @@ impl<'t> FlowSource<'t> {
         let in_front = self.alone.len();
         if text.done == 0 {
             self.bind(&anchors_of(&text.collected));
+            self.cited.extend(text.collected.text.all_notes().cloned());
         }
         let at = self.empty.len();
         let mut is_crowded = false;

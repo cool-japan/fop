@@ -11,6 +11,7 @@ use crate::flow::block::source::window::{inline_container, Around, Surroundings}
 use crate::flow::block::Anchor;
 use crate::flow::element::Elastic;
 use crate::flow::frame::{Edge, Frame, FrameId, FrameKind, SpaceSpec};
+use crate::flow::page::inserts::{InsertKind, Note, MISPLACED_NOTE};
 use crate::flow::page::number::NumberFormat;
 use crate::flow::reference::check_citation;
 use crate::flow::style::{
@@ -21,7 +22,7 @@ use crate::flow::tree::{
 };
 use crate::flow::Mpt;
 use crate::Services;
-use fop_context::{Event, Severity};
+use fop_context::{Event, EventId, Severity};
 use fop_core::style::{
     Direction, Float, Keep, LinefeedTreatment, Overflow, SuppressAtLineBreak, TextTransform,
     UnicodeBidi,
@@ -83,8 +84,17 @@ struct Draft {
     style: Arc<TextStyle>,
     len: Elastic,
     object: Option<Arc<Object>>,
-    /// The side float in front of it
-    float: Option<FloatAt>,
+    /// What is in front of it and has its place elsewhere
+    away: Option<Away>,
+}
+
+/// Something in the text that has its place elsewhere
+#[derive(Debug)]
+enum Away {
+    /// A side float
+    Float(FloatAt),
+    /// A footnote or before-float
+    Note(Arc<Note>),
 }
 
 /// Collects the paragraphs of one block
@@ -264,6 +274,13 @@ impl Gather<'_> {
             work(1);
             match step {
                 Visit::Enter(_, node) if is_block_level(&node.data) => break,
+                Visit::Enter(_, node)
+                    if node.data == FoNodeData::FootnoteBody
+                        && !self.all.in_leader
+                        && !self.all.surroundings.has_notes =>
+                {
+                    break;
+                }
                 Visit::Enter(id, node) => {
                     walk.next();
                     self.enter(walk, id, node)?;
@@ -365,19 +382,28 @@ impl Gather<'_> {
                     walk.retrieve(marker);
                 }
             }
-            // The body is no part of the line.
-            FoNodeData::Footnote => {
-                self.unsupported(node)?;
+            FoNodeData::Footnote if self.all.in_leader => {
+                self.report_as(node, " has no body: it is inside of an fo:leader")?;
                 self.open(walk.tree(), id, &style, false);
-                let tree = walk.tree();
-                let is_body = |id: &NodeId| {
-                    let node = tree.get(*id);
-                    node.is_some_and(|node| node.data == FoNodeData::FootnoteBody)
-                };
-                for body in tree.children(id).filter(is_body) {
-                    self.bind(anchors(tree, body));
-                    self.bind(anchors_within(tree, body));
+            }
+            FoNodeData::Footnote => {
+                if !self.all.surroundings.has_notes {
+                    self.report_misplaced(node, "footnote")?;
                 }
+                self.open(walk.tree(), id, &style, false);
+            }
+            // The body is no part of the line. One that has no other place is laid out like
+            // a block (6.12.3).
+            FoNodeData::FootnoteBody => {
+                if self.all.surroundings.has_notes && !self.all.in_leader {
+                    let link = self.all.link(walk.tree());
+                    self.away(Away::Note(Arc::new(Note {
+                        kind: InsertKind::Footnote,
+                        node: id,
+                        link,
+                    })));
+                }
+                walk.skip_content();
             }
             // What a leader repeats has no reference-area (6.6.9).
             FoNodeData::InlineContainer if self.all.in_leader => {
@@ -400,15 +426,32 @@ impl Gather<'_> {
                 self.open(walk.tree(), id, &style, false);
             }
             FoNodeData::Float if style.position.float != Float::Before => {
-                self.float(walk.tree(), id, &style);
+                let link = self.all.link(walk.tree());
+                self.away(Away::Float(FloatAt {
+                    offset: 0,
+                    node: id,
+                    style: Arc::clone(&style),
+                    link,
+                }));
                 self.open(walk.tree(), id, &style, false);
                 self.unbind();
                 walk.skip_content();
             }
-            FoNodeData::Float => {
-                self.report_as(node, " is left out: it has no place on the page yet")?;
-                self.open_whole(walk.tree(), id, &style, false);
+            FoNodeData::Float if self.all.surroundings.has_notes => {
+                let link = self.all.link(walk.tree());
+                self.away(Away::Note(Arc::new(Note {
+                    kind: InsertKind::BeforeFloat,
+                    node: id,
+                    link,
+                })));
+                self.open(walk.tree(), id, &style, false);
+                self.unbind();
                 walk.skip_content();
+            }
+            // Its content stays in the flow like that of one without a side.
+            FoNodeData::Float => {
+                self.report_misplaced(node, "before-float")?;
+                self.open(walk.tree(), id, &style, false);
             }
             FoNodeData::ScalingValueCitation { .. } | FoNodeData::InitialPropertySet => {
                 self.unsupported(node)?;
@@ -417,7 +460,6 @@ impl Gather<'_> {
             }
             // Those without any effect are reported by the parser.
             FoNodeData::Marker { .. }
-            | FoNodeData::FootnoteBody
             | FoNodeData::MultiPropertySet
             | FoNodeData::RetrieveTableMarker { .. }
             | FoNodeData::ChangeBarBegin { .. }
@@ -438,14 +480,19 @@ impl Gather<'_> {
         self.report_as(node, &format!(": this formatting object {what}"))
     }
 
+    /// Reports a footnote or before-float that cannot be taken out of the flow.
+    fn report_misplaced(&self, node: &FoNode, what: &str) -> Result<()> {
+        let what = format!(" is laid out where it is: a {what} is not allowed there");
+        self.report_event(MISPLACED_NOTE, node, &what)
+    }
+
     fn report_as(&self, node: &FoNode, what: &str) -> Result<()> {
+        self.report_event(DiagnosticCode::UnsupportedElement.event_id(), node, what)
+    }
+
+    fn report_event(&self, id: EventId, node: &FoNode, what: &str) -> Result<()> {
         let name = node.data.element_name();
-        let message = format!("fo:{name}{what}");
-        let event = Event::new(
-            DiagnosticCode::UnsupportedElement.event_id(),
-            Severity::Warning,
-            message,
-        );
+        let event = Event::new(id, Severity::Warning, format!("fo:{name}{what}"));
         let event = event.with_param("element", name).at(node.location);
         Ok(self.services.ctx.report(event)?)
     }
@@ -499,11 +546,10 @@ impl Gather<'_> {
         }
     }
 
-    /// Notes a side float. It is no content of the object that it is in, so that this is
-    /// as empty as before; see [`Self::control`].
-    fn float(&mut self, tree: &FoTree, node: NodeId, style: &Arc<ComputedStyle>) {
+    /// Notes something that has its place elsewhere. It is no content of the object that it
+    /// is in, so that this is as empty as before; see [`Self::control`].
+    fn away(&mut self, away: Away) {
         let frame = self.inner();
-        let link = self.all.link(tree);
         let style_of_text = self.style(&frame.style).normal;
         self.drafts.push(Draft {
             style: style_of_text,
@@ -511,12 +557,7 @@ impl Gather<'_> {
             kind: InlineKind::Text,
             len: Elastic::ZERO,
             object: None,
-            float: Some(FloatAt {
-                offset: 0,
-                node,
-                style: Arc::clone(style),
-                link,
-            }),
+            away: Some(away),
         });
     }
 
@@ -669,7 +710,7 @@ impl Gather<'_> {
                 style,
                 len: Elastic::ZERO,
                 object: None,
-                float: None,
+                away: None,
             });
         }
     }
@@ -691,7 +732,7 @@ impl Gather<'_> {
             style: Arc::clone(style),
             len,
             object: None,
-            float: None,
+            away: None,
         });
         // The fonts refuse a text of 4 GiB, and pieces need more than that.
         (self.drafts.len() - 1) as u32
@@ -926,8 +967,13 @@ impl Gather<'_> {
         };
         let container = inline_container(walk, object, node, around, &mut sources)?;
         let len = Elastic::rigid(container.viewport.size[0]);
+        let viewport = Arc::clone(&container.viewport);
         let object = Some(Object::Container(container));
         self.object(InlineKind::Container, style, len, object);
+        // What is cited in it is cited in its line.
+        for note in viewport.list.notes_in(0..viewport.list.len()) {
+            self.away(Away::Note(Arc::clone(note)));
+        }
         Ok(())
     }
 
@@ -1023,15 +1069,18 @@ impl Gather<'_> {
             }
         }
         let mut units = units.into_iter().peekable();
-        let mut floats = Vec::new();
+        let (mut floats, mut notes) = (Vec::new(), Vec::new());
         for (number, mut draft) in drafts.into_iter().enumerate() {
             let start = text.len() as u32;
-            if let Some(float) = draft.float.take() {
-                floats.push(FloatAt {
-                    offset: start,
-                    ..float
-                });
-                // Nothing else can stand for floats without any text.
+            if let Some(away) = draft.away.take() {
+                match away {
+                    Away::Float(float) => floats.push(FloatAt {
+                        offset: start,
+                        ..float
+                    }),
+                    Away::Note(note) => notes.push((start, note)),
+                }
+                // Nothing else can stand for them without any text.
                 if units.peek().is_none() && pieces.is_empty() {
                     draft.kind = InlineKind::Nothing;
                 }
@@ -1118,6 +1167,7 @@ impl Gather<'_> {
             link: self.all.link.clone(),
             ended,
             begun,
+            notes,
         });
         Ok(Some(Collected {
             text,

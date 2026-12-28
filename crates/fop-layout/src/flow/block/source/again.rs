@@ -12,6 +12,7 @@ use crate::flow::inline::breaker::{Inset, LineFormat};
 use crate::flow::inline::collect::Collected;
 use crate::flow::inline::items::{Paragraph, ParagraphText};
 use crate::flow::inline::metrics::BlockLines;
+use crate::flow::page::inserts::InsertAt;
 use crate::flow::{LayoutContext, Mpt};
 use crate::Services;
 use fop_core::{FopError, Result};
@@ -133,6 +134,7 @@ impl<'t> FlowSource<'t> {
             }
         }
         self.floating = before.floating;
+        self.cited = before.cited;
         self.wait(floats, &mut known, out, cx)
     }
 
@@ -191,10 +193,9 @@ impl<'t> FlowSource<'t> {
     }
 }
 
-impl BlockSource for FlowSource<'_> {
-    /// Adds one paragraph at a time. `len` is of importance only for the rest of one
-    /// after a page break, of which so much is added.
-    fn more(
+impl<'t> FlowSource<'t> {
+    /// Does the next steps, until there is another box.
+    fn add_boxes(
         &mut self,
         len: Mpt,
         out: &mut List<BlockItem>,
@@ -223,6 +224,32 @@ impl BlockSource for FlowSource<'_> {
             }
         }
         Ok(Progress::More)
+    }
+}
+
+impl BlockSource for FlowSource<'_> {
+    /// Adds one paragraph at a time. `len` is of importance only for the rest of one
+    /// after a page break, of which so much is added.
+    fn more(
+        &mut self,
+        len: Mpt,
+        out: &mut List<BlockItem>,
+        cx: &mut LayoutContext<'_>,
+    ) -> Result<Progress> {
+        let boxes = out.len();
+        let progress = self.add_boxes(len, out, cx)?;
+        self.number_notes(boxes, len, out, cx)?;
+        Ok(progress)
+    }
+
+    fn fit_inserts(
+        &mut self,
+        from: [InsertAt; 2],
+        width: Mpt,
+        len: Mpt,
+        cx: &mut LayoutContext<'_>,
+    ) -> Result<()> {
+        self.fit_notes(from, width, len, cx)
     }
 
     fn limit(&mut self, height: Mpt) {
@@ -254,6 +281,7 @@ impl BlockSource for FlowSource<'_> {
         };
         let given = at.joint - done.boxes.start;
         if let Some(last) = given.checked_sub(1) {
+            before.cited.clear();
             // The empty blocks up to the box before have been in it.
             let alone = done.alone.get(last);
             let left = alone.map_or(0, |alone| alone.floats);

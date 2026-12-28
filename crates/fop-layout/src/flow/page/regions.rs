@@ -1,13 +1,14 @@
 //! Static content: what the regions around the body show on every page (6.4.20)
 
 use super::breaker::{Chosen, Part, Place};
-use super::inserts::{InsertRange, Inserts};
+use super::inserts::{InsertKind, InsertRange, Inserts};
 use super::master::{Choices, Region, UNKNOWN_FLOW_NAME};
 use crate::area::page::{append, close, PageNode};
 use crate::flow::block::source::{report_lines, FlowSource, Surroundings};
 use crate::flow::block::{BlockItem, BlockSource, Measure, Progress};
 use crate::flow::build::{build_part, height, paint_fixed};
 use crate::flow::element::List;
+use crate::flow::inline::place::Reference;
 use crate::flow::reference::{References, Retriever};
 use crate::flow::style::CONTENT_OVERFLOW;
 use crate::flow::tree::{FrameIds, Visit, Walk};
@@ -42,6 +43,8 @@ struct Content<'d> {
     ids: Vec<NodeId>,
     /// The areas of content that does not change, by region
     kept: Vec<Kept>,
+    /// The boxes of such content between the text and footnotes or floats, by width
+    lists: Vec<(Mpt, List<BlockItem>)>,
 }
 
 #[derive(Debug)]
@@ -151,30 +154,120 @@ impl<'d> Statics<'d> {
         Ok(())
     }
 
-    /// The height of what stands above the footnotes of a page, in a column of this width
+    /// The static content between the text and the footnotes, and that between the
+    /// before-floats and the text
+    #[must_use]
+    pub fn separators(&self) -> [Option<NodeId>; 2] {
+        [InsertKind::Footnote, InsertKind::BeforeFloat].map(|kind| {
+            let content = self.contents.get(separator_name(kind));
+            content.map(|content| content.node)
+        })
+    }
+
+    /// Adds the areas of one of these. `reference` is where it begins, and `room` the height
+    /// that the page has for it. `transform` is that of the region body.
     ///
     /// # Errors
     ///
     /// If the content cannot be laid out or the job has to stop
-    pub fn footnote_separator(
-        &self,
-        width: Mpt,
+    pub fn add_separator(
+        &mut self,
+        nodes: &mut Vec<PageNode>,
+        kind: InsertKind,
+        (reference, room, transform): (&Reference, Mpt, Option<[f32; 6]>),
         ids: &mut FrameIds,
-        references: &References<'d>,
+        references: &mut References<'d>,
         services: Services<'_>,
-    ) -> Result<Mpt> {
-        let Some(content) = self.contents.get(FOOTNOTE_SEPARATOR) else {
-            return Ok(0);
+    ) -> Result<()> {
+        let Some(content) = self.contents.get_mut(separator_name(kind)) else {
+            return Ok(());
         };
-        let list = boxes(
-            content.node,
-            (width, None),
-            ids,
-            references,
-            &HashMap::new(),
-            services,
-        )?;
-        Ok(height(&list, &whole(&list, Mpt::MAX)))
+        let tree = references.tree();
+        let width = reference.size.i;
+        let known = content.lists.iter().position(|(kept, _)| *kept == width);
+        let place = if let Some(known) = known {
+            known
+        } else {
+            // A list with a page number is good for this page only.
+            if content.changes || content.lists.len() == KEPT {
+                content.lists.clear();
+            }
+            let markers = references.retrieved(&content.retrievers);
+            let mut cx = LayoutContext {
+                tree,
+                services,
+                inserts: &mut Inserts::default(),
+                ids,
+                markers: &markers,
+                numbers: references.numbers(),
+            };
+            let list = boxes(content.node, (width, None), references.sheet(), &mut cx)?;
+            report_lines(&list, 0..list.len(), tree, services)?;
+            content.lists.push((width, list));
+            content.lists.len() - 1
+        };
+        let Some((_, list)) = content.lists.get(place) else {
+            return Ok(());
+        };
+        let part = whole(list, Mpt::MAX);
+        let over = height(list, &part) - room;
+        if over > 0 {
+            let name = separator_name(kind);
+            let over = Length::from_mpt(over);
+            let message = format!(
+                "the static content of \"{name}\" is {over} higher with the page numbers and \
+                 markers of this page than without them"
+            );
+            let event = Event::new(CONTENT_OVERFLOW, Severity::Warning, message);
+            let mut event = event.with_param("region", name);
+            if let Some(node) = tree.get(content.node) {
+                event = event.at(node.location);
+            }
+            services.ctx.report(event)?;
+        }
+        references.repeat(Some(transform));
+        build_part(nodes, list, &part, reference, references, services)?;
+        references.repeat(None);
+        references.turn(transform);
+        if content.changes {
+            content.lists.clear();
+        }
+        Ok(())
+    }
+}
+
+/// The boxes of the static content between the text and footnotes or before-floats in a
+/// column of this width, and their height. `page` is the size of the page.
+///
+/// # Errors
+///
+/// If the content cannot be laid out or the job has to stop
+pub(in crate::flow) fn separator(
+    content: NodeId,
+    width: Mpt,
+    page: [Mpt; 2],
+    cx: &mut LayoutContext<'_>,
+) -> Result<(List<BlockItem>, Mpt)> {
+    // What is wrong in it is reported where it is on a page.
+    let quiet = cx.services.ctx.without_events();
+    let mut cx = LayoutContext {
+        services: Services {
+            ctx: &quiet,
+            ..cx.services
+        },
+        inserts: &mut *cx.inserts,
+        ids: &mut *cx.ids,
+        ..*cx
+    };
+    let list = boxes(content, (width, None), page, &mut cx)?;
+    let height = height(&list, &whole(&list, Mpt::MAX));
+    Ok((list, height))
+}
+
+const fn separator_name(kind: InsertKind) -> &'static str {
+    match kind {
+        InsertKind::Footnote => FOOTNOTE_SEPARATOR,
+        InsertKind::BeforeFloat => FLOAT_SEPARATOR,
     }
 }
 
@@ -186,6 +279,7 @@ impl<'d> Content<'d> {
             retrievers: Vec::new(),
             ids: Vec::new(),
             kept: Vec::new(),
+            lists: Vec::new(),
         };
         content
             .ids
@@ -232,14 +326,16 @@ impl<'d> Content<'d> {
     ) -> Result<Vec<PageNode>> {
         let room = region.size();
         let markers = references.retrieved(&self.retrievers);
-        let list = boxes(
-            self.node,
-            (room.i, Some(room.b)),
-            ids,
-            references,
-            &markers,
+        let mut cx = LayoutContext {
+            tree: references.tree(),
             services,
-        )?;
+            inserts: &mut Inserts::default(),
+            ids,
+            markers: &markers,
+            numbers: references.numbers(),
+        };
+        let size = (room.i, Some(room.b));
+        let list = boxes(self.node, size, references.sheet(), &mut cx)?;
         let part = whole(&list, room.b);
         let height = height(&list, &part);
         let tree = references.tree();
@@ -273,37 +369,28 @@ impl<'d> Content<'d> {
     }
 }
 
-/// All boxes of a static content in a column of this width. `height` is that of the region.
+/// All boxes of a static content in a column of this width. `height` is that of the region,
+/// and `page` the size of the page.
 fn boxes(
     content: NodeId,
     (width, height): (Mpt, Option<Mpt>),
-    ids: &mut FrameIds,
-    references: &References<'_>,
-    markers: &HashMap<NodeId, NodeId>,
-    services: Services<'_>,
+    page: [Mpt; 2],
+    cx: &mut LayoutContext<'_>,
 ) -> Result<List<BlockItem>> {
-    let tree = references.tree();
-    let mut cx = LayoutContext {
-        tree,
-        services,
-        inserts: &mut Inserts::default(),
-        ids,
-        markers,
-        numbers: references.numbers(),
-    };
     let measure = Measure {
         column: width,
         span: width,
     };
     let surroundings = Surroundings {
         height,
-        page: references.sheet(),
+        page,
         area: None,
+        has_notes: false,
     };
-    let mut source = FlowSource::new(tree, content, measure, &mut cx);
+    let mut source = FlowSource::new(cx.tree, content, measure, cx);
     source = source.with_surroundings(surroundings);
     let mut list = List::new();
-    while source.more(Part::UNLIMITED, &mut list, &mut cx)? != Progress::Finished {}
+    while source.more(Part::UNLIMITED, &mut list, cx)? != Progress::Finished {}
     Ok(list)
 }
 
@@ -323,6 +410,7 @@ pub(in crate::flow) fn whole(list: &List<BlockItem>, room: Mpt) -> Chosen {
         place: Place::default(),
         ratio: ratio as f32,
         inserts: InsertRange::default(),
+        floats: InsertRange::default(),
         repeat: true,
         last: true,
     }

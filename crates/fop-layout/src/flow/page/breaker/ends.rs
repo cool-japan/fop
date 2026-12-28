@@ -1,0 +1,501 @@
+//! The ways to end one page: how far its text goes, and which footnotes and before-floats are
+//! on it
+
+use super::{Cost, Node, Part, Step};
+use crate::flow::block::BlockItem;
+use crate::flow::element::{BreakTo, Elastic, List};
+use crate::flow::page::inserts::{InsertAt, Inserts, Series};
+use crate::flow::Mpt;
+use std::ops::Range;
+
+/// The ways to end one part, as they are found
+pub(super) struct Open<'a> {
+    list: &'a List<BlockItem>,
+    inserts: &'a Inserts,
+    node: &'a Node,
+    /// The width for which the boxes are made; 0 if that is the one of the part
+    pub width: Mpt,
+    /// Whether table headers and footers are repeated in this part
+    repeat: bool,
+    /// For each footnote from the first unfinished one on: the height of the
+    /// footnotes up to its end, and the greatest height up to there
+    wholes: Vec<(Mpt, Mpt)>,
+    /// For each before-float from the first unfinished one on: the height of what is above
+    /// the text if it is the last one there
+    tops: Vec<Mpt>,
+    pub steps: Vec<Step>,
+}
+
+/// What comes after a part
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Follows {
+    /// More text
+    Text,
+    /// Only the rest of the footnotes and before-floats
+    Notes,
+    /// Nothing
+    Nothing,
+}
+
+/// How far the footnotes or before-floats of a part go
+#[derive(Clone, Copy, PartialEq)]
+struct Taken {
+    to: InsertAt,
+    used: Mpt,
+    cost: Cost,
+}
+
+/// The part that is to end at a joint
+#[derive(Clone, Copy)]
+struct End {
+    to: usize,
+    part: Part,
+    follows: Follows,
+    /// The length of its text
+    body: Elastic,
+    /// What the joint costs
+    cost: Cost,
+    /// The break there
+    place: BreakTo,
+    unsure: bool,
+    /// The first footnote and the first before-float after it
+    due: [u32; 2],
+}
+
+impl<'a> Open<'a> {
+    pub fn new(list: &'a List<BlockItem>, inserts: &'a Inserts, node: &'a Node) -> Self {
+        Self {
+            list,
+            inserts,
+            node,
+            width: 0,
+            repeat: true,
+            wholes: Vec::new(),
+            tops: Vec::new(),
+            steps: Vec::new(),
+        }
+    }
+
+    /// Adds the ways in which the part can end at a joint. At the joint where it begins it
+    /// has only footnotes and before-floats.
+    pub fn end_at(&mut self, to: usize, part: Part, follows: Follows) {
+        let from = self.node.joint;
+        // Every part takes one box, whether it fits or not.
+        let first = to <= from + 1;
+        let mut body = self.list.extent(from, to);
+        if to > from {
+            let repeated = |joint, side: usize| {
+                let joint = self.list.joint(joint);
+                joint.map_or(Elastic::ZERO, |j| j.repeated[side])
+            };
+            let repeated = repeated(from, 1) + repeated(to, 0);
+            if first {
+                self.repeat = body.min <= part.len || repeated == Elastic::ZERO;
+            }
+            if !self.repeat {
+                body = body - repeated;
+            }
+        }
+        let is_other_width = self.width != 0 && self.width != part.width;
+        let unsure = follows == Follows::Nothing && is_other_width;
+        if unsure {
+            // Whether they fit is tried out later.
+            body += self.list.least_growth(from, to, part.width - self.width);
+        }
+        if body.min > part.len && !first {
+            return;
+        }
+        let mut cost = Cost::default();
+        let mut place = BreakTo::None;
+        if let Some(joint) = self.list.joint(to).filter(|_| follows == Follows::Text) {
+            place = joint.cost.forced;
+            // The break before a part without text has been counted.
+            if place == BreakTo::None && to > from {
+                let keeps = if part.ends_page {
+                    joint.cost.page
+                } else {
+                    joint.cost.column
+                };
+                cost.always = u32::from(keeps.always);
+                cost.keeps = keeps.integers;
+                cost.lines = u32::from(joint.cost.lines);
+            }
+        }
+        let end = End {
+            to,
+            part,
+            follows,
+            body,
+            cost,
+            place,
+            unsure,
+            due: [self.list.cited(to), self.list.floated(to)],
+        };
+        self.measure_notes(end.due[0]);
+        self.measure_floats(end.due[1]);
+        for above in self.above(&end) {
+            let is_best = self.end_below(&end, above);
+            // With fewer floats above it, the same text leaves more room, and all that is
+            // left for the next parts is the same but for these floats.
+            if is_best {
+                break;
+            }
+        }
+    }
+
+    /// Adds the ways to end the part with these floats above it. Tells whether one of them
+    /// has all footnotes and leaves the spaces as they are.
+    fn end_below(&mut self, end: &End, above: Taken) -> bool {
+        let (from, part) = (self.node.joint, end.part);
+        let (body, last) = (end.body, end.follows == Follows::Nothing);
+        let has_floats = above.to != self.node.floats;
+        let has_all = above.to.0 >= end.due[1];
+        if last && !has_all || has_floats && end.to > from && above.used + body.min > part.len {
+            return false;
+        }
+        let mut found = Vec::new();
+        // If a float is left over, all of the footnotes can be on this part.
+        let follows = if has_all { end.follows } else { Follows::Text };
+        let only = end.to == from && !has_floats;
+        // Footnotes may use the room that shrunk spaces give, but the less the
+        // better.
+        let room = part.len - above.used;
+        self.notes(
+            end.due[0],
+            room - body.opt,
+            part,
+            (only, follows),
+            &mut found,
+        );
+        if body.min < body.opt {
+            self.notes(
+                end.due[0],
+                room - body.min,
+                part,
+                (only, follows),
+                &mut found,
+            );
+        }
+        let mut is_best = false;
+        for (index, notes) in found.iter().enumerate() {
+            let complete = has_all && notes.to.0 >= end.due[0];
+            if end.follows != Follows::Text && complete != last || found[..index].contains(notes) {
+                continue;
+            }
+            if only && notes.to == self.node.inserts {
+                // There would be nothing on the part.
+                continue;
+            }
+            // A float is not held back if it fits above the same text and footnotes. This
+            // would only serve to get a page without text for late footnotes later.
+            let next = (above.to.0 - self.node.floats.0) as usize;
+            let next = self.tops.get(next).filter(|_| !has_all && above.to.1 == 0);
+            if next.is_some_and(|&next| next + body.opt + notes.used <= part.len) {
+                continue;
+            }
+            let mut cost = end.cost + notes.cost + above.cost;
+            let give = body.opt - body.min;
+            let over = above.used + body.opt + notes.used - part.len;
+            let mut ratio = 0.0;
+            if over > 0 {
+                if over > give {
+                    // Only a first box or a first line of a footnote or float
+                    cost.overflow = over - give;
+                }
+                if give > 0 {
+                    ratio = -(over.min(give) as f64) / give as f64;
+                    let shrunk = part.len as f64 / 10.0 * -ratio.powi(3);
+                    cost.demerits += shrunk as Mpt;
+                }
+            } else if !last && part.len < Part::UNLIMITED {
+                cost.demerits -= over;
+            }
+            is_best |= over <= 0 && above.to.1 == 0 && notes.to.0 >= end.due[0];
+            // Those that are cited before the part have been late before.
+            let begun = notes.to.0 + u32::from(notes.to.1 > 0);
+            let late = begun.max(self.list.cited(from))..end.due[0].max(begun);
+            self.steps.push(Step {
+                joint: end.to,
+                inserts: notes.to,
+                floats: above.to,
+                cost,
+                ratio,
+                repeat: self.repeat,
+                broken: end.cost.always > 0,
+                broken_away: [notes.cost.always > 0, above.cost.always > 0],
+                few: end.cost.lines > 0,
+                few_away: [notes.cost.lines > 0, above.cost.lines > 0],
+                late: Range {
+                    start: late.start.min(late.end),
+                    end: late.end,
+                },
+                to: end.place,
+                last,
+                unsure: end.unsure,
+            });
+        }
+        is_best
+    }
+
+    /// Finds the heights of the before-floats that are due up to a joint.
+    fn measure_floats(&mut self, due: u32) {
+        let (from, start) = self.node.floats;
+        let floats = &self.inserts.floats;
+        for float in from.saturating_add(self.tops.len() as u32)..due {
+            let start = if float == from { start as usize } else { 0 };
+            let len = floats.extent(float, start, floats.len(float));
+            let above = match (float.checked_sub(1), self.tops.last()) {
+                (Some(before), Some(above)) => above - floats.space_after(before),
+                _ => floats.separator,
+            };
+            // Nothing is above the first one.
+            let is_first = self.tops.is_empty();
+            let space = if is_first {
+                0
+            } else {
+                floats.space((float, start as u32), false)
+            };
+            self.tops
+                .push(above + space + len + floats.space_after(float));
+        }
+    }
+
+    /// The before-floats that can be above the text: as many as fit, or fewer
+    ///
+    /// They are not broken. Only one that is higher than the part goes on, on the next one,
+    /// and has no text below it.
+    fn above(&self, end: &End) -> Vec<Taken> {
+        let (from, due) = (self.node.floats, end.due[1]);
+        let nothing = Taken {
+            to: from,
+            used: 0,
+            cost: left_over(from, due, end.part),
+        };
+        if from.0 >= due {
+            return vec![nothing];
+        }
+        let tops = &self.tops[..(due - from.0) as usize];
+        let mut found: Vec<Taken> = Vec::new();
+        for (&used, number) in tops.iter().zip(from.0..) {
+            if used <= end.part.len {
+                let to = (number + 1, 0);
+                found.push(Taken {
+                    to,
+                    used,
+                    cost: left_over(to, due, end.part),
+                });
+            }
+        }
+        found.reverse();
+        let is_high = tops[0] > end.part.len;
+        let is_last = end.follows == Follows::Notes && tops.len() == 1;
+        if end.to == self.node.joint && (is_high || is_last) {
+            self.tear_float(end, &mut found);
+        }
+        // One that has begun goes on on the next part, before any text.
+        if from.1 == 0 {
+            found.push(nothing);
+        }
+        found
+    }
+
+    /// Adds the ways to end a part that has nothing else inside of the first float.
+    fn tear_float(&self, end: &End, found: &mut Vec<Taken>) {
+        let (from, due, part) = (self.node.floats, end.due[1], end.part);
+        let floats = &self.inserts.floats;
+        let used = floats.separator;
+        let count = found.len();
+        let left = |to: InsertAt| Cost {
+            demerits: part.len / 10 * 3 + left_over(to, due, part).demerits,
+            ..Cost::default()
+        };
+        tear(floats, from, (used, part.len), left, found);
+        if found.len() == count {
+            // Not even the first box fits, or it is the only one.
+            let start = from.1 as usize;
+            let is_all = start + 1 >= floats.len(from.0);
+            let to = if is_all {
+                (from.0 + 1, 0)
+            } else {
+                (from.0, from.1 + 1)
+            };
+            found.push(Taken {
+                to,
+                used: used + floats.extent(from.0, start, start + 1),
+                cost: left_over(to, due, part),
+            });
+        }
+    }
+
+    /// Finds the heights of the footnotes that are due up to a joint.
+    fn measure_notes(&mut self, cited: u32) {
+        let (from, start) = self.node.inserts;
+        let notes = &self.inserts.notes;
+        for note in from.saturating_add(self.wholes.len() as u32)..cited {
+            let start = if note == from { start as usize } else { 0 };
+            // If there is no insert with this number, there is nothing to place.
+            let len = notes.extent(note, start, notes.len(note));
+            let last = self.wholes.last().copied();
+            let space = notes.space((note, start as u32), last.is_none());
+            let (used, most) = last.unwrap_or((notes.separator, Mpt::MIN));
+            let used = used + space + len;
+            self.wholes.push((used, most.max(used)));
+        }
+    }
+
+    /// The ways to fill `room` with the footnotes that are due: all that is
+    /// cited before `cited`, or as much as fits.
+    ///
+    /// `only` is set if the part has nothing else and has to take something.
+    /// Before a part with [`Follows::Notes`] something is always left over.
+    ///
+    /// A footnote takes the room that it finds. That less of it here would spare
+    /// a fault on a last page of another height is not considered.
+    fn notes(
+        &self,
+        cited: u32,
+        room: Mpt,
+        part: Part,
+        (only, follows): (bool, Follows),
+        out: &mut Vec<Taken>,
+    ) {
+        let from = self.node.inserts;
+        if from.0 >= cited {
+            out.push(Taken {
+                to: from,
+                used: 0,
+                cost: Cost::default(),
+            });
+            return;
+        }
+        let notes = &self.inserts.notes;
+        let due = &self.wholes[..(cited - from.0) as usize];
+        let mut whole = due.partition_point(|&(_, most)| most <= room);
+        if whole == due.len() {
+            if follows != Follows::Notes {
+                out.push(Taken {
+                    to: (cited, 0),
+                    used: due[whole - 1].0,
+                    cost: Cost::default(),
+                });
+                return;
+            }
+            whole -= 1;
+        }
+        let (at, used) = match whole.checked_sub(1) {
+            None => (from, notes.separator),
+            Some(last) => ((from.0 + whole as u32, 0), due[last].0),
+        };
+        // Where its content begins
+        let begins = used + notes.space(at, whole == 0);
+        let left = |to| interrupted(to, cited, part);
+        tear(notes, at, (begins, room), left, out);
+        // To place nothing of this note is an alternative only if every break in
+        // it costs more.
+        let nothing = interrupted(at, cited, part);
+        let least = out.iter().filter(|n| n.to.0 == at.0 && n.to != at);
+        if least.map(|n| n.cost).min().is_some_and(|c| c <= nothing) {
+            return;
+        }
+        let (start, end) = (at.1 as usize, notes.len(at.0));
+        if at != from || !only {
+            out.push(Taken {
+                to: at,
+                used: if at == from { 0 } else { used },
+                cost: nothing,
+            });
+        } else if start + 1 >= end {
+            // The only line that is left is too high.
+            out.push(Taken {
+                to: (at.0 + 1, 0),
+                used: due[0].0,
+                cost: Cost::default(),
+            });
+        } else if !out.iter().any(|n| n.to != from) {
+            out.push(Taken {
+                to: (at.0, at.1 + 1),
+                used: begins + notes.extent(at.0, start, start + 1),
+                cost: Cost::default(),
+            });
+        }
+    }
+}
+
+/// The ways to end a part inside of an insert, whose content begins at `used`: the last joint
+/// that fits `room`, and earlier ones that cost less. `left` tells what it costs that the
+/// part ends at a place, apart from the joint there.
+fn tear(
+    series: &Series,
+    at: InsertAt,
+    (used, room): (Mpt, Mpt),
+    left: impl Fn(InsertAt) -> Cost,
+    out: &mut Vec<Taken>,
+) {
+    let Some(insert) = series.get(at.0) else {
+        return;
+    };
+    let list = &insert.list;
+    let start = at.1 as usize;
+    let fits = |joint| used + list.extent(start, joint).opt <= room;
+    // Finds the end of what fits without a look at every line, since a long
+    // footnote is measured again for every line of the text beside it.
+    let (mut end, mut over) = (start, list.len().max(start + 1));
+    while over - end > 1 {
+        let middle = end + (over - end) / 2;
+        if fits(middle) {
+            end = middle;
+        } else {
+            over = middle;
+        }
+    }
+    let mut least: Option<Cost> = None;
+    for joint in (start + 1..=end).rev().filter(|&joint| fits(joint)) {
+        let broken = list.joint(joint).map(|j| j.cost).unwrap_or_default();
+        let free = left((at.0, joint as u32));
+        let cost = Cost {
+            always: u32::from(broken.page.always),
+            lines: u32::from(broken.lines),
+            keeps: broken.page.integers,
+            ..free
+        };
+        if least.is_none_or(|l| cost < l) {
+            least = Some(cost);
+            out.push(Taken {
+                to: (at.0, joint as u32),
+                used: used + list.extent(start, joint).opt,
+                cost,
+            });
+        }
+        // Nothing before a free break costs less.
+        if cost == free {
+            break;
+        }
+    }
+}
+
+/// What it costs that the footnotes of a part end before all that are due are
+/// complete, apart from the joint there
+///
+/// Each one that has not begun counts, on every part until it begins. So one late footnote
+/// is better than two, and a late one comes as soon as it can.
+fn interrupted(to: InsertAt, cited: u32, part: Part) -> Cost {
+    // A torn note has begun, the others have not.
+    let begun = to.0 + u32::from(to.1 > 0);
+    Cost {
+        late_notes: cited.saturating_sub(begun),
+        demerits: if to.1 > 0 { part.len / 10 * 3 } else { 0 },
+        ..Cost::default()
+    }
+}
+
+/// What it costs that before-floats have no place on the part that they are due for: a tenth
+/// of its height for each of them, so that they go to a later one if the text would otherwise
+/// have to end long before the end of this one
+fn left_over(to: InsertAt, due: u32, part: Part) -> Cost {
+    let begun = to.0 + u32::from(to.1 > 0);
+    let count = Mpt::from(due.saturating_sub(begun));
+    Cost {
+        demerits: (part.len / 10).saturating_mul(count),
+        ..Cost::default()
+    }
+}

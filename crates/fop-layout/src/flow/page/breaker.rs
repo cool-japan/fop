@@ -13,15 +13,19 @@
 //! This breaks flows with one column; joints with
 //! [`section`](crate::flow::element::BreakCost::section) are not special.
 
-use super::inserts::{InsertAt, InsertRange, Inserts};
+mod ends;
+
+use super::inserts::{InsertAt, InsertKind, InsertRange, Inserts, Series};
 use crate::flow::block::{BlockItem, BlockSource, BoxContent, Measure, Progress, Resume};
 use crate::flow::build::work;
 use crate::flow::element::{add_integers, BreakTo, Elastic, Integers, List};
 use crate::flow::frame::too_few_lines;
 use crate::flow::{loads_all, LayoutContext, Mpt};
+use ends::{Follows, Open};
 use fop_core::Result;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 /// How many parts stay open at most
 const WINDOW: u32 = 8;
@@ -98,7 +102,7 @@ pub struct Cost {
     pub always: u32,
     /// Breaks that leave fewer lines than `orphans` or `widows`
     pub lines: u32,
-    /// Parts that end before a footnote that is due there has begun
+    /// Footnotes that are due in a part and begin after it, counted in each such part
     pub late_notes: u32,
     /// Violated integer keeps
     pub keeps: Integers,
@@ -125,7 +129,7 @@ impl std::ops::Add for Cost {
 pub struct Chosen {
     /// The joint at which it begins
     pub from: usize,
-    /// The joint at which it ends; equal to `from` if it holds only footnotes
+    /// The joint at which it ends; equal to `from` if it holds only footnotes and before-floats
     pub to: usize,
     /// Where it is
     pub place: Place,
@@ -133,6 +137,8 @@ pub struct Chosen {
     pub ratio: f32,
     /// Its footnotes
     pub inserts: InsertRange,
+    /// Its before-floats
+    pub floats: InsertRange,
     /// Whether table headers and footers are repeated in it
     pub repeat: bool,
     /// Whether it is the part that was asked for with `last`. Neither text nor
@@ -146,8 +152,8 @@ pub enum Fault {
     /// `layout.content-overflow`: the box after a joint is higher than its part
     /// by this much.
     Overflow(usize, Mpt),
-    /// `layout.content-overflow`: a line of a footnote is higher than the page.
-    InsertOverflow(InsertAt, Mpt),
+    /// `layout.content-overflow`: a line of a footnote or before-float is higher than the page.
+    InsertOverflow(InsertKind, InsertAt, Mpt),
     /// `layout.keep-broken`: there is a break at a joint, although a keep of
     /// strength `always` forbids it.
     KeepBroken(usize),
@@ -158,26 +164,35 @@ pub enum Fault {
     /// the box after a joint fits it, which is all that is left. It is laid out like a
     /// page before the last one.
     LastPageTooSmall(usize),
-    /// `layout.keep-broken`: the same inside of a footnote.
-    InsertKeepBroken(InsertAt),
+    /// `layout.keep-broken`: the same inside of a footnote or before-float.
+    InsertKeepBroken(InsertKind, InsertAt),
+    /// `layout.too-few-lines`: the same inside of a footnote or before-float.
+    InsertTooFewLines(InsertKind, InsertAt),
+    /// `layout.late-footnote`: a footnote begins after the page of its citation.
+    LateNote(u32),
     /// `layout.header-not-repeated`: table headers and footers would leave no
     /// room for the box after a joint.
     HeaderNotRepeated(usize),
 }
 
 /// One way to end a part
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct Step {
     joint: usize,
     inserts: InsertAt,
+    floats: InsertAt,
     cost: Cost,
     ratio: f64,
     repeat: bool,
-    /// Whether a keep of strength `always` is violated at the joint, and at the
-    /// one in a footnote
-    broken: [bool; 2],
-    /// Whether too few lines are on one side of the joint
+    /// Whether a keep of strength `always` is violated at the joint, and at those in a
+    /// footnote and in a before-float
+    broken: bool,
+    broken_away: [bool; 2],
+    /// Whether too few lines are on one side of the joint, and of those
     few: bool,
+    few_away: [bool; 2],
+    /// The footnotes cited in the part that begin after it
+    late: Range<u32>,
     to: BreakTo,
     /// Whether nothing follows
     last: bool,
@@ -187,11 +202,12 @@ struct Step {
 }
 
 /// A state of the search with the way that leads to it
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct Node {
     joint: usize,
     place: Place,
     inserts: InsertAt,
+    floats: InsertAt,
     /// From the root on
     cost: Cost,
     /// The number of parts before it
@@ -220,6 +236,7 @@ struct Key {
     used: Mpt,
     notes: Mpt,
     inserts: InsertAt,
+    floats: InsertAt,
 }
 
 /// Breaks the flow of one page sequence.
@@ -355,7 +372,7 @@ impl PageBreaker {
                 return Ok(Vec::new());
             }
             if key.waits && first == 0 {
-                self.turn(width(parts, self.nodes[0].place), list, source, parts)?;
+                self.turn(width(parts, self.nodes[0].place), list, source, parts, cx)?;
                 continue;
             }
             if key.waits || key.done {
@@ -379,7 +396,7 @@ impl PageBreaker {
             let Some((key, at)) = self.open.pop_first() else {
                 return Ok(Vec::new());
             };
-            if self.is_useless(key, at) {
+            if self.is_useless(key, at, list, cx.inserts) {
                 continue;
             }
             let ahead = self.load(at, list, source, parts, cx)?;
@@ -389,7 +406,7 @@ impl PageBreaker {
                 if self.turned.as_ref().is_some_and(|at| at.joint == joint) {
                     self.limit = self.limit.saturating_mul(2);
                 }
-                self.make_again(self.width, list, source, parts)?;
+                self.make_again(self.width, list, source, parts, cx)?;
                 continue;
             }
             for step in self.steps(at, ahead, list, parts, cx.inserts) {
@@ -411,16 +428,21 @@ impl PageBreaker {
                 place = next;
             }
         }
-        let first = list.get(0).map_or(0, |item| item.inserts.start);
-        let inserts = (first, 0);
+        let first = list.get(0);
+        let inserts = (first.map_or(0, |item| item.notes.start), 0);
+        let floats = (first.map_or(0, |item| item.floats.start), 0);
         let step = Step {
             joint: 0,
             inserts,
+            floats,
             cost: Cost::default(),
             ratio: 0.0,
             repeat: true,
-            broken: [false; 2],
+            broken: false,
+            broken_away: [false; 2],
             few: false,
+            few_away: [false; 2],
+            late: 0..0,
             to: BreakTo::None,
             last: false,
             unsure: false,
@@ -429,6 +451,7 @@ impl PageBreaker {
             joint: 0,
             place,
             inserts,
+            floats,
             cost: Cost::default(),
             depth: 0,
             previous: 0,
@@ -443,19 +466,21 @@ impl PageBreaker {
 
     /// The key of a state at which something follows
     fn key(&mut self, at: usize, list: &List<BlockItem>, parts: &dyn Parts) -> Key {
-        let node = self.nodes[at];
-        let place = node.place;
+        let node = &self.nodes[at];
+        let (place, joint) = (node.place, node.joint);
+        let (inserts, floats) = (node.inserts, node.floats);
         Key {
-            // Footnotes have a width of their own.
-            waits: (width(parts, place) != self.width || is_to_remake(list, node.joint))
-                && !is_end(list, node.joint),
-            joint: node.joint,
+            // What is left of the footnotes and floats at the end is made again as well.
+            waits: width(parts, place) != self.width
+                || is_to_remake(list, joint) && !is_end(list, joint),
+            joint,
             done: false,
             class: self.class(place, parts),
             column: place.column,
             used: place.used,
             notes: place.notes,
-            inserts: node.inserts,
+            inserts,
+            floats,
         }
     }
 
@@ -466,6 +491,7 @@ impl PageBreaker {
         list: &mut List<BlockItem>,
         source: &mut dyn BlockSource,
         parts: &dyn Parts,
+        cx: &mut LayoutContext<'_>,
     ) -> Result<()> {
         if width != self.width {
             let place = self.nodes[0].place;
@@ -479,7 +505,7 @@ impl PageBreaker {
                 lens[0].max(lens[1]).max(LOWEST_LIMIT).saturating_mul(3)
             };
         }
-        self.make_again(width, list, source, parts)
+        self.make_again(width, list, source, parts, cx)
     }
 
     /// Goes on with the root as the only state, and with content of this width.
@@ -489,6 +515,7 @@ impl PageBreaker {
         list: &mut List<BlockItem>,
         source: &mut dyn BlockSource,
         parts: &dyn Parts,
+        cx: &mut LayoutContext<'_>,
     ) -> Result<()> {
         let is_missing = std::mem::take(&mut self.is_cut_off);
         let joint = self.nodes[0].joint;
@@ -499,9 +526,17 @@ impl PageBreaker {
         let is_other = is_missing || width != self.width || is_to_remake(list, joint);
         if let Some(at) = place.filter(|_| is_other) {
             list.truncate(at.joint);
+            // The content that is made again cites them again.
+            cx.inserts.notes.truncate(list.cited(at.joint));
+            cx.inserts.floats.truncate(list.floated(at.joint));
             source.limit(self.limit);
             source.resume(&at, measure(width))?;
             self.turned = Some(at);
+        }
+        if width != self.width {
+            let root = &self.nodes[0];
+            let from = [root.inserts, root.floats];
+            source.fit_inserts(from, width, self.lowest, cx)?;
         }
         self.width = width;
         self.open.clear();
@@ -521,7 +556,7 @@ impl PageBreaker {
     ) -> Result<Vec<Chosen>> {
         self.count_lines(list, source, parts, cx)?;
         let best = self.best();
-        let node = self.nodes[best];
+        let node = &self.nodes[best];
         if !node.step.last {
             return Ok(self.commit_to(best));
         }
@@ -708,11 +743,20 @@ impl PageBreaker {
         cx: &mut LayoutContext<'_>,
     ) -> Result<Vec<Chosen>> {
         self.unsure = false;
-        let root = self.nodes[0];
+        let root = self.nodes[0].clone();
         let part = parts.part(root.place, section(), true);
-        let is_single = is_end(list, root.joint + 1);
-        self.turn(part.width, list, source, parts)?;
-        let end = self.load_part(root.joint, part.len, list, source, cx)?;
+        let has_text = !is_end(list, root.joint);
+        let is_single = if has_text {
+            is_end(list, root.joint + 1)
+        } else {
+            boxes_left(cx.inserts, &root) == 1
+        };
+        self.turn(part.width, list, source, parts, cx)?;
+        let end = if has_text {
+            self.load_part(root.joint, part.len, list, source, cx)?
+        } else {
+            root.joint
+        };
         if is_end(list, end) {
             let mut open = Open::new(list, cx.inserts, &root);
             if end > root.joint + 1 {
@@ -726,6 +770,7 @@ impl PageBreaker {
                 self.nodes.push(Node {
                     joint: end,
                     inserts: step.inserts,
+                    floats: step.floats,
                     step,
                     previous: 0,
                     ..root
@@ -740,7 +785,7 @@ impl PageBreaker {
         } else {
             self.too_much = Some(root.joint);
         }
-        self.turn(width(parts, root.place), list, source, parts)?;
+        self.turn(width(parts, root.place), list, source, parts, cx)?;
         Ok(Vec::new())
     }
 
@@ -765,7 +810,7 @@ impl PageBreaker {
         parts: &dyn Parts,
         cx: &mut LayoutContext<'_>,
     ) -> Result<Ahead> {
-        let node = self.nodes[at];
+        let node = self.nodes[at].clone();
         let [normal, last] = self.both(node.place, parts);
         let longest = normal.len.max(self.room(last));
         let end = self.load_part(node.joint, longest, list, source, cx)?;
@@ -860,12 +905,14 @@ impl PageBreaker {
     }
 
     fn add(&mut self, at: usize, step: Step, list: &List<BlockItem>, parts: &dyn Parts) {
-        let from = self.nodes[at];
+        let from = self.nodes[at].clone();
         let place = parts.after(from.place, section(), step.to);
+        let (is_last, is_unsure) = (step.last, step.unsure);
         let node = Node {
             joint: step.joint,
             place,
             inserts: step.inserts,
+            floats: step.floats,
             cost: from.cost + step.cost,
             depth: from.depth + 1,
             previous: at,
@@ -874,8 +921,9 @@ impl PageBreaker {
         self.nodes.push(node);
         let new = self.nodes.len() - 1;
         let mut key = self.key(new, list, parts);
-        key.done = step.last;
-        if step.unsure {
+        key.done = is_last;
+        key.waits &= !is_last;
+        if is_unsure {
             // The part is laid out again from its beginning.
             key.waits = true;
             key.joint = from.joint;
@@ -899,20 +947,26 @@ impl PageBreaker {
         parts: &dyn Parts,
         inserts: &Inserts,
     ) -> Vec<Step> {
-        let node = self.nodes[at];
+        let node = self.nodes[at].clone();
         let from = node.joint;
         let [normal, last] = self.both(node.place, parts);
         let mut open = Open::new(list, inserts, &node);
         open.width = self.width;
         if is_end(list, from) {
-            // Only footnotes are left.
+            // Only footnotes and before-floats are left.
             self.look();
-            open.end_at(from, last, Follows::Nothing);
+            if self.too_much != Some(from) {
+                open.end_at(from, last, Follows::Nothing);
+            }
             open.end_at(from, normal, Follows::Notes);
             return open.steps;
         }
         let longest = normal.len.max(self.room(last));
         let is_too_much = self.too_much == Some(from);
+        if node.floats.0 < list.floated(from) {
+            // A float can need a page of its own.
+            open.end_at(from, normal, Follows::Text);
+        }
         for to in from + 1..=list.len() {
             self.look();
             if is_end(list, to) {
@@ -938,6 +992,7 @@ impl PageBreaker {
         // another width, the lines after a break are not yet known.
         let next = parts.after(node.place, section(), BreakTo::None);
         if node.inserts.0 >= list.cited(ahead.notes)
+            && node.floats.0 >= list.floated(ahead.notes)
             && !ahead.is_last_near
             && width(parts, next) == self.width
             && all_alike(parts, next)
@@ -959,7 +1014,7 @@ impl PageBreaker {
         let mut fuller = false;
         while a != b {
             let (na, nb) = (&self.nodes[a], &self.nodes[b]);
-            fuller = (na.joint, na.inserts) > (nb.joint, nb.inserts);
+            fuller = (na.joint, na.inserts, na.floats) > (nb.joint, nb.inserts, nb.floats);
             if na.depth >= nb.depth {
                 a = na.previous;
             }
@@ -1001,15 +1056,35 @@ impl PageBreaker {
         })
     }
 
-    /// Whether another way to the same joint has placed more of the footnotes and
-    /// costs no more
-    fn is_useless(&self, key: Key, at: usize) -> bool {
+    /// Whether another way to the same joint has placed as many of the footnotes and
+    /// before-floats, or more of them, and costs no more
+    ///
+    /// If a footnote is late, a float that is left over can be of use: a page with only the
+    /// float has room for the footnote.
+    fn is_useless(&self, key: Key, at: usize, list: &List<BlockItem>, inserts: &Inserts) -> bool {
+        let is_late = key.inserts.0 < list.cited(self.nodes[at].joint);
         let last = Key {
             inserts: (u32::MAX, u32::MAX),
+            floats: (u32::MAX, u32::MAX),
             ..key
         };
         let mut others = self.open.range(key..=last);
-        others.any(|(_, &other)| self.nodes[other].cost <= self.nodes[at].cost)
+        others.any(|(other, &at_other)| {
+            let has_floats = if is_late {
+                other.floats == key.floats
+            } else {
+                other.floats >= key.floats
+            };
+            // What is not yet placed fills a later part that has room over.
+            let more = placed(&inserts.notes, key.inserts, other.inserts)
+                + placed(&inserts.floats, key.floats, other.floats);
+            let cost = self.nodes[at_other].cost;
+            let cost = Cost {
+                demerits: cost.demerits.saturating_add(more),
+                ..cost
+            };
+            has_floats && cost <= self.nodes[at].cost
+        })
     }
 
     /// Whether no way is final for so long that one has to be chosen.
@@ -1066,7 +1141,7 @@ impl PageBreaker {
                     cost: Cost::default(),
                     depth: 0,
                     previous: 0,
-                    ..*node
+                    ..node.clone()
                 }
             } else {
                 let previous = index[node.previous];
@@ -1074,7 +1149,7 @@ impl PageBreaker {
                     cost: nodes[previous].cost + node.step.cost,
                     depth: nodes[previous].depth + 1,
                     previous,
-                    ..*node
+                    ..node.clone()
                 }
             });
         }
@@ -1089,8 +1164,8 @@ impl PageBreaker {
     fn path(&mut self, mut at: usize) -> Vec<Chosen> {
         let (mut chosen, mut steps) = (Vec::new(), Vec::new());
         while at != 0 {
-            let node = self.nodes[at];
-            let from = self.nodes[node.previous];
+            let node = &self.nodes[at];
+            let from = &self.nodes[node.previous];
             chosen.push(Chosen {
                 from: from.joint,
                 to: node.joint,
@@ -1100,10 +1175,14 @@ impl PageBreaker {
                     from: from.inserts,
                     to: node.inserts,
                 },
+                floats: InsertRange {
+                    from: from.floats,
+                    to: node.floats,
+                },
                 repeat: node.step.repeat,
                 last: node.step.last && self.refused != Some(from.place.page),
             });
-            steps.push((from, node.step));
+            steps.push((from.clone(), node.step.clone()));
             at = node.previous;
         }
         chosen.reverse();
@@ -1118,17 +1197,30 @@ impl PageBreaker {
             self.faults.push(Fault::HeaderNotRepeated(from.joint));
         }
         let over = step.cost.overflow;
+        let (note, float) = (InsertKind::Footnote, InsertKind::BeforeFloat);
         if over > 0 && step.joint == from.joint {
-            self.faults.push(Fault::InsertOverflow(from.inserts, over));
+            let (kind, at) = if step.floats == from.floats {
+                (note, from.inserts)
+            } else {
+                (float, from.floats)
+            };
+            self.faults.push(Fault::InsertOverflow(kind, at, over));
         } else if over > 0 {
             self.faults.push(Fault::Overflow(from.joint, over));
         }
-        if step.broken[0] {
+        if step.broken {
             self.faults.push(Fault::KeepBroken(step.joint));
         }
-        if step.broken[1] {
-            self.faults.push(Fault::InsertKeepBroken(step.inserts));
+        let places = [(note, step.inserts), (float, step.floats)];
+        for (number, (kind, at)) in places.into_iter().enumerate() {
+            if step.broken_away[number] {
+                self.faults.push(Fault::InsertKeepBroken(kind, at));
+            }
+            if step.few_away[number] {
+                self.faults.push(Fault::InsertTooFewLines(kind, at));
+            }
         }
+        self.faults.extend(step.late.clone().map(Fault::LateNote));
     }
 }
 
@@ -1143,6 +1235,36 @@ const fn section() -> Section {
 /// Whether the content after a joint is another one after a break there
 fn is_to_remake(list: &List<BlockItem>, joint: usize) -> bool {
     list.joint(joint).is_some_and(|joint| joint.cost.remake)
+}
+
+/// How high the footnotes or before-floats between two places are
+fn placed(series: &Series, from: InsertAt, to: InsertAt) -> Mpt {
+    let height = |number: u32| {
+        let start = if number == from.0 { from.1 as usize } else { 0 };
+        let end = if number == to.0 {
+            to.1 as usize
+        } else {
+            series.len(number)
+        };
+        series.extent(number, start, end.max(start))
+    };
+    (from.0..to.0 + u32::from(to.1 > 0)).map(height).sum()
+}
+
+/// How many boxes the footnotes and before-floats have that are left at the end of the text;
+/// more than one of them are not counted
+fn boxes_left(inserts: &Inserts, node: &Node) -> usize {
+    let series = [
+        (&inserts.notes, node.inserts),
+        (&inserts.floats, node.floats),
+    ];
+    let left = series.into_iter().flat_map(|(series, from)| {
+        (from.0..series.end()).map(move |number| {
+            let start = if number == from.0 { from.1 as usize } else { 0 };
+            series.len(number).saturating_sub(start)
+        })
+    });
+    left.sum()
 }
 
 fn is_end(list: &List<BlockItem>, joint: usize) -> bool {
@@ -1250,21 +1372,6 @@ fn prune(steps: &mut Vec<Step>, list: &List<BlockItem>, next: Mpt) {
     });
 }
 
-/// The ways to end one part, as they are found
-struct Open<'a> {
-    list: &'a List<BlockItem>,
-    inserts: &'a Inserts,
-    node: &'a Node,
-    /// The width for which the boxes are made; 0 if that is the one of the part
-    width: Mpt,
-    /// Whether table headers and footers are repeated in this part
-    repeat: bool,
-    /// For each footnote from the first unfinished one on: the height of the
-    /// footnotes up to its end, and the greatest height up to there
-    wholes: Vec<(Mpt, Mpt)>,
-    steps: Vec<Step>,
-}
-
 /// What follows a state
 #[derive(Clone, Copy)]
 struct Ahead {
@@ -1273,303 +1380,4 @@ struct Ahead {
     /// Whether the part after the next break can be the last one and have a width of its
     /// own
     is_last_near: bool,
-}
-
-/// What comes after a part
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Follows {
-    /// More text
-    Text,
-    /// Only the rest of the footnotes
-    Notes,
-    /// Nothing
-    Nothing,
-}
-
-/// How far the footnotes of a part go
-#[derive(Clone, Copy, PartialEq)]
-struct Notes {
-    to: InsertAt,
-    used: Mpt,
-    cost: Cost,
-}
-
-impl<'a> Open<'a> {
-    fn new(list: &'a List<BlockItem>, inserts: &'a Inserts, node: &'a Node) -> Self {
-        Self {
-            list,
-            inserts,
-            node,
-            width: 0,
-            repeat: true,
-            wholes: Vec::new(),
-            steps: Vec::new(),
-        }
-    }
-
-    /// Adds the ways in which the part can end at a joint.
-    fn end_at(&mut self, to: usize, part: Part, follows: Follows) {
-        let from = self.node.joint;
-        let last = follows == Follows::Nothing;
-        // Every part takes one box, whether it fits or not.
-        let first = to <= from + 1;
-        let mut body = self.list.extent(from, to);
-        if to > from {
-            let repeated = |joint, side: usize| {
-                let joint = self.list.joint(joint);
-                joint.map_or(Elastic::ZERO, |j| j.repeated[side])
-            };
-            let repeated = repeated(from, 1) + repeated(to, 0);
-            if first {
-                self.repeat = body.min <= part.len || repeated == Elastic::ZERO;
-            }
-            if !self.repeat {
-                body = body - repeated;
-            }
-        }
-        let unsure = last && to > from && self.width != 0 && self.width != part.width;
-        if unsure {
-            // Whether they fit is tried out later.
-            body += self.list.least_growth(from, to, part.width - self.width);
-        }
-        if body.min > part.len && !first {
-            return;
-        }
-        let mut cost = Cost::default();
-        let mut few = false;
-        let mut to_place = BreakTo::None;
-        if let Some(joint) = self.list.joint(to).filter(|_| follows == Follows::Text) {
-            to_place = joint.cost.forced;
-            if to_place == BreakTo::None {
-                let keeps = if part.ends_page {
-                    joint.cost.page
-                } else {
-                    joint.cost.column
-                };
-                cost.always = u32::from(keeps.always);
-                cost.keeps = keeps.integers;
-                few = joint.cost.lines;
-                cost.lines = u32::from(few);
-            }
-        }
-        let broken = cost.always > 0;
-        let cited = self.list.cited(to);
-        self.measure_notes(cited);
-        let mut found = Vec::new();
-        // Footnotes may use the room that shrunk spaces give, but the less the
-        // better.
-        self.notes(
-            cited,
-            part.len - body.opt,
-            part,
-            (to == from, follows),
-            &mut found,
-        );
-        if body.min < body.opt {
-            self.notes(
-                cited,
-                part.len - body.min,
-                part,
-                (to == from, follows),
-                &mut found,
-            );
-        }
-        for (index, notes) in found.iter().enumerate() {
-            let complete = notes.to.0 >= cited;
-            if follows != Follows::Text && complete != last || found[..index].contains(notes) {
-                continue;
-            }
-            let mut cost = cost + notes.cost;
-            let give = body.opt - body.min;
-            let over = body.opt + notes.used - part.len;
-            let mut ratio = 0.0;
-            if over > 0 {
-                if over > give {
-                    // Only a first box or a first line of a footnote
-                    cost.overflow = over - give;
-                }
-                if give > 0 {
-                    ratio = -(over.min(give) as f64) / give as f64;
-                    let shrunk = part.len as f64 / 10.0 * -ratio.powi(3);
-                    cost.demerits += shrunk as Mpt;
-                }
-            } else if !last && part.len < Part::UNLIMITED {
-                cost.demerits -= over;
-            }
-            self.steps.push(Step {
-                joint: to,
-                inserts: notes.to,
-                cost,
-                ratio,
-                repeat: self.repeat,
-                broken: [broken, notes.cost.always > 0],
-                few,
-                to: to_place,
-                last,
-                unsure,
-            });
-        }
-    }
-
-    /// Finds the heights of the footnotes that are due up to a joint.
-    fn measure_notes(&mut self, cited: u32) {
-        let (from, start) = self.node.inserts;
-        while let Some(note) = u32::try_from(self.wholes.len())
-            .ok()
-            .and_then(|count| from.checked_add(count))
-            .filter(|&note| note < cited)
-        {
-            let start = if note == from { start as usize } else { 0 };
-            // If there is no insert with this number, there is nothing to place.
-            let len = self
-                .inserts
-                .get(note)
-                .map_or(0, |insert| insert.list.extent(start, insert.list.len()).opt);
-            let last = self.wholes.last().copied();
-            let (used, most) = last.unwrap_or((self.inserts.separator, Mpt::MIN));
-            self.wholes.push((used + len, most.max(used + len)));
-        }
-    }
-
-    /// The ways to fill `room` with the footnotes that are due: all that is
-    /// cited before `cited`, or as much as fits.
-    ///
-    /// `only` is set if the part has nothing else and has to take something.
-    /// Before a part with [`Follows::Notes`] something is always left over.
-    ///
-    /// A footnote takes the room that it finds. That less of it here would spare
-    /// a fault on a last page of another height is not considered.
-    fn notes(
-        &self,
-        cited: u32,
-        room: Mpt,
-        part: Part,
-        (only, follows): (bool, Follows),
-        out: &mut Vec<Notes>,
-    ) {
-        let from = self.node.inserts;
-        if from.0 >= cited {
-            out.push(Notes {
-                to: from,
-                used: 0,
-                cost: Cost::default(),
-            });
-            return;
-        }
-        let due = &self.wholes[..(cited - from.0) as usize];
-        let mut whole = due.partition_point(|&(_, most)| most <= room);
-        if whole == due.len() {
-            if follows != Follows::Notes {
-                out.push(Notes {
-                    to: (cited, 0),
-                    used: due[whole - 1].0,
-                    cost: Cost::default(),
-                });
-                return;
-            }
-            whole -= 1;
-        }
-        let (at, used) = match whole.checked_sub(1) {
-            None => (from, self.inserts.separator),
-            Some(last) => ((from.0 + whole as u32, 0), due[last].0),
-        };
-        self.tear(at, used, room, cited, part, out);
-        // To place nothing of this note is an alternative only if every break in
-        // it costs more.
-        let nothing = interrupted(at, cited, part);
-        let least = out.iter().filter(|n| n.to.0 == at.0 && n.to != at);
-        if least.map(|n| n.cost).min().is_some_and(|c| c <= nothing) {
-            return;
-        }
-        let (start, end) = (
-            at.1 as usize,
-            self.inserts.get(at.0).map_or(0, |insert| insert.list.len()),
-        );
-        if at != from || !only {
-            out.push(Notes {
-                to: at,
-                used: if at == from { 0 } else { used },
-                cost: nothing,
-            });
-        } else if start + 1 >= end {
-            // The only line that is left is too high.
-            out.push(Notes {
-                to: (at.0 + 1, 0),
-                used: due[0].0,
-                cost: Cost::default(),
-            });
-        } else if !out.iter().any(|n| n.to != from) {
-            let line = self.inserts.get(at.0);
-            let line = line.map_or(0, |insert| insert.list.extent(start, start + 1).opt);
-            out.push(Notes {
-                to: (at.0, at.1 + 1),
-                used: used + line,
-                cost: Cost::default(),
-            });
-        }
-    }
-
-    /// The ways to end the part inside of a footnote: the last joint that fits,
-    /// and earlier ones that cost less
-    fn tear(
-        &self,
-        at: InsertAt,
-        used: Mpt,
-        room: Mpt,
-        cited: u32,
-        part: Part,
-        out: &mut Vec<Notes>,
-    ) {
-        let Some(insert) = self.inserts.get(at.0) else {
-            return;
-        };
-        let list = &insert.list;
-        let start = at.1 as usize;
-        let fits = |joint| used + list.extent(start, joint).opt <= room;
-        // Finds the end of what fits without a look at every line, since a long
-        // footnote is measured again for every line of the text beside it.
-        let (mut end, mut over) = (start, list.len().max(start + 1));
-        while over - end > 1 {
-            let middle = end + (over - end) / 2;
-            if fits(middle) {
-                end = middle;
-            } else {
-                over = middle;
-            }
-        }
-        let mut least: Option<Cost> = None;
-        for joint in (start + 1..=end).rev().filter(|&joint| fits(joint)) {
-            let broken = list.joint(joint).map(|j| j.cost).unwrap_or_default();
-            let cost = Cost {
-                always: u32::from(broken.page.always),
-                lines: u32::from(broken.lines),
-                keeps: broken.page.integers,
-                ..interrupted((at.0, joint as u32), cited, part)
-            };
-            if least.is_none_or(|l| cost < l) {
-                least = Some(cost);
-                out.push(Notes {
-                    to: (at.0, joint as u32),
-                    used: used + list.extent(start, joint).opt,
-                    cost,
-                });
-            }
-            // Nothing before a free break costs less.
-            if cost == interrupted((at.0, joint as u32), cited, part) {
-                break;
-            }
-        }
-    }
-}
-
-/// What it costs that the footnotes of a part end before all that are due are
-/// complete, apart from the joint there
-fn interrupted(to: InsertAt, cited: u32, part: Part) -> Cost {
-    // A torn note has begun, the others have not.
-    let begun = to.0 + u32::from(to.1 > 0);
-    Cost {
-        late_notes: u32::from(begun < cited),
-        demerits: if to.1 > 0 { part.len / 10 * 3 } else { 0 },
-        ..Cost::default()
-    }
 }

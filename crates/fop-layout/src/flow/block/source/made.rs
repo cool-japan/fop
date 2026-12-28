@@ -343,6 +343,7 @@ impl Block {
         if is_container {
             frame.inner = edges;
             frame.is_clipped = clips(style);
+            frame.over = frame.inline.end - around.measure.column;
         }
         let mut made = made(frame.seal(style.stacking.keep_together), content);
         if let (true, FrameKind::Reference(axes)) = (is_container, self.kind) {

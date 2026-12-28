@@ -319,6 +319,7 @@ impl<'t> FlowSource<'t> {
             empty: std::mem::take(&mut self.empty),
             placed: self.take_placed(&self.anchors.clone()),
             anchors: std::mem::take(&mut self.anchors),
+            notes: std::mem::take(&mut self.cited),
             ..BlockItem::new(frame, BoxContent::Empty)
         };
         self.empty_blocks.clear();

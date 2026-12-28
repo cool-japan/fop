@@ -14,7 +14,7 @@ use crate::area::page::{close, open, Decoration, PageNode, PageNodeKind};
 use crate::flow::axes::{Axes, LogicalSize};
 use crate::flow::build::{build_inside, height};
 use crate::flow::element::List;
-use crate::flow::frame::{Edge, FrameId, FrameKind};
+use crate::flow::frame::{Edge, Frame, FrameId, FrameKind};
 use crate::flow::inline::place::Reference;
 use crate::flow::page::breaker::Chosen;
 use crate::flow::page::master::turn_matrix;
@@ -634,13 +634,6 @@ pub(super) fn block_container<'t>(
     let limits = Limits::new(range, source.height());
     let is_same = axes.turns == 0 && is_upwards(axes.mode) == is_upwards(source.mode());
     source.enter(id, node, FrameKind::Reference(axes), cx);
-    let over = source.reach() - source.around();
-    if over > 1 {
-        let name = node.data.element_name();
-        let over = Length::from_mpt(over);
-        let message = format!("fo:{name} is {over} wider than the area that it is in");
-        overflow(&style, Some(node), message, cx.services)?;
-    }
     if !is_same || !limits.is_auto() {
         if axes.turns != 0 && style.dimensions.inline_progression.optimum == AutoLength::Auto {
             let message = "the width of a turned container is not given; it has what is there";
@@ -654,6 +647,19 @@ pub(super) fn block_container<'t>(
         source.leave(out);
     }
     Ok(())
+}
+
+/// Reports a container that reaches beyond the area that it is in.
+pub(super) fn report_reach(frame: &Frame, tree: &FoTree, services: Services<'_>) -> Result<()> {
+    // Rounding can add something.
+    if frame.over <= 1 {
+        return Ok(());
+    }
+    let node = tree.get(frame.node);
+    let name = node.map_or("", |node| node.data.element_name());
+    let over = Length::from_mpt(frame.over);
+    let message = format!("fo:{name} is {over} wider than the area that it is in");
+    overflow(&frame.style, node, message, services)
 }
 
 /// Reports a float that is wider than the area where it stands.

@@ -8,6 +8,7 @@
 mod again;
 mod beside;
 mod made;
+mod notes;
 mod report;
 mod row;
 mod table;
@@ -24,6 +25,7 @@ use crate::flow::inline::breaker::LineFormat;
 use crate::flow::inline::collect::{Collected, Collector};
 use crate::flow::inline::items::Paragraph;
 use crate::flow::inline::metrics::BlockLines;
+use crate::flow::page::inserts::Note;
 use crate::flow::tree::{anchors_of_all, Visit, Walk};
 use crate::flow::{keeps_all, LayoutContext, Mpt};
 use again::Rest;
@@ -33,6 +35,8 @@ use fop_core::{ComputedStyle, FoNode, FoNodeData, FoTree, NodeId, Result};
 use fop_types::{DiagnosticCode, Length};
 pub(super) use made::block_edges;
 use made::{table_room, Block, Inside, Made, Open};
+pub(in crate::flow) use notes::distance;
+use notes::Away;
 pub use report::report_lines;
 use row::Row;
 pub use row::{CellEdge, CellSpace, RowLayout};
@@ -92,6 +96,10 @@ pub struct FlowSource<'t> {
     surroundings: Surroundings,
     /// The side floats at the end of the list, while there are any
     floats: Option<Box<Floats<'t>>>,
+    /// The footnotes and before-floats since the last box
+    cited: Vec<Arc<Note>>,
+    /// If this is the flow, the content of those that are in its list
+    away: Option<Box<Away<'t>>>,
     /// Whether a part begins with the next box
     is_fresh: bool,
 }
@@ -167,6 +175,7 @@ struct Before<'t> {
     floating: Vec<Rc<Floating<'t>>>,
     /// The side floats without a box
     floats: Vec<Waiting<'t>>,
+    cited: Vec<Arc<Note>>,
 }
 
 impl<'t> FlowSource<'t> {
@@ -227,6 +236,8 @@ impl<'t> FlowSource<'t> {
             floating: Vec::new(),
             surroundings: Surroundings::default(),
             floats: None,
+            cited: Vec::new(),
+            away: None,
             is_fresh: true,
         };
         (source, frame)
@@ -242,7 +253,8 @@ impl<'t> FlowSource<'t> {
         cx: &mut LayoutContext<'_>,
     ) -> Result<()> {
         match &node.data {
-            FoNodeData::Block => {
+            // The body of a footnote is only here if it has no other place.
+            FoNodeData::Block | FoNodeData::FootnoteBody => {
                 self.enter(id, node, FrameKind::Block, cx);
                 Ok(())
             }
@@ -442,6 +454,10 @@ impl<'t> FlowSource<'t> {
         if let Some(around) = self.open.last_mut() {
             around.at_start = false;
         }
+        // What is cited in a header or footer counts where that is for the first time.
+        self.cited.extend(cited_in(repeat[0].as_deref()));
+        let footer = repeat[1].as_deref().filter(|footer| footer.at_breaks);
+        self.cited.extend(cited_in(footer));
         let made = self.make_beside(&block, repeat);
         self.open.push(Open {
             empty_before: self.empty.len(),
@@ -504,6 +520,11 @@ impl<'t> FlowSource<'t> {
         };
         if block.block.is_container() {
             self.leave_area();
+        }
+        let footer = block.made.frame.repeat[1].as_deref();
+        let footer = footer.filter(|footer| !footer.at_breaks);
+        if let Some(last) = out.last_payload_mut() {
+            last.notes.extend(cited_in(footer));
         }
         let has_edge = is_needed;
         let frame = block.made.frame;
@@ -577,6 +598,7 @@ impl<'t> FlowSource<'t> {
             anchors: self.anchors.clone(),
             floating: self.floating.clone(),
             floats: self.floats_before(),
+            cited: self.cited.clone(),
         }
     }
 
@@ -818,10 +840,22 @@ impl<'t> FlowSource<'t> {
         few_lines: bool,
     ) {
         let anchors = std::mem::take(&mut self.anchors);
+        let mut notes = std::mem::take(&mut self.cited);
+        match &content {
+            BoxContent::Line { paragraph, line } => {
+                notes.extend(paragraph.line_notes(*line as usize).cloned());
+            }
+            BoxContent::Viewport(viewport) => {
+                let list = &viewport.list;
+                notes.extend(list.notes_in(0..list.len()).cloned());
+            }
+            BoxContent::Cut { .. } | BoxContent::Empty => {}
+        }
         let mut payload = BlockItem {
             empty: std::mem::take(&mut self.empty),
             placed: self.take_placed(&anchors),
             anchors,
+            notes,
             ..BlockItem::new(frame, content)
         };
         self.empty_blocks.clear();
@@ -864,6 +898,7 @@ impl<'t> FlowSource<'t> {
         let placed = self.take_placed(&self.anchors.clone());
         if let Some(last) = out.last_payload_mut() {
             last.placed.extend(placed);
+            last.notes.append(&mut self.cited);
             let anchors = std::mem::take(&mut self.anchors).into_iter();
             last.anchors.extend(anchors.map(|bound| Bound {
                 at: Bound::AT_END,
@@ -916,6 +951,12 @@ fn bound_after(anchors: &mut Vec<Bound>, count: usize) -> Vec<Bound> {
         ..bound
     });
     later.collect()
+}
+
+/// What is cited in a table header or footer
+fn cited_in(repeat: Option<&Repeat>) -> impl Iterator<Item = Arc<Note>> + '_ {
+    let content = repeat.map(|repeat| &repeat.content).into_iter();
+    content.flat_map(|content| content.notes_in(0..content.len()).cloned())
 }
 
 fn last_box(list: &List<BlockItem>) -> Option<&BlockItem> {

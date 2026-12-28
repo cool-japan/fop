@@ -109,10 +109,10 @@ pub struct Placed {
     pub nodes: Vec<PageNode>,
     /// The rectangle of the line itself
     pub area: [i32; 4],
-    /// The ids and markers of the inline objects that begin or end in it, with the left
-    /// end of the object and the top of the line. If a number is missing, its reserved text
+    /// The ids and markers of the inline objects that begin or end in it, with the
+    /// area of the object in the line, as high as this. If a number is missing, its reserved text
     /// decides how far to the left they are.
-    pub bound: Vec<(Anchor, [i32; 2])>,
+    pub bound: Vec<(Anchor, [i32; 4])>,
     /// The markers of the inline objects that go on in it from the line before
     pub continued: Vec<Anchor>,
     /// The containers in it with their content-rectangles, also if a number is missing. The
@@ -187,7 +187,7 @@ pub fn place_line(
     let mut placed = Placed {
         nodes: Vec::new(),
         area,
-        bound: content.places(x, area[1]),
+        bound: content.places(x, [area[1], area[3]]),
         continued: std::mem::take(&mut content.continued),
         containers: content.containers(x, baseline),
         missing,
@@ -602,36 +602,51 @@ impl<'p> LineContent<'p> {
 
     /// Where the ids and markers are of the objects that begin and end here. `x` is where
     /// the content begins on the page.
-    fn places(&self, mut x: Mpt, top: i32) -> Vec<(Anchor, [i32; 2])> {
+    fn places(&self, mut x: Mpt, [top, height]: [i32; 2]) -> Vec<(Anchor, [i32; 4])> {
         if self.bound.is_empty() {
             return Vec::new();
         }
         let start = x;
+        // Where they begin, and where the last part of them ends
         let (mut pieces, mut edges) = (HashMap::new(), HashMap::new());
         for item in &self.items {
             match item {
                 &Item::Edge(edge) => {
                     let edge = &self.edges[edge];
                     let mark = edge.mark(x);
-                    edges.entry(mark.frame).or_insert(mark.x);
                     x += edge.width();
+                    edges.entry(mark.frame).or_insert([mark.x, x])[1] = x;
                 }
                 &Item::Empty(number) => {
-                    pieces.entry(number).or_insert(x);
+                    pieces.entry(number).or_insert([x; 2])[1] = x;
                 }
                 Item::Runs(runs) => {
                     let Some(piece) = self.piece(runs.start) else {
                         continue;
                     };
                     let number = self.shaped.runs[runs.start].span as usize;
-                    pieces.entry(number).or_insert(x);
+                    let begins = x;
                     x += self.part(runs).width().to_mpt() + self.object(piece);
+                    pieces.entry(number).or_insert([begins, x])[1] = x;
                 }
             }
         }
         let bound = self.bound.iter().map(|(anchor, frame, piece)| {
             let left = edges.get(frame).or_else(|| pieces.get(piece));
-            (*anchor, [points(left.copied().unwrap_or(start)), top])
+            let left = left.map_or(start, |ends| ends[0]);
+            // An object that does not end in the line goes on to the end of it.
+            let end =
+                |(anchor, of, _): &&(Anchor, FrameId, usize)| of == frame && !anchor.is_start();
+            let right = self.bound.iter().find(end).map_or(x, |(_, _, last)| {
+                let ends = [edges.get(frame), pieces.get(last)];
+                ends.into_iter()
+                    .flatten()
+                    .map(|ends| ends[1])
+                    .max()
+                    .unwrap_or(x)
+            });
+            let width = points(right.max(left)) - points(left);
+            (*anchor, [points(left), top, width, height])
         });
         bound.collect()
     }

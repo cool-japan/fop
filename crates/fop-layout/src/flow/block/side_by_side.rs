@@ -19,6 +19,7 @@ use crate::flow::axes::LogicalPoint;
 use crate::flow::build::work;
 use crate::flow::element::{BreakCost, BreakTo, Elastic, Item, List};
 use crate::flow::frame::{between, violated, Frame};
+use crate::flow::page::inserts::Note;
 use crate::flow::Mpt;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -1182,10 +1183,9 @@ impl SideBySide {
 
     /// Adds the group to a list, with one box for each cut.
     ///
-    /// `first` has the frame of the group and what stands in front of it. The
-    /// boxes cite the inserts of the cells up to their cut; if these are not
-    /// numbered in the order of the cuts, a box may cite some that belong to a
-    /// later one.
+    /// `first` has the frame of the group and what stands in front of it. Every box has the
+    /// notes that the cells cite between the cut before it and its own, in the order of the
+    /// cells.
     pub fn append_to(self: Arc<Self>, list: &mut List<BlockItem>, first: BlockItem) {
         let last = self.last_cut();
         self.append_up_to(last, list, first);
@@ -1197,7 +1197,6 @@ impl SideBySide {
         let total = self.extent(0, last).opt;
         let frame = Arc::clone(&first.frame);
         let inside = between(Some(&frame), &[], Some(&frame)).joint(false);
-        let mut cited = list.cited(list.len());
         // How far the boxes reach that are in the list
         let mut done = 0;
         let mut first = Some(first);
@@ -1214,21 +1213,22 @@ impl SideBySide {
                 (total - rest).max(done)
             };
             let len = Elastic::rigid(end - done);
-            let cites = self.cites(cut).max(cited);
+            let cited = self.cited_at(cut);
             let content = BoxContent::Cut {
                 group: Arc::clone(&self),
                 cut,
             };
-            if let Some(first) = first.take() {
+            if let Some(mut first) = first.take() {
+                first.notes.extend(cited);
                 let payload = BlockItem { content, ..first };
                 let mut joint = list.joint_before(&payload, false);
                 joint.cost.join(&self.cost(0));
-                let inserts = cited..cites;
                 list.push(
                     joint,
                     Item {
                         len,
-                        inserts,
+                        notes: 0..0,
+                        floats: 0..0,
                         payload,
                     },
                 );
@@ -1243,28 +1243,35 @@ impl SideBySide {
                     joint,
                     Item {
                         len,
-                        inserts: cited..cites,
-                        payload: BlockItem::new(Arc::clone(&frame), content),
+                        notes: 0..0,
+                        floats: 0..0,
+                        payload: BlockItem {
+                            notes: cited,
+                            ..BlockItem::new(Arc::clone(&frame), content)
+                        },
                     },
                 );
             }
-            cited = cites;
             done = end;
             below = rest;
         }
     }
 
-    /// The number after the last insert that is cited above a cut
-    fn cites(&self, cut: u32) -> u32 {
+    /// What is cited between a cut and the one before it
+    fn cited_at(&self, cut: u32) -> Vec<Arc<Note>> {
+        let (before, cut) = (&self.cuts[cut as usize - 1], &self.cuts[cut as usize]);
         // Those of the rows above are counted at the cuts above.
-        let first = self.cuts[cut.saturating_sub(1) as usize].row as usize;
-        let cut = &self.cuts[cut as usize];
-        let rows = first..(cut.row as usize + 1).min(self.rows.len());
-        let numbers = self.in_rows[rows].iter().flatten();
-        let cited = numbers.map(|&number| {
+        let rows = before.row as usize..(cut.row as usize + 1).min(self.rows.len());
+        let mut numbers: Vec<u32> = self.in_rows[rows].iter().flatten().copied().collect();
+        // A cell can be in several rows. The cells are in the order of the document.
+        numbers.sort_unstable();
+        numbers.dedup();
+        let mut cited = Vec::new();
+        for number in numbers {
             let number = number as usize;
-            self.cells[number].list.cited(self.above(cut, number))
-        });
-        cited.max().unwrap_or(0)
+            let boxes = self.above(before, number)..self.above(cut, number);
+            cited.extend(self.cells[number].list.notes_in(boxes).cloned());
+        }
+        cited
     }
 }

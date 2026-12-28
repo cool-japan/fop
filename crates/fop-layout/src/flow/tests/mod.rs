@@ -1,6 +1,7 @@
 //! The worked examples of the design, and the breakers against exhaustive
 //! search
 
+mod before_floats;
 mod blocks;
 mod breaks;
 mod cells;
@@ -17,6 +18,7 @@ mod lists;
 mod masters;
 mod memory;
 mod notes;
+mod notes_on_pages;
 mod numbers;
 mod oracle;
 mod pages;
@@ -93,7 +95,8 @@ fn breaks_for_different_parity_do_not_mix() {
 fn item(len: i64, inserts: std::ops::Range<u32>) -> Item<()> {
     Item {
         len: Elastic::rigid(len),
-        inserts,
+        notes: inserts,
+        floats: 0..0,
         payload: (),
     }
 }

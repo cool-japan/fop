@@ -138,12 +138,12 @@ pub fn paragraph(count: u32, height: Mpt, few: (u32, u32)) -> List<BlockItem> {
 /// Footnotes of one block each: how many lines, and their height
 pub fn notes(separator: Mpt, notes: &[(u32, Mpt)], few: (u32, u32)) -> Inserts {
     let mut inserts = Inserts::default();
-    inserts.separator = separator;
+    inserts.notes.separator = separator;
     for &(count, height) in notes {
-        inserts.push(Insert {
-            kind: InsertKind::Footnote,
-            list: paragraph(count, height, few),
-        });
+        let list = paragraph(count, height, few);
+        inserts
+            .notes
+            .push(Insert::new(InsertKind::Footnote, None, list));
     }
     inserts
 }

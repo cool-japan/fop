@@ -335,7 +335,7 @@ fn compare(seed: u64, count: u32, header: u64, bodies: impl Fn(&mut Rng) -> Bodi
         let bodies = bodies(&mut rng);
         let mut oracle = Oracle::new(&list, &none, &bodies);
         let solved = solve(&list, &bodies);
-        let (cost, best) = (oracle.of(&solved.parts), oracle.rest(0, (0, 0), 0));
+        let (cost, best) = (oracle.of(&solved.parts), oracle.rest(0, [(0, 0); 2], 0));
         let (found, ends) = (solved.ends(), oracle.ends());
         assert_eq!(
             cost.0, best.0,
@@ -406,7 +406,7 @@ fn the_window_breaks_no_constraint() {
         });
         let solved = solve(&list, &bodies);
         let mut oracle = Oracle::new(&list, &none, &bodies);
-        let (cost, best) = (oracle.of(&solved.parts), oracle.rest(0, (0, 0), 0));
+        let (cost, best) = (oracle.of(&solved.parts), oracle.rest(0, [(0, 0); 2], 0));
         let hard: (&Hard, &Hard) = (&cost.0, &best.0);
         assert_eq!(hard.0, hard.1, "list {n}");
     }

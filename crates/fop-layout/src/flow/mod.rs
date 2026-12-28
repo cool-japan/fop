@@ -24,7 +24,7 @@ pub mod tree;
 
 use crate::area::page::{append, close, PageArea, PageSink};
 use crate::Services;
-use block::source::{report_lines, FlowSource, Surroundings};
+use block::source::{FlowSource, Surroundings};
 use block::{BlockItem, Measure};
 use element::{BreakCost, List};
 use fop_context::{Event, EventId, Severity};
@@ -35,7 +35,8 @@ use fop_types::{DiagnosticCode, FopError, Length, Location, Resource, Result};
 use inline::collect::Sources;
 use inline::slot::Numbers;
 use page::breaker::{Chosen, Fault, PageBreaker, Place};
-use page::inserts::Inserts;
+use page::content::Content;
+use page::inserts::{InsertKind, Inserts, LATE_FOOTNOTE};
 use page::master::{
     PageGeometry, PageMaster, PageMasters, NO_MASTER_LEFT, REPEATED_MASTER, UNKNOWN_MASTER,
 };
@@ -82,9 +83,8 @@ impl LayoutContext<'_> {
 
 /// Lays out a document, one page sequence after the other
 ///
-/// So far only blocks, lists and tables with their text, borders and backgrounds are laid
-/// out, in one column, and static content around them. Other formatting objects are
-/// reported.
+/// So far blocks, lists, tables, containers, floats and footnotes are laid out, in one
+/// column, and static content around them. Other formatting objects are reported.
 #[derive(Debug)]
 pub struct DocumentLayout<'d> {
     tree: &'d FoTree,
@@ -320,15 +320,8 @@ impl<'d> DocumentLayout<'d> {
             column: width,
             span: width,
         };
-        let separator = sequence.statics.footnote_separator(
-            width,
-            &mut sequence.ids,
-            &self.references,
-            self.services,
-        )?;
         let markers = HashMap::new();
         let mut inserts = Inserts::default();
-        inserts.separator = separator;
         let mut source = {
             let mut cx = LayoutContext {
                 tree,
@@ -336,16 +329,22 @@ impl<'d> DocumentLayout<'d> {
                 inserts: &mut inserts,
                 ids: &mut sequence.ids,
                 markers: &markers,
-                numbers: Numbers::default(),
+                numbers: Numbers {
+                    page: None,
+                    references: Some(&self.references),
+                    closed_only: true,
+                },
             };
             let page = first.geometry(0).size;
             let surroundings = Surroundings {
                 height: first.has_fixed_height().then(|| first.room().b),
                 page: [page.0, page.1].map(|size| Length::from_millipoints(size).to_mpt()),
                 area: None,
+                has_notes: true,
             };
             let source = FlowSource::new(tree, flow, measure, &mut cx);
-            source.with_surroundings(surroundings)
+            let source = source.with_surroundings(surroundings);
+            source.with_notes(sequence.statics.separators(), &mut cx)?
         };
         let mut list = List::new();
         let mut breaker = PageBreaker::new(Place::default());
@@ -365,7 +364,7 @@ impl<'d> DocumentLayout<'d> {
             let chosen = breaker.next(&mut list, &mut source, &sequence.pages, &mut cx)?;
             for fault in breaker.take_faults() {
                 let severity = severity(fault, &chosen, &sequence.pages);
-                self.report_fault(fault, severity, &list)?;
+                self.report_fault(fault, severity, &list, &inserts)?;
             }
             let Some(last) = chosen.last() else {
                 return Ok(());
@@ -375,7 +374,7 @@ impl<'d> DocumentLayout<'d> {
                 while sequence.made < part.place.page {
                     self.blank_page(sequence, false, sink)?;
                 }
-                let page = self.body_page(sequence, part, &list)?;
+                let page = self.body_page(sequence, part, &list, &inserts)?;
                 self.finish(sequence, page, sink)?;
             }
             #[cfg(test)]
@@ -383,7 +382,8 @@ impl<'d> DocumentLayout<'d> {
             if !keeps_all() {
                 // The numbers of the boxes and of the footnotes stay valid.
                 list.drop_before(last.to);
-                inserts.drop_before(last.inserts.to.0);
+                inserts.notes.drop_before(last.inserts.to.0);
+                inserts.floats.drop_before(last.floats.to.0);
             }
         }
     }
@@ -394,12 +394,14 @@ impl<'d> DocumentLayout<'d> {
         sequence: &mut Sequence<'d>,
         part: &Chosen,
         list: &List<BlockItem>,
+        inserts: &Inserts,
     ) -> Result<PageArea> {
         let master = self.master(sequence, part.last, false)?;
         self.check_room(&master, sequence.node)?;
-        let height = build::height(list, part);
-        let page = self.page(sequence, &master.geometry(height), Some((list, part)))?;
-        report_lines(list, part.from..part.to, self.tree, self.services)?;
+        let content = Content::new(list, part, inserts);
+        let page = self.page(sequence, &master.geometry(content.height()), Some(&content))?;
+        let (tree, services) = (self.tree, self.services);
+        content.report(tree, services)?;
         Ok(page)
     }
 
@@ -463,7 +465,7 @@ impl<'d> DocumentLayout<'d> {
         &mut self,
         sequence: &mut Sequence<'d>,
         geometry: &PageGeometry,
-        content: Option<(&List<BlockItem>, &Chosen)>,
+        content: Option<&Content<'_>>,
     ) -> Result<PageArea> {
         // A page over the limit is not made.
         self.services.ctx.charge(Resource::Pages, 1)?;
@@ -477,7 +479,7 @@ impl<'d> DocumentLayout<'d> {
         if sequence.made == 0 {
             let tree = self.tree;
             for node in successors(Some(sequence.node), |id| tree.get(*id)?.parent()) {
-                references.begin(node, [0; 2]);
+                references.begin(node, [0; 4]);
             }
         }
 
@@ -485,13 +487,24 @@ impl<'d> DocumentLayout<'d> {
         let body = &geometry.body;
         let mut body_nodes = Vec::new();
         body.add_background(&mut body_nodes);
-        if let Some((list, part)) = content {
-            let height = build::height(list, part);
-            let reference = body.reference(body.display_align(height), bound_at_end);
+        if let Some(content) = content {
             let nodes = &mut body_nodes;
             let viewport = body.begin(nodes);
-            references.turn(body.transform());
-            build::build_part(nodes, list, part, &reference, references, self.services)?;
+            let transform = body.transform();
+            references.turn(transform);
+            content.build(nodes, body, bound_at_end, references, self.services)?;
+            // They can show markers of the page.
+            for (kind, down, room) in content.separators(body) {
+                let reference = body.reference(down, bound_at_end);
+                sequence.statics.add_separator(
+                    nodes,
+                    kind,
+                    (&reference, room, transform),
+                    &mut sequence.ids,
+                    references,
+                    self.services,
+                )?;
+            }
             references.turn(None);
             if let Some(viewport) = viewport {
                 close(nodes, viewport);
@@ -554,7 +567,28 @@ impl<'d> DocumentLayout<'d> {
         Ok(self.services.ctx.report(event.at(node.location))?)
     }
 
-    fn report_fault(&self, fault: Fault, severity: Severity, list: &List<BlockItem>) -> Result<()> {
+    fn report_fault(
+        &self,
+        fault: Fault,
+        severity: Severity,
+        list: &List<BlockItem>,
+        inserts: &Inserts,
+    ) -> Result<()> {
+        // Those in a footnote or float are told like those in the text.
+        let away = match fault {
+            Fault::InsertOverflow(kind, at, _)
+            | Fault::InsertKeepBroken(kind, at)
+            | Fault::InsertTooFewLines(kind, at) => Some((kind, at)),
+            Fault::LateNote(number) => Some((InsertKind::Footnote, (number, 0))),
+            _ => None,
+        };
+        let insert = away.and_then(|(kind, (number, _))| inserts.of(kind).get(number));
+        let list = insert.map_or(list, |insert| &insert.list);
+        let joint_in = away.map_or(0, |(_, (_, joint))| joint as usize);
+        let what = match away {
+            Some((InsertKind::Footnote, _)) => "a footnote",
+            _ => "a before-float",
+        };
         let (id, joint, message) = match fault {
             Fault::Overflow(joint, over) => {
                 let over = Length::from_mpt(over);
@@ -580,13 +614,32 @@ impl<'d> DocumentLayout<'d> {
                                on a page and are left out there";
                 (HEADER_NOT_REPEATED, joint, message.into())
             }
-            // There are no footnotes yet.
-            Fault::InsertOverflow(..) | Fault::InsertKeepBroken(_) => return Ok(()),
+            Fault::InsertOverflow(_, _, over) => {
+                let over = Length::from_mpt(over);
+                let message = format!("the content of {what} is {over} higher than its page");
+                (CONTENT_OVERFLOW, joint_in, message)
+            }
+            Fault::InsertKeepBroken(..) => {
+                let message = format!("a page ends where a keep in {what} forbids it");
+                (KEEP_BROKEN, joint_in, message)
+            }
+            Fault::InsertTooFewLines(..) => {
+                let message = format!(
+                    "a page ends where fewer lines of {what} are on one side than orphans or \
+                     widows ask for"
+                );
+                (TOO_FEW_LINES, joint_in, message)
+            }
+            Fault::LateNote(_) => {
+                let message = "a footnote begins after the page of its citation, which has no \
+                               room for it";
+                (LATE_FOOTNOTE, joint_in, message.into())
+            }
         };
         let mut event = Event::new(id, severity, message);
         let is_cause: fn(&BreakCost) -> bool = match fault {
-            Fault::KeepBroken(_) => |cost| cost.page.always > 0,
-            Fault::TooFewLines(_) => |cost| cost.lines,
+            Fault::KeepBroken(_) | Fault::InsertKeepBroken(..) => |cost| cost.page.always > 0,
+            Fault::TooFewLines(_) | Fault::InsertTooFewLines(..) => |cost| cost.lines,
             _ => |_| false,
         };
         let frame = list.broken_at(joint, is_cause);
@@ -636,10 +689,17 @@ fn loads_all() -> bool {
 /// How bad a fault is: with `overflow="error-if-overflow"`, content that is higher than its
 /// page is an error (7.21.2).
 fn severity(fault: Fault, chosen: &[Chosen], pages: &Pages<'_>) -> Severity {
-    let Fault::Overflow(joint, _) = fault else {
-        return Severity::Warning;
+    let is_there = |part: &&Chosen| match fault {
+        Fault::Overflow(joint, _) => part.from == joint && part.to > joint,
+        Fault::InsertOverflow(InsertKind::Footnote, at, _) => {
+            part.inserts.from == at && part.inserts.to != at
+        }
+        Fault::InsertOverflow(InsertKind::BeforeFloat, at, _) => {
+            part.floats.from == at && part.floats.to != at
+        }
+        _ => false,
     };
-    let is_error = chosen.iter().filter(|part| part.from == joint).any(|part| {
+    let is_error = chosen.iter().filter(is_there).any(|part| {
         let master = pages.master(part.place.page, part.last, false).0;
         master.body().style.dimensions.overflow == Overflow::ErrorIfOverflow
     });

@@ -16,6 +16,7 @@ use crate::flow::block::viewport::Viewport;
 use crate::flow::block::Anchor;
 use crate::flow::element::{BreakTo, Elastic, Item, Joint, List, Payload};
 use crate::flow::frame::{between, Frame, SpaceSpec};
+use crate::flow::page::inserts::Note;
 use crate::flow::Mpt;
 use crate::Services;
 use fop_core::{NodeId, Result};
@@ -99,6 +100,22 @@ impl Paragraph {
         Some(item.payload.text.start)
     }
 
+    /// The footnotes that are cited in a line and the before-floats in it
+    pub(in crate::flow) fn line_notes(&self, line: usize) -> impl Iterator<Item = &Arc<Note>> {
+        let is_first = self.lines_before == 0 && line == 0;
+        let from = self.line_offset(line).filter(|_| !is_first);
+        let to = self.lines.get(line).and_then(|line| {
+            let next = self.items.get(line.items.end as usize)?;
+            Some(next.payload.text.start)
+        });
+        // One that is between two lines belongs to the first of them.
+        let notes = &self.text.notes;
+        let start = from.map_or(0, |from| notes.partition_point(|(at, _)| *at <= from));
+        let end = to.map_or(notes.len(), |to| notes.partition_point(|(at, _)| *at <= to));
+        let notes = notes.get(start..end).unwrap_or_default();
+        notes.iter().map(|(_, note)| note)
+    }
+
     /// The text of a line from joint `from` to joint `to`, without what vanishes at
     /// its ends
     #[must_use]
@@ -160,6 +177,9 @@ pub struct ParagraphText {
     /// The starts of objects around the block after the text that have nothing before that
     /// block. They belong to what follows the last line.
     pub(in crate::flow) begun: Vec<Anchor>,
+    /// The footnotes that are cited in the text and the before-floats in it, with the byte
+    /// that follows each of them
+    pub(super) notes: Vec<(u32, Arc<Note>)>,
 }
 
 impl ParagraphText {
@@ -173,6 +193,11 @@ impl ParagraphText {
             frames.all(|frame| frame.edge.iter().all(|edge| edge.is_empty()))
         };
         self.shaped.text().is_empty() && self.pieces.iter().all(empty)
+    }
+
+    /// The footnotes that are cited in the text and the before-floats in it
+    pub(in crate::flow) fn all_notes(&self) -> impl Iterator<Item = &Arc<Note>> {
+        self.notes.iter().map(|(_, note)| note)
     }
 
     /// The piece with the character at a byte of the text
@@ -606,7 +631,8 @@ impl Boxes<'_> {
             joint,
             Item {
                 len,
-                inserts: 0..0,
+                notes: 0..0,
+                floats: 0..0,
                 payload: Pieces {
                     pieces: pieces.start as u32..pieces.end as u32,
                     text: range,

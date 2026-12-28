@@ -7,11 +7,12 @@ use super::support::Rng;
 use super::text::Job;
 use crate::area::page::{PageArea, PageNode, PageNodeKind, PageSink};
 use crate::flow::inline::collect::WORK;
+use crate::flow::page::inserts::Inserts;
 use crate::flow::page::master::PageMasters;
-use crate::flow::page::regions::Statics;
+use crate::flow::page::regions::{separator, Statics};
 use crate::flow::reference::References;
 use crate::flow::tree::FrameIds;
-use crate::flow::DocumentLayout;
+use crate::flow::{DocumentLayout, LayoutContext};
 use fop_core::{FoNode, FoNodeData, FoTree, FoTreeBuilder};
 use fop_types::Result;
 use std::collections::HashMap;
@@ -228,7 +229,8 @@ fn ids_of_objects_around_the_flow() {
     assert_eq!(pages.id("flow"), (1, 10.0, 34.0));
 }
 
-/// In a turned region the place is that on the page.
+/// In a turned region the place is the upper left corner of the area as it is seen: a link to
+/// it shows the page from there on.
 #[test]
 fn ids_in_turned_regions() {
     let regions = r#"<fo:region-body margin-top="24pt"/><fo:region-before extent="24pt" reference-orientation="180"/>"#;
@@ -238,8 +240,9 @@ fn ids_in_turned_regions() {
         regions,
         &sequence("", &head, "<fo:block>z</fo:block>"),
     );
-    // The region is [10, 10, 100, 24]; its content begins in the corner at (110, 34).
-    assert_eq!(quiet(&tree).id("h"), (1, 104.0, 34.0));
+    // The region is [10, 10, 100, 24]; its content begins in the corner at (110, 34). The
+    // block is 100 - 6 wide and 12 high.
+    assert_eq!(quiet(&tree).id("h"), (1, 10.0, 22.0));
 }
 
 /// Empty blocks and loose ids stay on their side of a page break.
@@ -301,7 +304,8 @@ fn ids_without_an_area_go_on_at_another_width() {
     assert_eq!(ids, expected.map(|(id, page)| (id.to_owned(), page)));
 }
 
-/// Objects that are not laid out yet still have a place for all ids in them.
+/// Everything in a before-float is where it is seen, at the top of the page, and objects that
+/// are left out have a place for all ids in them.
 #[test]
 fn ids_in_objects_that_are_left_out() {
     let row = r#"<fo:table-row id="r"><fo:table-cell id="c"><fo:block id="b">X</fo:block></fo:table-cell></fo:table-row>"#;
@@ -317,12 +321,12 @@ fn ids_in_objects_that_are_left_out() {
         "{events:?}"
     );
     for id in ["t", "r", "c", "b"] {
-        assert_eq!(pages.id(id), (1, 10.0, 22.0), "{id}");
+        assert_eq!(pages.id(id), (1, 10.0, 10.0), "{id}");
     }
     // An inline-container is laid out: its content begins below the half-leading of the
-    // line, (12 - 7.86) / 2, and "X" is 6pt wide.
-    assert_eq!(pages.id("i"), (1, 16.0, 24.07));
-    assert_eq!(pages.id("l"), (1, 28.0, 22.0));
+    // line, (12 - 7.86) / 2, and "X" is 6pt wide. Above it are the float and "a".
+    assert_eq!(pages.id("i"), (1, 16.0, 36.07));
+    assert_eq!(pages.id("l"), (1, 28.0, 34.0));
     assert!(
         pages.texts(0).iter().any(|text| text.ends_with(" 111")),
         "{:?}",
@@ -719,8 +723,18 @@ fn the_footnote_separator_has_the_height_of_its_content() {
         let services = job.services();
         let statics = Statics::new(&tree, id, &choices, services).expect("test: compiled");
         let (mut ids, references) = (FrameIds::default(), References::new(&tree));
-        let found = statics.footnote_separator(100_000, &mut ids, &references, services);
-        assert_eq!(found.expect("test: laid out"), height);
+        let mut cx = LayoutContext {
+            tree: &tree,
+            services,
+            inserts: &mut Inserts::default(),
+            ids: &mut ids,
+            markers: &HashMap::new(),
+            numbers: references.numbers(),
+        };
+        let found = statics.separators()[0]
+            .map(|node| separator(node, 100_000, [100_000, 72_000], &mut cx))
+            .map(|found| found.expect("test: laid out").1);
+        assert_eq!(found.unwrap_or(0), height);
         assert!(job.events.take().is_empty());
     }
 }

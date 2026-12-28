@@ -472,17 +472,17 @@ fn a_float_is_inside_of_its_block() {
     assert_eq!(beside(&pages, 0)[1], at("b", 34.0, 32.0));
 }
 
-/// What has no room is reported.
+/// What has no room is reported. The container is as wide as the float, which grows with it:
+/// only the float is too wide.
 #[test]
 fn floats_that_are_too_large() {
     let wide = r#"<fo:float float="start"><fo:block-container width="130pt"><fo:block>w</fo:block></fo:block-container></fo:float>"#;
     let content = format!("<fo:block>{wide}a</fo:block>");
     let (pages, found) = events(&flow((120, 60), &content));
-    let expected = ["block-container", "float"].map(|name| event("layout.content-overflow", name));
-    assert_eq!(found, expected);
+    assert_eq!(found, [event("layout.content-overflow", "float")]);
     assert_eq!(
         starts(&pages, 0),
-        [at("w", 10.0, 10.0), at("a", 10.0, 22.0)]
+        [at("a", 10.0, 22.0), at("w", 10.0, 10.0)]
     );
 
     let high = float(r#"float="start""#, 80);
@@ -492,14 +492,9 @@ fn floats_that_are_too_large() {
     assert_eq!(beside(&pages, 0), [at("a", 34.0, 10.0)]);
 }
 
-/// `before` is not laid out yet, and there is no place for a float in a leader.
+/// There is no place for a float in a leader.
 #[test]
 fn floats_that_are_left_out() {
-    let before = float(r#"float="before""#, 12);
-    let (pages, found) = events(&flow((120, 60), &format!("<fo:block>{before}a</fo:block>")));
-    assert_eq!(found, [event("fo.unsupported-element", "float")]);
-    assert_eq!(starts(&pages, 0), [at("a", 10.0, 10.0)]);
-
     let start = float(r#"float="start""#, 12);
     let leader = format!(
         r#"<fo:block>a<fo:leader leader-pattern="use-content" leader-length="24pt">{start}-</fo:leader>b</fo:block>"#
@@ -550,9 +545,10 @@ fn references_in_floats() {
         starts(&pages, 1),
         [
             at("mark", 10.0, 10.0),
+            // The float is over the text around it.
+            at("a", 10.0, 34.0),
             at("p1", 106.0, 34.0),
             at("qqqq", 106.0, 46.0),
-            at("a", 10.0, 34.0)
         ]
     );
     let nodes = pages.pages[1].nodes.iter();
@@ -561,4 +557,79 @@ fn references_in_floats() {
     );
     let places: Vec<_> = links.map(|node| [node.rect[0], node.rect[2]]).collect();
     assert_eq!(places, [[106_000, 12_000], [106_000, 24_000]]);
+}
+
+/// The names of the blocks of a page that have an id, in the order in which they are painted
+fn painted(tree: &fop_core::FoTree, pages: &super::references::Pages, page: usize) -> Vec<String> {
+    let nodes = pages.pages[page].nodes.iter();
+    let blocks = nodes.filter(|node| matches!(node.kind, PageNodeKind::Block(_)));
+    let names = blocks.filter_map(|node| tree.get(node.node?)?.id.clone());
+    names.collect()
+}
+
+/// A float is over the backgrounds of all blocks that it stands beside (9.9 of CSS2), also if
+/// it is higher than the block where it is anchored: half of the page, and all of it. Blocks
+/// have an area as wide as the page, with the float in it.
+#[test]
+fn a_float_is_over_the_blocks_after_it() {
+    for height in [60, 96] {
+        let float = float(r#"id="f" float="start""#, height);
+        let content = format!(
+            r#"<fo:block id="a">{float}a</fo:block><fo:block id="b" background-color="yellow">b</fo:block><fo:block id="c" background-color="yellow">c</fo:block>"#
+        );
+        let tree = flow((120, 96), &content);
+        let pages = quiet(&tree);
+        assert_eq!(painted(&tree, &pages, 0), ["a", "b", "c", "r"]);
+        let wide = |top| [[10.0, top, 120.0, 12.0]];
+        assert_eq!(boxes(&tree, &pages, 0, "b"), wide(22.0));
+        assert_eq!(
+            boxes(&tree, &pages, 0, "r"),
+            [[10.0, 10.0, 24.0, f64::from(height)]]
+        );
+    }
+}
+
+/// A float in a container is over what is in that, but not over what follows it. One in a list
+/// is over the blocks after the list.
+#[test]
+fn a_float_is_over_all_in_its_container() {
+    let one = float(r#"id="f" float="start""#, 36);
+    let other = float(r#"float="start""#, 48).replace("<fo:block ", r#"<fo:block id="o" "#);
+    let content = format!(
+        r#"<fo:block-container id="t"><fo:block id="a">{one}a</fo:block><fo:block id="b">b</fo:block></fo:block-container><fo:block id="c">c</fo:block><fo:list-block><fo:list-item><fo:list-item-label><fo:block/></fo:list-item-label><fo:list-item-body start-indent="60pt"><fo:block id="d">{other}d</fo:block></fo:list-item-body></fo:list-item></fo:list-block><fo:block id="e">e</fo:block>"#
+    );
+    let tree = flow((120, 144), &content);
+    let pages = quiet(&tree);
+    assert_eq!(
+        painted(&tree, &pages, 0),
+        ["t", "a", "b", "r", "c", "d", "e", "o"]
+    );
+}
+
+/// Beside the float the outer container would be 96pt wide, and the inner one 14pt too wide for
+/// it. But this has no room on the page any more. On the next one there is no float, and both
+/// fit.
+#[test]
+fn a_container_is_not_too_wide_where_it_is_not() {
+    let float = float(r#"float="start""#, 24);
+    let content = format!(
+        r#"<fo:block>x</fo:block><fo:block>y</fo:block><fo:block>{float}a</fo:block><fo:block-container id="o"><fo:block-container id="i" width="110pt" height="40pt"><fo:block>b</fo:block></fo:block-container></fo:block-container>"#
+    );
+    let tree = flow((120, 60), &content);
+    let pages = quiet(&tree);
+    assert_eq!(boxes(&tree, &pages, 1, "o"), [[10.0, 10.0, 120.0, 40.0]]);
+    assert_eq!(boxes(&tree, &pages, 1, "i"), [[10.0, 10.0, 110.0, 40.0]]);
+}
+
+/// One that is too wide everywhere is reported once, with how much that is: on the page that
+/// it is on in the end.
+#[test]
+fn a_container_that_is_too_wide_is_reported_once() {
+    let float = float(r#"float="start""#, 40);
+    let content = format!(
+        r#"<fo:block>{float}a</fo:block><fo:block-container id="c" width="130pt"><fo:block>b</fo:block><fo:block>c</fo:block></fo:block-container>"#
+    );
+    let (pages, found) = events(&flow((120, 60), &content));
+    assert_eq!(pages.pages.len(), 2);
+    assert_eq!(found, [event("layout.content-overflow", "block-container")]);
 }
