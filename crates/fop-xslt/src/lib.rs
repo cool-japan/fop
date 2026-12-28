@@ -1,16 +1,16 @@
 //! XSLT for documents that become XSL-FO only by a stylesheet
 //!
-//! A [`Stylesheet`] and the XML document go into [`Transformation::run`]; the
+//! A stylesheet and the XML document go into [`Transformation::run`]; the
 //! [`FoResult`] gives the tree for the layout, without writing XML and parsing it
 //! again, or the XSL-FO document as text.
 //!
-//! Stylesheets are XSLT 1.0 to 3.0, with the functions of EXSLT. What a stylesheet
+//! Stylesheets are XSLT 1.0, with the essentials of 2.0 and 3.0. What a stylesheet
 //! reads with `xsl:import`, `xsl:include`, `document()` and the like goes through the
 //! [`ResourceResolver`](fop_resources::ResourceResolver) of the job, so its access
 //! policy holds; nothing else is read, no process is started, and nothing is written.
 //! The limits, the deadline and the cancellation of the
 //! [`Context`](fop_context::Context) hold too, and messages of the stylesheet are
-//! [events](crate::events).
+//! [events].
 //!
 //! ```
 //! use fop_context::Context;
