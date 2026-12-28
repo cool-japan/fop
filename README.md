@@ -129,7 +129,7 @@ Rust 1.89 or later is required, because dependencies need it.
 cargo nextest run --workspace --all-features
 cargo test --test corpus                                      # acceptance corpus only
 cargo clippy --workspace --all-targets --all-features -- -D warnings
-cargo deny check                                              # dependency policy, see deny.toml
+cargo deny --workspace check                                  # dependency policy, see deny.toml
 fuzz/run.sh                                                   # fuzz targets; needs a nightly toolchain
 ```
 
@@ -148,7 +148,8 @@ COOLJAPAN FOP is developed by COOLJAPAN OU (Team KitaSan). You can support it on
 ## License
 
 Apache License, Version 2.0; see [LICENSE](LICENSE). [NOTICE](NOTICE) lists the
-parts that are derived from Apache FOP.
+parts that are derived from Apache FOP, and has the licences of libraries that ask
+for it.
 
 Apache, Apache FOP and the Apache feather logo are trademarks of the Apache
 Software Foundation.
