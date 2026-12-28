@@ -554,7 +554,8 @@ fn characters_as_word_spaces() {
     }
 }
 
-/// An id leads to the block that its object begins with, not to what follows it.
+/// An id leads to the block that its object begins with, neither to what follows it nor to
+/// the line before it, which can be on another page.
 #[test]
 fn an_id_is_before_the_block_that_its_object_begins_with() {
     let job = Job::new();
@@ -577,11 +578,14 @@ fn an_id_is_before_the_block_that_its_object_begins_with() {
     assert_eq!(
         marks,
         [
-            vec![("a", vec![]), ("", vec![Anchor::Id(v), Anchor::Id(w)])],
+            vec![("a", vec![])],
             vec![("c", vec![Anchor::IdEnd(v)])],
             vec![("", vec![Anchor::IdEnd(w)])],
         ]
     );
+    let begun = |paragraph: usize| &found[paragraph].text.begun;
+    assert_eq!(begun(0), &[Anchor::Id(w), Anchor::Id(v)]);
+    assert!(begun(1).is_empty() && begun(2).is_empty());
     // The edges are where the content is.
     let edges = |paragraph: usize| {
         let pieces = &found[paragraph].text.pieces;
@@ -691,10 +695,11 @@ fn an_inline_that_begins_with_a_block() {
             })
             .collect();
         let expected = [
-            ("a", [0, 0], vec![Anchor::Id(i)]),
+            ("a", [0, 0], vec![]),
             ("c", [1_000, 0], vec![]),
             ("", [0, 2_000], vec![Anchor::IdEnd(i)]),
         ];
         assert_eq!(parts, expected, "{space:?}");
+        assert_eq!(found[0].text.begun, [Anchor::Id(i)], "{space:?}");
     }
 }

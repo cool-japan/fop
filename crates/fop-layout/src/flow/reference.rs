@@ -482,13 +482,14 @@ impl<'d> References<'d> {
             Anchor::IdEnd(node) => self.end(node),
             Anchor::Marker(node) => self.marker(node, [true, false]),
             Anchor::MarkerEnd(node) => self.marker(node, [false, true]),
+            Anchor::MarkerWithin(node) => self.marker(node, [false; 2]),
             Anchor::Insert(_) | Anchor::Placed(_) => {}
         }
     }
 
     /// Notes that an object that has begun on an earlier page goes on here.
     pub fn goes_on(&mut self, anchor: Anchor) {
-        if let Anchor::Marker(node) | Anchor::MarkerEnd(node) = anchor {
+        if let Some(node) = anchor.marker() {
             self.marker(node, [false; 2]);
         }
     }

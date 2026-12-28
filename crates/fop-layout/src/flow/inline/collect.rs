@@ -29,7 +29,7 @@ use fop_fonts::{JustifyRule, LineBreakRule, ParagraphInput, TextSpan, TextStyle}
 use fop_resources::{uri_specification, ImageError, ImageId};
 use fop_types::{DiagnosticCode, Length};
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// The end of an embedding or override of the bidi algorithm
@@ -123,6 +123,9 @@ struct Gather<'g> {
     in_word: bool,
     /// Where the links lead that are open here
     links: HashMap<NodeId, LinkTarget>,
+    /// The starts of the objects around the next block that have had no content yet. The
+    /// last piece has them as well.
+    begun: Vec<Anchor>,
 }
 
 impl Collector {
@@ -224,6 +227,7 @@ impl Collector {
             removed: RemovedCounts::default(),
             in_word: false,
             links: HashMap::new(),
+            begun: Vec::new(),
         }
         .run(walk)
     }
@@ -543,7 +547,8 @@ impl Gather<'_> {
 
     /// Puts the ids and markers of objects that have had no content yet before the
     /// block that comes now; a reference to them leads to its start, not to what
-    /// follows it. Their edges wait for content.
+    /// follows it. Their edges wait for content. If there is text before the block,
+    /// [`Self::finish`] takes them out of it again.
     fn begin_marks(&mut self) {
         let mut parent = Arc::clone(&self.root);
         let mut style = None;
@@ -563,6 +568,7 @@ impl Gather<'_> {
             let frame = &open.frame;
             let (id, style_of) = (frame.id, Arc::clone(&frame.style));
             let mut mark = Frame::new(id, frame.node, style_of, frame.kind, Some(&parent));
+            self.begun.extend(&starts);
             mark.anchors = starts;
             parent = mark.seal(Keep::default());
             style = Some(Arc::clone(&frame.style));
@@ -887,6 +893,17 @@ impl Gather<'_> {
         let mut vanishing = [Vec::new(), Vec::new()];
         let mut pieces = Vec::with_capacity(drafts.len());
         let mut spans = Vec::with_capacity(drafts.len());
+        // An object is where its content is, not at white space that has been removed.
+        let mut seen = vec![false; drafts.len()];
+        for unit in &units {
+            seen[unit.piece as usize] = true;
+        }
+        let mut known = HashSet::new();
+        for (draft, seen) in drafts.iter().zip(seen) {
+            if seen || draft.kind != InlineKind::Text {
+                adds_marks(&draft.frame, &mut known);
+            }
+        }
         let mut units = units.into_iter().peekable();
         for (number, draft) in drafts.into_iter().enumerate() {
             let start = text.len() as u32;
@@ -905,9 +922,10 @@ impl Gather<'_> {
             }
             let range = start..text.len() as u32;
             let mut kind = draft.kind;
-            if range.is_empty() {
-                // All of its text was white space. The edges and ids stay.
-                if !has_marks_around(&draft.frame) {
+            if range.is_empty() && kind == InlineKind::Text {
+                // All of its text was white space. The edges and ids of objects without
+                // anything else stay.
+                if !adds_marks(&draft.frame, &mut known) {
                     continue;
                 }
                 kind = InlineKind::Nothing;
@@ -929,6 +947,19 @@ impl Gather<'_> {
         }
         if pieces.is_empty() {
             return Ok(None);
+        }
+        // Without a line there is no other place for what is bound to objects.
+        let mut begun = Vec::new();
+        let mut ended = HashSet::new();
+        let others = pieces.len() - usize::from(!self.begun.is_empty());
+        if let Some(first) = pieces[..others].iter().position(is_visible) {
+            if others < pieces.len() {
+                // The block can be on another page than the line.
+                begun = std::mem::take(&mut self.begun);
+                pieces.pop();
+                spans.pop();
+            }
+            ended = ended_before(&pieces[..=first]);
         }
 
         let services = self.services;
@@ -956,6 +987,8 @@ impl Gather<'_> {
             links: std::mem::take(&mut self.links),
             has_elastic_leader,
             link: self.all.link.clone(),
+            ended,
+            begun,
         });
         Ok(Some(Collected {
             text,
@@ -1039,8 +1072,15 @@ fn cut(frame: &Frame, side: Option<usize>, parent: &Arc<Frame>) -> Arc<Frame> {
         } else {
             part.keep_next = Keep::default();
         }
-        part.anchors
-            .retain(|anchor| anchor.is_start() != (side == 0));
+        let is_away = |anchor: &Anchor| anchor.is_start() == (side == 0);
+        let away = part.anchors.iter().copied().filter(is_away);
+        let away: Vec<NodeId> = away.filter_map(|anchor| anchor.marker()).collect();
+        part.anchors.retain(|anchor| !is_away(anchor));
+        for marker in away {
+            if !part.anchors.iter().any(|a| a.marker() == Some(marker)) {
+                part.anchors.push(Anchor::MarkerWithin(marker));
+            }
+        }
     }
     // Only a frame that adds a condition of its own gets it again.
     let outer = frame.around().map(|around| around.keep_together);
@@ -1051,18 +1091,59 @@ fn cut(frame: &Frame, side: Option<usize>, parent: &Arc<Frame>) -> Arc<Frame> {
 
 /// Whether an empty inline with this frame leaves something on its line
 fn has_marks(frame: &Frame) -> bool {
-    !frame.anchors.is_empty()
+    let is_end = |anchor: &Anchor| !matches!(anchor, Anchor::MarkerWithin(_));
+    frame.anchors.iter().any(is_end)
         || frame.edge.iter().any(|edge| !edge.is_empty())
         || frame.space.iter().any(|space| space.len != Elastic::ZERO)
 }
 
-/// The same for the frame and those around it, up to the paragraph
-fn has_marks_around(frame: &Arc<Frame>) -> bool {
-    let mut frames = std::iter::successors(Some(frame), |frame| frame.around());
-    frames.any(|frame| {
+/// Whether a piece has text or an edge of an object around it, so that it makes a line
+fn is_visible(piece: &Piece) -> bool {
+    let mut frames = std::iter::successors(Some(&piece.frame), |frame| frame.around());
+    !piece.range.is_empty()
+        || frames.any(|frame| {
+            work(1);
+            frame.edge.iter().any(|edge| !edge.is_empty())
+        })
+}
+
+/// The ends of the objects that have begun before the paragraph and end before the last of
+/// these pieces, which is the first that can be seen: a block was the last content of them.
+fn ended_before(pieces: &[Piece]) -> HashSet<Anchor> {
+    let Some((first, before)) = pieces.split_last() else {
+        return HashSet::new();
+    };
+    if before.is_empty() {
+        return HashSet::new();
+    }
+    let around = std::iter::successors(Some(&first.frame), |frame| frame.around());
+    let mut known: HashSet<FrameId> = around.map(|frame| frame.id).collect();
+    let mut ended = HashSet::new();
+    for piece in before {
+        let mut next = Some(&piece.frame);
+        while let Some(frame) = next.filter(|frame| known.insert(frame.id)) {
+            work(1);
+            // Objects that begin here as well are empty and stay in the line.
+            if !frame.anchors.iter().any(Anchor::is_start) {
+                ended.extend(&frame.anchors);
+            }
+            next = frame.around();
+        }
+    }
+    ended
+}
+
+/// Adds a frame and those around it to the ones that have a piece. Tells whether one of
+/// those that had none leaves something on its line.
+fn adds_marks(frame: &Arc<Frame>, known: &mut HashSet<FrameId>) -> bool {
+    let mut found = false;
+    let mut next = Some(frame);
+    while let Some(frame) = next.filter(|frame| known.insert(frame.id)) {
         work(1);
-        has_marks(frame)
-    })
+        found |= has_marks(frame);
+        next = frame.around();
+    }
+    found
 }
 
 /// Adds a range to others, as one with the last if they touch.
@@ -1080,7 +1161,7 @@ fn extend(ranges: &mut Vec<std::ops::Range<u32>>, range: Option<std::ops::Range<
 /// object with the id, or, while no such object is known, that of the citation
 fn cited_sequence(walk: &Walk<'_>, citation: NodeId, id: &str) -> Option<NodeId> {
     let tree = walk.tree();
-    let cited = tree.id_registry().lookup_id(id);
+    let cited = tree.id_registry().lookup_id(id.trim());
     cited
         .and_then(|cited| page_sequence(tree, cited))
         .or_else(|| walk.page_sequence(citation))

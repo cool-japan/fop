@@ -107,7 +107,7 @@ pub fn place_line(
     content.fit(line.width, judged, align == TextAlign::Justify);
     let missing = numbers.missing(paragraph, content.pieces.clone());
     if missing.is_empty() {
-        content.report_numbers(services, line.width, judged)?;
+        content.report_numbers(services, line.width, judged, numbers)?;
     }
     let width = content.width();
     let rest = (line.width - width).max(0);
@@ -393,7 +393,9 @@ impl<'p> LineContent<'p> {
         let between = self.between(at, case);
         joint_edges(&between, case, self.ratio, &mut self.edges);
         let mut bind = |frame: &Frame, starts: bool, piece: usize| {
-            let anchors = frame.anchors.iter().filter(|a| a.is_start() == starts);
+            let ended = &self.paragraph.text.ended;
+            let is_here = |a: &&Anchor| a.is_start() == starts && !ended.contains(*a);
+            let anchors = frame.anchors.iter().filter(is_here);
             self.bound
                 .extend(anchors.map(|anchor| (*anchor, frame.id, piece)));
         };
@@ -407,8 +409,8 @@ impl<'p> LineContent<'p> {
         }
         if case == Case::After {
             let anchors = between.broken_frames().flat_map(|frame| &frame.anchors);
-            let is_marker = |a: &&Anchor| matches!(a, Anchor::Marker(_) | Anchor::MarkerEnd(_));
-            self.continued.extend(anchors.filter(is_marker));
+            self.continued
+                .extend(anchors.filter(|anchor| anchor.marker().is_some()));
         }
         if self.edges.len() > from {
             self.joints.push((at, case));
@@ -511,7 +513,13 @@ impl<'p> LineContent<'p> {
 
     /// Reports a number that makes the line longer than its area. `judged` is the length
     /// with the reserved text. A line that is too long with that has an event already.
-    fn report_numbers(&self, services: Services<'_>, width: Mpt, judged: Elastic) -> Result<()> {
+    fn report_numbers(
+        &self,
+        services: Services<'_>,
+        width: Mpt,
+        judged: Elastic,
+        numbers: Numbers<'_>,
+    ) -> Result<()> {
         let Some(number) = &self.long else {
             return Ok(());
         };
@@ -529,7 +537,12 @@ impl<'p> LineContent<'p> {
             Length::from_mpt(over)
         );
         let event = Event::new(CONTENT_OVERFLOW, Severity::Warning, message);
-        Ok(services.ctx.report(event.with_param("line", &**number))?)
+        let mut event = event.with_param("line", &**number);
+        let block = self.paragraph.frame.node;
+        if let Some(node) = numbers.references.and_then(|all| all.tree().get(block)) {
+            event = event.at(node.location);
+        }
+        Ok(services.ctx.report(event)?)
     }
 
     /// Where the ids and markers are of the objects that begin and end here. `x` is where

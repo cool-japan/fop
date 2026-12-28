@@ -425,6 +425,99 @@ fn only_other_page_sequences_are_known_when_lines_are_broken() {
     assert_eq!(pages.texts(2), ["aaa 1 bbb"]);
 }
 
+/// A number that needs more than its reserved room is reported with the place of its block.
+#[test]
+fn a_number_that_is_too_long_is_reported() {
+    let cite = r#"<fo:block>aa <fo:page-number-citation ref-id="r"/></fo:block>"#;
+    let roman = sequence(
+        r#"format="i" initial-page-number="3888""#,
+        "",
+        r#"<fo:block id="r">x</fo:block>"#,
+    );
+    let tree = document(
+        (60, 24),
+        "<fo:region-body/>",
+        &[sequence(r#"force-page-count="no-force""#, "", cite), roman].concat(),
+    );
+    // "aa xxxviii" has the 10 characters that there is room for.
+    let (pages, events) = events(&tree);
+    assert_eq!(pages.texts(0), ["aa mmmdccclxxxviii"]);
+    let number = "mmmdccclxxxviii";
+    assert_eq!(events, [event("layout.content-overflow", number)]);
+}
+
+/// White space around an id is no part of it, also when the room for the number is measured.
+#[test]
+fn white_space_around_a_ref_id_does_not_count() {
+    let tree = document(
+        (60, 48),
+        "<fo:region-body/>",
+        &[
+            sequence(
+                "",
+                "",
+                r#"<fo:block>aaa <fo:page-number-citation ref-id=" r "/> b</fo:block>"#,
+            ),
+            sequence(r#"format="i""#, "", r#"<fo:block id="r">x</fo:block>"#),
+        ]
+        .concat(),
+    );
+    // "aaa xxxviii" has 11 characters, and there is room for 10.
+    assert_eq!(quiet(&tree).texts(0), ["aaa", "ii b"]);
+}
+
+/// Text before an object that begins with a block can be on another page, and so can text
+/// after one that ends with a block.
+#[test]
+fn objects_around_a_block_are_on_its_page() {
+    let head = before(
+        r#"<fo:block>[<fo:retrieve-marker retrieve-class-name="m" retrieve-boundary="page"/>]</fo:block>"#,
+    );
+    let content = r#"<fo:block>a
+        <fo:wrapper id="w">
+          <fo:marker marker-class-name="m">M</fo:marker>
+          <fo:block break-before="page" border-top="1pt solid black" id="b">b</fo:block>
+          c
+          <fo:block break-before="page" break-after="page">d</fo:block>
+        </fo:wrapper>
+        e <fo:page-number-citation ref-id="w"/> <fo:page-number-citation-last ref-id="w"/>
+      </fo:block>"#;
+    // There is room for two lines and the border.
+    let tree = document((100, 73), REGIONS, &sequence("", &head, content));
+    let pages = quiet(&tree);
+    let texts: Vec<_> = (0..4).map(|page| pages.texts(page)).collect();
+    let expected = [
+        &["[]", "a"][..],
+        &["[M]", "b", "c"],
+        &["[M]", "d"],
+        &["[]", "e 2 3"],
+    ];
+    assert_eq!(texts, expected);
+    // Below the 10pt of the margin and the 24pt of the region before
+    assert_eq!(pages.id("w"), (2, 10.0, 34.0));
+    assert_eq!(pages.id("b"), (2, 10.0, 34.0));
+}
+
+/// A marker is known on a page that begins between two blocks of its parent.
+#[test]
+fn markers_go_on_between_blocks() {
+    let head = before(
+        r#"<fo:block>[<fo:retrieve-marker retrieve-class-name="m" retrieve-boundary="page"/>]</fo:block>"#,
+    );
+    let content = r#"<fo:block orphans="1" widows="1"><fo:inline><fo:marker marker-class-name="m">M</fo:marker>a<fo:block>b</fo:block>c1 c2 c3 c4<fo:block>d</fo:block></fo:inline></fo:block>"#;
+    // Two lines on a page, and one pair of characters in a line
+    let tree = document((18, 72), REGIONS, &sequence("", &head, content));
+    let pages = quiet(&tree);
+    let texts: Vec<_> = (0..4).map(|page| pages.texts(page)).collect();
+    let expected = [
+        &["[M]", "a", "b"][..],
+        &["[M]", "c1", "c2"],
+        &["[M]", "c3", "c4"],
+        &["[M]", "d"],
+    ];
+    assert_eq!(texts, expected);
+}
+
 /// What cannot be resolved is `??`, and is reported once where it is.
 #[test]
 fn unresolved_references_are_reported() {
@@ -800,4 +893,120 @@ fn many_references_take_linear_work() {
     };
     let (one, four) = (work(1_000), work(4_000));
     assert!(four < one * 9 / 2, "{one} {four}");
+}
+
+/// Adds random inline objects with words in them, and now and then a block.
+fn inlines(rng: &mut Rng, depth: u32, fo: &mut String, words: &mut usize, found: &mut Vec<Block>) {
+    for _ in 0..1 + rng.below(3) {
+        let name = found.len();
+        found.push(Block { name, words: 0..0 });
+        let start = *words;
+        let (element, attributes) = match rng.below(6) {
+            0 | 1 => ("inline", ""),
+            2 => ("wrapper", ""),
+            3 => ("basic-link", r#" internal-destination="b0""#),
+            4 => ("block", ""),
+            _ => ("block", r#" break-before="page""#),
+        };
+        // White space for the eye is no content.
+        let space = if rng.one_in(2) { "\n  " } else { "" };
+        write!(fo, r#"{space}<fo:{element} id="b{name}"{attributes}><fo:marker marker-class-name="m">{name}</fo:marker>{space}"#).expect("test: written");
+        if depth > 0 && !rng.one_in(3) {
+            inlines(rng, depth - 1, fo, words, found);
+        }
+        for _ in 0..rng.below(4).max(u64::from(*words == start)) {
+            write!(fo, "w{:03} ", words).expect("test: written");
+            *words += 1;
+        }
+        write!(fo, "{space}</fo:{element}>{space}").expect("test: written");
+        found[name].words = start..*words;
+    }
+}
+
+/// Ids and markers of inline objects are where their first and last words are.
+#[test]
+fn random_inlines_and_markers_are_where_their_words_are() {
+    let mut rng = Rng(5);
+    let head: String = [
+        "first-starting-within-page",
+        "first-including-carryover",
+        "last-starting-within-page",
+        "last-ending-within-page",
+    ]
+    .iter()
+    .map(|position| {
+        format!(r#"<fo:retrieve-marker retrieve-class-name="m" retrieve-position="{position}"/>/"#)
+    })
+    .collect();
+    let head = before(&format!("<fo:block>{head}</fo:block>"));
+    let mut broken = 0;
+    for round in 0..400 {
+        let (mut fo, mut words, mut blocks) = (String::new(), 0, Vec::new());
+        inlines(&mut rng, 3, &mut fo, &mut words, &mut blocks);
+        let fo = format!(r#"<fo:block orphans="1" widows="1">{fo}</fo:block>"#);
+        let cite: String = blocks.iter().map(|block| { let name = block.name; format!(r#"<fo:block><fo:page-number-citation ref-id="b{name}"/>-<fo:page-number-citation-last ref-id="b{name}"/></fo:block>"#) }).collect();
+        let other = [100, 130][round % 2];
+        let tree = alternating(
+            [(100, 84), (other, 96)],
+            REGIONS,
+            &[
+                sequence(r#"force-page-count="no-force""#, &head, &fo),
+                sequence(r#"initial-page-number="1""#, "", &cite),
+            ]
+            .concat(),
+        );
+        let pages = quiet(&tree);
+        let mut at = vec![(0, 0.0, 0.0); words];
+        let (mut heads, mut cited) = (Vec::new(), Vec::new());
+        for page in 0..pages.pages.len() {
+            for (n, (text, left, _, top)) in pages.lines(page).into_iter().enumerate() {
+                if text.starts_with('w') {
+                    for (i, _) in text.match_indices('w') {
+                        at[text[i + 1..i + 4].parse::<usize>().expect("test: number")] =
+                            (page + 1, left + 6.0 * i as f64, top);
+                    }
+                } else if n == 0 && text.ends_with('/') {
+                    heads.push(text)
+                } else {
+                    cited.push(text)
+                }
+            }
+        }
+        let extent = |b: &Block| [at[b.words.start].0, at[b.words.end - 1].0];
+        for b in &blocks {
+            let (page, x, y) = pages.id(&format!("b{}", b.name));
+            let e = at[b.words.start];
+            assert_eq!((page as usize, x, y), e, "{round} b{}: {fo}", b.name);
+            broken += usize::from(extent(b)[0] != extent(b)[1]);
+        }
+        let expected: Vec<_> = blocks
+            .iter()
+            .map(|b| {
+                let [a, z] = extent(b);
+                format!("{a}-{z}")
+            })
+            .collect();
+        assert_eq!(cited, expected, "{round}: {fo}");
+        for (page, head) in (1..).zip(heads) {
+            let here: Vec<&Block> = blocks
+                .iter()
+                .filter(|b| {
+                    let [a, z] = extent(b);
+                    (a..=z).contains(&page)
+                })
+                .collect();
+            let starts = |b: &&&Block| extent(b)[0] == page;
+            let ends = |b: &&&Block| extent(b)[1] == page;
+            let (first, end) = (here.first(), here.last());
+            let found = [
+                here.iter().find(starts).or(first),
+                first,
+                here.iter().rfind(starts).or(end),
+                here.iter().rfind(ends).or(end),
+            ];
+            let expected = found.map(|b| b.map_or(String::new(), |b| b.name.to_string()));
+            assert_eq!(head, expected.join("/") + "/", "{round}, page {page}: {fo}");
+        }
+    }
+    assert!(broken > 200, "{broken}");
 }

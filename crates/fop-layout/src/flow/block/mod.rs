@@ -26,6 +26,9 @@ pub enum Anchor {
     Marker(NodeId),
     /// Its last area
     MarkerEnd(NodeId),
+    /// An area of the parent of an `fo:marker` that is neither its first nor its last one,
+    /// because the parent goes on around blocks on both sides
+    MarkerWithin(NodeId),
     /// The citation of a footnote or float, by number
     Insert(u32),
     /// A container with an absolute position
@@ -37,6 +40,15 @@ impl Anchor {
     #[must_use]
     pub const fn is_start(&self) -> bool {
         matches!(self, Self::Id(_) | Self::Marker(_))
+    }
+
+    /// The marker, if it is for one
+    #[must_use]
+    pub const fn marker(&self) -> Option<NodeId> {
+        match self {
+            Self::Marker(node) | Self::MarkerEnd(node) | Self::MarkerWithin(node) => Some(*node),
+            _ => None,
+        }
     }
 }
 

@@ -539,6 +539,10 @@ impl<'t> FlowSource<'t> {
             return Ok(());
         }
         let (start, before) = (out.len(), self.before());
+        if text.from.is_none() {
+            let ended: Vec<Anchor> = text.collected.text.ended.iter().copied().collect();
+            self.bind(&ended);
+        }
         let around = self.open.len().checked_sub(2);
         let around = around.and_then(|around| self.open.get(around));
         let around = around.map_or(0, |around| around.made.width);
@@ -603,6 +607,9 @@ impl<'t> FlowSource<'t> {
             };
             let frame = Arc::clone(&frame);
             self.push(out, line.height, frame, content, Some((line.leading, few)));
+        }
+        if next.is_none() {
+            self.bind(&text.collected.text.begun);
         }
         self.log(Step::Text(text), start..out.len(), Some(before));
         if let Some(next) = next {
