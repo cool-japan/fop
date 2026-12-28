@@ -223,7 +223,9 @@ const FO: &str = r#"<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
     </fo:simple-page-master>
   </fo:layout-master-set>
   <fo:page-sequence master-reference="p">
-    <fo:flow flow-name="xsl-region-body"><fo:block>Hello</fo:block></fo:flow>
+    <fo:flow flow-name="xsl-region-body">
+      <fo:block-container><fo:block>Hello</fo:block></fo:block-container>
+    </fo:flow>
   </fo:page-sequence>
 </fo:root>"#;
 
@@ -267,8 +269,8 @@ fn run(expectations: &str) -> crate::runner::Report {
     case.run()
 }
 
-/// The new engine makes one empty page of the right size, the other one paints the
-/// word on it.
+/// The new engine leaves the container out, so that the page is empty; the other one
+/// paints the word on it.
 #[test]
 fn a_document_is_judged_for_both_engines() {
     let report = run(&expectations("", MARK));

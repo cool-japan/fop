@@ -1,6 +1,7 @@
 //! The text of a paragraph, collected from inline objects of any depth
 
 use super::items::{InlineKind, ParagraphText, Piece, Slot};
+use super::metrics::set_reach;
 use super::white_space::{is_line_end, linefeed, treat, Removed, RemovedCounts, Unit, UnitKind};
 use crate::flow::block::Anchor;
 use crate::flow::element::Elastic;
@@ -196,7 +197,7 @@ impl Gather<'_> {
         }
         treat(&mut self.units, &mut self.removed);
         self.interrupt();
-        self.finish()
+        self.finish(walk.tree())
     }
 
     /// Goes on with the objects that are open at the start of a paragraph.
@@ -647,7 +648,7 @@ impl Gather<'_> {
     }
 
     /// Gives the text that is left to the fonts.
-    fn finish(&mut self) -> Result<Option<Collected>> {
+    fn finish(&mut self, tree: &FoTree) -> Result<Option<Collected>> {
         let mut units = std::mem::take(&mut self.units);
         let drafts = std::mem::take(&mut self.drafts);
         let removed = std::mem::take(&mut self.removed);
@@ -705,6 +706,7 @@ impl Gather<'_> {
         }
 
         let services = self.services;
+        set_reach(&mut pieces, &self.all.block_style, tree, services.fonts);
         let input = ParagraphInput {
             text: &text,
             spans: &spans,
@@ -974,7 +976,7 @@ pub(super) fn work(steps: u64) {
 
 #[cfg(test)]
 thread_local! {
-    pub(super) static WORK: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    pub(in crate::flow) static WORK: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]

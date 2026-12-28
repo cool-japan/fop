@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Justified Japanese with Latin words. Ideographs are one em wide in all fonts. -->
+<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
+  <fo:layout-master-set>
+    <fo:simple-page-master master-name="page" page-width="240pt" page-height="140pt"
+        margin-top="20pt" margin-bottom="20pt" margin-left="20pt" margin-right="20pt">
+      <fo:region-body/>
+    </fo:simple-page-master>
+  </fo:layout-master-set>
+  <fo:page-sequence master-reference="page">
+    <fo:flow flow-name="xsl-region-body">
+      <fo:block font-family="Courier" font-size="10pt" line-height="16pt" text-align="justify" xml:lang="ja">日本語の文書を組版する処理は Format7 と日本の規則で改行する場合は Layout2 の例 last</fo:block>
+    </fo:flow>
+  </fo:page-sequence>
+</fo:root>

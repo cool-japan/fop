@@ -1,4 +1,5 @@
 summary = "letter-spacing is part of the PDF text state and must be reset (XSL-FO 1.1, 7.17.2)."
+new_engine = true
 
 [[check]]
 kind = "anchor"

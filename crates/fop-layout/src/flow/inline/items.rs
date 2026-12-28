@@ -140,7 +140,7 @@ impl ParagraphText {
     }
 
     /// The length of a part of the text, with the room for justification
-    fn length(&self, range: Range<u32>) -> Elastic {
+    pub(super) fn length(&self, range: Range<u32>) -> Elastic {
         let len = self.shaped.position(range.end) - self.shaped.position(range.start);
         let gaps = self.shaped.gaps(range);
         let room = Mpt::from(gaps.spaces) * self.rule.space.to_mpt()
@@ -193,7 +193,9 @@ pub struct Piece {
     pub kind: InlineKind,
     /// The width of an object, which the fonts do not know; 0 for text
     pub len: Elastic,
-    /// How far it reaches above the baseline of the line, when it is known
+    /// How far it and the inlines around it reach above the baseline of the line;
+    /// with their half-leading if the block has
+    /// `line-stacking-strategy="line-height"`
     pub above: Mpt,
     /// How far it reaches below the baseline of the line
     pub below: Mpt,
@@ -232,11 +234,12 @@ pub enum Slot {
 pub struct Line {
     /// Its boxes
     pub items: Range<u32>,
-    /// Its height
+    /// Its height, which is the length of its box in the flow
     pub height: Elastic,
-    /// The space before and after it that `line-height` adds
+    /// The half-leading before and after it, without length if it is a part of its
+    /// height; see [`Between::leading`](crate::flow::frame::Between::leading)
     pub leading: [SpaceSpec; 2],
-    /// The distance from its top to the baseline
+    /// The distance from its top to the baseline, if it has its best height
     pub baseline: Mpt,
     /// The width that is there for it
     pub width: Mpt,

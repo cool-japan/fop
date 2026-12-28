@@ -54,7 +54,10 @@ corpus! {
     }
     inline {
         alignment => "alignment",
+        japanese_latin => "japanese-latin",
         line_breaking => "line-breaking",
+        long_words => "long-words",
+        mixed_sizes => "mixed-sizes",
         mixed_styles => "mixed-styles",
     }
     invoice {

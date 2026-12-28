@@ -1,6 +1,7 @@
 summary = """
 References in text (XML 1.0, 4.4): no character is lost and no line is broken at a
 reference."""
+new_engine = true
 
 [[check]]
 kind = "same-line"

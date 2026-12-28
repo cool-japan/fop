@@ -1,4 +1,5 @@
 summary = "Text split over several XML events is one run of characters."
+new_engine = true
 
 [[check]]
 kind = "same-line"
