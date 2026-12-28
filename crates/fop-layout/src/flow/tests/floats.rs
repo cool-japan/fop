@@ -8,6 +8,8 @@ mod alone;
 mod mixed;
 mod random;
 
+pub(super) use random::random_floats;
+
 use super::containers::{at, boxes, starts};
 use super::references::{document, event, events, flow, quiet, sequence, REGIONS};
 use crate::area::page::{LinkTarget, PageNodeKind};

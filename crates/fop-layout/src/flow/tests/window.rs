@@ -1,6 +1,7 @@
 //! What is kept of a long page sequence: only what an open way may still need
 
 use super::breaks::{document as pages_of, words, FIRST, LAST, SIDES};
+use super::floats::random_floats;
 use super::lists::{random_blocks, Kind};
 use super::references::{alternating, before, sequence, Pages, REGIONS};
 use super::references_in_cells::random_objects;
@@ -149,7 +150,7 @@ impl PageSink for Counted {
 }
 
 /// Kinds of documents, for [`long`]
-pub(super) const KINDS: [&str; 11] = [
+pub(super) const KINDS: [&str; 14] = [
     "blocks",
     "paragraphs",
     "list",
@@ -161,6 +162,9 @@ pub(super) const KINDS: [&str; 11] = [
     "nested",
     "marked",
     "empty",
+    "containers",
+    "windows",
+    "floats",
 ];
 
 /// One page sequence with about so many pages. The body has room for ten lines, each of
@@ -265,6 +269,35 @@ pub(super) fn long(kind: &str, pages: usize) -> FoTree {
                 );
             }
         }
+        // Containers of two lines, all of them in one
+        "containers" => {
+            fo.push_str("<fo:block-container>");
+            for n in 0..5 * pages {
+                let _ = write!(
+                    fo,
+                    r#"<fo:block-container><fo:block>w{n}</fo:block><fo:block-container><fo:block>c</fo:block></fo:block-container></fo:block-container>"#
+                );
+            }
+            fo.push_str("</fo:block-container>");
+        }
+        // Three lines high: turned, with one at a place of its own in it
+        "windows" => {
+            for n in 0..3 * pages {
+                let _ = write!(
+                    fo,
+                    r#"<fo:block-container width="40pt" height="40pt" reference-orientation="90"><fo:block>w{n}</fo:block><fo:block-container absolute-position="absolute" left="0pt" top="20pt" width="24pt" height="12pt"><fo:block>a</fo:block></fo:block-container></fo:block-container>"#
+                );
+            }
+        }
+        // A line of its own and one beside each float
+        "floats" => {
+            for n in 0..5 * pages {
+                let _ = write!(
+                    fo,
+                    r#"<fo:block><fo:float float="start"><fo:block>f</fo:block></fo:float>w{n}</fo:block><fo:block clear="both">c</fo:block>"#
+                );
+            }
+        }
         _ => panic!("test: {kind} is unknown"),
     }
     document((120, 120), &fo)
@@ -331,7 +364,7 @@ fn write_nodes(nodes: &[PageNode], out: &mut String) {
 /// An automatic table is measured at the width of the page that is being filled when it is
 /// read. If a table in it is as wide as the page, the widths depend on that page, and so on
 /// how far ahead the breaker reads.
-fn random(seed: u64) -> (FoTree, bool) {
+fn random(seed: u64, has_containers: bool) -> (FoTree, bool) {
     let mut rng = Rng(seed * 0x9e37_79b9);
     let sequences = [FIRST, SIDES, LAST];
     let order = sequences[rng.below(3) as usize];
@@ -384,7 +417,12 @@ fn random(seed: u64) -> (FoTree, bool) {
             );
             let head = before(&head);
             let mut parts = [0, 1].map(|part| {
-                let (content, count) = random_objects(Rng(rng.below(1 << 40) + 1));
+                let (mut content, count) =
+                    random_objects(Rng(rng.below(1 << 40) + 1), has_containers);
+                if has_containers && seed.is_multiple_of(3) {
+                    // Rows that are higher than a page with their header
+                    content = content.replace(r#"height="24pt""#, r#"height="60pt""#);
+                }
                 let mut fo = content;
                 for _ in 0..12 {
                     let id = rng.below(count as u64);
@@ -411,6 +449,44 @@ fn random(seed: u64) -> (FoTree, bool) {
 /// marker, citation or event.
 #[test]
 fn dropping_changes_nothing() {
+    let [pages, loaded] = compare_kept(|n| random(n, false));
+    assert!(pages > 1_500 && loaded > 150, "{pages} {loaded}");
+}
+
+/// The same with containers of every kind and floats, in the flow, in lists, in cells and in
+/// headers that are repeated
+#[test]
+fn dropping_changes_nothing_of_containers_and_floats() {
+    // The seeds of the third and fourth kind, which has them
+    let [pages, loaded] = compare_kept(|n| random(4 * (n / 2) + 2 + n % 2, true));
+    assert!(pages > 2_500 && loaded > 80, "{pages} {loaded}");
+}
+
+/// Floats that are beside several blocks, lists, tables and containers, on pages of one or two
+/// widths
+///
+/// They are not loaded at once: what is made again after a break beside a float remembers
+/// whether its floats had a box of their own and what was too wide, and both depend on how much
+/// there was already.
+#[test]
+fn dropping_changes_nothing_beside_floats() {
+    let [pages, loaded] = compare_kept(|seed| {
+        let height = 60 + 20 * (seed % 4) as u32;
+        let other = [180, 150][seed as usize % 2];
+        // Long enough that much of it is dropped. Every id is there once.
+        let parts = [0, 1, 2].map(|part| {
+            let fo = random_floats(3 * seed + part);
+            fo.replace("id=\"c", &format!("id=\"p{part}-"))
+        });
+        let content = sequence("", "", &parts.concat());
+        let sizes = [(180, height), (other, height)];
+        (alternating(sizes, "<fo:region-body/>", &content), false)
+    });
+    assert!(pages > 3_000 && loaded == 0, "{pages} {loaded}");
+}
+
+/// The pages of the documents, and how many of these have been loaded at once
+fn compare_kept(random: fn(u64) -> (FoTree, bool)) -> [usize; 2] {
     let counts = in_parallel(1..=240, |seed| {
         let (tree, is_independent) = random(seed);
         let window = all_of(&tree);
@@ -422,7 +498,20 @@ fn dropping_changes_nothing() {
         };
         let mut others = vec![with(&KEEPS_ALL)];
         if is_independent {
-            others.push(with(&LOADS_ALL));
+            // What is found while loading is then reported before what is found while breaking.
+            let mut loaded = with(&LOADS_ALL);
+            let events = |all: &[String]| -> Vec<String> {
+                let events = all.iter().filter(|part| part.starts_with("Event"));
+                let mut events: Vec<_> = events.cloned().collect();
+                events.sort();
+                events
+            };
+            assert_eq!(events(&window), events(&loaded), "seed {seed}");
+            loaded.retain(|part| !part.starts_with("Event"));
+            let pages = window.iter().filter(|part| !part.starts_with("Event"));
+            assert_eq!(pages.count(), loaded.len(), "seed {seed}");
+            loaded.extend(window[loaded.len()..].iter().cloned());
+            others.push(loaded);
         }
         for other in others {
             for (n, (a, b)) in window.iter().zip(&other).enumerate() {
@@ -434,8 +523,7 @@ fn dropping_changes_nothing() {
     });
     let pages: usize = counts.iter().map(|(pages, _)| pages).sum();
     let loaded = counts.iter().filter(|(_, is_independent)| *is_independent);
-    let loaded = loaded.count();
-    assert!(pages > 1_500 && loaded > 150, "{pages} {loaded}");
+    [pages, loaded.count()]
 }
 
 /// The cells of an automatic table are made to measure them. Only the first ones are kept

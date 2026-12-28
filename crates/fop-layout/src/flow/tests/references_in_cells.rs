@@ -419,9 +419,26 @@ struct Random {
     words: usize,
     is_once: bool,
     is_in_list: bool,
+    /// Whether there are containers and floats as well
+    has_containers: bool,
+    /// Whether this is in a container that is never broken
+    is_whole: bool,
 }
 
 impl Random {
+    fn new(rng: Rng, has_containers: bool) -> Self {
+        Self {
+            rng,
+            fo: String::new(),
+            objects: Vec::new(),
+            words: 0,
+            is_once: false,
+            is_in_list: false,
+            has_containers,
+            is_whole: false,
+        }
+    }
+
     fn write(&mut self, text: std::fmt::Arguments<'_>) {
         self.fo.write_fmt(text).expect("test: written");
     }
@@ -453,12 +470,20 @@ impl Random {
 
     fn content(&mut self, depth: u32) {
         for n in 0..1 + self.rng.below(3) {
+            if self.has_containers && self.rng.one_in(3) {
+                match self.rng.below(5) {
+                    0 | 1 if depth > 0 => self.container(depth - 1),
+                    2 => self.float(),
+                    _ => self.window(),
+                }
+                continue;
+            }
             match self.rng.below(5) {
                 0 if depth > 0 => self.table(depth - 1),
                 1 if depth > 0 => self.list(depth - 1),
                 2 => {
                     let start = self.words;
-                    let forced = if n > 0 && !self.is_once && self.rng.one_in(6) {
+                    let forced = if n > 0 && !self.is_once && !self.is_whole && self.rng.one_in(6) {
                         r#"break-before="page""#
                     } else {
                         ""
@@ -470,6 +495,61 @@ impl Random {
                 _ => self.word(),
             }
         }
+    }
+
+    /// A container that is as high as its content and broken with it
+    fn container(&mut self, depth: u32) {
+        let start = self.words;
+        let name = self.open("block-container", r#"start-indent="0pt""#);
+        self.content(depth);
+        self.close("block-container", name, start);
+    }
+
+    /// A container of a fixed size, turned to any side, in the flow or at a place of its own.
+    /// It has room for two lines of ten characters, or for five of four if it is turned.
+    fn window(&mut self) {
+        let start = self.words;
+        let turn = 90 * self.rng.below(4);
+        let place = [
+            "",
+            "",
+            r#"absolute-position="absolute" left="6pt" top="3pt""#,
+        ];
+        let place = place[self.rng.below(3) as usize];
+        let name = self.open(
+            "block-container",
+            &format!(r#"width="60pt" height="24pt" start-indent="0pt" overflow="hidden" reference-orientation="{turn}" {place}"#),
+        );
+        let was_whole = std::mem::replace(&mut self.is_whole, true);
+        let is_turned = !turn.is_multiple_of(180);
+        for _ in 0..if is_turned { 2 } else { 1 } {
+            let first = self.words;
+            let block = self.open("block", "");
+            self.word();
+            if self.rng.one_in(3) {
+                let second = self.words;
+                let inner = self.open("block-container", "");
+                self.word();
+                self.close("block-container", inner, second);
+            }
+            self.close("block", block, first);
+        }
+        self.is_whole = was_whole;
+        self.close("block-container", name, start);
+    }
+
+    /// A block with a float and a line beside it
+    fn float(&mut self) {
+        let start = self.words;
+        let around = self.open("block", "");
+        let side = ["start", "end"][self.rng.below(2) as usize];
+        self.write(format_args!(r#"<fo:float float="{side}">"#));
+        let block = self.open("block", r#"start-indent="0pt""#);
+        self.word();
+        self.close("block", block, start);
+        self.write(format_args!("</fo:float>"));
+        self.word();
+        self.close("block", around, start);
     }
 
     fn list(&mut self, depth: u32) {
@@ -504,7 +584,11 @@ impl Random {
         for _ in 0..2 {
             cells.push(self.open("table-cell", ""));
             if least == 0 {
-                self.word();
+                if self.has_containers && self.rng.one_in(3) {
+                    self.window();
+                } else {
+                    self.word();
+                }
             } else {
                 self.content(depth);
             }
@@ -550,15 +634,8 @@ impl Random {
 
 /// Blocks, lists and tables in each other, each with an id `b...` and a marker, and how many
 /// there are
-pub(super) fn random_objects(rng: Rng) -> (String, usize) {
-    let mut random = Random {
-        rng,
-        fo: String::new(),
-        objects: Vec::new(),
-        words: 0,
-        is_once: false,
-        is_in_list: false,
-    };
+pub(super) fn random_objects(rng: Rng, has_containers: bool) -> (String, usize) {
+    let mut random = Random::new(rng, has_containers);
     while random.words < 40 {
         random.content(2);
     }
@@ -569,6 +646,21 @@ pub(super) fn random_objects(rng: Rng) -> (String, usize) {
 /// repeated around them.
 #[test]
 fn random_tables_and_lists_are_where_their_words_are() {
+    let [broken, repeated] = check_random(false, 23);
+    assert!(broken > 1_000, "{broken}");
+    assert!(repeated > 100, "{repeated}");
+}
+
+/// The same with containers, turned ones as well, and floats, in all of these
+#[test]
+fn random_containers_and_floats_are_where_their_words_are() {
+    let [broken, repeated] = check_random(true, 24);
+    assert!(broken > 1_000, "{broken}");
+    assert!(repeated > 100, "{repeated}");
+}
+
+/// How many objects are on several pages, and how many of these are repeated
+fn check_random(has_containers: bool, seed: u64) -> [usize; 2] {
     let positions = [
         "first-starting-within-page",
         "first-including-carryover",
@@ -580,16 +672,9 @@ fn random_tables_and_lists_are_where_their_words_are() {
     });
     let head = before(&format!("<fo:block>{}</fo:block>", head.concat()));
     let (mut broken, mut repeated) = (0, 0);
-    let mut rng = Rng(23);
+    let mut rng = Rng(seed);
     for round in 0..300 {
-        let mut random = Random {
-            rng: Rng(rng.below(1 << 40) + 1),
-            fo: String::new(),
-            objects: Vec::new(),
-            words: 0,
-            is_once: false,
-            is_in_list: false,
-        };
+        let mut random = Random::new(Rng(rng.below(1 << 40) + 1), has_containers);
         // Everything is in a block with a marker, so that no page is without one.
         let around = random.open("block", "");
         while random.words < 20 {
@@ -605,9 +690,12 @@ fn random_tables_and_lists_are_where_their_words_are() {
             sequence(r#"force-page-count="no-force""#, &head, &fo),
             cited(&names).replacen("master", r#"initial-page-number="1" master"#, 1),
         ];
-        // Seven or eight lines, and at every second document another width as well
+        // Seven or eight lines, and at every second document another width as well. Headers
+        // that are twice as high in tables in each other need more.
         let other = [480, 400][round % 2];
-        let tree = alternating([(480, 132), (other, 144)], REGIONS, &sequences.concat());
+        let more = if has_containers { 60 } else { 0 };
+        let sizes = [(480, 132 + more), (other, 144 + more)];
+        let tree = alternating(sizes, REGIONS, &sequences.concat());
         let pages = quiet(&tree);
         // The first and the last page of every word; those of headers can be on others too.
         let mut extents = vec![[usize::MAX, 0]; words];
@@ -663,6 +751,5 @@ fn random_tables_and_lists_are_where_their_words_are() {
             assert_eq!(head, expected.concat(), "{round}, page {page}: {fo}");
         }
     }
-    assert!(broken > 1_000, "{broken}");
-    assert!(repeated > 100, "{repeated}");
+    [broken, repeated]
 }

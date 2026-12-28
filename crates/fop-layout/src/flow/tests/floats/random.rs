@@ -143,6 +143,11 @@ impl Content {
     }
 }
 
+/// Blocks, lists, tables and containers with floats
+pub(in crate::flow::tests) fn random_floats(seed: u64) -> String {
+    Content::random(seed).fo
+}
+
 /// The words of a page with their rectangles, 12pt high. A word that has been broken is one
 /// for each of its parts.
 fn words(pages: &Pages, page: usize) -> Vec<(String, [f64; 4])> {

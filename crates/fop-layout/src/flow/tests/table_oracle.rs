@@ -498,6 +498,52 @@ fn rows_tied_by_spans_take_linear_work() {
     });
 }
 
+/// Automatic tables in each other are measured once for each of them, also if a container is
+/// around each: its cells are kept until they are placed. If they were made again, every
+/// table would double the work.
+#[test]
+fn automatic_tables_in_containers_are_measured_once() {
+    let steps = |depth: usize, around: [&str; 2]| {
+        let mut content = "<fo:block>word</fo:block>".to_owned();
+        for _ in 0..depth {
+            let table = format!(
+                "<fo:table>{}</fo:table>",
+                body(&[
+                    // The first cells are kept in any case.
+                    plain(&["a", "a"]),
+                    plain(&["a", "a"]),
+                    row("", &[cell("", "b"), cell("", &content)])
+                ])
+            );
+            content = [around[0], &table, around[1]].concat();
+        }
+        let tree = document((400, 400), &content);
+        WORK.with(|work| work.set(0));
+        let pages = Job::new().pages(&tree);
+        let steps = WORK.with(std::cell::Cell::get);
+        // The word is broken where a tenth of the width is lost at every table.
+        let letters = all_words(&pages).replace(' ', "");
+        assert_eq!(letters.matches("word").count(), 1, "{letters}");
+        steps
+    };
+    for around in [
+        ["", ""],
+        ["<fo:block-container>", "</fo:block-container>"],
+        [
+            r#"<fo:block-container width="90%">"#,
+            "</fo:block-container>",
+        ],
+        [
+            r#"<fo:block><fo:float float="start">"#,
+            "</fo:float>x</fo:block>",
+        ],
+    ] {
+        let [few, many] = [4, 8].map(|depth| steps(depth, around));
+        // Work that is as much as the square of the depth is four times as much.
+        assert!(many <= 6 * few, "{around:?}: {few} and {many} steps");
+    }
+}
+
 /// On pages of alternating widths, what is left of such rows is laid out again for every
 /// page, but only one page of it is made.
 #[test]
