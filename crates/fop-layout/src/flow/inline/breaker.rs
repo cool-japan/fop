@@ -8,7 +8,7 @@
 use super::items::{InlineKind, Line, Paragraph, Piece};
 use super::metrics::BlockLines;
 use crate::flow::element::{BreakTo, Elastic, List, Payload, Tally};
-use crate::flow::style::{CONTENT_OVERFLOW, WORD_BROKEN};
+use crate::flow::style::{CONTENT_OVERFLOW, KEEP_BROKEN, WORD_BROKEN};
 use crate::flow::Mpt;
 use crate::Services;
 use fop_context::{Event, EventId, Severity};
@@ -118,6 +118,7 @@ impl Paragraph {
             rest: format.width.max(0),
         };
         let broken = break_lines(&self.items, 0, widths, self.is_justified());
+        super::collect::work(broken.looks);
         self.items.close(closing);
         let mut from = 0;
         for to in broken.ends {
@@ -145,6 +146,7 @@ impl Paragraph {
         let pieces = self.pieces_of(from, to);
         let pieces = pieces.filter_map(|number| self.text.pieces.get(number));
         pieces.filter(move |piece| {
+            super::collect::work(1);
             let range = piece.range.start.max(text.start)..piece.range.end.min(text.end);
             piece.kind == InlineKind::Nothing || !range.is_empty()
         })
@@ -160,8 +162,13 @@ impl Paragraph {
         }
     }
 
-    /// Reports words that had to be broken, and lines that are too long although
-    /// nothing in them could be broken.
+    /// Reports words that had to be broken, lines that are too long although nothing
+    /// in them could be broken, and those that end where a keep of an inline with the
+    /// strength `always` forbids it.
+    ///
+    /// There is no event if the block has the same keep: `keep-together="always"` sets
+    /// it as well (5.11), usually for the sake of pages, and all inlines inherit it.
+    /// Then it only makes the lines as few as possible.
     ///
     /// # Errors
     ///
@@ -183,6 +190,19 @@ impl Paragraph {
                 let word = self.excerpt(start, reported);
                 let message = format!("the word \"{word}\" is wider than its line and is broken");
                 self.report(WORD_BROKEN, message, ("word", word), start, tree, services)?;
+            }
+            let joint = self.items.joint(to).filter(|_| to < self.items.len());
+            let broken = joint.is_some_and(|joint| {
+                let cost = &joint.cost;
+                cost.forced == BreakTo::None
+                    && !cost.emergency
+                    && cost.column.always > 0
+                    && self.frame.keep_together[0].always == 0
+            });
+            if broken {
+                let text = self.excerpt(from, to);
+                let message = format!("the line \"{text}\" ends where a keep forbids it");
+                self.report(KEEP_BROKEN, message, ("line", text), to - 1, tree, services)?;
             }
             let len = self.items.extent(from, to);
             let len = if self.is_justified() {
@@ -403,8 +423,22 @@ impl<'a, P: Payload> Search<'a, P> {
             return ShortLines::All;
         }
         let width = self.widths.rest;
-        // The last joint that is not too far
-        let (mut fits, mut over) = (a + 1, self.forced[a - self.from] + 1);
+        // The last joint that is not too far: in growing steps beyond it, so that the
+        // length of the paragraph does not matter, and then between the last two
+        let (mut fits, end) = (a + 1, self.forced[a - self.from] + 1);
+        let mut step = 1;
+        let mut over = loop {
+            let next = fits + step;
+            if next >= end {
+                break end;
+            }
+            self.looks += 1;
+            if self.is_too_long(a, next, width) {
+                break next;
+            }
+            fits = next;
+            step *= 2;
+        };
         while over - fits > 1 {
             self.looks += 1;
             let middle = fits + (over - fits) / 2;

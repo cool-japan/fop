@@ -664,6 +664,46 @@ fn what_is_not_laid_out_is_reported() {
     assert_eq!(events[1].location, table);
 }
 
+/// Nor are masters and properties that have no effect yet
+#[test]
+fn page_masters_without_effect_are_reported() {
+    let region = |attributes: &str| {
+        format!(
+            r#"<fo:simple-page-master master-name="a" page-width="300pt" page-height="200pt"><fo:region-body {attributes}/></fo:simple-page-master><fo:page-sequence-master master-name="s"><fo:single-page-master-reference master-reference="a"/></fo:page-sequence-master>"#
+        )
+    };
+    for (attributes, master, expected) in [
+        ("", "a", None),
+        (r#"writing-mode="rl-tb""#, "a", None),
+        (
+            r#"writing-mode="tb-rl""#,
+            "a",
+            Some(("property", "writing-mode")),
+        ),
+        (
+            r#"reference-orientation="90""#,
+            "a",
+            Some(("property", "reference-orientation")),
+        ),
+        ("", "s", Some(("element", "page-sequence-master"))),
+    ] {
+        let fo = document(
+            &region(attributes),
+            &sequence(master, "<fo:block>text</fo:block>"),
+        );
+        let job = Job::new(Limits::default());
+        let layout = DocumentLayout::new(&fo, job.services());
+        layout.run(&mut Pages::default()).expect("test: laid out");
+        let events = job.events.take();
+        let found: Vec<_> = events
+            .iter()
+            .map(|event| expected.and_then(|(name, _)| event.param(name)))
+            .collect();
+        let expected: Vec<_> = expected.iter().map(|(_, value)| Some(*value)).collect();
+        assert_eq!(found, expected, "{attributes} {master}");
+    }
+}
+
 #[test]
 fn pages_are_counted_against_the_limit() {
     let fo = two_sequences();

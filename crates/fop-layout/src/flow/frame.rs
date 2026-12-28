@@ -643,6 +643,63 @@ impl<'f> Between<'f> {
         self.steps.iter().filter(forced).count()
     }
 
+    /// The half-leading of two lines that is no part of them: right after the line
+    /// before, and right before the line after
+    ///
+    /// `after` and `before` are these spaces, `None` where the box is no line. They
+    /// meet those of other lines, across blocks as well, but not those of blocks
+    /// (4.3.1). A border, a padding or a header between them keeps them apart, also
+    /// from the end of a reference-area.
+    #[must_use]
+    pub fn leading(
+        &self,
+        case: Case,
+        after: Option<SpaceSpec>,
+        before: Option<SpaceSpec>,
+    ) -> [Elastic; 2] {
+        // Whether the spaces touch the start or end of a reference-area, before the
+        // first of the edges between them and after the last one
+        let mut edges: Option<[bool; 2]> = None;
+        for piece in self.pieces(case, true, None) {
+            let (ends, begins) = match piece {
+                Piece::Space(_) => continue,
+                Piece::Edge {
+                    frame, side, len, ..
+                } => {
+                    if len == 0 && !frame.is_reference() {
+                        continue;
+                    }
+                    let is_reference = frame.is_reference();
+                    (is_reference && side == 1, is_reference && side == 0)
+                }
+                Piece::Repeat { .. } => (false, false),
+                Piece::Broken { fenced: false, .. } => continue,
+                Piece::Broken { .. } => (false, false),
+            };
+            edges = Some([edges.map_or(ends, |[first, _]| first), begins]);
+        }
+        let resolved = |spaces: [Option<SpaceSpec>; 2], leading, trailing| {
+            let spaces: Vec<_> = spaces.into_iter().flatten().collect();
+            resolve_spaces(&spaces, leading, trailing)
+        };
+        let (after, before) = match case {
+            Case::None => (after, before),
+            Case::Before => (after, None),
+            Case::After => (None, before),
+        };
+        let Some([ends, begins]) = edges else {
+            let space = resolved([after, before], case == Case::After, case == Case::Before);
+            return match case {
+                Case::After => [Elastic::ZERO, space],
+                _ => [space, Elastic::ZERO],
+            };
+        };
+        [
+            resolved([after, None], false, ends),
+            resolved([None, before], begins, false),
+        ]
+    }
+
     /// The step in which a break is made
     fn breaking(&self) -> &Step<'f> {
         &self.steps[self.place]

@@ -27,7 +27,7 @@ use crate::Services;
 use block::source::FlowSource;
 use block::{BlockItem, Measure};
 use element::{BreakTo, List};
-use fop_context::{Event, Severity};
+use fop_context::{Event, EventId, Severity};
 use fop_core::style::{AutoLength, PageSize};
 use fop_core::{FoNode, FoNodeData, FoTree, NodeId};
 pub use fop_types::Mpt;
@@ -136,7 +136,19 @@ impl<'d> DocumentLayout<'d> {
             }
         }
         let master = self.masters.get(master_reference).copied();
+        if master.is_none() {
+            let message = format!(
+                "\"{master_reference}\" is no fo:simple-page-master; the pages are A4 for now"
+            );
+            let id = DiagnosticCode::UnsupportedElement.event_id();
+            self.warn(id, message, ("element", "page-sequence-master"), sequence)?;
+        }
         let master = master.unwrap_or_default();
+        if let Some((region, property)) = master.ignored {
+            let message = format!("{property} of the region body has no effect yet");
+            let id = DiagnosticCode::UnsupportedPropertyValue.event_id();
+            self.warn(id, message, ("property", property), region)?;
+        }
         let Some(flow) = flow else {
             return self.finish(self.page(&master), sink);
         };
@@ -220,6 +232,21 @@ impl<'d> DocumentLayout<'d> {
         Ok(())
     }
 
+    /// Reports something about the object `node`.
+    fn warn(
+        &self,
+        id: EventId,
+        message: String,
+        (name, value): (&'static str, &str),
+        node: NodeId,
+    ) -> Result<()> {
+        let mut event = Event::new(id, Severity::Warning, message).with_param(name, value);
+        if let Some(node) = self.tree.get(node) {
+            event = event.at(node.location);
+        }
+        Ok(self.services.ctx.report(event)?)
+    }
+
     fn unsupported(&self, node: &FoNode) -> Result<()> {
         let name = node.data.element_name();
         let message = format!("the content of fo:{name} is not laid out yet");
@@ -279,6 +306,8 @@ struct Master {
     size: (i32, i32),
     /// The content of the region body
     body: Reference,
+    /// The region body and a property of it that is not taken into account
+    ignored: Option<(NodeId, &'static str)>,
 }
 
 impl Default for Master {
@@ -292,13 +321,17 @@ impl Default for Master {
         };
         body.size.i = Mpt::from(size.0) - 2 * inch;
         body.size.b = Mpt::from(size.1) - 2 * inch;
-        Self { size, body }
+        Self {
+            size,
+            body,
+            ignored: None,
+        }
     }
 }
 
 impl Master {
     /// Vertical writing modes and `reference-orientation` are not taken into
-    /// account yet.
+    /// account yet, see [`Master::ignored`].
     fn new(tree: &FoTree, id: NodeId, node: &FoNode) -> Self {
         let page = &node.style.page;
         let size = page_size(Some(page.width), Some(page.height));
@@ -317,19 +350,29 @@ impl Master {
         let whole = inside([0, 0, size.0.into(), size.1.into()], node);
         let mut body = Reference::default();
         let mut rect = whole;
-        let mut regions = tree.children(id).filter_map(|child| tree.get(child));
-        let region = regions.find(|n| matches!(n.data, FoNodeData::RegionBody { .. }));
-        if let Some(region) = region {
+        let mut ignored = None;
+        let mut regions = tree.children(id).filter_map(|c| Some((c, tree.get(c)?)));
+        let region = regions.find(|(_, n)| matches!(n.data, FoNodeData::RegionBody { .. }));
+        if let Some((id, region)) = region {
             rect = inside(whole, region);
             let mode = region.style.language.writing_mode;
             if mode.is_horizontal() {
                 body.axes.mode = mode;
+            } else {
+                ignored = Some((id, "writing-mode"));
+            }
+            if region.style.dimensions.reference_orientation != 0 {
+                ignored = Some((id, "reference-orientation"));
             }
         }
         body.origin = [rect[0], rect[1]];
         body.size.i = rect[2].max(0);
         body.size.b = rect[3].max(0);
-        Self { size, body }
+        Self {
+            size,
+            body,
+            ignored,
+        }
     }
 }
 

@@ -236,8 +236,8 @@ pub struct Line {
     pub items: Range<u32>,
     /// Its height, which is the length of its box in the flow
     pub height: Elastic,
-    /// The half-leading before and after it, if that is no part of its height; see
-    /// [`leading_between`](super::metrics::leading_between)
+    /// The half-leading before and after it, without length if it is a part of its
+    /// height; see [`Between::leading`](crate::flow::frame::Between::leading)
     pub leading: [SpaceSpec; 2],
     /// The distance from its top to the baseline, if it has its best height
     pub baseline: Mpt,

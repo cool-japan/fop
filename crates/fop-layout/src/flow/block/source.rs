@@ -1,12 +1,14 @@
 //! Boxes from formatting objects, on demand
 
 use super::{Anchor, BlockItem, BlockSource, BoxContent, Measure, Progress, Resume};
-use crate::flow::element::{Elastic, Item, List};
-use crate::flow::frame::{between, too_few_lines, Case, Edge, Frame, FrameKind, SpaceSpec};
+use crate::flow::element::{Elastic, Item, Joint, List};
+use crate::flow::frame::{
+    between, too_few_lines, Between, Case, Edge, Frame, FrameKind, SpaceSpec,
+};
 use crate::flow::inline::breaker::LineFormat;
 use crate::flow::inline::collect::{Collected, Collector};
 use crate::flow::inline::items::Paragraph;
-use crate::flow::inline::metrics::{leading_between, BlockLines};
+use crate::flow::inline::metrics::BlockLines;
 use crate::flow::style::{inline_edges, space_spec};
 use crate::flow::tree::{anchors, Visit, Walk};
 use crate::flow::{LayoutContext, Mpt};
@@ -14,6 +16,7 @@ use fop_context::{Event, Severity};
 use fop_core::style::{Conditionality, Keep, LengthConditional};
 use fop_core::{ComputedStyle, FoNode, FoNodeData, FoTree, NodeId, Result};
 use fop_types::{DiagnosticCode, Length};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 /// The content of an `fo:flow` as boxes: lines of text in blocks of any depth
@@ -53,16 +56,8 @@ struct Open {
 #[derive(Debug)]
 struct Previous {
     frame: Arc<Frame>,
-    /// The half-leading of a line, if it has any besides its height
+    /// The half-leading of a line
     leading: Option<[SpaceSpec; 2]>,
-}
-
-/// A line that becomes a box
-struct Leading {
-    /// Its half-leading
-    own: [SpaceSpec; 2],
-    /// Whether the last box is the line before it
-    together: bool,
 }
 
 impl<'t> FlowSource<'t> {
@@ -156,9 +151,12 @@ impl<'t> FlowSource<'t> {
         let has_edge = block.frame.edge.iter().any(|edge| !edge.is_empty());
         if !block.has_box && has_edge {
             self.push(out, Elastic::ZERO, block.frame, BoxContent::Empty, None);
-        } else if !block.has_box && !block.has_empty {
+        } else if !block.has_box {
+            // No box is inside of it, so nothing else leads to these.
             self.anchors.extend(&block.frame.anchors);
-            self.empty.push(block.frame);
+            if !block.has_empty {
+                self.empty.push(block.frame);
+            }
         }
         if let Some(around) = self.open.last_mut() {
             around.has_box |= block.has_box || has_edge;
@@ -174,9 +172,19 @@ impl<'t> FlowSource<'t> {
         cx: &LayoutContext<'_>,
     ) -> Result<()> {
         if collected.text.is_empty() {
-            let pieces = collected.text.pieces.iter();
-            self.anchors
-                .extend(pieces.flat_map(|piece| &piece.frame.anchors));
+            // Those of all inlines around the pieces, but of each of them once
+            let mut known = HashSet::new();
+            for piece in &collected.text.pieces {
+                let mut inlines = Vec::new();
+                let mut next = Some(&piece.frame);
+                while let Some(frame) = next.filter(|frame| known.insert(Arc::as_ptr(frame))) {
+                    inlines.push(frame);
+                    next = frame.around();
+                }
+                let inlines = inlines.into_iter().rev();
+                self.anchors
+                    .extend(inlines.flat_map(|frame| &frame.anchors));
+            }
             return Ok(());
         }
         let Some(block) = self.open.last_mut() else {
@@ -200,17 +208,13 @@ impl<'t> FlowSource<'t> {
         let count = paragraph.lines.len() as u32;
         for (number, line) in (0..count).zip(&paragraph.lines) {
             cx.services.ctx.checkpoint()?;
-            let leading = Leading {
-                own: line.leading,
-                together: number > 0,
-            };
             let few = number > 0 && too_few_lines(number, count - number, orphans, widows);
             let content = BoxContent::Line {
                 paragraph: Arc::clone(&paragraph),
                 line: number,
             };
             let frame = Arc::clone(&frame);
-            self.push(out, line.height, frame, content, Some((leading, few)));
+            self.push(out, line.height, frame, content, Some((line.leading, few)));
         }
         Ok(())
     }
@@ -222,7 +226,7 @@ impl<'t> FlowSource<'t> {
         len: Elastic,
         frame: Arc<Frame>,
         content: BoxContent,
-        line: Option<(Leading, bool)>,
+        line: Option<([SpaceSpec; 2], bool)>,
     ) {
         self.separate_breaks(out, Some(&frame));
         self.push_box(out, len, frame, content, line);
@@ -272,25 +276,19 @@ impl<'t> FlowSource<'t> {
         len: Elastic,
         frame: Arc<Frame>,
         content: BoxContent,
-        line: Option<(Leading, bool)>,
+        line: Option<([SpaceSpec; 2], bool)>,
     ) {
         let few_lines = line.as_ref().is_some_and(|(_, few)| *few);
         let leading = line.map(|(leading, _)| leading);
         let previous = self.previous.as_ref();
         let around = between(previous.map(|p| &*p.frame), &self.empty, Some(&frame));
         let mut joint = around.joint(few_lines);
-        let together = leading.as_ref().is_some_and(|leading| leading.together);
-        let before = previous.and_then(|p| p.leading.as_ref());
-        let after = leading.as_ref().map(|leading| &leading.own);
-        if before.is_some() || after.is_some() {
-            let between = |case| {
-                let [before, after] = leading_between(before, after, together, case);
-                before + after
-            };
-            joint.none += between(Case::None);
-            joint.before += between(Case::Before);
-            joint.after += between(Case::After);
-        }
+        add_leading(
+            &mut joint,
+            &around,
+            previous.and_then(|p| p.leading),
+            leading,
+        );
         let payload = BlockItem {
             empty: std::mem::take(&mut self.empty),
             anchors: std::mem::take(&mut self.anchors),
@@ -302,10 +300,7 @@ impl<'t> FlowSource<'t> {
             payload,
         };
         out.push(joint, item);
-        self.previous = Some(Previous {
-            frame,
-            leading: leading.map(|leading| leading.own),
-        });
+        self.previous = Some(Previous { frame, leading });
     }
 
     /// Closes the list.
@@ -320,9 +315,9 @@ impl<'t> FlowSource<'t> {
         let Some(previous) = self.previous.as_ref() else {
             return;
         };
-        let mut joint = between(Some(&previous.frame), &self.empty, None).joint(false);
-        let [before, _] = leading_between(previous.leading.as_ref(), None, false, Case::Before);
-        joint.before += before;
+        let around = between(Some(&previous.frame), &self.empty, None);
+        let mut joint = around.joint(false);
+        add_leading(&mut joint, &around, previous.leading, None);
         if let Some(last) = out.last_payload_mut() {
             last.trailing = std::mem::take(&mut self.empty);
             last.anchors.append(&mut self.anchors);
@@ -383,6 +378,26 @@ impl BlockSource for FlowSource<'_> {
     fn lines_after(&self, _at: &Resume, _measure: Measure, most: u32) -> u32 {
         most
     }
+}
+
+/// Adds the half-leading of the lines around a joint that is no part of them.
+fn add_leading(
+    joint: &mut Joint,
+    around: &Between<'_>,
+    before: Option<[SpaceSpec; 2]>,
+    after: Option<[SpaceSpec; 2]>,
+) {
+    let spaces = before.iter().chain(&after).flatten();
+    if spaces.into_iter().all(|space| space.len == Elastic::ZERO) {
+        return;
+    }
+    let add = |len: &mut Elastic, case| {
+        let spaces = around.leading(case, before.map(|b| b[1]), after.map(|a| a[0]));
+        spaces.into_iter().for_each(|space| *len += space);
+    };
+    add(&mut joint.none, Case::None);
+    add(&mut joint.before, Case::Before);
+    add(&mut joint.after, Case::After);
 }
 
 /// Reports a block-level object that is left out.

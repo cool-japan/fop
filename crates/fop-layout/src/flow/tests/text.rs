@@ -254,8 +254,61 @@ fn leading_can_vanish_or_merge() {
     let discard = two(r#"line-height.conditionality="discard""#);
     assert_eq!(discard, [6_830, 20_830, 34_830]);
     // With a precedence other than force only one of two equal spaces stays (4.3.1).
+    // The one after the last line gives way to that of the next block, which is forced:
+    // the spaces of all lines without anything between them are one sequence.
     let merged = two(r#"line-height.precedence="0""#);
-    assert_eq!(merged, [9_330, 9_330 + 11_500, 9_330 + 11_500 + 14_000]);
+    assert_eq!(merged, [9_330, 9_330 + 11_500, 9_330 + 2 * 11_500]);
+}
+
+/// Lines of Times have 6.83pt above and 2.17pt below the baseline, here with 2.5pt of
+/// leading before and after them that can merge or vanish.
+#[test]
+fn leading_of_lines_in_different_blocks() {
+    let two = |first: &str, second: &str| {
+        let height = r#"font-family="Times" line-height="14pt""#;
+        let soft = r#"line-height.precedence="1" line-height.conditionality="discard""#;
+        baselines(&format!(
+            r#"<fo:block {height} {soft} {first}>a</fo:block><fo:block {height} {soft} {second}>b</fo:block>"#
+        ))
+    };
+    // The first one vanishes at the top of the page, two in the middle are one.
+    assert_eq!(two("", ""), [6_830, 6_830 + 11_500]);
+    // The space of a block neither merges with them nor keeps them apart.
+    let spaced = two(r#"space-after="4pt""#, r#"space-before="3pt""#);
+    assert_eq!(spaced, [6_830, 6_830 + 15_500]);
+    // Padding does, also from the top of the page.
+    let padded = two(r#"padding-before="1pt""#, r#"padding-before="1pt""#);
+    assert_eq!(padded, [1_000 + 9_330, 1_000 + 9_330 + 15_000]);
+    // The one with the higher precedence stays, although it is smaller.
+    // The one with the higher precedence stays, although it is smaller.
+    let higher = baselines(
+        r#"<fo:block font-family="Times" line-height="14pt" line-height.precedence="1">a</fo:block><fo:block font-family="Times" line-height="11pt" line-height.precedence="2">b</fo:block>"#,
+    );
+    assert_eq!(higher, [9_330, 9_330 + 2_170 + 1_000 + 6_830]);
+    // With `line-height` as the strategy, a line has no space that could merge (4.5).
+    let inside = two("", r#"line-stacking-strategy="line-height""#);
+    assert_eq!(inside, [6_830, 6_830 + 2_170 + 2_500 + 9_330]);
+}
+
+/// At the end of a page, the leading vanishes only if no padding is after it.
+#[test]
+fn padding_keeps_leading_at_the_end_of_a_page() {
+    // 9 for the font, and 2.5 and 1 after it
+    for (padding, len) in [("0pt", 9_000), ("1pt", 12_500)] {
+        let block = format!(
+            r#"<fo:block font-family="Times" line-height="14pt" line-height.conditionality="discard" padding-after="{padding}">a</fo:block>"#
+        );
+        let list = Job::new().boxes(&document((100, 100), &block), 100_000);
+        assert_eq!(list.extent(0, 1).opt, len, "{padding}");
+    }
+    // The same where the block goes on on the next page and its padding is retained
+    for (conditionality, len) in [("discard", 9_000), ("retain", 12_500)] {
+        let block = format!(
+            r#"<fo:block font-family="Times" line-height="14pt" line-height.conditionality="discard" padding-after="1pt" padding-after.conditionality="{conditionality}" linefeed-treatment="preserve">a&#10;b</fo:block>"#
+        );
+        let list = Job::new().boxes(&document((100, 100), &block), 100_000);
+        assert_eq!(list.extent(0, 1).opt, len, "{conditionality}");
+    }
 }
 
 /// Two lines of 9pt with twice 2.5pt between them fill 23pt exactly if the leading
@@ -485,6 +538,42 @@ fn a_line_that_cannot_be_broken_is_reported() {
     assert_eq!(events.len(), 1, "{events:?}");
     assert_eq!(events[0].id, CONTENT_OVERFLOW);
     assert!(events[0].message.contains("18pt"), "{}", events[0].message);
+}
+
+/// A keep that cannot hold is broken with an event, unless the block has it too.
+#[test]
+fn a_keep_broken_by_a_line_end_is_reported() {
+    let keep = r#"keep-together.within-line="always""#;
+    let long = "aaaa bbbb cccc";
+    for (content, broken) in [
+        (
+            format!("<fo:block>x <fo:inline {keep}>aaaa bbb</fo:inline> y</fo:block>"),
+            0,
+        ),
+        (
+            format!("<fo:block>x <fo:inline {keep}>{long}</fo:inline> y</fo:block>"),
+            1,
+        ),
+        (
+            format!("<fo:block {keep}>x <fo:inline>{long}</fo:inline> y</fo:block>"),
+            0,
+        ),
+    ] {
+        let job = Job::new();
+        let pages = job.pages(&document((60, 200), &content));
+        assert_eq!(pages.len(), 1);
+        let ids: Vec<_> = events(&job).iter().map(|event| event.id).collect();
+        assert_eq!(ids, vec![KEEP_BROKEN; broken], "{content}");
+    }
+}
+
+#[test]
+fn indents_wider_than_the_page_leave_empty_areas() {
+    let content = r#"<fo:block start-indent="50pt" end-indent="40pt">ab</fo:block>"#;
+    let pages = Job::new().pages(&document((60, 200), content));
+    let texts: Vec<_> = lines(&pages[0]).into_iter().map(|line| line.text).collect();
+    assert_eq!(texts, ["a", "b"]);
+    assert!(pages[0].nodes.iter().all(|node| node.rect[2] >= 0));
 }
 
 /// The Japanese font is much higher than Courier, and its line gap as well.
@@ -738,6 +827,28 @@ fn empty_blocks_and_ids_are_not_lost() {
     assert_eq!(ids.collect::<Vec<_>>(), ["a", "b", "d"]);
     assert_eq!(list.extent(0, 1).opt, 12_000);
 
+    // Nor are those of objects around empty ones, each of them once.
+    let tree = document(
+        (60, 100),
+        r#"<fo:block id="a"><fo:block id="b"/></fo:block><fo:block><fo:inline id="c"><fo:inline id="d"/><fo:inline id="e"/></fo:inline></fo:block><fo:block>x</fo:block>"#,
+    );
+    let list = job.boxes(&tree, 60_000);
+    let item = list.get(0).expect("test: a box");
+    let mut ids: Vec<_> = item
+        .payload
+        .anchors
+        .iter()
+        .map(|anchor| match anchor {
+            Anchor::Id(node) => (tree.get(*node).and_then(|node| node.id.as_deref()), true),
+            Anchor::IdEnd(node) => (tree.get(*node).and_then(|node| node.id.as_deref()), false),
+            other => panic!("test: {other:?}"),
+        })
+        .collect();
+    ids.sort_unstable();
+    let all = ["a", "b", "c", "d", "e"].map(Some);
+    let expected = all.into_iter().flat_map(|id| [(id, false), (id, true)]);
+    assert_eq!(ids, expected.collect::<Vec<_>>());
+
     // Without any content there is one box, and so one page.
     let tree = document((60, 100), "<fo:block/>");
     let list = job.boxes(&tree, 60_000);
@@ -765,7 +876,8 @@ fn long_text(words: usize) -> FoTree {
     )
 }
 
-/// Counts steps, so that it does not depend on the machine.
+/// Counts steps, among them the lines that the breaker looks at, so that it does not
+/// depend on the machine.
 #[test]
 fn a_long_paragraph_takes_linear_work() {
     let work = |words| {
@@ -781,7 +893,7 @@ fn a_long_paragraph_takes_linear_work() {
         few > 150 && many.abs_diff(4 * few) < few / 10,
         "{few} {many}"
     );
-    assert!(four < 4 * one + one / 5, "{one} {four}");
+    assert!(four < 4 * one + one / 10, "{one} {four}");
 }
 
 /// For the time that it takes, in a release build

@@ -7,7 +7,7 @@
 
 use super::items::{InlineKind, Piece};
 use crate::flow::element::Elastic;
-use crate::flow::frame::{resolve_spaces, Case, Frame, SpaceSpec};
+use crate::flow::frame::{Frame, SpaceSpec};
 use crate::flow::style::font_request;
 use crate::flow::Mpt;
 use fop_core::style::{Conditionality, LineHeight, LineStackingStrategy, SpacePrecedence};
@@ -95,6 +95,14 @@ pub struct BlockLines {
     spaces: Option<[SpaceSpec; 2]>,
 }
 
+/// Half-leading that is a part of its line. The space beside it is empty, but as it
+/// is forced, the half-leading of another line that is not gives way to it (4.3.1).
+const INSIDE: SpaceSpec = SpaceSpec {
+    len: Elastic::ZERO,
+    precedence: None,
+    retain: true,
+};
+
 /// The size of one line
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LineSize {
@@ -168,34 +176,13 @@ impl BlockLines {
         LineSize {
             height,
             baseline,
-            leading: self.spaces.unwrap_or_default(),
+            leading: match self.spaces {
+                Some(spaces) => spaces,
+                // The spaces of these lines are zero (4.5).
+                None if by_line_height => [SpaceSpec::NONE; 2],
+                None => [INSIDE; 2],
+            },
         }
-    }
-}
-
-/// The half-leading between two lines that is no part of them: right after the first
-/// one, and right before the second one
-///
-/// It merges with that of other lines of the paragraph, but never with the spaces
-/// of blocks. `together` tells whether both lines are neighbours in one paragraph;
-/// then all of it counts as being after the first one.
-#[must_use]
-pub fn leading_between(
-    previous: Option<&[SpaceSpec; 2]>,
-    next: Option<&[SpaceSpec; 2]>,
-    together: bool,
-    case: Case,
-) -> [Elastic; 2] {
-    let after = previous.map_or(SpaceSpec::NONE, |leading| leading[1]);
-    let before = next.map_or(SpaceSpec::NONE, |leading| leading[0]);
-    match case {
-        Case::None if together => [
-            resolve_spaces(&[after, before], false, false),
-            Elastic::ZERO,
-        ],
-        Case::None => [after.len, before.len],
-        Case::Before => [resolve_spaces(&[after], false, true), Elastic::ZERO],
-        Case::After => [Elastic::ZERO, resolve_spaces(&[before], true, false)],
     }
 }
 

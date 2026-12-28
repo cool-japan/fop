@@ -109,7 +109,8 @@ pub fn place_line(
             size: LogicalSize { i: len, b: height },
         })
     };
-    let area = rect(start, line.width);
+    // Indents can leave less than nothing.
+    let area = rect(start, line.width.max(0));
     // Half of what a line loses is above its text.
     let baseline = line.baseline + (height - line.height.opt) / 2;
     let baseline = area[1].saturating_add(points(baseline));
@@ -250,6 +251,7 @@ impl Rooms {
         let mut waiting = joint(around(from)).after;
         let mut last = None;
         for number in pieces.clone() {
+            super::collect::work(1);
             if number > pieces.start {
                 let (before, after) = (frame(number - 1), frame(number));
                 let same = before.zip(after).is_some_and(|(b, a)| Arc::ptr_eq(b, a));
