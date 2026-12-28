@@ -13,6 +13,7 @@ use crate::flow::build::build_part;
 use crate::flow::element::{BreakTo, Elastic, List};
 use crate::flow::frame::{Edge, Frame, FrameKind, Repeat, SpaceSpec};
 use crate::flow::inline::place::Reference;
+use crate::flow::inline::slot::Numbers;
 use crate::flow::page::breaker::{Chosen, Place};
 use crate::flow::page::inserts::InsertRange;
 use crate::flow::Mpt;
@@ -446,8 +447,15 @@ fn every_area_is_where_the_model_has_it() {
                 };
                 let mut nodes = Vec::new();
                 let reference = Reference::default();
-                build_part(&mut nodes, &flow.list, &chosen, &reference, job.services())
-                    .expect("test: built");
+                build_part(
+                    &mut nodes,
+                    &flow.list,
+                    &chosen,
+                    &reference,
+                    Numbers::default(),
+                    job.services(),
+                )
+                .expect("test: built");
                 let found = nodes.iter().map(|node| {
                     let PageNodeKind::Block(decoration) = &node.kind else {
                         panic!("test: only blocks");

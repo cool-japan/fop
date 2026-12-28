@@ -5,6 +5,8 @@ mod blocks;
 mod breaks;
 mod document;
 mod frames;
+mod inline;
+mod inline_breaks;
 mod last;
 mod lines;
 mod notes;

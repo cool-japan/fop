@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Every leader-pattern, with lengths that are fixed, elastic or limited. -->
+<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
+  <fo:layout-master-set>
+    <fo:simple-page-master master-name="page" page-width="300pt" page-height="200pt"
+        margin-top="20pt" margin-bottom="20pt" margin-left="20pt" margin-right="20pt">
+      <fo:region-body/>
+    </fo:simple-page-master>
+  </fo:layout-master-set>
+  <fo:page-sequence master-reference="page">
+    <fo:flow flow-name="xsl-region-body" font-family="Courier" font-size="10pt" line-height="12pt">
+      <fo:block text-align-last="justify">T1 <fo:leader leader-pattern="dots"/> P1</fo:block>
+      <fo:block>T2 <fo:leader leader-pattern="rule" leader-length="50pt" rule-thickness="1pt" color="#cc0000"/> P2</fo:block>
+      <fo:block>T3 <fo:leader leader-pattern="dots" leader-pattern-width="0pt" leader-length="60pt"/> P3</fo:block>
+      <fo:block>T4 <fo:leader leader-pattern="use-content" leader-pattern-width="20pt" leader-length="60pt">ab</fo:leader> P4</fo:block>
+      <fo:block text-align-last="justify">T5 <fo:leader leader-pattern="rule" leader-length.maximum="100pt" rule-thickness="1pt" color="#0000cc"/> P5</fo:block>
+      <fo:block>T6 <fo:leader leader-pattern="use-content" leader-pattern-width="20pt" leader-length="60pt" leader-alignment="reference-area">cd</fo:leader> P6</fo:block>
+    </fo:flow>
+  </fo:page-sequence>
+</fo:root>

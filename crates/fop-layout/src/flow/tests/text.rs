@@ -11,16 +11,17 @@ use crate::flow::block::{Anchor, BlockItem, BlockSource, BoxContent, Measure, Pr
 use crate::flow::element::{BreakTo, List};
 use crate::flow::inline::collect::WORK;
 use crate::flow::inline::place::{place_line, Reference};
+use crate::flow::inline::slot::Numbers;
 use crate::flow::page::inserts::Inserts;
 use crate::flow::style::{CONTENT_OVERFLOW, KEEP_BROKEN, WORD_BROKEN};
 use crate::flow::tree::FrameIds;
 use crate::flow::{DocumentLayout, LayoutContext, Mpt};
 use crate::Services;
 use build_font::{collection, FontBuilder};
-use fop_context::{CollectSink, Context, Event};
+use fop_context::{CollectSink, Context, Event, Limits};
 use fop_core::{FoNodeData, FoTree, FoTreeBuilder};
 use fop_fonts::{FontSession, FontSet, FontSetBuilder};
-use fop_resources::{DenyAll, ImageStore, ImageStoreOptions};
+use fop_resources::{AccessPolicy, ImageStore, ImageStoreOptions, PolicyResolver};
 use fop_types::Result;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -58,7 +59,7 @@ pub(super) struct Job {
     pub(super) events: Arc<CollectSink>,
     ctx: Context,
     fonts: FontSession,
-    images: ImageStore,
+    pub(super) images: ImageStore,
 }
 
 impl Job {
@@ -67,13 +68,25 @@ impl Job {
     }
 
     fn with(fonts: Arc<FontSet>) -> Self {
+        Self::build(fonts, Limits::default())
+    }
+
+    pub(super) fn limited(limits: Limits) -> Self {
+        Self::build(FontSet::standard_only(), limits)
+    }
+
+    fn build(fonts: Arc<FontSet>, limits: Limits) -> Self {
         let events = Arc::new(CollectSink::default());
-        let ctx = Context::builder().sink(events.clone()).build();
+        let ctx = Context::builder().limits(limits).sink(events.clone());
+        let ctx = ctx.build();
+        // Images are in the documents.
+        let resolver = PolicyResolver::new(&AccessPolicy::deny_all(), []);
+        let resolver = resolver.expect("test: a policy without directories");
         Self {
             events,
             ctx: ctx.expect("test: context"),
             fonts: FontSession::new(fonts, FONT_POLICY),
-            images: ImageStore::new(Arc::new(DenyAll), ImageStoreOptions::default()),
+            images: ImageStore::new(Arc::new(resolver), ImageStoreOptions::default()),
         }
     }
 
@@ -87,10 +100,13 @@ impl Job {
     }
 
     pub(super) fn pages(&self, tree: &FoTree) -> Vec<PageArea> {
+        self.run(tree).expect("test: laid out")
+    }
+
+    pub(super) fn run(&self, tree: &FoTree) -> Result<Vec<PageArea>> {
         let mut pages = Pages::default();
-        let layout = DocumentLayout::new(tree, self.services());
-        layout.run(&mut pages).expect("test: laid out");
-        pages.0
+        DocumentLayout::new(tree, self.services()).run(&mut pages)?;
+        Ok(pages.0)
     }
 
     /// All boxes of the flow in a document
@@ -155,9 +171,9 @@ pub(super) fn lines(page: &PageArea) -> Vec<Found> {
                 line.left = line.left.min(x - EDGE);
                 line.right = line.right.max(x + width - EDGE);
             }
-            // The tests in `blocks` look at them.
-            PageNodeKind::Block(_) => {}
-            _ => panic!("test: only blocks, lines and text"),
+            PageNodeKind::Late(_) => panic!("test: there are no late places"),
+            // The tests in `blocks` and `inline` look at them.
+            _ => {}
         }
     }
     found
@@ -722,7 +738,15 @@ fn check_widths(tree: &FoTree, align: &str) -> usize {
         let line = &paragraph.lines[*line as usize];
         let place = |line| {
             let at = LogicalPoint::default();
-            let nodes = place_line(job.services(), paragraph, line, at, 12_000, &reference);
+            let nodes = place_line(
+                job.services(),
+                paragraph,
+                line,
+                at,
+                12_000,
+                &reference,
+                Numbers::default(),
+            );
             let nodes = nodes.expect("test: placed");
             let texts = nodes[1..].iter().map(|node| node.rect);
             texts.fold((i32::MAX, i32::MIN), |(left, right), [x, _, width, _]| {
@@ -936,4 +960,31 @@ fn eighty_thousand_words() {
     let pages = Job::new().pages(&tree);
     println!("{} pages in {:?}", pages.len(), start.elapsed());
     assert!(start.elapsed().as_secs_f64() < 2.0);
+}
+
+/// A document of 300,000 Japanese characters, in paragraphs of `each` characters
+fn japanese_text(each: usize) -> FoTree {
+    let text: String = "日本語の組版、漢字を文書のはを（日本）。"
+        .chars()
+        .cycle()
+        .take(each)
+        .collect();
+    let block = format!(r#"<fo:block text-align="justify" xml:lang="ja">{text}</fo:block>"#);
+    let blocks = block.repeat(300_000 / each);
+    let content = format!(r#"<fo:block font-family="Japanese">{blocks}</fo:block>"#);
+    document((400, 700), &content)
+}
+
+/// For the time that it takes, in a release build
+#[test]
+#[ignore = "measures time"]
+fn three_hundred_thousand_ideographs() {
+    for each in [300, 300_000] {
+        let tree = japanese_text(each);
+        let job = Job::with(japanese());
+        let start = std::time::Instant::now();
+        let pages = job.pages(&tree);
+        println!("{each}: {} pages in {:?}", pages.len(), start.elapsed());
+        assert!(start.elapsed().as_secs_f64() < 2.0);
+    }
 }

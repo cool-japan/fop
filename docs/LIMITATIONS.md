@@ -45,8 +45,11 @@ fail, and all others must pass. `cargo test --test corpus known_failures --
 | [inherit/every-level](../tests/corpus/inherit/every-level.fo) | Inheritance through page-sequence, flow, block and inline (XSL-FO 1.1, 5.1.4) | 15 | 16 |
 | [inherit/root-properties](../tests/corpus/inherit/root-properties.fo) | Inheritance from fo:root (XSL-FO 1.1, 5.1.4) | 8 | 8 |
 | [inline/alignment](../tests/corpus/inline/alignment.fo) | text-align and text-align-last (XSL-FO 1.1, 7.16.9 and 7.16.10) | 8 | 9 |
+| [inline/baseline-shift](../tests/corpus/inline/baseline-shift.fo) | Baselines of inlines and the height of their lines (XSL-FO 1.1, 7.14.2, 7.14.3 and 7.16.5) | 3 | 17 |
 | [inline/japanese-latin](../tests/corpus/inline/japanese-latin.fo) | Lines of Japanese and Latin text, justified (XSL-FO 1.1, 7.16.9 and 7.16.4) | 7 | 12 |
+| [inline/leaders](../tests/corpus/inline/leaders.fo) | Leaders: patterns, lengths and alignment (XSL-FO 1.1, 6.6.9 and 7.22) | 3 | 18 |
 | [inline/line-breaking](../tests/corpus/inline/line-breaking.fo) | Line breaking measures the text with the font that is painted | 11 | 11 |
+| [inline/link-across-lines](../tests/corpus/inline/link-across-lines.fo) | A link over a line break (XSL-FO 1.1, 6.9.2): every line has a part of it, with its border (4.3.1) | 7 | 17 |
 | [inline/long-words](../tests/corpus/inline/long-words.fo) | Words that are wider than their line are broken instead of sticking out | 4 | 13 |
 | [inline/mixed-sizes](../tests/corpus/inline/mixed-sizes.fo) | Height and baseline of lines with type of several sizes (XSL-FO 1.1, 4.5 and 7.16.6) | 5 | 17 |
 | [inline/mixed-styles](../tests/corpus/inline/mixed-styles.fo) | Inline formatting inside one line | 8 | 12 |
@@ -77,7 +80,7 @@ fail, and all others must pass. `cargo test --test corpus known_failures --
 | [text/cdata-and-comments](../tests/corpus/text/cdata-and-comments.fo) | Text split over several XML events is one run of characters | 6 | 6 |
 | [text/character-references](../tests/corpus/text/character-references.fo) | References in text (XML 1.0, 4.4): no character is lost and no line is broken at a reference | 10 | 10 |
 | [text/spaces-at-inline-boundaries](../tests/corpus/text/spaces-at-inline-boundaries.fo) | White space at inline boundaries (XSL-FO 1.1, 7.16.8: only space around line ends is removed) | 3 | 7 |
-| **Total** | | **345** | **568** |
+| **Total** | | **358** | **620** |
 <!-- end of corpus results -->
 
 The numbers count checks, not features. A document that fails one check may

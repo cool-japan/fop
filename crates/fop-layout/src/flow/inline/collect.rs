@@ -1,20 +1,27 @@
 //! The text of a paragraph, collected from inline objects of any depth
 
-use super::items::{InlineKind, ParagraphText, Piece, Slot};
+use super::graphic::{svg_size, Graphic, DEFAULT_DPI};
+use super::items::{InlineKind, Object, Paragraph, ParagraphText, Piece, Slot};
+use super::leader;
 use super::metrics::set_reach;
 use super::white_space::{is_line_end, linefeed, treat, Removed, RemovedCounts, Unit, UnitKind};
+use crate::area::page::LinkTarget;
 use crate::flow::block::Anchor;
 use crate::flow::element::Elastic;
 use crate::flow::frame::{Edge, Frame, FrameId, FrameKind, SpaceSpec};
-use crate::flow::style::{base_direction, inline_edges, inline_spaces, FontStyles, TextStyles};
+use crate::flow::style::{
+    base_direction, inline_edges, inline_spaces, FontStyles, TextStyles, CONTENT_OVERFLOW,
+};
 use crate::flow::tree::{anchors, is_block_level, page_sequence, FrameIds, Visit, Walk};
+use crate::flow::Mpt;
 use crate::Services;
 use fop_context::{Event, Severity};
 use fop_core::style::{
-    Direction, Keep, LinefeedTreatment, SuppressAtLineBreak, TextTransform, UnicodeBidi,
+    Direction, Keep, LinefeedTreatment, Overflow, SuppressAtLineBreak, TextTransform, UnicodeBidi,
 };
 use fop_core::{ComputedStyle, FoNode, FoNodeData, FoTree, NodeId, Result};
 use fop_fonts::{JustifyRule, LineBreakRule, ParagraphInput, TextSpan, TextStyle};
+use fop_resources::{uri_specification, ImageError, ImageId};
 use fop_types::{DiagnosticCode, Length};
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -24,7 +31,7 @@ use std::sync::Arc;
 const POP: char = '\u{202C}';
 
 /// What stands for an object in the text
-const OBJECT: char = '\u{FFFC}';
+const OBJECT: &str = "\u{FFFC}";
 
 /// The text between two blocks
 #[derive(Clone, Debug)]
@@ -53,6 +60,7 @@ struct Draft {
     kind: InlineKind,
     style: Arc<TextStyle>,
     len: Elastic,
+    object: Option<Arc<Object>>,
 }
 
 /// Collects the paragraphs of one block
@@ -72,6 +80,10 @@ pub struct Collector {
     block: NodeId,
     block_style: Arc<ComputedStyle>,
     block_frame: Option<Arc<Frame>>,
+    /// Where the link around the block leads
+    link: Option<LinkTarget>,
+    /// Whether the text is what a leader repeats
+    in_leader: bool,
     open: Vec<Open>,
 }
 
@@ -101,6 +113,8 @@ struct Gather<'g> {
     removed: RemovedCounts,
     /// Whether the character before was part of a word, for `text-transform`
     in_word: bool,
+    /// Where the links lead that are open here
+    links: HashMap<NodeId, LinkTarget>,
 }
 
 impl Collector {
@@ -122,6 +136,8 @@ impl Collector {
             block,
             block_style,
             block_frame: frame.cloned(),
+            link: None,
+            in_leader: false,
             open: Vec::new(),
         }
     }
@@ -133,6 +149,26 @@ impl Collector {
     pub fn resize(&mut self, frame: &Arc<Frame>, base: Length) {
         self.block_frame = Some(Arc::clone(frame));
         self.base = base;
+    }
+
+    /// The same collector for a block in an `fo:basic-link`: all lines of it are links. For
+    /// a block in another one the value comes from [`Collector::link`] of that.
+    #[must_use]
+    pub fn with_link(mut self, link: Option<LinkTarget>) -> Self {
+        self.link = link;
+        self
+    }
+
+    /// Where the innermost link leads that is around the place where the collector is
+    #[must_use]
+    pub fn link(&self, tree: &FoTree) -> Option<LinkTarget> {
+        let mut nodes = self
+            .open
+            .iter()
+            .rev()
+            .filter_map(|open| tree.get(open.node));
+        let inner = nodes.find_map(|node| link_target(&node.data));
+        inner.or_else(|| self.link.clone())
     }
 
     /// The innermost frame around the place where the collector is. A block that
@@ -178,6 +214,7 @@ impl Collector {
             units: Vec::new(),
             removed: RemovedCounts::default(),
             in_word: false,
+            links: HashMap::new(),
         }
         .run(walk)
     }
@@ -185,7 +222,7 @@ impl Collector {
 
 impl Gather<'_> {
     fn run(mut self, walk: &mut Walk<'_>) -> Result<Option<Collected>> {
-        self.begin();
+        self.begin(walk.tree());
         while let Some(step) = walk.peek() {
             self.services.ctx.checkpoint()?;
             work(1);
@@ -204,19 +241,25 @@ impl Gather<'_> {
                 }
             }
         }
-        treat(&mut self.units, &mut self.removed);
+        treat(&mut self.units, !self.all.in_leader, &mut self.removed);
         self.interrupt();
         self.finish(walk.tree())
     }
 
     /// Goes on with the objects that are open at the start of a paragraph.
-    fn begin(&mut self) {
+    fn begin(&mut self, tree: &FoTree) {
         let mut parent = Arc::clone(&self.root);
         for open in &mut self.all.open {
             let start = open.used.then_some(0);
             open.frame = cut(&open.frame, start, &parent);
             open.used = false;
             parent = Arc::clone(&open.frame);
+        }
+        for open in &self.all.open {
+            let data = tree.get(open.node).map(|node| &node.data);
+            if let Some(target) = data.and_then(link_target) {
+                self.links.insert(open.node, target);
+            }
         }
         self.reopen_bidi();
     }
@@ -245,12 +288,34 @@ impl Gather<'_> {
                 let sequence = cited_sequence(walk, id, ref_id);
                 self.slot(walk.tree(), id, &style, Slot::CitationLast(id), sequence);
             }
+            // It must not be inside of another one (6.6.9), where the patterns of both would
+            // multiply.
+            FoNodeData::Leader if self.all.in_leader => {
+                self.report(node, "is left out inside of another fo:leader")?;
+                walk.skip_content();
+                self.open(walk.tree(), id, &style, false);
+            }
             FoNodeData::Leader => {
                 self.open(walk.tree(), id, &style, true);
-                self.leader(id, &style);
+                self.leader(walk, id, &style)?;
+            }
+            FoNodeData::ExternalGraphic { src } => {
+                self.open(walk.tree(), id, &style, true);
+                self.external_graphic(walk.tree(), id, &style, src)?;
+                walk.skip_content();
+            }
+            FoNodeData::InstreamForeignObject { foreign_xml } => {
+                self.open(walk.tree(), id, &style, true);
+                // No renderer paints vector images yet.
+                self.unsupported(node)?;
+                let size = svg_size(foreign_xml).unwrap_or_default();
+                self.graphic(node, &style, None, size)?;
                 walk.skip_content();
             }
             FoNodeData::Inline | FoNodeData::BasicLink { .. } => {
+                if let Some(target) = link_target(&node.data) {
+                    self.links.insert(id, target);
+                }
                 self.open(walk.tree(), id, &style, true);
                 self.open_bidi(&style);
             }
@@ -269,9 +334,7 @@ impl Gather<'_> {
                 self.unsupported(node)?;
                 self.open(walk.tree(), id, &style, false);
             }
-            FoNodeData::ExternalGraphic { .. }
-            | FoNodeData::InstreamForeignObject { .. }
-            | FoNodeData::InlineContainer
+            FoNodeData::InlineContainer
             | FoNodeData::ScalingValueCitation { .. }
             | FoNodeData::Float
             | FoNodeData::InitialPropertySet => {
@@ -295,8 +358,12 @@ impl Gather<'_> {
 
     /// Reports an object that is left out.
     fn unsupported(&self, node: &FoNode) -> Result<()> {
+        self.report(node, "has no effect on the output yet")
+    }
+
+    fn report(&self, node: &FoNode, what: &str) -> Result<()> {
         let name = node.data.element_name();
-        let message = format!("fo:{name}: this formatting object has no effect on the output yet");
+        let message = format!("fo:{name}: this formatting object {what}");
         let event = Event::new(
             DiagnosticCode::UnsupportedElement.event_id(),
             Severity::Warning,
@@ -472,6 +539,7 @@ impl Gather<'_> {
                 kind: InlineKind::Nothing,
                 style,
                 len: Elastic::ZERO,
+                object: None,
             });
         }
     }
@@ -492,6 +560,7 @@ impl Gather<'_> {
             kind,
             style: Arc::clone(style),
             len,
+            object: None,
         });
         // The fonts refuse a text of 4 GiB, and pieces need more than that.
         (self.drafts.len() - 1) as u32
@@ -591,24 +660,121 @@ impl Gather<'_> {
         self.fixed(&text, InlineKind::Slot(slot), &fonts.normal, Elastic::ZERO);
     }
 
-    fn leader(&mut self, id: NodeId, style: &Arc<ComputedStyle>) {
-        let length = &style.leader.length;
-        let [min, opt, max] = [length.minimum, length.optimum, length.maximum].map(|length| {
-            let given = length.given().unwrap_or_default();
-            given.resolve(self.all.base).to_mpt()
+    /// Adds a leader, and takes its content from the walk.
+    fn leader(
+        &mut self,
+        walk: &mut Walk<'_>,
+        id: NodeId,
+        style: &Arc<ComputedStyle>,
+    ) -> Result<()> {
+        let mut content = None;
+        if leader::has_content(style) {
+            content = self.leader_content(walk, id, style)?;
+            // A block inside of it has ended the content.
+            while let Some(step) = walk.peek() {
+                if matches!(step, Visit::Leave(at, _) if at == id) {
+                    break;
+                }
+                walk.next();
+            }
+        } else {
+            walk.skip_content();
+        }
+        let len = leader::length(style, self.all.base);
+        let object = leader::object(style, self.all.base, content);
+        self.object(InlineKind::Leader(id), style, len, object);
+        Ok(())
+    }
+
+    /// The content of a leader as one line. It has no place on the page of its own, so
+    /// it has no ids.
+    fn leader_content(
+        &mut self,
+        walk: &mut Walk<'_>,
+        id: NodeId,
+        style: &Arc<ComputedStyle>,
+    ) -> Result<Option<Paragraph>> {
+        let mut sources = Sources {
+            services: self.services,
+            ids: &mut *self.ids,
+            markers: self.markers,
+        };
+        let mut inner = Collector::new((id, Arc::clone(style)), None, self.all.base);
+        inner.in_leader = true;
+        let content = inner.paragraph(walk, &mut sources)?;
+        // Spaces alone would be seen as little.
+        let content = content.filter(|content| {
+            let is_blank = content.text.shaped.text().trim().is_empty();
+            !is_blank || !content.text.boxes.is_empty()
         });
-        // A minimum above the others wins.
-        let max = max.max(min);
-        let opt = opt.clamp(min, max);
+        let content = content.map(|content| Paragraph::new(&content, self.services, Mpt::MAX));
+        content.transpose()
+    }
+
+    fn external_graphic(
+        &mut self,
+        tree: &FoTree,
+        id: NodeId,
+        style: &Arc<ComputedStyle>,
+        src: &str,
+    ) -> Result<()> {
+        let services = self.services;
+        // Every problem has been reported.
+        let image = match services.load_image(tree, id, src) {
+            Ok(image) => Some(image),
+            Err(ImageError::Stopped(reason)) => return Err(reason.into()),
+            Err(_) => None,
+        };
+        let info = image.and_then(|image| services.images.info(image));
+        let size = info.map(|info| info.intrinsic_size(DEFAULT_DPI));
+        let Some(node) = tree.get(id) else {
+            return Ok(());
+        };
+        self.graphic(node, style, image, size.unwrap_or_default())
+    }
+
+    /// Adds a graphic with this size of its own. One that cannot be shown keeps the room
+    /// that the document gives it.
+    fn graphic(
+        &mut self,
+        node: &FoNode,
+        style: &Arc<ComputedStyle>,
+        image: Option<ImageId>,
+        size: (Length, Length),
+    ) -> Result<()> {
+        let graphic = Graphic::new(style, self.all.base, image, size);
+        if graphic.width == 0 && graphic.inner == 0 {
+            return Ok(());
+        }
+        let over = graphic.overflow();
+        if over > 0 && style.dimensions.overflow == Overflow::ErrorIfOverflow {
+            let over = Length::from_mpt(over);
+            let name = node.data.element_name();
+            let message = format!("the image is {over} larger than the viewport of its fo:{name}");
+            let event = Event::new(CONTENT_OVERFLOW, Severity::Warning, message);
+            let event = event.with_param("element", name).at(node.location);
+            self.services.ctx.report(event)?;
+        }
+        let kind = image.map_or(InlineKind::Blank, InlineKind::Image);
+        let len = Elastic::rigid(graphic.width);
+        self.object(kind, style, len, Some(Object::Graphic(graphic)));
+        Ok(())
+    }
+
+    /// Adds an object that is one character of the text.
+    fn object(
+        &mut self,
+        kind: InlineKind,
+        style: &Arc<ComputedStyle>,
+        len: Elastic,
+        object: Option<Object>,
+    ) {
         self.in_word = false;
         let fonts = self.style(style);
-        let text = OBJECT.encode_utf8(&mut [0; 4]).to_owned();
-        self.fixed(
-            &text,
-            InlineKind::Leader(id),
-            &fonts.normal,
-            Elastic { min, opt, max },
-        );
+        self.fixed(OBJECT, kind, &fonts.normal, len);
+        if let Some(draft) = self.drafts.last_mut() {
+            draft.object = object.map(Arc::new);
+        }
     }
 
     fn fixed(&mut self, text: &str, kind: InlineKind, style: &Arc<TextStyle>, len: Elastic) {
@@ -682,7 +848,11 @@ impl Gather<'_> {
                 let at = text.len() as u32;
                 text.push(unit.c);
                 let end = text.len() as u32;
-                let vanishes = [unit.vanishes_at_start(), unit.vanishes_at_end()];
+                let vanishes = if self.all.in_leader {
+                    [unit.is_empty(); 2]
+                } else {
+                    [unit.vanishes_at_start(), unit.vanishes_at_end()]
+                };
                 for (ranges, vanishes) in vanishing.iter_mut().zip(vanishes) {
                     extend(ranges, vanishes.then_some(at..end));
                 }
@@ -708,6 +878,7 @@ impl Gather<'_> {
                 above: 0,
                 below: 0,
                 shift: 0,
+                object: draft.object,
             });
         }
         if pieces.is_empty() {
@@ -715,7 +886,11 @@ impl Gather<'_> {
         }
 
         let services = self.services;
-        set_reach(&mut pieces, &self.all.block_style, tree, services.fonts);
+        let block = &self.all.block_style;
+        let boxes = set_reach(&mut pieces, block, self.all.base, tree, services.fonts);
+        let has_elastic_leader = pieces.iter().any(|piece| {
+            matches!(piece.kind, InlineKind::Leader(_)) && piece.len.min < piece.len.opt
+        });
         let input = ParagraphInput {
             text: &text,
             spans: &spans,
@@ -731,6 +906,10 @@ impl Gather<'_> {
             removed,
             at_start,
             at_end,
+            boxes,
+            links: std::mem::take(&mut self.links),
+            has_elastic_leader,
+            link: self.all.link.clone(),
         });
         Ok(Some(Collected {
             text,
@@ -772,6 +951,26 @@ fn paragraph_frame(
         parent,
     )
     .seal(keep)
+}
+
+/// Where an `fo:basic-link` leads: to the external destination if it has both, which is an
+/// error of the document (6.9.2)
+fn link_target(data: &FoNodeData) -> Option<LinkTarget> {
+    let FoNodeData::BasicLink {
+        internal_destination,
+        external_destination,
+    } = data
+    else {
+        return None;
+    };
+    let given = |value: &Option<String>| {
+        let value = value.as_deref().map(str::trim);
+        value.filter(|value| !value.is_empty()).map(str::to_owned)
+    };
+    if let Some(uri) = given(external_destination) {
+        return Some(LinkTarget::Uri(uri_specification(&uri).into()));
+    }
+    given(internal_destination).map(|id| LinkTarget::Id(id.into()))
 }
 
 /// The same frame around another one, and broken by a block at one side

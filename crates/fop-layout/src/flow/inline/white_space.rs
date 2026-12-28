@@ -140,7 +140,7 @@ impl Unit {
     }
 
     /// Whether it has no length anywhere
-    fn is_empty(self) -> bool {
+    pub(super) fn is_empty(self) -> bool {
         self.kind == UnitKind::Control || self.c == '\u{200B}'
     }
 }
@@ -173,7 +173,10 @@ pub fn linefeed(c: char, treatment: LinefeedTreatment) -> Option<char> {
 /// A tab or carriage return that stands for a collapsed run becomes a space, as
 /// 7.16.12 says; a carriage return becomes one in any case, because it would end
 /// the line.
-pub fn treat(units: &mut Vec<Unit>, counts: &mut RemovedCounts) {
+///
+/// `ends` tells whether lines begin and end with the text. The content of a leader stands
+/// inside of a line, so that a space at its end stays.
+pub fn treat(units: &mut Vec<Unit>, ends: bool, counts: &mut RemovedCounts) {
     let mut fate = vec![None; units.len()];
     collapse(units, &mut fate);
     for unit in units.iter_mut() {
@@ -182,7 +185,7 @@ pub fn treat(units: &mut Vec<Unit>, counts: &mut RemovedCounts) {
             unit.c = ' ';
         }
     }
-    trim(units, &mut fate);
+    trim(units, ends, &mut fate);
     for &removed in fate.iter().flatten() {
         counts[removed as usize] += 1;
     }
@@ -232,8 +235,8 @@ fn collapse(units: &[Unit], fate: &mut [Option<Removed>]) {
 }
 
 /// What vanishes where a line begins or ends in any case
-fn trim(units: &[Unit], fate: &mut [Option<Removed>]) {
-    let mut line_start = true;
+fn trim(units: &[Unit], ends: bool, fate: &mut [Option<Removed>]) {
+    let mut line_start = ends;
     // What would vanish if the line ended here
     let mut tail: Vec<usize> = Vec::new();
     for (at, unit) in units.iter().enumerate() {
@@ -256,7 +259,7 @@ fn trim(units: &[Unit], fate: &mut [Option<Removed>]) {
             }
         }
     }
-    for at in tail {
+    for at in tail.into_iter().filter(|_| ends) {
         fate[at] = Some(Removed::LineEnd);
     }
 }
@@ -277,7 +280,7 @@ mod tests {
                 None => counts[Removed::Linefeed as usize] += 1,
             }
         }
-        treat(&mut units, &mut counts);
+        treat(&mut units, true, &mut counts);
         let stays: String = units.iter().map(|unit| unit.c).collect();
         let removed: u32 = counts.iter().sum();
         assert_eq!(
@@ -377,7 +380,7 @@ mod tests {
             unit(' ', Auto),
         ];
         let mut counts = RemovedCounts::default();
-        treat(&mut units, &mut counts);
+        treat(&mut units, true, &mut counts);
         assert_eq!(units.iter().map(|u| u.c).collect::<String>(), " a");
         assert_eq!(counts, [0, 0, 0, 0, 0, 3]);
     }
@@ -390,7 +393,7 @@ mod tests {
         let control = Unit::kept('\u{202B}', 0, UnitKind::Control);
         let fixed = Unit::kept(' ', 0, UnitKind::Fixed);
         let mut units = vec![control, space, letter, space, control, space, fixed];
-        treat(&mut units, &mut RemovedCounts::default());
+        treat(&mut units, true, &mut RemovedCounts::default());
         let text: String = units.iter().map(|u| u.c).collect();
         assert_eq!(text, "\u{202B}a \u{202B} ");
     }
@@ -460,7 +463,7 @@ mod tests {
                     };
                     units.push(Unit::new(c, 0, &style, SuppressAtLineBreak::Auto));
                 }
-                treat(&mut units, &mut RemovedCounts::default());
+                treat(&mut units, true, &mut RemovedCounts::default());
                 let found: Vec<_> = units
                     .iter()
                     .map(|u| (u.c, u.treatment, u.collapse))

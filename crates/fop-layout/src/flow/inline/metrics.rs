@@ -5,19 +5,21 @@
 //! font are those of the first font of its style: a character that comes from
 //! another font does not make its line higher than the others.
 
-use super::items::{InlineKind, Piece};
+use super::baseline::{line_height, Baselines};
+use super::items::{InlineKind, Object, Piece};
 use crate::flow::element::Elastic;
-use crate::flow::frame::{Frame, SpaceSpec};
+use crate::flow::frame::{Frame, FrameId, SpaceSpec};
 use crate::flow::style::font_request;
 use crate::flow::Mpt;
-use fop_core::style::{Conditionality, LineHeight, LineStackingStrategy, SpacePrecedence};
+use fop_core::style::{
+    BackgroundImage, BorderSide, Conditionality, LengthConditional, LengthPercent, LineHeight,
+    LineHeightShiftAdjustment, LineStackingStrategy, SpacePrecedence,
+};
 use fop_core::{ComputedStyle, FoNodeData, FoTree};
 use fop_fonts::FontSession;
+use fop_types::Length;
 use std::collections::HashMap;
 use std::sync::Arc;
-
-/// `line-height="normal"` in percent of the font size (7.16.4 recommends 100 to 120)
-const NORMAL: Mpt = 120;
 
 /// How far something reaches above and below a baseline
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -31,6 +33,14 @@ impl Reach {
         Self {
             above: self.above.max(other.above),
             below: self.below.max(other.below),
+        }
+    }
+
+    /// The same with its own baseline this much higher
+    fn raised(self, shift: Mpt) -> Self {
+        Self {
+            above: self.above + shift,
+            below: self.below - shift,
         }
     }
 }
@@ -54,11 +64,7 @@ impl Nominal {
             below: given.text_depth.unwrap_or(metrics.descent).to_mpt(),
         };
         let height = match style.text.line_height {
-            LineHeight::Normal => Elastic::rigid(size.to_mpt() * NORMAL / 100),
-            LineHeight::Factor(factor) => {
-                Elastic::rigid((size.to_mpt() as f64 * f64::from(factor)).round() as Mpt)
-            }
-            // Percentages are lengths by now.
+            LineHeight::Normal | LineHeight::Factor(_) => Elastic::rigid(line_height(style)),
             LineHeight::Space(space) => Elastic {
                 min: space.minimum.length.to_mpt().max(0),
                 opt: space.optimum.length.to_mpt().max(0),
@@ -186,59 +192,152 @@ impl BlockLines {
     }
 }
 
-/// Finds out how far the pieces of a paragraph reach, with all inlines around them.
+/// The border rectangles of the inline objects of a paragraph that can be seen or
+/// clicked, as distances above and below the baseline of the line
+pub(super) type Boxes = HashMap<FrameId, [Mpt; 2]>;
+
+/// Finds out where the baselines of the pieces of a paragraph are, and how far these
+/// reach with all inlines around them.
 ///
 /// `block` is the style of the block. If its strategy is `line-height`, the values
 /// include the half-leading of each object. A piece that has no height, such as an
-/// empty inline with an id, reaches as far as the text of the block.
+/// empty inline with an id, reaches as far as the text of the block. Percentages of
+/// paddings refer to `base`.
 pub(super) fn set_reach(
     pieces: &mut [Piece],
     block: &Arc<ComputedStyle>,
+    base: Length,
     tree: &FoTree,
     fonts: &FontSession,
-) {
+) -> Boxes {
+    let graphics = pieces.iter().filter_map(|piece| {
+        let height = match piece.object.as_deref()? {
+            Object::Graphic(graphic) => graphic.height,
+            Object::Rule(thickness) => *thickness,
+            Object::Dots(_) | Object::Content(..) => return None,
+        };
+        Some((piece.frame.id, height))
+    });
     let mut reaches = Reaches {
-        tree,
-        fonts,
+        baselines: Baselines::new(tree, fonts, graphics.collect()),
+        base,
         expanded: block.text.line_stacking_strategy == LineStackingStrategy::LineHeight,
+        unshifted: block.text.line_height_shift_adjustment
+            == LineHeightShiftAdjustment::DisregardShifts,
         styles: HashMap::new(),
         frames: HashMap::new(),
+        boxes: HashMap::new(),
     };
     let nominal = reaches.style(block);
     for piece in pieces {
         let empty = piece.kind == InlineKind::Nothing;
         let around = reaches.around(&piece.frame, empty);
-        let own = (!empty).then(|| reaches.style(&piece.frame.style));
+        piece.shift = reaches.baselines.place(&piece.frame).shift;
+        let own = (!empty).then(|| reaches.frame(&piece.frame));
         let reach = match (own, around) {
             (Some(own), Some(around)) => own.enclose(around),
             (own, around) => own.or(around).unwrap_or(nominal),
         };
-        piece.above = reach.above + piece.shift;
-        piece.below = reach.below - piece.shift;
+        let reach = match piece.object.as_deref() {
+            // What it repeats has its own baseline as that of its line.
+            Some(Object::Content(content, _)) => {
+                let shift = reaches.counted_shift(&piece.frame);
+                let inner = content.text.pieces.iter().map(|inner| Reach {
+                    above: inner.above,
+                    below: inner.below,
+                });
+                inner.fold(reach, |reach, inner| reach.enclose(inner.raised(shift)))
+            }
+            _ => reach,
+        };
+        piece.above = reach.above;
+        piece.below = reach.below;
     }
+    reaches.boxes
 }
 
 struct Reaches<'r> {
-    tree: &'r FoTree,
-    fonts: &'r FontSession,
+    baselines: Baselines<'r>,
+    /// What percentages of paddings refer to
+    base: Length,
     /// Whether each object has its own half-leading
     expanded: bool,
+    /// Whether `baseline-shift` does not count
+    unshifted: bool,
     /// By the address of the style
     styles: HashMap<*const ComputedStyle, Reach>,
     /// By the address of the frame, and for pieces without content separately
     frames: HashMap<(*const Frame, bool), Option<Reach>>,
+    boxes: Boxes,
 }
 
 impl Reaches<'_> {
     fn style(&mut self, style: &Arc<ComputedStyle>) -> Reach {
         *self.styles.entry(Arc::as_ptr(style)).or_insert_with(|| {
-            let nominal = Nominal::new(self.fonts, style);
+            let nominal = Nominal::new(self.baselines.fonts, style);
             if self.expanded {
                 nominal.expanded()
             } else {
                 nominal.font
             }
         })
+    }
+
+    /// How far the baseline of an object is above that of the line, as far as that counts
+    /// for the height of the line
+    fn counted_shift(&mut self, frame: &Arc<Frame>) -> Mpt {
+        let placed = self.baselines.place(frame);
+        if self.unshifted {
+            placed.shift - placed.raised
+        } else {
+            placed.shift
+        }
+    }
+
+    /// How far the object of a frame reaches from the baseline of the line
+    fn frame(&mut self, frame: &Arc<Frame>) -> Reach {
+        let shift = self.counted_shift(frame);
+        let graphic = self.baselines.graphics.get(&frame.id);
+        let own = match graphic {
+            Some(&above) => Reach { above, below: 0 },
+            None => self.style(&frame.style),
+        };
+        own.raised(shift)
+    }
+
+    /// Remembers the border rectangle of an object if something of it can be seen.
+    fn add_box(&mut self, frame: &Arc<Frame>) {
+        let style = &*frame.style;
+        let tree = self.baselines.tree;
+        let data = tree.get(frame.node).map(|node| &node.data);
+        // The frame of the paragraph stands for the block, or for the leader around it.
+        if frame.around().is_none() || !self.baselines.is_aligned(frame) {
+            return;
+        }
+        let is_link = matches!(data, Some(FoNodeData::BasicLink { .. }));
+        if !is_link && !is_decorated(style) {
+            return;
+        }
+        let length = |given: &LengthConditional| given.length.resolve(self.base).to_mpt();
+        let (border, padding) = (&style.border.sides, &style.border.padding);
+        let edges = [
+            length(&border.before.width) + length(&padding.before),
+            length(&border.after.width) + length(&padding.after),
+        ];
+        let shift = self.baselines.place(frame).shift;
+        let content = match self.baselines.graphics.get(&frame.id) {
+            // The height of a graphic is that of its border rectangle.
+            Some(&above) if !matches!(data, Some(FoNodeData::Leader)) => Reach {
+                above: above - edges[0] - edges[1],
+                below: 0,
+            }
+            .raised(edges[1]),
+            Some(&above) => Reach { above, below: 0 },
+            None => Nominal::new(self.baselines.fonts, style).font,
+        };
+        let content = content.raised(shift);
+        let area = [content.above + edges[0], content.below + edges[1]];
+        self.boxes.insert(frame.id, area);
     }
 
     /// How far the inline-areas around a piece reach. Each frame is looked at once.
@@ -256,10 +355,13 @@ impl Reaches<'_> {
         }
         for frame in inner.into_iter().rev() {
             super::collect::work(1);
+            if !self.boxes.contains_key(&frame.id) {
+                self.add_box(frame);
+            }
             // An empty object is only there if something of it can be seen.
             let visible = !empty || frame.edge.iter().any(|edge| !edge.is_empty());
             if visible && self.has_area(frame) {
-                let own = self.style(&frame.style);
+                let own = self.frame(frame);
                 reach = Some(reach.map_or(own, |reach: Reach| reach.enclose(own)));
             }
             self.frames.insert((Arc::as_ptr(frame), empty), reach);
@@ -270,9 +372,19 @@ impl Reaches<'_> {
     /// Whether the object of a frame has an inline-area around others. An
     /// `fo:wrapper` has none, and the frame of the paragraph stands for the block.
     fn has_area(&self, frame: &Frame) -> bool {
-        let node = self.tree.get(frame.node);
+        let node = self.baselines.tree.get(frame.node);
         node.is_some_and(|node| {
             matches!(node.data, FoNodeData::Inline | FoNodeData::BasicLink { .. })
         })
     }
+}
+
+/// Whether an object has a background or a border
+pub(super) fn is_decorated(style: &ComputedStyle) -> bool {
+    let sides = &style.border.sides;
+    let sides = [&sides.before, &sides.after, &sides.start, &sides.end];
+    let has_width = |side: &BorderSide| side.width.length != LengthPercent::ZERO;
+    style.background.color.a != 0
+        || style.background.image != BackgroundImage::None
+        || sides.into_iter().any(has_width)
 }

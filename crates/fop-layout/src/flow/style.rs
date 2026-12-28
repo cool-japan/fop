@@ -194,15 +194,27 @@ pub fn text_style(style: &ComputedStyle) -> TextStyle {
 /// document from the initial value, so it cannot turn a `writing-mode` around.
 #[must_use]
 pub fn base_direction(style: &ComputedStyle) -> BaseDirection {
-    let from_right = matches!(
-        style.language.writing_mode,
-        WritingMode::RlTb | WritingMode::RlBt
-    );
-    if from_right || style.language.direction == fop_core::style::Direction::Rtl {
+    let is_rtl = style.language.direction == fop_core::style::Direction::Rtl;
+    if is_from_right(style) || is_rtl {
         BaseDirection::RightToLeft
     } else {
         BaseDirection::LeftToRight
     }
+}
+
+/// Whether the start-edge of the writing-mode is on the right
+fn is_from_right(style: &ComputedStyle) -> bool {
+    matches!(
+        style.language.writing_mode,
+        WritingMode::RlTb | WritingMode::RlBt
+    )
+}
+
+/// Whether `direction` alone puts the start-edge of an inline object on the right. Left and
+/// right in its style are those of the writing-mode, so they have changed places then.
+#[must_use]
+pub fn is_turned(style: &ComputedStyle) -> bool {
+    base_direction(style) == BaseDirection::RightToLeft && !is_from_right(style)
 }
 
 /// `space-start` and `space-end`, with percentages of the width `base`

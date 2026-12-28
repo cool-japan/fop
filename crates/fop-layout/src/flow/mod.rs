@@ -34,6 +34,7 @@ pub use fop_types::Mpt;
 use fop_types::{DiagnosticCode, Length, Resource, Result};
 use inline::collect::Sources;
 use inline::place::Reference;
+use inline::slot::Numbers;
 use page::breaker::{Fault, PageBreaker, Place};
 use page::inserts::Inserts;
 use page::parts::{Pages, Run, LAST_PAGE_TOO_SMALL, NO_MASTER_LEFT, TOO_FEW_LINES, UNKNOWN_MASTER};
@@ -216,7 +217,9 @@ impl<'d> DocumentLayout<'d> {
                     bound_at_end: is_bound_at_end(self.index),
                     ..master.body
                 };
-                build::build_part(&mut page.nodes, &list, part, &reference, self.services)?;
+                let numbers = Numbers { page: &page.label };
+                let nodes = &mut page.nodes;
+                build::build_part(nodes, &list, part, &reference, numbers, self.services)?;
                 report_lines(&list, part.from..part.to, tree, self.services)?;
                 self.finish(page, sink)?;
             }
@@ -242,10 +245,7 @@ impl<'d> DocumentLayout<'d> {
             if let Visit::Enter(_, node) = step {
                 if matches!(
                     node.data,
-                    FoNodeData::Leader
-                        | FoNodeData::BasicLink { .. }
-                        | FoNodeData::PageNumber
-                        | FoNodeData::PageNumberCitation { .. }
+                    FoNodeData::PageNumberCitation { .. }
                         | FoNodeData::PageNumberCitationLast { .. }
                 ) {
                     self.unsupported(node)?;

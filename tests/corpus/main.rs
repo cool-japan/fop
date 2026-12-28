@@ -6,6 +6,7 @@
 mod expect;
 mod formats;
 mod harness_tests;
+mod images;
 mod new_engine;
 mod poppler;
 mod runner;
@@ -59,8 +60,11 @@ corpus! {
     }
     inline {
         alignment => "alignment",
+        baseline_shift => "baseline-shift",
         japanese_latin => "japanese-latin",
+        leaders => "leaders",
         line_breaking => "line-breaking",
+        link_across_lines => "link-across-lines",
         long_words => "long-words",
         mixed_sizes => "mixed-sizes",
         mixed_styles => "mixed-styles",

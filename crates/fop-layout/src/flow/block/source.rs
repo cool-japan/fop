@@ -326,7 +326,9 @@ impl<'t> FlowSource<'t> {
         cx: &mut LayoutContext<'_>,
     ) {
         let style = Arc::clone(self.walk.style(id, node));
-        let inline = self.collectors.last().and_then(Collector::frame);
+        let around = self.collectors.last();
+        let link = around.and_then(|around| around.link(self.walk.tree()));
+        let inline = around.and_then(Collector::frame);
         let inline = inline.filter(|frame| frame.kind == FrameKind::Inline);
         self.begin(Arc::new(Block {
             id: cx.ids.assign(),
@@ -339,8 +341,8 @@ impl<'t> FlowSource<'t> {
         let made = self.open.last().map(|open| &open.made);
         let base = Length::from_mpt(made.map_or(0, |made| made.width));
         let frame = made.map(|made| &made.frame);
-        self.collectors
-            .push(Collector::new((id, style), frame, base));
+        let collector = Collector::new((id, style), frame, base);
+        self.collectors.push(collector.with_link(link));
     }
 
     /// Ends the innermost block. One without any content has a box only if it has a

@@ -8,7 +8,10 @@
 //! between two of them.
 
 use super::collect::Collected;
+use super::graphic::Graphic;
+use super::metrics;
 use super::white_space::RemovedCounts;
+use crate::area::page::LinkTarget;
 use crate::flow::element::{BreakTo, Elastic, Item, Joint, List, Payload};
 use crate::flow::frame::{between, Frame, SpaceSpec};
 use crate::flow::Mpt;
@@ -16,6 +19,7 @@ use crate::Services;
 use fop_core::{NodeId, Result};
 use fop_fonts::{BreakKind, BreakOpportunity, JustifyRule, LineEnd, ShapedParagraph};
 use fop_resources::ImageId;
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -140,6 +144,14 @@ pub struct ParagraphText {
     pub(super) at_start: Vec<Range<u32>>,
     /// Bytes that have no length at the end of a line
     pub(super) at_end: Vec<Range<u32>>,
+    /// Where the borders and links of inline objects are around the baseline
+    pub(super) boxes: metrics::Boxes,
+    /// The links among these objects
+    pub(super) links: HashMap<NodeId, LinkTarget>,
+    /// Whether a leader in it can be shorter than its best length
+    pub(super) has_elastic_leader: bool,
+    /// Where the link around the block leads
+    pub(super) link: Option<LinkTarget>,
 }
 
 impl ParagraphText {
@@ -243,6 +255,21 @@ pub struct Piece {
     pub below: Mpt,
     /// How far its own baseline is above that of the line
     pub shift: Mpt,
+    /// What an object looks like, unless its style says all of it
+    pub object: Option<Arc<Object>>,
+}
+
+/// An object that stands in the text as one character
+#[derive(Clone, Debug)]
+pub enum Object {
+    /// An image, or only its room
+    Graphic(Graphic),
+    /// A leader that is a rule of this thickness
+    Rule(Mpt),
+    /// A leader of dots with this distance from one to the next, if it is given
+    Dots(Option<Mpt>),
+    /// What a leader repeats, as one line, and the distance of it
+    Content(Paragraph, Option<Mpt>),
 }
 
 /// What a [`Piece`] is
@@ -256,6 +283,8 @@ pub enum InlineKind {
     Leader(NodeId),
     /// An image, U+FFFC in the text
     Image(ImageId),
+    /// The room of a graphic that cannot be shown, U+FFFC in the text
+    Blank,
     /// Nothing, in an empty inline with an id, a border or a space
     Nothing,
 }
@@ -304,6 +333,7 @@ fn items(text: &ParagraphText, services: Services<'_>, width: Mpt) -> Result<Lis
         services,
         list: List::new(),
         state: State::default(),
+        inside: None,
     };
     let breaks = text.shaped.breaks();
     boxes.fill(breaks, width, None)?;
@@ -336,6 +366,7 @@ fn rest(
             previous: next.checked_sub(1),
             gap: Joint::default(),
         },
+        inside: None,
     };
     let breaks = text.shaped.breaks();
     let known = breaks.partition_point(|at| at.offset < from);
@@ -356,6 +387,9 @@ struct Boxes<'t> {
     services: Services<'t>,
     list: List<Pieces>,
     state: State,
+    /// The joint inside of a piece, and the number of that piece. Text without spaces
+    /// has a joint at nearly every character.
+    inside: Option<(usize, Joint)>,
 }
 
 /// Where the next box begins, and what is known of its joint
@@ -430,8 +464,25 @@ impl Boxes<'_> {
         self.list
     }
 
+    /// What the frames have between the last box and one that begins with a piece
+    fn frames_joint(&mut self, next: usize) -> Joint {
+        let previous = self.state.previous;
+        if let Some((piece, joint)) = self.inside.as_ref() {
+            if *piece == next && previous == Some(next) {
+                return *joint;
+            }
+        }
+        let frame = |number: usize| self.text.pieces.get(number).map(|piece| &*piece.frame);
+        let joint = between(previous.and_then(frame), &[], frame(next)).joint(false);
+        if previous == Some(next) {
+            self.inside = Some((next, joint));
+        }
+        joint
+    }
+
     /// The length of a line with the last box alone
-    fn last_extent(&self) -> Mpt {
+    fn last_extent(&mut self) -> Mpt {
+        let end = self.frames_joint(self.state.next);
         let Some(last) = self.list.len().checked_sub(1) else {
             return 0;
         };
@@ -439,9 +490,6 @@ impl Boxes<'_> {
         let (Some(joint), Some(item)) = (joint, item) else {
             return 0;
         };
-        let frame = |number: usize| self.text.pieces.get(number).map(|piece| &*piece.frame);
-        let previous = self.state.previous.and_then(frame);
-        let end = between(previous, &[], frame(self.state.next)).joint(false);
         joint.after.opt + item.len.opt + end.before.opt + self.state.gap.before.opt
     }
 
@@ -521,9 +569,7 @@ impl Boxes<'_> {
                     .none;
             }
         }
-        let previous = self.state.previous.map(|last| &*text.pieces[last].frame);
-        let first = text.pieces.get(pieces.start).map(|piece| &*piece.frame);
-        let mut joint = between(previous, &[], first).joint(false);
+        let mut joint = self.frames_joint(pieces.start);
         joint.none += self.state.gap.none;
         joint.before += self.state.gap.before;
         joint.after += self.state.gap.after;

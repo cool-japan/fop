@@ -8,6 +8,7 @@
 //! - The place of a text is that of its line box, from which the renderers compute the
 //!   baseline again. It can be off by half a millipoint.
 
+use super::style::is_turned;
 use super::Mpt;
 use crate::area::page::{
     Decoration, LeaderRun, LinkTarget, PageArea, PageNode, PageNodeKind, PageSink, TextRun,
@@ -142,10 +143,11 @@ impl<'a> AreaTreeSink<'a> {
                 area
             }
             PageNodeKind::Block(decoration) => {
-                new(AreaType::Block).with_traits(decorated(decoration))
+                new(AreaType::Block).with_traits(decorated(decoration, false))
             }
             PageNodeKind::InlineBox(decoration) => {
-                new(AreaType::Inline).with_traits(decorated(decoration))
+                let is_turned = is_turned(&decoration.style);
+                new(AreaType::Inline).with_traits(decorated(decoration, is_turned))
             }
             PageNodeKind::Line { .. } => new(AreaType::Line),
             PageNodeKind::Link(target) => new(AreaType::Inline).with_traits(TraitSet {
@@ -325,9 +327,26 @@ fn points(length: Mpt) -> i32 {
     Length::from_mpt(length).millipoints()
 }
 
-/// The traits of a box. Its content does not inherit them.
-fn decorated(decoration: &Decoration) -> TraitSet {
-    let all = traits(&decoration.style);
+/// Makes the values for the top, right, bottom and left those of the mirror image.
+fn turn<T>(sides: &mut Option<[T; 4]>) {
+    if let Some(sides) = sides {
+        sides.swap(1, 3);
+    }
+}
+
+/// The traits of a box. Its content does not inherit them. `is_turned` tells whether its
+/// left side is the right one of its style.
+fn decorated(decoration: &Decoration, is_turned: bool) -> TraitSet {
+    let mut all = traits(&decoration.style);
+    if is_turned {
+        turn(&mut all.border_width);
+        turn(&mut all.border_color);
+        turn(&mut all.border_style);
+        if let Some(radii) = &mut all.border_radius {
+            radii.swap(0, 1);
+            radii.swap(2, 3);
+        }
+    }
     let [top, right, bottom, left] = decoration.open;
     let mut traits = TraitSet {
         background_color: all.background_color,

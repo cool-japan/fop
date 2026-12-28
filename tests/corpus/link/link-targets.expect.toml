@@ -1,4 +1,5 @@
 summary = "fo:basic-link (XSL-FO 1.1, 6.9.2) with the uri-specification forms of 5.11."
+new_engine = true
 
 [[check]]
 kind = "link"
@@ -17,6 +18,7 @@ kind = "link"
 word = "INTERNAL"
 to_page = 2
 derivation = "The block with the id is on page 2."
+known_failure_new = ["S4-P2"]
 
 [[check]]
 kind = "same-line"

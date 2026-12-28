@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Text above and below the baseline, by baseline-shift and by alignment-baseline. -->
+<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
+  <fo:layout-master-set>
+    <fo:simple-page-master master-name="page" page-width="300pt" page-height="200pt"
+        margin-top="20pt" margin-bottom="20pt" margin-left="20pt" margin-right="20pt">
+      <fo:region-body/>
+    </fo:simple-page-master>
+  </fo:layout-master-set>
+  <fo:page-sequence master-reference="page">
+    <fo:flow flow-name="xsl-region-body" font-family="Helvetica" font-size="10pt" line-height="12pt">
+      <fo:block>Base1 <fo:inline baseline-shift="4pt">up1</fo:inline> <fo:inline baseline-shift="-3pt">down1</fo:inline></fo:block>
+      <fo:block>Base2 <fo:inline baseline-shift="50%">half2 <fo:inline baseline-shift="-25%">back2</fo:inline></fo:inline></fo:block>
+      <fo:block line-height-shift-adjustment="disregard-shifts">Base3 <fo:inline baseline-shift="4pt">up3</fo:inline></fo:block>
+      <fo:block>Base4 <fo:inline font-size="20pt" line-height="12pt" alignment-baseline="text-before-edge">Edge4</fo:inline></fo:block>
+      <fo:block>Base5 <fo:inline font-size="20pt" line-height="12pt" alignment-baseline="middle">Mid5</fo:inline></fo:block>
+      <fo:block>Last6</fo:block>
+    </fo:flow>
+  </fo:page-sequence>
+</fo:root>

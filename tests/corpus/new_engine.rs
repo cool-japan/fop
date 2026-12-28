@@ -384,7 +384,14 @@ fn corpus_documents_keep_their_text() {
         let Ok(pdf) = pdf else {
             continue;
         };
-        assert_eq!(painted(&pdf), asked_for(&case.fo), "{name}");
+        // Leaders of 60pt repeat their content every 20pt (7.22.5).
+        let mut fo = case.fo.clone();
+        for content in ["ab", "cd"].iter().filter(|_| name == "inline/leaders") {
+            let once = format!(">{content}</fo:leader>");
+            assert_eq!(fo.matches(&once).count(), 1, "{content}");
+            fo = fo.replace(&once, &format!(">{}</fo:leader>", content.repeat(3)));
+        }
+        assert_eq!(painted(&pdf), asked_for(&fo), "{name}");
         count += 1;
     }
     assert!(count > 20, "{count}");

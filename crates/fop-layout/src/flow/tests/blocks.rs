@@ -542,10 +542,12 @@ fn nothing_disappears_in_silence() {
         let job = Job::new();
         let pages = job.pages(&tree);
         let text: String = lines(&pages[0]).into_iter().map(|line| line.text).collect();
-        assert!(
-            text.contains('X') || !events(&job).is_empty(),
-            "{object}: {text:?}"
-        );
+        let shown = if object == "<fo:page-number/>" {
+            text == "a1"
+        } else {
+            text.contains('X')
+        };
+        assert!(shown || !events(&job).is_empty(), "{object}: {text:?}");
     }
 }
 
