@@ -8,10 +8,10 @@ use fop_resources::{
     AccessPolicy, ChainResolver, PolicyResolver, ResourceData, ResourceError, ResourceKind,
     ResourceRequest, ResourceResolver, Uri, UriError,
 };
-use pyo3::exceptions::{PyOSError, PyRuntimeError, PyTypeError, PyValueError};
+use pyo3::exceptions::{PyOSError, PyOverflowError, PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::pybacked::PyBackedBytes;
-use pyo3::types::{PyBytes, PyDict, PyString};
+use pyo3::types::{PyBytes, PyDict, PyMapping, PyString};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
@@ -73,7 +73,7 @@ impl Engine {
         base_url: Option<&Bound<'_, PyAny>>,
         allow: Vec<PathBuf>,
         resolver: Option<Py<PyAny>>,
-        limits: Option<&Bound<'_, PyDict>>,
+        limits: Option<&Bound<'_, PyMapping>>,
         timeout: Option<f64>,
         on_event: Option<Py<PyAny>>,
     ) -> PyResult<Self> {
@@ -424,22 +424,25 @@ impl ResourceResolver for PythonResolver {
 }
 
 /// Reads `{"strict": bool, "max_pages": int | None, ...}`.
-fn limits_from(options: &Bound<'_, PyDict>) -> PyResult<Limits> {
-    let strict = match options.get_item("strict")? {
-        Some(strict) => strict.extract()?,
-        None => false,
-    };
+fn limits_from(options: &Bound<'_, PyMapping>) -> PyResult<Limits> {
+    let strict = options.contains("strict")? && options.get_item("strict")?.extract()?;
     let mut limits = if strict {
         Limits::strict()
     } else {
         Limits::default()
     };
-    for (name, value) in options {
-        let name: String = name.extract()?;
+    for item in options.items()? {
+        let (name, value): (String, Bound<'_, PyAny>) = item.extract()?;
         if name == "strict" {
             continue;
         }
-        let maximum: Option<u64> = value.extract()?;
+        let maximum: Option<u64> = value.extract().map_err(|error: PyErr| {
+            if error.is_instance_of::<PyOverflowError>(options.py()) {
+                PyValueError::new_err(format!("{name}: {value} is not a number from 0 up"))
+            } else {
+                error
+            }
+        })?;
         limits = match name.as_str() {
             "max_input_bytes" => limits.with_max_input_bytes(maximum),
             "max_nodes" => limits.with_max_nodes(maximum),

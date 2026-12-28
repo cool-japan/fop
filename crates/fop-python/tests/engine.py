@@ -11,6 +11,7 @@ import re
 import struct
 import tempfile
 import threading
+import types
 
 import fop
 
@@ -280,6 +281,11 @@ def test_wrong_limits():
         engine(limits={"max_depth": None})
     with raises(TypeError):
         engine(limits={"max_pages": "1"})
+    with raises(ValueError, "max_pages: -1"):
+        engine(limits={"max_pages": -1})
+    # Any mapping will do.
+    with raises(RuntimeError, "(maximum 0)"):
+        engine(limits=types.MappingProxyType({"max_pages": 0})).convert(TEXT)
 
 
 def test_timeout():
