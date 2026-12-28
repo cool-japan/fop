@@ -5,8 +5,8 @@
 
 use crate::area::{Area, AreaTree, AreaType, BorderStyle, ChildFlow, DisplayAlign, TraitSet};
 use crate::layout::{
-    extract_keep_constraint, extract_traits, BorderCollapse, ColumnWidth, Keep, PageNumberResolver,
-    TableLayout, TableLayoutMode,
+    extract_keep_constraint, extract_space_before, extract_traits, BorderCollapse, ColumnWidth,
+    Keep, PageNumberResolver, TableLayout, TableLayoutMode,
 };
 use fop_core::{FoArena, FoNodeData, NodeId, PropertyId, PropertyList};
 use fop_types::{Color, Length, Point, Rect, Result, Size};
@@ -185,7 +185,8 @@ impl LayoutEngine {
 
         // Create the outer table area (zero-height placeholder; the real height is
         // computed by layout_table and written back below).
-        let table_rect = Rect::new(Length::ZERO, y_offset, available_width, Length::ZERO);
+        let table_y = y_offset + extract_space_before(properties);
+        let table_rect = Rect::new(Length::ZERO, table_y, available_width, Length::ZERO);
 
         let traits = box_traits(properties);
         let area = Area::new(AreaType::Block, table_rect).with_traits(traits);

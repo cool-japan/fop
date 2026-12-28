@@ -11,10 +11,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`FontConfig::add_font_data`** registers a font held in memory, so that fonts can be embedded on targets without a file system (WebAssembly).
 - **`FontConfig::registry` with `LayoutEngine::with_font_registry`** (and the same on `StreamingLayoutEngine`) lets the layout measure text with the widths of embedded fonts; until now every text was measured as one of the standard fonts.
+- **Images held in memory**: `fo:external-graphic` accepts `data:` URIs (base64 or percent-encoded), so images can be embedded on targets without a file system.
 - **Line breaks in text without spaces**: Japanese and Chinese text breaks between characters, but not before closing punctuation or small kana and not after opening brackets. A zero-width space (`&#x200B;`) allows a break anywhere.
 
 ### Fixed
 
+- **`fo:external-graphic` inside a block** is laid out: it was dropped there, which is where XSL-FO wants images. It takes its height, follows `text-align`, and works in table cells.
+- **Images keep their proportions**: the area had the width of the viewport and the height of the content; with only one of `content-width` and `content-height` the other follows from the image.
+- **`space-before` of a table** takes effect in the flow, in columns, in blocks and in cells; it was ignored there.
 - **`text-align="start"` and `"end"`** take effect; only `text-align-last` knew them.
 - **`space-after`** takes effect in single-column pages and between nested blocks; it was ignored there.
 - **Table rows** are as high as their content or their declared `height`; previously every row had 30pt. Cells respect padding, borders, `display-align` and the order of several blocks.

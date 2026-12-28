@@ -119,6 +119,7 @@ impl LayoutEngine {
                 let mut is_first_line = true;
                 let mut content_y = Length::ZERO;
                 let mut contains_blocks = false;
+                let mut contains_image = false;
                 for child_id in children {
                     if let Some(child_node) = fo_tree.get(child_id) {
                         match &child_node.data {
@@ -329,6 +330,39 @@ impl LayoutEngine {
                                 is_first_line = false;
                                 content_y += line_height;
                             }
+                            FoNodeData::ExternalGraphic {
+                                src,
+                                content_width: image_width,
+                                content_height: image_height,
+                                scaling,
+                                properties: image_props,
+                            } => {
+                                // An image is a line of its own, as high as the image.
+                                let image = self.layout_external_graphic(
+                                    fo_tree,
+                                    child_id,
+                                    src,
+                                    image_width.as_deref(),
+                                    image_height.as_deref(),
+                                    scaling.as_deref(),
+                                    image_props,
+                                    area_tree,
+                                    area_id,
+                                );
+                                if let Some(image) = image.and_then(|id| area_tree.get_mut(id)) {
+                                    let geometry = &mut image.area.geometry;
+                                    let free = (content_width - geometry.width).max(Length::ZERO);
+                                    geometry.x = match text_align {
+                                        TextAlign::Center => free / 2,
+                                        TextAlign::Right => free,
+                                        _ => Length::ZERO,
+                                    };
+                                    geometry.y = content_y;
+                                    content_y += geometry.height;
+                                    contains_image = true;
+                                    is_first_line = false;
+                                }
+                            }
                             FoNodeData::Block { .. }
                             | FoNodeData::BlockContainer { .. }
                             | FoNodeData::ListBlock { .. }
@@ -355,7 +389,7 @@ impl LayoutEngine {
                 // Set the block's content height to the stacked line total. An
                 // empty/whitespace-only block keeps one line of height so its
                 // geometry matches the resolved line-height (historic behaviour).
-                let content_height = if contains_blocks {
+                let content_height = if contains_blocks || contains_image {
                     content_y
                 } else {
                     content_y.max(line_height)

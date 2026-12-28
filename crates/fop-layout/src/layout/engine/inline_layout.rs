@@ -288,39 +288,28 @@ impl LayoutEngine {
                 )
             }
         } else {
-            // No scale keyword: try explicit content-length, then intrinsic
-            let cw = cw_str
-                .as_deref()
-                .filter(|s| *s != "auto")
-                .and_then(parse_fo_length)
-                .or_else(|| {
-                    properties
-                        .get(PropertyId::ContentWidth)
-                        .ok()
-                        .and_then(|v| v.as_length())
-                })
-                .unwrap_or(intr_w);
-            let ch = ch_str
-                .as_deref()
-                .filter(|s| *s != "auto")
-                .and_then(parse_fo_length)
-                .or_else(|| {
-                    properties
-                        .get(PropertyId::ContentHeight)
-                        .ok()
-                        .and_then(|v| v.as_length())
-                })
-                .unwrap_or(intr_h);
+            // No scale keyword: explicit lengths; what is missing follows from the proportions
+            // of the image, or is its intrinsic size.
+            let explicit = |text: Option<&str>, id: PropertyId| {
+                text.filter(|s| *s != "auto")
+                    .and_then(parse_fo_length)
+                    .or_else(|| properties.get(id).ok().and_then(|v| v.as_length()))
+            };
+            let cw = explicit(cw_str.as_deref(), PropertyId::ContentWidth);
+            let ch = explicit(ch_str.as_deref(), PropertyId::ContentHeight);
+            let ratio = intr_h.to_pt() / intr_w.to_pt().max(f64::EPSILON);
+            let (cw, ch) = match (cw, ch) {
+                (Some(w), Some(h)) => (w, h),
+                (Some(w), None) => (w, Length::from_pt(w.to_pt() * ratio)),
+                (None, Some(h)) => (Length::from_pt(h.to_pt() / ratio.max(f64::EPSILON)), h),
+                (None, None) => (intr_w, intr_h),
+            };
             (cw, ch)
         };
 
-        // Area rect: display width x content height
-        let area_w = display_w;
-        let area_h = content_h;
-        // content_w stored for potential future use (e.g. clipping)
-        let _ = content_w;
-
-        let image_rect = Rect::new(Length::ZERO, Length::ZERO, area_w, area_h);
+        // The area is the image itself, so that it keeps its proportions; a `width` or `height`
+        // of the viewport takes part above, as the frame that the image is scaled to.
+        let image_rect = Rect::new(Length::ZERO, Length::ZERO, content_w, content_h);
 
         let image_area = match image_data_opt {
             Some(data) => Area::viewport_with_image(image_rect, data),
@@ -335,11 +324,8 @@ impl LayoutEngine {
         }
     }
 
-    /// Load image data from file path or URL
+    /// Load image data from a `data:` URI or a file path.
     pub(super) fn load_image(&self, src: &str) -> Result<Vec<u8>> {
-        // For now, only support file paths
-        // URL support would require http client
-
         // Remove "url(" prefix and ")" suffix if present
         let clean_src = src
             .trim()
@@ -348,6 +334,14 @@ impl LayoutEngine {
             .unwrap_or(src)
             .trim()
             .trim_matches(|c| c == '"' || c == '\'');
+
+        // Images held in memory (RFC 2397); the only way on targets without a file system.
+        if clean_src
+            .get(..5)
+            .is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"))
+        {
+            return decode_data_uri(&clean_src[5..]);
+        }
 
         // Read file
         std::fs::read(clean_src).map_err(|e| {
@@ -377,5 +371,99 @@ impl LayoutEngine {
         let height = Length::from_pt((height_px as f64) * 0.75);
 
         Some((width, height))
+    }
+}
+
+/// The bytes of a `data:` URI, given without its scheme: `[media type][;base64],data`.
+fn decode_data_uri(rest: &str) -> Result<Vec<u8>> {
+    let bad = |what: &str| fop_types::FopError::Generic(format!("Invalid data URI: {what}"));
+    let (head, data) = rest.split_once(',').ok_or_else(|| bad("no comma"))?;
+    if !head
+        .rsplit(';')
+        .next()
+        .is_some_and(|last| last.trim().eq_ignore_ascii_case("base64"))
+    {
+        return percent_decode(data.as_bytes()).ok_or_else(|| bad("wrong percent escape"));
+    }
+    let mut out = Vec::with_capacity(data.len() / 4 * 3 + 2);
+    let (mut buffer, mut bits) = (0u32, 0u32);
+    let mut symbols = 0usize;
+    let mut padding = 0usize;
+    for c in data.bytes() {
+        let value = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            b'=' => {
+                padding += 1;
+                continue;
+            }
+            c if c.is_ascii_whitespace() => continue,
+            _ => return Err(bad("no base64 character")),
+        };
+        if padding > 0 {
+            return Err(bad("data after the padding"));
+        }
+        symbols += 1;
+        buffer = (buffer << 6) | u32::from(value);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            // The higher bits are already written.
+            out.push((buffer >> bits) as u8);
+            buffer &= (1 << bits) - 1;
+        }
+    }
+    if symbols % 4 == 1 || padding > 2 {
+        return Err(bad("wrong length"));
+    }
+    Ok(out)
+}
+
+fn percent_decode(data: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(data.len());
+    let mut rest = data;
+    while let Some((&c, tail)) = rest.split_first() {
+        if c == b'%' {
+            let digits = std::str::from_utf8(tail.get(..2)?).ok()?;
+            out.push(u8::from_str_radix(digits, 16).ok()?);
+            rest = &tail[2..];
+        } else {
+            out.push(c);
+            rest = tail;
+        }
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decode_data_uri;
+
+    #[test]
+    fn data_uris_are_decoded() {
+        for (uri, bytes) in [
+            ("image/png;base64,TWFu", &b"Man"[..]),
+            ("image/png;BASE64,TWE=", b"Ma"),
+            (";base64,TQ==", b"M"),
+            (";base64,TQ", b"M"),
+            (";base64,TW\nFu", b"Man"),
+            (";base64,-_-_", &[0xfb, 0xff, 0xbf]),
+            (";base64,", b""),
+            ("text/plain,a%20b", b"a b"),
+        ] {
+            assert_eq!(decode_data_uri(uri).ok().as_deref(), Some(bytes), "{uri}");
+        }
+        for uri in [
+            "image/png;base64",
+            ";base64,TWF%",
+            ";base64,T",
+            ";base64,TQ==TQ",
+            ",a%2",
+        ] {
+            assert!(decode_data_uri(uri).is_err(), "{uri}");
+        }
     }
 }
