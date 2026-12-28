@@ -8,8 +8,11 @@
 //! 4. **SVG Rendering** - SVG output generation and serialization
 //! 5. **Encryption Overhead** - PDF encryption impact on performance
 //! 6. **Memory Usage** - Memory consumption patterns and allocation benchmarks
+//! 7. **Flow** - The new layout engine, for blocks, paragraphs, lists and tables of two sizes
 //!
 //! All benchmarks are reproducible and use the Criterion framework for statistical analysis.
+
+mod flow;
 
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
 use fop_core::FoTreeBuilder;
@@ -1081,6 +1084,12 @@ criterion_group!(
 );
 
 criterion_group!(
+    name = flow_benches;
+    config = Criterion::default().sample_size(10);
+    targets = flow::bench_flow
+);
+
+criterion_group!(
     name = pdf_rendering_benches;
     config = Criterion::default();
     targets =
@@ -1124,6 +1133,7 @@ criterion_group!(
 criterion_main!(
     parsing_benches,
     layout_benches,
+    flow_benches,
     pdf_rendering_benches,
     svg_rendering_benches,
     encryption_benches,
