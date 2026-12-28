@@ -18,7 +18,7 @@ use crate::flow::tree::FrameIds;
 use crate::flow::{DocumentLayout, LayoutContext, Mpt};
 use crate::Services;
 use build_font::{collection, FontBuilder};
-use fop_context::{CollectSink, Context, Event};
+use fop_context::{CollectSink, Context, Event, Limits};
 use fop_core::{FoNodeData, FoTree, FoTreeBuilder};
 use fop_fonts::{FontSession, FontSet, FontSetBuilder};
 use fop_resources::{AccessPolicy, ImageStore, ImageStoreOptions, PolicyResolver};
@@ -68,8 +68,17 @@ impl Job {
     }
 
     fn with(fonts: Arc<FontSet>) -> Self {
+        Self::build(fonts, Limits::default())
+    }
+
+    pub(super) fn limited(limits: Limits) -> Self {
+        Self::build(FontSet::standard_only(), limits)
+    }
+
+    fn build(fonts: Arc<FontSet>, limits: Limits) -> Self {
         let events = Arc::new(CollectSink::default());
-        let ctx = Context::builder().sink(events.clone()).build();
+        let ctx = Context::builder().limits(limits).sink(events.clone());
+        let ctx = ctx.build();
         // Images are in the documents.
         let resolver = PolicyResolver::new(&AccessPolicy::deny_all(), []);
         let resolver = resolver.expect("test: a policy without directories");
@@ -91,10 +100,13 @@ impl Job {
     }
 
     pub(super) fn pages(&self, tree: &FoTree) -> Vec<PageArea> {
+        self.run(tree).expect("test: laid out")
+    }
+
+    pub(super) fn run(&self, tree: &FoTree) -> Result<Vec<PageArea>> {
         let mut pages = Pages::default();
-        let layout = DocumentLayout::new(tree, self.services());
-        layout.run(&mut pages).expect("test: laid out");
-        pages.0
+        DocumentLayout::new(tree, self.services()).run(&mut pages)?;
+        Ok(pages.0)
     }
 
     /// All boxes of the flow in a document

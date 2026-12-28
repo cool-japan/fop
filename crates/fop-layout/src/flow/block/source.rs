@@ -169,6 +169,7 @@ impl<'t> FlowSource<'t> {
         let column = Length::from_mpt(self.measure.column);
 
         let parent = around.collector.frame();
+        let link = around.collector.link(self.walk.tree());
         let number = cx.ids.assign();
         let shared = Arc::clone(&style);
         let mut frame = Frame::new(number, id, shared, kind, parent);
@@ -192,6 +193,7 @@ impl<'t> FlowSource<'t> {
         let width = end - start;
         let base = Length::from_mpt(width);
         let collector = Collector::new((id, Arc::clone(&style)), Some(&frame), base);
+        let collector = collector.with_link(link);
         self.open.push(Open {
             collector,
             frame,

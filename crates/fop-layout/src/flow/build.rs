@@ -9,6 +9,7 @@ use super::axes::{LogicalPoint, LogicalRect, LogicalSize};
 use super::block::{BlockItem, BoxContent};
 use super::element::{Elastic, List};
 use super::frame::{Between, Case, Frame, FrameId, FrameKind, Mark, MarkKind, SpaceSpec};
+use super::inline::leader::limit_areas;
 use super::inline::place::{place_line, Reference};
 use super::inline::slot::Numbers;
 use super::page::breaker::Chosen;
@@ -113,6 +114,7 @@ impl<'l> AreaBuilder<'_, 'l> {
                     self.numbers,
                 )?;
                 append(self.nodes, line);
+                limit_areas(services, self.nodes)?;
             }
         }
         self.at += height;

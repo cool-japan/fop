@@ -14,7 +14,7 @@ use crate::Services;
 use fop_core::style::{LeaderAlignment, LeaderPattern, RuleStyle};
 use fop_core::{ComputedStyle, Result};
 use fop_fonts::{FontFeature, ShapedLine};
-use fop_types::Length;
+use fop_types::{Length, Resource};
 use std::sync::Arc;
 
 /// No page has room for more patterns that can be seen.
@@ -108,8 +108,6 @@ pub(super) fn paint(
         (LeaderAlignment::ReferenceArea, false) => Some(start),
         (_, true) => Some(start + area.size.i),
     };
-    let base = Length::from_mpt(area.size.i);
-    let width = pattern_width(style, base);
     match (style.leader.pattern, piece.object.as_deref()) {
         (LeaderPattern::Rule, Some(&Object::Rule(thickness)))
             if thickness > 0 && style.leader.rule_style != RuleStyle::None =>
@@ -125,7 +123,7 @@ pub(super) fn paint(
                 PageNode::new(Some(node), rect, PageNodeKind::Leader(run)),
             );
         }
-        (LeaderPattern::Dots, _) => {
+        (LeaderPattern::Dots, Some(&Object::Dots(width))) => {
             let dot = dots(services, style, 1, 0)?.width().to_mpt();
             // Dots do not overlap (7.22.5).
             let pitch = width.unwrap_or(dot).max(dot);
@@ -144,7 +142,7 @@ pub(super) fn paint(
                 );
             }
         }
-        (LeaderPattern::UseContent, Some(Object::Content(content))) => {
+        (LeaderPattern::UseContent, Some(Object::Content(content, width))) => {
             let count = content.items.len();
             let line = LineContent::new(services, content, 0..count, spot)?;
             let own = line.width();
@@ -159,6 +157,7 @@ pub(super) fn paint(
                 let mut pattern = Vec::new();
                 line.paint(&mut pattern, services, x + number * pitch, spot)?;
                 append(nodes, pattern);
+                limit_areas(services, nodes)?;
             }
         }
         _ => {}
@@ -191,12 +190,29 @@ pub(super) fn has_content(style: &ComputedStyle) -> bool {
     style.leader.pattern == LeaderPattern::UseContent
 }
 
-/// What a leader needs besides its style
-pub(super) fn object(style: &ComputedStyle, content: Option<Paragraph>) -> Option<Object> {
+/// Stops a job that makes more areas than it may. They are counted when their page is
+/// ready, and a leader of a few bytes can fill the memory before.
+pub(in crate::flow) fn limit_areas(services: Services<'_>, nodes: &[PageNode]) -> Result<()> {
+    let count = nodes.len() as u64;
+    let maximum = services.ctx.limits().maximum(Resource::Areas);
+    if maximum.is_some_and(|maximum| count > maximum) {
+        services.ctx.charge(Resource::Areas, count)?;
+    }
+    Ok(())
+}
+
+/// What a leader needs besides its style. Percentages refer to `base`, as for its length.
+pub(super) fn object(
+    style: &ComputedStyle,
+    base: Length,
+    content: Option<Paragraph>,
+) -> Option<Object> {
+    let width = pattern_width(style, base);
     match style.leader.pattern {
         LeaderPattern::Rule => Some(Object::Rule(style.leader.rule_thickness.to_mpt().max(0))),
-        LeaderPattern::UseContent => content.map(Object::Content),
-        LeaderPattern::Space | LeaderPattern::Dots => None,
+        LeaderPattern::UseContent => content.map(|content| Object::Content(content, width)),
+        LeaderPattern::Dots => Some(Object::Dots(width)),
+        LeaderPattern::Space => None,
     }
 }
 

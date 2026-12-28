@@ -80,6 +80,10 @@ pub struct Collector {
     block: NodeId,
     block_style: Arc<ComputedStyle>,
     block_frame: Option<Arc<Frame>>,
+    /// Where the link around the block leads
+    link: Option<LinkTarget>,
+    /// Whether the text is what a leader repeats
+    in_leader: bool,
     open: Vec<Open>,
 }
 
@@ -132,8 +136,30 @@ impl Collector {
             block,
             block_style,
             block_frame: frame.cloned(),
+            link: None,
+            in_leader: false,
             open: Vec::new(),
         }
+    }
+
+    /// The same collector for a block in an `fo:basic-link`: all lines of it are links. For
+    /// a block in another one the value comes from [`Collector::link`] of that.
+    #[must_use]
+    pub fn with_link(mut self, link: Option<LinkTarget>) -> Self {
+        self.link = link;
+        self
+    }
+
+    /// Where the innermost link leads that is around the place where the collector is
+    #[must_use]
+    pub fn link(&self, tree: &FoTree) -> Option<LinkTarget> {
+        let mut nodes = self
+            .open
+            .iter()
+            .rev()
+            .filter_map(|open| tree.get(open.node));
+        let inner = nodes.find_map(|node| link_target(&node.data));
+        inner.or_else(|| self.link.clone())
     }
 
     /// The innermost frame around the place where the collector is. A block that
@@ -206,7 +232,7 @@ impl Gather<'_> {
                 }
             }
         }
-        treat(&mut self.units, &mut self.removed);
+        treat(&mut self.units, !self.all.in_leader, &mut self.removed);
         self.interrupt();
         self.finish(walk.tree())
     }
@@ -252,6 +278,13 @@ impl Gather<'_> {
             FoNodeData::PageNumberCitationLast { ref_id } => {
                 let sequence = cited_sequence(walk, id, ref_id);
                 self.slot(walk.tree(), id, &style, Slot::CitationLast(id), sequence);
+            }
+            // It must not be inside of another one (6.6.9), where the patterns of both would
+            // multiply.
+            FoNodeData::Leader if self.all.in_leader => {
+                self.report(node, "is left out inside of another fo:leader")?;
+                walk.skip_content();
+                self.open(walk.tree(), id, &style, false);
             }
             FoNodeData::Leader => {
                 self.open(walk.tree(), id, &style, true);
@@ -316,8 +349,12 @@ impl Gather<'_> {
 
     /// Reports an object that is left out.
     fn unsupported(&self, node: &FoNode) -> Result<()> {
+        self.report(node, "has no effect on the output yet")
+    }
+
+    fn report(&self, node: &FoNode, what: &str) -> Result<()> {
         let name = node.data.element_name();
-        let message = format!("fo:{name}: this formatting object has no effect on the output yet");
+        let message = format!("fo:{name}: this formatting object {what}");
         let event = Event::new(
             DiagnosticCode::UnsupportedElement.event_id(),
             Severity::Warning,
@@ -635,7 +672,7 @@ impl Gather<'_> {
             walk.skip_content();
         }
         let len = leader::length(style, self.all.base);
-        let object = leader::object(style, content);
+        let object = leader::object(style, self.all.base, content);
         self.object(InlineKind::Leader(id), style, len, object);
         Ok(())
     }
@@ -654,8 +691,13 @@ impl Gather<'_> {
             markers: self.markers,
         };
         let mut inner = Collector::new((id, Arc::clone(style)), None, self.all.base);
+        inner.in_leader = true;
         let content = inner.paragraph(walk, &mut sources)?;
-        let content = content.filter(|content| !content.text.is_empty());
+        // Spaces alone would be seen as little.
+        let content = content.filter(|content| {
+            let is_blank = content.text.shaped.text().trim().is_empty();
+            !is_blank || !content.text.boxes.is_empty()
+        });
         let content = content.map(|content| Paragraph::new(&content, self.services, Mpt::MAX));
         content.transpose()
     }
@@ -797,7 +839,11 @@ impl Gather<'_> {
                 let at = text.len() as u32;
                 text.push(unit.c);
                 let end = text.len() as u32;
-                let vanishes = [unit.vanishes_at_start(), unit.vanishes_at_end()];
+                let vanishes = if self.all.in_leader {
+                    [unit.is_empty(); 2]
+                } else {
+                    [unit.vanishes_at_start(), unit.vanishes_at_end()]
+                };
                 for (ranges, vanishes) in vanishing.iter_mut().zip(vanishes) {
                     extend(ranges, vanishes.then_some(at..end));
                 }
@@ -833,6 +879,9 @@ impl Gather<'_> {
         let services = self.services;
         let block = &self.all.block_style;
         let boxes = set_reach(&mut pieces, block, self.all.base, tree, services.fonts);
+        let has_elastic_leader = pieces.iter().any(|piece| {
+            matches!(piece.kind, InlineKind::Leader(_)) && piece.len.min < piece.len.opt
+        });
         let input = ParagraphInput {
             text: &text,
             spans: &spans,
@@ -850,6 +899,8 @@ impl Gather<'_> {
             at_end,
             boxes,
             links: std::mem::take(&mut self.links),
+            has_elastic_leader,
+            link: self.all.link.clone(),
         });
         Ok(Some(Collected {
             text,

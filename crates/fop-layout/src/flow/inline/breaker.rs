@@ -117,7 +117,7 @@ impl Paragraph {
             first: if format.indent == 0 { &[] } else { &first },
             rest: format.width.max(0),
         };
-        let broken = break_lines(&self.items, 0, widths, self.is_justified());
+        let broken = break_lines(&self.items, 0, widths, self.spaces());
         super::collect::work(broken.looks);
         self.items.close(closing);
         let mut from = 0;
@@ -205,10 +205,10 @@ impl Paragraph {
                 self.report(KEEP_BROKEN, message, ("line", text), to - 1, tree, services)?;
             }
             let len = self.items.extent(from, to);
-            let len = if self.is_justified() {
-                len.min
-            } else {
+            let len = if self.spaces() == Spaces::Rigid {
                 len.opt
+            } else {
+                len.min
             };
             let over = len - line.width;
             if over > TOLERANCE {
@@ -228,9 +228,16 @@ impl Paragraph {
         Ok(())
     }
 
-    /// Whether spaces take up the room left over in a line
-    pub(super) fn is_justified(&self) -> bool {
-        self.frame.style.text.align == TextAlign::Justify
+    /// What of its lines is elastic
+    pub(super) fn spaces(&self) -> Spaces {
+        if self.frame.style.text.align == TextAlign::Justify {
+            return Spaces::Elastic;
+        }
+        if self.text.has_elastic_leader {
+            Spaces::Shrinking
+        } else {
+            Spaces::Rigid
+        }
     }
 
     /// The beginning of the text between two joints, for a message
@@ -316,11 +323,35 @@ struct End {
     forced: bool,
 }
 
+/// What of a line can have another length than its best one
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Spaces {
+    /// In justified text everything
+    Elastic,
+    /// In ragged text nothing
+    Rigid,
+    /// In ragged text with leaders, what can be shorter. A line gets shorter as far as it
+    /// has to and at no cost, because every length of a leader is as good (7.22.4); it
+    /// does not get longer.
+    Shrinking,
+}
+
+impl From<bool> for Spaces {
+    /// For text without leaders, which is justified or not
+    fn from(justify: bool) -> Self {
+        if justify {
+            Self::Elastic
+        } else {
+            Self::Rigid
+        }
+    }
+}
+
 /// The search for the lines of one paragraph
 struct Search<'a, P> {
     list: &'a List<P>,
     widths: Widths<'a>,
-    justify: bool,
+    spaces: Spaces,
     /// For every joint the next one after it at which a line must end
     forced: Vec<usize>,
     from: usize,
@@ -330,25 +361,25 @@ struct Search<'a, P> {
 /// Breaks the content of a closed list into lines.
 ///
 /// `from` is the joint at which the first line begins, so that a paragraph can
-/// go on with other widths after a page break. `justify` tells whether spaces
-/// take up the room left over in a line.
+/// go on with other widths after a page break. `spaces` can be `true` for justified text,
+/// in which spaces take up the room left over in a line, and `false` for other text.
 #[must_use]
 pub fn break_lines<P: Payload>(
     list: &List<P>,
     from: usize,
     widths: Widths<'_>,
-    justify: bool,
+    spaces: impl Into<Spaces>,
 ) -> Broken {
-    Search::new(list, from, widths, justify).run()
+    Search::new(list, from, widths, spaces.into()).run()
 }
 
 impl<'a, P: Payload> Search<'a, P> {
-    fn new(list: &'a List<P>, from: usize, widths: Widths<'a>, justify: bool) -> Self {
+    fn new(list: &'a List<P>, from: usize, widths: Widths<'a>, spaces: Spaces) -> Self {
         let end = list.len();
         let mut search = Self {
             list,
             widths,
-            justify,
+            spaces,
             forced: vec![end; end.saturating_sub(from) + 1],
             from,
             looks: 0,
@@ -386,17 +417,20 @@ impl<'a, P: Payload> Search<'a, P> {
             })
     }
 
-    /// The length of a line. Only justified lines have elastic spaces.
+    /// The length of a line as far as it is elastic
     fn extent(&self, a: usize, b: usize) -> Elastic {
-        self.rigid(self.list.extent(a, b))
+        self.limited(self.list.extent(a, b))
     }
 
-    /// A length in a line, which has no elastic spaces if it is not justified
-    fn rigid(&self, len: Elastic) -> Elastic {
-        if self.justify {
-            len
-        } else {
-            Elastic::rigid(len.opt)
+    /// What a length in a line can become
+    fn limited(&self, len: Elastic) -> Elastic {
+        match self.spaces {
+            Spaces::Elastic => len,
+            Spaces::Rigid => Elastic::rigid(len.opt),
+            Spaces::Shrinking => Elastic {
+                max: len.opt,
+                ..len
+            },
         }
     }
 
@@ -404,8 +438,7 @@ impl<'a, P: Payload> Search<'a, P> {
     fn is_too_long(&self, a: usize, b: usize, width: Mpt) -> bool {
         let start = self.list.joint(a).map_or(Elastic::ZERO, |j| j.after);
         let inner = start + self.list.inner(a, b);
-        let inner = if self.justify { inner.min } else { inner.opt };
-        inner > width + TOLERANCE
+        self.limited(inner).min > width + TOLERANCE
     }
 
     /// The cost of the line from one joint to another and its class, or `None` if it
@@ -429,12 +462,14 @@ impl<'a, P: Payload> Search<'a, P> {
         }
         let slack = (width - len.opt) as f64;
         let give = (len.opt - len.min) as f64;
-        let room = if self.justify {
+        let room = if self.spaces == Spaces::Elastic {
             (len.max - len.opt) as f64
         } else {
             width as f64 / 6.0
         };
-        let ratio = if slack < 0.0 && give > 0.0 {
+        let ratio = if slack < 0.0 && self.spaces == Spaces::Shrinking {
+            0.0
+        } else if slack < 0.0 && give > 0.0 {
             (slack / give).max(-1.0)
         } else if slack <= 0.0 || end.forced {
             0.0
@@ -539,7 +574,7 @@ impl<'a, P: Payload> Search<'a, P> {
             self.looks += active.len() as u64;
             active.retain(|open| {
                 let inner = reach - open.origin;
-                let len = self.rigid(inner + break_before);
+                let len = self.limited(inner + break_before);
                 let waits = matches!(open.short, ShortLines::Cheaper(_, last) if b < last);
                 // Most lines are less than half full and of no use.
                 let useful = match open.short {
@@ -570,7 +605,7 @@ impl<'a, P: Payload> Search<'a, P> {
                 }
                 // With negative spaces a line can be too long at first and fit
                 // later. Every open joint has to lead on.
-                !end.forced && (waits || self.rigid(inner).min <= open.width + TOLERANCE)
+                !end.forced && (waits || self.limited(inner).min <= open.width + TOLERANCE)
             });
             for mut node in best.drain(..) {
                 if self.crowded(&nodes, &mut active, &node) {

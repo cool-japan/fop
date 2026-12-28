@@ -1,14 +1,15 @@
 //! Where the content of a finished line is on the page
 
-use super::boxes::{BoxStack, EdgeMark};
-use super::breaker::TOLERANCE;
+use super::boxes::BoxStack;
+use super::breaker::{Spaces, TOLERANCE};
 use super::items::{InlineKind, Line, Object, Paragraph, Piece};
 use super::leader::{self, Room};
+use super::order::{self, joint_edges, Edge, Logical, Part, Visual};
 use super::slot::Numbers;
 use crate::area::page::{close, open, PageNode, PageNodeKind, TextRun};
 use crate::flow::axes::{Axes, LogicalPoint, LogicalRect, LogicalSize, PhysicalRect};
 use crate::flow::element::Elastic;
-use crate::flow::frame::{between, Between, Case, FrameId};
+use crate::flow::frame::{between, Between, Case};
 use crate::flow::style::base_direction;
 use crate::flow::Mpt;
 use crate::Services;
@@ -16,7 +17,7 @@ use fop_core::style::{TextAlign, TextAlignLast};
 use fop_core::{ComputedStyle, NodeId, Result};
 use fop_fonts::{BaseDirection, ShapedLine};
 use fop_types::Length;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -112,9 +113,33 @@ pub fn place_line(
 
     let x = Mpt::from(rect(start + offset, width)[0]);
     spot.baseline = baseline;
+    // A link around the block has every line of it.
+    let target = paragraph.text.link.clone().filter(|_| width > 0);
+    let link = target.map(|target| {
+        let node = PageNode::new(block, [0; 4], PageNodeKind::Link(target));
+        open(&mut nodes, node)
+    });
     content.paint(&mut nodes, services, x, &spot)?;
+    if let Some(link) = link {
+        close(&mut nodes, link);
+        let height = height_of(&nodes[link + 1..]);
+        if let Some(node) = nodes.get_mut(link) {
+            let (top, height) = height.unwrap_or((area[1], area[3]));
+            node.rect = [points(x), top, points(width), height];
+        }
+    }
     close(&mut nodes, line);
     Ok(nodes)
+}
+
+/// The top of some areas and the height of all of them together
+pub(super) fn height_of(nodes: &[PageNode]) -> Option<(i32, i32)> {
+    let ends = nodes.iter().map(|node| {
+        let [_, y, _, height] = node.rect;
+        (y, y.saturating_add(height))
+    });
+    let (top, bottom) = ends.reduce(|(top, bottom), (from, to)| (top.min(from), bottom.max(to)))?;
+    Some((top, bottom.saturating_sub(top)))
 }
 
 /// How often `room` goes into `extra`; both have the same sign.
@@ -166,13 +191,8 @@ enum Item {
     Runs(Range<usize>),
     /// A piece without a run: an empty inline, or one whose white space has vanished
     Empty(usize),
-    /// The edges and spaces of inlines between two pieces. `at` is the number of the
-    /// piece after it. `backwards` tells that they follow each other from right to left.
-    Joint {
-        at: usize,
-        case: Case,
-        backwards: bool,
-    },
+    /// An edge of an inline with the space around it, by its number
+    Edge(usize),
 }
 
 /// The content of one line, or of a leader
@@ -186,6 +206,10 @@ pub(super) struct LineContent<'p> {
     /// begins or ends in the middle of it.
     around: [Option<usize>; 2],
     items: Vec<Item>,
+    /// The joints that have edges, in the order of the text
+    joints: Vec<(usize, Case)>,
+    /// Their edges as long as the ratio makes them
+    edges: Vec<Edge>,
     /// The numbers that take the place of reserved text, by the first of the runs of
     /// that. The room of the reserved text has to be taken away.
     slots: HashMap<usize, Option<ShapedLine>>,
@@ -222,6 +246,8 @@ impl<'p> LineContent<'p> {
                 paragraph.pieces_of(to, to + 1).next(),
             ],
             items: Vec::new(),
+            joints: Vec::new(),
+            edges: Vec::new(),
             slots: HashMap::new(),
             saved: 0,
             ratio: 0.0,
@@ -252,76 +278,51 @@ impl<'p> LineContent<'p> {
     }
 
     /// Puts everything into the order of the page.
-    ///
-    /// The joints belong to places between two pieces in the order of the text. On the
-    /// page such a place is on the start side of the piece after it, which is the right
-    /// one for text from right to left.
     fn arrange(&mut self) {
         let runs = &self.shaped.runs;
         let mut order: Vec<usize> = (0..runs.len()).collect();
         order.sort_by_key(|&run| runs[run].range.start);
         let mut order = order.into_iter().peekable();
         let pieces = &self.paragraph.text.pieces;
-        let backwards = |run: usize| runs[run].level % 2 == 1;
 
-        // What is to the left and to the right of each run
-        let mut sides: [Vec<Vec<Item>>; 2] = [(); 2].map(|()| {
-            let mut side = Vec::new();
-            side.resize_with(runs.len(), Vec::new);
-            side
-        });
-        let mut waiting = vec![Item::Joint {
-            at: self.pieces.start,
-            case: Case::After,
-            backwards: false,
-        }];
-        let mut last = None;
-        let mut add = |run: usize, start: bool, mut items: Vec<Item>| {
-            let backwards = backwards(run);
-            if backwards {
-                turn(&mut items);
-            }
-            sides[usize::from(start == backwards)][run] = items;
-        };
+        let mut text = Vec::new();
+        self.add_joint(self.pieces.start, Case::After, &mut text);
         for number in self.pieces.clone() {
             super::collect::work(1);
             if number > self.pieces.start
                 && !Arc::ptr_eq(&pieces[number - 1].frame, &pieces[number].frame)
             {
-                waiting.push(Item::Joint {
-                    at: number,
-                    case: Case::None,
-                    backwards: false,
-                });
+                self.add_joint(number, Case::None, &mut text);
             }
+            let runs = &self.shaped.runs;
             let mut has_run = false;
             while let Some(run) = order.next_if(|&run| runs[run].span as usize <= number) {
-                add(run, true, std::mem::take(&mut waiting));
+                text.push(Logical::Part(Part::Run(run)));
                 has_run = true;
-                last = Some(run);
             }
             if !has_run {
-                waiting.push(Item::Empty(number));
+                text.push(Logical::Part(Part::Empty(number)));
             }
         }
-        waiting.push(Item::Joint {
-            at: self.pieces.end,
-            case: Case::Before,
-            backwards: false,
-        });
-        match last {
-            Some(run) => add(run, false, waiting),
-            None => {
-                if base_direction(&self.paragraph.frame.style) == BaseDirection::RightToLeft {
-                    turn(&mut waiting);
-                }
-                self.items = waiting;
-            }
-        }
+        self.add_joint(self.pieces.end, Case::Before, &mut text);
 
-        let [left, right] = sides;
-        for (run, (left, right)) in left.into_iter().zip(right).enumerate() {
-            self.items.extend(left);
+        let levels: Vec<u8> = self.shaped.runs.iter().map(|run| run.level).collect();
+        let base = match base_direction(&self.paragraph.frame.style) {
+            BaseDirection::RightToLeft => 1,
+            _ => 0,
+        };
+        for item in order::visual(&text, &self.edges, &levels, base) {
+            let run = match item {
+                Visual::Edge(edge) => {
+                    self.items.push(Item::Edge(edge));
+                    continue;
+                }
+                Visual::Part(Part::Empty(number)) => {
+                    self.items.push(Item::Empty(number));
+                    continue;
+                }
+                Visual::Part(Part::Run(run)) => run,
+            };
             // Runs in one style that touch are one text, as are those of a number.
             let before = match self.items.last() {
                 Some(Item::Runs(before)) if self.joins(before.start, run) => Some(before.start),
@@ -331,8 +332,27 @@ impl<'p> LineContent<'p> {
                 self.items.pop();
             }
             self.items.push(Item::Runs(before.unwrap_or(run)..run + 1));
-            self.items.extend(right);
         }
+    }
+
+    /// Adds the edges at a joint to those of the line, and their numbers to the text.
+    fn add_joint(&mut self, at: usize, case: Case, text: &mut Vec<Logical>) {
+        let from = self.edges.len();
+        joint_edges(&self.between(at, case), case, self.ratio, &mut self.edges);
+        if self.edges.len() > from {
+            self.joints.push((at, case));
+            text.extend((from..self.edges.len()).map(Logical::Edge));
+        }
+    }
+
+    /// Stretches or shrinks everything that is elastic, except for the spaces of the text.
+    fn set_ratio(&mut self, ratio: f64) {
+        self.ratio = ratio;
+        let mut edges = Vec::with_capacity(self.edges.len());
+        for &(at, case) in &self.joints {
+            joint_edges(&self.between(at, case), case, ratio, &mut edges);
+        }
+        self.edges = edges;
     }
 
     /// Whether two runs that touch are in one piece of text or of a number
@@ -360,45 +380,6 @@ impl<'p> LineContent<'p> {
         between(before.and_then(frame), &[], after.and_then(frame))
     }
 
-    /// The length of a joint
-    fn joint(&self, at: usize, case: Case) -> Mpt {
-        let set = |space: Elastic| space.at(self.ratio);
-        self.between(at, case).place(case, true, set, |_| {})
-    }
-
-    /// The length of a joint that begins at `x`, and the places of its edges
-    fn edges(
-        &self,
-        (at, case, backwards): (usize, Case, bool),
-        x: Mpt,
-        marks: &mut Vec<EdgeMark>,
-    ) -> Mpt {
-        let around = self.between(at, case);
-        let mut found = Vec::new();
-        let set = |space: Elastic| space.at(self.ratio);
-        let len = around.place(case, true, set, |mark| found.push(mark));
-        if found.is_empty() || self.paragraph.text.boxes.is_empty() {
-            return len;
-        }
-        let broken: HashSet<FrameId> = match case {
-            Case::None => HashSet::new(),
-            _ => around.broken_frames().map(|frame| frame.id).collect(),
-        };
-        marks.extend(found.into_iter().map(|mark| {
-            let edge = &mark.frame.edge[mark.side];
-            EdgeMark {
-                frame: mark.frame.id,
-                x: if backwards {
-                    x + len - mark.at
-                } else {
-                    x + mark.at
-                },
-                border: edge.border != 0
-                    && (edge.retain_border || !broken.contains(&mark.frame.id)),
-            }
-        }));
-        len
-    }
     /// The width of a piece that is no text
     fn object(&self, piece: &Piece) -> Mpt {
         // What is above the maximum is for the spaces of the text.
@@ -410,7 +391,7 @@ impl<'p> LineContent<'p> {
         let widths = self.items.iter().map(|item| match item {
             Item::Runs(runs) => self.piece(runs.start).map_or(0, |piece| self.object(piece)),
             Item::Empty(_) => 0,
-            &Item::Joint { at, case, .. } => self.joint(at, case),
+            &Item::Edge(edge) => self.edges[edge].width(),
         });
         widths.sum::<Mpt>() - self.saved
     }
@@ -424,9 +405,9 @@ impl<'p> LineContent<'p> {
     fn fit(&mut self, width: Mpt, judged: Elastic, justify: bool) {
         let extra = width - (judged.opt - self.saved);
         if extra > 0 && justify {
-            self.ratio = ratio(extra, judged.max - judged.opt);
-        } else if extra < 0 && self.paragraph.is_justified() {
-            self.ratio = -ratio(extra, judged.min - judged.opt).min(1.0);
+            self.set_ratio(ratio(extra, judged.max - judged.opt));
+        } else if extra < 0 && self.paragraph.spaces() != Spaces::Rigid {
+            self.set_ratio(-ratio(extra, judged.min - judged.opt).min(1.0));
         }
         if !justify {
             return;
@@ -468,12 +449,10 @@ impl<'p> LineContent<'p> {
         let mut boxes = BoxStack::new(&self.paragraph.text, spot.baseline, x);
         for item in &self.items {
             match item {
-                &Item::Joint {
-                    at,
-                    case,
-                    backwards,
-                } => {
-                    x += self.edges((at, case, backwards), x, &mut boxes.marks);
+                &Item::Edge(edge) => {
+                    let edge = &self.edges[edge];
+                    boxes.marks.push(edge.mark(x));
+                    x += edge.width();
                 }
                 &Item::Empty(number) => {
                     if let Some(piece) = self.paragraph.text.pieces.get(number) {
@@ -556,16 +535,6 @@ impl<'p> LineContent<'p> {
             InlineKind::Blank | InlineKind::Nothing => {}
         }
         Ok(x + width)
-    }
-}
-
-/// Turns what was laid out from left to right around.
-fn turn(items: &mut [Item]) {
-    items.reverse();
-    for item in items {
-        if let Item::Joint { backwards, .. } = item {
-            *backwards = true;
-        }
     }
 }
 

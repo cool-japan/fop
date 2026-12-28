@@ -7,9 +7,12 @@
 
 use super::support::Rng;
 use super::text::{document, lines, Job, EDGE};
-use crate::area::page::{LinkTarget, PageArea, PageNode, PageNodeKind};
+use crate::area::page::{LinkTarget, PageArea, PageNode, PageNodeKind, PageSink};
+use crate::flow::compat::AreaTreeSink;
 use crate::flow::inline::collect::WORK;
+use fop_context::Limits;
 use fop_core::FoTree;
+use fop_types::{FopError, Resource, StopReason};
 
 /// An area that is not a block or a line: what it is, and its rectangle in the body
 type Area = (String, [i32; 4]);
@@ -148,17 +151,77 @@ fn nested_borders_are_broken_separately() {
     assert_eq!(ends, [11, 6, 6, 4, 6, 6, 11, 11, 10, 10, 11]);
 }
 
-/// From right to left the start edge is on the right.
+/// The places of the boxes on the first page and the sides that they miss
+fn boxes(width: u32, content: &str) -> Vec<(String, i32, i32)> {
+    let found = painted(width, content).into_iter();
+    let boxes = found.filter(|(name, _)| name.starts_with("box"));
+    boxes.map(|(name, rect)| (name, rect[0], rect[2])).collect()
+}
+
+/// Text from right to left begins at the right end of its line, and its objects do so.
 #[test]
 fn borders_from_right_to_left_are_mirrored() {
-    let content = "<fo:block direction=\"rtl\">\u{5D0} <fo:inline border=\"1pt solid black\" border-start-width=\"4pt\">\u{5D1}\u{5D2} \u{5D3}\u{5D4}</fo:inline></fo:block>";
-    let found = painted(36, content);
-    // The line begins at the left, as writing-mode says. It is 12 + 4 + 12 long, and the
-    // box has the last 16 of that.
-    assert_eq!(found[0], area("box left", [0, 1_070, 16_000, 9_860]));
-    // In the second line it has 12 of text and 1 of border.
-    let last = found.iter().rfind(|(name, _)| name.starts_with("box"));
-    assert_eq!(last, Some(&area("box right", [0, 13_070, 13_000, 9_860])));
+    let content = |attributes: &str| {
+        format!(
+            "<fo:block {attributes}>\u{5D0} <fo:inline border=\"1pt solid black\" border-start-width=\"4pt\">\u{5D1}\u{5D2} \u{5D3}\u{5D4}</fo:inline></fo:block>"
+        )
+    };
+    let at = |name: &str, x, width| (name.to_owned(), x, width);
+    // The line is 12 + 4 + 12 long, and the box has the 16 at its left end. The body
+    // itself is still laid out from the left.
+    for attributes in ["writing-mode=\"rl-tb\"", "direction=\"rtl\""] {
+        assert_eq!(
+            boxes(36, &content(attributes)),
+            [at("box left", 0, 16_000), at("box right", 0, 13_000)],
+            "{attributes}"
+        );
+        // The renderers get the width of each border where it is on the page.
+        let job = Job::new();
+        let tree = document((36, 400), &content(attributes));
+        let mut sink = AreaTreeSink::new(&tree, job.services());
+        for page in job.pages(&tree) {
+            sink.page(page).expect("test: taken");
+        }
+        let areas = sink.finish().expect("test: complete");
+        let widths = areas
+            .iter()
+            .filter_map(|(_, node)| node.area.traits.border_width);
+        let widths = widths.map(|sides| sides.map(|side| side.to_pt()));
+        let widths: Vec<_> = widths.filter(|sides| sides[0] > 0.0).collect();
+        assert_eq!(
+            widths,
+            [[1.0, 4.0, 1.0, 0.0], [1.0, 0.0, 1.0, 1.0]],
+            "{attributes}"
+        );
+    }
+}
+
+/// A box has its edges at its own ends, whatever text is in it or beside it.
+#[test]
+fn boxes_in_text_of_both_directions_are_whole() {
+    let inline = |before: &str, inside: &str, after: &str| {
+        let content = format!(
+            r#"<fo:block>{before}<fo:inline border="1pt solid black" border-start-width="4pt">{inside}</fo:inline>{after}</fo:block>"#
+        );
+        painted(200, &content)
+    };
+    for (before, inside, after) in [
+        ("x", "ab", "\u{5D0}\u{5D1}"),
+        ("x", "\u{5D0}\u{5D1}", "y"),
+        ("x", "a\u{5D0}", "y"),
+        ("x", "\u{5D0}a", "\u{5D1}"),
+    ] {
+        let found = inline(before, inside, after);
+        // 6, then 4 + 12 + 1, and the rest without a gap
+        assert_eq!(
+            found[1],
+            area("box", [6_000, 1_070, 17_000, 9_860]),
+            "{inside}"
+        );
+        assert_eq!(found[2].1[0], 10_000, "{inside}");
+        let last = found.last().map(|(_, rect)| rect[0]);
+        assert_eq!(last, Some(23_000), "{inside}");
+    }
 }
 
 /// A box in text of the other direction is parted if its text is.
@@ -166,15 +229,14 @@ fn borders_from_right_to_left_are_mirrored() {
 fn boxes_are_parted_by_text_of_the_other_direction() {
     let content =
         "<fo:block>a<fo:inline border=\"1pt solid black\">b\u{5D0}</fo:inline>\u{5D1}c</fo:block>";
-    let found = painted(100, content);
-    let boxes = found.iter().filter(|(name, _)| name.starts_with("box"));
-    let boxes: Vec<_> = boxes
-        .map(|(name, rect)| (&**name, rect[0], rect[2]))
-        .collect();
-    // On the page: a b | (second letter) (first letter) | c
+    // On the page: a, 1 + b, then the second letter, then the first one + 1, then c. The
+    // object is in text from the left, so its end is the right end of its last part.
     assert_eq!(
-        boxes,
-        [("box right", 6_000, 7_000), ("box right", 19_000, 7_000)]
+        boxes(100, content),
+        [
+            ("box right".to_owned(), 6_000, 7_000),
+            ("box left".to_owned(), 19_000, 7_000)
+        ]
     );
 }
 
@@ -407,6 +469,114 @@ fn leaders_repeat_their_content() {
     assert_eq!(patterns(r#"leader-pattern="space""#, "x"), []);
 }
 
+/// The content of a leader stands inside of a line, so that the space of `. ` is a part of
+/// the pattern.
+#[test]
+fn spaces_are_a_part_of_the_pattern() {
+    let content = r#"leader-pattern="use-content""#;
+    let every = |text: &str| -> Vec<(String, i32)> {
+        let places = (0..5).map(|n| 6_000 + 12_000 * n);
+        places.map(|x| (text.to_owned(), x)).collect()
+    };
+    assert_eq!(patterns(content, ". "), every(". "));
+    assert_eq!(patterns(content, " ."), every(" ."));
+    assert_eq!(patterns(content, "\n  .\n").len(), 3);
+}
+
+/// What a leader repeats needs its height as well.
+#[test]
+fn lines_are_as_high_as_what_leaders_repeat() {
+    let height = |content: &str, attributes: &str| {
+        let content = format!(
+            r#"<fo:block>a<fo:leader leader-pattern="use-content" leader-length="30pt" {attributes}>{content}</fo:leader></fo:block>"#
+        );
+        let pages = Job::new().pages(&document((100, 400), &content));
+        let mut lines = pages[0].nodes.iter().filter_map(|node| match node.kind {
+            PageNodeKind::Line { baseline } => Some((node.rect[3], baseline - EDGE)),
+            _ => None,
+        });
+        lines.next().expect("test: a line")
+    };
+    assert_eq!(height("x", ""), (12_000, 8_360));
+    // 2.07 + 12.58 above the baseline and 3.14 + 2.07 below it
+    let large = r#"<fo:inline font-size="20pt" line-height="12pt">x</fo:inline>"#;
+    assert_eq!(height(large, ""), (19_860, 14_650));
+    // The leader is 3 higher, and what it repeats with it. The text of the block still
+    // has 1.57 below.
+    assert_eq!(
+        height(large, r#"baseline-shift="3pt""#),
+        (4_140 + 15_580 + 1_570, 2_070 + 15_580)
+    );
+    let image = format!(r#"<fo:external-graphic src="{}"/>"#, png(10, 20, None));
+    assert_eq!(height(&image, ""), (4_140 + 20_000 + 1_570, 22_070));
+}
+
+/// 7.22.4: any length from the minimum to the maximum will do, in ragged lines as well.
+#[test]
+fn leaders_become_shorter_before_a_line_is_broken() {
+    for attributes in ["", r#"text-align-last="justify""#, r#"text-align="end""#] {
+        let content = format!(
+            r#"<fo:block {attributes}>ab <fo:leader leader-pattern="rule" leader-length.minimum="20pt" leader-length.optimum="100%"/> 12</fo:block>"#
+        );
+        // 100 - 3 - 3 characters of 6
+        let expected = [
+            text("ab ", 0, 0),
+            area("rule", [18_000, 7_360, 64_000, 1_000]),
+            text(" 12", 82_000, 0),
+        ];
+        assert_eq!(painted(100, &content), expected, "{attributes}");
+    }
+    // It is not shorter than it has to be, and not shorter than its minimum.
+    let content = |width: u32| {
+        let content = r#"<fo:block>ab<fo:leader leader-pattern="rule" leader-length.minimum="20pt" leader-length.optimum="40pt"/>cd</fo:block>"#;
+        painted(width, content)
+    };
+    assert_eq!(content(70)[1].1[2], 40_000);
+    assert_eq!(content(50)[1].1[2], 26_000);
+    // 12 + 20 + 12 do not fit into 43.
+    assert_eq!(content(43)[2], text("cd", 0, 12_000));
+}
+
+/// Percentages of both properties refer to the block around the leader.
+#[test]
+fn percentages_of_leaders_refer_to_their_block() {
+    let content = r#"<fo:block start-indent="50pt"><fo:leader leader-pattern="use-content" leader-pattern-width="40%" leader-length="100%">x</fo:leader></fo:block>"#;
+    let expected = [50_000, 70_000, 90_000].map(|x| text("x", x, 0));
+    assert_eq!(painted(100, content), expected);
+}
+
+/// 6.6.9 forbids it, and the patterns of both would multiply.
+#[test]
+fn leaders_in_leaders_are_left_out() {
+    let content = r#"<fo:block>a<fo:leader leader-pattern="use-content" leader-length="18pt">x<fo:leader leader-length="6pt" leader-pattern="use-content">y</fo:leader></fo:leader></fo:block>"#;
+    let job = Job::new();
+    let pages = job.pages(&document((100, 400), content));
+    let expected = [0, 6_000, 12_000, 18_000].map(|x| text(if x == 0 { "a" } else { "x" }, x, 0));
+    assert_eq!(areas(&pages[0]), expected);
+    let events: Vec<_> = job.events.take().iter().map(|e| e.id.to_string()).collect();
+    assert_eq!(events, ["fo.unsupported-element"]);
+}
+
+/// A link around blocks has every line in them, but not what follows it.
+#[test]
+fn links_around_blocks_have_all_their_lines() {
+    let content = r#"<fo:block>a<fo:basic-link internal-destination="t">b<fo:block>c<fo:block start-indent="20pt">d <fo:basic-link internal-destination="u">e</fo:basic-link></fo:block></fo:block>f</fo:basic-link></fo:block><fo:block>g</fo:block>"#;
+    let found = painted(100, content);
+    let links = found.iter().filter(|(name, _)| name.starts_with("link"));
+    let links: Vec<_> = links.cloned().collect();
+    assert_eq!(
+        links,
+        [
+            area("link #t", [6_000, 2_070, 6_000, 7_860]),
+            area("link #t", [0, 14_070, 6_000, 7_860]),
+            area("link #t", [20_000, 26_070, 18_000, 7_860]),
+            // The inner one is painted later, so it is above the other.
+            area("link #u", [32_000, 26_070, 6_000, 7_860]),
+            area("link #t", [0, 38_070, 6_000, 7_860]),
+        ]
+    );
+}
+
 /// A graphic stands on the baseline and makes room for itself.
 #[test]
 fn images_stand_in_lines() {
@@ -620,8 +790,82 @@ fn small_capitals_are_made_of_capitals() {
     );
 }
 
-/// Any mixture of inline objects: areas are in those around them, and justified lines
-/// reach their ends.
+/// Checks the lines of a page 90pt wide: nothing overlaps, and justified lines with room
+/// in them reach their ends. Returns how many of those there were.
+fn check_lines(nodes: &[PageNode], source: &str) -> usize {
+    let tops = nodes.iter().enumerate();
+    let tops = tops.filter(|(_, node)| matches!(node.kind, PageNodeKind::Line { .. }));
+    let tops: Vec<usize> = tops.map(|(number, _)| number).collect();
+    let mut justified = 0;
+    let has_leader = source.contains("use-content") || source.contains("dots");
+    for (count, &number) in tops.iter().enumerate() {
+        let inside = &nodes[number + 1..nodes[number].end as usize];
+        let is_leaf = |node: &&PageNode| {
+            let kind = &node.kind;
+            let is_box = matches!(kind, PageNodeKind::InlineBox(_) | PageNodeKind::Link(_));
+            !is_box && node.rect[2] > 0
+        };
+        let mut leaves: Vec<&PageNode> = inside.iter().filter(is_leaf).collect();
+        leaves.sort_by_key(|node| node.rect[0]);
+        for pair in leaves.windows(2) {
+            let end = pair[0].rect[0] + pair[0].rect[2];
+            assert!(pair[1].rect[0] >= end - 2, "{pair:?} in {source}");
+        }
+        // A space that is not at an end of the line can be wider. The room of a leader is
+        // not seen where no pattern fits.
+        let text: String = leaves.iter().filter_map(|node| name(node)).collect();
+        let is_last = count + 1 == tops.len();
+        if is_last || has_leader || !text.trim().contains(' ') {
+            continue;
+        }
+        // The graphics have a padding that nothing shows.
+        let ends = inside.iter().map(|node| {
+            let padding = i32::from(matches!(node.kind, PageNodeKind::Image(_))) * 1_000;
+            node.rect[0] + node.rect[2] + padding
+        });
+        let right = ends.max();
+        let right = right.unwrap_or_default() - EDGE;
+        assert!(
+            (right - 90_000).abs() <= 50,
+            "{right}: {text:?} in {source}"
+        );
+        justified += 1;
+    }
+    justified
+}
+
+/// How often each letter and object of the source is on the pages
+fn check_content(pages: &[PageArea], source: &str) {
+    // What leaders repeat has letters of its own.
+    let count = |c: char, text: &str| text.chars().filter(|&other| other == c).count();
+    let nodes = || pages.iter().flat_map(|page| &page.nodes);
+    let shown: String = nodes()
+        .filter(|node| matches!(node.kind, PageNodeKind::Text(_)))
+        .filter_map(name)
+        .collect();
+    let mut text = String::new();
+    let mut in_tag = false;
+    for c in source.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ if !in_tag => text.push(c),
+            _ => {}
+        }
+    }
+    for c in ['a', 'b', 'c', 'd', 'e', '\u{5D0}', '\u{5D1}', '\u{5D2}'] {
+        assert_eq!(count(c, &shown), count(c, &text), "{c:?}: {source}");
+    }
+    assert_eq!(count('q', &shown), source.matches("character='q'").count());
+    assert_eq!(count('1', &shown), source.matches("page-number").count());
+    let images = nodes().filter(|node| matches!(node.kind, PageNodeKind::Image(_)));
+    assert_eq!(images.count(), source.matches("graphic").count());
+    let rules = nodes().filter(|node| matches!(node.kind, PageNodeKind::Leader(_)));
+    assert_eq!(rules.count(), source.matches("'rule'").count());
+}
+
+/// Any mixture of inline objects: nothing is lost, areas are in those around them, and
+/// justified lines reach their ends.
 #[test]
 fn random_inline_objects() {
     let image = png(9, 7, None);
@@ -649,8 +893,18 @@ fn random_inline_objects() {
         "<fo:bidi-override unicode-bidi='embed' direction='rtl'>",
     ];
     let mut rng = Rng(7);
-    let mut boxes = 0;
-    for _ in 0..300 {
+    let (mut boxes, mut justified) = (0, 0);
+    // Only lines without elastic leaders show how long they are.
+    let rigid: Vec<&str> = kinds
+        .into_iter()
+        .filter(|kind| !kind.contains("dots") && !kind.contains("use-content"))
+        .collect();
+    for number in 0..500 {
+        let (kinds, direction) = match number % 5 {
+            0 | 1 => (&kinds[..], "ltr"),
+            2 => (&rigid[..], "rtl"),
+            _ => (&rigid[..], "ltr"),
+        };
         let mut content = String::new();
         let mut open: Vec<&str> = Vec::new();
         for _ in 0..rng.below(40) {
@@ -673,11 +927,15 @@ fn random_inline_objects() {
             let name = start.split(' ').next().unwrap_or_default();
             content.push_str(&format!("</{}>", &name[1..]));
         }
-        let block = format!(r#"<fo:block text-align="justify">{content}</fo:block>"#);
+        let block = format!(
+            r#"<fo:block text-align="justify" direction="{direction}">{content}</fo:block>"#
+        );
         let job = Job::new();
         let pages = job.pages(&document((90, 2_000), &block));
+        check_content(&pages, &content);
         for page in &pages {
             let nodes = &page.nodes;
+            justified += check_lines(nodes, &block);
             for (number, node) in nodes.iter().enumerate() {
                 let [x, _, width, height] = node.rect;
                 assert!(width >= 0 && height >= 0, "{block}");
@@ -702,7 +960,24 @@ fn random_inline_objects() {
             }
         }
     }
-    assert!(boxes > 1_000, "{boxes}");
+    assert!(boxes > 1_000 && justified > 200, "{boxes} {justified}");
+}
+
+/// A few bytes can ask for any number of patterns.
+#[test]
+fn patterns_count_against_the_limit_of_areas() {
+    let content = r#"<fo:block font-size="1pt"><fo:leader leader-pattern="use-content" leader-length="100000pt">x</fo:leader></fo:block>"#;
+    let tree = document((100, 400), content);
+    let limits = Limits::default().with_max_areas(Some(5_000));
+    let stopped = Job::limited(limits).run(&tree);
+    let reason = StopReason::LimitExceeded {
+        resource: Resource::Areas,
+        maximum: 5_000,
+    };
+    assert_eq!(
+        stopped.err().map(|error| error.to_string()),
+        Some(FopError::from(reason).to_string())
+    );
 }
 
 /// Steps for a document with this many objects in one paragraph

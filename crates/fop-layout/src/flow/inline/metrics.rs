@@ -214,7 +214,7 @@ pub(super) fn set_reach(
         let height = match piece.object.as_deref()? {
             Object::Graphic(graphic) => graphic.height,
             Object::Rule(thickness) => *thickness,
-            Object::Content(_) => return None,
+            Object::Dots(_) | Object::Content(..) => return None,
         };
         Some((piece.frame.id, height))
     });
@@ -237,6 +237,18 @@ pub(super) fn set_reach(
         let reach = match (own, around) {
             (Some(own), Some(around)) => own.enclose(around),
             (own, around) => own.or(around).unwrap_or(nominal),
+        };
+        let reach = match piece.object.as_deref() {
+            // What it repeats has its own baseline as that of its line.
+            Some(Object::Content(content, _)) => {
+                let shift = reaches.counted_shift(&piece.frame);
+                let inner = content.text.pieces.iter().map(|inner| Reach {
+                    above: inner.above,
+                    below: inner.below,
+                });
+                inner.fold(reach, |reach, inner| reach.enclose(inner.raised(shift)))
+            }
+            _ => reach,
         };
         piece.above = reach.above;
         piece.below = reach.below;
@@ -271,14 +283,20 @@ impl Reaches<'_> {
         })
     }
 
-    /// How far the object of a frame reaches from the baseline of the line
-    fn frame(&mut self, frame: &Arc<Frame>) -> Reach {
+    /// How far the baseline of an object is above that of the line, as far as that counts
+    /// for the height of the line
+    fn counted_shift(&mut self, frame: &Arc<Frame>) -> Mpt {
         let placed = self.baselines.place(frame);
-        let shift = if self.unshifted {
+        if self.unshifted {
             placed.shift - placed.raised
         } else {
             placed.shift
-        };
+        }
+    }
+
+    /// How far the object of a frame reaches from the baseline of the line
+    fn frame(&mut self, frame: &Arc<Frame>) -> Reach {
+        let shift = self.counted_shift(frame);
         let graphic = self.baselines.graphics.get(&frame.id);
         let own = match graphic {
             Some(&above) => Reach { above, below: 0 },

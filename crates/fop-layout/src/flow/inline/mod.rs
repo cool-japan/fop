@@ -8,6 +8,7 @@ pub mod graphic;
 pub mod items;
 pub mod leader;
 pub mod metrics;
+mod order;
 pub mod place;
 pub mod slot;
 pub mod white_space;

@@ -106,6 +106,10 @@ pub struct ParagraphText {
     pub(super) boxes: metrics::Boxes,
     /// The links among these objects
     pub(super) links: HashMap<NodeId, LinkTarget>,
+    /// Whether a leader in it can be shorter than its best length
+    pub(super) has_elastic_leader: bool,
+    /// Where the link around the block leads
+    pub(super) link: Option<LinkTarget>,
 }
 
 impl ParagraphText {
@@ -220,8 +224,10 @@ pub enum Object {
     Graphic(Graphic),
     /// A leader that is a rule of this thickness
     Rule(Mpt),
-    /// What a leader repeats, as one line
-    Content(Paragraph),
+    /// A leader of dots with this distance from one to the next, if it is given
+    Dots(Option<Mpt>),
+    /// What a leader repeats, as one line, and the distance of it
+    Content(Paragraph, Option<Mpt>),
 }
 
 /// What a [`Piece`] is
