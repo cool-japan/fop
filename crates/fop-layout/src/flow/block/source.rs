@@ -65,6 +65,10 @@ pub struct FlowSource<'t> {
     done: VecDeque<Done<'t>>,
     /// Steps that come before those of the walk
     again: VecDeque<Step<'t>>,
+    /// How high a row is made that goes on after a page break
+    limit: Mpt,
+    /// Whether the last row is higher than that and not complete
+    is_cut_off: bool,
 }
 
 /// A block, or another object with the frame of one, at any width
@@ -301,6 +305,8 @@ impl<'t> FlowSource<'t> {
             alone: Vec::new(),
             done: VecDeque::new(),
             again: VecDeque::new(),
+            limit: Mpt::MAX,
+            is_cut_off: false,
         };
         (source, frame)
     }
@@ -770,6 +776,9 @@ impl BlockSource for FlowSource<'_> {
         out: &mut List<BlockItem>,
         cx: &mut LayoutContext<'_>,
     ) -> Result<Progress> {
+        if self.is_cut_off {
+            return Ok(Progress::CutOff);
+        }
         self.forget(out);
         let boxes = out.len();
         while out.len() == boxes {
@@ -782,11 +791,19 @@ impl BlockSource for FlowSource<'_> {
             if progress == Progress::Finished {
                 return Ok(progress);
             }
+            if self.is_cut_off && out.len() == boxes {
+                return Ok(Progress::CutOff);
+            }
         }
         Ok(Progress::More)
     }
 
+    fn limit(&mut self, height: Mpt) {
+        self.limit = height;
+    }
+
     fn resume(&mut self, at: &Resume, measure: Measure) -> Result<()> {
+        self.is_cut_off = false;
         let unknown = || {
             let message = format!("box {} cannot be made at another width", at.joint);
             Err(FopError::Layout(message))
@@ -803,9 +820,9 @@ impl BlockSource for FlowSource<'_> {
         let Some(done) = later.pop_front() else {
             return unknown();
         };
-        let mut again: VecDeque<Step<'_>> = later.into_iter().map(|done| done.step).collect();
-        again.append(&mut self.again);
-        self.again = again;
+        for done in later.into_iter().rev() {
+            self.again.push_front(done.step);
+        }
 
         let Some(mut before) = done.before else {
             return unknown();

@@ -10,6 +10,7 @@ mod inline;
 mod inline_breaks;
 mod last;
 mod lines;
+mod list_oracle;
 mod lists;
 mod notes;
 mod oracle;

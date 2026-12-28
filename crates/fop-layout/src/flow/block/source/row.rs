@@ -36,6 +36,7 @@ pub trait RowLayout: Debug {
 
     /// Sets how far down each cell begins, `at.b`, when the content of all of them is
     /// known. The rest of a row after a page break is not arranged again.
+    /// Cells that are higher than the [limit](BlockSource::limit) can lack their end then.
     fn arrange(&self, cells: &mut [Cell]);
 }
 
@@ -43,12 +44,13 @@ pub trait RowLayout: Debug {
 #[derive(Debug)]
 pub(super) struct Row<'t> {
     layout: Arc<dyn RowLayout>,
-    /// The sources of the cells. They have done all of their steps.
+    /// The sources of the cells. What is left of their steps, if they are not complete, is
+    /// to be done again only, so that they need the document no more.
     cells: Vec<FlowSource<'t>>,
     /// What has been made of them last
     group: Arc<SideBySide>,
     /// The cut in this group after which the row goes on, and the places in the cells
-    /// there; `None` for the start
+    /// there; `None` for the start. It stays until the boxes are made.
     from: Option<(u32, Vec<Resume>)>,
 }
 
@@ -56,6 +58,10 @@ impl Row<'_> {
     /// Lets the row go on after a cut the next time that it is made. Returns `false` if
     /// the places in the cells do not fit.
     pub(super) fn go_on_at(&mut self, cut: usize, places: &[Resume]) -> bool {
+        if self.from.is_some() {
+            // It has made no boxes since, so that this is the same place.
+            return true;
+        }
         let fits = places.len() == self.cells.len() && cut < self.group.cuts.len();
         if fits {
             self.from = Some((cut as u32, places.to_vec()));
@@ -63,17 +69,19 @@ impl Row<'_> {
         fits
     }
 
-    /// Makes the cells again.
+    /// Makes the cells again, and tells which of them are complete. The others are higher
+    /// than `limit`.
     fn cells_again(
         &mut self,
         measure: Measure,
         containing: Mpt,
-        len: Mpt,
+        (len, limit): (Mpt, Mpt),
         cx: &mut LayoutContext<'_>,
-    ) -> Result<Vec<Cell>> {
+    ) -> Result<(Vec<Cell>, Vec<bool>)> {
         let from = self.from.take();
         let (cut, places) = from.unwrap_or_else(|| (0, self.group.places(0)));
         let mut cells = self.group.rest(cut);
+        let mut are_complete = vec![true; cells.len()];
         let sources = self.cells.iter_mut().zip(&places);
         for (index, (cell, (source, place))) in cells.iter_mut().zip(sources).enumerate() {
             let space = self.layout.space(index, measure, containing);
@@ -84,14 +92,16 @@ impl Row<'_> {
                 continue;
             }
             source.containing = Some(space.containing);
+            source.limit(limit);
             source.resume(place, space.measure)?;
-            source.make_all(len, &mut cell.list, cx)?;
+            are_complete[index] = source.make_all(len, &mut cell.list, cx)?;
             if let Some(root) = source.open.first() {
                 cell.frame = Arc::clone(&root.made.frame);
             }
             source.rest();
         }
-        Ok(cells)
+        self.from = Some((cut, places));
+        Ok((cells, are_complete))
     }
 }
 
@@ -124,17 +134,20 @@ impl<'t> FlowSource<'t> {
             return Ok(());
         }
         layout.arrange(&mut cells);
+        let group = SideBySide::new(cells, len);
+        let end = group.last_cut();
         let row = Row {
             layout,
             cells: sources,
-            group: Arc::new(SideBySide::new(cells, len)),
+            group: Arc::new(group),
             from: None,
         };
-        self.push_row(row, out);
+        self.push_row(row, end, out);
         Ok(())
     }
 
-    /// Does the step of a row again.
+    /// Does the step of a row again. If it is higher than the limit of the source, only
+    /// the first boxes are made, or none if there is no place to break it before that.
     pub(super) fn row_again(
         &mut self,
         mut row: Row<'t>,
@@ -144,12 +157,23 @@ impl<'t> FlowSource<'t> {
     ) -> Result<()> {
         let containing = self.open.last().map_or(0, |open| open.made.width);
         let len = self.room(len);
-        let mut cells = row.cells_again(self.measure, containing, len, cx)?;
+        let limits = (len, self.limit);
+        let (mut cells, are_complete) = row.cells_again(self.measure, containing, limits, cx)?;
         if cells.iter().all(|cell| cell.first == 0) {
             row.layout.arrange(&mut cells);
         }
-        row.group = Arc::new(SideBySide::new(cells, len));
-        self.push_row(row, out);
+        let group = SideBySide::new(cells, len);
+        let end = group.last_cut_within(&are_complete);
+        self.is_cut_off = end < group.last_cut();
+        if end == 0 && self.is_cut_off {
+            // The step is to be done once more, as if it had made a box.
+            let (start, before) = (out.len(), self.before());
+            self.log(Step::Row(row), start..start + 1, Some(before));
+            return Ok(());
+        }
+        row.group = Arc::new(group);
+        row.from = None;
+        self.push_row(row, end, out);
         Ok(())
     }
 
@@ -161,7 +185,8 @@ impl<'t> FlowSource<'t> {
         len - edges.sum::<Mpt>()
     }
 
-    fn push_row(&mut self, row: Row<'t>, out: &mut List<BlockItem>) {
+    /// Adds the boxes of a row up to the cut `end`.
+    fn push_row(&mut self, row: Row<'t>, end: u32, out: &mut List<BlockItem>) {
         let (start, before) = (out.len(), self.before());
         let Some(open) = self.open.last_mut() else {
             return;
@@ -170,14 +195,14 @@ impl<'t> FlowSource<'t> {
         open.at_start = false;
         let frame = Arc::clone(&open.made.frame);
         self.separate_breaks(out, Some(&frame));
-        // `append_to` sets the content.
+        // `append_up_to` sets the content.
         let first = BlockItem {
             empty: std::mem::take(&mut self.empty),
             anchors: std::mem::take(&mut self.anchors),
             ..BlockItem::new(frame, BoxContent::Empty)
         };
         self.empty_blocks.clear();
-        Arc::clone(&row.group).append_to(out, first);
+        Arc::clone(&row.group).append_up_to(end, out, first);
         self.log(Step::Row(row), start..out.len(), Some(before));
     }
 
@@ -207,7 +232,7 @@ impl<'t> FlowSource<'t> {
         let with_link = |collector: Collector| collector.with_link(link.clone());
         source.collectors = collectors.map(with_link).collect();
         let mut list = List::new();
-        let made = source.make_all(len, &mut list, cx);
+        let made = source.make_all(len, &mut list, cx).map(|_| ());
         self.walk = std::mem::replace(&mut source.walk, Walk::nothing(tree));
         made?;
         source.rest();
@@ -225,15 +250,23 @@ impl<'t> FlowSource<'t> {
         Ok((source, cell))
     }
 
-    /// Makes all boxes that are left.
+    /// Makes all boxes that are left, or those up to the limit. Returns `false` if there
+    /// are others. The list is closed in any case.
     fn make_all(
         &mut self,
         len: Mpt,
         out: &mut List<BlockItem>,
         cx: &mut LayoutContext<'_>,
-    ) -> Result<()> {
-        while self.more(len, out, cx)? != Progress::Finished {}
-        Ok(())
+    ) -> Result<bool> {
+        let start = out.len();
+        // `more` adds nothing if a row in it cannot be broken before the limit.
+        while self.more(len, out, cx)? != Progress::Finished {
+            if self.is_cut_off || out.inner(start, out.len()).opt > self.limit {
+                out.finish(Vec::new());
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Frees what is not needed until the content is made again.

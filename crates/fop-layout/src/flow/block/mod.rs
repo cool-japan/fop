@@ -350,6 +350,10 @@ pub enum Progress {
     More,
     /// The next box has another `span`.
     SectionEnd,
+    /// It has added nothing, because the last boxes are from a row that is only made up to
+    /// the [limit](BlockSource::limit). The rest can be had after another
+    /// [`BlockSource::resume`].
+    CutOff,
     /// It has added the last box and closed the list.
     Finished,
 }
@@ -395,6 +399,11 @@ pub trait BlockSource {
         out: &mut List<BlockItem>,
         cx: &mut LayoutContext<'_>,
     ) -> Result<Progress>;
+
+    /// How high the rows are made that go on after the next [`BlockSource::resume`],
+    /// about. If the content is to be made again after a part or two, the work for
+    /// everything behind them would be in vain. A source need not take any notice.
+    fn limit(&mut self, _height: Mpt) {}
 
     /// Goes on from a place, usually at another width. The list to which boxes are
     /// added from then on ends there.

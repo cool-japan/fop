@@ -526,6 +526,19 @@ impl SideBySide {
         cost
     }
 
+    /// The last cut before which every cell goes on that is not complete, whose list ends
+    /// too early. What follows it is not to be used.
+    #[must_use]
+    pub fn last_cut_within(&self, is_complete: &[bool]) -> u32 {
+        let goes_on = |cut: &[u32]| {
+            let mut cells = self.cells.iter().zip(cut).zip(is_complete);
+            cells.all(|((cell, &at), &is_complete)| is_complete || at < cell.end())
+        };
+        // The cuts are in order. At the first one everything goes on.
+        let count = self.cuts.partition_point(|cut| goes_on(cut));
+        u32::try_from(count.saturating_sub(1)).unwrap_or(u32::MAX)
+    }
+
     /// Adds the group to a list, with one box for each cut.
     ///
     /// `first` has the frame of the group and what stands in front of it. The
@@ -534,6 +547,12 @@ impl SideBySide {
     /// later one.
     pub fn append_to(self: Arc<Self>, list: &mut List<BlockItem>, first: BlockItem) {
         let last = self.last_cut();
+        self.append_up_to(last, list, first);
+    }
+
+    /// Adds only the boxes up to the cut `to`; see [`SideBySide::append_to`].
+    pub fn append_up_to(self: Arc<Self>, to: u32, list: &mut List<BlockItem>, first: BlockItem) {
+        let last = self.last_cut();
         let total = self.extent(0, last).opt;
         let frame = Arc::clone(&first.frame);
         let inside = between(Some(&frame), &[], Some(&frame)).joint(false);
@@ -541,7 +560,7 @@ impl SideBySide {
         // How far the boxes reach that are in the list
         let mut done = 0;
         let mut first = Some(first);
-        for cut in 1..=last {
+        for cut in 1..=to.min(last) {
             // What is above the cut and what is below it have exact heights.
             // The box ends where the rest begins, and the joint makes up for the
             // difference on both sides.

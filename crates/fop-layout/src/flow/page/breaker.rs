@@ -14,7 +14,7 @@
 //! [`section`](crate::flow::element::BreakCost::section) are not special.
 
 use super::inserts::{InsertAt, InsertRange, Inserts};
-use crate::flow::block::{BlockItem, BlockSource, BoxContent, Measure, Progress};
+use crate::flow::block::{BlockItem, BlockSource, BoxContent, Measure, Progress, Resume};
 use crate::flow::element::{add_integers, BreakTo, Elastic, Integers, List};
 use crate::flow::frame::too_few_lines;
 use crate::flow::{LayoutContext, Mpt};
@@ -26,6 +26,8 @@ use std::collections::BTreeMap;
 const WINDOW: u32 = 8;
 /// How many states stay open at most
 const STATES: usize = 256;
+/// For pages that are lower than this, rows are made as if they were so high.
+const LOWEST_LIMIT: Mpt = 50_000;
 
 /// Where a part begins
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -230,6 +232,12 @@ pub struct PageBreaker {
     width: Mpt,
     /// The height of the lowest part
     lowest: Mpt,
+    /// How high rows are made after a change of width
+    limit: Mpt,
+    /// The place after which the content has been made again last
+    turned: Option<Resume>,
+    /// Whether boxes are missing because of the limit
+    is_cut_off: bool,
     /// The page that is the last one although the text does not fit its master for the
     /// last page
     refused: Option<u32>,
@@ -255,6 +263,9 @@ impl PageBreaker {
             begun: false,
             width: 0,
             lowest: 0,
+            limit: Mpt::MAX,
+            turned: None,
+            is_cut_off: false,
             refused: None,
             too_much: None,
             unsure: false,
@@ -312,7 +323,7 @@ impl PageBreaker {
         if !self.begun {
             self.width = width(parts, self.start);
             self.lowest = lowest(parts, self.start);
-            fill(list, source, cx, self.lowest, |l| !l.is_empty())?;
+            self.fill(list, source, cx, |l| !l.is_empty())?;
             self.begin(list, parts);
         }
         loop {
@@ -355,6 +366,15 @@ impl PageBreaker {
                 continue;
             }
             let ahead = self.load(at, list, source, parts, cx)?;
+            if self.is_cut_off {
+                // It is enough to begin at the root, since everything before it is final.
+                let joint = self.nodes[0].joint;
+                if self.turned.as_ref().is_some_and(|at| at.joint == joint) {
+                    self.limit = self.limit.saturating_mul(2);
+                }
+                self.make_again(self.width, list, source, parts)?;
+                continue;
+            }
             for step in self.steps(at, ahead, list, parts, cx.inserts) {
                 self.add(at, step, list, parts);
             }
@@ -421,7 +441,7 @@ impl PageBreaker {
         }
     }
 
-    /// Lets the content from the root on be made again at another width.
+    /// Lets the content from the root on be made again if it has another width.
     fn turn(
         &mut self,
         width: Mpt,
@@ -429,12 +449,40 @@ impl PageBreaker {
         source: &mut dyn BlockSource,
         parts: &dyn Parts,
     ) -> Result<()> {
-        if let Some(at) = list
-            .resume(self.nodes[0].joint)
-            .filter(|_| width != self.width)
-        {
+        if width != self.width {
+            let place = self.nodes[0].place;
+            let next = parts.after(place, section(), BreakTo::None);
+            self.limit = if self::width(parts, next) == width {
+                Mpt::MAX
+            } else {
+                // What is behind the next break is made again. Another part of it is
+                // needed to choose this break.
+                let lens = [false, true].map(|last| parts.part(place, section(), last).len);
+                lens[0].max(lens[1]).max(LOWEST_LIMIT).saturating_mul(3)
+            };
+        }
+        self.make_again(width, list, source, parts)
+    }
+
+    /// Goes on with the root as the only state, and with content of this width.
+    fn make_again(
+        &mut self,
+        width: Mpt,
+        list: &mut List<BlockItem>,
+        source: &mut dyn BlockSource,
+        parts: &dyn Parts,
+    ) -> Result<()> {
+        let is_missing = std::mem::take(&mut self.is_cut_off);
+        let joint = self.nodes[0].joint;
+        let place = list.resume(joint).or_else(|| {
+            // No box has been made since, perhaps because of the limit.
+            self.turned.clone().filter(|at| at.joint == joint)
+        });
+        if let Some(at) = place.filter(|_| is_missing || width != self.width) {
             list.truncate(at.joint);
+            source.limit(self.limit);
             source.resume(&at, measure(width))?;
+            self.turned = Some(at);
         }
         self.width = width;
         self.open.clear();
@@ -668,7 +716,7 @@ impl PageBreaker {
             end >= list.len()
         };
         let ahead = end + (end - node.joint);
-        fill(list, source, cx, self.lowest, |l| ahead < l.len())?;
+        self.fill(list, source, cx, |l| ahead < l.len())?;
         Ok(Ahead {
             notes: ahead.min(list.len()),
             is_last_near,
@@ -685,6 +733,25 @@ impl PageBreaker {
         ((part.len as f64 * scale) as Mpt).clamp(part.len, Part::UNLIMITED)
     }
 
+    /// Takes boxes from the source until there are enough or the list is closed. If the
+    /// source has reached its limit, `is_cut_off` is set.
+    fn fill(
+        &mut self,
+        list: &mut List<BlockItem>,
+        source: &mut dyn BlockSource,
+        cx: &mut LayoutContext<'_>,
+        enough: impl Fn(&List<BlockItem>) -> bool,
+    ) -> Result<()> {
+        while !self.is_cut_off && !list.is_closed() && !enough(list) {
+            match source.more(self.lowest, list, cx)? {
+                Progress::Finished if !list.is_closed() => list.finish(Vec::new()),
+                Progress::CutOff => self.is_cut_off = true,
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
     /// Takes boxes until a part that begins at `from` is too long or the flow ends, and
     /// returns this joint.
     fn load_part(
@@ -699,7 +766,7 @@ impl PageBreaker {
         while {
             // Joint `end` has to be known, and whether the flow ends there.
             self.looks += 1;
-            fill(list, source, cx, self.lowest, |l| end < l.len())?;
+            self.fill(list, source, cx, |l| end < l.len())?;
             end < list.len() && !is_too_long(list, from, end, longest)
         } {
             end += 1;
@@ -1063,22 +1130,6 @@ fn is_too_long(list: &List<BlockItem>, a: usize, b: usize, longest: Mpt) -> bool
     let longest = longest + start.repeated[1].min;
     (start.after + list.inner(a, b)).min > longest
         && list.extent(a, b).min > longest + end.repeated[0].min
-}
-
-/// Takes boxes from the source until there are enough or the list is closed.
-fn fill(
-    list: &mut List<BlockItem>,
-    source: &mut dyn BlockSource,
-    cx: &mut LayoutContext<'_>,
-    len: Mpt,
-    enough: impl Fn(&List<BlockItem>) -> bool,
-) -> Result<()> {
-    while !list.is_closed() && !enough(list) {
-        if source.more(len, list, cx)? == Progress::Finished && !list.is_closed() {
-            list.finish(Vec::new());
-        }
-    }
-    Ok(())
 }
 
 /// Drops the steps for which another one is at least as good.

@@ -14,17 +14,17 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 /// A list item with the usual indents
-fn item(attributes: &str, label: &str, body: &str) -> String {
+pub(super) fn item(attributes: &str, label: &str, body: &str) -> String {
     format!(
         r#"<fo:list-item {attributes}><fo:list-item-label end-indent="label-end()">{label}</fo:list-item-label><fo:list-item-body start-indent="body-start()">{body}</fo:list-item-body></fo:list-item>"#
     )
 }
 
-fn block(attributes: &str, text: &str) -> String {
+pub(super) fn block(attributes: &str, text: &str) -> String {
     format!("<fo:block {attributes}>{text}</fo:block>")
 }
 
-fn list(attributes: &str, items: &[String]) -> String {
+pub(super) fn list(attributes: &str, items: &[String]) -> String {
     format!(
         "<fo:list-block {attributes}>{}</fo:list-block>",
         items.concat()
@@ -173,16 +173,16 @@ fn lists_and_items_have_areas() {
     );
 }
 
-/// 6.8.3: spaces in a part are resolved as in a reference-area of its own, so those at its
-/// ends vanish unless they are retained.
+/// 6.8.3: "the space-before and space-after of the child areas have no effect on the
+/// spacing of the list item", whatever their conditionality and precedence. 7.14.6: the
+/// first areas of both parts begin where that of the item begins.
 #[test]
 fn spaces_at_the_ends_of_a_part() {
-    let of = |attributes: &str| {
-        let body = block(attributes, "x");
+    let of = |body: &str| {
         first(&list(
             "",
             &[
-                item("", &block("", "1."), &body),
+                item("", &block("", "1."), body),
                 item("", &block("", "2."), &block("", "y")),
             ],
         ))
@@ -193,19 +193,46 @@ fn spaces_at_the_ends_of_a_part() {
         place("2.", 0, 12),
         place("y", 24, 12),
     ];
-    assert_eq!(of(r#"space-before="5pt" space-after="8pt""#), plain);
-    let retained = of(
-        r#"space-before="5pt" space-before.conditionality="retain" space-after="8pt" space-after.conditionality="retain""#,
+    let spaces = r#"space-before="5pt" space-after="8pt""#;
+    let retained = format!(
+        r#"{spaces} space-before.conditionality="retain" space-after.conditionality="retain""#
     );
+    let forced =
+        format!(r#"{retained} space-before.precedence="force" space-after.precedence="force""#);
+    for attributes in [spaces, &retained, &forced] {
+        assert_eq!(of(&block(attributes, "x")), plain, "{attributes}");
+        // Those of the first and last blocks in another block meet its own.
+        let nested = block("", &block(attributes, "x"));
+        assert_eq!(of(&nested), plain, "{attributes}");
+    }
+    // A border keeps them inside: 1 + 5 above the line and 8 + 1 below.
+    let inside = block(r#"border="1pt solid black""#, &block(&retained, "x"));
     assert_eq!(
-        retained,
+        of(&inside),
         [
             place("1.", 0, 0),
-            place("x", 24, 5),
-            place("2.", 0, 25),
-            place("y", 24, 25)
+            place("x", 24, 6),
+            place("2.", 0, 27),
+            place("y", 24, 27)
         ]
     );
+}
+
+/// The same holds for each area of an item that is broken, but not for a flow.
+#[test]
+fn spaces_at_breaks_in_a_part() {
+    let retained = r#"space-before="5pt" space-before.conditionality="retain""#;
+    let blocks = block("", &words(0, 9)) + &block(retained, "x");
+    let job = Job::new();
+    for (content, left, top) in [
+        (list("", &[item("", &block("", "1."), &blocks)]), 24, 0),
+        (block(r#"start-indent="24pt""#, &blocks), 24, 5),
+    ] {
+        // Three lines are on the first page.
+        let pages = on_pages(&job, (90, 47), &content);
+        assert_eq!(places(&pages[1]), [place("x", left, top)]);
+        assert_eq!(ids(&job), [""; 0]);
+    }
 }
 
 /// 7.14.6. Courier has 6.29 above and 1.57 below the baseline for 10pt.
@@ -619,8 +646,16 @@ fn unusual_items() {
     assert_eq!(alone(""), [place("z", 0, 0)]);
 }
 
+/// What random blocks, lists and items can have
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Kind {
+    Everything,
+    /// No attributes, so that every page is as full as it can be
+    Plain,
+}
+
 /// The attributes of random blocks, lists and items
-fn random_attributes(rng: &mut Rng, content: &mut String) {
+fn random_attributes(rng: &mut Rng, kind: Kind, content: &mut String) {
     for (chance, name, values) in [
         (6, "padding", &["3pt", "1pt"][..]),
         (6, "border", &["1pt solid black", "2pt solid black"]),
@@ -638,7 +673,7 @@ fn random_attributes(rng: &mut Rng, content: &mut String) {
         (8, "relative-align", &["baseline", "before"]),
         (9, "line-height", &["15pt", "10pt"]),
     ] {
-        if rng.one_in(chance) {
+        if kind == Kind::Everything && rng.one_in(chance) {
             let value = values[rng.below(values.len() as u64) as usize];
             let _ = write!(content, r#" {name}="{value}""#);
         }
@@ -646,7 +681,13 @@ fn random_attributes(rng: &mut Rng, content: &mut String) {
 }
 
 /// Random text, blocks and lists. Every block that has text has an id of its own.
-fn random_blocks(rng: &mut Rng, depth: u32, texts: &mut Vec<String>, content: &mut String) {
+pub(super) fn random_blocks(
+    rng: &mut Rng,
+    depth: u32,
+    kind: Kind,
+    texts: &mut Vec<String>,
+    content: &mut String,
+) {
     for _ in 0..1 + rng.below(3) {
         if texts.len() > 40 {
             // That is enough for one document.
@@ -654,7 +695,7 @@ fn random_blocks(rng: &mut Rng, depth: u32, texts: &mut Vec<String>, content: &m
         }
         if depth > 0 && rng.one_in(2) {
             content.push_str("<fo:list-block");
-            random_attributes(rng, content);
+            random_attributes(rng, kind, content);
             let distance = 24 + 6 * rng.below(3);
             let _ = write!(
                 content,
@@ -662,20 +703,20 @@ fn random_blocks(rng: &mut Rng, depth: u32, texts: &mut Vec<String>, content: &m
             );
             for _ in 0..1 + rng.below(4) {
                 content.push_str("<fo:list-item");
-                random_attributes(rng, content);
+                random_attributes(rng, kind, content);
                 content.push_str(r#"><fo:list-item-label end-indent="label-end()">"#);
-                random_blocks(rng, 0, texts, content);
+                random_blocks(rng, 0, kind, texts, content);
                 content.push_str(
                     r#"</fo:list-item-label><fo:list-item-body start-indent="body-start()">"#,
                 );
-                random_blocks(rng, depth - 1, texts, content);
+                random_blocks(rng, depth - 1, kind, texts, content);
                 content.push_str("</fo:list-item-body></fo:list-item>");
             }
             content.push_str("</fo:list-block>");
             continue;
         }
         content.push_str("<fo:block");
-        random_attributes(rng, content);
+        random_attributes(rng, kind, content);
         let most = [4, 12, 60][rng.below(3) as usize];
         let count = if rng.one_in(8) {
             0
@@ -710,7 +751,7 @@ fn random_nested_lists_keep_their_text() {
     for seed in 1..=100 {
         let mut rng = Rng(seed * 0x9e37_79b9);
         let (mut content, mut texts) = (String::new(), Vec::new());
-        random_blocks(&mut rng, 3, &mut texts, &mut content);
+        random_blocks(&mut rng, 3, Kind::Everything, &mut texts, &mut content);
         let sequence = [FIRST, SIDES, LAST][rng.below(3) as usize];
         let mut size = |name| {
             let width = 180 + 6 * rng.below(20) as u32;
