@@ -60,7 +60,7 @@ pub struct EmbeddedProgram {
 ///
 /// Only the default instance of a variable font can be embedded. A subset does
 /// not have its variations any more, and a reader of a complete font ignores them.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct FontSubset {
     face: Arc<LoadedFace>,
     kind: ProgramKind,
@@ -68,7 +68,7 @@ pub struct FontSubset {
     texts: BTreeMap<u16, String>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 enum Numbering {
     /// By first use
     Subset(GlyphRemapper),
@@ -162,13 +162,58 @@ impl FontSubset {
         }
     }
 
+    /// The format of the program that [`Self::finish`] returns
+    #[must_use = "the result should be used"]
+    pub fn kind(&self) -> ProgramKind {
+        self.kind
+    }
+
+    /// Those of `glyphs` that no subset can contain, with the reason. If one of them
+    /// is used, [`Self::finish`] fails, so the output has to paint a mark instead.
+    ///
+    /// Pass all glyphs of a document in one call: a glyph can also be one too many
+    /// if the outlines overlap. A font that is embedded as a whole has none, because
+    /// it is up to the reader what it does with them.
+    #[must_use = "the result should be used"]
+    pub fn damaged_glyphs(&self, glyphs: &[GlyphId]) -> Vec<(GlyphId, EmbedError)> {
+        let Numbering::Subset(_) = self.glyphs else {
+            return Vec::new();
+        };
+        let mut good = Vec::new();
+        let mut bad = Vec::new();
+        let count = self.face.font().num_glyphs();
+        let mut glyphs: Vec<u16> = glyphs.iter().map(|glyph| glyph.0).collect();
+        // `.notdef` loses its outline if that is damaged, see `subset`.
+        glyphs.retain(|&glyph| glyph != 0 && u32::from(glyph) < count);
+        let check = |glyphs: &[u16]| check(&tables(&self.face)?, self.kind, glyphs);
+        // Halves of what fails, so that a few damaged glyphs cost little.
+        let mut open = vec![glyphs];
+        while let Some(mut part) = open.pop() {
+            let start = good.len();
+            good.extend_from_slice(&part);
+            let Err(error) = check(&good) else {
+                continue;
+            };
+            good.truncate(start);
+            if let [glyph] = part[..] {
+                bad.push((GlyphId(glyph), error));
+            } else {
+                let second = part.split_off(part.len() / 2);
+                open.push(second);
+                open.push(part);
+            }
+        }
+        bad
+    }
+
     /// The font program with the glyphs that were used. Equal uses give equal
     /// bytes.
     ///
     /// # Errors
     ///
     /// Fails if the font is damaged, or if a CFF glyph is made of two others by
-    /// the obsolete form of `endchar`.
+    /// the obsolete form of `endchar`; see [`Self::damaged_glyphs`]. Damage to
+    /// `.notdef` does no harm: it is left empty then.
     pub fn finish(self) -> Result<EmbeddedProgram, EmbedError> {
         let tables = tables(&self.face)?;
         let (data, tag, widths) = match self.glyphs {
@@ -243,20 +288,33 @@ fn own_cids(face: &LoadedFace) -> Result<Numbering, EmbedError> {
     Ok(Numbering::OwnCids((0..count).map(cid).collect()))
 }
 
+/// Fails if one of the glyphs is damaged, or if they are too much together.
+fn check(tables: &FontRef<'_>, kind: ProgramKind, glyphs: &[u16]) -> Result<(), EmbedError> {
+    match kind {
+        ProgramKind::TrueType => glyf::visit(tables, needed(tables, b"loca")?, glyphs, |_| {}),
+        ProgramKind::CffCid => cff::check(needed(tables, b"CFF ")?, glyphs.iter().copied()),
+    }
+}
+
 /// The font reduced to these glyphs and their components, which are added
 fn subset(
     tables: &FontRef<'_>,
     kind: ProgramKind,
     glyphs: &mut GlyphRemapper,
 ) -> Result<Vec<u8>, EmbedError> {
+    // Every subset has `.notdef`, and hardly any text shows it.
+    let without_notdef = check(tables, kind, &[0]).is_err();
     let mut parts: Vec<(&[u8; 4], Vec<u8>)> = Vec::new();
     let mut take = |tag, data: &[u8]| parts.push((tag, data.to_vec()));
     match kind {
         ProgramKind::TrueType => {
-            glyf::add_components(tables, glyphs)?;
-            for tag in [b"glyf", b"loca"] {
-                take(tag, needed(tables, tag)?);
+            let mut loca = needed(tables, b"loca")?.to_vec();
+            if without_notdef {
+                glyf::without_notdef(needed(tables, b"head")?, &mut loca);
             }
+            glyf::add_components(tables, &loca, glyphs)?;
+            take(b"glyf", needed(tables, b"glyf")?);
+            take(b"loca", &loca);
             // `subsetter` writes version 1.0 in any case, which has 32 bytes.
             if needed(tables, b"maxp")?.len() < 32 {
                 return Err(damaged("the table \"maxp\" is cut off"));
@@ -268,9 +326,12 @@ fn subset(
             }
         }
         ProgramKind::CffCid => {
-            let cff = needed(tables, b"CFF ")?;
-            cff::check(cff, glyphs.remapped_gids())?;
-            take(b"CFF ", cff);
+            let mut cff = needed(tables, b"CFF ")?.to_vec();
+            if without_notdef {
+                cff::without_notdef(&mut cff)?;
+            }
+            cff::check(&cff, glyphs.remapped_gids())?;
+            take(b"CFF ", &cff);
         }
     }
     for tag in [b"head", b"maxp"] {

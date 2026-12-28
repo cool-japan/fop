@@ -110,6 +110,25 @@ pub(super) fn check(cff: &[u8], glyphs: impl Iterator<Item = u16>) -> Result<(),
     Ok(())
 }
 
+/// Takes the outline away from `.notdef`: the first thing in it is its end.
+pub(super) fn without_notdef(cff: &mut [u8]) -> Result<(), EmbedError> {
+    const ENDCHAR: u8 = 14;
+    let start = {
+        let Dictionaries { top, .. } = Dictionaries::read(cff)?;
+        let index = top.offset(CHAR_STRINGS).ok_or_else(broken)?;
+        let list = cff.get(index..).and_then(Index::read);
+        let (list, _) = list.ok_or_else(broken)?;
+        // An empty one is no outline either.
+        let first = list.get(0).filter(|program| !program.is_empty());
+        let offset = first.and_then(|_| list.offset(0));
+        offset.map(|at| index + 3 + (list.count + 1) * list.offset_size + at)
+    };
+    if let Some(byte) = start.and_then(|at| cff.get_mut(at)) {
+        *byte = ENDCHAR;
+    }
+    Ok(())
+}
+
 /// The dictionaries that describe the program, and what is found on the way to them
 struct Dictionaries<'a> {
     top: Dictionary,

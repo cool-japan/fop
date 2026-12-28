@@ -174,6 +174,76 @@ fn outlines_of_cff() {
     assert_eq!(cff_error(&seac), message);
 }
 
+/// A subset cannot contain the damaged glyphs, but all others: a document that uses
+/// one of them loses this glyph and not its font.
+#[test]
+fn damaged_glyphs_are_found() {
+    // 1 and 6 are good, 2 is its own part, 3 needs 2, 4 has a part that does not
+    // exist, 5 needs 1.
+    let outline = rectangle(10, 0, 500, 700);
+    let (glyphs, offsets) = glyf(&[
+        Vec::new(),
+        outline.clone(),
+        composite(&[(2, 0, 0)]),
+        composite(&[(2, 5, 0)]),
+        composite(&[(9, 0, 0)]),
+        composite(&[(1, 20, 0)]),
+        outline,
+    ]);
+    let font = FontBuilder::new("Partly").chars("abcdef", 600);
+    let truetype = font.table(b"glyf", glyphs).table(b"loca", offsets).build();
+    let good = charstring(&[(&[100, 0], &[21]), (&[300], &[6]), (&[], &[14])]);
+    let cff = Cff::new(vec![
+        vec![14],
+        good.clone(),
+        vec![2],
+        vec![10],
+        vec![28, 1],
+        good.clone(),
+        good,
+    ]);
+    let font = FontBuilder::new("Partly").chars("abcdef", 600);
+    let cff = otto(with_cff(font, &cff).build());
+    for file in [truetype, cff] {
+        let font = face(file);
+        let all: Vec<GlyphId> = (0..7).map(GlyphId).collect();
+        let subset = FontSubset::new(Arc::clone(&font)).expect("test: a font");
+        let mut found = subset.damaged_glyphs(&all);
+        found.sort_by_key(|(glyph, _)| glyph.0);
+        let numbers: Vec<u16> = found.iter().map(|(glyph, _)| glyph.0).collect();
+        assert_eq!(numbers, [2, 3, 4], "{found:?}");
+        assert!(found
+            .iter()
+            .all(|(_, e)| matches!(e, EmbedError::Damaged(_))));
+        // The others are as they were.
+        check(&font, &[1, 5, 6]);
+        let mut subset = subset;
+        subset.use_glyph(GlyphId(2), "b");
+        assert!(subset.finish().is_err());
+    }
+}
+
+/// Every subset contains `.notdef`, although no text shows it.
+#[test]
+fn a_damaged_notdef_does_no_harm() {
+    let (glyphs, offsets) = glyf(&[composite(&[(0, 0, 0)]), rectangle(0, 0, 500, 700)]);
+    let font = FontBuilder::new("Bad").char('a', 600);
+    let truetype = font.table(b"glyf", glyphs).table(b"loca", offsets).build();
+    let good = charstring(&[(&[100, 0], &[21]), (&[300], &[6]), (&[], &[14])]);
+    let cff = Cff::new(vec![vec![2], good]);
+    let cff = otto(with_cff(FontBuilder::new("Bad").char('a', 600), &cff).build());
+    for file in [truetype, cff] {
+        let font = face(file);
+        let mut subset = FontSubset::new(Arc::clone(&font)).expect("test: a font");
+        assert!(subset.damaged_glyphs(&[GlyphId(0), GlyphId(1)]).is_empty());
+        subset.use_glyph(GlyphId(1), "a");
+        let program = subset.finish().expect("test: a subset");
+        let embedded = Program::new(&program);
+        assert_eq!(embedded.path(1), path(&font, 1));
+        assert_eq!(embedded.path(0), None);
+    }
+}
+
 /// `subsetter` 0.2.6 panics for the first two, and for the last one if a document
 /// uses a glyph of each dictionary.
 #[test]

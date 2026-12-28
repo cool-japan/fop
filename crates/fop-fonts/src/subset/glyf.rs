@@ -19,10 +19,26 @@ enum State {
 /// Adds the glyphs that composite glyphs are made of, in a fixed order.
 ///
 /// `subsetter` would do it as well, but it reads a glyph again for each place
-/// that uses it, and it panics if there are 65536 of them.
+/// that uses it, and it panics if there are 65536 of them. `loca` is the table of
+/// that name, which can differ from that of the font.
 pub(super) fn add_components(
     tables: &FontRef<'_>,
+    loca: &[u8],
     glyphs: &mut GlyphRemapper,
+) -> Result<(), EmbedError> {
+    let used: Vec<u16> = glyphs.remapped_gids().collect();
+    visit(tables, loca, &used, |glyph| {
+        glyphs.remap(glyph);
+    })
+}
+
+/// Calls `each` for the glyphs and their parts, each before its own parts and once.
+/// Fails if one of them is damaged.
+pub(super) fn visit(
+    tables: &FontRef<'_>,
+    loca: &[u8],
+    used: &[u16],
+    mut each: impl FnMut(u16),
 ) -> Result<(), EmbedError> {
     let short = |what: &str| damaged(format!("the table \"{what}\" is cut off"));
     let read = |error: ReadError| damaged(error.to_string());
@@ -32,15 +48,14 @@ pub(super) fn add_components(
     if long > 1 {
         return Err(damaged("the format of the table \"loca\" is unknown"));
     }
-    let loca = Loca::read(needed(tables, b"loca")?.into(), long == 1).map_err(read)?;
+    let loca = Loca::read(loca.into(), long == 1).map_err(read)?;
     let outlines = needed(tables, b"glyf")?;
     let glyf = Glyf::read(outlines.into()).map_err(read)?;
     // Glyphs do not overlap, so together they are not larger than the table.
     let mut left = outlines.len();
 
     let mut states = vec![State::New; 1 << 16];
-    let used: Vec<u16> = glyphs.remapped_gids().collect();
-    for glyph in used {
+    for &glyph in used {
         // The glyphs from this one down to the current one, with the parts that
         // were not visited yet, the first one last
         let mut open: Vec<(u16, Vec<u16>)> = Vec::new();
@@ -54,7 +69,7 @@ pub(super) fn add_components(
                     }
                     State::New => {
                         states[usize::from(glyph)] = State::Open;
-                        glyphs.remap(glyph);
+                        each(glyph);
                         let offset = |at: usize| loca.get_raw(at).unwrap_or(0) as usize;
                         let at = usize::from(glyph);
                         let size = offset(at + 1).saturating_sub(offset(at));
@@ -76,6 +91,16 @@ pub(super) fn add_components(
         }
     }
     Ok(())
+}
+
+/// Takes the outline away from `.notdef`: it begins where the next glyph begins.
+pub(super) fn without_notdef(head: &[u8], loca: &mut [u8]) {
+    let size = if u16_at(head, 50) == Some(1) { 4 } else { 2 };
+    if let Some((first, rest)) = loca.split_at_mut_checked(size) {
+        if let Some(second) = rest.get(..size) {
+            first.copy_from_slice(second);
+        }
+    }
 }
 
 /// The parts of a glyph from the last one to the first one
