@@ -651,3 +651,24 @@ fn a_table_is_below_a_float_behind_two_breaks() {
         assert_eq!(beside(&pages, 1), [at("x", 10.0, 34.0)], "{count}");
     }
 }
+
+/// The row is 54pt high like the page, and can break after its first line. The part above that
+/// break is as high as the float of 48pt, so the float does not reach 36pt below the first box
+/// of the row, as it does below the line.
+#[test]
+fn a_row_with_a_float_fills_the_page() {
+    let float = float(r#"float="start""#, 48);
+    let line = r#"<fo:block space-before="9pt">"#;
+    let content = format!(
+        r#"<fo:table table-layout="fixed" width="100%"><fo:table-body><fo:table-row><fo:table-cell><fo:block>{float}a</fo:block>{line}b</fo:block>{line}c</fo:block></fo:table-cell></fo:table-row></fo:table-body></fo:table><fo:block>d</fo:block>"#
+    );
+    let pages = quiet(&flow((120, 54), &content));
+    assert_eq!(pages.pages.len(), 2);
+    let first = [
+        at("a", 34.0, 10.0),
+        at("b", 34.0, 31.0),
+        at("c", 34.0, 52.0),
+    ];
+    assert_eq!(beside(&pages, 0), first);
+    assert_eq!(beside(&pages, 1), [at("d", 10.0, 10.0)]);
+}
