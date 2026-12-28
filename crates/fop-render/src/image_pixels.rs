@@ -58,6 +58,14 @@ impl DocumentImages {
         Self::new(context.build().unwrap_or_default())
     }
 
+    /// The same with the limits of a job
+    #[cfg(feature = "raster")]
+    pub fn silent_with_limits(ctx: &Context) -> Self {
+        let context = Context::builder().limits(ctx.limits().clone());
+        let context = context.sink(Arc::new(CollectSink::default()));
+        Self::new(context.build().unwrap_or_default())
+    }
+
     /// Reads the header of an image file.
     ///
     /// # Errors
@@ -260,7 +268,7 @@ impl<'a> Pixels<'a> {
     }
 
     /// The same without CMYK
-    fn without_inks(self) -> Self {
+    pub(crate) fn without_inks(self) -> Self {
         if self.channels != 4 {
             return self;
         }
@@ -277,7 +285,7 @@ impl<'a> Pixels<'a> {
 }
 
 /// An image file for programs that read PNG and ordinary JPEG files, such as web
-/// browsers and `usvg`. Nothing in it tells them to turn the picture; that is up to
+/// browsers. Nothing in it tells them to turn the picture; that is up to
 /// the caller.
 ///
 /// Files of unusual kinds, which our decoders know but others do not, are written
@@ -315,13 +323,13 @@ pub(crate) fn portable_file(
 }
 
 /// Whether a PNG file begins and ends as the standard says. Files for iPhones begin
-/// with a chunk of their own and have another kind of compression; `usvg` reads
-/// neither these nor files without an end.
+/// with a chunk of their own and have another kind of compression; other
+/// programs read neither these nor files without an end.
 fn is_plain_png(file: &[u8]) -> bool {
     file.get(12..16) == Some(b"IHDR") && file.ends_with(b"\0\0\0\0IEND\xae\x42\x60\x82")
 }
 
-/// Whether other programs read a JPEG file, too. `usvg` reads neither files with red,
+/// Whether other programs read a JPEG file, too. Some read neither files with red,
 /// green and blue instead of YCbCr nor those whose colours are reduced in an unusual
 /// way.
 fn is_plain_jpeg(image: &LoadedImage, stream: &JpegStream) -> bool {

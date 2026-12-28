@@ -30,26 +30,6 @@ pub struct SvgRenderer {
     conversion: Option<Conversion>,
 }
 
-/// How a page shows its texts
-#[derive(Clone, Copy)]
-pub(crate) enum Texts<'a> {
-    /// As text, in the fonts of the viewer
-    Named(&'a Lines),
-    /// As the outlines of its glyphs
-    #[cfg(feature = "raster")]
-    Drawn(&'a Lines, &'a crate::raster::Drawings),
-}
-
-impl<'a> Texts<'a> {
-    fn lines(self) -> &'a Lines {
-        match self {
-            Self::Named(lines) => lines,
-            #[cfg(feature = "raster")]
-            Self::Drawn(lines, _) => lines,
-        }
-    }
-}
-
 impl SvgRenderer {
     /// Create a new SVG renderer for documents that were laid out with the standard
     /// fonts, as by `LayoutEngine::new`
@@ -80,7 +60,7 @@ impl SvgRenderer {
         let images = Images::collect(area_tree)?;
         let lines = self.lines(area_tree)?;
         let mut document = SvgDocument::new();
-        for page in render_pages(area_tree, &images, Texts::Named(&lines)) {
+        for page in render_pages(area_tree, &images, &lines) {
             document.add_page(page);
         }
         Ok(document.to_string())
@@ -90,22 +70,22 @@ impl SvgRenderer {
     pub fn render_to_svg_pages(&self, area_tree: &AreaTree) -> Result<Vec<String>> {
         let images = Images::collect(area_tree)?;
         let lines = self.lines(area_tree)?;
-        Ok(render_pages(area_tree, &images, Texts::Named(&lines))
+        Ok(render_pages(area_tree, &images, &lines)
             .map(|page| page.to_document())
             .collect())
     }
 }
 
 /// The pages one after the other, so that a caller need not hold them all.
-pub(crate) fn render_pages<'a>(
+fn render_pages<'a>(
     area_tree: &'a AreaTree,
     images: &'a Images,
-    texts: Texts<'a>,
+    lines: &'a Lines,
 ) -> impl Iterator<Item = SvgGraphics> + 'a {
     paint::pages(area_tree)
         .enumerate()
         .map(move |(index, (id, area))| {
-            render_page(area_tree, index + 1, (id, area), images, texts)
+            render_page(area_tree, index + 1, (id, area), images, lines)
         })
 }
 
@@ -114,7 +94,7 @@ fn render_page(
     page_number: usize,
     (id, area): (AreaId, &Area),
     images: &Images,
-    texts: Texts<'_>,
+    lines: &Lines,
 ) -> SvgGraphics {
     let mut graphics = SvgGraphics::new(area.width(), area.height());
     // Identifiers must be unique when pages are put into one document.
@@ -122,16 +102,16 @@ fn render_page(
     let mut painter = PagePainter {
         graphics: &mut graphics,
         images,
-        texts,
+        lines,
         links: Vec::new(),
     };
-    paint::paint_children(area_tree, id, (0.0, 0.0), texts.lines(), &mut painter);
+    paint::paint_children(area_tree, id, (0.0, 0.0), lines, &mut painter);
     graphics
 }
 
 /// The images of a document as data URIs. Equal images are kept once.
 #[derive(Debug, Default)]
-pub(crate) struct Images {
+struct Images {
     uris: Vec<Arc<str>>,
     /// Index of the URI, and how the picture has to be turned
     of_area: HashMap<AreaId, (usize, Orientation)>,
@@ -156,7 +136,7 @@ impl Images {
 struct PagePainter<'a> {
     graphics: &'a mut SvgGraphics,
     images: &'a Images,
-    texts: Texts<'a>,
+    lines: &'a Lines,
     /// For every open link, whether an element was written for it
     links: Vec<bool>,
 }
@@ -205,20 +185,10 @@ impl Painter for PagePainter<'_> {
     }
 
     fn text(&mut self, run: &TextRun<'_>) {
-        match self.texts {
-            Texts::Named(lines) => {
-                let services = lines.conversion().services();
-                let element = text::text_element(run, services.fonts.fonts().set());
-                if !element.is_empty() {
-                    self.graphics.push(element);
-                }
-            }
-            #[cfg(feature = "raster")]
-            Texts::Drawn(_, drawings) => {
-                for element in drawings.elements(run) {
-                    self.graphics.push(element);
-                }
-            }
+        let services = self.lines.conversion().services();
+        let element = text::text_element(run, services.fonts.fonts().set());
+        if !element.is_empty() {
+            self.graphics.push(element);
         }
         for element in text::decoration_elements(run) {
             self.graphics.push(element);
@@ -233,7 +203,7 @@ impl Painter for PagePainter<'_> {
     }
 }
 
-pub(crate) fn shape_element(shape: &Shape) -> String {
+fn shape_element(shape: &Shape) -> String {
     match shape {
         Shape::Rectangle { frame, color } => {
             format!("<rect {}{} />", frame_attributes(*frame), fill(color))
@@ -273,7 +243,7 @@ pub(crate) fn shape_element(shape: &Shape) -> String {
 }
 
 /// The value of the attribute `d`
-pub(crate) fn path_data(segments: &[Segment]) -> String {
+fn path_data(segments: &[Segment]) -> String {
     let mut data = String::with_capacity(16 * segments.len());
     let mut add = |command: char, points: &[(f64, f64)]| {
         data.push(command);
