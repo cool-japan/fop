@@ -1,0 +1,165 @@
+use super::*;
+use fop_context::{CollectSink, Context};
+use fop_fonts::{FontPolicy, FontSetBuilder, StandardFonts};
+use fop_layout::area::TraitSet;
+use fop_types::Rect;
+
+fn area(text: &str, family: &str, weight: Option<u16>) -> Area {
+    let rect = Rect::new(Length::ZERO, Length::ZERO, Length::ZERO, Length::ZERO);
+    Area::text(rect, text.to_string()).with_traits(TraitSet {
+        font_family: Some(family.to_string()),
+        font_weight: weight,
+        ..TraitSet::default()
+    })
+}
+
+struct Collected {
+    fonts: TextFonts,
+    doc: PdfDocument,
+    /// Id of each event with its first parameter
+    events: Vec<(&'static str, String)>,
+    lines: Vec<Arc<ShapedLine>>,
+}
+
+fn collect(fonts: FontSetBuilder, texts: &[(&str, &str, Option<u16>)]) -> Collected {
+    let sink = Arc::new(CollectSink::default());
+    let context = Context::builder().sink(Arc::<CollectSink>::clone(&sink));
+    let context = context.build().expect("test: context");
+    let engine = crate::Engine::new(fonts.build(&context).expect("test: fonts"));
+    let policy = FontPolicy {
+        need_embedding: true,
+        standard_fonts: StandardFonts::ByName,
+    };
+    let conversion = engine.conversion(context, policy);
+    let mut tree = AreaTree::new();
+    let ids: Vec<_> = texts
+        .iter()
+        .map(|&(text, family, weight)| tree.add_area(area(text, family, weight)))
+        .collect();
+    let mut doc = PdfDocument::new();
+    let mut fonts = TextFonts::default();
+    // Twice, as for two pages: nothing is added or reported again.
+    for _ in 0..2 {
+        fonts
+            .collect(&conversion, &tree, &mut doc)
+            .expect("test: collect");
+    }
+    let lines = ids.iter().map(|id| Arc::clone(&fonts.lines[id])).collect();
+    let events = sink.take().into_iter().map(|event| {
+        let (_, value) = event.params.first().cloned().unwrap_or_default();
+        (event.id.as_str(), value.to_string())
+    });
+    Collected {
+        events: events.collect(),
+        fonts,
+        doc,
+        lines,
+    }
+}
+
+fn standard(texts: &[(&str, &str, Option<u16>)]) -> Collected {
+    collect(FontSetBuilder::new(), texts)
+}
+
+fn names(doc: &PdfDocument) -> Vec<&str> {
+    let fonts = doc.font_manager.fonts();
+    fonts.iter().map(|font| font.font_name.as_str()).collect()
+}
+
+#[test]
+fn helvetica_needs_no_font_of_its_own() {
+    let doc = standard(&[("abc", "sans-serif", None)]).doc;
+    assert!(names(&doc).is_empty());
+    let doc = standard(&[("abc", "serif", Some(700)), ("d", "Courier", None)]).doc;
+    let mut names = names(&doc);
+    names.sort_unstable();
+    assert_eq!(names, ["Courier", "Times-Bold"]);
+    assert!(!doc.font_manager.has_font_streams());
+}
+
+/// XSL-FO 1.1, 7.9.2: the families are tried in order for each character. The first
+/// one that exists sets the baseline: Courier.afm has 629 and -157.
+#[test]
+fn each_character_takes_the_first_family_that_has_it() {
+    let found = standard(&[("aα✓", "Unknown, Courier, Symbol", None)]);
+    let doc = &found.doc;
+    assert_eq!(names(doc), ["Courier", "Symbol", "ZapfDingbats"]);
+    let line = &found.lines[0];
+    let fonts = line.positions().map(|glyph| {
+        let code = found.fonts.code(&glyph).expect("test: code");
+        assert_eq!(code.text.as_deref(), Some(glyph.cluster_text));
+        code.font
+    });
+    assert_eq!(fonts.collect::<Vec<_>>(), [2, 3, 4]);
+    let metrics = found.fonts.metrics(line).expect("test: metrics");
+    assert_eq!((metrics.ascent, metrics.descent), (629, -157));
+}
+
+/// Only the fonts that contribute a glyph are embedded, although others have
+/// the same characters and one character is in none of them.
+#[test]
+fn fallback_fonts_are_embedded_only_if_they_are_needed() {
+    let mut fonts = FontSetBuilder::new();
+    for style in ["", "-Bold"] {
+        let path = format!("/usr/share/fonts/truetype/dejavu/DejaVuSans{style}.ttf");
+        let path = std::path::Path::new(&path);
+        assert!(path.exists(), "install fonts-dejavu-core");
+        fonts = fonts.add_file(path);
+    }
+    let found = collect(fonts, &[("Ж\u{E000}", "Helvetica", None)]);
+    assert_eq!(names(&found.doc), ["DejaVuSans"]);
+    let missing = ("fonts.glyph-missing", "U+E000 in Helvetica".to_string());
+    assert_eq!(found.events, [missing]);
+}
+
+/// The family that is asked for is not replaced silently; each list is
+/// reported once, and only if nothing in it is available.
+#[test]
+fn unavailable_families_are_noted() {
+    let found = standard(&[
+        ("a", "Lato", None),
+        ("b", "Lato", Some(700)),
+        ("c", "Lato, serif", None),
+        ("d", "Arial", None),
+    ]);
+    let lost = ("fonts.family-not-found", "Lato".to_string());
+    assert_eq!(found.events, [lost]);
+}
+
+#[test]
+fn characters_without_a_glyph_are_marked_and_invisible_ones_are_not() {
+    let found = standard(&[("字\u{200B}Ж", "serif", None)]);
+    let rect = Rect::new(Length::ZERO, Length::ZERO, Length::ZERO, Length::ZERO);
+    let area = Area::text(rect, String::new());
+    let mut seen = Vec::new();
+    items(&found.lines[0], &area, |item| {
+        if let Item::Cluster(glyphs, text) = item {
+            assert_eq!(found.fonts.code(&glyphs[0]), None);
+            // 12pt: a full em for an ideograph, half of it for others
+            seen.push((text.to_string(), glyphs[0].advance.to_pt()));
+        }
+    });
+    assert_eq!(seen, [("字".to_string(), 12.0), ("Ж".to_string(), 6.0)]);
+    let codes: Vec<_> = found.events.iter().map(|(id, _)| *id).collect();
+    assert_eq!(codes, ["fonts.glyph-missing"; 2]);
+}
+
+/// ISO 32000-1, D.2
+#[test]
+fn characters_of_win_ansi_codes() {
+    let codes = [0x20, 0x41, 0x80, 0x8C, 0x99, 0x9F, 0xE4, 0x1F, 0x81];
+    let characters = codes.map(win_ansi_char);
+    let expected = [' ', 'A', '€', 'Œ', '™', 'Ÿ', 'ä'].map(Some);
+    assert_eq!(characters[..7], expected);
+    assert_eq!(characters[7..], [None, None]);
+}
+
+/// A code stands for the plain character, whichever text comes first.
+#[test]
+fn the_shortest_text_of_a_glyph_counts() {
+    let mut wanted = Wanted::default();
+    for text in ["", "x\u{FE00}", "x", "xy"] {
+        wanted.add(GlyphId(7), text, text);
+    }
+    assert_eq!(wanted.glyphs, [(GlyphId(7), "x".to_string())]);
+}

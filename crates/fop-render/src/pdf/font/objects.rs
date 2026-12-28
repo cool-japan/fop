@@ -1,10 +1,10 @@
 //! The objects that describe a font in the file.
 
-use super::{flags, Metrics, PdfFont, Source, UsedGlyph};
-use crate::pdf::cidfont::{to_unicode_cmap, width_array};
+use super::{flags, written, Metrics, PdfFont, ProgramKind, Source};
+use crate::pdf::cidfont::{to_unicode_cmap, width_array, width_value};
 use crate::pdf::document::object::{ObjectRef, ObjectWriter, PdfDict, PdfValue, StreamData};
 use fop_types::font_metrics::{win_ansi_code, StandardFont};
-use fop_types::Result;
+use fop_types::{FopError, Result};
 
 /// Everything that is written about a font.
 #[derive(Debug, Clone)]
@@ -12,8 +12,8 @@ pub(in crate::pdf) struct FontObjects {
     /// Name with the tag of a subset
     pub base_font: String,
     metrics: Metrics,
-    /// Characters by code, ascending
-    characters: Vec<(u16, char)>,
+    /// Texts by code, ascending
+    characters: Vec<(u16, String)>,
     pub kind: ObjectKind,
 }
 
@@ -32,8 +32,8 @@ pub(in crate::pdf) struct EmbeddedProgram {
     /// Whether it was reduced to the glyphs in use; then CIDs are glyph numbers
     pub is_subset: bool,
     /// Advance by CID in thousandths of the font size, ascending
-    pub widths: Vec<(u16, u16)>,
-    pub default_width: u16,
+    pub widths: Vec<(u16, f64)>,
+    pub default_width: f64,
 }
 
 impl EmbeddedProgram {
@@ -53,39 +53,49 @@ impl EmbeddedProgram {
 }
 
 impl FontObjects {
-    pub(super) fn new(font: &PdfFont, position: usize) -> Result<Self> {
+    pub(super) fn new(font: &PdfFont) -> Result<Self> {
         let mut metrics = font.metrics;
         match &font.source {
             Source::Standard(standard, used) => Ok(Self {
                 base_font: font.font_name.clone(),
                 metrics,
-                characters: used.iter().map(|(&b, &c)| (u16::from(b), c)).collect(),
+                characters: used.iter().map(|(&b, text)| (b, text.clone())).collect(),
                 kind: ObjectKind::Standard(*standard),
             }),
             Source::Embedded(program) => {
+                let finished = program.finish().map_err(|error| {
+                    let name = &font.font_name;
+                    FopError::Font(format!("the font {name} cannot be embedded: {error}"))
+                })?;
                 // The Latin text font of table 123, or anything else
-                let latin = |glyph: &UsedGlyph| win_ansi_code(glyph.character).is_some();
-                metrics.flags |= if program.used.iter().all(latin) {
+                let is_latin = |c| win_ansi_code(c).is_some();
+                let mut texts = finished.to_unicode.values();
+                metrics.flags |= if texts.all(|text| text.chars().all(is_latin)) {
                     flags::NONSYMBOLIC
                 } else {
                     flags::SYMBOLIC
                 };
-                let mut used: Vec<&UsedGlyph> = program.used.iter().collect();
-                used.sort_by_key(|glyph| glyph.cid);
+                let mut widths: Vec<(u16, f64)> = program
+                    .codes
+                    .values()
+                    .map(|glyph| (glyph.code, glyph.width))
+                    .collect();
+                widths.sort_by_key(|&(code, _)| code);
+                widths.dedup_by_key(|&mut (code, _)| code);
+                let tag = finished.tag.map(|tag| tag.map(char::from));
                 Ok(Self {
-                    base_font: if program.subset {
-                        format!("{}+{}", program.tag(position), font.font_name)
-                    } else {
-                        font.font_name.clone()
+                    base_font: match tag {
+                        Some(tag) => format!("{}+{}", String::from_iter(tag), font.font_name),
+                        None => font.font_name.clone(),
                     },
                     metrics,
-                    characters: used.iter().map(|g| (g.cid, g.character)).collect(),
+                    characters: finished.to_unicode.into_iter().collect(),
                     kind: ObjectKind::Embedded(EmbeddedProgram {
-                        data: program.embeddable()?,
-                        is_cff: program.is_cff,
-                        is_subset: program.subset,
-                        widths: used.iter().map(|g| (g.cid, g.width)).collect(),
-                        default_width: program.notdef_width(),
+                        data: finished.data,
+                        is_cff: finished.kind == ProgramKind::CffCid,
+                        is_subset: finished.tag.is_some(),
+                        widths,
+                        default_width: finished.widths.first().copied().map_or(0.0, written),
                     }),
                 })
             }
@@ -222,7 +232,7 @@ impl FontObjects {
             .with("BaseFont", PdfValue::name(&self.base_font))
             .with("CIDSystemInfo", system)
             .with("FontDescriptor", descriptor)
-            .with("DW", i32::from(program.default_width))
+            .with("DW", width_value(program.default_width))
             .with("W", program.width_array());
         if !program.is_cff {
             dict.insert("CIDToGIDMap", PdfValue::name("Identity"));

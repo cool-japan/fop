@@ -3,7 +3,7 @@
 //! `cargo run --example embed_font FONT [TEXT] [OUTPUT]`
 //!
 //! This uses the PDF writer directly, without XSL-FO. Fonts for XSL-FO documents
-//! are given to `PdfRenderer::with_font_config`.
+//! belong to an `Engine`, which layout and the renderer share.
 
 use fop_render::pdf::document::PdfPage;
 use fop_render::PdfDocument;

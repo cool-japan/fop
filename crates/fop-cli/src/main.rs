@@ -179,7 +179,13 @@ fn run(
 
     reporter.start_phase("Processing layout...");
     let phase = Instant::now();
-    let area_tree = LayoutEngine::new()
+    let conversion = render::conversion(job, output.format)?;
+    let engine = conversion
+        .as_ref()
+        .map_or_else(LayoutEngine::new, |conversion| {
+            LayoutEngine::with_services(conversion.services())
+        });
+    let area_tree = engine
         .layout(&fo_tree)
         .or_error(ErrorKind::Conversion, || "Failed to process layout".into())?;
     stats.areas = area_tree.len();
@@ -192,7 +198,7 @@ fn run(
     let format = output.format;
     reporter.start_phase(&format!("Rendering {}...", format.name()));
     let phase = Instant::now();
-    let documents = render::render(job, format, &fo_tree, &area_tree)?;
+    let documents = render::render(job, format, &fo_tree, &area_tree, conversion.as_ref())?;
     stats.pages = render::page_count(&area_tree);
     stats.output_size = documents.iter().map(|data| data.len() as u64).sum();
     stats.render = phase.elapsed();

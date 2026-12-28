@@ -277,9 +277,9 @@ fn font_problems(font: &FontObjects) -> Vec<String> {
     // Widths of the dictionary and of the font file have to agree (6.3.6); widths in
     // PDF are in thousandths of the font size. CIDs are glyph numbers.
     let scale = 1000.0 / f64::from(face.units_per_em().max(1));
-    let is_wrong = |&&(cid, width): &&(u16, u16)| {
+    let is_wrong = |&&(cid, width): &&(u16, f64)| {
         let advance = face.glyph_hor_advance(ttf_parser::GlyphId(cid));
-        advance.is_none_or(|a| (f64::from(a) * scale - f64::from(width)).abs() > 1.0)
+        advance.is_none_or(|a| (f64::from(a) * scale - width).abs() > 1.0)
     };
     let wrong = program.widths.iter().filter(is_wrong).count();
     if wrong > 0 {

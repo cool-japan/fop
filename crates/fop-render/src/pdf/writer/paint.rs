@@ -105,7 +105,7 @@ impl PagePainter<'_> {
             (AreaType::Text | AreaType::Inline, Some("rule")) => rule(page, placed),
             (AreaType::Text | AreaType::Inline, Some("space")) => {}
             // The layout has filled a leader of dots with text.
-            (AreaType::Text, _) => self.text(page, placed),
+            (AreaType::Text, _) => self.text(page, id, placed),
             (AreaType::Inline, _) => {
                 link(page, traits, x, bottom, area.width(), area.height());
                 self.children(page, id, x, y)?;
@@ -128,21 +128,16 @@ impl PagePainter<'_> {
         Ok(())
     }
 
-    fn text(&self, page: &mut PdfPage, placed: &Placed) {
+    fn text(&self, page: &mut PdfPage, id: AreaId, placed: &Placed) {
         let &Placed { area, x, y, bottom } = placed;
-        let (Some(text), Some(font)) = (area.text_content(), self.fonts.get(&area.traits)) else {
-            return;
-        };
-        let text_box = TextBox {
+        let place = TextBox {
             left: x.to_pt(),
             top: (page.height - y).to_pt(),
-            width: area.width().to_pt(),
             height: area.height().to_pt(),
         };
-        let width = paint_text(page, text, text_box, &area.traits, font);
+        let width = paint_text(page, (id, area), place, self.fonts);
         // The area can be as wide as the block, the link is not.
-        if width > 0.0 {
-            let width = Length::from_pt(width);
+        if width > Length::ZERO {
             link(page, &area.traits, x, bottom, width, area.height());
         }
     }

@@ -3,27 +3,29 @@
 //! ## Codes
 //!
 //! Text in a standard font is shown with the one-byte codes of its encoding.
-//! Text in an embedded font is shown with two-byte CIDs (`Identity-H`), and
+//! Text in an embedded font is shown with two-byte CIDs (`Identity-H`), which
+//! [`FontSubset`] assigns: glyphs are numbered in the order of their first use, so
+//! the code of a glyph is known as soon as it is used, and
 //!
-//! > **CID == glyph number in the embedded font program.**
+//! > **CID == glyph number in the embedded font program,**
 //!
-//! That holds for TrueType outlines, with `/CIDToGIDMap /Identity`, as well as
-//! for CFF outlines, where a CID always goes through the font program itself.
-//! Glyphs are numbered in the order of their first use, so that the code of a
-//! character is known as soon as the character is used and the numbers stay
-//! small. `/W` and the ToUnicode CMap are keyed by the same CIDs.
+//! except in a CID-keyed CFF font that has to be embedded as a whole. `/W` and the
+//! ToUnicode CMap are keyed by the same CIDs.
 //!
 //! All widths and metrics are in the glyph space of PDF, a thousandth of the
-//! font size (ISO 32000-1, 9.2.4), and always read from the original font: the
-//! subset has no character map any more.
+//! font size (ISO 32000-1, 9.2.4), and always read from the original font.
 
-use super::font_config::decode_name;
-use super::font_subset::{cff_table, single_face, subset_font};
+use fop_context::{CollectSink, Context};
+use fop_fonts::{
+    postscript_name, EmbedError, FaceId, FontKey, FontMetrics, FontSet, FontSetBuilder, FontSubset,
+    GlyphId, LoadedFace, ProgramKind, Slant,
+};
 use fop_types::font_metrics::{StandardFont, StandardGlyph};
 use fop_types::{FopError, Result};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
-use ttf_parser::{name_id, Face, GlyphId, Tag};
+use std::sync::Arc;
+use ttf_parser::{RawFace, Tag};
 
 mod objects;
 pub(super) use objects::FontObjects;
@@ -38,13 +40,13 @@ mod flags {
     pub const ITALIC: u32 = 1 << 6;
 }
 
-/// The code that shows a character and its advance.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The code that shows a glyph and its advance.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Glyph {
     /// One byte for a standard font, two for an embedded one
     pub code: u16,
-    /// Advance in thousandths of the font size
-    pub width: u16,
+    /// Advance in thousandths of the font size, as it is in the file
+    pub width: f64,
 }
 
 /// A font of a document.
@@ -59,8 +61,8 @@ pub struct PdfFont {
 #[derive(Debug, Clone)]
 enum Source {
     /// The reader has the font; the characters shown by code
-    Standard(StandardFont, BTreeMap<u8, char>),
-    Embedded(Program),
+    Standard(StandardFont, BTreeMap<u16, String>),
+    Embedded(Box<Program>),
 }
 
 /// Entries of the font descriptor.
@@ -73,43 +75,35 @@ struct Metrics {
     descent: i32,
     cap_height: i32,
     stem_v: u16,
-    /// What the font takes up of a line above and below the baseline
-    extent: (i32, i32),
-    /// Centre and thickness of the underline
-    underline: (i32, i32),
-    /// Height of a line through the middle of lowercase letters
-    strikeout: i32,
 }
 
 /// A font program to embed.
 #[derive(Debug, Clone)]
 struct Program {
-    /// The complete font file
-    data: Vec<u8>,
-    /// The face in a collection
-    index: u32,
-    is_cff: bool,
-    /// Whether the font may be reduced to the glyphs in use
-    subset: bool,
-    units_per_em: u16,
+    face: Arc<LoadedFace>,
+    subset: FontSubset,
     /// The glyphs in use in the order of their first use
-    used: Vec<UsedGlyph>,
-    by_char: HashMap<char, usize>,
-    by_glyph: HashMap<u16, usize>,
+    used: Vec<GlyphId>,
+    codes: HashMap<GlyphId, Glyph>,
+    /// What the ToUnicode CMap says about them
+    texts: HashMap<GlyphId, String>,
+    damaged: HashMap<GlyphId, EmbedError>,
+    /// The result for the glyphs so far, if it is known
+    finished: Option<fop_fonts::EmbeddedProgram>,
 }
 
-#[derive(Debug, Clone, Copy)]
-struct UsedGlyph {
-    /// Number in the original font
-    original: u16,
-    cid: u16,
-    width: u16,
-    /// The first character that is shown with the glyph
-    character: char,
+/// A width as it is written: with two decimals, which is exact enough for lines of
+/// thousands of glyphs.
+fn written(width: f64) -> f64 {
+    (width * 100.0).round() / 100.0
 }
 
-fn scaled(value: i32, units_per_em: u16) -> i32 {
-    (f64::from(value) * 1000.0 / f64::from(units_per_em.max(1))).round() as i32
+/// A context for fonts that a caller gives as data. Problems are errors there.
+fn quiet() -> (Context, Arc<CollectSink>) {
+    let sink = Arc::new(CollectSink::default());
+    let context = Context::builder().sink(Arc::<CollectSink>::clone(&sink));
+    // Only a deadline without a clock could fail.
+    (context.build().unwrap_or_default(), sink)
 }
 
 impl PdfFont {
@@ -128,59 +122,89 @@ impl PdfFont {
     ///
     /// See [`FontManager::embed_font_face`].
     pub fn from_face(font_data: Vec<u8>, index: u32) -> Result<Self> {
-        let face = Face::parse(&font_data, index)
-            .map_err(|e| FopError::Generic(format!("cannot read the font: {e}")))?;
-        let font_name = postscript_name(&face);
-        let refuse = |why: &str| {
-            Err(FopError::Generic(format!(
-                "the font {font_name} cannot be embedded: {why}"
-            )))
+        let (context, problems) = quiet();
+        let set = FontSetBuilder::new()
+            .add_bytes(font_data.into())
+            .build(&context)?;
+        let face = set.faces().find(|(_, face)| face.index == index);
+        let Some((id, _)) = face else {
+            let problems = problems.take();
+            let reason = problems.iter().find_map(|event| event.param("reason"));
+            let reason = reason.unwrap_or("there is no face with this index");
+            return Err(FopError::Font(format!("cannot read the font: {reason}")));
         };
-        let tables = face.tables();
-        let is_cff = tables.cff.is_some();
-        if !is_cff && tables.glyf.is_none() {
-            return refuse("it has neither TrueType nor CFF outlines");
-        }
-        let os2 = face
-            .raw_face()
-            .table(Tag::from_bytes(b"OS/2"))
-            .unwrap_or_default();
-        let subset = match embedding_licence(os2) {
-            Licence::Restricted => {
-                return refuse("its licence forbids embedding (OS/2 fsType)");
-            }
-            Licence::BitmapsOnly => {
-                return refuse("its licence allows embedding of bitmaps only (OS/2 fsType)");
-            }
-            Licence::Complete => false,
-            Licence::Subset => true,
-        };
+        Self::of_set(&set, id).map_err(|error| {
+            let name = set.face(id).map(|face| postscript_name(&face));
+            let name = name.unwrap_or_default();
+            FopError::Font(format!("the font {name} cannot be used: {error}"))
+        })
+    }
 
-        let program = Program {
-            is_cff,
-            subset,
-            index,
-            units_per_em: face.units_per_em(),
-            used: Vec::new(),
-            by_char: HashMap::new(),
-            by_glyph: HashMap::new(),
-            data: Vec::new(),
-        };
-        let metrics = Metrics::of_face(&face, os2);
+    /// A font that layout has chosen
+    fn of_set(set: &FontSet, id: FaceId) -> std::result::Result<Self, EmbedError> {
+        let unreadable = || EmbedError::Damaged("its file cannot be read any more".to_string());
+        let face = set.face(id).ok_or_else(unreadable)?;
+        let record = set.record(id).ok_or_else(unreadable)?;
+        let mut font_flags = 0;
+        let metrics = set.metrics(FontKey::Face(id));
+        let is_script = RawFace::parse(face.data(), face.index())
+            .ok()
+            .and_then(|tables| tables.table(Tag::from_bytes(b"OS/2")))
+            .is_some_and(is_script);
+        for (is_set, flag) in [
+            (metrics.fixed_pitch, flags::FIXED_PITCH),
+            (record.serif == Some(true), flags::SERIF),
+            (is_script, flags::SCRIPT),
+            (
+                record.slant != Slant::Normal || metrics.italic_angle != 0.0,
+                flags::ITALIC,
+            ),
+        ] {
+            if is_set {
+                font_flags |= flag;
+            }
+        }
+        // OpenType fonts do not state the width of the stems; this is the usual
+        // estimate from the weight, about 95 for a regular and 169 for a bold face.
+        let weight = u32::from(record.weight.clamp(100, 1000));
         Ok(Self {
-            font_name,
-            metrics,
-            source: Source::Embedded(Program {
-                data: font_data,
-                ..program
-            }),
+            font_name: postscript_name(&face),
+            metrics: Metrics::new(
+                &metrics,
+                font_flags,
+                (10 + 220 * (weight - 50) / 900) as u16,
+            ),
+            source: Source::Embedded(Box::new(Program {
+                subset: FontSubset::new(Arc::clone(&face))?,
+                face,
+                used: Vec::new(),
+                codes: HashMap::new(),
+                texts: HashMap::new(),
+                damaged: HashMap::new(),
+                finished: None,
+            })),
         })
     }
 
     fn standard(font: StandardFont) -> Self {
+        let mut font_flags = if font.is_symbolic() {
+            flags::SYMBOLIC
+        } else {
+            flags::NONSYMBOLIC
+        };
+        for (is_set, flag) in [
+            (font.is_fixed_pitch(), flags::FIXED_PITCH),
+            (font.is_serif(), flags::SERIF),
+            (font.italic_angle() != 0.0, flags::ITALIC),
+        ] {
+            if is_set {
+                font_flags |= flag;
+            }
+        }
+        let metrics = FontSet::standard_only().metrics(FontKey::Standard(font));
         Self {
             font_name: font.name().to_string(),
-            metrics: Metrics::of_standard(font),
+            metrics: Metrics::new(&metrics, font_flags, font.stem_v()),
             source: Source::Standard(font, BTreeMap::new()),
         }
     }
@@ -194,28 +218,15 @@ impl PdfFont {
     /// thousandths, the latter as a negative number. What is left of the line
     /// height is leading.
     pub fn vertical_extent(&self) -> (i32, i32) {
-        self.metrics.extent
-    }
-
-    /// Position of the centre of the underline and its thickness.
-    pub(super) fn underline(&self) -> (i32, i32) {
-        self.metrics.underline
-    }
-
-    pub(super) fn strikeout(&self) -> i32 {
-        self.metrics.strikeout
+        (self.metrics.ascent, self.metrics.descent)
     }
 
     /// Advance of `c` in thousandths of the font size, `None` if the font does
     /// not have the character.
-    pub fn char_width(&self, c: char) -> Option<u16> {
+    pub fn char_width(&self, c: char) -> Option<f64> {
         match &self.source {
-            Source::Standard(font, _) => font.own_glyph(c).map(StandardGlyph::width),
-            Source::Embedded(program) => {
-                let face = Face::parse(&program.data, program.index).ok()?;
-                let glyph = present(&face, c)?;
-                Some(program.width(&face, glyph))
-            }
+            Source::Standard(font, _) => font.own_glyph(c).map(|glyph| glyph.width().into()),
+            Source::Embedded(program) => Some(program.width(program.glyph(c)?)),
         }
     }
 
@@ -223,14 +234,11 @@ impl PdfFont {
     /// are as wide as its `.notdef` glyph, or not counted in a standard font.
     pub fn measure_text(&self, text: &str, font_size_pt: f64) -> f64 {
         let missing = match &self.source {
-            Source::Standard(..) => 0,
-            Source::Embedded(program) => program.notdef_width(),
+            Source::Standard(..) => 0.0,
+            Source::Embedded(program) => program.width(GlyphId(0)),
         };
-        let units: u64 = text
-            .chars()
-            .map(|c| u64::from(self.char_width(c).unwrap_or(missing)))
-            .sum();
-        units as f64 / 1000.0 * font_size_pt
+        let widths = text.chars().map(|c| self.char_width(c).unwrap_or(missing));
+        widths.sum::<f64>() / 1000.0 * font_size_pt
     }
 
     /// Mark the characters of `text` as used and return their glyphs, `None` for
@@ -240,290 +248,118 @@ impl PdfFont {
             Source::Standard(font, used) => text
                 .map(|c| match font.own_glyph(c)? {
                     StandardGlyph::Painted { code, width, .. } => {
-                        used.entry(code).or_insert(c);
+                        let code = u16::from(code);
+                        used.entry(code).or_insert_with(|| c.to_string());
                         Some(Glyph {
-                            code: u16::from(code),
-                            width,
+                            code,
+                            width: width.into(),
                         })
                     }
                     _ => None,
                 })
                 .collect(),
-            Source::Embedded(program) => program.use_chars(text),
+            Source::Embedded(program) => {
+                let glyphs: Vec<_> = text
+                    .map(|c| Some((program.glyph(c)?, c.to_string())))
+                    .collect();
+                let present: Vec<_> = glyphs.iter().flatten().cloned().collect();
+                program.use_glyphs(&present);
+                let code = |(glyph, _)| program.codes.get(&glyph).copied();
+                glyphs.into_iter().map(|glyph| code(glyph?)).collect()
+            }
         }
     }
 }
 
-/// What the vendor of a font allows.
-enum Licence {
-    /// No embedding
-    Restricted,
-    /// No embedding of outlines, and this writer embeds nothing else
-    BitmapsOnly,
-    /// Embedding of the complete font only
-    Complete,
-    Subset,
-}
-
-/// The licence according to `fsType` in the `OS/2` table. A font without the
-/// table, for which `os2` is empty, predates the restrictions.
-///
-/// "Preview & Print" and "Editable" embedding both allow a PDF file.
-fn embedding_licence(os2: &[u8]) -> Licence {
-    let field = |at: usize| {
-        os2.get(at..at + 2)
-            .map_or(0, |b| u16::from_be_bytes([b[0], b[1]]))
-    };
-    let (version, fs_type) = (field(0), field(8));
-    // Up to version 2 the least restrictive bit counts; later ones allow only one.
-    if fs_type & 0x0002 != 0 && fs_type & 0x000C == 0 {
-        Licence::Restricted
-    } else if version >= 2 && fs_type & 0x0200 != 0 {
-        Licence::BitmapsOnly
-    } else if version >= 2 && fs_type & 0x0100 != 0 {
-        Licence::Complete
-    } else {
-        Licence::Subset
-    }
-}
-
-/// The glyph of `c` unless it is missing.
-fn present(face: &Face, c: char) -> Option<GlyphId> {
-    face.glyph_index(c).filter(|glyph| glyph.0 != 0)
-}
-
-/// The PostScript name of a face, reduced to characters that a PDF name may have
-/// without escapes.
-fn postscript_name(face: &Face) -> String {
-    [
-        name_id::POST_SCRIPT_NAME,
-        name_id::FULL_NAME,
-        name_id::FAMILY,
-    ]
-    .into_iter()
-    .find_map(|id| {
-        face.names()
-            .into_iter()
-            .filter(|record| record.name_id == id)
-            .filter_map(|record| decode_name(&record))
-            .map(|name| {
-                name.chars()
-                    .filter(|c| c.is_ascii_graphic() && !"()<>[]{}/%#+".contains(*c))
-                    .collect::<String>()
-            })
-            .find(|name| !name.is_empty())
-    })
-    .unwrap_or_else(|| "UnnamedFont".to_string())
+/// Class 10 of the IBM font classes is script, and so is the kind 3 of PANOSE.
+fn is_script(os2: &[u8]) -> bool {
+    let class = os2.get(30).copied().unwrap_or(0);
+    class == 10 || class == 0 && os2.get(32) == Some(&3)
 }
 
 impl Metrics {
-    fn of_face(face: &Face, os2: &[u8]) -> Self {
-        let units = face.units_per_em();
-        let scale = |value: i16| scaled(i32::from(value), units);
-        let bbox = face.global_bounding_box();
-        let ascent = scale(face.ascender());
-        // Older fonts do not state the height of letters; then measure one.
-        let height = |stated: Option<i16>, letter: char| {
-            stated
-                .or_else(|| Some(face.glyph_bounding_box(present(face, letter)?)?.y_max))
-                .filter(|&height| height > 0)
-                .map(scale)
-        };
-        let cap_height = height(face.capital_height(), 'H').unwrap_or(ascent * 7 / 10);
-        let x_height = height(face.x_height(), 'x').unwrap_or(cap_height * 7 / 10);
-        // The position in the font is that of the upper edge.
-        let underline = face
-            .underline_metrics()
-            .filter(|line| line.thickness > 0)
-            .map_or((-100, 50), |line| {
-                let thickness = scale(line.thickness);
-                (scale(line.position) - thickness / 2, thickness)
-            });
-
-        // The typographic values add up to about the font size, like those of the
-        // standard fonts. The others include the leading, very much of it in
-        // fonts for East Asian text.
-        let extent = face
-            .typographic_ascender()
-            .zip(face.typographic_descender())
-            .filter(|&(up, down)| up > 0 && up > down)
-            .unwrap_or((face.ascender(), face.descender()));
-
-        let mut flags = 0;
-        if face.is_monospaced() {
-            flags |= flags::FIXED_PITCH;
-        }
-        if face.style() != ttf_parser::Style::Normal || face.italic_angle() != 0.0 {
-            flags |= flags::ITALIC;
-        }
-        // Class 1 to 5 and 7 of the IBM font classes are serif faces, 10 is
-        // script; in PANOSE 2 to 10 are the serif styles of Latin text.
-        let class = os2.get(30).copied().unwrap_or(0);
-        let panose = (
-            os2.get(32).copied().unwrap_or(0),
-            os2.get(33).copied().unwrap_or(0),
-        );
-        if matches!(class, 1..=5 | 7) || class == 0 && matches!(panose, (2, 2..=10)) {
-            flags |= flags::SERIF;
-        }
-        if class == 10 || class == 0 && panose.0 == 3 {
-            flags |= flags::SCRIPT;
-        }
-
-        // OpenType fonts do not state the width of the stems; this is the usual
-        // estimate from the weight, about 95 for a regular and 169 for a bold face.
-        let weight = u32::from(face.weight().to_number().clamp(100, 1000));
+    fn new(metrics: &FontMetrics, flags: u32, stem_v: u16) -> Self {
+        let units = f64::from(metrics.units_per_em.max(1));
+        let scale = |value: i32| (f64::from(value) * 1000.0 / units).round() as i32;
         Self {
             flags,
-            bbox: [bbox.x_min, bbox.y_min, bbox.x_max, bbox.y_max].map(scale),
-            italic_angle: face.italic_angle(),
-            ascent,
-            // Some fonts give the depth as a positive number.
-            descent: -scale(face.descender()).abs(),
-            cap_height,
-            extent: (scale(extent.0), -scale(extent.1).abs()),
-            stem_v: (10 + 220 * (weight - 50) / 900) as u16,
-            underline,
-            strikeout: x_height / 2,
-        }
-    }
-
-    fn of_standard(font: StandardFont) -> Self {
-        let mut flags = if font.is_symbolic() {
-            flags::SYMBOLIC
-        } else {
-            flags::NONSYMBOLIC
-        };
-        for (is_set, flag) in [
-            (font.is_fixed_pitch(), flags::FIXED_PITCH),
-            (font.is_serif(), flags::SERIF),
-            (font.italic_angle() != 0.0, flags::ITALIC),
-        ] {
-            if is_set {
-                flags |= flag;
-            }
-        }
-        let (position, thickness) = font.underline();
-        Self {
-            flags,
-            bbox: font.bbox().map(i32::from),
-            italic_angle: font.italic_angle(),
-            ascent: i32::from(font.ascender()),
-            descent: i32::from(font.descender()),
-            cap_height: i32::from(font.cap_height()),
-            stem_v: font.stem_v(),
-            extent: (i32::from(font.ascender()), i32::from(font.descender())),
-            underline: (i32::from(position), i32::from(thickness)),
-            strikeout: i32::from(font.x_height()) / 2,
+            bbox: metrics.bbox.map(scale),
+            italic_angle: metrics.italic_angle,
+            ascent: scale(metrics.ascent),
+            descent: scale(metrics.descent),
+            cap_height: scale(metrics.cap_height),
+            stem_v,
         }
     }
 }
 
 impl Program {
-    fn width(&self, face: &Face, glyph: GlyphId) -> u16 {
-        let advance = i32::from(face.glyph_hor_advance(glyph).unwrap_or(0));
-        u16::try_from(scaled(advance, self.units_per_em)).unwrap_or(u16::MAX)
+    /// The glyph of `c` unless it is missing
+    fn glyph(&self, c: char) -> Option<GlyphId> {
+        self.face.glyph(c).filter(|&glyph| glyph != GlyphId(0))
     }
 
-    fn notdef_width(&self) -> u16 {
-        Face::parse(&self.data, self.index).map_or(0, |face| self.width(&face, GlyphId(0)))
+    fn width(&self, glyph: GlyphId) -> f64 {
+        let units = f64::from(self.face.units_per_em().max(1));
+        written(f64::from(self.face.advance(glyph)) * 1000.0 / units)
     }
 
-    fn use_chars(&mut self, text: impl Iterator<Item = char>) -> Vec<Option<Glyph>> {
-        // The font was read before, so this does not fail.
-        let data = std::mem::take(&mut self.data);
-        let glyphs = match Face::parse(&data, self.index) {
-            Ok(face) => text.map(|c| self.use_char(&face, c)).collect(),
-            Err(_) => text.map(|_| None).collect(),
-        };
-        self.data = data;
-        glyphs
-    }
-
-    fn use_char(&mut self, face: &Face, c: char) -> Option<Glyph> {
-        let slot = match self.by_char.get(&c) {
-            Some(&slot) => slot,
-            None => {
-                let glyph = present(face, c)?;
-                let slot = match self.by_glyph.get(&glyph.0) {
-                    Some(&slot) => slot,
-                    None => {
-                        let slot = self.used.len();
-                        let used = UsedGlyph {
-                            original: glyph.0,
-                            cid: self.cid(face, glyph, slot)?,
-                            width: self.width(face, glyph),
-                            character: c,
-                        };
-                        self.used.push(used);
-                        self.by_glyph.insert(glyph.0, slot);
-                        slot
-                    }
-                };
-                self.by_char.insert(c, slot);
-                slot
+    /// Marks glyphs as used, each with the text of its code, or an empty one. Those
+    /// that are damaged get no code.
+    fn use_glyphs(&mut self, glyphs: &[(GlyphId, String)]) {
+        let mut unknown: Vec<GlyphId> = Vec::new();
+        for &(glyph, _) in glyphs {
+            let known = self.codes.contains_key(&glyph) || self.damaged.contains_key(&glyph);
+            if !known && !unknown.contains(&glyph) {
+                unknown.push(glyph);
             }
-        };
-        let used = self.used[slot];
-        Some(Glyph {
-            code: used.cid,
-            width: used.width,
-        })
-    }
-
-    /// The CID of a glyph: its number in the font program that will be embedded.
-    /// A complete CFF program that is CID-keyed has a numbering of its own.
-    fn cid(&self, face: &Face, glyph: GlyphId, slot: usize) -> Option<u16> {
-        if self.subset {
-            return u16::try_from(slot + 1).ok();
         }
-        let own = face.tables().cff.and_then(|cff| cff.glyph_cid(glyph));
-        Some(own.unwrap_or(glyph.0))
-    }
-
-    /// The font program as it is embedded. The glyphs in use must not change
-    /// after this.
-    fn embeddable(&self) -> Result<Vec<u8>> {
-        let missing = || FopError::Generic("the subset font has no outlines".to_string());
-        if self.subset {
-            let glyphs: Vec<u16> = self.used.iter().map(|glyph| glyph.original).collect();
-            let subset = subset_font(&self.data, self.index, &glyphs)?;
-            return if self.is_cff {
-                cff_table(&subset, 0)
-                    .map(<[u8]>::to_vec)
-                    .ok_or_else(missing)
-            } else {
-                Ok(subset)
+        if !unknown.is_empty() {
+            // Together with the others, because it can be one too many.
+            let all: Vec<GlyphId> = self.used.iter().chain(&unknown).copied().collect();
+            self.damaged.extend(self.subset.damaged_glyphs(&all));
+        }
+        for (glyph, text) in glyphs {
+            if self.damaged.contains_key(glyph) {
+                continue;
+            }
+            let is_known = self.codes.contains_key(glyph);
+            if is_known && (text.is_empty() || self.texts.contains_key(glyph)) {
+                continue;
+            }
+            if !is_known {
+                self.used.push(*glyph);
+            }
+            let used = self.subset.use_glyph(*glyph, text);
+            let code = Glyph {
+                code: used.cid,
+                width: self.width(*glyph),
             };
-        }
-        if self.is_cff {
-            cff_table(&self.data, self.index)
-                .map(<[u8]>::to_vec)
-                .ok_or_else(missing)
-        } else {
-            single_face(&self.data, self.index)
+            self.codes.insert(*glyph, code);
+            if !used.needs_actual_text {
+                self.texts.insert(*glyph, text.clone());
+            }
+            self.finished = None;
         }
     }
 
-    /// Six letters that tell this subset from others of the same font
-    /// (ISO 32000-1, 9.6.4). They depend on the glyphs only, so that equal
-    /// documents give equal files.
-    fn tag(&self, position: usize) -> String {
-        let mut hash = 0xCBF2_9CE4_8422_2325u64;
-        let position = u16::try_from(position).unwrap_or(u16::MAX);
-        for value in self.used.iter().map(|g| g.original).chain([position]) {
-            for byte in value.to_be_bytes() {
-                hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01B3);
-            }
+    /// The font program with the glyphs that are used now
+    fn finish(&self) -> std::result::Result<fop_fonts::EmbeddedProgram, EmbedError> {
+        match &self.finished {
+            Some(finished) => Ok(finished.clone()),
+            None => self.subset.clone().finish(),
         }
-        (0..6)
-            .map(|_| {
-                let letter = b'A' + (hash % 26) as u8;
-                hash /= 26;
-                char::from(letter)
-            })
-            .collect()
     }
+}
+
+/// The glyphs of a face in a document, after [`FontManager::use_face`]
+#[derive(Debug, Clone)]
+pub(super) struct UsedFace {
+    /// The index of the font
+    pub index: usize,
+    /// For each glyph the code and the text that the file gives for it, or why no
+    /// document can contain the glyph
+    pub glyphs: Vec<std::result::Result<(Glyph, Option<String>), EmbedError>>,
 }
 
 /// The fonts of a document in the order of their resource names: font `i` is
@@ -531,6 +367,8 @@ impl Program {
 #[derive(Debug, Default)]
 pub struct FontManager {
     fonts: Vec<PdfFont>,
+    /// The indices of fonts that layout has chosen
+    faces: HashMap<FaceId, usize>,
 }
 
 impl FontManager {
@@ -573,6 +411,66 @@ impl FontManager {
             self.fonts.push(PdfFont::standard(font));
             self.fonts.len() - 1
         })
+    }
+
+    /// Mark glyphs of a face as used, each with the text that its code stands for, or
+    /// an empty one. The face is embedded at its first use; all calls for a document
+    /// have to be with the same set.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the font cannot be embedded. Then the document does not have it.
+    pub(super) fn use_face(
+        &mut self,
+        set: &FontSet,
+        id: FaceId,
+        glyphs: &[(GlyphId, String)],
+    ) -> std::result::Result<UsedFace, EmbedError> {
+        let known = self.faces.get(&id).copied();
+        let mut new = None;
+        let font = match known.and_then(|index| self.fonts.get_mut(index)) {
+            Some(font) => font,
+            None => new.insert(PdfFont::of_set(set, id)?),
+        };
+        let mut codes = Vec::new();
+        if let Source::Embedded(program) = &mut font.source {
+            program.use_glyphs(glyphs);
+            if known.is_none() {
+                // Later there would be no way back.
+                program.finished = Some(program.finish()?);
+            }
+            codes.extend(glyphs.iter().map(|(glyph, _)| {
+                let code = program.codes.get(glyph).copied();
+                let code = code.map(|code| (code, program.texts.get(glyph).cloned()));
+                code.ok_or_else(|| {
+                    let error = program.damaged.get(glyph).cloned();
+                    error.unwrap_or_else(|| EmbedError::Damaged("it lacks a glyph".to_string()))
+                })
+            }));
+        }
+        let index = known.unwrap_or(self.fonts.len());
+        if let Some(font) = new {
+            self.fonts.push(font);
+            self.faces.insert(id, index);
+        }
+        Ok(UsedFace {
+            index,
+            glyphs: codes,
+        })
+    }
+
+    /// Mark a code of a standard font as used for `text`. This matters for symbolic
+    /// fonts only, because the document has to say what their codes mean. Returns
+    /// the text that the code stands for.
+    pub(super) fn use_code(&mut self, index: usize, code: u16, text: &str) -> Option<&str> {
+        match &mut self.fonts.get_mut(index)?.source {
+            Source::Standard(_, used) => Some(
+                used.entry(code)
+                    .or_insert_with(|| text.to_string())
+                    .as_str(),
+            ),
+            Source::Embedded(_) => None,
+        }
     }
 
     /// Mark the characters of `text` as used with a font, so that their glyphs
@@ -663,10 +561,7 @@ impl FontManager {
     ///
     /// Fails if a font cannot be reduced to the glyphs in use.
     pub(super) fn font_objects(&self) -> Result<Vec<FontObjects>> {
-        let fonts = self.fonts.iter().enumerate();
-        fonts
-            .map(|(position, font)| FontObjects::new(font, position))
-            .collect()
+        self.fonts.iter().map(FontObjects::new).collect()
     }
 }
 

@@ -2,8 +2,8 @@
 
 use super::compliance::extract_dc_fields;
 use super::document::{PdfDocument, PdfPage};
-use super::font_config::FontConfig;
 use super::image::{ImageCollection, ImageUse, ImageXObject};
+use crate::engine::Conversion;
 use fop_layout::{AreaId, AreaTree, AreaType};
 use fop_types::{Length, Result};
 use std::collections::HashMap;
@@ -27,40 +27,39 @@ pub struct PdfRenderer {
     #[allow(dead_code)]
     page_height: Length,
 
-    /// The fonts that can be embedded
-    font_config: FontConfig,
+    /// The one of the layout; without it, each document gets its own
+    conversion: Option<Conversion>,
 }
 
 impl PdfRenderer {
-    /// Create a new PDF renderer with no extra font configuration.
+    /// Create a new PDF renderer for what [`fop_layout::LayoutEngine::new`] lays out:
+    /// text in the standard 14 fonts.
     ///
-    /// Call [`PdfRenderer::with_font_config`] to supply a custom
-    /// [`FontConfig`], or [`PdfRenderer::with_system_fonts`] to
-    /// auto-discover system fonts.
+    /// Problems with fonts and images go to the log. For other fonts, see
+    /// [`PdfRenderer::for_conversion`].
     pub fn new() -> Self {
         Self {
             page_width: Length::from_mm(210.0),
             page_height: Length::from_mm(297.0),
-            font_config: FontConfig::new(),
+            conversion: None,
         }
     }
 
-    /// Create a new PDF renderer and populate its font configuration from
-    /// standard system font directories.
-    pub fn with_system_fonts() -> Self {
-        Self {
-            page_width: Length::from_mm(210.0),
-            page_height: Length::from_mm(297.0),
-            font_config: FontConfig::with_system_fonts(),
-        }
-    }
-
-    /// Attach a custom [`FontConfig`] to this renderer.
+    /// Create a PDF renderer for the document of a conversion, with whose
+    /// [`services`](Conversion::services) it is laid out.
     ///
-    /// Any existing configuration is replaced.
-    pub fn with_font_config(mut self, font_config: FontConfig) -> Self {
-        self.font_config = font_config;
-        self
+    /// The fonts of the lines are embedded, and each problem is reported once for
+    /// layout and renderer together.
+    pub fn for_conversion(conversion: &Conversion) -> Self {
+        Self {
+            conversion: Some(conversion.clone()),
+            ..Self::new()
+        }
+    }
+
+    fn conversion(&self) -> Conversion {
+        let given = self.conversion.clone();
+        given.unwrap_or_else(Conversion::standard)
     }
 
     /// Render an area tree and FO tree to a PDF document (with bookmark support)
@@ -110,7 +109,7 @@ impl PdfRenderer {
         let mut opacity_map = HashMap::new();
         self.collect_opacity_states(area_tree, &mut doc, &mut opacity_map);
 
-        // Third pass: select the font for every text.
+        // Third pass: collect the glyphs of every text.
         let font_cache = self.build_font_cache(area_tree, &mut doc)?;
 
         // Fourth pass: render pages with image, opacity, and font references
@@ -125,14 +124,11 @@ impl PdfRenderer {
         Ok(doc)
     }
 
-    /// Select the fonts for all texts of the area tree and add them to `doc`.
-    ///
-    /// A family of the [`FontConfig`] is embedded; other families are taken from
-    /// the standard 14 fonts, by the same rules as in the layout.
+    /// Add the glyphs for all texts of the area tree to `doc`.
     fn build_font_cache(&self, area_tree: &AreaTree, doc: &mut PdfDocument) -> Result<TextFonts> {
         doc.destinations = links::destinations(area_tree);
         let mut fonts = TextFonts::default();
-        fonts.collect(&self.font_config, area_tree, doc);
+        fonts.collect(&self.conversion(), area_tree, doc)?;
         Ok(fonts)
     }
 
@@ -144,7 +140,8 @@ impl PdfRenderer {
         doc: &mut PdfDocument,
         image_map: &mut HashMap<AreaId, ImageUse>,
     ) -> Result<()> {
-        image_map.extend(ImageCollection::default().collect(area_tree, doc)?);
+        let context = self.conversion().context().clone();
+        image_map.extend(ImageCollection::new(context).collect(area_tree, doc)?);
         Ok(())
     }
 
@@ -194,7 +191,7 @@ impl PdfRenderer {
 
     /// Public wrapper for build_font_cache (for parallel rendering)
     ///
-    /// Selects the fonts for all texts of `area_tree` and adds them to `doc`.
+    /// Adds the glyphs for all texts of `area_tree` to `doc`.
     ///
     /// Font embedding mutates `doc` and therefore cannot be performed
     /// concurrently; call this once sequentially before the parallel page loop.
@@ -617,11 +614,11 @@ mod tests_writer_comprehensive {
         assert_eq!(page.height, Length::from_mm(297.0));
     }
 
-    // ── with_system_fonts() ───────────────────────────────────────────────────
+    // ── for_conversion() ──────────────────────────────────────────────────────
 
     #[test]
-    fn test_with_system_fonts_can_render_empty_tree() {
-        let r = PdfRenderer::with_system_fonts();
+    fn test_for_conversion_can_render_empty_tree() {
+        let r = PdfRenderer::for_conversion(&Conversion::standard());
         let tree = AreaTree::new();
         let doc = r.render(&tree).expect("test: should succeed");
         assert_eq!(doc.pages.len(), 0);

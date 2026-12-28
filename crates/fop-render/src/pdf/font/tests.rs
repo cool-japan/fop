@@ -5,9 +5,9 @@ use super::objects::ObjectKind;
 use super::*;
 use crate::pdf::document::object::{ObjectRef, PdfDict, PdfValue};
 use crate::pdf::document::{PdfDocument, PdfPage};
-use crate::pdf::font_subset::tests::collection;
 use fop_pdf_renderer::PdfRenderer;
 use fop_types::Length;
+use ttf_parser::Face;
 
 const DEJAVU_SANS: &str = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf";
 
@@ -31,6 +31,28 @@ fn dejavu_with_fs_type(fs_type: u16) -> Vec<u8> {
     data[offset..offset + 2].copy_from_slice(&2u16.to_be_bytes());
     data[offset + 8..offset + 10].copy_from_slice(&fs_type.to_be_bytes());
     data
+}
+
+/// A collection of the given font files.
+fn collection(fonts: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = b"ttcf\0\x01\0\0".to_vec();
+    out.extend_from_slice(&(fonts.len() as u32).to_be_bytes());
+    let mut base = (12 + fonts.len() * 4).next_multiple_of(4);
+    let mut bodies = Vec::new();
+    for font in fonts {
+        out.extend_from_slice(&(base as u32).to_be_bytes());
+        let mut body = font.clone();
+        body.resize(body.len().next_multiple_of(4), 0);
+        let tables = usize::from(u16::from_be_bytes([body[4], body[5]]));
+        for record in body[12..12 + tables * 16].chunks_exact_mut(16) {
+            let offset = u32::from_be_bytes([record[8], record[9], record[10], record[11]]);
+            record[8..12].copy_from_slice(&(offset + base as u32).to_be_bytes());
+        }
+        base += body.len();
+        bodies.extend(body);
+    }
+    out.extend(bodies);
+    out
 }
 
 /// The objects written for the only font of a manager that shows `text`.
@@ -67,7 +89,7 @@ fn assert_entries(dict: &PdfDict, expected: &[(&str, PdfValue)]) {
 }
 
 /// `/W` with a single list, which starts at `first`
-fn width_list(first: i32, widths: &[i32]) -> PdfValue {
+fn width_list(first: i32, widths: &[f64]) -> PdfValue {
     let widths: Vec<PdfValue> = widths.iter().map(|&width| width.into()).collect();
     vec![first.into(), widths.into()].into()
 }
@@ -147,13 +169,14 @@ fn a_standard_font_is_added_once() {
 fn widths_are_in_thousandths_and_missing_characters_have_none() {
     let font = PdfFont::from_ttf_data(dejavu_bytes()).expect("test: font");
     assert_eq!(font.font_name, "DejaVuSans");
-    // Advances of 1401 and 2048 units (fc-query: 2048 units per em)
-    assert_eq!(font.char_width('A'), Some(684));
+    // Advances of 1401 and 1300 units, with 2048 units per em: 684.082 and 634.766
+    assert_eq!(font.char_width('A'), Some(684.08));
     assert_eq!(font.char_width('\u{E000}'), None);
-    assert_eq!(font.char_width('b'), Some(635));
-    assert!((font.measure_text("Ab", 10.0) - 13.19).abs() < 1e-9);
-    // OS/2: typographic ascender 1556, descender -492
-    assert_eq!(font.vertical_extent(), (760, -240));
+    assert_eq!(font.char_width('b'), Some(634.77));
+    assert!((font.measure_text("Ab", 10.0) - 13.1885).abs() < 1e-9);
+    // hhea: ascender 1901, descender -483. Layout works with the same ones
+    // (`fop_fonts::FontMetrics`), as the font does not set USE_TYPO_METRICS.
+    assert_eq!(font.vertical_extent(), (928, -236));
 }
 
 // ── Objects ──────────────────────────────────────────────────────────────────
@@ -212,8 +235,9 @@ fn embedded_truetype_fonts_have_scaled_metrics() {
         &[
             ("Subtype", name("CIDFontType2")),
             ("CIDToGIDMap", name("Identity")),
-            ("W", width_list(1, &[684, 635])),
-            ("DW", 600.into()),
+            ("W", width_list(1, &[684.08, 634.77])),
+            // .notdef: 1229 units
+            ("DW", 600.1.into()),
         ],
     );
     // hhea: ascender 1901, descender -483; OS/2: capital height 1493
@@ -268,11 +292,11 @@ fn a_face_of_a_collection_is_embedded_alone() {
     let objects = objects(both, 1, "A");
     assert!(objects.base_font.ends_with("+DejaVuSans-Bold"));
     // Advance of A in DejaVu Sans Bold: 1585 units
-    assert_entries(&cid_font(&objects), &[("W", width_list(1, &[774]))]);
+    assert_entries(&cid_font(&objects), &[("W", width_list(1, &[773.93]))]);
     let program = program(&objects);
     assert!(ttf_parser::fonts_in_collection(&program).is_none());
     let face = Face::parse(&program, 0).expect("test: embedded program");
-    assert_eq!(face.glyph_hor_advance(GlyphId(1)), Some(1585));
+    assert_eq!(face.glyph_hor_advance(ttf_parser::GlyphId(1)), Some(1585));
 }
 
 // ── Embedding permissions ────────────────────────────────────────────────────
@@ -283,7 +307,10 @@ fn a_face_of_a_collection_is_embedded_alone() {
 fn embedding_permissions_are_respected() {
     let embed = |fs_type| PdfFont::from_ttf_data(dejavu_with_fs_type(fs_type));
     let error = embed(0x0002).expect_err("test: restricted").to_string();
-    assert!(error.contains("licence forbids embedding"), "{error}");
+    assert!(
+        error.contains("licence of the font forbids embedding"),
+        "{error}"
+    );
     let error = embed(0x0200).expect_err("test: bitmaps").to_string();
     assert!(error.contains("bitmaps only"), "{error}");
     for allowed in [0, 0x0004, 0x0008, 0x000A] {
@@ -303,7 +330,7 @@ fn a_font_that_forbids_subsets_is_embedded_as_a_whole() {
         .glyph_index('A')
         .expect("test: glyph")
         .0;
-    let widths = width_list(glyph.into(), &[684]);
+    let widths = width_list(glyph.into(), &[684.08]);
     assert_entries(&cid_font(&objects), &[("W", widths)]);
     assert!(dark_pixels(&pdf_with(font, 0, "Hello Subset")) > 200);
 }
@@ -354,15 +381,26 @@ fn astral_characters_roundtrip() {
 /// (ISO 32000-1, 9.7.4.2 and table 126). Needs a font with such outlines.
 #[test]
 fn cff_fonts_are_embedded_as_cid_font_type_0() {
-    let config = crate::pdf::FontConfig::with_system_fonts();
-    let cff = config.iter().find_map(|(_, path)| {
-        if path.extension()? != "otf" {
-            return None;
+    let directories = ["opentype", "OTF", "truetype"];
+    let root = std::path::Path::new("/usr/share/fonts");
+    let mut open: Vec<_> = directories.iter().map(|name| root.join(name)).collect();
+    let mut files = Vec::new();
+    while let Some(directory) = open.pop() {
+        for entry in std::fs::read_dir(directory).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                open.push(path);
+            } else if path.extension().is_some_and(|e| e == "otf") {
+                files.push(path);
+            }
         }
+    }
+    files.sort();
+    let cff = files.iter().find_map(|path| {
         let data = std::fs::read(path).ok()?;
         let font = PdfFont::from_ttf_data(data.clone()).ok()?;
         let usable = "Hamburg".chars().all(|c| font.char_width(c).is_some())
-            && matches!(&font.source, Source::Embedded(p) if p.is_cff && p.subset);
+            && matches!(&font.source, Source::Embedded(p) if p.subset.kind() == ProgramKind::CffCid);
         usable.then_some((data, font))
     });
     let Some((data, font)) = cff else {
@@ -382,7 +420,7 @@ fn cff_fonts_are_embedded_as_cid_font_type_0() {
     assert_eq!(cff.number_of_glyphs(), 8);
     for (cid, c) in (1..).zip("Hamburg".chars()) {
         // CIDs are glyph numbers, and the width is that of the original font.
-        assert_eq!(cff.glyph_cid(GlyphId(cid)), Some(cid));
+        assert_eq!(cff.glyph_cid(ttf_parser::GlyphId(cid)), Some(cid));
         let listed = match &objects.kind {
             ObjectKind::Embedded(program) => program.widths[usize::from(cid) - 1],
             ObjectKind::Standard(_) => panic!("must be embedded"),
@@ -394,7 +432,10 @@ fn cff_fonts_are_embedded_as_cid_font_type_0() {
     let glyph = original.glyph_index('H').expect("test: glyph");
     let mut ignored = NoOutline;
     let expected = original.outline_glyph(glyph, &mut ignored);
-    assert_eq!(cff.outline(GlyphId(1), &mut ignored).ok(), expected);
+    assert_eq!(
+        cff.outline(ttf_parser::GlyphId(1), &mut ignored).ok(),
+        expected
+    );
     assert!(expected.is_some_and(|bbox| bbox.y_max > 500));
 }
 

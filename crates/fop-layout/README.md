@@ -30,9 +30,10 @@ its types.
 - `KnuthPlassBreaker`, `TableLayout`, `ListLayout` and `PageBreaker` are the
   parts of the engine.
 
-The most serious gaps are embedded fonts that are measured with the widths of a
-standard font, inline elements that break the line, tables that do not break
-across pages, and vertical margins, padding and images without effect.
+The most serious gaps are inline elements that break the line, tables that do not
+break across pages, and vertical margins, padding and images without effect. Text is
+measured with the fonts of `LayoutEngine::with_services`; `LayoutEngine::new` knows
+the standard fonts only.
 
 ```rust
 use fop_core::FoTreeBuilder;

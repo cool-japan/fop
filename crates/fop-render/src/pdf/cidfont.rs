@@ -3,12 +3,21 @@
 use super::document::object::PdfValue;
 use std::fmt::Write;
 
+/// A width as an integer if it is one
+pub(super) fn width_value(width: f64) -> PdfValue {
+    if width.fract() == 0.0 && width.abs() <= f64::from(i32::MAX) {
+        PdfValue::from(width as i32)
+    } else {
+        PdfValue::from(width)
+    }
+}
+
 /// The value of `/W` in a CIDFont dictionary (ISO 32000-1, 9.7.4.3).
 ///
 /// `widths` holds CIDs in ascending order with their advance in thousandths of
 /// the font size. CIDs whose advance is `default`, the value of `/DW`, are left
 /// out.
-pub(super) fn width_array(widths: &[(u16, u16)], default: u16) -> Vec<PdfValue> {
+pub(super) fn width_array(widths: &[(u16, f64)], default: f64) -> Vec<PdfValue> {
     /// So many equal widths in a row are shorter as a range.
     const RANGE: usize = 4;
 
@@ -16,7 +25,7 @@ pub(super) fn width_array(widths: &[(u16, u16)], default: u16) -> Vec<PdfValue> 
     let mut out = Vec::new();
     // The first CID of a list, and the widths in it
     let mut list: Option<(u16, Vec<PdfValue>)> = None;
-    let mut rest: Vec<(u16, u16)> = widths.to_vec();
+    let mut rest: Vec<(u16, f64)> = widths.to_vec();
     rest.retain(|&(_, width)| width != default);
     let mut rest = rest.as_slice();
     while let Some(&(cid, width)) = rest.first() {
@@ -29,16 +38,16 @@ pub(super) fn width_array(widths: &[(u16, u16)], default: u16) -> Vec<PdfValue> 
             if let Some((first, items)) = list.take() {
                 out.extend([number(first), items.into()]);
             }
-            out.extend([number(cid), number(rest[equal - 1].0), number(width)]);
+            out.extend([number(cid), number(rest[equal - 1].0), width_value(width)]);
             rest = &rest[equal..];
             continue;
         }
         match &mut list {
             Some((first, items)) if usize::from(*first) + items.len() == usize::from(cid) => {
-                items.push(number(width));
+                items.push(width_value(width));
             }
             _ => {
-                if let Some((first, items)) = list.replace((cid, vec![number(width)])) {
+                if let Some((first, items)) = list.replace((cid, vec![width_value(width)])) {
                     out.extend([number(first), items.into()]);
                 }
             }
@@ -51,11 +60,10 @@ pub(super) fn width_array(widths: &[(u16, u16)], default: u16) -> Vec<PdfValue> 
     out
 }
 
-/// `c` in UTF-16BE as hexadecimal digits: four, or eight for a surrogate pair.
-pub(super) fn utf16_hex(c: char) -> String {
-    let mut units = [0; 2];
-    c.encode_utf16(&mut units)
-        .iter()
+/// `text` in UTF-16BE as hexadecimal digits: four for a character, or eight for a
+/// surrogate pair.
+pub(super) fn utf16_hex(text: &str) -> String {
+    text.encode_utf16()
         .map(|unit| format!("{unit:04X}"))
         .collect()
 }
@@ -63,7 +71,7 @@ pub(super) fn utf16_hex(c: char) -> String {
 /// A ToUnicode CMap (ISO 32000-1, 9.10.3) for codes of `code_length` bytes.
 ///
 /// `entries` holds character codes in ascending order and what they stand for.
-pub(super) fn to_unicode_cmap(entries: &[(u16, char)], code_length: usize) -> String {
+pub(super) fn to_unicode_cmap(entries: &[(u16, String)], code_length: usize) -> String {
     /// Adobe Technical Note 5014 allows no more mappings in one block.
     const BLOCK: usize = 100;
 
@@ -83,8 +91,8 @@ pub(super) fn to_unicode_cmap(entries: &[(u16, char)], code_length: usize) -> St
     );
     for block in entries.chunks(BLOCK) {
         let _ = writeln!(cmap, "{} beginbfchar", block.len());
-        for &(code, c) in block {
-            let _ = writeln!(cmap, "<{code:0digits$X}> <{}>", utf16_hex(c));
+        for (code, text) in block {
+            let _ = writeln!(cmap, "<{code:0digits$X}> <{}>", utf16_hex(text));
         }
         cmap.push_str("endbfchar\n");
     }
@@ -101,8 +109,14 @@ pub(super) fn to_unicode_cmap(entries: &[(u16, char)], code_length: usize) -> St
 mod tests {
     use super::*;
 
-    fn written(widths: &[(u16, u16)], default: u16) -> String {
-        let words: Vec<String> = width_array(widths, default)
+    fn text((code, c): (u16, char)) -> (u16, String) {
+        (code, c.to_string())
+    }
+
+    fn written(widths: &[(u16, i32)], default: i32) -> String {
+        let widths = widths.iter().map(|&(cid, width)| (cid, width.into()));
+        let widths: Vec<(u16, f64)> = widths.collect();
+        let words: Vec<String> = width_array(&widths, default.into())
             .iter()
             .map(|value| match value.as_array() {
                 Some(items) => {
@@ -130,7 +144,7 @@ mod tests {
     /// Adobe Technical Note 5014: at most 100 mappings per block.
     #[test]
     fn unicode_mappings_come_in_blocks_of_a_hundred() {
-        let entries: Vec<(u16, char)> = (1..=250).zip('\u{4E00}'..).collect();
+        let entries: Vec<(u16, String)> = (1..=250).zip('\u{4E00}'..).map(text).collect();
         let cmap = to_unicode_cmap(&entries, 2);
         let counts: Vec<&str> = cmap
             .lines()
@@ -145,7 +159,10 @@ mod tests {
     /// ISO 32000-1, 9.10.3: characters beyond the BMP are surrogate pairs.
     #[test]
     fn unicode_mappings_use_surrogate_pairs() {
-        let cmap = to_unicode_cmap(&[(0x64, 'A'), (0xC8, '請'), (0xD80, '\u{1F600}')], 2);
+        let cmap = to_unicode_cmap(
+            &[(0x64, 'A'), (0xC8, '請'), (0xD80, '\u{1F600}')].map(text),
+            2,
+        );
         assert!(cmap.contains("<0064> <0041>"));
         assert!(cmap.contains("<00C8> <8ACB>"));
         assert!(cmap.contains("<0D80> <D83DDE00>"));
@@ -153,9 +170,24 @@ mod tests {
 
     #[test]
     fn unicode_mappings_of_simple_fonts_have_single_byte_codes() {
-        let cmap = to_unicode_cmap(&[(0x61, 'α')], 1);
+        let cmap = to_unicode_cmap(&[(0x61, 'α')].map(text), 1);
         assert!(cmap.contains("<00> <FF>"));
         assert!(cmap.contains("<61> <03B1>"));
         assert!(!to_unicode_cmap(&[], 2).contains("beginbfchar"));
+    }
+
+    /// ISO 32000-1, 9.7.4.3: widths are numbers, not only integers.
+    #[test]
+    fn widths_with_a_fraction_are_kept() {
+        let array = width_array(&[(1, 684.08), (2, 600.0)], 500.0);
+        let expected = vec![PdfValue::from(684.08), PdfValue::from(600)];
+        assert_eq!(array, [PdfValue::from(1), expected.into()]);
+    }
+
+    /// ISO 32000-1, 9.10.3: the text of a ligature has several characters.
+    #[test]
+    fn a_code_can_stand_for_several_characters() {
+        let cmap = to_unicode_cmap(&[(5, "ffi".to_string())], 2);
+        assert!(cmap.contains("<0005> <006600660069>\n"));
     }
 }

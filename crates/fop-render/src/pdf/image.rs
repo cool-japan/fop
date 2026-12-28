@@ -8,6 +8,7 @@ use super::document::object::{ObjectRef, ObjectWriter, PdfDict, PdfValue, Stream
 use super::document::PdfDocument;
 use crate::image::ImageInfo;
 use crate::image_pixels::{big_endian, DocumentImages, LoadedImage, Pixels};
+use fop_context::Context;
 use fop_layout::{AreaId, AreaTree};
 use fop_resources::{ColorModel, ImageFormat, ImageId, JpegStream, Orientation, Raster};
 use fop_resources::{RasterColor, Samples};
@@ -69,13 +70,21 @@ pub struct ImageUse {
 }
 
 /// The images that a document has already, so that each of them is stored once
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(super) struct ImageCollection {
     images: DocumentImages,
     known: HashMap<ImageId, Option<ImageUse>>,
 }
 
 impl ImageCollection {
+    /// An empty one; problems become events of `context`.
+    pub fn new(context: Context) -> Self {
+        Self {
+            images: DocumentImages::new(context),
+            known: HashMap::new(),
+        }
+    }
+
     /// Adds the images of an area tree to the document and returns them by their
     /// areas. Those that cannot be shown are reported and left out.
     pub fn collect(
