@@ -20,7 +20,9 @@ fn cell(b: Mpt, fill: impl FnOnce(&mut List<BlockItem>, &Arc<Frame>)) -> Cell {
     Cell {
         frame,
         at: LogicalPoint { i: 0, b },
+        width: 0,
         list,
+        first: 0,
         align: 0.0,
     }
 }

@@ -39,6 +39,12 @@ pub enum FrameKind {
     RowGroup,
     /// `fo:list-block`, `fo:list-item`
     List,
+    /// `fo:list-item-label`, `fo:list-item-body`
+    ///
+    /// It generates no area, but its content is placed as if it were in a
+    /// reference-area of its own (6.8.3). A list of boxes begins and ends with it, so
+    /// that the spaces at its ends are dropped anyway.
+    ListPart,
     /// An inline-area; its `within-line` keeps count, not the others.
     ///
     /// Every box of a paragraph hangs on a frame of this kind, text directly in
@@ -603,8 +609,7 @@ impl<'f> Between<'f> {
         let forced = if self.last {
             BreakTo::None
         } else {
-            let steps = self.steps.iter().map(Step::forced);
-            steps.fold(BreakTo::None, BreakTo::or)
+            self.forced()
         };
         let [column, page] = self.breaking().keeps();
         Joint {
@@ -643,6 +648,14 @@ impl<'f> Between<'f> {
             frame = f.around().map(|a| &**a);
         }
         self.sum(case, repeat, Some(&broken), set, mark).1
+    }
+
+    /// The break that is asked for between the two boxes. At the end of a list it has no
+    /// effect in the list itself.
+    #[must_use]
+    pub fn forced(&self) -> BreakTo {
+        let steps = self.steps.iter().map(Step::forced);
+        steps.fold(BreakTo::None, BreakTo::or)
     }
 
     /// The number of places between the two boxes that ask for a break

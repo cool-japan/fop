@@ -456,11 +456,7 @@ fn wrappers_leave_no_trace_in_the_layout() {
     assert!(events(&job).is_empty());
 }
 
-const OBJECTS: [(&str, &str); 4] = [
-    (
-        "list-block",
-        "<fo:list-block id=\"o\" space-before=\"9pt\"><fo:list-item><fo:list-item-label><fo:block>X</fo:block></fo:list-item-label><fo:list-item-body><fo:block>X</fo:block></fo:list-item-body></fo:list-item></fo:list-block>",
-    ),
+const OBJECTS: [(&str, &str); 3] = [
     (
         "table",
         "<fo:table id=\"o\"><fo:table-body><fo:table-row><fo:table-cell><fo:block>X</fo:block></fo:table-cell></fo:table-row></fo:table-body></fo:table>",
@@ -515,6 +511,10 @@ fn nothing_disappears_in_silence() {
     let objects = OBJECTS.map(|(_, object)| object);
     let others = [
         "<fo:block>X</fo:block>",
+        "<fo:list-block id=\"o\" space-before=\"9pt\"><fo:list-item><fo:list-item-label><fo:block>X</fo:block></fo:list-item-label><fo:list-item-body><fo:block>X</fo:block></fo:list-item-body></fo:list-item></fo:list-block>",
+        "<fo:list-item><fo:list-item-body><fo:block>X</fo:block></fo:list-item-body></fo:list-item>",
+        "<fo:list-item-label><fo:block>X</fo:block></fo:list-item-label>",
+        "<fo:list-block><fo:list-item><fo:block>X</fo:block></fo:list-item></fo:list-block>",
         "<fo:wrapper>X</fo:wrapper>",
         "<fo:wrapper><fo:block>X</fo:block></fo:wrapper>",
         "<fo:inline>X</fo:inline>",

@@ -6,6 +6,7 @@
 //! the breaks that were chosen.
 
 use super::axes::{LogicalPoint, LogicalRect, LogicalSize};
+use super::block::side_by_side::RowPart;
 use super::block::{BlockItem, BoxContent};
 use super::element::{Elastic, List};
 use super::frame::{Between, Case, Frame, FrameId, FrameKind, Mark, MarkKind, SpaceSpec};
@@ -25,8 +26,7 @@ use std::sync::Arc;
 /// Adds the areas of a part to a page. `reference` is the column that it fills, and
 /// `numbers` are the page numbers that its lines can show.
 ///
-/// Headers and footers of tables and the cells of rows have no areas yet; no source
-/// makes them so far.
+/// Headers and footers of tables have no areas yet; no source makes them so far.
 ///
 /// # Errors
 ///
@@ -49,24 +49,13 @@ pub fn build_part(
         open: Vec::new(),
         at: 0,
     };
-    builder.joint(chosen.from, Case::After);
-    for number in chosen.from..chosen.to {
-        services.ctx.checkpoint()?;
-        builder.content(number, services)?;
-        let case = if number + 1 == chosen.to {
-            Case::Before
-        } else {
-            Case::None
-        };
-        builder.joint(number + 1, case);
-    }
-    Ok(())
+    builder.part(chosen.from, chosen.to, services)
 }
 
 /// A frame that has begun on this page or goes on from the one before
 struct Open<'l> {
     frame: &'l Frame,
-    /// The number of its area; the frame of the flow has none.
+    /// The number of its area; the frames of flows and of the parts of lists have none.
     area: Option<usize>,
     /// Where its border rectangle begins
     top: Mpt,
@@ -90,6 +79,47 @@ struct AreaBuilder<'a, 'l> {
 }
 
 impl<'l> AreaBuilder<'_, 'l> {
+    /// Adds the areas of the boxes from one joint to another one, with breaks at both.
+    fn part(&mut self, from: usize, to: usize, services: Services<'_>) -> Result<()> {
+        self.joint(from, Case::After);
+        let mut next = from;
+        while next < to {
+            services.ctx.checkpoint()?;
+            next = if let Some(row) = self.list.row(next, to) {
+                self.row(row, services)?;
+                row.end
+            } else {
+                self.content(next, services)?;
+                next + 1
+            };
+            let case = if next == to { Case::Before } else { Case::None };
+            self.joint(next, case);
+        }
+        Ok(())
+    }
+
+    /// Adds the areas of cells side by side. Each of them goes on from one end of the
+    /// part to the other, whatever cuts there are between. The spaces in them have their
+    /// best length, which is the one that the breaker knows.
+    fn row(&mut self, row: RowPart<'l>, services: Services<'_>) -> Result<()> {
+        for share in row.group.shares(row.from, row.to) {
+            let reference = self.reference.cell(share.cell.at.i, share.cell.width);
+            let mut cell = AreaBuilder {
+                nodes: &mut *self.nodes,
+                list: &share.cell.list,
+                reference: &reference,
+                numbers: self.numbers,
+                ratio: 0.0,
+                repeat: true,
+                open: Vec::new(),
+                at: self.at + share.gap,
+            };
+            cell.part(share.from, share.to, services)?;
+        }
+        self.at += row.group.extent(row.from, row.to).opt;
+        Ok(())
+    }
+
     /// Adds the areas inside of a box.
     fn content(&mut self, number: usize, services: Services<'_>) -> Result<()> {
         let Some(item) = self.list.get(number) else {
@@ -198,7 +228,8 @@ impl<'l> AreaBuilder<'_, 'l> {
 
     /// Begins the area of a frame. Its size is set when it ends.
     fn enter(&mut self, frame: &'l Frame, top: Mpt, goes_on: bool) {
-        let area = (frame.kind != FrameKind::Flow).then(|| {
+        let has_area = !matches!(frame.kind, FrameKind::Flow | FrameKind::ListPart);
+        let area = has_area.then(|| {
             let decoration = Decoration {
                 style: Arc::clone(&frame.style),
                 open: [false; 4],

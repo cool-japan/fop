@@ -615,7 +615,7 @@ fn every_page_sequence_begins_a_page() {
 /// What is missing on the pages is not lost in silence.
 #[test]
 fn what_is_not_laid_out_is_reported() {
-    let fo = flow("<fo:block>a</fo:block><fo:list-block/><fo:table/>");
+    let fo = flow("<fo:block>a</fo:block><fo:block-container/><fo:table/>");
     let job = Job::new(Limits::default());
     let mut pages = Pages::default();
     let layout = DocumentLayout::new(&fo, job.services());
@@ -624,7 +624,7 @@ fn what_is_not_laid_out_is_reported() {
     let events = job.events.take();
     let found = events.iter().map(|e| (e.id.as_str(), e.param("element")));
     let id = "fo.unsupported-element";
-    let expected = [(id, Some("list-block")), (id, Some("table"))];
+    let expected = [(id, Some("block-container")), (id, Some("table"))];
     assert_eq!(found.collect::<Vec<_>>(), expected);
     let table = fo.iter().find(|(_, node)| node.data == FoNodeData::Table);
     let table = table.map(|(_, node)| node.location);

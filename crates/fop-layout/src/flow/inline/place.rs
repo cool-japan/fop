@@ -36,6 +36,24 @@ pub struct Reference {
 }
 
 impl Reference {
+    /// The reference area of a cell in this one: `width` wide, and `start` from the start
+    /// edge. Distances in the block-progression-direction are still those from the edge
+    /// of this area.
+    #[must_use]
+    pub fn cell(&self, start: Mpt, width: Mpt) -> Self {
+        let size = LogicalSize {
+            i: width,
+            ..self.size
+        };
+        let at = LogicalPoint { i: start, b: 0 };
+        let PhysicalRect { x, y, .. } = self.axes.physical(LogicalRect { at, size }, self.size);
+        Self {
+            origin: [self.origin[0] + x, self.origin[1] + y],
+            size,
+            ..*self
+        }
+    }
+
     /// A rectangle of the area on the page: `x`, `y`, width and height
     #[must_use]
     pub fn rect(&self, rect: LogicalRect) -> [i32; 4] {

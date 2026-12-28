@@ -65,6 +65,17 @@ impl<'t> Walk<'t> {
         }
     }
 
+    /// A walk without any step
+    #[must_use]
+    pub fn nothing(tree: &'t FoTree) -> Self {
+        Self {
+            tree,
+            open: Vec::new(),
+            next: None,
+            retrieved: None,
+        }
+    }
+
     /// The document
     #[must_use]
     pub fn tree(&self) -> &'t FoTree {
@@ -177,7 +188,8 @@ pub fn page_sequence(tree: &FoTree, node: NodeId) -> Option<NodeId> {
     around.find(|id| matches!(data(tree, *id), Some(FoNodeData::PageSequence { .. })))
 }
 
-/// Whether an object generates block-areas, so that it ends the line before it
+/// Whether an object generates block-areas, so that it ends the line before it. The
+/// parts of a list count too, wherever they are.
 #[must_use]
 pub fn is_block_level(data: &FoNodeData) -> bool {
     matches!(
@@ -187,6 +199,9 @@ pub fn is_block_level(data: &FoNodeData) -> bool {
             | FoNodeData::Table
             | FoNodeData::TableAndCaption
             | FoNodeData::ListBlock
+            | FoNodeData::ListItem
+            | FoNodeData::ListItemLabel
+            | FoNodeData::ListItemBody
     )
 }
 

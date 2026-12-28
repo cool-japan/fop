@@ -228,6 +228,8 @@ pub struct PageBreaker {
     begun: bool,
     /// The width for which the boxes are made
     width: Mpt,
+    /// The height of the lowest part
+    lowest: Mpt,
     /// The page that is the last one although the text does not fit its master for the
     /// last page
     refused: Option<u32>,
@@ -252,6 +254,7 @@ impl PageBreaker {
             start,
             begun: false,
             width: 0,
+            lowest: 0,
             refused: None,
             too_much: None,
             unsure: false,
@@ -308,8 +311,8 @@ impl PageBreaker {
     ) -> Result<Vec<Chosen>> {
         if !self.begun {
             self.width = width(parts, self.start);
-            let longest = longest(parts, self.start);
-            fill(list, source, cx, longest, |l| !l.is_empty())?;
+            self.lowest = lowest(parts, self.start);
+            fill(list, source, cx, self.lowest, |l| !l.is_empty())?;
             self.begin(list, parts);
         }
         loop {
@@ -489,6 +492,7 @@ impl PageBreaker {
         // The ways into one paragraph for pages of one width, in the order of the joints
         // where these begin
         let mut groups: BTreeMap<_, Vec<(usize, usize)>> = BTreeMap::new();
+        let mut rows = Vec::new();
         for (&key, &at) in self.open.iter().filter(|(key, _)| key.waits) {
             let node = &self.nodes[at];
             let (joint, width) = if key.done {
@@ -502,6 +506,9 @@ impl PageBreaker {
                 (node.joint, width(parts, node.place))
             };
             let content = list.get(joint).map(|item| &item.payload.content);
+            if let Some(BoxContent::Cut { .. }) = content {
+                rows.push((width, joint, at));
+            }
             let Some(BoxContent::Line { paragraph, line }) = content else {
                 continue;
             };
@@ -509,6 +516,14 @@ impl PageBreaker {
                 let group = (width, paragraph.frame.id);
                 groups.entry(group).or_default().push((joint, at));
             }
+        }
+        for (width, joint, at) in rows {
+            let Some(resume) = list.resume(joint) else {
+                continue;
+            };
+            self.looks += 1;
+            let few = source.has_few_lines(&resume, measure(width), cx)?;
+            self.set_few(at, few);
         }
         for ((width, _), mut ways) in groups {
             ways.sort_unstable();
@@ -542,20 +557,26 @@ impl PageBreaker {
                 let before = before.map_or(0, |resume| resume.lines_before);
                 let after = if number < enough { widows } else { 0 };
                 let few = too_few_lines(before, after.max(1), orphans, widows);
-                // For a last part, the way to the break before it can be that of others.
-                // The difference is on its own step then.
-                let node = &self.nodes[at];
-                let before = &self.nodes[node.previous].step;
-                let was = if node.step.last {
-                    before.few
-                } else {
-                    node.step.few
-                };
-                let node = &mut self.nodes[at];
-                node.cost.lines = node.cost.lines + u32::from(few) - u32::from(was);
+                self.set_few(at, few);
             }
         }
         Ok(())
+    }
+
+    /// Corrects the cost of a way when it is known whether too few lines are on one side
+    /// of the break where it waits.
+    fn set_few(&mut self, at: usize, few: bool) {
+        // For a last part, the way to the break before it can be that of others. The
+        // difference is on its own step then.
+        let node = &self.nodes[at];
+        let before = &self.nodes[node.previous].step;
+        let was = if node.step.last {
+            before.few
+        } else {
+            node.step.few
+        };
+        let node = &mut self.nodes[at];
+        node.cost.lines = node.cost.lines + u32::from(few) - u32::from(was);
     }
 
     /// Lays out the last part at its own width. Returns nothing if the text does not
@@ -647,7 +668,7 @@ impl PageBreaker {
             end >= list.len()
         };
         let ahead = end + (end - node.joint);
-        fill(list, source, cx, longest, |l| ahead < l.len())?;
+        fill(list, source, cx, self.lowest, |l| ahead < l.len())?;
         Ok(Ahead {
             notes: ahead.min(list.len()),
             is_last_near,
@@ -678,7 +699,7 @@ impl PageBreaker {
         while {
             // Joint `end` has to be known, and whether the flow ends there.
             self.looks += 1;
-            fill(list, source, cx, longest, |l| end < l.len())?;
+            fill(list, source, cx, self.lowest, |l| end < l.len())?;
             end < list.len() && !is_too_long(list, from, end, longest)
         } {
             end += 1;
@@ -995,9 +1016,21 @@ const fn measure(width: Mpt) -> Measure {
     }
 }
 
-fn longest(parts: &dyn Parts, place: Place) -> Mpt {
-    let len = |last| parts.part(place, section(), last).len;
-    len(false).max(len(true))
+/// The height of the lowest part from a place on. Rows of cells need places for breaks
+/// that are close enough for it, wherever they come to stand.
+fn lowest(parts: &dyn Parts, mut place: Place) -> Mpt {
+    /// More different pages are not looked at.
+    const MOST: usize = 64;
+    let mut lowest = Mpt::MAX;
+    let mut seen = Vec::new();
+    while seen.len() < MOST && !seen.contains(&(parts.class(place.page), place.column)) {
+        seen.push((parts.class(place.page), place.column));
+        for last in [false, true] {
+            lowest = lowest.min(parts.part(place, section(), last).len);
+        }
+        place = parts.after(place, section(), BreakTo::None);
+    }
+    lowest
 }
 
 /// Whether all parts from a place on are the same
