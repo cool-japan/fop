@@ -40,8 +40,10 @@ fn without_boxes(page: &Page) -> Page {
 
 /// Regions without a clip are no areas in the area tree, so that text output does not know
 /// where they are. It has these pages in the order of painting: header, footer, sides, body.
-/// In the letter it has the places of the containers on the page.
-const OTHER_ORDER: [&str; 9] = [
+/// In the letter it has the places of the containers on the page, and in the rows those of the
+/// turned lines.
+const OTHER_ORDER: [&str; 10] = [
+    "container/in-rows",
     "container/window-letter",
     "docbook/article",
     "docbook/book",
@@ -53,8 +55,13 @@ const OTHER_ORDER: [&str; 9] = [
     "report/statistics",
 ];
 
-/// Pages with something turned, whose content the area tree has upright
-const TURNED: [(&str, usize); 2] = [("container/turned", 0), ("report/statistics", 3)];
+/// Pages with something turned, whose content and links the area tree has upright
+const TURNED: [(&str, usize); 4] = [
+    ("container/in-rows", 0),
+    ("container/in-rows", 1),
+    ("container/turned", 0),
+    ("report/statistics", 3),
+];
 
 fn compare(name: &str, [direct, through_tree]: &[Files; 2]) -> Result<usize, String> {
     let [a, b] = [direct, through_tree].map(|files| {
@@ -62,6 +69,7 @@ fn compare(name: &str, [direct, through_tree]: &[Files; 2]) -> Result<usize, Str
         probe.pages = probe.pages.iter().map(without_boxes).collect();
         for (_, page) in TURNED.iter().filter(|(turned, _)| *turned == name) {
             probe.pages[*page].words.clear();
+            probe.pages[*page].links.clear();
         }
         probe
     });
