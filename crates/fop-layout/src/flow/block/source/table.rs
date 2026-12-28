@@ -7,7 +7,7 @@
 //! Header and footer are flows of their own, which are made again at every other width.
 
 use super::row::CellSpace;
-use super::{report_lines, Block, BlockSource, FlowSource, Step};
+use super::{report_lines, Block, BlockSource, FlowSource, Made, Step, Surroundings};
 use crate::flow::axes::Axes;
 use crate::flow::block::table::rows::TiedRows;
 use crate::flow::block::table::{content_widths, SectionRows, Table};
@@ -235,8 +235,8 @@ impl<'t> FlowSource<'t> {
             start: object.1.stacking.start_indent,
             style: Arc::clone(&object.1),
         });
-        let containing = self.open.last().map_or(0, |open| open.made.width);
-        let space = super::RowLayout::space(&*layout, 0, self.measure, containing);
+        let (containing, measure) = self.inside();
+        let space = super::RowLayout::space(&*layout, 0, measure, containing);
         let len = self.room(len);
         let kind = FrameKind::Reference(Axes::default());
         let (source, cell) = self.cell(walk, object, kind, space, len, cx)?;
@@ -256,6 +256,7 @@ impl<'t> FlowSource<'t> {
         self.tables
             .known
             .retain(|_, table| table.block.strong_count() > 0);
+        let (around, measure) = self.inside();
         let mut table = Table::new(object.clone(), walk.again(), align, cx)?;
         let mut measured = HashMap::new();
         if table.is_measured() {
@@ -263,7 +264,7 @@ impl<'t> FlowSource<'t> {
             for number in table.measured_cells() {
                 let (node, style) = table.cell_object(number);
                 cx.services.ctx.checkpoint()?;
-                let space = table.widest_space(number, self.measure);
+                let space = table.widest_space(number, measure);
                 let (source, list) = self.table_cell(&walk, (node, style), space, UNBROKEN, cx)?;
                 widths.push((number, content_widths(&list)));
                 if let Some(start) = list.resume(0) {
@@ -272,11 +273,10 @@ impl<'t> FlowSource<'t> {
             }
             table.measure(&widths);
         }
-        let around = self.open.last().map_or(0, |open| open.made.width);
-        table.settle_widths(self.measure.column);
+        table.settle_widths(measure.column);
         let table = Arc::new(table);
-        let width = table.width(self.measure, around);
-        table.report_width(self.measure, width, cx)?;
+        let width = table.width(measure, around);
+        table.report_width(measure, width, cx)?;
 
         let block = self.block(object, FrameKind::Table, Some(Arc::clone(&table)), cx);
         let mut begun = Begun {
@@ -375,12 +375,12 @@ impl<'t> FlowSource<'t> {
             return Ok(());
         }
         let layout = TiedRows::new(&table, next, cx);
-        let containing = self.open.last().map_or(0, |open| open.made.width);
+        let (containing, measure) = self.inside();
         let room = self.room(len);
         let (mut sources, mut cells) = (Vec::new(), Vec::new());
         let objects: Vec<_> = layout.cells().collect();
         for (number, node, style) in objects {
-            let space = table.space(number, self.measure, containing);
+            let space = table.space(number, measure, containing);
             let begun = self.tables.known.get_mut(&block);
             let measured = begun.and_then(|begun| begun.measured.remove(&number));
             if let Some(Measured { mut source, start }) = measured {
@@ -428,12 +428,16 @@ impl<'t> FlowSource<'t> {
             style,
             inline: None,
             around: None,
+            container: None,
+            is_flipped: false,
+            is_place: false,
             table: Some(Arc::clone(table)),
         });
-        let place = place(self.measure, width);
+        let measure = self.inside().1;
+        let place = place(measure, width);
         let block = Arc::downgrade(&root);
         let id = root.id;
-        let begun_at = Self::begin_at(Walk::nothing(tree), root, self.measure, Some(place));
+        let begun_at = Self::begin_at(Walk::nothing(tree), root, measure, Some(place));
         let mut source = begun_at.0;
         if let Some(around) = self.collectors.last() {
             let link = around.link(tree);
@@ -441,6 +445,10 @@ impl<'t> FlowSource<'t> {
             let with_link = |collector: Collector| collector.with_link(link.clone());
             source.collectors = collectors.map(with_link).collect();
         }
+        source.surroundings = Surroundings {
+            height: None,
+            ..self.surroundings
+        };
         let cells = table.cells_in(&section.rows);
         let measured = cells.filter_map(|cell| Some((cell, begun.measured.remove(&cell)?)));
         let rows = Begun {
@@ -469,7 +477,7 @@ impl<'t> FlowSource<'t> {
         Ok(Repeated {
             source: Box::new(source),
             start,
-            measure: self.measure,
+            measure,
             width,
             // It is known when both of them are made.
             made: repeat(list, table.is_repeated_at_breaks(side), 0),
@@ -483,15 +491,15 @@ impl<'t> FlowSource<'t> {
         block: &Block,
         cx: &mut LayoutContext<'_>,
     ) -> Result<[Option<Arc<Repeat>>; 2]> {
-        let around = self.open.last().map_or(0, |open| open.made.width);
-        self.repeats_in(block, around, cx)
+        let around = self.open.last().map(|open| open.made.clone());
+        self.repeats_in(block, around.as_ref(), cx)
     }
 
-    /// The same in a block that is `around` wide
+    /// The same in the block `around`
     pub(super) fn repeats_in(
         &mut self,
         block: &Block,
-        around: Mpt,
+        around: Option<&Made>,
         cx: &mut LayoutContext<'_>,
     ) -> Result<[Option<Arc<Repeat>>; 2]> {
         let mut made = [None, None];
@@ -501,18 +509,20 @@ impl<'t> FlowSource<'t> {
         let Some(begun) = self.tables.known.get_mut(&block.id) else {
             return Ok(made);
         };
-        let width = table.width(self.measure, around);
+        let (around, measure) =
+            around.map_or((0, self.measure), |around| (around.width, around.measure));
+        let width = table.width(measure, around);
         for (made, repeated) in made.iter_mut().zip(&mut begun.repeats) {
             let Some(repeated) = repeated else {
                 continue;
             };
-            if (repeated.measure, repeated.width) != (self.measure, width) {
-                repeated.source.place = Some(place(self.measure, width));
-                repeated.source.resume(&repeated.start, self.measure)?;
+            if (repeated.measure, repeated.width) != (measure, width) {
+                repeated.source.place = Some(place(measure, width));
+                repeated.source.resume(&repeated.start, measure)?;
                 let mut list = List::new();
                 repeated.source.make_all(UNBROKEN, &mut list, cx)?;
                 repeated.source.rest();
-                (repeated.measure, repeated.width) = (self.measure, width);
+                (repeated.measure, repeated.width) = (measure, width);
                 let Repeat { at_breaks, gap, .. } = *repeated.made;
                 repeated.made = repeat(list, at_breaks, gap);
             }

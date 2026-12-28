@@ -5,6 +5,7 @@
 //! page that is not known yet is kept until it is, and placed again then. Lines are never
 //! broken again, so everything is known after one pass.
 
+use super::block::viewport::Placed;
 use super::block::Anchor;
 use super::frame::FrameId;
 use super::inline::items::{Paragraph, Slot};
@@ -137,6 +138,8 @@ pub struct References<'d> {
     /// Whether there are no more pages
     is_complete: bool,
     page: Page<'d>,
+    /// The width and height of the present page
+    sheet: [Mpt; 2],
 }
 
 /// What is known of the page that is being made
@@ -149,6 +152,9 @@ struct Page<'d> {
     /// Whether the rows of a header or footer are there that have been on a page before
     is_copy: bool,
     transform: Option<[f32; 6]>,
+    /// The containers whose place is on the page itself, with the corner that they have
+    /// without a position
+    fixed: Vec<(Arc<Placed>, [Mpt; 2])>,
     /// The ids that are here for the first time
     ids: Vec<(Arc<str>, PagePoint)>,
     /// The lines that wait
@@ -186,6 +192,7 @@ impl<'d> References<'d> {
             sequence: 0,
             is_complete: false,
             page: Page::default(),
+            sheet: [0; 2],
         }
     }
 
@@ -458,8 +465,63 @@ impl<'d> References<'d> {
 
     /// The content that follows is turned: the matrix leads from its coordinates to those of
     /// the page.
-    pub fn turn(&mut self, transform: Option<[f32; 6]>) {
-        self.page.transform = transform;
+    pub fn turn(&mut self, transform: Option<[f32; 6]>) -> Option<[f32; 6]> {
+        std::mem::replace(&mut self.page.transform, transform)
+    }
+
+    /// Goes over to content that is turned inside of what is already turned. `matrix` leads
+    /// from its coordinates to those around it. The result is for [`Self::turn`], which ends
+    /// it.
+    pub fn turn_inside(&mut self, matrix: [f32; 6]) -> Option<[f32; 6]> {
+        let before = self.page.transform;
+        self.page.transform = Some(before.map_or(matrix, |outer| {
+            let [a, b, c, d, e, f] = outer;
+            let [x, y] = [0, 2].map(|at| {
+                let (p, q) = (matrix[at], matrix[at + 1]);
+                [a * p + c * q, b * p + d * q]
+            });
+            let (p, q) = (matrix[4], matrix[5]);
+            [x[0], x[1], y[0], y[1], a * p + c * q + e, b * p + d * q + f]
+        }));
+        before
+    }
+
+    /// The width and height of the present page
+    #[must_use]
+    pub fn sheet(&self) -> [Mpt; 2] {
+        self.sheet
+    }
+
+    /// Sets the width and height of the present page.
+    pub fn set_sheet(&mut self, size: [Mpt; 2]) {
+        self.sheet = size;
+    }
+
+    /// Notes a container that is to be placed on the page itself. `at` is the corner that
+    /// it has without a position.
+    pub fn fix(&mut self, placed: Arc<Placed>, at: [Mpt; 2]) {
+        let at = at.map(|at| Length::from_mpt(at).millipoints());
+        let at = self
+            .on_page(at)
+            .map(|at| Length::from_millipoints(at).to_mpt());
+        self.page.fixed.push((placed, at));
+    }
+
+    /// Takes the containers that are to be placed on the page itself.
+    pub fn take_fixed(&mut self) -> Vec<(Arc<Placed>, [Mpt; 2])> {
+        std::mem::take(&mut self.page.fixed)
+    }
+
+    /// A place in the coordinates of the page
+    fn on_page(&self, at: [i32; 2]) -> [i32; 2] {
+        self.page.transform.map_or(at, |[a, b, c, d, e, f]| {
+            let [x, y] = at.map(f64::from);
+            let to = |p: f32, q: f32, r: f32| {
+                let at = x * f64::from(p) + y * f64::from(q) + f64::from(r);
+                Length::from_mpt(at.round() as Mpt).millipoints()
+            };
+            [to(a, c, e), to(b, d, f)]
+        })
     }
 
     /// Notes that a region is on the page.
@@ -545,14 +607,7 @@ impl<'d> References<'d> {
         let Some(id) = self.id_of(node) else {
             return;
         };
-        let [x, y] = self.page.transform.map_or(at, |[a, b, c, d, e, f]| {
-            let [x, y] = at.map(f64::from);
-            let to = |p: f32, q: f32, r: f32| {
-                let at = x * f64::from(p) + y * f64::from(q) + f64::from(r);
-                Length::from_mpt(at.round() as Mpt).millipoints()
-            };
-            [to(a, c, e), to(b, d, f)]
-        });
+        let [x, y] = self.on_page(at);
         let point = PagePoint {
             page: self.page.index,
             label: Arc::clone(&self.page.label),

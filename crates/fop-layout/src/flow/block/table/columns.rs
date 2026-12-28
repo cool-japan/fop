@@ -8,6 +8,7 @@ use super::grid::Column;
 use crate::flow::block::side_by_side::SideBySide;
 use crate::flow::block::{BlockItem, BoxContent};
 use crate::flow::element::{BreakTo, List};
+use crate::flow::frame::Frame;
 use crate::flow::inline::items::Paragraph;
 use crate::flow::Mpt;
 use fop_core::style::{ColumnWidth, LengthPercent};
@@ -276,11 +277,36 @@ pub(super) fn content(list: &List<BlockItem>) -> [Mpt; 2] {
                 }
                 of_group(&group)
             }
+            BoxContent::Viewport(viewport) => viewport.widths(),
             BoxContent::Empty => [0; 2],
         };
+        let found = found.map(|found| found + indents);
+        let found = in_containers(&item.payload.frame, found);
         for (width, found) in widths.iter_mut().zip(found) {
-            *width = (*width).max(found + indents);
+            *width = (*width).max(found);
         }
+    }
+    widths
+}
+
+/// What the containers around a block make of the widths that it needs from edge to edge
+fn in_containers(frame: &Arc<Frame>, mut widths: [Mpt; 2]) -> [Mpt; 2] {
+    let mut within = frame.within;
+    let mut around = frame.parent.as_ref();
+    while let Some(frame) = around.filter(|_| within.is_some()) {
+        around = frame.parent.as_ref();
+        if !frame.is_reference() || frame.within == within {
+            continue;
+        }
+        within = frame.within;
+        let style = &frame.style;
+        let width = style.dimensions.inline_progression.optimum.given();
+        if let Some(width) = width.and_then(LengthPercent::as_length) {
+            widths = [width.to_mpt(); 2];
+        }
+        let stacking = &style.stacking;
+        let indents = stacking.start_indent.length + stacking.end_indent.length;
+        widths = widths.map(|width| width + indents.to_mpt());
     }
     widths
 }

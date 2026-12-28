@@ -7,6 +7,7 @@ use super::metrics::set_reach;
 use super::slot::Numbers;
 use super::white_space::{is_line_end, linefeed, treat, Removed, RemovedCounts, Unit, UnitKind};
 use crate::area::page::LinkTarget;
+use crate::flow::block::source::window::{inline_container, Around, Surroundings};
 use crate::flow::block::Anchor;
 use crate::flow::element::Elastic;
 use crate::flow::frame::{Edge, Frame, FrameId, FrameKind, SpaceSpec};
@@ -89,6 +90,8 @@ pub struct Collector {
     link: Option<LinkTarget>,
     /// Whether the text is what a leader repeats
     in_leader: bool,
+    /// What is known of the areas around
+    surroundings: Surroundings,
     open: Vec<Open>,
 }
 
@@ -149,6 +152,7 @@ impl Collector {
             block_frame: frame.cloned(),
             link: None,
             in_leader: false,
+            surroundings: Surroundings::default(),
             open: Vec::new(),
         }
     }
@@ -157,7 +161,8 @@ impl Collector {
     /// `base` from here on.
     ///
     /// Inline objects that are open get their place in it with the next paragraph.
-    pub fn resize(&mut self, frame: &Arc<Frame>, base: Length) {
+    pub fn resize(&mut self, frame: &Arc<Frame>, base: Length, surroundings: Surroundings) {
+        self.surroundings = surroundings;
         self.block_frame = Some(Arc::clone(frame));
         self.base = base;
     }
@@ -356,10 +361,23 @@ impl Gather<'_> {
                     self.bind(anchors_within(tree, body));
                 }
             }
-            FoNodeData::InlineContainer
-            | FoNodeData::ScalingValueCitation { .. }
-            | FoNodeData::Float
-            | FoNodeData::InitialPropertySet => {
+            // What a leader repeats has no reference-area (6.6.9).
+            FoNodeData::InlineContainer if self.all.in_leader => {
+                self.report(node, "is left out inside of an fo:leader")?;
+                walk.skip_content();
+                self.open(walk.tree(), id, &style, false);
+            }
+            FoNodeData::InlineContainer => {
+                self.open(walk.tree(), id, &style, true);
+                self.container(walk, id, node, &style)?;
+                walk.skip_content();
+            }
+            FoNodeData::Float => {
+                self.report_as(node, " is left out: it has no place on the page yet")?;
+                self.open_whole(walk.tree(), id, &style, false);
+                walk.skip_content();
+            }
+            FoNodeData::ScalingValueCitation { .. } | FoNodeData::InitialPropertySet => {
                 self.unsupported(node)?;
                 self.open_whole(walk.tree(), id, &style, false);
                 walk.skip_content();
@@ -384,8 +402,12 @@ impl Gather<'_> {
     }
 
     fn report(&self, node: &FoNode, what: &str) -> Result<()> {
+        self.report_as(node, &format!(": this formatting object {what}"))
+    }
+
+    fn report_as(&self, node: &FoNode, what: &str) -> Result<()> {
         let name = node.data.element_name();
-        let message = format!("fo:{name}: this formatting object {what}");
+        let message = format!("fo:{name}{what}");
         let event = Event::new(
             DiagnosticCode::UnsupportedElement.event_id(),
             Severity::Warning,
@@ -810,6 +832,37 @@ impl Gather<'_> {
         let kind = image.map_or(InlineKind::Blank, InlineKind::Image);
         let len = Elastic::rigid(graphic.width);
         self.object(kind, style, len, Some(Object::Graphic(graphic)));
+        Ok(())
+    }
+
+    /// Adds an `fo:inline-container`, whose content is laid out here.
+    fn container<'t>(
+        &mut self,
+        walk: &Walk<'t>,
+        id: NodeId,
+        node: &'t FoNode,
+        style: &Arc<ComputedStyle>,
+    ) -> Result<()> {
+        let link = self.all.link(walk.tree());
+        let (surroundings, base) = (self.all.surroundings, self.all.base.to_mpt());
+        let around = self.all.block_style.language.writing_mode;
+        let mut sources = Sources {
+            services: self.services,
+            ids: &mut *self.ids,
+            markers: self.markers,
+            numbers: self.numbers,
+        };
+        let object = (id, Arc::clone(style));
+        let around = Around {
+            surroundings,
+            link,
+            base,
+            mode: around,
+        };
+        let container = inline_container(walk, object, node, around, &mut sources)?;
+        let len = Elastic::rigid(container.viewport.size[0]);
+        let object = Some(Object::Container(container));
+        self.object(InlineKind::Container, style, len, object);
         Ok(())
     }
 

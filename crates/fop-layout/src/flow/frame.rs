@@ -5,6 +5,7 @@
 //! borders at this joint follow from them.
 
 use super::axes::Axes;
+use super::block::viewport::Within;
 use super::block::{Anchor, BlockItem};
 use super::element::{BreakCost, BreakTo, Elastic, Joint, List, Tally};
 use super::Mpt;
@@ -163,6 +164,14 @@ pub struct Frame {
     /// The border rectangle in the inline-progression-direction, from the start
     /// edge of the reference area
     pub inline: Range<Mpt>,
+    /// The reference area that this is measured from; `None` is the outermost one of its
+    /// list
+    pub within: Option<Within>,
+    /// For a container, the border and padding at the start and the end of
+    /// [`Frame::inline`]
+    pub inner: [Mpt; 2],
+    /// Whether it is a container that hides what is outside of its content-rectangle
+    pub is_clipped: bool,
     /// `space-before` and `space-after`
     pub space: [SpaceSpec; 2],
     /// Border and padding
@@ -263,6 +272,9 @@ impl Frame {
             style,
             kind,
             inline: 0..0,
+            within: None,
+            inner: [0; 2],
+            is_clipped: false,
             space: [SpaceSpec::NONE; 2],
             edge: [Edge::default(); 2],
             repeat: [None, None],

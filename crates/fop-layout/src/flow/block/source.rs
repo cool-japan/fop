@@ -7,11 +7,14 @@
 
 mod row;
 mod table;
+pub(in crate::flow) mod window;
 
 use super::table::paint::borderless;
 use super::table::Table;
+use super::viewport::{clips, content, is_from_right, Within};
 use super::{float, list, viewport};
 use super::{Anchor, BlockItem, BlockSource, Bound, BoxContent, Measure, Progress, Resume};
+use crate::flow::axes::Axes;
 use crate::flow::build::work;
 use crate::flow::element::{Elastic, List};
 use crate::flow::frame::{between, too_few_lines, Edge, Frame, FrameId, FrameKind, Repeat};
@@ -24,15 +27,18 @@ use crate::flow::tree::{anchors, anchors_of_all, Visit, Walk};
 use crate::flow::{LayoutContext, Mpt};
 use crate::Services;
 use fop_context::{Event, Severity};
-use fop_core::style::{Conditionality, Keep, LengthConditional};
+use fop_core::style::{Conditionality, Keep, LengthConditional, WritingMode};
 use fop_core::{ComputedStyle, FoNode, FoNodeData, FoTree, FopError, NodeId, Result};
 use fop_types::{DiagnosticCode, Length};
 use row::Row;
 pub use row::{CellEdge, CellSpace, RowLayout};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::Arc;
 use table::{Make, Tables};
+pub use window::Surroundings;
+use window::{Floating, Window};
 
 /// How many lines after those that are needed are made at least
 const SPARE_LINES: u32 = 10;
@@ -74,9 +80,12 @@ pub struct FlowSource<'t> {
     is_cut_off: bool,
     /// What is open at the place where the source goes on. Its frames are made with the
     /// next box.
-    to_restore: Option<Before>,
+    to_restore: Option<Before<'t>>,
     /// The tables that have begun
     tables: Tables<'t>,
+    /// The containers with an absolute position since the last box
+    floating: Vec<Rc<Floating<'t>>>,
+    surroundings: Surroundings,
 }
 
 /// A block, or another object with the frame of one, at any width
@@ -90,6 +99,12 @@ struct Block {
     /// around it
     inline: Option<Arc<Frame>>,
     around: Option<Arc<Block>>,
+    /// The innermost container around it
+    container: Option<Arc<Block>>,
+    /// Whether it is a container whose lines run against those around it
+    is_flipped: bool,
+    /// Whether it only stands for the place of a container with an absolute position
+    is_place: bool,
     /// The table that this is or is a part of
     table: Option<Arc<Table>>,
 }
@@ -100,6 +115,14 @@ struct Made {
     frame: Arc<Frame>,
     /// The width of its content
     width: Mpt,
+    /// Where its content is in the reference-area around it
+    content: Range<Mpt>,
+    /// The widths of the reference-area that its content counts from
+    measure: Measure,
+    /// That area; `None` is the outermost one
+    within: Option<Within>,
+    /// The directions there
+    mode: WritingMode,
 }
 
 /// A block that has begun
@@ -141,6 +164,10 @@ enum Step<'t> {
     LeaveOut(Vec<Anchor>),
     /// The next part of a table, which consists of other steps
     Make(Make),
+    /// A container that is one box
+    Window(Window<'t>, viewport::Limits),
+    /// A container with an absolute position
+    Place(Rc<Floating<'t>>),
     /// Closes the list.
     Finish,
 }
@@ -152,22 +179,25 @@ struct Done<'t> {
     /// The boxes that come from it
     boxes: Range<usize>,
     /// What was there before, if there are any
-    before: Option<Before>,
+    before: Option<Before<'t>>,
     /// The empty blocks that have the first of the boxes
     alone: Vec<FrameId>,
 }
 
 /// The state of the source without what depends on the width
 #[derive(Debug)]
-struct Before {
+struct Before<'t> {
     innermost: Option<Arc<Block>>,
     empty: Vec<Arc<Block>>,
     anchors: Vec<Bound>,
+    floating: Vec<Rc<Floating<'t>>>,
 }
 
 /// Frees the blocks around it one after the other, as [`Frame`] does.
 impl Drop for Block {
     fn drop(&mut self) {
+        // The next block outwards is not free before nothing else refers to it.
+        self.container = None;
         let mut next = self.around.take();
         while let Some(mut block) = next.and_then(Arc::into_inner) {
             next = block.around.take();
@@ -176,26 +206,83 @@ impl Drop for Block {
 }
 
 impl Block {
+    /// Whether it is a container in this source, not the outermost block
+    fn is_container(&self) -> bool {
+        matches!(self.kind, FrameKind::Reference(_)) && self.around.is_some()
+    }
+
+    /// The innermost container around its content
+    fn container_in(self: &Arc<Self>) -> Option<&Arc<Self>> {
+        if self.is_container() {
+            Some(self)
+        } else {
+            self.container.as_ref()
+        }
+    }
+
     /// Where its content begins and ends. Indents are measured from the reference-area
-    /// to the content (4.4.1).
-    fn content(&self, measure: Measure) -> Range<Mpt> {
-        let column = Length::from_mpt(measure.column);
+    /// to the content (4.4.1). `measure` is that of the area around it, and `around` the
+    /// width of the block around it.
+    fn content(&self, measure: Measure, around: Mpt) -> Range<Mpt> {
         if self.kind == FrameKind::Flow {
             return 0..measure.column;
         }
+        if self.is_container() {
+            return content(&self.style, measure, around, self.is_flipped);
+        }
+        let column = Length::from_mpt(measure.column);
         let stacking = &self.style.stacking;
         let start = stacking.start_indent.resolve(column).to_mpt();
         start..measure.column - stacking.end_indent.resolve(column).to_mpt()
     }
 
-    /// The width of its content
+    /// The width of its content. `measure` is that of the source.
     fn width(&self, measure: Measure) -> Mpt {
-        let content = match &self.table {
-            Some(table) => {
-                let around = self.around.as_ref().map_or(0, |b| b.width(measure));
-                self.content_of_table(table, measure, around)
+        self.width_in(self.around(measure))
+    }
+
+    /// The widths of the reference-area that its content counts from
+    fn measure(&self, measure: Measure) -> Measure {
+        let around = self.around(measure);
+        if !self.is_container() {
+            return around;
+        }
+        let column = self.width_in(around);
+        Measure {
+            column,
+            span: column,
+        }
+    }
+
+    /// The widths of the reference-area around it. `measure` is that of the source.
+    fn around(&self, measure: Measure) -> Measure {
+        let mut containers = Vec::new();
+        let mut next = self.container.as_ref();
+        while let Some(container) = next {
+            containers.push(container);
+            next = container.container.as_ref();
+        }
+        let inside = |measure: Measure, container: &Arc<Block>| {
+            let column = container.width_in(measure);
+            Measure {
+                column,
+                span: column,
             }
-            None => self.content(measure),
+        };
+        containers.into_iter().rev().fold(measure, inside)
+    }
+
+    /// The width of its content if the reference-area around it has these widths
+    fn width_in(&self, measure: Measure) -> Mpt {
+        let around = || match self.around.as_ref() {
+            Some(around) if around.is_container() => measure.column,
+            Some(around) => around.width_in(measure),
+            None => 0,
+        };
+        let content = match &self.table {
+            Some(table) => self.content_of_table(table, measure, around()),
+            None if self.is_container() => self.content(measure, around()),
+            None => self.content(measure, 0),
         };
         content.end - content.start
     }
@@ -223,13 +310,14 @@ impl Block {
         place: Option<&CellSpace>,
         repeat: [Option<Arc<Repeat>>; 2],
     ) -> Made {
+        let measure = around.map_or(measure, |around| around.measure);
         let content = match &self.table {
             Some(table) => {
                 let around = around.map(|around| around.width);
                 let around = around.or(place.map(|place| place.containing));
                 self.content_of_table(table, measure, around.unwrap_or(measure.column))
             }
-            None => self.content(measure),
+            None => self.content(measure, around.map_or(0, |around| around.width)),
         };
         let width = content.end - content.start;
         let mut style = Arc::clone(&self.style);
@@ -245,7 +333,7 @@ impl Block {
         }
         let Some(around) = around else {
             let mut frame = Frame::new(self.id, self.node, style, self.kind, None);
-            frame.inline = content;
+            frame.inline = content.clone();
             if let Some(edge) = place.and_then(|place| place.edge) {
                 frame.inline = -edge.inline[0]..measure.column + edge.inline[1];
                 frame.edge = edge.block;
@@ -255,23 +343,47 @@ impl Block {
             let keep = keep.map(|_| self.style.stacking.keep_together);
             let frame = frame.seal(keep.unwrap_or_default());
             let width = place.map_or(width, |place| place.containing);
-            return Made { frame, width };
+            let mode = match self.kind {
+                FrameKind::Reference(axes) if axes != Axes::default() => axes.mode,
+                _ => self.style.language.writing_mode,
+            };
+            return Made {
+                frame,
+                width,
+                content,
+                measure,
+                within: None,
+                mode: if mode.is_horizontal() {
+                    mode
+                } else {
+                    WritingMode::default()
+                },
+            };
         };
         let inline = self.inline.as_ref();
         let parent = inline.map(|inline| rehang(inline, &around.frame));
         let parent = parent.as_ref().unwrap_or(&around.frame);
         let mut frame = Frame::new(self.id, self.node, style, self.kind, Some(parent));
+        frame.within = around.within;
+        let made = |frame, content| Made {
+            frame,
+            width,
+            content,
+            ..around.clone()
+        };
         if is_section && table.is_some() {
             // The parts of a table have no spaces and keeps, nor borders of their own.
-            frame.inline = content;
+            frame.inline = content.clone();
             frame.anchors = anchors(tree, self.node);
-            let frame = frame.seal(Keep::default());
-            return Made { frame, width };
+            return made(frame.seal(Keep::default()), content);
         }
         let style = &self.style;
         let containing = Length::from_mpt(around.width);
-        let [before, after] = inline_edges(style, containing);
-        frame.inline = content.start - before.len()..content.end + after.len();
+        let mut edges = inline_edges(style, containing).map(Edge::len);
+        if self.is_flipped {
+            edges.reverse();
+        }
+        frame.inline = content.start - edges[0]..content.end + edges[1];
         let margin = &style.margin;
         frame.space =
             [margin.space_before, margin.space_after].map(|space| space_spec(&space, containing));
@@ -282,7 +394,7 @@ impl Block {
         }
         if let Some(edge) = table.and_then(|table| table.collapsed_edge()) {
             // The outer halves of the lines at the sides stick out.
-            frame.inline = content;
+            frame.inline = content.clone();
             frame.edge = edge;
         }
         frame.repeat = repeat;
@@ -290,9 +402,47 @@ impl Block {
         frame.keep_previous = style.breaks.keep_with_previous;
         frame.break_before = style.breaks.before.into();
         frame.break_after = style.breaks.after.into();
-        frame.anchors = anchors(tree, self.node);
-        let frame = frame.seal(style.stacking.keep_together);
-        Made { frame, width }
+        frame.anchors = if self.is_place {
+            vec![Anchor::Placed(self.node)]
+        } else {
+            anchors(tree, self.node)
+        };
+        let is_container = self.is_container();
+        if is_container {
+            frame.inner = edges;
+            frame.is_clipped = clips(style);
+        }
+        let mut made = made(frame.seal(style.stacking.keep_together), content);
+        if let (true, FrameKind::Reference(axes)) = (is_container, self.kind) {
+            made.enter(axes.mode);
+        }
+        made
+    }
+}
+
+impl Made {
+    /// Its content is a reference-area for what is in it.
+    fn enter(&mut self, mode: WritingMode) {
+        let range = &self.content;
+        let start = match self.within {
+            None => range.start,
+            // Places count from the start edge of the outermost area.
+            Some(around) if around.is_flipped => around.start + around.width - range.end,
+            Some(around) => around.start + range.start,
+        };
+        let was_flipped = self.within.is_some_and(|around| around.is_flipped);
+        self.within = Some(Within {
+            start,
+            width: self.width,
+            mode,
+            is_flipped: was_flipped != (is_from_right(mode) != is_from_right(self.mode)),
+        });
+        self.mode = mode;
+        self.measure = Measure {
+            column: self.width,
+            span: self.width,
+        };
+        self.content = 0..self.width;
     }
 }
 
@@ -352,6 +502,9 @@ impl<'t> FlowSource<'t> {
             style: Arc::clone(&style),
             inline: None,
             around: None,
+            container: None,
+            is_flipped: false,
+            is_place: false,
             table: None,
         });
         Self::begin_at(Walk::inside(tree, flow), block, measure, None).0
@@ -384,6 +537,8 @@ impl<'t> FlowSource<'t> {
             is_cut_off: false,
             to_restore: None,
             tables: Tables::default(),
+            floating: Vec::new(),
+            surroundings: Surroundings::default(),
         };
         (source, frame)
     }
@@ -482,13 +637,22 @@ impl<'t> FlowSource<'t> {
         let inline = inline.filter(|frame| frame.kind == FrameKind::Inline);
         // The parts of a table are in the table.
         let inline = inline.filter(|_| kind != FrameKind::RowGroup || table.is_none());
+        let around = self.open.last().map(|open| &open.block);
+        let container = around.and_then(|around| around.container_in());
+        let is_flipped = match kind {
+            FrameKind::Reference(axes) => is_from_right(axes.mode) != is_from_right(self.mode()),
+            _ => false,
+        };
         Arc::new(Block {
             id: cx.ids.assign(),
             node,
             kind,
             style,
             inline: inline.cloned(),
-            around: self.open.last().map(|open| Arc::clone(&open.block)),
+            around: around.cloned(),
+            container: container.cloned(),
+            is_flipped,
+            is_place: false,
             table,
         })
     }
@@ -518,6 +682,8 @@ impl<'t> FlowSource<'t> {
             Step::Row(row) => self.row_again(row, len, out, cx)?,
             Step::LeaveOut(anchors) => self.leave_ids(anchors),
             Step::Make(make) => self.make(make, len, out, cx)?,
+            Step::Window(window, limits) => self.window_again(window, limits, out, cx)?,
+            Step::Place(floating) => self.floating_again(floating, cx)?,
             Step::Finish => {
                 self.finish(out);
                 return Ok(Progress::Finished);
@@ -535,7 +701,8 @@ impl<'t> FlowSource<'t> {
     ) -> Result<Progress> {
         if let (Some(collector), Some(open)) = (self.collectors.last_mut(), self.open.last()) {
             // The width can have changed since the collector was made.
-            collector.resize(&open.made.frame, Length::from_mpt(open.made.width));
+            let base = Length::from_mpt(open.made.width);
+            collector.resize(&open.made.frame, base, self.surroundings);
             let is_indented = open.at_start;
             let found = collector.paragraph(&mut self.walk, &mut cx.sources())?;
             if let Some(collected) = found {
@@ -576,15 +743,21 @@ impl<'t> FlowSource<'t> {
 
     fn end(&mut self, out: &mut List<BlockItem>) {
         let start = out.len();
+        // A container without content still has the area that something is placed on.
+        let is_needed = self.open.last().is_some_and(|open| {
+            let mut floating = self.floating.iter();
+            let id = Some(open.block.id);
+            open.has_edge() || floating.any(|floating| floating.made().container() == id)
+        });
         let has_box = self
             .open
             .last()
-            .is_some_and(|open| !open.has_box && open.has_edge());
+            .is_some_and(|open| !open.has_box && is_needed);
         let before = has_box.then(|| self.before());
         let Some(block) = self.open.pop() else {
             return;
         };
-        let has_edge = block.has_edge();
+        let has_edge = is_needed;
         let frame = block.made.frame;
         if !block.has_box && has_edge {
             self.push(out, Elastic::ZERO, frame, BoxContent::Empty, false);
@@ -646,15 +819,16 @@ impl<'t> FlowSource<'t> {
     }
 
     /// What a step has to begin with if it is done again
-    fn before(&self) -> Before {
+    fn before(&self) -> Before<'t> {
         Before {
             innermost: self.open.last().map(|open| Arc::clone(&open.block)),
             empty: self.empty_blocks.clone(),
             anchors: self.anchors.clone(),
+            floating: self.floating.clone(),
         }
     }
 
-    fn log(&mut self, step: Step<'t>, boxes: Range<usize>, before: Option<Before>) {
+    fn log(&mut self, step: Step<'t>, boxes: Range<usize>, before: Option<Before<'t>>) {
         self.done.push_back(Done {
             step,
             boxes,
@@ -696,7 +870,8 @@ impl<'t> FlowSource<'t> {
         }
         let around = self.open.len().checked_sub(2);
         let around = around.and_then(|around| self.open.get(around));
-        let around = around.map_or(0, |around| around.made.width);
+        let around_width = around.map(|around| around.made.width);
+        let around = around_width.unwrap_or(0);
         let Some(open) = self.open.last_mut() else {
             return Ok(());
         };
@@ -704,7 +879,12 @@ impl<'t> FlowSource<'t> {
         open.at_start = false;
         let style = Arc::clone(&open.block.style);
         let frame = Arc::clone(&open.made.frame);
-        let mut format = line_format(&style, open.block.width(self.measure));
+        // The lines of a cell begin and end where its own indents tell.
+        let width = match around_width {
+            Some(_) => open.made.width,
+            None => open.block.width(self.measure),
+        };
+        let mut format = line_format(&style, width);
         let (orphans, widows) = (style.stacking.orphans, style.stacking.widows);
         let lines = BlockLines::new(cx.services.fonts, &style);
 
@@ -833,13 +1013,27 @@ impl<'t> FlowSource<'t> {
         content: BoxContent,
         few_lines: bool,
     ) {
+        let anchors = std::mem::take(&mut self.anchors);
         let payload = BlockItem {
             empty: std::mem::take(&mut self.empty),
-            anchors: std::mem::take(&mut self.anchors),
+            placed: self.take_placed(&anchors),
+            anchors,
             ..BlockItem::new(frame, content)
         };
         self.empty_blocks.clear();
         out.append(len, 0..0, few_lines, payload);
+    }
+
+    /// The containers whose places are among these.
+    fn take_placed(&mut self, anchors: &[Bound]) -> Vec<Arc<viewport::Placed>> {
+        if self.floating.is_empty() {
+            return Vec::new();
+        }
+        let nodes: HashSet<Anchor> = anchors.iter().map(|bound| bound.anchor).collect();
+        let is_here =
+            |floating: &mut Rc<Floating<'t>>| nodes.contains(&Anchor::Placed(floating.node()));
+        let here = self.floating.extract_if(.., is_here);
+        here.map(|floating| floating.made()).collect()
     }
 
     /// Closes the list.
@@ -854,7 +1048,9 @@ impl<'t> FlowSource<'t> {
             }
         }
         self.empty_blocks.clear();
+        let placed = self.take_placed(&self.anchors.clone());
         if let Some(last) = out.last_payload_mut() {
+            last.placed.extend(placed);
             let anchors = std::mem::take(&mut self.anchors).into_iter();
             last.anchors.extend(anchors.map(|bound| Bound {
                 at: Bound::AT_END,
@@ -866,7 +1062,7 @@ impl<'t> FlowSource<'t> {
     }
 
     /// Makes the frames of the blocks that are open before a step, at the present width.
-    fn restore(&mut self, before: Before, cx: &mut LayoutContext<'_>) -> Result<()> {
+    fn restore(&mut self, before: Before<'t>, cx: &mut LayoutContext<'_>) -> Result<()> {
         let mut known: HashMap<FrameId, Made> = HashMap::new();
         let open = match &before.innermost {
             Some(innermost) => self.remake(innermost, &mut known, cx)?,
@@ -890,6 +1086,14 @@ impl<'t> FlowSource<'t> {
         self.empty = frames.collect();
         self.empty_blocks = before.empty;
         self.anchors = before.anchors;
+        for floating in &before.floating {
+            let around = floating.around();
+            self.remake(around, &mut known, cx)?;
+            if let Some(made) = known.get(&around.id) {
+                self.fit_floating(floating, made, cx)?;
+            }
+        }
+        self.floating = before.floating;
         Ok(())
     }
 
@@ -915,8 +1119,7 @@ impl<'t> FlowSource<'t> {
         }
         let mut made = Vec::with_capacity(inner.len());
         for block in inner.into_iter().rev() {
-            let width = around.as_ref().map_or(0, |around: &Made| around.width);
-            let repeat = self.repeats_in(&block, width, cx)?;
+            let repeat = self.repeats_in(&block, around.as_ref(), cx)?;
             let (tree, place) = (self.walk.tree(), self.place.as_ref());
             let new = block.make(tree, around.as_ref(), self.measure, place, repeat);
             known.insert(block.id, new.clone());
@@ -995,6 +1198,10 @@ impl BlockSource for FlowSource<'_> {
             // The empty blocks up to the box before have been in it.
             let last = done.alone.get(last);
             let last = last.and_then(|id| before.empty.iter().position(|b| b.id == *id));
+            let stays = |anchors: &[Bound], floating: &Floating<'_>| {
+                let place = Anchor::Placed(floating.node());
+                anchors.iter().any(|bound| bound.anchor == place)
+            };
             match last {
                 Some(at) => {
                     before.empty.drain(..=at);
@@ -1005,6 +1212,8 @@ impl BlockSource for FlowSource<'_> {
                     before.anchors.clear();
                 }
             }
+            let anchors = &before.anchors;
+            before.floating.retain(|floating| stays(anchors, floating));
         }
         self.to_restore = Some(before);
         let mut step = done.step;
@@ -1173,13 +1382,18 @@ pub fn report_lines(
             for share in row.group.shares(row.from, row.to) {
                 report_lines(&share.cell.list, share.from..share.to, tree, services)?;
             }
+            report_placed(list, number..row.end, tree, services)?;
             next = row.end;
             continue;
         }
-        let Some(BoxContent::Line { paragraph, line }) =
-            list.get(number).map(|item| &item.payload.content)
-        else {
-            continue;
+        report_placed(list, number..next, tree, services)?;
+        let (paragraph, line) = match list.get(number).map(|item| &item.payload.content) {
+            Some(BoxContent::Line { paragraph, line }) => (paragraph, line),
+            Some(BoxContent::Viewport(viewport)) => {
+                viewport.report(viewport.size, tree, services)?;
+                continue;
+            }
+            _ => continue,
         };
         let line = *line as usize;
         match &mut found {
@@ -1195,6 +1409,20 @@ pub fn report_lines(
         Some((paragraph, lines)) => paragraph.report_lines(lines, tree, services),
         None => Ok(()),
     }
+}
+
+/// Reports what is wrong in the containers with an absolute position at these boxes.
+fn report_placed(
+    list: &List<BlockItem>,
+    boxes: Range<usize>,
+    tree: &FoTree,
+    services: Services<'_>,
+) -> Result<()> {
+    let items = boxes.filter_map(|number| list.get(number));
+    for placed in items.flat_map(|item| &item.payload.placed) {
+        placed.report(tree, services)?;
+    }
+    Ok(())
 }
 
 fn last_box(list: &List<BlockItem>) -> Option<&BlockItem> {

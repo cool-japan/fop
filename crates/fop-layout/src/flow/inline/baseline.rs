@@ -50,6 +50,26 @@ enum Table {
     },
     /// A graphic or a rule stands on its after edge.
     Graphic { height: Mpt },
+    /// An `fo:inline-container` stands on the baseline of its first line.
+    Container(Heights),
+}
+
+/// How far an object without text of its own reaches above and below its baseline
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Heights {
+    pub above: Mpt,
+    pub below: Mpt,
+    pub is_container: bool,
+}
+
+impl Heights {
+    fn table(self) -> Table {
+        if self.is_container {
+            Table::Container(self)
+        } else {
+            Table::Graphic { height: self.above }
+        }
+    }
 }
 
 impl Table {
@@ -87,6 +107,19 @@ impl Table {
                 B::Middle | B::Central | B::Mathematical => height / 2,
                 _ => 0,
             },
+            // The parts of its height, from the before-edge on, are those of 6.6.8.
+            Self::Container(Heights { above, below, .. }) => {
+                let down = |tenths: Mpt| above - (above + below) * tenths / 10;
+                match baseline {
+                    B::Auto | B::Baseline => 0,
+                    B::BeforeEdge | B::TextBeforeEdge => above,
+                    B::AfterEdge | B::TextAfterEdge => -below,
+                    B::Middle | B::Central | B::Mathematical => down(5),
+                    B::Alphabetic => down(6),
+                    B::Ideographic => down(7),
+                    B::Hanging => down(2),
+                }
+            }
         }
     }
 }
@@ -110,14 +143,18 @@ pub(super) struct Placed {
 pub(super) struct Baselines<'b> {
     pub tree: &'b FoTree,
     pub fonts: &'b FontSession,
-    /// The heights of graphics and rules, by their frames
-    pub graphics: HashMap<FrameId, Mpt>,
+    /// The heights of graphics, rules and containers, by their frames
+    pub graphics: HashMap<FrameId, Heights>,
     /// By the address of the frame
     known: HashMap<*const Frame, Placed>,
 }
 
 impl<'b> Baselines<'b> {
-    pub fn new(tree: &'b FoTree, fonts: &'b FontSession, graphics: HashMap<FrameId, Mpt>) -> Self {
+    pub fn new(
+        tree: &'b FoTree,
+        fonts: &'b FontSession,
+        graphics: HashMap<FrameId, Heights>,
+    ) -> Self {
         Self {
             tree,
             fonts,
@@ -176,7 +213,7 @@ impl<'b> Baselines<'b> {
         let given = &style.inline;
         let graphic = self.graphics.get(&frame.id).copied();
         let table = match graphic {
-            Some(height) => Table::Graphic { height },
+            Some(heights) => heights.table(),
             None => Table::of(self.fonts, style),
         };
         let of_parent = match given.alignment_baseline {
@@ -185,12 +222,21 @@ impl<'b> Baselines<'b> {
         };
         let point = match given.alignment_adjust {
             AlignmentAdjust::Length(length) => {
-                let base = graphic.unwrap_or_else(|| line_height(style));
+                let height = |heights: Heights| heights.above + heights.below;
+                let base = graphic.map_or_else(|| line_height(style), height);
                 let own = named(given.dominant_baseline).unwrap_or(parent.dominant);
                 table.height(own) + length.resolve(Length::from_mpt(base)).to_mpt()
             }
             // `auto` is the baseline of the same name.
-            AlignmentAdjust::Baseline(AlignmentBaseline::Auto) => table.height(of_parent),
+            AlignmentAdjust::Baseline(AlignmentBaseline::Auto) => match given.alignment_baseline {
+                // Its own baseline stands on the one of the parent.
+                AlignmentBaseline::Auto | AlignmentBaseline::Baseline
+                    if matches!(table, Table::Container(_)) =>
+                {
+                    0
+                }
+                _ => table.height(of_parent),
+            },
             AlignmentAdjust::Baseline(AlignmentBaseline::Baseline) => {
                 table.height(named(given.dominant_baseline).unwrap_or(parent.dominant))
             }
@@ -245,6 +291,7 @@ impl<'b> Baselines<'b> {
                     | FoNodeData::Leader
                     | FoNodeData::ExternalGraphic { .. }
                     | FoNodeData::InstreamForeignObject { .. }
+                    | FoNodeData::InlineContainer
             )
         })
     }

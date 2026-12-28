@@ -12,6 +12,7 @@ use super::graphic::Graphic;
 use super::metrics;
 use super::white_space::RemovedCounts;
 use crate::area::page::LinkTarget;
+use crate::flow::block::viewport::Viewport;
 use crate::flow::block::Anchor;
 use crate::flow::element::{BreakTo, Elastic, Item, Joint, List, Payload};
 use crate::flow::frame::{between, Frame, SpaceSpec};
@@ -275,8 +276,21 @@ pub enum Object {
     Rule(Mpt),
     /// A leader of dots with this distance from one to the next, if it is given
     Dots(Option<Mpt>),
+    /// An `fo:inline-container`
+    Container(Container),
     /// What a leader repeats, as one line, and the distance of it
     Content(Paragraph, Option<Mpt>),
+}
+
+/// An `fo:inline-container` that has been laid out
+#[derive(Clone, Debug)]
+pub struct Container {
+    /// Its content-rectangle and what is in it
+    pub viewport: Arc<Viewport>,
+    /// How far its border-rectangle reaches above and below its baseline
+    pub reach: [Mpt; 2],
+    /// Its border and padding above the content-rectangle
+    pub edge: Mpt,
 }
 
 /// What a [`Piece`] is
@@ -290,6 +304,8 @@ pub enum InlineKind {
     Leader(NodeId),
     /// An image, U+FFFC in the text
     Image(ImageId),
+    /// `fo:inline-container`, U+FFFC in the text
+    Container,
     /// The room of a graphic that cannot be shown, U+FFFC in the text
     Blank,
     /// Nothing, in an empty inline with an id, a border or a space

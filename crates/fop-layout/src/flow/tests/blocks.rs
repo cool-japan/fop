@@ -461,8 +461,8 @@ fn wrappers_leave_no_trace_in_the_layout() {
 }
 
 const OBJECTS: [(&str, &str); 1] = [(
-    "block-container",
-    "<fo:block-container id=\"o\"><fo:block>X</fo:block></fo:block-container>",
+    "float",
+    "<fo:float float=\"before\" id=\"o\"><fo:block>X</fo:block></fo:float>",
 )];
 
 /// Every kind of object that the flow leaves out is reported once, where it is, and
@@ -514,6 +514,8 @@ fn nothing_disappears_in_silence() {
         "<fo:table id=\"o\"><fo:table-body><fo:table-row><fo:table-cell><fo:block>X</fo:block></fo:table-cell></fo:table-row></fo:table-body></fo:table>",
         "<fo:table-and-caption id=\"o\"><fo:table><fo:table-body><fo:table-row><fo:table-cell><fo:block>X</fo:block></fo:table-cell></fo:table-row></fo:table-body></fo:table></fo:table-and-caption>",
         "<fo:list-block id=\"o\" space-before=\"9pt\"><fo:list-item><fo:list-item-label><fo:block>X</fo:block></fo:list-item-label><fo:list-item-body><fo:block>X</fo:block></fo:list-item-body></fo:list-item></fo:list-block>",
+        "<fo:block-container height=\"20pt\"><fo:block>X</fo:block></fo:block-container>",
+        "<fo:block-container absolute-position=\"absolute\"><fo:block>X</fo:block></fo:block-container>",
         "<fo:list-item><fo:list-item-body><fo:block>X</fo:block></fo:list-item-body></fo:list-item>",
         "<fo:list-item-label><fo:block>X</fo:block></fo:list-item-label>",
         "<fo:list-block><fo:list-item><fo:block>X</fo:block></fo:list-item></fo:list-block>",

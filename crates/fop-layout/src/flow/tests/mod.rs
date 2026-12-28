@@ -4,6 +4,7 @@
 mod blocks;
 mod breaks;
 mod cells;
+mod containers;
 mod document;
 mod frames;
 mod inline;

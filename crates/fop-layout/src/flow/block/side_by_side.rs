@@ -208,6 +208,7 @@ impl List<BlockItem> {
                     let mut cells = group.cells.iter();
                     cells.find_map(|cell| Some(cell.gap + cell.at.b + cell.list.first_baseline()?))
                 }
+                BoxContent::Viewport(viewport) => viewport.first_baseline(),
                 BoxContent::Cut { .. } | BoxContent::Empty => None,
             };
             Some(above + self.inner(0, number + 1).opt - item.len.opt + in_box?)

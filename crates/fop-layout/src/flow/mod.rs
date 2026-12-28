@@ -24,7 +24,7 @@ pub mod tree;
 
 use crate::area::page::{append, close, PageArea, PageSink};
 use crate::Services;
-use block::source::{report_lines, FlowSource};
+use block::source::{report_lines, FlowSource, Surroundings};
 use block::{BlockItem, Measure};
 use element::{BreakCost, List};
 use fop_context::{Event, EventId, Severity};
@@ -338,7 +338,14 @@ impl<'d> DocumentLayout<'d> {
                 markers: &markers,
                 numbers: Numbers::default(),
             };
-            FlowSource::new(tree, flow, measure, &mut cx)
+            let page = first.geometry(0).size;
+            let surroundings = Surroundings {
+                height: first.has_fixed_height().then(|| first.room().b),
+                page: [page.0, page.1].map(|size| Length::from_millipoints(size).to_mpt()),
+                area: None,
+            };
+            let source = FlowSource::new(tree, flow, measure, &mut cx);
+            source.with_surroundings(surroundings)
         };
         let mut list = List::new();
         let mut breaker = PageBreaker::new(Place::default());
@@ -457,6 +464,8 @@ impl<'d> DocumentLayout<'d> {
         let label = sequence.format.label(number);
         let references = &mut self.references;
         references.begin_page(self.index, Arc::clone(&label));
+        let (width, height) = geometry.size;
+        references.set_sheet([width, height].map(|at| Length::from_millipoints(at).to_mpt()));
         if sequence.made == 0 {
             let tree = self.tree;
             for node in successors(Some(sequence.node), |id| tree.get(*id)?.parent()) {
@@ -479,6 +488,7 @@ impl<'d> DocumentLayout<'d> {
             if let Some(viewport) = viewport {
                 close(nodes, viewport);
             }
+            build::paint_fixed(nodes, references, bound_at_end, self.services)?;
         }
         let mut nodes = Vec::new();
         for region in &geometry.sides {

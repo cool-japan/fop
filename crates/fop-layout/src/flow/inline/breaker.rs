@@ -5,7 +5,7 @@
 //! demerits; a violated keep, a break inside of a word and a word that sticks
 //! out are ranks above them.
 
-use super::items::{InlineKind, Line, Paragraph, Piece};
+use super::items::{InlineKind, Line, Object, Paragraph, Piece};
 use super::metrics::BlockLines;
 use crate::flow::element::{BreakTo, Elastic, List, Payload, Tally};
 use crate::flow::style::{CONTENT_OVERFLOW, KEEP_BROKEN, WORD_BROKEN};
@@ -196,6 +196,12 @@ impl Paragraph {
         let mut reported = first.filter(|&at| inside(at)).map_or(0, word_end);
         for line in lines {
             let (from, to) = (line.items.start as usize, line.items.end as usize);
+            for piece in &self.text.pieces[self.pieces_of(from, to)] {
+                if let Some(Object::Container(container)) = piece.object.as_deref() {
+                    let viewport = &container.viewport;
+                    viewport.report(viewport.size, tree, services)?;
+                }
+            }
             if to > reported && inside(to) {
                 let start = (0..to).rev().find(|&at| !inside(at)).unwrap_or(0);
                 reported = word_end(to);

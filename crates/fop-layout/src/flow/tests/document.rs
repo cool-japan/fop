@@ -616,7 +616,7 @@ fn every_page_sequence_begins_a_page() {
 #[test]
 fn what_is_not_laid_out_is_reported() {
     let fo = flow(
-        "<fo:block>a</fo:block><fo:block-container/><fo:float><fo:block>b</fo:block></fo:float>",
+        "<fo:block>a</fo:block><fo:block-container/><fo:float float=\"before\"><fo:block>b</fo:block></fo:float>",
     );
     let job = Job::new(Limits::default());
     let mut pages = Pages::default();
@@ -626,11 +626,11 @@ fn what_is_not_laid_out_is_reported() {
     let events = job.events.take();
     let found = events.iter().map(|e| (e.id.as_str(), e.param("element")));
     let id = "fo.unsupported-element";
-    let expected = [(id, Some("block-container")), (id, Some("float"))];
+    let expected = [(id, Some("float"))];
     assert_eq!(found.collect::<Vec<_>>(), expected);
     let float = fo.iter().find(|(_, node)| node.data == FoNodeData::Float);
     let float = float.map(|(_, node)| node.location);
-    assert_eq!(events[1].location, float);
+    assert_eq!(events[0].location, float);
 }
 
 /// Nor are masters and properties that have no effect yet

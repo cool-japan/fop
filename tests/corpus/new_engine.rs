@@ -225,7 +225,7 @@ const FO: &str = r#"<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
   </fo:layout-master-set>
   <fo:page-sequence master-reference="p">
     <fo:flow flow-name="xsl-region-body">
-      <fo:block-container><fo:block>Hello</fo:block></fo:block-container>
+      <fo:block><fo:footnote><fo:inline/><fo:footnote-body><fo:block>Hello</fo:block></fo:footnote-body></fo:footnote></fo:block>
     </fo:flow>
   </fo:page-sequence>
 </fo:root>"#;
@@ -270,7 +270,7 @@ fn run(expectations: &str) -> crate::runner::Report {
     case.run()
 }
 
-/// The new engine leaves the container out, so that the page is empty; the other one
+/// The new engine leaves the footnote out (S5-C), so that the page is empty; the other one
 /// paints the word on it.
 #[test]
 fn a_document_is_judged_for_both_engines() {
@@ -371,15 +371,10 @@ fn asked_for(fo: &str) -> String {
 }
 
 /// The elements of a document whose words are not looked for in the order of the document,
-/// each as often as it is there: static content, whose words are in [`REPEATED`], and block
-/// containers, which the new engine cannot lay out yet (S5-E)
+/// each as often as it is there: static content, whose words are in [`REPEATED`]
 fn left_out(document: &str) -> Vec<&'static str> {
     match document {
-        "invoice/sixty-rows" => {
-            let mut elements = vec!["static-content"; 3];
-            elements.push("block-container");
-            elements
-        }
+        "invoice/sixty-rows" => vec!["static-content"; 3],
         "dita/topic" => vec!["static-content"],
         _ => Vec::new(),
     }
@@ -404,6 +399,10 @@ const REPEATED: &[(&str, &[&str])] = &[
             "Invoice 4711 continued",
             "Invoice 4711 continued",
             "Invoice 4711 continued",
+            "Sender Ltd, 1 Road, City",
+            "Customer & Sons",
+            "Street 9",
+            "Invoice no. 4711",
             "Page 1 of 4",
             "Page 2 of 4",
             "Page 3 of 4",
