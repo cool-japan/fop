@@ -5,12 +5,19 @@
 //! the other, and then resolves the spaces between two solid things.
 
 use super::support::*;
+use super::text::Job;
+use crate::area::page::PageNodeKind;
 use crate::flow::axes::Axes;
 use crate::flow::block::{BlockItem, BoxContent};
+use crate::flow::build::build_part;
 use crate::flow::element::{Elastic, List};
 use crate::flow::frame::{Edge, Frame, FrameKind, Repeat, SpaceSpec};
+use crate::flow::inline::place::Reference;
+use crate::flow::page::breaker::{Chosen, Place};
+use crate::flow::page::inserts::InsertRange;
 use crate::flow::Mpt;
 use fop_core::style::Keep;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 /// What begins, ends or stands somewhere in the content
@@ -29,6 +36,12 @@ enum Thing {
     /// The start or the end of a reference-area
     Start,
     End,
+    /// The top (0) or bottom (1) of a frame, which may be broken there
+    Mark {
+        id: u32,
+        side: usize,
+        broken: bool,
+    },
 }
 
 /// A flow with what is needed to compute it in both ways
@@ -153,6 +166,17 @@ impl Flow {
 
     /// The height of what stands between two places
     fn height(&self, from: usize, to: usize) -> Elastic {
+        add_up(&self.things(from, to, true))
+    }
+
+    /// Everything that stands between two places. `again` tells whether headers and
+    /// footers are repeated.
+    fn things(&self, from: usize, to: usize, again: bool) -> Vec<Thing> {
+        let mark = |frame: &Frame, side, broken| Thing::Mark {
+            id: frame.id.0,
+            side,
+            broken,
+        };
         let edge = |out: &mut Vec<Thing>, len: Mpt| {
             out.extend((len != 0).then_some(Thing::Solid(len)));
         };
@@ -168,13 +192,15 @@ impl Flow {
             i64::from(e.retain_border) * e.border + i64::from(e.retain_padding) * e.padding
         };
         let is_reference = |f: &Frame| matches!(f.kind, FrameKind::Reference(_));
-        let repeat = |f: &Frame, side: usize, again: bool| {
+        let repeat = |f: &Frame, side: usize, broken: bool| {
             let repeat = f.repeat[side].as_ref();
-            repeat.filter(|r| r.at_breaks || !again).map(|r| r.len)
+            let repeat = repeat.filter(|r| r.at_breaks && again || !broken);
+            repeat.map(|r| r.len)
         };
         // The region is a reference-area too.
         let mut out = vec![Thing::Start];
         for frame in &open {
+            out.push(mark(frame, 0, true));
             edge(&mut out, retained(frame.edge[0]));
             out.extend(is_reference(frame).then_some(Thing::Start));
             out.extend(repeat(frame, 0, true).map(Thing::Solid));
@@ -184,6 +210,7 @@ impl Flow {
                 Event::Open(frame) => {
                     open.push(frame);
                     out.push(Thing::Space(frame.space[0]));
+                    out.push(mark(frame, 0, false));
                     edge(&mut out, frame.edge[0].border + frame.edge[0].padding);
                     out.extend(is_reference(frame).then_some(Thing::Start));
                     out.extend(repeat(frame, 0, false).map(Thing::Solid));
@@ -193,6 +220,7 @@ impl Flow {
                     out.extend(repeat(frame, 1, false).map(Thing::Solid));
                     out.extend(is_reference(frame).then_some(Thing::End));
                     edge(&mut out, frame.edge[1].border + frame.edge[1].padding);
+                    out.push(mark(frame, 1, false));
                     out.push(Thing::Space(frame.space[1]));
                 }
                 Event::Box(height) => out.push(Thing::Solid(*height)),
@@ -202,11 +230,67 @@ impl Flow {
             out.extend(repeat(frame, 1, true).map(Thing::Solid));
             out.extend(is_reference(frame).then_some(Thing::End));
             edge(&mut out, retained(frame.edge[1]));
+            out.push(mark(frame, 1, true));
         }
         out.push(Thing::End);
-        add_up(&out)
+        out
+    }
+
+    /// The top and the bottom of the area of every frame between two places, and
+    /// whether its border is missing there. A frame begins and ends at its border or,
+    /// without one, at its content: the spaces are outside. If it is broken, they are
+    /// inside of what is broken.
+    ///
+    /// Frames around empty blocks only have no areas.
+    fn areas(&self, from: usize, to: usize, again: bool) -> Vec<Area> {
+        let mut frames: HashMap<u32, Arc<Frame>> = HashMap::new();
+        for item in (0..self.list.len()).filter_map(|n| self.list.get(n)) {
+            let mut frame = Some(&item.payload.frame);
+            while let Some(f) = frame {
+                frames.insert(f.id.0, Arc::clone(f));
+                frame = f.parent.as_ref();
+            }
+        }
+        let things = self.things(from, to, again);
+        let mut areas: Vec<Area> = Vec::new();
+        let (mut at, mut last) = (0, 0);
+        for (number, thing) in things.iter().enumerate().skip(1) {
+            if matches!(thing, Thing::Space(_) | Thing::Mark { .. }) {
+                continue;
+            }
+            let next = at + resolved(&things, last, number).opt;
+            for thing in &things[last..number] {
+                let &Thing::Mark { id, side, broken } = thing else {
+                    continue;
+                };
+                let Some(frame) = frames.get(&id) else {
+                    continue;
+                };
+                let place = if (side == 0) == broken { at } else { next };
+                let open = broken && !frame.edge[side].retain_border;
+                if side == 0 {
+                    areas.push((id, [place, place], [open, false]));
+                } else {
+                    let area = areas.iter_mut().rfind(|area| area.0 == id);
+                    let area = area.expect("test: it has begun");
+                    area.1[1] = place;
+                    area.2[1] = open;
+                }
+            }
+            at = next
+                + if let Thing::Solid(len) = thing {
+                    *len
+                } else {
+                    0
+                };
+            last = number;
+        }
+        areas
     }
 }
+
+/// The number of a frame, its top and bottom, and whether the border is missing there
+type Area = (u32, [Mpt; 2], [bool; 2]);
 
 fn add_up(things: &[Thing]) -> Elastic {
     let mut sum = Elastic::ZERO;
@@ -215,17 +299,22 @@ fn add_up(things: &[Thing]) -> Elastic {
         if let Thing::Solid(len) = thing {
             sum += Elastic::rigid(*len);
         }
-        if !matches!(thing, Thing::Space(_)) {
-            let run = things[last..at].iter().filter_map(|t| match t {
-                Thing::Space(space) => Some(*space),
-                _ => None,
-            });
-            let start = things[last] == Thing::Start;
-            sum += resolve(run.collect(), start, *thing == Thing::End);
+        if !matches!(thing, Thing::Space(_) | Thing::Mark { .. }) {
+            sum += resolved(things, last, at);
             last = at;
         }
     }
     sum
+}
+
+/// What is left of the spaces between two other things
+fn resolved(things: &[Thing], from: usize, to: usize) -> Elastic {
+    let run = things[from..to].iter().filter_map(|t| match t {
+        Thing::Space(space) => Some(*space),
+        _ => None,
+    });
+    let start = things[from] == Thing::Start;
+    resolve(run.collect(), start, things[to] == Thing::End)
 }
 
 /// 4.3.1, written apart from the engine
@@ -280,6 +369,51 @@ fn every_part_has_the_height_of_what_stands_in_it() {
         empties += boxes.map(|b| b.payload.empty.len()).sum::<usize>();
     }
     assert!(parts > 60_000 && empties > 3_000, "{parts}, {empties}");
+}
+
+/// The areas of a page are where the spaces, borders and headers put them, wherever it
+/// begins and ends.
+#[test]
+fn every_area_is_where_the_model_has_it() {
+    let mut rng = Rng(2);
+    let job = Job::new();
+    let (mut areas, mut broken) = (0, 0);
+    for n in 0..600 {
+        let flow = Flow::random(&mut rng);
+        let joints = flow.joints();
+        for (a, &from) in joints.iter().enumerate() {
+            for (b, &to) in joints.iter().enumerate().skip(a + 1) {
+                let repeat = rng.one_in(2);
+                let chosen = Chosen {
+                    from: a,
+                    to: b,
+                    place: Place::default(),
+                    ratio: 0.0,
+                    inserts: InsertRange::default(),
+                    repeat,
+                    last: false,
+                };
+                let mut nodes = Vec::new();
+                let reference = Reference::default();
+                build_part(&mut nodes, &flow.list, &chosen, &reference, job.services())
+                    .expect("test: built");
+                let found = nodes.iter().map(|node| {
+                    let PageNodeKind::Block(decoration) = &node.kind else {
+                        panic!("test: only blocks");
+                    };
+                    let [_, top, _, height] = node.rect.map(Mpt::from);
+                    let [before, _, after, _] = decoration.open;
+                    let id = node.node.expect("test: a node").index();
+                    (id as u32, [top, top + height], [before, after])
+                });
+                let found: Vec<Area> = found.collect();
+                assert_eq!(found, flow.areas(from, to, repeat), "flow {n}, {a} to {b}");
+                areas += found.len();
+                broken += found.iter().filter(|area| area.2 != [false; 2]).count();
+            }
+        }
+    }
+    assert!(areas > 50_000 && broken > 10_000, "{areas} {broken}");
 }
 
 /// Without headers and footers only their height is missing, and with it the

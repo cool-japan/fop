@@ -296,6 +296,17 @@ impl Frame {
     }
 }
 
+/// Frees the frames around it one after the other, because blocks can be nested deeper
+/// than the stack is.
+impl Drop for Frame {
+    fn drop(&mut self) {
+        let mut next = self.parent.take();
+        while let Some(mut frame) = next.and_then(Arc::into_inner) {
+            next = frame.parent.take();
+        }
+    }
+}
+
 /// The conditions of a keep that are violated at the end of a column (in lists
 /// of inline content, of a line) and at that of a page
 fn violated(kind: FrameKind, keep: Keep) -> [Tally; 2] {
@@ -698,6 +709,15 @@ impl<'f> Between<'f> {
             resolved([after, None], false, ends),
             resolved([None, before], begins, false),
         ]
+    }
+
+    /// The innermost frame that is broken if the break is made here
+    ///
+    /// This is [`Between::common`], unless the break is before or after an empty block
+    /// that is deeper or less deep than the boxes.
+    #[must_use]
+    pub fn broken_frame(&self) -> Option<&'f Frame> {
+        self.breaking().common
     }
 
     /// The step in which a break is made

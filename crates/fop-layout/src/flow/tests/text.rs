@@ -31,7 +31,7 @@ mod build_font;
 
 /// A flow of one page sequence. The body has the given size in points, and is 10pt
 /// from all edges of the page.
-fn document((width, height): (u32, u32), content: &str) -> FoTree {
+pub(super) fn document((width, height): (u32, u32), content: &str) -> FoTree {
     let (page_width, page_height) = (width + 20, height + 20);
     let document = format!(
         r#"<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format"><fo:layout-master-set><fo:simple-page-master master-name="m" page-width="{page_width}pt" page-height="{page_height}pt" margin="10pt"><fo:region-body/></fo:simple-page-master></fo:layout-master-set><fo:page-sequence master-reference="m"><fo:flow flow-name="xsl-region-body" font-family="Courier" font-size="10pt" line-height="12pt">{content}</fo:flow></fo:page-sequence></fo:root>"#
@@ -54,15 +54,15 @@ impl PageSink for Pages {
     }
 }
 
-struct Job {
-    events: Arc<CollectSink>,
+pub(super) struct Job {
+    pub(super) events: Arc<CollectSink>,
     ctx: Context,
     fonts: FontSession,
     images: ImageStore,
 }
 
 impl Job {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self::with(FontSet::standard_only())
     }
 
@@ -77,7 +77,7 @@ impl Job {
         }
     }
 
-    fn services(&self) -> Services<'_> {
+    pub(super) fn services(&self) -> Services<'_> {
         Services {
             ctx: &self.ctx,
             fonts: &self.fonts,
@@ -86,7 +86,7 @@ impl Job {
         }
     }
 
-    fn pages(&self, tree: &FoTree) -> Vec<PageArea> {
+    pub(super) fn pages(&self, tree: &FoTree) -> Vec<PageArea> {
         let mut pages = Pages::default();
         let layout = DocumentLayout::new(tree, self.services());
         layout.run(&mut pages).expect("test: laid out");
@@ -94,7 +94,7 @@ impl Job {
     }
 
     /// All boxes of the flow in a document
-    fn boxes(&self, tree: &FoTree, width: Mpt) -> List<BlockItem> {
+    pub(super) fn boxes(&self, tree: &FoTree, width: Mpt) -> List<BlockItem> {
         let (mut inserts, mut ids) = (Inserts::default(), FrameIds::default());
         let markers = HashMap::new();
         let mut cx = LayoutContext {
@@ -121,19 +121,19 @@ impl Job {
 
 /// A line on a page, relative to the body
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Found {
-    text: String,
+pub(super) struct Found {
+    pub(super) text: String,
     /// The ends of its glyphs
-    left: i32,
-    right: i32,
-    top: i32,
-    height: i32,
-    baseline: i32,
+    pub(super) left: i32,
+    pub(super) right: i32,
+    pub(super) top: i32,
+    pub(super) height: i32,
+    pub(super) baseline: i32,
 }
 
-const EDGE: i32 = 10_000;
+pub(super) const EDGE: i32 = 10_000;
 
-fn lines(page: &PageArea) -> Vec<Found> {
+pub(super) fn lines(page: &PageArea) -> Vec<Found> {
     let mut found: Vec<Found> = Vec::new();
     for node in &page.nodes {
         let [x, y, width, height] = node.rect;
@@ -155,7 +155,9 @@ fn lines(page: &PageArea) -> Vec<Found> {
                 line.left = line.left.min(x - EDGE);
                 line.right = line.right.max(x + width - EDGE);
             }
-            _ => panic!("test: only lines and text"),
+            // The tests in `blocks` look at them.
+            PageNodeKind::Block(_) => {}
+            _ => panic!("test: only blocks, lines and text"),
         }
     }
     found
@@ -490,7 +492,7 @@ fn indents_and_blocks_add_up() {
     );
 }
 
-fn events(job: &Job) -> Vec<Event> {
+pub(super) fn events(job: &Job) -> Vec<Event> {
     job.events.take().iter().map(Event::clone).collect()
 }
 
