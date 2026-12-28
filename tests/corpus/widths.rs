@@ -2,7 +2,7 @@
 
 #[allow(dead_code)]
 #[path = "../../crates/fop-fonts/tests/support/build_font.rs"]
-mod build_font;
+pub mod build_font;
 
 use crate::runner::{convert_new_with, documents, shipped_with, source_of};
 use crate::support::content::Glyph;
@@ -22,11 +22,17 @@ fn lines_are_as_wide_in_the_file_as_in_the_layout() {
     compare(&Engine::default());
 }
 
-/// The same with fonts that are embedded. They have the names of the standard ones, so
-/// that all text of the corpus is in them, but widths of their own with 1000 units per
-/// em, a ligature and kerning.
+/// The same with fonts that are embedded.
 #[test]
 fn lines_in_embedded_fonts_are_as_wide_in_the_file_as_in_the_layout() {
+    let engine = engine_with_fonts();
+    let embedded = compare(&engine);
+    assert!(embedded > 3000, "{embedded}");
+}
+
+/// Fonts with the names of the standard ones, so that all text of the corpus is in them,
+/// but with widths of their own with 1000 units per em, a ligature and kerning.
+pub fn engine_with_fonts() -> Engine {
     let families = ["Helvetica", "Times", "Courier"];
     let files = families.iter().zip(1..).flat_map(|(family, seed)| {
         let font = |weight| {
@@ -53,8 +59,7 @@ fn lines_in_embedded_fonts_are_as_wide_in_the_file_as_in_the_layout() {
         (Engine::new(Arc::clone(&fonts)), fonts)
     };
     assert_eq!(fonts.faces().len(), 6);
-    let embedded = compare(&engine);
-    assert!(embedded > 3000, "{embedded}");
+    engine
 }
 
 /// Every line of the corpus from both engines, each on a page of its own at 10pt from
