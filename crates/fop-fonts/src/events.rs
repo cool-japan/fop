@@ -8,7 +8,8 @@ pub const FAMILY_NOT_FOUND: EventId = EventId::new("fonts.family-not-found");
 pub const STYLE_SUBSTITUTED: EventId = EventId::new("fonts.style-substituted");
 /// No font has a character of the text
 pub const GLYPH_MISSING: EventId = EventId::new("fonts.glyph-missing");
-/// The outline of a glyph is damaged, so that no document can contain it
+/// The outline of a glyph is damaged, so that no document can contain it, or only its
+/// colours are, and an image shows the outline
 pub const GLYPH_DAMAGED: EventId = EventId::new("fonts.glyph-damaged");
 /// Two fonts have the same name, weight and style; the first one is used
 pub const DUPLICATE_FACE: EventId = EventId::new("fonts.duplicate-face");
