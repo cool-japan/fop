@@ -22,6 +22,9 @@ use std::sync::Arc;
 /// it is a character without any appearance.
 const OBJECT: char = '\u{FFFC}';
 
+/// So many damaged glyphs of a font are reported one by one, as with missing ones.
+const MAX_REPORTED: usize = 20;
+
 /// What shows a glyph
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Code {
@@ -61,6 +64,8 @@ pub struct TextFonts {
     placeholders: HashMap<FontKey, Code>,
     /// Sizes of the fonts that set the baseline
     metrics: HashMap<FontKey, FontMetrics>,
+    /// How many damaged glyphs of a font were found
+    damaged: HashMap<FontKey, usize>,
     /// The lines of areas that came with a string
     lines: HashMap<AreaId, Arc<ShapedLine>>,
 }
@@ -120,11 +125,11 @@ pub(super) fn items(line: &ShapedLine, area: &Area, mut each: impl FnMut(Item<'_
     let text = area.text_content().unwrap_or_default();
     // Layout has taken the ones for images out of it.
     let has_objects = text.contains(OBJECT);
+    let texts = line.runs.iter().find(|run| run.kind == RunKind::Text);
     let mut start = Length::ZERO;
     for (number, run) in line.runs.iter().enumerate() {
         if run.kind == RunKind::Object {
             if has_objects {
-                let texts = line.runs.iter().find(|run| run.kind == RunKind::Text);
                 let font = texts.map_or(run.primary, |run| run.font);
                 each(Item::Object {
                     x: start,
@@ -211,7 +216,7 @@ impl TextFonts {
                 continue;
             };
             services.ctx.checkpoint()?;
-            let mut missing = String::new();
+            let mut is_missing = false;
             for run in &line.runs {
                 let primary = self.metrics.entry(run.primary);
                 primary.or_insert_with(|| set.metrics(run.primary));
@@ -219,9 +224,7 @@ impl TextFonts {
             items(&line, area, |item| match item {
                 Item::Run { .. } => {}
                 Item::Cluster(glyphs, text) => {
-                    if glyphs.iter().any(|glyph| glyph.missing) {
-                        missing.push_str(text);
-                    }
+                    is_missing |= glyphs.iter().any(|glyph| glyph.missing);
                     want(&mut wanted, set, glyphs, text);
                 }
                 Item::Object { font, .. } => {
@@ -230,10 +233,11 @@ impl TextFonts {
                 }
             });
             // A layout engine without services does not report what its fonts lack.
-            // If it had these services, they know that it is reported.
+            // If it had these services, they know that it is reported; so this has to be
+            // the same text, in which the same characters belong together.
             let style = text_style(&area.traits, services);
-            if !missing.is_empty() {
-                services.fonts.shape_line(services.ctx, &missing, &style)?;
+            if let Some(text) = area.text_content().filter(|_| is_missing) {
+                services.fonts.shape_line(services.ctx, text, &style)?;
             }
             if !styles.contains(&style) {
                 services.fonts.shape_line(services.ctx, " ", &style)?;
@@ -329,7 +333,10 @@ impl TextFonts {
                     .families
                     .first()
                     .map_or(name.as_str(), |family| family);
+                // The name comes first, because the faces of a family are problems of
+                // their own.
                 let event = Event::new(id, Severity::Warning, message)
+                    .with_param("subject", name.as_str())
                     .with_param("family", family)
                     .with_param("reason", error.to_string());
                 services.ctx.report(event)?;
@@ -345,6 +352,21 @@ impl TextFonts {
                 Ok((glyph, text)) => Some(embedded(used.index, glyph, text)),
                 Err(error) => {
                     has_marks = true;
+                    let count = self.damaged.entry(key).or_default();
+                    *count += 1;
+                    if *count == MAX_REPORTED + 1 {
+                        let message = format!(
+                            "more than {MAX_REPORTED} glyphs of the font {name} cannot be used; \
+                             the others are not reported"
+                        );
+                        let event = Event::new(events::GLYPH_DAMAGED, Severity::Warning, message)
+                            .with_param("subject", format!("other glyphs of {name}"));
+                        services.ctx.report(event)?;
+                    }
+                    if *count > MAX_REPORTED {
+                        self.codes.insert((key, *glyph), None);
+                        continue;
+                    }
                     let text = wanted.shown.get(glyph).map_or("", String::as_str);
                     let message = format!(
                         "the glyph for \"{}\" in the font {name} cannot be used, and a box is \

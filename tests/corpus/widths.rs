@@ -1,21 +1,66 @@
 //! The width that layout counts with is the width that a reader of the PDF finds.
 
+#[allow(dead_code)]
+#[path = "../../crates/fop-fonts/tests/support/build_font.rs"]
+mod build_font;
+
 use crate::runner::{convert_new_with, documents, shipped_with, source_of};
 use crate::support::content::Glyph;
 use crate::support::pipeline::text_runs;
+use build_font::FontBuilder;
 use fop_context::Context;
-use fop_fonts::{FontPolicy, StandardFonts};
+use fop_fonts::{FontKey, FontPolicy, FontSetBuilder, StandardFonts};
 use fop_layout::{area_line, Area, AreaTree, AreaType};
 use fop_render::{Engine, PdfRenderer};
 use fop_types::font_metrics::is_invisible;
 use fop_types::{Length, Point, Rect, Size};
 use std::collections::HashSet;
+use std::sync::Arc;
+
+#[test]
+fn lines_are_as_wide_in_the_file_as_in_the_layout() {
+    compare(&Engine::default());
+}
+
+/// The same with fonts that are embedded. They have the names of the standard ones, so
+/// that all text of the corpus is in them, but widths of their own with 1000 units per
+/// em, a ligature and kerning.
+#[test]
+fn lines_in_embedded_fonts_are_as_wide_in_the_file_as_in_the_layout() {
+    let families = ["Helvetica", "Times", "Courier"];
+    let files = families.iter().zip(1..).flat_map(|(family, seed)| {
+        let font = |weight| {
+            let start = FontBuilder::new(family).weight(weight);
+            let all = (' '..='~').chain('\u{A0}'..='\u{17F}').zip(0..);
+            let all = all.filter(|&(c, _)| c != '\u{AD}');
+            let font = all.fold(start, |font, (c, number): (char, u32)| {
+                font.char(
+                    c,
+                    301 + ((number * 137 * seed + u32::from(weight)) % 599) as u16,
+                )
+            });
+            let font = font.ligature("fi", 577).ligature("te", 733);
+            font.kern('A', 'V', -83).kern('o', 'n', 41).build()
+        };
+        [font(400), font(700)]
+    });
+    let context = Context::default();
+    let fonts = files.fold(FontSetBuilder::new(), |all, file| {
+        all.add_bytes(file.into())
+    });
+    let (engine, fonts) = {
+        let fonts = fonts.build(&context).expect("test: fonts");
+        (Engine::new(Arc::clone(&fonts)), fonts)
+    };
+    assert_eq!(fonts.faces().len(), 6);
+    let embedded = compare(&engine);
+    assert!(embedded > 3000, "{embedded}");
+}
 
 /// Every line of the corpus from both engines, each on a page of its own at 10pt from
 /// the left edge. A glyph may be 1 mpt and 0.001 em away from its place in the line.
-#[test]
-fn lines_are_as_wide_in_the_file_as_in_the_layout() {
-    let engine = Engine::default();
+/// Returns the number of glyphs from embedded fonts.
+fn compare(engine: &Engine) -> usize {
     let policy = FontPolicy {
         need_embedding: false,
         standard_fonts: StandardFonts::ByName,
@@ -71,7 +116,7 @@ fn lines_are_as_wide_in_the_file_as_in_the_layout() {
     }
 
     let mut problems = Vec::new();
-    let mut count = 0;
+    let (mut count, mut embedded) = (0, 0);
     for ((name, line, has_spacing), painted) in lines.iter().zip(&painted) {
         let places: Vec<_> = line
             .positions()
@@ -88,11 +133,21 @@ fn lines_are_as_wide_in_the_file_as_in_the_layout() {
             let limit = 0.001 + 0.001 * place.size.to_pt();
             let off = glyph.start.0 - 10.0 - place.x.to_pt();
             // The invisible glyph for the text of a mark has a width of its own.
-            let end = glyph.end.0 - 10.0 - (place.x + place.advance).to_pt();
+            // `advance` has the kerning in it, which the file states as a distance.
+            let advance = match place.font {
+                FontKey::Standard(_) => place.advance.to_pt(),
+                FontKey::Face(id) => {
+                    let face = services.fonts.fonts().set().face(id);
+                    let units = face.expect("test: face").advance(place.glyph);
+                    f64::from(units) / 1000.0 * place.size.to_pt()
+                }
+            };
+            let end = glyph.end.0 - 10.0 - place.x.to_pt() - advance;
             if off.abs() > limit || (!place.missing && end.abs() > limit) {
                 problems.push(format!("{name}: {text:?}: {off} {end}"));
             }
             count += 1;
+            embedded += usize::from(matches!(place.font, FontKey::Face(_)));
         }
         // Without spacing, nothing comes after the last glyph.
         if let Some((place, glyph)) = places.last().zip(painted.last()) {
@@ -106,7 +161,8 @@ fn lines_are_as_wide_in_the_file_as_in_the_layout() {
     assert!(problems.is_empty(), "{}", problems.join("\n"));
     assert!(lines.len() > 500 && count > 3000, "{} {count}", lines.len());
     println!(
-        "{} lines, {count} glyphs; without text of their own: {empty:?}",
+        "{} lines, {count} glyphs, {embedded} of them embedded; without text of their own: {empty:?}",
         lines.len()
     );
+    embedded
 }

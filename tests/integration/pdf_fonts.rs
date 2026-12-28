@@ -227,6 +227,24 @@ fn a_font_that_cannot_be_embedded_leaves_boxes() {
     assert!(content(&pdf).contains("/ActualText <FEFF00610062>"));
 }
 
+/// Two faces of a family are two fonts, and two problems.
+#[test]
+fn each_face_that_cannot_be_embedded_is_reported() {
+    let damaged = |weight: u16| {
+        let font = FontBuilder::new("Own").chars("ab", 600).weight(weight);
+        // The PostScript name
+        let font = font.name(6, &format!("Own-{weight}"));
+        font.table(b"maxp", vec![0, 1, 0, 0, 0, 3]).build()
+    };
+    let flow = r#"<fo:block>ab</fo:block><fo:block font-weight="bold">ab</fo:block>
+        <fo:block break-before="page">ab</fo:block>"#;
+    let (_, events) = by_name([damaged(400), damaged(700)], flow);
+    assert_eq!(ids(&events), ["fonts.unreadable"; 2], "{events:?}");
+    let mut names: Vec<_> = events.iter().map(|event| event.param("subject")).collect();
+    names.sort_unstable();
+    assert_eq!(names, [Some("Own-400"), Some("Own-700")]);
+}
+
 /// U+FFFC stands for an image in the text of a paragraph. A user who types it gets
 /// neither an image nor silence.
 #[test]
@@ -240,6 +258,64 @@ fn an_object_replacement_character_is_kept_and_reported() {
     let runs = text_runs(&pdf);
     let b = runs.iter().find(|run| run.text == "b").expect("test: b");
     assert!(b.visible && b.x < 27.0, "{b:?}");
+}
+
+/// The object takes no place of its own: with letter-spacing and word-spacing the
+/// others are where they are without it (XSL-FO 1.1, 7.17.2 and 7.17.8).
+#[test]
+fn an_object_replacement_character_does_not_move_spaced_text() {
+    let font = || {
+        let font = FontBuilder::new("Own").chars("abcd", 600);
+        font.char(' ', 300).build()
+    };
+    let starts = |flow: &str| -> Vec<(String, f64)> {
+        let (pdf, _) = by_name([font()], flow);
+        let glyphs = text_runs(&pdf).into_iter().filter(|run| run.visible);
+        let glyphs = glyphs.flat_map(|run| run.glyphs);
+        glyphs.map(|glyph| (glyph.text, glyph.start.0)).collect()
+    };
+    let spaced = r#"<fo:block letter-spacing="8pt">ab"#;
+    let found = starts(&format!("{spaced}\u{FFFC}cd</fo:block>"));
+    // 6pt and 8pt for each letter
+    for ((text, x), (letter, expected)) in
+        found
+            .iter()
+            .zip([("a", 20.0), ("b", 34.0), ("c", 48.0), ("d", 62.0)])
+    {
+        assert_eq!(text, letter);
+        near(*x, expected);
+    }
+    let words = r#"<fo:block word-spacing="10pt">ab "#;
+    let found = starts(&format!("{words}\u{FFFC} cd</fo:block>"));
+    let c = found.iter().find(|(text, _)| text == "c").expect("test: c");
+    // Two letters, and two spaces of 3pt and 10pt
+    near(c.1, 20.0 + 12.0 + 26.0);
+}
+
+/// The characters of a family belong together with joiners between them. Layout says
+/// that there is no glyph for it, and the renderer finds three marks, and that is one
+/// problem.
+#[test]
+fn a_missing_group_of_characters_is_reported_once() {
+    let font = FontBuilder::new("Own").chars("ab", 600).build();
+    let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}";
+    let (_, events) = by_name([font], &format!("<fo:block>a{family}b</fo:block>"));
+    assert_eq!(ids(&events), ["fonts.glyph-missing"], "{events:?}");
+}
+
+/// 30 damaged glyphs: 20 are named, and one message stands for the others.
+#[test]
+fn many_damaged_glyphs_are_summed_up() {
+    let text: String = ('A'..='Z').chain('a'..='d').collect();
+    let mut glyphs = vec![Vec::new()];
+    glyphs.extend((1..=30).map(made_of));
+    let font = with_glyphs(FontBuilder::new("Own").chars(&text, 600), &glyphs);
+    let (pdf, events) = by_name([font], &format!("<fo:block>{text}</fo:block>"));
+    assert_eq!(ids(&events), ["fonts.glyph-damaged"; 21]);
+    let subject = events[20].param("subject").expect("test: subject");
+    assert!(subject.starts_with("other glyphs of"), "{subject}");
+    let codes: String = text.bytes().map(|byte| format!("00{byte:02X}")).collect();
+    assert!(content(&pdf).contains(&format!("/ActualText <FEFF{codes}>")));
 }
 
 /// Each problem once, for layout and renderer together, on several pages.

@@ -15,6 +15,8 @@ called multilingual output complete. It never worked in converted documents.
   directory given with `--font-dir`, character by character. Lines are measured
   with the same fonts, which are embedded as subsets, and the text can be searched
   and copied. TrueType and OpenType fonts and collections are supported.
+- The Japanese, Chinese or Korean forms of ideographs by `xml:lang` in PDF, if there
+  are fonts for them. Without a language they are Japanese.
 - Kerning, ligatures, combining marks, joined Arabic letters, and the order of
   letters within a piece of right-to-left text, in PDF.
 - PostScript output of the same standard characters and of Central European
@@ -28,7 +30,6 @@ called multilingual output complete. It never worked in converted documents.
 |---|---|
 | Characters that neither the system nor `--font-dir` has a font for | printed as boxes, with a warning; the text can still be searched and copied |
 | Fonts of the system in Python and WebAssembly | not used; Japanese, Cyrillic, Arabic and so on are printed as boxes there |
-| Choice among fonts by language | missing; Japanese text can get the Chinese forms of characters if several such fonts are given |
 | Line breaking of text without spaces (Japanese, Chinese, Thai) | missing; the line runs off the page |
 | Right-to-left paragraphs, bidirectional text across several inline elements, `writing-mode="rl-tb"` | missing; laid out from left to right |
 | Copied Arabic text | the characters are in the file in reading order, but some readers, such as `pdftotext`, swap the letters of a ligature and put vowel signs on lines of their own |

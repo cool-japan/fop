@@ -163,3 +163,16 @@ fn the_shortest_text_of_a_glyph_counts() {
     }
     assert_eq!(wanted.glyphs, [(GlyphId(7), "x".to_string())]);
 }
+
+/// The runs are gone through once, and not again for each object.
+#[test]
+fn a_line_of_many_objects_does_not_take_long() {
+    let found = standard(&[(&"\u{FFFC}".repeat(100_000), "serif", None)]);
+    let rect = Rect::new(Length::ZERO, Length::ZERO, Length::ZERO, Length::ZERO);
+    let area = Area::text(rect, "\u{FFFC}".to_string());
+    let start = std::time::Instant::now();
+    let mut count = 0;
+    items(&found.lines[0], &area, |_| count += 1);
+    assert_eq!(count, 100_000);
+    assert!(start.elapsed() < std::time::Duration::from_secs(5));
+}

@@ -22,7 +22,7 @@ use fop_fonts::{
 };
 use fop_types::font_metrics::{StandardFont, StandardGlyph};
 use fop_types::{FopError, Result};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write;
 use std::sync::Arc;
 use ttf_parser::{RawFace, Tag};
@@ -82,8 +82,6 @@ struct Metrics {
 struct Program {
     face: Arc<LoadedFace>,
     subset: FontSubset,
-    /// The glyphs in use in the order of their first use
-    used: Vec<GlyphId>,
     codes: HashMap<GlyphId, Glyph>,
     /// What the ToUnicode CMap says about them
     texts: HashMap<GlyphId, String>,
@@ -177,7 +175,6 @@ impl PdfFont {
             source: Source::Embedded(Box::new(Program {
                 subset: FontSubset::new(Arc::clone(&face))?,
                 face,
-                used: Vec::new(),
                 codes: HashMap::new(),
                 texts: HashMap::new(),
                 damaged: HashMap::new(),
@@ -307,17 +304,14 @@ impl Program {
     /// Marks glyphs as used, each with the text of its code, or an empty one. Those
     /// that are damaged get no code.
     fn use_glyphs(&mut self, glyphs: &[(GlyphId, String)]) {
-        let mut unknown: Vec<GlyphId> = Vec::new();
-        for &(glyph, _) in glyphs {
-            let known = self.codes.contains_key(&glyph) || self.damaged.contains_key(&glyph);
-            if !known && !unknown.contains(&glyph) {
-                unknown.push(glyph);
-            }
-        }
+        let mut seen = HashSet::new();
+        let unknown = glyphs.iter().map(|&(glyph, _)| glyph).filter(|glyph| {
+            let known = self.codes.contains_key(glyph) || self.damaged.contains_key(glyph);
+            !known && seen.insert(*glyph)
+        });
+        let unknown: Vec<GlyphId> = unknown.collect();
         if !unknown.is_empty() {
-            // Together with the others, because it can be one too many.
-            let all: Vec<GlyphId> = self.used.iter().chain(&unknown).copied().collect();
-            self.damaged.extend(self.subset.damaged_glyphs(&all));
+            self.damaged.extend(self.subset.damaged_glyphs(&unknown));
         }
         for (glyph, text) in glyphs {
             if self.damaged.contains_key(glyph) {
@@ -326,9 +320,6 @@ impl Program {
             let is_known = self.codes.contains_key(glyph);
             if is_known && (text.is_empty() || self.texts.contains_key(glyph)) {
                 continue;
-            }
-            if !is_known {
-                self.used.push(*glyph);
             }
             let used = self.subset.use_glyph(*glyph, text);
             let code = Glyph {

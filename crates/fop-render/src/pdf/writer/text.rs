@@ -163,9 +163,13 @@ impl<'a> Shown<'a> {
                 let code = fonts.placeholder(font);
                 shown.set_spacing(Length::ZERO);
                 shown.begin_text("\u{FFFC}");
+                shown.prepare(&code, Length::ZERO, size, true);
+                // Before the scaling, which would shorten this way as well
+                shown.move_to(x.to_pt(), size.to_pt());
+                shown.flush();
                 // Hardly any width, so that it does not cover the letter after it
                 shown.ops.push_str("1 Tz\n");
-                shown.glyph(&code, x.to_pt(), Length::ZERO, size, true);
+                shown.glyph(&code, shown.pen, Length::ZERO, size, true);
                 shown.flush();
                 shown.ops.push_str("100 Tz\n");
                 shown.pen += (0.01 - 1.0) * code.width / 1000.0 * size.to_pt();
@@ -254,7 +258,8 @@ impl<'a> Shown<'a> {
         self.ops.push_str("EMC\n");
     }
 
-    fn glyph(&mut self, code: &Code, x: f64, y: Length, size: Length, hidden: bool) {
+    /// Set what a glyph needs.
+    fn prepare(&mut self, code: &Code, y: Length, size: Length, hidden: bool) {
         if self.font != Some((code.font, size)) {
             self.flush();
             let _ = writeln!(self.ops, "/F{} {} Tf", code.font, Num(size.to_pt()));
@@ -263,7 +268,10 @@ impl<'a> Shown<'a> {
         self.set_rise(y);
         self.set_hidden(hidden || self.all_hidden);
         self.composite = code.composite;
-        let size = size.to_pt();
+    }
+
+    /// Put the pen of the reader to `x`, unless it is near enough.
+    fn move_to(&mut self, x: f64, size: f64) {
         let distance = x - self.pen;
         if distance.abs() > TOLERANCE * size {
             self.end_string();
@@ -272,6 +280,12 @@ impl<'a> Shown<'a> {
             let _ = write!(self.array, " {} ", Num(number));
             self.pen -= number / 1000.0 * size;
         }
+    }
+
+    fn glyph(&mut self, code: &Code, x: f64, y: Length, size: Length, hidden: bool) {
+        self.prepare(code, y, size, hidden);
+        let size = size.to_pt();
+        self.move_to(x, size);
         self.push(code.code);
         self.pen += code.width / 1000.0 * size + self.spacing.to_pt();
     }
