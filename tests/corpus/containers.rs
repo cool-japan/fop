@@ -412,7 +412,7 @@ fn nested_containers_are_painted_alike_in_every_format() {
         println!("seed {seed}: {} pages\n{fo}", pages.len());
 
         formats::compare(&files).expect("test: letters at the same places");
-        let [filled, _, turns] = geometry::compare(&files, &pages);
+        let [filled, _, turns] = geometry::compare(&conversion, &files, &pages);
         let ids = pages
             .iter()
             .flat_map(|page| page.ids.iter().map(|(id, point)| (&**id, point)));

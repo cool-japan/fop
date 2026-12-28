@@ -364,14 +364,15 @@ fn ps_page(mut rest: &str, fonts: &mut HashMap<String, PsFont>) -> PsPage {
                     let corners = corners.map(|corner| applied(around, corner));
                     page.filled.push(Filled::new(color, corners));
                 }
-                [.., "eofill"] => {
-                    page.marks += usize::from(is_mark(&path));
+                // Shapes of an image are filled by the other rule.
+                [.., rule @ ("eofill" | "fill")] => {
+                    page.marks += usize::from(rule == "eofill" && is_mark(&path));
                     let around = *matrices.last().expect("test: a state");
                     let points = path.iter().map(|&point| applied(around, point));
                     page.filled.push(Filled::new(color, points));
                 }
                 ["NP", x, y, "M"] => path = vec![(number(x), number(y))],
-                [x, y, "M" | "L"] => path.push((number(x), number(y))),
+                [x, y, "M" | "L"] | [x, y, "L", "CP"] => path.push((number(x), number(y))),
                 _ => {}
             }
             continue;

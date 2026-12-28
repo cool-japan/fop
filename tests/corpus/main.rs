@@ -48,6 +48,7 @@ corpus! {
         padding_and_border => "padding-and-border",
         space_after => "space-after",
         space_conditionality => "space-conditionality",
+        svg_figures => "svg-figures",
         widows_orphans => "widows-orphans",
     }
     container {

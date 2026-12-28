@@ -38,6 +38,7 @@ fail, and all others must pass. `cargo test --test corpus known_failures --
 | [block/padding-and-border](../tests/corpus/block/padding-and-border.fo) | Block areas with border and padding (XSL-FO 1.1, 4.2.3 and 7.8) | 4 | 11 |
 | [block/space-after](../tests/corpus/block/space-after.fo) | space-after and the resolution of adjacent spaces (XSL-FO 1.1, 4.3.1) | 6 | 7 |
 | [block/space-conditionality](../tests/corpus/block/space-conditionality.fo) | Conditional space (XSL-FO 1.1, 4.3.1 and 7.11.5: the initial conditionality is discard) | 7 | 9 |
+| [block/svg-figures](../tests/corpus/block/svg-figures.fo) | SVG images in the document and in a data: URI are painted as shapes | 6 | 12 |
 | [block/widows-orphans](../tests/corpus/block/widows-orphans.fo) | orphans and widows, which are 2 by default (XSL-FO 1.1, 7.20.6 and 7.20.7) | 5 | 16 |
 | [container/in-rows](../tests/corpus/container/in-rows.fo) | Containers in the cells of a table, also in a header that is repeated and in a row that is broken | 4 | 22 |
 | [container/side-floats](../tests/corpus/container/side-floats.fo) | Text beside floats to the line where they end, with page breaks in between (block-18, inline-v10) | 4 | 18 |
@@ -94,7 +95,7 @@ fail, and all others must pass. `cargo test --test corpus known_failures --
 | [text/cdata-and-comments](../tests/corpus/text/cdata-and-comments.fo) | Text split over several XML events is one run of characters | 6 | 6 |
 | [text/character-references](../tests/corpus/text/character-references.fo) | References in text (XML 1.0, 4.4): no character is lost and no line is broken at a reference | 10 | 10 |
 | [text/spaces-at-inline-boundaries](../tests/corpus/text/spaces-at-inline-boundaries.fo) | White space at inline boundaries (XSL-FO 1.1, 7.16.8: only space around line ends is removed) | 3 | 7 |
-| **Total** | | **445** | **849** |
+| **Total** | | **451** | **861** |
 <!-- end of corpus results -->
 
 The numbers count checks, not features. A document that fails one check may
