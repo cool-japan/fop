@@ -1,7 +1,7 @@
 //! The new layout engine in the harness: a page made by hand goes through the area
 //! tree into a PDF file, and the marks for the new engine work like the others.
 
-use crate::expect::{self, Engine, Kind};
+use crate::expect::{self, Engine};
 use crate::runner::{convert_file, convert_new, documents, judge, paint, with_services, Case};
 use crate::source::painted_words;
 use crate::support::probe::{Probe, Target, Word};
@@ -377,12 +377,10 @@ fn corpus_documents_keep_their_text() {
     let mut count = 0;
     for name in documents() {
         let case = Case::load(&name).expect("test: a document");
-        // The text of fo:static-content is still to come (S4-P2).
-        let loses_words = case.checks.iter().any(|check| {
-            let waits = check.known.of(Engine::New).iter().any(|id| id == "S4-P2");
-            waits && matches!(check.kind, Kind::Recall { .. })
-        });
-        if !case.new_engine || loses_words {
+        // What these elements show depends on the pages; the checks of the document cover
+        // it, page by page.
+        let changes = ["<fo:page-number-citation", "<fo:retrieve-marker"];
+        if !case.new_engine || changes.iter().any(|element| case.fo.contains(element)) {
             continue;
         }
         let pdf = convert_file(&case.path, Engine::New);

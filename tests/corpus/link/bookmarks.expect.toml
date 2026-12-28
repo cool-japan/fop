@@ -1,4 +1,5 @@
 summary = "fo:bookmark-tree (XSL-FO 1.1, 6.11)."
+new_engine = true
 
 [[check]]
 kind = "bookmarks"

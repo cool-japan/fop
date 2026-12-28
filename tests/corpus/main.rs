@@ -84,7 +84,9 @@ corpus! {
     }
     page {
         body_sizes => "body-sizes",
+        citation_last => "citation-last",
         inside_outside => "inside-outside",
+        markers => "markers",
         master_references => "master-references",
         number_formats => "number-formats",
         page_x_of_y => "page-x-of-y",
