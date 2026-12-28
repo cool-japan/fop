@@ -95,7 +95,11 @@ impl FontObjects {
                         is_cff: finished.kind == ProgramKind::CffCid,
                         is_subset: finished.tag.is_some(),
                         widths,
-                        default_width: finished.widths.first().copied().map_or(0.0, written),
+                        // An integer (table 117): some viewers use 1000 for another number.
+                        default_width: finished
+                            .widths
+                            .first()
+                            .map_or(0.0, |&width| written(width).round()),
                     }),
                 })
             }

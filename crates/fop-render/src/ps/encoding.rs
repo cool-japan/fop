@@ -6,8 +6,6 @@
 //! list for the Latin standard fonts. Symbol and ZapfDingbats keep the encoding
 //! that they have.
 
-use fop_types::font_metrics::{StandardFont, StandardGlyph};
-
 /// One of the two vectors, or that of a symbolic font.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(super) enum Encoding {
@@ -153,8 +151,11 @@ const EXTENDED: [(char, &str); 107] = [
     ('\u{2011}', "hyphen"),
 ];
 
-/// Written instead of a character that the fonts do not have.
-const REPLACEMENT: u8 = b'?';
+/// The code of a letter in the second vector
+pub(super) fn extended_code(c: char) -> Option<u8> {
+    let index = EXTENDED.iter().position(|(known, _)| *known == c)?;
+    u8::try_from(index + 32).ok()
+}
 
 impl Encoding {
     /// The name of the vector in the PostScript file, `None` if the font has it.
@@ -174,64 +175,6 @@ impl Encoding {
             Self::BuiltIn => Vec::new(),
         }
     }
-}
-
-/// Bytes for one font with one encoding vector.
-#[derive(Debug, PartialEq, Eq)]
-pub(super) struct Part {
-    pub font: StandardFont,
-    pub encoding: Encoding,
-    pub bytes: Vec<u8>,
-}
-
-/// Text as strings for one font and encoding vector each.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub(super) struct Encoded {
-    pub parts: Vec<Part>,
-    /// Characters that were replaced with a question mark
-    pub missing: Vec<char>,
-}
-
-/// Encode a text that is set in `font`.
-///
-/// Glyphs come from the fonts that layout has measured: characters that `font`
-/// lacks are taken from the symbolic fonts, and in these the Latin ones from
-/// Helvetica.
-pub(super) fn encode(font: StandardFont, text: &str) -> Encoded {
-    let latin = if font.is_symbolic() {
-        StandardFont::Helvetica
-    } else {
-        font
-    };
-    let mut encoded = Encoded::default();
-    for c in text.chars() {
-        let (font, encoding, byte) = match font.glyph(c) {
-            StandardGlyph::Nothing => continue,
-            StandardGlyph::Painted { font, code, .. } if font.is_symbolic() => {
-                (font, Encoding::BuiltIn, code)
-            }
-            StandardGlyph::Painted { font, code, .. } => (font, Encoding::WinAnsi, code),
-            StandardGlyph::Missing { .. } => {
-                match EXTENDED.iter().position(|(known, _)| *known == c) {
-                    // At most 107 + 32
-                    Some(index) => (latin, Encoding::Extended, index as u8 + 32),
-                    None => {
-                        encoded.missing.push(c);
-                        (latin, Encoding::WinAnsi, REPLACEMENT)
-                    }
-                }
-            }
-        };
-        match encoded.parts.last_mut() {
-            Some(last) if (last.font, last.encoding) == (font, encoding) => last.bytes.push(byte),
-            _ => encoded.parts.push(Part {
-                font,
-                encoding,
-                bytes: vec![byte],
-            }),
-        }
-    }
-    encoded
 }
 
 /// Write bytes as a PostScript string of printable ASCII characters, in lines
@@ -264,7 +207,69 @@ pub(super) fn literal(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::super::fonts::{Fonts, PsFont};
     use super::*;
+    use crate::engine::Conversion;
+    use crate::paint::{items, Item, Lines};
+    use fop_layout::area::{Area, TraitSet};
+    use fop_layout::AreaTree;
+    use fop_types::font_metrics::StandardFont;
+    use fop_types::{Length, Rect};
+
+    #[derive(Debug, PartialEq)]
+    struct Part {
+        font: StandardFont,
+        encoding: Encoding,
+        bytes: Vec<u8>,
+    }
+
+    #[derive(Default)]
+    struct Encoded {
+        parts: Vec<Part>,
+        /// Number of boxes
+        missing: usize,
+    }
+
+    /// The codes for a text as layout places it
+    fn encode(font: StandardFont, text: &str) -> Encoded {
+        let zero = Length::ZERO;
+        let area = Area::text(Rect::new(zero, zero, zero, zero), text.to_string());
+        let mut tree = AreaTree::new();
+        tree.add_area(area.with_traits(TraitSet {
+            font_family: Some(font.name().to_string()),
+            ..TraitSet::default()
+        }));
+        let lines = Lines::collect(&Conversion::standard(), &tree).expect("test: lines");
+        let fonts = Fonts::collect(&lines, &tree).expect("test: fonts");
+        let mut encoded = Encoded::default();
+        for (_, area, line) in lines.iter(&tree) {
+            items(line, area, |item| {
+                let Item::Cluster(glyphs, text) = item else {
+                    return;
+                };
+                for index in 0..glyphs.len() {
+                    let Some(code) = fonts.code(glyphs, index, text, false) else {
+                        encoded.missing += 1;
+                        continue;
+                    };
+                    let PsFont::Standard(font, encoding) = code.font else {
+                        panic!("test: an embedded font");
+                    };
+                    match encoded.parts.last_mut() {
+                        Some(last) if (last.font, last.encoding) == (font, encoding) => {
+                            last.bytes.push(code.byte);
+                        }
+                        _ => encoded.parts.push(Part {
+                            font,
+                            encoding,
+                            bytes: vec![code.byte],
+                        }),
+                    }
+                }
+            });
+        }
+        encoded
+    }
 
     /// The glyph names that a text is shown with.
     fn glyphs(text: &str) -> Vec<&'static str> {
@@ -315,7 +320,7 @@ mod tests {
     #[test]
     fn central_european_letters_use_the_second_vector() {
         let encoded = encode(StandardFont::Helvetica, "Łódź");
-        assert!(encoded.missing.is_empty());
+        assert_eq!(encoded.missing, 0);
         let encodings: Vec<Encoding> = encoded.parts.iter().map(|part| part.encoding).collect();
         assert_eq!(
             encodings,
@@ -351,11 +356,11 @@ mod tests {
     }
 
     #[test]
-    fn missing_characters_are_named_and_replaced() {
+    fn missing_characters_are_left_to_boxes() {
         let encoded = encode(StandardFont::Courier, "a日b\u{200B}");
-        assert_eq!(encoded.missing, ['日']);
+        assert_eq!(encoded.missing, 1);
         assert_eq!(encoded.parts.len(), 1);
-        assert_eq!(encoded.parts[0].bytes, b"a?b");
+        assert_eq!(encoded.parts[0].bytes, b"ab");
     }
 
     #[test]

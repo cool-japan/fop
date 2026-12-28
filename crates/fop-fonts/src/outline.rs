@@ -1,6 +1,7 @@
 //! Outlines of glyphs, for output without fonts
 
-use crate::{GlyphId, LoadedFace};
+use crate::embed::damaged;
+use crate::{EmbedError, GlyphId, LoadedFace};
 use read_fonts::model::glyph::outline::{DrawMemory, DrawOptions, PathElement};
 
 /// Receives the outline of a glyph
@@ -24,21 +25,38 @@ pub trait OutlinePen {
 /// glyph.
 ///
 /// That is the case for a space, for a glyph that the font does not have, and
-/// for a damaged one. The pen receives nothing then. A variable font gives the
+/// for a damaged one, which [`checked_outline`] tells apart. The pen receives nothing then. A variable font gives the
 /// outline of its default instance.
 pub fn outline(face: &LoadedFace, glyph: GlyphId, pen: &mut dyn OutlinePen) -> bool {
+    checked_outline(face, glyph, pen).unwrap_or(false)
+}
+
+/// Like [`outline`], but a glyph whose outline cannot be read is an error. The licence of
+/// the font does not matter.
+///
+/// # Errors
+///
+/// [`EmbedError::Damaged`]
+pub fn checked_outline(
+    face: &LoadedFace,
+    glyph: GlyphId,
+    pen: &mut dyn OutlinePen,
+) -> Result<bool, EmbedError> {
     let font = face.font();
     if u32::from(glyph.0) >= font.num_glyphs() {
-        return false;
+        return Ok(false);
     }
     let Some(glyph) = font.outline_glyphs().get(glyph.0.into()) else {
-        return false;
+        return Ok(false);
     };
     // An error can come after the first contours.
     let mut path: Vec<PathElement> = Vec::new();
     let drawn = glyph.draw(&DrawOptions::new(), DrawMemory::Scratch, &mut path);
-    if drawn.is_err() || path.is_empty() {
-        return false;
+    if let Err(error) = drawn {
+        return Err(damaged(error.to_string()));
+    }
+    if path.is_empty() {
+        return Ok(false);
     }
     for element in path {
         match element {
@@ -56,5 +74,5 @@ pub fn outline(face: &LoadedFace, glyph: GlyphId, pen: &mut dyn OutlinePen) -> b
             PathElement::Close => pen.close(),
         }
     }
-    true
+    Ok(true)
 }

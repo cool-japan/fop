@@ -1,15 +1,19 @@
-//! What the SVG and PostScript backends have in common: walking over the areas
+//! What the SVG, PostScript and image backends have in common: walking over the areas
 //! of a page and working out what has to be painted where.
 //!
 //! All positions are in points from the top left corner of the page. A backend
 //! implements [`Painter`] and never looks at the area tree itself, so that the
 //! two formats cannot drift apart.
 
+mod glyphs;
+mod outline;
 mod shape;
 mod text;
 
+pub(crate) use glyphs::{items, readable, win_ansi_char, FontProblems, Item};
+pub(crate) use outline::{outline_of, Drawing};
 pub(crate) use shape::{Dash, Segment, Shape};
-pub(crate) use text::{compatible_families, TextRun};
+pub(crate) use text::{compatible_families, decoration_bars, other_fonts, Lines, TextRun};
 
 use crate::visible_background;
 use fop_layout::area::TraitSet;
@@ -67,15 +71,17 @@ pub(crate) fn images(tree: &AreaTree) -> impl Iterator<Item = (AreaId, &[u8])> {
 }
 
 /// Paint everything inside of `parent`, whose top left corner is at `origin`.
+/// `lines` has the texts of the tree.
 pub(crate) fn paint_children(
     tree: &AreaTree,
     parent: AreaId,
     origin: (f64, f64),
+    lines: &Lines,
     painter: &mut impl Painter,
 ) {
     for id in tree.children(parent) {
         if let Some(node) = tree.get(id) {
-            paint_area(tree, id, &node.area, origin, painter);
+            paint_area(tree, id, &node.area, origin, lines, painter);
         }
     }
 }
@@ -85,6 +91,7 @@ fn paint_area(
     id: AreaId,
     area: &Area,
     origin: (f64, f64),
+    lines: &Lines,
     painter: &mut impl Painter,
 ) {
     let traits = &area.traits;
@@ -122,15 +129,15 @@ fn paint_area(
             }
         }
         AreaType::Text => {
-            if let Some(text) = area.text_content().filter(|text| !text.is_empty()) {
-                painter.text(&TextRun::new(text, traits, frame));
+            if let Some(run) = lines.run(id, area, frame) {
+                painter.text(&run);
             }
         }
         _ => {
             if area.has_image_data() {
                 painter.image(id, frame);
             }
-            paint_children(tree, id, (frame.x, frame.y), painter);
+            paint_children(tree, id, (frame.x, frame.y), lines, painter);
         }
     }
     if link.is_some() {

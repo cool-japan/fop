@@ -1,10 +1,11 @@
 //! Painting of text areas.
 
-use super::fonts::{is_filler, items, readable, Code, Item, TextFonts};
+use super::fonts::{is_filler, Code, TextFonts};
+use crate::paint::{decoration_bars, items, readable, Item};
 use crate::pdf::cidfont::utf16_hex;
 use crate::pdf::document::PdfPage;
-use fop_fonts::{FontMetrics, PlacedGlyph, ShapedLine};
-use fop_layout::area::Area;
+use fop_fonts::{PlacedGlyph, ShapedLine};
+use fop_layout::area::{Area, TextDecoration};
 use fop_layout::AreaId;
 use fop_types::{Color, Length};
 use std::fmt::Write;
@@ -83,8 +84,17 @@ pub(super) fn paint_text(
         for mark in &shown.marks {
             missing_box(&mut ops, place.left, baseline, mark);
         }
-        let origin = (place.left, baseline);
-        decorate(&mut ops, area, metrics, scale, origin, total.to_pt());
+        let decoration = traits.text_decoration.unwrap_or(TextDecoration::NONE);
+        for (edge, thickness) in decoration_bars(decoration, metrics, size) {
+            let _ = writeln!(
+                ops,
+                "{} {} {} {} re f",
+                Num(place.left),
+                Num(baseline + edge - thickness),
+                Num(total.to_pt()),
+                Num(thickness)
+            );
+        }
     }
     if changes_state {
         ops.push_str("Q\n");
@@ -154,12 +164,15 @@ impl<'a> Shown<'a> {
             row: None,
         };
         items(line, area, |item| match item {
-            Item::Run { room, backwards } => {
+            Item::Run {
+                room, backwards, ..
+            } => {
                 shown.set_spacing(room);
                 shown.backwards = backwards;
             }
             Item::Cluster(glyphs, text) => shown.cluster(glyphs, text),
-            Item::Object { x, font, size } => {
+            Item::Hint(..) => {}
+            Item::Object { x, font, size, .. } => {
                 let code = fonts.placeholder(font);
                 shown.set_spacing(Length::ZERO);
                 shown.begin_text("\u{FFFC}");
@@ -380,47 +393,4 @@ fn missing_box(ops: &mut String, left: f64, baseline: f64, mark: &PlacedMark) {
         Num(mark.advance - 2.0 * margin),
         Num(0.7 * mark.size)
     );
-}
-
-/// Lines below, above and through the text (XSL-FO 1.1, 7.17.4). `scale` turns font
-/// units into points.
-fn decorate(
-    ops: &mut String,
-    area: &Area,
-    metrics: &FontMetrics,
-    scale: f64,
-    (x, baseline): (f64, f64),
-    width: f64,
-) {
-    let Some(decoration) = area.traits.text_decoration else {
-        return;
-    };
-    let (underline, strikeout) = (metrics.underline, metrics.strikeout);
-    // A line above the text is as far from it as it is thick, half of it counted.
-    let overline = f64::from(metrics.ascent) + 1.5 * f64::from(underline.thickness);
-    for (is_set, upper_edge, thickness) in [
-        (
-            decoration.underline,
-            f64::from(underline.position),
-            underline.thickness,
-        ),
-        (decoration.overline, overline, underline.thickness),
-        (
-            decoration.line_through,
-            f64::from(strikeout.position),
-            strikeout.thickness,
-        ),
-    ] {
-        if is_set {
-            let thickness = f64::from(thickness);
-            let _ = writeln!(
-                ops,
-                "{} {} {} {} re f",
-                Num(x),
-                Num(baseline + (upper_edge - thickness) * scale),
-                Num(width),
-                Num(thickness * scale)
-            );
-        }
-    }
 }

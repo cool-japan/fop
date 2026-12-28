@@ -1,18 +1,23 @@
 //! Raster image rendering backend (PNG, JPEG)
 //!
-//! Every page is rendered to SVG and that is drawn by resvg. Text is set in the
-//! fonts that are installed on the system. The SVG names fonts with the metrics
-//! of the standard fonts first; if none of those is there, another one is used.
+//! Every page is rendered to SVG and that is drawn by resvg. Texts are the outlines of
+//! the glyphs that layout has placed, so resvg needs no fonts.
 
-use crate::svg::{Images, SvgGraphics, SvgRenderer};
+use crate::engine::{Conversion, Engine};
+use crate::paint::Lines;
+use crate::svg::{render_pages, Images, SvgGraphics, Texts};
+use fop_context::{CollectSink, Context};
+use fop_fonts::{FontPolicy, FontSet, FontSetBuilder, StandardFonts};
 use fop_layout::AreaTree;
 use fop_types::{FopError, Result};
-use log::{debug, warn};
+use log::debug;
 use std::sync::{Arc, OnceLock};
 use tiny_skia::{Color, Pixmap, Transform};
-use usvg::fontdb::Database;
 
 mod encode;
+mod glyphs;
+
+pub(crate) use glyphs::Drawings;
 
 /// Largest image that is produced: 600 MB while it is drawn. An A0 poster at
 /// 300 dpi has 139 million pixels.
@@ -36,10 +41,16 @@ pub enum RasterFormat {
 /// The pages are white unless [`Self::with_transparent_background`] is used.
 /// The resolution is recorded in the images, so that they have the size of the
 /// page when they are printed.
+///
+/// The standard 14 fonts are drawn with fonts that have the same widths, such as
+/// Liberation, or with similar ones. They are looked for in the fonts of the conversion
+/// and then among those of the system.
 pub struct RasterRenderer {
     /// Resolution in dots per inch
     dpi: u32,
     transparent: bool,
+    /// The one of the layout
+    conversion: Option<Conversion>,
 }
 
 impl RasterRenderer {
@@ -58,7 +69,16 @@ impl RasterRenderer {
         Self {
             dpi,
             transparent: false,
+            conversion: None,
         }
+    }
+
+    /// Draw the document of this conversion, which must also be the one of the layout.
+    /// Without it, the document must be laid out with the standard fonts, as by
+    /// `LayoutEngine::new`; fonts of the system then show the characters that these lack.
+    pub fn with_conversion(mut self, conversion: &Conversion) -> Self {
+        self.conversion = Some(conversion.clone());
+        self
     }
 
     /// Leave out the white paper. JPEG has no transparency and ignores this.
@@ -79,7 +99,8 @@ impl RasterRenderer {
     ///
     /// # Errors
     /// Returns an error if a page would become too large for the format or for
-    /// memory, or if there is text and the system has no fonts.
+    /// memory, if there is text in a standard font and neither the conversion nor the
+    /// system has a font to draw it with, or if the job is stopped.
     pub fn render_to_raster(
         &self,
         area_tree: &AreaTree,
@@ -91,24 +112,27 @@ impl RasterRenderer {
             self.pixel_size(size, format)
                 .map_err(|e| page_error(index, &e))?;
         }
-        let has_text = area_tree.iter().any(|(_, node)| {
-            node.area
-                .text_content()
-                .is_some_and(|t| !t.trim().is_empty())
-        });
-        let options = usvg::Options {
-            fontdb: if has_text {
-                system_fonts()?
-            } else {
-                Arc::default()
-            },
-            ..usvg::Options::default()
+        let (lines, drawings) = match &self.conversion {
+            Some(conversion) => {
+                let lines = Lines::collect(conversion, area_tree)?;
+                let drawings = Drawings::collect(&lines, area_tree, None)?;
+                (lines, drawings)
+            }
+            None => {
+                let lines = Lines::collect(&Conversion::standard(), area_tree)?;
+                let system = Engine::new(system_fonts()).conversion(Context::default(), POLICY);
+                let drawings = Drawings::collect(&lines, area_tree, Some(&system))?;
+                (lines, drawings)
+            }
         };
+        let context = lines.conversion().context();
+        // Its database of fonts is empty.
+        let options = usvg::Options::default();
         let images = Images::collect(area_tree)?;
-        SvgRenderer::new()
-            .render_pages(area_tree, &images)
+        render_pages(area_tree, &images, Texts::Drawn(&lines, &drawings))
             .enumerate()
             .map(|(index, page)| {
+                context.checkpoint()?;
                 debug!("Rasterizing page {} at {} dpi", index + 1, self.dpi);
                 self.render_page(&page, format, &options)
                     .map_err(|e| page_error(index, &e))
@@ -195,67 +219,29 @@ fn draw(
     Ok(pixmap)
 }
 
+/// Pixels are no copy of a font, so its licence does not matter.
+const POLICY: FontPolicy = FontPolicy {
+    need_embedding: false,
+    standard_fonts: StandardFonts::ByName,
+};
+
 /// The fonts of the system, which are looked for only once.
-fn system_fonts() -> Result<Arc<Database>> {
-    static FONTS: OnceLock<Arc<Database>> = OnceLock::new();
+fn system_fonts() -> Arc<FontSet> {
+    static FONTS: OnceLock<Arc<FontSet>> = OnceLock::new();
     let fonts = FONTS.get_or_init(|| {
-        let mut fonts = Database::new();
-        fonts.load_system_fonts();
-        set_generic_families(&mut fonts);
-        Arc::new(fonts)
+        // Problems of fonts that nobody has asked for are not reported.
+        let context = Context::builder().sink(Arc::new(CollectSink::default()));
+        let context = context.build().unwrap_or_default();
+        let fonts = FontSetBuilder::new().system_fonts(true).build(&context);
+        fonts.unwrap_or_else(|_| FontSet::standard_only())
     });
-    if fonts.is_empty() {
-        return Err(FopError::Generic(
-            "PNG and JPEG output needs fonts, but none are installed on this system".to_string(),
-        ));
-    }
-    Ok(Arc::clone(fonts))
+    Arc::clone(fonts)
 }
 
-/// Make sure that the generic families, the last resort of every text, name
-/// fonts that exist.
-fn set_generic_families(fonts: &mut Database) {
-    let find = |candidates: &[&str]| -> Option<String> {
-        let families = || fonts.faces().flat_map(|face| &face.families);
-        candidates
-            .iter()
-            .find(|name| families().any(|(family, _)| family.eq_ignore_ascii_case(name)))
-            .map(|name| (*name).to_string())
-            .or_else(|| families().next().map(|(family, _)| family.clone()))
-    };
-    let sans = find(&[
-        "Helvetica",
-        "Arial",
-        "Liberation Sans",
-        "Nimbus Sans",
-        "DejaVu Sans",
-        "Noto Sans",
-    ]);
-    let serif = find(&[
-        "Times",
-        "Times New Roman",
-        "Liberation Serif",
-        "Nimbus Roman",
-        "DejaVu Serif",
-        "Noto Serif",
-    ]);
-    let mono = find(&[
-        "Courier",
-        "Courier New",
-        "Liberation Mono",
-        "Nimbus Mono PS",
-        "DejaVu Sans Mono",
-        "Noto Sans Mono",
-    ]);
-    if let (Some(sans), Some(serif), Some(mono)) = (sans, serif, mono) {
-        debug!("Fallback fonts: {sans}, {serif}, {mono}");
-        fonts.set_sans_serif_family(sans);
-        fonts.set_serif_family(serif);
-        fonts.set_monospace_family(mono);
-    } else {
-        warn!("No usable fonts are installed");
-    }
-}
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../../../fop-fonts/tests/support/build_font.rs"]
+mod build_font;
 
 #[cfg(test)]
 mod tests {
@@ -413,6 +399,59 @@ mod tests {
             RasterFormat::Jpeg { quality: 80 }
         );
         assert_ne!(RasterFormat::Png, RasterFormat::Jpeg { quality: 80 });
+    }
+
+    /// The page that is drawn has outlines and no text, and resvg gets no fonts.
+    #[test]
+    fn texts_are_drawn_without_a_font_database() {
+        assert!(usvg::Options::default().fontdb.is_empty());
+        let mut tree = create_test_area_tree();
+        let page = tree.iter().next().map(|(id, _)| id).expect("test: page");
+        let side = Length::from_pt(20.0);
+        let text = Area::text(Rect::new(side, side, side, side), "\u{65E5}".to_string());
+        let text = tree.add_area(text);
+        tree.append_child(page, text).expect("test: append");
+        let lines = Lines::collect(&Conversion::standard(), &tree).expect("test: lines");
+        let drawings = Drawings::collect(&lines, &tree, None).expect("test: glyphs");
+        let images = Images::collect(&tree).expect("test: images");
+        let pages = render_pages(&tree, &images, Texts::Drawn(&lines, &drawings));
+        let pages: Vec<String> = pages.map(|page| page.to_string()).collect();
+        assert_eq!(pages.len(), 1);
+        assert!(!pages[0].contains("<text"));
+        assert_eq!(pages[0].matches("<path").count(), 1);
+    }
+
+    /// Layout without fonts gives 1 em to an ideograph, and 0.5 em to a letter. The glyphs
+    /// of the generated font are boxes with 0.05 em of white space on either side.
+    #[test]
+    fn fonts_of_the_system_fill_the_room_of_missing_characters() {
+        let font = build_font::FontBuilder::new("Other").char('\u{65E5}', 1000);
+        let font = font.char('\u{416}', 800).build();
+        let context = Context::default();
+        let fonts = FontSetBuilder::new().add_bytes(font.into()).build(&context);
+        let system = Engine::new(fonts.expect("test: fonts")).conversion(context, POLICY);
+        let mut tree = AreaTree::new();
+        let side = Length::from_pt(20.0);
+        let text = "\u{65E5}\u{416}".to_string();
+        let area = Area::text(Rect::new(side, side, side, side), text).with_traits(TraitSet {
+            font_size: Some(side),
+            ..TraitSet::default()
+        });
+        let id = tree.add_area(area.clone());
+        let lines = Lines::collect(&Conversion::standard(), &tree).expect("test: lines");
+        let drawings = Drawings::collect(&lines, &tree, Some(&system)).expect("test: glyphs");
+        let frame = crate::paint::Frame::new(0.0, 0.0, 20.0, 20.0);
+        let run = lines.run(id, &area, frame).expect("test: run");
+        let elements = drawings.elements(&run).concat();
+        let mut across: Vec<f64> = elements
+            .split(['M', 'L'])
+            .skip(1)
+            .filter_map(|point| point.split(' ').next()?.parse().ok())
+            .collect();
+        across.sort_by(f64::total_cmp);
+        across.dedup();
+        // The letter is made narrower by 10 / 16: 20 + 1 x 0.625, 20 + 15 x 0.625
+        assert_eq!(across, [1.0, 19.0, 20.625, 29.375], "{elements}");
     }
 
     #[test]
@@ -923,21 +962,5 @@ mod page_tests {
         // A4 at 300 dpi: 2480.3 x 3507.9
         assert_eq!(size((595.276, 841.89), 300), (2481, 3508));
         assert_eq!(size((72.0001, 72.0), 72), (72, 72));
-    }
-
-    #[test]
-    fn generic_families_name_fonts_that_exist() {
-        let fonts = system_fonts().expect("test: this system has fonts");
-        for family in [
-            usvg::fontdb::Family::SansSerif,
-            usvg::fontdb::Family::Serif,
-            usvg::fontdb::Family::Monospace,
-        ] {
-            let query = usvg::fontdb::Query {
-                families: &[family],
-                ..usvg::fontdb::Query::default()
-            };
-            assert!(fonts.query(&query).is_some(), "{family:?}");
-        }
     }
 }

@@ -18,9 +18,9 @@ programming interface will change. What does not work yet is in
 | Type | Output | Main gaps |
 |---|---|---|
 | `PdfRenderer` | PDF 1.4 to 1.7 | no images from XSL-FO documents; standard fonts are not embedded |
-| `SvgRenderer` | SVG; `render_to_svg_pages` gives one document per page, `render_to_svg` one with the pages below each other | no embedded fonts |
-| `PsRenderer` | PostScript | the standard fonts only |
-| `RasterRenderer` | PNG, JPEG (feature `raster`, on by default) | fonts of the system only |
+| `SvgRenderer` | SVG; `render_to_svg_pages` gives one document per page, `render_to_svg` one with the pages below each other | fonts are named, not embedded; the viewer needs them |
+| `PsRenderer` | PostScript | fonts other than the standard ones are embedded as outlines (type 3) |
+| `RasterRenderer` | PNG, JPEG (feature `raster`, on by default) | the standard fonts are drawn with similar ones of the system |
 | `TextRenderer` | plain text | no borders |
 | `ParallelRenderer` | PDF with several threads | as `PdfRenderer` |
 | `pdf::StreamingPdfRenderer` | PDF, page by page | keeps all pages in memory until the end |
@@ -29,9 +29,11 @@ programming interface will change. What does not work yet is in
 metadata, which are in the formatting object tree; `render` does not.
 
 An `Engine` holds the fonts of a program, and makes a `Conversion` for each document.
-The layout engine and `PdfRenderer::for_conversion` get the same one, so that text is
-measured with the fonts that are painted; the glyphs in use are embedded. The other
-renderers do not use these fonts yet. `PdfDocument::encrypt` encrypts the whole document with
+The layout engine and the renderer (`PdfRenderer::for_conversion`,
+`SvgRenderer::for_conversion`, `PsRenderer::for_conversion` or
+`RasterRenderer::with_conversion`) get the same one. Text is then measured with the fonts
+that are painted, and every glyph has the same place in each format. Renderers made with
+`new` are for layouts with the standard fonts only. `PdfDocument::encrypt` encrypts the whole document with
 AES-256, AES-128 or RC4. With `PdfCompliance::PdfA1b`, `to_bytes` fails and lists
 the reasons if the document does not conform; the result was not checked with an
 independent validator. `PdfValidator` checks the structure of a file, not its

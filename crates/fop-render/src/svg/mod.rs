@@ -1,13 +1,13 @@
 //! SVG rendering backend
 //!
 //! Text is written as `<text>`, so it can be searched and copied, but it is
-//! shown with the fonts of the viewer. To keep the line widths that layout has
-//! calculated, `font-family` names fonts with the widths of the standard ones.
+//! shown with the fonts of the viewer. The letters have the places that layout has
+//! given them, and `font-family` names the font that was measured, or fonts with the
+//! widths of the standard ones.
 
+use crate::engine::Conversion;
 use crate::image_pixels::{self, DocumentImages, LoadedImage};
-use crate::paint::{
-    self, compatible_families, number, Dash, Frame, Painter, Segment, Shape, TextRun,
-};
+use crate::paint::{self, number, Dash, Frame, Lines, Painter, Segment, Shape, TextRun};
 use fop_layout::{Area, AreaId, AreaTree};
 use fop_resources::Orientation;
 use fop_types::{Color, Length, Result};
@@ -16,17 +16,58 @@ use std::collections::HashMap;
 use std::fmt::Write;
 use std::sync::Arc;
 
+mod text;
+
 /// Space between two pages in a document that holds several, in points.
 const PAGE_GAP: f64 = 10.0;
 
 /// SVG renderer
 #[derive(Debug, Default)]
-pub struct SvgRenderer {}
+pub struct SvgRenderer {
+    /// The one of the layout
+    conversion: Option<Conversion>,
+}
+
+/// How a page shows its texts
+#[derive(Clone, Copy)]
+pub(crate) enum Texts<'a> {
+    /// As text, in the fonts of the viewer
+    Named(&'a Lines),
+    /// As the outlines of its glyphs
+    #[cfg(feature = "raster")]
+    Drawn(&'a Lines, &'a crate::raster::Drawings),
+}
+
+impl<'a> Texts<'a> {
+    fn lines(self) -> &'a Lines {
+        match self {
+            Self::Named(lines) => lines,
+            #[cfg(feature = "raster")]
+            Self::Drawn(lines, _) => lines,
+        }
+    }
+}
 
 impl SvgRenderer {
-    /// Create a new SVG renderer
+    /// Create a new SVG renderer for documents that were laid out with the standard
+    /// fonts, as by `LayoutEngine::new`
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Create a renderer for the document of this conversion, which must also be the one
+    /// of the layout.
+    pub fn for_conversion(conversion: &Conversion) -> Self {
+        Self {
+            conversion: Some(conversion.clone()),
+        }
+    }
+
+    fn lines(&self, area_tree: &AreaTree) -> Result<Lines> {
+        match &self.conversion {
+            Some(conversion) => Lines::collect(conversion, area_tree),
+            None => Lines::collect(&Conversion::standard(), area_tree),
+        }
     }
 
     /// Render all pages to one SVG document, one below the other.
@@ -35,8 +76,9 @@ impl SvgRenderer {
     /// there is [`Self::render_to_svg_pages`].
     pub fn render_to_svg(&self, area_tree: &AreaTree) -> Result<String> {
         let images = Images::collect(area_tree)?;
+        let lines = self.lines(area_tree)?;
         let mut document = SvgDocument::new();
-        for page in self.render_pages(area_tree, &images) {
+        for page in render_pages(area_tree, &images, Texts::Named(&lines)) {
             document.add_page(page);
         }
         Ok(document.to_string())
@@ -45,30 +87,32 @@ impl SvgRenderer {
     /// Render every page to an SVG document of its own.
     pub fn render_to_svg_pages(&self, area_tree: &AreaTree) -> Result<Vec<String>> {
         let images = Images::collect(area_tree)?;
-        Ok(self
-            .render_pages(area_tree, &images)
+        let lines = self.lines(area_tree)?;
+        Ok(render_pages(area_tree, &images, Texts::Named(&lines))
             .map(|page| page.to_document())
             .collect())
     }
+}
 
-    /// The pages one after the other, so that a caller need not hold them all.
-    pub(crate) fn render_pages<'a>(
-        &self,
-        area_tree: &'a AreaTree,
-        images: &'a Images,
-    ) -> impl Iterator<Item = SvgGraphics> + 'a {
-        paint::pages(area_tree)
-            .enumerate()
-            .map(move |(index, (id, area))| render_page(area_tree, index + 1, id, area, images))
-    }
+/// The pages one after the other, so that a caller need not hold them all.
+pub(crate) fn render_pages<'a>(
+    area_tree: &'a AreaTree,
+    images: &'a Images,
+    texts: Texts<'a>,
+) -> impl Iterator<Item = SvgGraphics> + 'a {
+    paint::pages(area_tree)
+        .enumerate()
+        .map(move |(index, (id, area))| {
+            render_page(area_tree, index + 1, (id, area), images, texts)
+        })
 }
 
 fn render_page(
     area_tree: &AreaTree,
     page_number: usize,
-    id: AreaId,
-    area: &Area,
+    (id, area): (AreaId, &Area),
     images: &Images,
+    texts: Texts<'_>,
 ) -> SvgGraphics {
     let mut graphics = SvgGraphics::new(area.width(), area.height());
     // Identifiers must be unique when pages are put into one document.
@@ -76,9 +120,10 @@ fn render_page(
     let mut painter = PagePainter {
         graphics: &mut graphics,
         images,
+        texts,
         links: Vec::new(),
     };
-    paint::paint_children(area_tree, id, (0.0, 0.0), &mut painter);
+    paint::paint_children(area_tree, id, (0.0, 0.0), texts.lines(), &mut painter);
     graphics
 }
 
@@ -109,6 +154,7 @@ impl Images {
 struct PagePainter<'a> {
     graphics: &'a mut SvgGraphics,
     images: &'a Images,
+    texts: Texts<'a>,
     /// For every open link, whether an element was written for it
     links: Vec<bool>,
 }
@@ -157,7 +203,24 @@ impl Painter for PagePainter<'_> {
     }
 
     fn text(&mut self, run: &TextRun<'_>) {
-        self.graphics.push(text_element(run));
+        match self.texts {
+            Texts::Named(lines) => {
+                let services = lines.conversion().services();
+                let element = text::text_element(run, services.fonts.fonts().set());
+                if !element.is_empty() {
+                    self.graphics.push(element);
+                }
+            }
+            #[cfg(feature = "raster")]
+            Texts::Drawn(_, drawings) => {
+                for element in drawings.elements(run) {
+                    self.graphics.push(element);
+                }
+            }
+        }
+        for element in text::decoration_elements(run) {
+            self.graphics.push(element);
+        }
     }
 
     fn image(&mut self, area: AreaId, frame: Frame) {
@@ -168,24 +231,13 @@ impl Painter for PagePainter<'_> {
     }
 }
 
-fn shape_element(shape: &Shape) -> String {
+pub(crate) fn shape_element(shape: &Shape) -> String {
     match shape {
         Shape::Rectangle { frame, color } => {
             format!("<rect {}{} />", frame_attributes(*frame), fill(color))
         }
         Shape::Path { segments, color } => {
-            let mut data = String::new();
-            let point = |(x, y): (f64, f64)| format!("{} {}", number(x), number(y));
-            for segment in segments {
-                data.push_str(&match *segment {
-                    Segment::Move(p) => format!("M{}", point(p)),
-                    Segment::Line(p) => format!("L{}", point(p)),
-                    Segment::Curve(a, b, p) => {
-                        format!("C{} {} {}", point(a), point(b), point(p))
-                    }
-                    Segment::Close => "Z".to_string(),
-                });
-            }
+            let data = path_data(segments);
             format!(r#"<path d="{data}" fill-rule="evenodd"{} />"#, fill(color))
         }
         Shape::Line {
@@ -218,36 +270,21 @@ fn shape_element(shape: &Shape) -> String {
     }
 }
 
-fn text_element(run: &TextRun<'_>) -> String {
-    let mut element = format!(
-        r#"<text x="{}" y="{}" font-size="{}"{} font-family="{}""#,
-        number(run.x),
-        number(run.baseline),
-        number(run.font_size),
-        fill(&run.color),
-        escape_xml(&font_families(run)),
-    );
-    if run.weight != 400 {
-        let _ = write!(element, r#" font-weight="{}""#, run.weight);
+/// The value of the attribute `d`
+pub(crate) fn path_data(segments: &[Segment]) -> String {
+    let mut data = String::new();
+    let point = |(x, y): (f64, f64)| format!("{} {}", number(x), number(y));
+    for segment in segments {
+        let _ = match *segment {
+            Segment::Move(p) => write!(data, "M{}", point(p)),
+            Segment::Line(p) => write!(data, "L{}", point(p)),
+            Segment::Curve(a, b, p) => {
+                write!(data, "C{} {} {}", point(a), point(b), point(p))
+            }
+            Segment::Close => write!(data, "Z"),
+        };
     }
-    if run.slanted {
-        element.push_str(r#" font-style="italic""#);
-    }
-    for (name, value) in [
-        ("letter-spacing", run.letter_spacing),
-        ("word-spacing", run.word_spacing),
-    ] {
-        if number(value) != "0" {
-            let _ = write!(element, r#" {name}="{}""#, number(value));
-        }
-    }
-    let decoration = &run.decoration;
-    element.push_str(&decoration_attribute(
-        decoration.underline,
-        decoration.overline,
-        decoration.line_through,
-    ));
-    finish_text(element, run.text)
+    data
 }
 
 fn decoration_attribute(underline: bool, overline: bool, line_through: bool) -> String {
@@ -274,36 +311,6 @@ fn finish_text(mut element: String, text: &str) -> String {
     }
     let _ = write!(element, ">{}</text>", escape_xml(text));
     element
-}
-
-/// The families of the document, then fonts with the widths that layout has
-/// used. Generic names of the document come last, because the font behind them
-/// is rarely the one that was measured.
-fn font_families(run: &TextRun<'_>) -> String {
-    const GENERIC: [&str; 4] = ["serif", "sans-serif", "monospace", "any"];
-    let (compatible, generic) = compatible_families(run.face);
-    let mut names: Vec<String> = Vec::new();
-    let own = run.families.unwrap_or_default().split(',');
-    for name in own.chain(compatible.iter().copied()) {
-        let name = name.replace(['\'', '"', '\\'], "").trim().to_string();
-        let is = |other: &str| name.eq_ignore_ascii_case(other);
-        if name.is_empty() || GENERIC.into_iter().any(is) || names.iter().any(|n| is(n)) {
-            continue;
-        }
-        names.push(name);
-    }
-    let mut list: Vec<String> = names
-        .into_iter()
-        .map(|name| {
-            if name.chars().all(|c| c.is_ascii_alphabetic() || c == '-') {
-                name
-            } else {
-                format!("'{name}'")
-            }
-        })
-        .collect();
-    list.push(generic.to_string());
-    list.join(", ")
 }
 
 /// SVG document builder - manages multiple pages
@@ -706,7 +713,7 @@ fn frame_attributes(frame: Frame) -> String {
     )
 }
 
-fn fill(color: &Color) -> String {
+pub(crate) fn fill(color: &Color) -> String {
     color_attribute("fill", color)
 }
 

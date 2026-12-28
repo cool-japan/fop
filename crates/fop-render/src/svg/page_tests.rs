@@ -125,9 +125,6 @@ fn text_has_baseline_fonts_and_spacing() {
     };
     let svg = page_with(vec![text("a  <b>", traits)]);
     assert_eq!(attribute(&svg, "font-weight"), Some("700"));
-    assert_eq!(attribute(&svg, "letter-spacing"), Some("2"));
-    assert_eq!(attribute(&svg, "word-spacing"), Some("3"));
-    assert_eq!(attribute(&svg, "text-decoration"), Some("underline"));
     assert_eq!(attribute(&svg, "xml:space"), Some("preserve"));
     assert_eq!(
         attribute(&svg, "font-family"),
@@ -140,6 +137,14 @@ fn text_has_baseline_fonts_and_spacing() {
     // Times 10pt in a line of 12pt: 40 + (12 + 6.83 - 2.17) / 2
     let element = svg.lines().find(|l| l.contains("<text")).expect("test");
     assert_eq!(attribute(element, "y"), Some("48.33"));
+    // The spacing is in the places. Times-Bold: a 500, space 250, less 570, b 556. Next to
+    // a letter is 1pt (XSL-FO 1.1, 7.17.2), and next to a space 1.5pt (7.17.8):
+    // 5 + 1 + 1.5, 2.5 + 3, 2.5 + 1.5 + 1, 5.7 + 2, 5.56 + 2
+    assert_eq!(attribute(element, "x"), Some("20 27.5 33 38 45.7 53.26"));
+    // The line reaches to the end of the last letter: 53.26 + 5.7 - 20
+    let line = svg.lines().find(|l| l.contains("<rect")).expect("test");
+    assert_eq!(attribute(line, "x"), Some("20"));
+    assert_eq!(attribute(line, "width"), Some("38.96"));
 }
 
 #[test]

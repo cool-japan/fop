@@ -24,7 +24,7 @@ An audit after 0.1.2 compared the documentation with the output. The entries for
 - `--font-dir` embeds the fonts of a directory in PDF files, `--keywords`, `--no-compress` and `--encryption aes256|aes128|rc4`.
 - `PdfDocument::encrypt`, `PdfDocument::destinations`, `FontManager::standard_font`, and the complete metrics of the 14 standard fonts (`StandardFont` in `fop-types`).
 - Warnings with line and column for input that is unknown, invalid or not supported.
-- `Engine` and `Conversion` in `fop-render`: one set of fonts for layout and the PDF renderer. The `fop` command uses the fonts of the system for PDF files.
+- `Engine` and `Conversion` in `fop-render`: one set of fonts for layout and the PDF renderer. The `fop` command uses the fonts of the system.
 - An acceptance corpus of whole documents, with expectations derived by hand from the XSL-FO Recommendation (`tests/corpus`), and fuzz targets for layout and the PDF reader.
 - `NOTICE`, with the parts derived from Apache FOP, and the licence text in every crate.
 - `deny.toml`, the dependency policy, and `rust-version` 1.89.
@@ -40,6 +40,7 @@ An audit after 0.1.2 compared the documentation with the output. The entries for
 - **SVG** has one file per page (`out.svg`, `out-page2.svg`); on stdout and with `render_to_svg` the pages are below each other. PNG files have a white background unless `with_transparent_background` is used.
 - **Library**: `SimpleDocumentBuilder::save`, `PdfSecurity::compute_encryption_dict`, `EncryptionDict::encrypt_data` and `generate_xmp_metadata` return a `Result`. `PdfObject`, `FontSubsetter`, `PdfPage::add_text_with_font`, `generate_cidtogidmap_stream` and the functions that wrote font objects as text are gone; `add_text_with_font_tracked` adds text in an embedded font. `SvgDocument::add_page` takes an `SvgGraphics`.
 - **Fonts in PDF files** are chosen before the lines are broken, and measured and painted alike, with kerning, ligatures and joined letters. A damaged glyph is printed as a box and does not affect the rest of its font. Each problem with a font is reported once. `FontConfig`, `with_font_config` and `with_system_fonts` are replaced by `PdfRenderer::for_conversion`, `StreamingPdfRenderer::for_conversion` and `ParallelRenderer::with_conversion`; `PdfFont::char_width` returns fractions.
+- **SVG, PostScript, PNG and JPEG** have every letter at the same place as PDF, in the fonts that were measured: `SvgRenderer::for_conversion`, `PsRenderer::for_conversion` and `RasterRenderer::with_conversion`. PostScript embeds the outlines of fonts that are not standard ones, and prints a box in place of `?` for a character without a font. Images are drawn from the outlines of the glyphs; the feature `raster` turns on `system-fonts`.
 - **PDF reader** (`fop-pdf-renderer`): rewritten. It has limits for damaged or hostile files, reports everything it skips or approximates, and has a strict mode.
 - The `quick-xml` dependency comes from `oxixml-quickxml-compat`. Until version 0.1.4 of the `oxixml` crates is published, they are taken from their repository on GitHub.
 - The READMEs, the package descriptions and the `fop` command no longer present the product as Apache FOP.
@@ -48,6 +49,7 @@ An audit after 0.1.2 compared the documentation with the output. The entries for
 
 ### Fixed
 
+- **Fonts in PDF files**: the default width of an embedded font is an integer. Some viewers spread out the letters of fonts such as Liberation Mono.
 - **Inheritance**: `font-size`, `line-height`, `color`, `font-family`, `font-weight`, `font-style`, `text-align` and all other inherited properties set on `fo:root`, `fo:page-sequence`, `fo:flow`, `fo:wrapper`, tables, lists or blocks reach the text of the blocks and inlines in them.
 - **`font-weight="bold"`, `font-style="italic"`** and font names with spaces or quotes select the right font.
 - **`fo:wrapper`** no longer hides its content.

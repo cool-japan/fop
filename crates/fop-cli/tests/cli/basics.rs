@@ -141,14 +141,17 @@ fn svg_has_one_file_per_page() {
 #[test]
 fn characters_that_postscript_cannot_show_are_reported() {
     let dir = Dir::new();
+    // Fonts of the system show Japanese, but another font does not stand in for a
+    // character of private use.
     dir.write(
-        "japanese.fo",
-        ONE_PAGE.replace("Hello from page one", "caf\u{e9} \u{65e5}\u{672c}"),
+        "private.fo",
+        ONE_PAGE.replace("Hello from page one", "caf\u{e9} \u{E000}"),
     );
-    dir.fop(&["japanese.fo", "out.ps"])
+    dir.fop(&["private.fo", "out.ps"])
         .expect_code(0)
-        .expect_stderr("cannot show \"\u{65e5}\u{672c}\"");
-    assert!(contains(&dir.read("out.ps"), "(caf\\351 ??) SH"));
+        .expect_stderr("[fonts.glyph-missing]");
+    let program = dir.read("out.ps");
+    assert!(contains(&program, "(caf\\351 ) SH") && contains(&program, " eofill\n"));
 }
 
 #[test]

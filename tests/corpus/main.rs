@@ -4,6 +4,7 @@
 //! documents, and `harness_tests` for the proof that the harness itself works.
 
 mod expect;
+mod formats;
 mod harness_tests;
 mod new_engine;
 mod poppler;
@@ -14,6 +15,7 @@ mod source;
 #[path = "../support/mod.rs"]
 mod support;
 mod widths;
+mod written;
 
 use expect::Engine;
 use std::collections::{BTreeMap, BTreeSet};
