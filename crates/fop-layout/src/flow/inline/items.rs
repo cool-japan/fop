@@ -262,6 +262,7 @@ fn items(text: &ParagraphText, services: Services<'_>, width: Mpt) -> Result<Lis
         services,
         list: List::new(),
         state: State::default(),
+        inside: None,
     };
     let breaks = text.shaped.breaks();
     for at in breaks {
@@ -308,6 +309,9 @@ struct Boxes<'t> {
     services: Services<'t>,
     list: List<Pieces>,
     state: State,
+    /// The joint inside of a piece, and the number of that piece. Text without spaces
+    /// has a joint at nearly every character.
+    inside: Option<(usize, Joint)>,
 }
 
 /// Where the next box begins, and what is known of its joint
@@ -326,8 +330,25 @@ struct State {
 }
 
 impl Boxes<'_> {
+    /// What the frames have between the last box and one that begins with a piece
+    fn frames_joint(&mut self, next: usize) -> Joint {
+        let previous = self.state.previous;
+        if let Some((piece, joint)) = self.inside.as_ref() {
+            if *piece == next && previous == Some(next) {
+                return *joint;
+            }
+        }
+        let frame = |number: usize| self.text.pieces.get(number).map(|piece| &*piece.frame);
+        let joint = between(previous.and_then(frame), &[], frame(next)).joint(false);
+        if previous == Some(next) {
+            self.inside = Some((next, joint));
+        }
+        joint
+    }
+
     /// The length of a line with the last box alone
-    fn last_extent(&self) -> Mpt {
+    fn last_extent(&mut self) -> Mpt {
+        let end = self.frames_joint(self.state.next);
         let Some(last) = self.list.len().checked_sub(1) else {
             return 0;
         };
@@ -335,9 +356,6 @@ impl Boxes<'_> {
         let (Some(joint), Some(item)) = (joint, item) else {
             return 0;
         };
-        let frame = |number: usize| self.text.pieces.get(number).map(|piece| &*piece.frame);
-        let previous = self.state.previous.and_then(frame);
-        let end = between(previous, &[], frame(self.state.next)).joint(false);
         joint.after.opt + item.len.opt + end.before.opt + self.state.gap.before.opt
     }
 
@@ -417,9 +435,7 @@ impl Boxes<'_> {
                     .none;
             }
         }
-        let previous = self.state.previous.map(|last| &*text.pieces[last].frame);
-        let first = text.pieces.get(pieces.start).map(|piece| &*piece.frame);
-        let mut joint = between(previous, &[], first).joint(false);
+        let mut joint = self.frames_joint(pieces.start);
         joint.none += self.state.gap.none;
         joint.before += self.state.gap.before;
         joint.after += self.state.gap.after;

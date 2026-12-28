@@ -937,3 +937,30 @@ fn eighty_thousand_words() {
     println!("{} pages in {:?}", pages.len(), start.elapsed());
     assert!(start.elapsed().as_secs_f64() < 2.0);
 }
+
+/// A document of 300,000 Japanese characters, in paragraphs of `each` characters
+fn japanese_text(each: usize) -> FoTree {
+    let text: String = "日本語の組版、漢字を文書のはを（日本）。"
+        .chars()
+        .cycle()
+        .take(each)
+        .collect();
+    let block = format!(r#"<fo:block text-align="justify" xml:lang="ja">{text}</fo:block>"#);
+    let blocks = block.repeat(300_000 / each);
+    let content = format!(r#"<fo:block font-family="Japanese">{blocks}</fo:block>"#);
+    document((400, 700), &content)
+}
+
+/// For the time that it takes, in a release build
+#[test]
+#[ignore = "measures time"]
+fn three_hundred_thousand_ideographs() {
+    for each in [300, 300_000] {
+        let tree = japanese_text(each);
+        let job = Job::with(japanese());
+        let start = std::time::Instant::now();
+        let pages = job.pages(&tree);
+        println!("{each}: {} pages in {:?}", pages.len(), start.elapsed());
+        assert!(start.elapsed().as_secs_f64() < 2.0);
+    }
+}

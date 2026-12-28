@@ -293,6 +293,29 @@ enum ShortLines {
     Cheaper(LineCost, usize),
 }
 
+/// A [`Node`] that can still lead on, with what the search needs to know of it at
+/// every joint
+#[derive(Clone, Copy, Debug)]
+struct Open {
+    /// The number of the node
+    at: usize,
+    joint: usize,
+    /// Where its line would have begun without a break
+    origin: Elastic,
+    /// The width of its line
+    width: Mpt,
+    short: ShortLines,
+}
+
+/// The end of a line, wherever it begins
+#[derive(Clone, Copy, Debug)]
+struct End {
+    /// What the break costs
+    rank: LineCost,
+    /// Whether a line must end there
+    forced: bool,
+}
+
 /// The search for the lines of one paragraph
 struct Search<'a, P> {
     list: &'a List<P>,
@@ -365,7 +388,11 @@ impl<'a, P: Payload> Search<'a, P> {
 
     /// The length of a line. Only justified lines have elastic spaces.
     fn extent(&self, a: usize, b: usize) -> Elastic {
-        let len = self.list.extent(a, b);
+        self.rigid(self.list.extent(a, b))
+    }
+
+    /// A length in a line, which has no elastic spaces if it is not justified
+    fn rigid(&self, len: Elastic) -> Elastic {
         if self.justify {
             len
         } else {
@@ -381,14 +408,24 @@ impl<'a, P: Payload> Search<'a, P> {
         inner > width + TOLERANCE
     }
 
-    /// The cost of one line and its class, or `None` if it is too long
+    /// The cost of the line from one joint to another and its class, or `None` if it
+    /// is too long
     fn line(&self, a: usize, b: usize, width: Mpt) -> Option<(LineCost, usize)> {
-        let len = self.extent(a, b);
-        let mut cost = self.rank(b);
+        let end = End {
+            rank: self.rank(b),
+            forced: self.is_forced(b),
+        };
+        self.cost(self.extent(a, b), end, b == a + 1, width)
+    }
+
+    /// The cost of a line of this length and its class, or `None` if it is too long.
+    /// `single` tells whether it has only one box.
+    fn cost(&self, len: Elastic, end: End, single: bool, width: Mpt) -> Option<(LineCost, usize)> {
+        let mut cost = end.rank;
         if len.min > width + TOLERANCE {
             // A line takes one box, whether it fits or not.
             cost.overflow = len.min - width;
-            return (b == a + 1).then_some((cost, 0));
+            return single.then_some((cost, 0));
         }
         let slack = (width - len.opt) as f64;
         let give = (len.opt - len.min) as f64;
@@ -399,13 +436,14 @@ impl<'a, P: Payload> Search<'a, P> {
         };
         let ratio = if slack < 0.0 && give > 0.0 {
             (slack / give).max(-1.0)
-        } else if slack <= 0.0 || self.is_forced(b) {
+        } else if slack <= 0.0 || end.forced {
             0.0
         } else {
             slack / room.max(width as f64 / 200.0)
         };
-        let badness = (100.0 * ratio.abs().powi(3)).min(1_000_000.0);
-        cost.demerits = (10.0 + badness).powi(2) as u64;
+        let size = ratio.abs();
+        let badness = 10.0 + (100.0 * size * size * size).min(1_000_000.0);
+        cost.demerits = (badness * badness) as u64;
         let fitness = match ratio {
             r if r < -0.5 => 0,
             r if r <= 0.5 => 1,
@@ -486,31 +524,35 @@ impl<'a, P: Payload> Search<'a, P> {
             previous: 0,
             short,
         }];
-        let mut active = vec![0];
+        let mut active = vec![self.open(&nodes, 0)];
+        // For each class there is one break, or few if first lines are different.
+        let mut best: Vec<Node> = Vec::new();
         for b in self.from + 1..=end {
-            let forced = self.is_forced(b);
-            let mut best: Vec<Node> = Vec::new();
-            let mut still = Vec::with_capacity(active.len());
-            for at in active {
-                let node = nodes[at];
-                let width = self.widths.get(node.line);
-                self.looks += 1;
-                if let Some((cost, fitness)) = self.line(node.joint, b, width) {
-                    let uneven = u64::from(fitness.abs_diff(node.fitness) > 1) * UNEVEN;
-                    let rank = LineCost {
-                        demerits: 0,
-                        ..cost
-                    };
-                    let useful = match node.short {
-                        ShortLines::All => true,
-                        ShortLines::Cheaper(least, last) => {
-                            forced
-                                || b >= last
-                                || rank < least
-                                || !self.is_short(node.joint, b, width)
-                        }
-                    };
-                    if useful {
+            let end = End {
+                rank: self.rank(b),
+                forced: self.is_forced(b),
+            };
+            // In a text without spaces nearly every joint is open for a whole line, so
+            // everything that does not depend on the start of the line is found out once.
+            let reach = self.reach(b);
+            let break_before = self.list.joint(b).map_or(Elastic::ZERO, |j| j.before);
+            self.looks += active.len() as u64;
+            active.retain(|open| {
+                let inner = reach - open.origin;
+                let len = self.rigid(inner + break_before);
+                let waits = matches!(open.short, ShortLines::Cheaper(_, last) if b < last);
+                // Most lines are less than half full and of no use.
+                let useful = match open.short {
+                    ShortLines::All => true,
+                    ShortLines::Cheaper(least, _) => {
+                        !waits || end.forced || 2 * len.opt >= open.width || end.rank < least
+                    }
+                };
+                if useful {
+                    let single = b == open.joint + 1;
+                    if let Some((cost, fitness)) = self.cost(len, end, single, open.width) {
+                        let node = &nodes[open.at];
+                        let uneven = u64::from(fitness.abs_diff(node.fitness) > 1) * UNEVEN;
                         let mut cost = node.cost + cost;
                         cost.demerits = cost.demerits.saturating_add(uneven);
                         offer(
@@ -520,7 +562,7 @@ impl<'a, P: Payload> Search<'a, P> {
                                 line: (node.line + 1).min(special),
                                 fitness,
                                 cost,
-                                previous: at,
+                                previous: open.at,
                                 short: ShortLines::All,
                             },
                         );
@@ -528,22 +570,19 @@ impl<'a, P: Payload> Search<'a, P> {
                 }
                 // With negative spaces a line can be too long at first and fit
                 // later. Every open joint has to lead on.
-                let waits = matches!(node.short, ShortLines::Cheaper(_, last) if b < last);
-                if !forced && (waits || !self.is_too_long(node.joint, b, width)) {
-                    still.push(at);
-                }
-            }
-            active = still;
-            for mut node in best {
+                !end.forced && (waits || self.rigid(inner).min <= open.width + TOLERANCE)
+            });
+            for mut node in best.drain(..) {
                 if self.crowded(&nodes, &mut active, &node) {
                     continue;
                 }
                 node.short = self.short_lines(b, node.line);
-                active.push(nodes.len());
                 nodes.push(node);
+                active.push(self.open(&nodes, nodes.len() - 1));
             }
         }
-        let last = active.into_iter().min_by_key(|&at| nodes[at].cost);
+        let last = active.iter().map(|open| open.at);
+        let last = last.min_by_key(|&at| nodes[at].cost);
         let mut at = last.unwrap_or(0);
         let cost = nodes[at].cost;
         let mut ends = Vec::new();
@@ -559,27 +598,57 @@ impl<'a, P: Payload> Search<'a, P> {
         }
     }
 
+    fn open(&self, nodes: &[Node], at: usize) -> Open {
+        let Node {
+            joint, line, short, ..
+        } = nodes[at];
+        let ends = joint == self.list.len();
+        Open {
+            at,
+            joint,
+            origin: if ends {
+                Elastic::ZERO
+            } else {
+                self.list.origin(joint)
+            },
+            width: self.widths.get(line),
+            short,
+        }
+    }
+
+    /// Where the box in front of a joint ends if there are no breaks. The distance to
+    /// the [`origin`](List::origin) of another joint is the length of a line without the
+    /// break at its end.
+    fn reach(&self, joint: usize) -> Elastic {
+        let start = self
+            .list
+            .joint(self.from)
+            .map_or(Elastic::ZERO, |j| j.after);
+        self.list.origin(self.from) + start + self.list.inner(self.from, joint)
+    }
+
     /// Breaks closer than 1/256 of the line count as one, so that a very wide
     /// line does not keep thousands of them open.
     ///
     /// Returns whether an open break near `node` is at least as cheap and leads
     /// on beyond it; one that is more expensive is closed.
-    fn crowded(&self, nodes: &[Node], active: &mut Vec<usize>, node: &Node) -> bool {
+    fn crowded(&self, nodes: &[Node], active: &mut Vec<Open>, node: &Node) -> bool {
         if node.joint == self.list.len() {
             return false;
         }
         let near = self.widths.get(node.line) / 256;
-        let alike = active.iter().rposition(|&at| {
-            let other = &nodes[at];
-            other.joint > self.from
-                && matches!(other.short, ShortLines::Cheaper(_, last) if last > node.joint)
+        let origin = self.list.origin(node.joint).opt;
+        let alike = active.iter().rposition(|open| {
+            let other = &nodes[open.at];
+            origin - open.origin.opt < near
+                && open.joint > self.from
+                && matches!(open.short, ShortLines::Cheaper(_, last) if last > node.joint)
                 && (other.fitness, other.line) == (node.fitness, node.line)
-                && self.list.origin(node.joint).opt - self.list.origin(other.joint).opt < near
         });
         let Some(alike) = alike else {
             return false;
         };
-        if nodes[active[alike]].cost <= node.cost {
+        if nodes[active[alike].at].cost <= node.cost {
             return true;
         }
         active.remove(alike);
