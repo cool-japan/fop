@@ -1,1 +1,240 @@
 //! The output model of the new layout engine: finished pages and where they go
+//!
+//! A page is one vector of [`PageNode`]s in painting order. It goes to a
+//! [`PageSink`] as soon as it cannot change, and nothing refers to it afterwards.
+//!
+//! All places are in millipoints. They are physical, whatever the writing mode is:
+//! `x` grows to the right and `y` downwards from the upper left corner of the page.
+//! Only below a [`PageNodeKind::Viewport`] with a transform are they in the
+//! coordinates that the transform starts from.
+
+use fop_core::{ComputedStyle, NodeId};
+use fop_fonts::ShapedLine;
+use fop_resources::ImageId;
+use fop_types::Result;
+use std::sync::Arc;
+
+/// A finished page
+#[derive(Clone, Debug, Default)]
+pub struct PageArea {
+    /// Number of the page in the document, from 0
+    pub index: u32,
+    /// The page number as it is printed, such as `iv`
+    pub label: Arc<str>,
+    /// Width and height
+    pub size: (i32, i32),
+    /// The page was added for `force-page-count` or a break to an odd or even page.
+    pub blank: bool,
+    /// What is on the page, in painting order; see [`PageNode::end`]
+    pub nodes: Vec<PageNode>,
+    /// The numbers of the [`PageNodeKind::Late`] places on this page whose content
+    /// is still to come
+    pub late: Vec<u32>,
+    /// The ids of the objects that have their first area on this page
+    pub ids: Vec<(Arc<str>, PagePoint)>,
+}
+
+/// A place in the document that a link or a citation can lead to
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PagePoint {
+    /// [`PageArea::index`]
+    pub page: u32,
+    /// [`PageArea::label`]
+    pub label: Arc<str>,
+    /// `x` and `y` on the page
+    pub at: (i32, i32),
+}
+
+/// An area of a page
+#[derive(Clone, Debug)]
+pub struct PageNode {
+    /// The descendants of node `n` are the nodes `n + 1..end`.
+    pub end: u32,
+    /// The formatting object that made the area
+    pub node: Option<NodeId>,
+    /// `x`, `y`, width and height. For boxes it is the border rectangle.
+    pub rect: [i32; 4],
+    /// What the area is
+    pub kind: PageNodeKind,
+}
+
+/// What an area is and how it is painted
+///
+/// `Text`, `Leader`, `Image` and `Late` have no descendants.
+#[derive(Clone, Debug)]
+pub enum PageNodeKind {
+    /// The window of a region or container onto its content
+    Viewport {
+        /// The matrix `[a, b, c, d, e, f]` from the coordinates of the descendants to
+        /// those around the viewport: `x' = a x + c y + e` and `y' = b x + d y + f`,
+        /// with `e` and `f` in millipoints. `None` if they are the same.
+        transform: Option<[f32; 6]>,
+        /// Nothing is painted outside of the rectangle.
+        clip: bool,
+    },
+    /// A box of a block-level object, with its background and borders
+    Block(Decoration),
+    /// A line
+    Line {
+        /// `y` of the baseline
+        baseline: i32,
+    },
+    /// The part of an inline-level object that is in one line
+    InlineBox(Decoration),
+    /// Text in one style; the rectangle begins at the start of the glyphs.
+    Text(TextRun),
+    /// The rule of an `fo:leader`, which fills the rectangle. Dots and other content
+    /// of leaders are texts.
+    Leader(LeaderRun),
+    /// An image, which fills the rectangle
+    Image(ImageId),
+    /// A clickable rectangle. It may stand around its content or beside it.
+    Link(LinkTarget),
+    /// A place for content that depends on later pages, such as a line with a
+    /// citation; see [`PageSink::late`]. The number is unique in the document.
+    Late(u32),
+}
+
+/// Background and borders of a box
+#[derive(Clone, Debug)]
+pub struct Decoration {
+    /// The style of the object
+    pub style: Arc<ComputedStyle>,
+    /// The sides where the box goes on in another part, so that there is no border:
+    /// top, right, bottom, left
+    pub open: [bool; 4],
+}
+
+/// Glyphs with their style
+#[derive(Clone, Debug)]
+pub struct TextRun {
+    /// The glyphs. They begin at the left edge of the rectangle of the node. Objects
+    /// in the line are nodes of their own.
+    pub line: Arc<ShapedLine>,
+    /// `y` of the baseline of these glyphs, after `baseline-shift`
+    pub baseline: i32,
+    /// Colour and decoration. Fonts, sizes and spacing are those of `line`.
+    pub style: Arc<ComputedStyle>,
+}
+
+/// The rule of a leader
+#[derive(Clone, Debug)]
+pub struct LeaderRun {
+    /// `color` and `rule-style`; the thickness is the height of the rectangle.
+    pub style: Arc<ComputedStyle>,
+}
+
+/// Where a link leads
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum LinkTarget {
+    /// The object with this `id`
+    Id(Arc<str>),
+    /// A resource outside of the document; without `url(...)`
+    Uri(Arc<str>),
+}
+
+impl PageNode {
+    /// An area for [`open`], which sets its end
+    #[must_use]
+    pub fn new(node: Option<NodeId>, rect: [i32; 4], kind: PageNodeKind) -> Self {
+        Self {
+            end: 1,
+            node,
+            rect,
+            kind,
+        }
+    }
+}
+
+/// Adds an area to those of a page or of a late place. What is added until [`close`]
+/// is called with the result becomes its descendants; without that it has none.
+pub fn open(nodes: &mut Vec<PageNode>, node: PageNode) -> usize {
+    let at = nodes.len();
+    nodes.push(node);
+    close(nodes, at);
+    at
+}
+
+/// Makes everything after the area `at` its descendants.
+pub fn close(nodes: &mut [PageNode], at: usize) {
+    let end = index(nodes.len());
+    if let Some(node) = nodes.get_mut(at) {
+        node.end = end;
+    }
+}
+
+/// Adds areas whose [`PageNode::end`] counts from the first of them, such as those of
+/// a line that was built on its own.
+pub fn append(nodes: &mut Vec<PageNode>, others: impl IntoIterator<Item = PageNode>) {
+    let first = index(nodes.len());
+    nodes.extend(others.into_iter().map(|node| PageNode {
+        end: node.end.saturating_add(first),
+        ..node
+    }));
+}
+
+/// Memory ends long before `u32` does.
+fn index(len: usize) -> u32 {
+    u32::try_from(len).unwrap_or(u32::MAX)
+}
+
+/// Takes the pages of a document while it is laid out
+pub trait PageSink {
+    /// Takes the next page. It is complete but for the places in
+    /// [`PageArea::late`].
+    ///
+    /// # Errors
+    ///
+    /// An error ends the layout.
+    fn page(&mut self, page: PageArea) -> Result<()>;
+
+    /// Takes the content of the place with the number `place` on the page with the
+    /// index `page`, which has been handed over before. Every place gets its content
+    /// once, before the end of the document. The nodes are in the coordinates of the
+    /// place, and [`PageNode::end`] counts from the first of them.
+    ///
+    /// # Errors
+    ///
+    /// An error ends the layout.
+    fn late(&mut self, page: u32, place: u32, nodes: Vec<PageNode>) -> Result<()>;
+}
+
+// Pages can be painted by another thread than the one that lays out.
+const _: () = {
+    const fn shared<T: Send + Sync>() {}
+    shared::<PageArea>();
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn line(baseline: i32) -> PageNode {
+        PageNode::new(None, [0; 4], PageNodeKind::Line { baseline })
+    }
+
+    #[test]
+    fn descendants_are_the_nodes_up_to_the_end() {
+        let mut alone = Vec::new();
+        let first = open(&mut alone, line(3));
+        open(&mut alone, line(4));
+        close(&mut alone, first);
+        open(&mut alone, line(5));
+
+        let mut nodes = Vec::new();
+        let outer = open(&mut nodes, line(0));
+        open(&mut nodes, line(1));
+        let inner = open(&mut nodes, line(2));
+        append(&mut nodes, alone);
+        close(&mut nodes, inner);
+        close(&mut nodes, outer);
+        open(&mut nodes, line(6));
+        let found = nodes.iter().map(|node| match node.kind {
+            PageNodeKind::Line { baseline } => (baseline, node.end),
+            _ => panic!("test: only lines"),
+        });
+        let found: Vec<(i32, u32)> = found.collect();
+        let expected = [(0, 6), (1, 2), (2, 6), (3, 5), (4, 5), (5, 6), (6, 7)];
+        assert_eq!(found, expected);
+    }
+}

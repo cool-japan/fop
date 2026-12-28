@@ -6,11 +6,20 @@ use crate::flow::frame::{too_few_lines, Edge, Frame, FrameId, FrameKind, SpaceSp
 use crate::flow::page::breaker::{Chosen, Fault, PageBreaker, Part, Parts, Place, Section};
 use crate::flow::page::inserts::{Insert, InsertKind, Inserts};
 use crate::flow::{LayoutContext, Mpt};
+use crate::Services;
+use fop_context::Context;
 use fop_core::style::{Keep, KeepStrength};
 use fop_core::{ComputedStyle, FoTree, NodeId, Result};
+use fop_fonts::{FontPolicy, FontSession, FontSet, StandardFonts};
+use fop_resources::{DenyAll, ImageStore, ImageStoreOptions};
 use std::sync::{Arc, LazyLock};
 
 static STYLE: LazyLock<Arc<ComputedStyle>> = LazyLock::new(Arc::default);
+
+pub const FONT_POLICY: FontPolicy = FontPolicy {
+    need_embedding: false,
+    standard_fonts: StandardFonts::ByName,
+};
 
 pub const ALWAYS: Keep = keep(KeepStrength::Always);
 
@@ -211,8 +220,15 @@ pub fn solve_in(
     chunk: usize,
 ) -> Solved {
     let tree = FoTree::default();
+    let services = Services {
+        ctx: &Context::default(),
+        fonts: &FontSession::new(FontSet::standard_only(), FONT_POLICY),
+        images: &ImageStore::new(Arc::new(DenyAll), ImageStoreOptions::default()),
+        base: None,
+    };
     let mut cx = LayoutContext {
         tree: &tree,
+        services,
         inserts,
     };
     let mut source = Ready {
