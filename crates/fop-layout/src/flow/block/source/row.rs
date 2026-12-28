@@ -4,9 +4,11 @@
 //! that a break inside of the row can be followed by the rest of every cell at another
 //! width.
 
-use super::{block_edges, Block, BlockSource, Done, FlowSource, Step};
+use super::{block_edges, Block, BlockSource, Done, FlowSource, Inside, Step, Surroundings};
+use crate::area::page::LinkTarget;
 use crate::flow::block::side_by_side::{Cell, Row as GroupRow, SideBySide};
 use crate::flow::block::table::rows::TableRows;
+use crate::flow::block::viewport::Within;
 use crate::flow::block::{BlockItem, BoxContent, Measure, Progress, Resume};
 use crate::flow::element::List;
 use crate::flow::frame::{too_few_lines, Edge, Frame, FrameKind};
@@ -32,6 +34,8 @@ pub struct CellSpace {
     /// The border and padding of a cell with a box of its own, whose content fills the
     /// reference-area
     pub edge: Option<CellEdge>,
+    /// How far floats push what is in it, if it is only a part of a table that they push
+    pub shift: Mpt,
 }
 
 /// Border and padding of a cell
@@ -85,6 +89,7 @@ impl RowLayout for Whole {
                 block: block_edges(&self.style, base),
                 inline,
             }),
+            shift: 0,
         }
     }
 
@@ -126,7 +131,7 @@ impl Row<'_> {
         &mut self,
         measure: Measure,
         containing: Mpt,
-        (len, limit): (Mpt, Mpt),
+        (shift, len, limit): (Mpt, Mpt, Mpt),
         cx: &mut LayoutContext<'_>,
     ) -> Result<(Vec<Cell>, Vec<bool>, u32)> {
         let from = self.from.take();
@@ -136,7 +141,7 @@ impl Row<'_> {
         let sources = self.cells.iter_mut().zip(&places);
         for (index, (cell, (source, place))) in cells.iter_mut().zip(sources).enumerate() {
             let space = self.layout.space(index, measure, containing);
-            cell.at.i = space.start;
+            cell.at.i = space.start + shift;
             cell.width = space.measure.column;
             if cell.list.is_closed() {
                 // All of it is on the pages before, but not its box.
@@ -177,11 +182,11 @@ impl<'t> FlowSource<'t> {
         out: &mut List<BlockItem>,
         cx: &mut LayoutContext<'_>,
     ) -> Result<()> {
-        let containing = self.open.last().map_or(0, |open| open.made.width);
+        let (containing, measure) = self.inside();
         let len = self.room(len);
         let (mut sources, mut cells) = (Vec::new(), Vec::new());
         while let Some(object) = next(self, cx)? {
-            let space = layout.space(cells.len(), self.measure, containing);
+            let space = self.push_space(layout.space(cells.len(), measure, containing));
             let (node, object) = object;
             let style = Arc::clone(self.walk.style(node, object));
             let tree = self.walk.tree();
@@ -189,7 +194,7 @@ impl<'t> FlowSource<'t> {
             let made = self.cell(walk, (node, style), kind, space, len, cx)?;
             let (mut source, cell) = made;
             self.walk = std::mem::replace(&mut source.walk, Walk::nothing(tree));
-            sources.push(source);
+            sources.push(*source);
             cells.push(cell);
         }
         if !cells.is_empty() {
@@ -207,11 +212,12 @@ impl<'t> FlowSource<'t> {
         len: Mpt,
         out: &mut List<BlockItem>,
     ) {
-        let containing = self.open.last().map_or(0, |open| open.made.width);
+        let (containing, measure) = self.inside();
         layout.arrange(&mut cells);
-        let (rows, table) = layout.rows(self.measure, containing);
+        let (rows, table) = layout.rows(measure, containing);
         let mut group = SideBySide::with_rows(cells, rows, (0, false), len);
         group.table = table;
+        self.push_table(&mut group);
         let end = group.last_cut();
         let row = Row {
             layout,
@@ -231,17 +237,18 @@ impl<'t> FlowSource<'t> {
         out: &mut List<BlockItem>,
         cx: &mut LayoutContext<'_>,
     ) -> Result<()> {
-        let containing = self.open.last().map_or(0, |open| open.made.width);
+        let (containing, measure) = self.inside();
         let len = self.room(len);
-        let limits = (len, self.limit);
-        let made = row.cells_again(self.measure, containing, limits, cx)?;
+        let limits = (self.shift(), len, self.limit);
+        let made = row.cells_again(measure, containing, limits, cx)?;
         let (mut cells, are_complete, cut) = made;
         if cut == 0 && cells.iter().all(|cell| cell.first == 0) {
             row.layout.arrange(&mut cells);
         }
         let rows = row.group.rows_after(cut);
         let mut group = SideBySide::with_rows(cells, rows, row.group.row_at(cut), len);
-        group.table = row.layout.rows(self.measure, containing).1;
+        group.table = row.layout.rows(measure, containing).1;
+        self.push_table(&mut group);
         // What follows the limit is made for another width again.
         let end = group.last_cut_within(&are_complete);
         let end = end.min(group.first_cut_from(self.limit));
@@ -256,6 +263,32 @@ impl<'t> FlowSource<'t> {
         row.from = None;
         self.push_row(row, end, out);
         Ok(())
+    }
+
+    /// The width of the content of the innermost block, and the widths of the reference-area
+    /// that it counts from
+    pub(super) fn inside(&self) -> (Mpt, Measure) {
+        let made = self.open.last().map(|open| &open.made);
+        made.map_or((0, self.measure), |made| (made.width, made.measure))
+    }
+
+    /// How far floats push the innermost block
+    pub(super) fn shift(&self) -> Mpt {
+        self.open.last().map_or(0, |open| open.made.shift)
+    }
+
+    /// The place of a cell in the innermost block, with what floats push that
+    pub(super) fn push_space(&self, space: CellSpace) -> CellSpace {
+        CellSpace {
+            start: space.start + self.shift(),
+            ..space
+        }
+    }
+
+    fn push_table(&self, group: &mut SideBySide) {
+        if let Some(rows) = &mut group.table {
+            rows.start += self.shift();
+        }
     }
 
     /// What is left of the height of a part for the content of a row, in the worst case:
@@ -277,18 +310,25 @@ impl<'t> FlowSource<'t> {
         let Some(open) = self.open.last_mut() else {
             return;
         };
-        open.has_box = true;
+        open.block.note_box();
         open.at_start = false;
         let frame = Arc::clone(&open.made.frame);
         self.separate_breaks(out, Some(&frame));
         // `append_up_to` sets the content.
-        let first = BlockItem {
+        let mut first = BlockItem {
             empty: std::mem::take(&mut self.empty),
+            placed: self.take_placed(&self.anchors.clone()),
             anchors: std::mem::take(&mut self.anchors),
             ..BlockItem::new(frame, BoxContent::Empty)
         };
         self.empty_blocks.clear();
+        let settled = self.settle_beside(&mut first);
+        let first_box = out.len();
         Arc::clone(&row.group).append_up_to(end, out, first);
+        if let Some(settled) = settled {
+            self.hold(out, first_box, settled);
+        }
+        self.is_fresh = false;
         self.log(Step::Row(row), start..out.len(), Some(before));
     }
 
@@ -302,9 +342,71 @@ impl<'t> FlowSource<'t> {
         space: CellSpace,
         len: Mpt,
         cx: &mut LayoutContext<'_>,
-    ) -> Result<(FlowSource<'t>, Cell)> {
-        let around = self.collectors.last();
-        let link = around.and_then(|around| around.link(walk.tree()));
+    ) -> Result<(Box<FlowSource<'t>>, Cell)> {
+        let surroundings = Surroundings {
+            height: None,
+            // A part of a list is no reference-area.
+            area: (kind == FrameKind::ListPart).then(|| {
+                let area = self
+                    .surroundings
+                    .area
+                    .filter(|_| self.open_within().is_none());
+                area.unwrap_or(self.inside().1.column)
+            }),
+            ..self.surroundings
+        };
+        self.cell_in(walk, (node, style), kind, (space, surroundings), len, cx)
+    }
+
+    fn open_within(&self) -> Option<Within> {
+        self.open.last().and_then(|open| open.made.within)
+    }
+
+    /// The same with what is known of the areas around the content
+    pub(super) fn cell_in(
+        &mut self,
+        walk: Walk<'t>,
+        object: (NodeId, Arc<ComputedStyle>),
+        kind: FrameKind,
+        around: (CellSpace, Surroundings),
+        len: Mpt,
+        cx: &mut LayoutContext<'_>,
+    ) -> Result<(Box<FlowSource<'t>>, Cell)> {
+        let collector = self.collectors.last();
+        let link = collector.and_then(|collector| collector.link(walk.tree()));
+        Self::apart(walk, object, kind, around, (link, len), cx)
+    }
+
+    /// The same without a source around it. `link` is where the link around it leads.
+    ///
+    /// Content can be nested as deep as the parser allows, so that little is on the stack
+    /// while that in the source is laid out.
+    pub(super) fn apart(
+        walk: Walk<'t>,
+        object: (NodeId, Arc<ComputedStyle>),
+        kind: FrameKind,
+        around: (CellSpace, Surroundings),
+        (link, len): (Option<LinkTarget>, Mpt),
+        cx: &mut LayoutContext<'_>,
+    ) -> Result<(Box<FlowSource<'t>>, Cell)> {
+        let space = around.0;
+        let (mut source, frame) = Self::begin_apart(walk, object, kind, around, link, cx);
+        let mut list = List::new();
+        source.make_all(len, &mut list, cx)?;
+        source.rest();
+        let cell = Cell::new(frame, space.start, space.measure.column, list);
+        Ok((source, cell))
+    }
+
+    #[inline(never)]
+    fn begin_apart(
+        walk: Walk<'t>,
+        (node, style): (NodeId, Arc<ComputedStyle>),
+        kind: FrameKind,
+        (space, surroundings): (CellSpace, Surroundings),
+        link: Option<LinkTarget>,
+        cx: &mut LayoutContext<'_>,
+    ) -> (Box<FlowSource<'t>>, Arc<Frame>) {
         let root = Arc::new(Block {
             id: cx.ids.assign(),
             node,
@@ -312,18 +414,18 @@ impl<'t> FlowSource<'t> {
             style,
             inline: None,
             around: None,
+            container: None,
+            is_flipped: false,
+            is_place: false,
             table: None,
+            inside: Inside::default(),
         });
         let (mut source, frame) = Self::begin_at(walk, root, space.measure, Some(space));
         let collectors = std::mem::take(&mut source.collectors).into_iter();
         let with_link = |collector: Collector| collector.with_link(link.clone());
         source.collectors = collectors.map(with_link).collect();
-        let mut list = List::new();
-        source.make_all(len, &mut list, cx)?;
-        source.rest();
-        self.is_measuring |= source.is_measuring;
-        let cell = Cell::new(frame, space.start, space.measure.column, list);
-        Ok((source, cell))
+        source.surroundings = surroundings;
+        (Box::new(source), frame)
     }
 
     /// Lays out a cell again that has been made for another width, from its start.
@@ -403,6 +505,7 @@ impl<'t> FlowSource<'t> {
             }
             Step::Row(row) => {
                 let containing = block.width(measure);
+                let measure = block.measure(measure);
                 let cells = row.cells.iter().zip(&row.group.cells).zip(&at.cells);
                 for (index, ((source, cell), at)) in cells.enumerate() {
                     if at.joint == 0 || at.joint >= cell.list.len() {

@@ -213,6 +213,11 @@ pub struct BreakCost {
     pub forced: BreakTo,
     /// The box after the joint has another `span`.
     pub section: bool,
+    /// What follows stands beside a float before the joint, so that it is laid out again
+    /// after a break here, although the next part is as wide.
+    pub remake: bool,
+    /// How far floats before the joint reach down below the box before it
+    pub floats: Mpt,
 }
 
 impl BreakCost {
@@ -223,6 +228,8 @@ impl BreakCost {
         self.page += other.page;
         self.lines |= other.lines;
         self.forced = self.forced.or(other.forced);
+        self.remake |= other.remake;
+        self.floats = self.floats.max(other.floats);
     }
 }
 
@@ -361,6 +368,12 @@ impl<P: Payload> List<P> {
     #[must_use]
     pub fn joint(&self, index: usize) -> Option<&Joint> {
         self.joints.get(index.checked_sub(self.dropped)?)
+    }
+
+    /// A joint, to change what a break at it costs or takes. Its length without a break has
+    /// to stay.
+    pub fn joint_mut(&mut self, index: usize) -> Option<&mut Joint> {
+        self.joints.get_mut(index.checked_sub(self.dropped)?)
     }
 
     /// The number of the first insert that is not cited before a joint

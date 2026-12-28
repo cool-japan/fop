@@ -3,13 +3,15 @@
 //! The model gets the blocks as they stand in the document, not the boxes that the
 //! source has made of them. Pages end only where a block asks for it.
 
-use super::support::{block, Rng};
+use super::support::{frame_of, Rng};
 use super::text::{document, Job, EDGE};
 use super::whole::{Area, Event, Flow};
 use crate::area::page::PageNodeKind;
+use crate::flow::axes::Axes;
 use crate::flow::element::{BreakTo, Elastic};
-use crate::flow::frame::{Edge, Frame, SpaceSpec};
+use crate::flow::frame::{Edge, Frame, FrameKind, SpaceSpec};
 use crate::flow::Mpt;
+use fop_core::style::Keep;
 use std::fmt::Write;
 use std::sync::Arc;
 
@@ -39,7 +41,8 @@ impl Writer {
 
     /// Blocks, objects without areas and single lines in each other
     fn content(&mut self, rng: &mut Rng, parent: Option<&Arc<Frame>>, depth: u32) {
-        let mut can_have_text = parent.is_some();
+        let is_block = parent.is_some_and(|parent| parent.kind == FrameKind::Block);
+        let mut can_have_text = is_block;
         for _ in 0..rng.below(4) {
             match rng.below(8) {
                 0 | 1 if can_have_text => {
@@ -52,7 +55,7 @@ impl Writer {
                 2 => self.text.push(' '),
                 3 if depth > 0 => {
                     // Text in it could belong to that around it.
-                    let name = if parent.is_some() && rng.one_in(2) {
+                    let name = if is_block && rng.one_in(2) {
                         "inline"
                     } else {
                         "wrapper"
@@ -60,14 +63,14 @@ impl Writer {
                     let _ = write!(self.text, r#"<fo:{name} space-before="9pt">"#);
                     self.block(rng, parent, depth - 1);
                     let _ = write!(self.text, "</fo:{name}>");
-                    can_have_text = parent.is_some();
+                    can_have_text = is_block;
                 }
                 4 => self.text.push_str(
-                    "<fo:block-container break-before=\"page\"><fo:block>y</fo:block></fo:block-container>",
+                    "<fo:float float=\"before\"><fo:block break-before=\"page\">y</fo:block></fo:float>",
                 ),
                 _ => {
                     self.block(rng, parent, depth);
-                    can_have_text = parent.is_some();
+                    can_have_text = is_block;
                 }
             }
         }
@@ -76,13 +79,25 @@ impl Writer {
     fn block(&mut self, rng: &mut Rng, parent: Option<&Arc<Frame>>, depth: u32) {
         self.id += 1;
         let id = self.id;
-        let _ = write!(self.text, r#"<fo:block id="{id}""#);
+        // A container of which nothing else is asked is a block at whose edges spaces end.
+        let is_container = rng.one_in(5);
+        let name = if is_container {
+            "block-container"
+        } else {
+            "block"
+        };
+        let _ = write!(self.text, r#"<fo:{name} id="{id}""#);
         let mut attribute = |name: &str, value: &str| {
             let _ = write!(self.text, r#" {name}="{value}""#);
         };
         let conditionality = |retain: bool| if retain { "retain" } else { "discard" };
         let points = |len: Mpt| format!("{}pt", len / 1_000);
-        let frame = block(parent, id, |frame| {
+        let kind = if is_container {
+            FrameKind::Reference(Axes::default())
+        } else {
+            FrameKind::Block
+        };
+        let frame = frame_of(kind, parent, id, Keep::default(), |frame| {
             for (side, name) in ["before", "after"].into_iter().enumerate() {
                 if rng.one_in(2) {
                     let opt = rng.below(12) as Mpt * 1_000;
@@ -137,7 +152,7 @@ impl Writer {
             self.events.push(Event::Box(0));
         }
         self.events.push(Event::Close(frame));
-        self.text.push_str("</fo:block>");
+        let _ = write!(self.text, "</fo:{name}>");
     }
 
     /// Where a page begins because a block asks for it: behind everything that ends

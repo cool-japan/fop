@@ -104,7 +104,19 @@ fn boxes(list: &List<BlockItem>, known: &mut std::collections::HashSet<usize>) -
                     count += cells.map(|cell| boxes(&cell.list, known)).sum::<usize>();
                 }
             }
-            BoxContent::Empty => {}
+            BoxContent::Viewport(_) | BoxContent::Empty => {}
+        }
+        let own = match &item.payload.content {
+            BoxContent::Viewport(viewport) => Some(viewport),
+            _ => None,
+        };
+        let placed = item.payload.placed.iter().map(|placed| &placed.viewport);
+        let beside = item.payload.beside.iter();
+        let floats = beside.flat_map(|beside| beside.floats.iter().map(|float| &float.viewport));
+        for window in own.into_iter().chain(placed).chain(floats) {
+            if known.insert(Arc::as_ptr(window) as usize) {
+                count += boxes(&window.list, known);
+            }
         }
     }
     count

@@ -8,6 +8,7 @@ use super::order::{self, joint_edges, Edge, Logical, Part, Visual};
 use super::slot::Numbers;
 use crate::area::page::{close, open, PageNode, PageNodeKind, TextRun};
 use crate::flow::axes::{Axes, LogicalPoint, LogicalRect, LogicalSize, PhysicalRect};
+use crate::flow::block::viewport::Viewport;
 use crate::flow::block::Anchor;
 use crate::flow::element::Elastic;
 use crate::flow::frame::{between, Between, Case, Frame, FrameId};
@@ -35,9 +36,18 @@ pub struct Reference {
     /// Whether the edge at which the page is bound is the end-edge, for `inside` and
     /// `outside`
     pub bound_at_end: bool,
+    /// How far its before-edge is before the place where the content begins, from which
+    /// all distances in the block-progression-direction count
+    pub above: Mpt,
 }
 
 impl Reference {
+    /// The whole area on the page: `x`, `y`, width and height
+    #[must_use]
+    pub fn area(&self) -> [Mpt; 4] {
+        self.area_of(0..self.size.i, -self.above..self.size.b - self.above)
+    }
+
     /// The reference area of a cell in this one: `width` wide, and `start` from the start
     /// edge. Distances in the block-progression-direction are still those from the edge
     /// of this area.
@@ -54,6 +64,24 @@ impl Reference {
             size,
             ..*self
         }
+    }
+
+    /// What is between places in the two directions on the page: `x`, `y`, width and height
+    #[must_use]
+    pub fn area_of(&self, inline: Range<Mpt>, block: Range<Mpt>) -> [Mpt; 4] {
+        let rect = LogicalRect {
+            at: LogicalPoint {
+                i: inline.start,
+                b: block.start,
+            },
+            size: LogicalSize {
+                i: (inline.end - inline.start).max(0),
+                b: (block.end - block.start).max(0),
+            },
+        };
+        let area = self.axes.physical(rect, self.size);
+        let [x, y] = self.origin;
+        [area.x + x, area.y + y, area.width, area.height]
     }
 
     /// A rectangle of the area on the page: `x`, `y`, width and height
@@ -87,6 +115,9 @@ pub struct Placed {
     pub bound: Vec<(Anchor, [i32; 2])>,
     /// The markers of the inline objects that go on in it from the line before
     pub continued: Vec<Anchor>,
+    /// The containers in it with their content-rectangles, also if a number is missing. The
+    /// caller has to add them.
+    pub containers: Vec<(Arc<Viewport>, [Mpt; 4])>,
     /// The citations whose pages are not known
     pub missing: Vec<(Slot, Arc<ComputedStyle>)>,
 }
@@ -135,7 +166,12 @@ pub fn place_line(
         _ => 0,
     };
 
-    let start = at.i + line.start;
+    let flipped = if reference.bound_at_end {
+        line.flipped
+    } else {
+        0
+    };
+    let start = at.i + line.start + flipped;
     let rect = |i, len| {
         reference.rect(LogicalRect {
             at: LogicalPoint { i, b: at.b },
@@ -153,6 +189,7 @@ pub fn place_line(
         area,
         bound: content.places(x, area[1]),
         continued: std::mem::take(&mut content.continued),
+        containers: content.containers(x, baseline),
         missing,
     };
     if !placed.missing.is_empty() {
@@ -599,6 +636,35 @@ impl<'p> LineContent<'p> {
         bound.collect()
     }
 
+    /// Where the containers are. `x` is where the content begins on the page.
+    fn containers(&self, mut x: Mpt, baseline: i32) -> Vec<(Arc<Viewport>, [Mpt; 4])> {
+        let mut found = Vec::new();
+        let pieces = self.paragraph.text.pieces.get(self.pieces.clone());
+        let mut pieces = pieces.unwrap_or_default().iter();
+        if !pieces.any(|piece| piece.kind == InlineKind::Container) {
+            return found;
+        }
+        for item in &self.items {
+            match item {
+                &Item::Edge(edge) => x += self.edges[edge].width(),
+                Item::Empty(_) => {}
+                Item::Runs(runs) => {
+                    let Some(piece) = self.piece(runs.start) else {
+                        continue;
+                    };
+                    if let Some(Object::Container(container)) = piece.object.as_deref() {
+                        let top = Mpt::from(baseline) - piece.shift - container.reach[0];
+                        let [width, height] = container.viewport.size;
+                        let rect = [x, top + container.edge, width, height];
+                        found.push((Arc::clone(&container.viewport), rect));
+                    }
+                    x += self.part(runs).width().to_mpt() + self.object(piece);
+                }
+            }
+        }
+        found
+    }
+
     /// The glyphs of some runs, with a number in the place of the text reserved for it
     fn part(&self, runs: &Range<usize>) -> ShapedLine {
         match self.slots.get(&runs.start) {
@@ -698,7 +764,8 @@ impl<'p> LineContent<'p> {
                     graphic.paint(nodes, node, x, spot.baseline.into(), points);
                 }
             }
-            InlineKind::Blank | InlineKind::Nothing => {}
+            // Containers are added after the line.
+            InlineKind::Container | InlineKind::Blank | InlineKind::Nothing => {}
         }
         Ok(x + width)
     }

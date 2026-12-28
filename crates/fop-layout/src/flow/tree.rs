@@ -8,14 +8,29 @@ use std::sync::Arc;
 
 /// Gives out the numbers of [frames](super::frame::Frame), each of them once
 #[derive(Debug, Default)]
-pub struct FrameIds(u32);
+pub struct FrameIds {
+    next: u32,
+    measured_tables: u32,
+}
 
 impl FrameIds {
     /// A number that no other frame has
     pub fn assign(&mut self) -> FrameId {
-        let id = FrameId(self.0);
-        self.0 = self.0.saturating_add(1);
+        let id = FrameId(self.next);
+        self.next = self.next.saturating_add(1);
         id
+    }
+
+    /// Notes that a table begins whose cells are measured before its columns have a width.
+    pub fn note_measured_table(&mut self) {
+        self.measured_tables = self.measured_tables.saturating_add(1);
+    }
+
+    /// How many such tables have begun. What is laid out between two calls has some of them in
+    /// it, in whatever other object, if this grows.
+    #[must_use]
+    pub fn measured_tables(&self) -> u32 {
+        self.measured_tables
     }
 }
 

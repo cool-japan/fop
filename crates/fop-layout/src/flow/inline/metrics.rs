@@ -5,7 +5,7 @@
 //! font are those of the first font of its style: a character that comes from
 //! another font does not make its line higher than the others.
 
-use super::baseline::{line_height, Baselines};
+use super::baseline::{line_height, Baselines, Heights};
 use super::items::{InlineKind, Object, Piece};
 use crate::flow::element::Elastic;
 use crate::flow::frame::{Frame, FrameId, SpaceSpec};
@@ -211,12 +211,18 @@ pub(super) fn set_reach(
     fonts: &FontSession,
 ) -> Boxes {
     let graphics = pieces.iter().filter_map(|piece| {
-        let height = match piece.object.as_deref()? {
-            Object::Graphic(graphic) => graphic.height,
-            Object::Rule(thickness) => *thickness,
+        let [above, below] = match piece.object.as_deref()? {
+            Object::Graphic(graphic) => [graphic.height, 0],
+            Object::Rule(thickness) => [*thickness, 0],
+            Object::Container(container) => container.reach,
             Object::Dots(_) | Object::Content(..) => return None,
         };
-        Some((piece.frame.id, height))
+        let heights = Heights {
+            above,
+            below,
+            is_container: piece.kind == InlineKind::Container,
+        };
+        Some((piece.frame.id, heights))
     });
     let mut reaches = Reaches {
         baselines: Baselines::new(tree, fonts, graphics.collect()),
@@ -299,7 +305,7 @@ impl Reaches<'_> {
         let shift = self.counted_shift(frame);
         let graphic = self.baselines.graphics.get(&frame.id);
         let own = match graphic {
-            Some(&above) => Reach { above, below: 0 },
+            Some(&Heights { above, below, .. }) => Reach { above, below },
             None => self.style(&frame.style),
         };
         own.raised(shift)
@@ -327,12 +333,14 @@ impl Reaches<'_> {
         let shift = self.baselines.place(frame).shift;
         let content = match self.baselines.graphics.get(&frame.id) {
             // The height of a graphic is that of its border rectangle.
-            Some(&above) if !matches!(data, Some(FoNodeData::Leader)) => Reach {
-                above: above - edges[0] - edges[1],
+            Some(heights) if !matches!(data, Some(FoNodeData::Leader)) => Reach {
+                above: heights.above - edges[0],
+                below: heights.below - edges[1],
+            },
+            Some(heights) => Reach {
+                above: heights.above,
                 below: 0,
-            }
-            .raised(edges[1]),
-            Some(&above) => Reach { above, below: 0 },
+            },
             None => Nominal::new(self.baselines.fonts, style).font,
         };
         let content = content.raised(shift);

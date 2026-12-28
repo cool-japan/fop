@@ -4,9 +4,9 @@ use super::breaker::{Chosen, Part, Place};
 use super::inserts::{InsertRange, Inserts};
 use super::master::{Choices, Region, UNKNOWN_FLOW_NAME};
 use crate::area::page::{append, close, PageNode};
-use crate::flow::block::source::{report_lines, FlowSource};
+use crate::flow::block::source::{report_lines, FlowSource, Surroundings};
 use crate::flow::block::{BlockItem, BlockSource, Measure, Progress};
-use crate::flow::build::{build_part, height};
+use crate::flow::build::{build_part, height, paint_fixed};
 use crate::flow::element::List;
 use crate::flow::reference::{References, Retriever};
 use crate::flow::style::CONTENT_OVERFLOW;
@@ -168,7 +168,7 @@ impl<'d> Statics<'d> {
         };
         let list = boxes(
             content.node,
-            width,
+            (width, None),
             ids,
             references,
             &HashMap::new(),
@@ -232,7 +232,14 @@ impl<'d> Content<'d> {
     ) -> Result<Vec<PageNode>> {
         let room = region.size();
         let markers = references.retrieved(&self.retrievers);
-        let list = boxes(self.node, room.i, ids, references, &markers, services)?;
+        let list = boxes(
+            self.node,
+            (room.i, Some(room.b)),
+            ids,
+            references,
+            &markers,
+            services,
+        )?;
         let part = whole(&list, room.b);
         let height = height(&list, &part);
         let tree = references.tree();
@@ -260,15 +267,16 @@ impl<'d> Content<'d> {
         if let Some(viewport) = viewport {
             close(&mut nodes, viewport);
         }
+        paint_fixed(&mut nodes, references, bound_at_end, services)?;
         report_lines(&list, 0..list.len(), tree, services)?;
         Ok(nodes)
     }
 }
 
-/// All boxes of a static content in a column of this width
+/// All boxes of a static content in a column of this width. `height` is that of the region.
 fn boxes(
     content: NodeId,
-    width: Mpt,
+    (width, height): (Mpt, Option<Mpt>),
     ids: &mut FrameIds,
     references: &References<'_>,
     markers: &HashMap<NodeId, NodeId>,
@@ -287,7 +295,13 @@ fn boxes(
         column: width,
         span: width,
     };
+    let surroundings = Surroundings {
+        height,
+        page: references.sheet(),
+        area: None,
+    };
     let mut source = FlowSource::new(tree, content, measure, &mut cx);
+    source = source.with_surroundings(surroundings);
     let mut list = List::new();
     while source.more(Part::UNLIMITED, &mut list, &mut cx)? != Progress::Finished {}
     Ok(list)
@@ -295,7 +309,7 @@ fn boxes(
 
 /// The boxes as one part: static content is never broken. If it is higher than `room`, its
 /// spaces are shrunk.
-fn whole(list: &List<BlockItem>, room: Mpt) -> Chosen {
+pub(in crate::flow) fn whole(list: &List<BlockItem>, room: Mpt) -> Chosen {
     let extent = list.extent(0, list.len());
     let (over, elastic) = (extent.opt - room, extent.opt - extent.min);
     let ratio = if over > 0 && elastic > 0 {

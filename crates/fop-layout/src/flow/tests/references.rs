@@ -308,7 +308,7 @@ fn ids_in_objects_that_are_left_out() {
     let tree = flow(
         (200, 60),
         &format!(
-            r#"<fo:block>a</fo:block><fo:block-container><fo:table id="t"><fo:table-body>{row}</fo:table-body></fo:table></fo:block-container><fo:block>b<fo:inline-container><fo:block id="i">X</fo:block></fo:inline-container> <fo:leader leader-pattern="use-content" leader-length="12pt"><fo:inline id="l">x</fo:inline></fo:leader> <fo:page-number-citation ref-id="c"/><fo:page-number-citation ref-id="i"/><fo:page-number-citation ref-id="l"/></fo:block>"#
+            r#"<fo:block>a</fo:block><fo:float float="before"><fo:table id="t"><fo:table-body>{row}</fo:table-body></fo:table></fo:float><fo:block>b<fo:inline-container><fo:block id="i">X</fo:block></fo:inline-container> <fo:leader leader-pattern="use-content" leader-length="12pt"><fo:inline id="l">x</fo:inline></fo:leader> <fo:page-number-citation ref-id="c"/><fo:page-number-citation ref-id="i"/><fo:page-number-citation ref-id="l"/></fo:block>"#
         ),
     );
     let (pages, events) = events(&tree);
@@ -319,9 +319,15 @@ fn ids_in_objects_that_are_left_out() {
     for id in ["t", "r", "c", "b"] {
         assert_eq!(pages.id(id), (1, 10.0, 22.0), "{id}");
     }
-    assert_eq!(pages.id("i"), (1, 16.0, 22.0));
-    assert_eq!(pages.id("l"), (1, 22.0, 22.0));
-    assert!(pages.texts(0)[1].ends_with(" 111"), "{:?}", pages.texts(0));
+    // An inline-container is laid out: its content begins below the half-leading of the
+    // line, (12 - 7.86) / 2, and "X" is 6pt wide.
+    assert_eq!(pages.id("i"), (1, 16.0, 24.07));
+    assert_eq!(pages.id("l"), (1, 28.0, 22.0));
+    assert!(
+        pages.texts(0).iter().any(|text| text.ends_with(" 111")),
+        "{:?}",
+        pages.texts(0)
+    );
 }
 
 /// "Pages 3 to 7": both numbers are known only after the page with the line, and the line

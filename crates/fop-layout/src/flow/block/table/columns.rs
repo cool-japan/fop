@@ -8,6 +8,7 @@ use super::grid::Column;
 use crate::flow::block::side_by_side::SideBySide;
 use crate::flow::block::{BlockItem, BoxContent};
 use crate::flow::element::{BreakTo, List};
+use crate::flow::frame::Frame;
 use crate::flow::inline::items::Paragraph;
 use crate::flow::Mpt;
 use fop_core::style::{ColumnWidth, LengthPercent};
@@ -242,6 +243,7 @@ pub(super) fn widen(columns: &mut [Width], needed: [Mpt; 2]) {
 pub(super) fn content(list: &List<BlockItem>) -> [Mpt; 2] {
     let mut widths = [0; 2];
     let mut paragraph_before = None;
+    let mut paragraph_width = 0;
     let mut next = 0;
     while next < list.len() {
         let number = next;
@@ -249,6 +251,11 @@ pub(super) fn content(list: &List<BlockItem>) -> [Mpt; 2] {
         let Some(item) = list.get(number) else {
             continue;
         };
+        let floats = item.payload.beside.iter().flat_map(|beside| &beside.floats);
+        let floats = floats.map(|float| float.viewport.widths());
+        let [widest, beside] = floats.fold([0; 2], |[widest, sum], [least, best]| {
+            [widest.max(least), sum + best]
+        });
         let stacking = &item.payload.frame.style.stacking;
         // Percentages are left out, as there is nothing yet that they could refer to.
         let indents = stacking.start_indent.length + stacking.end_indent.length;
@@ -257,6 +264,8 @@ pub(super) fn content(list: &List<BlockItem>) -> [Mpt; 2] {
             BoxContent::Line { paragraph, .. } => {
                 let known = Arc::as_ptr(paragraph);
                 if paragraph_before.replace(known) == Some(known) {
+                    widths[0] = widths[0].max(widest);
+                    widths[1] = widths[1].max(paragraph_width + beside);
                     continue;
                 }
                 let text = &item.payload.frame.style.text;
@@ -276,11 +285,39 @@ pub(super) fn content(list: &List<BlockItem>) -> [Mpt; 2] {
                 }
                 of_group(&group)
             }
+            BoxContent::Viewport(viewport) => viewport.widths(),
             BoxContent::Empty => [0; 2],
         };
+        let found = found.map(|found| found + indents);
+        paragraph_width = found[1];
+        // Text is wide enough if it has room beside its floats.
+        let found = [found[0].max(widest), found[1] + beside];
+        let found = in_containers(&item.payload.frame, found);
         for (width, found) in widths.iter_mut().zip(found) {
-            *width = (*width).max(found + indents);
+            *width = (*width).max(found);
         }
+    }
+    widths
+}
+
+/// What the containers around a block make of the widths that it needs from edge to edge
+fn in_containers(frame: &Arc<Frame>, mut widths: [Mpt; 2]) -> [Mpt; 2] {
+    let mut within = frame.within;
+    let mut around = frame.parent.as_ref();
+    while let Some(frame) = around.filter(|_| within.is_some()) {
+        around = frame.parent.as_ref();
+        if !frame.is_reference() || frame.within == within {
+            continue;
+        }
+        within = frame.within;
+        let style = &frame.style;
+        let width = style.dimensions.inline_progression.optimum.given();
+        if let Some(width) = width.and_then(LengthPercent::as_length) {
+            widths = [width.to_mpt(); 2];
+        }
+        let stacking = &style.stacking;
+        let indents = stacking.start_indent.length + stacking.end_indent.length;
+        widths = widths.map(|width| width + indents.to_mpt());
     }
     widths
 }

@@ -418,6 +418,7 @@ impl Region {
             size: self.size(),
             axes: self.axes,
             bound_at_end,
+            above: down,
         }
     }
 
@@ -461,20 +462,25 @@ impl Region {
     /// From the coordinates of the turned content to those of the page
     #[must_use]
     pub fn transform(&self) -> Option<[f32; 6]> {
-        let [x, y, width, height] = self.rect;
-        let (matrix, corner) = match self.axes.turns {
-            0 => return None,
-            1 => ([0.0, -1.0, 1.0, 0.0], [x, y + height]),
-            2 => ([-1.0, 0.0, 0.0, -1.0], [x + width, y + height]),
-            _ => ([0.0, 1.0, -1.0, 0.0], [x + width, y]),
-        };
-        let ([a, b, c, d], [e, f]) = (matrix, corner.map(|at| at as f32));
-        Some([a, b, c, d, e, f])
+        turn_matrix(self.rect, self.axes.turns)
     }
 
     fn points(&self) -> [i32; 4] {
         self.rect.map(|at| Length::from_mpt(at).millipoints())
     }
+}
+
+/// From the coordinates of content that is turned in a rectangle to those around it
+pub(in crate::flow) fn turn_matrix(rect: [Mpt; 4], turns: u8) -> Option<[f32; 6]> {
+    let [x, y, width, height] = rect;
+    let (matrix, corner) = match turns {
+        0 => return None,
+        1 => ([0.0, -1.0, 1.0, 0.0], [x, y + height]),
+        2 => ([-1.0, 0.0, 0.0, -1.0], [x + width, y + height]),
+        _ => ([0.0, 1.0, -1.0, 0.0], [x + width, y]),
+    };
+    let ([a, b, c, d], [e, f]) = (matrix, corner.map(|at| at as f32));
+    Some([a, b, c, d, e, f])
 }
 
 /// A page with its regions
@@ -688,6 +694,12 @@ impl PageMaster {
                 ..size
             },
         }
+    }
+
+    /// Whether its pages are not as high as their content
+    #[must_use]
+    pub fn has_fixed_height(&self) -> bool {
+        self.plan.height.is_some()
     }
 
     /// The region for the flow, which has its true place only on pages of a fixed height

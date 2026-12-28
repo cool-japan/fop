@@ -11,11 +11,13 @@ use super::element::{BreakCost, BreakTo, Elastic, Item, Joint, List, Payload};
 use super::frame::{between, Between, Case, Frame, SpaceSpec};
 use super::inline::items::Paragraph;
 use super::{LayoutContext, Mpt};
+use float::Beside;
 use fop_core::style::LengthPercent;
-use fop_core::{NodeId, Result};
+use fop_core::{ComputedStyle, NodeId, Result};
 use fop_types::Length;
 use side_by_side::SideBySide;
 use std::sync::Arc;
+use viewport::{Placed, Viewport};
 
 /// Something without a size that is bound to a place in the content
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -94,6 +96,10 @@ pub struct BlockItem {
     /// Ids and markers of what has no box between this one and the one before. After
     /// the last box of a list there are more, at [`Bound::AT_END`].
     pub anchors: Vec<Bound>,
+    /// The containers that are at [`Anchor::Placed`] among these
+    pub placed: Vec<Arc<Placed>>,
+    /// What the side floats around it do
+    pub beside: Option<Box<Beside>>,
 }
 
 impl BlockItem {
@@ -106,6 +112,8 @@ impl BlockItem {
             empty: Vec::new(),
             trailing: Vec::new(),
             anchors: Vec::new(),
+            placed: Vec::new(),
+            beside: None,
         }
     }
 }
@@ -127,6 +135,8 @@ pub enum BoxContent {
         /// The number of the cut, from 1
         cut: u32,
     },
+    /// A container that is one box
+    Viewport(Arc<Viewport>),
     /// Nothing: a page or a bordered block that holds no content
     Empty,
 }
@@ -187,7 +197,7 @@ impl BoxContent {
                 let line = paragraph.lines.get(*line as usize)?;
                 Some(line.leading)
             }
-            Self::Cut { .. } | Self::Empty => None,
+            Self::Cut { .. } | Self::Viewport(_) | Self::Empty => None,
         }
     }
 }
@@ -250,6 +260,11 @@ impl List<BlockItem> {
             next.content.leading(),
         ];
         add_leading(&mut joint, &around, leading);
+        if let Some(beside) = &next.beside {
+            // Lines beside floats stay where they are.
+            joint.none = Elastic::rigid(joint.none.opt + beside.extra);
+            joint.after += Elastic::rigid(beside.extra);
+        }
         if let BoxContent::Cut { group, cut: 1 } = &next.content {
             let mut cost = *group.outside(0);
             cost.join(&joint.cost);
@@ -327,11 +342,7 @@ impl List<BlockItem> {
             if paragraph_before.replace(paragraph) != Some(paragraph) {
                 growth += std::mem::take(&mut run).growth();
                 // Indents with a percentage change as well, such as `label-end()`.
-                let stacking = &item.payload.frame.style.stacking;
-                let change = |indent: LengthPercent| {
-                    (indent.resolve(Length::from_mpt(wider)) - indent.length).to_mpt()
-                };
-                run.wider = wider - change(stacking.start_indent) - change(stacking.end_indent);
+                run.wider = wider_in(&item.payload.frame, wider);
             }
             run.add(
                 item.payload.content.natural_width(),
@@ -359,7 +370,7 @@ impl List<BlockItem> {
                 lines_before = paragraph.lines_before + line;
             }
             BoxContent::Cut { group, cut } => cells = group.places(cut - 1),
-            BoxContent::Empty => {}
+            BoxContent::Viewport(_) | BoxContent::Empty => {}
         }
         Some(Resume {
             joint,
@@ -386,6 +397,35 @@ impl List<BlockItem> {
             next.map(|n| &*n.frame),
         ))
     }
+}
+
+/// How much wider the lines of a block become if the reference-area of its list is `wider`
+fn wider_in(frame: &Frame, wider: Mpt) -> Mpt {
+    let inside = |style: &ComputedStyle, wider: Mpt| {
+        let change = |indent: LengthPercent| {
+            (indent.resolve(Length::from_mpt(wider)) - indent.length).to_mpt()
+        };
+        let stacking = &style.stacking;
+        wider - change(stacking.start_indent) - change(stacking.end_indent)
+    };
+    let mut containers = Vec::new();
+    let mut within = frame.within;
+    let mut around = frame.parent.as_ref();
+    while let Some(frame) = around.filter(|_| within.is_some()) {
+        around = frame.parent.as_ref();
+        if frame.is_reference() && frame.within != within {
+            within = frame.within;
+            containers.push(frame);
+        }
+    }
+    let wider = containers.into_iter().rev().fold(wider, |wider, frame| {
+        let width = frame.style.dimensions.inline_progression.optimum;
+        match width.given() {
+            Some(width) => (width.resolve(Length::from_mpt(wider)) - width.length).to_mpt(),
+            None => inside(&frame.style, wider),
+        }
+    });
+    inside(&frame.style, wider)
 }
 
 /// What a [`BlockSource`] has done

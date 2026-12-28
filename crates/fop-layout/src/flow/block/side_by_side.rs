@@ -210,6 +210,7 @@ impl List<BlockItem> {
                     let mut cells = group.cells.iter();
                     cells.find_map(|cell| Some(cell.gap + cell.at.b + cell.list.first_baseline()?))
                 }
+                BoxContent::Viewport(viewport) => viewport.first_baseline(),
                 BoxContent::Cut { .. } | BoxContent::Empty => None,
             };
             Some(above + self.inner(0, number + 1).opt - item.len.opt + in_box?)
@@ -1144,6 +1145,7 @@ impl SideBySide {
             };
             let before = cut.checked_sub(1).map(|before| &self.cuts[before]);
             let before = before.map(|before| self.above(before, number as usize) as u32);
+            cost.remake |= joint.cost.remake;
             if joint.cost.forced == BreakTo::None {
                 cost.join(&joint.cost);
             } else if before.is_some_and(|before| before < at) {

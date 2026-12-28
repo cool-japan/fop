@@ -5,10 +5,11 @@
 //! [resolver](Between::place) that has given the breaker its lengths, so that they fit
 //! the breaks that were chosen.
 
-use super::axes::{LogicalPoint, LogicalRect, LogicalSize};
+use super::axes::LogicalPoint;
 use super::block::side_by_side::RowPart;
 use super::block::table::paint::{close_row, Meets, OnPage, Rows};
-use super::block::{BlockItem, Bound, BoxContent};
+use super::block::viewport::{clip, Placed, CLIP};
+use super::block::{Anchor, BlockItem, Bound, BoxContent};
 use super::element::{Elastic, List};
 use super::frame::{Between, Case, Frame, FrameId, FrameKind, Mark, MarkKind, SpaceSpec};
 use super::inline::place::{place_line, Reference};
@@ -41,20 +42,61 @@ pub fn build_part(
 ) -> Result<()> {
     references.begin_areas(nodes.len());
     let mut builder = AreaBuilder {
-        nodes,
-        list,
-        reference,
-        references,
         ratio: f64::from(chosen.ratio),
         repeat: chosen.repeat,
-        is_cell: false,
-        rows: OnPage::default(),
-        meets: [Meets::Same; 2],
-        below: 0,
-        open: Vec::new(),
-        at: 0,
+        ..AreaBuilder::new(nodes, list, reference, references)
     };
-    builder.part(chosen.from, chosen.to, services)
+    builder.whole_part(chosen.from, chosen.to, reference.area(), services)
+}
+
+/// The same for the content of a window. Its outermost frame is that of the object with the
+/// window, which has an area already.
+///
+/// # Errors
+///
+/// Those of [`build_part`]
+pub(super) fn build_inside(
+    nodes: &mut Vec<PageNode>,
+    list: &List<BlockItem>,
+    chosen: &Chosen,
+    reference: &Reference,
+    references: &mut References<'_>,
+    services: Services<'_>,
+) -> Result<()> {
+    let mut builder = AreaBuilder {
+        ratio: f64::from(chosen.ratio),
+        is_cell: true,
+        ..AreaBuilder::new(nodes, list, reference, references)
+    };
+    builder.whole_part(chosen.from, chosen.to, reference.area(), services)
+}
+
+/// Adds the containers that have their place on the page itself, not in a region.
+///
+/// # Errors
+///
+/// Those of [`build_part`]
+pub(super) fn paint_fixed(
+    nodes: &mut Vec<PageNode>,
+    references: &mut References<'_>,
+    bound_at_end: bool,
+    services: Services<'_>,
+) -> Result<()> {
+    let [width, height] = references.sheet();
+    let before = references.turn(None);
+    // There can be others in them.
+    loop {
+        let mut fixed = references.take_fixed();
+        if fixed.is_empty() {
+            references.turn(before);
+            return Ok(());
+        }
+        fixed.sort_by_key(|(placed, _)| placed.level());
+        for (placed, at) in fixed {
+            let area = [0, 0, width, height];
+            placed.paint(nodes, area, at, bound_at_end, references, services)?;
+        }
+    }
 }
 
 /// How high the content of a part is, with the spaces and edges at its ends. This is where
@@ -84,6 +126,19 @@ struct Open<'l> {
     goes_on: bool,
     /// The rows of a table that are on this page
     rows: OnPage,
+    /// The window of a container that hides what is outside of it
+    window: Option<usize>,
+    /// The lowest end of the floats that it has to hold here
+    lowest: Mpt,
+}
+
+/// A container that is placed on the area around it when the size of that is known
+struct Pending {
+    placed: Arc<Placed>,
+    /// The container around it in the list, if there is one
+    container: Option<FrameId>,
+    /// The upper left corner that it has without a position
+    at: [Mpt; 2],
 }
 
 struct AreaBuilder<'a, 'd, 'l> {
@@ -108,6 +163,33 @@ struct AreaBuilder<'a, 'd, 'l> {
     open: Vec<Open<'l>>,
     /// This place, from the top of the part
     at: Mpt,
+    pending: Vec<Pending>,
+}
+
+impl<'a, 'd, 'l> AreaBuilder<'a, 'd, 'l> {
+    /// At the top of a part of `list`
+    fn new(
+        nodes: &'a mut Vec<PageNode>,
+        list: &'l List<BlockItem>,
+        reference: &'a Reference,
+        references: &'a mut References<'d>,
+    ) -> Self {
+        Self {
+            nodes,
+            list,
+            reference,
+            references,
+            ratio: 0.0,
+            repeat: true,
+            is_cell: false,
+            rows: OnPage::default(),
+            meets: [Meets::Same; 2],
+            below: 0,
+            open: Vec::new(),
+            at: 0,
+            pending: Vec::new(),
+        }
+    }
 }
 
 impl<'l> AreaBuilder<'_, '_, 'l> {
@@ -118,6 +200,7 @@ impl<'l> AreaBuilder<'_, '_, 'l> {
         let mut next = from;
         while next < to {
             services.ctx.checkpoint()?;
+            self.side_floats(next, services)?;
             next = if let Some(row) = self.list.row(next, to) {
                 let ends = [next == from, row.end == to];
                 let end = row.end;
@@ -136,6 +219,80 @@ impl<'l> AreaBuilder<'_, '_, 'l> {
         Ok(())
     }
 
+    /// Adds the side floats that stand at a box, which begins where the builder is.
+    fn side_floats(&mut self, number: usize, services: Services<'_>) -> Result<()> {
+        let beside = self.list.get(number);
+        let beside = beside.and_then(|item| item.payload.beside.as_deref());
+        for float in beside.iter().flat_map(|beside| &beside.floats) {
+            services.ctx.checkpoint()?;
+            let within = float.within;
+            let reference = within.map_or(*self.reference, |w| w.reference(self.reference));
+            let start = float.start[usize::from(reference.bound_at_end)];
+            let [width, height] = float.viewport.size;
+            let top = self.at + float.down;
+            let area = reference.area_of(start..start + width, top..top + height);
+            let rect = area.map(|at| Length::from_mpt(at).millipoints());
+            self.references.object(&float.anchors, rect, [false; 2]);
+            let mut open = self.open.iter_mut();
+            if let Some(open) = open.find(|open| Some(open.frame.id) == float.container) {
+                open.lowest = open.lowest.max(top + height);
+            }
+            let bound_at_end = reference.bound_at_end;
+            let (references, nodes) = (&mut *self.references, &mut *self.nodes);
+            float
+                .viewport
+                .paint(nodes, area, bound_at_end, references, services)?;
+        }
+        Ok(())
+    }
+
+    /// Adds a part and what is placed on the reference-area around it, which is `area`.
+    fn whole_part(
+        &mut self,
+        from: usize,
+        to: usize,
+        area: [Mpt; 4],
+        services: Services<'_>,
+    ) -> Result<()> {
+        self.part(from, to, services)?;
+        let pending = std::mem::take(&mut self.pending);
+        self.place(pending, area, services)
+    }
+
+    /// Adds the areas of containers with an absolute position on `area`, one over the
+    /// other.
+    fn place(
+        &mut self,
+        mut pending: Vec<Pending>,
+        area: [Mpt; 4],
+        services: Services<'_>,
+    ) -> Result<()> {
+        pending.sort_by_key(|pending| pending.placed.level());
+        let bound_at_end = self.reference.bound_at_end;
+        for Pending { placed, at, .. } in pending {
+            services.ctx.checkpoint()?;
+            if placed.is_fixed() {
+                self.references.fix(placed, at);
+                continue;
+            }
+            placed.paint(
+                self.nodes,
+                area,
+                at,
+                bound_at_end,
+                self.references,
+                services,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// The area that places in a frame count from
+    fn reference_of(&self, frame: &Frame) -> Reference {
+        let within = frame.within;
+        within.map_or(*self.reference, |within| within.reference(self.reference))
+    }
+
     /// Adds the areas of cells side by side. Each of them goes on from one end of the
     /// part to the other, whatever cuts there are between. The spaces in them have their
     /// best length, which is the one that the breaker knows.
@@ -144,23 +301,33 @@ impl<'l> AreaBuilder<'_, '_, 'l> {
         if row.group.table.is_some() {
             return self.table_rows(row, ends, services);
         }
+        let around = self.reference_around(row.end);
+        let container = self.container();
         for share in row.group.shares(row.from, row.to) {
-            let reference = self.reference.cell(share.cell.at.i, share.cell.width);
+            let reference = around.cell(share.cell.at.i, share.cell.width);
+            let top = self.at + share.gap;
             let mut cell = AreaBuilder {
-                nodes: &mut *self.nodes,
-                list: &share.cell.list,
-                reference: &reference,
-                references: &mut *self.references,
-                ratio: 0.0,
-                repeat: true,
-                is_cell: false,
-                rows: OnPage::default(),
-                meets: [Meets::Same; 2],
-                below: 0,
-                open: Vec::new(),
-                at: self.at + share.gap,
+                at: top,
+                ..AreaBuilder::new(
+                    &mut *self.nodes,
+                    &share.cell.list,
+                    &reference,
+                    &mut *self.references,
+                )
             };
+            if share.cell.frame.is_reference() {
+                let (i, b) = (0..share.cell.width, top..top + share.height());
+                let area = reference.area_of(i, b);
+                cell.whole_part(share.from, share.to, area, services)?;
+                continue;
+            }
+            // A part of a list is no reference-area: the one around it counts.
             cell.part(share.from, share.to, services)?;
+            let pending = std::mem::take(&mut cell.pending).into_iter();
+            self.pending.extend(pending.map(|pending| Pending {
+                container,
+                ..pending
+            }));
         }
         self.at += row.group.extent(row.from, row.to).opt;
         Ok(())
@@ -175,7 +342,8 @@ impl<'l> AreaBuilder<'_, '_, 'l> {
         services: Services<'_>,
     ) -> Result<()> {
         let (from, to) = (row.from, row.to);
-        let rows = Rows::new(row.group, (from, to), self.reference, self.at);
+        let around = self.reference_around(row.end);
+        let rows = Rows::new(row.group, (from, to), &around, self.at);
         let Some(rows) = rows else {
             return Ok(());
         };
@@ -192,7 +360,7 @@ impl<'l> AreaBuilder<'_, '_, 'l> {
         let is_table = |open: &&mut Open<'_>| open.frame.kind == FrameKind::Table;
         let on_page = self.open.iter_mut().rev().find(is_table);
         let on_page = on_page.map_or(&mut self.rows, |open| &mut open.rows);
-        let around = rows.backgrounds(self.nodes, on_page);
+        let background = rows.backgrounds(self.nodes, on_page);
         // Rows and cells have an area on every page that they reach, whether something of
         // their content is there or not.
         for (frame, rect, broken) in rows.frames() {
@@ -207,26 +375,24 @@ impl<'l> AreaBuilder<'_, '_, 'l> {
             let [from, to] = placed.joints;
             if from < to {
                 let cell = placed.cell;
-                let reference = self.reference.cell(cell.at.i, cell.width);
+                let reference = around.cell(cell.at.i, cell.width);
+                let edges = placed.edges.map(|edge| self.at + edge);
+                let area = reference.area_of(0..cell.width, edges[0]..edges[1]);
                 let mut cell = AreaBuilder {
-                    nodes: &mut *self.nodes,
-                    list: &cell.list,
-                    reference: &reference,
-                    references: &mut *self.references,
-                    ratio: 0.0,
-                    repeat: true,
                     is_cell: true,
-                    rows: OnPage::default(),
-                    meets: [Meets::Same; 2],
-                    below: 0,
-                    open: Vec::new(),
-                    at: self.at + placed.edges[0] + placed.shift,
+                    at: edges[0] + placed.shift,
+                    ..AreaBuilder::new(
+                        &mut *self.nodes,
+                        &cell.list,
+                        &reference,
+                        &mut *self.references,
+                    )
                 };
-                cell.part(from, to, services)?;
+                cell.whole_part(from, to, area, services)?;
             }
             close(self.nodes, area);
         }
-        close_row(self.nodes, around);
+        close_row(self.nodes, background);
         self.at += row.group.extent(from, to).opt;
         Ok(())
     }
@@ -285,19 +451,16 @@ impl<'l> AreaBuilder<'_, '_, 'l> {
             (true, _) => [Meets::Repeated, Meets::Break],
         };
         let is_known = self.references.begin_rows((frame.id, side));
+        let reference = self.reference_of(frame);
         let mut inner = AreaBuilder {
-            nodes: &mut *self.nodes,
-            list: &repeat.content,
-            reference: self.reference,
-            references: &mut *self.references,
-            ratio: 0.0,
-            repeat: true,
-            is_cell: false,
-            rows: OnPage::default(),
             meets,
-            below: 0,
-            open: Vec::new(),
             at,
+            ..AreaBuilder::new(
+                &mut *self.nodes,
+                &repeat.content,
+                &reference,
+                &mut *self.references,
+            )
         };
         inner.part(0, repeat.content.len(), services)?;
         let rows = inner.rows;
@@ -314,11 +477,19 @@ impl<'l> AreaBuilder<'_, '_, 'l> {
             return Ok(());
         };
         let height = item.len.at(self.ratio);
+        let frame = &item.payload.frame;
+        let reference = self.reference_of(frame);
+        if let BoxContent::Viewport(viewport) = &item.payload.content {
+            let inline = viewport_inline(frame, viewport.size[0]);
+            let rect = reference.area_of(inline, self.at..self.at + height);
+            let bound_at_end = reference.bound_at_end;
+            viewport.paint(self.nodes, rect, bound_at_end, self.references, services)?;
+        }
         if let BoxContent::Line { paragraph, line } = &item.payload.content {
             let number = *line;
             if let Some(line) = paragraph.lines.get(number as usize) {
                 let start = item.payload.frame.style.stacking.start_indent;
-                let width = Length::from_mpt(self.reference.size.i);
+                let width = Length::from_mpt(reference.size.i);
                 let at = LogicalPoint {
                     i: start.resolve(width).to_mpt(),
                     b: self.at,
@@ -329,7 +500,7 @@ impl<'l> AreaBuilder<'_, '_, 'l> {
                     line,
                     at,
                     height,
-                    self.reference,
+                    &reference,
                     self.references.numbers(),
                 )?;
                 if placed.missing.is_empty() {
@@ -340,11 +511,16 @@ impl<'l> AreaBuilder<'_, '_, 'l> {
                         line: number,
                         at,
                         height,
-                        reference: *self.reference,
+                        reference,
                     };
                     let place = self.references.wait(line, &placed.missing);
                     let (node, kind) = (Some(paragraph.frame.node), PageNodeKind::Late(place));
                     append(self.nodes, [PageNode::new(node, placed.area, kind)]);
+                }
+                for (viewport, rect) in placed.containers {
+                    let bound_at_end = reference.bound_at_end;
+                    let (references, nodes) = (&mut *self.references, &mut *self.nodes);
+                    viewport.paint_window(nodes, rect, bound_at_end, references, services)?;
                 }
                 // The line can cite what is in it, so it has to wait first.
                 for marker in placed.continued {
@@ -377,11 +553,7 @@ impl<'l> AreaBuilder<'_, '_, 'l> {
     /// Notes what is bound to places between the boxes at a joint, as far as it is on this
     /// side of a break. `start` is where the box before ends.
     fn bound(&mut self, number: usize, around: &Between<'_>, case: Case, start: Mpt) {
-        let is_here = |bound: &Bound| match case {
-            Case::None => true,
-            Case::Before => !bound.is_after(around.empty_before()),
-            Case::After => bound.is_after(around.empty_before()),
-        };
+        let is_here = |bound: &Bound| is_on_side(bound, around, case);
         let before = number.checked_sub(1).filter(|_| case != Case::After);
         let ended = (before.and_then(|number| self.list.get(number)))
             .filter(|_| self.list.get(number).is_none());
@@ -411,26 +583,85 @@ impl<'l> AreaBuilder<'_, '_, 'l> {
                 (None, Case::Before) => (&*payload.frame, at),
                 (None, _) => (&*payload.frame, self.at),
             };
-            let [x, y, ..] = self.rect(frame.inline.clone(), at..at);
+            let [x, y, ..] = self.rect(frame, at..at);
             for bound in anchors {
+                if let Anchor::Placed(node) = bound.anchor {
+                    let placed = payload.placed.iter().find(|placed| placed.node() == node);
+                    self.stand(placed, at);
+                }
                 self.references.anchor(bound.anchor, [x, y]);
             }
         }
     }
 
-    /// A rectangle between places in the two directions
-    fn rect(&self, inline: Range<Mpt>, block: Range<Mpt>) -> [i32; 4] {
+    /// The border rectangle of a frame between two places
+    fn rect(&self, frame: &Frame, block: Range<Mpt>) -> [i32; 4] {
         // Indents can leave less than nothing, as negative spaces can.
-        self.reference.rect(LogicalRect {
-            at: LogicalPoint {
-                i: inline.start,
-                b: block.start,
-            },
-            size: LogicalSize {
-                i: (inline.end - inline.start).max(0),
-                b: (block.end - block.start).max(0),
-            },
+        let area = self
+            .reference_of(frame)
+            .area_of(frame.inline.clone(), block);
+        area.map(|at| Length::from_mpt(at).millipoints())
+    }
+
+    /// The innermost container that is open
+    fn container(&self) -> Option<FrameId> {
+        let mut open = self.open.iter().rev().map(|open| open.frame);
+        let container = open.find(|frame| frame.is_reference() && frame.parent.is_some());
+        container.map(|frame| frame.id)
+    }
+
+    /// The area that the content of the block around a row counts from, whose last box is
+    /// before `end`
+    fn reference_around(&self, end: usize) -> Reference {
+        let item = end.checked_sub(1).and_then(|last| self.list.get(last));
+        item.map_or(*self.reference, |item| {
+            self.reference_of(&item.payload.frame)
         })
+    }
+
+    /// Finds the containers with an absolute position that are bound to a joint. The area
+    /// that they belong to can end there.
+    fn expect(&mut self, number: usize, around: &Between<'_>, case: Case) {
+        let list = self.list;
+        let before = number.checked_sub(1).and_then(|number| list.get(number));
+        let next = list.get(number);
+        let last = before.filter(|_| next.is_none() && case != Case::After);
+        for item in last.into_iter().chain(next) {
+            let item = &item.payload;
+            for placed in &item.placed {
+                let anchor = Anchor::Placed(placed.node());
+                let bound = item.anchors.iter().find(|bound| bound.anchor == anchor);
+                let is_here = bound.is_some_and(|bound| {
+                    let is_end = bound.at == Bound::AT_END;
+                    is_end == next.is_none() && (is_end || is_on_side(bound, around, case))
+                });
+                if is_here {
+                    self.pending.push(Pending {
+                        placed: Arc::clone(placed),
+                        container: placed.container(),
+                        at: [0; 2],
+                    });
+                    self.stand(Some(placed), self.at);
+                }
+            }
+        }
+    }
+
+    /// Notes where a container with an absolute position would stand without one.
+    fn stand(&mut self, placed: Option<&Arc<Placed>>, at: Mpt) {
+        let Some(placed) = placed else {
+            return;
+        };
+        let mut pending = self.pending.iter_mut().rev();
+        let pending = pending.find(|pending| Arc::ptr_eq(&pending.placed, placed));
+        let Some(pending) = pending else {
+            // The area around it has ended here.
+            return;
+        };
+        let within = placed.within();
+        let reference = within.map_or(*self.reference, |w| w.reference(self.reference));
+        let [x, y, ..] = reference.area_of(placed.inline(), at..at);
+        pending.at = [x, y];
     }
 
     /// Opens and closes the frames that begin and end at a joint, and goes on to the
@@ -440,7 +671,14 @@ impl<'l> AreaBuilder<'_, '_, 'l> {
             return Ok(());
         };
         work(1 + around.closing.len() + around.opening.len());
-        let [leading, before_line] = self.leading(number, &around, case);
+        // Lines beside floats are where they have been broken for.
+        let next = self.list.get(number).filter(|_| case != Case::Before);
+        let beside = next.and_then(|item| item.payload.beside.as_deref());
+        let extra = beside.map_or(0, |beside| beside.extra);
+        let is_rigid = beside.is_some() && case == Case::None;
+        let ratio = if is_rigid { 0.0 } else { self.ratio };
+        let [leading, before_line] = self.leading(number, &around, (case, ratio));
+        self.expect(number, &around, case);
         let (end_of_box, start) = (self.at, self.at + leading);
         let broken: Vec<&'l Frame> = if case == Case::None {
             Vec::new()
@@ -460,12 +698,16 @@ impl<'l> AreaBuilder<'_, '_, 'l> {
             }
         }
 
-        let ratio = self.ratio;
+        let pushed = beside.map_or(&[][..], |beside| &beside.pushed);
+        let mut push = 0;
         let mut marks: Vec<Mark<'l>> = Vec::new();
         let set = |space: Elastic| space.at(ratio);
         let len = around.place(case, self.repeat, set, |mark| marks.push(mark));
         for mark in &marks {
-            let at = start + mark.at;
+            if let Some((_, more)) = pushed.iter().find(|(id, _)| *id == mark.frame.id) {
+                push = *more;
+            }
+            let at = start + mark.at + if mark.side == 0 { push } else { 0 };
             // Frames that are broken are opened above and closed below, because they
             // have marks only if they retain some of their edge.
             let is_broken = known.contains(&mark.frame.id);
@@ -475,20 +717,19 @@ impl<'l> AreaBuilder<'_, '_, 'l> {
                     self.repeated(mark.frame, side, (at, false), services)?
                 }
                 (MarkKind::Edge, 0, _) => self.enter(mark.frame, at, false),
-                (MarkKind::Edge, ..) => self.leave(at, false),
+                (MarkKind::Edge, ..) => self.leave(at, false, services)?,
             }
         }
-        self.at = start + len + before_line;
+        self.at = start + len + extra + before_line;
 
         if case == Case::Before {
-            // The edges at the end follow each other from the innermost outwards.
-            let mut bottom = start + len;
-            let mut bottoms = Vec::with_capacity(self.open.len());
-            for open in &self.open {
-                bottoms.push(bottom);
-                bottom -= self.broken_edge(open.frame, 1);
-            }
-            for bottom in bottoms.into_iter().rev() {
+            // The edges at the end follow each other from the innermost outwards. A container
+            // reaches down to the floats that are in it.
+            let edges = self.open.iter();
+            let edges: Mpt = edges.map(|open| self.broken_edge(open.frame, 1)).sum();
+            let mut bottom = start + len - edges;
+            while let Some(open) = self.open.last() {
+                bottom = bottom.max(open.lowest) + self.broken_edge(open.frame, 1);
                 if let Some(frame) = self.open.last().map(|open| open.frame) {
                     if self.is_repeated(frame, 1) {
                         let gap = frame.repeat[1].as_ref().map_or(0, |repeat| repeat.gap);
@@ -496,7 +737,7 @@ impl<'l> AreaBuilder<'_, '_, 'l> {
                         self.repeated(frame, 1, (at, true), services)?;
                     }
                 }
-                self.leave(bottom, true);
+                self.leave(bottom, true, services)?;
             }
         }
         self.bound(number, &around, case, end_of_box);
@@ -518,7 +759,7 @@ impl<'l> AreaBuilder<'_, '_, 'l> {
 
     /// The half-leading that is no part of the lines around a joint: right after the
     /// line before, and right before the line after
-    fn leading(&self, number: usize, around: &Between<'_>, case: Case) -> [Mpt; 2] {
+    fn leading(&self, number: usize, around: &Between<'_>, (case, ratio): (Case, f64)) -> [Mpt; 2] {
         let of = |number: usize| self.list.get(number)?.payload.content.leading();
         let before = number.checked_sub(1).and_then(of).map(|spaces| spaces[1]);
         let after = of(number).map(|spaces| spaces[0]);
@@ -527,7 +768,7 @@ impl<'l> AreaBuilder<'_, '_, 'l> {
             return [0; 2];
         }
         let spaces = around.leading(case, before, after);
-        spaces.map(|space| space.at(self.ratio))
+        spaces.map(|space| space.at(ratio))
     }
 
     /// Whether the next frame around those that are open is a table cell. Its box is there
@@ -548,19 +789,23 @@ impl<'l> AreaBuilder<'_, '_, 'l> {
             let kind = PageNodeKind::Block(decoration);
             open(self.nodes, PageNode::new(Some(frame.node), [0; 4], kind))
         });
+        let window = (frame.is_clipped)
+            .then(|| open(self.nodes, PageNode::new(Some(frame.node), [0; 4], CLIP)));
         self.open.push(Open {
             frame,
             area,
             top,
             goes_on,
             rows: OnPage::default(),
+            window,
+            lowest: top,
         });
     }
 
     /// Ends the area of the innermost frame, which goes on in another part or not.
-    fn leave(&mut self, bottom: Mpt, goes_on: bool) {
+    fn leave(&mut self, bottom: Mpt, goes_on: bool, services: Services<'_>) -> Result<()> {
         let Some(open) = self.open.pop() else {
-            return;
+            return Ok(());
         };
         let frame = open.frame;
         let bottom = if frame.kind == FrameKind::RowGroup {
@@ -571,19 +816,21 @@ impl<'l> AreaBuilder<'_, '_, 'l> {
         if frame.kind == FrameKind::Table && !goes_on {
             self.references.end_table(frame.id);
         }
-        let rect = self.rect(frame.inline.clone(), open.top..bottom);
+        self.end_container(&open, (bottom, goes_on), services)?;
+        let rect = self.rect(frame, open.top..bottom);
         if !self.is_box_of_cell() {
             let broken = [open.goes_on, goes_on];
             self.references.object(&frame.anchors, rect, broken);
         }
         let Some(area) = open.area else {
-            return;
+            return Ok(());
         };
         let ends = [open.goes_on, goes_on];
-        open.rows.lines(self.nodes, self.reference, ends);
+        let reference = self.reference_of(frame);
+        open.rows.lines(self.nodes, &reference, ends);
         close(self.nodes, area);
         let Some(node) = self.nodes.get_mut(area) else {
-            return;
+            return Ok(());
         };
         node.rect = rect;
         if let PageNodeKind::Block(decoration) = &mut node.kind {
@@ -597,7 +844,65 @@ impl<'l> AreaBuilder<'_, '_, 'l> {
             };
             decoration.open = sides.physical(mode);
         }
+        Ok(())
     }
+
+    /// Adds what is placed on a container that ends here, and closes its window.
+    fn end_container(
+        &mut self,
+        open: &Open<'l>,
+        (bottom, goes_on): (Mpt, bool),
+        services: Services<'_>,
+    ) -> Result<()> {
+        let frame = open.frame;
+        let is_of = |pending: &mut Pending| pending.container == Some(frame.id);
+        let pending: Vec<Pending> = if self.pending.is_empty() {
+            Vec::new()
+        } else {
+            self.pending.extract_if(.., is_of).collect()
+        };
+        if pending.is_empty() && open.window.is_none() {
+            return Ok(());
+        }
+        let edge = |side: usize, is_broken: bool| {
+            let edge = frame.edge[side];
+            if is_broken {
+                edge.retained()
+            } else {
+                edge.len()
+            }
+        };
+        let block = open.top + edge(0, open.goes_on)..bottom - edge(1, goes_on);
+        let base = self.reference_of(frame);
+        // The frame knows only how far its border rectangle reaches.
+        let inline = &frame.inline;
+        let [start, end] = frame.inner;
+        let area = base.area_of(inline.start + start..inline.end - end, block);
+        self.place(pending, area, services)?;
+        if let Some(window) = open.window {
+            close(self.nodes, window);
+            if let Some(node) = self.nodes.get_mut(window) {
+                let rect = clip(&frame.style, area);
+                node.rect = rect.map(|at| Length::from_mpt(at).millipoints());
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Whether something is bound to this side of a break
+const fn is_on_side(bound: &Bound, around: &Between<'_>, case: Case) -> bool {
+    match case {
+        Case::None => true,
+        Case::Before => !bound.is_after(around.empty_before()),
+        Case::After => bound.is_after(around.empty_before()),
+    }
+}
+
+/// Where the content of a container begins and ends
+fn viewport_inline(frame: &Frame, width: Mpt) -> Range<Mpt> {
+    let start = frame.inline.start + frame.inner[0];
+    start..start + width
 }
 
 #[cfg(not(test))]

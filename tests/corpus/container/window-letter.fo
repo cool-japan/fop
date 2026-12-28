@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- A letter whose address stands in the window of an envelope, by absolute position. -->
+<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format" font-family="Courier" font-size="10pt" line-height="12pt">
+  <fo:layout-master-set>
+    <fo:simple-page-master master-name="letter" page-width="210mm" page-height="297mm" margin="20mm">
+      <fo:region-body margin-top="85mm" margin-bottom="25mm"/>
+    </fo:simple-page-master>
+  </fo:layout-master-set>
+  <fo:page-sequence master-reference="letter">
+    <fo:flow flow-name="xsl-region-body">
+      <fo:block-container absolute-position="fixed" left="20mm" top="45mm" width="85mm" height="45mm">
+        <fo:block-container height="17.7mm" display-align="after">
+          <fo:block font-size="7pt" line-height="8pt">Sender Ltd</fo:block>
+        </fo:block-container>
+        <fo:block>Jane Doe</fo:block>
+        <fo:block>12 Main Street</fo:block>
+        <fo:block>10115 Berlin</fo:block>
+      </fo:block-container>
+      <fo:block-container absolute-position="absolute" top="-35mm" right="0mm" width="60mm">
+        <fo:block>Reference 4711</fo:block>
+        <fo:block>Date 2025-03-01</fo:block>
+      </fo:block-container>
+      <fo:block font-weight="bold" space-after="12pt">Subject</fo:block>
+      <fo:block>Dear Madam</fo:block>
+      <fo:block break-before="page">Second page</fo:block>
+    </fo:flow>
+  </fo:page-sequence>
+</fo:root>
