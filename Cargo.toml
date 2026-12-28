@@ -65,6 +65,7 @@ fop-layout = { workspace = true }
 fop-render = { workspace = true, features = ["raster"] }
 
 [dev-dependencies]
+fop-xslt = { workspace = true }
 criterion = { workspace = true }
 oxiarc-deflate = { workspace = true }
 oxiarc-png = { workspace = true }

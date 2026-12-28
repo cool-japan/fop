@@ -174,7 +174,7 @@ fn is_near(a: &[f64], b: &[f64]) -> bool {
     a.iter().zip(b).all(|(a, b)| (a - b).abs() < NEAR)
 }
 
-fn is_among(filled: &[Filled], color: [f64; 3], bounds: [f64; 4]) -> bool {
+pub fn is_among(filled: &[Filled], color: [f64; 3], bounds: [f64; 4]) -> bool {
     let is_it = |found: &Filled| is_near(&found.color, &color) && is_near(&found.bounds, &bounds);
     filled.iter().any(is_it)
 }

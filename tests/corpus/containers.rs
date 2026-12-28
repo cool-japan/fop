@@ -14,6 +14,7 @@ use fop_context::Context;
 use fop_layout::area::page::{LinkTarget, PageArea, PageNodeKind, PagePoint};
 use fop_layout::flow::DocumentLayout;
 use fop_render::{Conversion, RasterFormat, RasterRenderer};
+use fop_resources::ImageId;
 use std::collections::HashMap;
 use std::fmt::Write;
 
@@ -23,23 +24,23 @@ const NEAR: f64 = 0.0025;
 const URI: &str = "https://example.org/";
 
 /// A generator of numbers (xorshift)
-struct Random(u64);
+pub struct Random(pub u64);
 
 impl Random {
-    fn below(&mut self, limit: u64) -> u64 {
+    pub fn below(&mut self, limit: u64) -> u64 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
         (self.0 >> 11) % limit
     }
 
-    fn one_in(&mut self, count: u64) -> bool {
+    pub fn one_in(&mut self, count: u64) -> bool {
         self.below(count) == 0
     }
 }
 
 /// The background of the container `c` and this number, which no other one has
-fn color_of(number: usize) -> usize {
+pub fn color_of(number: usize) -> usize {
     0x40_40_40 + (number * 0x35_4b_1d) % 0xb0_b0_b0
 }
 
@@ -197,21 +198,25 @@ impl Document {
 }
 
 /// A rectangle from the lower left corner of a page 360pt high, from the upper one
-fn from_top([left, bottom, right, top]: [f64; 4], height: f64) -> [f64; 4] {
+pub fn from_top([left, bottom, right, top]: [f64; 4], height: f64) -> [f64; 4] {
     [left, height - top, right, height - bottom]
 }
 
-fn height(page: &PageArea) -> f64 {
+pub fn height(page: &PageArea) -> f64 {
     f64::from(page.size.1) / 1000.0
 }
 
-fn rect(node: [i32; 4]) -> [f64; 4] {
+pub fn rect(node: [i32; 4]) -> [f64; 4] {
     node.map(|side| f64::from(side) / 1000.0)
 }
 
 /// Links are where their areas are, as far as these can be seen, and lead to the page of the
 /// id. Returns how many there are.
-fn compare_links(files: &Files, pages: &[PageArea], points: &HashMap<&str, &PagePoint>) -> usize {
+pub fn compare_links(
+    files: &Files,
+    pages: &[PageArea],
+    points: &HashMap<&str, &PagePoint>,
+) -> usize {
     let probe = Probe::load(&files.pdf).expect("test: readable");
     let mut count = 0;
     for (index, page) in pages.iter().enumerate() {
@@ -259,7 +264,7 @@ fn compare_links(files: &Files, pages: &[PageArea], points: &HashMap<&str, &Page
 /// The id of a container leads to the upper left corner of its box as it is seen on the page,
 /// also where the lines around it are turned: a reader shows the page from there on to the
 /// right and downwards. Returns how many boxes there are.
-fn compare_ids(pages: &[PageArea], points: &HashMap<&str, &PagePoint>) -> usize {
+pub fn compare_ids(pages: &[PageArea], points: &HashMap<&str, &PagePoint>) -> usize {
     let mut boxes = HashMap::new();
     for page in pages {
         visit(page, |node, on_page, _| {
@@ -291,7 +296,7 @@ fn compare_ids(pages: &[PageArea], points: &HashMap<&str, &PagePoint>) -> usize 
 }
 
 /// Plain text has the words whose middle can be seen.
-fn compare_text(files: &Files, pages: &[PageArea]) {
+pub fn compare_text(files: &Files, pages: &[PageArea]) {
     let mut plain = files.text.split('\u{C}');
     for page in pages {
         let plain = plain.next().expect("test: a page");
@@ -319,9 +324,27 @@ fn compare_text(files: &Files, pages: &[PageArea]) {
     }
 }
 
+/// An SVG image that is one rectangle of this colour. Every colour makes another image.
+pub fn figure(number: usize) -> String {
+    let color = color_of(number);
+    format!(
+        r##"<fo:instream-foreign-object><svg xmlns="http://www.w3.org/2000/svg" width="24" height="12"><rect width="24" height="12" fill="#{color:06x}"/></svg></fo:instream-foreign-object>"##
+    )
+}
+
+/// The colour of a [`figure`]
+pub fn figure_color(conversion: &Conversion, image: ImageId) -> Option<[u8; 3]> {
+    let source = conversion.services().images.source(image)?;
+    let source = std::str::from_utf8(&source).ok()?;
+    let (_, digits) = source.split_once("fill=\"#")?;
+    let color = u32::from_str_radix(digits.get(..6)?, 16).ok()?;
+    let [_, red, green, blue] = color.to_be_bytes();
+    Some([red, green, blue])
+}
+
 /// The colours of the page model at some points of a page: the last background that is there.
 /// Points near an edge or a line of text are left out.
-fn sample(page: &PageArea) -> Vec<([usize; 2], [u8; 3])> {
+fn sample(conversion: &Conversion, page: &PageArea) -> Vec<([usize; 2], [u8; 3])> {
     let mut fills: Vec<([f64; 4], [u8; 3])> = Vec::new();
     let mut lines = Vec::new();
     visit(page, |node, on_page, clip| {
@@ -335,6 +358,10 @@ fn sample(page: &PageArea) -> Vec<([usize; 2], [u8; 3])> {
                 if color.a == 255 {
                     fills.push((area, [color.r, color.g, color.b]));
                 }
+            }
+            PageNodeKind::Image(image) => {
+                let color = figure_color(conversion, *image).expect("test: a figure");
+                fills.push((area, color));
             }
             PageNodeKind::Text(_) | PageNodeKind::Line { .. } | PageNodeKind::Late(_) => {
                 lines.push(area);
@@ -364,7 +391,7 @@ fn sample(page: &PageArea) -> Vec<([usize; 2], [u8; 3])> {
 }
 
 /// Returns how many points of a colour have been compared.
-fn compare_pixels(conversion: &Conversion, fo: &str, pages: &[PageArea]) -> usize {
+pub fn compare_pixels(conversion: &Conversion, fo: &str, pages: &[PageArea]) -> usize {
     let tree = parse(fo).expect("test: parsed");
     let mut images = Vec::new();
     let renderer = RasterRenderer::new(72).with_conversion(conversion);
@@ -386,7 +413,7 @@ fn compare_pixels(conversion: &Conversion, fo: &str, pages: &[PageArea]) -> usiz
         let size = reader.output_buffer_size().expect("test: a small page");
         let mut samples = vec![0; size];
         reader.next_frame(&mut samples).expect("test: pixels");
-        for ([x, y], expected) in sample(page) {
+        for ([x, y], expected) in sample(conversion, page) {
             let at = (y * width + x) * channels;
             assert_eq!(samples[at..at + 3], expected, "{x} {y} on {}", page.index);
             count += usize::from(expected != [255; 3]);

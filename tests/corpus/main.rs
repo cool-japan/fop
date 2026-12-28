@@ -18,6 +18,8 @@ mod source;
 #[allow(dead_code)]
 #[path = "../support/mod.rs"]
 mod support;
+mod together;
+mod transformed;
 mod widths;
 mod written;
 
