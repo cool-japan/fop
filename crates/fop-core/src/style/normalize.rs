@@ -536,6 +536,12 @@ pub(super) fn explain(id: P, message: &str) -> String {
     if message.ends_with(" is not a colour") {
         return "not a color".to_string();
     }
+    // The warning quotes the value already.
+    let kinds = ["a length", "a percentage", "an integer", "an angle"];
+    let is_kind = |kind: &&str| message.ends_with(&format!("` is not {kind}"));
+    if let Some(kind) = kinds.into_iter().find(is_kind) {
+        return format!("not {kind}");
+    }
     if message.contains("% of ") && message.ends_with(" is not a value of this property") {
         return "a length cannot be used here".to_string();
     }
@@ -653,6 +659,8 @@ mod tests {
         for (id, message, expected) in [
             (P::Color, "`redd` is not a colour", "not a color"),
             (P::Width, "expected a length, got `3`", "not a length"),
+            (P::ColumnWidth, "`auto` is not a length", "not a length"),
+            (P::ColumnNumber, "`x` is not an integer", "not an integer"),
             (P::Width, "expected `)`, found the end", incomplete),
             (P::Width, "unexpected `*`", incomplete),
             (
