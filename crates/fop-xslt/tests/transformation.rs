@@ -4,7 +4,10 @@ use fop_context::{
     CancelToken, CollectSink, Context, Event, EventPolicy, Limits, Severity, StopReason,
 };
 use fop_core::{FoNodeData, FoTree};
-use fop_resources::{AccessPolicy, MemoryResolver, PolicyResolver, ResourceResolver, Uri};
+use fop_resources::{
+    AccessPolicy, MemoryResolver, PolicyResolver, ResourceData, ResourceError, ResourceRequest,
+    ResourceResolver, Uri,
+};
 use fop_types::Location;
 use fop_xslt::{Catalogs, FoResult, Source, Transformation, XsltError};
 use std::sync::Arc;
@@ -159,6 +162,51 @@ fn the_tree_is_that_of_the_written_document() {
         foreign_xml,
         "<svg xmlns=\"http://www.w3.org/2000/svg\"><g x=\"&lt;\"></g><none xmlns=\"\"></none></svg>"
     );
+}
+
+/// A stylesheet that copies its input gives the tree of the document itself.
+#[test]
+fn copies_of_the_corpus_give_the_same_trees() {
+    let copy =
+        "<xsl:stylesheet version=\"1.0\" xmlns:xsl=\"http://www.w3.org/1999/XSL/Transform\">\
+        <xsl:template match=\"@*|node()\"><xsl:copy><xsl:apply-templates select=\"@*|node()\"/>\
+        </xsl:copy></xsl:template></xsl:stylesheet>";
+    let nodes = |tree: &FoTree| -> Vec<String> {
+        tree.iter()
+            .map(|(_, node)| format!("{:?} {:?} {:?}", node.data, node.id, node.style))
+            .collect()
+    };
+    let messages = |tree: &FoTree| -> Vec<_> {
+        let all = tree.diagnostics.iter();
+        all.map(|warning| (warning.code, warning.message.clone()))
+            .collect()
+    };
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus");
+    let mut open = vec![root];
+    let mut count = 0;
+    while let Some(path) = open.pop() {
+        if path.is_dir() {
+            let entries = std::fs::read_dir(&path).expect("test: directory");
+            open.extend(entries.map(|entry| entry.expect("test: entry").path()));
+            continue;
+        }
+        if path.extension().is_none_or(|extension| extension != "fo") {
+            continue;
+        }
+        let document = std::fs::read_to_string(&path).expect("test: UTF-8");
+        let name = path.display();
+        let copy = Run::new(copy, &document);
+        let Ok(parsed) = fop_core::FoTreeBuilder::new().parse_str(&document) else {
+            // One that is refused is so in both ways.
+            assert!(!copy.error().is_empty(), "{name}");
+            continue;
+        };
+        let copied = copy.tree();
+        assert_eq!(nodes(&copied), nodes(&parsed), "{name}");
+        assert_eq!(messages(&copied), messages(&parsed), "{name}");
+        count += 1;
+    }
+    assert!(count > 50, "only {count} documents");
 }
 
 #[test]
@@ -578,6 +626,113 @@ fn catalogs_say_where_things_are() {
     }
 }
 
+/// Counts what is read.
+struct Counting(Arc<dyn ResourceResolver>, std::sync::Mutex<Vec<String>>);
+
+impl ResourceResolver for Counting {
+    fn resolve(&self, request: &ResourceRequest<'_>) -> Result<ResourceData, ResourceError> {
+        let mut read = self.1.lock().expect("test: lock");
+        read.push(request.uri.to_string());
+        self.0.resolve(request)
+    }
+}
+
+/// Every address is looked for in all catalogs, but each of them is read once, and one
+/// that is not a catalog is reported in every run.
+#[test]
+fn catalogs_in_catalogs_are_read_once() {
+    let catalog = |entries: &str| {
+        format!("<catalog xmlns='urn:oasis:names:tc:entity:xmlns:xml:catalog'>{entries}</catalog>")
+    };
+    let main = catalog("<nextCatalog catalog='broken.xml'/><nextCatalog catalog='next.xml'/>");
+    let entries: String = (1..=50)
+        .map(|n| format!("<uri name='urn:q:{n}' uri='q.xml'/>"))
+        .collect();
+    let next = catalog(&entries);
+    let counting = Arc::new(Counting(
+        files(&[
+            ("file:///cat/main.xml", &main),
+            ("file:///cat/next.xml", &next),
+            ("file:///cat/broken.xml", "<no-catalog/>"),
+            ("file:///cat/q.xml", "<q>1</q>"),
+        ]),
+        std::sync::Mutex::default(),
+    ));
+    let mut catalogs = Catalogs::new(counting.clone());
+    catalogs
+        .add(&Context::default(), &uri("file:///cat/main.xml"))
+        .expect("test: a catalog");
+    let stylesheet = block(
+        "<xsl:value-of select=\"sum(for $n in 1 to 50 return document(concat('urn:q:', $n)))\"/>",
+    );
+    let transformation = Transformation::new(Source::new("s", stylesheet.as_bytes()))
+        .with_resolver(counting.clone())
+        .with_catalogs(catalogs);
+    for _ in 0..2 {
+        counting.1.lock().expect("test: lock").clear();
+        let events = Arc::new(CollectSink::default());
+        let ctx = Context::builder().sink(events.clone()).build();
+        let result = transformation
+            .run(&ctx.expect("test: context"), Source::new("d", b"<a/>"))
+            .expect("test: a result");
+        let tree = result.fo_tree(Default::default()).expect("test: FO");
+        assert_eq!(text(&tree), "50");
+        assert_eq!(
+            *counting.1.lock().expect("test: lock"),
+            [
+                "file:///cat/broken.xml",
+                "file:///cat/next.xml",
+                "file:///cat/q.xml"
+            ]
+        );
+        let events = events.take();
+        let [event] = events.as_slice() else {
+            panic!("one event: {events:?}");
+        };
+        assert_eq!(event.id.as_str(), "xslt.catalog-not-read");
+        assert_eq!(event.param("uri"), Some("file:///cat/broken.xml"));
+    }
+}
+
+#[test]
+fn a_parameter_that_nobody_declares_is_reported() {
+    let module = stylesheet("<xsl:param name=\"p:deep\" xmlns:p=\"urn:p\"/>");
+    let main = stylesheet(
+        "<xsl:include href=\"m.xsl\"/><xsl:param name=\" own \"/>\
+         <xsl:template name=\"t\"><xsl:param name=\"local\"/></xsl:template>\
+         <xsl:template match=\"/\"><fo:root/></xsl:template>",
+    );
+    let events = Arc::new(CollectSink::default());
+    let ctx = Context::builder().sink(events.clone()).build();
+    let base = uri(BASE);
+    let names = [
+        "own",
+        "{urn:p}deep",
+        "Q{urn:p}deep",
+        "{}own",
+        "deep",
+        "local",
+        "p:deep",
+    ];
+    let transformation = Transformation::new(Source::new("s", main.as_bytes()).with_uri(&base))
+        .with_resolver(files(&[("file:///job/styles/m.xsl", &module)]));
+    names
+        .iter()
+        .fold(transformation, |all, name| all.with_parameter(*name, "x"))
+        .run(&ctx.expect("test: context"), Source::new("d", b"<a/>"))
+        .expect("test: a result");
+    let events = events.take();
+    let found: Vec<_> = events
+        .iter()
+        .map(|event| (event.id.as_str(), event.param("name").unwrap_or_default()))
+        .collect();
+    let unknown = "xslt.unknown-parameter";
+    assert_eq!(
+        found,
+        [(unknown, "deep"), (unknown, "local"), (unknown, "p:deep")]
+    );
+}
+
 /// A stylesheet that never ends, and does so in one instruction after the other
 fn endless() -> String {
     block(
@@ -679,19 +834,77 @@ fn deep_recursion_and_deep_documents_do_no_harm() {
     let error = Run::new(&stylesheet(content), "<a/>").error();
     assert!(error.contains("XTDE0640"), "{error}");
 
-    let deep = 100_000;
-    let document = format!("{}{}", "<a>".repeat(deep), "</a>".repeat(deep));
-    let count = block("<xsl:value-of select=\"count(//a)\"/>");
-    let run = Run::new(&count, &document);
-    match &run.result {
-        Ok(_) => assert_eq!(run.text(), "100000"),
-        Err(error) => assert!(matches!(error, XsltError::NotXml { .. }), "{error}"),
+    let nested = |depth: usize| format!("{}{}", "<a>".repeat(depth), "</a>".repeat(depth));
+    // Copies, comparisons and keys go down into all levels.
+    let count = stylesheet(
+        "<xsl:key name=\"k\" match=\"a\" use=\"name()\"/><xsl:strip-space elements=\"*\"/>\
+         <xsl:template match=\"/\"><xsl:variable name=\"v\"><xsl:copy-of select=\"/\"/></xsl:variable>\
+         <fo:root><fo:page-sequence master-reference=\"p\"><fo:flow flow-name=\"f\"><fo:block>\
+         <xsl:value-of select=\"count($v//a), count(key('k', 'a')), deep-equal(/, $v)\"/>\
+         </fo:block></fo:flow></fo:page-sequence></fo:root></xsl:template>",
+    );
+    assert_eq!(Run::new(&count, &nested(1000)).text(), "1000 1000 true");
+    // `<a>` has three characters.
+    for depth in [1001, 100_000] {
+        assert_eq!(
+            Run::new(&count, &nested(depth)).error(),
+            "data.xml:1:3001: more than 1000 elements are open at once"
+        );
     }
+    // A document that is read by the stylesheet
+    let run = Run::with(
+        files(&[("file:///job/styles/deep.xml", &nested(1001))]),
+        &block("<xsl:value-of select=\"count(document('deep.xml')//a)\"/>"),
+        "<a/>",
+    );
+    let error = run.error();
+    assert!(
+        error.contains("deep.xml:1:3001: more than 1000 elements"),
+        "{error}"
+    );
+
+    // Instructions need more. There are the root element, the template and the block, too.
+    let instructions = |depth: usize| {
+        let content = format!(
+            "<xsl:template name=\"n\">{}<fo:block>x</fo:block>{}</xsl:template>",
+            "<xsl:if test=\"1\">".repeat(depth - 3),
+            "</xsl:if>".repeat(depth - 3)
+        );
+        stylesheet(&content)
+    };
+    let main = stylesheet(
+        "<xsl:include href=\"n.xsl\"/><xsl:template match=\"/\"><fo:root><fo:page-sequence \
+         master-reference=\"p\"><fo:flow flow-name=\"f\"><xsl:call-template name=\"n\"/></fo:flow>\
+         </fo:page-sequence></fo:root></xsl:template>",
+    );
+    let include = |depth| {
+        let module = instructions(depth);
+        Run::with(
+            files(&[("file:///job/styles/n.xsl", &module)]),
+            &main,
+            "<a/>",
+        )
+    };
+    assert_eq!(include(300).text(), "x");
+    for depth in [301, 20_000] {
+        let error = include(depth).error();
+        assert!(error.starts_with("n.xsl:2:"), "{error}");
+        assert!(
+            error.contains("more than 300 elements are open at once"),
+            "{error}"
+        );
+        let error = Run::new(&instructions(depth), "<a/>").error();
+        assert!(
+            error.contains("more than 300 elements are open at once"),
+            "{error}"
+        );
+    }
+
     // Templates for every level need the stack; the depth of the result is limited.
     let copy = stylesheet(
         "<xsl:template match=\"/\"><fo:root><xsl:apply-templates/></fo:root></xsl:template>\
          <xsl:template match=\"a\"><x><xsl:apply-templates/></x></xsl:template>",
     );
-    let error = Run::new(&copy, &document[deep * 3 - 900..deep * 3 + 1200]).error();
+    let error = Run::new(&copy, &nested(300)).error();
     assert!(error.contains("element nesting depth"), "{error}");
 }

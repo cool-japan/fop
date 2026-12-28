@@ -1,10 +1,10 @@
 //! XSLT transformation of the input
 
-use fop_context::{Location as Place, Resource};
+use fop_context::Resource;
 use fop_core::xml::ParseLimits;
 use fop_core::FoTree;
 use fop_resources::{AccessPolicy, PolicyResolver, Uri};
-use fop_xslt::{Catalogs, FoResult, Source, Transformation, XsltError};
+use fop_xslt::{Catalogs, FoResult, Origins, Source, Transformation, XsltError};
 use log::debug;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -92,9 +92,9 @@ impl Transformed {
             .map_err(|error| failure(error, session, failed))
     }
 
-    /// The stylesheet that has made what is at a place of the tree
-    pub fn file_at(&self, place: Place) -> Option<String> {
-        self.0.file_at(place)
+    /// The stylesheets that have made what is at the places of the tree
+    pub fn origins(&self) -> Origins {
+        self.0.origins()
     }
 }
 

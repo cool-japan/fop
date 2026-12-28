@@ -10,7 +10,7 @@ of this file are run by the test suite.
 | `INPUT` (first argument) | XSL-FO document |
 | `--fo FILE`, `-fo FILE` | the same as an option |
 | `--xml FILE --xsl FILE` | XML document and the XSLT stylesheet that turns it into XSL-FO |
-| `--param NAME VALUE` | parameter for the stylesheet, a string; can be repeated. A name in a namespace is written `{uri}name`. A parameter that the stylesheet does not declare has no effect |
+| `--param NAME VALUE` | parameter for the stylesheet, a string; can be repeated. A name in a namespace is written `{uri}name`. A parameter that the stylesheet does not declare has no effect, and gives a warning |
 | `--foout FILE` | saves the XSL-FO document that the stylesheet makes, as XML. It can be the only output, or there can be another one |
 | `--catalog=FILE` | XML catalog (OASIS XML Catalogs) for the files that the stylesheet and the XML document name; can be repeated. `--catalog` alone uses those in the environment variable `XML_CATALOG_FILES`, separated by spaces |
 
@@ -27,8 +27,8 @@ fop --xml data.xml --xsl style.xsl --catalog=catalog.xml output.pdf
 ### XSLT
 
 The transformation is a part of the program; no other program is started. It
-understands XSLT 1.0 and the essentials of 2.0 and 3.0, with the EXSLT function
-`exsl:node-set`.
+understands XSLT 1.0 and the essentials of 2.0 and 3.0, with the EXSLT functions
+such as `exsl:node-set`.
 
 - Everything that `xsl:import`, `xsl:include`, `document()` and the like read is subject
   to [`--allow`](#files-that-the-document-names), and so are the document type definition
@@ -40,7 +40,8 @@ understands XSLT 1.0 and the essentials of 2.0 and 3.0, with the EXSLT function
   with exit code 1.
 - `xsl:result-document` writes no files, and gives a warning.
 - `--timeout`, `--limit` and `--strict-limits` include the transformation. The limit for
-  `nodes` also limits the steps that it can take.
+  `nodes` also limits the steps that it can take. In a stylesheet, 300 elements can be
+  open at once, and in another document that is read, 1000.
 - Messages about the XSL-FO document have the place in the stylesheet that has made the
   element, and the name of the stylesheet.
 
@@ -114,7 +115,7 @@ fop -c fop.xconf input.fo output.pdf
 
 | Element | Effect |
 |---|---|
-| `base` | as `--base-uri` |
+| `base` | as `--base-uri`; a name without a slash at the end is a directory too, unless it is that of a file |
 | `font-base` | what the names of font files are relative to; the default is `base` |
 | `source-resolution` | dots per inch of pictures that have no resolution; the default is 72. It will be of use when the layout shows pictures |
 | `target-resolution` | as `--dpi` |
@@ -131,6 +132,9 @@ fonts in the file.
 
 Every other element and attribute is reported with its line and column: as unknown, or
 as known without having an effect here (`metrics-url` or `accessibility`, for example).
+Of an element that is there twice, the first counts. The version of `--pdfa` counts more
+than a `version` in the file. A value that cannot be read, such as `300pixels` for
+`target-resolution`, is an error (exit code 2).
 Values that say what the program does anyway are not reported.
 
 ## PDF options

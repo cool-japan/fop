@@ -30,7 +30,7 @@ pub enum Document {
     Text(Vec<u8>),
     /// The result of a stylesheet, which is not text
     #[cfg(feature = "xslt")]
-    Transformed(Arc<crate::xslt::Transformed>),
+    Transformed(crate::xslt::Transformed),
 }
 
 impl Session {
@@ -128,7 +128,7 @@ impl Session {
             }
             #[cfg(feature = "xslt")]
             Document::Transformed(document) => {
-                self.events.set_stylesheets(Arc::clone(document));
+                self.events.set_stylesheets(document.origins());
                 document.fo_tree(limits, self)?
             }
         };
@@ -214,7 +214,7 @@ pub struct EventLog {
     shows_messages: bool,
     /// Where the places of the document are, if a stylesheet has made it
     #[cfg(feature = "xslt")]
-    stylesheets: Mutex<Option<Arc<crate::xslt::Transformed>>>,
+    stylesheets: Mutex<fop_xslt::Origins>,
 }
 
 /// What `<xsl:message>` says
@@ -246,25 +246,25 @@ impl EventLog {
     }
 
     #[cfg(feature = "xslt")]
-    fn set_stylesheets(&self, document: Arc<crate::xslt::Transformed>) {
+    fn set_stylesheets(&self, origins: fop_xslt::Origins) {
         let stylesheets = self.stylesheets.lock();
-        *stylesheets.unwrap_or_else(PoisonError::into_inner) = Some(document);
+        *stylesheets.unwrap_or_else(PoisonError::into_inner) = origins;
     }
 
-    /// The stylesheet or configuration file that the location of an event is in
+    /// The stylesheet that the location of an event is in
     fn stylesheet(&self, event: &Event) -> Option<String> {
         if let Some(name) = event.param("stylesheet") {
             return Some(name.to_string());
         }
-        // Those have a file of their own.
+        // Those have a file of their own, which the log names.
         if event.id.as_str().starts_with("config.") {
-            return event.param("path").map(str::to_string);
+            return None;
         }
         #[cfg(feature = "xslt")]
         {
             let stylesheets = self.stylesheets.lock();
             let stylesheets = stylesheets.unwrap_or_else(PoisonError::into_inner);
-            stylesheets.as_ref()?.file_at(event.location?)
+            stylesheets.file_at(event.location?)
         }
         #[cfg(not(feature = "xslt"))]
         None

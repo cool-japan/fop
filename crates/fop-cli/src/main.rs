@@ -417,7 +417,7 @@ fn read_input(
         };
         let document = xslt::transform(&request, job, session)?;
         reporter.finish_phase("XSLT transformation complete", phase.elapsed());
-        return Ok(Document::Transformed(Arc::new(document)));
+        return Ok(Document::Transformed(document));
     }
     Ok(Document::Text(data))
 }

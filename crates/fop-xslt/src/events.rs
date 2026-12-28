@@ -7,6 +7,10 @@ use fop_context::EventId;
 /// location is the place in that file.
 pub const MESSAGE: EventId = EventId::new("xslt.message");
 
+/// The caller sets a parameter that the stylesheet does not declare. The parameters are
+/// its `name` and the `stylesheet`.
+pub const UNKNOWN_PARAMETER: EventId = EventId::new("xslt.unknown-parameter");
+
 /// The external part of a document type, or a parameter entity, cannot be read. The
 /// parameters are its `uri` and the `reason`.
 pub const DTD_NOT_READ: EventId = EventId::new("xslt.dtd-not-read");

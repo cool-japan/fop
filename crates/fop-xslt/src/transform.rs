@@ -3,11 +3,12 @@ use crate::error::{place, XsltError};
 use crate::events;
 use crate::loader::Loader;
 use crate::names::Names;
+use crate::parameters::{declared, expanded};
 use crate::result::FoResult;
 use fop_context::{Context, Event, Resource, Severity, StopReason};
-use fop_resources::{DenyAll, ResourceResolver, Uri};
+use fop_resources::{DenyAll, ResourceKind, ResourceResolver, Uri};
 use fop_types::Location;
-use oxixml_infoset::{AtomicValue, ExpandedName, Tree};
+use oxixml_infoset::{AtomicValue, NodeRef};
 use oxixml_xslt::{Message, Parameters, ResourceError, StaticOptions, Stylesheet};
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -91,7 +92,7 @@ impl<'a> Transformation<'a> {
 
     /// Set a parameter of the stylesheet. The value is a string, not an expression; the
     /// name may have a namespace, as in `{urn:example}name`. One that the stylesheet does
-    /// not declare has no effect.
+    /// not declare has no effect, and gives a warning.
     #[must_use]
     pub fn with_parameter(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.parameters.push((name.into(), value.into()));
@@ -176,9 +177,9 @@ impl Given {
         }
     }
 
-    fn parse(&self, loader: &Loader) -> Result<Tree, XsltError> {
-        let error = match loader.parse_given(&self.bytes, self.uri.as_deref()) {
-            Ok(tree) => return Ok(tree),
+    fn parse(&self, loader: &Loader, kind: ResourceKind) -> Result<NodeRef, XsltError> {
+        let error = match loader.parse_given(&self.bytes, self.uri.as_deref(), kind) {
+            Ok(root) => return Ok(root),
             Err(error) => error,
         };
         let (location, message) = match &error {
@@ -263,7 +264,7 @@ impl Work {
 
     fn transform(self) -> Result<FoResult, XsltError> {
         let loader = &self.loader;
-        let stylesheet = self.stylesheet.parse(loader)?;
+        let stylesheet = self.stylesheet.parse(loader, ResourceKind::Stylesheet)?;
         let mut options = StaticOptions::new()
             .with_resolver(Arc::new(loader.clone()))
             .with_functions(oxixml_fn::exslt::registry());
@@ -272,8 +273,9 @@ impl Work {
         }
         let messages = Arc::new(Messages::new(loader.clone(), self.stylesheet.name.clone()));
         let failed = |error| self.error(error, &messages);
-        let stylesheet = Stylesheet::compile_with(&stylesheet.root(), options).map_err(failed)?;
-        let document = self.document.parse(loader)?;
+        let stylesheet = Stylesheet::compile_with(&stylesheet, options).map_err(failed)?;
+        self.check_parameters();
+        let document = self.document.parse(loader, ResourceKind::Entity)?;
 
         let mut parameters = Parameters::new()
             .with_node_origins(true)
@@ -294,10 +296,30 @@ impl Work {
         parameters = parameters.with_message_sink(move |message| sink.take(message));
 
         let result = stylesheet
-            .transform_with(&document.root(), &parameters)
+            .transform_with(&document, &parameters)
             .map_err(failed)?;
         messages.recovered();
         FoResult::new(&result, loader, &self.stylesheet.name)
+    }
+
+    /// Warns of parameters that no part of the stylesheet declares.
+    fn check_parameters(&self) {
+        if self.parameters.is_empty() {
+            return;
+        }
+        let modules = self.loader.modules();
+        let declared: Vec<_> = modules.iter().flat_map(declared).collect();
+        for (name, _) in &self.parameters {
+            if !declared.contains(&expanded(name)) {
+                let message =
+                    format!("the stylesheet has no parameter {name}; its value has no effect");
+                self.loader.report(
+                    Event::new(events::UNKNOWN_PARAMETER, Severity::Warning, message)
+                        .with_param("name", name)
+                        .with_param("stylesheet", &self.stylesheet.name),
+                );
+            }
+        }
     }
 
     fn error(&self, error: oxixml_xslt::XsltError, messages: &Messages) -> XsltError {
@@ -323,15 +345,6 @@ impl Work {
             code: error.code().unwrap_or("error").to_string(),
             message: names.shorten(error.message()),
         }
-    }
-}
-
-/// `name`, `{namespace}name` or, as in XPath 3, `Q{namespace}name`
-fn expanded(name: &str) -> ExpandedName {
-    let braced = name.strip_prefix('Q').unwrap_or(name).strip_prefix('{');
-    match braced.and_then(|rest| rest.split_once('}')) {
-        Some((namespace, local)) => ExpandedName::new(Some(namespace), local),
-        None => ExpandedName::new(None::<String>, name),
     }
 }
 

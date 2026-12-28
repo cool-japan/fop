@@ -10,9 +10,29 @@ use fop_types::Location;
 use oxixml_infoset::{NodeKind, NodeRef, XdmNode};
 use oxixml_xslt::{serialize, OutputProperties, ResultTree, Transformation};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 /// Prefix and URI, as they are in a declaration
 type Scope = Vec<(String, String)>;
+
+/// The names of the stylesheets for the locations in a tree
+///
+/// This is small, and does not hold the result of the transformation.
+#[derive(Debug, Clone, Default)]
+pub struct Origins {
+    /// The stylesheets that contain an instruction at a place
+    files: Arc<BTreeMap<(usize, usize), BTreeSet<String>>>,
+}
+
+impl Origins {
+    /// The name of the stylesheet for a location, see [`FoResult::file_at`]
+    #[must_use]
+    pub fn file_at(&self, location: Location) -> Option<String> {
+        let files = self.files.get(&(location.line, location.column))?;
+        let files: Vec<&str> = files.iter().map(String::as_str).collect();
+        Some(files.join(" or "))
+    }
+}
 
 /// The result of a transformation
 #[derive(Debug, Clone)]
@@ -23,8 +43,7 @@ pub struct FoResult {
     text: Option<String>,
     character_map: BTreeMap<char, String>,
     names: Names,
-    /// The stylesheets that contain an instruction at a place
-    files: BTreeMap<(usize, usize), BTreeSet<String>>,
+    origins: Origins,
 }
 
 impl FoResult {
@@ -50,7 +69,7 @@ impl FoResult {
             text: None,
             character_map: result.output_properties().character_map.clone(),
             names: loader.names().clone(),
-            files: BTreeMap::new(),
+            origins: Origins::default(),
         };
         let survey = result.survey();
         if !survey.has_element {
@@ -60,6 +79,8 @@ impl FoResult {
         }
         if survey.has_markup_in_text || !result.character_map.is_empty() {
             result.text = Some(result.to_xml());
+            // The locations in the tree will be those in this text.
+            result.origins = Origins::default();
         }
         Ok(result)
     }
@@ -106,12 +127,14 @@ impl FoResult {
     /// be written and parsed because of character maps or `disable-output-escaping`.
     #[must_use]
     pub fn file_at(&self, location: Location) -> Option<String> {
-        if self.text.is_some() {
-            return None;
-        }
-        let files = self.files.get(&(location.line, location.column))?;
-        let files: Vec<&str> = files.iter().map(String::as_str).collect();
-        Some(files.join(" or "))
+        self.origins.file_at(location)
+    }
+
+    /// What [`file_at`](Self::file_at) needs, for the time after this result, which can
+    /// be large, is dropped
+    #[must_use]
+    pub fn origins(&self) -> Origins {
+        self.origins.clone()
     }
 
     /// Looks at all nodes once.
@@ -121,6 +144,7 @@ impl FoResult {
             has_markup_in_text: false,
             found: "empty".into(),
         };
+        let mut files: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
         let mut open = vec![self.tree.root()];
         while let Some(node) = open.pop() {
             match node.node_kind() {
@@ -140,12 +164,13 @@ impl FoResult {
                 open.extend(node.children().into_iter().rev());
                 continue;
             };
-            self.files
+            files
                 .entry((location.line, location.column))
                 .or_default()
                 .insert(file);
             open.extend(node.children().into_iter().rev());
         }
+        self.origins.files = Arc::new(files);
         survey
     }
 

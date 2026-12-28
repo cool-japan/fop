@@ -43,11 +43,12 @@ mod error;
 pub mod events;
 mod loader;
 mod names;
+mod parameters;
 mod result;
 mod text;
 mod transform;
 
 pub use catalog::{CatalogError, Catalogs};
 pub use error::XsltError;
-pub use result::FoResult;
+pub use result::{FoResult, Origins};
 pub use transform::{Source, Transformation};

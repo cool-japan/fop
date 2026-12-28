@@ -197,8 +197,10 @@ still be unusable.
 - XSLT (`-xml` and `-xsl`) is that of the library `oxixml-xslt`: 1.0
   completely, and the essentials of 2.0 and 3.0, but no streaming, packages,
   `xsl:merge`, `xsl:evaluate` and schemas. `xsl:result-document` with an address writes nothing.
-  Parameters are strings. There is no limit for the memory of a transformation, only
-  for its time and its steps.
+  Parameters are strings. A transformation needs about 3 KB of memory for each element of
+  its result, and there is no limit for that, only for its time and its steps. A
+  stylesheet can build a tree with ten thousands of levels step by step, or with `parse-xml()`; copying it ends the program, because the library
+  calls itself for every level.
 - Limits for pages, areas and the size of the output are checked when these are
   complete: they prevent the output file, but not the work. Only PNG and JPEG output
   stops at the page that is too much for the size. The time limit works at
