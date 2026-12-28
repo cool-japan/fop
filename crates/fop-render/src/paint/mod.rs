@@ -174,13 +174,49 @@ fn paint_box(traits: &TraitSet, frame: Frame, painter: &mut impl Painter) {
 
 /// A number with at most three decimals and without trailing zeros.
 pub(crate) fn number(value: f64) -> String {
-    let text = format!("{value:.3}");
-    let text = text.trim_end_matches('0').trim_end_matches('.');
-    if text == "-0" {
-        "0".to_string()
-    } else {
-        text.to_string()
+    let mut out = String::new();
+    push_number(&mut out, value);
+    out
+}
+
+/// Adds a [`number`]. Outlines have very many of them, so this avoids the exact but slow
+/// formatting of `f64` where the result is certain.
+pub(crate) fn push_number(out: &mut String, value: f64) {
+    let thousandths = value.abs() * 1000.0;
+    let rounded = thousandths.round();
+    let is_tie = ((thousandths - rounded).abs() - 0.5).abs() < 1e-4;
+    if thousandths.is_nan() || thousandths >= 1e12 || is_tie {
+        let text = format!("{value:.3}");
+        let text = text.trim_end_matches('0').trim_end_matches('.');
+        out.push_str(if text == "-0" { "0" } else { text });
+        return;
     }
+    // Below the limit, so it fits.
+    let rounded = rounded as u64;
+    if value < 0.0 && rounded > 0 {
+        out.push('-');
+    }
+    // From the last digit to the first one
+    let (mut digits, mut start) = ([0; 16], 16);
+    let (mut rest, mut place) = (rounded, 0);
+    let mut push = |byte: u8| {
+        start -= 1;
+        digits[start] = byte;
+    };
+    let mut is_shown = false;
+    while rest > 0 || place < 4 {
+        let digit = (rest % 10) as u8;
+        is_shown |= digit != 0 || place >= 3;
+        if place == 3 && !rounded.is_multiple_of(1000) {
+            push(b'.');
+        }
+        if is_shown {
+            push(b'0' + digit);
+        }
+        rest /= 10;
+        place += 1;
+    }
+    out.extend(digits[start..].iter().map(|&byte| char::from(byte)));
 }
 
 #[cfg(test)]
@@ -195,5 +231,28 @@ mod tests {
         assert_eq!(number(100.0), "100");
         assert_eq!(number(-0.0001), "0");
         assert_eq!(number(-2.25), "-2.25");
+    }
+
+    /// The fast way gives what the formatting of the standard library gives.
+    #[test]
+    fn numbers_are_rounded_exactly() {
+        let exact = |value: f64| {
+            let text = format!("{value:.3}");
+            let text = text.trim_end_matches('0').trim_end_matches('.');
+            if text == "-0" { "0" } else { text }.to_string()
+        };
+        let mut seed = 7_u64;
+        let mut values = vec![0.0, -0.0, 0.0005, 0.0015, 1.0005, 1e9, 1e15, -0.0005];
+        values.extend((0..3000).map(|n| f64::from(n) * 0.0005));
+        for _ in 0..20_000 {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            let digits = [1e3, 1e6, 1e9, 1e13][(seed >> 60) as usize % 4];
+            values.push((seed >> 20) as f64 / digits);
+        }
+        for value in values {
+            assert_eq!(number(value), exact(value), "{value:?}");
+            assert_eq!(number(-value), exact(-value), "{value:?}");
+        }
+        assert_eq!(number(f64::INFINITY), "inf");
     }
 }

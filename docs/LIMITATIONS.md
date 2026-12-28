@@ -159,7 +159,7 @@ still be unusable.
 | Encryption | Passwords can be given on the command line only, where other users of the computer can see them. Encrypted files cannot be checked with `--render-verify` |
 | SVG | Fonts are named, not embedded. Without them, a viewer shows other letters, but in the right places; Arabic and Indian words have one place each. Links inside the document are missing |
 | PostScript | The standard fonts have to be in the printer. Other fonts are embedded as outlines (type 3), which printers do not hint. A character without a font is printed as a box. `--font-dir` is not supported. Transparent colours are mixed with white, not with what lies beneath. No EPS, duplex or tray options |
-| PNG, JPEG | The standard fonts are drawn with similar ones of the system, such as Liberation; without any, the conversion of such a text fails. `--font-dir` is not supported |
+| PNG, JPEG | The standard fonts are drawn with similar ones of the system, such as Liberation; without any, the conversion of such a text fails. Characters that only a font of coloured pictures has, such as many emoji, are printed as boxes. `--font-dir` is not supported |
 | Plain text | Borders are not drawn, and there are no options for the encoding or the pitch |
 
 ## Command line, XSLT and bindings

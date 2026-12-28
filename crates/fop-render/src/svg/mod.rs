@@ -7,7 +7,9 @@
 
 use crate::engine::Conversion;
 use crate::image_pixels::{self, DocumentImages, LoadedImage};
-use crate::paint::{self, number, Dash, Frame, Lines, Painter, Segment, Shape, TextRun};
+use crate::paint::{
+    self, number, push_number, Dash, Frame, Lines, Painter, Segment, Shape, TextRun,
+};
 use fop_layout::{Area, AreaId, AreaTree};
 use fop_resources::Orientation;
 use fop_types::{Color, Length, Result};
@@ -272,17 +274,25 @@ pub(crate) fn shape_element(shape: &Shape) -> String {
 
 /// The value of the attribute `d`
 pub(crate) fn path_data(segments: &[Segment]) -> String {
-    let mut data = String::new();
-    let point = |(x, y): (f64, f64)| format!("{} {}", number(x), number(y));
-    for segment in segments {
-        let _ = match *segment {
-            Segment::Move(p) => write!(data, "M{}", point(p)),
-            Segment::Line(p) => write!(data, "L{}", point(p)),
-            Segment::Curve(a, b, p) => {
-                write!(data, "C{} {} {}", point(a), point(b), point(p))
+    let mut data = String::with_capacity(16 * segments.len());
+    let mut add = |command: char, points: &[(f64, f64)]| {
+        data.push(command);
+        for (number, &(x, y)) in points.iter().enumerate() {
+            if number > 0 {
+                data.push(' ');
             }
-            Segment::Close => write!(data, "Z"),
-        };
+            push_number(&mut data, x);
+            data.push(' ');
+            push_number(&mut data, y);
+        }
+    };
+    for segment in segments {
+        match *segment {
+            Segment::Move(p) => add('M', &[p]),
+            Segment::Line(p) => add('L', &[p]),
+            Segment::Curve(a, b, p) => add('C', &[a, b, p]),
+            Segment::Close => add('Z', &[]),
+        }
     }
     data
 }
