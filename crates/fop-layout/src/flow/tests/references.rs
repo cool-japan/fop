@@ -19,8 +19,8 @@ use std::fmt::Write;
 
 /// The pages of a document, with the lines that came later in their places
 #[derive(Default)]
-struct Pages {
-    pages: Vec<PageArea>,
+pub(super) struct Pages {
+    pub(super) pages: Vec<PageArea>,
     late: HashMap<(u32, u32), Vec<PageNode>>,
 }
 
@@ -39,10 +39,10 @@ impl PageSink for Pages {
 }
 
 /// A line: its text, the ends of its glyphs and its top, in points
-type Line = (String, f64, f64, f64);
+pub(super) type Line = (String, f64, f64, f64);
 
 impl Pages {
-    fn lines(&self, page: usize) -> Vec<Line> {
+    pub(super) fn lines(&self, page: usize) -> Vec<Line> {
         let page = &self.pages[page];
         let mut nodes: Vec<&PageNode> = Vec::new();
         for node in &page.nodes {
@@ -73,12 +73,12 @@ impl Pages {
         lines
     }
 
-    fn texts(&self, page: usize) -> Vec<String> {
+    pub(super) fn texts(&self, page: usize) -> Vec<String> {
         self.lines(page).into_iter().map(|line| line.0).collect()
     }
 
     /// The ids with their pages, from 1, and their places in points, by name
-    fn ids(&self) -> Vec<(String, u32, f64, f64)> {
+    pub(super) fn ids(&self) -> Vec<(String, u32, f64, f64)> {
         let ids = self.pages.iter().flat_map(|page| {
             page.ids.iter().map(|(id, point)| {
                 assert_eq!((point.page, &point.label), (page.index, &page.label));
@@ -91,7 +91,7 @@ impl Pages {
         ids
     }
 
-    fn id(&self, name: &str) -> (u32, f64, f64) {
+    pub(super) fn id(&self, name: &str) -> (u32, f64, f64) {
         let found = self.ids().into_iter().filter(|(id, ..)| id == name);
         let found: Vec<_> = found.map(|(_, page, x, y)| (page, x, y)).collect();
         assert_eq!(found.len(), 1, "{name}");
@@ -99,7 +99,7 @@ impl Pages {
     }
 }
 
-const REGIONS: &str = r#"<fo:region-body margin-top="24pt" margin-bottom="24pt"/><fo:region-before extent="24pt"/><fo:region-after extent="24pt"/>"#;
+pub(super) const REGIONS: &str = r#"<fo:region-body margin-top="24pt" margin-bottom="24pt"/><fo:region-before extent="24pt"/><fo:region-after extent="24pt"/>"#;
 
 fn parse(document: &str) -> FoTree {
     let tree = FoTreeBuilder::new().parse_str(document);
@@ -107,12 +107,12 @@ fn parse(document: &str) -> FoTree {
 }
 
 /// A document whose pages have room for `size` points and these regions
-fn document(size: (u32, u32), regions: &str, sequences: &str) -> FoTree {
+pub(super) fn document(size: (u32, u32), regions: &str, sequences: &str) -> FoTree {
     alternating([size; 2], regions, sequences)
 }
 
 /// The same with other sizes on odd and on even pages
-fn alternating(sizes: [(u32, u32); 2], regions: &str, sequences: &str) -> FoTree {
+pub(super) fn alternating(sizes: [(u32, u32); 2], regions: &str, sequences: &str) -> FoTree {
     let mut masters = String::new();
     let mut choices = String::new();
     for (name, (width, height)) in ["odd", "even"].into_iter().zip(sizes) {
@@ -133,18 +133,18 @@ fn alternating(sizes: [(u32, u32); 2], regions: &str, sequences: &str) -> FoTree
     ))
 }
 
-fn sequence(attributes: &str, statics: &str, content: &str) -> String {
+pub(super) fn sequence(attributes: &str, statics: &str, content: &str) -> String {
     format!(
         r#"<fo:page-sequence master-reference="m" {attributes}>{statics}<fo:flow flow-name="xsl-region-body">{content}</fo:flow></fo:page-sequence>"#
     )
 }
 
 /// One page sequence with nothing but a body
-fn flow(size: (u32, u32), content: &str) -> FoTree {
+pub(super) fn flow(size: (u32, u32), content: &str) -> FoTree {
     document(size, "<fo:region-body/>", &sequence("", "", content))
 }
 
-fn before(content: &str) -> String {
+pub(super) fn before(content: &str) -> String {
     format!(r#"<fo:static-content flow-name="xsl-region-before">{content}</fo:static-content>"#)
 }
 
@@ -158,7 +158,7 @@ fn run(job: &Job, tree: &FoTree) -> Pages {
 }
 
 /// The pages of a document without any event
-fn quiet(tree: &FoTree) -> Pages {
+pub(super) fn quiet(tree: &FoTree) -> Pages {
     let job = Job::new();
     let pages = run(&job, tree);
     let events = job.events.take();
@@ -167,7 +167,7 @@ fn quiet(tree: &FoTree) -> Pages {
 }
 
 /// The events of a document: their ids and the values of their first parameters
-fn events(tree: &FoTree) -> (Pages, Vec<(String, String)>) {
+pub(super) fn events(tree: &FoTree) -> (Pages, Vec<(String, String)>) {
     let job = Job::new();
     let pages = run(&job, tree);
     let events = job.events.take().into_iter().map(|event| {
@@ -178,7 +178,7 @@ fn events(tree: &FoTree) -> (Pages, Vec<(String, String)>) {
     (pages, events.collect())
 }
 
-fn event(id: &str, param: &str) -> (String, String) {
+pub(super) fn event(id: &str, param: &str) -> (String, String) {
     (id.to_owned(), param.to_owned())
 }
 

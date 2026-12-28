@@ -19,6 +19,7 @@ mod oracle;
 mod pages;
 mod random;
 mod references;
+mod references_in_cells;
 mod rows;
 mod support;
 mod table_breaks;
