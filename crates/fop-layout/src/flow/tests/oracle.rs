@@ -152,9 +152,10 @@ impl<'a> Oracle<'a> {
                 return None;
             }
         }
-        // Neither is a footnote. At the end of the text something has to be left for the last
-        // page, though.
-        if !end && to.0 < self.list.cited(b) && to.1 == 0 {
+        // Neither is a footnote, nor is one torn that fits as a whole: this would only serve
+        // to fill a page with the rest of it, so that others come on pages that suit them. At
+        // the end of the text something has to be left for the last page, though.
+        if !end && to.0 < self.list.cited(b) {
             let with = self.notes(from, (to.0 + 1, 0));
             if body.opt + with <= len {
                 return None;
@@ -200,10 +201,10 @@ impl<'a> Oracle<'a> {
             }
         }
         let cited = self.list.cited(b);
-        for torn in [to, below] {
-            if torn.1 > 0 {
-                room += whole / 10 * 3;
-            }
+        if to.1 > 0 {
+            let note = &self.inserts.notes.get(to.0).expect("test: a note").list;
+            let left = note.extent(to.1 as usize, note.len()).opt;
+            room += whole / 10 * 3 + (left - whole).max(0) / 10;
         }
         if below.1 > 0 {
             let float = &self

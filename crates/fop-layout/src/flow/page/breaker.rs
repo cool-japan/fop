@@ -22,7 +22,7 @@ use crate::flow::element::{add_integers, BreakTo, Elastic, Integers, List};
 use crate::flow::frame::too_few_lines;
 use crate::flow::{loads_all, LayoutContext, Mpt};
 use ends::{Follows, Open};
-use fop_core::Result;
+use fop_core::{FopError, Result};
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -30,7 +30,10 @@ use std::ops::Range;
 /// How many parts stay open at most
 const WINDOW: u32 = 8;
 /// How many states stay open at most
-const STATES: usize = 256;
+///
+/// Footnotes make many of them. In 2,700 pages of random text with footnotes and before-floats,
+/// 512 took 1% more pages than 4096 at most, and 256 took 2% more. No more footnotes were late.
+const STATES: usize = 512;
 /// For pages that are lower than this, rows are made as if they were so high.
 const LOWEST_LIMIT: Mpt = 50_000;
 
@@ -214,11 +217,19 @@ struct Node {
     depth: u32,
     /// An index below its own; the root refers to itself.
     previous: usize,
+    /// The first state after the root on the way to it. A way that takes a float as high as
+    /// hundreds of pages has hundreds of states.
+    first: usize,
     /// The part that ends here
     step: Step,
 }
 
 /// What two states must share so that their futures are equal
+///
+/// The order of the fields is that in which the states are looked at. Every part goes on in the
+/// text, or in the footnotes or before-floats if it has only these, so that no way comes to a
+/// state after it has been looked at. If the class were before them, the pages that are all the
+/// same would be gone through to the end of the flow for each state on a page before them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Key {
     /// Whether the next part has another width than the boxes, or the last one had it, or
@@ -229,14 +240,14 @@ struct Key {
     joint: usize,
     /// Whether the flow and its footnotes are at their end
     done: bool,
+    inserts: InsertAt,
+    floats: InsertAt,
     /// `None` if all parts from there on are the same. The numbers of the pages
     /// make no difference then.
     class: Option<u32>,
     column: u16,
     used: Mpt,
     notes: Mpt,
-    inserts: InsertAt,
-    floats: InsertAt,
 }
 
 /// Breaks the flow of one page sequence.
@@ -260,9 +271,9 @@ pub struct PageBreaker {
     /// The page that is the last one although the text does not fit its master for the
     /// last page
     refused: Option<u32>,
-    /// A joint after which the text does not fit the master for the last page, so that
+    /// A state after which the content does not fit the master for the last page, so that
     /// another page has to come first
-    too_much: Option<usize>,
+    too_much: Option<(usize, [InsertAt; 2])>,
     /// Whether the text from the root on is to be laid out for the last part
     unsure: bool,
     /// The first page from which on all parts are known to be the same
@@ -386,8 +397,8 @@ impl PageBreaker {
             if shared != 0 {
                 return Ok(self.commit(shared));
             }
-            if self.is_too_wide() {
-                self.narrow();
+            if let Some(best) = self.best_of_many(list, parts, &cx.inserts.notes) {
+                self.narrow(best);
                 continue;
             }
             if let Some(best) = self.decide(list, source, parts, cx)? {
@@ -411,6 +422,11 @@ impl PageBreaker {
             }
             for step in self.steps(at, ahead, list, parts, cx.inserts) {
                 self.add(at, step, list, parts);
+            }
+            if self.open.is_empty() {
+                // The rest would be lost without a word.
+                let message = "no page can take what is left of the flow";
+                return Err(FopError::Layout(message.into()));
             }
         }
     }
@@ -455,6 +471,7 @@ impl PageBreaker {
             cost: Cost::default(),
             depth: 0,
             previous: 0,
+            first: 0,
             step,
         });
         let key = Key {
@@ -536,7 +553,7 @@ impl PageBreaker {
         if width != self.width {
             let root = &self.nodes[0];
             let from = [root.inserts, root.floats];
-            source.fit_inserts(from, width, self.lowest, cx)?;
+            source.fit_inserts(from, width, [self.lowest, self.limit], cx)?;
         }
         self.width = width;
         self.open.clear();
@@ -600,10 +617,7 @@ impl PageBreaker {
         self.count_lines(list, source, parts, cx)?;
         let mut best = None;
         for &at in self.open.values() {
-            let mut at = at;
-            while self.nodes[at].depth > depth {
-                at = self.nodes[at].previous;
-            }
+            let at = self.up_to(at, depth);
             best = match best {
                 Some(best) if best == at || !self.is_better(at, best) => Some(best),
                 _ => Some(at),
@@ -773,6 +787,7 @@ impl PageBreaker {
                     floats: step.floats,
                     step,
                     previous: 0,
+                    first: self.nodes.len(),
                     ..root
                 });
                 self.open.clear();
@@ -783,7 +798,7 @@ impl PageBreaker {
             self.faults.push(Fault::LastPageTooSmall(root.joint));
             self.refused = Some(root.place.page);
         } else {
-            self.too_much = Some(root.joint);
+            self.too_much = Some((root.joint, [root.inserts, root.floats]));
         }
         self.turn(width(parts, root.place), list, source, parts, cx)?;
         Ok(Vec::new())
@@ -916,6 +931,11 @@ impl PageBreaker {
             cost: from.cost + step.cost,
             depth: from.depth + 1,
             previous: at,
+            first: if at == 0 {
+                self.nodes.len()
+            } else {
+                from.first
+            },
             step,
         };
         self.nodes.push(node);
@@ -949,20 +969,21 @@ impl PageBreaker {
     ) -> Vec<Step> {
         let node = self.nodes[at].clone();
         let from = node.joint;
+        let begins = (from, [node.inserts, node.floats]);
         let [normal, last] = self.both(node.place, parts);
         let mut open = Open::new(list, inserts, &node);
         open.width = self.width;
         if is_end(list, from) {
             // Only footnotes and before-floats are left.
             self.look();
-            if self.too_much != Some(from) {
+            if self.too_much != Some(begins) {
                 open.end_at(from, last, Follows::Nothing);
             }
             open.end_at(from, normal, Follows::Notes);
             return open.steps;
         }
         let longest = normal.len.max(self.room(last));
-        let is_too_much = self.too_much == Some(from);
+        let is_too_much = self.too_much == Some(begins);
         if node.floats.0 < list.floated(from) {
             // A float can need a page of its own.
             open.end_at(from, normal, Follows::Text);
@@ -1005,12 +1026,16 @@ impl PageBreaker {
 
     /// Whether the way to `a` is cheaper than that to `b`, or as cheap and
     /// fuller on the first part where the two differ.
-    fn is_better(&self, mut a: usize, mut b: usize) -> bool {
+    fn is_better(&self, a: usize, b: usize) -> bool {
         match self.nodes[a].cost.cmp(&self.nodes[b].cost) {
-            Ordering::Less => return true,
-            Ordering::Greater => return false,
-            Ordering::Equal => {}
+            Ordering::Less => true,
+            Ordering::Greater => false,
+            Ordering::Equal => self.is_fuller(a, b),
         }
+    }
+
+    /// Whether the way to `a` has more than that to `b` on the first part where the two differ
+    fn is_fuller(&self, mut a: usize, mut b: usize) -> bool {
         let mut fuller = false;
         while a != b {
             let (na, nb) = (&self.nodes[a], &self.nodes[b]);
@@ -1028,19 +1053,24 @@ impl PageBreaker {
     /// The last state that all open ways share
     fn common(&self) -> usize {
         let mut open = self.open.values().copied();
-        let first = open.next().unwrap_or(0);
-        open.fold(first, |mut common, mut other| {
+        let mut common = open.next().unwrap_or(0);
+        let first = self.nodes[common].first;
+        if open.any(|other| self.nodes[other].first != first) {
+            return 0;
+        }
+        for mut other in self.open.values().copied() {
             // A state comes after its ancestors, so the later one of two is
             // never an ancestor of the other.
             while common != other {
+                work(1);
                 if other > common {
                     other = self.nodes[other].previous;
                 } else {
                     common = self.nodes[common].previous;
                 }
             }
-            common
-        })
+        }
+        common
     }
 
     /// The best of the open ways
@@ -1065,10 +1095,11 @@ impl PageBreaker {
         let is_late = key.inserts.0 < list.cited(self.nodes[at].joint);
         let last = Key {
             inserts: (u32::MAX, u32::MAX),
-            floats: (u32::MAX, u32::MAX),
             ..key
         };
-        let mut others = self.open.range(key..=last);
+        let place = |key: &Key| (key.class, key.column, key.used, key.notes);
+        let others = self.open.range(key..=last);
+        let mut others = others.filter(|(other, _)| place(other) == place(&key));
         others.any(|(other, &at_other)| {
             let has_floats = if is_late {
                 other.floats == key.floats
@@ -1087,31 +1118,87 @@ impl PageBreaker {
         })
     }
 
-    /// Whether no way is final for so long that one has to be chosen.
+    /// The best way, or one that begins like it, if none is final for so long that one has to
+    /// be chosen.
     ///
     /// The way with the fewest parts counts. Others may have many parts that
     /// are nearly empty, but not more content.
-    fn is_too_wide(&self) -> bool {
+    fn best_of_many(
+        &self,
+        list: &List<BlockItem>,
+        parts: &dyn Parts,
+        notes: &Series,
+    ) -> Option<usize> {
         // Those that wait make no work.
         let open = self.open.iter().take_while(|(key, _)| !key.waits);
         let depths = open.map(|(_, &at)| self.nodes[at].depth);
         let (count, least) = depths.fold((0, u32::MAX), |(n, least), d| (n + 1, least.min(d)));
-        count > STATES || count > 0 && least > WINDOW
+        let is_long = count > 0 && least > WINDOW;
+        if !is_long && count <= STATES {
+            return None;
+        }
+        let depths = self.open.values().map(|&at| self.nodes[at].depth);
+        let most = depths.max().unwrap_or(0);
+        if is_long && most - least > WINDOW {
+            // One that takes a float as high as hundreds of pages has as many parts, which
+            // all cost something. They are compared by those that every way has.
+            return self.best_by(|at| {
+                let at = self.up_to(at, least);
+                (at, self.nodes[at].cost)
+            });
+        }
+        // Some have only one part yet, where the comparison would tell little about what it
+        // leads to. All of them are compared, but footnotes that wait and will not fit the
+        // next part cost something on every part that a way does not have yet. Otherwise that
+        // with the fewest parts would be the best one while hundreds wait.
+        self.best_by(|at| {
+            let node = &self.nodes[at];
+            let cited = list.cited(node.joint);
+            let (mut waiting, start) = (node.inserts.0, node.inserts.1 as usize);
+            let mut room = parts.part(node.place, section(), false).len;
+            while waiting < cited && room > 0 {
+                let start = if waiting == node.inserts.0 { start } else { 0 };
+                room -= notes.extent(waiting, start, notes.len(waiting));
+                waiting += 1;
+            }
+            let waiting = cited.saturating_sub(waiting);
+            let mut cost = node.cost;
+            let later = waiting.saturating_mul(most - node.depth);
+            cost.late_notes = cost.late_notes.saturating_add(later);
+            (at, cost)
+        })
+    }
+
+    /// The best of the open ways by what they are to be compared by: a state and its cost
+    fn best_by(&self, compared: impl Fn(usize) -> (usize, Cost)) -> Option<usize> {
+        let open = self.open.values().map(|&at| compared(at));
+        let best = open.reduce(|best, other| {
+            let is_better = match other.1.cmp(&best.1) {
+                Ordering::Less => true,
+                Ordering::Greater => false,
+                Ordering::Equal => self.is_fuller(other.0, best.0),
+            };
+            if is_better {
+                other
+            } else {
+                best
+            }
+        });
+        best.map(|(at, _)| at)
     }
 
     /// Enough looking ahead: keeps only the ways that begin like the best one.
-    fn narrow(&mut self) {
-        let first = self.first_step(self.best());
-        let open = std::mem::take(&mut self.open);
-        self.open = open
-            .into_iter()
-            .filter(|&(_, at)| self.first_step(at) == first)
-            .collect();
+    fn narrow(&mut self, best: usize) {
+        let first = self.nodes[best].first;
+        let nodes = &self.nodes;
+        self.open.retain(|_, at| nodes[*at].first == first);
     }
 
-    /// The first state after the root on the way to another one
-    fn first_step(&self, mut at: usize) -> usize {
-        while self.nodes[at].previous != 0 {
+    /// The state on the way to another one that has so many parts before it, or this one if it
+    /// has fewer
+    fn up_to(&self, mut at: usize, depth: u32) -> usize {
+        while self.nodes[at].depth > depth {
+            work(1);
             at = self.nodes[at].previous;
         }
         at
@@ -1141,6 +1228,7 @@ impl PageBreaker {
                     cost: Cost::default(),
                     depth: 0,
                     previous: 0,
+                    first: 0,
                     ..node.clone()
                 }
             } else {
@@ -1149,6 +1237,11 @@ impl PageBreaker {
                     cost: nodes[previous].cost + node.step.cost,
                     depth: nodes[previous].depth + 1,
                     previous,
+                    first: if previous == 0 {
+                        nodes.len()
+                    } else {
+                        nodes[previous].first
+                    },
                     ..node.clone()
                 }
             });

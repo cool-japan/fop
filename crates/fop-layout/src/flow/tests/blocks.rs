@@ -557,7 +557,7 @@ fn nothing_disappears_in_silence() {
 }
 
 /// The steps that the generators, the line breaker and the builder take
-fn work(tree: &FoTree) -> (u64, usize) {
+pub(super) fn work(tree: &FoTree) -> (u64, usize) {
     WORK.with(|work| work.set(0));
     let pages = Job::new().pages(tree);
     let nodes = pages.iter().map(|page| page.nodes.len()).sum();

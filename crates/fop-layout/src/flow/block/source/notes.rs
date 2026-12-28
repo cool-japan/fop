@@ -8,11 +8,12 @@
 
 use super::{BlockSource, FlowSource, Surroundings};
 use crate::flow::block::{BlockItem, Measure};
-use crate::flow::element::List;
+use crate::flow::element::{BreakTo, List};
 use crate::flow::inline::collect::Collector;
-use crate::flow::page::inserts::{Insert, InsertAt, InsertKind, Inserts, Note};
+use crate::flow::page::inserts::{Insert, InsertAt, InsertKind, Inserts, Note, BREAK_IGNORED};
 use crate::flow::page::regions::separator;
 use crate::flow::{LayoutContext, Mpt};
+use fop_context::{Event, Severity};
 use fop_core::{FoTree, NodeId, Result};
 use std::collections::VecDeque;
 
@@ -160,6 +161,7 @@ impl<'t> FlowSource<'t> {
                     let (mut source, mut list) = begin(tree, note, around, cx);
                     source.make_all(len, &mut list, cx)?;
                     source.rest();
+                    report_breaks(note, &list, tree, cx)?;
                     let series = cx.inserts.of_mut(kind);
                     let before = range.end.checked_sub(1).and_then(|last| series.get(last));
                     let space = part.space(kind, before, &list);
@@ -178,12 +180,13 @@ impl<'t> FlowSource<'t> {
     }
 
     /// Lays the inserts from two places on out for another width: a footnote and a
-    /// before-float.
+    /// before-float. Of each kind only so much is made as is higher than `limit`, since
+    /// thousands can wait and every page have another width.
     pub(super) fn fit_notes(
         &mut self,
         from: [InsertAt; 2],
         width: Mpt,
-        len: Mpt,
+        [len, limit]: [Mpt; 2],
         cx: &mut LayoutContext<'_>,
     ) -> Result<()> {
         let Some(away) = &mut self.away else {
@@ -194,7 +197,11 @@ impl<'t> FlowSource<'t> {
         for ((part, kind), from) in away.parts.iter_mut().zip(KINDS).zip(from) {
             part.follow(kind, cx.inserts);
             part.fit_separator(kind, (width, page), cx)?;
+            let mut made = 0;
             for number in part.first.max(from.0)..cx.inserts.of(kind).end() {
+                if made > limit {
+                    break;
+                }
                 let joint = if number == from.0 { from.1 as usize } else { 0 };
                 let source = part.sources.get_mut((number - part.first) as usize);
                 let insert = cx.inserts.of_mut(kind).get_mut(number);
@@ -203,11 +210,23 @@ impl<'t> FlowSource<'t> {
                 };
                 let mut list = std::mem::take(&mut insert.list);
                 if let Some(at) = list.resume(joint) {
-                    list.truncate(joint);
-                    source.resume(&at, measure(width))?;
-                    source.make_all(len, &mut list, cx)?;
+                    let mut most = limit;
+                    loop {
+                        list.truncate(joint);
+                        source.limit(most);
+                        source.resume(&at, measure(width))?;
+                        // The rest is lost if a page takes all of this. It takes what fits,
+                        // or one box that is higher.
+                        let is_all = source.make_all(len, &mut list, cx)?;
+                        let behind = (joint + 1).min(list.len());
+                        if is_all || list.extent(behind, list.len()).opt > limit {
+                            break;
+                        }
+                        most = most.saturating_mul(2);
+                    }
                     source.rest();
                 }
+                made += list.extent(joint, list.len()).opt;
                 let series = cx.inserts.of_mut(kind);
                 let before = number.checked_sub(1).and_then(|before| series.get(before));
                 let space = part.space(kind, before, &list);
@@ -218,6 +237,31 @@ impl<'t> FlowSource<'t> {
         }
         Ok(())
     }
+}
+
+/// Reports a break that is asked for in a footnote or before-float. Its place depends on the
+/// text that cites it, so that it cannot begin a page by itself.
+fn report_breaks(
+    note: &Note,
+    list: &List<BlockItem>,
+    tree: &FoTree,
+    cx: &LayoutContext<'_>,
+) -> Result<()> {
+    let is_forced = |joint: usize| {
+        let joint = list.joint(joint);
+        joint.is_some_and(|joint| joint.cost.forced != BreakTo::None)
+    };
+    let Some(node) = tree.get(note.node) else {
+        return Ok(());
+    };
+    if !(0..list.len()).any(is_forced) {
+        return Ok(());
+    }
+    let name = node.data.element_name();
+    let message = format!("a break-before or break-after in fo:{name} has no effect there");
+    let event = Event::new(BREAK_IGNORED, Severity::Warning, message);
+    let event = event.with_param("element", name).at(node.location);
+    Ok(cx.services.ctx.report(event)?)
 }
 
 /// The source for the content of a footnote or before-float, and its empty list

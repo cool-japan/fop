@@ -732,3 +732,62 @@ fn ids_of_inlines_in_turned_containers() {
         }
     }
 }
+
+/// The corner is that of the whole object, not of its first line. The container has its corners
+/// at 10 and 70 from the left and at 10 and 106 from the top. Every object has three lines and
+/// begins one line, 12pt, after the begin of the content, which is as wide as the container. An
+/// `fo:wrapper` has no area of its own: its id stays at its first line.
+#[test]
+fn ids_of_objects_with_several_lines_in_turned_containers() {
+    let three = "<fo:block>a</fo:block><fo:block>b</fo:block><fo:block>c</fo:block>";
+    let table = |of: [&str; 4]| {
+        let [table, body, row, cell] = of;
+        format!(
+            r#"<fo:table table-layout="fixed" width="100%" {table}><fo:table-body {body}><fo:table-row {row}><fo:table-cell {cell}>{three}</fo:table-cell></fo:table-row></fo:table-body></fo:table>"#
+        )
+    };
+    let list = |of: [&str; 3]| {
+        let [list, item, part] = of;
+        format!(
+            r#"<fo:list-block {list}><fo:list-item {item}><fo:list-item-label><fo:block/></fo:list-item-label><fo:list-item-body {part}>{three}</fo:list-item-body></fo:list-item></fo:list-block>"#
+        )
+    };
+    let id = r#"id="i""#;
+    let objects = [
+        ("block", format!("<fo:block {id}>{three}</fo:block>")),
+        (
+            "lines",
+            format!(
+                r#"<fo:block linefeed-treatment="preserve" {id}>{}</fo:block>"#,
+                "a\nb\nc"
+            ),
+        ),
+        (
+            "container",
+            format!("<fo:block-container {id}>{three}</fo:block-container>"),
+        ),
+        ("table", table([id, "", "", ""])),
+        ("body", table(["", id, "", ""])),
+        ("row", table(["", "", id, ""])),
+        ("cell", table(["", "", "", id])),
+        ("list", list([id, "", ""])),
+        ("item", list(["", id, ""])),
+        ("part", list(["", "", id])),
+    ];
+    for (turn, corner) in [
+        ("0", (10.0, 22.0)),
+        ("90", (22.0, 10.0)),
+        // 106 - 12 - 36
+        ("180", (10.0, 58.0)),
+        // 70 - 12 - 36
+        ("270", (22.0, 10.0)),
+    ] {
+        for (name, object) in &objects {
+            let content = format!(
+                r#"<fo:block-container width="60pt" height="96pt" reference-orientation="{turn}"><fo:block>x</fo:block>{object}</fo:block-container>"#
+            );
+            let (_, x, y) = quiet(&flow((120, 120), &content)).id("i");
+            assert_eq!((x, y), corner, "{turn}: {name}");
+        }
+    }
+}

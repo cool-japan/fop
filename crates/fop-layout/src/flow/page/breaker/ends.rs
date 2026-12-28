@@ -3,6 +3,7 @@
 
 use super::{Cost, Node, Part, Step};
 use crate::flow::block::BlockItem;
+use crate::flow::build::work;
 use crate::flow::element::{BreakTo, Elastic, List};
 use crate::flow::page::inserts::{InsertAt, Inserts, Series};
 use crate::flow::Mpt;
@@ -18,10 +19,11 @@ pub(super) struct Open<'a> {
     /// Whether table headers and footers are repeated in this part
     repeat: bool,
     /// For each footnote from the first unfinished one on: the height of the
-    /// footnotes up to its end, and the greatest height up to there
+    /// footnotes up to its end, and the greatest height up to there. It ends at the first one
+    /// that no part has room for, since thousands can wait.
     wholes: Vec<(Mpt, Mpt)>,
     /// For each before-float from the first unfinished one on: the height of what is above
-    /// the text if it is the last one there
+    /// the text if it is the last one there. It ends like `wholes`.
     tops: Vec<Mpt>,
     pub steps: Vec<Step>,
 }
@@ -131,8 +133,8 @@ impl<'a> Open<'a> {
             unsure,
             due: [self.list.cited(to), self.list.floated(to)],
         };
-        self.measure_notes(end.due[0]);
-        self.measure_floats(end.due[1]);
+        self.measure_notes(end.due[0], part.len);
+        self.measure_floats(end.due[1], part.len);
         for above in self.above(&end) {
             let is_best = self.end_below(&end, above);
             // With fewer floats above it, the same text leaves more room, and all that is
@@ -187,9 +189,14 @@ impl<'a> Open<'a> {
                 continue;
             }
             // A float is not held back if it fits above the same text and footnotes. This
-            // would only serve to get a page without text for late footnotes later.
+            // would only serve to get a page without text for late footnotes later. But if it
+            // is all that is left for the last page, it may fit only this one.
+            let is_for_last = end.follows == Follows::Notes
+                && above.to.0 + 1 == end.due[1]
+                && notes.to.0 >= end.due[0];
+            let is_free = !has_all && !is_for_last && above.to.1 == 0;
             let next = (above.to.0 - self.node.floats.0) as usize;
-            let next = self.tops.get(next).filter(|_| !has_all && above.to.1 == 0);
+            let next = self.tops.get(next).filter(|_| is_free);
             if next.is_some_and(|&next| next + body.opt + notes.used <= part.len) {
                 continue;
             }
@@ -237,11 +244,16 @@ impl<'a> Open<'a> {
         is_best
     }
 
-    /// Finds the heights of the before-floats that are due up to a joint.
-    fn measure_floats(&mut self, due: u32) {
+    /// Finds the heights of the before-floats that are due up to a joint, as far as they fit a
+    /// part of this length.
+    fn measure_floats(&mut self, due: u32, len: Mpt) {
         let (from, start) = self.node.floats;
         let floats = &self.inserts.floats;
         for float in from.saturating_add(self.tops.len() as u32)..due {
+            work(1);
+            if self.tops.last().is_some_and(|&top| top > len) {
+                return;
+            }
             let start = if float == from { start as usize } else { 0 };
             let len = floats.extent(float, start, floats.len(float));
             let above = match (float.checked_sub(1), self.tops.last()) {
@@ -274,7 +286,7 @@ impl<'a> Open<'a> {
         if from.0 >= due {
             return vec![nothing];
         }
-        let tops = &self.tops[..(due - from.0) as usize];
+        let tops = &self.tops[..self.tops.len().min((due - from.0) as usize)];
         let mut found: Vec<Taken> = Vec::new();
         for (&used, number) in tops.iter().zip(from.0..) {
             if used <= end.part.len {
@@ -288,7 +300,7 @@ impl<'a> Open<'a> {
         }
         found.reverse();
         let is_high = tops[0] > end.part.len;
-        let is_last = end.follows == Follows::Notes && tops.len() == 1;
+        let is_last = end.follows == Follows::Notes && due - from.0 == 1;
         if end.to == self.node.joint && (is_high || is_last) {
             self.tear_float(end, &mut found);
         }
@@ -305,10 +317,9 @@ impl<'a> Open<'a> {
         let floats = &self.inserts.floats;
         let used = floats.separator;
         let count = found.len();
-        let left = |to: InsertAt| Cost {
-            demerits: part.len / 10 * 3 + left_over(to, due, part).demerits,
-            ..Cost::default()
-        };
+        // That it is broken cannot be helped, and so costs nothing. Otherwise one that needs
+        // many parts would wait for the end of the flow.
+        let left = |to: InsertAt| left_over(to, due, part);
         tear(floats, from, (used, part.len), left, found);
         if found.len() == count {
             // Not even the first box fits, or it is the only one.
@@ -327,11 +338,16 @@ impl<'a> Open<'a> {
         }
     }
 
-    /// Finds the heights of the footnotes that are due up to a joint.
-    fn measure_notes(&mut self, cited: u32) {
+    /// Finds the heights of the footnotes that are due up to a joint, as far as they fit a part
+    /// of this length.
+    fn measure_notes(&mut self, cited: u32, len: Mpt) {
         let (from, start) = self.node.inserts;
         let notes = &self.inserts.notes;
         for note in from.saturating_add(self.wholes.len() as u32)..cited {
+            work(1);
+            if self.wholes.last().is_some_and(|&(_, most)| most > len) {
+                return;
+            }
             let start = if note == from { start as usize } else { 0 };
             // If there is no insert with this number, there is nothing to place.
             let len = notes.extent(note, start, notes.len(note));
@@ -369,9 +385,10 @@ impl<'a> Open<'a> {
             return;
         }
         let notes = &self.inserts.notes;
-        let due = &self.wholes[..(cited - from.0) as usize];
+        let count = (cited - from.0) as usize;
+        let due = &self.wholes[..self.wholes.len().min(count)];
         let mut whole = due.partition_point(|&(_, most)| most <= room);
-        if whole == due.len() {
+        if whole == count {
             if follows != Follows::Notes {
                 out.push(Taken {
                     to: (cited, 0),
@@ -388,11 +405,11 @@ impl<'a> Open<'a> {
         };
         // Where its content begins
         let begins = used + notes.space(at, whole == 0);
-        let left = |to| interrupted(to, cited, part);
+        let left = |to| interrupted(notes, to, cited, part);
         tear(notes, at, (begins, room), left, out);
         // To place nothing of this note is an alternative only if every break in
         // it costs more.
-        let nothing = interrupted(at, cited, part);
+        let nothing = interrupted(notes, at, cited, part);
         let least = out.iter().filter(|n| n.to.0 == at.0 && n.to != at);
         if least.map(|n| n.cost).min().is_some_and(|c| c <= nothing) {
             return;
@@ -478,12 +495,22 @@ fn tear(
 ///
 /// Each one that has not begun counts, on every part until it begins. So one late footnote
 /// is better than two, and a late one comes as soon as it can.
-fn interrupted(to: InsertAt, cited: u32, part: Part) -> Cost {
+///
+/// What is left of a torn one beyond the height of one more part costs a tenth of its height on
+/// top of the tear. The end of a footnote that is longer than all parts that are looked ahead
+/// is not in sight, and without this it would be as good to put it off for ever.
+fn interrupted(notes: &Series, to: InsertAt, cited: u32, part: Part) -> Cost {
     // A torn note has begun, the others have not.
     let begun = to.0 + u32::from(to.1 > 0);
+    let demerits = if to.1 > 0 {
+        let left = notes.extent(to.0, to.1 as usize, notes.len(to.0));
+        (part.len / 10 * 3).saturating_add((left - part.len).max(0) / 10)
+    } else {
+        0
+    };
     Cost {
         late_notes: cited.saturating_sub(begun),
-        demerits: if to.1 > 0 { part.len / 10 * 3 } else { 0 },
+        demerits,
         ..Cost::default()
     }
 }

@@ -37,6 +37,10 @@ impl Stack {
     #[must_use]
     pub fn new(kind: InsertKind, series: &Series, range: InsertRange) -> Self {
         let InsertRange { from, to } = range;
+        if from == to {
+            // Also if one of them goes on on a later page
+            return Self::default();
+        }
         let mut parts = Vec::new();
         for number in from.0..to.0 + u32::from(to.1 > 0) {
             let start = if number == from.0 { from.1 as usize } else { 0 };

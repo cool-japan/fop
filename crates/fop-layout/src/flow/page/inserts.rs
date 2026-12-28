@@ -14,6 +14,9 @@ pub const MISPLACED_NOTE: EventId = EventId::new("layout.misplaced-note");
 /// A footnote begins on a page after that of its citation.
 pub const LATE_FOOTNOTE: EventId = EventId::new("layout.late-footnote");
 
+/// A page break is asked for inside of a footnote or before-float.
+pub const BREAK_IGNORED: EventId = EventId::new("layout.break-ignored");
+
 /// Where the content of an [`Insert`] goes
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum InsertKind {

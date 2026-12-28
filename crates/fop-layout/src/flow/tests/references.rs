@@ -114,9 +114,24 @@ pub(super) fn document(size: (u32, u32), regions: &str, sequences: &str) -> FoTr
 
 /// The same with other sizes on odd and on even pages
 pub(super) fn alternating(sizes: [(u32, u32); 2], regions: &str, sequences: &str) -> FoTree {
+    with_last(sizes, None, regions, sequences)
+}
+
+/// The same with another size for the last page
+pub(super) fn with_last(
+    sizes: [(u32, u32); 2],
+    last: Option<(u32, u32)>,
+    regions: &str,
+    sequences: &str,
+) -> FoTree {
     let mut masters = String::new();
     let mut choices = String::new();
-    for (name, (width, height)) in ["odd", "even"].into_iter().zip(sizes) {
+    let names = ["last", "odd", "even"].into_iter();
+    let sizes = [last, Some(sizes[0]), Some(sizes[1])];
+    for (name, size) in names.zip(sizes) {
+        let Some((width, height)) = size else {
+            continue;
+        };
         let (width, height) = (width + 20, height + 20);
         // The names of the regions are the same, but an id can be there only once.
         let regions = if name == "odd" {
@@ -126,8 +141,16 @@ pub(super) fn alternating(sizes: [(u32, u32); 2], regions: &str, sequences: &str
         };
         write!(masters, r#"<fo:simple-page-master master-name="{name}" page-width="{width}pt" page-height="{height}pt" margin="10pt">{regions}</fo:simple-page-master>"#)
             .expect("test: written");
-        write!(choices, r#"<fo:conditional-page-master-reference master-reference="{name}" odd-or-even="{name}"/>"#)
-            .expect("test: written");
+        let which = if name == "last" {
+            "page-position"
+        } else {
+            "odd-or-even"
+        };
+        write!(
+            choices,
+            r#"<fo:conditional-page-master-reference master-reference="{name}" {which}="{name}"/>"#
+        )
+        .expect("test: written");
     }
     parse(&format!(
         r#"<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format" font-family="Courier" font-size="10pt" line-height="12pt"><fo:layout-master-set>{masters}<fo:page-sequence-master master-name="m"><fo:repeatable-page-master-alternatives>{choices}</fo:repeatable-page-master-alternatives></fo:page-sequence-master></fo:layout-master-set>{sequences}</fo:root>"#

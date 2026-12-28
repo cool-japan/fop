@@ -163,15 +163,15 @@ fn no_constraint_is_broken_needlessly_with_floats() {
     }
 }
 
-/// On pages of different height the search would do better at times if it put less of a
-/// footnote on a page than fits, only to have the rest of it, and a float, on pages that suit
-/// them. The breaker does not.
+/// On pages of different height, less of a footnote than fits, or a float that is held back, can
+/// be of use only to have something for a page that suits nothing else. The breaker does not do
+/// this.
 #[test]
 fn pages_of_different_height_do_not_hold_notes_back() {
     let [worse, looser] = compare(33, true, |rng| {
         Bodies::of(&[0; 14].map(|_: Mpt| 40 + rng.below(50) as Mpt))
     });
-    assert!(worse <= LISTS / 50, "{worse} lists");
+    assert!(worse <= LISTS / 100, "{worse} lists");
     assert!(looser < LISTS / 30, "{looser} lists leave more room over");
 }
 
@@ -185,5 +185,32 @@ fn floats_take_linear_work() {
     assert!(
         four < 5 * one,
         "{one} looks, {four} for four times the boxes"
+    );
+}
+
+/// Only footnotes and floats are left. The first pages have two heights in turn and the others
+/// are all the same. The ways over them lead to the same states, and these are looked at once:
+/// it takes little more than on pages that are the same from the beginning.
+#[test]
+fn footnotes_and_floats_at_the_end_are_looked_at_once() {
+    let looks = |heights: &[Mpt]| {
+        let mut rng = Rng(3);
+        let mut list = List::new();
+        push(&mut list, &block(None, 1, |_| {}), 20, 25, false);
+        list.cite(0, 0..25, 0..25);
+        list.finish(Vec::new());
+        let mut some = |most: u64| -> Vec<(u32, Mpt)> {
+            let one = |_| (1 + rng.below(most) as u32, 6 + rng.below(14) as Mpt);
+            (0..25).map(one).collect()
+        };
+        let (of_notes, of_floats) = (some(9), some(3));
+        let mut inserts = notes(3, &of_notes, (2, 2));
+        add_floats(&mut inserts, 2, &of_floats, (2, 2));
+        solve_in(&list, &mut inserts, &Bodies::of(heights), 1).looks
+    };
+    let (same, turns) = (looks(&[100]), looks(&[60, 100].repeat(8)));
+    assert!(
+        turns < 3 * same,
+        "{same} looks, {turns} with other pages first"
     );
 }

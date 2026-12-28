@@ -358,3 +358,36 @@ fn random_documents_keep_notes_and_text_apart() {
     );
     assert!(late < notes / 10, "{late} of {notes} are late");
 }
+
+/// The last page is wider or narrower, higher or lower than the others, so that what is left can
+/// fit one of them and not the other. Its size is known only when nothing follows.
+#[test]
+fn nothing_is_lost_before_a_last_page_of_another_size() {
+    let pages = in_parallel(1..=600, |seed| {
+        let mut rng = Rng(seed * 0x9E37_79B9 + 11);
+        let mut writer = Writer::default();
+        writer.content(&mut rng, 1);
+        let height = 60 + 12 * rng.below(5) as u32;
+        let last = [
+            [180, 210, 240, 300][rng.below(4) as usize],
+            height + 24 - 12 * rng.below(5) as u32,
+        ];
+        let tree = with_last(
+            [(240, height); 2],
+            Some(last.into()),
+            "<fo:region-body/>",
+            &sequence("", "", &writer.fo),
+        );
+        let (pages, found) = events(&tree);
+        let context = format!("seed {seed}, {last:?}: {found:?}\n{}", writer.fo);
+        check_pages(&writer, &pages, &context);
+        let size = pages.pages.last().map(|page| page.size);
+        let is_last = size == Some(((last[0] + 20) as i32 * 1000, (last[1] + 20) as i32 * 1000));
+        let is_told = found
+            .iter()
+            .any(|event| event.0 == "layout.last-page-too-small");
+        assert!(is_last || is_told, "{size:?}: {context}");
+        pages.pages.len()
+    });
+    assert!(pages.iter().sum::<usize>() > 1_500, "{pages:?}");
+}

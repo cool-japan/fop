@@ -246,10 +246,10 @@ impl BlockSource for FlowSource<'_> {
         &mut self,
         from: [InsertAt; 2],
         width: Mpt,
-        len: Mpt,
+        lens: [Mpt; 2],
         cx: &mut LayoutContext<'_>,
     ) -> Result<()> {
-        self.fit_notes(from, width, len, cx)
+        self.fit_notes(from, width, lens, cx)
     }
 
     fn limit(&mut self, height: Mpt) {

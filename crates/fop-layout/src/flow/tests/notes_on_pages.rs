@@ -11,7 +11,7 @@ pub(super) use random::random_notes;
 use super::blocks::assert_linear;
 use super::containers::{at, boxes, starts};
 use super::references::{
-    alternating, before, document, event, events, flow, quiet, sequence, Pages, REGIONS,
+    alternating, before, document, event, events, flow, quiet, sequence, with_last, Pages, REGIONS,
 };
 use crate::area::page::{LinkTarget, PageNodeKind};
 use fop_core::FoTree;
@@ -541,4 +541,217 @@ fn footnotes_and_floats_take_linear_work() {
             &(content + &block("word").repeat(count / 2)),
         )
     });
+}
+
+/// A footnote and a before-float that no page of the lookahead has the end of: both are begun
+/// where they are cited, and go on on every page until they end. The text waits, or has the
+/// one line that every page takes.
+#[test]
+fn footnotes_and_floats_of_many_pages_do_not_wait() {
+    let words: Vec<String> = (0..60).map(|line| format!("n{line}")).collect();
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    let text = |away: &str| block(&format!("t{away}")) + &block("t").repeat(80);
+    let long = with((120, 48), "", &text(&note("*", &words)));
+    let pages = quiet(&long);
+    // One line and three of the note, twenty times
+    for page in 0..20 {
+        let lines = every_page(&pages)[page].clone();
+        assert_eq!(lines[0].0.trim_end_matches('*'), "t", "page {page}");
+        let notes: Vec<_> = lines[1..].iter().map(|line| line.0.clone()).collect();
+        let expected: Vec<_> = (0..3).map(|n| format!("n{}", 3 * page + n)).collect();
+        assert_eq!(notes, expected, "page {page}");
+    }
+
+    let blocks: String = words.iter().map(|word| block(word)).collect();
+    let float = format!(r#"<fo:float float="before">{blocks}</fo:float>"#);
+    let pages = every_page(&quiet(&with((120, 48), "", &text(&float))));
+    assert!(pages[0].iter().all(|line| line.0 == "t"));
+    // Four lines on each of the next fifteen pages
+    for (page, lines) in pages[1..16].iter().enumerate() {
+        let floats: Vec<_> = lines.iter().map(|line| line.0.clone()).collect();
+        let expected: Vec<_> = (0..4).map(|n| format!("n{}", 4 * page + n)).collect();
+        assert_eq!(floats, expected);
+    }
+}
+
+/// The next line of the text takes all of the second page. The footnote goes on on the third
+/// one, and the page between them has no separator without a footnote.
+#[test]
+fn a_page_without_a_part_of_the_footnote_has_no_separator() {
+    let content = format!(
+        r#"<fo:block>a{}</fo:block><fo:block line-height="60pt">b</fo:block>"#,
+        note("*", &["n1", "n2", "n3", "n4", "n5"])
+    );
+    let tree = with((120, 60), &separator("footnote", &block("-")), &content);
+    let pages = every_page(&quiet(&tree));
+    let texts = |page: usize| -> Vec<&str> { pages[page].iter().map(|l| l.0.as_str()).collect() };
+    assert_eq!(pages.len(), 3);
+    assert_eq!(texts(0), ["a*", "n1", "n2", "n3", "-"]);
+    assert_eq!(texts(1), ["b"]);
+    assert_eq!(texts(2), ["n4", "n5", "-"]);
+}
+
+/// A footnote goes where its citation is, and cannot begin a page by itself.
+#[test]
+fn breaks_in_footnotes_are_reported() {
+    let forced =
+        note("*", &["n1", "n2"]).replace("<fo:block>n2", r#"<fo:block break-before="page">n2"#);
+    let (pages, found) = events(&flow((120, 48), &block(&format!("a{forced}"))));
+    assert_eq!(found, [event("layout.break-ignored", "footnote-body")]);
+    assert_eq!(
+        every_page(&pages),
+        [[
+            at("a*", 10.0, 10.0),
+            at("n1", 10.0, 34.0),
+            at("n2", 10.0, 46.0)
+        ]]
+    );
+}
+
+/// Thousands of notes and floats wait at the same time, or one that needs as many pages. Four
+/// times as many take a little more than four times the work, because the first pages, before
+/// so many states are open, take less.
+#[test]
+fn waiting_footnotes_and_floats_take_linear_work() {
+    let float = |lines: usize| {
+        let lines = block("f").repeat(lines);
+        format!(r#"<fo:float float="before">{lines}</fo:float>"#)
+    };
+    let kinds: [(&str, &dyn Fn(usize) -> String); 3] = [
+        ("notes", &|count| note("*", &["n"]).repeat(count)),
+        ("floats", &|count| float(9).repeat(count / 9)),
+        ("a long float", &float),
+    ];
+    for (name, away) in kinds {
+        let [one, four] = [2_500, 10_000].map(|count| {
+            let content = block(&format!("x{}", away(count))) + &block("t").repeat(count);
+            super::blocks::work(&with((200, 192), "", &content)).0
+        });
+        assert!(four < 5 * one, "{name}: {one} {four}");
+    }
+}
+
+/// Hundreds of notes that one line cites: every page takes one line of the text and as many
+/// notes as have room beside it, until all are there. A line is 12pt high and a page 192pt.
+#[test]
+fn many_waiting_footnotes_come_as_soon_as_they_can() {
+    let notes: String = (0..600).map(|n| note("", &[&format!("n{n}")])).collect();
+    let content = block(&format!("t{notes}")) + &block("t").repeat(700);
+    let (pages, found) = events(&with((120, 192), "", &content));
+    // All but those of the first page
+    assert_eq!(found, vec![event("layout.late-footnote", ""); 585]);
+    let pages = every_page(&pages);
+    for (page, lines) in pages[..40].iter().enumerate() {
+        let texts: Vec<&str> = lines.iter().map(|line| line.0.as_str()).collect();
+        let expected: Vec<String> = (15 * page..15 * page + 15)
+            .map(|n| format!("n{n}"))
+            .collect();
+        assert_eq!(texts[0], "t");
+        assert_eq!(texts[1..], expected, "page {page}");
+    }
+}
+
+/// Every page has another width than the one before, so that what waits is laid out again on
+/// each of them. Only what can be on the next pages is.
+#[test]
+fn waiting_footnotes_and_floats_take_linear_work_at_alternating_widths() {
+    let float = |lines: usize| {
+        let lines = block("f").repeat(lines);
+        format!(r#"<fo:float float="before">{lines}</fo:float>"#)
+    };
+    let kinds: [(&str, &dyn Fn(usize) -> String); 4] = [
+        ("notes", &|count| {
+            block(&note("*", &["n"]).repeat(20)).repeat(count / 20)
+        }),
+        ("a long note", &|count| block(&note("*", &vec!["n"; count]))),
+        ("floats", &|count| block(&float(5).repeat(count / 5))),
+        ("a long float", &|count| block(&float(count))),
+    ];
+    for (name, away) in kinds {
+        let [one, four] = [500, 2_000].map(|count| {
+            let content = sequence("", "", &(away(count) + &block("t").repeat(count)));
+            let tree = alternating([(200, 96), (160, 96)], "<fo:region-body/>", &content);
+            super::blocks::work(&tree).0
+        });
+        assert!(four < 5 * one, "{name}: {one} {four}");
+    }
+}
+
+/// A footnote and a float whose rest is laid out again for every page keep all of their
+/// content, also behind a container that is higher than all that is laid out at once.
+#[test]
+fn nothing_of_a_long_footnote_is_lost_at_alternating_widths() {
+    let words: Vec<String> = (0..60).map(|n| format!("n{n}")).collect();
+    let lines = |from: usize, to: usize| words[from..to].iter().map(|word| block(word));
+    let high =
+        r#"<fo:block-container height="400pt"><fo:block>high</fo:block></fo:block-container>"#;
+    let body: String = lines(0, 30)
+        .chain([high.to_owned()])
+        .chain(lines(30, 60))
+        .collect();
+    let mut expected = words.clone();
+    expected.insert(30, "high".to_owned());
+    let kinds = [
+        format!("<fo:footnote><fo:inline>*</fo:inline><fo:footnote-body>{body}</fo:footnote-body></fo:footnote>"),
+        format!(r#"<fo:float float="before">{body}</fo:float>"#),
+    ];
+    for away in kinds {
+        let content = block(&format!("t{away}")) + &block("t").repeat(100);
+        let tree = alternating(
+            [(200, 60), (160, 60)],
+            "<fo:region-body/>",
+            &sequence("", "", &content),
+        );
+        let (pages, _) = events(&tree);
+        let found: Vec<String> = every_page(&pages)
+            .into_iter()
+            .flatten()
+            .map(|line| line.0)
+            .filter(|text| !text.starts_with('t'))
+            .collect();
+        assert_eq!(found, expected);
+    }
+}
+
+/// Six words fit a line, and two on the last page. A page has five lines.
+#[test]
+fn a_footnote_and_floats_end_on_a_narrower_last_page() {
+    let on_pages = |away: &str| -> Vec<Vec<String>> {
+        let tree = with_last(
+            [(180, 60); 2],
+            Some((60, 60)),
+            "<fo:region-body/>",
+            &sequence("", "", &block(&format!("t{away}"))),
+        );
+        let pages = every_page(&quiet(&tree)).into_iter();
+        let texts = pages.map(|page| page.into_iter().map(|line| line.0).collect());
+        texts.collect()
+    };
+    let lines = |words: std::ops::Range<usize>, count: usize| -> Vec<String> {
+        let words: Vec<String> = words.map(|n| format!("n{n:02}n")).collect();
+        words.chunks(count).map(|line| line.join(" ")).collect()
+    };
+    let words = |count: usize| lines(0..count, count)[0].clone();
+    let with = |first: &str, others: Vec<String>| [vec![first.to_owned()], others].concat();
+
+    // What is left after the first page would take eight lines on the last one, which has five.
+    // It ends one line later on a page of the other kind. Every part has at least two lines.
+    let found = on_pages(&note("*", &[&words(46)]));
+    let expected = [
+        with("t*", lines(0..24, 6)),
+        lines(24..36, 6),
+        lines(36..46, 2),
+    ];
+    assert_eq!(found, expected);
+
+    // The rest of the first float and the second one do not fit the last page together.
+    let float = |text: &str| format!(r#"<fo:float float="before">{}</fo:float>"#, block(text));
+    let found = on_pages(&(float(&words(34)) + &float("f")));
+    let expected = [
+        vec!["t".to_owned()],
+        lines(0..24, 6),
+        lines(24..34, 6),
+        vec!["f".to_owned()],
+    ];
+    assert_eq!(found, expected);
 }

@@ -513,8 +513,9 @@ pub trait BlockSource {
     fn resume(&mut self, at: &Resume, measure: Measure) -> Result<()>;
 
     /// Lays the footnotes and before-floats of the page sequence out for another width, from
-    /// these two places on. A source whose inserts do not come from it does nothing. `len` is
-    /// that of [`BlockSource::more`].
+    /// these two places on. A source whose inserts do not come from it does nothing. The first
+    /// length is that of [`BlockSource::more`]. Those that are farther ahead than the second
+    /// one may stay as they are: they are made again for the next width.
     ///
     /// # Errors
     ///
@@ -523,7 +524,7 @@ pub trait BlockSource {
         &mut self,
         _from: [InsertAt; 2],
         _width: Mpt,
-        _len: Mpt,
+        _lens: [Mpt; 2],
         _cx: &mut LayoutContext<'_>,
     ) -> Result<()> {
         Ok(())
