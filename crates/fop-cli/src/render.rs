@@ -1,14 +1,16 @@
 //! From the area tree to the bytes of the output files.
 
 use fop_core::{FoTree, FopError};
-use fop_fonts::{FontPolicy, FontSet, FontSetBuilder, Origin, StandardFonts};
+use fop_fonts::{FontPolicy, FontSet, FontSetBuilder, FontSource, Origin, StandardFonts};
 use fop_layout::{AreaTree, AreaType};
 use fop_render::pdf::compliance::extract_dc_fields;
 use fop_render::{
     Conversion, Engine, ParallelRenderer, PdfDocument, PdfRenderer, PsRenderer, RasterFormat,
     RasterRenderer, SvgRenderer, TextRenderer,
 };
+use fop_resources::ImageStoreOptions;
 use log::{info, warn};
+use std::path::Path;
 use std::sync::Arc;
 
 use crate::error::{CliError, CliResult, ErrorContext, ErrorKind};
@@ -114,7 +116,13 @@ pub fn conversion(job: &Job, format: OutputFormat, session: &Session) -> CliResu
             StandardFonts::ByName
         },
     };
-    let engine = Engine::new(fonts).with_resolver(Arc::new(job.resources.resolver.clone()));
+    let mut images = ImageStoreOptions::default();
+    if let Some(dpi) = job.resources.source_resolution {
+        images = images.with_default_dpi(dpi);
+    }
+    let engine = Engine::new(fonts)
+        .with_resolver(Arc::new(job.resources.resolver.clone()))
+        .with_image_options(images);
     let base = job.resources.base.clone();
     Ok(engine.conversion_of(session.context.clone(), policy, base))
 }
@@ -124,8 +132,28 @@ fn fonts(job: &Job, session: &Session) -> CliResult<Arc<FontSet>> {
     for file in &job.fonts.files {
         fonts = fonts.add_file(file);
     }
+    for font in &job.fonts.configured.files {
+        if font.triplets.is_empty() {
+            fonts = fonts.add_file(&font.path);
+            continue;
+        }
+        let index = match &font.sub_font {
+            Some(name) => index_in_collection(&font.path, name, session)?,
+            None => 0,
+        };
+        for triplet in &font.triplets {
+            let source = FontSource::File(font.path.clone());
+            fonts = fonts.map_face(triplet.clone(), source, index);
+        }
+    }
     for directory in &job.fonts.directories {
         fonts = fonts.add_directory(directory, true);
+    }
+    for (directory, recursive) in &job.fonts.configured.directories {
+        fonts = fonts.add_directory(directory, *recursive);
+    }
+    for (family, target) in &job.fonts.substitutions {
+        fonts = fonts.alias(family, target);
     }
     let fonts = fonts
         .build(&session.context)
@@ -140,6 +168,27 @@ fn fonts(job: &Job, session: &Session) -> CliResult<Arc<FontSet>> {
         );
     }
     Ok(fonts)
+}
+
+/// The position of the font with this name in a collection
+fn index_in_collection(path: &Path, name: &str, session: &Session) -> CliResult<u32> {
+    // Problems with the file are reported when it is added.
+    let fonts = FontSetBuilder::new()
+        .add_file(path)
+        .build(&session.context.without_events())
+        .or_error(ErrorKind::Conversion, || "Failed to read the fonts".into())?;
+    let is_name = |given: &str| given.eq_ignore_ascii_case(name);
+    let found = fonts.faces().map(|(_, face)| face).find(|face| {
+        let names = face.full_names.iter().chain(&face.families);
+        face.origin == Origin::Explicit && names.into_iter().any(|given| is_name(given))
+    });
+    if found.is_none() {
+        warn!(
+            "There is no font '{name}' in {}; the first one is used",
+            path.display()
+        );
+    }
+    Ok(found.map_or(0, |face| face.index))
 }
 
 fn pdf(

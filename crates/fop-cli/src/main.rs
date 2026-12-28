@@ -2,6 +2,7 @@
 
 mod apache_args;
 mod cli;
+mod config;
 mod encryption;
 mod error;
 mod job;
@@ -11,6 +12,7 @@ mod report;
 mod session;
 mod settings;
 mod verify;
+#[cfg(feature = "xslt")]
 mod xslt;
 
 use clap::Parser;
@@ -25,10 +27,12 @@ use std::time::Instant;
 use cli::Cli;
 use encryption::Encryption;
 use error::{CliError, CliResult, ErrorContext, ErrorKind};
-use job::{Input, Job, Location};
+#[cfg(feature = "xslt")]
+use job::Input;
+use job::{Job, Location};
 use output::{OutputFile, Staging};
 use report::{Reporter, Stats, ValidationReport, Verbosity};
-use session::{EventLog, Session};
+use session::{Document, EventLog, Session};
 
 fn main() {
     let code = match start() {
@@ -89,6 +93,7 @@ fn start() -> CliResult<()> {
     let events = Arc::new(EventLog::new(
         job.output.as_ref().map(|output| output.format),
         job.control.abort_on,
+        verbosity == Verbosity::Quiet,
     ));
     let result = panic::catch_unwind(AssertUnwindSafe(|| {
         run(&job, reporter, &events, &mut validation)
@@ -129,18 +134,28 @@ fn run(
     let session = Session::start(job, Arc::clone(events))?;
 
     reporter.banner();
-    let output_file = match job.output.as_ref().and_then(|output| output.target.file()) {
-        Some(path) => {
-            job::check_output_directory(path)?;
-            let file = OutputFile::new(path)?;
-            file.remove_old()?;
-            Some(file)
-        }
-        None => None,
+    let prepare = |target: Option<&Location>| {
+        let Some(path) = target.and_then(Location::file) else {
+            return Ok(None);
+        };
+        job::check_output_directory(path)?;
+        OutputFile::new(path).map(Some)
     };
+    let output_file = prepare(job.output.as_ref().map(|output| &output.target))?;
+    let fo_file = prepare(job.fo_output.as_ref())?;
+    for file in output_file.iter().chain(&fo_file) {
+        file.remove_old()?;
+    }
+    session.report_findings(&job.findings)?;
     job.input.check_files()?;
 
     let fo = read_input(job, &session, &mut reporter, &mut stats)?;
+    #[cfg(feature = "xslt")]
+    if let Document::Transformed(document) = &fo {
+        save_fo(job, document, fo_file, &session, &mut reporter, &mut stats)?;
+    }
+    #[cfg(not(feature = "xslt"))]
+    drop(fo_file);
 
     let name = match job.input.location() {
         Location::Standard => "from stdin".to_string(),
@@ -148,7 +163,10 @@ fn run(
     };
     reporter.start_phase("Parsing XSL-FO document...");
     let phase = Instant::now();
-    let fo_tree = session.parse(&fo, &name)?;
+    let mut fo_tree = session.parse(&fo, &name)?;
+    drop(fo);
+    let (width, height) = job.page_size;
+    fo_tree.set_default_page_size(width, height);
     stats.nodes = fo_tree.len();
     stats.parse = phase.elapsed();
     reporter.finish_phase(
@@ -157,6 +175,18 @@ fn run(
     );
 
     let Some(output) = &job.output else {
+        if job.fo_output.is_some() {
+            stats.total = start.elapsed();
+            reporter.info(format_args!(
+                "Success: {} saved in {}",
+                report::format_bytes(stats.output_size),
+                report::format_duration(stats.total)
+            ));
+            if job.stats && !job.json {
+                reporter.info(stats.to_text());
+            }
+            return Ok(stats);
+        }
         // Each warning is shown already; the JSON report repeats them.
         let warnings = &fo_tree.diagnostics;
         *validation = Some(ValidationReport {
@@ -300,51 +330,96 @@ fn run(
     Ok(stats)
 }
 
+/// Write the document that a stylesheet has made, if that was asked for. This comes before
+/// it is parsed, so that it can be looked at if that fails.
+#[cfg(feature = "xslt")]
+fn save_fo(
+    job: &Job,
+    document: &xslt::Transformed,
+    file: Option<OutputFile>,
+    session: &Session,
+    reporter: &mut Reporter,
+    stats: &mut Stats,
+) -> CliResult<()> {
+    if job.fo_output.is_none() {
+        return Ok(());
+    }
+    let phase = Instant::now();
+    let data = document.to_xml();
+    if job.output.is_none() {
+        stats.output_size = data.len() as u64;
+    }
+    session.charge(Resource::OutputBytes, data.len())?;
+    let target = match file {
+        Some(file) => {
+            let name = file.path().display().to_string();
+            let mut staging = Staging::default();
+            staging.add(file, data)?;
+            staging.commit()?;
+            name
+        }
+        None => {
+            output::write_stdout(&data)?;
+            "stdout".to_string()
+        }
+    };
+    reporter.finish_phase(&format!("Saved XSL-FO to {target}"), phase.elapsed());
+    Ok(())
+}
+
 /// Get the XSL-FO document, by way of XSLT if necessary.
 fn read_input(
     job: &Job,
     session: &Session,
     reporter: &mut Reporter,
     stats: &mut Stats,
-) -> CliResult<Vec<u8>> {
+) -> CliResult<Document> {
     let phase = Instant::now();
-    let (data, text) = match &job.input {
-        Input::Xslt {
-            xml,
-            stylesheet,
-            parameters,
-        } => {
-            reporter.start_phase("Performing XSLT transformation...");
-            stats.input_size = xml
-                .file()
-                .and_then(|path| std::fs::metadata(path).ok())
-                .map(|metadata| metadata.len());
-            (
-                xslt::transform(xml, stylesheet, parameters)?,
-                "XSLT transformation complete".to_string(),
-            )
-        }
-        Input::Fo(Location::Standard) => {
+    let (data, text) = match job.input.location() {
+        Location::Standard => {
             reporter.start_phase("Reading from stdin...");
             let data = session
                 .read(io::stdin().lock())
                 .or_error(ErrorKind::Io, || "Failed to read from stdin".to_string())?;
-            stats.input_size = Some(data.len() as u64);
             (data, "Read input from stdin".to_string())
         }
-        Input::Fo(Location::File(path)) => {
+        Location::File(path) => {
             reporter.start_phase("Reading input file...");
             let data = std::fs::File::open(path)
                 .and_then(|file| session.read(file))
                 .or_error(ErrorKind::Io, || {
                     format!("Failed to read input file: {}", path.display())
                 })?;
-            stats.input_size = Some(data.len() as u64);
             (data, format!("Read input file: {}", path.display()))
         }
     };
+    stats.input_size = Some(data.len() as u64);
     reporter.finish_phase(&text, phase.elapsed());
-    Ok(data)
+
+    #[cfg(feature = "xslt")]
+    if let Input::Xslt {
+        xml,
+        stylesheet,
+        parameters,
+        catalogs,
+    } = &job.input
+    {
+        reporter.start_phase("Performing XSLT transformation...");
+        let phase = Instant::now();
+        let name = xml.file().map(|path| path.display().to_string());
+        let request = xslt::Request {
+            xml: &data,
+            name: name.as_deref().unwrap_or("stdin"),
+            file: xml.file(),
+            stylesheet,
+            parameters,
+            catalogs,
+        };
+        let document = xslt::transform(&request, job, session)?;
+        reporter.finish_phase("XSLT transformation complete", phase.elapsed());
+        return Ok(Document::Transformed(Arc::new(document)));
+    }
+    Ok(Document::Text(data))
 }
 
 fn check_pdf(

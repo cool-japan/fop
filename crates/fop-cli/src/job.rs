@@ -1,13 +1,18 @@
 //! From command-line arguments to a checked description of the work to do.
 
+use fop_context::Event;
+use fop_core::Length;
 use fop_render::{PdfCompliance, PdfPermissions};
+use fop_resources::Uri;
 use log::warn;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::cli::Cli;
+use crate::config::Config;
 use crate::encryption::{Encryption, EncryptionOptions};
-use crate::error::{CliError, CliResult};
+use crate::error::{CliError, CliResult, ErrorContext, ErrorKind};
 use crate::settings::{ControlOptions, FontOptions, ResourceOptions};
 
 /// Output formats.
@@ -114,6 +119,8 @@ pub enum Input {
         xml: Location,
         stylesheet: PathBuf,
         parameters: Vec<(String, String)>,
+        /// XML catalogs
+        catalogs: Vec<PathBuf>,
     },
 }
 
@@ -144,11 +151,20 @@ impl Input {
     }
 
     fn files(&self) -> impl Iterator<Item = &Path> {
-        let stylesheet = match self {
-            Self::Fo(_) => None,
-            Self::Xslt { stylesheet, .. } => Some(stylesheet.as_path()),
+        let (stylesheet, catalogs) = match self {
+            Self::Fo(_) => (None, [].as_slice()),
+            Self::Xslt {
+                stylesheet,
+                catalogs,
+                ..
+            } => (Some(stylesheet.as_path()), catalogs.as_slice()),
         };
-        self.location().file().into_iter().chain(stylesheet)
+        let files = self.location().file().into_iter().chain(stylesheet);
+        files.chain(catalogs.iter().map(PathBuf::as_path))
+    }
+
+    fn is_xslt(&self) -> bool {
+        matches!(self, Self::Xslt { .. })
     }
 }
 
@@ -185,8 +201,14 @@ pub struct PdfOptions {
 #[derive(Debug)]
 pub struct Job {
     pub input: Input,
-    /// `None` if the document is only checked.
+    /// `None` if the document is only checked, or saved.
     pub output: Option<Output>,
+    /// Where to save the XSL-FO document that the stylesheet makes
+    pub fo_output: Option<Location>,
+    /// The size of pages that have none
+    pub page_size: (Option<Length>, Option<Length>),
+    /// What the configuration file has without an effect
+    pub findings: Vec<Event>,
     pub dpi: Option<u32>,
     pub jpeg_quality: u8,
     pub pdf: PdfOptions,
@@ -199,9 +221,10 @@ pub struct Job {
 
 impl Job {
     pub fn writes_to_stdout(&self) -> bool {
-        self.output
-            .as_ref()
-            .is_some_and(|output| output.target == Location::Standard)
+        let targets = self.output.iter().map(|output| &output.target);
+        targets
+            .chain(&self.fo_output)
+            .any(|target| *target == Location::Standard)
     }
 
     /// Interpret the command line.
@@ -234,8 +257,8 @@ impl Job {
             pdfa,
             pdfua,
             accessibility,
-            // The default, unless --no-compress comes later.
-            compress: _,
+            // The default, unless --no-compress comes later or the configuration says so.
+            compress,
             no_compress,
             owner_password,
             user_password,
@@ -265,7 +288,8 @@ impl Job {
             config,
             noconfig,
             relaxed,
-            catalog,
+            catalogs,
+            foout,
             font_cache,
             flush_font_cache,
             conserve_memory,
@@ -286,21 +310,10 @@ impl Job {
 
         reject_unsupported(&[
             (
-                config.is_some(),
-                "--config (-c)",
-                "configuration files are not read",
-            ),
-            (
                 noconfig,
                 "--noconfig",
-                "no configuration file is ever read, so leave it out",
+                "only the file of --config is ever read, so leave it out",
             ),
-            (
-                relaxed,
-                "--relaxed (-r)",
-                "there is only one way of checking documents",
-            ),
-            (catalog, "--catalog", "XML catalogs are not read"),
             (font_cache.is_some(), "--cache", "there is no font cache"),
             (flush_font_cache, "--flush", "there is no font cache"),
             (
@@ -340,7 +353,7 @@ impl Job {
 
         // --- Input and output ---
         let mut files = files.into_iter();
-        let input = input(fo, xml, xsl, param, &mut files)?;
+        let input = input(fo, xml, xsl, param, catalogs, &mut files)?;
         let mut outputs: Vec<(OutputFormat, PathBuf)> = [
             (OutputFormat::Pdf, pdf),
             (OutputFormat::PostScript, ps),
@@ -376,21 +389,40 @@ impl Job {
             format,
             target: Location::new(path),
         });
-        match (&output, validate_only) {
-            (None, false) => {
+        let fo_output = foout.map(Location::new);
+        if fo_output.is_some() && !input.is_xslt() {
+            return Err(CliError::usage(
+                "--foout saves the result of a stylesheet, so it needs --xml and --xsl",
+            ));
+        }
+        match (output.is_some() || fo_output.is_some(), validate_only) {
+            (false, false) => {
                 return Err(CliError::usage(
                     "Output file is required unless --validate-only is specified",
                 ))
             }
-            (Some(_), true) => {
+            (true, true) => {
                 return Err(CliError::usage(
                     "--validate-only writes no output; remove the output file or the option",
                 ))
             }
             _ => {}
         }
-        if let Some(target) = output.as_ref().and_then(|o| o.target.file()) {
-            if let Some(source) = input.files().find(|source| same_file(source, target)) {
+        let targets = [output.as_ref().map(|o| &o.target), fo_output.as_ref()];
+        if let [Some(first), Some(second)] = targets {
+            let is_same = match (first.file(), second.file()) {
+                (Some(first), Some(second)) => first == second || same_file(first, second),
+                (first, second) => first == second,
+            };
+            if is_same {
+                return Err(CliError::usage(
+                    "--foout and the other output have the same target",
+                ));
+            }
+        }
+        for target in targets.into_iter().flatten().filter_map(Location::file) {
+            let mut sources = input.files().chain(config.as_deref());
+            if let Some(source) = sources.find(|source| same_file(source, target)) {
                 return Err(CliError::usage(format!(
                     "The output file would overwrite the input file: {}",
                     source.display()
@@ -398,13 +430,41 @@ impl Job {
             }
         }
 
+        // --- Configuration file ---
+        // What an option says wins over it.
+        let format = output.as_ref().map(|o| o.format);
+        let is_plain = format == Some(OutputFormat::Text);
+        let configured = match &config {
+            Some(path) => Config::read(path, format)?,
+            None => Config::default(),
+        };
+
         // --- PDF ---
-        let version = pdf_version.map(check_pdf_version).transpose()?;
+        let version = pdf_version.or(configured.pdf.version);
+        let version = version.map(check_pdf_version).transpose()?;
+        let pdfa_option = pdfa;
+        let pdfa = pdfa || configured.pdf.pdfa;
         if pdfa && version.as_ref().is_some_and(|v| v != "1.4") {
             return Err(CliError::usage(
                 "--pdfa (PDF/A-1b) requires PDF version 1.4 (ISO 19005-1 §6.1.2)",
             ));
         }
+        let restricted = |option: bool, name: &str| {
+            option
+                || configured
+                    .pdf
+                    .restrictions
+                    .iter()
+                    .any(|given| given == name)
+        };
+        let noprint = restricted(noprint, "noprint");
+        let nocopy = restricted(nocopy, "nocopy");
+        let noedit = restricted(noedit, "noedit");
+        let noannotations = restricted(noannotations, "noannotations");
+        let nofillinforms = restricted(nofillinforms, "nofillinforms");
+        let noaccesscontent = restricted(noaccesscontent, "noaccesscontent");
+        let noassembledoc = restricted(noassembledoc, "noassembledoc");
+        let noprinthq = restricted(noprinthq, "noprinthq");
         let restrictions = [
             noprint,
             nocopy,
@@ -416,9 +476,9 @@ impl Job {
             noprinthq,
         ];
         let encryption = EncryptionOptions {
-            owner_password,
-            user_password,
-            algorithm: encryption,
+            owner_password: owner_password.or(configured.pdf.owner_password),
+            user_password: user_password.or(configured.pdf.user_password),
+            algorithm: encryption.or(configured.pdf.encryption.map(str::to_string)),
             permissions: PdfPermissions {
                 allow_print: !noprint,
                 allow_copy: !nocopy,
@@ -458,17 +518,23 @@ impl Job {
             timeout,
             strict_limits,
             &limits,
-            output
-                .as_ref()
-                .is_some_and(|o| o.format == OutputFormat::Text),
+            is_plain,
             abort_on,
             &severities,
+            configured.strict_validation && !relaxed,
         )?;
-        let resources = ResourceOptions::new(base_uri, allow, &input)?;
-        let fonts = FontOptions::new(font_files, font_dirs, !no_system_fonts)?;
+        let mut resources = ResourceOptions::new(base_uri, configured.base, allow, &input)?;
+        resources.source_resolution = configured.source_resolution;
+        // As in Apache FOP, a configuration of fonts has to ask for those of the system.
+        let detects = configured
+            .fonts
+            .as_ref()
+            .is_none_or(|fonts| fonts.auto_detect);
+        let mut fonts = FontOptions::new(font_files, font_dirs, detects && !no_system_fonts)?;
+        fonts.configured = configured.fonts.unwrap_or_default();
+        fonts.substitutions = configured.substitutions;
 
         // --- Options without effect on the chosen format ---
-        let format = output.as_ref().map(|o| o.format);
         let is_pdf = format == Some(OutputFormat::Pdf);
         // Plain text has neither fonts nor pictures.
         let is_painted = format.is_some_and(|format| format != OutputFormat::Text);
@@ -492,10 +558,10 @@ impl Job {
             (!fonts.files.is_empty() && !is_painted, "--font-file"),
             (!fonts.directories.is_empty() && !is_painted, "--font-dir"),
             (no_system_fonts && !is_painted, "--no-system-fonts"),
-            (has_base && !is_painted, "--base-uri"),
-            (is_restricted && !is_painted, "--allow"),
+            (has_base && !is_painted && !input.is_xslt(), "--base-uri"),
+            (is_restricted && !is_painted && !input.is_xslt(), "--allow"),
             (version.is_some() && !is_pdf, "--pdf-version"),
-            (pdfa && !is_pdf, "--pdfa"),
+            (pdfa_option && !is_pdf, "--pdfa"),
             (jobs.is_some() && !is_pdf, "--jobs"),
             (validate && !is_pdf, "--validate"),
             (render_verify && !is_pdf, "--render-verify"),
@@ -506,10 +572,11 @@ impl Job {
         if !ignored.is_empty() {
             warn!(
                 "No effect on {}: {}",
-                format.map_or("--validate-only".to_string(), |f| format!(
-                    "{} output",
-                    f.name()
-                )),
+                match format {
+                    Some(format) => format!("{} output", format.name()),
+                    None if validate_only => "--validate-only".to_string(),
+                    None => "--foout".to_string(),
+                },
                 ignored.join(", ")
             );
         }
@@ -517,14 +584,20 @@ impl Job {
         Ok(Self {
             input,
             output,
-            dpi,
+            fo_output,
+            page_size: configured.page_size,
+            findings: configured.findings,
+            dpi: dpi.or(configured.target_resolution.filter(|_| is_raster)),
             jpeg_quality: jpeg_quality.unwrap_or(85),
             pdf: PdfOptions {
                 version,
                 metadata,
                 compliance: pdfa.then_some(PdfCompliance::PdfA1b),
                 encryption,
-                compress: !no_compress,
+                compress: match (compress, no_compress) {
+                    (false, false) => configured.pdf.compress.unwrap_or(true),
+                    _ => !no_compress,
+                },
                 jobs: jobs.unwrap_or(1),
                 validate: validate.then_some(strict),
                 render_verify,
@@ -567,9 +640,15 @@ fn input(
     xml: Option<PathBuf>,
     xsl: Option<PathBuf>,
     param: Vec<String>,
+    catalogs: Vec<OsString>,
     files: &mut impl Iterator<Item = PathBuf>,
 ) -> CliResult<Input> {
     if let Some(xml) = xml {
+        if cfg!(not(feature = "xslt")) {
+            return Err(CliError::usage(
+                "--xml is not possible: this program was built without XSLT",
+            ));
+        }
         let stylesheet = xsl.ok_or_else(|| {
             CliError::usage("XSLT stylesheet (--xsl) is required when using XML input (--xml)")
         })?;
@@ -580,11 +659,18 @@ fn input(
                 .chunks_exact(2)
                 .map(|pair| (pair[0].clone(), pair[1].clone()))
                 .collect(),
+            catalogs: catalog_files(catalogs, std::env::var_os("XML_CATALOG_FILES"))?,
         });
     }
     if xsl.is_some() {
         return Err(CliError::usage(
             "XML input (--xml) is required when using an XSLT stylesheet (--xsl)",
+        ));
+    }
+    if !catalogs.is_empty() {
+        return Err(CliError::usage(
+            "--catalog has no effect without an XSLT stylesheet (--xml and --xsl): \
+             an XSL-FO document cannot name other files that are read",
         ));
     }
     if !param.is_empty() {
@@ -596,6 +682,36 @@ fn input(
         CliError::usage("No input file specified; name it as the first argument or with --fo")
     })?;
     Ok(Input::Fo(Location::new(path)))
+}
+
+/// The catalogs of `--catalog=FILE`, and those of the variable for `--catalog` alone. As
+/// for other programs, spaces separate the names in it, which can be `file:` URIs.
+fn catalog_files(options: Vec<OsString>, variable: Option<OsString>) -> CliResult<Vec<PathBuf>> {
+    let mut files = Vec::new();
+    for option in options {
+        if !option.is_empty() {
+            files.push(option.into());
+            continue;
+        }
+        let variable = variable.as_deref().map(OsStr::to_string_lossy);
+        let before = files.len();
+        for name in variable.iter().flat_map(|names| names.split_whitespace()) {
+            let path = match Uri::parse(name) {
+                Ok(uri) => uri.to_file_path().or_error(ErrorKind::Usage, || {
+                    format!("XML_CATALOG_FILES has {name}, which is not a file")
+                })?,
+                Err(_) => name.into(),
+            };
+            files.push(path);
+        }
+        if files.len() == before {
+            return Err(CliError::usage(
+                "--catalog alone takes the catalogs that the environment variable \
+                 XML_CATALOG_FILES names, which is empty; use --catalog=FILE",
+            ));
+        }
+    }
+    Ok(files)
 }
 
 fn check_pdf_version(version: String) -> CliResult<String> {

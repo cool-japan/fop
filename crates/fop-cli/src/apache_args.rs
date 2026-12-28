@@ -72,10 +72,7 @@ const APACHE_OPTIONS: &[(&str, Rule)] = &[
         ),
     ),
     ("-if", Rule::Unsupported(NO_AREA_TREE)),
-    (
-        "-foout",
-        Rule::Unsupported("the result of the XSLT step cannot be saved; run xsltproc directly"),
-    ),
+    ("-foout", Rule::Value("--foout")),
     ("-tiff", Rule::Unsupported(NO_FORMAT)),
     ("-rtf", Rule::Unsupported(NO_FORMAT)),
     ("-afp", Rule::Unsupported(NO_FORMAT)),
@@ -93,7 +90,10 @@ const APACHE_OPTIONS: &[(&str, Rule)] = &[
     ("-dpi", Rule::Value("--dpi")),
     (
         "-x",
-        Rule::Unsupported("there is no configuration to show, because no file is read"),
+        Rule::Unsupported(
+            "the configuration cannot be shown; --verbose names all entries of the file \
+             that have no effect",
+        ),
     ),
     (
         "-l",
@@ -156,6 +156,10 @@ impl NativeOptions {
 
     /// How many words after the option belong to it.
     fn value_count(arg: &clap::Arg) -> usize {
+        // The value is a part of the same word, if there is one.
+        if arg.is_require_equals_set() {
+            return 0;
+        }
         match arg.get_action() {
             ArgAction::Set | ArgAction::Append => {
                 arg.get_num_args().map_or(1, |range| range.max_values())
@@ -365,6 +369,13 @@ mod tests {
             &["-fo", "a.fo", "-out", "image/png", "b.png"],
             &["--fo=a.fo", "--out", "image/png", "b.png"],
         );
+        check(
+            &[
+                "-xml", "a.xml", "-xsl", "s.xsl", "-catalog", "-foout", "b.fo",
+            ],
+            &["--xml=a.xml", "--xsl=s.xsl", "--catalog", "--foout=b.fo"],
+        );
+        check(&["-c", "f.xconf", "-r"], &["--config=f.xconf", "--relaxed"]);
         check(&["-pdfa1b", "b.pdf"], &["--pdf=b.pdf", "--pdfa"]);
         check(&["-pdfprofile", "PDF/A-1b"], &["--pdfa"]);
     }
@@ -411,8 +422,8 @@ mod tests {
     #[test]
     fn unsupported_java_options_say_so() {
         for word in [
-            "-at", "-atin", "-if", "-ifin", "-imagein", "-foout", "-tiff", "-rtf", "-afp", "-mif",
-            "-awt", "-print", "-x", "-l", "-s", "-nocs",
+            "-at", "-atin", "-if", "-ifin", "-imagein", "-tiff", "-rtf", "-afp", "-mif", "-awt",
+            "-print", "-x", "-l", "-s", "-nocs",
         ] {
             let error = run(&["-fo", "a.fo", word, "x"]).expect_err(word);
             assert!(
@@ -444,6 +455,7 @@ mod tests {
             &["--param", "-fo", "-xml", "a.fo"],
             &["-j", "4", "-j8", "-qh", "--stats"],
             &["--title=-pdf", "-", "-"],
+            &["--catalog=c.xml", "--catalog", "a.fo"],
             &["--", "-fo", "-pdf"],
         ] {
             check(args, args);

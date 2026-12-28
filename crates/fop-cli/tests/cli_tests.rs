@@ -6,6 +6,8 @@ mod apache_syntax;
 mod basics;
 #[path = "cli/common.rs"]
 mod common;
+#[path = "cli/config.rs"]
+mod config;
 #[path = "cli/documentation.rs"]
 mod documentation;
 #[path = "cli/failures.rs"]
@@ -20,3 +22,6 @@ mod resources;
 mod streams;
 #[path = "cli/support.rs"]
 mod support;
+#[cfg(feature = "xslt")]
+#[path = "cli/xslt.rs"]
+mod xslt;

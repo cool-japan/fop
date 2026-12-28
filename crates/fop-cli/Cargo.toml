@@ -19,15 +19,24 @@ path = "src/main.rs"
 # The library of fop-python has the same name and would overwrite the pages
 doc = false
 
+[features]
+default = ["xslt"]
+# --xml and --xsl
+xslt = ["dep:fop-xslt"]
+
 [dependencies]
 # FOP crates
 fop-context = { workspace = true }
 fop-resources = { workspace = true }
 fop-fonts = { workspace = true }
 fop-core = { workspace = true }
+fop-xslt = { workspace = true, optional = true }
 fop-layout = { workspace = true }
 fop-render = { workspace = true, features = ["raster", "fs", "gif", "segment-icu", "system-fonts", "tiff"] }
 fop-pdf-renderer = { workspace = true }
+
+# Reads the configuration file, together with the parser of fop-core
+quick-xml = { workspace = true }
 
 # CLI and argument parsing
 clap = { workspace = true }

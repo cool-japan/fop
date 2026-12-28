@@ -1,6 +1,8 @@
 use super::*;
 use crate::error::ErrorKind;
 use clap::Parser;
+use fop_context::{CollectSink, Context, Event, EventId, Severity};
+use std::sync::Arc;
 
 fn job(args: &[&str]) -> CliResult<Job> {
     let cli = Cli::try_parse_from(std::iter::once(&"fop").chain(args))
@@ -30,6 +32,10 @@ fn output(job: &Job) -> (OutputFormat, Option<&str>) {
         output.format,
         output.target.file().and_then(|path| path.to_str()),
     )
+}
+
+fn job_of(args: &[&str]) -> Option<String> {
+    job(args).err().map(|error| error.message())
 }
 
 #[test]
@@ -131,10 +137,15 @@ fn the_input_is_never_overwritten() {
     refused(&[name, name], "overwrite the input");
     refused(
         &["--xml", "data.xml", "--xsl", name, "--pdf", name],
-        "overwrite the input",
+        if cfg!(feature = "xslt") {
+            "overwrite the input"
+        } else {
+            "without XSLT"
+        },
     );
 }
 
+#[cfg(feature = "xslt")]
 #[test]
 fn xslt() {
     let job = accepted(&[
@@ -148,20 +159,146 @@ fn xslt() {
             xml: Location::File("d.xml".into()),
             stylesheet: "s.xsl".into(),
             parameters: vec![pair("a", "1"), pair("b", "-pdf")],
+            catalogs: Vec::new(),
         }
     );
     refused(&["--xml", "d.xml", "--pdf", "o.pdf"], "--xsl");
     refused(&["in.fo", "--xsl", "s.xsl", "--pdf", "o.pdf"], "--xml");
     refused(&["in.fo", "o.pdf", "--param", "a", "1"], "--param");
+    refused(&["in.fo", "o.pdf", "--catalog=c.xml"], "--catalog");
+}
+
+#[cfg(not(feature = "xslt"))]
+#[test]
+fn without_xslt_its_options_are_refused() {
+    refused(
+        &["--xml", "d.xml", "--xsl", "s.xsl", "o.pdf"],
+        "built without XSLT",
+    );
+}
+
+#[test]
+fn catalogs_come_from_options_and_the_environment() {
+    let files = |options: &[&str], variable: Option<&str>| {
+        catalog_files(
+            options.iter().map(OsString::from).collect(),
+            variable.map(OsString::from),
+        )
+        .map_err(|error| error.message())
+    };
+    let paths = |names: &[&str]| Ok(names.iter().map(PathBuf::from).collect::<Vec<_>>());
+    assert_eq!(files(&[], Some("x")), paths(&[]));
+    assert_eq!(files(&["a", "b c"], None), paths(&["a", "b c"]));
+    #[cfg(unix)]
+    assert_eq!(
+        files(&["a", ""], Some(" b  file:///etc/c%20d ")),
+        paths(&["a", "b", "/etc/c d"])
+    );
+    assert!(files(&[""], None).is_err());
+    assert!(files(&[""], Some(" ")).is_err());
+    assert!(files(&[""], Some("http://example.org/c")).is_err());
+}
+
+#[cfg(feature = "xslt")]
+#[test]
+fn the_result_of_a_stylesheet_can_be_saved() {
+    let xslt = ["--xml", "d.xml", "--xsl", "s.xsl"];
+    let with = |args: &[&'static str]| [&xslt, args].concat();
+    let job = accepted(&with(&["--foout", "o.fo"]));
+    assert_eq!(job.fo_output, Some(Location::File("o.fo".into())));
+    assert!(job.output.is_none() && !job.writes_to_stdout());
+    let job = accepted(&with(&["--foout", "-", "o.pdf"]));
+    assert_eq!(output(&job), (OutputFormat::Pdf, Some("o.pdf")));
+    assert!(job.writes_to_stdout());
+    refused(&["in.fo", "o.pdf", "--foout", "o.fo"], "--xml and --xsl");
+    refused(
+        &with(&["--foout", "o.fo", "--validate-only"]),
+        "writes no output",
+    );
+    refused(
+        &with(&["--foout", "o.fo", "--pdf", "o.fo"]),
+        "the same target",
+    );
+    refused(&with(&["--foout", "-", "--pdf", "-"]), "the same target");
+}
+
+/// What an option says counts, and the file for the rest.
+#[test]
+fn options_win_over_the_configuration_file() {
+    let directory = tempfile::tempdir().expect("test: directory");
+    let path = directory.path().join("fop.xconf");
+    std::fs::write(
+        &path,
+        "<fop><strict-validation>true</strict-validation>
+         <target-resolution>300</target-resolution>
+         <default-page-settings width='100pt'/>
+         <renderers><renderer mime='application/pdf'>
+           <version>1.6</version><filterList><value>null</value></filterList>
+           <encryption-params><encryption-length>128</encryption-length>
+             <user-password>file</user-password><noprint/></encryption-params>
+           <fonts/>
+         </renderer></renderers></fop>",
+    )
+    .expect("test: file");
+    let name = path.to_str().expect("test: UTF-8 path");
+    let with = |args: &[&str]| accepted(&[&["in.fo", "-c", name], args].concat());
+
+    let job = with(&["o.pdf"]);
+    assert_eq!(job.pdf.version.as_deref(), Some("1.6"));
+    assert!(!job.pdf.compress);
+    assert_eq!(job.page_size.0, Some(Length::from_pt(100.0)));
+    let password = |job: &Job| {
+        let encryption = job.pdf.encryption.as_ref();
+        encryption.map(|e| e.user_password().to_string())
+    };
+    assert_eq!(password(&job).as_deref(), Some("file"));
+    assert_eq!(job.dpi, None, "PDF has no resolution");
+    // The file configures fonts, and does not ask for those of the system.
+    assert!(!job.fonts.system);
+    let nesting = |job: &Job| {
+        let collected = Arc::new(CollectSink::default());
+        let context = Context::builder()
+            .policy(job.control.policy.clone())
+            .sink(collected.clone())
+            .build()
+            .expect("test: context");
+        let id = EventId::new("fo.invalid-nesting");
+        // Fatal events stop the run, which does not matter here.
+        let _ = context.report(Event::new(id, Severity::Warning, "x"));
+        collected.take()[0].severity
+    };
+    assert_eq!(nesting(&job), Severity::Fatal);
+
+    let job = with(&[
+        "o.pdf",
+        "--pdf-version",
+        "1.7",
+        "--compress",
+        "-u",
+        "option",
+        "-r",
+    ]);
+    assert_eq!(job.pdf.version.as_deref(), Some("1.7"));
+    assert!(job.pdf.compress);
+    assert_eq!(password(&job).as_deref(), Some("option"));
+    assert_eq!(nesting(&job), Severity::Warning);
+    let job = with(&["o.pdf", "--severity", "fo.invalid-nesting=info"]);
+    assert_eq!(nesting(&job), Severity::Info);
+
+    let job = with(&["o.png"]);
+    assert_eq!(job.dpi, Some(300));
+    assert!(job.fonts.system, "there is no section for PNG");
+    assert!(job.pdf.encryption.is_none());
+    assert_eq!(with(&["o.png", "--dpi", "50"]).dpi, Some(50));
+    // The configuration is an input too.
+    let error = job_of(&["in.fo", "-c", name, name]);
+    assert!(error.is_some_and(|error| error.contains("overwrite the input")));
 }
 
 #[test]
 fn options_that_do_nothing_are_refused() {
     for args in [
-        &["--config", "fop.xconf"][..],
-        &["--noconfig"],
-        &["--relaxed"],
-        &["--catalog"],
+        &["--noconfig"][..],
         &["--cache", "x"],
         &["--flush"],
         &["--conserve"],
