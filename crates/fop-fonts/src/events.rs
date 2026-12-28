@@ -8,6 +8,8 @@ pub const FAMILY_NOT_FOUND: EventId = EventId::new("fonts.family-not-found");
 pub const STYLE_SUBSTITUTED: EventId = EventId::new("fonts.style-substituted");
 /// No font has a character of the text
 pub const GLYPH_MISSING: EventId = EventId::new("fonts.glyph-missing");
+/// The outline of a glyph is damaged, so that no document can contain it
+pub const GLYPH_DAMAGED: EventId = EventId::new("fonts.glyph-damaged");
 /// Two fonts have the same name, weight and style; the first one is used
 pub const DUPLICATE_FACE: EventId = EventId::new("fonts.duplicate-face");
 /// A font file is damaged or cannot be read
@@ -31,6 +33,7 @@ mod tests {
             FAMILY_NOT_FOUND,
             STYLE_SUBSTITUTED,
             GLYPH_MISSING,
+            GLYPH_DAMAGED,
             DUPLICATE_FACE,
             UNREADABLE,
             EMBEDDING_FORBIDDEN,
@@ -43,6 +46,7 @@ mod tests {
                 ("fonts.family-not-found", Some("fontSubstituted")),
                 ("fonts.style-substituted", Some("fontSubstituted")),
                 ("fonts.glyph-missing", Some("glyphNotAvailable")),
+                ("fonts.glyph-damaged", None),
                 ("fonts.duplicate-face", None),
                 ("fonts.unreadable", Some("fontLoadingErrorAtAutoDetection")),
                 ("fonts.embedding-forbidden", None),

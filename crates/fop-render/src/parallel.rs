@@ -4,8 +4,7 @@
 //! of threads can write their contents. Rendering takes only a few percent of
 //! the time of a conversion, most of which is layout, so the gain is small.
 
-use crate::pdf::FontConfig;
-use crate::{PdfDocument, PdfRenderer, Result};
+use crate::{Conversion, PdfDocument, PdfRenderer, Result};
 use fop_layout::AreaTree;
 use fop_types::FopError;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -80,36 +79,26 @@ pub struct ParallelRenderer {
     /// Largest number of threads to use (0 = auto-detect)
     num_threads: usize,
 
-    /// Font configuration: maps family names to TTF file paths.
-    ///
-    /// This is forwarded to the internal [`PdfRenderer`] so that
-    /// [`build_font_cache_public`][crate::PdfRenderer::build_font_cache_public]
-    /// can embed the same fonts that the sequential path would embed.
-    font_config: FontConfig,
+    /// The one of the layout, for the internal [`PdfRenderer`]
+    conversion: Option<Conversion>,
 }
 
 impl ParallelRenderer {
-    /// Create a new parallel renderer with no extra font configuration.
-    ///
-    /// Use [`ParallelRenderer::with_font_config`] to supply a [`FontConfig`]
-    /// that mirrors the one used by the equivalent sequential [`PdfRenderer`].
+    /// Create a new parallel renderer for text in the standard 14 fonts, like
+    /// [`PdfRenderer::new`].
     ///
     /// # Arguments
     /// * `num_threads` - Largest number of threads to use (0 = one per processor)
     pub fn new(num_threads: usize) -> Self {
         Self {
             num_threads,
-            font_config: FontConfig::new(),
+            conversion: None,
         }
     }
 
-    /// Attach a [`FontConfig`] to this parallel renderer.
-    ///
-    /// The supplied configuration is used to locate and embed TrueType /
-    /// OpenType fonts into the output document, matching the behaviour of
-    /// [`PdfRenderer::with_font_config`] on the sequential render path.
-    pub fn with_font_config(mut self, font_config: FontConfig) -> Self {
-        self.font_config = font_config;
+    /// Render the document of this conversion, like [`PdfRenderer::for_conversion`].
+    pub fn with_conversion(mut self, conversion: &Conversion) -> Self {
+        self.conversion = Some(conversion.clone());
         self
     }
 
@@ -126,12 +115,12 @@ impl ParallelRenderer {
         use std::collections::HashMap;
 
         // Phase 1: Create document and collect shared resources (must be sequential).
-        // Build the per-render PdfRenderer with the same FontConfig that the
-        // sequential path would use so that images, opacity states, and – crucially
-        // – the font cache are all built from the same configuration.
         let mut doc = PdfDocument::new();
 
-        let renderer = PdfRenderer::new().with_font_config(self.font_config.clone());
+        let renderer = match &self.conversion {
+            Some(conversion) => PdfRenderer::for_conversion(conversion),
+            None => PdfRenderer::new(),
+        };
 
         let mut image_map = HashMap::new();
         renderer.collect_images_public(area_tree, &mut doc, &mut image_map)?;
@@ -139,11 +128,7 @@ impl ParallelRenderer {
         let mut opacity_map = HashMap::new();
         renderer.collect_opacity_states_public(area_tree, &mut doc, &mut opacity_map);
 
-        // Build the font cache ONCE sequentially before the parallel page loop.
-        // Font embedding mutates `doc` (it inserts binary TTF data into the font
-        // manager), so it cannot run per-thread.  We reuse the same
-        // `build_font_cache` logic that `PdfRenderer::render()` uses on the
-        // sequential path, ensuring custom/embedded fonts are handled identically.
+        // Glyphs are added to `doc`, so this cannot run per thread.
         let font_cache = renderer.build_font_cache_public(area_tree, &mut doc)?;
 
         // Phase 2: Collect page IDs in document order
@@ -257,12 +242,8 @@ mod tests {
     }
 
     #[test]
-    fn test_with_font_config_replaces_default() {
-        let mut fc = FontConfig::new();
-        fc.add_mapping("TestFont", std::path::PathBuf::from("/test.ttf"));
-        let renderer = ParallelRenderer::new(2).with_font_config(fc);
-        // The renderer now holds the config; verify by checking num_threads is
-        // still intact (the builder must return Self).
+    fn test_with_conversion_keeps_the_number_of_threads() {
+        let renderer = ParallelRenderer::new(2).with_conversion(&Conversion::standard());
         assert_eq!(renderer.num_threads, 2);
     }
 }
@@ -403,8 +384,8 @@ mod tests_parallel_font_embedding {
         tree
     }
 
-    /// Asserts that `ParallelRenderer` with a `FontConfig` embeds the same
-    /// fonts as `PdfRenderer` with the same config – and that at least one
+    /// Asserts that `ParallelRenderer` with a conversion embeds the same
+    /// fonts as `PdfRenderer` with the same one – and that at least one
     /// font is embedded (i.e. not silently falling back to built-in Helvetica).
     ///
     /// Uses DejaVu Sans, which is available on any standard Debian / Ubuntu /
@@ -418,22 +399,27 @@ mod tests_parallel_font_embedding {
             font_path,
         );
 
-        // "DejaVu Sans" is the Typographic Family name extracted by ttf-parser.
         let family = "DejaVu Sans";
-        let mut font_config = FontConfig::new();
-        font_config.add_mapping(family, font_path);
+        let context = fop_context::Context::default();
+        let fonts = fop_fonts::FontSetBuilder::new().add_file(&font_path);
+        let engine = crate::Engine::new(fonts.build(&context).expect("test: fonts"));
+        let policy = fop_fonts::FontPolicy {
+            need_embedding: true,
+            standard_fonts: fop_fonts::StandardFonts::ByName,
+        };
+        let conversion = engine.conversion(context, policy);
 
         let area_tree = area_tree_with_font_family(family);
 
         // Sequential reference path
-        let seq_renderer = PdfRenderer::new().with_font_config(font_config.clone());
+        let seq_renderer = PdfRenderer::for_conversion(&conversion);
         let seq_doc = seq_renderer
             .render(&area_tree)
             .expect("test: sequential render should succeed");
 
         // Parallel path under test (2 threads; single page falls back to sequential
         // code path inside render(), but font cache must still be built correctly)
-        let par_renderer = ParallelRenderer::new(2).with_font_config(font_config);
+        let par_renderer = ParallelRenderer::new(2).with_conversion(&conversion);
         let par_doc = par_renderer
             .render(&area_tree)
             .expect("test: parallel render should succeed");
@@ -450,7 +436,7 @@ mod tests_parallel_font_embedding {
         assert!(
             seq_count > 0,
             "expected at least one font to be embedded; got zero – \
-             font_config was not forwarded to the parallel renderer",
+             the conversion was not forwarded to the parallel renderer",
         );
 
         // Verify the embedded font names agree between both paths.

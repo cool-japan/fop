@@ -76,15 +76,21 @@ fn page_contents_are_compressed() {
     assert_eq!(pdf_text(&small), pdf_text(&large));
 }
 
-/// ISO 19005-1, 6.3.4: all fonts have to be embedded. A file that claims the
-/// conformance without having it must not be written.
+/// ISO 19005-1, 6.4: nothing may be transparent. A file that claims the conformance
+/// without having it must not be written.
+///
+/// The standard fonts are no reason any more where the system has fonts with the same
+/// widths, because these are embedded; see
+/// `standard_fonts_in_pdfa` in `tests/integration/pdf_fonts.rs` for the others.
 #[test]
 fn pdfa_fails_with_the_reasons() {
     let dir = Dir::new();
-    dir.fop(&["input.fo", "out.pdf", "--pdfa"])
+    let glass = drawing().replace("<fo:block ", r#"<fo:block opacity="0.5" "#);
+    dir.write("glass.fo", glass);
+    dir.fop(&["glass.fo", "out.pdf", "--pdfa"])
         .expect_code(1)
         .expect_stderr("cannot conform to PDF/A-1b")
-        .expect_stderr("Times-Roman is used on page 1 but not embedded");
+        .expect_stderr("transparency is used on page 1 (6.4)");
     assert!(!dir.exists("out.pdf"));
     dir.write("drawing.fo", drawing());
     let title = "A & B <c>";
@@ -301,4 +307,36 @@ fn fonts_of_a_directory_are_embedded() {
     dir.fop(&["input.fo", "out.pdf", "--font-dir", "empty"])
         .expect_code(0)
         .expect_stderr("There are no TrueType or OpenType fonts in empty");
+}
+
+/// Japanese without `font-family` is shown and can be searched where the system has a
+/// font for it.
+#[test]
+fn japanese_without_a_font_family() {
+    const TEXT: &str = "日本語の文章です。名前はまだ無い。吾輩は";
+    fn has_cjk(directory: &std::path::Path) -> bool {
+        let entries = std::fs::read_dir(directory).into_iter().flatten().flatten();
+        entries.map(|entry| entry.path()).any(|path| {
+            let name = path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned());
+            (path.is_dir() && has_cjk(&path)) || name.is_some_and(|name| name.contains("CJK"))
+        })
+    }
+    if !has_cjk(std::path::Path::new("/usr/share/fonts")) {
+        eprintln!("skipped: no font of Noto CJK is installed");
+        return;
+    }
+    let dir = Dir::new();
+    let input = ONE_PAGE.replace("Hello from page one", TEXT);
+    dir.write("japanese.fo", input);
+    for options in [&["--no-compress"][..], &["--no-compress", "-j2"]] {
+        let mut args = vec!["japanese.fo", "out.pdf"];
+        args.extend(options);
+        let run = dir.fop(&args).expect_code(0);
+        assert!(!run.stderr.contains("glyph"), "{}", run.stderr);
+        let pdf = dir.read("out.pdf");
+        assert!(contains(&pdf, "/Subtype /CIDFontType0"), "{options:?}");
+        assert_eq!(pdf_text(&pdf), [TEXT], "{options:?}");
+    }
 }

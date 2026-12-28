@@ -9,10 +9,12 @@ use crate::support::object::Document;
 use crate::support::pipeline::{for_both, painted_pages, run, text_runs};
 use crate::support::probe::{Probe, Target};
 use crate::support::std14;
+use fop_context::Context;
 use fop_core::FoTreeBuilder;
+use fop_fonts::{FontPolicy, FontSetBuilder, StandardFonts};
 use fop_layout::area::{TextDecoration, TraitSet};
 use fop_layout::{Area, AreaTree, AreaType, LayoutEngine};
-use fop_render::{FontConfig, PdfRenderer};
+use fop_render::{Engine, PdfRenderer};
 use fop_types::font_metrics::{win_ansi_code, StandardFont};
 use fop_types::{Color, Length, Point, Rect, Size};
 use std::io::Cursor;
@@ -38,17 +40,22 @@ fn document(flow: &str) -> String {
 const DEJAVU_SANS: &str = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf";
 
 fn render_with_dejavu(fo: &str) -> Vec<u8> {
-    let mut config = FontConfig::new();
-    config
-        .add_font_file(Path::new(DEJAVU_SANS))
-        .expect("DejaVu Sans is needed; install fonts-dejavu-core");
+    let path = Path::new(DEJAVU_SANS);
+    assert!(path.exists(), "install fonts-dejavu-core");
+    let context = Context::default();
+    let fonts = FontSetBuilder::new().add_file(path).build(&context);
+    let engine = Engine::new(fonts.expect("test: fonts"));
+    let policy = FontPolicy {
+        need_embedding: true,
+        standard_fonts: StandardFonts::ByName,
+    };
+    let conversion = engine.conversion(context, policy);
     let arena = FoTreeBuilder::new()
         .parse(Cursor::new(fo.as_bytes()))
         .expect("test: parse");
-    let tree = LayoutEngine::new().layout(&arena).expect("test: layout");
-    PdfRenderer::new()
-        .with_font_config(config)
-        .render_with_fo(&tree, &arena)
+    let tree = LayoutEngine::with_services(conversion.services()).layout(&arena);
+    PdfRenderer::for_conversion(&conversion)
+        .render_with_fo(&tree.expect("test: layout"), &arena)
         .and_then(|doc| doc.to_bytes())
         .expect("test: render")
 }
@@ -157,8 +164,10 @@ fn spacing_ends_with_its_text() {
             let hit = glyphs.clone().find(|glyph| glyph.text == c);
             hit.unwrap_or_else(|| panic!("{name}: no {c}")).start.0
         };
-        // Helvetica.afm: a 556, c 500, space 278
-        assert_near(start("b") - start("a"), 5.56 + 3.0 + 2.78 + 3.0 + 5.0, name);
+        // Helvetica.afm: a 556, c 500, space 278. Letters have half of their
+        // letter-spacing on either side (XSL-FO 1.1, 7.17.2), and a space has its
+        // word-spacing instead (7.17.8). Layout measures the same.
+        assert_near(start("b") - start("a"), 5.56 + 2.78 + 3.0 + 5.0, name);
         assert_near(start("d") - start("c"), 5.0 + 2.78, name);
     });
 }
@@ -264,8 +273,10 @@ fn embedded_fonts_are_shown_with_their_own_glyphs_and_widths() {
     assert_eq!(text, "iW ЖAж");
     let mut x = 20.0;
     for (glyph, c) in glyphs.iter().zip("iW Ж".chars()) {
-        assert_near(glyph.start.0, x, &format!("{c:?}"));
-        x += advance(c) + if c == ' ' { 7.0 } else { 0.0 };
+        // Half of the word-spacing is on either side of the space (XSL-FO 1.1, 7.17.8).
+        let half = if c == ' ' { 3.5 } else { 0.0 };
+        assert_near(glyph.start.0, x + half, &format!("{c:?}"));
+        x += advance(c) + 2.0 * half;
     }
     // The font that is configured helps out where Times has no glyph.
     assert_eq!(runs.last().expect("test: runs").font, "DejaVuSans");

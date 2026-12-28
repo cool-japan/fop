@@ -1,14 +1,15 @@
 //! From the area tree to the bytes of the output files.
 
+use fop_context::Context;
 use fop_core::FoTree;
+use fop_fonts::{FontPolicy, FontSetBuilder, Origin, StandardFonts};
 use fop_layout::{AreaTree, AreaType};
 use fop_render::pdf::compliance::extract_dc_fields;
 use fop_render::{
-    FontConfig, ParallelRenderer, PdfDocument, PdfRenderer, PsRenderer, RasterFormat,
+    Conversion, Engine, ParallelRenderer, PdfDocument, PdfRenderer, PsRenderer, RasterFormat,
     RasterRenderer, SvgRenderer, TextRenderer,
 };
 use log::{info, warn};
-use std::path::Path;
 
 use crate::error::{CliError, CliResult, ErrorContext, ErrorKind};
 use crate::job::{Job, Metadata, OutputFormat, PdfOptions};
@@ -20,6 +21,8 @@ const DEFAULT_DPI: u32 = 96;
 /// one per page for SVG, PNG and JPEG, as in Apache FOP, and a single one for all
 /// other formats; it is never empty.
 ///
+/// `conversion` is the one that the document was laid out with, see [`conversion`].
+///
 /// SVG for stdout, which can hold only one document, has the pages below each
 /// other.
 pub fn render(
@@ -27,6 +30,7 @@ pub fn render(
     format: OutputFormat,
     fo_tree: &FoTree,
     area_tree: &AreaTree,
+    conversion: Option<&Conversion>,
 ) -> CliResult<Vec<Vec<u8>>> {
     if page_count(area_tree) == 0 {
         return Err(CliError::conversion("The document has no pages"));
@@ -56,7 +60,7 @@ pub fn render(
         OutputFormat::Jpeg => raster(RasterFormat::Jpeg {
             quality: job.jpeg_quality,
         }),
-        OutputFormat::Pdf => Ok(vec![pdf(&job.pdf, fo_tree, area_tree)?]),
+        OutputFormat::Pdf => Ok(vec![pdf(&job.pdf, fo_tree, area_tree, conversion)?]),
     }
 }
 
@@ -67,17 +71,54 @@ pub fn page_count(area_tree: &AreaTree) -> usize {
         .count()
 }
 
-fn pdf(options: &PdfOptions, fo_tree: &FoTree, area_tree: &AreaTree) -> CliResult<Vec<u8>> {
-    let fonts = options
-        .font_dir
-        .as_deref()
-        .map_or_else(FontConfig::new, fonts);
+/// The services for layout and renderer of a PDF file: the fonts of `--font-dir` and
+/// those of the system, which are used for measuring and painting alike.
+///
+/// `None` for the other formats, whose renderers know only the standard fonts.
+pub fn conversion(job: &Job, format: OutputFormat) -> CliResult<Option<Conversion>> {
+    if format != OutputFormat::Pdf {
+        return Ok(None);
+    }
+    let context = Context::default();
+    let mut fonts = FontSetBuilder::new().system_fonts(true);
+    if let Some(directory) = &job.pdf.font_dir {
+        fonts = fonts.add_directory(directory, true);
+    }
+    let fonts = fonts
+        .build(&context)
+        .or_error(ErrorKind::Conversion, || "Failed to read the fonts".into())?;
+    if let Some(directory) = &job.pdf.font_dir {
+        let is_own = |origin| origin == Origin::Directory;
+        if !fonts.faces().any(|(_, face)| is_own(face.origin)) {
+            warn!(
+                "There are no TrueType or OpenType fonts in {}",
+                directory.display()
+            );
+        }
+    }
+    let is_pdfa = job.pdf.compliance.is_some_and(|mode| mode.requires_pdfa());
+    let policy = FontPolicy {
+        need_embedding: true,
+        standard_fonts: if is_pdfa {
+            StandardFonts::MustEmbed
+        } else {
+            StandardFonts::ByName
+        },
+    };
+    Ok(Some(Engine::new(fonts).conversion(context, policy)))
+}
+
+fn pdf(
+    options: &PdfOptions,
+    fo_tree: &FoTree,
+    area_tree: &AreaTree,
+    conversion: Option<&Conversion>,
+) -> CliResult<Vec<u8>> {
+    let renderer = conversion.map_or_else(PdfRenderer::new, PdfRenderer::for_conversion);
     let mut document = if options.jobs == 1 {
-        PdfRenderer::new()
-            .with_font_config(fonts)
-            .render_with_fo(area_tree, fo_tree)
+        renderer.render_with_fo(area_tree, fo_tree)
     } else {
-        render_in_parallel(options.jobs, fonts, fo_tree, area_tree)
+        render_in_parallel(options.jobs, conversion, fo_tree, area_tree)
     }
     .or_error(ErrorKind::Conversion, || "Failed to render PDF".to_string())?;
 
@@ -109,28 +150,19 @@ fn pdf(options: &PdfOptions, fo_tree: &FoTree, area_tree: &AreaTree) -> CliResul
     Ok(pdf)
 }
 
-fn fonts(directory: &Path) -> FontConfig {
-    let mut fonts = FontConfig::new();
-    fonts.add_directory(directory);
-    if fonts.is_empty() {
-        warn!(
-            "There are no TrueType or OpenType fonts in {}",
-            directory.display()
-        );
-    }
-    fonts
-}
-
 /// The parallel renderer knows only the area tree. Bookmarks, language and XMP
 /// metadata come from the FO tree, so they are taken from the normal renderer,
 /// which is given no pages to render.
 fn render_in_parallel(
     jobs: usize,
-    fonts: FontConfig,
+    conversion: Option<&Conversion>,
     fo_tree: &FoTree,
     area_tree: &AreaTree,
 ) -> fop_render::Result<PdfDocument> {
-    let renderer = ParallelRenderer::new(jobs).with_font_config(fonts);
+    let mut renderer = ParallelRenderer::new(jobs);
+    if let Some(conversion) = conversion {
+        renderer = renderer.with_conversion(conversion);
+    }
     info!("Rendering with {} threads", renderer.effective_threads());
     let mut document = renderer.render(area_tree)?;
     let from_fo = PdfRenderer::new().render_with_fo(&AreaTree::new(), fo_tree)?;

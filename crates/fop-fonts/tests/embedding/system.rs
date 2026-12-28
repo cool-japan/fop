@@ -72,6 +72,10 @@ fn all_fonts() {
         while subset.use_glyph(GlyphId(count), "x").cid != 0 || count == 0 {
             count += 1;
         }
+        let all: Vec<GlyphId> = (1..count).map(GlyphId).collect();
+        for (glyph, error) in subset.damaged_glyphs(&all).iter().take(3) {
+            println!("{name}, glyph {}: {error}", glyph.0);
+        }
         if let Err(error) = subset.finish() {
             println!("{name}, all glyphs: {error}");
             damaged += 1;

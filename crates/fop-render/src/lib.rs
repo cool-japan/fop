@@ -2,6 +2,7 @@
 //!
 //! Transforms area trees into output formats (PDF, SVG, PostScript, images, text, etc.)
 
+pub mod engine;
 pub mod image;
 mod image_pixels;
 mod paint;
@@ -13,12 +14,13 @@ pub mod raster;
 pub mod svg;
 pub mod text;
 
+pub use engine::{Conversion, Engine};
 pub use fop_types::{FopError, Result};
 pub use image::{ImageFormat, ImageInfo, ImagePlacement};
 pub use parallel::ParallelRenderer;
 pub use pdf::{
-    EncryptionAlgorithm, EncryptionDict, FontConfig, PdfBuiltinFont, PdfCompliance, PdfDocument,
-    PdfGraphics, PdfPermissions, PdfRenderer, PdfSecurity, PdfValidator, SimpleDocumentBuilder,
+    EncryptionAlgorithm, EncryptionDict, PdfBuiltinFont, PdfCompliance, PdfDocument, PdfGraphics,
+    PdfPermissions, PdfRenderer, PdfSecurity, PdfValidator, SimpleDocumentBuilder,
     ValidationResult,
 };
 pub use ps::{PsDocument, PsRenderer};
@@ -291,8 +293,8 @@ mod tests {
     }
 
     #[test]
-    fn test_pdf_renderer_with_system_fonts_constructible() {
-        let renderer = crate::PdfRenderer::with_system_fonts();
+    fn test_pdf_renderer_for_conversion_constructible() {
+        let renderer = crate::PdfRenderer::for_conversion(&crate::Conversion::standard());
         let _ = renderer;
     }
 }

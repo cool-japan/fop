@@ -1,29 +1,26 @@
 //! Painting of text areas.
 
-use super::fonts::{Mark, StyledFont};
+use super::fonts::{is_filler, items, readable, Code, Item, TextFonts};
 use crate::pdf::cidfont::utf16_hex;
 use crate::pdf::document::PdfPage;
-use fop_layout::area::TraitSet;
-use fop_layout::layout::TextAlign;
+use fop_fonts::{FontMetrics, PlacedGlyph, ShapedLine};
+use fop_layout::area::Area;
+use fop_layout::AreaId;
 use fop_types::{Color, Length};
 use std::fmt::Write;
 
-/// Position and size of a text area on the page: left edge, distance of the
-/// upper edge from the bottom of the page, width and height, in points.
+/// Position and height of a text area on the page: left edge, distance of the
+/// upper edge from the bottom of the page, and height, in points.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct TextBox {
     pub(super) left: f64,
     pub(super) top: f64,
-    pub(super) width: f64,
     pub(super) height: f64,
 }
 
-/// The widest extra space, in units of the font size, that is added to a word
-/// space of a justified line. An area that needs more is not a full line.
-const MAX_STRETCH: f64 = 1.0;
-/// The largest part of a word space that is taken away in a justified line. The
-/// line breaker counts on a third.
-const MAX_SHRINK: f64 = 0.34;
+/// Distances from the place of a glyph in the line that are corrected, in units of
+/// the font size
+const TOLERANCE: f64 = 0.0005;
 
 /// A number for a content stream: at most four decimals and no exponent.
 struct Num(f64);
@@ -36,113 +33,58 @@ impl std::fmt::Display for Num {
     }
 }
 
-/// Paint `text` in the line area `area` and return the width it takes.
+/// Paint the line of the area `id` and return its width.
 ///
 /// The baseline is where XSL-FO 1.1, 4.5 and 7.16.4 put it: half of the leading,
 /// the difference between the line height and the extent of the font, goes above
 /// the text and half below.
 pub(super) fn paint_text(
     page: &mut PdfPage,
-    text: &str,
-    area: TextBox,
-    traits: &TraitSet,
-    font: &StyledFont,
-) -> f64 {
-    let size = traits.font_size.unwrap_or(Length::from_pt(12.0)).to_pt();
-    let mut letter_spacing = traits.letter_spacing.map_or(0.0, Length::to_pt);
-    let mut word_spacing = traits.word_spacing.map_or(0.0, Length::to_pt);
-
-    // The dots of a leader repeat at a pattern width that fills its area
-    // (XSL-FO 1.1, 7.22.5). A pattern width below that of a dot would make them
-    // overlap and run past the end, so only as many are painted as fit.
-    let is_leader = is_dot_leader(traits);
-    let count = match text.chars().next().map(|c| width(font.mark(c))) {
-        Some(dot @ 1..) if is_leader => {
-            let dot = f64::from(dot) / 1000.0 * size;
-            (area.width / dot + 1e-6).max(0.0) as usize
-        }
-        _ => usize::MAX,
+    (id, area): (AreaId, &Area),
+    place: TextBox,
+    fonts: &TextFonts,
+) -> Length {
+    let Some(line) = fonts.line(id, area) else {
+        return Length::ZERO;
     };
-    let marks: Vec<(char, Mark)> = text
-        .chars()
-        .take(count)
-        .map(|c| (c, font.mark(c)))
-        .filter(|(_, mark)| *mark != Mark::Nothing)
-        .collect();
-    let gaps = marks.iter().filter(|(c, _)| is_word_space(*c)).count() as f64;
-    let units: f64 = marks.iter().map(|(_, mark)| f64::from(width(*mark))).sum();
-    if is_leader && !marks.is_empty() {
-        let count = marks.len() as f64;
-        letter_spacing = ((area.width - units / 1000.0 * size) / count).max(0.0);
-    }
-    let natural = |word_spacing: f64| {
-        units / 1000.0 * size + marks.len() as f64 * letter_spacing + gaps * word_spacing
+    let total = line.width();
+    let Some((metrics, run)) = fonts.metrics(line).zip(line.runs.first()) else {
+        return total;
     };
-    if traits.text_align == Some(TextAlign::Justify) && gaps > 0.0 {
-        let slack = (area.width - natural(word_spacing)) / gaps;
-        let space = marks
-            .iter()
-            .find(|(c, _)| is_word_space(*c))
-            .map_or(0.0, |(_, mark)| f64::from(width(*mark)) / 1000.0 * size);
-        if (-MAX_SHRINK * space..=MAX_STRETCH * size).contains(&slack) {
-            word_spacing += slack;
-        }
-    }
-    let total = natural(word_spacing);
-    if marks.is_empty() || size <= 0.0 {
+    let size = run.size.to_pt();
+    if size <= 0.0 {
         return total;
     }
-
-    let (ascent, descent) = (f64::from(font.ascent), f64::from(font.descent));
+    let traits = &area.traits;
+    let scale = size / f64::from(metrics.units_per_em.max(1));
+    let extent = f64::from(metrics.ascent) + f64::from(metrics.descent);
     let shift = traits.baseline_shift.unwrap_or(0.0) * size;
-    let below_top = (area.height + (ascent + descent) / 1000.0 * size) / 2.0;
-    let baseline = area.top - below_top + shift;
+    let baseline = place.top - (place.height + extent * scale) / 2.0 + shift;
 
     let colour = traits.color.unwrap_or(Color::BLACK);
+    // Text in a transparent colour can still be searched.
+    let shown = Shown::of(line, area, fonts, colour.a == 0);
+    if shown.ops.is_empty() {
+        return total;
+    }
     let mut ops = String::new();
-    // Spacing, colour and rendering mode outlive the text object (ISO 32000-1,
-    // 9.3.1), so they get a graphics state of their own.
-    let has_boxes = marks
-        .iter()
-        .any(|(_, mark)| matches!(mark, Mark::Missing { .. }));
-    let changes_state = colour != Color::BLACK || letter_spacing != 0.0 || has_boxes;
+    // Colour and line width outlive the text object (ISO 32000-1, 9.3.1), so they get
+    // a graphics state of their own.
+    let changes_state = colour != Color::BLACK || !shown.marks.is_empty();
     if changes_state {
         ops.push_str("q\n");
         let [r, g, b] = [colour.r, colour.g, colour.b].map(|v| Num(f64::from(v) / 255.0));
         let _ = writeln!(ops, "{r} {g} {b} rg {r} {g} {b} RG");
     }
-    let _ = write!(ops, "BT\n{} {} Td\n", Num(area.left), Num(baseline));
-    if letter_spacing != 0.0 {
-        let _ = writeln!(ops, "{} Tc", Num(letter_spacing));
-    }
-    // Text in a transparent colour can still be searched.
-    let invisible = colour.a == 0;
-    if invisible {
-        ops.push_str("3 Tr\n");
-    }
-    show(&mut ops, &marks, size, word_spacing, invisible);
-    if invisible {
-        ops.push_str("0 Tr\n");
-    }
+    let _ = write!(ops, "BT\n{} {} Td\n", Num(place.left), Num(baseline));
+    ops.push_str(&shown.ops);
     ops.push_str("ET\n");
-    if !invisible {
-        let mut x = area.left;
-        for &(c, mark) in &marks {
-            if let Mark::Missing { width } = mark {
-                missing_box(
-                    &mut ops,
-                    x,
-                    baseline,
-                    f64::from(width) / 1000.0 * size,
-                    size,
-                );
-            }
-            x += f64::from(width(mark)) / 1000.0 * size + letter_spacing;
-            if is_word_space(c) {
-                x += word_spacing;
-            }
+    if colour.a != 0 {
+        for mark in &shown.marks {
+            missing_box(&mut ops, place.left, baseline, mark);
         }
-        decorate(&mut ops, traits, font, area.left, baseline, total, size);
+        let origin = (place.left, baseline);
+        decorate(&mut ops, area, metrics, scale, origin, total.to_pt());
     }
     if changes_state {
         ops.push_str("Q\n");
@@ -151,36 +93,229 @@ pub(super) fn paint_text(
     total
 }
 
-/// Whether the text of an area is a row of equal dots.
-pub(super) fn is_dot_leader(traits: &TraitSet) -> bool {
-    traits.is_leader.as_deref() == Some("dots")
-}
-
-/// The characters that word spacing applies to (XSL-FO 1.1, 7.17.8).
-fn is_word_space(c: char) -> bool {
-    matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{A0}')
-}
-
-fn width(mark: Mark) -> u16 {
-    match mark {
-        Mark::Glyph { width, .. } | Mark::Missing { width } => width,
-        Mark::Nothing => 0,
-    }
-}
-
-/// Writes the elements of a `TJ` array.
-#[derive(Default)]
-struct Shown {
+/// Writes the operators that show a line.
+///
+/// The pen of the reader goes on by the widths in the file. Wherever a glyph is not
+/// where the pen is, because of kerning, spacing or justification, a number in the
+/// array of `TJ` moves it (ISO 32000-1, 9.4.3). Room that all letters have is
+/// character spacing instead, because readers take a large number for the end of a
+/// word.
+struct Shown<'a> {
+    fonts: &'a TextFonts,
+    ops: String,
+    /// The array for `TJ` as far as it is written
     array: String,
-    /// The string that is being written
+    /// The string in the array that is being written
     string: String,
     composite: bool,
+    /// Resource and size of the font
+    font: Option<(usize, Length)>,
+    /// Text rise
+    rise: Length,
+    /// Character spacing
+    spacing: Length,
+    /// Whether glyphs are invisible now, and whether all of them are
+    hidden: bool,
+    all_hidden: bool,
+    /// Where the reader puts the next glyph, from the start of the line
+    pen: f64,
+    /// Where boxes stand in for glyphs
+    marks: Vec<PlacedMark>,
+    /// Whether the text goes from right to left
+    backwards: bool,
+    /// Where the operators of a row of marks begin, and its text
+    row: Option<(usize, String)>,
 }
 
-impl Shown {
-    fn push(&mut self, code: u16, composite: bool) {
-        self.composite = composite;
-        if composite {
+/// A box in place of a glyph
+struct PlacedMark {
+    x: f64,
+    y: f64,
+    advance: f64,
+    size: f64,
+}
+
+impl<'a> Shown<'a> {
+    fn of(line: &ShapedLine, area: &Area, fonts: &'a TextFonts, all_hidden: bool) -> Self {
+        let mut shown = Self {
+            fonts,
+            ops: String::new(),
+            array: String::new(),
+            string: String::new(),
+            composite: false,
+            font: None,
+            rise: Length::ZERO,
+            spacing: Length::ZERO,
+            hidden: false,
+            all_hidden,
+            pen: 0.0,
+            marks: Vec::new(),
+            backwards: false,
+            row: None,
+        };
+        items(line, area, |item| match item {
+            Item::Run { room, backwards } => {
+                shown.set_spacing(room);
+                shown.backwards = backwards;
+            }
+            Item::Cluster(glyphs, text) => shown.cluster(glyphs, text),
+            Item::Object { x, font, size } => {
+                let code = fonts.placeholder(font);
+                shown.set_spacing(Length::ZERO);
+                shown.begin_text("\u{FFFC}");
+                shown.prepare(&code, Length::ZERO, size, true);
+                // Before the scaling, which would shorten this way as well
+                shown.move_to(x.to_pt(), size.to_pt());
+                shown.flush();
+                // Hardly any width, so that it does not cover the letter after it
+                shown.ops.push_str("1 Tz\n");
+                shown.glyph(&code, shown.pen, Length::ZERO, size, true);
+                shown.flush();
+                shown.ops.push_str("100 Tz\n");
+                shown.pen += (0.01 - 1.0) * code.width / 1000.0 * size.to_pt();
+                shown.end_text();
+            }
+        });
+        shown.end_row();
+        shown.flush();
+        // These outlive the text object as well.
+        shown.set_rise(Length::ZERO);
+        shown.set_spacing(Length::ZERO);
+        shown.set_hidden(false);
+        shown
+    }
+
+    /// Shows glyphs that belong together, and states their text unless the reader
+    /// finds it by the glyph.
+    fn cluster(&mut self, glyphs: &[PlacedGlyph<'_>], text: &str) {
+        let text = readable(text);
+        // Marks side by side have one text together, so that a reader finds the word.
+        // From right to left it would have to be known before the first one.
+        if !self.backwards && glyphs.iter().all(|glyph| self.fonts.code(glyph).is_none()) {
+            if self.row.is_none() {
+                self.flush();
+            }
+            let start = self.ops.len();
+            let (_, row) = self.row.get_or_insert_with(|| (start, String::new()));
+            row.push_str(&text);
+            for glyph in glyphs {
+                self.mark(glyph);
+            }
+            return;
+        }
+        self.end_row();
+        let is_found = match glyphs {
+            [glyph] => {
+                let code = self.fonts.code(glyph);
+                code.is_some_and(|code| code.text.as_deref() == Some(text.as_str()))
+            }
+            _ => false,
+        };
+        if !is_found {
+            self.begin_text(&text);
+        }
+        for glyph in glyphs {
+            match self.fonts.code(glyph) {
+                Some(code) if is_filler(glyph, glyphs, code) => {}
+                Some(code) => self.glyph(code, glyph.x.to_pt(), glyph.y, glyph.size, false),
+                None => self.mark(glyph),
+            }
+        }
+        if !is_found {
+            self.end_text();
+        }
+    }
+
+    /// A mark for the eye, and an invisible glyph for the text
+    fn mark(&mut self, glyph: &PlacedGlyph<'_>) {
+        let code = self.fonts.placeholder(glyph.font);
+        let x = glyph.x.to_pt();
+        self.glyph(&code, x, glyph.y, glyph.size, true);
+        self.marks.push(PlacedMark {
+            x,
+            y: glyph.y.to_pt(),
+            advance: glyph.advance.to_pt(),
+            size: glyph.size.to_pt(),
+        });
+    }
+
+    fn end_row(&mut self) {
+        if let Some((start, text)) = self.row.take() {
+            self.flush();
+            self.ops.insert_str(start, &span(&text));
+            self.ops.push_str("EMC\n");
+        }
+    }
+
+    fn begin_text(&mut self, text: &str) {
+        self.end_row();
+        self.flush();
+        self.ops.push_str(&span(text));
+    }
+
+    fn end_text(&mut self) {
+        self.flush();
+        self.ops.push_str("EMC\n");
+    }
+
+    /// Set what a glyph needs.
+    fn prepare(&mut self, code: &Code, y: Length, size: Length, hidden: bool) {
+        if self.font != Some((code.font, size)) {
+            self.flush();
+            let _ = writeln!(self.ops, "/F{} {} Tf", code.font, Num(size.to_pt()));
+            self.font = Some((code.font, size));
+        }
+        self.set_rise(y);
+        self.set_hidden(hidden || self.all_hidden);
+        self.composite = code.composite;
+    }
+
+    /// Put the pen of the reader to `x`, unless it is near enough.
+    fn move_to(&mut self, x: f64, size: f64) {
+        let distance = x - self.pen;
+        if distance.abs() > TOLERANCE * size {
+            self.end_string();
+            // As it is written, so that rounding does not add up
+            let number = (-distance * 1000.0 / size * 1e4).round() / 1e4;
+            let _ = write!(self.array, " {} ", Num(number));
+            self.pen -= number / 1000.0 * size;
+        }
+    }
+
+    fn glyph(&mut self, code: &Code, x: f64, y: Length, size: Length, hidden: bool) {
+        self.prepare(code, y, size, hidden);
+        let size = size.to_pt();
+        self.move_to(x, size);
+        self.push(code.code);
+        self.pen += code.width / 1000.0 * size + self.spacing.to_pt();
+    }
+
+    fn set_rise(&mut self, rise: Length) {
+        if self.rise != rise {
+            self.flush();
+            let _ = writeln!(self.ops, "{} Ts", Num(rise.to_pt()));
+            self.rise = rise;
+        }
+    }
+
+    fn set_spacing(&mut self, spacing: Length) {
+        if self.spacing != spacing {
+            self.flush();
+            let _ = writeln!(self.ops, "{} Tc", Num(spacing.to_pt()));
+            self.spacing = spacing;
+        }
+    }
+
+    fn set_hidden(&mut self, hidden: bool) {
+        if self.hidden != hidden {
+            self.flush();
+            let _ = writeln!(self.ops, "{} Tr", if hidden { 3 } else { 0 });
+            self.hidden = hidden;
+        }
+    }
+
+    fn push(&mut self, code: u16) {
+        if self.composite {
             let _ = write!(self.string, "{code:04X}");
             return;
         }
@@ -211,135 +346,80 @@ impl Shown {
         }
     }
 
-    /// Move the pen by `distance` points.
-    fn advance(&mut self, distance: f64, size: f64) {
-        self.end_string();
-        let _ = write!(self.array, " {} ", Num(-distance * 1000.0 / size));
-    }
-
     /// Write the operator for everything since the last call.
-    fn flush(&mut self, ops: &mut String) {
-        let plain = self.array.is_empty();
+    fn flush(&mut self) {
+        let is_plain = self.array.is_empty();
         self.end_string();
         if self.array.is_empty() {
             return;
         }
-        if plain {
-            let _ = writeln!(ops, "{} Tj", self.array);
+        if is_plain {
+            let _ = writeln!(self.ops, "{} Tj", self.array);
         } else {
-            let _ = writeln!(ops, "[{}] TJ", self.array.trim());
+            let _ = writeln!(self.ops, "[{}] TJ", self.array.trim());
         }
         self.array.clear();
     }
 }
 
-/// Write the operators that show `marks`.
-///
-/// Word spaces are adjusted one by one, because the operator for it does not
-/// apply to two-byte codes (ISO 32000-1, 9.3.3).
-fn show(ops: &mut String, marks: &[(char, Mark)], size: f64, word_spacing: f64, invisible: bool) {
-    let mut shown = Shown::default();
-    let mut current = None;
-    let mut rest = marks;
-    while let Some(&(c, mark)) = rest.first() {
-        match mark {
-            Mark::Nothing => rest = &rest[1..],
-            Mark::Glyph {
-                font,
-                composite,
-                code,
-                ..
-            } => {
-                if current != Some(font) {
-                    shown.flush(ops);
-                    let _ = writeln!(ops, "/F{font} {} Tf", Num(size));
-                    current = Some(font);
-                }
-                shown.push(code, composite);
-                if word_spacing != 0.0 && is_word_space(c) {
-                    shown.advance(word_spacing, size);
-                }
-                rest = &rest[1..];
-            }
-            Mark::Missing { .. } => {
-                shown.flush(ops);
-                let count = rest
-                    .iter()
-                    .take_while(|(_, mark)| matches!(mark, Mark::Missing { .. }))
-                    .count();
-                let (missing, others) = rest.split_at(count);
-                show_missing(ops, missing, size, invisible);
-                current = Some(1);
-                rest = others;
-            }
-        }
-    }
-    shown.flush(ops);
-}
-
-/// Characters without a glyph are invisible spaces of the right width with the
-/// real text attached (ISO 32000-1, 14.9.4), so that it can still be searched
-/// and copied. Boxes are painted over them.
-fn show_missing(ops: &mut String, marks: &[(char, Mark)], size: f64, invisible: bool) {
-    const SPACE: f64 = 278.0;
-    let text: String = marks.iter().map(|&(c, _)| utf16_hex(c)).collect();
-    let _ = writeln!(ops, "/Span <</ActualText <FEFF{text}>>> BDC");
-    let _ = write!(ops, "/F1 {} Tf\n3 Tr\n[", Num(size));
-    for &(_, mark) in marks {
-        let _ = write!(ops, "( ) {} ", Num(SPACE - f64::from(width(mark))));
-    }
-    ops.truncate(ops.trim_end().len());
-    ops.push_str("] TJ\n");
-    if !invisible {
-        ops.push_str("0 Tr\n");
-    }
-    ops.push_str("EMC\n");
+/// The operator for the text of what follows (ISO 32000-1, 14.9.4)
+fn span(text: &str) -> String {
+    format!("/Span <</ActualText <FEFF{}>>> BDC\n", utf16_hex(text))
 }
 
 /// A box like the `.notdef` glyph of most fonts.
-fn missing_box(ops: &mut String, x: f64, baseline: f64, advance: f64, size: f64) {
-    let line = 0.04 * size;
-    let margin = 0.08 * advance;
+fn missing_box(ops: &mut String, left: f64, baseline: f64, mark: &PlacedMark) {
+    let line = 0.04 * mark.size;
+    let margin = 0.08 * mark.advance;
     let _ = writeln!(
         ops,
         "{} w [] 0 d {} {} {} {} re S",
         Num(line),
-        Num(x + margin),
-        Num(baseline),
-        Num(advance - 2.0 * margin),
-        Num(0.7 * size)
+        Num(left + mark.x + margin),
+        Num(baseline + mark.y),
+        Num(mark.advance - 2.0 * margin),
+        Num(0.7 * mark.size)
     );
 }
 
-/// Lines below, above and through the text (XSL-FO 1.1, 7.17.4).
+/// Lines below, above and through the text (XSL-FO 1.1, 7.17.4). `scale` turns font
+/// units into points.
 fn decorate(
     ops: &mut String,
-    traits: &TraitSet,
-    font: &StyledFont,
-    x: f64,
-    baseline: f64,
+    area: &Area,
+    metrics: &FontMetrics,
+    scale: f64,
+    (x, baseline): (f64, f64),
     width: f64,
-    size: f64,
 ) {
-    let Some(decoration) = traits.text_decoration else {
+    let Some(decoration) = area.traits.text_decoration else {
         return;
     };
-    let (underline, thickness) = font.underline;
-    for (is_set, centre) in [
-        (decoration.underline, underline),
-        (decoration.overline, font.ascent + thickness),
-        (decoration.line_through, font.strikeout),
+    let (underline, strikeout) = (metrics.underline, metrics.strikeout);
+    // A line above the text is as far from it as it is thick, half of it counted.
+    let overline = f64::from(metrics.ascent) + 1.5 * f64::from(underline.thickness);
+    for (is_set, upper_edge, thickness) in [
+        (
+            decoration.underline,
+            f64::from(underline.position),
+            underline.thickness,
+        ),
+        (decoration.overline, overline, underline.thickness),
+        (
+            decoration.line_through,
+            f64::from(strikeout.position),
+            strikeout.thickness,
+        ),
     ] {
         if is_set {
-            let thickness = f64::from(thickness) / 1000.0 * size;
-            let bottom = baseline + f64::from(centre) / 1000.0 * size - thickness / 2.0;
+            let thickness = f64::from(thickness);
             let _ = writeln!(
                 ops,
                 "{} {} {} {} re f",
                 Num(x),
-                Num(bottom),
+                Num(baseline + (upper_edge - thickness) * scale),
                 Num(width),
-                Num(thickness)
+                Num(thickness * scale)
             );
         }
     }

@@ -28,9 +28,10 @@ programming interface will change. What does not work yet is in
 `PdfRenderer::render_with_fo` also writes bookmarks, the document language and XMP
 metadata, which are in the formatting object tree; `render` does not.
 
-`PdfRenderer::with_font_config` embeds the glyphs in use of the fonts in a
-`FontConfig`, and `with_system_fonts` those of the system. Layout does not measure
-with these fonts yet. `PdfDocument::encrypt` encrypts the whole document with
+An `Engine` holds the fonts of a program, and makes a `Conversion` for each document.
+The layout engine and `PdfRenderer::for_conversion` get the same one, so that text is
+measured with the fonts that are painted; the glyphs in use are embedded. The other
+renderers do not use these fonts yet. `PdfDocument::encrypt` encrypts the whole document with
 AES-256, AES-128 or RC4. With `PdfCompliance::PdfA1b`, `to_bytes` fails and lists
 the reasons if the document does not conform; the result was not checked with an
 independent validator. `PdfValidator` checks the structure of a file, not its

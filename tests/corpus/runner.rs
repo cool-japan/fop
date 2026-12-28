@@ -8,7 +8,7 @@ use fop_core::{FoTree, FoTreeBuilder};
 use fop_fonts::{FontPolicy, FontSession, FontSet, StandardFonts};
 use fop_layout::flow::compat::AreaTreeSink;
 use fop_layout::flow::DocumentLayout;
-use fop_layout::{AreaTree, Services};
+use fop_layout::{AreaTree, LayoutEngine, Services};
 use fop_render::PdfRenderer;
 use fop_resources::{AccessPolicy, ImageStore, ImageStoreOptions, PolicyResolver};
 use std::fmt::Write as _;
@@ -75,17 +75,40 @@ pub fn paint(tree: &AreaTree, fo: &FoTree) -> Result<Vec<u8>, String> {
         .map_err(|e| format!("render: {e}"))
 }
 
+/// The areas of the new engine
+fn lay_out_new(fo: &FoTree, services: Services<'_>) -> Result<AreaTree, String> {
+    let mut sink = AreaTreeSink::new(fo, services);
+    let done = DocumentLayout::new(fo, services).run(&mut sink);
+    done.and_then(|_| sink.finish())
+        .map_err(|e| format!("layout: {e}"))
+}
+
+fn parse(fo: &str) -> Result<FoTree, String> {
+    let fo = FoTreeBuilder::new().parse(fo.as_bytes());
+    fo.map_err(|e| format!("parse: {e}"))
+}
+
 /// Like [`convert`], with the new engine
 fn convert_new(fo: &str) -> Result<Vec<u8>, String> {
-    let fo = FoTreeBuilder::new()
-        .parse(fo.as_bytes())
-        .map_err(|e| format!("parse: {e}"))?;
-    let tree = with_services(|services| {
-        let mut sink = AreaTreeSink::new(&fo, services);
-        DocumentLayout::new(&fo, services).run(&mut sink)?;
-        sink.finish()
-    });
-    paint(&tree.map_err(|e| format!("layout: {e}"))?, &fo)
+    let fo = parse(fo)?;
+    paint(&with_services(|services| lay_out_new(&fo, services))?, &fo)
+}
+
+/// The areas of the new engine for a document
+pub fn convert_new_with(fo: &str, services: Services<'_>) -> Result<AreaTree, String> {
+    lay_out_new(&parse(fo)?, services)
+}
+
+/// The areas of the shipped engine for a document
+pub fn shipped_with(fo: &str, services: Services<'_>) -> Result<AreaTree, String> {
+    let tree = LayoutEngine::with_services(services).layout(&parse(fo)?);
+    tree.map_err(|e| format!("layout: {e}"))
+}
+
+/// The text of the document `family/name`
+pub fn source_of(name: &str) -> String {
+    let path = corpus_dir().join(name).with_extension("fo");
+    std::fs::read_to_string(path).expect("test: read document")
 }
 
 /// Runs in a child process, so that a stack overflow, an abort or a hang fails

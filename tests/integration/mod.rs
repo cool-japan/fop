@@ -23,6 +23,7 @@ mod conformance_table_extended;
 mod error_tests;
 mod i18n_tests;
 mod inheritance_tests;
+mod pdf_fonts;
 mod pdf_output_regressions;
 mod pdf_text;
 mod real_world_tests;

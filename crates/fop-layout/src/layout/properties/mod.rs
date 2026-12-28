@@ -4,7 +4,7 @@ mod measure;
 mod traits;
 pub mod types;
 
-pub use measure::measure_text_width;
+pub use measure::{area_line, measure_text_width, text_style};
 pub(crate) use measure::{
     measure_text_metrics, painted_line, shape_dots, shape_words, EngineServices,
 };

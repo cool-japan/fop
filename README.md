@@ -18,10 +18,10 @@ that it could not typeset an ordinary business document correctly, although its
 documentation said otherwise. The most important limits, all of which still
 apply to the present state of 0.2.0:
 
-- **Fonts have to be given.** PDF files use the 14 standard fonts, which have no
-  Japanese, Cyrillic or Arabic letters; a box is printed for these unless
-  `--font-dir` supplies a font. Lines are broken with the widths of the standard
-  fonts in any case, so text in other fonts can run over the right margin.
+- **Only PDF files use all fonts.** The `fop` command measures and embeds the fonts
+  of the system and of `--font-dir` there. Other formats, Python and WebAssembly
+  break lines with the widths of the 14 standard fonts, which have no Japanese,
+  Cyrillic or Arabic letters.
 - **Inline elements break the line.** Each `fo:inline`, `fo:basic-link` and
   `fo:page-number` starts a new line.
 - **Tables do not break across pages** and have a fixed row height, and the

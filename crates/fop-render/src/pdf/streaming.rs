@@ -4,9 +4,9 @@
 //! incrementally, adding pages one at a time without keeping all pages in memory.
 
 use super::document::{PdfDocument, PdfPage};
-use super::font_config::FontConfig;
 use super::image::{ImageCollection, ImageUse};
 use super::writer::{PagePainter, TextFonts};
+use crate::engine::Conversion;
 use fop_layout::{AreaId, AreaTree, AreaType};
 use fop_types::Result;
 use std::collections::HashMap;
@@ -18,6 +18,9 @@ use std::io::Write;
 /// this renderer accepts pages one at a time and can generate PDF output
 /// incrementally to minimize memory usage.
 pub struct StreamingPdfRenderer {
+    /// The fonts of the texts, and where problems go
+    conversion: Conversion,
+
     /// The PDF document being built
     document: PdfDocument,
 
@@ -38,14 +41,23 @@ pub struct StreamingPdfRenderer {
 }
 
 impl StreamingPdfRenderer {
-    /// Create a new streaming PDF renderer
+    /// Create a new streaming PDF renderer for text in the standard 14 fonts
+    ///
+    /// Problems with fonts and images go to the log.
     pub fn new() -> Self {
+        Self::for_conversion(&Conversion::standard())
+    }
+
+    /// Create a streaming PDF renderer for pages that are laid out with the
+    /// [`services`](Conversion::services) of this conversion
+    pub fn for_conversion(conversion: &Conversion) -> Self {
         let mut document = PdfDocument::new();
         document.info.title = Some("FOP Streaming PDF".to_string());
 
         Self {
+            conversion: conversion.clone(),
             document,
-            images: ImageCollection::default(),
+            images: ImageCollection::new(conversion.context().clone()),
             image_map: HashMap::new(),
             opacity_map: HashMap::new(),
             fonts: TextFonts::default(),
@@ -69,9 +81,8 @@ impl StreamingPdfRenderer {
         // First pass: collect all images and add them to the document
         self.image_map = self.images.collect(area_tree, &mut self.document)?;
         self.collect_opacities(area_tree);
-        // This renderer has no configuration for fonts, so it uses the standard ones.
         self.fonts
-            .collect(&FontConfig::new(), area_tree, &mut self.document);
+            .collect(&self.conversion, area_tree, &mut self.document)?;
 
         // Second pass: find the page area and render it
         for (id, node) in area_tree.iter() {

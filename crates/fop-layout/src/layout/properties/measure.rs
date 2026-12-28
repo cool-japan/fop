@@ -1,6 +1,6 @@
 //! The width of text
 
-use crate::area::{FontStretch, FontStyle, FontVariant, TraitSet};
+use crate::area::{Area, AreaContent, FontStretch, FontStyle, FontVariant, TraitSet};
 use crate::layout::TextAlign;
 use crate::Services;
 use fop_context::{Action, Context, Event, EventSink};
@@ -133,7 +133,7 @@ impl EventSink for DebugSink {
 }
 
 /// The style in which text with these traits is shaped
-fn text_style(traits: &TraitSet, services: Services<'_>) -> TextStyle {
+pub fn text_style(traits: &TraitSet, services: Services<'_>) -> TextStyle {
     let font = FontRequest {
         weight: traits.font_weight.unwrap_or(400),
         slant: match traits.font_style {
@@ -297,6 +297,33 @@ pub(crate) fn painted_line(
     Ok(Arc::new(line))
 }
 
+/// The line that a text area shows; `None` if it is no text
+///
+/// An area that comes from layout has its line. This is for renderers, which also
+/// get areas that somebody has made by hand with a string: such a text is shaped in
+/// the way of the layout engine. The dots of a leader fill the area then, as many of
+/// them as fit.
+///
+/// # Errors
+///
+/// Those of [`FontSession::shape_line`].
+pub fn area_line(area: &Area, services: Services<'_>) -> Result<Option<Arc<ShapedLine>>> {
+    let text = match &area.content {
+        Some(AreaContent::Line(line)) => return Ok(Some(Arc::clone(line.shaped()))),
+        Some(AreaContent::Text(text)) => text,
+        _ => return Ok(None),
+    };
+    let (traits, width) = (&area.traits, area.width());
+    if traits.is_leader.as_deref() != Some("dots") {
+        return painted_line(text, traits, width, services).map(Some);
+    }
+    let dot = shape_dots(1, Length::ZERO, traits, services)?.width();
+    let fitting = width.to_mpt().max(0) / dot.to_mpt().max(1);
+    let fitting = usize::try_from(fitting).unwrap_or(usize::MAX);
+    let dots = text.chars().take(fitting).count();
+    shape_dots(dots, width, traits, services).map(Some)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -384,6 +411,37 @@ mod tests {
         let traits = traits(TextAlign::Justify, None);
         let word = painted_line("abcde", &traits, Length::from_pt(32.0), services.get());
         assert_eq!(word.expect("test: line").width(), Length::from_pt(30.0));
+    }
+
+    /// Areas made by hand: Courier 10pt has 6pt for each character. The dots of a
+    /// leader share the width equally (XSL-FO 1.1, 7.22.5).
+    #[test]
+    fn lines_of_areas_with_a_string() {
+        let services = EngineServices::standard();
+        let area = |text: &str, leader: Option<&str>, width: f64| {
+            let width = Length::from_pt(width);
+            let rect = fop_types::Rect::new(Length::ZERO, Length::ZERO, width, Length::ZERO);
+            Area::text(rect, text.to_string()).with_traits(TraitSet {
+                font_family: Some("Courier".to_string()),
+                font_size: Some(Length::from_pt(10.0)),
+                is_leader: leader.map(str::to_string),
+                ..TraitSet::default()
+            })
+        };
+        let line = |area: &Area| {
+            let line = area_line(area, services.get()).expect("test: line");
+            line.map(|line| (line.positions().count(), line.width()))
+        };
+        let pt = Length::from_pt;
+        assert_eq!(line(&area("abc", None, 99.0)), Some((3, pt(18.0))));
+        let (dots, width) = line(&area(&".".repeat(9), Some("dots"), 32.0)).expect("test: dots");
+        assert_eq!(dots, 5);
+        // The halves of the spacing at both ends are not part of a line.
+        assert_eq!(width, pt(32.0 - 0.4));
+        let (dots, _) = line(&area(&".".repeat(9), Some("dots"), 5.0)).expect("test: dots");
+        assert_eq!(dots, 0);
+        let block = Area::new(crate::AreaType::Block, area("", None, 9.0).geometry);
+        assert_eq!(line(&block), None);
     }
 
     #[test]
