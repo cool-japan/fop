@@ -181,6 +181,24 @@ impl Context {
         }
     }
 
+    /// The time until the deadline, for a step that has a time limit of its own; `None`
+    /// without a deadline, and zero after it
+    ///
+    /// ```
+    /// use fop_context::Context;
+    /// use std::time::Duration;
+    ///
+    /// let context = Context::builder().deadline(Duration::from_secs(60)).build()?;
+    /// assert!(context.time_left().is_some_and(|left| left <= Duration::from_secs(60)));
+    /// assert_eq!(Context::default().time_left(), None);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use = "the result should be used"]
+    pub fn time_left(&self) -> Option<Duration> {
+        let deadline = self.inner.deadline.as_ref()?;
+        Some(deadline.end.saturating_sub(deadline.clock.now()))
+    }
+
     fn check_flags(&self) -> Result<(), StopReason> {
         if let Some(&reason) = self.inner.stopped.get() {
             return Err(reason);
