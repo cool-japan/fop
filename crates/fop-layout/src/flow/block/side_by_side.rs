@@ -1238,7 +1238,11 @@ impl SideBySide {
                 let after = below - (total - done);
                 joint.before += Elastic::rigid(before);
                 joint.after += Elastic::rigid(after);
-                joint.cost.join(&self.cost(cut as usize - 1));
+                let mut cost = self.cost(cut as usize - 1);
+                // The part above the cut holds the floats in it, and the box before the joint
+                // can be higher than the lines beside them.
+                cost.floats = cost.floats.min(before.max(0));
+                joint.cost.join(&cost);
                 list.push(
                     joint,
                     Item {

@@ -418,6 +418,40 @@ fn a_column_is_as_high_as_its_float() {
     }
 }
 
+/// The cell has a float of 48pt and three lines beside it with spaces of 9pt, 54pt in all. The
+/// row can break after the first line. The part above is as high as the float then, and the one
+/// below 33pt, without the space. So the first box of the row has 21pt, and the float reaches
+/// 27pt below it, not 36pt as below the line. The columns are as low as they can be: 54pt.
+#[test]
+fn a_row_with_a_float_in_a_balanced_column() {
+    let float =
+        r#"<fo:float float="start"><fo:block line-height="48pt">FFFF</fo:block></fo:float>"#;
+    let row = format!(
+        r#"<fo:table table-layout="fixed" width="100%"><fo:table-body><fo:table-row><fo:table-cell><fo:block>{float}a</fo:block>{}{}</fo:table-cell></fo:table-row></fo:table-body></fo:table>"#,
+        with(r#"space-before="9pt""#, "b"),
+        with(r#"space-before="9pt""#, "c")
+    );
+    let content = [
+        &with(r#"line-height="54pt""#, "h"),
+        &row,
+        &with(r#"span="all""#, "end"),
+    ];
+    let pages = quiet(&columns(78, &content.map(String::as_str).concat()));
+    assert_eq!(pages.pages.len(), 1);
+    let mut lines = starts(&pages, 0);
+    lines.retain(|line| line.0 != "FFFF");
+    assert_eq!(
+        lines,
+        [
+            at("h", 10.0, 10.0),
+            at("a", 106.0, 10.0),
+            at("b", 106.0, 31.0),
+            at("c", 106.0, 52.0),
+            at("end", 10.0, 64.0),
+        ]
+    );
+}
+
 /// The place of a container is counted from the column that it is in.
 #[test]
 fn containers_with_a_place_of_their_own() {

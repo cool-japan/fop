@@ -704,7 +704,9 @@ impl Fill<'_> {
                     }
                 }
             }
-            if end < to && is_stop(list, end) || is_too_long(list, from, end, self.pieces.len) {
+            // With the height of these columns, the look at a joint could end earlier than that
+            // of the search, and miss the columns that it has found.
+            if end < to && is_stop(list, end) || is_too_long(list, from, end, self.pieces.page) {
                 break;
             }
         }
