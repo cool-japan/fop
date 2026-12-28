@@ -22,23 +22,25 @@ pub mod style;
 mod tests;
 pub mod tree;
 
-use crate::area::page::{PageArea, PageSink};
+use crate::area::page::{close, PageArea, PageSink};
 use crate::Services;
 use block::source::{report_lines, FlowSource};
 use block::{BlockItem, Measure};
 use element::List;
 use fop_context::{Event, EventId, Severity};
-use fop_core::style::{AutoLength, PageSize};
+use fop_core::style::{InitialPageNumber, Overflow};
 use fop_core::{FoNode, FoNodeData, FoTree, NodeId};
 pub use fop_types::Mpt;
-use fop_types::{DiagnosticCode, Length, Resource, Result};
+use fop_types::{DiagnosticCode, FopError, Length, Location, Resource, Result};
 use inline::collect::Sources;
-use inline::place::Reference;
 use inline::slot::Numbers;
-use page::breaker::{Fault, PageBreaker, Place};
+use page::breaker::{Chosen, Fault, PageBreaker, Place};
 use page::inserts::Inserts;
-use page::parts::{Pages, Run, LAST_PAGE_TOO_SMALL, NO_MASTER_LEFT, TOO_FEW_LINES, UNKNOWN_MASTER};
+use page::master::{PageGeometry, PageMaster, PageMasters, NO_MASTER_LEFT, UNKNOWN_MASTER};
+use page::number::{more_than_text, NumberFormat, Numbering};
+use page::parts::{Pages, LAST_PAGE_TOO_SMALL, TOO_FEW_LINES};
 use std::collections::HashMap;
+use std::sync::Arc;
 use style::{CONTENT_OVERFLOW, KEEP_BROKEN};
 use tree::{FrameIds, Visit, Walk};
 
@@ -78,32 +80,35 @@ impl LayoutContext<'_> {
 pub struct DocumentLayout<'d> {
     tree: &'d FoTree,
     services: Services<'d>,
-    /// Every `fo:simple-page-master`, by name
-    masters: HashMap<&'d str, Master>,
-    /// What every `fo:page-sequence-master` consists of, by name
-    runs: HashMap<&'d str, Vec<Run<'d>>>,
+    masters: PageMasters<'d>,
     /// Number of the next page in the document, from 0
     index: u32,
+    /// The page number of the last page
+    last_number: Option<u64>,
+}
+
+/// A page sequence while its pages are made
+struct Sequence<'d> {
+    node: NodeId,
+    master_reference: &'d str,
+    pages: Pages<'d>,
+    format: NumberFormat,
+    /// How many of its pages there are already
+    made: u32,
+    /// Whether a page without a master of its own has been reported
+    lacks_master: bool,
 }
 
 impl<'d> DocumentLayout<'d> {
     /// The layout of `tree` with the services of one job
     #[must_use]
     pub fn new(tree: &'d FoTree, services: Services<'d>) -> Self {
-        let mut masters = HashMap::new();
-        for (id, node) in tree.iter() {
-            if let FoNodeData::SimplePageMaster { master_name } = &node.data {
-                let master = || Master::new(tree, id, node);
-                masters.entry(master_name.as_str()).or_insert_with(master);
-            }
-        }
-        let runs = page::parts::sequence_masters(tree);
         Self {
             tree,
             services,
-            masters,
-            runs,
+            masters: PageMasters::compile(tree),
             index: 0,
+            last_number: None,
         }
     }
 
@@ -111,60 +116,149 @@ impl<'d> DocumentLayout<'d> {
     ///
     /// # Errors
     ///
-    /// Fails if the job is stopped or beyond its limits, and with the errors of
-    /// `sink`.
+    /// Fails if the job is stopped or beyond its limits, if a page has no room for its
+    /// content, and with the errors of `sink`.
     pub fn run(mut self, sink: &mut dyn PageSink) -> Result<()> {
         // Sequences are never inside of each other, so this is their order.
-        for (sequence, node) in self.tree.iter() {
-            if let FoNodeData::PageSequence { master_reference } = &node.data {
-                self.sequence(sequence, master_reference, sink)?;
+        let sequences = self.tree.iter().filter_map(|(id, node)| match &node.data {
+            FoNodeData::PageSequence { master_reference } => {
+                let first = node.style.page.initial_page_number;
+                Some((id, master_reference.as_str(), first))
             }
+            _ => None,
+        });
+        let mut sequences = sequences.peekable();
+        while let Some((id, master_reference, _)) = sequences.next() {
+            let following = sequences.peek().map(|(_, _, first)| *first);
+            self.sequence(id, master_reference, following, sink)?;
         }
         Ok(())
     }
 
+    /// Lays out a page sequence. `following` is the `initial-page-number` of the next one.
     fn sequence(
         &mut self,
-        sequence: NodeId,
-        master_reference: &str,
+        id: NodeId,
+        master_reference: &'d str,
+        following: Option<InitialPageNumber>,
         sink: &mut dyn PageSink,
     ) -> Result<()> {
+        let flow = self.children(id)?;
+        let Some(node) = self.tree.get(id) else {
+            return Ok(());
+        };
+        let flow_name = flow.map(|(_, name)| name);
+        let mut sequence = Sequence {
+            node: id,
+            master_reference,
+            pages: Pages {
+                masters: self
+                    .masters
+                    .select(&node.style, master_reference, flow_name),
+                numbering: Numbering::new(&node.style.page, self.last_number, following),
+            },
+            format: NumberFormat::new(self.tree, id),
+            made: 0,
+            lacks_master: false,
+        };
+        self.report_sequence(&sequence)?;
+        match flow {
+            Some((flow, _)) => self.flow(&mut sequence, flow, sink)?,
+            None => {
+                let master = self.master(&mut sequence, true, false)?;
+                let page = self.page(&sequence, &master.geometry(0));
+                self.finish(&mut sequence, page, sink)?;
+            }
+        }
+        let numbering = sequence.pages.numbering;
+        if let Some(last) = sequence.made.checked_sub(1) {
+            if numbering.adds_page_after(last) {
+                self.blank_page(&mut sequence, true, sink)?;
+            }
+            self.last_number = Some(numbering.number(sequence.made - 1));
+        }
+        Ok(())
+    }
+
+    /// The flow of a page sequence with its name. Reports the other children that are not
+    /// laid out.
+    fn children(&self, sequence: NodeId) -> Result<Option<(NodeId, &'d str)>> {
         let tree = self.tree;
         let mut flow = None;
         for child in tree.children(sequence) {
             let Some(node) = tree.get(child).filter(|node| node.has_children()) else {
                 continue;
             };
-            if flow.is_none() && matches!(node.data, FoNodeData::Flow { .. }) {
-                flow = Some(child);
-            } else {
-                self.unsupported(node)?;
+            match &node.data {
+                FoNodeData::Flow { flow_name } if flow.is_none() => {
+                    flow = Some((child, flow_name.as_str()));
+                }
+                // 6.4.21: a title is no part of the pages.
+                FoNodeData::Title => {}
+                FoNodeData::FolioPrefix | FoNodeData::FolioSuffix => {
+                    let lost = more_than_text(tree, child).and_then(|id| tree.get(id));
+                    if let Some(lost) = lost {
+                        let name = lost.data.element_name();
+                        let message = format!(
+                            "of fo:{name} in fo:{} only the text is used, in the style of \
+                             the page number",
+                            node.data.element_name()
+                        );
+                        let id = DiagnosticCode::UnsupportedElement.event_id();
+                        let event = Event::new(id, Severity::Warning, message);
+                        let event = event.with_param("element", name).at(lost.location);
+                        self.services.ctx.report(event)?;
+                    }
+                }
+                _ => self.unsupported(node)?,
             }
         }
-        let parts = Pages::new(&self.masters, &self.runs, master_reference, self.index);
-        if parts.is_unknown() {
+        Ok(flow)
+    }
+
+    /// Reports what is wrong with the page masters and the number format of a sequence.
+    fn report_sequence(&self, sequence: &Sequence<'_>) -> Result<()> {
+        let (id, masters) = (sequence.node, &sequence.pages.masters);
+        let master_reference = sequence.master_reference;
+        if masters.is_unknown() {
             let message =
                 format!("there is no page master \"{master_reference}\"; the pages are A4");
-            let id = DiagnosticCode::UnsupportedElement.event_id();
-            self.warn(id, message, ("element", "page-sequence-master"), sequence)?;
+            let event = DiagnosticCode::UnsupportedElement.event_id();
+            self.warn(event, message, ("element", "page-sequence-master"), id)?;
+        } else {
+            for name in masters.missing() {
+                let message = format!(
+                    "there is no page master \"{name}\"; the references to it in \
+                     \"{master_reference}\" are left out"
+                );
+                self.warn(UNKNOWN_MASTER, message, ("master", name), id)?;
+            }
         }
-        for name in parts.missing().iter().filter(|_| !parts.is_unknown()) {
-            let message = format!(
-                "there is no page master \"{name}\"; the references to it in \
-                 \"{master_reference}\" are left out"
-            );
-            self.warn(UNKNOWN_MASTER, message, ("master", name), sequence)?;
+        for problem in masters.problems() {
+            let (name, value) = &problem.param;
+            let message = problem.message.clone();
+            self.warn(problem.id, message, (name, value), problem.node)?;
         }
-        for (region, property) in parts.ignored() {
-            let message = format!("{property} of the region body has no effect yet");
-            let id = DiagnosticCode::UnsupportedPropertyValue.event_id();
-            self.warn(id, message, ("property", property), region)?;
+        if sequence.format.is_replaced() {
+            let message = "there is no numbering sequence for this format; the page numbers \
+                           are arabic";
+            let event = DiagnosticCode::UnsupportedPropertyValue.event_id();
+            self.warn(event, message.into(), ("property", "format"), id)?;
         }
-        let Some(flow) = flow else {
-            let master = parts.master(0, true, false).0;
-            return self.finish(self.page(master), sink);
-        };
+        Ok(())
+    }
+
+    /// Lays out the flow of a page sequence.
+    fn flow(
+        &mut self,
+        sequence: &mut Sequence<'d>,
+        flow: NodeId,
+        sink: &mut dyn PageSink,
+    ) -> Result<()> {
+        let tree = self.tree;
         self.report_unpainted(flow)?;
+        let first = Arc::clone(sequence.pages.master(0, false, false).0);
+        self.check_room(&first, sequence.node)?;
 
         let (mut inserts, mut ids, markers) = Default::default();
         let mut cx = LayoutContext {
@@ -174,8 +268,7 @@ impl<'d> DocumentLayout<'d> {
             ids: &mut ids,
             markers: &markers,
         };
-        let first = self.index;
-        let width = parts.master(0, false, false).0.body.size.i;
+        let width = first.room().i;
         let measure = Measure {
             column: width,
             span: width,
@@ -183,56 +276,119 @@ impl<'d> DocumentLayout<'d> {
         let mut source = FlowSource::new(tree, flow, measure, &mut cx);
         let mut list = List::new();
         let mut breaker = PageBreaker::new(Place::default());
-        // The first page without a master of its own is reported.
-        let mut has_masters = true;
         loop {
-            let chosen = breaker.next(&mut list, &mut source, &parts, &mut cx)?;
+            let chosen = breaker.next(&mut list, &mut source, &sequence.pages, &mut cx)?;
             for fault in breaker.take_faults() {
-                self.report_fault(fault, &list)?;
+                let severity = severity(fault, &chosen, &sequence.pages);
+                self.report_fault(fault, severity, &list)?;
             }
             let Some(last) = chosen.last() else {
                 return Ok(());
             };
             for part in &chosen {
                 // Pages that a break to an odd or even page leaves out
-                while self.index - first < part.place.page {
-                    let (master, _) = parts.master(self.index - first, false, true);
-                    let mut blank = self.page(master);
-                    blank.blank = true;
-                    self.finish(blank, sink)?;
+                while sequence.made < part.place.page {
+                    self.blank_page(sequence, false, sink)?;
                 }
-                let (master, fits) = parts.master(part.place.page, part.last, false);
-                if has_masters && !fits {
-                    has_masters = false;
-                    let page = u64::from(self.index) + 1;
-                    let message = format!(
-                        "\"{master_reference}\" has no page master for page {page}; \
-                         the last one of it is used"
-                    );
-                    let page = page.to_string();
-                    self.warn(NO_MASTER_LEFT, message, ("page", &page), sequence)?;
-                }
-                let mut page = self.page(master);
-                let reference = Reference {
-                    bound_at_end: is_bound_at_end(self.index),
-                    ..master.body
-                };
-                let numbers = Numbers { page: &page.label };
-                let nodes = &mut page.nodes;
-                build::build_part(nodes, &list, part, &reference, numbers, self.services)?;
-                report_lines(&list, part.from..part.to, tree, self.services)?;
-                self.finish(page, sink)?;
+                let page = self.body_page(sequence, part, &list)?;
+                self.finish(sequence, page, sink)?;
             }
             list.drop_before(last.to);
         }
     }
 
-    /// The next page, still empty
-    fn page(&self, master: &Master) -> PageArea {
+    /// The next page, with a part of the flow
+    fn body_page(
+        &self,
+        sequence: &mut Sequence<'d>,
+        part: &Chosen,
+        list: &List<BlockItem>,
+    ) -> Result<PageArea> {
+        let master = self.master(sequence, part.last, false)?;
+        self.check_room(&master, sequence.node)?;
+        let height = build::height(list, part);
+        let geometry = master.geometry(height);
+        let mut page = self.page(sequence, &geometry);
+        let body = &geometry.body;
+        let number = sequence.pages.numbering.number(part.place.page);
+        let reference = body.reference(body.display_align(height), is_bound_at_end(number));
+        let numbers = Numbers { page: &page.label };
+        let nodes = &mut page.nodes;
+        let viewport = body.begin(nodes);
+        build::build_part(nodes, list, part, &reference, numbers, self.services)?;
+        if let Some(viewport) = viewport {
+            close(nodes, viewport);
+        }
+        report_lines(list, part.from..part.to, self.tree, self.services)?;
+        Ok(page)
+    }
+
+    /// Adds a page without anything of the flow. `ends_text` tells whether it is the last
+    /// one.
+    fn blank_page(
+        &mut self,
+        sequence: &mut Sequence<'d>,
+        ends_text: bool,
+        sink: &mut dyn PageSink,
+    ) -> Result<()> {
+        let master = self.master(sequence, ends_text, true)?;
+        let page = PageArea {
+            blank: true,
+            ..self.page(sequence, &master.geometry(0))
+        };
+        self.finish(sequence, page, sink)
+    }
+
+    /// The master of the next page. The first page without one of its own is reported.
+    fn master(
+        &self,
+        sequence: &mut Sequence<'d>,
+        ends_text: bool,
+        blank: bool,
+    ) -> Result<Arc<PageMaster>> {
+        let (master, fits) = sequence.pages.master(sequence.made, ends_text, blank);
+        let master = Arc::clone(master);
+        if !fits && !sequence.lacks_master {
+            sequence.lacks_master = true;
+            let page = sequence.pages.numbering.number(sequence.made).to_string();
+            let message = format!(
+                "\"{}\" has no page master for page {page}; the last one of it is used",
+                sequence.master_reference
+            );
+            let param = ("page", page.as_str());
+            self.warn(NO_MASTER_LEFT, message, param, sequence.node)?;
+        }
+        Ok(master)
+    }
+
+    /// Fails if a region body has no width or no height. Its content would be nowhere.
+    fn check_room(&self, master: &PageMaster, sequence: NodeId) -> Result<()> {
+        let room = master.room();
+        if room.i > 0 && room.b > 0 {
+            return Ok(());
+        }
+        let node = self.tree.get(master.body().node.unwrap_or(sequence));
+        let location = node.map_or(Location::unknown(), |node| node.location);
+        let [width, height] = [room.i, room.b].map(Length::from_mpt);
+        Err(FopError::Layout(format!(
+            "the region body of page master \"{}\" at {location} has no room: it is {width} \
+             wide and {height} high",
+            master.name()
+        )))
+    }
+
+    /// The next page, with the backgrounds of its regions
+    fn page(&self, sequence: &Sequence<'_>, geometry: &PageGeometry) -> PageArea {
+        let number = sequence.pages.numbering.number(sequence.made);
+        let mut nodes = Vec::new();
+        for region in geometry.sides.iter().chain([&geometry.body]) {
+            region.add_background(&mut nodes);
+        }
         PageArea {
             index: self.index,
-            label: (u64::from(self.index) + 1).to_string().into(),
-            size: master.size,
+            label: sequence.format.label(number),
+            size: geometry.size,
+            nodes,
             ..PageArea::default()
         }
     }
@@ -278,7 +434,7 @@ impl<'d> DocumentLayout<'d> {
         Ok(self.services.ctx.report(event.at(node.location))?)
     }
 
-    fn report_fault(&self, fault: Fault, list: &List<BlockItem>) -> Result<()> {
+    fn report_fault(&self, fault: Fault, severity: Severity, list: &List<BlockItem>) -> Result<()> {
         let (id, joint, message) = match fault {
             Fault::Overflow(joint, over) => {
                 let over = Length::from_mpt(over);
@@ -304,7 +460,7 @@ impl<'d> DocumentLayout<'d> {
             | Fault::InsertKeepBroken(_)
             | Fault::HeaderNotRepeated(_) => return Ok(()),
         };
-        let mut event = Event::new(id, Severity::Warning, message);
+        let mut event = Event::new(id, severity, message);
         let frame = list.get(joint).map(|item| item.payload.frame.node);
         if let Some(node) = frame.and_then(|node| self.tree.get(node)) {
             event = event.at(node.location);
@@ -313,105 +469,41 @@ impl<'d> DocumentLayout<'d> {
     }
 
     /// Counts a page against the limits and hands it over.
-    fn finish(&mut self, page: PageArea, sink: &mut dyn PageSink) -> Result<()> {
+    fn finish(
+        &mut self,
+        sequence: &mut Sequence<'_>,
+        page: PageArea,
+        sink: &mut dyn PageSink,
+    ) -> Result<()> {
         let ctx = self.services.ctx;
         ctx.checkpoint()?;
         ctx.charge(Resource::Pages, 1)?;
         ctx.charge(Resource::Areas, page.nodes.len() as u64)?;
         self.index += 1;
+        sequence.made += 1;
         sink.page(page)
     }
 }
 
-/// The size of a page, A4 where it is not given
-fn page_size(width: Option<PageSize>, height: Option<PageSize>) -> (i32, i32) {
-    let side = |size: Option<PageSize>, default: f64| match size {
-        Some(PageSize::Length(length)) => length.millipoints(),
-        _ => Length::from_mm(default).millipoints(),
+/// How bad a fault is: with `overflow="error-if-overflow"`, content that is higher than its
+/// page is an error (7.21.2).
+fn severity(fault: Fault, chosen: &[Chosen], pages: &Pages<'_>) -> Severity {
+    let Fault::Overflow(joint, _) = fault else {
+        return Severity::Warning;
     };
-    (side(width, 210.0), side(height, 297.0))
-}
-
-/// The parts of an `fo:simple-page-master` that the flow needs
-#[derive(Clone, Copy, Debug)]
-struct Master {
-    /// Width and height of the page
-    size: (i32, i32),
-    /// The content of the region body
-    body: Reference,
-    /// The region body and a property of it that is not taken into account
-    ignored: Option<(NodeId, &'static str)>,
-}
-
-impl Default for Master {
-    /// A4 with a margin of an inch, for sequences without a simple page master
-    fn default() -> Self {
-        let size = page_size(None, None);
-        let inch = Length::from_inch(1.0).to_mpt();
-        let mut body = Reference {
-            origin: [inch; 2],
-            ..Reference::default()
-        };
-        body.size.i = Mpt::from(size.0) - 2 * inch;
-        body.size.b = Mpt::from(size.1) - 2 * inch;
-        Self {
-            size,
-            body,
-            ignored: None,
-        }
+    let is_error = chosen.iter().filter(|part| part.from == joint).any(|part| {
+        let master = pages.master(part.place.page, part.last, false).0;
+        master.body().style.dimensions.overflow == Overflow::ErrorIfOverflow
+    });
+    if is_error {
+        Severity::Error
+    } else {
+        Severity::Warning
     }
 }
 
-impl Master {
-    /// Vertical writing modes and `reference-orientation` are not taken into
-    /// account yet, see [`Master::ignored`].
-    fn new(tree: &FoTree, id: NodeId, node: &FoNode) -> Self {
-        let page = &node.style.page;
-        let size = page_size(Some(page.width), Some(page.height));
-        let given = |margin: AutoLength, base: Mpt| {
-            let margin = margin.given().unwrap_or_default();
-            margin.resolve(Length::from_mpt(base)).to_mpt()
-        };
-        // Percentages refer to the width of what the margins are in.
-        let inside = |[x, y, width, height]: [Mpt; 4], node: &FoNode| {
-            let margin = &node.style.margin;
-            let sides = [margin.left, margin.top, margin.right, margin.bottom];
-            let [left, top, right, bottom] = sides.map(|side| given(side, width));
-            let (width, height) = (width - left - right, height - top - bottom);
-            [x + left, y + top, width, height]
-        };
-        let whole = inside([0, 0, size.0.into(), size.1.into()], node);
-        let mut body = Reference::default();
-        let mut rect = whole;
-        let mut ignored = None;
-        let mut regions = tree.children(id).filter_map(|c| Some((c, tree.get(c)?)));
-        let region = regions.find(|(_, n)| matches!(n.data, FoNodeData::RegionBody { .. }));
-        if let Some((id, region)) = region {
-            rect = inside(whole, region);
-            let mode = region.style.language.writing_mode;
-            if mode.is_horizontal() {
-                body.axes.mode = mode;
-            } else {
-                ignored = Some((id, "writing-mode"));
-            }
-            if region.style.dimensions.reference_orientation != 0 {
-                ignored = Some((id, "reference-orientation"));
-            }
-        }
-        body.origin = [rect[0], rect[1]];
-        body.size.i = rect[2].max(0);
-        body.size.b = rect[3].max(0);
-        Self {
-            size,
-            body,
-            ignored,
-        }
-    }
-}
-
-/// Whether the edge at which a page is bound is its end-edge. The first page of a
-/// document is bound at its start-edge, whether that is the left or the right one, and
-/// from there on it changes.
-fn is_bound_at_end(index: u32) -> bool {
-    index % 2 == 1
+/// Whether the edge at which a page is bound is its end-edge. 6.4.5: pages with odd numbers
+/// are bound at the start-edge, whether that is the left or the right one.
+fn is_bound_at_end(number: u64) -> bool {
+    number.is_multiple_of(2)
 }

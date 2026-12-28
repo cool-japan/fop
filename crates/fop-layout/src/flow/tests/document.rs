@@ -16,7 +16,7 @@ use fop_resources::{DenyAll, ImageStore, ImageStoreOptions};
 use fop_types::{Color, FopError, Length, Resource, Result, StopReason};
 use std::sync::Arc;
 
-fn document(masters: &str, sequences: &str) -> FoTree {
+pub(super) fn document(masters: &str, sequences: &str) -> FoTree {
     let document = format!(
         r#"<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format"><fo:layout-master-set>{masters}</fo:layout-master-set>{sequences}</fo:root>"#
     );
@@ -647,10 +647,24 @@ fn page_masters_without_effect_are_reported() {
             "a",
             Some(("property", "writing-mode")),
         ),
+        // 7.21.3: the content is turned.
+        (r#"reference-orientation="90""#, "a", None),
         (
-            r#"reference-orientation="90""#,
+            r#"column-count="2""#,
             "a",
-            Some(("property", "reference-orientation")),
+            Some(("property", "column-count")),
+        ),
+        (
+            r#"background-image="url(a.png)""#,
+            "a",
+            Some(("property", "background-image")),
+        ),
+        // 6.4.14: the values must be 0.
+        (r#"padding="1pt""#, "a", Some(("property", "padding"))),
+        (
+            r#"border="1pt solid black""#,
+            "a",
+            Some(("property", "border-width")),
         ),
         // 6.4.9: the page masters of the sequence are used.
         ("", "s", None),
