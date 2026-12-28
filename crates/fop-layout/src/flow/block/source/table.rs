@@ -75,7 +75,9 @@ struct Begun<'t> {
     block: Weak<Block>,
     /// Over its content
     walk: Walk<'t>,
-    /// The cells that have been made to measure them
+    /// The room for which its cells have been measured
+    measure: Measure,
+    /// The cells that have been made to measure them and are kept
     measured: HashMap<usize, Measured<'t>>,
     /// Header and footer
     repeats: [Option<Repeated<'t>>; 2],
@@ -321,6 +323,7 @@ impl<'t> FlowSource<'t> {
         let mut begun = Begun {
             block: Arc::downgrade(&block),
             walk,
+            measure: self.measure,
             measured,
             repeats: [None, None],
         };
@@ -446,6 +449,13 @@ impl<'t> FlowSource<'t> {
             let space = table.space(number, self.measure, containing);
             let begun = self.tables.known.get_mut(&block);
             let measured = begun.and_then(|begun| begun.measured.remove(&number));
+            let object = (node, Arc::clone(style));
+            let measured = match measured {
+                None if table.is_measured_cell(number) => {
+                    self.measured_again((&table, block), number, object.clone(), cx)?
+                }
+                measured => measured,
+            };
             if let Some(Measured { mut source, start }) = measured {
                 cells.push(source.cell_at(&start, space, room, cx)?);
                 sources.push(source);
@@ -454,23 +464,7 @@ impl<'t> FlowSource<'t> {
             let walk = self.tables.known.get(&block).map(|begun| &begun.walk);
             let walk = walk.unwrap_or(&self.walk).within(node);
             let kind = FrameKind::Reference(Axes::default());
-            let object = (node, Arc::clone(style));
-            let (source, cell) = if table.is_measured_cell(number) {
-                // It has been made before, to measure it, and has been reported on then.
-                let quiet = cx.services.ctx.without_events();
-                let mut cx = LayoutContext {
-                    services: Services {
-                        ctx: &quiet,
-                        ..cx.services
-                    },
-                    inserts: &mut *cx.inserts,
-                    ids: &mut *cx.ids,
-                    ..*cx
-                };
-                self.cell(walk, object, kind, space, room, &mut cx)?
-            } else {
-                self.cell(walk, object, kind, space, room, cx)?
-            };
+            let (source, cell) = self.cell(walk, object, kind, space, room, cx)?;
             sources.push(source);
             cells.push(cell);
         }
@@ -485,6 +479,37 @@ impl<'t> FlowSource<'t> {
             }));
         }
         Ok(())
+    }
+
+    /// Makes a cell that has been measured and is not kept as it was then. It goes on from
+    /// there like those that are kept, because percentages and what fits a page can depend on
+    /// the width at which it is made first.
+    fn measured_again(
+        &mut self,
+        (table, block): (&Table, FrameId),
+        number: usize,
+        object: Object,
+        cx: &mut LayoutContext<'_>,
+    ) -> Result<Option<Measured<'t>>> {
+        let Some(begun) = self.tables.known.get(&block) else {
+            return Ok(None);
+        };
+        let (walk, measure) = (begun.walk.again(), begun.measure);
+        let space = table.widest_space(number, measure);
+        // What is wrong in it has been reported.
+        let quiet = cx.services.ctx.without_events();
+        let mut cx = LayoutContext {
+            services: Services {
+                ctx: &quiet,
+                ..cx.services
+            },
+            inserts: &mut *cx.inserts,
+            ids: &mut *cx.ids,
+            ..*cx
+        };
+        let (source, list) = self.table_cell(&walk, object, space, UNBROKEN, &mut cx)?;
+        let start = list.resume(0);
+        Ok(start.map(|start| Measured { source, start }))
     }
 
     /// Makes the header (0) or footer (1) of a table for the first time.
@@ -524,6 +549,7 @@ impl<'t> FlowSource<'t> {
         let rows = Begun {
             block,
             walk: begun.walk.again(),
+            measure: begun.measure,
             measured: measured.collect(),
             repeats: [None, None],
         };

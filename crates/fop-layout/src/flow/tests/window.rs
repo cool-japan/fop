@@ -6,7 +6,8 @@ use super::references::{alternating, before, sequence, Pages, REGIONS};
 use super::references_in_cells::random_objects;
 use super::support::{in_parallel, Rng};
 use super::table_oracle::random_table;
-use super::text::{document, Job};
+use super::tables::{body, cell, plain, row, table};
+use super::text::{document, lines, Job};
 use crate::area::page::{PageArea, PageNode, PageNodeKind, PageSink};
 use crate::flow::block::source::FlowSource;
 use crate::flow::block::{BlockItem, BoxContent};
@@ -15,6 +16,7 @@ use crate::flow::inline::collect::WORK;
 use crate::flow::page::breaker::PageBreaker;
 use crate::flow::page::inserts::Inserts;
 use crate::flow::reference::References;
+use crate::flow::style::WORD_BROKEN;
 use crate::flow::DocumentLayout;
 use crate::Services;
 use fop_context::{CancelToken, Clock, CollectSink, Context, Limits};
@@ -422,6 +424,77 @@ fn dropping_changes_nothing() {
     let loaded = counts.iter().filter(|(_, is_independent)| *is_independent);
     let loaded = loaded.count();
     assert!(pages > 1_500 && loaded > 150, "{pages} {loaded}");
+}
+
+/// The cells of an automatic table are made to measure them. Only the first ones are kept
+/// until they are placed, but that cannot be seen: rows with the same content are alike, and
+/// what is wrong in the last one is reported as in the first one.
+#[test]
+fn measured_cells_that_are_not_kept_are_like_the_others() {
+    let leader = r#"a<fo:leader leader-pattern="dots" leader-length="10%"/>b"#;
+    // It has a header as high as a page, and a word that is too long.
+    let inner = |word: &str| {
+        let header = plain(&["h"]).replacen("table-row", r#"table-row height="70pt""#, 1);
+        let header = format!("<fo:table-header>{header}</fo:table-header>");
+        table("", &["30pt"], &(header + &body(&[plain(&[word])])))
+    };
+    let rows = (0..8).map(|n| {
+        let inner = inner(&format!("w{n}xxxxx"));
+        row("", &[cell("", leader), cell("", &inner), cell("", "c c")])
+    });
+    let rows: Vec<_> = rows.collect();
+    let tree = document((300, 72), &format!("<fo:table>{}</fo:table>", body(&rows)));
+    let job = Job::new();
+    let pages = job.pages(&tree);
+    let found: Vec<_> = pages.iter().map(lines).collect();
+    // The header leaves no room for the second half of the word.
+    assert_eq!(found.len(), 16);
+    let number = |n: usize, text: &str| text.replace(&format!("w{n}"), "w");
+    let of_row = |n: usize| -> Vec<_> {
+        let lines = found[2 * n..2 * n + 2].iter().flatten();
+        lines
+            .map(|line| (number(n, &line.text), line.left, line.right, line.top))
+            .collect()
+    };
+    let mut events = vec![Vec::new(); 8];
+    for event in job.events.take() {
+        if let Some((_, word)) = event.params.first() {
+            let n = (0..8).find(|n| word.starts_with(&format!("w{n}")));
+            events[n.expect("test: a row")].push(event.id);
+        }
+    }
+    assert_eq!(events[0], [WORD_BROKEN]);
+    for n in 1..8 {
+        assert_eq!(of_row(n), of_row(0), "row {n}");
+        assert_eq!(events[n], events[0], "row {n}");
+    }
+}
+
+/// The areas of a line that waits for a number count once, when it is there.
+#[test]
+fn late_lines_count_once_against_the_limit() {
+    let citation = r#"<fo:page-number-citation ref-id="z"/>"#;
+    let citations = format!("<fo:block>a {citation} b {citation}</fo:block>").repeat(20);
+    let tree = document(
+        (120, 120),
+        &format!(r#"{citations}<fo:block id="z">z</fo:block>"#),
+    );
+    let mut pages = Pages::default();
+    DocumentLayout::new(&tree, Job::new().services())
+        .run(&mut pages)
+        .expect("test: laid out");
+    let late: usize = pages.late.values().map(Vec::len).sum();
+    let nodes: usize = pages.pages.iter().map(|page| page.nodes.len()).sum();
+    assert_eq!(pages.late.len(), 20);
+    let areas = (nodes + late) as u64;
+    let (reason, ..) = stopped(&tree, Stop::Limit(Resource::Areas, areas));
+    assert_eq!(reason, None);
+    let (reason, ..) = stopped(&tree, Stop::Limit(Resource::Areas, areas - 1));
+    let expected = StopReason::LimitExceeded {
+        resource: Resource::Areas,
+        maximum: areas - 1,
+    };
+    assert_eq!(reason, Some(expected));
 }
 
 /// The exit check of the unit: as many boxes, frames, steps, states and tables are kept for

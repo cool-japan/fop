@@ -22,7 +22,7 @@ pub mod style;
 mod tests;
 pub mod tree;
 
-use crate::area::page::{append, close, PageArea, PageNode, PageSink};
+use crate::area::page::{append, close, PageArea, PageSink};
 use crate::Services;
 use block::source::{report_lines, FlowSource};
 use block::{BlockItem, Measure};
@@ -179,11 +179,7 @@ impl<'d> DocumentLayout<'d> {
 
     /// Hands over the lines that have waited for page numbers that are known now.
     fn deliver(&mut self, sink: &mut dyn PageSink) -> Result<()> {
-        let ctx = self.services.ctx;
-        let take = |page, number, nodes: Vec<PageNode>| {
-            ctx.charge(Resource::Areas, nodes.len() as u64)?;
-            sink.late(page, number, nodes)
-        };
+        let take = |page, number, nodes| sink.late(page, number, nodes);
         self.references.deliver(self.services, take)
     }
 
