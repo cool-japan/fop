@@ -12,21 +12,26 @@ mod encoding;
 mod fonts;
 mod image;
 mod page;
+mod stream;
 #[cfg(test)]
 mod tests;
 
 pub use document::PsDocument;
 pub use page::PsPage;
+pub use stream::PsPageSink;
 
 use crate::engine::Conversion;
-use crate::image_pixels::DocumentImages;
-use crate::paint::{self, Lines};
+use crate::image_pixels::{DocumentImages, LoadedImage};
+use crate::paint::{self, Lines, Picture};
 use fonts::Fonts;
+use fop_core::FoTree;
 use fop_layout::{AreaId, AreaTree};
-use fop_types::{FopError, Result};
+use fop_resources::ImageId;
+use fop_types::{FopError, Length, Result};
 use image::PsImage;
 use log::warn;
 use std::collections::HashMap;
+use std::io::Write;
 use std::rc::Rc;
 
 /// PostScript renderer
@@ -58,15 +63,7 @@ impl PsRenderer {
     /// refuse the whole document then, or if the job is stopped.
     pub fn render_to_ps(&self, area_tree: &AreaTree) -> Result<String> {
         for (index, (_, area)) in paint::pages(area_tree).enumerate() {
-            let (width, height) = (area.width().to_pt(), area.height().to_pt());
-            if width <= 0.0 || height <= 0.0 {
-                return Err(FopError::Generic(format!(
-                    "Page {}: a page of {} x {} points cannot be printed",
-                    index + 1,
-                    paint::number(width),
-                    paint::number(height)
-                )));
-            }
+            check_size(index, (area.width(), area.height()))?;
         }
         let document = self.render(area_tree)?;
         if document.has_transparency() {
@@ -77,9 +74,30 @@ impl PsRenderer {
         Ok(document.to_string())
     }
 
+    /// Writes the pages of the layout engine as they are finished.
+    ///
+    /// `fo_tree` and the conversion have to be those of the layout. A page with content that
+    /// depends on later pages, such as their number, waits for it, and so do those after it.
+    /// At the end, [`PsPageSink::finish`] has to be called.
+    ///
+    /// Every page can be printed alone, so it has the fonts that it needs.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the output does.
+    pub fn stream<'a, W: Write>(
+        &self,
+        fo_tree: &'a FoTree,
+        output: W,
+    ) -> Result<PsPageSink<'a, W>> {
+        let conversion = self.conversion.clone();
+        let conversion = conversion.unwrap_or_else(Conversion::standard);
+        PsPageSink::new(fo_tree, &conversion, output)
+    }
+
     /// Render an area tree without reporting transparency.
     fn render(&self, area_tree: &AreaTree) -> Result<PsDocument> {
-        let images = collect_images(area_tree)?;
+        let mut images = Images::collect(area_tree)?;
         let lines = match &self.conversion {
             Some(conversion) => Lines::collect(conversion, area_tree)?,
             None => Lines::collect(&Conversion::standard(), area_tree)?,
@@ -89,7 +107,7 @@ impl PsRenderer {
         for (id, area) in paint::pages(area_tree) {
             lines.conversion().context().checkpoint()?;
             let mut page = PsPage::new(area.width(), area.height());
-            page.paint(area_tree, id, (&images, &lines, &fonts));
+            page.paint(area_tree, id, (&mut images, &lines, &fonts));
             document.add_page(page);
         }
         document.embedded = fonts.embedded;
@@ -97,11 +115,53 @@ impl PsRenderer {
     }
 }
 
-type Images = HashMap<AreaId, Rc<PsImage>>;
+/// Printers refuse the whole document because of such a page.
+fn check_size(index: usize, (width, height): (Length, Length)) -> Result<()> {
+    let (width, height) = (width.to_pt(), height.to_pt());
+    if width > 0.0 && height > 0.0 {
+        return Ok(());
+    }
+    Err(FopError::Generic(format!(
+        "Page {}: a page of {} x {} points cannot be printed",
+        index + 1,
+        paint::number(width),
+        paint::number(height)
+    )))
+}
 
-/// Images that cannot be decoded are reported and left out.
-fn collect_images(area_tree: &AreaTree) -> Result<Images> {
-    DocumentImages::default().convert(area_tree, &mut HashMap::new(), |images, image| {
-        PsImage::new(images, image).map(Rc::new)
-    })
+/// The images of a document, each converted once
+#[derive(Debug, Default)]
+struct Images {
+    store: DocumentImages,
+    of_area: HashMap<AreaId, Rc<PsImage>>,
+    known: HashMap<ImageId, Option<Rc<PsImage>>>,
+}
+
+impl Images {
+    /// Those of an area tree. Images that cannot be decoded are reported and left out.
+    fn collect(area_tree: &AreaTree) -> Result<Self> {
+        let mut all = Self::default();
+        all.of_area = all.store.convert(area_tree, &mut all.known, convert)?;
+        Ok(all)
+    }
+
+    /// Those that layout has loaded, each converted when it is used first
+    fn of(conversion: &Conversion) -> Self {
+        Self {
+            store: DocumentImages::of(conversion),
+            ..Self::default()
+        }
+    }
+
+    /// `None` if the image cannot be shown.
+    fn find(&mut self, image: Picture) -> Result<Option<Rc<PsImage>>> {
+        match image {
+            Picture::Area(area) => Ok(self.of_area.get(&area).cloned()),
+            Picture::Id(id) => self.store.converted(id, &mut self.known, convert),
+        }
+    }
+}
+
+fn convert(images: &DocumentImages, image: &LoadedImage) -> Result<Rc<PsImage>> {
+    PsImage::new(images, image).map(Rc::new)
 }

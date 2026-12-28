@@ -114,12 +114,25 @@ fn disagreements(page: &Page, seen: &[Seen]) -> (usize, Vec<String>) {
     let wrong = comparable
         .iter()
         .filter(|w| {
+            // The baseline of a word that runs up or down has no width. Its ink is as high as
+            // the word is long.
+            let is_level = w.x1 > w.x0;
+            let (along, across) = if is_level {
+                ([w.x0, w.x1], w.baseline)
+            } else {
+                ([w.ink[1], w.ink[3]], w.x0)
+            };
             !seen.iter().any(|s| {
+                let (seen_along, seen_across) = if is_level {
+                    ([s.x0, s.x1], [s.y0, s.y1])
+                } else {
+                    ([s.y0, s.y1], [s.x0, s.x1])
+                };
                 s.text == w.text
-                    && (s.x0 - w.x0).abs() < 0.5
-                    && (s.x1 - w.x1).abs() < 0.5
-                    && s.y0 <= w.baseline
-                    && w.baseline <= s.y1
+                    && (seen_along[0] - along[0]).abs() < 0.5
+                    && (seen_along[1] - along[1]).abs() < 0.5
+                    && seen_across[0] <= across
+                    && across <= seen_across[1]
             })
         })
         .map(|w| {

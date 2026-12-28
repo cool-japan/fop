@@ -661,11 +661,8 @@ fn page_masters_without_effect_are_reported() {
             "a",
             Some(("property", "column-count")),
         ),
-        (
-            r#"background-image="url(a.png)""#,
-            "a",
-            Some(("property", "background-image")),
-        ),
+        // The renderers paint it.
+        (r#"background-image="url(a.png)""#, "a", None),
         (
             r#"overflow="hidden" clip="rect(1pt 1pt 1pt 1pt)""#,
             "a",

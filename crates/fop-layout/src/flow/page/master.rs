@@ -436,7 +436,8 @@ impl Region {
 
     /// Adds the background of the region.
     pub fn add_background(&self, nodes: &mut Vec<PageNode>) {
-        if self.style.background.color.a == 0 {
+        let background = &self.style.background;
+        if background.color.a == 0 && background.image == BackgroundImage::None {
             return;
         }
         let decoration = Decoration {
@@ -922,9 +923,6 @@ impl Check<'_> {
                     message: format!("{property} of fo:{name} has to be 0 and is taken as that"),
                 });
             }
-        }
-        if style.background.image != BackgroundImage::None {
-            self.unsupported(id, "background-image", "an image");
         }
         if style.dimensions.clip.is_some() && clips(style) {
             self.unsupported(id, "clip", "a rectangle");

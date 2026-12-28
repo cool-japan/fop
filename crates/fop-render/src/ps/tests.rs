@@ -132,7 +132,10 @@ fn a_rule_is_drawn_in_the_middle_of_its_area() {
         line.starts_with("2 setlinewidth 1 setlinecap [0 "),
         "{line}"
     );
-    assert!(line.ends_with("1 294 M 199 294 L stroke"), "{line}");
+    // The last of 51 dots with a distance of 3.96 is at 199. The line goes on for a quarter of
+    // that, because a dot at its very end can get lost when a program rounds.
+    assert!(line.contains(" [0 3.96] 0 setdash "), "{line}");
+    assert!(line.ends_with("1 294 M 199.99 294 L stroke"), "{line}");
 }
 
 // ── Text ─────────────────────────────────────────────────────────────────────
@@ -446,7 +449,7 @@ fn a_page_paints_shapes_without_an_area_tree() {
 
 /// The first page as Ghostscript shows it at 72 dpi: width, height and RGB
 /// samples. `None` if Ghostscript is not installed.
-fn ghostscript(name: &str, program: &str) -> Option<(usize, usize, Vec<u8>)> {
+pub(super) fn ghostscript(name: &str, program: &str) -> Option<(usize, usize, Vec<u8>)> {
     let directory = std::env::temp_dir();
     let input = directory.join(format!("fop-{name}-{}.ps", std::process::id()));
     std::fs::write(&input, program).expect("test: write");

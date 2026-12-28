@@ -8,8 +8,9 @@
 
 use fop_types::{FopError, Result};
 use oxiarc_deflate::zlib_compress;
+use std::io::Write;
 
-use crate::pdf::security::EncryptionDict;
+use crate::pdf::security::{ContentDigest, EncryptionDict};
 
 /// Compression level of `FlateDecode` streams (1 to 9)
 const FLATE_LEVEL: u8 = 6;
@@ -243,26 +244,53 @@ pub(crate) enum StreamData {
 }
 
 /// Writes indirect objects and the cross-reference table of a file
-pub(crate) struct ObjectWriter {
+///
+/// Each object goes to the output as soon as it is finished. What stays is its offset.
+pub(crate) struct ObjectWriter<W> {
+    output: W,
+    /// The object that is being written
     out: Vec<u8>,
+    /// Number of bytes that the output has
+    position: u64,
+    digest: ContentDigest,
     /// Offset of each object; `None` for one that was allocated but not written
-    offsets: Vec<Option<usize>>,
+    offsets: Vec<Option<u64>>,
     encryption: Option<EncryptionDict>,
     compress: bool,
 }
 
-impl ObjectWriter {
+impl<W: Write> ObjectWriter<W> {
     /// Start a file of a PDF version such as `1.4`
-    pub fn new(version: &str, compress: bool, encryption: Option<EncryptionDict>) -> Self {
-        let mut out = format!("%PDF-{version}\n").into_bytes();
-        // Four bytes above 127 mark the file as binary (7.5.2).
-        out.extend_from_slice(b"%\xE2\xE3\xCF\xD3\n");
-        Self {
-            out,
+    pub fn new(
+        output: W,
+        version: &str,
+        compress: bool,
+        encryption: Option<EncryptionDict>,
+    ) -> Result<Self> {
+        let mut writer = Self {
+            output,
+            out: format!("%PDF-{version}\n").into_bytes(),
+            position: 0,
+            digest: ContentDigest::default(),
             offsets: Vec::new(),
             encryption,
             compress,
-        }
+        };
+        // Four bytes above 127 mark the file as binary (7.5.2).
+        writer.out.extend_from_slice(b"%\xE2\xE3\xCF\xD3\n");
+        writer.flush()?;
+        Ok(writer)
+    }
+
+    /// Hands over what is written.
+    fn flush(&mut self) -> Result<()> {
+        self.output.write_all(&self.out)?;
+        self.digest.update(&self.out);
+        self.position += self.out.len() as u64;
+        self.out.clear();
+        // A large image should not keep its room.
+        self.out.shrink_to(1 << 16);
+        Ok(())
     }
 
     /// A new object, which must be written before [`Self::finish`]
@@ -283,7 +311,7 @@ impl ObjectWriter {
         self.begin(target)?;
         self.put_value(value, Some(target))?;
         self.out.extend_from_slice(b"\nendobj\n");
-        Ok(())
+        self.flush()
     }
 
     /// Write a dictionary object
@@ -296,7 +324,7 @@ impl ObjectWriter {
         self.begin(target)?;
         self.put_value(&PdfValue::Dictionary(dict), None)?;
         self.out.extend_from_slice(b"\nendobj\n");
-        Ok(())
+        self.flush()
     }
 
     /// Write a stream; `/Length` and, when it is compressed here, `/Filter` are added
@@ -337,20 +365,26 @@ impl ObjectWriter {
         self.out.extend_from_slice(b"\nstream\n");
         self.out.extend_from_slice(&data);
         self.out.extend_from_slice(b"\nendstream\nendobj\n");
-        Ok(())
+        self.flush()
     }
 
-    /// The bytes written so far
-    pub fn written(&self) -> &[u8] {
-        &self.out
+    /// The output so far
+    #[cfg(test)]
+    pub fn output(&self) -> &W {
+        &self.output
+    }
+
+    /// An identifier made from the bytes written so far
+    pub fn file_id(&self) -> Vec<u8> {
+        self.digest.file_id()
     }
 
     /// Write the cross-reference table and the trailer.
     ///
     /// `/Size` is added to the trailer. Its strings are not encrypted: the only ones
     /// are those of `/ID` (7.6.1).
-    pub fn finish(mut self, trailer: PdfDict) -> Result<Vec<u8>> {
-        let start = self.out.len();
+    pub fn finish(mut self, trailer: PdfDict) -> Result<W> {
+        let start = self.position;
         self.out
             .extend_from_slice(format!("xref\n0 {}\n", self.offsets.len() + 1).as_bytes());
         self.out.extend_from_slice(b"0000000000 65535 f \n");
@@ -372,11 +406,15 @@ impl ObjectWriter {
         self.put_dict(&dict, None)?;
         self.out
             .extend_from_slice(format!("\nstartxref\n{start}\n%%EOF\n").as_bytes());
-        Ok(self.out)
+        self.flush()?;
+        self.output.flush()?;
+        Ok(self.output)
     }
 
     fn begin(&mut self, target: ObjectRef) -> Result<()> {
-        let position = self.out.len();
+        // An object that failed is not in the output.
+        self.out.clear();
+        let position = self.position;
         let slot = (target.number() as usize)
             .checked_sub(1)
             .and_then(|index| self.offsets.get_mut(index))
@@ -613,12 +651,17 @@ const PDF_DOC_SPECIAL: [(u8, char); 40] = [
 mod tests {
     use super::*;
 
+    fn writer(compress: bool) -> ObjectWriter<Vec<u8>> {
+        ObjectWriter::new(Vec::new(), "1.4", compress, None).expect("test: writer")
+    }
+
     fn write_one(value: &PdfValue) -> String {
-        let mut writer = ObjectWriter::new("1.4", true, None);
+        let mut writer = writer(true);
         let target = writer.allocate();
         writer.write(target, value).expect("test: writable");
-        let start = writer.offsets[0].expect("test: written");
-        String::from_utf8(writer.out[start..].to_vec()).expect("test: ASCII")
+        let start =
+            usize::try_from(writer.offsets[0].expect("test: written")).expect("test: small");
+        String::from_utf8(writer.output[start..].to_vec()).expect("test: ASCII")
     }
 
     #[test]
@@ -678,13 +721,13 @@ mod tests {
             (true, StreamData::Verbatim, false),
             (false, StreamData::Compressible, false),
         ] {
-            let mut writer = ObjectWriter::new("1.4", compress, None);
+            let mut writer = writer(compress);
             let target = writer.allocate();
             let data = b"q Q ".repeat(50);
             writer
                 .write_stream(target, PdfDict::new(), &data, kind)
                 .expect("test: writable");
-            let text = String::from_utf8_lossy(writer.written()).into_owned();
+            let text = String::from_utf8_lossy(&writer.output).into_owned();
             assert_eq!(text.contains("/Filter /FlateDecode"), compressed);
             assert_eq!(text.contains("/Length 200\n"), !compressed);
         }
@@ -692,7 +735,7 @@ mod tests {
 
     #[test]
     fn unwritten_and_doubly_written_objects_are_errors() {
-        let mut writer = ObjectWriter::new("1.4", true, None);
+        let mut writer = writer(true);
         let target = writer.allocate();
         writer.write(target, &PdfValue::Null).expect("test: once");
         let twice = writer.write(target, &PdfValue::Null);
@@ -710,7 +753,7 @@ mod tests {
 
     #[test]
     fn cross_reference_table_points_at_the_objects() {
-        let mut writer = ObjectWriter::new("1.4", true, None);
+        let mut writer = writer(true);
         let refs = writer.allocate_many(2);
         // Written in the opposite order of the numbers
         writer.write(refs[1], &PdfValue::Integer(2)).expect("test");
@@ -721,7 +764,8 @@ mod tests {
             .expect("test: complete");
         for (offset, start) in offsets.iter().zip(["1 0 obj\n1", "2 0 obj\n2"]) {
             let offset = offset.expect("test: written");
-            assert!(bytes[offset..].starts_with(start.as_bytes()));
+            let start_of_object = usize::try_from(offset).expect("test: small");
+            assert!(bytes[start_of_object..].starts_with(start.as_bytes()));
             assert!(String::from_utf8_lossy(&bytes).contains(&format!("{offset:010} 00000 n \n")));
         }
     }

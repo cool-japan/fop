@@ -4,7 +4,7 @@
 //! glyphs into the document and to see to it that their text can be read back.
 
 use crate::engine::Conversion;
-use crate::paint::{items, other_fonts, readable, win_ansi_char, FontProblems, Item};
+use crate::paint::{has_objects, items, other_fonts, readable, win_ansi_char, FontProblems, Item};
 use crate::pdf::document::PdfDocument;
 use crate::pdf::font::Glyph;
 use fop_fonts::{
@@ -71,7 +71,21 @@ struct Wanted {
     needs_placeholder: bool,
 }
 
+/// The glyphs of some lines by their fonts
+#[derive(Debug, Default)]
+struct Glyphs {
+    fonts: BTreeMap<FontKey, Wanted>,
+    /// Whether a line has the character for objects
+    has_object: bool,
+}
+
 impl Wanted {
+    /// Forgets the glyphs that do not meet a condition. No more can be added then.
+    fn keep(&mut self, condition: impl Fn(GlyphId) -> bool) {
+        self.glyphs.retain(|(glyph, _)| condition(*glyph));
+        self.positions.clear();
+    }
+
     /// A code can stand for one text only. The shortest one is that of the plain
     /// character; others have a joiner or a variation selector in addition.
     fn add(&mut self, glyph: GlyphId, text: &str, shown: &str) {
@@ -108,42 +122,89 @@ impl TextFonts {
         doc: &mut PdfDocument,
     ) -> Result<()> {
         let services = conversion.services();
-        let set = services.fonts.fonts().set();
         self.lines.clear();
-        let mut wanted: BTreeMap<FontKey, Wanted> = BTreeMap::new();
-        let mut has_object = false;
+        let mut wanted = Glyphs::default();
         for (id, node) in area_tree.iter() {
             let area = &node.area;
             let Some(line) = area_line(area, services)? else {
                 continue;
             };
             services.ctx.checkpoint()?;
-            let mut is_missing = false;
-            for run in &line.runs {
-                let primary = self.metrics.entry(run.primary);
-                primary.or_insert_with(|| set.metrics(run.primary));
-            }
-            items(&line, area, |item| match item {
-                Item::Run { .. } => {}
-                Item::Cluster(glyphs, text) => {
-                    is_missing |= glyphs.iter().any(|glyph| glyph.missing);
-                    want(&mut wanted, set, glyphs, text);
-                }
-                Item::Hint(..) => {}
-                Item::Object { font, .. } => {
-                    has_object = true;
-                    wanted.entry(font).or_default().needs_placeholder = true;
-                }
-            });
+            let is_missing = self.want_line(conversion, &line, has_objects(area), &mut wanted);
             self.problems.check_text(services, area, is_missing)?;
             if area.shaped_line().is_none() {
                 self.lines.insert(id, line);
             }
         }
-        if has_object {
-            FontProblems::report_object(services.ctx)?;
+        self.add(conversion, wanted, doc)
+    }
+
+    /// Adds the glyphs of lines on finished pages. Codes that are known stay as they are,
+    /// because pages with them may be written already.
+    ///
+    /// # Errors
+    ///
+    /// Like [`Self::collect`]
+    pub(in crate::pdf) fn collect_lines<'l>(
+        &mut self,
+        conversion: &Conversion,
+        lines: impl Iterator<Item = &'l ShapedLine>,
+        doc: &mut PdfDocument,
+    ) -> Result<()> {
+        let mut wanted = Glyphs::default();
+        for line in lines {
+            self.want_line(conversion, line, true, &mut wanted);
         }
-        for (key, wanted) in wanted {
+        for (key, wanted) in &mut wanted.fonts {
+            let codes = &self.codes;
+            wanted.keep(|glyph| !codes.contains_key(&(*key, glyph)));
+            wanted.needs_placeholder &= !self.placeholders.contains_key(key);
+        }
+        self.add(conversion, wanted, doc)
+    }
+
+    /// Notes the glyphs of a line and returns whether a font lacks one of them.
+    fn want_line(
+        &mut self,
+        conversion: &Conversion,
+        line: &ShapedLine,
+        has_objects: bool,
+        wanted: &mut Glyphs,
+    ) -> bool {
+        let set = conversion.services().fonts.fonts().set();
+        let mut is_missing = false;
+        for run in &line.runs {
+            let primary = self.metrics.entry(run.primary);
+            primary.or_insert_with(|| set.metrics(run.primary));
+        }
+        items(line, has_objects, |item| match item {
+            Item::Run { .. } => {}
+            Item::Cluster(glyphs, text) => {
+                is_missing |= glyphs.iter().any(|glyph| glyph.missing);
+                want(&mut wanted.fonts, set, glyphs, text);
+            }
+            Item::Hint(..) => {}
+            Item::Object { font, .. } => {
+                wanted.has_object = true;
+                wanted.fonts.entry(font).or_default().needs_placeholder = true;
+            }
+        });
+        is_missing
+    }
+
+    fn add(
+        &mut self,
+        conversion: &Conversion,
+        wanted: Glyphs,
+        doc: &mut PdfDocument,
+    ) -> Result<()> {
+        if wanted.has_object {
+            FontProblems::report_object(conversion.context())?;
+        }
+        for (key, wanted) in wanted.fonts {
+            if wanted.glyphs.is_empty() && !wanted.needs_placeholder {
+                continue;
+            }
             match key {
                 FontKey::Standard(font) => self.add_standard(doc, font, wanted),
                 FontKey::Face(_) => self.add_face(conversion, doc, key, wanted)?,

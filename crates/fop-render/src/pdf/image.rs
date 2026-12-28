@@ -16,6 +16,7 @@ use fop_types::{FopError, Result};
 use oxiarc_deflate::zlib_compress;
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::io::Write;
 use std::sync::Arc;
 
 /// PDF Image XObject representation
@@ -309,7 +310,7 @@ impl ImageXObject {
     /// profiles that are in the file already.
     pub(super) fn write(
         &self,
-        writer: &mut ObjectWriter,
+        writer: &mut ObjectWriter<impl Write>,
         profiles: &mut HashMap<Arc<[u8]>, ObjectRef>,
         pdf_a: bool,
     ) -> Result<ObjectRef> {

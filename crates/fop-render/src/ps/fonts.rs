@@ -6,12 +6,13 @@
 //! of the Adobe Glyph List, so that programs find the text.
 
 use super::encoding::{self, Encoding};
+use crate::engine::Conversion;
 use crate::paint::{
-    items, number, outline_of, readable, Drawing, FontProblems, Item, Lines, Segment,
+    has_objects, items, number, outline_of, readable, Drawing, FontProblems, Item, Lines, Segment,
 };
 use fop_fonts::{
-    embedding, postscript_name, Embedding, FontKey, FontSet, GlyphId, LoadedFace, PlacedGlyph,
-    Restriction,
+    embedding, postscript_name, Embedding, FontKey, GlyphId, LoadedFace, PlacedGlyph, Restriction,
+    ShapedLine,
 };
 use fop_layout::AreaTree;
 use fop_types::font_metrics::StandardFont;
@@ -64,69 +65,118 @@ pub(super) struct EmbeddedFont {
 pub(super) struct Fonts {
     pub embedded: Vec<EmbeddedFont>,
     codes: HashMap<(FontKey, GlyphId), Code>,
+    /// The outlines that are known; `None` for a damaged glyph, which was reported
+    drawings: HashMap<(FontKey, GlyphId), Option<Arc<Drawing>>>,
+    problems: FontProblems,
+    /// The fonts that must not be embedded, which was reported
+    forbidden: HashSet<FontKey>,
+    /// Whether it was reported that a text has the character for objects
+    has_object: bool,
 }
 
 /// The glyphs of a face with their texts, in the order of their numbers
 type Wanted = BTreeMap<GlyphId, String>;
 
+/// The glyphs of some lines by their fonts
+#[derive(Debug, Default)]
+struct Glyphs {
+    fonts: BTreeMap<FontKey, Wanted>,
+    has_object: bool,
+}
+
+impl Glyphs {
+    /// Adds those of a line and returns whether one of them is missing.
+    fn add(&mut self, line: &ShapedLine, has_objects: bool) -> bool {
+        let (mut is_missing, mut is_backwards) = (false, false);
+        items(line, has_objects, |item| match item {
+            Item::Run { backwards, .. } => is_backwards = backwards,
+            Item::Hint(..) => {}
+            Item::Object { .. } => self.has_object = true,
+            Item::Cluster(glyphs, text) => {
+                for (index, glyph) in glyphs.iter().enumerate() {
+                    if glyph.missing {
+                        is_missing |= extended(glyphs, index, text, is_backwards).is_none();
+                    } else if matches!(glyph.font, FontKey::Face(_)) {
+                        let wanted = self.fonts.entry(glyph.font).or_default();
+                        // The shortest text is that of the plain character.
+                        let text = match glyphs {
+                            [_] => readable(text),
+                            _ => String::new(),
+                        };
+                        let known = wanted.entry(glyph.glyph).or_default();
+                        let is_better = known.is_empty() || text.len() < known.len();
+                        if !text.is_empty() && is_better {
+                            *known = text;
+                        }
+                    }
+                }
+            }
+        });
+        is_missing
+    }
+}
+
 impl Fonts {
+    /// The fonts for all texts of an area tree
+    ///
     /// # Errors
     ///
     /// Fails if the job is stopped.
     pub fn collect(lines: &Lines, tree: &AreaTree) -> Result<Self> {
         let services = lines.conversion().services();
-        let set = services.fonts.fonts().set();
-        let mut problems = FontProblems::default();
-        let mut wanted: BTreeMap<FontKey, Wanted> = BTreeMap::new();
-        let mut has_object = false;
+        let mut fonts = Self::default();
+        let mut wanted = Glyphs::default();
         for (_, area, line) in lines.iter(tree) {
             services.ctx.checkpoint()?;
-            let (mut is_missing, mut is_backwards) = (false, false);
-            items(line, area, |item| match item {
-                Item::Run { backwards, .. } => is_backwards = backwards,
-                Item::Hint(..) => {}
-                Item::Object { .. } => has_object = true,
-                Item::Cluster(glyphs, text) => {
-                    for (index, glyph) in glyphs.iter().enumerate() {
-                        if glyph.missing {
-                            is_missing |= extended(glyphs, index, text, is_backwards).is_none();
-                        } else if matches!(glyph.font, FontKey::Face(_)) {
-                            let wanted = wanted.entry(glyph.font).or_default();
-                            // The shortest text is that of the plain character.
-                            let text = match glyphs {
-                                [_] => readable(text),
-                                _ => String::new(),
-                            };
-                            let known = wanted.entry(glyph.glyph).or_default();
-                            let is_better = known.is_empty() || text.len() < known.len();
-                            if !text.is_empty() && is_better {
-                                *known = text;
-                            }
-                        }
-                    }
-                }
-            });
-            problems.check_text(services, area, is_missing)?;
+            let is_missing = wanted.add(line, has_objects(area));
+            fonts.problems.check_text(services, area, is_missing)?;
         }
-        if has_object {
-            FontProblems::report_object(services.ctx)?;
-        }
-        let mut fonts = Self::default();
-        for (key, wanted) in wanted {
-            fonts.add_face(lines, set, key, wanted, &mut problems)?;
-        }
+        fonts.add(lines.conversion(), wanted, "")?;
         Ok(fonts)
+    }
+
+    /// Replaces the fonts of the document by those for the lines of one page. `page` becomes
+    /// a part of their names, because each page has other glyphs of a font.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the job is stopped.
+    pub fn collect_page<'l>(
+        &mut self,
+        conversion: &Conversion,
+        lines: impl Iterator<Item = &'l ShapedLine>,
+        page: usize,
+    ) -> Result<()> {
+        self.embedded.clear();
+        self.codes.clear();
+        let mut wanted = Glyphs::default();
+        for line in lines {
+            wanted.add(line, true);
+        }
+        self.add(conversion, wanted, &format!("Page{page}-"))
+    }
+
+    fn add(&mut self, conversion: &Conversion, wanted: Glyphs, prefix: &str) -> Result<()> {
+        if wanted.has_object && !std::mem::replace(&mut self.has_object, true) {
+            FontProblems::report_object(conversion.context())?;
+        }
+        for (key, wanted) in wanted.fonts {
+            self.add_face(conversion, key, wanted, prefix)?;
+        }
+        Ok(())
     }
 
     fn add_face(
         &mut self,
-        lines: &Lines,
-        set: &FontSet,
+        conversion: &Conversion,
         key: FontKey,
         mut wanted: Wanted,
-        problems: &mut FontProblems,
+        prefix: &str,
     ) -> Result<()> {
-        let ctx = lines.conversion().context();
+        let (ctx, set) = (
+            conversion.context(),
+            conversion.services().fonts.fonts().set(),
+        );
         let FontKey::Face(id) = key else {
             return Ok(());
         };
@@ -151,7 +201,9 @@ impl Fonts {
                     Restriction::BitmapsOnly => "allows embedding of bitmaps only",
                 };
                 let reason = format!("the licence of the font {reason} (fsType in the table OS/2)");
-                FontProblems::report_font(ctx, record, &name, &reason, true)?;
+                if self.forbidden.insert(key) {
+                    FontProblems::report_font(ctx, record, &name, &reason, true)?;
+                }
                 return Ok(());
             }
         }
@@ -160,14 +212,25 @@ impl Fonts {
         let mut names = HashSet::new();
         for (glyph, text) in wanted {
             ctx.checkpoint()?;
-            match outline_of(&face, glyph, &text) {
-                Ok(drawing) => {
-                    glyphs.push((glyph, (glyph_name(glyph, &text, &mut names), drawing)));
+            let known = self.drawings.get(&(key, glyph));
+            let drawing = match known {
+                Some(drawing) => drawing.clone(),
+                None => {
+                    let drawing = match outline_of(&face, glyph, &text) {
+                        Ok(drawing) => Some(Arc::new(drawing)),
+                        Err(reason) if used.contains(&glyph) => {
+                            let glyph = (key, glyph);
+                            (self.problems).report_glyph(ctx, &name, glyph, &text, &reason)?;
+                            None
+                        }
+                        Err(_) => None,
+                    };
+                    self.drawings.insert((key, glyph), drawing.clone());
+                    drawing
                 }
-                Err(reason) if used.contains(&glyph) => {
-                    problems.report_glyph(ctx, &name, (key, glyph), &text, &reason)?;
-                }
-                Err(_) => {}
+            };
+            if let Some(drawing) = drawing {
+                glyphs.push((glyph, (glyph_name(glyph, &text, &mut names), drawing)));
             }
         }
         while !glyphs.is_empty() {
@@ -177,11 +240,11 @@ impl Fonts {
             for (byte, (glyph, (name, drawing))) in (0..=u8::MAX).zip(glyphs) {
                 let width = Some(drawing.advance / f64::from(units_per_em));
                 self.codes.insert((key, glyph), Code { font, byte, width });
-                content.push((name, Arc::new(drawing)));
+                content.push((name, drawing));
             }
             self.embedded.push(EmbeddedFont {
                 // Two faces can have the same name.
-                name: format!("{name}-Fop{}", self.embedded.len() + 1),
+                name: format!("{name}-{prefix}Fop{}", self.embedded.len() + 1),
                 is_part_of_whole,
                 units_per_em,
                 glyphs: content,

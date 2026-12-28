@@ -5,16 +5,15 @@ use crate::support::probe::Probe;
 use crate::widths::build_font::FontBuilder;
 use fop_context::Context;
 use fop_core::{FoTree, FoTreeBuilder};
-use fop_fonts::{FontPolicy, FontSession, FontSet, FontSetBuilder, StandardFonts};
+use fop_fonts::{FontPolicy, FontSet, FontSetBuilder, StandardFonts};
+use fop_layout::area::page::PageSink;
 use fop_layout::flow::compat::AreaTreeSink;
 use fop_layout::flow::DocumentLayout;
 use fop_layout::{AreaTree, LayoutEngine, Services};
 use fop_render::{Conversion, PdfRenderer};
-use fop_resources::{AccessPolicy, ImageStore, ImageStoreOptions, PolicyResolver};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// A document that needs longer than this is treated as hanging.
@@ -50,48 +49,10 @@ pub fn documents() -> Vec<String> {
     found
 }
 
-/// Call `work` with the services of a job that can use what the shipped engine can:
-/// the standard fonts by their names, and images in the document itself.
-pub fn with_services<T>(work: impl FnOnce(Services<'_>) -> T) -> T {
-    let policy = FontPolicy {
-        need_embedding: false,
-        standard_fonts: StandardFonts::ByName,
-    };
-    let resolver = PolicyResolver::new(&AccessPolicy::deny_all(), []);
-    let resolver = Arc::new(resolver.expect("test: a policy without directories"));
-    work(Services {
-        ctx: &Context::default(),
-        fonts: &FontSession::new(FontSet::standard_only(), policy),
-        images: &ImageStore::new(resolver, ImageStoreOptions::default()),
-        base: None,
-    })
-}
-
-/// Paint an area tree of the document `fo`.
-pub fn paint(tree: &AreaTree, fo: &FoTree) -> Result<Vec<u8>, String> {
-    PdfRenderer::new()
-        .render_with_fo(tree, fo)
-        .and_then(|document| document.to_bytes())
-        .map_err(|e| format!("render: {e}"))
-}
-
-/// The areas of the new engine
-fn lay_out_new(fo: &FoTree, services: Services<'_>) -> Result<AreaTree, String> {
-    let mut sink = AreaTreeSink::new(fo, services);
-    let done = DocumentLayout::new(fo, services).run(&mut sink);
-    done.and_then(|_| sink.finish())
-        .map_err(|e| format!("layout: {e}"))
-}
-
-fn parse(fo: &str) -> Result<FoTree, String> {
-    let fo = FoTreeBuilder::new().parse(fo.as_bytes());
-    fo.map_err(|e| format!("parse: {e}"))
-}
-
 /// The conversion of a document with the standard fonts and, if it has any ideographs or
 /// kana, a font with these characters, each 1 em wide. It stands for the one that a
 /// computer has for Japanese; the document does not name it.
-fn conversion_of(fo: &str) -> Conversion {
+pub fn conversion_of(fo: &str) -> Conversion {
     let is_wide = |c: &char| matches!(c, '\u{3000}'..='\u{9FFF}' | '\u{FF00}'..='\u{FF60}');
     let wide: String = fo.chars().filter(is_wide).collect();
     let fonts = if wide.is_empty() {
@@ -108,22 +69,46 @@ fn conversion_of(fo: &str) -> Conversion {
     fop_render::Engine::new(fonts).conversion(Context::default(), policy)
 }
 
+/// The PDF file for the pages that `fill` hands over, which are written one by one
+pub fn write(
+    fo: &FoTree,
+    conversion: &Conversion,
+    fill: impl FnOnce(&mut dyn PageSink) -> fop_types::Result<()>,
+) -> Result<Vec<u8>, String> {
+    let renderer = PdfRenderer::for_conversion(conversion);
+    let sink = renderer.stream(renderer.document(fo), fo, Vec::new());
+    let mut sink = sink.map_err(|e| format!("render: {e}"))?;
+    fill(&mut sink).map_err(|e| format!("layout: {e}"))?;
+    sink.finish().map_err(|e| format!("render: {e}"))
+}
+
+pub fn parse(fo: &str) -> Result<FoTree, String> {
+    let fo = FoTreeBuilder::new().parse(fo.as_bytes());
+    fo.map_err(|e| format!("parse: {e}"))
+}
+
 /// Convert a document to PDF.
 pub fn convert(fo: &str, engine: Engine) -> Result<Vec<u8>, String> {
-    let conversion = conversion_of(fo);
-    let tree = match engine {
-        Engine::Shipped => shipped_with(fo, conversion.services()),
-        Engine::New => convert_new_with(fo, conversion.services()),
-    };
-    PdfRenderer::for_conversion(&conversion)
-        .render_with_fo(&tree?, &parse(fo)?)
-        .and_then(|document| document.to_bytes())
-        .map_err(|e| format!("render: {e}"))
+    let (conversion, tree) = (conversion_of(fo), parse(fo)?);
+    let services = conversion.services();
+    match engine {
+        Engine::Shipped => PdfRenderer::for_conversion(&conversion)
+            .render_with_fo(&shipped_with(fo, services)?, &tree)
+            .and_then(|document| document.to_bytes())
+            .map_err(|e| format!("render: {e}")),
+        Engine::New => write(&tree, &conversion, |sink| {
+            DocumentLayout::new(&tree, services).run(sink).map(|_| ())
+        }),
+    }
 }
 
 /// The areas of the new engine for a document
 pub fn convert_new_with(fo: &str, services: Services<'_>) -> Result<AreaTree, String> {
-    lay_out_new(&parse(fo)?, services)
+    let fo = parse(fo)?;
+    let mut sink = AreaTreeSink::new(&fo, services);
+    let done = DocumentLayout::new(&fo, services).run(&mut sink);
+    done.and_then(|_| sink.finish())
+        .map_err(|e| format!("layout: {e}"))
 }
 
 /// The areas of the shipped engine for a document

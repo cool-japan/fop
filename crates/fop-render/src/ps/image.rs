@@ -1,7 +1,7 @@
 //! Images in PostScript files.
 
 use crate::image_pixels::{turn_upwards, DocumentImages, LoadedImage, Pixels};
-use crate::paint::number;
+use crate::paint::{factor, number};
 use fop_resources::{ColorModel, Orientation};
 use fop_types::{FopError, Result};
 use oxiarc_deflate::zlib_compress;
@@ -62,31 +62,70 @@ impl PsImage {
     /// The program that paints the image into the unit square, mixed with white
     /// if the opacity is less than 1.
     pub fn program(&self, opacity: f64) -> String {
-        let (width, height) = (self.width, self.height);
-        // The colour values for the smallest and the largest sample
-        let (space, range) = match (self.channels, self.inverted) {
+        // All tokens up to `exec` are read before the image reads its data from the file;
+        // flushfile skips the end marker.
+        format!(
+            "{}/ImageData currentfile /ASCII85Decode filter def\n\
+             {}\
+             {{ image ImageData flushfile }} exec\n\
+             {}\n",
+            self.preparation(opacity),
+            self.dictionary(opacity),
+            self.data
+        )
+    }
+
+    /// The program that makes a pattern of the image the colour. Each is `width` wide and
+    /// `height` high, and the lower left corner of one of them is at the origin.
+    pub fn pattern(&self, opacity: f64, (width, height): (f64, f64)) -> String {
+        let (width, height) = (factor(width), factor(height));
+        // The data is needed several times, so it has to be kept.
+        format!(
+            "/ImageData currentfile /ASCII85Decode filter << >> /ReusableStreamDecode filter\n\
+             {}\n\
+             def\n\
+             << /PatternType 1 /PaintType 1 /TilingType 2 /BBox [0 0 {width} {height}]\n   \
+             /XStep {width} /YStep {height} /ImageData ImageData\n   \
+             /PaintProc {{ begin ImageData 0 setfileposition {width} {height} scale\n\
+             {}{}\
+             image end }}\n\
+             >> matrix makepattern setpattern\n",
+            self.data,
+            self.preparation(opacity),
+            self.dictionary(opacity),
+        )
+    }
+
+    /// The colour space and the range of the values for the smallest and the largest sample
+    fn space(&self, opacity: f64) -> (&'static str, String) {
+        match (self.channels, self.inverted) {
             (1, _) => ("DeviceGray", format!("{} 1", number(1.0 - opacity))),
             (4, false) => ("DeviceCMYK", format!("0 {}", number(opacity))),
             (4, true) => ("DeviceCMYK", format!("{} 0", number(opacity))),
             _ => ("DeviceRGB", format!("{} 1", number(1.0 - opacity))),
-        };
-        let decode = vec![range; usize::from(self.channels)].join(" ");
+        }
+    }
+
+    fn preparation(&self, opacity: f64) -> String {
         let turned = match self.orientation {
             Orientation::Normal => String::new(),
             other => format!("[{}] concat\n", turn_upwards(other).map(number).join(" ")),
         };
+        format!("{turned}/{} setcolorspace\n", self.space(opacity).0)
+    }
+
+    /// The image dictionary with `ImageData` as its source
+    fn dictionary(&self, opacity: f64) -> String {
+        let (width, height) = (self.width, self.height);
+        let range = self.space(opacity).1;
+        let decode = vec![range; usize::from(self.channels)].join(" ");
         // ImageMatrix leads from the unit square to the samples, the first row
-        // of which is at the top. All tokens up to `exec` are read before the
-        // image reads its data from the file; flushfile skips the end marker.
+        // of which is at the top.
         format!(
-            "{turned}/{space} setcolorspace\n\
-             /ImageData currentfile /ASCII85Decode filter def\n\
-             << /ImageType 1 /Width {width} /Height {height} /BitsPerComponent 8\n   \
+            "<< /ImageType 1 /Width {width} /Height {height} /BitsPerComponent 8\n   \
              /Decode [{decode}] /ImageMatrix [{width} 0 0 -{height} 0 {height}]\n   \
-             /DataSource ImageData {} filter >>\n\
-             {{ image ImageData flushfile }} exec\n\
-             {}\n",
-            self.filter, self.data
+             /DataSource ImageData {} filter >>\n",
+            self.filter
         )
     }
 }

@@ -8,17 +8,22 @@
 use crate::engine::Conversion;
 use crate::image_pixels::{self, DocumentImages, LoadedImage};
 use crate::paint::{
-    self, number, push_number, Dash, Frame, Lines, Painter, Segment, Shape, TextRun,
+    self, end_of_dots, factor, number, push_number, Dash, Frame, Lines, LinkArea, Matrix, Painter,
+    Picture, Segment, Shape, Target, TextRun, Tiles,
 };
+use fop_core::FoTree;
 use fop_layout::{Area, AreaId, AreaTree};
-use fop_resources::Orientation;
-use fop_types::{Color, Length, Result};
+use fop_resources::{ImageId, Orientation};
+use fop_types::{Color, FopError, Length, Result};
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write;
 use std::sync::Arc;
 
+mod page;
 mod text;
+
+pub use page::SvgPageSink;
 
 /// Space between two pages in a document that holds several, in points.
 const PAGE_GAP: f64 = 10.0;
@@ -57,20 +62,37 @@ impl SvgRenderer {
     /// SVG has no notion of pages. Files should hold one page each, for which
     /// there is [`Self::render_to_svg_pages`].
     pub fn render_to_svg(&self, area_tree: &AreaTree) -> Result<String> {
-        let images = Images::collect(area_tree)?;
+        let mut images = Images::collect(area_tree)?;
         let lines = self.lines(area_tree)?;
         let mut document = SvgDocument::new();
-        for page in render_pages(area_tree, &images, &lines) {
+        for page in render_pages(area_tree, &mut images, &lines) {
             document.add_page(page);
         }
         Ok(document.to_string())
     }
 
+    /// Takes the pages of the layout engine as they are finished and calls `each` with the
+    /// index of a page and the page.
+    ///
+    /// [`SvgGraphics::to_document`] makes a file of a page; [`SvgDocument`] can hold all of
+    /// them. `fo_tree` and the conversion have to be those of the layout. A page with content
+    /// that depends on later pages, such as their number, waits for it, and so do those
+    /// after it. At the end, [`SvgPageSink::finish`] has to be called.
+    pub fn stream<'a, F: FnMut(usize, SvgGraphics) -> Result<()>>(
+        &self,
+        fo_tree: &'a FoTree,
+        each: F,
+    ) -> SvgPageSink<'a, F> {
+        let conversion = self.conversion.clone();
+        let conversion = conversion.unwrap_or_else(Conversion::standard);
+        SvgPageSink::new(fo_tree, &conversion, each)
+    }
+
     /// Render every page to an SVG document of its own.
     pub fn render_to_svg_pages(&self, area_tree: &AreaTree) -> Result<Vec<String>> {
-        let images = Images::collect(area_tree)?;
+        let mut images = Images::collect(area_tree)?;
         let lines = self.lines(area_tree)?;
-        Ok(render_pages(area_tree, &images, &lines)
+        Ok(render_pages(area_tree, &mut images, &lines)
             .map(|page| page.to_document())
             .collect())
     }
@@ -79,7 +101,7 @@ impl SvgRenderer {
 /// The pages one after the other, so that a caller need not hold them all.
 fn render_pages<'a>(
     area_tree: &'a AreaTree,
-    images: &'a Images,
+    images: &'a mut Images,
     lines: &'a Lines,
 ) -> impl Iterator<Item = SvgGraphics> + 'a {
     paint::pages(area_tree)
@@ -93,7 +115,7 @@ fn render_page(
     area_tree: &AreaTree,
     page_number: usize,
     (id, area): (AreaId, &Area),
-    images: &Images,
+    images: &mut Images,
     lines: &Lines,
 ) -> SvgGraphics {
     let mut graphics = SvgGraphics::new(area.width(), area.height());
@@ -102,43 +124,121 @@ fn render_page(
     let mut painter = PagePainter {
         graphics: &mut graphics,
         images,
-        lines,
+        conversion: lines.conversion(),
         links: Vec::new(),
+        ids: &HashMap::new(),
+        targets: BTreeSet::new(),
+        lost: Vec::new(),
+        error: None,
     };
+    // Nothing can fail: the images are converted.
     paint::paint_children(area_tree, id, (0.0, 0.0), lines, &mut painter);
     graphics
 }
 
+/// An image as a page shows it: its number and how the picture has to be turned
+type ImageUse = (usize, Orientation);
+
 /// The images of a document as data URIs. Equal images are kept once.
 #[derive(Debug, Default)]
 struct Images {
+    store: DocumentImages,
     uris: Vec<Arc<str>>,
-    /// Index of the URI, and how the picture has to be turned
-    of_area: HashMap<AreaId, (usize, Orientation)>,
+    of_area: HashMap<AreaId, ImageUse>,
+    known: HashMap<ImageId, Option<ImageUse>>,
 }
 
 impl Images {
-    /// Images that cannot be decoded are reported and left out.
-    pub fn collect(area_tree: &AreaTree) -> Result<Self> {
-        let mut uris: Vec<Arc<str>> = Vec::new();
-        let convert = |images: &DocumentImages, image: &LoadedImage| {
-            let (media_type, file) = image_pixels::portable_file(images, image)?;
-            let uri = format!("data:{media_type};base64,{}", base64_encode(&file));
-            uris.push(uri.into());
-            Ok((uris.len() - 1, image.info.orientation))
-        };
-        let of_area = DocumentImages::default().convert(area_tree, &mut HashMap::new(), convert)?;
-        Ok(Self { uris, of_area })
+    /// Those of an area tree. Images that cannot be decoded are reported and left out.
+    fn collect(area_tree: &AreaTree) -> Result<Self> {
+        let mut all = Self::default();
+        let uris = &mut all.uris;
+        let convert = |images: &DocumentImages, image: &LoadedImage| convert(images, image, uris);
+        all.of_area = all.store.convert(area_tree, &mut all.known, convert)?;
+        Ok(all)
     }
+
+    /// Those that layout has loaded, each converted when it is used first
+    fn of(conversion: &Conversion) -> Self {
+        Self {
+            store: DocumentImages::of(conversion),
+            ..Self::default()
+        }
+    }
+
+    /// `None` if the image cannot be shown.
+    fn find(&mut self, image: Picture) -> Result<Option<ImageUse>> {
+        match image {
+            Picture::Area(area) => Ok(self.of_area.get(&area).copied()),
+            Picture::Id(id) => {
+                let uris = &mut self.uris;
+                let convert =
+                    |images: &DocumentImages, image: &LoadedImage| convert(images, image, uris);
+                self.store.converted(id, &mut self.known, convert)
+            }
+        }
+    }
+}
+
+fn convert(
+    images: &DocumentImages,
+    image: &LoadedImage,
+    uris: &mut Vec<Arc<str>>,
+) -> Result<ImageUse> {
+    let (media_type, file) = image_pixels::portable_file(images, image)?;
+    let uri = format!("data:{media_type};base64,{}", base64_encode(&file));
+    uris.push(uri.into());
+    Ok((uris.len() - 1, image.info.orientation))
 }
 
 /// Paints the areas of a page.
 struct PagePainter<'a> {
     graphics: &'a mut SvgGraphics,
-    images: &'a Images,
-    lines: &'a Lines,
+    images: &'a mut Images,
+    conversion: &'a Conversion,
     /// For every open link, whether an element was written for it
     links: Vec<bool>,
+    /// Where the objects with an id are on this page
+    ids: &'a HashMap<&'a str, (f64, f64)>,
+    /// The ids that links lead to
+    targets: BTreeSet<String>,
+    /// The targets of links that are left out
+    lost: Vec<LostLink>,
+    error: Option<FopError>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum LostLink {
+    /// To an object on another page
+    Id,
+    Uri(String),
+}
+
+impl PagePainter<'_> {
+    /// The image, unless there is an error, which ends the page
+    fn find(&mut self, image: Picture) -> Option<(usize, Arc<str>, Orientation)> {
+        match self.images.find(image) {
+            Ok(found) => {
+                let (index, orientation) = found?;
+                let uri = self.images.uris.get(index)?;
+                Some((index, Arc::clone(uri), orientation))
+            }
+            Err(error) => {
+                self.error.get_or_insert(error);
+                None
+            }
+        }
+    }
+}
+
+/// Whether a link can be written. Browsers run "javascript:", so it is only one of the
+/// harmless schemes.
+fn is_harmless(uri: &str) -> bool {
+    uri.split_once(':').is_some_and(|(scheme, _)| {
+        ["http", "https", "mailto", "ftp", "tel"]
+            .iter()
+            .any(|known| scheme.eq_ignore_ascii_case(known))
+    })
 }
 
 impl Painter for PagePainter<'_> {
@@ -159,18 +259,44 @@ impl Painter for PagePainter<'_> {
         self.graphics.push("</g>".to_string());
     }
 
-    fn begin_link(&mut self, destination: &str) {
-        // The area tree does not say where an internal destination is. Of the
-        // others only harmless ones, because browsers run "javascript:".
-        let external = destination.split_once(':').is_some_and(|(scheme, _)| {
-            ["http", "https", "mailto", "ftp", "tel"]
-                .iter()
-                .any(|known| scheme.eq_ignore_ascii_case(known))
-        });
-        self.links.push(external);
-        if external {
-            self.graphics
-                .push(format!(r#"<a xlink:href="{}">"#, escape_xml(destination)));
+    fn begin_transform(&mut self, matrix: Matrix) {
+        let matrix = matrix.map(factor).join(" ");
+        self.graphics
+            .push(format!(r#"<g transform="matrix({matrix})">"#));
+    }
+
+    fn end_transform(&mut self) {
+        self.graphics.push("</g>".to_string());
+    }
+
+    fn begin_link(&mut self, link: &LinkArea<'_>) {
+        let target = match link.target {
+            // The area tree does not say where an internal destination is.
+            Target::Trait(value) => is_harmless(value).then(|| escape_xml(value)),
+            Target::Uri(uri) if is_harmless(uri) => Some(escape_xml(uri)),
+            Target::Uri(uri) => {
+                self.lost.push(LostLink::Uri(uri.to_string()));
+                None
+            }
+            Target::Id(id) if self.ids.contains_key(id) => {
+                self.targets.insert(id.to_string());
+                Some(format!("#{}", escape_xml(&self.graphics.name_of(id))))
+            }
+            Target::Id(_) => {
+                self.lost.push(LostLink::Id);
+                None
+            }
+        };
+        self.links.push(target.is_some());
+        if let Some(target) = target {
+            self.graphics.push(format!(r#"<a xlink:href="{target}">"#));
+            // The rectangle can be clicked where nothing is painted, too.
+            if let Some(frame) = link.frame {
+                let frame = frame_attributes(frame);
+                self.graphics.push(format!(
+                    r#"<rect {frame} fill="none" pointer-events="all" />"#
+                ));
+            }
         }
     }
 
@@ -185,7 +311,7 @@ impl Painter for PagePainter<'_> {
     }
 
     fn text(&mut self, run: &TextRun<'_>) {
-        let services = self.lines.conversion().services();
+        let services = self.conversion.services();
         let element = text::text_element(run, services.fonts.fonts().set());
         if !element.is_empty() {
             self.graphics.push(element);
@@ -195,10 +321,30 @@ impl Painter for PagePainter<'_> {
         }
     }
 
-    fn image(&mut self, area: AreaId, frame: Frame) {
-        if let Some(&(index, orientation)) = self.images.of_area.get(&area) {
+    fn image(&mut self, image: Picture, frame: Frame) {
+        if let Some((index, uri, orientation)) = self.find(image) {
+            self.graphics.place_image(index, &uri, orientation, frame);
+        }
+    }
+
+    fn tiles(&mut self, image: ImageId, tiles: &Tiles) {
+        if let Some((index, uri, orientation)) = self.find(Picture::Id(image)) {
+            let (first, area) = (tiles.first, frame_attributes(tiles.area));
+            // Viewers do not agree whether the content of a pattern counts from its `x` and
+            // `y`, so these stay 0.
+            let tile = Frame::new(0.0, 0.0, first.width, first.height);
+            let image = self.graphics.use_image(index, &uri, orientation, tile);
+            self.graphics.patterns += 1;
+            let id = format!(
+                "{}pattern-{}",
+                self.graphics.id_prefix, self.graphics.patterns
+            );
+            let (tile, x, y) = (frame_attributes(tile), number(first.x), number(first.y));
+            self.graphics.push(format!(
+                r#"<pattern id="{id}" patternUnits="userSpaceOnUse" {tile} patternTransform="translate({x} {y})">{image}</pattern>"#
+            ));
             self.graphics
-                .place_image(index, &self.images.uris[index], orientation, frame);
+                .push(format!(r#"<rect {area} fill="url(#{id})" />"#));
         }
     }
 }
@@ -219,22 +365,26 @@ fn shape_element(shape: &Shape) -> String {
             color,
             dash,
         } => {
+            let mut end = *to;
             let dash = match dash {
                 Dash::Dashes { on, off } => {
                     format!(r#"stroke-dasharray="{} {}""#, number(*on), number(*off))
                 }
                 // Dashes of (almost) no length with round ends are dots.
-                Dash::Dots { distance } => format!(
-                    r#"stroke-dasharray="0.001 {}" stroke-linecap="round""#,
-                    number(distance - 0.001)
-                ),
+                Dash::Dots { distance } => {
+                    end = end_of_dots(*from, *to, *distance);
+                    format!(
+                        r#"stroke-dasharray="0.001 {}" stroke-linecap="round""#,
+                        number(distance - 0.001)
+                    )
+                }
             };
             format!(
                 r#"<line x1="{}" y1="{}" x2="{}" y2="{}" stroke-width="{}" {dash}{} />"#,
                 number(from.0),
                 number(from.1),
-                number(to.0),
-                number(to.1),
+                number(end.0),
+                number(end.1),
                 number(*width),
                 color_attribute("stroke", color)
             )
@@ -396,6 +546,7 @@ pub struct SvgGraphics {
     images: Vec<(usize, Arc<str>)>,
     id_prefix: String,
     clips: usize,
+    patterns: usize,
 }
 
 impl SvgGraphics {
@@ -409,6 +560,7 @@ impl SvgGraphics {
             images: Vec::new(),
             id_prefix: String::new(),
             clips: 0,
+            patterns: 0,
         }
     }
 
@@ -572,6 +724,31 @@ impl SvgGraphics {
         orientation: Orientation,
         frame: Frame,
     ) {
+        let element = self.use_image(index, uri, orientation, frame);
+        self.push(element);
+    }
+
+    /// The `id` that stands for that of a formatting object
+    fn name_of(&self, id: &str) -> String {
+        format!("{}id-{id}", self.id_prefix)
+    }
+
+    /// The place that links to an object lead to
+    fn add_target(&mut self, id: &str, (x, y): (f64, f64)) {
+        let (id, x, y) = (escape_xml(&self.name_of(id)), number(x), number(y));
+        self.push(format!(
+            r#"<rect id="{id}" x="{x}" y="{y}" width="0" height="0" fill="none" />"#
+        ));
+    }
+
+    /// The element that shows an image
+    fn use_image(
+        &mut self,
+        index: usize,
+        uri: &Arc<str>,
+        orientation: Orientation,
+        frame: Frame,
+    ) -> String {
         if !self.images.iter().any(|(known, _)| *known == index) {
             self.images.push((index, Arc::clone(uri)));
         }
@@ -586,10 +763,10 @@ impl SvgGraphics {
             let matrix = image_pixels::turn(orientation).map(number).join(" ");
             transform.push_str(&format!(" matrix({matrix})"));
         }
-        self.push(format!(
+        format!(
             r##"<use xlink:href="#image-{}" transform="{transform}" />"##,
             index + 1
-        ));
+        )
     }
 
     /// Add a line (for rules, borders)
@@ -646,7 +823,7 @@ impl SvgGraphics {
     }
 
     /// The page as an SVG document of its own.
-    pub(crate) fn to_document(&self) -> String {
+    pub fn to_document(&self) -> String {
         format!("{XML_DECLARATION}{self}\n")
     }
 
@@ -733,7 +910,7 @@ fn escape_xml(text: &str) -> String {
 }
 
 /// Simple base64 encoding (without external dependency)
-fn base64_encode(data: &[u8]) -> String {
+pub(crate) fn base64_encode(data: &[u8]) -> String {
     const CHARSET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
     let mut result = String::with_capacity(data.len().div_ceil(3) * 4);

@@ -1,5 +1,7 @@
 //! The outline of a document (bookmarks; ISO 32000-1, 12.3.3)
 
+use std::io::Write;
+
 use super::object::{ObjectRef, ObjectWriter, PdfDict, PdfValue};
 use super::serialize::ascii_uri;
 use super::types::{PdfOutline, PdfOutlineItem, Targets};
@@ -14,7 +16,7 @@ fn count_items(items: &[PdfOutlineItem]) -> usize {
 
 /// Write the outline, whose root is `root`
 pub(super) fn write_outline(
-    writer: &mut ObjectWriter,
+    writer: &mut ObjectWriter<impl Write>,
     outline: &PdfOutline,
     root: ObjectRef,
     targets: &Targets,
@@ -26,7 +28,7 @@ pub(super) fn write_outline(
 
 /// Write the children of `parent` and add the entries about them to its dictionary
 fn write_items(
-    writer: &mut ObjectWriter,
+    writer: &mut ObjectWriter<impl Write>,
     items: &[PdfOutlineItem],
     parent: ObjectRef,
     parent_dict: &mut PdfDict,
@@ -87,7 +89,7 @@ mod tests {
 
     /// The outline object that contains `entry`; the page is object 1
     fn written(items: Vec<PdfOutlineItem>, entry: &str) -> String {
-        let mut writer = ObjectWriter::new("1.4", false, None);
+        let mut writer = ObjectWriter::new(Vec::new(), "1.4", false, None).expect("test: writer");
         let pages = writer.allocate_many(2);
         let root = writer.allocate();
         let chapter = Destination {
@@ -100,7 +102,7 @@ mod tests {
             destinations: &HashMap::from([("ch2".to_string(), chapter)]),
         };
         write_outline(&mut writer, &PdfOutline { items }, root, &targets).expect("test: writable");
-        let text = String::from_utf8_lossy(writer.written()).into_owned();
+        let text = String::from_utf8_lossy(writer.output()).into_owned();
         let mut objects = text.split("endobj").filter(|object| object.contains(entry));
         let object = objects.next().expect("test: object").to_string();
         assert!(objects.next().is_none(), "{entry} is there twice");

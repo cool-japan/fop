@@ -475,6 +475,8 @@ pub(crate) struct ContentUse {
     pub longest_string: usize,
     /// The largest number without its sign
     pub largest_number: f64,
+    /// How many `q` have no `Q`
+    pub open: usize,
 }
 
 impl ContentUse {
@@ -492,8 +494,13 @@ impl ContentUse {
 
     /// Read a content stream, or `None` when its syntax is wrong
     pub fn of(content: &[u8]) -> Option<Self> {
+        Self::part(content, 0)
+    }
+
+    /// The same for a part of the content of a page, before which so many `q` are open
+    pub fn part(content: &[u8], open: usize) -> Option<Self> {
         let mut used = Self::default();
-        let mut depth = 0usize;
+        let mut depth = open;
         let mut reader = SyntaxReader::new(content, 0);
         while let Some(item) = reader.content_item().ok()? {
             match item {
@@ -513,7 +520,17 @@ impl ContentUse {
                 },
             }
         }
+        used.open = depth;
         Some(used)
+    }
+
+    /// Adds what another part of the page uses.
+    pub fn add(&mut self, other: Self) {
+        self.names.extend(other.names);
+        self.cmyk |= other.cmyk;
+        self.depth = self.depth.max(other.depth);
+        self.longest_string = self.longest_string.max(other.longest_string);
+        self.largest_number = self.largest_number.max(other.largest_number);
     }
 }
 

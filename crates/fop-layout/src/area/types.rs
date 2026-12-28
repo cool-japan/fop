@@ -74,6 +74,12 @@ impl From<Arc<ShapedLine>> for TextLine {
     }
 }
 
+/// The characters of a [`TextRun`](super::page::TextRun) of a finished page in the order of
+/// reading, as in [`TextLine::text`]
+pub fn page_text(line: &ShapedLine) -> String {
+    text_of_runs(line, true)
+}
+
 /// The characters of the runs of a line in the order of the paragraph
 fn text_of_runs(line: &ShapedLine, objects: bool) -> String {
     let runs = line.runs.iter().enumerate();

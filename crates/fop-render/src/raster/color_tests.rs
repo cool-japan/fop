@@ -133,7 +133,7 @@ fn paint(
     let pixels = (PAGE.0 as u32, PAGE.1 as u32);
     let mut canvas = Canvas::new(pixels, PAGE).expect("test: canvas");
     canvas.fill_with(Color::WHITE);
-    let mut glyphs = Glyphs::new(&lines, None, pictures);
+    let mut glyphs = Glyphs::new(lines.conversion(), None, pictures);
     glyphs.paint(&run, &mut canvas).expect("test: paint");
     canvas.finish().expect("test: page")
 }

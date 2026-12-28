@@ -1,25 +1,46 @@
-//! What the SVG, PostScript and image backends have in common: walking over the areas
-//! of a page and working out what has to be painted where.
+//! What the backends have in common: walking over the areas of a page and working out what
+//! has to be painted where.
 //!
 //! All positions are in points from the top left corner of the page. A backend
-//! implements [`Painter`] and never looks at the area tree itself, so that the
-//! two formats cannot drift apart.
+//! implements [`Painter`] and never looks at the areas itself, so that the formats cannot
+//! drift apart.
+//!
+//! There are two ways to it: [`paint_children`] for an area tree, and [`PageWalker`] for
+//! the pages of the layout engine that will replace the one for area trees.
 
+mod background;
 mod glyphs;
+mod held;
 mod outline;
+mod page;
 mod shape;
 mod text;
 
+pub(crate) use background::Tiles;
 #[cfg(feature = "raster")]
 pub(crate) use glyphs::MAX_REPORTED;
-pub(crate) use glyphs::{items, readable, win_ansi_char, FontProblems, Item};
+pub(crate) use glyphs::{has_objects, items, readable, win_ansi_char, FontProblems, Item};
+pub(crate) use held::{late_places, waits_for_none, without_content, CompletePage, HeldPages};
 pub(crate) use outline::{outline_of, Drawing};
-pub(crate) use shape::{Dash, Segment, Shape};
-pub(crate) use text::{compatible_families, decoration_bars, other_fonts, Lines, TextRun};
+#[cfg(feature = "raster")]
+pub(crate) use page::apply;
+pub(crate) use page::{
+    bounds, concat, intersection, inverse, is_visible, late_in_late, upwards, LateContent, Matrix,
+    PageWalker, Surroundings, IDENTITY,
+};
+pub(crate) use shape::{end_of_dots, Dash, Segment, Shape};
+#[cfg(feature = "raster")]
+pub(crate) use text::TextSource;
+pub(crate) use text::{
+    compatible_families, decoration_bars, other_fonts, Decoration, Lines, TextRun,
+};
 
 use crate::visible_background;
+use fop_context::EventId;
+use fop_layout::area::page::PageNode;
 use fop_layout::area::TraitSet;
 use fop_layout::{Area, AreaId, AreaTree, AreaType};
+use fop_resources::ImageId;
 use fop_types::Color;
 
 /// A rectangle in points; `x` and `y` are its top left corner.
@@ -42,20 +63,74 @@ impl Frame {
     }
 }
 
+/// An image to be painted
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Picture {
+    /// That of a viewport area
+    Area(AreaId),
+    /// One in the store of the conversion
+    Id(ImageId),
+}
+
+/// Where a link leads
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Target<'a> {
+    /// The trait of an area, which is an id or a URI
+    Trait(&'a str),
+    /// The object with this id
+    Id(&'a str),
+    Uri(&'a str),
+}
+
+/// A link. What is painted until its end belongs to it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct LinkArea<'a> {
+    pub target: Target<'a>,
+    /// What can be clicked. `None` if that is what is painted.
+    pub frame: Option<Frame>,
+    /// The part of it that is visible, in the coordinates of the page
+    pub visible: Option<Frame>,
+}
+
+/// A link that is not in the output, because the format has no such links
+pub(crate) const LINK_LEFT_OUT: EventId = EventId::new("render.link-left-out");
+
 /// The operations an output format has to offer. `begin_*` and `end_*` calls
 /// are always properly nested.
 pub(crate) trait Painter {
     fn begin_clip(&mut self, frame: Frame);
     fn end_clip(&mut self);
+    /// Up to `end_transform` the matrix leads from the coordinates of everything to those
+    /// before.
+    fn begin_transform(&mut self, matrix: Matrix);
+    fn end_transform(&mut self);
     /// Everything up to `end_opacity` is painted as one group.
     fn begin_opacity(&mut self, opacity: f64);
     fn end_opacity(&mut self);
-    fn begin_link(&mut self, destination: &str);
+    fn begin_link(&mut self, link: &LinkArea<'_>);
     fn end_link(&mut self);
     fn shape(&mut self, shape: &Shape);
     fn text(&mut self, run: &TextRun<'_>);
-    /// Paint the image of a viewport area, stretched to the frame.
-    fn image(&mut self, area: AreaId, frame: Frame);
+    /// Paint an image, stretched to the frame.
+    fn image(&mut self, image: Picture, frame: Frame);
+    /// Paint the image of a background.
+    fn background(&mut self, image: ImageId, tiles: &Tiles) {
+        if tiles.is_inside() {
+            self.image(Picture::Id(image), tiles.first);
+        } else if (tiles.columns, tiles.rows) == (1, 1) {
+            self.begin_clip(tiles.area);
+            self.image(Picture::Id(image), tiles.first);
+            self.end_clip();
+        } else {
+            self.tiles(image, tiles);
+        }
+    }
+    /// Paint an image side by side.
+    fn tiles(&mut self, image: ImageId, tiles: &Tiles);
+    /// Content for the place comes when later pages are known.
+    fn late(&mut self, _place: u32, _around: &Surroundings) {}
+    /// The next area on a finished page that is in no other one
+    fn begin_part(&mut self, _node: &PageNode) {}
 }
 
 /// The pages of a document in order.
@@ -117,7 +192,11 @@ fn paint_area(
 
     let link = traits.link_destination.as_deref();
     if let Some(destination) = link {
-        painter.begin_link(destination);
+        painter.begin_link(&LinkArea {
+            target: Target::Trait(destination),
+            frame: None,
+            visible: Some(frame),
+        });
     }
     // The dots of a leader are the text of its area.
     let is_rule = traits.is_leader.as_deref() == Some("rule");
@@ -137,7 +216,7 @@ fn paint_area(
         }
         _ => {
             if area.has_image_data() {
-                painter.image(id, frame);
+                painter.image(Picture::Area(id), frame);
             }
             paint_children(tree, id, (frame.x, frame.y), lines, painter);
         }
@@ -179,6 +258,13 @@ pub(crate) fn number(value: f64) -> String {
     let mut out = String::new();
     push_number(&mut out, value);
     out
+}
+
+/// A factor of a matrix with at most six decimals; three would show on a large page.
+pub(crate) fn factor(value: f64) -> String {
+    let text = format!("{value:.6}");
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    if text == "-0" { "0" } else { text }.to_string()
 }
 
 /// Adds a [`number`]. Outlines have very many of them, so this avoids the exact but slow

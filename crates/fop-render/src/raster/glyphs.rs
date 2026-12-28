@@ -3,14 +3,14 @@
 use super::canvas::{path, solid, Canvas};
 use super::emoji::{ColorFont, Colored, PictureFonts};
 use crate::engine::{Conversion, Engine};
-use crate::paint::{items, readable, win_ansi_char};
-use crate::paint::{outline_of, Drawing, FontProblems, Item, Lines, Shape, TextRun};
+use crate::paint::{outline_of, Drawing, FontProblems, Item, Shape, TextRun, TextSource};
+use crate::paint::{readable, win_ansi_char};
 use fop_context::{CollectSink, Context};
 use fop_fonts::{
     postscript_name, standard_substitute, FontKey, FontPolicy, FontSet, GlyphId, LoadedFace,
-    PlacedGlyph, ShapedLine, StandardFonts,
+    PlacedGlyph, StandardFonts,
 };
-use fop_layout::area::{Area, TraitSet};
+use fop_layout::area::TraitSet;
 use fop_layout::text_style;
 use fop_types::font_metrics::{StandardFont, StandardGlyph};
 use fop_types::{FopError, Result};
@@ -70,10 +70,10 @@ pub(super) enum Source {
 
 /// Finds the glyphs of texts and paints them. It keeps the ones that it has used, up to
 /// a limit.
-pub(super) struct Glyphs<'a> {
-    lines: &'a Lines,
+pub(super) struct Glyphs {
+    layout: Conversion,
     /// Shows characters that the fonts of the layout lack
-    system: Option<&'a Conversion>,
+    system: Option<Conversion>,
     /// Shows characters that no other font has
     pictures: Option<PictureFonts>,
     looks: HashMap<(Source, u32), Look>,
@@ -110,17 +110,17 @@ impl Cluster {
     }
 }
 
-impl<'a> Glyphs<'a> {
+impl Glyphs {
     /// `system` is given only if the layout knew no other fonts than the standard ones,
     /// and `pictures` only if fonts of the system can be used.
     pub fn new(
-        lines: &'a Lines,
-        system: Option<&'a Conversion>,
+        layout: &Conversion,
+        system: Option<&Conversion>,
         pictures: Option<PictureFonts>,
     ) -> Self {
         Self {
-            lines,
-            system,
+            layout: layout.clone(),
+            system: system.cloned(),
             pictures,
             looks: HashMap::new(),
             bytes: 0,
@@ -137,8 +137,8 @@ impl<'a> Glyphs<'a> {
     ///
     /// Fails if there is no font for a standard one, or if the job is stopped.
     pub fn paint(&mut self, run: &TextRun<'_>, canvas: &mut Canvas) -> Result<()> {
-        self.lines.conversion().context().checkpoint()?;
-        let drawn = self.area(run.area, run.line)?;
+        self.layout.context().checkpoint()?;
+        let drawn = self.drawn(run)?;
         let mut outlines = PathBuilder::new();
         let mut last = None;
         let end = |outlines: &mut PathBuilder, canvas: &mut Canvas| {
@@ -172,8 +172,9 @@ impl<'a> Glyphs<'a> {
                         }
                         Look::Colored(colored) => {
                             end(&mut outlines, canvas);
-                            let context = self.lines.conversion().context();
-                            if let Some(font) = self.color_font(*font) {
+                            let font = self.color_font(*font);
+                            let context = self.layout.context();
+                            if let Some(font) = font {
                                 let (glyph, place) = ((*glyph, colored), (origin, *scale));
                                 font.paint(glyph, place, run.color, context, canvas)?;
                             }
@@ -192,8 +193,7 @@ impl<'a> Glyphs<'a> {
             }
         }
         end(&mut outlines, canvas);
-        for frame in run.decoration_frames() {
-            let color = run.color;
+        for (frame, color) in run.decoration_frames() {
             canvas.shape(&Shape::Rectangle { frame, color });
         }
         Ok(())
@@ -210,8 +210,8 @@ impl<'a> Glyphs<'a> {
             return font.clone();
         }
         let conversion = match tier {
-            Tier::Layout => self.lines.conversion(),
-            Tier::System => self.system?,
+            Tier::Layout => &self.layout,
+            Tier::System => self.system.as_ref()?,
         };
         let face = conversion.services().fonts.fonts().set().face(id);
         let font = face.and_then(|face| {
@@ -226,11 +226,11 @@ impl<'a> Glyphs<'a> {
         font
     }
 
-    /// What the text of an area consists of
-    pub(super) fn area(&mut self, area: &Area, line: &ShapedLine) -> Result<Vec<Drawn>> {
+    /// What a text consists of
+    pub(super) fn drawn(&mut self, text: &TextRun<'_>) -> Result<Vec<Drawn>> {
         let mut clusters = Vec::new();
         let (mut run, mut is_backwards, mut has_object) = (0, false, false);
-        items(line, area, |item| match item {
+        text.items(|item| match item {
             Item::Run { backwards, .. } => (run, is_backwards) = (run + 1, backwards),
             Item::Hint(_, hint) => {
                 // A joiner in an emoji decides what the glyphs of another font are.
@@ -257,11 +257,11 @@ impl<'a> Glyphs<'a> {
                 });
             }
         });
-        let layout = self.lines.conversion();
+        let layout = self.layout.clone();
         if has_object {
             FontProblems::report_object(layout.context())?;
         }
-        let mut filled = self.fill_in(&clusters, area)?;
+        let mut filled = self.fill_in(&clusters, text.source)?;
         self.fill_in_pictures(&clusters, &mut filled)?;
         let mut out = Vec::new();
         let mut is_missing = false;
@@ -272,26 +272,30 @@ impl<'a> Glyphs<'a> {
             }
             is_missing |= cluster.is_missing;
             for glyph in &cluster.glyphs {
-                out.push(self.glyph(Tier::Layout, layout, glyph, &cluster.text)?);
+                out.push(self.glyph(Tier::Layout, &layout, glyph, &cluster.text)?);
             }
         }
-        let services = self.system.unwrap_or(layout).services();
-        self.problems.check_text(services, area, is_missing)?;
+        let services = self.system.as_ref().unwrap_or(&layout).services();
+        self.problems.check_run(services, text, is_missing)?;
         Ok(out)
     }
 
     /// Draws characters that the layout had no font for with those of the system, as far
     /// as there are any. What stands in for some clusters is under the number of the
     /// first one, and nothing under those of the others.
-    fn fill_in(&mut self, clusters: &[Cluster], area: &Area) -> Result<HashMap<usize, Vec<Drawn>>> {
+    fn fill_in(
+        &mut self,
+        clusters: &[Cluster],
+        source: TextSource<'_>,
+    ) -> Result<HashMap<usize, Vec<Drawn>>> {
         let mut filled = HashMap::new();
-        let Some(system) = self.system else {
+        let Some(system) = self.system.clone() else {
             return Ok(filled);
         };
         let mut start = 0;
         for group in clusters.chunk_by(Cluster::joins) {
             if group.iter().any(|cluster| cluster.is_missing) {
-                if let Some(drawn) = self.fill_in_group(system, group, area)? {
+                if let Some(drawn) = self.fill_in_group(&system, group, source)? {
                     filled.extend((start..start + group.len()).map(|number| (number, Vec::new())));
                     filled.insert(start, drawn);
                 }
@@ -306,14 +310,14 @@ impl<'a> Glyphs<'a> {
         &mut self,
         system: &Conversion,
         group: &[Cluster],
-        area: &Area,
+        source: TextSource<'_>,
     ) -> Result<Option<Vec<Drawn>>> {
         let mut text: Vec<&str> = group.iter().map(|cluster| &*cluster.text).collect();
         if group.iter().any(|cluster| cluster.is_backwards) {
             text.reverse();
         }
         let services = system.services();
-        let style = text_style(&area.traits, services);
+        let style = source.text_style(services);
         // Quietly, because the whole text is reported if anything is missing
         let line = services
             .fonts
@@ -517,7 +521,7 @@ impl<'a> Glyphs<'a> {
         let Some(font) = self.color_font(source) else {
             return Ok(None);
         };
-        let context = self.lines.conversion().context();
+        let context = self.layout.context();
         let Some(colored) = font.colored(glyph, context)? else {
             return Ok(None);
         };

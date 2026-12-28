@@ -6,6 +6,7 @@
 //! - An area can be moved, but not turned or scaled. A transform is replaced by its
 //!   translation, and turned content begins at the upper left corner of its viewport, with
 //!   the event [`TRANSFORM_LOST`].
+//! - The image of a background is left out, with the event [`BACKGROUND_LOST`].
 //! - The place of a text is that of its line box, from which the renderers compute the
 //!   baseline again. It can be off by half a millipoint.
 
@@ -18,15 +19,18 @@ use crate::area::{Area, AreaContent, AreaId, AreaTree, AreaType, TextLine, Trait
 use crate::layout::properties::{traits, OverflowBehavior};
 use crate::Services;
 use fop_context::{Event, EventId, Severity};
-use fop_core::style::{Keyword, RuleStyle};
+use fop_core::style::{BackgroundImage, Keyword, RuleStyle};
 use fop_core::{FoNodeData, FoTree, NodeId};
 use fop_resources::ImageId;
 use fop_types::{FopError, Length, Rect, Result};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// Content is turned or scaled, which the renderers cannot paint yet.
 pub const TRANSFORM_LOST: EventId = EventId::new("layout.transform-lost");
+
+/// An image in a background is left out, because the area tree has no place for it.
+pub const BACKGROUND_LOST: EventId = EventId::new("layout.background-lost");
 
 /// Collects the pages of a document in an [`AreaTree`]
 pub struct AreaTreeSink<'a> {
@@ -35,6 +39,8 @@ pub struct AreaTreeSink<'a> {
     tree: AreaTree,
     /// The places whose content is still to come, by page and number
     late: HashMap<(u32, u32), Open>,
+    /// The objects whose background was reported
+    reported: HashSet<Option<NodeId>>,
 }
 
 /// An area that takes children
@@ -59,6 +65,7 @@ impl<'a> AreaTreeSink<'a> {
             services,
             tree: AreaTree::new(),
             late: HashMap::new(),
+            reported: HashSet::new(),
         }
     }
 
@@ -144,9 +151,11 @@ impl<'a> AreaTreeSink<'a> {
                 area
             }
             PageNodeKind::Block(decoration) => {
+                self.report_background(node.node, decoration)?;
                 new(AreaType::Block).with_traits(decorated(decoration, false))
             }
             PageNodeKind::InlineBox(decoration) => {
+                self.report_background(node.node, decoration)?;
                 let is_turned = is_turned(&decoration.style);
                 new(AreaType::Inline).with_traits(decorated(decoration, is_turned))
             }
@@ -259,6 +268,20 @@ impl<'a> AreaTreeSink<'a> {
             return Ok([node.rect[0], node.rect[1]].map(Mpt::from));
         }
         Ok([e, f].map(|distance| distance.round() as Mpt))
+    }
+
+    /// Reports the image of a background once for each object.
+    fn report_background(&mut self, id: Option<NodeId>, box_of: &Decoration) -> Result<()> {
+        let image = &box_of.style.background.image;
+        if *image == BackgroundImage::None || !self.reported.insert(id) {
+            return Ok(());
+        }
+        let message = "background-image is not in the area tree and is left out";
+        let mut event = Event::new(BACKGROUND_LOST, Severity::Warning, message);
+        if let Some(node) = id.and_then(|id| self.fo.get(id)) {
+            event = event.at(node.location);
+        }
+        Ok(self.services.ctx.report(event)?)
     }
 
     /// The text output puts the regions into the order of these types.

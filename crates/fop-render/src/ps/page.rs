@@ -2,13 +2,19 @@
 
 use super::encoding::{self, Encoding};
 use super::fonts::{EmbeddedFont, Fonts, PsFont, Shown};
+use super::image::PsImage;
 use super::Images;
-use crate::paint::{self, number, Dash, Frame, Item, Lines, Painter, Segment, Shape, TextRun};
+use crate::paint::{
+    self, end_of_dots, factor, number, Dash, Frame, Item, Lines, LinkArea, Matrix, Painter,
+    Picture, Segment, Shape, TextRun, Tiles,
+};
 use fop_fonts::{FontKey, PlacedGlyph};
 use fop_layout::{AreaId, AreaTree};
+use fop_resources::ImageId;
 use fop_types::font_metrics::StandardFont;
-use fop_types::{Color, Length};
+use fop_types::{Color, FopError, Length};
 use std::collections::BTreeSet;
+use std::rc::Rc;
 
 /// PostScript page builder
 ///
@@ -47,12 +53,13 @@ impl PsPage {
         &mut self,
         tree: &AreaTree,
         id: AreaId,
-        (images, lines, fonts): (&Images, &Lines, &Fonts),
+        (images, lines, fonts): (&mut Images, &Lines, &Fonts),
     ) {
         let mut painter = PagePainter {
             page: self,
             images,
             fonts,
+            error: None,
         };
         paint::paint_children(tree, id, (0.0, 0.0), lines, &mut painter);
     }
@@ -139,12 +146,14 @@ impl PsPage {
             } => {
                 self.push("gsave");
                 self.set_color(*color, opacity);
+                let mut end = *to;
                 let dash = match dash {
                     Dash::Dashes { on, off } => {
                         format!("[{} {}] 0 setdash", number(*on), number(*off))
                     }
                     // Dashes of no length with round ends are dots.
                     Dash::Dots { distance } => {
+                        end = end_of_dots(*from, *to, *distance);
                         format!("1 setlinecap [0 {}] 0 setdash", number(*distance))
                     }
                 };
@@ -152,7 +161,7 @@ impl PsPage {
                     "{} setlinewidth {dash} NP {} M {} L stroke",
                     number(*width),
                     self.point(*from),
-                    self.point(*to)
+                    self.point(end)
                 ));
                 self.push("grestore");
             }
@@ -226,7 +235,14 @@ impl PsPage {
         for mark in &marks {
             self.add_shape(mark);
         }
-        for frame in run.decoration_frames() {
+        let mut last = run.color;
+        for (frame, color) in run.decoration_frames() {
+            if last != color {
+                if let Some(opacity) = self.opacity(color.a) {
+                    self.set_color(color, opacity);
+                    last = color;
+                }
+            }
             self.fill_rectangle(frame);
         }
     }
@@ -284,10 +300,32 @@ impl std::fmt::Display for PsPage {
     }
 }
 
-struct PagePainter<'a> {
-    page: &'a mut PsPage,
-    images: &'a Images,
-    fonts: &'a Fonts,
+pub(super) struct PagePainter<'a> {
+    pub page: &'a mut PsPage,
+    pub images: &'a mut Images,
+    pub fonts: &'a Fonts,
+    pub error: Option<FopError>,
+}
+
+impl PagePainter<'_> {
+    /// Notes that there is an image and begins a graphics state for it. `None` if it cannot
+    /// be shown, would be invisible, or has no size.
+    fn begin_image(&mut self, image: Picture, frame: Frame) -> Option<(Rc<PsImage>, f64)> {
+        let sides = [frame.width, frame.height].map(number);
+        if self.error.is_some() || sides.iter().any(|side| side == "0") {
+            return None;
+        }
+        let image = match self.images.find(image) {
+            Ok(image) => image?,
+            Err(error) => {
+                self.error.get_or_insert(error);
+                return None;
+            }
+        };
+        let opacity = self.page.opacity(255)?;
+        self.page.has_images = true;
+        Some((image, opacity))
+    }
 }
 
 impl Painter for PagePainter<'_> {
@@ -300,6 +338,16 @@ impl Painter for PagePainter<'_> {
         self.page.push("grestore");
     }
 
+    fn begin_transform(&mut self, matrix: Matrix) {
+        let matrix = paint::upwards(matrix, self.page.height).map(factor);
+        self.page
+            .push(format!("gsave [{}] concat", matrix.join(" ")));
+    }
+
+    fn end_transform(&mut self) {
+        self.page.push("grestore");
+    }
+
     fn begin_opacity(&mut self, opacity: f64) {
         self.page.opacities.push(opacity);
     }
@@ -309,7 +357,7 @@ impl Painter for PagePainter<'_> {
     }
 
     // Paper has no links.
-    fn begin_link(&mut self, _destination: &str) {}
+    fn begin_link(&mut self, _link: &LinkArea<'_>) {}
     fn end_link(&mut self) {}
 
     fn shape(&mut self, shape: &Shape) {
@@ -320,22 +368,33 @@ impl Painter for PagePainter<'_> {
         self.page.add_text(run, self.fonts);
     }
 
-    fn image(&mut self, area: AreaId, frame: Frame) {
-        let Some(image) = self.images.get(&area) else {
+    fn image(&mut self, image: Picture, frame: Frame) {
+        let Some((image, opacity)) = self.begin_image(image, frame) else {
             return;
         };
         let (width, height) = (number(frame.width), number(frame.height));
-        if [&width, &height].iter().any(|side| *side == "0") {
-            return;
-        }
-        let Some(opacity) = self.page.opacity(255) else {
-            return;
-        };
-        self.page.has_images = true;
         let corner = self.page.point((frame.x, frame.y + frame.height));
         self.page
             .push(format!("gsave {corner} translate {width} {height} scale"));
         self.page.push(image.program(opacity).trim_end());
         self.page.push("grestore");
+    }
+
+    fn tiles(&mut self, image: ImageId, tiles: &Tiles) {
+        let first = tiles.first;
+        let Some((image, opacity)) = self.begin_image(Picture::Id(image), first) else {
+            return;
+        };
+        let area = self.page.rectangle(tiles.area);
+        let corner = self.page.point((first.x, first.y + first.height));
+        self.page.push(format!("gsave {corner} translate"));
+        let program = image.pattern(opacity, (first.width, first.height));
+        self.page.push(program.trim_end());
+        // The pattern stays where it is.
+        let back = [first.x, self.page.height - first.y - first.height].map(|by| number(-by));
+        self.page.push(format!(
+            "{} translate {area} rectfill grestore",
+            back.join(" ")
+        ));
     }
 }

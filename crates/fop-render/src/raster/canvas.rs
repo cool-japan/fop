@@ -1,7 +1,7 @@
 //! The picture of a page while it is painted.
 
 use super::MAX_PIXELS;
-use crate::paint::{Dash, Frame, Segment, Shape};
+use crate::paint::{apply, bounds, concat, inverse, Dash, Frame, Matrix, Segment, Shape};
 use fop_types::{Color, FopError, Result};
 use tiny_skia::{
     FillRule, FilterQuality, Mask, Paint, Path, PathBuilder, Pattern, Pixmap, PixmapRef, Rect,
@@ -84,8 +84,10 @@ struct Layer {
 #[derive(Debug)]
 pub(super) struct Canvas {
     page: Pixmap,
-    /// Pixels for a point
-    scale: (f64, f64),
+    /// From the coordinates that hold now, in points, to pixels
+    matrix: Matrix,
+    /// Those around the open transformations
+    matrices: Vec<Matrix>,
     layers: Vec<Layer>,
     /// Empty pictures of groups that are finished
     spare: Vec<Pixmap>,
@@ -107,7 +109,15 @@ impl Canvas {
             .ok_or_else(|| FopError::Generic("Failed to create the image".to_string()))?;
         Ok(Self {
             page,
-            scale: (f64::from(width) / size.0, f64::from(height) / size.1),
+            matrix: [
+                f64::from(width) / size.0,
+                0.0,
+                0.0,
+                f64::from(height) / size.1,
+                0.0,
+                0.0,
+            ],
+            matrices: Vec::new(),
             layers: Vec::new(),
             spare: Vec::new(),
             clips: Vec::new(),
@@ -145,28 +155,36 @@ impl Canvas {
             || matches!(self.clips.last(), Some(clip) if clip.rectangle.is_none())
     }
 
+    /// Up to the end the matrix leads from the coordinates of everything to those of now.
+    /// Only turns by multiples of 90 degrees may be around a clip, because all clips are
+    /// rectangles.
+    pub fn begin_transform(&mut self, matrix: Matrix) {
+        self.matrices.push(self.matrix);
+        self.matrix = concat(matrix, self.matrix);
+    }
+
+    pub fn end_transform(&mut self) {
+        if let Some(matrix) = self.matrices.pop() {
+            self.matrix = matrix;
+        }
+    }
+
     /// A transformation to pixels, which begins with this one to points: the scale, then
     /// the place
     pub fn placed(&self, (x, y): (f64, f64), (across, down): (f64, f64)) -> Transform {
-        let (h, v) = self.scale;
-        Transform::from_row(
-            (across * h) as f32,
-            0.0,
-            0.0,
-            (down * v) as f32,
-            (x * h) as f32,
-            (y * v) as f32,
-        )
+        let inner = [across, 0.0, 0.0, down, x, y];
+        let [a, b, c, d, e, f] = concat(inner, self.matrix).map(|part| part as f32);
+        Transform::from_row(a, b, c, d, e, f)
     }
 
     fn pixels(&self, frame: Frame) -> Option<Rect> {
-        let (h, v) = self.scale;
         let (width, height) = (frame.width.max(0.0), frame.height.max(0.0));
+        let around = bounds(self.matrix, Frame::new(frame.x, frame.y, width, height));
         Rect::from_ltrb(
-            (frame.x * h) as f32,
-            (frame.y * v) as f32,
-            ((frame.x + width) * h) as f32,
-            ((frame.y + height) * v) as f32,
+            around.x as f32,
+            around.y as f32,
+            (around.x + around.width) as f32,
+            (around.y + around.height) as f32,
         )
     }
 
@@ -410,8 +428,11 @@ impl Canvas {
             Dash::Dashes { on, off } => (on + off, on),
             Dash::Dots { distance } => (distance, width.min(distance)),
         };
-        let (h, v) = self.scale;
-        if period.is_nan() || period * h.min(v) < FINEST {
+        let matrix = self.matrix;
+        let [a, b, c, d, ..] = matrix;
+        // Pixels for a point in the directions of the axes
+        let scale = a.hypot(b).min(c.hypot(d));
+        if period.is_nan() || period * scale < FINEST {
             // An even tone, as far as an eye can tell
             let part = if period > 0.0 { painted / period } else { 1.0 };
             let alpha = (f64::from(color.a) * part.clamp(0.0, 1.0)).round() as u8;
@@ -422,7 +443,11 @@ impl Canvas {
         let at = |along: f64, across: f64| {
             let x = from.0 + ux * along - uy * across;
             let y = from.1 + uy * along + ux * across;
-            ((x * h) as f32, (y * v) as f32)
+            let (x, y) = apply(matrix, (x, y));
+            (x as f32, y as f32)
+        };
+        let Some(to_points) = inverse(matrix) else {
+            return;
         };
         // How far the visible corners are along the line
         let corners = [
@@ -432,8 +457,8 @@ impl Canvas {
             (seen.right(), seen.bottom()),
         ];
         let along = corners.map(|(x, y)| {
-            let (x, y) = (f64::from(x) / h - from.0, f64::from(y) / v - from.1);
-            x * ux + y * uy
+            let (x, y) = apply(to_points, (x.into(), y.into()));
+            (x - from.0) * ux + (y - from.1) * uy
         });
         // A dot is also before and behind its centre.
         let around = if matches!(dash, Dash::Dots { .. }) {
@@ -468,7 +493,7 @@ impl Canvas {
                 }
                 Dash::Dots { .. } => {
                     let (x, y) = at(start, 0.0);
-                    let (rx, ry) = ((half * h) as f32, (half * v) as f32);
+                    let (rx, ry) = ((half * a.hypot(c)) as f32, (half * b.hypot(d)) as f32);
                     let circle = Rect::from_ltrb(x - rx, y - ry, x + rx, y + ry);
                     if let Some(circle) = circle {
                         path.push_oval(circle);
@@ -494,6 +519,21 @@ impl Canvas {
             ..Paint::default()
         };
         self.fill(&path, &paint, FillRule::Winding);
+    }
+
+    /// Fills a rectangle with a picture that repeats itself. Its pixels come to the page by
+    /// `place`.
+    pub fn tiles(&mut self, picture: PixmapRef<'_>, area: Frame, place: Transform) {
+        let seen = self.pixels(area);
+        let Some(seen) = seen.and_then(|area| intersection(area, self.visible()?)) else {
+            return;
+        };
+        let (spread, filter) = (SpreadMode::Repeat, FilterQuality::Bilinear);
+        let paint = Paint {
+            shader: Pattern::new(picture, spread, filter, 1.0, place),
+            ..Paint::default()
+        };
+        self.fill(&PathBuilder::from_rect(seen), &paint, FillRule::Winding);
     }
 
     /// Paints a picture that has the pixels of the page, with its corner at this one.

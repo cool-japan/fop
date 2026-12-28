@@ -3,8 +3,10 @@
 //! See `tests/corpus/README.md` for the file format and the rules for adding
 //! documents, and `harness_tests` for the proof that the harness itself works.
 
+mod direct;
 mod expect;
 mod formats;
+mod geometry;
 mod harness_tests;
 mod images;
 mod new_engine;

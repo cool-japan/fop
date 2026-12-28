@@ -7,13 +7,16 @@ use crate::engine::Conversion;
 use fop_layout::{AreaId, AreaTree, AreaType};
 use fop_types::{Length, Result};
 use std::collections::HashMap;
+use std::io::Write;
 
 pub use fonts::TextFonts;
 pub(super) use links::{encode_uri, uri_function};
+pub use page::PdfPageSink;
 pub(super) use paint::PagePainter;
 
 mod fonts;
 mod links;
+mod page;
 mod paint;
 mod text;
 
@@ -69,32 +72,67 @@ impl PdfRenderer {
         fo_tree: &fop_core::FoTree,
     ) -> Result<PdfDocument> {
         let mut doc = self.render(area_tree)?;
-        // Extract bookmarks from the FO tree and add to document
-        if let Ok(Some(outline)) = super::outline::extract_outline_from_fo_tree(fo_tree) {
-            doc.set_outline(outline);
-        }
-        // Set document language from fo:root xml:lang attribute
-        if let Some(ref lang) = fo_tree.document_lang {
-            doc.info.lang = Some(lang.clone());
-        }
-        // Bridge XMP metadata from fo:declarations <x:xmpmeta> blocks.
-        // The first packet wins; additional packets are ignored for now.
-        if let Some(xmp_packet) = fo_tree.xmp_packets.first() {
-            // Extract Dublin Core fields and sync them to the /Info dictionary
-            // so that both sources stay consistent.
-            let dc = extract_dc_fields(xmp_packet);
-            if let Some(title) = dc.title {
-                doc.info.title = Some(title);
-            }
-            if let Some(creator) = dc.creator {
-                doc.info.author = Some(creator);
-            }
-            if let Some(description) = dc.description {
-                doc.info.subject = Some(description);
-            }
-            doc.set_xmp_metadata(xmp_packet.clone());
-        }
+        describe(&mut doc, fo_tree);
         Ok(doc)
+    }
+
+    /// An empty document with the metadata, the language and the bookmarks of `fo_tree`,
+    /// for [`PdfRenderer::stream`]
+    pub fn document(&self, fo_tree: &fop_core::FoTree) -> PdfDocument {
+        let mut doc = PdfDocument::new();
+        describe(&mut doc, fo_tree);
+        doc
+    }
+
+    /// Writes the pages of the layout engine as they are finished.
+    ///
+    /// `settings` is a document without pages, such as that of [`PdfRenderer::document`]:
+    /// its metadata, bookmarks, encryption and conformance become those of the file.
+    /// `fo_tree` and the conversion have to be those of the layout. The result is a
+    /// [`PageSink`](fop_layout::area::page::PageSink); at the end,
+    /// [`PdfPageSink::finish`] has to be called.
+    ///
+    /// ```
+    /// use fop_core::FoTreeBuilder;
+    /// use fop_fonts::{FontPolicy, StandardFonts};
+    /// use fop_layout::flow::DocumentLayout;
+    /// use fop_render::{Engine, PdfRenderer};
+    ///
+    /// # fn main() -> fop_types::Result<()> {
+    /// # let document = r#"<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
+    /// #   <fo:layout-master-set>
+    /// #     <fo:simple-page-master master-name="page"><fo:region-body/></fo:simple-page-master>
+    /// #   </fo:layout-master-set>
+    /// #   <fo:page-sequence master-reference="page">
+    /// #     <fo:flow flow-name="xsl-region-body"><fo:block>Hello</fo:block></fo:flow>
+    /// #   </fo:page-sequence>
+    /// # </fo:root>"#;
+    /// let policy = FontPolicy {
+    ///     need_embedding: true,
+    ///     standard_fonts: StandardFonts::ByName,
+    /// };
+    /// let conversion = Engine::default().conversion(Default::default(), policy);
+    /// let fo = FoTreeBuilder::new().parse_str(document)?;
+    /// let renderer = PdfRenderer::for_conversion(&conversion);
+    /// // Any `std::io::Write`, such as a file
+    /// let mut sink = renderer.stream(renderer.document(&fo), &fo, Vec::new())?;
+    /// DocumentLayout::new(&fo, conversion.services()).run(&mut sink)?;
+    /// let file = sink.finish()?;
+    /// assert!(file.starts_with(b"%PDF-"));
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Fails if the settings are not possible, and if the output does.
+    pub fn stream<'a, W: Write>(
+        &self,
+        settings: PdfDocument,
+        fo_tree: &'a fop_core::FoTree,
+        output: W,
+    ) -> Result<PdfPageSink<'a, W>> {
+        PdfPageSink::new(settings, fo_tree, &self.conversion(), output)
     }
 
     /// Render an area tree to a PDF document
@@ -238,6 +276,35 @@ impl PdfRenderer {
             fonts: font_cache,
         }
         .page(page_id)
+    }
+}
+
+/// Takes over what a document says about itself.
+fn describe(doc: &mut PdfDocument, fo_tree: &fop_core::FoTree) {
+    // Extract bookmarks from the FO tree and add to document
+    if let Ok(Some(outline)) = super::outline::extract_outline_from_fo_tree(fo_tree) {
+        doc.set_outline(outline);
+    }
+    // Set document language from fo:root xml:lang attribute
+    if let Some(ref lang) = fo_tree.document_lang {
+        doc.info.lang = Some(lang.clone());
+    }
+    // Bridge XMP metadata from fo:declarations <x:xmpmeta> blocks.
+    // The first packet wins; additional packets are ignored for now.
+    if let Some(xmp_packet) = fo_tree.xmp_packets.first() {
+        // Extract Dublin Core fields and sync them to the /Info dictionary
+        // so that both sources stay consistent.
+        let dc = extract_dc_fields(xmp_packet);
+        if let Some(title) = dc.title {
+            doc.info.title = Some(title);
+        }
+        if let Some(creator) = dc.creator {
+            doc.info.author = Some(creator);
+        }
+        if let Some(description) = dc.description {
+            doc.info.subject = Some(description);
+        }
+        doc.set_xmp_metadata(xmp_packet.clone());
     }
 }
 

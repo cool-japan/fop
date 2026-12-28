@@ -9,9 +9,16 @@
 //! Only what the area tree contains is written (XSL-FO 1.1, 4.9): there are no
 //! added titles or separators except for the end of a page.
 
+use crate::engine::Conversion;
+use fop_core::FoTree;
 use fop_layout::area::{Area, AreaTree, AreaType};
 use fop_layout::AreaId;
 use fop_types::Result;
+use std::io::Write;
+
+mod page;
+
+pub use page::TextPageSink;
 
 /// Text renderer - converts area trees to plain text
 pub struct TextRenderer {
@@ -35,25 +42,28 @@ impl TextRenderer {
 
     /// Render an area tree to plain text, keeping the arrangement of the page
     pub fn render_to_text(&self, area_tree: &AreaTree) -> Result<String> {
-        let pages: Vec<String> = pages(area_tree)
-            .map(|flows| {
-                let flows: Vec<String> = flows.iter().map(|flow| arrange(flow)).collect();
-                flows.join("\n")
-            })
-            .collect();
-        if pages.iter().all(String::is_empty) {
-            return Ok(String::new());
-        }
+        let mut separated = Separated::new(self.use_form_feed);
         let mut output = String::new();
-        for (index, page) in pages.iter().enumerate() {
-            if index > 0 && self.use_form_feed {
-                output.push('\x0C');
-            } else if index > 0 {
-                output.push_str(&format!("\n--- Page {} ---\n\n", index + 1));
-            }
-            output.push_str(page);
+        for flows in pages(area_tree) {
+            output.push_str(&separated.page(&flows));
         }
         Ok(output)
+    }
+
+    /// Writes the pages of the layout engine as they are finished, arranged as by
+    /// [`Self::render_to_text`].
+    ///
+    /// `fo_tree` and `conversion` have to be those of the layout. A page with content that
+    /// depends on later pages, such as their number, waits for it, and so do those after it.
+    /// At the end, [`TextPageSink::finish`] has to be called.
+    pub fn stream<'a, W: Write>(
+        &self,
+        fo_tree: &'a FoTree,
+        conversion: &Conversion,
+        output: W,
+    ) -> TextPageSink<'a, W> {
+        let separated = Separated::new(self.use_form_feed);
+        TextPageSink::new(fo_tree, conversion, separated, output)
     }
 
     /// Extract the text in reading order without any arrangement: every line
@@ -82,6 +92,46 @@ impl TextRenderer {
 impl Default for TextRenderer {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// The texts of pages with separators between them. Without any text, there are none.
+#[derive(Debug)]
+struct Separated {
+    use_form_feed: bool,
+    pages: usize,
+    /// The separators before the first page with a text
+    waiting: String,
+    has_text: bool,
+}
+
+impl Separated {
+    fn new(use_form_feed: bool) -> Self {
+        Self {
+            use_form_feed,
+            pages: 0,
+            waiting: String::new(),
+            has_text: false,
+        }
+    }
+
+    /// What has to be written for the next page
+    fn page(&mut self, flows: &[Vec<Run>]) -> String {
+        self.pages += 1;
+        if self.pages > 1 && self.use_form_feed {
+            self.waiting.push('\x0C');
+        } else if self.pages > 1 {
+            let separator = format!("\n--- Page {} ---\n\n", self.pages);
+            self.waiting.push_str(&separator);
+        }
+        let flows: Vec<String> = flows.iter().map(|flow| arrange(flow)).collect();
+        let text = flows.join("\n");
+        self.has_text |= !text.is_empty();
+        if self.has_text {
+            std::mem::take(&mut self.waiting) + &text
+        } else {
+            String::new()
+        }
     }
 }
 

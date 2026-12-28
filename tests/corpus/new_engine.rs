@@ -1,17 +1,15 @@
-//! The new layout engine in the harness: a page made by hand goes through the area
-//! tree into a PDF file, and the marks for the new engine work like the others.
+//! The new layout engine in the harness: a page made by hand becomes a PDF file, and the
+//! marks for the new engine work like the others.
 
 use crate::expect::{self, Engine};
-use crate::runner::{convert, convert_file, documents, judge, paint, with_services, Case};
+use crate::runner::{conversion_of, convert, convert_file, documents, judge, write, Case};
 use crate::source::painted_words;
 use crate::support::probe::{Probe, Target, Word};
 use fop_core::{ComputedStyle, FoTree, FoTreeBuilder};
 use fop_fonts::{FontRequest, TextStyle};
 use fop_layout::area::page::{
-    self, Decoration, LeaderRun, LinkTarget, PageArea, PageNode, PageNodeKind, PagePoint, PageSink,
-    TextRun,
+    self, Decoration, LeaderRun, LinkTarget, PageArea, PageNode, PageNodeKind, PagePoint, TextRun,
 };
-use fop_layout::flow::compat::AreaTreeSink;
 use fop_resources::{ImageError, ResourceError};
 use fop_types::Length;
 use std::sync::Arc;
@@ -38,8 +36,8 @@ fn style(fo: &FoTree, id: &str) -> Arc<ComputedStyle> {
 fn near(what: &str, found: &[f64], expected: &[f64]) {
     assert_eq!(found.len(), expected.len(), "{what}");
     for (a, b) in found.iter().zip(expected) {
-        // One millipoint for the area tree, and the rounding of the PDF file
-        assert!((a - b).abs() < 0.0021, "{what}: {found:?} != {expected:?}");
+        // The rounding of the PDF file
+        assert!((a - b).abs() < 0.0011, "{what}: {found:?} != {expected:?}");
     }
 }
 
@@ -54,7 +52,9 @@ fn a_page_made_by_hand_is_painted_where_it_says() {
     writer.write_image_data(&[0]).expect("test: pixel");
     drop(writer);
 
-    let tree = with_services(|services| {
+    let conversion = conversion_of("");
+    let services = conversion.services();
+    let pdf = write(&fo, &conversion, |sink| {
         let text = |id: &str, size: f64, text: &str, [x, baseline]: [i32; 2]| {
             let style = style(&fo, id);
             let mut font = FontRequest::new(style.font.family[0].as_str());
@@ -132,15 +132,12 @@ fn a_page_made_by_hand_is_painted_where_it_says() {
         let image = PageNode::new(None, [10_000, 20_000, 50_000, 25_000], image);
         page::open(&mut second.nodes, image);
 
-        let mut sink = AreaTreeSink::new(&fo, services);
-        sink.page(first).expect("test: taken");
-        sink.page(second).expect("test: taken");
+        sink.page(first)?;
+        sink.page(second)?;
         let late = vec![text("blue", 10.0, "late", [200_000, 120_000])];
-        sink.late(0, 0, late).expect("test: taken");
-        sink.finish().expect("test: complete")
+        sink.late(0, 0, late)
     });
-    let pdf = paint(&tree, &fo).expect("test: painted");
-    let probe = Probe::load(&pdf).expect("test: readable PDF");
+    let probe = Probe::load(&pdf.expect("test: painted")).expect("test: readable PDF");
 
     let sizes = probe.pages.iter().flat_map(|p| [p.width, p.height]);
     let sizes: Vec<f64> = sizes.collect();
@@ -180,7 +177,8 @@ fn a_page_made_by_hand_is_painted_where_it_says() {
     };
     let background = fill([0.0, 1.0, 0.0]);
     assert_eq!(background.len(), 1);
-    near("background", &background[0], &[50.0, 40.0, 250.0, 70.0]);
+    // Inside of the borders, of which there is none at the top (XSL-FO 1.1, 7.8)
+    near("background", &background[0], &[52.0, 40.0, 248.0, 68.0]);
     let rule = fill(blue);
     let rule = rule.iter().find(|area| area[1] > 90.0);
     near(
@@ -189,11 +187,10 @@ fn a_page_made_by_hand_is_painted_where_it_says() {
         &[60.0, 100.0, 150.0, 101.5],
     );
     // The box goes on above, so it has no border at 41. The centre of the other one is
-    // at 69, but the PDF writer paints it half of its width too far out (pdf-22).
+    // at 69.
     let rules = page.rules.iter().filter(|r| r.horizontal && r.at < 90.0);
     let borders: Vec<f64> = rules.map(|r| r.at).collect();
-    assert_eq!(borders.len(), 1, "{borders:?}");
-    assert!((borders[0] - 69.0).abs() <= 1.0, "{borders:?}");
+    near("border", &borders, &[69.0]);
 
     assert_eq!(probe.pages[1].images.len(), 1);
     near(
@@ -207,14 +204,14 @@ fn a_page_made_by_hand_is_painted_where_it_says() {
 #[test]
 fn the_new_engine_can_load_images_in_the_document_only() {
     let gif = "data:image/gif;base64,R0lGODlhAgABAIAAAP///wAAACwAAAAAAgABAAACAoRRADs=";
-    with_services(|services| {
-        let load = |src| services.images.load(services.ctx, None, src);
-        let info = load(gif).map(|image| services.images.info(image));
-        let size = info.map(|info| info.map(|info| (info.width, info.height)));
-        assert_eq!(size, Ok(Some((2, 1))));
-        let denied = ImageError::Resource(ResourceError::Denied);
-        assert_eq!(load("file:///logo.gif"), Err(denied));
-    });
+    let conversion = conversion_of("");
+    let services = conversion.services();
+    let load = |src| services.images.load(services.ctx, None, src);
+    let info = load(gif).map(|image| services.images.info(image));
+    let size = info.map(|info| info.map(|info| (info.width, info.height)));
+    assert_eq!(size, Ok(Some((2, 1))));
+    let denied = ImageError::Resource(ResourceError::Denied);
+    assert_eq!(load("file:///logo.gif"), Err(denied));
 }
 
 const FO: &str = r#"<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">

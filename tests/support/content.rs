@@ -112,6 +112,9 @@ pub enum Painted {
     Shape {
         fill: [f64; 3],
         rect: [f64; 4],
+        /// The corners of a trapezoid with two horizontal or two vertical edges: one side
+        /// of a border whose corners are mitred
+        side: Option<[(f64, f64); 4]>,
     },
     /// One stroked straight segment, reduced to the part inside the clip if it
     /// is horizontal or vertical.
@@ -350,6 +353,7 @@ impl Interpreter<'_> {
                 self.close();
                 self.paint(false, true);
             }
+            "f*" if self.ring() => {}
             "f" | "F" | "f*" => self.paint(true, false),
             "B" | "B*" => self.paint(true, true),
             "b" | "b*" => {
@@ -467,6 +471,40 @@ impl Interpreter<'_> {
         }
     }
 
+    /// Paints the path if it is a rectangle with a rectangular hole, such as the border of a
+    /// box: four rectangles, each with the corners at its ends.
+    fn ring(&mut self) -> bool {
+        let [outer, inner] = &self.path[..] else {
+            return false;
+        };
+        let is_plain = !self.curved && !self.pending_clip;
+        if !is_plain || !is_rectangle(outer) || !is_rectangle(inner) {
+            return false;
+        }
+        let ([x0, y0, x1, y1], [left, low, right, high]) =
+            (bounding_box(outer), bounding_box(inner));
+        if left < x0 || low < y0 || right > x1 || high > y1 {
+            return false;
+        }
+        self.path.clear();
+        for side in [
+            [x0, high, x1, y1],
+            [right, y0, x1, y1],
+            [x0, y0, x1, low],
+            [x0, y0, left, y1],
+        ] {
+            let Some([x0, y0, x1, y1]) = clipped(self.state.clip, side) else {
+                continue;
+            };
+            self.painted.push(Painted::Rect {
+                fill: self.state.fill,
+                rect: [x0, y0, x1 - x0, y1 - y0],
+                opaque: self.state.fill_alpha >= 1.0,
+            });
+        }
+        true
+    }
+
     fn paint(&mut self, fill: bool, stroke: bool) {
         let path = std::mem::take(&mut self.path);
         let curved = std::mem::take(&mut self.curved);
@@ -481,7 +519,8 @@ impl Interpreter<'_> {
                     let opaque = self.state.fill_alpha >= 1.0;
                     Painted::Rect { fill, rect, opaque }
                 } else {
-                    Painted::Shape { fill, rect }
+                    let side = trapezoid(subpath).filter(|_| !curved);
+                    Painted::Shape { fill, rect, side }
                 });
             }
         }
@@ -661,6 +700,15 @@ fn colour(operator: &str, operands: &[Object]) -> Result<[f64; 3]> {
         4 => Ok(cmyk(take(operator, operands)?)),
         _ => Err(format!("{operator}: unsupported colour {operands:?}")),
     }
+}
+
+fn trapezoid(subpath: &[Point]) -> Option<[Point; 4]> {
+    let [a, b, c, d, e] = *subpath else {
+        return None;
+    };
+    let is_level = |p: Point, q: Point| p.0 == q.0 || p.1 == q.1;
+    let is_side = (is_level(a, b) && is_level(c, d)) || (is_level(b, c) && is_level(d, a));
+    (a == e && is_side).then_some([a, b, c, d])
 }
 
 fn is_rectangle(subpath: &[Point]) -> bool {

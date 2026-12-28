@@ -1,11 +1,11 @@
 //! Painting of text areas.
 
 use super::fonts::{is_filler, Code, TextFonts};
-use crate::paint::{decoration_bars, items, readable, Item};
+use crate::paint::{decoration_bars, has_objects, items, readable, Decoration, Item};
 use crate::pdf::cidfont::utf16_hex;
 use crate::pdf::document::PdfPage;
-use fop_fonts::{PlacedGlyph, ShapedLine};
-use fop_layout::area::{Area, TextDecoration};
+use fop_fonts::{FontMetrics, PlacedGlyph, ShapedLine};
+use fop_layout::area::Area;
 use fop_layout::AreaId;
 use fop_types::{Color, Length};
 use std::fmt::Write;
@@ -24,7 +24,7 @@ pub(super) struct TextBox {
 const TOLERANCE: f64 = 0.0005;
 
 /// A number for a content stream: at most four decimals and no exponent.
-struct Num(f64);
+pub(super) struct Num(pub(super) f64);
 
 impl std::fmt::Display for Num {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -62,36 +62,81 @@ pub(super) fn paint_text(
     let shift = traits.baseline_shift.unwrap_or(0.0) * size;
     let baseline = place.top - (place.height + extent * scale) / 2.0 + shift;
 
-    let colour = traits.color.unwrap_or(Color::BLACK);
-    // Text in a transparent colour can still be searched.
-    let shown = Shown::of(line, area, fonts, colour.a == 0);
-    if shown.ops.is_empty() {
-        return total;
-    }
+    let place = LineAt {
+        line,
+        has_objects: has_objects(area),
+        left: place.left,
+        baseline,
+        size,
+        color: traits.color.unwrap_or(Color::BLACK),
+        decoration: Decoration::of_area(area),
+        metrics,
+    };
+    page.content
+        .extend_from_slice(line_operators(&place, fonts).as_bytes());
+    total
+}
+
+/// A line and its place on the page, with y upwards
+pub(in crate::pdf) struct LineAt<'a> {
+    pub line: &'a ShapedLine,
+    /// See [`items`]
+    pub has_objects: bool,
+    pub left: f64,
+    pub baseline: f64,
+    /// Font size, and the sizes of the font at the first run
+    pub size: f64,
+    pub metrics: &'a FontMetrics,
+    pub color: Color,
+    pub decoration: Decoration,
+}
+
+/// The operators that paint a line, none if there is nothing in it
+pub(in crate::pdf) fn line_operators(at: &LineAt<'_>, fonts: &TextFonts) -> String {
+    let (left, baseline, color) = (at.left, at.baseline, at.color);
     let mut ops = String::new();
+    // Text in a transparent colour can still be searched.
+    let shown = Shown::of(at.line, at.has_objects, fonts, color.a == 0);
+    if shown.ops.is_empty() {
+        return ops;
+    }
+    let bars: Vec<_> = if color.a == 0 {
+        Vec::new()
+    } else {
+        decoration_bars(at.decoration, at.metrics, at.size).collect()
+    };
+    let set_color = |ops: &mut String, color: Color| {
+        let [r, g, b] = [color.r, color.g, color.b].map(|v| Num(f64::from(v) / 255.0));
+        let _ = writeln!(ops, "{r} {g} {b} rg {r} {g} {b} RG");
+    };
     // Colour and line width outlive the text object (ISO 32000-1, 9.3.1), so they get
     // a graphics state of their own.
-    let changes_state = colour != Color::BLACK || !shown.marks.is_empty();
+    let changes_state = color != Color::BLACK
+        || !shown.marks.is_empty()
+        || bars.iter().any(|&(.., bar)| bar != color);
     if changes_state {
         ops.push_str("q\n");
-        let [r, g, b] = [colour.r, colour.g, colour.b].map(|v| Num(f64::from(v) / 255.0));
-        let _ = writeln!(ops, "{r} {g} {b} rg {r} {g} {b} RG");
+        set_color(&mut ops, color);
     }
-    let _ = write!(ops, "BT\n{} {} Td\n", Num(place.left), Num(baseline));
+    let _ = write!(ops, "BT\n{} {} Td\n", Num(left), Num(baseline));
     ops.push_str(&shown.ops);
     ops.push_str("ET\n");
-    if colour.a != 0 {
+    if color.a != 0 {
         for mark in &shown.marks {
-            missing_box(&mut ops, place.left, baseline, mark);
+            missing_box(&mut ops, left, baseline, mark);
         }
-        let decoration = traits.text_decoration.unwrap_or(TextDecoration::NONE);
-        for (edge, thickness) in decoration_bars(decoration, metrics, size) {
+        let mut last = color;
+        for (edge, thickness, bar) in bars {
+            if last != bar {
+                set_color(&mut ops, bar);
+                last = bar;
+            }
             let _ = writeln!(
                 ops,
                 "{} {} {} {} re f",
-                Num(place.left),
+                Num(left),
                 Num(baseline + edge - thickness),
-                Num(total.to_pt()),
+                Num(at.line.width().to_pt()),
                 Num(thickness)
             );
         }
@@ -99,8 +144,7 @@ pub(super) fn paint_text(
     if changes_state {
         ops.push_str("Q\n");
     }
-    page.content.extend_from_slice(ops.as_bytes());
-    total
+    ops
 }
 
 /// Writes the operators that show a line.
@@ -146,7 +190,7 @@ struct PlacedMark {
 }
 
 impl<'a> Shown<'a> {
-    fn of(line: &ShapedLine, area: &Area, fonts: &'a TextFonts, all_hidden: bool) -> Self {
+    fn of(line: &ShapedLine, has_objects: bool, fonts: &'a TextFonts, all_hidden: bool) -> Self {
         let mut shown = Self {
             fonts,
             ops: String::new(),
@@ -163,7 +207,7 @@ impl<'a> Shown<'a> {
             backwards: false,
             row: None,
         };
-        items(line, area, |item| match item {
+        items(line, has_objects, |item| match item {
             Item::Run {
                 room, backwards, ..
             } => {

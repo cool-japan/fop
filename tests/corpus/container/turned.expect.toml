@@ -24,7 +24,6 @@ The container is from (50, 110) to (150, 170). A quarter turn counter-clockwise:
 up from its lower edge, and the first is at its left edge: 50 + 8.36. The baseline of a
 turned word is given by its start."""
 known_failure = ["block-16"]
-known_failure_new = ["S6-W"]
 
 [[check]]
 kind = "anchor"
@@ -33,7 +32,6 @@ left = 70.36
 baseline = 128
 derivation = "The second line, 50 + 12 + 8.36. It ends at the upper edge: 110 + 3 x 6."
 known_failure = ["block-16"]
-known_failure_new = ["S6-W"]
 
 [[check]]
 kind = "anchor"
@@ -46,7 +44,6 @@ Inside of the outer container, (x, y) is at (50 + y, 170 - x) of the page. The i
 from (0, 24) to (36, 54) there, and its (u, v) at (v, 54 - u). The word starts at u = 0,
 v = 8.36, which is (8.36, 54) and so (104, 161.64). It is 24 long and runs to the left."""
 known_failure = ["block-16"]
-known_failure_new = ["S6-W"]
 
 [[check]]
 kind = "anchor"
@@ -55,7 +52,6 @@ right = 170
 baseline = 201.64
 derivation = "From (50, 170) to (170, 210), turned by a half: from the right edge, 8.36 above the lower one."
 known_failure = ["block-16"]
-known_failure_new = ["S6-W"]
 
 [[check]]
 kind = "anchor"
@@ -64,7 +60,6 @@ left = 89.64
 baseline = 210
 derivation = "From (50, 210) to (98, 246), turned clockwise: down from the upper edge, 8.36 from the right one."
 known_failure = ["block-16"]
-known_failure_new = ["S6-W"]
 
 [[check]]
 kind = "fill"
