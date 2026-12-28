@@ -18,9 +18,9 @@ that it could not typeset an ordinary business document correctly, although its
 documentation said otherwise. The most important limits, all of which still
 apply to the present state of 0.2.0:
 
-- **Python and WebAssembly use the 14 standard fonts only**, which have no Japanese,
-  Cyrillic or Arabic letters. The `fop` command uses the fonts of the system, and
-  for PDF files those of `--font-dir`.
+- **WebAssembly has no fonts of its own** beyond the 14 standard ones, which have no
+  Japanese, Cyrillic or Arabic letters; the page has to hand others over. The `fop`
+  command and Python use the fonts of the system.
 - **Inline elements break the line.** Each `fo:inline`, `fo:basic-link` and
   `fo:page-number` starts a new line.
 - **Tables do not break across pages** and have a fixed row height, and the
@@ -28,7 +28,7 @@ apply to the present state of 0.2.0:
 - **Content is lost without a warning**: tables with a caption, and
   headers and footers in regions with a name of their own, as the DocBook
   stylesheets write them.
-- **Images are not shown.**
+- **Images are not shown.** They are loaded and checked, and a warning says so.
 
 Version 0.2.0 replaces the style system, the layout engine and the output
 backends; the programming interface changes with it. What works today:
@@ -56,6 +56,7 @@ fop input.fo output.pdf
 fop -fo input.fo -pdf output.pdf       # the syntax of Apache FOP
 fop input.fo output.svg
 fop input.fo output.pdf --stats
+fop input.fo output.pdf --font-dir fonts --allow pictures --timeout 60
 fop input.fo --validate-only
 ```
 
@@ -104,8 +105,8 @@ The programs in `examples/` run with `cargo run --example NAME`:
 
 [fop-python](crates/fop-python/README.md) (package `fop2` on PyPI) and
 [fop-wasm](crates/fop-wasm/README.md) (package `@cooljapan/fop` on npm) convert
-strings to PDF, SVG and text. They have the limits above; bookmarks and document
-information are missing from their PDF output as well.
+XSL-FO to PDF, SVG and text, with fonts, limits and a function for warnings that the
+program supplies. They have the limits above.
 
 ## Crates
 

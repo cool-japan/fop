@@ -148,8 +148,9 @@ still be unusable.
 ## Graphics
 
 - `fo:external-graphic`, `fo:instream-foreign-object` and `background-image` are
-  not shown. The `fop` command checks whether the pictures of the first two can be
-  loaded, and warns that they are missing in the output.
+  not shown. The `fop` command and the bindings load the pictures of `fo:external-graphic`
+  to report those that are missing or not allowed, and warn that the pictures of the
+  first two are not in the output.
 
 ## Output formats
 
@@ -175,8 +176,8 @@ still be unusable.
   any moment, except while the document is parsed.
 - `--validate-only` calls a document valid if it can be read. Elements that are
   not allowed where they are give a warning only.
-- Python and WebAssembly cannot use fonts or images and do not write bookmarks,
-  document information or XMP metadata.
+- Python and WebAssembly have no options for PNG, JPEG and PostScript output,
+  encryption, PDF/A, or the title and other document information.
 
 ## Memory and speed
 
