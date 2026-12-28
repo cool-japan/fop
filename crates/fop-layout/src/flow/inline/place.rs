@@ -10,9 +10,10 @@ use crate::area::page::{close, open, PageNode, PageNodeKind, TextRun};
 use crate::flow::axes::{Axes, LogicalPoint, LogicalRect, LogicalSize, PhysicalRect};
 use crate::flow::element::Elastic;
 use crate::flow::frame::{between, Between, Case};
-use crate::flow::style::base_direction;
+use crate::flow::style::{base_direction, CONTENT_OVERFLOW};
 use crate::flow::Mpt;
 use crate::Services;
+use fop_context::{Event, Severity};
 use fop_core::style::{TextAlign, TextAlignLast};
 use fop_core::{ComputedStyle, NodeId, Result};
 use fop_fonts::{BaseDirection, ShapedLine};
@@ -86,6 +87,7 @@ pub fn place_line(
     let align = alignment(style, line.last, reference.bound_at_end);
     let judged = paragraph.items.extent(from, to);
     content.fit(line.width, judged, align == TextAlign::Justify);
+    content.report_numbers(services, line.width, judged)?;
     let width = content.width();
     let rest = (line.width - width).max(0);
     let offset = match align {
@@ -215,6 +217,8 @@ pub(super) struct LineContent<'p> {
     slots: HashMap<usize, Option<ShapedLine>>,
     /// How much shorter the numbers are than what was reserved
     saved: Mpt,
+    /// The first number that is longer
+    long: Option<String>,
     /// How far the elastic parts are stretched or shrunk
     ratio: f64,
 }
@@ -250,6 +254,7 @@ impl<'p> LineContent<'p> {
             edges: Vec::new(),
             slots: HashMap::new(),
             saved: 0,
+            long: None,
             ratio: 0.0,
         };
         content.arrange();
@@ -264,7 +269,11 @@ impl<'p> LineContent<'p> {
                 let number = spot.numbers.shape(services, slot, &piece.frame.style)?;
                 if let Some(number) = &number {
                     let reserved = content.shaped.part(runs.clone()).width().to_mpt();
-                    content.saved += reserved - number.width().to_mpt();
+                    let saved = reserved - number.width().to_mpt();
+                    content.saved += saved;
+                    if saved < 0 && content.long.is_none() {
+                        content.long = spot.numbers.text(slot).map(str::to_owned);
+                    }
                 }
                 content.slots.insert(runs.start, number);
             }
@@ -436,6 +445,29 @@ impl<'p> LineContent<'p> {
                 number.justify(Length::from_mpt(after - before), rule);
             }
         }
+    }
+
+    /// Reports a number that makes the line longer than its area. `judged` is the length
+    /// with the reserved text. A line that is too long with that has an event already.
+    fn report_numbers(&self, services: Services<'_>, width: Mpt, judged: Elastic) -> Result<()> {
+        let Some(number) = &self.long else {
+            return Ok(());
+        };
+        let reserved = if self.paragraph.spaces() == Spaces::Rigid {
+            judged.opt
+        } else {
+            judged.min
+        };
+        let over = reserved - self.saved - width;
+        if over <= TOLERANCE || reserved - width > TOLERANCE {
+            return Ok(());
+        }
+        let message = format!(
+            "with the page number \"{number}\" a line is {} wider than its area",
+            Length::from_mpt(over)
+        );
+        let event = Event::new(CONTENT_OVERFLOW, Severity::Warning, message);
+        Ok(services.ctx.report(event.with_param("line", number))?)
     }
 
     /// Adds the areas of the content. `x` is where it begins on the page.

@@ -21,8 +21,12 @@ const MASTERS: [(&str, u32); 4] = [("other", 100), ("last", 200), ("blank", 300)
 
 /// `alike` tells whether all bodies are 80 wide. Otherwise their margins are.
 fn masters(alike: bool) -> String {
+    masters_of(MASTERS, alike)
+}
+
+fn masters_of(masters: [(&str, u32); 4], alike: bool) -> String {
     let mut set = String::new();
-    for (name, width) in MASTERS {
+    for (name, width) in masters {
         let right = if alike { width - 90 } else { 10 };
         let _ = write!(
             set,
@@ -324,23 +328,103 @@ fn unknown_formats_are_reported() {
 #[test]
 fn folio_prefix_and_suffix_are_part_of_the_number() {
     let affixes = "<fo:folio-prefix>\n  A\n  - </fo:folio-prefix><fo:folio-suffix> /<fo:character character=\"x\"/> </fo:folio-suffix>";
-    let front = sequence(r#"format="(i)" force-page-count="even""#, affixes, 1);
+    let front = sequence(r#"format="(1)" force-page-count="even""#, affixes, 1);
     let main = sequence("", "", 1);
     let expected = [
-        page("A - (i) /x", 100),
-        page("A - (ii) /x", 400),
+        page("A - (1) /x", 100),
+        page("A - (2) /x", 400),
         page("3", 200),
     ];
     assert_eq!(pages(&(front + &main)), expected);
 
-    let bold = r#"<fo:folio-prefix>A<fo:inline font-weight="bold">B</fo:inline></fo:folio-prefix>"#;
-    let job = Job::new();
-    let pages = job.pages(&tree(&sequence("", bold, 1)));
-    assert_eq!(&*pages[0].label, "AB1");
-    let events = events(&job);
-    let found = events.iter().map(|e| (e.id.as_str(), e.param("element")));
-    let expected = ("fo.unsupported-element", Some("inline"));
-    assert_eq!(found.collect::<Vec<_>>(), [expected]);
+    for (affix, element) in [
+        (
+            r#"<fo:folio-prefix>A<fo:inline font-weight="bold">B</fo:inline></fo:folio-prefix>"#,
+            "inline",
+        ),
+        (
+            r#"<fo:folio-prefix font-weight="bold">AB</fo:folio-prefix>"#,
+            "folio-prefix",
+        ),
+        (
+            r##"<fo:folio-prefix color="#ff0000">AB</fo:folio-prefix>"##,
+            "folio-prefix",
+        ),
+    ] {
+        let job = Job::new();
+        let pages = job.pages(&tree(&sequence("", affix, 1)));
+        assert_eq!(&*pages[0].label, "AB1");
+        let events = events(&job);
+        let found = events.iter().map(|e| (e.id.as_str(), e.param("element")));
+        let expected = ("fo.unsupported-element", Some(element));
+        assert_eq!(found.collect::<Vec<_>>(), [expected]);
+    }
+
+    // Only spaces, tabs and line ends are white space (XML 1.0, 2.3).
+    let hard = "<fo:folio-prefix> \u{A0}p.\u{A0}</fo:folio-prefix><fo:folio-suffix>\u{3000} </fo:folio-suffix>";
+    let pages = Job::new().pages(&tree(&sequence("", hard, 1)));
+    assert_eq!(&*pages[0].label, "\u{A0}p.\u{A0}1\u{3000}");
+}
+
+/// A line is broken before its number is known. What is reserved has all that belongs to the
+/// number, so that nothing ends beyond the edge: lines of 30 characters.
+#[test]
+fn lines_have_room_for_the_whole_number() {
+    for (attributes, affix, label) in [
+        (r#"format="(i)" initial-page-number="38""#, "", "(xxxviii)"),
+        (
+            r#"initial-page-number="1234567" grouping-separator="," grouping-size="3""#,
+            "",
+            "1,234,567",
+        ),
+        (
+            "",
+            r#"<fo:folio-prefix>pp<fo:character character="p"/></fo:folio-prefix>"#,
+            "ppp1",
+        ),
+    ] {
+        for before in 1..30 {
+            let block = format!(
+                "<fo:block>{} <fo:page-number/> b</fo:block>",
+                "a".repeat(before)
+            );
+            let sequence = format!(
+                r#"<fo:page-sequence master-reference="m" {attributes}>{affix}<fo:flow flow-name="xsl-region-body" font-family="Courier" font-size="10pt" line-height="12pt">{block}</fo:flow></fo:page-sequence>"#
+            );
+            let wide = masters_of(MASTERS.map(|(name, _)| (name, 200)), false);
+            let wide = wide.replace(r#"page-height="32pt""#, r#"page-height="60pt""#);
+            let job = Job::new();
+            let pages = job.pages(&document(&wide, &sequence));
+            let found = lines(&pages[0]);
+            let text: Vec<_> = found.iter().map(|line| line.text.as_str()).collect();
+            assert_eq!(text.join(" "), format!("{} {label} b", "a".repeat(before)));
+            assert!(found.iter().all(|line| line.right <= 180_000), "{found:?}");
+            assert!(events(&job).is_empty(), "{label} after {before}");
+        }
+    }
+}
+
+/// A number that is longer than what was reserved can still end beyond the edge.
+#[test]
+fn numbers_without_room_are_reported() {
+    let words = "aaaaaaaaaaaaaaaaa <fo:page-number/>";
+    let find = |first: &str, words: &str| {
+        let sequence = format!(
+            r#"<fo:page-sequence master-reference="m" format="i" initial-page-number="{first}"><fo:flow flow-name="xsl-region-body" font-family="Courier" font-size="5pt" line-height="12pt"><fo:block>{words}</fo:block></fo:flow></fo:page-sequence>"#
+        );
+        let job = Job::new();
+        job.pages(&document(&masters(true), &sequence));
+        let events = events(&job).into_iter();
+        let events = events.map(|event| (event.id.as_str().to_owned(), event.message));
+        events.collect::<Vec<_>>()
+    };
+    // 26 characters fit; 17, a space and the 7 that are reserved are 25, and
+    // mmmdccclxxxviii has 15.
+    let message = r#"with the page number "mmmdccclxxxviii" a line is 19pt wider than its area"#;
+    let event = ("layout.content-overflow".to_owned(), message.to_owned());
+    assert_eq!(find("3888", words), [event]);
+    assert_eq!(find("38", words), []);
+    assert_eq!(find("3888", "a <fo:page-number/>"), []);
 }
 
 /// Any text with any rule for the number of pages: the last page has the master for it,

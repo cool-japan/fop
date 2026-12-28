@@ -36,7 +36,9 @@ use inline::collect::Sources;
 use inline::slot::Numbers;
 use page::breaker::{Chosen, Fault, PageBreaker, Place};
 use page::inserts::Inserts;
-use page::master::{PageGeometry, PageMaster, PageMasters, NO_MASTER_LEFT, UNKNOWN_MASTER};
+use page::master::{
+    PageGeometry, PageMaster, PageMasters, NO_MASTER_LEFT, REPEATED_MASTER, UNKNOWN_MASTER,
+};
 use page::number::{more_than_text, NumberFormat, Numbering};
 use page::parts::{Pages, LAST_PAGE_TOO_SMALL, TOO_FEW_LINES};
 use std::collections::HashMap;
@@ -119,6 +121,11 @@ impl<'d> DocumentLayout<'d> {
     /// Fails if the job is stopped or beyond its limits, if a page has no room for its
     /// content, and with the errors of `sink`.
     pub fn run(mut self, sink: &mut dyn PageSink) -> Result<()> {
+        for (id, name) in self.masters.repeated() {
+            let message =
+                format!("there is more than one page master \"{name}\"; the first one is used");
+            self.warn(REPEATED_MASTER, message, ("master", name), *id)?;
+        }
         // Sequences are never inside of each other, so this is their order.
         let sequences = self.tree.iter().filter_map(|(id, node)| match &node.data {
             FoNodeData::PageSequence { master_reference } => {
@@ -196,12 +203,12 @@ impl<'d> DocumentLayout<'d> {
                 // 6.4.21: a title is no part of the pages.
                 FoNodeData::Title => {}
                 FoNodeData::FolioPrefix | FoNodeData::FolioSuffix => {
-                    let lost = more_than_text(tree, child).and_then(|id| tree.get(id));
+                    let lost = more_than_text(tree, sequence, child).and_then(|id| tree.get(id));
                     if let Some(lost) = lost {
                         let name = lost.data.element_name();
                         let message = format!(
-                            "of fo:{name} in fo:{} only the text is used, in the style of \
-                             the page number",
+                            "in fo:{} only the text is used, in the style of the page number, \
+                             and not all of fo:{name}",
                             node.data.element_name()
                         );
                         let id = DiagnosticCode::UnsupportedElement.event_id();

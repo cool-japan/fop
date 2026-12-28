@@ -437,8 +437,17 @@ fn reserved_numbers() {
         ("A", "WW"),
         ("\u{FF11}", "\u{FF10}\u{FF10}\u{FF10}"),
         ("一", "一一一"),
+        ("(i)", "(xxxviii)"),
+        ("- 1 -", "- 000 -"),
     ] {
-        assert_eq!(widest_number(format), expected, "{format}");
+        let tree = crate::flow::tree::test_support::document(&format!(
+            r#"<fo:page-sequence master-reference="m" format="{format}"/>"#
+        ));
+        let is_sequence = |data: &FoNodeData| matches!(data, FoNodeData::PageSequence { .. });
+        let sequence = tree.iter().find(|(_, node)| is_sequence(&node.data));
+        let sequence = sequence.map(|(id, _)| id);
+        assert!(sequence.is_some());
+        assert_eq!(reserved(&tree, sequence), expected, "{format}");
     }
     let citation = body(
         r#"<fo:block id="b">p.<fo:page-number/>/<fo:page-number-citation ref-id="z"/>/<fo:page-number-citation-last ref-id="none"/></fo:block>"#,

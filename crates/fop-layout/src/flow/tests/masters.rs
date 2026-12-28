@@ -7,7 +7,7 @@ use super::text::{lines, Job};
 use crate::area::page::{PageArea, PageNode, PageNodeKind};
 use crate::flow::page::master::{PageFacts, PageGeometry, PageMasters};
 use fop_context::Severity;
-use fop_core::{FoNodeData, FoTree};
+use fop_core::{ComputedStyle, FoNodeData, FoTree};
 
 const TEXT: &str = r#"font-family="Courier" font-size="10pt" line-height="12pt""#;
 
@@ -273,8 +273,115 @@ fn an_indefinite_width_is_that_of_the_paper() {
         page("indefinite", "indefinite"),
         ((595_276, 12_000), vec![])
     );
-    let event = vec![Some("page-width".to_owned())];
-    assert_eq!(page("indefinite", "50pt"), ((595_276, 50_000), event));
+    let event = |property: &str| vec![Some(property.to_owned())];
+    assert_eq!(
+        page("indefinite", "50pt"),
+        ((595_276, 50_000), event("page-width"))
+    );
+    // The orientation of the page counts, not that of the region: the height stays.
+    let master = r#"<fo:simple-page-master master-name="m" page-width="indefinite" page-height="indefinite"><fo:region-body reference-orientation="90"/></fo:simple-page-master>"#;
+    let job = Job::new();
+    let size = job.pages(&document(master, &content))[0].size;
+    assert_eq!(size, (595_276, 841_890));
+    let events = job.events.take();
+    let properties = events
+        .iter()
+        .map(|e| e.param("property").map(str::to_owned));
+    assert_eq!(properties.collect::<Vec<_>>(), event("page-height"));
+}
+
+/// 7.27.8: names are unique among all page masters and page sequence masters.
+#[test]
+fn a_name_of_two_masters_is_reported() {
+    let page = |name: &str, width: u32| {
+        format!(
+            r#"<fo:simple-page-master master-name="{name}" page-width="{width}pt" page-height="50pt"><fo:region-body/></fo:simple-page-master>"#
+        )
+    };
+    let sequence = r#"<fo:page-sequence-master master-name="m"><fo:single-page-master-reference master-reference="n"/></fo:page-sequence-master>"#;
+    for (set, width) in [
+        (page("m", 100) + &page("m", 200), 100),
+        (page("n", 300) + sequence + &page("m", 100), 300),
+        (page("n", 300) + &page("m", 100) + sequence, 100),
+    ] {
+        let job = Job::new();
+        let content = flow("", "<fo:block>a</fo:block>");
+        let pages = job.pages(&document(&set, &content));
+        assert_eq!(pages[0].size.0, width * 1_000);
+        let events = job.events.take();
+        let found = events.iter().map(|e| (e.id.as_str(), e.param("master")));
+        let expected = ("layout.repeated-page-master", Some("m"));
+        assert_eq!(found.collect::<Vec<_>>(), [expected]);
+    }
+}
+
+/// 6.4.5 and 5.10.4: what is left in the flow is left on the page. Both ways to say it
+/// give the same page; from right to left the region is mirrored, not its left margin.
+#[test]
+fn the_flow_has_the_writing_mode_of_its_region() {
+    let block = r#"<fo:block margin-left="20pt">a</fo:block><fo:block start-indent="20pt">a</fo:block><fo:block text-align="left">a</fo:block>"#;
+    let find = |region: &str, sequence: &str| {
+        let master = master(r#"margin="10pt""#, &format!("<fo:region-body {region}/>"));
+        let job = Job::new();
+        let pages = job.pages(&document(&master, &flow(sequence, block)));
+        assert!(job.events.take().is_empty());
+        let lines = lines(&pages[0]);
+        lines.iter().map(|line| line.left).collect::<Vec<_>>()
+    };
+    // The body is 280 wide, a letter 6.
+    let expected = [274_000, 254_000, 0];
+    let mode = r#"writing-mode="rl-tb""#;
+    let function = r#"writing-mode="from-page-master-region()""#;
+    assert_eq!(find("", mode), expected);
+    assert_eq!(find(mode, function), expected);
+    assert_eq!(find("", function), [20_000, 20_000, 0]);
+}
+
+/// 6.4.8: each reference takes the pages after those of the one before it. The last one is
+/// used for all others.
+#[test]
+fn every_page_has_the_reference_that_counts_for_it() {
+    let page = |name: &str| {
+        format!(
+            r#"<fo:simple-page-master master-name="{name}" page-width="300pt" page-height="200pt"><fo:region-body/></fo:simple-page-master>"#
+        )
+    };
+    let names = ["a", "b", "c"];
+    let mut rng = Rng(3);
+    for _ in 0..50 {
+        let mut references = String::new();
+        let mut expected = Vec::new();
+        for _ in 0..rng.below(40) {
+            let name = names[rng.below(3) as usize];
+            let count = rng.below(4) as usize;
+            references += &format!(
+                r#"<fo:repeatable-page-master-reference master-reference="{name}" maximum-repeats="{count}"/>"#
+            );
+            expected.extend(vec![name; count]);
+        }
+        references += r#"<fo:single-page-master-reference master-reference="a"/>"#;
+        expected.push("a");
+        let set = format!(
+            r#"{}<fo:page-sequence-master master-name="m">{references}</fo:page-sequence-master>"#,
+            names.map(page).concat()
+        );
+        let tree = document(&set, &flow("", ""));
+        let masters = PageMasters::compile(&tree);
+        let choices = masters.select(&ComputedStyle::default(), "m", None);
+        for index in 0..expected.len() + 3 {
+            let page = PageFacts {
+                index: index as u32,
+                number: 1,
+                first: false,
+                last: false,
+                blank: false,
+            };
+            let (master, is_meant) = choices.master(page);
+            let wanted = expected.get(index);
+            assert_eq!(master.name(), *wanted.unwrap_or(&"a"));
+            assert_eq!(is_meant, wanted.is_some());
+        }
+    }
 }
 
 #[test]

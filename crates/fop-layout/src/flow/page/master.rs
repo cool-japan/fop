@@ -15,13 +15,15 @@ use fop_core::tree::{BlankOrNotBlank, OddOrEven, PagePosition};
 use fop_core::{ComputedStyle, FoNode, FoNodeData, FoTree, NodeId};
 use fop_types::{DiagnosticCode, Length};
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// All page masters of a sequence are used up, or none of the alternatives fits a page.
 pub const NO_MASTER_LEFT: EventId = EventId::new("layout.no-page-master-left");
 /// A page sequence master refers to a page master that does not exist.
 pub const UNKNOWN_MASTER: EventId = EventId::new("layout.unknown-page-master");
+/// Two page masters or page sequence masters have the same name.
+pub const REPEATED_MASTER: EventId = EventId::new("layout.repeated-page-master");
 /// The `flow-name` of an `fo:flow` is not the `region-name` of the region body.
 pub const UNKNOWN_FLOW_NAME: EventId = EventId::new("layout.unknown-flow-name");
 
@@ -33,6 +35,7 @@ pub struct PageMasters<'d> {
     simple: HashMap<&'d str, NodeId>,
     /// What every `fo:page-sequence-master` consists of
     sequences: HashMap<&'d str, Vec<Run<'d>>>,
+    repeated: Vec<(NodeId, &'d str)>,
 }
 
 /// A sub-sequence specifier of an `fo:page-sequence-master` (6.4.8)
@@ -110,20 +113,32 @@ impl<'d> PageMasters<'d> {
             tree,
             simple: HashMap::new(),
             sequences: HashMap::new(),
+            repeated: Vec::new(),
         };
+        let mut names = HashSet::new();
         for (id, node) in tree.iter() {
-            match &node.data {
-                FoNodeData::SimplePageMaster { master_name } => {
-                    masters.simple.entry(master_name).or_insert(id);
-                }
-                FoNodeData::PageSequenceMaster { master_name } => {
-                    let runs = || runs(tree, id);
-                    masters.sequences.entry(master_name).or_insert_with(runs);
-                }
-                _ => {}
+            let (FoNodeData::SimplePageMaster { master_name }
+            | FoNodeData::PageSequenceMaster { master_name }) = &node.data
+            else {
+                continue;
+            };
+            let name = master_name.as_str();
+            if !names.insert(name) {
+                masters.repeated.push((id, name));
+            } else if matches!(node.data, FoNodeData::SimplePageMaster { .. }) {
+                masters.simple.insert(name, id);
+            } else {
+                masters.sequences.insert(name, runs(tree, id));
             }
         }
         masters
+    }
+
+    /// The masters that are not used because another one before them has their name
+    /// (7.27.8), with this name
+    #[must_use]
+    pub fn repeated(&self) -> &[(NodeId, &'d str)] {
+        &self.repeated
     }
 
     /// The page masters for a page sequence. `flow` is the `flow-name` of its flow.
@@ -303,7 +318,9 @@ impl<'d> Choices<'d> {
     /// one of its sub-sequence is used.
     #[must_use]
     pub fn master(&self, page: PageFacts) -> (&Arc<PageMaster>, bool) {
-        let run = self.runs.iter().rfind(|(start, _)| *start <= page.index);
+        // There can be as many as there are pages.
+        let after = self.runs.partition_point(|(start, _)| *start <= page.index);
+        let run = after.checked_sub(1).and_then(|run| self.runs.get(run));
         let Some((_, choices)) = run else {
             return (&self.default, true);
         };
@@ -423,10 +440,7 @@ impl Region {
     /// Opens the viewport if the content is turned or clipped. The caller
     /// [closes](crate::area::page::close) it after the content.
     pub fn begin(&self, nodes: &mut Vec<PageNode>) -> Option<usize> {
-        let clip = matches!(
-            self.style.dimensions.overflow,
-            Overflow::Hidden | Overflow::ErrorIfOverflow
-        );
+        let clip = clips(&self.style);
         let transform = self.transform();
         (clip || transform.is_some()).then(|| {
             let kind = PageNodeKind::Viewport { transform, clip };
@@ -616,11 +630,11 @@ impl PageMaster {
         };
         plan.margins[1] = margins(plan.body.node, inner);
         let page = &master.style.page;
-        // 7.27.13: only the dimension in the block-progression-direction can depend on the
-        // content.
-        let along = usize::from(plan.body.axes.turns.is_multiple_of(2));
+        // 7.27.13: of two indefinite dimensions, only that in the
+        // block-progression-direction of the page-reference-area stays so.
+        let along = usize::from(page_turns.is_multiple_of(2));
         let is_indefinite = [page.width, page.height].map(|size| size == PageSize::Indefinite);
-        let is_open = along == 1 && page_turns.is_multiple_of(2);
+        let is_open = along == 1 && plan.body.axes.turns.is_multiple_of(2);
         if is_indefinite[1] && is_open {
             plan.height = None;
         }
@@ -788,6 +802,14 @@ fn region(kind: RegionKind, node: Option<(NodeId, &FoNode)>, name: &str) -> Regi
     }
 }
 
+/// Whether content is not painted outside of its region (7.21.2)
+fn clips(style: &ComputedStyle) -> bool {
+    matches!(
+        style.dimensions.overflow,
+        Overflow::Hidden | Overflow::ErrorIfOverflow
+    )
+}
+
 /// The margins at the left, top, right and bottom of something inside of an area of this
 /// width
 fn margins(style: &ComputedStyle, width: Mpt) -> [Mpt; 4] {
@@ -881,8 +903,31 @@ impl Check<'_> {
         if style.background.image != BackgroundImage::None {
             self.unsupported(id, "background-image", "an image");
         }
+        if style.dimensions.clip.is_some() && clips(style) {
+            self.unsupported(id, "clip", "a rectangle");
+        }
+        if kind == RegionKind::Body {
+            self.flow_sides(id, style);
+        }
         if kind == RegionKind::Body && style.page.column_count > 1 {
             self.unsupported(id, "column-count", "more than one column");
+        }
+    }
+
+    /// The objects in the flow know only the writing mode of the page sequence, which
+    /// decides where `margin-left` and `text-align="left"` are for them.
+    fn flow_sides(&mut self, id: NodeId, style: &ComputedStyle) {
+        let initial = WritingMode::default();
+        let [around, own] = [self.sequence, style].map(|style| style.language.writing_mode);
+        if around == initial && own != initial && own.is_horizontal() {
+            self.problems.push(Problem {
+                node: id,
+                id: DiagnosticCode::UnsupportedPropertyValue.event_id(),
+                param: ("property", "writing-mode".into()),
+                message: "the writing-mode of fo:region-body is not that of fo:page-sequence, \
+                          which decides what left and right are in the flow"
+                    .into(),
+            });
         }
     }
 

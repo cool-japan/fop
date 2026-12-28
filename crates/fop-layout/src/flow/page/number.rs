@@ -95,6 +95,15 @@ pub struct NumberFormat {
     is_replaced: bool,
     /// `grouping-separator` and `grouping-size`, if both are given
     grouping: Option<(char, usize)>,
+    /// `initial-page-number`, if it is a number
+    first: Option<u32>,
+}
+
+impl Default for NumberFormat {
+    /// The initial values of all properties
+    fn default() -> Self {
+        Self::from_style(&Page::default())
+    }
 }
 
 /// A numbering sequence
@@ -192,10 +201,13 @@ impl NumberFormat {
         for child in tree.children(sequence) {
             match tree.get(child).map(|node| &node.data) {
                 Some(FoNodeData::FolioPrefix) => {
-                    format.before.insert_str(0, text(tree, child).trim_start());
+                    let prefix = text(tree, child);
+                    format.before.insert_str(0, prefix.trim_start_matches(' '));
                 }
                 Some(FoNodeData::FolioSuffix) => {
-                    format.after.push_str(text(tree, child).trim_end());
+                    format
+                        .after
+                        .push_str(text(tree, child).trim_end_matches(' '));
                 }
                 _ => {}
             }
@@ -225,7 +237,32 @@ impl NumberFormat {
                     .grouping_size
                     .and_then(|size| usize::try_from(size).ok()),
             ),
+            first: match style.initial_page_number {
+                InitialPageNumber::Number(first) => Some(first),
+                _ => None,
+            },
         }
+    }
+
+    /// The widest number that is likely, for lines that are broken before the number is
+    /// known: one of three digits, or of as many as the first page has
+    #[must_use]
+    pub fn widest(&self) -> String {
+        let number = match self.sequence {
+            Sequence::Decimal { zero, digits } => {
+                let first = self.first.map_or(0, |first| first.to_string().len());
+                decimal(0, zero, digits.max(first).max(3), self.grouping)
+            }
+            Sequence::Roman { capitals: false } => "xxxviii".into(),
+            Sequence::Roman { capitals: true } => "XXXVIII".into(),
+            Sequence::Letters(Letters(letters)) => match letters.chars().next() {
+                Some('a') => "mm".into(),
+                Some('A') => "WW".into(),
+                first => String::from_iter([first; 3].into_iter().flatten()),
+            },
+            Sequence::Ideographs => "\u{4E00}".repeat(3),
+        };
+        format!("{}{number}{}", self.before, self.after)
     }
 
     /// Whether there is no numbering sequence for the format token, so that the numbers
@@ -270,10 +307,16 @@ fn text(tree: &FoTree, affix: NodeId) -> String {
     collapsed
 }
 
-/// The first object in an `fo:folio-prefix` or `fo:folio-suffix` that is more than text
+/// The first object in an `fo:folio-prefix` or `fo:folio-suffix` that is more than text.
+/// It is `affix` itself if this has another style than the page sequence.
 #[must_use]
-pub fn more_than_text(tree: &FoTree, affix: NodeId) -> Option<NodeId> {
+pub fn more_than_text(tree: &FoTree, sequence: NodeId, affix: NodeId) -> Option<NodeId> {
     let around = tree.get(affix)?;
+    let (own, given) = (&around.style, &tree.get(sequence)?.style);
+    // The other properties do not apply to it, and the parser has reported them.
+    if own.font != given.font || own.text != given.text {
+        return Some(affix);
+    }
     Walk::inside(tree, affix).find_map(|step| match step {
         Visit::Enter(id, node) => {
             let is_text = match &node.data {

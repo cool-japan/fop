@@ -641,7 +641,12 @@ fn page_masters_without_effect_are_reported() {
     };
     for (attributes, master, expected) in [
         ("", "a", None),
-        (r#"writing-mode="rl-tb""#, "a", None),
+        // 6.4.5: the flow has the writing mode of the page sequence.
+        (
+            r#"writing-mode="rl-tb""#,
+            "a",
+            Some(("property", "writing-mode")),
+        ),
         (
             r#"writing-mode="tb-rl""#,
             "a",
@@ -659,6 +664,13 @@ fn page_masters_without_effect_are_reported() {
             "a",
             Some(("property", "background-image")),
         ),
+        (
+            r#"overflow="hidden" clip="rect(1pt 1pt 1pt 1pt)""#,
+            "a",
+            Some(("property", "clip")),
+        ),
+        // Without a clip there is nothing that is missing.
+        (r#"clip="rect(1pt 1pt 1pt 1pt)""#, "a", None),
         // 6.4.14: the values must be 0.
         (r#"padding="1pt""#, "a", Some(("property", "padding"))),
         (
