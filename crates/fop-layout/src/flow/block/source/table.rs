@@ -7,7 +7,7 @@
 //! Header and footer are flows of their own, which are made again at every other width.
 
 use super::row::CellSpace;
-use super::{report_lines, Block, BlockSource, FlowSource, Made, Step, Surroundings};
+use super::{report_lines, Block, BlockSource, FlowSource, Inside, Made, Step, Surroundings};
 use crate::flow::axes::Axes;
 use crate::flow::block::table::rows::TiedRows;
 use crate::flow::block::table::{content_widths, SectionRows, Table};
@@ -243,7 +243,7 @@ impl<'t> FlowSource<'t> {
         let len = self.room(len);
         let kind = FrameKind::Reference(Axes::default());
         let (source, cell) = self.cell(walk, object, kind, space, len, cx)?;
-        self.add_row(layout, vec![source], vec![cell], len, out);
+        self.add_row(layout, vec![*source], vec![cell], len, out);
         Ok(())
     }
 
@@ -370,7 +370,7 @@ impl<'t> FlowSource<'t> {
         let walk = walk.within(object.0);
         let kind = FrameKind::Reference(Axes::default());
         let (source, cell) = self.cell(walk, object, kind, space, len, cx)?;
-        Ok((source, cell.list))
+        Ok((*source, cell.list))
     }
 
     /// Lays out the rows of a section from `next` on that belong together, and leaves the
@@ -406,7 +406,7 @@ impl<'t> FlowSource<'t> {
             let kind = FrameKind::Reference(Axes::default());
             let object = (node, Arc::clone(style));
             let (source, cell) = self.cell(walk, object, kind, space, room, cx)?;
-            sources.push(source);
+            sources.push(*source);
             cells.push(cell);
         }
         let rest = layout.end();
@@ -445,6 +445,7 @@ impl<'t> FlowSource<'t> {
             is_flipped: false,
             is_place: false,
             table: Some(Arc::clone(table)),
+            inside: Inside::default(),
         });
         let place = place(measure, width, shift);
         let block = Arc::downgrade(&root);

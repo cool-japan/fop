@@ -9,7 +9,10 @@
 //! content is made again without it.
 
 use super::window::FloatWindow;
-use super::{last_box, Alone, Before, Block, FlowSource, Rest, Step, Text, SPARE_LINES};
+use super::{
+    anchors_of, bound_after, last_box, Alone, Before, Block, FlowSource, Made, Rest, Step, Text,
+    SPARE_LINES,
+};
 use crate::flow::block::float::{
     bottom, displacement, inset, next_end, place, Active, Beside, Column, Floated,
 };
@@ -28,7 +31,7 @@ use crate::flow::{LayoutContext, Mpt};
 use fop_core::style::{Clear, Float, IntrusionDisplace};
 use fop_core::{FoNodeData, NodeId, Result};
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -51,8 +54,7 @@ pub(super) struct SideFloat<'t> {
 impl SideFloat<'_> {
     /// Whether it is anchored inside of a block
     pub(super) fn is_in(&self, block: &Block) -> bool {
-        let mut around = std::iter::successors(Some(&self.around), |b| b.around.as_ref());
-        around.any(|around| around.id == block.id)
+        self.around.is_in(block)
     }
 
     /// The container that is its reference-area, unless that is the outermost one
@@ -61,10 +63,26 @@ impl SideFloat<'_> {
     }
 }
 
+/// A float in front of the next box
+#[derive(Clone, Debug)]
+pub(super) struct Waiting<'t> {
+    pub float: Rc<SideFloat<'t>>,
+    /// How many of the blocks without content in front of that box are before it
+    pub at: usize,
+}
+
+/// The same with the frame of the block that it is anchored in
+#[derive(Clone, Debug)]
+pub(super) struct Loose<'t> {
+    float: Rc<SideFloat<'t>>,
+    at: usize,
+    frame: Arc<Frame>,
+}
+
 /// A float that has its place, but no box yet
 #[derive(Clone, Debug)]
 struct Laid<'t> {
-    float: Rc<SideFloat<'t>>,
+    waits: Loose<'t>,
     active: Active,
     within: Option<Within>,
 }
@@ -81,7 +99,7 @@ pub(super) struct Floats<'t> {
     /// The floats in each reference-area that is open, the outermost one first
     areas: Vec<Vec<Active>>,
     /// Floats in front of the next box
-    waiting: Vec<Rc<SideFloat<'t>>>,
+    waiting: Vec<Loose<'t>>,
     laid: Vec<Laid<'t>>,
     /// Whether some of these have been placed for the start of a block around the next box.
     /// The spaces between the two are not the same at the start of a part.
@@ -124,6 +142,8 @@ pub(super) struct Settled {
     top: Mpt,
     /// The lowest end of the floats that are painted before it
     before: Option<Mpt>,
+    /// How far those before it reach down below the last one
+    below: Mpt,
     /// Whether it has another place after a break in front of it, whatever is there
     is_made_again: bool,
 }
@@ -190,6 +210,56 @@ impl<'t> Floats<'t> {
     /// Whether a page ends between the last box and another one in any case
     fn is_forced(&self, item: &BlockItem) -> bool {
         !self.is_start && self.natural_top(item).1.forced_breaks() > 0
+    }
+
+    /// The floats without a box, those that have a place first
+    fn loose(&self) -> impl Iterator<Item = &Loose<'t>> {
+        let laid = self.laid.iter().map(|laid| &laid.waits);
+        laid.chain(&self.waiting)
+    }
+
+    /// If there is a page break between the last box and `next` or the end that has `least` of
+    /// the [loose](Self::loose) floats in front of it or more, how many those are. `empty` are
+    /// the blocks without content there.
+    fn after_break<'l>(
+        &'l self,
+        empty: &'l [Arc<Frame>],
+        next: Option<&'l Arc<Frame>>,
+        least: usize,
+    ) -> Option<usize> {
+        let last = self.tail.len().checked_sub(1).filter(|_| !self.is_start);
+        let last = last.and_then(|last| self.tail.get(last));
+        let mut before = last.map(|last| &*last.payload.frame);
+        // The box, the blocks and the floats in their order. Without anything that has its
+        // place in front of it, the first break is the one that the part begins with.
+        let mut has_place = before.is_some();
+        let mut is_break = |frame: &'l Arc<Frame>, is_float: bool| {
+            let is_forced = between(before, &[], Some(frame)).forced_breaks() > 0;
+            before = Some(frame);
+            let is_break = is_forced && has_place;
+            has_place |= is_forced || is_float;
+            is_break
+        };
+        let mut waiting = self.loose().enumerate().peekable();
+        waiting.peek()?;
+        for (number, frame) in empty.iter().chain(next).enumerate() {
+            while let Some((float, waits)) = waiting.next_if(|(_, waits)| waits.at <= number) {
+                if is_break(&waits.frame, true) && float >= least {
+                    return Some(float);
+                }
+            }
+            if is_break(frame, false) {
+                let later = waiting.peek().map(|(float, _)| *float);
+                let later = later.unwrap_or_else(|| self.loose().count());
+                if later >= least {
+                    return Some(later);
+                }
+            }
+        }
+        // Those that nothing follows
+        waiting
+            .find(|(float, waits)| is_break(&waits.frame, true) && *float >= least)
+            .map(|(float, _)| float)
     }
 
     /// Where the border-rectangles of the blocks begin that open with a box, if nothing
@@ -262,26 +332,26 @@ impl<'t> Floats<'t> {
         let top = self.top(item);
         let tops: Vec<Mpt> = {
             let (_, between) = self.natural_top(item);
-            let above = |float: &Rc<SideFloat<'_>>| edges_in(&float.around, &between.opening);
+            let above = |waits: &Loose<'_>| edges_in(&waits.float.around, &between.opening);
             self.waiting.iter().map(|f| top - above(f)).collect()
         };
-        for (float, top) in std::mem::take(&mut self.waiting).into_iter().zip(tops) {
-            self.lay(float, top, spots);
+        for (waits, top) in std::mem::take(&mut self.waiting).into_iter().zip(tops) {
+            self.lay(waits, top, spots);
         }
     }
 
-    fn lay(&mut self, float: Rc<SideFloat<'t>>, top: Mpt, spots: &[Spot]) {
-        let container = float.container();
+    fn lay(&mut self, waits: Loose<'t>, top: Mpt, spots: &[Spot]) {
+        let container = waits.float.container();
         let level = spots.iter().rposition(|spot| spot.container == container);
         let level = level.unwrap_or(0).min(self.areas.len().saturating_sub(1));
         let (Some(spot), Some(floats)) = (spots.get(level), self.areas.get_mut(level)) else {
             return;
         };
-        let size = float.window.borrow().made().size;
-        let active = place(floats, float.kind, size, top, spot.width);
+        let size = waits.float.window.borrow().made().size;
+        let active = place(floats, waits.float.kind, size, top, spot.width);
         floats.push(active.clone());
         self.laid.push(Laid {
-            float,
+            waits,
             active,
             within: spot.within,
         });
@@ -309,6 +379,13 @@ impl<'t> Floats<'t> {
             floats.map(move |float| float.bottom + retained)
         });
         ends.max()
+    }
+
+    /// How far the floats reach down below the last box
+    fn below(&self, is_old: bool) -> Mpt {
+        let edges = vec![0; self.areas.len()];
+        let lowest = self.lowest(&edges, is_old);
+        lowest.map_or(0, |lowest| (lowest - self.end).max(0))
     }
 
     /// Whether some of them have no box yet
@@ -347,10 +424,12 @@ impl<'t> FlowSource<'t> {
         Ok(floats.into())
     }
 
-    /// Lets floats wait for the next box.
+    /// Lets floats wait for the next box. `known` are the blocks that are not open, as far as
+    /// they have been made for the present width.
     pub(super) fn wait(
         &mut self,
-        floats: &[Rc<SideFloat<'t>>],
+        floats: Vec<Waiting<'t>>,
+        known: &mut HashMap<FrameId, Made>,
         out: &List<BlockItem>,
         cx: &mut LayoutContext<'_>,
     ) -> Result<()> {
@@ -358,14 +437,24 @@ impl<'t> FlowSource<'t> {
             return Ok(());
         }
         let spots = self.spots();
-        for float in floats {
+        for Waiting { float, at } in floats {
             let container = float.container();
             let spot = spots.iter().rfind(|spot| spot.container == container);
             if let Some(spot) = spot {
                 float.window.borrow_mut().fit(spot.width, cx)?;
             }
+            let id = float.around.id;
+            let mut open = self.open.iter().rev();
+            let mut frame = open.find(|open| open.block.id == id).map(|open| &open.made);
+            if frame.is_none() {
+                self.remake(&float.around, known, cx)?;
+                frame = known.get(&id);
+            }
+            if let Some(frame) = frame.map(|made| Arc::clone(&made.frame)) {
+                let waiting = &mut self.floats(out).waiting;
+                waiting.push(Loose { float, at, frame });
+            }
         }
-        self.floats(out).waiting.extend_from_slice(floats);
         Ok(())
     }
 
@@ -399,12 +488,15 @@ impl<'t> FlowSource<'t> {
     }
 
     /// The floats that a step has to begin with if it is done again: those without a box
-    pub(super) fn floats_before(&self) -> Vec<Rc<SideFloat<'t>>> {
+    pub(super) fn floats_before(&self) -> Vec<Waiting<'t>> {
         let Some(floats) = &self.floats else {
             return Vec::new();
         };
-        let laid = floats.laid.iter().map(|laid| &laid.float);
-        laid.chain(&floats.waiting).cloned().collect()
+        let all = floats.loose().map(|waits| Waiting {
+            float: Rc::clone(&waits.float),
+            at: waits.at,
+        });
+        all.collect()
     }
 
     /// Where the content of the innermost blocks begins and ends in their reference-area,
@@ -462,7 +554,7 @@ impl<'t> FlowSource<'t> {
             empty: self.empty.clone(),
             ..BlockItem::new(Arc::clone(frame), BoxContent::Empty)
         };
-        if floats.is_forced(&item) {
+        if floats.is_forced(&item) || floats.after_break(&self.empty, Some(frame), 0).is_some() {
             // Its place is found when the part before it is final.
             return [0; 2];
         }
@@ -548,8 +640,8 @@ impl<'t> FlowSource<'t> {
         self.floats.as_ref().is_some_and(|floats| {
             let is_inside = |float: &Rc<SideFloat<'_>>| float.container() == Some(block.id);
             bottom(floats.active()).is_some_and(|bottom| bottom > floats.end)
-                || floats.waiting.iter().any(is_inside)
-                || floats.laid.iter().any(|laid| is_inside(&laid.float))
+                || floats.waiting.iter().any(|waits| is_inside(&waits.float))
+                || floats.laid.iter().any(|laid| is_inside(&laid.waits.float))
         })
     }
 
@@ -560,8 +652,9 @@ impl<'t> FlowSource<'t> {
         let Some(open) = self.open.last_mut() else {
             return;
         };
-        open.has_box = true;
+        open.block.note_box();
         let frame = Arc::clone(&open.made.frame);
+        self.separate_breaks(out, Some(&frame));
         let mut len = 0;
         if let Some(floats) = &mut self.floats {
             let item = BlockItem {
@@ -577,79 +670,111 @@ impl<'t> FlowSource<'t> {
     }
 
     /// Gives a box to floats that are anchored in front of a break, so that they stay before
-    /// it. `next` is the frame of what follows.
-    pub(super) fn stay_before_break(&mut self, out: &mut List<BlockItem>, next: &Arc<Frame>) {
-        let has_waiting = self.floats.as_ref().is_some_and(|f| !f.waiting.is_empty());
-        let last = last_box(out).filter(|_| has_waiting && !self.is_fresh);
-        let Some(last) = last.map(|item| Arc::clone(&item.frame)) else {
+    /// it. `next` is the frame of what follows, if there is something.
+    pub(super) fn stay_before_break(
+        &mut self,
+        out: &mut List<BlockItem>,
+        next: Option<&Arc<Frame>>,
+    ) {
+        let Some(floats) = &self.floats else {
             return;
         };
-        // What follows the first break
-        let mut before = &last;
-        let mut after = None;
-        for (number, frame) in self.empty.iter().chain([next]).enumerate() {
-            if between(Some(before), &[], Some(frame)).forced_breaks() > 0 {
-                after = Some(number);
-                break;
-            }
-            before = frame;
+        let Some(later) = floats.after_break(&self.empty, next, 1) else {
+            return;
+        };
+        if let Some((frame, at)) = self.place_of_floats(out, later) {
+            self.stay(out, (frame, at), later);
         }
-        let Some(after) = after else {
-            return;
+    }
+
+    /// Where a box for the first `count` floats without one has to be: in the innermost block
+    /// around the last of them that is no block without content itself, and behind how many of
+    /// those. If one of those is behind a break, in front of the float or around it, that has
+    /// to get a box before.
+    fn place_of_floats(&self, out: &List<BlockItem>, count: usize) -> Option<(Arc<Frame>, usize)> {
+        let float = self.floats.as_ref()?.loose().take(count).last()?;
+        let empty: HashSet<FrameId> = self.empty.iter().map(|frame| frame.id).collect();
+        let mut around = std::iter::successors(Some(&float.frame), |frame| frame.around());
+        let frame = around.find(|frame| !empty.contains(&frame.id))?;
+        let at = float.at.min(self.empty.len());
+        let in_front = self.empty.get(..at).unwrap_or(&self.empty);
+        let last = last_box(out).map(|item| &*item.frame);
+        let is_behind = if empty.contains(&float.frame.id) {
+            between(last, in_front, Some(&float.frame)).forced_breaks() > 0
+        } else {
+            let blocks = in_front.split_last();
+            blocks.is_some_and(|(to, others)| between(last, others, Some(to)).forced_breaks() > 0)
         };
-        let chain = |frame| std::iter::successors(Some(frame), |f: &&Arc<Frame>| f.around());
-        let known: HashSet<FrameId> = chain(before).map(|frame| frame.id).collect();
-        let later = self.empty.iter().chain([next]).skip(after);
-        let later = later.flat_map(chain).map(|frame| frame.id);
-        let later: HashSet<FrameId> = later.filter(|id| !known.contains(id)).collect();
-        let mut common = chain(next).filter(|frame| known.contains(&frame.id));
-        let Some(common) = common.next().cloned() else {
-            return;
+        (!is_behind).then(|| (Arc::clone(frame), at))
+    }
+
+    /// The frame of the first float that waits behind all blocks without content
+    pub(super) fn float_at_end(&self) -> Option<&Arc<Frame>> {
+        let mut floats = self.floats.as_ref()?.loose();
+        let first = floats.find(|waits| waits.at >= self.empty.len());
+        first.map(|waits| &waits.frame)
+    }
+
+    /// Takes the floats that wait behind the block without content of the number `empty`. They
+    /// are counted from the next one then.
+    pub(super) fn take_floats_after(&mut self, empty: usize) -> Vec<Loose<'t>> {
+        let Some(floats) = &mut self.floats else {
+            return Vec::new();
         };
-        self.stay(out, common, |float| later.contains(&float.around.id));
+        let later = floats.waiting.partition_point(|waits| waits.at <= empty);
+        let mut later = floats.waiting.split_off(later);
+        later.iter_mut().for_each(|waits| waits.at -= empty + 1);
+        later
+    }
+
+    /// Lets floats wait again that have been taken away for a box in front of them.
+    pub(super) fn wait_again(&mut self, floats: Vec<Loose<'t>>, out: &List<BlockItem>) {
+        if !floats.is_empty() {
+            self.floats(out).waiting = floats;
+        }
     }
 
     /// Gives a box to floats that nothing follows.
     pub(super) fn stay_at_end(&mut self, out: &mut List<BlockItem>) {
-        let has_loose = self.floats.as_ref().is_some_and(|f| f.has_loose());
-        let root = self.open.first().filter(|_| has_loose);
-        if let Some(frame) = root.map(|open| Arc::clone(&open.made.frame)) {
-            self.stay(out, frame, |_| false);
+        if self.floats.as_ref().is_some_and(|f| f.has_loose()) {
+            let root = self.open.first().map(|open| Arc::clone(&open.made.frame));
+            let root = root.map(|root| (root, self.empty.len()));
+            if let Some(place) = self.place_of_floats(out, usize::MAX).or(root) {
+                self.stay(out, place, usize::MAX);
+            }
         }
     }
 
-    /// Adds an empty box in `frame` for the floats that wait, but for those that are `later`.
-    fn stay(
-        &mut self,
-        out: &mut List<BlockItem>,
-        frame: Arc<Frame>,
-        is_later: impl Fn(&SideFloat<'t>) -> bool,
-    ) {
+    /// Adds an empty box in a block, behind the first `at` blocks without content, for the
+    /// first `count` of the floats without one.
+    fn stay(&mut self, out: &mut List<BlockItem>, (frame, at): (Arc<Frame>, usize), count: usize) {
         let Some(floats) = &mut self.floats else {
             return;
         };
-        let waiting = std::mem::take(&mut floats.waiting);
-        let (later, now): (Vec<_>, Vec<_>) = waiting.into_iter().partition(|f| is_later(f));
-        floats.waiting = now;
-        if floats.has_loose() {
-            let empty = std::mem::take(&mut self.empty);
-            let blocks = std::mem::take(&mut self.empty_blocks);
-            let anchors = std::mem::take(&mut self.anchors);
-            let floating = std::mem::take(&mut self.floating);
-            let id = frame.id;
-            self.push_box(out, Elastic::ZERO, frame, BoxContent::Empty, false);
-            self.empty = empty;
-            self.empty_blocks = blocks;
-            self.anchors = anchors;
-            self.floating = floating;
-            self.alone.push(Alone {
-                id,
-                floats: later.len(),
-            });
+        // Those that have a place are never behind a break.
+        let count = count.saturating_sub(floats.laid.len());
+        let mut later = floats.waiting.split_off(count.min(floats.waiting.len()));
+        for waits in &mut later {
+            waits.at = waits.at.saturating_sub(at);
         }
-        if !later.is_empty() {
-            self.floats(out).waiting = later;
-        }
+        let float = floats.loose().last().map(|waits| &waits.float.around);
+        let around = std::iter::successors(float, |block| block.around.as_ref());
+        // The blocks around the box
+        let around = around.skip_while(|block| block.id != frame.id);
+        around.for_each(|block| block.note_box());
+        let after = self.empty.split_off(at);
+        let blocks = self.empty_blocks_after(at);
+        let anchors = bound_after(&mut self.anchors, at);
+        let empty = self.empty_in_boxes() + at;
+        self.push_box(out, Elastic::ZERO, frame, BoxContent::Empty, false);
+        self.empty = after;
+        self.empty_blocks = blocks;
+        self.anchors = anchors;
+        self.alone.push(Alone {
+            empty,
+            floats: later.len(),
+        });
+        self.wait_again(later, out);
     }
 
     /// For every reference-area that is open, what blocks keep of their edges at the end of a
@@ -677,19 +802,20 @@ impl<'t> FlowSource<'t> {
         let is_made_again = is_early || floats.is_forced(item);
         // Floats without a box go to the next part with this one.
         let before = floats.lowest(&retained, true);
+        let below = floats.below(true);
         floats.place_waiting(item, &spots);
         let top = floats.top(item);
         let (pushed, extra) = floats.pushes(item);
         floats.floors.clear();
         let laid = std::mem::take(&mut floats.laid).into_iter().map(|laid| {
-            let viewport = laid.float.window.borrow().made();
+            let viewport = laid.waits.float.window.borrow().made();
             Floated {
                 viewport,
                 start: laid.active.start,
                 down: laid.active.top - top,
-                anchors: anchors(tree, laid.float.node),
+                anchors: anchors(tree, laid.waits.float.node),
                 within: laid.within,
-                container: laid.float.container(),
+                container: laid.waits.float.container(),
             }
         });
         item.beside = Some(Box::new(Beside {
@@ -702,6 +828,7 @@ impl<'t> FlowSource<'t> {
         Some(Settled {
             top,
             before,
+            below,
             is_made_again,
         })
     }
@@ -712,6 +839,7 @@ impl<'t> FlowSource<'t> {
         let Settled {
             top,
             before,
+            below,
             is_made_again,
         } = settled;
         let is_pushed = self.open.last().is_some_and(|open| open.made.is_pushed);
@@ -720,12 +848,18 @@ impl<'t> FlowSource<'t> {
             return;
         };
         let bottom = floats.lowest(&retained, false);
+        let all_below = floats.end + floats.below(false);
         for number in at..out.len() {
             let is_first = number == at;
             let (end, lowest) = if is_first {
                 (floats.end, before)
             } else {
                 (top + out.inner(at, number).opt, bottom)
+            };
+            let below = if is_first {
+                below
+            } else {
+                (all_below - end).max(0)
             };
             // Whether what follows has a place beside something before the joint
             let is_beside = lowest.is_some_and(|lowest| lowest > end) || is_pushed;
@@ -735,6 +869,7 @@ impl<'t> FlowSource<'t> {
                     hold_up(&mut joint.before, lowest - end);
                 }
                 joint.cost.remake |= remake;
+                joint.cost.floats = joint.cost.floats.max(below);
             }
         }
         floats.end = top + out.inner(at, out.len()).opt;
@@ -761,6 +896,69 @@ impl<'t> FlowSource<'t> {
         }
     }
 
+    /// Lets the floats of a paragraph without text wait. If there are so many that they could
+    /// be too high for a page, they get a box, so that a page can end behind them.
+    pub(super) fn floats_alone(
+        &mut self,
+        mut text: Text<'t>,
+        out: &mut List<BlockItem>,
+        cx: &mut LayoutContext<'_>,
+    ) -> Result<()> {
+        let (start, before) = (out.len(), self.before());
+        // A step that has got a box gets one again, whatever is in front of it then.
+        let boxed = text.boxed.take();
+        let mut first = text.clone();
+        // What is behind a break in front of these is not left for later: it could be much.
+        if let Some(frame) = self.open.last().map(|open| Arc::clone(&open.made.frame)) {
+            self.separate_breaks(out, Some(&frame));
+        }
+        let in_front = self.alone.len();
+        if text.done == 0 {
+            self.bind(&anchors_of(&text.collected));
+        }
+        let at = self.empty.len();
+        let mut is_crowded = false;
+        while let Some(float) = text.floats.get(text.done).filter(|_| !is_crowded) {
+            let float = Rc::clone(float);
+            self.wait(vec![Waiting { float, at }], &mut HashMap::new(), out, cx)?;
+            text.done += 1;
+            is_crowded = boxed.map_or_else(|| self.is_crowded(), |boxed| boxed == text.done);
+        }
+        let open = self.open.last_mut().filter(|_| is_crowded);
+        let Some(open) = open else {
+            let before = Some(before).filter(|_| out.len() > start);
+            self.log(Step::Text(first), start..out.len(), before);
+            return Ok(());
+        };
+        first.boxed = Some(text.done);
+        open.block.note_box();
+        let frame = Arc::clone(&open.made.frame);
+        self.push(out, Elastic::ZERO, frame, BoxContent::Empty, false);
+        // Those of the text itself have not been there before the step.
+        let own = text.done - first.done;
+        for alone in self.alone.iter_mut().skip(in_front) {
+            alone.floats = alone.floats.saturating_sub(own);
+        }
+        self.log(Step::Text(first), start..out.len(), Some(before));
+        if text.done < text.floats.len() {
+            self.again.push_front(Step::Text(text));
+        }
+        Ok(())
+    }
+
+    /// Whether the floats without a box take more than half of a page if they stand below each
+    /// other
+    fn is_crowded(&self) -> bool {
+        let page = self
+            .surroundings
+            .height
+            .unwrap_or(self.surroundings.page[1]);
+        let height = |waits: &Loose<'_>| waits.float.window.borrow().made().size[1];
+        let floats = self.floats.as_ref();
+        let heights = floats.map(|floats| floats.loose().map(height).sum());
+        heights.is_some_and(|height: Mpt| height * 2 > page)
+    }
+
     /// Whether text has to be laid out line by line because of floats
     pub(super) fn is_beside(&self, text: &Text<'t>) -> bool {
         self.floats.is_some() || text.done < text.floats.len()
@@ -782,14 +980,15 @@ impl<'t> FlowSource<'t> {
         for float in text.floats.iter().skip(text.done) {
             float.window.borrow_mut().fit(width, cx)?;
         }
-        if let Some(frame) = self.open.last().map(|open| Arc::clone(&open.made.frame)) {
-            self.stay_before_break(out, &frame);
-        }
-        self.floats(out);
-        let own = self.open.last().map(|open| Arc::clone(&open.block));
-        let Some(own) = own else {
+        let open = self.open.last();
+        let open = open.map(|open| (Arc::clone(&open.block), Arc::clone(&open.made.frame)));
+        let Some((own, frame)) = open else {
             return Ok(());
         };
+        // What has a box of its own in front of the text has nothing to do with the floats in
+        // it.
+        self.separate_breaks(out, Some(&frame));
+        self.floats(out);
         let mut found = self.lines_beside(&text, (format, lines), len, cx)?;
         // How many of the lines are final
         let mut count = found.usable;
@@ -815,16 +1014,21 @@ impl<'t> FlowSource<'t> {
             let is_first = !found.paragraph.has_text_before(0, offset);
             if waiting.is_empty() {
                 let before = self.floats.clone();
+                let waits = Loose {
+                    float: Rc::clone(&float),
+                    at: self.empty.len(),
+                    frame: Arc::clone(&frame),
+                };
                 let item = self.line_item(&found.paragraph, 0);
                 if let Some(floats) = &mut self.floats {
                     if is_first {
-                        floats.waiting.push(Rc::clone(&float));
+                        floats.waiting.push(waits);
                         floats.place_waiting(&item, &spots);
                     } else {
                         floats.place_waiting(&item, &spots);
                         let top = floats.top(&item);
                         let floor = found.slots.first().and_then(|slot| slot.floor);
-                        floats.lay(Rc::clone(&float), floor.unwrap_or(top).max(top), &spots);
+                        floats.lay(waits, floor.unwrap_or(top).max(top), &spots);
                     }
                 }
                 let beside = self.lines_beside(&text, (format, lines), len, cx)?;
@@ -841,11 +1045,11 @@ impl<'t> FlowSource<'t> {
             }
             // The float would push the text in front of it out of the line. It begins below
             // the line, and so do all that follow it there.
-            waiting.push(float);
+            waiting.push(Waiting { float, at: 0 });
             count = 1;
         }
         self.add_lines(&found, count, &own, out, cx)?;
-        self.wait(&waiting, out, cx)?;
+        self.wait(waiting, &mut HashMap::new(), out, cx)?;
         let is_complete = found.is_complete && count == found.paragraph.lines.len();
         if is_complete {
             self.bind(&text.collected.text.begun);

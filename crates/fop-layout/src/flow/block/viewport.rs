@@ -371,6 +371,29 @@ impl Viewport {
         report_lines(&self.list, 0..self.list.len(), tree, services)
     }
 
+    /// Reports turned lines that have been broken for another length than they have in a window
+    /// of this size.
+    fn report_lines_of(&self, size: [Mpt; 2], tree: &FoTree, services: Services<'_>) -> Result<()> {
+        let [made, now] = [self.size, size].map(|size| self.room(size).i);
+        if (made - now).abs() <= 1 {
+            return Ok(());
+        }
+        let node = tree.get(self.node);
+        let name = node.map_or("", |node| node.data.element_name());
+        let [made, now] = [made, now].map(Length::from_mpt);
+        let message = format!(
+            "the height of the turned fo:{name} was not known before its page: its lines are \
+             broken and aligned for {made}, not for {now}"
+        );
+        let id = DiagnosticCode::UnsupportedPropertyValue.event_id();
+        let event = Event::new(id, Severity::Warning, message).with_param("property", "bottom");
+        let event = match node {
+            Some(node) => event.at(node.location),
+            None => event,
+        };
+        Ok(services.ctx.report(event)?)
+    }
+
     fn report_height(&self, over: Mpt, tree: &FoTree, services: Services<'_>) -> Result<()> {
         // Rounding can add something.
         if over <= 1 {
@@ -539,6 +562,7 @@ impl Placed {
             let (_, content) = viewport.part([width, height]);
             let over = content - viewport.room([width, height]).b;
             viewport.report_height(over, references.tree(), services)?;
+            viewport.report_lines_of([width, height], references.tree(), services)?;
         }
         viewport.paint_window(nodes, rect, bound_at_end, references, services)?;
         close(nodes, block);

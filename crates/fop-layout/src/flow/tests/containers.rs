@@ -4,6 +4,7 @@
 //! larger than its body on all sides. All places follow from these and the properties.
 
 mod inline;
+mod random;
 
 use super::references::{before, document, event, events, flow, quiet, sequence, Pages, REGIONS};
 use crate::area::page::PageNodeKind;
@@ -373,6 +374,33 @@ fn sizes_from_positions() {
     }
 }
 
+/// The height that `top` and `bottom` leave is the length of turned lines, and what
+/// percentages in the container refer to. The body is 100pt by 200pt.
+#[test]
+fn a_height_from_positions_counts_inside() {
+    let place = r#"absolute-position="absolute" left="0pt" width="24pt""#;
+    let content = format!(
+        r#"<fo:block-container {place} top="0pt" bottom="0pt" reference-orientation="90"><fo:block text-align="center">abcd</fo:block><fo:block text-align="end">e</fo:block></fo:block-container><fo:block-container {place} top="50pt" bottom="50pt"><fo:block-container height="50%"><fo:block>a</fo:block></fo:block-container><fo:block>b</fo:block></fo:block-container>"#
+    );
+    let pages = quiet(&flow((100, 200), &content));
+    assert_eq!(
+        starts(&pages, 0),
+        [
+            // Half of what 200pt leave beside 24pt, and all of what they leave beside 6pt
+            at("abcd", 88.0, 0.0),
+            at("e", 194.0, 12.0),
+            at("a", 10.0, 60.0),
+            at("b", 10.0, 110.0),
+        ]
+    );
+    // The container around it is as high as its text, 36pt. That is known too late.
+    let content = format!(
+        r#"<fo:block-container><fo:block-container {place} top="0pt" bottom="0pt" reference-orientation="90"><fo:block>ab</fo:block></fo:block-container><fo:block>1</fo:block><fo:block>2</fo:block><fo:block>3</fo:block></fo:block-container>"#
+    );
+    let (_, found) = events(&flow((100, 200), &content));
+    assert_eq!(found, [event("fo.unsupported-property-value", "bottom")]);
+}
+
 /// The nearest reference-area counts: a container, the cell of a table, or the region. A
 /// part of a list is none.
 #[test]
@@ -588,6 +616,58 @@ fn references_in_windows() {
     let link = link.filter(|node| matches!(node.kind, PageNodeKind::Link(_)));
     let link: Vec<_> = link.map(|node| node.rect[0]).collect();
     assert_eq!(link, [10_000]);
+}
+
+/// Those that have content of their own, as deep as the parser allows. An optimised module for
+/// a browser has a stack of 1 MiB.
+#[test]
+fn deep_windows_fit_into_the_stack() {
+    let size = if cfg!(debug_assertions) {
+        4 << 20
+    } else {
+        1 << 20
+    };
+    for (begin, end, depth) in [
+        (
+            r#"<fo:block-container height="20pt">"#,
+            "</fo:block-container>",
+            190,
+        ),
+        (
+            r#"<fo:block-container width="20pt" reference-orientation="90">"#,
+            "</fo:block-container>",
+            190,
+        ),
+        (
+            r#"<fo:block-container absolute-position="absolute">"#,
+            "</fo:block-container>",
+            190,
+        ),
+        (
+            "<fo:block><fo:inline-container>",
+            "</fo:inline-container></fo:block>",
+            95,
+        ),
+    ] {
+        let content = format!(
+            "{}<fo:block>x</fo:block>{}",
+            begin.repeat(depth),
+            end.repeat(depth)
+        );
+        let tree = flow((120, 600), &content);
+        let thread = std::thread::Builder::new().stack_size(size);
+        std::thread::scope(|scope| {
+            let handle = thread.spawn_scoped(scope, || {
+                // An inline-container stands in a line of its own.
+                let texts = quiet(&tree).texts(0);
+                assert_eq!(texts.last().map(|text| &**text), Some("x"));
+            });
+            handle
+                .expect("test: a thread")
+                .join()
+                .expect("test: laid out");
+        });
+    }
 }
 
 /// As deep as the parser allows

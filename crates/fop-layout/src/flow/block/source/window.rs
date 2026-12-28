@@ -4,7 +4,7 @@
 //! So it can be laid out again when the content goes on at another width.
 
 use super::row::{CellEdge, CellSpace};
-use super::{Block, FlowSource, Made, Step};
+use super::{Block, FlowSource, Inside, Made, Step};
 use crate::area::page::LinkTarget;
 use crate::flow::axes::Axes;
 use crate::flow::block::table::content_widths;
@@ -169,7 +169,7 @@ impl<'t> FlowSource<'t> {
         let Some(open) = self.open.last_mut() else {
             return;
         };
-        open.has_box = true;
+        open.block.note_box();
         open.at_start = false;
         let frame = Arc::clone(&open.made.frame);
         let made = Arc::clone(&window.made);
@@ -223,6 +223,7 @@ impl<'t> FlowSource<'t> {
             is_flipped: false,
             is_place: true,
             table: None,
+            inside: Inside::default(),
         });
         let geometry = self.geometry(&object.1, axes, &open.made);
         let room = self.placed_room(&geometry);
@@ -260,7 +261,7 @@ impl<'t> FlowSource<'t> {
         };
         // Like a block without content, it stays with what is before it or goes with what
         // follows, whatever keeps and breaks ask for.
-        open.has_empty = true;
+        open.block.note_empty();
         let (tree, place) = (self.walk.tree(), &floating.place);
         let made = place.make(
             tree,
@@ -296,9 +297,14 @@ impl<'t> FlowSource<'t> {
     }
 
     fn placed_room(&self, geometry: &Geometry) -> Room {
+        let given = geometry.limits.given.or(geometry.between);
+        let limits = Limits {
+            given,
+            ..geometry.limits
+        };
         Room {
             longest: geometry.height,
-            ..self.surroundings.room(geometry.width, geometry.limits)
+            ..self.surroundings.room(geometry.width, limits)
         }
     }
 
@@ -361,16 +367,26 @@ impl<'t> FlowSource<'t> {
         } else {
             self.surroundings.height
         };
-        let limits = Limits::new(
-            heights,
-            height.filter(|_| is_fixed || made.within.is_none()),
-        );
+        let known = height.filter(|_| is_fixed || made.within.is_none());
+        let limits = Limits::new(heights, known);
+        let is_between = limits.given.is_none() && has(position.top) && has(position.bottom);
+        // What `top` and `bottom` leave, if the height of the area around it is known. Turned
+        // lines are as long as that, and percentages in it refer to that.
+        let between = known.filter(|_| is_between).map(|height| {
+            let length = |length: AutoLength| {
+                let length = length.given().unwrap_or_default();
+                length.resolve(Length::from_mpt(height)).to_mpt()
+            };
+            let rest = height - length(position.top) - length(position.bottom);
+            limits.clamp(rest.max(0))
+        });
         let longest = height.or(Some(page[1])).filter(|height| *height > 0);
         Geometry {
             width: widths.clamp(widths.given.unwrap_or(rest)).max(0),
             across,
             edges,
-            is_between: limits.given.is_none() && has(position.top) && has(position.bottom),
+            is_between,
+            between,
             limits,
             within: made.within,
             height: longest.unwrap_or(around),
@@ -513,6 +529,8 @@ struct Geometry {
     across: Across,
     edges: [[Mpt; 2]; 2],
     is_between: bool,
+    /// That height, if it is known already
+    between: Option<Mpt>,
     limits: Limits,
     within: Option<Within>,
     /// The height of the area around it, about
@@ -580,7 +598,7 @@ impl<'t> Window<'t> {
             lines_before: 0,
         });
         let mut window = Window {
-            source: Box::new(source),
+            source,
             start,
             room,
             made: Arc::new(Viewport {

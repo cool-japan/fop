@@ -809,8 +809,9 @@ impl PageBreaker {
         Ok(())
     }
 
-    /// Takes boxes until a part that begins at `from` is too long or the flow ends, and
-    /// returns this joint.
+    /// Takes boxes until a part that begins at `from` is too long or the flow or the part ends
+    /// in any case, and returns this joint. Without the last one, a flow of boxes without a
+    /// height would be read to its end for each of its pages.
     fn load_part(
         &mut self,
         from: usize,
@@ -824,7 +825,10 @@ impl PageBreaker {
             // Joint `end` has to be known, and whether the flow ends there.
             self.looks += 1;
             self.fill(list, source, cx, |l| end < l.len())?;
-            end < list.len() && !is_too_long(list, from, end, longest)
+            let is_forced = list
+                .joint(end)
+                .is_some_and(|joint| joint.cost.forced != BreakTo::None);
+            end < list.len() && !is_forced && !is_too_long(list, from, end, longest)
         } {
             end += 1;
         }
@@ -1190,8 +1194,12 @@ fn is_too_long(list: &List<BlockItem>, a: usize, b: usize, longest: Mpt) -> bool
     // the sum of the boxes is not exact, though, so that both have to be too
     // long.
     let longest = longest + start.repeated[1].min;
-    (start.after + list.inner(a, b)).min > longest
-        && list.extent(a, b).min > longest + end.repeated[0].min
+    let boxes = (start.after + list.inner(a, b)).min;
+    // Floats do not go up again.
+    if end.cost.floats > 0 && boxes + end.cost.floats > longest {
+        return true;
+    }
+    boxes > longest && list.extent(a, b).min > longest + end.repeated[0].min
 }
 
 /// Drops the steps for which another one is at least as good.

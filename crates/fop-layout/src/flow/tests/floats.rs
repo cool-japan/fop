@@ -4,6 +4,8 @@
 //! larger than its body on all sides. In a body of 120pt a line has 20 characters, and 16
 //! beside a float that is 24pt wide.
 
+mod alone;
+mod mixed;
 mod random;
 
 use super::containers::{at, boxes, starts};

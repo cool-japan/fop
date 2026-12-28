@@ -27,7 +27,7 @@ use crate::flow::style::{inline_edges, space_spec};
 use crate::flow::tree::{anchors, anchors_of_all, Visit, Walk};
 use crate::flow::{LayoutContext, Mpt};
 use crate::Services;
-use beside::{Floats, SideFloat};
+use beside::{Floats, SideFloat, Waiting};
 use fop_context::{Event, Severity};
 use fop_core::style::{Conditionality, Keep, LengthConditional, WritingMode};
 use fop_core::{ComputedStyle, FoNode, FoNodeData, FoTree, FopError, NodeId, Result};
@@ -37,6 +37,7 @@ pub use row::{CellEdge, CellSpace, RowLayout};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use table::{Make, Tables};
 pub use window::Surroundings;
@@ -113,6 +114,15 @@ struct Block {
     is_place: bool,
     /// The table that this is or is a part of
     table: Option<Arc<Table>>,
+    inside: Inside,
+}
+
+/// What has been in a block so far, on whatever page. It is asked for when the block ends.
+#[derive(Debug, Default)]
+struct Inside {
+    has_box: AtomicBool,
+    /// Whether an empty block has been in it
+    has_empty: AtomicBool,
 }
 
 /// The frame of a block at one width
@@ -145,10 +155,6 @@ struct Open {
     made: Made,
     /// Whether nothing is in it, so that its text begins with `text-indent` (7.16.11)
     at_start: bool,
-    /// Whether there is a box in it
-    has_box: bool,
-    /// Whether there is an empty block in it
-    has_empty: bool,
     /// The number of empty blocks before it since the last box
     empty_before: usize,
 }
@@ -166,13 +172,16 @@ struct Text<'t> {
     floats: Rc<[Rc<SideFloat<'t>>]>,
     /// How many of them have a place
     done: usize,
+    /// If it has no characters, how many of them had a place when this step got a box
+    boxed: Option<usize>,
 }
 
 /// An empty block or floats that have got a box, so that a break can be before what follows
 #[derive(Clone, Copy, Debug)]
 struct Alone {
-    /// The block of the box
-    id: FrameId,
+    /// How many of the empty blocks that were there before the step are in it or in a box
+    /// before it
+    empty: usize,
     /// How many of the floats that were there before the step are still left
     floats: usize,
 }
@@ -220,7 +229,7 @@ struct Before<'t> {
     anchors: Vec<Bound>,
     floating: Vec<Rc<Floating<'t>>>,
     /// The side floats without a box
-    floats: Vec<Rc<SideFloat<'t>>>,
+    floats: Vec<Waiting<'t>>,
 }
 
 /// Frees the blocks around it one after the other, as [`Frame`] does.
@@ -239,6 +248,28 @@ impl Block {
     /// Whether it is a container in this source, not the outermost block
     fn is_container(&self) -> bool {
         matches!(self.kind, FrameKind::Reference(_)) && self.around.is_some()
+    }
+
+    fn has_box(&self) -> bool {
+        self.inside.has_box.load(Ordering::Relaxed)
+    }
+
+    fn note_box(&self) {
+        self.inside.has_box.store(true, Ordering::Relaxed);
+    }
+
+    fn has_empty(&self) -> bool {
+        self.inside.has_empty.load(Ordering::Relaxed)
+    }
+
+    fn note_empty(&self) {
+        self.inside.has_empty.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether it is this block or inside of it
+    fn is_in(&self, block: &Block) -> bool {
+        let mut around = std::iter::successors(Some(self), |b| b.around.as_deref());
+        around.any(|around| around.id == block.id)
     }
 
     /// The innermost container around its content
@@ -522,8 +553,6 @@ impl Open {
             block,
             made,
             at_start: true,
-            has_box: false,
-            has_empty: false,
             empty_before: 0,
         }
     }
@@ -555,6 +584,7 @@ impl<'t> FlowSource<'t> {
             is_flipped: false,
             is_place: false,
             table: None,
+            inside: Inside::default(),
         });
         Self::begin_at(Walk::inside(tree, flow), block, measure, None).0
     }
@@ -626,6 +656,7 @@ impl<'t> FlowSource<'t> {
     }
 
     /// Reports an object and goes on behind it. A link to it leads to what follows it.
+    #[inline(never)]
     pub(super) fn leave_out(
         &mut self,
         id: NodeId,
@@ -656,6 +687,7 @@ impl<'t> FlowSource<'t> {
 
     /// Begins a block or another object with the spaces, borders, indents, breaks and
     /// keeps of a block. Its content is laid out inside of it until [`Self::leave`].
+    #[inline(never)]
     pub(in crate::flow) fn enter(
         &mut self,
         id: NodeId,
@@ -704,17 +736,20 @@ impl<'t> FlowSource<'t> {
             is_flipped,
             is_place: false,
             table,
+            inside: Inside::default(),
         })
     }
 
     /// Ends the innermost block. One without any content has a box only if it has a
     /// border or padding.
+    #[inline(never)]
     pub(super) fn leave(&mut self, out: &mut List<BlockItem>) {
         self.collectors.pop();
         self.end(out);
     }
 
     /// Does a step that has been made before.
+    #[inline(never)]
     fn repeat(
         &mut self,
         step: Step<'t>,
@@ -750,26 +785,11 @@ impl<'t> FlowSource<'t> {
         out: &mut List<BlockItem>,
         cx: &mut LayoutContext<'_>,
     ) -> Result<Progress> {
-        if let (Some(collector), Some(open)) = (self.collectors.last_mut(), self.open.last()) {
-            // The width can have changed since the collector was made.
-            let base = Length::from_mpt(open.made.width);
-            collector.resize(&open.made.frame, base, self.surroundings);
-            let is_indented = open.at_start;
-            let found = collector.paragraph(&mut self.walk, &mut cx.sources())?;
-            if let Some(collected) = found {
-                let floats = self.side_floats(&collected.floats, cx)?;
-                let text = Text {
-                    collected,
-                    is_indented,
-                    from: None,
-                    floats,
-                    done: 0,
-                };
-                self.text(text, len, out, cx)?;
-                if !self.again.is_empty() {
-                    // The rest of the text comes before what follows it.
-                    return Ok(Progress::More);
-                }
+        if let Some(text) = self.next_text(cx)? {
+            self.text(*text, len, out, cx)?;
+            if !self.again.is_empty() {
+                // The rest of the text comes before what follows it.
+                return Ok(Progress::More);
             }
         }
         match self.walk.next() {
@@ -784,6 +804,32 @@ impl<'t> FlowSource<'t> {
         Ok(Progress::More)
     }
 
+    /// The text that is next in the walk, if there is some before the next block or the end
+    /// of the innermost one
+    #[inline(never)]
+    fn next_text(&mut self, cx: &mut LayoutContext<'_>) -> Result<Option<Box<Text<'t>>>> {
+        let (Some(collector), Some(open)) = (self.collectors.last_mut(), self.open.last()) else {
+            return Ok(None);
+        };
+        // The width can have changed since the collector was made.
+        let base = Length::from_mpt(open.made.width);
+        collector.resize(&open.made.frame, base, self.surroundings);
+        let is_indented = open.at_start;
+        let Some(collected) = collector.paragraph(&mut self.walk, &mut cx.sources())? else {
+            return Ok(None);
+        };
+        let floats = self.side_floats(&collected.floats, cx)?;
+        Ok(Some(Box::new(Text {
+            collected,
+            is_indented,
+            from: None,
+            floats,
+            done: 0,
+            boxed: None,
+        })))
+    }
+
+    #[inline(never)]
     fn begin(&mut self, block: Arc<Block>, repeat: [Option<Arc<Repeat>>; 2]) {
         // Text after a block is never the first line of the block around it.
         if let Some(around) = self.open.last_mut() {
@@ -829,6 +875,7 @@ impl<'t> FlowSource<'t> {
         block.make(tree, around, self.measure, place, repeat, pushed)
     }
 
+    #[inline(never)]
     fn end(&mut self, out: &mut List<BlockItem>) {
         if self.has_floats_inside() {
             self.fill(out);
@@ -843,7 +890,7 @@ impl<'t> FlowSource<'t> {
         let has_box = self
             .open
             .last()
-            .is_some_and(|open| !open.has_box && is_needed);
+            .is_some_and(|open| !open.block.has_box() && is_needed);
         let before = has_box.then(|| self.before());
         let Some(block) = self.open.pop() else {
             return;
@@ -853,10 +900,11 @@ impl<'t> FlowSource<'t> {
         }
         let has_edge = is_needed;
         let frame = block.made.frame;
-        if !block.has_box && has_edge {
+        let has_own_box = block.block.has_box();
+        if !has_own_box && has_edge {
             self.push(out, Elastic::ZERO, frame, BoxContent::Empty, false);
         } else {
-            if block.has_box || block.has_empty {
+            if has_own_box || block.block.has_empty() {
                 // What is bound to a place at its end stays with it.
                 let end = 2 * self.empty.len() as u32;
                 let at_end = self.anchors.iter_mut().rev();
@@ -867,7 +915,7 @@ impl<'t> FlowSource<'t> {
                 self.empty.push(Arc::clone(&frame));
                 self.empty_blocks.push(block.block);
             }
-            if !block.has_box {
+            if !has_own_box {
                 // No box is inside of it, so nothing else leads to these.
                 let first = 2 * block.empty_before as u32 + 1;
                 let last = 2 * self.empty.len() as u32;
@@ -879,8 +927,10 @@ impl<'t> FlowSource<'t> {
             }
         }
         if let Some(around) = self.open.last_mut() {
-            around.has_box |= block.has_box || has_edge;
-            around.has_empty = true;
+            if has_own_box || has_edge {
+                around.block.note_box();
+            }
+            around.block.note_empty();
         }
         self.log(Step::End, start..out.len(), before);
     }
@@ -933,6 +983,7 @@ impl<'t> FlowSource<'t> {
     }
 
     /// Forgets the steps whose boxes are final.
+    #[inline(never)]
     fn forget(&mut self, out: &List<BlockItem>) {
         // Steps without boxes are done again only after others.
         let is_final = |done: &Done<'_>| {
@@ -946,6 +997,7 @@ impl<'t> FlowSource<'t> {
 
     /// Makes boxes from lines of the innermost block. If the text goes on after a page
     /// break, these are the lines for about `len`, and another step has the others.
+    #[inline(never)]
     fn text(
         &mut self,
         text: Text<'t>,
@@ -954,10 +1006,7 @@ impl<'t> FlowSource<'t> {
         cx: &mut LayoutContext<'_>,
     ) -> Result<()> {
         if text.collected.text.is_empty() {
-            self.bind(&anchors_of(&text.collected));
-            self.wait(&text.floats, out, cx)?;
-            self.log(Step::Text(text), 0..0, None);
-            return Ok(());
+            return self.floats_alone(text, out, cx);
         }
         let (start, before) = (out.len(), self.before());
         if text.from.is_none() {
@@ -971,7 +1020,7 @@ impl<'t> FlowSource<'t> {
         let Some(open) = self.open.last_mut() else {
             return Ok(());
         };
-        open.has_box = true;
+        open.block.note_box();
         open.at_start = false;
         let style = Arc::clone(&open.block.style);
         let frame = Arc::clone(&open.made.frame);
@@ -1064,54 +1113,83 @@ impl<'t> FlowSource<'t> {
         content: BoxContent,
         few_lines: bool,
     ) {
-        self.stay_before_break(out, &frame);
         self.separate_breaks(out, Some(&frame));
         self.push_box(out, len, frame, content, few_lines);
     }
 
-    /// Two breaks have a page between them, so that an empty block there gets a box.
-    /// `next` is what follows the empty blocks.
+    /// Gives boxes to what has to stay before a break, or between two, and has none: floats
+    /// and empty blocks. `next` is what follows them, if there is something.
     fn separate_breaks(&mut self, out: &mut List<BlockItem>, next: Option<&Arc<Frame>>) {
-        let forced = |from: Option<&Arc<Frame>>, to: Option<&Arc<Frame>>| {
-            between(from.map(|f| &**f), &[], to.map(|f| &**f)).forced_breaks() > 0
-        };
-        let empty = std::mem::take(&mut self.empty);
-        work(empty.len());
-        let mut waiting: Option<Arc<Frame>> = None;
-        for frame in empty {
-            let before = self.empty.last();
-            let before = before.or(last_box(out).map(|item| &item.frame));
-            if forced(before, Some(&frame)) {
-                if let Some(alone) = waiting.replace(Arc::clone(&frame)) {
-                    self.split_at(out, &alone);
-                }
+        loop {
+            self.stay_before_break(out, next);
+            if !self.separate_break(out, next) {
+                break;
             }
-            self.empty.push(frame);
-        }
-        // At the end of the flow, a break before an empty block makes a last page.
-        let is_forced = next.map_or(!out.is_empty(), |_| forced(self.empty.last(), next));
-        if let Some(alone) = waiting.filter(|_| is_forced) {
-            self.split_at(out, &alone);
         }
     }
 
+    /// Two breaks have a page between them, so that an empty block there gets a box. This is
+    /// for the first two; gives whether there have been such.
+    fn separate_break(&mut self, out: &mut List<BlockItem>, next: Option<&Arc<Frame>>) -> bool {
+        let forced = |from: Option<&Arc<Frame>>, to: Option<&Arc<Frame>>| {
+            between(from.map(|f| &**f), &[], to.map(|f| &**f)).forced_breaks() > 0
+        };
+        let mut before = last_box(out).map(|item| &item.frame);
+        let mut alone = None;
+        for (at, frame) in self.empty.iter().enumerate() {
+            work(1);
+            if forced(before, Some(frame)) {
+                if alone.is_some() {
+                    before = None;
+                    break;
+                }
+                alone = Some(at);
+            }
+            before = Some(frame);
+        }
+        // At the end of the flow, a break before an empty block makes a last page. If the block
+        // is on the first one, there has to be a break before the floats behind it.
+        let is_forced = before.is_none_or(|_| match next {
+            Some(_) => forced(before, next),
+            None => !out.is_empty() || forced(before, self.float_at_end()),
+        });
+        let alone = alone.filter(|_| is_forced);
+        if let Some(at) = alone {
+            self.split_at(out, at);
+        }
+        alone.is_some()
+    }
+
     /// Gives a box to one of the empty blocks. Those before it stay with it.
-    fn split_at(&mut self, out: &mut List<BlockItem>, alone: &Arc<Frame>) {
-        let at = self.empty.iter().position(|f| Arc::ptr_eq(f, alone));
-        let Some(at) = at else {
+    fn split_at(&mut self, out: &mut List<BlockItem>, at: usize) {
+        let after = self.empty.split_off(at + 1);
+        let blocks = self.empty_blocks_after(at + 1);
+        let Some(frame) = self.empty.pop() else {
             return;
         };
-        let after = self.empty.split_off(at + 1);
-        self.empty.pop();
+        let empty = self.empty_in_boxes() + at + 1;
         let later = bound_after(&mut self.anchors, at + 1);
-        let frame = Arc::clone(alone);
+        let floats = self.take_floats_after(at);
         self.push_box(out, Elastic::ZERO, frame, BoxContent::Empty, false);
+        self.wait_again(floats, out);
         self.alone.push(Alone {
-            id: alone.id,
+            empty,
             floats: self.floats_before().len(),
         });
         self.empty = after;
+        self.empty_blocks = blocks;
         self.anchors = later;
+    }
+
+    /// Takes the empty blocks behind the first `count` ones.
+    fn empty_blocks_after(&mut self, count: usize) -> Vec<Arc<Block>> {
+        let count = count.min(self.empty_blocks.len());
+        self.empty_blocks.split_off(count)
+    }
+
+    /// How many of the empty blocks that were there before this step have got into boxes
+    fn empty_in_boxes(&self) -> usize {
+        self.alone.last().map_or(0, |alone| alone.empty)
     }
 
     fn push_box(
@@ -1153,10 +1231,11 @@ impl<'t> FlowSource<'t> {
     }
 
     /// Closes the list.
+    #[inline(never)]
     fn finish(&mut self, out: &mut List<BlockItem>) {
         let (start, before) = (out.len(), self.before());
-        self.stay_at_end(out);
         self.separate_breaks(out, None);
+        self.stay_at_end(out);
         if out.is_empty() {
             // A flow without any content still has a page.
             if let Some(flow) = self.open.first() {
@@ -1180,6 +1259,7 @@ impl<'t> FlowSource<'t> {
     }
 
     /// Makes the frames of the blocks that are open before a step, at the present width.
+    #[inline(never)]
     fn restore(
         &mut self,
         before: Before<'t>,
@@ -1192,16 +1272,19 @@ impl<'t> FlowSource<'t> {
             None => Vec::new(),
         };
         self.open = Vec::with_capacity(open.len());
+        self.empty = Vec::new();
         let mut floats = before.floats;
         for (block, mut made) in open {
             let has_floats = !floats.is_empty() || self.floats.is_some();
             if has_floats && !self.open.is_empty() {
                 // Those that are not in the block have been in front of it.
-                let (later, now): (Vec<_>, Vec<_>) =
-                    floats.into_iter().partition(|float| float.is_in(&block));
-                self.wait(&now, out, cx)?;
+                let (later, now): (Vec<_>, Vec<_>) = floats
+                    .into_iter()
+                    .partition(|waits| waits.float.is_in(&block));
+                self.wait(now, &mut known, out, cx)?;
                 floats = later;
                 if self.floats.is_some() {
+                    self.empty = self.empty_before(&block, &before.empty, cx)?;
                     let around = self.open.last().map(|open| open.made.clone());
                     let repeat = self.repeats_in(&block, around.as_ref(), cx)?;
                     made = self.make_beside(&block, repeat);
@@ -1232,7 +1315,29 @@ impl<'t> FlowSource<'t> {
             }
         }
         self.floating = before.floating;
-        self.wait(&floats, out, cx)
+        self.wait(floats, &mut known, out, cx)
+    }
+
+    /// The frames of those of the blocks without content that are in front of `block`, where
+    /// that begins
+    fn empty_before(
+        &mut self,
+        block: &Block,
+        empty: &[Arc<Block>],
+        cx: &mut LayoutContext<'_>,
+    ) -> Result<Vec<Arc<Frame>>> {
+        // Those around them can be pushed by floats later.
+        let mut known = HashMap::new();
+        for open in &self.open {
+            known.insert(open.block.id, open.made.clone());
+        }
+        let mut frames = Vec::new();
+        for empty in empty.iter().filter(|empty| !empty.is_in(block)) {
+            self.remake(empty, &mut known, cx)?;
+            let made = known.get(&empty.id);
+            frames.extend(made.map(|made| Arc::clone(&made.frame)));
+        }
+        Ok(frames)
     }
 
     /// Makes the frames of a block and of those around it that are not `known` yet. Gives
@@ -1337,17 +1442,17 @@ impl BlockSource for FlowSource<'_> {
             before
                 .floats
                 .drain(..before.floats.len().saturating_sub(left));
-            let last = alone.map(|alone| before.empty.iter().position(|b| b.id == alone.id));
             let stays = |anchors: &[Bound], floating: &Floating<'_>| {
                 let place = Anchor::Placed(floating.node());
                 anchors.iter().any(|bound| bound.anchor == place)
             };
-            match last {
-                // The box of floats is before them.
-                Some(None) => {}
-                Some(Some(at)) => {
-                    before.empty.drain(..=at);
-                    before.anchors = bound_after(&mut before.anchors, at + 1);
+            match alone.map(|alone| alone.empty.min(before.empty.len())) {
+                Some(empty) => {
+                    before.empty.drain(..empty);
+                    for waits in &mut before.floats {
+                        waits.at = waits.at.saturating_sub(empty);
+                    }
+                    before.anchors = bound_after(&mut before.anchors, empty);
                 }
                 None => {
                     before.empty.clear();

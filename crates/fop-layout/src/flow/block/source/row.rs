@@ -4,7 +4,7 @@
 //! that a break inside of the row can be followed by the rest of every cell at another
 //! width.
 
-use super::{block_edges, Block, BlockSource, Done, FlowSource, Step, Surroundings};
+use super::{block_edges, Block, BlockSource, Done, FlowSource, Inside, Step, Surroundings};
 use crate::area::page::LinkTarget;
 use crate::flow::block::side_by_side::{Cell, Row as GroupRow, SideBySide};
 use crate::flow::block::table::rows::TableRows;
@@ -194,7 +194,7 @@ impl<'t> FlowSource<'t> {
             let made = self.cell(walk, (node, style), kind, space, len, cx)?;
             let (mut source, cell) = made;
             self.walk = std::mem::replace(&mut source.walk, Walk::nothing(tree));
-            sources.push(source);
+            sources.push(*source);
             cells.push(cell);
         }
         if !cells.is_empty() {
@@ -310,10 +310,9 @@ impl<'t> FlowSource<'t> {
         let Some(open) = self.open.last_mut() else {
             return;
         };
-        open.has_box = true;
+        open.block.note_box();
         open.at_start = false;
         let frame = Arc::clone(&open.made.frame);
-        self.stay_before_break(out, &frame);
         self.separate_breaks(out, Some(&frame));
         // `append_up_to` sets the content.
         let mut first = BlockItem {
@@ -343,7 +342,7 @@ impl<'t> FlowSource<'t> {
         space: CellSpace,
         len: Mpt,
         cx: &mut LayoutContext<'_>,
-    ) -> Result<(FlowSource<'t>, Cell)> {
+    ) -> Result<(Box<FlowSource<'t>>, Cell)> {
         let surroundings = Surroundings {
             height: None,
             // A part of a list is no reference-area.
@@ -372,21 +371,42 @@ impl<'t> FlowSource<'t> {
         around: (CellSpace, Surroundings),
         len: Mpt,
         cx: &mut LayoutContext<'_>,
-    ) -> Result<(FlowSource<'t>, Cell)> {
+    ) -> Result<(Box<FlowSource<'t>>, Cell)> {
         let collector = self.collectors.last();
         let link = collector.and_then(|collector| collector.link(walk.tree()));
         Self::apart(walk, object, kind, around, (link, len), cx)
     }
 
     /// The same without a source around it. `link` is where the link around it leads.
+    ///
+    /// Content can be nested as deep as the parser allows, so that little is on the stack
+    /// while that in the source is laid out.
     pub(super) fn apart(
+        walk: Walk<'t>,
+        object: (NodeId, Arc<ComputedStyle>),
+        kind: FrameKind,
+        around: (CellSpace, Surroundings),
+        (link, len): (Option<LinkTarget>, Mpt),
+        cx: &mut LayoutContext<'_>,
+    ) -> Result<(Box<FlowSource<'t>>, Cell)> {
+        let space = around.0;
+        let (mut source, frame) = Self::begin_apart(walk, object, kind, around, link, cx);
+        let mut list = List::new();
+        source.make_all(len, &mut list, cx)?;
+        source.rest();
+        let cell = Cell::new(frame, space.start, space.measure.column, list);
+        Ok((source, cell))
+    }
+
+    #[inline(never)]
+    fn begin_apart(
         walk: Walk<'t>,
         (node, style): (NodeId, Arc<ComputedStyle>),
         kind: FrameKind,
         (space, surroundings): (CellSpace, Surroundings),
-        (link, len): (Option<LinkTarget>, Mpt),
+        link: Option<LinkTarget>,
         cx: &mut LayoutContext<'_>,
-    ) -> Result<(FlowSource<'t>, Cell)> {
+    ) -> (Box<FlowSource<'t>>, Arc<Frame>) {
         let root = Arc::new(Block {
             id: cx.ids.assign(),
             node,
@@ -398,17 +418,14 @@ impl<'t> FlowSource<'t> {
             is_flipped: false,
             is_place: false,
             table: None,
+            inside: Inside::default(),
         });
         let (mut source, frame) = Self::begin_at(walk, root, space.measure, Some(space));
         let collectors = std::mem::take(&mut source.collectors).into_iter();
         let with_link = |collector: Collector| collector.with_link(link.clone());
         source.collectors = collectors.map(with_link).collect();
         source.surroundings = surroundings;
-        let mut list = List::new();
-        source.make_all(len, &mut list, cx)?;
-        source.rest();
-        let cell = Cell::new(frame, space.start, space.measure.column, list);
-        Ok((source, cell))
+        (Box::new(source), frame)
     }
 
     /// Lays out a cell again that has been made for another width, from its start.
