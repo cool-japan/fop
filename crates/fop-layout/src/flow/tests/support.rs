@@ -5,6 +5,7 @@ use crate::flow::element::{BreakTo, Elastic, List};
 use crate::flow::frame::{too_few_lines, Edge, Frame, FrameId, FrameKind, SpaceSpec};
 use crate::flow::page::breaker::{Chosen, Fault, PageBreaker, Part, Parts, Place, Section};
 use crate::flow::page::inserts::{Insert, InsertKind, Inserts};
+use crate::flow::tree::FrameIds;
 use crate::flow::{LayoutContext, Mpt};
 use crate::Services;
 use fop_context::Context;
@@ -12,6 +13,7 @@ use fop_core::style::{Keep, KeepStrength};
 use fop_core::{ComputedStyle, FoTree, NodeId, Result};
 use fop_fonts::{FontPolicy, FontSession, FontSet, StandardFonts};
 use fop_resources::{DenyAll, ImageStore, ImageStoreOptions};
+use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 
 static STYLE: LazyLock<Arc<ComputedStyle>> = LazyLock::new(Arc::default);
@@ -230,6 +232,8 @@ pub fn solve_in(
         tree: &tree,
         services,
         inserts,
+        ids: &mut FrameIds::default(),
+        markers: &HashMap::new(),
     };
     let mut source = Ready {
         list: list.clone(),

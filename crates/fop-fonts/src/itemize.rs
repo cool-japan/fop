@@ -23,6 +23,8 @@ pub(crate) struct Item {
     pub level: u8,
     pub script: Script,
     pub font: FontKey,
+    /// The first available font of the style
+    pub primary: FontKey,
     /// No font has the characters, and that has been reported.
     pub missing: bool,
     pub object: bool,
@@ -89,6 +91,7 @@ pub(crate) fn itemize(
                 level,
                 script,
                 font: part.font,
+                primary: part.primary,
                 missing: part.missing,
                 object: part.object,
             });
@@ -219,6 +222,7 @@ struct FontPart {
     end: usize,
     span: usize,
     font: FontKey,
+    primary: FontKey,
     missing: bool,
     object: bool,
 }
@@ -276,6 +280,7 @@ fn font_runs(
                         end,
                         span,
                         font: run.font,
+                        primary: fonts.primary(),
                         missing: run.missing,
                         object: false,
                     }),
@@ -287,6 +292,7 @@ fn font_runs(
                     end: start,
                     span,
                     font: fonts.primary(),
+                    primary: fonts.primary(),
                     missing: false,
                     object: true,
                 });

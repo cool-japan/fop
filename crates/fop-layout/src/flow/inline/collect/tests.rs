@@ -1,7 +1,9 @@
 //! Pieces, frames and characters of paragraphs
 
 use super::*;
+use crate::flow::page::inserts::Inserts;
 use crate::flow::tree::test_support::{body, flow, node, sequence};
+use crate::flow::LayoutContext;
 use fop_context::{CollectSink, Context};
 use fop_fonts::{FontPolicy, FontSession, FontSet, StandardFonts};
 use fop_resources::{DenyAll, ImageStore, ImageStoreOptions};
@@ -612,7 +614,13 @@ fn nested_blocks_share_the_walk() {
     let retriever = find(|data| matches!(data, FoNodeData::RetrieveMarker { .. }));
     let markers = HashMap::from([(retriever, marker)]);
     let job = Job::new();
-    let mut ids = FrameIds::default();
+    let mut cx = LayoutContext {
+        tree: &tree,
+        services: job.services(),
+        inserts: &mut Inserts::default(),
+        ids: &mut FrameIds::default(),
+        markers: &markers,
+    };
     let block = node(&tree, "b");
     let mut walk = Walk::inside(&tree, block);
     let base = Length::from_pt(400.0);
@@ -623,12 +631,7 @@ fn nested_blocks_share_the_walk() {
     let mut open = vec![collector(block, style, None)];
     let mut found = Vec::new();
     while let Some(depth) = open.len().checked_sub(1) {
-        let mut sources = Sources {
-            services: job.services(),
-            ids: &mut ids,
-            markers: &markers,
-        };
-        let paragraph = open[depth].paragraph(&mut walk, &mut sources);
+        let paragraph = open[depth].paragraph(&mut walk, &mut cx.sources());
         let paragraph = paragraph.expect("test: a paragraph");
         found.extend(paragraph.map(|p| (depth, text(&p).to_owned())));
         match walk.next() {
@@ -636,7 +639,7 @@ fn nested_blocks_share_the_walk() {
                 let style = Arc::clone(walk.style(id, node));
                 let around = open[depth].frame();
                 let frame = Frame::new(
-                    ids.assign(),
+                    cx.ids.assign(),
                     id,
                     Arc::clone(&style),
                     FrameKind::Block,

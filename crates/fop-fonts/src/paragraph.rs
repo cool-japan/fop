@@ -94,8 +94,12 @@ pub enum RunKind {
 pub struct ShapedRun {
     /// Text or an object
     pub kind: RunKind,
-    /// The font
+    /// The font of the glyphs
     pub font: FontKey,
+    /// The first available font of the style, whichever font the glyphs are from
+    /// (XSL-FO 1.1, 7.9.1). Its metrics decide on the place of the baseline and on
+    /// underlines, so that they are even across characters of other fonts.
+    pub primary: FontKey,
     /// The font size
     pub size: Length,
     /// Font units per em, the unit of the glyphs
@@ -363,6 +367,7 @@ impl ShapedParagraph {
                 RunKind::Text
             },
             font: item.font,
+            primary: item.primary,
             size: style.size,
             units_per_em: metrics.units_per_em,
             range: range.clone(),

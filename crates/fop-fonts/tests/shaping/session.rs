@@ -61,6 +61,51 @@ fn heights_of_the_first_font() {
     );
 }
 
+/// The baseline and the underline of a text come from the first font of its style,
+/// also where the glyphs, the hyphen or an object do not.
+#[test]
+fn every_run_knows_the_first_font_of_its_style() {
+    let fonts = [
+        latin().hhea_line([900, -300, 50]),
+        japanese().hhea_line([1160, -288, 0]),
+    ];
+    let session = FontSession::new(set(&fonts), POLICY);
+    let parts = [
+        ("a日\u{FFFC}Ж", style("Nowhere, Latin, Japanese")),
+        ("日a本\u{AD}", style("Japanese, Helvetica")),
+    ];
+    let (paragraph, _) = shape_parts(&session, &parts, BaseDirection::LeftToRight);
+    let length = paragraph.text().len() as u32;
+    let line = paragraph.line(&session, 0..length, LineEnd::Hyphen);
+    let line = line.expect("test: a line");
+    let found: Vec<_> = line
+        .runs
+        .iter()
+        .map(|run| {
+            let ascent = |font| session.fonts().set().metrics(font).ascent;
+            (run.span, ascent(run.font), ascent(run.primary))
+        })
+        .collect();
+    // Helvetica: ascender 718 (Helvetica.afm)
+    let expected = [
+        (0, 900, 900),
+        (0, 1160, 900),
+        (0, 900, 900),
+        (0, 900, 900),
+        (1, 1160, 1160),
+        (1, 718, 1160),
+        (1, 1160, 1160),
+        (1, 718, 1160),
+    ];
+    assert_eq!(found, expected);
+    for run in &line.part(1..5).runs {
+        let style = &parts[run.span as usize].1;
+        let metrics = session.fonts().set().metrics(run.primary);
+        let expected = session.primary_metrics(&style.font, SIZE);
+        assert_eq!(metrics.ascent * 10, expected.ascent.millipoints());
+    }
+}
+
 #[test]
 fn no_font_for_an_output_that_must_contain_its_fonts() {
     let policy = FontPolicy {

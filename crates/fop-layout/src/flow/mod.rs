@@ -29,8 +29,10 @@ use fop_core::style::PageSize;
 use fop_core::{FoNodeData, FoTree, NodeId};
 pub use fop_types::Mpt;
 use fop_types::{DiagnosticCode, Length, Resource, Result};
+use inline::collect::Sources;
 use page::inserts::Inserts;
 use std::collections::HashMap;
+use tree::FrameIds;
 
 /// What the generators and breakers of one page sequence share
 #[derive(Debug)]
@@ -41,6 +43,23 @@ pub struct LayoutContext<'d> {
     pub services: Services<'d>,
     /// Footnotes and floats of the page sequence
     pub inserts: &'d mut Inserts,
+    /// The numbers of the frames. The flow and the static content of a page sequence
+    /// share them.
+    pub ids: &'d mut FrameIds,
+    /// Which `fo:marker` each `fo:retrieve-marker` shows. In static content this
+    /// depends on the page, and in the flow there is none.
+    pub markers: &'d HashMap<NodeId, NodeId>,
+}
+
+impl LayoutContext<'_> {
+    /// What a [`Collector`](inline::collect::Collector) needs
+    pub fn sources(&mut self) -> Sources<'_> {
+        Sources {
+            services: self.services,
+            ids: self.ids,
+            markers: self.markers,
+        }
+    }
 }
 
 /// Lays out a document, one page sequence after the other
