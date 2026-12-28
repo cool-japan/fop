@@ -150,7 +150,7 @@ gives a warning.
 
 ```bash
 fop input.fo output.pdf --base-uri pictures
-fop input.fo output.pdf --allow pictures --allow fonts --abort-on error
+fop input.fo output.pdf --allow pictures --abort-on error
 ```
 
 ## Limits
@@ -192,13 +192,14 @@ Banner, progress, statistics, warnings and errors go to stderr.
 | `-v`, `--verbose` | more messages |
 | `-d`, `--debug` | debugging messages |
 | `--abort-on SEVERITY` | stops the run at the first message about the document that is as severe as this or more: `info`, `warning`, `error` or `fatal` (the default) |
-| `--severity NAME=SEVERITY` | changes the severity of messages; can be repeated. The name is that of the message or its first part, as in `fonts` for all messages about fonts |
+| `--severity NAME=SEVERITY` | changes the severity of messages; can be repeated. The name is that of the message or its first part, as in `fonts` for all messages about fonts. Plain text output has no messages about fonts |
 | `--stats` | times and sizes |
 | `--output-format json` | a report for programs |
 | `-V`, `--version`; `-h`, `--help` | print the version or the options, and convert nothing |
 
 A message about the document is shown once, however often its cause occurs, with the
-line and the column of the element if they are known, and with its name at the end:
+line and the column of the element if they are known, and with its name at the end.
+With `--xml` and `--xsl`, this is the place in the result of the transformation.
 
 ```text
 [ERROR fop_context::sink] line 8, column 43: the image logo.png cannot be shown: the resource does not exist (/home/me/logo.png) [resources.not-found]

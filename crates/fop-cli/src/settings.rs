@@ -98,6 +98,9 @@ pub struct ControlOptions {
     pub limits: Limits,
     pub timeout: Option<Duration>,
     pub policy: EventPolicy,
+    /// [`EventLog`](crate::session::EventLog) stops the run, not the policy, which
+    /// cannot leave out messages that do not matter for the format.
+    pub abort_on: Severity,
 }
 
 impl ControlOptions {
@@ -136,15 +139,18 @@ impl ControlOptions {
                     "--severity {option} must have the form NAME=SEVERITY"
                 ))
             })?;
-            policy = policy.severity(name, severity(value)?);
+            let severity = severity(value)?;
+            let is_about_fonts = name.split('.').next() == Some("fonts");
+            if !(is_text && is_about_fonts) {
+                policy = policy.severity(name, severity);
+            }
         }
-        if let Some(value) = abort_on {
-            policy = policy.abort_from(severity(&value)?);
-        }
+        let abort_on = abort_on.map_or(Ok(Severity::Fatal), |value| severity(&value))?;
         Ok(Self {
             limits,
             timeout,
             policy,
+            abort_on,
         })
     }
 }
@@ -265,7 +271,7 @@ mod tests {
             EventPolicy::default()
                 .severity("fonts", Severity::Error)
                 .severity("fonts", Severity::Info)
-                .abort_from(Severity::Error)
         );
+        assert_eq!(options.abort_on, Severity::Error);
     }
 }

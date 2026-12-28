@@ -61,8 +61,11 @@ impl Session {
 
     fn stopped(&self, reason: StopReason) -> CliError {
         let message = match reason {
-            // The message of the event is shown already.
-            StopReason::AbortedByEvent(id) => format!("Stopped by the event {id}"),
+            StopReason::AbortedByEvent(id) => match self.events.take_hidden() {
+                Some(event) => format!("Stopped by the event {id}: {event}"),
+                // Its message is shown already.
+                None => format!("Stopped by the event {id}"),
+            },
             _ => format!("Stopped: {reason}"),
         };
         CliError::new(self.failure, anyhow::anyhow!(message))
@@ -170,10 +173,12 @@ fn load_image(
 }
 
 /// Receives the events of a run: writes them to the log, and keeps them for the
-/// JSON report.
-#[derive(Default)]
+/// JSON report. It stops the run at an event that is severe enough.
 pub struct EventLog {
     collected: CollectSink,
+    abort_on: Severity,
+    /// The event that stops the run, if the log does not show it
+    hidden: Mutex<Option<Event>>,
     /// Where the object is that is being worked on
     place: Mutex<Option<Location>>,
     /// Plain text is laid out with the standard fonts only, whose gaps do not matter
@@ -182,11 +187,21 @@ pub struct EventLog {
 }
 
 impl EventLog {
-    pub fn new(format: Option<OutputFormat>) -> Self {
+    pub fn new(format: Option<OutputFormat>, abort_on: Severity) -> Self {
         Self {
+            collected: CollectSink::default(),
+            abort_on,
+            hidden: Mutex::default(),
+            place: Mutex::default(),
             without_fonts: format == Some(OutputFormat::Text),
-            ..Self::default()
         }
+    }
+
+    fn take_hidden(&self) -> Option<Event> {
+        self.hidden
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
     }
 
     fn set_place(&self, place: Option<Location>) {
@@ -210,6 +225,15 @@ impl EventSink for EventLog {
             event = event.at(place.unwrap_or_else(Location::unknown));
         }
         LogSink.on_event(&event);
-        self.collected.on_event(&event)
+        self.collected.on_event(&event);
+        if event.severity < self.abort_on {
+            return Action::Continue;
+        }
+        // Information is shown with --verbose only.
+        let is_shown = log::log_enabled!(target: "fop_context::sink", log::Level::Info);
+        if event.severity == Severity::Info && !is_shown {
+            *self.hidden.lock().unwrap_or_else(PoisonError::into_inner) = Some(event);
+        }
+        Action::Abort
     }
 }

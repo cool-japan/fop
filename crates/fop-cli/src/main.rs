@@ -88,6 +88,7 @@ fn start() -> CliResult<()> {
     let mut validation = None;
     let events = Arc::new(EventLog::new(
         job.output.as_ref().map(|output| output.format),
+        job.control.abort_on,
     ));
     let result = panic::catch_unwind(AssertUnwindSafe(|| {
         run(&job, reporter, &events, &mut validation)

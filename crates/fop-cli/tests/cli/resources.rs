@@ -295,6 +295,51 @@ fn each_problem_is_shown_once() {
     assert_eq!(count(&run.stderr, "odd is not"), 1, "{}", run.stderr);
 }
 
+/// Even if messages of its severity are not shown otherwise
+#[test]
+fn the_message_that_stops_the_run_is_shown_once() {
+    let dir = Dir::new();
+    dir.write("logo.fo", picture_document("none.bmp"));
+    let message = "line 11, column 17: the image none.bmp cannot be shown";
+    for (severity, option) in [("error", "-q"), ("info", "-q"), ("info", "-v")] {
+        let changed = format!("resources={severity}");
+        let run = dir
+            .fop(&[
+                "logo.fo",
+                "o.pdf",
+                "--no-system-fonts",
+                option,
+                "--severity",
+                &changed,
+                "--abort-on",
+                severity,
+            ])
+            .expect_code(1)
+            .expect_stderr("Error: Stopped by the event resources.not-found");
+        assert_eq!(count(&run.stderr, message), 1, "{}", run.stderr);
+    }
+}
+
+/// Text output needs no fonts, so nothing about them can stop it.
+#[test]
+fn fonts_do_not_stop_text_output() {
+    let dir = Dir::new();
+    dir.write("ja.fo", ONE_PAGE.replace("Hello from page one", "日本"));
+    for (severity, abort_on) in [("info", "info"), ("error", "error"), ("fatal", "fatal")] {
+        let fonts = format!("fonts={severity}");
+        let glyphs = format!("fonts.glyph-missing={severity}");
+        for changed in [&fonts, &glyphs] {
+            let options = ["--severity", changed, "--abort-on", abort_on];
+            let run = |args: &[&str]| dir.fop(&[&["-q", "ja.fo"], args, &options].concat());
+            assert_eq!(run(&["o.txt"]).expect_code(0).stderr, "");
+            assert!(contains(&dir.read("o.txt"), "日本"));
+            run(&["o.pdf", "--no-system-fonts"])
+                .expect_code(1)
+                .expect_stderr("Stopped by the event fonts.glyph-missing");
+        }
+    }
+}
+
 #[test]
 fn events_in_the_json_report() {
     let dir = Dir::new();
