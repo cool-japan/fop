@@ -2,6 +2,7 @@
 //! search
 
 mod blocks;
+mod breaks;
 mod document;
 mod frames;
 mod lines;

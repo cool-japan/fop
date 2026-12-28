@@ -8,7 +8,7 @@ pub mod table;
 pub mod viewport;
 
 use super::element::{Elastic, Item, Joint, List, Payload};
-use super::frame::{between, Between, Frame};
+use super::frame::{between, Between, Frame, SpaceSpec};
 use super::inline::items::Paragraph;
 use super::{LayoutContext, Mpt};
 use fop_core::{NodeId, Result};
@@ -84,6 +84,20 @@ pub enum BoxContent {
     Empty,
 }
 
+impl BoxContent {
+    /// The half-leading of a line that is no part of its height
+    #[must_use]
+    pub fn leading(&self) -> Option<[SpaceSpec; 2]> {
+        match self {
+            Self::Line { paragraph, line } => {
+                let line = paragraph.lines.get(*line as usize)?;
+                Some(line.leading)
+            }
+            Self::Cut { .. } | Self::Empty => None,
+        }
+    }
+}
+
 impl Payload for BlockItem {
     fn within(first: &Self, last: &Self) -> Option<Elastic> {
         let (
@@ -144,6 +158,28 @@ impl List<BlockItem> {
         self.close(joint);
     }
 
+    /// The place of a joint in the content, unless the box after it is dropped or not
+    /// there yet
+    #[must_use]
+    pub fn resume(&self, joint: usize) -> Option<Resume> {
+        let item = &self.get(joint)?.payload;
+        let (offset, lines_before) = match &item.content {
+            BoxContent::Line { paragraph, line } => (
+                paragraph.line_offset(*line as usize)?,
+                paragraph.lines_before + line,
+            ),
+            // No source makes cuts so far.
+            BoxContent::Cut { .. } | BoxContent::Empty => (0, 0),
+        };
+        Some(Resume {
+            joint,
+            node: item.frame.node,
+            offset,
+            cells: Vec::new(),
+            lines_before,
+        })
+    }
+
     /// The frames that end and begin at a joint, unless the boxes around it are
     /// dropped or not there yet
     #[must_use]
@@ -185,6 +221,9 @@ pub struct Measure {
 /// A place in the content where a [`BlockSource`] can go on
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Resume {
+    /// The joint in the list of the source. It has been truncated there, so that this
+    /// is the number of the next box.
+    pub joint: usize,
     /// The formatting object
     pub node: NodeId,
     /// The byte in the text of the paragraph where the next line begins
@@ -212,13 +251,24 @@ pub trait BlockSource {
         cx: &mut LayoutContext<'_>,
     ) -> Result<Progress>;
 
-    /// Goes on from a place, usually at another width.
+    /// Goes on from a place, usually at another width. The list to which boxes are
+    /// added from then on ends there.
     ///
     /// Frames that are open there are made again with the same
     /// [`FrameId`](super::frame::FrameId).
     fn resume(&mut self, at: &Resume, measure: Measure);
 
-    /// The number of lines that a paragraph still has after a place if it goes
-    /// on at a width; counts up to `most`.
-    fn lines_after(&self, at: &Resume, measure: Measure, most: u32) -> u32;
+    /// The number of lines that a paragraph still has after a place inside of it if
+    /// it goes on at a width; counts up to `most`.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`BlockSource::more`]
+    fn lines_after(
+        &self,
+        at: &Resume,
+        measure: Measure,
+        most: u32,
+        cx: &LayoutContext<'_>,
+    ) -> Result<u32>;
 }

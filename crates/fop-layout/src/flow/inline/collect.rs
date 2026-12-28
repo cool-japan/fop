@@ -126,6 +126,15 @@ impl Collector {
         }
     }
 
+    /// Goes on in the frame that the block has at another width. Percentages refer to
+    /// `base` from here on.
+    ///
+    /// Inline objects that are open get their place in it with the next paragraph.
+    pub fn resize(&mut self, frame: &Arc<Frame>, base: Length) {
+        self.block_frame = Some(Arc::clone(frame));
+        self.base = base;
+    }
+
     /// The innermost frame around the place where the collector is. A block that
     /// ends a paragraph is inside of it.
     #[must_use]
