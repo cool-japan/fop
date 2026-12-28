@@ -195,27 +195,32 @@ fn collapse(units: &[Unit], fate: &mut [Option<Removed>]) {
     // The white space since the last line feed or other character
     let mut run: Vec<usize> = Vec::new();
     let mut after_linefeed = false;
-    let end_run = |run: &mut Vec<usize>, beside: bool, fate: &mut [Option<Removed>]| {
-        for (number, at) in run.drain(..).enumerate() {
-            if !units[at].collapse {
-                continue;
+    let end_run =
+        |run: &mut Vec<usize>, after: bool, before: bool, fate: &mut [Option<Removed>]| {
+            if after || before {
+                let collapses = |at: &usize| units[*at].collapse;
+                // One that does not collapse stands between the line feed and others.
+                let beside = run.iter().rev().take_while(|at| before && collapses(at));
+                let after = run.iter().take_while(|at| after && collapses(at));
+                for &at in after.chain(beside) {
+                    fate[at] = Some(Removed::BesideLinefeed);
+                }
             }
-            if beside {
-                fate[at] = Some(Removed::BesideLinefeed);
-            } else if number > 0 {
-                fate[at] = Some(Removed::Collapsed);
+            for (number, at) in run.drain(..).enumerate() {
+                if units[at].collapse && fate[at].is_none() && (after || number > 0) {
+                    fate[at] = Some(Removed::Collapsed);
+                }
             }
-        }
-    };
+        };
     for (at, unit) in units.iter().enumerate() {
         if unit.kind == UnitKind::Control {
             continue;
         }
         if !unit.is_white() {
-            end_run(&mut run, after_linefeed, fate);
+            end_run(&mut run, after_linefeed, false, fate);
             after_linefeed = false;
         } else if unit.c == '\n' {
-            end_run(&mut run, true, fate);
+            end_run(&mut run, after_linefeed, true, fate);
             after_linefeed = true;
         } else if unit.treatment == WhiteSpaceTreatment::Ignore {
             fate[at] = Some(Removed::Ignored);
@@ -223,7 +228,7 @@ fn collapse(units: &[Unit], fate: &mut [Option<Removed>]) {
             run.push(at);
         }
     }
-    end_run(&mut run, after_linefeed, fate);
+    end_run(&mut run, after_linefeed, false, fate);
 }
 
 /// What vanishes where a line begins or ends in any case
@@ -388,5 +393,82 @@ mod tests {
         treat(&mut units, &mut RemovedCounts::default());
         let text: String = units.iter().map(|u| u.c).collect();
         assert_eq!(text, "\u{202B}a \u{202B} ");
+    }
+
+    /// Every text of up to four characters, each with one of several settings, against
+    /// the sentences of 7.16.8 and 7.16.12 taken one after the other
+    #[test]
+    fn short_texts_against_the_definitions() {
+        use WhiteSpaceTreatment as T;
+        let mut kinds = vec![('a', T::IgnoreIfSurroundingLinefeed, true)];
+        for c in [' ', '\n'] {
+            for treatment in [T::Ignore, T::Preserve, T::IgnoreIfBeforeLinefeed] {
+                kinds.extend([(c, treatment, true), (c, treatment, false)]);
+            }
+        }
+        kinds.push((' ', T::IgnoreIfAfterLinefeed, false));
+        let expected = |text: &[(char, T, bool)]| -> Vec<(char, T, bool)> {
+            let white = |c: char| c == ' ' || c == '\n';
+            let mut text = text.to_vec();
+            text.retain(|&(c, treatment, _)| c != ' ' || treatment != T::Ignore);
+            // `the immediately preceding` one is white space
+            let all = text.clone();
+            let mut before = std::iter::once('a').chain(all.iter().map(|unit| unit.0));
+            text.retain(|&(c, _, collapse)| {
+                let before = before.next().unwrap_or('a');
+                !(c == ' ' && collapse && white(before))
+            });
+            // Any space that is still next to a line feed, one by one
+            while let Some(at) = (0..text.len().saturating_sub(1))
+                .find(|&at| text[at].0 == ' ' && text[at].2 && text[at + 1].0 == '\n')
+            {
+                text.remove(at);
+            }
+            // The glyph-areas that would be the first or last of a line, again and again
+            loop {
+                let first = |at: usize| at == 0 || text[at - 1].0 == '\n';
+                let last = |at: usize| at + 1 == text.len() || text[at + 1].0 == '\n';
+                let deleted = (0..text.len()).find(|&at| {
+                    let (c, treatment, _) = text[at];
+                    let both = treatment == T::IgnoreIfSurroundingLinefeed;
+                    c == ' '
+                        && (first(at) && (both || treatment == T::IgnoreIfAfterLinefeed)
+                            || last(at) && (both || treatment == T::IgnoreIfBeforeLinefeed))
+                });
+                let Some(at) = deleted else {
+                    return text;
+                };
+                text.remove(at);
+            }
+        };
+        let mut number = 0;
+        for length in 0..=4_u32 {
+            for mut code in 0..kinds.len().pow(length) {
+                let text: Vec<_> = (0..length)
+                    .map(|_| {
+                        let kind = kinds[code % kinds.len()];
+                        code /= kinds.len();
+                        kind
+                    })
+                    .collect();
+                let mut units: Vec<Unit> = Vec::new();
+                for &(c, treatment, collapse) in &text {
+                    let style = Text {
+                        white_space_treatment: treatment,
+                        white_space_collapse: collapse,
+                        ..Text::default()
+                    };
+                    units.push(Unit::new(c, 0, &style, SuppressAtLineBreak::Auto));
+                }
+                treat(&mut units, &mut RemovedCounts::default());
+                let found: Vec<_> = units
+                    .iter()
+                    .map(|u| (u.c, u.treatment, u.collapse))
+                    .collect();
+                assert_eq!(found, expected(&text), "{text:?}");
+                number += 1;
+            }
+        }
+        assert_eq!(number, (14_usize.pow(5) - 1) / 13);
     }
 }

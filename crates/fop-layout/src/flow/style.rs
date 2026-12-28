@@ -39,31 +39,20 @@ pub struct FontStyles {
     pub small: Option<Arc<TextStyle>>,
 }
 
-/// Makes the text styles of a document, equal ones only once
+/// Makes the text styles of a block, equal ones only once
 ///
 /// A pointer to the same style lets the fonts find their choice again without
 /// comparing it.
-#[derive(Debug)]
-pub struct TextStyles<'s> {
-    fonts: &'s FontSession,
+#[derive(Debug, Default)]
+pub struct TextStyles {
     /// By the address of the computed style, which is kept with the result
     known: HashMap<usize, (Arc<ComputedStyle>, FontStyles)>,
     shared: HashSet<Arc<TextStyle>>,
 }
 
-impl<'s> TextStyles<'s> {
-    /// No styles yet
-    #[must_use]
-    pub fn new(fonts: &'s FontSession) -> Self {
-        Self {
-            fonts,
-            known: HashMap::new(),
-            shared: HashSet::new(),
-        }
-    }
-
+impl TextStyles {
     /// The text styles for a computed style
-    pub fn get(&mut self, style: &Arc<ComputedStyle>) -> FontStyles {
+    pub fn get(&mut self, fonts: &FontSession, style: &Arc<ComputedStyle>) -> FontStyles {
         let key = Arc::as_ptr(style) as usize;
         if let Some((_, known)) = self.known.get(&key) {
             return known.clone();
@@ -71,7 +60,7 @@ impl<'s> TextStyles<'s> {
         let mut text = text_style(style);
         let mut small = None;
         if style.font.variant == FontVariant::SmallCaps {
-            if self.fonts.has_feature(&text.font, *b"smcp") {
+            if fonts.has_feature(&text.font, *b"smcp") {
                 text.features.push(FontFeature {
                     tag: *b"smcp",
                     value: 1,
@@ -342,10 +331,10 @@ mod tests {
     #[test]
     fn equal_styles_are_shared() {
         let session = session();
-        let mut styles = TextStyles::new(&session);
-        let red = styles.get(&style("color='red' font-size='9pt'"));
-        let blue = styles.get(&style("color='blue' font-size='9pt'"));
-        let large = styles.get(&style("font-size='10pt'"));
+        let mut styles = TextStyles::default();
+        let red = styles.get(&session, &style("color='red' font-size='9pt'"));
+        let blue = styles.get(&session, &style("color='blue' font-size='9pt'"));
+        let large = styles.get(&session, &style("font-size='10pt'"));
         assert!(Arc::ptr_eq(&red.normal, &blue.normal));
         assert!(!Arc::ptr_eq(&red.normal, &large.normal));
         assert!(red.small.is_none());
@@ -355,8 +344,11 @@ mod tests {
     #[test]
     fn small_capitals_are_imitated() {
         let session = session();
-        let mut styles = TextStyles::new(&session);
-        let styles = styles.get(&style("font-size='10pt' font-variant='small-caps'"));
+        let mut styles = TextStyles::default();
+        let styles = styles.get(
+            &session,
+            &style("font-size='10pt' font-variant='small-caps'"),
+        );
         assert_eq!(styles.normal.size, Length::from_pt(10.0));
         assert_eq!(styles.normal.features, []);
         assert_eq!(styles.small.map(|s| s.size), Some(Length::from_pt(8.0)));

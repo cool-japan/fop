@@ -14,7 +14,7 @@ use crate::flow::frame::{between, Frame, SpaceSpec};
 use crate::flow::Mpt;
 use crate::Services;
 use fop_core::{NodeId, Result};
-use fop_fonts::{BreakKind, BreakOpportunity, JustifyRule, ShapedParagraph};
+use fop_fonts::{BreakKind, BreakOpportunity, JustifyRule, LineEnd, ShapedParagraph};
 use fop_resources::ImageId;
 use std::ops::Range;
 use std::sync::Arc;
@@ -62,6 +62,22 @@ impl Paragraph {
         };
         let start = self.text.start_after(first.start).min(last.end);
         start..self.text.end_before(last.end).max(start)
+    }
+
+    /// Whether the line that ends at joint `to` has a hyphen there. The text does
+    /// not tell: after a soft hyphen before a space there is none.
+    #[must_use]
+    pub fn line_end(&self, to: usize) -> LineEnd {
+        let last = to.checked_sub(1).and_then(|last| self.items.get(last));
+        let Some(offset) = last.map(|item| item.payload.text.end) else {
+            return LineEnd::Plain;
+        };
+        let breaks = self.text.shaped.breaks();
+        let found = breaks.binary_search_by_key(&offset, |at| at.offset);
+        match found.ok().and_then(|at| breaks.get(at)) {
+            Some(at) if at.kind == BreakKind::Hyphen => LineEnd::Hyphen,
+            _ => LineEnd::Plain,
+        }
     }
 }
 
@@ -255,7 +271,9 @@ fn items(text: &ParagraphText, services: Services<'_>, width: Mpt) -> Result<Lis
         boxes.add(at)?;
         if boxes.last_extent() > width {
             // The same again, with places inside of the word
-            let content = before.start..text.end_before(at.offset).max(before.start);
+            // behind the first character that can be seen
+            let start = text.start_after(before.start);
+            let content = start..text.end_before(at.offset).max(start);
             let inside = text.shaped.emergency_breaks(content);
             let mut inside = inside.filter(|&at| text.wraps(at)).peekable();
             if inside.peek().is_some() {

@@ -9,7 +9,9 @@ use crate::flow::style::{base_direction, inline_edges, inline_spaces, FontStyles
 use crate::flow::tree::{anchors, is_block_level, page_sequence, FrameIds, Visit, Walk};
 use crate::Services;
 use fop_context::{Event, Severity};
-use fop_core::style::{Direction, Keep, SuppressAtLineBreak, TextTransform, UnicodeBidi};
+use fop_core::style::{
+    Direction, Keep, LinefeedTreatment, SuppressAtLineBreak, TextTransform, UnicodeBidi,
+};
 use fop_core::{ComputedStyle, FoNode, FoNodeData, FoTree, NodeId, Result};
 use fop_fonts::{JustifyRule, LineBreakRule, ParagraphInput, TextSpan, TextStyle};
 use fop_types::{DiagnosticCode, Length};
@@ -57,21 +59,42 @@ struct Draft {
 /// There are several if other blocks stand between them. An inline around such a
 /// block goes on after it: its frame keeps the [`FrameId`], and it has its start
 /// edge before the block and its end edge after it.
+///
+/// A collector borrows nothing, so that a generator can keep one for each open
+/// block while it lays out what is inside of them.
 #[derive(Debug)]
-pub struct Collector<'c> {
-    services: Services<'c>,
-    ids: &'c mut FrameIds,
-    markers: &'c HashMap<NodeId, NodeId>,
-    styles: TextStyles<'c>,
+pub struct Collector {
+    styles: TextStyles,
     /// What percentages refer to
     base: Length,
     /// The `fo:block` or other object that the text is in
     block: NodeId,
     block_style: Arc<ComputedStyle>,
     block_frame: Option<Arc<Frame>>,
+    open: Vec<Open>,
+}
+
+/// What a [`Collector`] needs from the page sequence
+#[derive(Debug)]
+pub struct Sources<'c> {
+    /// Fonts, limits and events
+    pub services: Services<'c>,
+    /// The numbers of the frames, shared by the whole page sequence
+    pub ids: &'c mut FrameIds,
+    /// Which `fo:marker` each `fo:retrieve-marker` shows; the others show nothing
+    pub markers: &'c HashMap<NodeId, NodeId>,
+}
+
+/// One paragraph of a [`Collector`] while its text is collected
+#[derive(Debug)]
+struct Gather<'g> {
+    services: Services<'g>,
+    ids: &'g mut FrameIds,
+    markers: &'g HashMap<NodeId, NodeId>,
+    /// What stays from one paragraph to the next
+    all: &'g mut Collector,
     /// The frame that stands for the paragraph
     root: Arc<Frame>,
-    open: Vec<Open>,
     drafts: Vec<Draft>,
     units: Vec<Unit>,
     removed: RemovedCounts,
@@ -79,39 +102,26 @@ pub struct Collector<'c> {
     in_word: bool,
 }
 
-impl<'c> Collector<'c> {
+impl Collector {
     /// A collector for the text in a block.
     ///
     /// `block` is the block with the style that it has where it is laid out, and
-    /// its frame. Percentages of paddings and spaces refer to the width `base`.
-    /// `markers` tells which `fo:marker` each `fo:retrieve-marker` shows; the others
-    /// show nothing.
+    /// `frame` its frame. Percentages of paddings and spaces refer to the width
+    /// `base`.
     #[must_use]
     pub fn new(
-        services: Services<'c>,
-        ids: &'c mut FrameIds,
-        markers: &'c HashMap<NodeId, NodeId>,
         block: (NodeId, Arc<ComputedStyle>),
         frame: Option<&Arc<Frame>>,
         base: Length,
     ) -> Self {
         let (block, block_style) = block;
-        let root = paragraph_frame(ids, block, &block_style, frame);
         Self {
-            services,
-            ids,
-            markers,
-            styles: TextStyles::new(services.fonts),
+            styles: TextStyles::default(),
             base,
             block,
             block_style,
             block_frame: frame.cloned(),
-            root,
             open: Vec::new(),
-            drafts: Vec::new(),
-            units: Vec::new(),
-            removed: RemovedCounts::default(),
-            in_word: false,
         }
     }
 
@@ -123,17 +133,48 @@ impl<'c> Collector<'c> {
         inline.or(self.block_frame.as_ref())
     }
 
-    /// Collects the text up to the next block or to the end of the walk.
+    /// Collects the text up to the next block or to the end of this one.
     ///
-    /// The walk is [inside](Walk::inside) of the block. If [`Walk::peek`] gives a
-    /// step after this, it is the beginning of a block; the caller has to take it
-    /// with all that is inside of that block before it goes on here. `None` means
-    /// that there is nothing at all before the block.
+    /// The walk is inside of the block: its [`Visit::Enter`] has been taken, or the
+    /// walk began [there](Walk::inside). It stops
+    ///
+    /// - before the [`Visit::Enter`] of a block, which the caller has to take with
+    ///   all that is inside of that block before it goes on here. Another collector
+    ///   can do so with the same walk, and has to if the block is in a marker,
+    ///   because the walk knows the styles that it has there;
+    /// - before the [`Visit::Leave`] of the block of this collector;
+    /// - at the end of the walk.
+    ///
+    /// `None` means that there is nothing at all in between. The text can be
+    /// [empty](ParagraphText::is_empty) if there are only ids and markers.
     ///
     /// # Errors
     ///
     /// If the job has to stop, or if there is no font for the text
-    pub fn paragraph(&mut self, walk: &mut Walk<'_>) -> Result<Option<Collected>> {
+    pub fn paragraph(
+        &mut self,
+        walk: &mut Walk<'_>,
+        sources: &mut Sources<'_>,
+    ) -> Result<Option<Collected>> {
+        let frame = self.block_frame.as_ref();
+        let root = paragraph_frame(sources.ids, self.block, &self.block_style, frame);
+        Gather {
+            services: sources.services,
+            ids: sources.ids,
+            markers: sources.markers,
+            all: self,
+            root,
+            drafts: Vec::new(),
+            units: Vec::new(),
+            removed: RemovedCounts::default(),
+            in_word: false,
+        }
+        .run(walk)
+    }
+}
+
+impl Gather<'_> {
+    fn run(mut self, walk: &mut Walk<'_>) -> Result<Option<Collected>> {
         self.begin();
         while let Some(step) = walk.peek() {
             self.services.ctx.checkpoint()?;
@@ -144,31 +185,34 @@ impl<'c> Collector<'c> {
                     walk.next();
                     self.enter(walk, id, node)?;
                 }
+                Visit::Leave(id, _) if id == self.all.block => break,
                 Visit::Leave(id, _) => {
                     walk.next();
-                    if self.open.last().is_some_and(|open| open.node == id) {
+                    if self.all.open.last().is_some_and(|open| open.node == id) {
                         self.leave();
                     }
                 }
             }
         }
+        treat(&mut self.units, &mut self.removed);
         self.interrupt();
         self.finish()
     }
 
     /// Goes on with the objects that are open at the start of a paragraph.
     fn begin(&mut self) {
-        self.in_word = false;
-        let block = &self.block_style;
-        self.root = paragraph_frame(self.ids, self.block, block, self.block_frame.as_ref());
         let mut parent = Arc::clone(&self.root);
-        for open in &mut self.open {
+        for open in &mut self.all.open {
             let start = open.used.then_some(0);
             open.frame = cut(&open.frame, start, &parent);
             open.used = false;
             parent = Arc::clone(&open.frame);
         }
         self.reopen_bidi();
+    }
+
+    fn style(&mut self, style: &Arc<ComputedStyle>) -> FontStyles {
+        self.all.styles.get(self.services.fonts, style)
     }
 
     fn enter<'t>(&mut self, walk: &mut Walk<'t>, id: NodeId, node: &'t FoNode) -> Result<()> {
@@ -256,19 +300,19 @@ impl<'c> Collector<'c> {
     /// objects that generate areas of their own.
     fn open(&mut self, tree: &FoTree, node: NodeId, style: &Arc<ComputedStyle>, areas: bool) {
         let id = self.ids.assign();
-        let parent = self.open.last().map_or(&self.root, |open| &open.frame);
+        let parent = self.all.open.last().map_or(&self.root, |open| &open.frame);
         let (inline, style) = (FrameKind::Inline, Arc::clone(style));
         let mut frame = Frame::new(id, node, style, inline, Some(parent));
         frame.anchors = anchors(tree, node);
         let mut keep_together = Keep::default();
         if areas {
-            frame.space = inline_spaces(&frame.style, self.base);
-            frame.edge = inline_edges(&frame.style, self.base);
+            frame.space = inline_spaces(&frame.style, self.all.base);
+            frame.edge = inline_edges(&frame.style, self.all.base);
             frame.keep_next = frame.style.breaks.keep_with_next;
             frame.keep_previous = frame.style.breaks.keep_with_previous;
             keep_together = frame.style.stacking.keep_together;
         }
-        self.open.push(Open {
+        self.all.open.push(Open {
             node,
             frame: frame.seal(keep_together),
             bidi: None,
@@ -279,7 +323,7 @@ impl<'c> Collector<'c> {
     /// Ends the innermost object. If it is empty, a piece without text stands for
     /// what is bound to it.
     fn leave(&mut self) {
-        let Some(open) = self.open.pop() else {
+        let Some(open) = self.all.open.pop() else {
             return;
         };
         if let Some(control) = open.bidi {
@@ -295,30 +339,68 @@ impl<'c> Collector<'c> {
             // Only a control character has been there if there is a piece.
             let last = self.drafts.last();
             if !last.is_some_and(|draft| Arc::ptr_eq(&draft.frame, &open.frame)) {
-                let style = self.styles.get(&open.frame.style).normal;
+                let style = self.style(&open.frame.style).normal;
                 self.draft(&open.frame, InlineKind::Nothing, &style, Elastic::ZERO);
             }
             used = true;
         }
-        if let Some(outer) = self.open.last_mut() {
+        if let Some(outer) = self.all.open.last_mut() {
             outer.used |= used;
         }
     }
 
     /// Ends a paragraph at a block inside of inline objects: the pieces before it
     /// have the start edges of these objects, but not their end edges.
+    ///
+    /// White space that has been removed is no content of an object.
     fn interrupt(&mut self) {
-        let mut used = false;
-        for open in self.open.iter_mut().rev() {
-            used |= open.used;
-            open.used = used;
+        let opens = self.all.open.iter().zip(1..);
+        let opens: HashMap<FrameId, usize> = opens.map(|(open, n)| (open.frame.id, n)).collect();
+        if opens.is_empty() {
+            return;
         }
-        if !used {
+        let mut seen = vec![false; self.drafts.len()];
+        for unit in &self.units {
+            seen[unit.piece as usize] |= unit.kind != UnitKind::Control;
+        }
+        // How many of the open objects are around a piece, and around any content
+        let mut depths = Vec::with_capacity(self.drafts.len());
+        let mut used = 0;
+        for (draft, seen) in self.drafts.iter().zip(seen) {
+            let mut content = seen || draft.kind != InlineKind::Text;
+            let mut frame = Some(&draft.frame);
+            let mut depth = 0;
+            while let Some(around) = frame {
+                work(1);
+                if let Some(&number) = opens.get(&around.id) {
+                    depth = number;
+                    break;
+                }
+                content |= has_marks(around);
+                frame = around.around();
+            }
+            if content {
+                used = used.max(depth);
+            }
+            depths.push(depth);
+        }
+        for (open, number) in self.all.open.iter_mut().zip(1..) {
+            open.used = number <= used;
+        }
+        let outer = used.checked_sub(1).and_then(|at| self.all.open.get(at));
+        let outer = outer.map_or(&self.root, |open| &open.frame);
+        for (draft, depth) in self.drafts.iter_mut().zip(depths) {
+            if depth > used {
+                draft.frame = Arc::clone(outer);
+            }
+        }
+        self.begin_marks();
+        if used == 0 {
             return;
         }
         let mut changed: HashMap<FrameId, Arc<Frame>> = HashMap::new();
         let mut parent = Arc::clone(&self.root);
-        for open in self.open.iter().take_while(|open| open.used) {
+        for open in self.all.open.iter().take_while(|open| open.used) {
             parent = cut(&open.frame, Some(1), &parent);
             changed.insert(open.frame.id, Arc::clone(&parent));
         }
@@ -348,6 +430,42 @@ impl<'c> Collector<'c> {
         }
     }
 
+    /// Puts the ids and markers of objects that have had no content yet before the
+    /// block that comes now; a reference to them leads to its start, not to what
+    /// follows it. Their edges wait for content.
+    fn begin_marks(&mut self) {
+        let mut parent = Arc::clone(&self.root);
+        let mut style = None;
+        for open in &mut self.all.open {
+            if open.used {
+                parent = Arc::clone(&open.frame);
+                continue;
+            }
+            let (starts, others): (Vec<_>, Vec<_>) = open.frame.anchors.iter().partition(starts);
+            if starts.is_empty() {
+                continue;
+            }
+            let frame = &open.frame;
+            let (id, style_of) = (frame.id, Arc::clone(&frame.style));
+            let mut mark = Frame::new(id, frame.node, style_of, frame.kind, Some(&parent));
+            mark.anchors = starts;
+            parent = mark.seal(Keep::default());
+            style = Some(Arc::clone(&frame.style));
+            let mut later = Frame::clone(frame);
+            later.anchors = others;
+            open.frame = Arc::new(later);
+        }
+        if let Some(style) = style {
+            let style = self.style(&style).normal;
+            self.drafts.push(Draft {
+                frame: parent,
+                kind: InlineKind::Nothing,
+                style,
+                len: Elastic::ZERO,
+            });
+        }
+    }
+
     /// Adds a piece, and gives its number.
     fn draft(
         &mut self,
@@ -356,7 +474,7 @@ impl<'c> Collector<'c> {
         style: &Arc<TextStyle>,
         len: Elastic,
     ) -> u32 {
-        if let Some(open) = self.open.last_mut() {
+        if let Some(open) = self.all.open.last_mut() {
             open.used = true;
         }
         self.drafts.push(Draft {
@@ -384,20 +502,20 @@ impl<'c> Collector<'c> {
 
     /// The frame for what comes next
     fn inner(&self) -> Arc<Frame> {
-        Arc::clone(self.open.last().map_or(&self.root, |open| &open.frame))
+        Arc::clone(self.all.open.last().map_or(&self.root, |open| &open.frame))
     }
 
     fn text(&mut self, text: &str, style: &Arc<ComputedStyle>, suppress: SuppressAtLineBreak) {
-        let fonts = self.styles.get(style);
+        let fonts = self.style(style);
         self.styled(text, style, &fonts, suppress);
     }
 
     fn character(&mut self, character: char, style: &Arc<ComputedStyle>) {
         let inline = &style.inline;
         let treat = inline.treat_as_word_space;
-        let mut fonts = self.styles.get(style);
-        fonts.normal = self.styles.word_space(&fonts.normal, treat);
-        fonts.small = fonts.small.map(|s| self.styles.word_space(&s, treat));
+        let mut fonts = self.style(style);
+        fonts.normal = self.all.styles.word_space(&fonts.normal, treat);
+        fonts.small = fonts.small.map(|s| self.all.styles.word_space(&s, treat));
         let text = character.encode_utf8(&mut [0; 4]).to_owned();
         self.styled(&text, style, &fonts, inline.suppress_at_line_break);
     }
@@ -410,19 +528,28 @@ impl<'c> Collector<'c> {
         suppress: SuppressAtLineBreak,
     ) {
         let frame = self.inner();
-        let language = style.language.language.as_deref();
-        let text = transformed(text, style.text.transform, language, &mut self.in_word);
-        let embedded = self.open.iter().any(|open| open.bidi.is_some());
+        let turkish = is_turkish(style.language.language.as_deref());
+        // The letters on both sides of an ignored line feed are in one word.
+        let mut text = Cow::from(text);
+        if style.text.linefeed_treatment == LinefeedTreatment::Ignore && text.contains('\n') {
+            let ignored = text.matches('\n').count() as u32;
+            self.removed[Removed::Linefeed as usize] += ignored;
+            text = text.replace('\n', "").into();
+        }
+        let text = transformed(&text, style.text.transform, turkish, &mut self.in_word);
+        let embedded = self.all.open.iter().any(|open| open.bidi.is_some());
+        // An accent has the size of its letter.
+        let mut small_letter = false;
         for c in text.chars() {
             work(1);
             let Some(c) = linefeed(c, style.text.linefeed_treatment) else {
-                self.removed[Removed::Linefeed as usize] += 1;
                 continue;
             };
+            small_letter = c.is_lowercase() || small_letter && is_accent(c);
             match &fonts.small {
-                Some(small) if c.is_lowercase() => {
+                Some(small) if small_letter => {
                     let piece = self.text_piece(&frame, small);
-                    for c in c.to_uppercase() {
+                    for c in uppercase(c, turkish) {
                         self.units.push(Unit::new(c, piece, &style.text, suppress));
                     }
                 }
@@ -450,7 +577,7 @@ impl<'c> Collector<'c> {
         self.open(tree, id, style, true);
         self.in_word = true;
         let text = reserved(tree, sequence);
-        let fonts = self.styles.get(style);
+        let fonts = self.style(style);
         self.fixed(&text, InlineKind::Slot(slot), &fonts.normal, Elastic::ZERO);
     }
 
@@ -458,13 +585,13 @@ impl<'c> Collector<'c> {
         let length = &style.leader.length;
         let [min, opt, max] = [length.minimum, length.optimum, length.maximum].map(|length| {
             let given = length.given().unwrap_or_default();
-            given.resolve(self.base).to_mpt()
+            given.resolve(self.all.base).to_mpt()
         });
         // A minimum above the others wins.
         let max = max.max(min);
         let opt = opt.clamp(min, max);
         self.in_word = false;
-        let fonts = self.styles.get(style);
+        let fonts = self.style(style);
         let text = OBJECT.encode_utf8(&mut [0; 4]).to_owned();
         self.fixed(
             &text,
@@ -491,7 +618,7 @@ impl<'c> Collector<'c> {
             (UnicodeBidi::BidiOverride, false) => '\u{202D}',
             (UnicodeBidi::BidiOverride, true) => '\u{202E}',
         };
-        if let Some(open) = self.open.last_mut() {
+        if let Some(open) = self.all.open.last_mut() {
             open.bidi = Some(control);
         }
         let frame = self.inner();
@@ -499,7 +626,7 @@ impl<'c> Collector<'c> {
     }
 
     fn reopen_bidi(&mut self) {
-        let controls: Vec<char> = self.open.iter().filter_map(|open| open.bidi).collect();
+        let controls: Vec<char> = self.all.open.iter().filter_map(|open| open.bidi).collect();
         let frame = self.inner();
         for control in controls {
             self.control(&frame, control);
@@ -509,24 +636,29 @@ impl<'c> Collector<'c> {
     /// Adds a control character. It is no content: an object with nothing else is
     /// empty.
     fn control(&mut self, frame: &Arc<Frame>, control: char) {
-        let used = self.open.last().map(|open| open.used);
-        let style = self.styles.get(&frame.style).normal;
+        let used = self.all.open.last().map(|open| open.used);
+        let style = self.style(&frame.style).normal;
         let piece = self.text_piece(frame, &style);
         self.units
             .push(Unit::kept(control, piece, UnitKind::Control));
-        if let (Some(open), Some(used)) = (self.open.last_mut(), used) {
+        if let (Some(open), Some(used)) = (self.all.open.last_mut(), used) {
             open.used = used;
         }
     }
 
-    /// Treats the white space, and gives the rest to the fonts.
+    /// Gives the text that is left to the fonts.
     fn finish(&mut self) -> Result<Option<Collected>> {
         let mut units = std::mem::take(&mut self.units);
         let drafts = std::mem::take(&mut self.drafts);
-        let mut removed = std::mem::take(&mut self.removed);
-        treat(&mut units, &mut removed);
-        if units.iter().all(|unit| unit.kind == UnitKind::Control) {
-            units.clear();
+        let removed = std::mem::take(&mut self.removed);
+        // Control characters alone are neither a paragraph nor a line of one.
+        let content = units
+            .iter()
+            .rposition(|unit| unit.kind != UnitKind::Control);
+        match content {
+            Some(last) if is_line_end(units[last].c) => units.truncate(last + 1),
+            Some(_) => {}
+            None => units.clear(),
         }
 
         let mut text = String::with_capacity(units.len());
@@ -576,7 +708,7 @@ impl<'c> Collector<'c> {
         let input = ParagraphInput {
             text: &text,
             spans: &spans,
-            base_direction: base_direction(&self.block_style),
+            base_direction: base_direction(&self.all.block_style),
             line_break: LineBreakRule::default(),
         };
         let shaped = services.fonts.shape_paragraph(services.ctx, &input)?;
@@ -598,7 +730,8 @@ impl<'c> Collector<'c> {
     /// The room that justification may add at each gap: half a space of the font
     /// of the block, and an eighth of an em between ideographs
     fn rule(&mut self) -> Result<JustifyRule> {
-        let style = self.styles.get(&self.block_style).normal;
+        let block = Arc::clone(&self.all.block_style);
+        let style = self.style(&block).normal;
         let plain = TextStyle::new(style.font.clone(), style.size);
         let space = self
             .services
@@ -650,17 +783,18 @@ fn cut(frame: &Frame, side: Option<usize>, parent: &Arc<Frame>) -> Arc<Frame> {
         } else {
             part.keep_next = Keep::default();
         }
-        part.anchors.retain(|anchor| !match anchor {
-            Anchor::Id(_) | Anchor::Marker(_) => side == 0,
-            Anchor::IdEnd(_) | Anchor::MarkerEnd(_) => side == 1,
-            Anchor::Insert(_) | Anchor::Placed(_) => false,
-        });
+        part.anchors.retain(|anchor| starts(&anchor) != (side == 0));
     }
     // Only a frame that adds a condition of its own gets it again.
     let outer = frame.around().map(|around| around.keep_together);
     let own = outer.is_none_or(|outer| outer != before);
     let keep = frame.style.stacking.keep_together;
     part.seal(if own { keep } else { Keep::default() })
+}
+
+/// Whether an anchor is for the first area of its object, not for the last one
+fn starts(anchor: &&Anchor) -> bool {
+    matches!(anchor, Anchor::Id(_) | Anchor::Marker(_))
 }
 
 /// Whether an empty inline with this frame leaves something on its line
@@ -758,36 +892,39 @@ fn widest_number(format: &str) -> Cow<'static, str> {
     }
 }
 
-/// `text-transform` (7.17.6), with the special letters of Turkish
+/// Whether small and capital letters are those of Turkish, with and without a dot
+fn is_turkish(language: Option<&str>) -> bool {
+    language.is_some_and(|language| {
+        let language = language.split('-').next().unwrap_or_default();
+        let mut tags = ["tr", "az"].iter();
+        tags.any(|tag| language.eq_ignore_ascii_case(tag))
+    })
+}
+
+fn uppercase(c: char, turkish: bool) -> impl Iterator<Item = char> {
+    let dotted = (turkish && c == 'i').then_some('İ');
+    let others = dotted.is_none().then(|| c.to_uppercase());
+    dotted.into_iter().chain(others.into_iter().flatten())
+}
+
+/// `text-transform` (7.17.6)
 ///
 /// `in_word` tells whether the text begins inside of a word, and then whether the
 /// next one does.
 fn transformed<'t>(
     text: &'t str,
     transform: TextTransform,
-    language: Option<&str>,
+    turkish: bool,
     in_word: &mut bool,
 ) -> Cow<'t, str> {
-    let turkish = language.is_some_and(|language| {
-        let language = language.split('-').next().unwrap_or_default();
-        ["tr", "az"]
-            .iter()
-            .any(|tag| language.eq_ignore_ascii_case(tag))
-    });
-    let upper = |c: char, out: &mut String| match c {
-        'i' if turkish => out.push('İ'),
-        c => out.extend(c.to_uppercase()),
-    };
-    let started = *in_word;
-    if let Some(last) = text.chars().next_back() {
-        *in_word = is_word_part(last);
-    }
+    let mut inside = *in_word;
+    let last = text.chars().rev().find(|&c| !is_inside(c));
+    *in_word = last.map_or(inside, char::is_alphanumeric);
     match transform {
         TextTransform::None => text.into(),
         TextTransform::Uppercase => {
-            let mut out = String::with_capacity(text.len());
-            text.chars().for_each(|c| upper(c, &mut out));
-            out.into()
+            let upper = text.chars().flat_map(|c| uppercase(c, turkish));
+            upper.collect::<String>().into()
         }
         // This knows the sigma at the end of a word.
         TextTransform::Lowercase if turkish => text
@@ -798,23 +935,32 @@ fn transformed<'t>(
         TextTransform::Lowercase => text.to_lowercase().into(),
         TextTransform::Capitalize => {
             let mut out = String::with_capacity(text.len());
-            let mut inside = started;
             for c in text.chars() {
                 if inside {
                     out.push(c);
                 } else {
-                    upper(c, &mut out);
+                    out.extend(uppercase(c, turkish));
                 }
-                inside = is_word_part(c);
+                if !is_inside(c) {
+                    inside = c.is_alphanumeric();
+                }
             }
             out.into()
         }
     }
 }
 
-/// Whether the next letter is not the first of its word
-fn is_word_part(c: char) -> bool {
-    c.is_alphanumeric() || matches!(c, '\'' | '’' | '\u{AD}' | '\u{300}'..='\u{36F}')
+/// Whether a character neither begins nor ends a word: an apostrophe, which can also
+/// be a quotation mark before the first letter, a soft hyphen or an accent
+fn is_inside(c: char) -> bool {
+    matches!(c, '\'' | '’' | '\u{AD}') || is_accent(c)
+}
+
+/// The blocks of combining marks
+fn is_accent(c: char) -> bool {
+    matches!(c,
+        '\u{300}'..='\u{36F}' | '\u{1AB0}'..='\u{1AFF}' | '\u{1DC0}'..='\u{1DFF}'
+        | '\u{20D0}'..='\u{20FF}' | '\u{FE20}'..='\u{FE2F}')
 }
 
 #[cfg(not(test))]

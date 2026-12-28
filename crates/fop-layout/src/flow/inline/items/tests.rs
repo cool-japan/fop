@@ -37,6 +37,11 @@ fn words(paragraph: &Paragraph) -> Vec<&str> {
         .collect()
 }
 
+/// The text of all boxes
+fn boxes_text(paragraph: &Paragraph) -> String {
+    words(paragraph).concat()
+}
+
 fn lens(paragraph: &Paragraph) -> Vec<Mpt> {
     let items = (0..paragraph.items.len()).filter_map(|n| paragraph.items.get(n));
     items.map(|item| item.len.opt).collect()
@@ -181,6 +186,12 @@ fn special_characters() {
     assert_eq!(lens(&p), [2 * W, 2 * W]);
     assert_eq!(joint(&p, 1), [0, W, 0]);
     assert_eq!(p.items.extent(0, 2), Elastic::rigid(4 * W));
+    let ends = |p: &Paragraph| [0, 1, 2].map(|to| p.line_end(to));
+    assert_eq!(ends(&p), [LineEnd::Plain, LineEnd::Hyphen, LineEnd::Plain]);
+    // Before a space it is not where the line ends.
+    let p = paragraph("", "ab&#xAD; cd", WIDE);
+    assert_eq!(ends(&p), [LineEnd::Plain; 3]);
+    assert_eq!(p.items.extent(0, 1), Elastic::rigid(2 * W));
 
     // Zero-width space: a break without a hyphen
     let p = paragraph("", "ab&#x200B;cd", WIDE);
@@ -313,6 +324,10 @@ fn long_words_can_be_broken_anywhere() {
     // Its padding makes it wider.
     let p = paragraph("", "<fo:inline padding-start='1pt'>abc</fo:inline>", 3 * W);
     assert_eq!(words(&p), ["a", "b", "c"]);
+    // Not after a control character alone
+    let content = "<fo:bidi-override unicode-bidi='embed'>abc</fo:bidi-override>";
+    let p = paragraph("", content, W);
+    assert_eq!(words(&p), ["\u{202A}a", "b", "c\u{202C}"]);
     // Neither a number nor text that must not wrap
     let p = paragraph("", "<fo:page-number/>", W);
     assert_eq!(words(&p), ["000"]);
@@ -406,13 +421,7 @@ fn lengths_agree_with_the_fonts() {
     for from in 0..count {
         for to in from + 1..=count {
             let range = p.line_text(from, to);
-            let hyphen = p.text.shaped.text()[..range.end as usize].ends_with('\u{AD}');
-            let end = if hyphen {
-                fop_fonts::LineEnd::Hyphen
-            } else {
-                fop_fonts::LineEnd::Plain
-            };
-            let line = p.text.shaped.line(&job.fonts, range, end);
+            let line = p.text.shaped.line(&job.fonts, range, p.line_end(to));
             let width = line.expect("test: a line").width().to_mpt();
             let len = p.items.extent(from, to).opt;
             // One millipoint for each run
@@ -444,4 +453,104 @@ fn many_inlines_take_linear_work() {
     };
     let (small, large) = (steps(12_500), steps(50_000));
     assert!(large <= 4 * small + 100, "{small} {large}");
+}
+
+/// Paragraphs with all kinds of content: the boxes have the whole text, and every
+/// line has the length that the fonts and the edges of its inlines give.
+#[test]
+fn random_paragraphs() {
+    let kinds = [
+        "ab ",
+        "To",
+        " ",
+        "AV",
+        "&#xAD;",
+        "&#x200B;",
+        "&#xA0;",
+        "日本",
+        "、",
+        "- ",
+        "\n",
+        "(x)",
+        "e\u{301}",
+        "<fo:page-number/>",
+        "<fo:bidi-override direction='rtl' unicode-bidi='embed'>de f</fo:bidi-override>",
+        "<fo:inline letter-spacing='2pt'>gh i</fo:inline>",
+        "<fo:inline font-variant='small-caps'>jK l</fo:inline>",
+        "<fo:inline id='N'/>",
+        "<fo:leader leader-length='7pt'/>",
+        "<fo:inline wrap-option='no-wrap'> m n </fo:inline>",
+        "<fo:character character='*' suppress-at-line-break='suppress'/>",
+    ];
+    let settings = [
+        "",
+        "letter-spacing='1pt' word-spacing='3pt'",
+        "letter-spacing='-0.3pt' white-space-collapse='false'",
+        "linefeed-treatment='preserve' white-space-collapse='false' white-space-treatment='preserve'",
+        "linefeed-treatment='preserve'",
+    ];
+    let mut state = 7_u32;
+    let mut next = |below: usize| {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (state >> 16) as usize % below
+    };
+    let job = Job::new();
+    let mut lines = 0;
+    for round in 0..300 {
+        let content: String = (0..next(12) + 1)
+            .map(|n| kinds[next(kinds.len())].replace('N', &format!("i{n}")))
+            .collect();
+        let block = format!(
+            "<fo:block id='b' font-family='Helvetica' {}>{content}</fo:block>",
+            settings[round % settings.len()]
+        );
+        let (collected, _) = collect(&job, &block);
+        let Some(collected) = collected.first() else {
+            continue;
+        };
+        for width in [WIDE, 20_000, 1] {
+            let p = Paragraph::new(collected, job.services(), width).expect("test: a paragraph");
+            let text = p.text.shaped.text();
+            assert_eq!(boxes_text(&p), **text, "{block}");
+            for from in 0..p.items.len() {
+                for to in from + 1..=p.items.len() {
+                    let forced =
+                        |at| p.items.joint(at).map(|j| j.cost.forced) != Some(BreakTo::None);
+                    if (from + 1..to).any(forced) {
+                        break;
+                    }
+                    let range = p.line_text(from, to);
+                    let part = &text[range.start as usize..range.end as usize];
+                    let unseen = |c| matches!(c, '\u{AD}' | '\u{200B}' | '\u{202A}'..='\u{202E}');
+                    if part.chars().all(unseen) {
+                        // The rest vanishes at one of the two ends.
+                        let hyphen = p.line_end(to) == LineEnd::Hyphen;
+                        assert!(hyphen || p.items.extent(from, to).opt <= 0, "{block}");
+                        continue;
+                    }
+                    let line = p
+                        .text
+                        .shaped
+                        .line(&job.fonts, range.clone(), p.line_end(to));
+                    let width = line.expect("test: a line").width().to_mpt();
+                    let inside = |piece: &&Piece| range.contains(&piece.range.start);
+                    let objects = p
+                        .text
+                        .pieces
+                        .iter()
+                        .filter(inside)
+                        .map(|piece| piece.len.opt);
+                    let expected = width + objects.sum::<Mpt>();
+                    let len = p.items.extent(from, to).opt;
+                    assert!(
+                        (expected - len).abs() <= 40,
+                        "{block} {from}..{to}: {expected} {len}, {:?} {range:?}",
+                        words(&p)
+                    );
+                    lines += 1;
+                }
+            }
+        }
+    }
+    assert!(lines > 10_000, "{lines}");
 }

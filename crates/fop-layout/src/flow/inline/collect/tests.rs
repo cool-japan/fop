@@ -53,12 +53,17 @@ impl Job {
         let mut ids = FrameIds::default();
         let base = Length::from_pt(400.0);
         let block_id = (block, style);
-        let mut collector =
-            Collector::new(self.services(), &mut ids, markers, block_id, None, base);
+        let mut collector = Collector::new(block_id, None, base);
+        let mut sources = Sources {
+            services: self.services(),
+            ids: &mut ids,
+            markers,
+        };
         let mut walk = Walk::inside(tree, block);
         let (mut paragraphs, mut around) = (Vec::new(), Vec::new());
         loop {
-            paragraphs.extend(collector.paragraph(&mut walk).expect("test: a paragraph"));
+            let found = collector.paragraph(&mut walk, &mut sources);
+            paragraphs.extend(found.expect("test: a paragraph"));
             if walk.next().is_none() {
                 return (paragraphs, around);
             }
@@ -301,6 +306,17 @@ fn text_transform() {
             "one t<fo:inline>w</fo:inline>o <fo:inline>it's</fo:inline>-x",
             "One Two It's-X",
         ),
+        // Not the quotation mark is the first letter.
+        (
+            "text-transform='capitalize'",
+            "'one' o’<fo:inline>two e\u{301}t</fo:inline>",
+            "'One' O’two E\u{301}t",
+        ),
+        (
+            "text-transform='capitalize' linefeed-treatment='ignore'",
+            "on\ne two",
+            "One Two",
+        ),
     ] {
         assert_eq!(collected_text(attributes, content), expected);
     }
@@ -327,6 +343,18 @@ fn small_capitals() {
     assert_eq!(sizes, [10.0, 8.0, 10.0, 8.0]);
     // 6 + 4.8 + 12 + 4.8
     assert_eq!(found[0].text.shaped.position(5), 27_600);
+}
+
+/// An accent is on its letter, so it has the same size and stays in its run.
+#[test]
+fn small_capitals_with_accents() {
+    let job = Job::new();
+    let (found, _) = collect(
+        &job,
+        "<fo:block id='b' font-variant='small-caps' language='tr'>Xe\u{301}i a\u{327}</fo:block>",
+    );
+    let small: Vec<_> = pieces(&found[0]).iter().map(|piece| piece.0).collect();
+    assert_eq!(small, ["X", "E\u{301}İ", " ", "A\u{327}"]);
 }
 
 /// 7.29.6. A preserved line feed ends all embeddings of UAX #9, so they begin
@@ -364,6 +392,12 @@ fn embeddings_and_overrides() {
             "linefeed-treatment='preserve'",
             format!("<fo:bidi-override {rtl}='embed'>a\nb</fo:bidi-override>"),
             "\u{202B}a\n\u{202B}b\u{202C}",
+        ),
+        // They do not make a line of their own after the last line feed.
+        (
+            "linefeed-treatment='preserve'",
+            format!("a\n<fo:bidi-override {rtl}='embed'> </fo:bidi-override>"),
+            "a\n",
         ),
         (
             "",
@@ -504,5 +538,148 @@ fn characters_as_word_spaces() {
         );
         let (found, _) = collect(&job, &block);
         assert_eq!(found[0].text.shaped.position(3), 12_000 + expected * 1_000);
+    }
+}
+
+/// An id leads to the block that its object begins with, not to what follows it.
+#[test]
+fn an_id_is_before_the_block_that_its_object_begins_with() {
+    let job = Job::new();
+    let tree = flow(
+        r#"<fo:block id="b">a<fo:inline padding-start="1pt" padding-end="2pt"><fo:wrapper id="w"><fo:wrapper id="v"><fo:block/>c</fo:wrapper><fo:block/></fo:wrapper></fo:inline></fo:block>"#,
+    );
+    let (found, _) = job.block(&tree, node(&tree, "b"), &HashMap::new());
+    let (w, v) = (node(&tree, "w"), node(&tree, "v"));
+    let marks: Vec<Vec<(&str, Vec<Anchor>)>> = found
+        .iter()
+        .map(|paragraph| {
+            let pieces = pieces(paragraph).into_iter().zip(&paragraph.text.pieces);
+            let around = |piece: &Piece| {
+                let frames = std::iter::successors(Some(&piece.frame), |frame| frame.around());
+                frames.flat_map(|frame| frame.anchors.clone()).collect()
+            };
+            pieces.map(|((text, _), p)| (text, around(p))).collect()
+        })
+        .collect();
+    assert_eq!(
+        marks,
+        [
+            vec![("a", vec![]), ("", vec![Anchor::Id(v), Anchor::Id(w)])],
+            vec![("c", vec![Anchor::IdEnd(v)])],
+            vec![("", vec![Anchor::IdEnd(w)])],
+        ]
+    );
+    // The edges are where the content is.
+    let edges = |paragraph: usize| {
+        let pieces = &found[paragraph].text.pieces;
+        let mut frames = std::iter::successors(Some(&pieces[pieces.len() - 1].frame), |frame| {
+            frame.around()
+        });
+        let inline = |frame: &&Arc<Frame>| {
+            tree.get(frame.node).map(|n| &n.data) == Some(&FoNodeData::Inline)
+        };
+        frames.find(inline).map(|frame| frame.edge.map(Edge::len))
+    };
+    assert_eq!(
+        [edges(0), edges(1), edges(2)],
+        [None, Some([1_000, 0]), Some([0, 2_000])]
+    );
+
+    let (found, _) = collect(
+        &job,
+        r#"<fo:block id="b"><fo:wrapper id="w"><fo:block/></fo:wrapper></fo:block>"#,
+    );
+    assert_eq!(found.len(), 2);
+    assert!(found.iter().all(|paragraph| paragraph.text.is_empty()));
+}
+
+/// The way of a generator of blocks: one walk, and a collector for each block that
+/// is open. Only that walk knows the styles of blocks in a marker.
+#[test]
+fn nested_blocks_share_the_walk() {
+    let content = format!(
+        r#"<fo:static-content flow-name="xsl-region-before"><fo:block id="b" text-transform="uppercase">a <fo:inline>b<fo:retrieve-marker retrieve-class-name="m"/></fo:inline> c</fo:block></fo:static-content>{}"#,
+        body(
+            r#"<fo:block><fo:marker marker-class-name="m"><fo:block>d<fo:block>e</fo:block> f</fo:block>g</fo:marker>text</fo:block>"#
+        )
+    );
+    let tree = sequence(&content);
+    let find = |is: fn(&FoNodeData) -> bool| {
+        let found = tree.iter().find(|(_, node)| is(&node.data));
+        found.map(|(id, _)| id).expect("test: a node")
+    };
+    let marker = find(|data| matches!(data, FoNodeData::Marker { .. }));
+    let retriever = find(|data| matches!(data, FoNodeData::RetrieveMarker { .. }));
+    let markers = HashMap::from([(retriever, marker)]);
+    let job = Job::new();
+    let mut ids = FrameIds::default();
+    let block = node(&tree, "b");
+    let mut walk = Walk::inside(&tree, block);
+    let base = Length::from_pt(400.0);
+    let collector = |id, style: &Arc<ComputedStyle>, frame: Option<&Arc<Frame>>| {
+        Collector::new((id, Arc::clone(style)), frame, base)
+    };
+    let style = &tree.get(block).expect("test: a block").style;
+    let mut open = vec![collector(block, style, None)];
+    let mut found = Vec::new();
+    while let Some(depth) = open.len().checked_sub(1) {
+        let mut sources = Sources {
+            services: job.services(),
+            ids: &mut ids,
+            markers: &markers,
+        };
+        let paragraph = open[depth].paragraph(&mut walk, &mut sources);
+        let paragraph = paragraph.expect("test: a paragraph");
+        found.extend(paragraph.map(|p| (depth, text(&p).to_owned())));
+        match walk.next() {
+            Some(Visit::Enter(id, node)) => {
+                let style = Arc::clone(walk.style(id, node));
+                let around = open[depth].frame();
+                let frame = Frame::new(
+                    ids.assign(),
+                    id,
+                    Arc::clone(&style),
+                    FrameKind::Block,
+                    around,
+                );
+                let frame = frame.seal(Keep::default());
+                open.push(collector(id, &style, Some(&frame)));
+            }
+            _ => {
+                open.pop();
+            }
+        }
+    }
+    let expected = [(0, "A B"), (1, "D"), (2, "E"), (1, "F"), (0, "G C")];
+    assert_eq!(
+        found,
+        expected.map(|(depth, text)| (depth, text.to_owned()))
+    );
+}
+
+/// White space for the eye does not change what an inline has before its first block.
+#[test]
+fn an_inline_that_begins_with_a_block() {
+    let job = Job::new();
+    for space in ["", "\n  "] {
+        let content = format!(
+            r#"<fo:block id="b">a{space}<fo:inline id="i" padding-start="1pt" padding-end="2pt">{space}<fo:block/>{space}c{space}<fo:block/>{space}</fo:inline>{space}</fo:block>"#
+        );
+        let (found, tree) = collect(&job, &content);
+        let i = node(&tree, "i");
+        let parts: Vec<_> = found
+            .iter()
+            .map(|paragraph| {
+                let last = paragraph.text.pieces.last().expect("test: a piece");
+                let (edge, anchors) = (last.frame.edge.map(Edge::len), &last.frame.anchors);
+                (text(paragraph), edge, anchors.clone())
+            })
+            .collect();
+        let expected = [
+            ("a", [0, 0], vec![Anchor::Id(i)]),
+            ("c", [1_000, 0], vec![]),
+            ("", [0, 2_000], vec![Anchor::IdEnd(i)]),
+        ];
+        assert_eq!(parts, expected, "{space:?}");
     }
 }
