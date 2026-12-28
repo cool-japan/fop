@@ -5,6 +5,7 @@
 
 mod expect;
 mod harness_tests;
+mod new_engine;
 mod poppler;
 mod runner;
 mod source;
@@ -13,6 +14,7 @@ mod source;
 #[path = "../support/mod.rs"]
 mod support;
 
+use expect::Engine;
 use std::collections::{BTreeMap, BTreeSet};
 
 macro_rules! corpus {
@@ -138,12 +140,13 @@ fn every_document_has_an_origin() {
     }
 }
 
-/// Prints which findings keep which checks from passing, and makes sure that no
-/// document consists of known failures only by accident of its layout: at least
-/// one check beyond the implicit ones must exist.
+/// Prints which findings and units keep which checks from passing in each engine, and
+/// makes sure that no document consists of known failures only by accident of its
+/// layout: at least one check beyond the implicit ones must exist.
 #[test]
 fn known_failures_by_finding() {
-    let mut by_finding: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let engines = [Engine::Shipped, Engine::New];
+    let mut by_finding: [BTreeMap<String, Vec<String>>; 2] = Default::default();
     for id in runner::documents() {
         let case = runner::Case::load(&id).unwrap_or_else(|e| panic!("{e}"));
         assert!(
@@ -151,15 +154,20 @@ fn known_failures_by_finding() {
             "{id} has no explicit check"
         );
         for check in &case.checks {
-            for finding in &check.known_failure {
-                by_finding
-                    .entry(finding.clone())
-                    .or_default()
-                    .push(format!("{id} {}", check.name));
+            for (engine, by_finding) in engines.into_iter().zip(&mut by_finding) {
+                for finding in check.known.of(engine) {
+                    by_finding
+                        .entry(finding.clone())
+                        .or_default()
+                        .push(format!("{id} {}", check.name));
+                }
             }
         }
     }
-    for (finding, checks) in &by_finding {
-        println!("{finding}: {}", checks.join(", "));
+    for (engine, by_finding) in engines.into_iter().zip(&by_finding) {
+        println!("{}:", engine.mark());
+        for (finding, checks) in by_finding {
+            println!("{finding}: {}", checks.join(", "));
+        }
     }
 }

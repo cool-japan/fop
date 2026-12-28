@@ -47,6 +47,33 @@ or an endless loop fails that document only. A check has one of these results:
 
 The conversion uses the standard engine, not the streaming one.
 
+## The new layout engine
+
+`fop_layout::flow` will replace the standard engine. Until then a document can be
+converted by both:
+
+```toml
+summary = "What the document shows."
+new_engine = true
+
+[[check]]
+kind = "page-count"
+expect = 2
+derivation = "Two sequences."
+known_failure_new = ["S4-P1"]
+```
+
+- `new_engine = true` stands below the summary. Without it only the standard engine
+  runs. A document gets it when the new engine can lay out most of it.
+- `known_failure` is about the standard engine, `known_failure_new` about the new one.
+  Neither excuses the other. The rules are the same: a marked check must fail, and
+  when it passes, the run fails until the mark is removed.
+- `known_failure_new` names findings, or the units of work that the check waits for,
+  such as `S4-P1`.
+- The results of the new engine are marked "(new engine)" in the output, and
+  `known_failures` lists them after the others. `docs/LIMITATIONS.md` counts the
+  standard engine only.
+
 ## Implicit checks
 
 These run for every document. A section of the same name marks a known failure
@@ -129,5 +156,7 @@ of a word.
 
 `harness_tests.rs` reads PDF files written by hand with known answers, then
 changes one thing at a time, for example moves or drops a word, and expects the
-matching check to fail. `poppler.rs` compares the position of every word with
-`pdftotext -bbox`; it prints `SKIPPED` if that program is not installed.
+matching check to fail. `new_engine.rs` does the same for the marks of the new
+engine, and compares a page made by hand with the PDF file it becomes.
+`poppler.rs` compares the position of every word with `pdftotext -bbox`; it prints
+`SKIPPED` if that program is not installed.
