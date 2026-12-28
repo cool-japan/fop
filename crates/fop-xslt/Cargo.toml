@@ -1,0 +1,29 @@
+[package]
+name = "fop-xslt"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+description = "XSLT transformation to XSL-FO inside the program, for the fop XSL-FO processor"
+documentation = "https://docs.rs/fop-xslt"
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+categories = ["text-processing"]
+keywords = ["xsl-fo", "xslt", "xml", "transformation"]
+
+[dependencies]
+fop-types = { workspace = true }
+fop-context = { workspace = true }
+fop-resources = { workspace = true }
+fop-core = { workspace = true }
+oxixml-catalog = { workspace = true }
+oxixml-encoding = { workspace = true }
+oxixml-fn = { workspace = true }
+oxixml-infoset = { workspace = true }
+oxixml-xslt = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+fop-resources = { workspace = true, features = ["fs"] }
+tempfile = { workspace = true }

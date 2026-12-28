@@ -6,6 +6,7 @@ members = [
     "crates/fop-resources",
     "crates/fop-fonts",
     "crates/fop-core",
+    "crates/fop-xslt",
     "crates/fop-layout",
     "crates/fop-render",
     "crates/fop-cli",
@@ -21,6 +22,7 @@ default-members = [
     "crates/fop-resources",
     "crates/fop-fonts",
     "crates/fop-core",
+    "crates/fop-xslt",
     "crates/fop-layout",
     "crates/fop-render",
     "crates/fop-pdf-renderer",
@@ -81,6 +83,7 @@ fop-context = { path = "crates/fop-context", version = "0.2.0" }
 fop-resources = { path = "crates/fop-resources", version = "0.2.0", default-features = false }
 fop-fonts = { path = "crates/fop-fonts", version = "0.2.0", default-features = false }
 fop-core = { path = "crates/fop-core", version = "0.2.0" }
+fop-xslt = { path = "crates/fop-xslt", version = "0.2.0" }
 fop-layout = { path = "crates/fop-layout", version = "0.2.0" }
 fop-render = { path = "crates/fop-render", version = "0.2.0", default-features = false }
 fop-pdf-renderer = { path = "crates/fop-pdf-renderer", version = "0.2.0" }
@@ -89,6 +92,11 @@ thiserror = "2.0"
 log = "0.4"
 quick-xml = { package = "oxixml-quickxml-compat", version = "0.2.0" }
 oxixml-fo = "0.2.0"
+oxixml-xslt = "0.2.0"
+oxixml-infoset = "0.2.0"
+oxixml-encoding = "0.2.0"
+oxixml-fn = "0.2.0"
+oxixml-catalog = "0.2.0"
 criterion = "0.8"
 oxiarc-deflate = "0.4.2"
 oxiarc-jpeg = "0.4.2"
@@ -135,6 +143,12 @@ stringprep = "0.1.5"
 [patch.crates-io]
 oxixml-fo = { git = "https://github.com/cool-japan/oxixml", branch = "0.2.0" }
 oxixml-quickxml-compat = { git = "https://github.com/cool-japan/oxixml", branch = "0.2.0" }
+# XSLT and XML catalogs, for fop-xslt
+oxixml-catalog = { git = "https://github.com/cool-japan/oxixml", branch = "0.2.0" }
+oxixml-encoding = { git = "https://github.com/cool-japan/oxixml", branch = "0.2.0" }
+oxixml-fn = { git = "https://github.com/cool-japan/oxixml", branch = "0.2.0" }
+oxixml-infoset = { git = "https://github.com/cool-japan/oxixml", branch = "0.2.0" }
+oxixml-xslt = { git = "https://github.com/cool-japan/oxixml", branch = "0.2.0" }
 
 [[bench]]
 name = "fop_benchmarks"
