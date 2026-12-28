@@ -1,6 +1,13 @@
 fn main() {
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let is_extension = std::env::var("CARGO_FEATURE_EXTENSION_MODULE").is_ok();
+    // maturin 1.9.4 and later set this. A wheel must not be linked to libpython: the
+    // interpreter that loads it has the symbols. Tests need it even with the feature
+    // `extension-module`, which `--all-features` turns on.
+    println!("cargo:rerun-if-env-changed=PYO3_BUILD_EXTENSION_MODULE");
+    println!("cargo:rerun-if-env-changed=PYO3_PYTHON");
+    println!("cargo:rerun-if-changed=build.rs");
+    let is_wheel = std::env::var_os("PYO3_BUILD_EXTENSION_MODULE").is_some();
 
     match target_os.as_str() {
         "macos" => {
@@ -10,14 +17,11 @@ fn main() {
                 println!("cargo:rustc-cdylib-link-arg=-undefined");
                 println!("cargo:rustc-cdylib-link-arg=dynamic_lookup");
             }
-            link_python();
+            if !is_wheel {
+                link_python();
+            }
         }
-        "linux" => {
-            // Always link Python so workspace test runs resolve pyo3 symbols.
-            // maturin handles manylinux production builds separately and does not
-            // use this build.rs path, so linking Python here is safe.
-            link_python();
-        }
+        "linux" if !is_wheel => link_python(),
         _ => {}
     }
 }
