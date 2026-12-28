@@ -1,4 +1,5 @@
 summary = "Inheritance from fo:root (XSL-FO 1.1, 5.1.4). User-reported defect: inheritance."
+new_engine = true
 
 [[check]]
 kind = "style"

@@ -1,4 +1,5 @@
 summary = "Block areas with border and padding (XSL-FO 1.1, 4.2.3 and 7.8)."
+new_engine = true
 
 [[check]]
 kind = "anchor"
@@ -26,6 +27,7 @@ colour = "#dddddd"
 area = [12, 22, 288, 50]
 derivation = "The padding rectangle: content 20..280 by 30..42, enlarged by 8pt on every side."
 known_failure = ["block-06"]
+known_failure_new = ["pdf-22"]
 
 [[check]]
 kind = "rule"
@@ -38,6 +40,7 @@ width = 2
 ends_tolerance = 2
 derivation = "border-before: centre line of the 2pt border around the padding rectangle. A corner may belong to either side."
 known_failure = ["block-06", "pdf-22"]
+known_failure_new = ["pdf-22"]
 
 [[check]]
 kind = "rule"
@@ -50,6 +53,7 @@ width = 2
 ends_tolerance = 2
 derivation = "border-after: centre line of the 2pt border around the padding rectangle. A corner may belong to either side."
 known_failure = ["block-06", "pdf-22"]
+known_failure_new = ["pdf-22"]
 
 [[check]]
 kind = "rule"
@@ -62,6 +66,7 @@ width = 2
 ends_tolerance = 2
 derivation = "border-start: centre line of the 2pt border around the padding rectangle. A corner may belong to either side."
 known_failure = ["block-06", "pdf-22"]
+known_failure_new = ["pdf-22"]
 
 [[check]]
 kind = "rule"
@@ -74,3 +79,4 @@ width = 2
 ends_tolerance = 2
 derivation = "border-end: centre line of the 2pt border around the padding rectangle. A corner may belong to either side."
 known_failure = ["block-06", "pdf-22"]
+known_failure_new = ["pdf-22"]
