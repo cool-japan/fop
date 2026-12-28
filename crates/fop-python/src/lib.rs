@@ -10,18 +10,25 @@
 //! converter = fop.FopConverter()
 //! pdf_bytes = converter.convert_to_pdf(fo_xml_string)
 //! converter.convert_file("input.fo", "output.pdf")
+//!
+//! engine = fop.Engine(fonts=[font_bytes], allow=["pictures"], timeout=30)
+//! pdf_bytes = engine.convert(fo_xml_string, base_url="pictures/")
 //! ```
 
 pub mod converter;
+pub mod engine;
 pub mod error;
+pub mod job;
 
 use converter::FopConverter;
+use engine::Engine;
 use pyo3::prelude::*;
 
 /// Python module definition
 #[pymodule]
-fn fop(m: &Bound<'_, PyModule>) -> PyResult<()> {
+pub fn fop(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<FopConverter>()?;
+    m.add_class::<Engine>()?;
 
     // Module-level convenience functions
     m.add_function(wrap_pyfunction!(convert_to_pdf, m)?)?;

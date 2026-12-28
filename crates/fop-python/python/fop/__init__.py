@@ -6,9 +6,10 @@
 # built with PyO3 + maturin. This file is intentionally minimal; maturin
 # merges the native module into this package automatically.
 
-from .fop import FopConverter, convert_to_pdf, convert_to_svg, version
+from .fop import Engine, FopConverter, convert_to_pdf, convert_to_svg, version
 
 __all__ = [
+    "Engine",
     "FopConverter",
     "convert_to_pdf",
     "convert_to_svg",
