@@ -1,8 +1,10 @@
 //! Tests of what ends up in the tree: text, foreign content and encodings
 
 use super::*;
+use crate::xml::Namespace;
 use crate::xml::ParseLimits;
 use fop_types::Color;
+use quick_xml::events::Event;
 
 /// A document with `body` in its flow.
 fn document(body: &str) -> String {

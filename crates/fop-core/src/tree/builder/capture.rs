@@ -7,12 +7,10 @@
 //! the subtree takes from its ancestors are added to its root element. White
 //! space is kept as it is.
 
+use super::events::{Event, StartTag};
 use super::xmlns;
-use crate::xml::XmlParser;
 use crate::Result;
-use quick_xml::events::{BytesStart, Event};
 use std::collections::BTreeSet;
-use std::io::BufRead;
 
 /// Records one element and everything in it
 pub(super) struct FragmentRecorder {
@@ -31,32 +29,26 @@ pub(super) struct FragmentRecorder {
 }
 
 impl FragmentRecorder {
-    /// Start recording at the start tag of the root element. Its namespace scope
-    /// must have been pushed to `parser`.
-    pub(super) fn new<R: BufRead>(root: &BytesStart<'_>, parser: &XmlParser<R>) -> Result<Self> {
+    /// Start recording at the start tag of the root element.
+    pub(super) fn new(root: &dyn StartTag) -> Result<Self> {
         let mut recorder = Self {
             buffer: String::new(),
             root_close: 0,
             open: Vec::new(),
-            in_scope: parser.snapshot_in_scope(),
-            declared_on_root: xmlns::declared_on_element(root),
+            in_scope: root.namespaces_in_scope(),
+            declared_on_root: xmlns::declared_on_element(&root.all_attributes()?),
             used: BTreeSet::new(),
         };
-        recorder.start(root, parser)?;
+        recorder.start(root)?;
         recorder.root_close = recorder.buffer.len() - 1;
         Ok(recorder)
     }
 
     /// Record an event. Returns whether it closed the root element.
-    pub(super) fn record<R: BufRead>(
-        &mut self,
-        event: &Event<'_>,
-        parser: &XmlParser<R>,
-    ) -> Result<bool> {
+    pub(super) fn record(&mut self, event: &Event<'_>) -> Result<bool> {
         match event {
-            // The parser expands empty elements, so there is no `Event::Empty`.
-            Event::Start(start) => self.start(start, parser)?,
-            Event::End(_) => {
+            Event::Start(start) => self.start(*start)?,
+            Event::End => {
                 if let Some(name) = self.open.pop() {
                     self.buffer.push_str("</");
                     self.buffer.push_str(&name);
@@ -64,24 +56,10 @@ impl FragmentRecorder {
                 }
                 return Ok(self.open.is_empty());
             }
-            Event::Text(text) => {
-                let text = parser.extract_text(text)?;
-                escape_into(&mut self.buffer, &text, false);
-            }
-            Event::GeneralRef(reference) => {
-                let text = parser.resolve_reference(reference)?;
-                escape_into(&mut self.buffer, &text, false);
-            }
-            Event::CData(cdata) => {
-                self.verbatim("<![CDATA[", &parser.extract_cdata(cdata)?, "]]>");
-            }
-            Event::Comment(comment) => {
-                self.verbatim("<!--", &parser.extract_cdata(comment)?, "-->");
-            }
-            Event::PI(pi) => {
-                self.verbatim("<?", &parser.extract_cdata(pi)?, "?>");
-            }
-            _ => {}
+            Event::Text(text) => escape_into(&mut self.buffer, text, false),
+            Event::CData(text) => self.verbatim("<![CDATA[", text, "]]>"),
+            Event::Comment(text) => self.verbatim("<!--", text, "-->"),
+            Event::Instruction(text) => self.verbatim("<?", text, "?>"),
         }
         Ok(false)
     }
@@ -99,12 +77,13 @@ impl FragmentRecorder {
         xmlns::inject_namespace_decls(&self.buffer, &declarations, self.root_close)
     }
 
-    fn start<R: BufRead>(&mut self, start: &BytesStart<'_>, parser: &XmlParser<R>) -> Result<()> {
-        xmlns::scan_prefixes_used(start, &mut self.used);
-        let name = parser.extract_cdata(start.name().as_ref())?;
+    fn start(&mut self, start: &dyn StartTag) -> Result<()> {
+        let name = start.qualified_name()?;
+        let attributes = start.all_attributes()?;
+        xmlns::scan_prefixes_used(&name, &attributes, &mut self.used);
         self.buffer.push('<');
         self.buffer.push_str(&name);
-        for (attribute, value) in parser.extract_all_attributes(start)? {
+        for (attribute, value) in attributes {
             self.buffer.push(' ');
             self.buffer.push_str(&attribute);
             self.buffer.push_str("=\"");
