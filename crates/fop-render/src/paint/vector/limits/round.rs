@@ -4,6 +4,7 @@
 //! curves, and with an infinite radius the memory does not suffice. All lengths are
 //! logarithms with the base 2 here, so that no product of units is too large.
 
+use super::css::{self, Rules};
 use usvg::roxmltree::{Document, Node};
 
 /// So many curves count as one more element.
@@ -22,7 +23,7 @@ pub(super) struct Units {
 }
 
 /// The number at the start of a text, without its sign, and the rest
-fn number(text: &str) -> Option<(f64, &str)> {
+pub(super) fn number(text: &str) -> Option<(f64, &str)> {
     let bytes = text.as_bytes();
     let digits = |mut at: usize| {
         while bytes.get(at).is_some_and(u8::is_ascii_digit) {
@@ -71,7 +72,7 @@ fn absolute(value: f64, unit: &str) -> f64 {
 }
 
 impl Units {
-    pub fn of(document: &Document<'_>, max_depth: u64) -> Self {
+    pub fn of(document: &Document<'_>, rules: &Rules<'_>, max_depth: u64) -> Self {
         // Viewports without a size are as large as the default of the reader.
         let mut units = Self {
             view: logarithm(100.0),
@@ -94,18 +95,20 @@ impl Units {
                 }
             }
         };
+        for value in in_style(rules.declarations()) {
+            // The rule can apply to each level.
+            font(value, max_depth as f64);
+        }
         for node in document.descendants() {
-            if node.has_tag_name("style") || node.tag_name().name() == "style" {
-                // The rule can apply to each level.
-                for text in node.children().filter_map(|child| child.text()) {
-                    in_style(text, &mut |value| font(value, max_depth as f64));
-                }
-            }
             for attribute in node.attributes() {
                 let value = attribute.value();
                 match attribute.name() {
                     "font-size" | "font" => font(value, 1.0),
-                    "style" => in_style(value, &mut |value| font(value, 1.0)),
+                    "style" => {
+                        for value in in_style(css::declarations(value)) {
+                            font(value, 1.0);
+                        }
+                    }
                     "viewBox" => {
                         let largest = numbers(value).fold(0.0, f64::max);
                         units.view = logarithm(largest).max(units.view);
@@ -197,15 +200,11 @@ fn in_path(data: &str) -> f64 {
     arcs as f64 * curves(logarithm(largest) + logarithm(count))
 }
 
-/// Calls the function with each value for the size of a font.
-fn in_style(style: &str, found: &mut dyn FnMut(&str)) {
-    for part in style.split(['{', '}', ';']) {
-        if let Some((name, value)) = part.split_once(':') {
-            if matches!(name.trim(), "font-size" | "font") {
-                found(value);
-            }
-        }
-    }
+/// The values for the size of a font
+fn in_style<'s>(style: impl Iterator<Item = (&'s str, &'s str)>) -> impl Iterator<Item = &'s str> {
+    style
+        .filter(|(name, _)| matches!(*name, "font-size" | "font"))
+        .map(|(_, value)| value)
 }
 
 #[cfg(test)]
@@ -214,7 +213,9 @@ mod tests {
 
     fn cost(content: &str) -> u64 {
         let document = Document::parse(content).expect("test: XML");
-        let units = Units::of(&document, 100);
+        let texts = css::sheets(&document);
+        let (rules, _) = Rules::read(&texts, 1000).expect("test: small");
+        let units = Units::of(&document, &rules, 100);
         document.descendants().map(|node| units.cost(node)).sum()
     }
 
@@ -239,6 +240,7 @@ mod tests {
             r#"<svg viewBox="0 0 1 1e38"><circle r="100%"/></svg>"#,
             r#"<g font-size="1e19"><circle r="1em" font-size="1e19em"/></g>"#,
             r#"<g style="font-size:1e38"><circle r="1em"/></g>"#,
+            r#"<g style="/*;*/font-size:1e38"><circle r="1em"/></g>"#,
             r#"<svg width="1e38" height="1"><circle r="100%"/></svg>"#,
         ] {
             let found = cost(shape) as f64;

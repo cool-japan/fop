@@ -248,3 +248,116 @@ fn what_is_shown_in_another_way_is_reported() {
     assert_eq!(messages.len(), 2, "{messages:?}");
     assert!(messages[0].contains("foreignObject") && messages[1].contains("\"use\""));
 }
+
+/// The second page is 60 higher, so the same distance from the top is 60 more from the
+/// bottom.
+#[test]
+fn a_form_is_at_its_place_on_pages_of_any_height() {
+    let sheet = Sheet::new(&[]);
+    let image = |x, y| sheet.image(bar(), [x, y, 40.0, 20.0]);
+    let mut settings = PdfDocument::new();
+    settings.compress = false;
+    let renderer = PdfRenderer::for_conversion(&sheet.conversion);
+    let sink = renderer.stream(settings, &sheet.fo, Vec::new());
+    let mut sink = sink.expect("test: a file");
+    let first = crate::sheet::all([image(0.0, 0.0), image(50.0, 10.0)]);
+    sink.page(page(0, first)).expect("test: a page");
+    let mut second = page(1, image(60.0, 30.0));
+    second.size.1 = 160_000;
+    sink.page(second).expect("test: a page");
+    let file = valid(&sink.finish().expect("test: written"));
+    // In the form the upper edge is at 100 - 10, and it has to be at 160 - 30.
+    assert!(
+        file.contains("\n50 90 m\n") || file.contains(" 50 90 m\n"),
+        "{file}"
+    );
+    assert!(file.contains("q\n1 0 0 1 10 40 cm\n/Fs"), "{file}");
+}
+
+/// Both names lead to the same font, but another reader can have others for them. The own
+/// name is the first one in the file.
+#[test]
+fn texts_keep_the_names_of_their_own_fonts() {
+    let content = r#"<text y="10" font-family="Courier">one</text>
+        <text y="30" font-family="Courier New">two</text>"#;
+    let image = svg(r#"width="100" height="50""#, content);
+    let (sheet, nodes) = sheet_with(image, [0.0, 0.0, 100.0, 50.0]);
+    let file = svg_page(&sheet, nodes);
+    let family = |text: &str| {
+        let before = file.split(&format!(">{text}</text>")).next();
+        let tag = before.and_then(|before| before.rsplit("<text").next());
+        tag.expect("test: a tag").to_string()
+    };
+    assert!(family("one").contains("font-family=\"Courier"), "{file}");
+    let other = family("two").replace("&apos;", "'");
+    assert!(other.contains("font-family=\"'Courier New'"), "{file}");
+}
+
+#[test]
+fn letters_without_a_font_are_reported() {
+    let content = "<text x='1' y='20' font-family='Helvetica'>A\u{65E5}B</text>";
+    let image = svg(r#"width="100" height="50""#, content);
+    let (sheet, nodes) = sheet_with(image, [0.0, 0.0, 100.0, 50.0]);
+    let file = svg_page(&sheet, nodes);
+    let reported = sheet.reported();
+    assert!(
+        reported.iter().any(|(_, message)| message.contains("65E5")),
+        "{reported:?} {file}"
+    );
+}
+
+#[test]
+fn links_in_images_are_reported() {
+    let content = r#"<a href="https://example.org/"><rect width="9" height="9"/></a>"#;
+    let image = svg(r#"width="10" height="10""#, content);
+    let (sheet, nodes) = sheet_with(image, [0.0, 0.0, 10.0, 10.0]);
+    assert!(valid(&pdf(&sheet, nodes)).contains(" m\n"));
+    let reported = sheet.reported();
+    assert_eq!(reported.len(), 1, "{reported:?}");
+    assert!(reported[0].1.contains("a link"), "{reported:?}");
+}
+
+/// A line of 100 with dashes of 0.01 and gaps of 0.03: a quarter of it is black.
+#[cfg(feature = "raster")]
+#[test]
+fn dashes_too_fine_for_pixels_are_pale() {
+    let content = r#"<path d="M0 10H100" stroke="black" stroke-width="10"
+        stroke-dasharray="0.01 0.03"/>"#;
+    let image = svg(r#"width="100" height="50" viewBox="0 0 100 50""#, content);
+    let (sheet, nodes) = sheet_with(image, [0.0, 0.0, 100.0, 50.0]);
+    let at = super::pixels(&sheet, nodes);
+    let value = at(50, 10)[0];
+    assert!((189..=193).contains(&value), "{value}");
+}
+
+/// A standard font has no outlines here. Lines around its letters are those of a font that
+/// stands in for it, and then the letters have to be of the same font.
+#[test]
+fn lines_around_letters_fit_them() {
+    use fop_fonts::{FontPolicy, FontSetBuilder, StandardFonts};
+    let written = |stroke: &str, has_font: bool| {
+        let content = format!(r#"<text y="20" font-family="Helvetica" {stroke}>Sum</text>"#);
+        let mut sheet = Sheet::new(&[]);
+        if has_font {
+            let path = std::path::Path::new("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf");
+            assert!(path.exists(), "install fonts-dejavu-core");
+            let context = fop_context::Context::default();
+            let fonts = FontSetBuilder::new().add_file(path).build(&context);
+            let policy = FontPolicy {
+                need_embedding: false,
+                standard_fonts: StandardFonts::ByName,
+            };
+            let engine = crate::Engine::new(fonts.expect("test: fonts"));
+            sheet.conversion = engine.conversion(context, policy);
+        }
+        let image = svg(r#"width="100" height="50""#, &content);
+        let nodes = sheet.image(image, [0.0, 0.0, 100.0, 50.0]);
+        let file = valid(&pdf(&sheet, nodes));
+        (file.contains("(Sum) Tj"), file.contains("\nS\n"))
+    };
+    let stroke = r#"stroke="red""#;
+    assert_eq!(written(stroke, true), (false, true));
+    assert_eq!(written("", true), (true, false));
+    // Without another font, the letters are all that there is.
+    assert_eq!(written(stroke, false), (true, false));
+}

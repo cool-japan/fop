@@ -15,6 +15,25 @@ use tiny_skia::{
 /// Most pixels of the cell of a pattern
 const MAX_CELL: f64 = 16_000_000.0;
 
+/// Dashes that repeat themselves within less than this in pixels cannot be told apart.
+/// There can be millions of them, so they become a paler line.
+const FINEST_DASHES: f64 = 0.1;
+
+/// The part of a line with fine dashes that is painted
+fn coverage(line: &Line) -> f64 {
+    let ends = match line.cap {
+        usvg::LineCap::Butt => 0.0,
+        usvg::LineCap::Round | usvg::LineCap::Square => line.width,
+    };
+    // The caps of a dash go into the gaps beside it, but not farther.
+    let painted = line.dashes.chunks(2).map(|pair| {
+        let gap = pair.get(1).copied().unwrap_or_default();
+        pair[0] + gap.min(ends)
+    });
+    let period: f64 = line.dashes.iter().sum();
+    (painted.sum::<f64>() / period).clamp(0.0, 1.0)
+}
+
 fn transform(matrix: Matrix) -> Transform {
     let [a, b, c, d, e, f] = matrix.map(|part| part as f32);
     Transform::from_row(a, b, c, d, e, f)
@@ -58,10 +77,17 @@ impl Canvas {
         };
         let to_pixels = self.to_pixels();
         let resolution = PathStroker::compute_resolution_scale(&to_pixels);
+        let mut opacity = 1.0;
         let dashes = line.dashes.iter().map(|part| *part as f32).collect();
         if let Some(dash) = StrokeDash::new(dashes, line.offset as f32) {
-            // Too many dashes to count look like a line.
-            path = path.dash(&dash, resolution).unwrap_or(path);
+            let period = line.dashes.iter().sum::<f64>() * f64::from(resolution);
+            let dashed = (period >= FINEST_DASHES)
+                .then(|| path.dash(&dash, resolution))
+                .flatten();
+            match dashed {
+                Some(dashed) => path = dashed,
+                None => opacity = coverage(line),
+            }
         }
         let stroke = Stroke {
             width: line.width as f32,
@@ -81,7 +107,13 @@ impl Canvas {
         };
         let shape = path.stroke(&stroke, resolution);
         if let Some(shape) = shape.and_then(|shape| shape.transform(to_pixels)) {
+            if opacity < 1.0 {
+                self.begin_group(opacity);
+            }
             self.fill_with_brush(&shape, FillRule::Winding, brush);
+            if opacity < 1.0 {
+                self.end_group();
+            }
         }
     }
 

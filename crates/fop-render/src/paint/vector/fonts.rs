@@ -32,6 +32,8 @@ pub(super) struct Fonts<'a> {
 struct State {
     /// The keys of the reader are the numbers here.
     keys: Vec<(FontKey, Arc<FontUse>)>,
+    /// The files for the reader. A font can have several numbers.
+    files: HashMap<FontKey, Arc<[u8]>>,
     /// Why the job has to end
     error: Option<FopError>,
 }
@@ -88,7 +90,10 @@ impl<'a> Fonts<'a> {
             }
         };
         let mut state = self.state();
-        let known = state.keys.iter().position(|(known, _)| *known == key);
+        // Two styles can have the same file, but look different: one of them is bold or
+        // slanted only because the painter makes it so.
+        let is_same = |(known, of): &(FontKey, Arc<FontUse>)| *known == key && *of == used;
+        let known = state.keys.iter().position(is_same);
         let number = known.unwrap_or_else(|| {
             state.keys.push((key, used));
             state.keys.len() - 1
@@ -158,8 +163,10 @@ impl usvg::FontResolver for Fonts<'_> {
             FontKey::Face(id) => {
                 let services = self.conversion.services();
                 let face = services.fonts.fonts().set().face(id)?;
-                let data = without_pictures(face.data(), face.index());
-                Some(usvg::FontData::new(data, face.index()))
+                let mut state = self.state();
+                let file = state.files.entry(FontKey::Face(id));
+                let file = file.or_insert_with(|| without_pictures(face.data(), face.index()));
+                Some(usvg::FontData::new(Arc::clone(file), face.index()))
             }
         }
     }

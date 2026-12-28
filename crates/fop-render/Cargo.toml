@@ -48,6 +48,7 @@ getrandom = { workspace = true }
 quick-xml = { workspace = true }
 stringprep = { workspace = true }
 usvg = { workspace = true }
+simplecss = { workspace = true }
 filtra = { workspace = true, optional = true }
 
 # PDF encryption draws keys and file IDs from getrandom, which has no default

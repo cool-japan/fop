@@ -114,6 +114,8 @@ tiny-skia = { version = "0.12", default-features = false, features = ["std", "si
 # Its defaults bring flate2 (`svgz`) and a font database of its own; `text` takes the
 # fonts of the job. It uses the same versions of harfrust and read-fonts as FOP.
 usvg = { version = "0.51", default-features = false, features = ["text"] }
+# What usvg reads style sheets with: the limits for SVG images have to see the same rules
+simplecss = "0.2.2"
 # The effects of `filter` in SVG images on pixels
 filtra = { version = "0.1.1", features = ["all"] }
 tempfile = "3.27"

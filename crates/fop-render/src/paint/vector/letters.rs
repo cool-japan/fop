@@ -55,7 +55,14 @@ impl Compiler<'_> {
             });
             let is_solid = matches!(fill, Some((usvg::Paint::Color(_), _)));
             let solid = fill.map(|(paint, opacity)| self.one_color(paint, opacity));
-            let is_plain = is_solid && !self.needs_outlines;
+            // The lines around the letters of a standard font are those of another font. The
+            // letters have to be the same, or both would be seen beside each other.
+            let is_standard = |glyph: &PositionedGlyph| {
+                let font = self.fonts.find(glyph.font);
+                matches!(font, Some((FontKey::Standard(_), _)))
+            };
+            let is_mixed = span.stroke.is_some() && span.positioned_glyphs.iter().any(is_standard);
+            let is_plain = is_solid && !self.needs_outlines && !is_mixed;
             let filled = |compiler: &mut Self, ops: &mut Vec<Op>| match solid {
                 Some(color) if is_plain => {
                     compiler.glyphs(span, (color, is_small_caps), to_scene, ops);

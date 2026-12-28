@@ -15,11 +15,11 @@ use usvg::Group;
 /// Most pixels of one picture that is made here
 const MAX_PIXELS: f64 = 4_000_000.0;
 
-/// Most work for the filters of one image: pixels times what each part needs for one
+/// Most work for one image: pixels times what each part of a filter needs for one
 const MAX_WORK: f64 = 4e9;
 
 /// The work of a part of a filter for one pixel, other than `feConvolveMatrix`, and of each
-/// octave of `feTurbulence`
+/// octave of `feTurbulence`. Another picture is as much work as such a part.
 const PART: f64 = 10.0;
 
 /// An operation, how it is scaled and turned, the resolution, and the area
@@ -33,7 +33,7 @@ pub(super) struct Pixels {
     known: HashMap<Key, Option<ImageId>>,
     /// To tell the user about the image that is painted
     pub notes: Vec<Note>,
-    /// What the filters of that image have cost
+    /// What the filters and pictures of that image have cost
     work: f64,
 }
 
@@ -117,6 +117,14 @@ impl Pixels {
         let mut image = None;
         let wanted = (area.width * resolution, area.height * resolution);
         if let Some(size) = size(conversion, wanted) {
+            self.work += PART * f64::from(size.0) * f64::from(size.1);
+            if self.work > MAX_WORK {
+                self.note(Note::simplified(
+                    "too many parts of an SVG image have to become pixels; the last ones are \
+                     left out",
+                ));
+                return Ok(None);
+            }
             let onto = to_pixels(area, size);
             let picture = self.draw(conversion, size, ops, concat_all([matrix, onto]))?;
             image = store(conversion, picture)?;

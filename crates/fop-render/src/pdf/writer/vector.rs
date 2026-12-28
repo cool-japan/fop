@@ -53,7 +53,8 @@ pub(super) type Pictures = HashMap<(ImageId, i64, i64), PictureUse>;
 pub(super) enum PictureUse {
     /// Only where it was painted
     Once,
-    /// In a form with this name, for a frame at this corner
+    /// In a form with this name, for a frame whose upper left corner is this far from the
+    /// lower left one of the page: pages can have different heights.
     Form { name: String, corner: (f64, f64) },
 }
 
@@ -363,7 +364,7 @@ impl<W: Write> PagePainter<'_, W> {
                 true
             }
             Some(PictureUse::Form { name, corner }) => {
-                let by = (frame.x - corner.0, corner.1 - frame.y);
+                let by = (frame.x - corner.0, self.size.1 - frame.y - corner.1);
                 let (name, x, y) = (name.clone(), Num(by.0), Num(by.1));
                 self.write(format_args!("q\n1 0 0 1 {x} {y} cm\n/{name} Do\nQ\n"));
                 false
@@ -384,7 +385,7 @@ impl<W: Write> PagePainter<'_, W> {
         let form = stream.shared_form(self.parts, bounds, content.as_bytes());
         if let Some(name) = self.check(form) {
             self.write(format_args!("/{name} Do\n"));
-            let corner = (frame.x, frame.y);
+            let corner = (frame.x, self.size.1 - frame.y);
             let known = PictureUse::Form { name, corner };
             self.resources.pictures.insert(key, known);
         }

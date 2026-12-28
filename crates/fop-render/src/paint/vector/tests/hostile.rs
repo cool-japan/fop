@@ -75,10 +75,54 @@ fn bombs_are_refused() {
 fn the_deepest_image_fits_on_a_small_stack() {
     let thread = std::thread::Builder::new().stack_size(2 << 20);
     let work = || {
+        let shape = r#"<rect width="50" height="50"/>"#;
         let open = r##"<g opacity="0.99" transform="translate(0.1)">"##;
-        let content = open.repeat(190) + r#"<rect width="50" height="50"/>"#;
-        let content = content + &"</g>".repeat(190);
-        painted(svg(r#"viewBox="0 0 200 100""#, &content))
+        let groups = open.repeat(190) + shape + &"</g>".repeat(190);
+        // Each has the one before it, which is read first.
+        let chain = |length: usize, one: &dyn Fn(usize) -> String, last: &str| {
+            let all: String = (1..length).map(one).collect();
+            format!("{}{all}{last}", one(0))
+        };
+        let size = r#"width="60" height="60" patternUnits="userSpaceOnUse""#;
+        let rect = |what: &str| format!(r#"<rect width="50" height="50" {what}/>"#);
+        let patterns = chain(
+            95,
+            &|n| {
+                let fill = format!(r#"fill="url(#i{})""#, n.wrapping_sub(1));
+                format!(r#"<pattern id="i{n}" {size}>{}</pattern>"#, rect(&fill))
+            },
+            &rect(r#"fill="url(#i94)""#),
+        );
+        let effects = ["mask", "clip-path"].map(|name| {
+            let element = if name == "mask" { "mask" } else { "clipPath" };
+            chain(
+                190,
+                &|n| {
+                    let before = n.wrapping_sub(1);
+                    format!(r#"<{element} id="i{n}" {name}="url(#i{before})">{shape}</{element}>"#)
+                },
+                &rect(&format!(r#"{name}="url(#i189)""#)),
+            )
+        });
+        let around = |image: Vec<u8>| {
+            let data = base64_encode(&image);
+            let image =
+                format!(r#"<image width="9" height="9" href="data:image/svg+xml;base64,{data}"/>"#);
+            svg(
+                r#"width="9" height="9""#,
+                &("<g>".repeat(20) + &image + &"</g>".repeat(20)),
+            )
+        };
+        let images = (0..7).fold(svg(r#"width="9" height="9""#, shape), |all, _| around(all));
+        let mut events = Vec::new();
+        for content in [groups, patterns].into_iter().chain(effects) {
+            events.extend(painted(svg(r#"viewBox="0 0 200 100""#, &content)));
+        }
+        events.extend(painted(images.clone()));
+        let more = (0..7).fold(images, |all, _| around(all));
+        let is_refused = |(_, message): &(String, String)| message.contains("too deeply");
+        assert!(painted(more).iter().any(is_refused));
+        events
     };
     let thread = thread.spawn(work).expect("test: a thread");
     let events = thread.join().expect("test: no overflow");

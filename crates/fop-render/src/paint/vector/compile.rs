@@ -55,7 +55,10 @@ struct Images<'a> {
 struct Found {
     /// The images by the place of the bytes that the reader keeps for them
     ids: HashMap<usize, ImageId>,
+    /// The work for all images up to now
     spent: u64,
+    /// How deep the images around the present one are, one in the other
+    depth: u64,
     notes: Vec<Note>,
     stopped: Option<StopReason>,
 }
@@ -111,18 +114,27 @@ impl Images<'_> {
         let services = self.conversion.services();
         let source = services.images.source(id)?;
         let text = std::str::from_utf8(&source).ok()?;
-        let mut spent = self.found().spent;
+        let (mut spent, depth) = {
+            let found = self.found();
+            // It is read again each time that an element with it is shown.
+            let reading = (source.len() / limits::BYTES) as u64;
+            (found.spent.saturating_add(reading), found.depth)
+        };
         let problem = parse(text).and_then(|document| {
-            limits::check(&document, self.max_depth, &mut spent)?;
-            Ok(limits::ignored(&document, true))
+            let left = self.max_depth.saturating_sub(depth);
+            let height = limits::check(&document, left, &mut spent)?;
+            Ok((height, limits::ignored(&document, true)))
         });
         self.found().spent = spent;
         let error = match problem {
-            Ok(ignored) => {
+            Ok((height, ignored)) => {
                 for what in ignored {
                     self.note(Note::simplified(what));
                 }
-                match usvg::Tree::from_data_nested(&source, options, resolvers) {
+                self.found().depth = depth.saturating_add(height + 1);
+                let tree = usvg::Tree::from_data_nested(&source, options, resolvers);
+                self.found().depth = depth;
+                match tree {
                     Ok(tree) => return Some(ImageKind::SVG(tree)),
                     Err(error) => damaged(error),
                 }
@@ -167,6 +179,7 @@ fn refused(reason: String) -> ImageError {
 }
 
 fn parse(text: &str) -> std::result::Result<roxmltree::Document<'_>, String> {
+    limits::check_tags(text)?;
     let options = roxmltree::ParsingOptions {
         // Only entities of the document itself, whose number is limited
         allow_dtd: true,
@@ -197,15 +210,17 @@ pub(super) fn scene(
     let maximum = services.ctx.limits().maximum(Resource::Depth);
     let max_depth = maximum.unwrap_or(MAX_DEPTH).min(MAX_DEPTH);
     let mut spent = 0;
-    if let Err(reason) = limits::check(&document, max_depth, &mut spent) {
-        return Ok(Err(refused(reason)));
-    }
+    let depth = match limits::check(&document, max_depth, &mut spent) {
+        Ok(height) => height + 1,
+        Err(reason) => return Ok(Err(refused(reason))),
+    };
     let images = Images {
         conversion,
         base: services.images.base(id),
         max_depth,
         found: Mutex::new(Found {
             spent,
+            depth,
             ..Found::default()
         }),
     };
