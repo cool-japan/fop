@@ -5,10 +5,12 @@ use super::{
     Parts, Passed, Place, Sheet, Text,
 };
 use crate::flow::block::{BlockItem, BlockSource};
+use crate::flow::build::height;
 use crate::flow::element::{BreakTo, Elastic, List};
 use crate::flow::page::columns::{self, arrange, Piece, Room, Search, Start, Way};
 use crate::flow::page::inserts::InsertRange;
 use crate::flow::{LayoutContext, Mpt};
+use fop_context::Context;
 use fop_core::Result;
 
 impl PageBreaker {
@@ -36,7 +38,7 @@ impl PageBreaker {
         if normal == last {
             return Ok(([ways.clone(), ways], end));
         }
-        let len = self.room(last.part());
+        let len = self.room(last);
         let room = Room {
             len,
             ..last.room(is_other)
@@ -59,8 +61,6 @@ impl PageBreaker {
         let mut search = Search::new(start, room);
         let mut reach = start.joint + 1;
         while let Some(section) = search.section(list) {
-            // Many columns with many lines are much work.
-            cx.services.ctx.checkpoint()?;
             reach = section.joint;
             for _ in 0..section.columns {
                 reach = self.load_column(reach, section.len, list, source, cx)?;
@@ -71,7 +71,7 @@ impl PageBreaker {
             if self.is_cut_off {
                 break;
             }
-            search.look(list, section, reach);
+            search.look(list, section, reach, cx.services.ctx)?;
             self.look();
         }
         Ok((search.ways, reach))
@@ -109,7 +109,8 @@ impl PageBreaker {
         pages: Vec<Chosen>,
         list: &List<BlockItem>,
         parts: &dyn Parts,
-    ) -> Vec<Chosen> {
+        ctx: &Context,
+    ) -> Result<Vec<Chosen>> {
         let mut chosen = Vec::with_capacity(pages.len());
         for (page, passed) in pages.into_iter().zip(std::mem::take(&mut self.passed)) {
             let sheet = parts.sheet(page.place, page.last);
@@ -129,7 +130,7 @@ impl PageBreaker {
                 // A page of another width is laid out for that now, and stays.
                 let is_final = sheet.measure != measure(parts, page.place);
                 let end = (page.to, cost, height);
-                arrange(list, (start, sheet.room(is_final)), end, room)
+                arrange(list, (start, sheet.room(is_final)), end, room, ctx)?
             };
             let is_cut =
                 |pair: &[Piece]| pair[1].column > pair[0].column && is_to_remake(list, pair[0].to);
@@ -160,6 +161,7 @@ impl PageBreaker {
                     },
                     columns: piece.columns,
                     ends_page,
+                    height: 0,
                     ratio: piece.ratio as f32,
                     inserts: if ends_page {
                         page.inserts
@@ -181,7 +183,7 @@ impl PageBreaker {
                 break;
             }
         }
-        chosen
+        Ok(chosen)
     }
 
     /// Makes a place in the middle of a page the only state.
@@ -237,7 +239,7 @@ impl PageBreaker {
 /// The sections of a page with one column. They stand in different reference-areas.
 fn sections(list: &List<BlockItem>, page: &Chosen) -> Vec<Piece> {
     let mut pieces = Vec::new();
-    let mut from = page.from;
+    let (mut from, mut used) = (page.from, 0);
     for to in from + 1..=page.to {
         if to == page.to || is_section(list, to) {
             pieces.push(Piece {
@@ -245,11 +247,12 @@ fn sections(list: &List<BlockItem>, page: &Chosen) -> Vec<Piece> {
                 to,
                 column: 0,
                 columns: 1,
-                used: 0,
+                used,
                 ratio: page.ratio.into(),
                 repeat: page.repeat,
                 overflow: 0,
             });
+            used += height(list, &Chosen { from, to, ..*page });
             from = to;
         }
     }

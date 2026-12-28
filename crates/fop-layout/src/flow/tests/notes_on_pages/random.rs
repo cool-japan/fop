@@ -32,6 +32,14 @@ struct Writer {
 }
 
 impl Writer {
+    /// The number of each word
+    fn numbers(&self) -> HashMap<&str, usize> {
+        let words = self.words.iter().enumerate();
+        words
+            .map(|(number, word)| (word.as_str(), number))
+            .collect()
+    }
+
     fn word(&mut self, name: String) {
         let _ = write!(self.fo, "{name} ");
         self.words.push(name);
@@ -425,15 +433,30 @@ fn nothing_is_lost_before_a_last_page_of_another_size() {
     assert!(pages.iter().sum::<usize>() > 1_500, "{pages:?}");
 }
 
-/// The bodies of [`write_columns`]
+/// The columns of a page in points
 struct Columns {
-    count: usize,
-    /// The left end and the width of each column in points
+    /// The left end of each of them
     lefts: Vec<f64>,
+    width: f64,
 }
 
-/// By how much a line in a cell can be too wide, because the widths of the columns of a table are
-/// rounded
+impl Columns {
+    fn new(count: usize, width: usize) -> Self {
+        let lefts = (0..count).map(|column| (10 + column * (width + GAP)) as f64);
+        Self {
+            lefts: lefts.collect(),
+            width: width as f64,
+        }
+    }
+
+    /// The right end of the last one
+    fn end(&self) -> f64 {
+        self.lefts[self.lefts.len() - 1] + self.width
+    }
+}
+
+/// By how much a line can be too wide: the breaker of lines allows as much, since the widths of
+/// words and columns are rounded
 const ROUNDING: f64 = 0.05;
 
 /// The width of every column in points, and what is between two of them
@@ -483,12 +506,7 @@ fn write_columns(seed: u64) -> (Writer, FoTree, Columns) {
         &regions,
         &sequence("", &statics, &writer.fo),
     );
-    let lefts = (0..count).map(|column| (10 + column * (COLUMN + GAP)) as f64);
-    let columns = Columns {
-        count,
-        lefts: lefts.collect(),
-    };
-    (writer, tree, columns)
+    (writer, tree, Columns::new(count, COLUMN))
 }
 
 /// A document in columns for other tests
@@ -512,14 +530,17 @@ fn nothing_is_lost_on_pages_with_other_columns() {
             let height = 72 + 12 * rng.below(8) as u32;
             let regions =
                 format!(r#"<fo:region-body column-count="{count}" column-gap="{GAP}pt"/>"#);
-            (name, (width as u32, height), regions)
+            let columns = Columns::new(count, column);
+            ((name, (width as u32, height), regions), columns)
         });
-        let masters = &masters[usize::from(rng.one_in(4))..];
-        let tree = with_masters(masters, &sequence("", "", &writer.fo));
+        let first = usize::from(rng.one_in(4));
+        let (masters, columns): (Vec<_>, Vec<_>) = masters.into_iter().skip(first).unzip();
+        let tree = with_masters(&masters, &sequence("", "", &writer.fo));
         let (pages, found) = events(&tree);
         let context = format!("seed {seed}: {masters:?} {found:?}\n{}", writer.fo);
         check_pages(&writer, &pages, &context);
-        if let [("last", (width, height), _), ..] = masters {
+        let numbers = writer.numbers();
+        if let [("last", (width, height), _), ..] = &masters[..] {
             let size = pages.pages.last().map(|page| page.size);
             let [width, height] = [width, height].map(|len| (len + 20) as i32 * 1_000);
             let is_told = found
@@ -530,6 +551,13 @@ fn nothing_is_lost_on_pages_with_other_columns() {
                 "{size:?}: {context}"
             );
         }
+        for page in 0..pages.pages.len() {
+            // Pages with other columns have another width.
+            let end = f64::from(pages.pages[page].size.0) / 1_000.0 - 10.0;
+            let columns = columns.iter().find(|columns| columns.end() == end);
+            let columns = columns.expect("test: one of the masters");
+            check_columns(&writer, &numbers, &pages, page, columns, &context);
+        }
         pages.pages.len()
     });
     assert!(pages.iter().sum::<usize>() > 2_500, "{pages:?}");
@@ -538,11 +566,72 @@ fn nothing_is_lost_on_pages_with_other_columns() {
 /// A line of the text of a page
 #[derive(Debug)]
 struct TextLine {
-    /// The number of its first word
-    word: usize,
+    /// The numbers of its words
+    words: Vec<usize>,
+    column: usize,
+    /// Whether it is in a block over all columns
+    spans: bool,
     left: f64,
     right: f64,
     top: f64,
+}
+
+fn is_in(ranges: &[Range<usize>], word: usize) -> bool {
+    ranges.iter().any(|range| range.contains(&word))
+}
+
+/// The lines of the text on a page: they end where their column or the page does, and none covers
+/// another one. Footnotes and floats end where the page does as well.
+fn check_columns(
+    writer: &Writer,
+    numbers: &HashMap<&str, usize>,
+    pages: &Pages,
+    page: usize,
+    columns: &Columns,
+    context: &str,
+) -> Vec<TextLine> {
+    let mut lines = Vec::new();
+    for (text, left, right, top) in pages.lines(page) {
+        assert!(right <= columns.end() + ROUNDING, "{text}: {context}");
+        let words = text.split_whitespace();
+        let words: Vec<usize> = words
+            .filter(|word| word.starts_with(['t', 'c']))
+            .filter_map(|word| numbers.get(word).copied())
+            .collect();
+        let Some(&word) = words.first() else {
+            continue;
+        };
+        let mut lefts = columns.lefts.iter();
+        let column = lefts.rposition(|&start| start <= left + 0.01);
+        let column = column.expect("test: in the body");
+        let spans = is_in(&writer.spanning, word);
+        let end = columns.lefts[column] + columns.width;
+        assert!(
+            spans || right <= end + ROUNDING,
+            "{text} in {column} of page {page}: {context}"
+        );
+        lines.push(TextLine {
+            words,
+            column,
+            spans,
+            left,
+            right,
+            top,
+        });
+    }
+    for (number, a) in lines.iter().enumerate() {
+        for b in &lines[number + 1..] {
+            let is_beside = a.right <= b.left + ROUNDING || b.right <= a.left + ROUNDING;
+            let is_apart = (a.top - b.top).abs() > 11.99;
+            assert!(
+                is_apart || is_beside && a.spans == b.spans,
+                "page {page}, {} and {}, {a:?} {b:?}: {context}",
+                writer.words[a.words[0]],
+                writer.words[b.words[0]]
+            );
+        }
+    }
+    lines
 }
 
 /// Documents in columns with sections over all of them, notes, floats, lists and tables: no
@@ -568,60 +657,16 @@ fn random_columns_keep_everything_apart() {
         }
         check_pages(&writer, &pages, &context);
 
-        let numbers: HashMap<&str, usize> = {
-            let words = writer.words.iter().enumerate();
-            words
-                .map(|(number, word)| (word.as_str(), number))
-                .collect()
-        };
-        let is_in = |ranges: &[Range<usize>], word| ranges.iter().any(|r| r.contains(&word));
+        let numbers = writer.numbers();
         // Page, column and top of the text words
         let mut place: HashMap<usize, (usize, usize, f64)> = HashMap::new();
         let mut second = 0;
         for page in 0..pages.pages.len() {
-            let mut lines = Vec::new();
-            for (text, left, right, top) in pages.lines(page) {
-                let words = text.split_whitespace();
-                let words: Vec<usize> = words
-                    .filter(|word| word.starts_with(['t', 'c']))
-                    .filter_map(|word| numbers.get(word).copied())
-                    .collect();
-                let Some(&word) = words.first() else {
-                    continue;
-                };
-                let column = columns
-                    .lefts
-                    .iter()
-                    .rposition(|&start| start <= left + 0.01);
-                let column = column.expect("test: in the body");
-                if is_in(&writer.spanning, word) {
-                    let end = columns.lefts[columns.count - 1] + COLUMN as f64;
-                    assert!(right <= end + ROUNDING, "{text}: {context}");
-                } else {
-                    let end = columns.lefts[column] + COLUMN as f64;
-                    assert!(right <= end + ROUNDING, "{text} in {column}: {context}");
-                    second += usize::from(column > 0);
-                }
-                place.extend(words.iter().map(|&word| (word, (page, column, top))));
-                lines.push(TextLine {
-                    word,
-                    left,
-                    right,
-                    top,
-                });
-            }
-            for (number, a) in lines.iter().enumerate() {
-                for b in &lines[number + 1..] {
-                    let is_beside = a.right <= b.left + 0.01 || b.right <= a.left + 0.01;
-                    let is_apart = (a.top - b.top).abs() > 11.99;
-                    let [one, other] = [a, b].map(|line| is_in(&writer.spanning, line.word));
-                    assert!(
-                        is_apart || is_beside && one == other,
-                        "page {page}, {} and {}, {a:?} {b:?}: {context}",
-                        writer.words[a.word],
-                        writer.words[b.word]
-                    );
-                }
+            let lines = check_columns(&writer, &numbers, &pages, page, &columns, &context);
+            for line in lines {
+                second += usize::from(line.column > 0 && !line.spans);
+                let at = (page, line.column, line.top);
+                place.extend(line.words.iter().map(|&word| (word, at)));
             }
         }
         // What is not in a list or table is read in the order of the document.

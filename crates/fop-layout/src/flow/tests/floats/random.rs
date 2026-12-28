@@ -4,7 +4,7 @@
 //! Every word has four characters and a number of its own; those in floats begin with `f`.
 
 use super::super::containers::boxes;
-use super::super::references::{alternating, events, flow, sequence, Pages};
+use super::super::references::{alternating, events, flow, sequence, with_masters, Pages};
 use super::super::support::{in_parallel, Rng};
 use crate::flow::inline::collect::WORK;
 use std::fmt::Write;
@@ -295,6 +295,69 @@ fn random_documents_keep_their_text_in_columns() {
     });
     let quiet: u32 = quiet.iter().sum();
     assert!(quiet > 600, "{quiet}");
+}
+
+/// Parts with floats, of which some are over all columns, below a heading over all of them or in
+/// a column of their own, on pages of different sizes: no word is lost or over another one.
+#[test]
+fn random_sections_are_below_the_floats_before_them() {
+    let counts = in_parallel(1..=600, |seed| {
+        let mut rng = Rng(seed * 0x9E37_79B9 + 17);
+        let (mut fo, mut expected) = (String::new(), Vec::new());
+        for part in 0..2 + rng.below(3) {
+            let content = Content::random(5 * seed + part);
+            // Nothing is over something else because that is asked for.
+            let text = content.fo.replace(r#"="none""#, r#"="auto""#);
+            let text = text.replace(r#"clear="auto""#, r#"clear="none""#);
+            let text = text.replace(r#" height="90pt""#, "");
+            let text = text.replace("id=\"c", &format!("id=\"p{part}-"));
+            fo += &match rng.below(4) {
+                0 => format!(r#"<fo:block span="all">{text}</fo:block>"#),
+                1 => {
+                    expected.push("heading".to_owned());
+                    format!(r#"<fo:block span="all">heading</fo:block>{text}"#)
+                }
+                2 => format!(r#"<fo:block break-before="column">{text}</fo:block>"#),
+                _ => text,
+            };
+            expected.extend(content.words);
+        }
+        let masters = ["last", "odd", "even"].map(|name| {
+            let count = 1 + rng.below(3) as u32;
+            let width = [180, 200][rng.below(2) as usize];
+            let height = 60 + 10 * rng.below(12) as u32;
+            let size = (count * (width + GAP) - GAP, height);
+            let regions =
+                format!(r#"<fo:region-body column-count="{count}" column-gap="{GAP}pt"/>"#);
+            (name, size, regions)
+        });
+        let masters = &masters[rng.below(2) as usize..];
+        let (pages, found) = events(&with_masters(masters, &sequence("", "", &fo)));
+        let context = format!("seed {seed}: {masters:?} {found:?}\n{fo}");
+        assert!(
+            !found.iter().any(|(id, _)| id == "layout.word-broken"),
+            "{context}"
+        );
+        let mut all = Vec::new();
+        for page in 0..pages.pages.len() {
+            let words = words(&pages, page);
+            let edge = f64::from(pages.pages[page].size.0) / 1_000.0 - 9.99;
+            for (number, (word, a)) in words.iter().enumerate() {
+                assert!(a[2] <= edge, "{word} on page {page}: {context}");
+                for (other, b) in &words[..number] {
+                    let is_apart = (0..2)
+                        .any(|axis| a[axis] >= b[axis + 2] - 0.01 || b[axis] >= a[axis + 2] - 0.01);
+                    assert!(is_apart, "{word} is over {other} on page {page}: {context}");
+                }
+            }
+            all.extend(words.into_iter().map(|(word, _)| word));
+        }
+        all.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(all, expected, "{context}");
+        pages.pages.len()
+    });
+    assert!(counts.iter().sum::<usize>() > 3_000, "{counts:?}");
 }
 
 /// A document that is twice as long is no more than twice the work.

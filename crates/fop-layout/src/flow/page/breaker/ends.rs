@@ -15,8 +15,11 @@ pub(super) struct Open<'a> {
     list: &'a List<BlockItem>,
     inserts: &'a Inserts,
     node: &'a Node,
-    /// The width for which the boxes are made; 0 if that is the one of the part
+    /// The width of a column for which the boxes are made
     pub width: Mpt,
+    /// Whether they are made for other widths than the last part has: those of its columns or
+    /// that of blocks and footnotes over all of them
+    pub is_last_other: bool,
     /// Whether table headers and footers are repeated in this part
     repeat: bool,
     /// For each footnote from the first unfinished one on: the height of the
@@ -81,6 +84,7 @@ impl<'a> Open<'a> {
             inserts,
             node,
             width: 0,
+            is_last_other: false,
             repeat: true,
             wholes: Vec::new(),
             tops: Vec::new(),
@@ -109,8 +113,7 @@ impl<'a> Open<'a> {
                 body = body - repeated;
             }
         }
-        let is_other_width = self.width != 0 && self.width != part.width;
-        let unsure = follows == Follows::Nothing && is_other_width;
+        let unsure = follows == Follows::Nothing && self.is_last_other;
         if unsure {
             // Whether they fit is tried out later.
             body += self.list.least_growth(from, to, part.width - self.width);
@@ -124,8 +127,7 @@ impl<'a> Open<'a> {
 
     /// Adds the ways in which a page can end whose text is divided among columns.
     pub fn end_way(&mut self, way: &Way, part: Part, follows: Follows) {
-        let is_other_width = self.width != 0 && self.width != part.width;
-        let unsure = follows == Follows::Nothing && is_other_width;
+        let unsure = follows == Follows::Nothing && self.is_last_other;
         // Columns that are final, and those of another width, can seem to be too high.
         let body = if way.height.min > part.len {
             Elastic::rigid(part.len)

@@ -411,6 +411,7 @@ pub(in crate::flow) fn whole(list: &List<BlockItem>, room: Mpt) -> Chosen {
         place: Place::default(),
         columns: 1,
         ends_page: true,
+        height: 0,
         ratio: ratio as f32,
         inserts: InsertRange::default(),
         floats: InsertRange::default(),

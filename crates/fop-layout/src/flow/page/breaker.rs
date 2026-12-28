@@ -21,7 +21,7 @@ mod ends;
 use super::columns::{Room, Start, Way};
 use super::inserts::{InsertAt, InsertKind, InsertRange, Inserts, Series};
 use crate::flow::block::{BlockItem, BlockSource, BoxContent, Measure, Progress, Resume};
-use crate::flow::build::work;
+use crate::flow::build::{height, work};
 use crate::flow::element::{add_integers, BreakTo, Elastic, Integers, List};
 use crate::flow::frame::too_few_lines;
 use crate::flow::{loads_all, LayoutContext, Mpt};
@@ -189,6 +189,9 @@ pub struct Chosen {
     /// Whether it is the last one of its page. This one has all footnotes and before-floats of
     /// the page.
     pub ends_page: bool,
+    /// How high its text is. The list tells this only until what follows a column is made
+    /// again, since the floats before a joint do not count for what is after it then.
+    pub height: Mpt,
     /// How far spaces are shrunk: 0 not at all, -1 to their minimum
     pub ratio: f32,
     /// Its footnotes
@@ -430,7 +433,10 @@ impl PageBreaker {
         cx: &mut LayoutContext<'_>,
     ) -> Result<Vec<Chosen>> {
         let pages = self.choose(list, source, parts, cx)?;
-        let chosen = self.divide(pages, list, parts);
+        let mut chosen = self.divide(pages, list, parts, cx.services.ctx)?;
+        for part in &mut chosen {
+            part.height = height(list, part);
+        }
         // The lines after a break are known now, with the width that they have.
         for part in chosen.iter().filter(|part| part.to > part.from) {
             let cost = list.joint(part.from).map(|joint| joint.cost);
@@ -933,8 +939,8 @@ impl PageBreaker {
     ) -> Result<Ahead> {
         let node = self.nodes[at].clone();
         let sheets = self.both(node.place, parts);
-        let [normal, last] = sheets.map(|sheet| sheet.part());
-        let longest = normal.len.max(self.room(last));
+        let normal = sheets[0].part();
+        let longest = normal.len.max(self.room(sheets[1]));
         let mut ways = None;
         let is_page = sheets.iter().any(|sheet| sheet.columns > 1);
         let end = if is_page && !is_end(list, node.joint) {
@@ -965,7 +971,6 @@ impl PageBreaker {
             });
         }
         let is_last_near = last.measure != self.measure && {
-            let last = last.part();
             let mut end = self.load_part(node.joint, normal.len, list, source, cx)?;
             if end < list.len() {
                 end = self.load_part(end, self.room(last), list, source, cx)?;
@@ -983,13 +988,15 @@ impl PageBreaker {
 
     /// How high the boxes can be, at the width that they have now, that fit a part of
     /// another width. This is about right for full lines.
-    fn room(&self, part: Part) -> Mpt {
-        let width = self.measure.column;
-        if part.width <= width {
-            return part.len;
+    fn room(&self, sheet: Sheet) -> Mpt {
+        let (from, to) = (self.measure, sheet.measure);
+        let scale = |from: Mpt, to: Mpt| to as f64 / from.max(1) as f64;
+        // Blocks over all columns can become lower although the columns are as wide as before.
+        let scale = scale(from.column, to.column).max(scale(from.span, to.span));
+        if scale <= 1.0 {
+            return sheet.len;
         }
-        let scale = part.width as f64 / width.max(1) as f64;
-        ((part.len as f64 * scale) as Mpt).clamp(part.len, Part::UNLIMITED)
+        ((sheet.len as f64 * scale) as Mpt).clamp(sheet.len, Part::UNLIMITED)
     }
 
     /// Takes boxes from the source until there are enough or the list is closed. If the
@@ -1099,9 +1106,11 @@ impl PageBreaker {
         let node = self.nodes[at].clone();
         let from = node.joint;
         let begins = (from, [node.inserts, node.floats]);
-        let [normal, last] = self.both(node.place, parts).map(|sheet| sheet.part());
+        let sheets = self.both(node.place, parts);
+        let [normal, last] = sheets.map(|sheet| sheet.part());
         let mut open = Open::new(list, inserts, &node);
         open.width = self.measure.column;
+        open.is_last_other = sheets[1].measure != self.measure;
         let begun = self.inside.filter(|_| at == 0);
         open.begun = begun.map(|begun| begun.cited);
         if is_end(list, from) {
@@ -1113,7 +1122,7 @@ impl PageBreaker {
             open.end_at(from, normal, Follows::Notes);
             return open.steps;
         }
-        let longest = normal.len.max(self.room(last));
+        let longest = normal.len.max(self.room(sheets[1]));
         let is_too_much = self.too_much == Some(begins);
         if node.floats.0 < list.floated(from) && begun.is_none() {
             // A float can need a page of its own.
@@ -1420,6 +1429,7 @@ impl PageBreaker {
                 place: from.place,
                 columns: 1,
                 ends_page: true,
+                height: 0,
                 ratio: node.step.ratio as f32,
                 inserts: InsertRange {
                     from: from.inserts,

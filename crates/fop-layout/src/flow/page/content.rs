@@ -9,7 +9,7 @@ use super::stack::Stack;
 use crate::area::page::PageNode;
 use crate::flow::block::source::report_lines;
 use crate::flow::block::BlockItem;
-use crate::flow::build::{self, build_part};
+use crate::flow::build::build_part;
 use crate::flow::element::List;
 use crate::flow::reference::References;
 use crate::flow::Mpt;
@@ -20,8 +20,6 @@ use fop_core::{FoTree, FopError, Result};
 pub(in crate::flow) struct Content<'c> {
     list: &'c List<BlockItem>,
     parts: &'c [Chosen],
-    /// Where each of these begins below the first one
-    tops: Vec<Mpt>,
     /// The height of the text
     height: Mpt,
     inserts: &'c Inserts,
@@ -38,20 +36,11 @@ impl<'c> Content<'c> {
         let last = parts.last();
         let floats = last.map(|part| part.floats).unwrap_or_default();
         let notes = last.map(|part| part.inserts).unwrap_or_default();
-        let mut tops = Vec::with_capacity(parts.len());
-        let (mut top, mut height) = (0, 0);
-        for (number, part) in parts.iter().enumerate() {
-            // Another section begins with its first column.
-            if part.place.column == 0 && number > 0 && part.from < part.to {
-                top = height;
-            }
-            tops.push(top);
-            height = height.max(top + build::height(list, part));
-        }
+        let ends = parts.iter().map(|part| part.place.used + part.height);
+        let height = ends.max().unwrap_or(0);
         Self {
             list,
             parts,
-            tops,
             height,
             inserts,
             above: Stack::new(InsertKind::BeforeFloat, &inserts.floats, floats),
@@ -127,11 +116,11 @@ impl<'c> Content<'c> {
             Ok::<_, FopError>(())
         };
         build(InsertKind::BeforeFloat, 0, nodes, references)?;
-        for (part, top) in self.parts.iter().zip(&self.tops) {
+        for part in self.parts {
             if part.from >= part.to {
                 continue;
             }
-            let mut reference = body.reference(text + top, bound_at_end);
+            let mut reference = body.reference(text + part.place.used, bound_at_end);
             if part.columns > 1 {
                 let start = columns.start(part.place.column);
                 reference = reference.cell(start, columns.width);

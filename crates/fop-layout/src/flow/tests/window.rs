@@ -827,6 +827,51 @@ fn a_stopped_job_does_no_more_work() {
     }
 }
 
+/// A clock that goes on by a second whenever it is read
+#[derive(Default)]
+struct Ticks(AtomicU64);
+
+impl Clock for Ticks {
+    fn now(&self) -> Duration {
+        Duration::from_secs(self.0.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
+/// A page with 40 columns of 20 lines has thousands of places where a column can begin. The
+/// deadline stops the job while these are looked at, not only when the page is complete.
+#[test]
+fn the_deadline_stops_inside_a_page_with_many_columns() {
+    let lines: String = (0..800)
+        .map(|n| format!("<fo:block>w{n}</fo:block>"))
+        .collect();
+    let regions = r#"<fo:region-body column-count="40" column-gap="6pt"/>"#;
+    let tree = pages_with((1_434, 240), regions, &sequence("", "", &lines));
+    let run = |seconds: u64| {
+        let clock: Arc<dyn Clock> = Arc::new(Ticks::default());
+        let ctx = Context::builder().clock(clock);
+        let ctx = ctx.deadline(Duration::from_secs(seconds));
+        let ctx = ctx.build().expect("test: a context");
+        let job = Job::new();
+        let services = Services {
+            ctx: &ctx,
+            ..job.services()
+        };
+        WORK.with(|work| work.set(0));
+        let result = DocumentLayout::new(&tree, services).run(&mut Pages::default());
+        (result, WORK.with(Cell::get))
+    };
+    let (result, all) = run(1_000_000);
+    assert!(result.is_ok(), "{result:?}");
+    // After 60 readings all boxes are there. Without one in the search, the page would be complete
+    // before the 80th.
+    let (result, some) = run(80);
+    assert!(
+        matches!(result, Err(FopError::Stopped(StopReason::DeadlineExceeded))),
+        "{result:?}"
+    );
+    assert!(some < all / 2, "{some} and {all} steps");
+}
+
 /// The areas of a page are counted while it is made: the limit stops the job inside of a
 /// page with 20,000 lines.
 #[test]

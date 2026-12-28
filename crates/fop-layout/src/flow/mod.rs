@@ -367,7 +367,12 @@ impl<'d> DocumentLayout<'d> {
                 self.report_fault(fault, place, &list, &inserts)?;
             }
             let Some(last) = chosen.last() else {
-                return Ok(());
+                if waiting.is_empty() {
+                    return Ok(());
+                }
+                // Its columns would be lost without a word.
+                let message = "the last page of the flow has no end";
+                return Err(FopError::Layout(message.into()));
             };
             for part in &chosen {
                 waiting.push(*part);

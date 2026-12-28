@@ -12,6 +12,8 @@ use crate::flow::block::{BlockItem, Measure};
 use crate::flow::build::work;
 use crate::flow::element::{BreakTo, Elastic, List};
 use crate::flow::Mpt;
+use fop_context::Context;
+use fop_core::{FopError, Result};
 use std::collections::BTreeMap;
 
 /// The columns of a region body, all of the same width
@@ -239,7 +241,17 @@ impl Search {
 
     /// Adds the ways to end the page in the section, of which the boxes up to the joint `reach`
     /// can be used.
-    pub fn look(&mut self, list: &List<BlockItem>, section: Section, reach: usize) {
+    ///
+    /// # Errors
+    ///
+    /// The job is cancelled or has no time left. Many columns with many lines are much work.
+    pub fn look(
+        &mut self,
+        list: &List<BlockItem>,
+        section: Section,
+        reach: usize,
+        ctx: &Context,
+    ) -> Result<()> {
         let is_first = self.first == 0;
         let is_top = is_first && self.start.column == 0 && self.start.used == 0;
         let (height, text) = if is_first {
@@ -264,6 +276,7 @@ impl Search {
         for _ in 0..section.columns {
             let mut ends: BTreeMap<usize, Vec<Label>> = BTreeMap::new();
             for (&from, labels) in &starts {
+                ctx.checkpoint()?;
                 let left = if from == section.joint {
                     Cost::default()
                 } else {
@@ -344,13 +357,15 @@ impl Search {
         }
         self.first = self.bases.len();
         self.bases.append(&mut bases);
+        Ok(())
     }
 
     /// Looks at all sections up to a joint. The boxes have to be there.
-    fn look_up_to(&mut self, list: &List<BlockItem>, to: usize) {
+    fn look_up_to(&mut self, list: &List<BlockItem>, to: usize, ctx: &Context) -> Result<()> {
         while let Some(section) = self.section(list).filter(|s| s.joint < to) {
-            self.look(list, section, to);
+            self.look(list, section, to, ctx)?;
         }
+        Ok(())
     }
 
     /// The sections on the way to the end of a page: where they begin and the height of each
@@ -529,14 +544,16 @@ pub(super) fn arrange(
     (start, room): (Start, Room),
     (to, cost, height): (usize, Cost, Elastic),
     len: Mpt,
-) -> Vec<Piece> {
+    ctx: &Context,
+) -> Result<Vec<Piece>> {
     let mut search = Search::new(start, room);
-    search.look_up_to(list, to);
+    search.look_up_to(list, to, ctx)?;
     let is_it = |way: &&Way| way.to == to && way.cost == cost && way.height == height;
     let ways = search.ways.iter();
     let Some(way) = ways.rev().find(is_it) else {
-        debug_assert!(false, "no way from {start:?} to {to}");
-        return Vec::new();
+        // Its text would be lost without a word.
+        let message = format!("the columns of a page do not hold the boxes up to {to}");
+        return Err(FopError::Layout(message));
     };
     let sections = search.sections(way);
     let give = height.opt - height.min;
@@ -571,10 +588,10 @@ pub(super) fn arrange(
             begun,
             used,
         };
-        pieces.extend(fill.fill(from, end));
+        pieces.extend(fill.fill(from, end, ctx)?);
         used += len_here;
     }
-    pieces
+    Ok(pieces)
 }
 
 /// Fills the columns of a section one after the other.
@@ -593,7 +610,7 @@ type Rest = (Cost, Mpt, usize);
 
 impl Fill<'_> {
     /// The columns from `from` to `to` that cost least, and of these the fullest first ones
-    fn fill(&self, from: usize, to: usize) -> Vec<Piece> {
+    fn fill(&self, from: usize, to: usize, ctx: &Context) -> Result<Vec<Piece>> {
         // For the columns after each one, what the boxes from a joint on cost there
         let mut rests: Vec<BTreeMap<usize, Rest>> = Vec::new();
         for column in (self.begun..self.columns).rev() {
@@ -605,6 +622,7 @@ impl Fill<'_> {
                 from + 1..to
             };
             for start in starts {
+                ctx.checkpoint()?;
                 if let Some(rest) = self.rest(start, to, rests.last()) {
                     best.insert(start, rest);
                 }
@@ -632,7 +650,7 @@ impl Fill<'_> {
             }
             at = end;
             if at == to {
-                return pieces;
+                return Ok(pieces);
             }
         }
         debug_assert!(from == to, "no columns for the boxes {from} to {to}");
@@ -647,7 +665,7 @@ impl Fill<'_> {
             overflow: 0,
         };
         // Nothing may be lost.
-        (from < to).then_some(one).into_iter().collect()
+        Ok((from < to).then_some(one).into_iter().collect())
     }
 
     fn ratio(&self, len: Elastic) -> f64 {

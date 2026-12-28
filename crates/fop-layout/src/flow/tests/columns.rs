@@ -336,8 +336,9 @@ fn tables_and_lists_go_on_in_the_next_column() {
     assert_eq!(every_page(&pages), [expected]);
 }
 
-/// The float is 24pt wide, so six characters are beside it, and as high as the column. The rest is in the second one, where nothing is beside it, and
-/// has its whole width: "gg hh ii" are eight characters.
+/// The float is 24pt wide, so six characters are beside it, and as high as the column. The rest
+/// is in the second one, where nothing is beside it, and has its whole width: "gg hh ii" are
+/// eight characters.
 #[test]
 fn a_side_float_narrows_the_lines_of_its_column_only() {
     let float = r#"<fo:float float="start"><fo:block-container width="24pt" height="36pt"><fo:block>f</fo:block></fo:block-container></fo:float>"#;
@@ -370,6 +371,51 @@ fn a_side_float_narrows_the_lines_of_its_column_only() {
     .concat();
     first.sort_by(|a, b| a.0.cmp(&b.0));
     assert_eq!(found, [first, column(&["gg hh ii", "jj"], 10.0, 10.0)]);
+}
+
+/// A column is as high as the float in it, also when the text beside the float goes on in the next
+/// column. The float has 17pt: each of the two lines is in a column of its own, since both in one
+/// would need 24pt, and what follows begins 17pt below them. `display-align` counts the 17pt as
+/// well: 60 - 17 - 12 = 31pt are left.
+#[test]
+fn a_column_is_as_high_as_its_float() {
+    let float = |height: u32| {
+        format!(
+            r#"<fo:float float="start"><fo:block-container width="24pt" height="{height}pt"><fo:block>f</fo:block></fo:block-container></fo:float>"#
+        )
+    };
+    let regions = |align: &str| TWO.replace("/>", &format!(r#" display-align="{align}"/>"#));
+    let found = |height: u32, align: &str, content: &str| {
+        let tree = document((132, height), &regions(align), &sequence("", "", content));
+        let mut found = every_page(&quiet(&tree));
+        found[0].sort_by(|a, b| a.0.cmp(&b.0));
+        found
+    };
+    let few = r#"orphans="1" widows="1""#;
+    let text = with(few, &format!("{}aa bbb aa ccc", float(17)));
+    let content = [text, with(r#"span="all""#, "head"), blocks(1..=1)].concat();
+    for (align, top) in [("before", 10.0), ("after", 10.0 + 60.0 - 41.0)] {
+        let expected = [
+            at("1", 10.0, top + 29.0),
+            at("aa bbb", 34.0, top),
+            at("aa ccc", 82.0, top),
+            at("f", 10.0, top),
+            at("head", 10.0, top + 17.0),
+        ];
+        assert_eq!(found(60, align, &content), [expected], "{align}");
+    }
+
+    // Nothing follows. The first column with two lines beside the float of 30pt is the highest.
+    let text = with(few, &format!("{}aa bbb cc ddd ee fff", float(30)));
+    for (align, top) in [("before", 10.0), ("after", 14.0)] {
+        let expected = [
+            at("aa bbb", 34.0, top),
+            at("cc ddd", 34.0, top + 12.0),
+            at("ee fff", 82.0, top),
+            at("f", 10.0, top),
+        ];
+        assert_eq!(found(34, align, &text), [expected], "{align}");
+    }
 }
 
 /// The place of a container is counted from the column that it is in.
@@ -425,6 +471,41 @@ fn pages_with_other_columns() {
     assert_eq!(
         every_page(&quiet(&parsed(&["last", "odd", "even"], "last", &text))),
         expected
+    );
+}
+
+/// The columns are 60pt wide on every page, but the body of the last one has only one of them.
+/// Blocks and footnotes over all columns have 132pt on the other pages and 60pt there, which is
+/// two words in a line. Ten lines have room on the last page: not all eleven, but what eight
+/// lines on another page leave.
+#[test]
+fn a_last_page_with_fewer_columns_of_the_same_width() {
+    let masters = [
+        ("last", (60, 120), "<fo:region-body/>".to_owned()),
+        ("odd", (132, 48), TWO.to_owned()),
+        ("even", (132, 48), TWO.to_owned()),
+    ];
+    let words = "aaaa bbbb cccc dddd";
+    let first = [
+        column(&["1", "2", "3", "4"], 10.0, 10.0),
+        column(&["5", "6", "7", "8"], 82.0, 10.0),
+    ]
+    .concat();
+    let laid = |content: &str| {
+        let tree = with_masters(&masters, &sequence("", "", content));
+        every_page(&quiet(&tree))
+    };
+    let heading = [blocks(1..=9), with(r#"span="all""#, words)].concat();
+    let last = column(&["9", "aaaa bbbb", "cccc dddd"], 10.0, 10.0);
+    assert_eq!(laid(&heading), [first.clone(), last]);
+    let line = block(&format!("10{}", note("*", words)));
+    let last = [
+        column(&["9", "10*"], 10.0, 10.0),
+        column(&["aaaa bbbb", "cccc dddd"], 10.0, 106.0),
+    ];
+    assert_eq!(
+        laid(&[blocks(1..=9), line].concat()),
+        [first, last.concat()]
     );
 }
 
