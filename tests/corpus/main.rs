@@ -82,6 +82,11 @@ corpus! {
         bookmarks => "bookmarks",
         link_targets => "link-targets",
     }
+    list {
+        alternating_pages => "alternating-pages",
+        labels_and_bodies => "labels-and-bodies",
+        page_breaks => "page-breaks",
+    }
     page {
         body_sizes => "body-sizes",
         inside_outside => "inside-outside",

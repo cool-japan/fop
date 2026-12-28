@@ -1,0 +1,128 @@
+summary = """
+Labels and bodies of list items stand side by side (XSL-FO 1.1, 6.8, 7.14.6 and 7.30.11 to 7.30.14)."""
+new_engine = true
+
+[[check]]
+kind = "anchor"
+word = "1."
+left = 32
+baseline = 28.36
+derivation = "Courier 10pt: (12 + 4.72) / 2 = 8.36 below 20. The label ends at 20 + 30 - 6 = 44, and is 12pt wide."
+
+[[check]]
+kind = "anchor"
+word = "Alpha"
+left = 50
+baseline = 28.36
+derivation = "body-start() is 30pt. The first lines are at the same height."
+
+[[check]]
+kind = "anchor"
+word = "2."
+left = 32
+baseline = 40.36
+derivation = "The second item is one line further down."
+
+[[check]]
+kind = "anchor"
+word = "10."
+left = 26
+baseline = 76.36
+derivation = "After five lines less one: 20 + 48 + 8.36. It is 18pt wide and ends at 44."
+
+[[check]]
+kind = "anchor"
+word = "Echo"
+left = 50
+baseline = 76.36
+derivation = "The body is beside its label."
+
+[[check]]
+kind = "anchor"
+word = "•"
+nth = 1
+left = 50
+baseline = 52.36
+derivation = "The inner list begins at the indent of the body that it is in."
+
+[[check]]
+kind = "anchor"
+word = "Charlie"
+left = 68
+baseline = 52.36
+derivation = "50 + 18: the distance counts from the indent of the inner list."
+
+[[check]]
+kind = "anchor"
+word = "Delta"
+left = 68
+baseline = 64.36
+derivation = "The second item of the inner list."
+
+[[check]]
+kind = "anchor"
+word = "Foxtrot"
+left = 20
+baseline = 100.36
+derivation = "Five lines and 12pt of space: 20 + 60 + 12 + 8.36."
+
+[[check]]
+kind = "anchor"
+word = "Golf"
+left = 36
+baseline = 112.36
+derivation = "25% of 200pt less 5% of it is 40pt. The label is 24pt wide and ends at 60."
+
+[[check]]
+kind = "anchor"
+word = "Hotel"
+left = 70
+baseline = 112.36
+derivation = "25% of 200pt."
+
+[[check]]
+kind = "anchor"
+word = "Juliet"
+left = 44
+baseline = 132.72
+derivation = "24pt is the initial distance. The top is at 116, and (24 + 9.44) / 2 = 16.72."
+
+[[check]]
+kind = "anchor"
+word = "c."
+left = 20
+baseline = 132.72
+derivation = "relative-align is baseline: the baselines of both first lines are the same."
+known_failure = ["block-28"]
+
+[[check]]
+kind = "anchor"
+word = "Kilo"
+left = 20
+baseline = 148.36
+derivation = "The item is as high as its body, 24pt: 140 + 8.36."
+
+[[check]]
+kind = "fill"
+colour = "#ffcc00"
+area = [20, 160, 220, 188]
+derivation = "8pt below 152. Two lines and 4pt between them; the space belongs to the list."
+
+[[check]]
+kind = "anchor"
+word = "Mike"
+left = 44
+baseline = 184.36
+derivation = "160 + 12 + 4 + 8.36."
+
+[[check]]
+kind = "anchor"
+word = "November"
+left = 20
+baseline = 196.36
+derivation = "188 + 8.36."
+
+[[check]]
+kind = "page-count"
+expect = 1
+derivation = "192pt of the 220pt are used."

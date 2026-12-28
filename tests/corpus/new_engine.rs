@@ -391,7 +391,20 @@ fn corpus_documents_keep_their_text() {
             assert_eq!(fo.matches(&once).count(), 1, "{content}");
             fo = fo.replace(&once, &format!(">{}</fo:leader>", content.repeat(3)));
         }
-        assert_eq!(painted(&pdf), asked_for(&fo), "{name}");
+        if name.starts_with("list/") {
+            // Label and body go on side by side on the next page, so that the text is not
+            // in the order of the document.
+            let probe = Probe::load(&pdf).expect("test: read");
+            let words = probe.pages.iter().flat_map(|page| &page.words);
+            let words = words.filter(|word| word.visible);
+            let mut found: Vec<_> = words.map(|word| word.text.clone()).collect();
+            let mut expected = painted_words(&fo).expect("test: words");
+            found.sort();
+            expected.sort();
+            assert_eq!(found, expected, "{name}");
+        } else {
+            assert_eq!(painted(&pdf), asked_for(&fo), "{name}");
+        }
         count += 1;
     }
     assert!(count > 20, "{count}");

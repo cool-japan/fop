@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Every page has place for five lines, a label for one word of three letters, and a body for one of six. -->
+<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
+  <fo:layout-master-set>
+    <fo:simple-page-master master-name="page" page-width="100pt" page-height="100pt"
+        margin-top="20pt" margin-bottom="20pt" margin-left="20pt" margin-right="20pt">
+      <fo:region-body/>
+    </fo:simple-page-master>
+  </fo:layout-master-set>
+  <fo:page-sequence master-reference="page">
+    <fo:flow flow-name="xsl-region-body" font-family="Courier" font-size="10pt" line-height="12pt">
+      <!-- An item of twelve lines -->
+      <fo:list-block>
+        <fo:list-item>
+          <fo:list-item-label end-indent="label-end()"><fo:block>1.</fo:block></fo:list-item-label>
+          <fo:list-item-body start-indent="body-start()"><fo:block>ABBEY BACON CABIN DAILY EAGLE FABLE GIANT HABIT ICING JELLY KARMA LABEL</fo:block></fo:list-item-body>
+        </fo:list-item>
+      </fo:list-block>
+      <fo:block>AFTER</fo:block>
+      <!-- The label is longer than the body. -->
+      <fo:list-block break-before="page">
+        <fo:list-item>
+          <fo:list-item-label end-indent="label-end()"><fo:block>ACE ACT ADD AGE AID AIM AIR</fo:block></fo:list-item-label>
+          <fo:list-item-body start-indent="body-start()"><fo:block>HORSE INDEX JEWEL</fo:block></fo:list-item-body>
+        </fo:list-item>
+        <fo:list-item>
+          <fo:list-item-label end-indent="label-end()"><fo:block>2.</fo:block></fo:list-item-label>
+          <fo:list-item-body start-indent="body-start()"><fo:block>KNIFE</fo:block></fo:list-item-body>
+        </fo:list-item>
+      </fo:list-block>
+      <!-- One line of the last item would fit, but two orphans are asked for. -->
+      <fo:list-block break-before="page">
+        <fo:list-item>
+          <fo:list-item-label end-indent="label-end()"><fo:block>3.</fo:block></fo:list-item-label>
+          <fo:list-item-body start-indent="body-start()"><fo:block>LEMON</fo:block>
+      <fo:list-block provisional-distance-between-starts="12pt" provisional-label-separation="0pt">
+        <fo:list-item>
+          <fo:list-item-label end-indent="label-end()"><fo:block>-</fo:block></fo:list-item-label>
+          <fo:list-item-body start-indent="body-start()"><fo:block>MAIL</fo:block></fo:list-item-body>
+        </fo:list-item>
+        <fo:list-item>
+          <fo:list-item-label end-indent="label-end()"><fo:block>-</fo:block></fo:list-item-label>
+          <fo:list-item-body start-indent="body-start()"><fo:block>NAIL OATH</fo:block></fo:list-item-body>
+        </fo:list-item>
+        <fo:list-item>
+          <fo:list-item-label end-indent="label-end()"><fo:block>-</fo:block></fo:list-item-label>
+          <fo:list-item-body start-indent="body-start()"><fo:block>PATH ROAD SALT</fo:block></fo:list-item-body>
+        </fo:list-item>
+      </fo:list-block>
+          </fo:list-item-body>
+        </fo:list-item>
+      </fo:list-block>
+      <!-- Two lines of the second item would fit, but it is kept together. -->
+      <fo:list-block break-before="page">
+        <fo:list-item>
+          <fo:list-item-label end-indent="label-end()"><fo:block>4.</fo:block></fo:list-item-label>
+          <fo:list-item-body start-indent="body-start()"><fo:block>TABLE ULTRA VALVE</fo:block></fo:list-item-body>
+        </fo:list-item>
+        <fo:list-item keep-together.within-page="always">
+          <fo:list-item-label end-indent="label-end()"><fo:block>5.</fo:block></fo:list-item-label>
+          <fo:list-item-body start-indent="body-start()"><fo:block>WAGON YACHT ZEBRA</fo:block></fo:list-item-body>
+        </fo:list-item>
+      </fo:list-block>
+    </fo:flow>
+  </fo:page-sequence>
+</fo:root>
