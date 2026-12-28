@@ -10,9 +10,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **`FontConfig::add_font_data`** registers a font held in memory, so that fonts can be embedded on targets without a file system (WebAssembly).
+- **`FontConfig::registry` with `LayoutEngine::with_font_registry`** (and the same on `StreamingLayoutEngine`) lets the layout measure text with the widths of embedded fonts; until now every text was measured as one of the standard fonts.
+- **Line breaks in text without spaces**: Japanese and Chinese text breaks between characters, but not before closing punctuation or small kana and not after opening brackets. A zero-width space (`&#x200B;`) allows a break anywhere.
 
 ### Fixed
 
+- **`text-align="start"` and `"end"`** take effect; only `text-align-last` knew them.
+- **`space-after`** takes effect in single-column pages and between nested blocks; it was ignored there.
 - **Table rows** are as high as their content or their declared `height`; previously every row had 30pt. Cells respect padding, borders, `display-align` and the order of several blocks.
 - **Long tables** break between rows and repeat their header on every page; previously they ran over the bottom of the page. A break does not cut cells that span several rows.
 - **`number-columns-spanned` and `number-rows-spanned`** take effect; whole numbers were ignored.

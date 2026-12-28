@@ -10,6 +10,7 @@
 use crate::Length;
 use std::collections::HashMap;
 use std::fmt;
+use std::sync::Arc;
 
 /// Font metrics for a single font
 #[derive(Debug, Clone)]
@@ -1238,9 +1239,13 @@ impl fmt::Display for FontMetrics {
     }
 }
 
-/// Font metrics registry
+/// Font metrics registry. Clones share their tables.
+#[derive(Debug, Clone)]
 pub struct FontRegistry {
-    fonts: HashMap<String, FontMetrics>,
+    /// The standard fonts by their PDF name.
+    fonts: Arc<HashMap<String, FontMetrics>>,
+    /// Other fonts by their family name in lower case.
+    families: Arc<HashMap<String, FontMetrics>>,
 }
 
 impl FontRegistry {
@@ -1290,7 +1295,26 @@ impl FontRegistry {
         // ZapfDingbats font
         fonts.insert("ZapfDingbats".to_string(), FontMetrics::zapf_dingbats());
 
-        Self { fonts }
+        Self {
+            fonts: Arc::new(fonts),
+            families: Arc::default(),
+        }
+    }
+
+    /// Add the metrics of a font that is not one of the standard ones, such as an embedded font.
+    /// `family` is what `font-family` calls it; upper and lower case are the same.
+    pub fn add_family(&mut self, family: &str, metrics: FontMetrics) {
+        Arc::make_mut(&mut self.families).insert(family.to_lowercase(), metrics);
+    }
+
+    /// Metrics of the first name in a `font-family` list, if they were added with [`Self::add_family`].
+    pub fn family(&self, font_family: &str) -> Option<&FontMetrics> {
+        if self.families.is_empty() {
+            return None;
+        }
+        let first = font_family.split(',').next()?;
+        let name = first.trim().trim_matches(['"', '\'']);
+        self.families.get(&name.to_lowercase())
     }
 
     /// Get font metrics by name

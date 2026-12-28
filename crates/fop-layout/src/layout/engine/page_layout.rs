@@ -13,6 +13,7 @@ use fop_core::{FoArena, FoNodeData, NodeId, PropertyId};
 use fop_types::{Length, Point, Rect, Result, Size};
 
 use super::markers::{PageMarkerView, RetrieveBoundaryScope};
+use super::pagination::space_after_area;
 use super::types::{FloatInfo, FloatManager, FloatSide, PageRegionGeometry};
 use super::LayoutEngine;
 
@@ -928,7 +929,7 @@ impl LayoutEngine {
                                     content_width,
                                     resolver,
                                 )? {
-                                    content_y = bottom;
+                                    content_y = bottom + space_after_area(fo_tree, child_id);
                                     is_first_line = false;
                                 }
                             }

@@ -3,6 +3,7 @@
 //! Provides a mapping from font family names to TTF/OTF file paths,
 //! and utilities to discover fonts installed on the system.
 
+use fop_types::{FontMetrics, FontRegistry};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -16,6 +17,38 @@ pub struct FontConfig {
     mappings: HashMap<String, PathBuf>,
     /// Map from font family name (lowercase) to the bytes of a font held in memory
     data: HashMap<String, Arc<[u8]>>,
+}
+
+/// Advance widths and heights of a TrueType font in thousandths of its em.
+fn metrics(family: &str, data: &[u8]) -> Option<FontMetrics> {
+    let face = ttf_parser::Face::parse(data, 0).ok()?;
+    let em = f64::from(face.units_per_em());
+    let scaled = |units: f64| (units * 1000.0 / em).round();
+    let mut char_widths = HashMap::new();
+    let tables = face.tables().cmap.iter().flat_map(|c| c.subtables);
+    for table in tables.filter(|t| t.is_unicode()) {
+        table.codepoints(|code| {
+            let Some(c) = char::from_u32(code) else {
+                return;
+            };
+            let glyph = face.glyph_index(c);
+            if let Some(width) = glyph.and_then(|g| face.glyph_hor_advance(g)) {
+                char_widths.insert(c, scaled(f64::from(width)) as u16);
+            }
+        });
+    }
+    let missing = face
+        .glyph_hor_advance(ttf_parser::GlyphId(0))
+        .unwrap_or(500);
+    Some(FontMetrics {
+        name: family.to_string(),
+        char_widths,
+        default_width: scaled(f64::from(missing)) as u16,
+        cap_height: scaled(f64::from(face.capital_height().unwrap_or(face.ascender()))) as u16,
+        x_height: scaled(f64::from(face.x_height().unwrap_or(face.ascender() / 2))) as u16,
+        ascender: scaled(f64::from(face.ascender())) as i16,
+        descender: scaled(f64::from(face.descender())) as i16,
+    })
 }
 
 impl FontConfig {
@@ -45,6 +78,20 @@ impl FontConfig {
             return Some(data.to_vec());
         }
         std::fs::read(self.mappings.get(&key)?).ok()
+    }
+
+    /// The standard fonts and the metrics of every font held in memory, for the layout engine.
+    ///
+    /// Without them the layout measures text in these fonts as if it were Helvetica, and lines break in
+    /// the wrong places. A font that cannot be read is left out.
+    pub fn registry(&self) -> FontRegistry {
+        let mut registry = FontRegistry::new();
+        for (family, data) in &self.data {
+            if let Some(metrics) = metrics(family, data) {
+                registry.add_family(family, metrics);
+            }
+        }
+        registry
     }
 
     /// Whether a font, in memory or on disk, is registered for `family`.

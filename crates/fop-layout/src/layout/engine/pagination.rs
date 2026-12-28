@@ -740,6 +740,7 @@ impl LayoutEngine {
                 } else {
                     current_y = block_bottom;
                 }
+                current_y += space_after_area(fo_tree, child_id);
             }
 
             // Forced break-after: subsequent content starts on a fresh page.
@@ -880,13 +881,7 @@ impl LayoutEngine {
                     placements,
                     forces_boundary,
                 )?;
-                // `layout_list_block` includes space-after in the list's height.
-                if !matches!(
-                    fo_tree.get(child_id).map(|n| &n.data),
-                    Some(FoNodeData::ListBlock { .. })
-                ) {
-                    multi_col.allocate(metrics.space_after);
-                }
+                multi_col.allocate(space_after_area(fo_tree, child_id));
             } else {
                 // Apply space-before, then decide the column fit.  This mirrors the
                 // single-page column placement exactly, extended so that a full last
@@ -1569,6 +1564,14 @@ fn balance_columns_needed(entries: &[BalanceEntry], target: Length) -> usize {
         column_height += height;
     }
     columns
+}
+
+/// The space after a block that its area does not include: `layout_list_block` counts it in the list's height.
+pub(super) fn space_after_area(fo_tree: &FoArena, node_id: NodeId) -> Length {
+    match fo_tree.get(node_id).map(|n| &n.data) {
+        Some(FoNodeData::ListBlock { .. }) | None => Length::ZERO,
+        Some(data) => data.properties().map_or(Length::ZERO, extract_space_after),
+    }
 }
 
 /// Reparent each block in `group` (in order) under `new_region`, restacking

@@ -68,6 +68,13 @@ impl StreamingLayoutEngine {
         }
     }
 
+    /// Measure text with the metrics in `registry`, as [`LayoutEngine::with_font_registry`] does.
+    pub fn with_font_registry(mut self, registry: FontRegistry) -> Self {
+        self.block_engine = self.block_engine.with_font_registry(registry.clone());
+        self.font_registry = registry;
+        self
+    }
+
     /// Layout an FO tree in streaming mode, yielding one page at a time
     ///
     /// This method returns an iterator that produces one AreaTree per page.
@@ -625,7 +632,9 @@ impl StreamingLayoutEngine {
                 if let FoNodeData::Text(text) = &child_node.data {
                     let mut text_traits = traits.clone();
                     text_traits.text_align = Some(text_align);
-                    let breaker = KnuthPlassBreaker::new(available_width).with_justify(justify);
+                    let breaker = KnuthPlassBreaker::new(available_width)
+                        .with_font_registry(self.font_registry.clone())
+                        .with_justify(justify);
                     line_count += breaker.break_into_lines(text, &text_traits).len();
                 }
             }
@@ -727,7 +736,9 @@ impl StreamingLayoutEngine {
                     let mut text_traits = traits.clone();
                     text_traits.text_align = Some(text_align);
 
-                    let breaker = KnuthPlassBreaker::new(available_width).with_justify(justify);
+                    let breaker = KnuthPlassBreaker::new(available_width)
+                        .with_font_registry(self.font_registry.clone())
+                        .with_justify(justify);
                     let lines = breaker.break_into_lines(text, &text_traits);
                     let line_count = lines.len();
                     for (i, line) in lines.iter().enumerate() {

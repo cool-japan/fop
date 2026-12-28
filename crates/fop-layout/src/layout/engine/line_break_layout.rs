@@ -46,6 +46,7 @@ impl LayoutEngine {
     ) -> Result<Option<Length>> {
         let justify = matches!(text_align, TextAlign::Justify);
         let breaker = KnuthPlassBreaker::new(content_width)
+            .with_font_registry(self.font_registry.clone())
             .with_justify(justify)
             .with_first_line_indent(first_line_indent);
         let lines = breaker.break_into_lines(text, traits);

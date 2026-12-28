@@ -23,6 +23,7 @@
 //! agree with the Knuth-Plass line breaker and the rendered area geometry.
 
 use crate::area::TraitSet;
+use crate::layout::knuth_plass::unbreakable_pieces;
 use crate::layout::properties::measure_text_metrics;
 use crate::layout::{extract_traits, ColumnInfo, ColumnWidth, TableLayout};
 use fop_core::{FoArena, FoNodeData, NodeId, PropertyId};
@@ -338,7 +339,7 @@ impl LayoutEngine {
     /// Measure a single text run with the real font metrics.
     ///
     /// Returns `(min_word, full)`:
-    /// * `min_word` — the widest single whitespace-delimited word (the smallest
+    /// * `min_word` — the widest run without a break opportunity (the smallest
     ///   width at which the run never overflows); and
     /// * `full` — the advance width of the entire run on one line (its max width).
     fn measure_text_run(&self, text: &str, traits: &TraitSet) -> (Length, Length) {
@@ -347,7 +348,7 @@ impl LayoutEngine {
         }
         let full = measure_text_metrics(text, traits, &self.font_registry);
         let mut min_word = Length::ZERO;
-        for word in text.split_whitespace() {
+        for word in text.split_whitespace().flat_map(unbreakable_pieces) {
             let w = measure_text_metrics(word, traits, &self.font_registry);
             min_word = min_word.max(w);
         }

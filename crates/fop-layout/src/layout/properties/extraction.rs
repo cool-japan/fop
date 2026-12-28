@@ -223,8 +223,8 @@ pub fn extract_traits(properties: &PropertyList) -> TraitSet {
     if let Ok(value) = properties.get(PropertyId::TextAlign) {
         if let Some(s) = value.as_string() {
             traits.text_align = match s {
-                "left" => Some(TextAlign::Left),
-                "right" => Some(TextAlign::Right),
+                "left" | "start" => Some(TextAlign::Left),
+                "right" | "end" => Some(TextAlign::Right),
                 "center" => Some(TextAlign::Center),
                 "justify" => Some(TextAlign::Justify),
                 _ => None,
@@ -538,8 +538,13 @@ pub(crate) fn measure_text_metrics(
         return Length::ZERO;
     }
     let font_size = traits.font_size.unwrap_or(Length::from_pt(12.0));
-    let name = resolve_standard_font_name(traits);
-    registry.get_or_default(name).measure_text(text, font_size)
+    let added = traits
+        .font_family
+        .as_deref()
+        .and_then(|f| registry.family(f));
+    added
+        .unwrap_or_else(|| registry.get_or_default(resolve_standard_font_name(traits)))
+        .measure_text(text, font_size)
 }
 
 /// Unit tests for em-unit font-size resolution in `extract_font_size`.

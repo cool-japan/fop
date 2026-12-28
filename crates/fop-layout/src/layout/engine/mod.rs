@@ -55,6 +55,13 @@ impl LayoutEngine {
         }
     }
 
+    /// Measure text with the metrics in `registry`. Text in an embedded font needs them for right line
+    /// breaks and alignment; see `fop_render::pdf::FontConfig::registry`.
+    pub fn with_font_registry(mut self, registry: FontRegistry) -> Self {
+        self.font_registry = registry;
+        self
+    }
+
     /// Enable streaming mode for large documents
     ///
     /// When streaming mode is enabled, the engine is optimized for processing

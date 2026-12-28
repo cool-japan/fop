@@ -95,6 +95,9 @@ struct Glue {
 
     /// How much the glue may shrink below its natural width.
     shrink: Length,
+
+    /// Whether the glue stands for a space of the text, not for a mere break opportunity inside a word.
+    space: bool,
 }
 
 /// A penalty: a potential break location with an associated cost.
@@ -131,7 +134,7 @@ impl Item {
 /// A single laid-out line together with its natural (unjustified) advance width.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LineBox {
-    /// The line's text (words joined by single spaces).
+    /// The line's text (words joined by single spaces; without zero-width spaces).
     pub text: String,
 
     /// The natural advance width of [`LineBox::text`] in the resolved font.
@@ -200,6 +203,12 @@ impl KnuthPlassBreaker {
         }
     }
 
+    /// Measure text with the metrics of `registry` instead of the standard fonts alone.
+    pub fn with_font_registry(mut self, registry: FontRegistry) -> Self {
+        self.font_registry = registry;
+        self
+    }
+
     /// Set tolerance level (0 = very strict, 10 = very loose).
     ///
     /// Higher tolerance widens the band of adjustment ratios that count as
@@ -242,8 +251,32 @@ impl KnuthPlassBreaker {
         if items.is_empty() {
             return Vec::new();
         }
-        let breaks = self.find_breaks(&items);
-        self.items_to_line_boxes(&items, &breaks)
+        // Feasibility band: tighter tolerance permits less stretch.
+        let max_ratio = 2.0 + self.tolerance as f64 * 2.0;
+        let lines = self.items_to_line_boxes(&items, &self.find_breaks(&items, max_ratio));
+        // A line that is too long is worse than any short one: if there is one, short lines are allowed.
+        let shrink = |line: &LineBox| {
+            let spaces = line.text.matches(' ').count() as i32;
+            self.shrink_of(traits) * spaces
+        };
+        let too_long = lines
+            .iter()
+            .enumerate()
+            .any(|(i, line)| line.natural_width - shrink(line) > self.target_width(i + 1));
+        if too_long {
+            self.items_to_line_boxes(&items, &self.find_breaks(&items, f64::INFINITY))
+        } else {
+            lines
+        }
+    }
+
+    /// How much a space may shrink.
+    fn shrink_of(&self, traits: &TraitSet) -> Length {
+        if self.justify {
+            Length::from_pt(measure_text_metrics(" ", traits, &self.font_registry).to_pt() / 3.0)
+        } else {
+            Length::ZERO
+        }
     }
 
     /// The target width (measure) for the `line`-th line (1-based). The first
@@ -274,24 +307,34 @@ impl KnuthPlassBreaker {
         // Reasonable inter-word elasticity. Shrink is only enabled when the
         // paragraph is justified; ragged setting keeps lines from overflowing.
         let stretch = Length::from_pt(space_pt * 0.5);
-        let shrink = if self.justify {
-            Length::from_pt(space_pt / 3.0)
-        } else {
-            Length::ZERO
+        let shrink = self.shrink_of(traits);
+
+        // Ideographs carry no spaces; a little stretch between them lets a line end short of the measure.
+        let em = traits.font_size.unwrap_or(Length::from_pt(12.0));
+        let opportunity = Glue {
+            width: Length::ZERO,
+            stretch: Length::from_pt(em.to_pt() * 0.1),
+            shrink: Length::ZERO,
+            space: false,
         };
 
         for (i, word) in words.iter().enumerate() {
-            let width = measure_text_metrics(word, traits, &self.font_registry);
-            items.push(Item::Box(TextBox {
-                width,
-                text: (*word).to_string(),
-            }));
+            for (k, piece) in unbreakable_pieces(word).enumerate() {
+                if k > 0 {
+                    items.push(Item::Glue(opportunity.clone()));
+                }
+                items.push(Item::Box(TextBox {
+                    width: measure_text_metrics(piece, traits, &self.font_registry),
+                    text: piece.to_string(),
+                }));
+            }
 
             if i + 1 < words.len() {
                 items.push(Item::Glue(Glue {
                     width: space_width,
                     stretch,
                     shrink,
+                    space: true,
                 }));
             }
         }
@@ -301,6 +344,7 @@ impl KnuthPlassBreaker {
             width: Length::ZERO,
             stretch: Length::from_pt(FINISHING_STRETCH_PT),
             shrink: Length::ZERO,
+            space: false,
         }));
         // Forced break at the end of the paragraph.
         items.push(Item::Penalty(Penalty {
@@ -314,10 +358,9 @@ impl KnuthPlassBreaker {
 
     /// Run the dynamic program and return the chosen breakpoint item indices,
     /// in paragraph order (excluding the implicit start-of-paragraph node).
-    fn find_breaks(&self, items: &[Item]) -> Vec<usize> {
-        // Feasibility band: tighter tolerance permits less stretch.
-        let max_ratio = 2.0 + self.tolerance as f64 * 2.0;
-
+    ///
+    /// Lines that would have to stretch by more than `max_ratio` are not considered.
+    fn find_breaks(&self, items: &[Item], max_ratio: f64) -> Vec<usize> {
         let mut nodes: Vec<Node> = vec![Node {
             position: 0,
             line: 0,
@@ -567,15 +610,23 @@ impl KnuthPlassBreaker {
         let mut start = 0usize;
 
         for &end in breaks {
-            let mut words: Vec<&str> = Vec::new();
+            let mut text = String::new();
+            let mut space = false;
             for item in &items[start..end] {
-                if let Item::Box(b) = item {
-                    words.push(b.text.as_str());
+                match item {
+                    Item::Box(b) => {
+                        if space && !text.is_empty() {
+                            text.push(' ');
+                        }
+                        text.push_str(&b.text);
+                        space = false;
+                    }
+                    Item::Glue(g) => space |= g.space,
+                    Item::Penalty(_) => {}
                 }
             }
 
-            if !words.is_empty() {
-                let text = words.join(" ");
+            if !text.is_empty() {
                 // The natural width is the sum of the boxes and the interior
                 // inter-word glue between this line's breakpoints — exactly what
                 // `calculate_width` accumulates over the half-open item range,
@@ -592,6 +643,59 @@ impl KnuthPlassBreaker {
 
         lines
     }
+}
+
+/// Zero-width space: a place where the author allows a break. It is not printed.
+const ZERO_WIDTH_SPACE: char = '\u{200B}';
+
+/// Characters of scripts that are written without spaces between words.
+fn is_ideographic(c: char) -> bool {
+    matches!(u32::from(c),
+        0x2E80..=0x312F | 0x3190..=0x9FFF | 0xF900..=0xFAFF | 0xFE30..=0xFE4F
+        | 0xFF01..=0xFF60 | 0xFFE0..=0xFFE6 | 0x20000..=0x3FFFF)
+}
+
+/// Characters that may not begin a line (JIS X 4051): closing brackets, punctuation, small kana.
+fn never_first(c: char) -> bool {
+    "、。，．・：；？！゛゜ヽヾゝゞ々ー’”）〕］｝〉》」』】〙〗〟｠％℃‰\
+     ぁぃぅぇぉっゃゅょゎゕゖァィゥェォッャュョヮヵヶ\
+     ,.:;?!)]}%"
+        .contains(c)
+}
+
+/// Characters that may not end a line: opening brackets and currency signs.
+fn never_last(c: char) -> bool {
+    "‘“（〔［｛〈《「『【〘〖〝｟￥＄￡([{¥$£".contains(c)
+}
+
+/// Whether a line may end between the two characters of one word.
+fn may_break(before: char, after: char) -> bool {
+    let pair = before == after && matches!(before, '―' | '…' | '‥' | '─');
+    (is_ideographic(before) || is_ideographic(after))
+        && !never_last(before)
+        && !never_first(after)
+        && !pair
+}
+
+/// Splits a word (text without white space) where a line may end inside of it: between ideographs, as far
+/// as the rules for punctuation permit, and at zero-width spaces, which are left out.
+pub(crate) fn unbreakable_pieces(word: &str) -> impl Iterator<Item = &str> {
+    word.split(ZERO_WIDTH_SPACE)
+        .filter(|part| !part.is_empty())
+        .flat_map(|part| {
+            let mut rest = part;
+            std::iter::from_fn(move || {
+                let mut last = rest.chars().next()?;
+                let end = rest
+                    .char_indices()
+                    .skip(1)
+                    .find(|&(_, c)| may_break(std::mem::replace(&mut last, c), c))
+                    .map_or(rest.len(), |(at, _)| at);
+                let (piece, tail) = rest.split_at(end);
+                rest = tail;
+                Some(piece)
+            })
+        })
 }
 
 /// Compute the adjustment ratio `r` for a line of natural width `line_w` with
@@ -1117,5 +1221,59 @@ mod tests {
         };
         assert!(bp.penalty < 0);
         assert!(bp.forced);
+    }
+
+    // ── Text without spaces ───────────────────────────────────────────────────
+
+    #[test]
+    fn japanese_breaks_between_characters_but_not_before_punctuation() {
+        let pieces = |s| unbreakable_pieces(s).collect::<Vec<_>>();
+        assert_eq!(
+            pieces("「収益」は、約10,472万円です。"),
+            ["「収", "益」", "は、", "約", "10,472", "万", "円", "で", "す。"]
+        );
+        assert_eq!(pieces("キャッシュ"), ["キャッ", "シュ"]);
+        assert_eq!(pieces("unbroken-word/path"), ["unbroken-word/path"]);
+        assert_eq!(pieces("a/\u{200B}b\u{200B}"), ["a/", "b"]);
+    }
+
+    #[test]
+    fn japanese_text_fills_the_lines_and_loses_nothing() {
+        let text = "スポット価格は1日分がすべて前もって分かっているものとして計画しています。実際の収入はこれより少なくなります。 OxiGrid を使用。";
+        let traits = TraitSet {
+            font_size: Some(Length::from_pt(10.0)),
+            ..Default::default()
+        };
+        let measure = Length::from_pt(120.0);
+        let lines = KnuthPlassBreaker::new(measure).break_into_lines(text, &traits);
+        assert!(lines.len() > 2, "{lines:?}");
+        assert!(
+            lines.iter().all(|l| l.natural_width <= measure),
+            "{lines:?}"
+        );
+        let last = lines.len() - 1;
+        for line in &lines[..last] {
+            assert!(line.natural_width.to_pt() > 80.0, "short line: {line:?}");
+            assert!(!line.text.starts_with(never_first), "{line:?}");
+        }
+        let joined: String = lines.iter().map(|l| l.text.replace(' ', "")).collect();
+        assert_eq!(joined, text.replace(' ', ""));
+        assert!(
+            lines.iter().any(|l| l.text.contains("OxiGrid を")),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn a_short_line_is_better_than_one_that_is_too_long() {
+        let traits = TraitSet::default();
+        let measure = Length::from_pt(150.0);
+        let text = "a https://www.example.org/\u{200B}abcdefghijklmnopq";
+        let lines = KnuthPlassBreaker::new(measure).break_into_lines(text, &traits);
+        assert!(lines.len() > 1, "{lines:?}");
+        assert!(
+            lines.iter().all(|l| l.natural_width <= measure),
+            "{lines:?}"
+        );
     }
 }

@@ -50,3 +50,32 @@ fn widths_are_in_thousandths() {
     // The advance of M is 1767/2048 em.
     assert!(pdf.contains("[863]"), "no width 863");
 }
+
+/// The layout measures with the widths of the font itself: DejaVu Sans is wider than Helvetica.
+#[test]
+fn lines_are_measured_in_the_embedded_font() {
+    let mut fonts = FontConfig::new();
+    fonts.add_font_data("Memory", std::fs::read(DEJAVU).expect("test: DejaVu Sans"));
+    let registry = fonts.registry();
+    let metrics = registry.family("'memory', serif").expect("test: metrics");
+    assert_eq!(metrics.char_width('M'), 863);
+    assert!(registry.family("Helvetica").is_none());
+
+    let fo = r#"<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
+<fo:layout-master-set><fo:simple-page-master master-name="p" page-width="210mm" page-height="99mm">
+<fo:region-body/></fo:simple-page-master></fo:layout-master-set>
+<fo:page-sequence master-reference="p"><fo:flow flow-name="xsl-region-body">
+<fo:block font-family="Memory" font-size="10pt" text-align="end">MMMM</fo:block></fo:flow></fo:page-sequence></fo:root>"#;
+    let arena = FoTreeBuilder::new()
+        .parse(Cursor::new(fo))
+        .expect("test: parse");
+    let engine = LayoutEngine::new().with_font_registry(registry);
+    let areas = engine.layout(&arena).expect("test: layout");
+    let widths: Vec<f64> = areas
+        .iter()
+        .filter(|(_, node)| node.area.text_content() == Some("MMMM"))
+        .map(|(_, node)| node.area.geometry.width.to_pt())
+        .collect();
+    assert_eq!(widths.len(), 1);
+    assert!((widths[0] - 4.0 * 8.63).abs() < 0.01, "{widths:?}");
+}

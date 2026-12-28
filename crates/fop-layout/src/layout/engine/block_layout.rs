@@ -13,6 +13,7 @@ use fop_core::{FoArena, FoNodeData, NodeId};
 use fop_types::{Length, Rect, Result};
 
 use super::has_nested_blocks;
+use super::pagination::space_after_area;
 use super::types::MultiColumnLayout;
 use super::LayoutEngine;
 
@@ -341,7 +342,7 @@ impl LayoutEngine {
                                     content_width,
                                     resolver,
                                 )? {
-                                    content_y = bottom;
+                                    content_y = bottom + space_after_area(fo_tree, child_id);
                                     contains_blocks = true;
                                     is_first_line = false;
                                 }
