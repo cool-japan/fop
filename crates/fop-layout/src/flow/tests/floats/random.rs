@@ -1,17 +1,21 @@
 //! Random documents with floats and containers: no text is lost or doubled, none is over a
-//! float, and none is outside of its area unless that has been reported
+//! float, and none is outside of its area or container unless that has been reported
 //!
 //! Every word has four characters and a number of its own; those in floats begin with `f`.
 
+use super::super::containers::boxes;
 use super::super::references::{alternating, events, flow, sequence, Pages};
 use super::super::support::Rng;
 use crate::flow::inline::collect::WORK;
 use std::fmt::Write;
+use std::ops::Range;
 
 struct Content {
     rng: Rng,
     fo: String,
     words: Vec<String>,
+    /// The words that each container has; its id is `c` and its number.
+    containers: Vec<Range<usize>>,
     /// Whether text can be over a float because that is asked for
     is_overlaid: bool,
     /// Whether words can stand side by side, so that lines have no order
@@ -24,6 +28,7 @@ impl Content {
             rng: Rng(seed * 0x9E37_79B9 + 7),
             fo: String::new(),
             words: Vec::new(),
+            containers: Vec::new(),
             is_overlaid: false,
             is_beside: false,
         };
@@ -96,15 +101,18 @@ impl Content {
     fn container(&mut self, depth: u32) {
         let width = self.one_of(&["", r#" width="100pt""#, r#" width="60%""#]);
         let height = self.one_of(&["", "", "", r#" height="90pt""#]);
+        let (number, first) = (self.containers.len(), self.words.len());
+        self.containers.push(first..first);
         write!(
             self.fo,
-            r#"<fo:block-container start-indent="0pt" end-indent="0pt"{width}{height}>"#
+            r#"<fo:block-container id="c{number}" start-indent="0pt" end-indent="0pt"{width}{height}>"#
         )
         .expect("test: written");
         for _ in 0..=self.rng.below(2) {
             self.block(depth.max(2));
         }
         self.fo.push_str("</fo:block-container>");
+        self.containers[number].end = self.words.len();
     }
 
     fn item(&mut self) {
@@ -157,7 +165,8 @@ fn words(pages: &Pages, page: usize) -> Vec<(String, [f64; 4])> {
 fn check(seed: u64, sizes: [(u32, u32); 2]) -> bool {
     let content = Content::random(seed);
     let sequence = sequence("", "", &content.fo);
-    let (pages, found) = events(&alternating(sizes, "<fo:region-body/>", &sequence));
+    let tree = alternating(sizes, "<fo:region-body/>", &sequence);
+    let (pages, found) = events(&tree);
     let context = || format!("seed {seed}, {sizes:?}, {found:?}\n{}", content.fo);
 
     let of_page: Vec<_> = (0..pages.pages.len())
@@ -199,6 +208,24 @@ fn check(seed: u64, sizes: [(u32, u32); 2]) -> bool {
                 "{word} at {left} {top}: {}",
                 context()
             );
+        }
+        for (number, held) in content.containers.iter().enumerate() {
+            let boxes = boxes(&tree, &pages, page, &format!("c{number}"));
+            for (word, [left, top, right, end]) in words {
+                let is_held = held.contains(&word[1..].parse().expect("test: a number"));
+                let is_inside = |area: &[f64; 4]| {
+                    let [x, y, width, height] = *area;
+                    *left >= x - 0.01
+                        && *top >= y - 0.01
+                        && *right <= x + width + 0.01
+                        && *end <= y + height + 0.01
+                };
+                assert!(
+                    !is_held || boxes.iter().any(is_inside),
+                    "{word} at {left} {top} is outside of c{number} {boxes:?}: {}",
+                    context()
+                );
+            }
         }
         for (number, (word, a)) in words.iter().enumerate() {
             for (other, b) in &words[..number] {

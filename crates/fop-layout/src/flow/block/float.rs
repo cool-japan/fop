@@ -28,15 +28,19 @@ pub struct Floated {
     pub anchors: Vec<Anchor>,
     /// The reference-area; `None` is the outermost one of the list
     pub within: Option<Within>,
+    /// The container that has to be high enough for it, if there is one
+    pub container: Option<FrameId>,
 }
 
 /// What floats do with a box
 #[derive(Clone, Debug, Default)]
 pub struct Beside {
-    /// The room that is added in front of the box and all that begins with it. If a part
-    /// begins there, it comes from floats of the box itself: beside others, the box would
-    /// have been made again.
+    /// The room that is added in front of the box. If a part begins there, it comes from
+    /// floats of the box itself: beside others, the box would have been made again.
     pub extra: Mpt,
+    /// How much of this room is in front of the blocks that begin with the box, the outermost
+    /// one first. Those that are not here have none.
+    pub pushed: Vec<(FrameId, Mpt)>,
     /// The floats that are painted with it
     pub floats: Vec<Floated>,
 }

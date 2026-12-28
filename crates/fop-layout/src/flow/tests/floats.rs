@@ -359,6 +359,47 @@ fn floats_in_a_container() {
     );
 }
 
+/// The part of a container on a page is as high as the floats in it, and its border, which is
+/// retained, is below them.
+#[test]
+fn floats_in_a_part_of_a_container() {
+    let float = float(r#"id="f" float="end""#, 30);
+    let content = format!(
+        r#"<fo:block-container id="c" width="60pt" border-after-style="solid" border-after-width.length="2pt" border-after-width.conditionality="retain"><fo:block>{float}aaaa</fo:block><fo:block break-before="page">bbbb</fo:block></fo:block-container><fo:block>z</fo:block>"#
+    );
+    let tree = flow((120, 60), &content);
+    let pages = quiet(&tree);
+    assert_eq!(boxes(&tree, &pages, 0, "r"), [[46.0, 10.0, 24.0, 30.0]]);
+    assert_eq!(boxes(&tree, &pages, 0, "c"), [[10.0, 10.0, 60.0, 32.0]]);
+    assert_eq!(boxes(&tree, &pages, 1, "c"), [[10.0, 10.0, 60.0, 14.0]]);
+    assert_eq!(
+        beside(&pages, 1),
+        [at("bbbb", 10.0, 10.0), at("z", 10.0, 24.0)]
+    );
+}
+
+/// A line without room and a block that clears go below floats, but not the containers and
+/// blocks around them that begin there. 12pt are left between the floats of `c`, and 36pt when
+/// the first one has ended.
+#[test]
+fn only_what_has_no_room_is_moved() {
+    let [low, high] = [("start", 12), ("end", 24)]
+        .map(|(side, height)| float(&format!(r#"float="{side}""#), height));
+    let content = format!(
+        r#"<fo:block-container id="c" width="60pt"><fo:block id="i">{low}{high}aaaa</fo:block></fo:block-container><fo:block-container id="d" width="60pt"><fo:block>{low}</fo:block><fo:block id="k" clear="both">bbbb</fo:block></fo:block-container>"#
+    );
+    let tree = flow((120, 96), &content);
+    let pages = quiet(&tree);
+    assert_eq!(boxes(&tree, &pages, 0, "c"), [[10.0, 10.0, 60.0, 24.0]]);
+    assert_eq!(boxes(&tree, &pages, 0, "i"), [[10.0, 10.0, 60.0, 24.0]]);
+    assert_eq!(boxes(&tree, &pages, 0, "d"), [[10.0, 34.0, 60.0, 24.0]]);
+    assert_eq!(boxes(&tree, &pages, 0, "k"), [[10.0, 46.0, 60.0, 12.0]]);
+    assert_eq!(
+        beside(&pages, 0),
+        [at("aaaa", 10.0, 22.0), at("bbbb", 10.0, 46.0)]
+    );
+}
+
 /// Page 1 is bound at the left, page 2 at the right.
 #[test]
 fn floats_inside_and_outside() {

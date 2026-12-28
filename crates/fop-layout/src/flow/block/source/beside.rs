@@ -16,7 +16,9 @@ use crate::flow::block::float::{
 use crate::flow::block::viewport::Within;
 use crate::flow::block::{BlockItem, BoxContent};
 use crate::flow::element::{Elastic, List};
-use crate::flow::frame::{between, too_few_lines, Between, Frame, FrameId, FrameKind};
+use crate::flow::frame::{
+    between, too_few_lines, Between, Case, Frame, FrameId, FrameKind, MarkKind,
+};
 use crate::flow::inline::breaker::{Inset, LineFormat};
 use crate::flow::inline::collect::FloatAt;
 use crate::flow::inline::items::Paragraph;
@@ -190,12 +192,66 @@ impl<'t> Floats<'t> {
         !self.is_start && self.natural_top(item).1.forced_breaks() > 0
     }
 
+    /// Where the border-rectangles of the blocks begin that open with a box, if nothing
+    /// holds them up, the outermost one first
+    fn natural_starts(&self, item: &BlockItem) -> Vec<(FrameId, Mpt)> {
+        let (_, between) = self.natural_top(item);
+        let last = self.tail.len().checked_sub(1);
+        let last = last.and_then(|last| self.tail.get(last));
+        let above = last.and_then(|last| last.payload.content.leading());
+        let below = item.content.leading();
+        let case = if self.is_start {
+            Case::After
+        } else {
+            Case::None
+        };
+        let leading = between.leading(case, above.map(|s| s[1]), below.map(|s| s[0]));
+        let start = self.end + leading[0].opt;
+        let mut starts = Vec::new();
+        between.place(
+            case,
+            true,
+            |space| space.opt,
+            |mark| {
+                if mark.side == 0 && matches!(mark.kind, MarkKind::Edge) {
+                    starts.push((mark.frame.id, start + mark.at));
+                }
+            },
+        );
+        starts
+    }
+
+    /// How far each block is pushed down that opens with a box, the outermost one first, and
+    /// the box itself
+    fn pushes(&self, item: &BlockItem) -> (Vec<(FrameId, Mpt)>, Mpt) {
+        if self.floors.is_empty() {
+            return (Vec::new(), 0);
+        }
+        let (top, _) = self.natural_top(item);
+        let mut pushes = self.natural_starts(item);
+        let starts = pushes.clone();
+        pushes.iter_mut().for_each(|(_, push)| *push = 0);
+        let mut last = 0;
+        for (around, floor) in &self.floors {
+            // It is the place of the first of the blocks in this one, or of the box.
+            let outer = around.chain();
+            let first = starts.iter().position(|(id, _)| !outer.contains(id));
+            let start = first
+                .and_then(|first| starts.get(first))
+                .map_or(top, |s| s.1);
+            let push = (floor - start).max(0);
+            for (_, all) in pushes.iter_mut().skip(first.unwrap_or(starts.len())) {
+                *all = push.max(*all);
+            }
+            last = push.max(last);
+        }
+        pushes.retain(|(_, push)| *push > 0);
+        (pushes, last)
+    }
+
     /// Where a box begins
     fn top(&self, item: &BlockItem) -> Mpt {
-        let (top, between) = self.natural_top(item);
-        let floors = self.floors.iter();
-        let floors = floors.map(|(around, floor)| floor + edges_in(around, &between.opening));
-        floors.fold(top, Mpt::max)
+        self.natural_top(item).0 + self.pushes(item).1
     }
 
     /// Gives the floats that wait a place at a box.
@@ -242,6 +298,17 @@ impl<'t> Floats<'t> {
     /// The lowest end of all floats
     fn bottom(&self) -> Option<Mpt> {
         self.areas.iter().filter_map(|floats| bottom(floats)).max()
+    }
+
+    /// How far down a part goes that ends here: to the ends of the floats, and for those in
+    /// containers to the edges around them, which are `retained` for every reference-area.
+    fn lowest(&self, retained: &[Mpt], is_old: bool) -> Option<Mpt> {
+        let areas = self.areas.iter().zip(retained);
+        let ends = areas.flat_map(|(floats, retained)| {
+            let floats = floats.iter().filter(move |float| !is_old || !float.is_laid);
+            floats.map(move |float| float.bottom + retained)
+        });
+        ends.max()
     }
 
     /// Whether some of them have no box yet
@@ -585,19 +652,34 @@ impl<'t> FlowSource<'t> {
         }
     }
 
+    /// For every reference-area that is open, what blocks keep of their edges at the end of a
+    /// part below the floats in it: nothing for the outermost one, because blocks do not
+    /// have to be as high as their floats
+    fn retained(&self) -> Vec<Mpt> {
+        let mut retained = vec![0];
+        let mut sum = 0;
+        for open in &self.open {
+            sum += open.made.frame.edge[1].retained();
+            if open.block.is_container() {
+                retained.push(sum);
+            }
+        }
+        retained
+    }
+
     /// Finds the place of the next box, and gives it the floats that wait.
     pub(super) fn settle_beside(&mut self, item: &mut BlockItem) -> Option<Settled> {
         let spots = self.spots();
+        let retained = self.retained();
         let tree = self.walk.tree();
         let floats = self.floats.as_mut()?;
         let is_early = std::mem::take(&mut floats.is_early) && !floats.is_start;
         let is_made_again = is_early || floats.is_forced(item);
         // Floats without a box go to the next part with this one.
-        let before = floats.areas.iter().flatten().filter(|float| !float.is_laid);
-        let before = before.map(|float| float.bottom).max();
+        let before = floats.lowest(&retained, true);
         floats.place_waiting(item, &spots);
         let top = floats.top(item);
-        let (natural, _) = floats.natural_top(item);
+        let (pushed, extra) = floats.pushes(item);
         floats.floors.clear();
         let laid = std::mem::take(&mut floats.laid).into_iter().map(|laid| {
             let viewport = laid.float.window.borrow().made();
@@ -607,10 +689,12 @@ impl<'t> FlowSource<'t> {
                 down: laid.active.top - top,
                 anchors: anchors(tree, laid.float.node),
                 within: laid.within,
+                container: laid.float.container(),
             }
         });
         item.beside = Some(Box::new(Beside {
-            extra: top - natural,
+            extra,
+            pushed,
             floats: laid.collect(),
         }));
         let all = floats.areas.iter_mut().flatten();
@@ -631,10 +715,11 @@ impl<'t> FlowSource<'t> {
             is_made_again,
         } = settled;
         let is_pushed = self.open.last().is_some_and(|open| open.made.is_pushed);
+        let retained = self.retained();
         let Some(floats) = &mut self.floats else {
             return;
         };
-        let bottom = floats.bottom();
+        let bottom = floats.lowest(&retained, false);
         for number in at..out.len() {
             let is_first = number == at;
             let (end, lowest) = if is_first {

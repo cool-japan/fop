@@ -128,6 +128,8 @@ struct Open<'l> {
     rows: OnPage,
     /// The window of a container that hides what is outside of it
     window: Option<usize>,
+    /// The lowest end of the floats that it has to hold here
+    lowest: Mpt,
 }
 
 /// A container that is placed on the area around it when the size of that is known
@@ -228,6 +230,10 @@ impl<'l> AreaBuilder<'_, '_, 'l> {
             let area = reference.area_of(start..start + width, top..top + height);
             let rect = area.map(|at| Length::from_mpt(at).millipoints());
             self.references.object(&float.anchors, rect, [false; 2]);
+            let mut open = self.open.iter_mut();
+            if let Some(open) = open.find(|open| Some(open.frame.id) == float.container) {
+                open.lowest = open.lowest.max(top + height);
+            }
             let bound_at_end = reference.bound_at_end;
             let (references, nodes) = (&mut *self.references, &mut *self.nodes);
             float
@@ -690,11 +696,16 @@ impl<'l> AreaBuilder<'_, '_, 'l> {
             }
         }
 
+        let pushed = beside.map_or(&[][..], |beside| &beside.pushed);
+        let mut push = 0;
         let mut marks: Vec<Mark<'l>> = Vec::new();
         let set = |space: Elastic| space.at(ratio);
         let len = around.place(case, self.repeat, set, |mark| marks.push(mark));
         for mark in &marks {
-            let at = start + mark.at + if mark.side == 0 { extra } else { 0 };
+            if let Some((_, more)) = pushed.iter().find(|(id, _)| *id == mark.frame.id) {
+                push = *more;
+            }
+            let at = start + mark.at + if mark.side == 0 { push } else { 0 };
             // Frames that are broken are opened above and closed below, because they
             // have marks only if they retain some of their edge.
             let is_broken = known.contains(&mark.frame.id);
@@ -710,14 +721,13 @@ impl<'l> AreaBuilder<'_, '_, 'l> {
         self.at = start + len + extra + before_line;
 
         if case == Case::Before {
-            // The edges at the end follow each other from the innermost outwards.
-            let mut bottom = start + len;
-            let mut bottoms = Vec::with_capacity(self.open.len());
-            for open in &self.open {
-                bottoms.push(bottom);
-                bottom -= self.broken_edge(open.frame, 1);
-            }
-            for bottom in bottoms.into_iter().rev() {
+            // The edges at the end follow each other from the innermost outwards. A container
+            // reaches down to the floats that are in it.
+            let edges = self.open.iter();
+            let edges: Mpt = edges.map(|open| self.broken_edge(open.frame, 1)).sum();
+            let mut bottom = start + len - edges;
+            while let Some(open) = self.open.last() {
+                bottom = bottom.max(open.lowest) + self.broken_edge(open.frame, 1);
                 if let Some(frame) = self.open.last().map(|open| open.frame) {
                     if self.is_repeated(frame, 1) {
                         let gap = frame.repeat[1].as_ref().map_or(0, |repeat| repeat.gap);
@@ -786,6 +796,7 @@ impl<'l> AreaBuilder<'_, '_, 'l> {
             goes_on,
             rows: OnPage::default(),
             window,
+            lowest: top,
         });
     }
 
