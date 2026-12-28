@@ -54,6 +54,20 @@ fn is_bmp(data: &[u8]) -> bool {
 
 /// Whether the first element of an XML document in UTF-8 has the name `svg`
 fn is_svg(data: &[u8]) -> bool {
+    let start = skip_prolog(data).and_then(|start| data.get(start..));
+    let Some(tag) = start.and_then(|rest| rest.strip_prefix(b"<")) else {
+        return false;
+    };
+    let name = tag
+        .split(|byte| byte.is_ascii_whitespace() || matches!(byte, b'>' | b'/'))
+        .next()
+        .unwrap_or_default();
+    name == b"svg" || name.ends_with(b":svg")
+}
+
+/// The position of what follows the comments and declarations at the beginning of an XML
+/// document. `None` if one of them has no end.
+pub(super) fn skip_prolog(data: &[u8]) -> Option<usize> {
     let data = &data[..data.len().min(PROLOG_LIMIT)];
     let mut rest = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data);
     loop {
@@ -65,21 +79,10 @@ fn is_svg(data: &[u8]) -> bool {
         } else if rest.starts_with(b"<!DOCTYPE") {
             end_of_doctype(rest)
         } else {
-            break;
+            return Some(data.len() - rest.len());
         };
-        match end.and_then(|end| rest.get(end..)) {
-            Some(after) => rest = after,
-            None => return false,
-        }
+        rest = rest.get(end?..)?;
     }
-    let Some(tag) = rest.strip_prefix(b"<") else {
-        return false;
-    };
-    let name = tag
-        .split(|byte| byte.is_ascii_whitespace() || matches!(byte, b'>' | b'/'))
-        .next()
-        .unwrap_or_default();
-    name == b"svg" || name.ends_with(b":svg")
 }
 
 /// The position after the first occurrence

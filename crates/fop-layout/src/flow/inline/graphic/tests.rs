@@ -86,28 +86,3 @@ fn sizes_follow_from_the_properties() {
         assert_eq!(sizes(attributes), expected, "{attributes}");
     }
 }
-
-#[test]
-fn svg_images_tell_their_size() {
-    let size = |xml: &str| svg_size(xml).map(|(x, y)| (x.to_pt(), y.to_pt()));
-    for (xml, expected) in [
-        // A pixel is 0.75pt.
-        (r#"<svg width="40" height="8px"/>"#, Some((30.0, 6.0))),
-        (r#"<svg width='1in' height='12pt'>"#, Some((72.0, 12.0))),
-        (
-            "<?xml version=\"1.0\"?><!-- <svg width='1'> --><s:svg xmlns:s=\"x\" viewBox=\"0 0 100,40\"/>",
-            Some((75.0, 30.0)),
-        ),
-        (r#"<svg width="10pt" viewBox="0 0 5 20"/>"#, Some((10.0, 40.0))),
-        (r#"<svg height="10pt" viewBox="0 0 5 20"/>"#, Some((2.5, 10.0))),
-        (r#"<svg stroke-width="3" title="a > b" height="1pt" width="2pt"/>"#, Some((2.0, 1.0))),
-        (r#"<svg width="100%" height="8"/>"#, None),
-        (r#"<svg width="é" height="=8"/>"#, None),
-        (r#"<math width="1" height="1"/>"#, None),
-        ("<svg width=", None),
-        ("<!-- ", None),
-        ("", None),
-    ] {
-        assert_eq!(size(xml), expected, "{xml}");
-    }
-}

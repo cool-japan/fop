@@ -23,6 +23,7 @@ tiff = ["dep:oxiarc-tiff"]
 [dependencies]
 fop-types = { workspace = true }
 fop-context = { workspace = true }
+oxiarc-deflate = { workspace = true }
 oxiarc-jpeg = { workspace = true }
 oxiarc-lzw = { workspace = true, optional = true }
 oxiarc-png = { workspace = true }

@@ -686,7 +686,7 @@ fn graphics_that_cannot_be_shown_keep_their_room() {
             6_000,
         ),
         (
-            r#"<fo:instream-foreign-object><svg xmlns="http://www.w3.org/2000/svg" width="40" height="8"/></fo:instream-foreign-object>"#,
+            r#"<fo:instream-foreign-object width="30pt"><math xmlns="http://www.w3.org/1998/Math/MathML"/></fo:instream-foreign-object>"#,
             "fo.unsupported-element",
             36_000,
         ),
@@ -705,6 +705,35 @@ fn graphics_that_cannot_be_shown_keep_their_room() {
             vec![text("a", 0, 0), text("b", place, 0)]
         };
         assert_eq!(areas(&pages[0]), expected, "{object}");
+    }
+}
+
+/// 40 and 8 pixels are 30pt and 6pt, and with `content-width` the image keeps its shape.
+#[test]
+fn svg_images_have_their_own_size() {
+    for (attributes, size) in [
+        ("", [30_000, 6_000]),
+        (r#"content-width="60pt""#, [60_000, 12_000]),
+        (r#"content-height="50%""#, [15_000, 3_000]),
+        (
+            r#"content-width="10pt" content-height="10pt" scaling="non-uniform""#,
+            [10_000, 10_000],
+        ),
+    ] {
+        let job = Job::new();
+        let object = format!(
+            r#"<fo:instream-foreign-object {attributes}><svg xmlns="http://www.w3.org/2000/svg" width="40" height="8"/></fo:instream-foreign-object>"#
+        );
+        let pages = job.pages(&document(
+            (100, 400),
+            &format!("<fo:block>{object}</fo:block>"),
+        ));
+        let images = pages[0].nodes.iter().filter_map(|node| match node.kind {
+            PageNodeKind::Image(_) => Some([node.rect[2], node.rect[3]]),
+            _ => None,
+        });
+        assert_eq!(images.collect::<Vec<_>>(), [size], "{attributes}");
+        assert!(job.events.take().is_empty(), "{attributes}");
     }
 }
 

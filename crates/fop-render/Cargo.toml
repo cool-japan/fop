@@ -17,7 +17,7 @@ readme = "README.md"
 default = ["raster"]
 # Images contain the outlines of the letters, also of the standard fonts, which only
 # the system can supply
-raster = ["tiny-skia", "harfrust", "oxiarc-jpeg", "system-fonts"]
+raster = ["tiny-skia", "filtra", "harfrust", "oxiarc-jpeg", "system-fonts"]
 # Off by default: the front ends choose what a program contains
 system-fonts = ["fop-layout/system-fonts"]
 segment-icu = ["fop-layout/segment-icu"]
@@ -47,6 +47,8 @@ md-5 = { workspace = true }
 getrandom = { workspace = true }
 quick-xml = { workspace = true }
 stringprep = { workspace = true }
+usvg = { workspace = true }
+filtra = { workspace = true, optional = true }
 
 # PDF encryption draws keys and file IDs from getrandom, which has no default
 # entropy source on this target; use the host's Web Crypto API.

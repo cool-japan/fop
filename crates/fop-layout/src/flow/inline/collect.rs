@@ -1,6 +1,6 @@
 //! The text of a paragraph, collected from inline objects of any depth
 
-use super::graphic::{svg_size, Graphic, DEFAULT_DPI};
+use super::graphic::{Graphic, DEFAULT_DPI};
 use super::items::{InlineKind, Object, Paragraph, ParagraphText, Piece, Slot};
 use super::leader;
 use super::metrics::set_reach;
@@ -28,7 +28,7 @@ use fop_core::style::{
 };
 use fop_core::{ComputedStyle, FoNode, FoNodeData, FoTree, NodeId, Result};
 use fop_fonts::{JustifyRule, LineBreakRule, ParagraphInput, TextSpan, TextStyle};
-use fop_resources::{uri_specification, ImageError, ImageId};
+use fop_resources::{uri_specification, ImageError, ImageFormat, ImageId};
 use fop_types::{DiagnosticCode, Length};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -342,10 +342,15 @@ impl Gather<'_> {
             }
             FoNodeData::InstreamForeignObject { foreign_xml } => {
                 self.open(walk.tree(), id, &style, true);
-                // No renderer paints vector images yet.
-                self.unsupported(node)?;
-                let size = svg_size(foreign_xml).unwrap_or_default();
-                self.graphic(node, &style, None, size)?;
+                let image = self.services.foreign_image(walk.tree(), id, foreign_xml);
+                let image = match image {
+                    Some(image) => image,
+                    None => {
+                        self.unsupported(node)?;
+                        Err(ImageError::UnsupportedFormat(ImageFormat::Unknown))
+                    }
+                };
+                self.image(node, &style, image)?;
                 walk.skip_content();
             }
             FoNodeData::Inline | FoNodeData::BasicLink { .. } => {
@@ -857,18 +862,27 @@ impl Gather<'_> {
         style: &Arc<ComputedStyle>,
         src: &str,
     ) -> Result<()> {
-        let services = self.services;
-        // Every problem has been reported.
-        let image = match services.load_image(tree, id, src) {
+        let image = self.services.load_image(tree, id, src);
+        match tree.get(id) {
+            Some(node) => self.image(node, style, image),
+            None => Ok(()),
+        }
+    }
+
+    /// Adds a graphic with an image, whose problems have been reported.
+    fn image(
+        &mut self,
+        node: &FoNode,
+        style: &Arc<ComputedStyle>,
+        image: std::result::Result<ImageId, ImageError>,
+    ) -> Result<()> {
+        let image = match image {
             Ok(image) => Some(image),
             Err(ImageError::Stopped(reason)) => return Err(reason.into()),
             Err(_) => None,
         };
-        let info = image.and_then(|image| services.images.info(image));
+        let info = image.and_then(|image| self.services.images.info(image));
         let size = info.map(|info| info.intrinsic_size(DEFAULT_DPI));
-        let Some(node) = tree.get(id) else {
-            return Ok(());
-        };
         self.graphic(node, style, image, size.unwrap_or_default())
     }
 

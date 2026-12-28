@@ -1,6 +1,6 @@
 //! The images of a job, loaded once and decoded on demand
 
-use super::{decode, ColorModel, ImageError, ImageInfo, Raster};
+use super::{decode, svg, ColorModel, ImageError, ImageFormat, ImageInfo, Raster};
 use crate::resolver::{ResourceError, ResourceKind, ResourceRequest, ResourceResolver};
 use crate::uri::{uri_specification, Uri};
 use fop_context::{Context, Event, Resource, Severity, StopReason};
@@ -115,6 +115,8 @@ struct Images {
 struct Entry {
     info: Arc<ImageInfo>,
     source: Arc<[u8]>,
+    /// What the references in an SVG image are relative to
+    base: Option<Uri>,
     subject: Subject,
     /// Why the image cannot be decoded, once that is known. It stays locked while
     /// the image is decoded.
@@ -168,8 +170,12 @@ impl ImageStore {
         let subject = Subject::of(uri.as_ref().ok(), src);
         let loaded = uri
             .map_err(|error| ResourceError::from(error).into())
-            .and_then(|uri| self.fetch(ctx, &uri))
-            .and_then(|bytes| self.add(bytes, &subject));
+            .and_then(|uri| {
+                let bytes = self.fetch(ctx, &uri)?;
+                // Nothing is relative to a data URI.
+                let base = Some(&uri).filter(|uri| uri.scheme() != "data");
+                self.add(ctx, bytes, base, &subject)
+            });
         if let Err(ImageError::Stopped(_)) = loaded {
             return loaded;
         }
@@ -178,13 +184,27 @@ impl ImageStore {
         loaded.or_else(|error| report(ctx, &subject, error))
     }
 
-    /// Adds an image whose content the caller has, for example of
-    /// `fo:instream-foreign-object`
+    /// Adds an image whose content the caller has
     ///
     /// # Errors
     ///
     /// Like [`Self::load`]. This also reports an event.
     pub fn insert(&self, ctx: &Context, bytes: Arc<[u8]>) -> Result<ImageId, ImageError> {
+        self.insert_at(ctx, bytes, None)
+    }
+
+    /// Adds an image like [`Self::insert`], for example of `fo:instream-foreign-object`.
+    /// The references in an SVG image are relative to `base`.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::insert`]
+    pub fn insert_at(
+        &self,
+        ctx: &Context,
+        bytes: Arc<[u8]>,
+        base: Option<&Uri>,
+    ) -> Result<ImageId, ImageError> {
         let subject = Subject {
             parameter: "image",
             value: format!("{} bytes, sha256 {}", bytes.len(), short(&hash(&bytes))),
@@ -192,7 +212,7 @@ impl ImageStore {
             name: "from the caller".into(),
         };
         check_bytes(ctx, &bytes)
-            .and_then(|()| self.add(bytes, &subject))
+            .and_then(|()| self.add(ctx, bytes, base, &subject))
             .or_else(|error| report(ctx, &subject, error))
     }
 
@@ -210,14 +230,29 @@ impl ImageStore {
     }
 
     /// Reads the header, unless the store has the same content already.
-    fn add(&self, source: Arc<[u8]>, subject: &Subject) -> Result<ImageId, ImageError> {
-        let content = hash(&source);
+    fn add(
+        &self,
+        ctx: &Context,
+        source: Arc<[u8]>,
+        base: Option<&Uri>,
+        subject: &Subject,
+    ) -> Result<ImageId, ImageError> {
+        let maximum = ctx.limits().max_resource_bytes.unwrap_or(u64::MAX);
+        let source = svg::normalize(source, maximum)?;
+        // Equal SVG images in two places can have other pictures in them.
+        let is_svg = ImageFormat::detect(&source) == ImageFormat::Svg;
+        let base = base.filter(|_| is_svg);
+        let content = match base {
+            Some(base) => hash(&[&hash(&source), base.as_str().as_bytes()].concat()),
+            None => hash(&source),
+        };
         if let Some(&id) = lock(&self.images).by_content.get(&content) {
             return Ok(id);
         }
         let entry = Entry {
             info: Arc::new(decode::probe(&source)?),
             source,
+            base: base.cloned(),
             subject: subject.clone(),
             failure: Mutex::default(),
         };
@@ -243,10 +278,32 @@ impl ImageStore {
         Some(Arc::clone(&self.entry(id)?.info))
     }
 
-    /// The file as it was loaded
+    /// The file as it was loaded. An SVG image is unpacked and in UTF-8.
     #[must_use]
     pub fn source(&self, id: ImageId) -> Option<Arc<[u8]>> {
         Some(Arc::clone(&self.entry(id)?.source))
+    }
+
+    /// What the references in an SVG image are relative to, if that is known
+    #[must_use]
+    pub fn base(&self, id: ImageId) -> Option<Uri> {
+        self.entry(id)?.base.clone()
+    }
+
+    /// Reports that an image cannot be shown for a reason that its renderer has found,
+    /// and returns the error. All problems of one image look alike so.
+    ///
+    /// # Errors
+    ///
+    /// Always; [`ImageError::Stopped`] means that the whole job has to stop.
+    pub fn refuse<T>(
+        &self,
+        ctx: &Context,
+        id: ImageId,
+        error: ImageError,
+    ) -> Result<T, ImageError> {
+        let entry = self.entry(id).ok_or(ImageError::UnknownId)?;
+        report(ctx, &entry.subject, error)
     }
 
     /// The image as a PDF can contain it without decoding

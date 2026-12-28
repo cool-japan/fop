@@ -51,14 +51,15 @@ deny = [
     { crate = "zstd", use-instead = "oxiarc-zstd" },
     { crate = "zstd-sys", use-instead = "oxiarc-zstd" },
 
-    # Pictures and fonts; an SVG library of its own is part of stage 6
+    # Pictures and fonts. usvg is not here any more: without its default features it
+    # brings none of the crates in this list, and it reads SVG for the painters of FOP.
+    # resvg stays out, because it turns every image into pixels.
     { crate = "image", use-instead = "oxiarc-image" },
     { crate = "jpeg-decoder", use-instead = "oxiarc-jpeg" },
     { crate = "jpeg-encoder", use-instead = "oxiarc-jpeg" },
     { crate = "png", use-instead = "oxiarc-png" },
     { crate = "resvg" },
     { crate = "ttf-parser", use-instead = "read-fonts", wrappers = ["oxifont-parser"] },
-    { crate = "usvg" },
 
     # Other crates with a replacement in Rust
     { crate = "bincode", use-instead = "oxicode" },

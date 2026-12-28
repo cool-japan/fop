@@ -136,11 +136,9 @@ fn a_missing_file_is_one_lookup_and_one_event() {
 #[test]
 fn formats_that_are_not_supported_have_an_event() {
     let webp = b"RIFF\x1a\0\0\0WEBPVP8L\x0d\0\0\0\x2f\0\0\0".to_vec();
-    let svg = b"<svg xmlns='http://www.w3.org/2000/svg'/>".to_vec();
     let text = b"this is no picture".to_vec();
     let cases = [
         ("a.webp", webp, "WebP images are not supported"),
-        ("b.svg", svg, "SVG images are not supported"),
         ("c.png", text, "the format of the image is not known"),
     ];
     for (name, data, reason) in cases {
@@ -153,6 +151,37 @@ fn formats_that_are_not_supported_have_an_event() {
         assert_eq!(id, events::IMAGE_UNSUPPORTED_FORMAT.as_str());
         assert!(message.ends_with(&format!("cannot be shown: {reason}")));
     }
+}
+
+/// Renderers paint SVG images themselves, so the store has their text but no pixels.
+#[test]
+fn svg_images_have_a_size_and_a_text() {
+    let svg = b"<svg xmlns='http://www.w3.org/2000/svg' width='40' height='20'/>".to_vec();
+    let packed = oxiarc_deflate::gzip_compress(&svg, 6).expect("test: compress");
+    let job = job(&[("a.svg", svg.clone()), ("sub/b.svgz", packed)]);
+    let id = job.load("a.svg").expect("test: load");
+    let info = job.images.info(id).expect("test: info");
+    assert_eq!((info.format, info.pixels()), (ImageFormat::Svg, 0));
+    assert_eq!(job.images.source(id).as_deref(), Some(&*svg));
+    let base = |id| job.images.base(id).map(|base| base.as_str().to_owned());
+    assert_eq!(base(id).as_deref(), Some("http://example.org/doc/a.svg"));
+    // The same text in another directory can have other pictures in it.
+    let other = job.load("sub/b.svgz").expect("test: load");
+    assert_ne!(other, id);
+    assert_eq!(job.images.source(other).as_deref(), Some(&*svg));
+    let within = job
+        .images
+        .insert_at(&job.ctx, svg.clone().into(), Some(&uri(BASE)));
+    assert_eq!(base(within.expect("test: insert")).as_deref(), Some(BASE));
+    let without = job.images.insert(&job.ctx, svg.into());
+    assert_eq!(base(without.expect("test: insert")), None);
+    assert!(job.events.take().is_empty());
+
+    assert!(job.images.decode(&job.ctx, id).is_err());
+    assert_eq!(
+        job.only_event().0,
+        events::IMAGE_UNSUPPORTED_FORMAT.as_str()
+    );
 }
 
 #[test]

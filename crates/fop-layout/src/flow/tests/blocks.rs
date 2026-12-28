@@ -531,7 +531,7 @@ fn nothing_disappears_in_silence() {
         "<fo:page-number-citation ref-id=\"o\"/>",
         "<fo:page-number-citation-last ref-id=\"o\"/>",
         "<fo:external-graphic src=\"x.png\"/>",
-        "<fo:instream-foreign-object><svg xmlns=\"http://www.w3.org/2000/svg\"/></fo:instream-foreign-object>",
+        "<fo:instream-foreign-object><math xmlns=\"http://www.w3.org/1998/Math/MathML\"/></fo:instream-foreign-object>",
         "<fo:inline-container><fo:block>X</fo:block></fo:inline-container>",
         "<fo:float><fo:block>X</fo:block></fo:float>",
         "<fo:footnote><fo:inline>1</fo:inline><fo:footnote-body><fo:block>Y</fo:block></fo:footnote-body></fo:footnote>",

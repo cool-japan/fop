@@ -6,5 +6,6 @@ mod info;
 mod probe;
 mod raster;
 mod store;
+mod svg;
 
 pub use self::{error::*, info::*, raster::*, store::*};
