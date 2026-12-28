@@ -5,15 +5,22 @@ use fop_resources::{AccessPolicy, PolicyResolver, Uri, UriError};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::config::Fonts;
 use crate::error::{CliError, CliResult, ErrorContext, ErrorKind};
 use crate::job::Input;
 
 /// Where fonts come from, besides the standard ones
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub struct FontOptions {
     pub files: Vec<PathBuf>,
     pub directories: Vec<PathBuf>,
     pub system: bool,
+    /// The fonts of the configuration file, which are asked after those of the options
+    pub configured: Fonts,
+    /// Whether an entry for them that has no effect is an error
+    pub is_strict: bool,
+    /// Family, and the one to use in its place
+    pub substitutions: Vec<(String, String)>,
 }
 
 impl FontOptions {
@@ -34,6 +41,9 @@ impl FontOptions {
             files,
             directories,
             system,
+            configured: Fonts::default(),
+            is_strict: false,
+            substitutions: Vec::new(),
         })
     }
 }
@@ -43,15 +53,24 @@ impl FontOptions {
 pub struct ResourceOptions {
     pub base: Option<Uri>,
     pub resolver: PolicyResolver,
+    /// The resolution of pictures that have none
+    pub source_resolution: Option<f64>,
 }
 
 impl ResourceOptions {
-    pub fn new(base: Option<String>, allowed: Vec<PathBuf>, input: &Input) -> CliResult<Self> {
-        let base = match (base, input.location().file()) {
-            (Some(base), _) => Some(base_uri(&base)?),
-            (None, Some(file)) => Some(uri_of_file(file)?),
+    /// `configured` is the base in the configuration file.
+    pub fn new(
+        base: Option<String>,
+        configured: Option<Uri>,
+        allowed: Vec<PathBuf>,
+        input: &Input,
+    ) -> CliResult<Self> {
+        let base = match (base, configured, input.location().file()) {
+            (Some(base), ..) => Some(base_uri(&base)?),
+            (None, Some(base), _) => Some(base),
+            (None, None, Some(file)) => Some(uri_of_file(file)?),
             // The working directory would be a guess.
-            (None, None) => None,
+            (None, None, None) => None,
         };
         let policy = if allowed.is_empty() {
             AccessPolicy::any_local_file()
@@ -60,7 +79,11 @@ impl ResourceOptions {
         };
         let resolver = PolicyResolver::new(&policy, [])
             .or_error(ErrorKind::Io, || "--allow cannot be used".to_string())?;
-        Ok(Self { base, resolver })
+        Ok(Self {
+            base,
+            resolver,
+            source_resolution: None,
+        })
     }
 }
 
@@ -86,7 +109,7 @@ fn base_uri(text: &str) -> CliResult<Uri> {
     }
 }
 
-fn uri_of_file(path: &Path) -> CliResult<Uri> {
+pub fn uri_of_file(path: &Path) -> CliResult<Uri> {
     let failed = || format!("There is no URI for the path {}", path.display());
     let path = std::path::absolute(path).or_error(ErrorKind::Io, failed)?;
     Uri::from_file_path(&path).or_error(ErrorKind::Io, failed)
@@ -111,6 +134,7 @@ impl ControlOptions {
         is_text: bool,
         abort_on: Option<String>,
         severities: &[String],
+        strict_validation: bool,
     ) -> CliResult<Self> {
         let timeout = timeout
             .map(|seconds| match Duration::try_from_secs_f64(seconds) {
@@ -133,6 +157,11 @@ impl ControlOptions {
             // The fonts do not matter for plain text, see `EventLog`.
             policy = policy.severity("fonts", Severity::Info);
         }
+        if strict_validation {
+            for name in STRICT_VALIDATION {
+                policy = policy.severity(name, Severity::Fatal);
+            }
+        }
         for option in severities {
             let (name, value) = option.split_once('=').ok_or_else(|| {
                 CliError::usage(format!(
@@ -154,6 +183,15 @@ impl ControlOptions {
         })
     }
 }
+
+/// The mistakes for which `<strict-validation>` refuses a document
+const STRICT_VALIDATION: [&str; 5] = [
+    "fo.invalid-nesting",
+    "fo.misplaced-content",
+    "fo.unknown-element",
+    "fo.unknown-property",
+    "fo.duplicate-id",
+];
 
 /// The names for `--limit`
 const LIMITS: [&str; 8] = [
@@ -257,6 +295,7 @@ mod tests {
             false,
             Some("error".into()),
             &severities,
+            false,
         );
         let options = options.map_err(|e| e.message()).expect("test: options");
         assert_eq!(options.timeout, Some(Duration::from_millis(1500)));

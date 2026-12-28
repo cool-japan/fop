@@ -29,6 +29,17 @@ pub fn drawing() -> String {
     )
 }
 
+/// A stylesheet that makes `ONE_PAGE` with `text` in place of its text
+pub fn stylesheet(text: &str) -> String {
+    let page = ONE_PAGE.replace("Hello from page one", text);
+    let root = page.split_once("?>").map_or("", |(_, root)| root);
+    format!(
+        "<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'>\
+         <xsl:param name='a'/><xsl:param name='b'/>\
+         <xsl:template match='/'>{root}</xsl:template></xsl:stylesheet>"
+    )
+}
+
 /// `ONE_PAGE` with a second page that reads "Second page".
 pub fn two_pages() -> String {
     ONE_PAGE.replace(

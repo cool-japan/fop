@@ -22,7 +22,15 @@ pub struct Session {
     pub context: Context,
     events: Arc<EventLog>,
     /// What a document is that is stopped before it is laid out
-    failure: ErrorKind,
+    pub failure: ErrorKind,
+}
+
+/// A document before it is parsed
+pub enum Document {
+    Text(Vec<u8>),
+    /// The result of a stylesheet, which is not text
+    #[cfg(feature = "xslt")]
+    Transformed(crate::xslt::Transformed),
 }
 
 impl Session {
@@ -42,7 +50,8 @@ impl Session {
             events,
             failure: match job.output {
                 Some(_) => ErrorKind::Conversion,
-                None => ErrorKind::Validation,
+                None if job.fo_output.is_none() => ErrorKind::Validation,
+                None => ErrorKind::Conversion,
             },
         })
     }
@@ -59,7 +68,15 @@ impl Session {
             .map_err(|reason| self.stopped(reason))
     }
 
-    fn stopped(&self, reason: StopReason) -> CliError {
+    /// Report what the configuration file has without an effect.
+    pub fn report_findings(&self, findings: &[Event]) -> CliResult<()> {
+        findings.iter().try_for_each(|event| {
+            let result = self.context.report(event.clone());
+            result.map_err(|reason| self.stopped(reason))
+        })
+    }
+
+    pub fn stopped(&self, reason: StopReason) -> CliError {
         let message = match reason {
             StopReason::AbortedByEvent(id) => match self.events.take_hidden() {
                 Some(event) => format!("Stopped by the event {id}: {event}"),
@@ -92,20 +109,29 @@ impl Session {
     }
 
     /// Parse the document. The problems that do not stop this become events.
-    pub fn parse(&self, document: &[u8], name: &str) -> CliResult<FoTree> {
+    pub fn parse(&self, document: &Document, name: &str) -> CliResult<FoTree> {
         self.check()?;
-        self.charge(Resource::InputBytes, document.len())?;
         let mut limits = ParseLimits::default();
         if let Some(depth) = self.context.limits().max_depth {
             limits.max_element_depth = usize::try_from(depth).unwrap_or(usize::MAX);
         }
         let messages = report::hold_parser_messages();
-        let tree = FoTreeBuilder::new()
-            .with_limits(limits)
-            .parse(Cursor::new(document))
-            .or_error(self.failure, || {
-                format!("Failed to parse XSL-FO document {name}")
-            })?;
+        let tree = match document {
+            Document::Text(text) => {
+                self.charge(Resource::InputBytes, text.len())?;
+                FoTreeBuilder::new()
+                    .with_limits(limits)
+                    .parse(Cursor::new(text))
+                    .or_error(self.failure, || {
+                        format!("Failed to parse XSL-FO document {name}")
+                    })?
+            }
+            #[cfg(feature = "xslt")]
+            Document::Transformed(document) => {
+                self.events.set_stylesheets(document.origins());
+                document.fo_tree(limits, self)?
+            }
+        };
         messages.replace(tree.diagnostics.iter().count());
         for diagnostic in tree.diagnostics.iter() {
             self.context
@@ -184,16 +210,27 @@ pub struct EventLog {
     /// Plain text is laid out with the standard fonts only, whose gaps do not matter
     /// there.
     without_fonts: bool,
+    /// Whether to show what a stylesheet says
+    shows_messages: bool,
+    /// Where the places of the document are, if a stylesheet has made it
+    #[cfg(feature = "xslt")]
+    stylesheets: Mutex<fop_xslt::Origins>,
 }
 
+/// What `<xsl:message>` says
+const STYLESHEET_MESSAGE: &str = "xslt.message";
+
 impl EventLog {
-    pub fn new(format: Option<OutputFormat>, abort_on: Severity) -> Self {
+    pub fn new(format: Option<OutputFormat>, abort_on: Severity, is_quiet: bool) -> Self {
         Self {
             collected: CollectSink::default(),
             abort_on,
             hidden: Mutex::default(),
             place: Mutex::default(),
             without_fonts: format == Some(OutputFormat::Text),
+            shows_messages: !is_quiet,
+            #[cfg(feature = "xslt")]
+            stylesheets: Mutex::default(),
         }
     }
 
@@ -206,6 +243,31 @@ impl EventLog {
 
     fn set_place(&self, place: Option<Location>) {
         *self.place.lock().unwrap_or_else(PoisonError::into_inner) = place;
+    }
+
+    #[cfg(feature = "xslt")]
+    fn set_stylesheets(&self, origins: fop_xslt::Origins) {
+        let stylesheets = self.stylesheets.lock();
+        *stylesheets.unwrap_or_else(PoisonError::into_inner) = origins;
+    }
+
+    /// The stylesheet that the location of an event is in
+    fn stylesheet(&self, event: &Event) -> Option<String> {
+        if let Some(name) = event.param("stylesheet") {
+            return Some(name.to_string());
+        }
+        // Those have a file of their own, which the log names.
+        if event.id.as_str().starts_with("config.") {
+            return None;
+        }
+        #[cfg(feature = "xslt")]
+        {
+            let stylesheets = self.stylesheets.lock();
+            let stylesheets = stylesheets.unwrap_or_else(PoisonError::into_inner);
+            stylesheets.file_at(event.location?)
+        }
+        #[cfg(not(feature = "xslt"))]
+        None
     }
 
     /// The events so far
@@ -224,13 +286,28 @@ impl EventSink for EventLog {
             let place = *self.place.lock().unwrap_or_else(PoisonError::into_inner);
             event = event.at(place.unwrap_or_else(Location::unknown));
         }
-        LogSink.on_event(&event);
+        let mut shown = event.clone();
+        if let Some(name) = self.stylesheet(&event) {
+            shown.message = format!("{} (in {name})", event.message);
+            if event.param("stylesheet").is_none() && event.param("path").is_none() {
+                event = event.with_param("stylesheet", name);
+            }
+        }
+        LogSink.on_event(&shown);
         self.collected.on_event(&event);
+        // Information is shown with --verbose only, apart from what a stylesheet says.
+        let mut is_shown = log::log_enabled!(target: "fop_context::sink", log::Level::Info);
+        if self.shows_messages
+            && !is_shown
+            && event.severity == Severity::Info
+            && event.id.as_str() == STYLESHEET_MESSAGE
+        {
+            report::message(format_args!("Message at {shown}"));
+            is_shown = true;
+        }
         if event.severity < self.abort_on {
             return Action::Continue;
         }
-        // Information is shown with --verbose only.
-        let is_shown = log::log_enabled!(target: "fop_context::sink", log::Level::Info);
         if event.severity == Severity::Info && !is_shown {
             *self.hidden.lock().unwrap_or_else(PoisonError::into_inner) = Some(event);
         }

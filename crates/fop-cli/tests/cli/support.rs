@@ -13,6 +13,30 @@ pub fn latin_font(family: &str) -> Vec<u8> {
     FontBuilder::new(family).chars(&letters, 500).build()
 }
 
+/// A file with several fonts
+pub fn collection(fonts: &[Vec<u8>]) -> Vec<u8> {
+    let number = |bytes: &[u8]| u32::from_be_bytes(bytes.try_into().expect("test: four bytes"));
+    let mut file = b"ttcf\0\x01\0\0".to_vec();
+    file.extend((fonts.len() as u32).to_be_bytes());
+    let mut start = 12 + 4 * fonts.len() as u32;
+    for font in fonts {
+        file.extend(start.to_be_bytes());
+        start += font.len() as u32;
+    }
+    for font in fonts {
+        let start = file.len();
+        file.extend(font);
+        // The positions of the tables count from the start of the file.
+        let tables = usize::from(u16::from_be_bytes([font[4], font[5]]));
+        for table in 0..tables {
+            let at = start + 12 + 16 * table + 8;
+            let offset = number(&file[at..at + 4]) + start as u32;
+            file[at..at + 4].copy_from_slice(&offset.to_be_bytes());
+        }
+    }
+    file
+}
+
 /// A bitmap of one colour (red, green, blue), 24 bits per pixel
 pub fn bmp(width: u32, height: u32, [r, g, b]: [u8; 3]) -> Vec<u8> {
     let row = (width as usize * 3).next_multiple_of(4);

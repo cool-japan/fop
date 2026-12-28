@@ -1,0 +1,360 @@
+//! XML input with a stylesheet.
+
+use crate::common::*;
+
+const XSL: &str =
+    "xmlns:xsl='http://www.w3.org/1999/XSL/Transform' xmlns:fo='http://www.w3.org/1999/XSL/Format'";
+
+/// The words of the only page
+fn words(dir: &Dir, name: &str) -> String {
+    let pages = pdf_text(&dir.read(name));
+    assert_eq!(pages.len(), 1);
+    pages[0].split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// A stylesheet with everything in it that is usual in XSLT 1.0. No program is found
+/// that could be started for it.
+#[test]
+fn an_invoice() {
+    let dir = Dir::new();
+    std::fs::create_dir(dir.path("lib")).expect("test: directory");
+    // Of the two templates for `invoice`, the one that imports has precedence.
+    dir.write(
+        "lib/page.xsl",
+        format!(
+            "<xsl:stylesheet version='1.0' {XSL}>
+               <xsl:include href='formats.xsl'/>
+               <xsl:template match='invoice'>wrong</xsl:template>
+               <xsl:template match='/'>
+                 <fo:root><fo:layout-master-set>
+                   <fo:simple-page-master master-name='A' page-width='400pt' page-height='600pt'>
+                     <fo:region-body margin='20pt'/></fo:simple-page-master>
+                 </fo:layout-master-set>
+                 <fo:page-sequence master-reference='A'><fo:flow flow-name='xsl-region-body'>
+                   <xsl:apply-templates/>
+                 </fo:flow></fo:page-sequence></fo:root>
+               </xsl:template>
+             </xsl:stylesheet>"
+        ),
+    );
+    dir.write(
+        "lib/formats.xsl",
+        format!(
+            "<xsl:stylesheet version='1.0' {XSL}>
+               <xsl:decimal-format name='eu' decimal-separator=',' grouping-separator='.'/>
+             </xsl:stylesheet>"
+        ),
+    );
+    dir.write(
+        "customers.xml",
+        "<customers><c id='c1'>Nobody</c><c id='c7'>Ada Byron</c></customers>",
+    );
+    dir.write(
+        "invoice.xml",
+        "<invoice customer='c7'>
+           <item kind='Books' count='2' price='12.50'>Algebra</item>
+           <item kind='Tools' count='3' price='4.20'>Compass</item>
+           <item kind='Books' count='1' price='1000'>Geometry</item>
+         </invoice>",
+    );
+    dir.write(
+        "invoice.xsl",
+        format!(
+            "<xsl:stylesheet version='1.0' {XSL} xmlns:exsl='http://exslt.org/common'
+                 exclude-result-prefixes='exsl'>
+               <xsl:import href='lib/page.xsl'/>
+               <xsl:param name='title'>none</xsl:param>
+               <xsl:key name='kind' match='item' use='@kind'/>
+               <xsl:template match='invoice'>
+                 <fo:block><xsl:value-of select='$title'/></fo:block>
+                 <fo:block><xsl:value-of
+                   select=\"document('customers.xml', .)//c[@id = current()/@customer]\"/></fo:block>
+                 <xsl:variable name='rows'>
+                   <xsl:for-each select='item'><sum><xsl:value-of
+                     select='@count * @price'/></sum></xsl:for-each>
+                 </xsl:variable>
+                 <xsl:for-each select=\"item[generate-id() = generate-id(key('kind', @kind)[1])]\">
+                   <xsl:sort select='@kind' order='descending'/>
+                   <fo:block><xsl:number value='position()' format='I. '/><xsl:value-of
+                     select=\"concat(@kind, ' ', count(key('kind', @kind)))\"/></fo:block>
+                   <xsl:for-each select=\"key('kind', @kind)\">
+                     <fo:block><xsl:value-of select=\"concat(., ' ',
+                       format-number(@count * @price, '#.##0,00', 'eu'))\"/></fo:block>
+                   </xsl:for-each>
+                 </xsl:for-each>
+                 <fo:block>Total <xsl:value-of select=\"format-number(
+                   sum(exsl:node-set($rows)/sum), '#,##0.00')\"/></fo:block>
+               </xsl:template>
+             </xsl:stylesheet>"
+        ),
+    );
+    let output = assert_cmd::cargo::cargo_bin_cmd!("fop")
+        .args(["-xml", "invoice.xml", "-xsl", "invoice.xsl"])
+        .args(["-param", "title", "Invoice 12", "-pdf", "o.pdf"])
+        .args(["--foout", "o.fo"])
+        .current_dir(dir.path(""))
+        .env("PATH", dir.path("lib"))
+        .output()
+        .expect("test: run fop");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    // 2 * 12.50 = 25, 3 * 4.20 = 12.60, and 25 + 12.60 + 1000 = 1037.60
+    assert_eq!(
+        words(&dir, "o.pdf"),
+        "Invoice 12 Ada Byron I. Tools 1 Compass 12,60 \
+         II. Books 2 Algebra 25,00 Geometry 1.000,00 Total 1,037.60"
+    );
+    dir.fop(&["o.fo", "again.pdf"]).expect_code(0);
+    assert_eq!(words(&dir, "again.pdf"), words(&dir, "o.pdf"));
+}
+
+#[test]
+fn both_inputs_and_outputs_can_be_streams() {
+    let dir = Dir::new();
+    dir.write("s.xsl", stylesheet("<xsl:value-of select='name(*)'/>"));
+    let args = ["--xml", "-", "--xsl", "s.xsl", "--foout", "-", "-q"];
+    let run = dir.fop_with_stdin(&args, "<data/>").expect_code(0);
+    assert!(run.stdout_text().contains(">data</fo:block>"));
+    assert_eq!(run.stderr, "");
+}
+
+/// With --allow, a stylesheet reads nothing else, in whichever way it tries.
+#[test]
+fn files_outside_the_allowed_directories_are_refused() {
+    let dir = Dir::new();
+    std::fs::create_dir(dir.path("in")).expect("test: directory");
+    dir.write("secret.xml", "<s>TOPSECRET</s>");
+    dir.write("secret.xsl", stylesheet("TOPSECRET"));
+    let plain =
+        |content: &str| format!("<xsl:stylesheet version='2.0' {XSL}>{content}</xsl:stylesheet>");
+    dir.write("in/open.xml", "<s>open</s>");
+    dir.write("in/data.xml", "<data/>");
+    dir.write("in/plain.xsl", stylesheet("<xsl:value-of select='.'/>"));
+    dir.write(
+        "in/entity.xml",
+        "<!DOCTYPE d [<!ENTITY e SYSTEM '../secret.xml'>]><d>&e;</d>",
+    );
+    let absolute = format!("document('file://{}')", dir.path("secret.xml").display());
+    for (name, content) in [
+        (
+            "inside",
+            stylesheet("<xsl:value-of select=\"document('open.xml')\"/>"),
+        ),
+        (
+            "document",
+            stylesheet("<xsl:value-of select=\"document('../secret.xml')\"/>"),
+        ),
+        (
+            "absolute",
+            stylesheet(&format!("<xsl:value-of select=\"{absolute}\"/>")),
+        ),
+        (
+            "text",
+            stylesheet("<xsl:value-of select=\"unparsed-text('../secret.xml')\"/>")
+                .replacen("1.0", "2.0", 1),
+        ),
+        ("import", plain("<xsl:import href='../secret.xsl'/>")),
+        ("include", plain("<xsl:include href='../secret.xsl'/>")),
+    ] {
+        dir.write(&format!("in/{name}.xsl"), content);
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(dir.path("secret.xml"), dir.path("in/link.xml"))
+            .expect("test: link");
+        dir.write(
+            "in/link.xsl",
+            stylesheet("<xsl:value-of select=\"document('link.xml')\"/>"),
+        );
+    }
+
+    let run = |xml: &str, name: &str, allow: &[&str]| {
+        let xsl = format!("in/{name}.xsl");
+        let args = ["--xml", xml, "--xsl", &xsl, "--foout", "o.fo"];
+        dir.fop(&[&args, allow].concat())
+    };
+    let allow = ["--allow", "in"];
+    run("in/data.xml", "inside", &allow).expect_code(0);
+    assert!(contains(&dir.read("o.fo"), "open"));
+    let mut names = vec!["document", "absolute", "text", "import", "include"];
+    if cfg!(unix) {
+        names.push("link");
+    }
+    for name in names {
+        // This shows that the name is right.
+        run("in/data.xml", name, &[]).expect_code(0);
+        assert!(contains(&dir.read("o.fo"), "TOPSECRET"), "{name}");
+        let refused = run("in/data.xml", name, &allow)
+            .expect_code(1)
+            .expect_stderr("access");
+        assert!(!refused.stderr.contains("TOPSECRET"));
+        assert!(!dir.exists("o.fo"), "{name}");
+    }
+    let refused = run("in/entity.xml", "plain", &allow);
+    assert!(!refused.stderr.contains("TOPSECRET"));
+    assert!(refused.code == Some(1) || !contains(&dir.read("o.fo"), "TOPSECRET"));
+    assert!(refused.stderr.contains("access"), "{}", refused.stderr);
+}
+
+#[test]
+fn failures_have_the_documented_codes() {
+    let dir = Dir::new();
+    let write = |name: &str, template: &str| {
+        dir.write(
+            name,
+            format!("<xsl:stylesheet version='1.0' {XSL}>\n<xsl:template match='/'>{template}</xsl:template></xsl:stylesheet>"),
+        );
+    };
+    dir.write("data.xml", "<data/>");
+    dir.write("no.xsl", "<xsl:stylesheet");
+    write("empty.xsl", "");
+    write("html.xsl", "<html/>");
+    write(
+        "stop.xsl",
+        "<xsl:message terminate='yes'>No customer</xsl:message>",
+    );
+    write("call.xsl", "<xsl:call-template name='nothing'/>");
+    for (xml, xsl, code, message) in [
+        ("data.xml", "stop.xsl", 1, "No customer"),
+        ("data.xml", "call.xsl", 1, "call.xsl:2:"),
+        ("data.xml", "no.xsl", 1, "The XSLT transformation failed"),
+        ("bad.fo", "html.xsl", 1, "The XSLT transformation failed"),
+        (
+            "data.xml",
+            "empty.xsl",
+            1,
+            "the result of the stylesheet is empty",
+        ),
+        ("data.xml", "html.xsl", 1, "html"),
+        ("data.xml", "missing.xsl", 4, "missing.xsl"),
+        ("missing.xml", "html.xsl", 4, "missing.xml"),
+    ] {
+        let input = ["--xml", xml, "--xsl", xsl];
+        let run = dir.fop(&[&input[..], &["o.pdf"]].concat());
+        run.expect_code(code).expect_stderr(message);
+        let code = if code == 1 { 3 } else { code };
+        dir.fop(&[&input[..], &["--validate-only"]].concat())
+            .expect_code(code)
+            .expect_stderr(message);
+    }
+    // The position of the message is a part of the error.
+    dir.fop(&["--xml", "data.xml", "--xsl", "stop.xsl", "o.pdf"])
+        .expect_code(1)
+        .expect_stderr("stop.xsl:2:");
+    assert!(!dir.exists("o.pdf"));
+}
+
+#[test]
+fn messages_and_places_are_those_of_the_stylesheet() {
+    let dir = Dir::new();
+    dir.write("data.xml", "<data/>");
+    let content = stylesheet("<xsl:message>Half way</xsl:message>x")
+        .replace("<fo:block>", "\n<fo:block odd='1'>");
+    // Line and column, counted from 1
+    let before = content
+        .split_once("<fo:block")
+        .map_or("", |(before, _)| before);
+    let place = format!("line {}, column 1", before.lines().count() + 1);
+    dir.write("s.xsl", content);
+    let args = ["--xml", "data.xml", "--xsl", "s.xsl", "o.txt"];
+    let with = |more: &[&str]| dir.fop(&[&args, more].concat()).expect_code(0);
+
+    let run = with(&[])
+        .expect_stderr("Half way")
+        .expect_stderr("(in s.xsl)");
+    assert!(run.stderr.contains(&place), "{place}: {}", run.stderr);
+    assert!(!with(&["-q"]).stderr.contains("Half way"));
+    let verbose = with(&["-v"]).stderr;
+    assert_eq!(verbose.matches("Half way").count(), 1, "{verbose}");
+
+    let json = with(&["--output-format", "json"]).json();
+    let events = json["events"].as_array().expect("events");
+    let id = |id: &str| {
+        events
+            .iter()
+            .find(|event| event["id"] == id)
+            .unwrap_or_else(|| panic!("{id} in {json}"))
+    };
+    let message = id("xslt.message");
+    assert_eq!(message["severity"], "info");
+    assert!(message["message"]
+        .as_str()
+        .is_some_and(|m| m.contains("Half way")));
+    assert_eq!(id("fo.unknown-property")["params"]["stylesheet"], "s.xsl");
+}
+
+#[test]
+fn a_transformation_is_stopped_by_time_and_limits() {
+    let dir = Dir::new();
+    dir.write("data.xml", "<data/>");
+    dir.write(
+        "endless.xsl",
+        format!(
+            "<xsl:stylesheet version='1.0' {XSL}><xsl:template match='/' name='t'>
+             <xsl:param name='n' select='1'/><xsl:call-template name='t'>
+             <xsl:with-param name='n' select='$n + 1'/></xsl:call-template>
+             </xsl:template></xsl:stylesheet>"
+        ),
+    );
+    dir.write(
+        "loops.xsl",
+        stylesheet(
+            "<xsl:value-of select='count(for $a in 1 to 100000, $b in 1 to 100000 return $a)'/>",
+        )
+        .replacen("1.0", "2.0", 1),
+    );
+    for (name, args) in [
+        ("endless.xsl", &["--limit", "nodes=1000"][..]),
+        ("loops.xsl", &["--timeout", "0.5"]),
+    ] {
+        let start = std::time::Instant::now();
+        let input = ["--xml", "data.xml", "--xsl", name, "o.pdf"];
+        dir.fop(&[&input, args].concat()).expect_code(1);
+        assert!(start.elapsed().as_secs() < 30, "{name}");
+        assert!(!dir.exists("o.pdf"));
+    }
+    dir.write("s.xsl", stylesheet("x"));
+    dir.fop(&[
+        "--xml",
+        "data.xml",
+        "--xsl",
+        "s.xsl",
+        "o.pdf",
+        "--limit",
+        "input-bytes=6",
+    ])
+    .expect_code(1);
+}
+
+#[test]
+fn catalogs() {
+    let dir = Dir::new();
+    dir.write("data.xml", "<data/>");
+    dir.write("other.xml", "<other/>");
+    dir.write(
+        "s.xsl",
+        stylesheet("<xsl:value-of select=\"name(document('http://example.org/x.xml')/*)\"/>"),
+    );
+    dir.write(
+        "c.xml",
+        "<catalog xmlns='urn:oasis:names:tc:entity:xmlns:xml:catalog'>\
+         <rewriteURI uriStartString='http://example.org/x' rewritePrefix='other'/></catalog>",
+    );
+    let input = ["--xml", "data.xml", "--xsl", "s.xsl", "-q", "o.pdf"];
+    // Nothing is loaded from the network.
+    dir.fop(&input).expect_code(1).expect_stderr("http");
+    dir.fop(&[&input[..], &["--catalog=c.xml"]].concat())
+        .expect_code(0);
+    assert_eq!(words(&dir, "o.pdf"), "other");
+    dir.fop(&[&input[..], &["--catalog=missing.xml"]].concat())
+        .expect_code(4)
+        .expect_stderr("missing.xml");
+    let output = assert_cmd::cargo::cargo_bin_cmd!("fop")
+        .args(input)
+        .arg("-catalog")
+        .env("XML_CATALOG_FILES", "c.xml")
+        .current_dir(dir.path(""))
+        .output()
+        .expect("test: run fop");
+    assert!(output.status.success());
+}

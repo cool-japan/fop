@@ -32,7 +32,11 @@ The syntax of Apache FOP works as well:
 ```bash
 fop -fo input.fo -pdf output.pdf
 fop -xml data.xml -xsl style.xsl -param name value -pdf output.pdf
+fop -c fop.xconf -fo input.fo -pdf output.pdf
 ```
+
+The XSLT transformation is built in (feature `xslt`, on by default). Of the
+configuration file, everything without an effect is reported.
 
 `-` stands for stdin and stdout. Nothing but the document is written to stdout;
 all messages go to stderr:

@@ -1,38 +1,25 @@
 //! The command lines in README.md, USAGE.md and `--help` must work.
 
-#![cfg(unix)]
+#![cfg(all(unix, feature = "xslt"))]
 
 use crate::common::*;
-use std::ffi::OsString;
-use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
-
-/// Put a program named `xsltproc` first in the search path. It writes its
-/// arguments to `xsltproc.log` and answers with `input.fo`.
-pub fn install_fake_xsltproc(dir: &Dir) -> OsString {
-    std::fs::create_dir(dir.path("bin")).expect("test: mkdir");
-    dir.write(
-        "bin/xsltproc",
-        "#!/bin/sh\nprintf '%s\\n' \"$@\" > xsltproc.log\ncat input.fo\n",
-    );
-    std::fs::set_permissions(
-        dir.path("bin/xsltproc"),
-        std::fs::Permissions::from_mode(0o755),
-    )
-    .expect("test: chmod");
-    let mut path = dir.path("bin").into_os_string();
-    path.push(":");
-    path.push(std::env::var_os("PATH").unwrap_or_default());
-    path
-}
 
 /// Run the lines that start with `fop ` in a shell and return their number.
 fn run_commands(source: &str, text: &str) -> usize {
     let dir = Dir::new();
-    let path = install_fake_xsltproc(&dir);
+    std::fs::create_dir(dir.path("bin")).expect("test: mkdir");
+    let mut path = dir.path("bin").into_os_string();
+    path.push(":");
+    path.push(std::env::var_os("PATH").unwrap_or_default());
     dir.write("drawing.fo", drawing());
     dir.write("data.xml", "<data/>");
-    dir.write("style.xsl", "<xsl/>");
+    dir.write("style.xsl", stylesheet("<xsl:value-of select='name(*)'/>"));
+    dir.write(
+        "catalog.xml",
+        "<catalog xmlns='urn:oasis:names:tc:entity:xmlns:xml:catalog'/>",
+    );
+    dir.write("fop.xconf", "<fop><base>pictures</base></fop>");
     for name in ["fonts", "pictures"] {
         std::fs::create_dir(dir.path(name)).expect("test: mkdir");
     }

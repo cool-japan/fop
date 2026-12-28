@@ -184,7 +184,7 @@ still be unusable.
 |---|---|
 | PDF | The standard fonts are not embedded, except for PDF/A; all others are, but no WOFF, Type 1 or CFF2 fonts. Partly transparent text is opaque. A character without a font is printed as a box. The starting state, colour and style of bookmarks are ignored. Tagged PDF, PDF/UA, PDF/X, forms and PDF 2.0 are missing |
 | PDF/A | `--pdfa` writes PDF/A-1b, or fails with a list of what stands in the way. All text has to be in embedded TrueType fonts. The files were **not checked with an independent validator** such as veraPDF |
-| Encryption | Passwords can be given on the command line only, where other users of the computer can see them. Encrypted files cannot be checked with `--render-verify` |
+| Encryption | Passwords on the command line can be seen by other users of the computer; in a configuration file they are plain text. Encrypted files cannot be checked with `--render-verify` |
 | SVG | Fonts are named, not embedded. Without them, a viewer shows other letters, but in the right places; Arabic and Indian words have one place each. Links inside the document are missing |
 | PostScript | The standard fonts have to be in the printer. Other fonts are embedded as outlines (type 3), which printers do not hint. A character without a font is printed as a box. Transparent colours are mixed with white, not with what lies beneath. No EPS, duplex or tray options |
 | PNG, JPEG | The standard fonts are drawn with similar ones of the system, such as Liberation; without any, the conversion of such a text fails. Characters that only a coloured font of the system has, such as many emoji, are shown, but with the warning `fonts.glyph-missing`; glyphs of the font table `SVG ` have one colour |
@@ -193,10 +193,20 @@ still be unusable.
 ## Command line, XSLT and bindings
 
 - Options that are not implemented are errors; see
-  [USAGE.md](../crates/fop-cli/USAGE.md#not-supported-yet). Among them are the
-  configuration file (`fop.xconf`) and the accessibility options.
-- `-xml` and `-xsl` need the external program `xsltproc`, which `--timeout` does
-  not interrupt.
+  [USAGE.md](../crates/fop-cli/USAGE.md#not-supported-yet). Among them are
+  the accessibility options.
+- Of the configuration file (`fop.xconf`), only the settings in
+  [USAGE.md](../crates/fop-cli/USAGE.md#configuration-file) have an effect; all others
+  are reported. `strict-configuration` and `strict-validation` are off unless the file
+  turns them on, and `source-resolution` has no visible effect as long as the layout
+  shows no pictures.
+- XSLT (`-xml` and `-xsl`) is that of the library `oxixml-xslt`: 1.0
+  completely, and the essentials of 2.0 and 3.0, but no streaming, packages,
+  `xsl:merge`, `xsl:evaluate` and schemas. `xsl:result-document` with an address writes nothing.
+  Parameters are strings. A transformation needs about 3 KB of memory for each element of
+  its result, and there is no limit for that, only for its time and its steps. A
+  stylesheet can build a tree with ten thousands of levels step by step, or with `parse-xml()`; copying it ends the program, because the library
+  calls itself for every level.
 - Limits for pages, areas and the size of the output are checked when these are
   complete: they prevent the output file, but not the work. Only PNG and JPEG output
   stops at the page that is too much for the size. The time limit works at

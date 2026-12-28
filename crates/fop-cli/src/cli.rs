@@ -22,7 +22,11 @@ EXAMPLES:
     # Apache FOP style
     fop -fo input.fo -pdf output.pdf
     fop -xml data.xml -xsl style.xsl -param name value -pdf output.pdf
+    fop -c fop.xconf -fo input.fo -pdf output.pdf
     fop -fo input.fo -out image/svg+xml output.svg
+
+    # Save the XSL-FO document that a stylesheet makes
+    fop --xml data.xml --xsl style.xsl --foout output.fo
 
     # Fonts and pictures of a document
     fop input.fo output.pdf --font-dir fonts --base-uri pictures/
@@ -38,15 +42,14 @@ EXAMPLES:
     fop input.fo output.pdf --stats --output-format json > stats.json
 
 NOT SUPPORTED YET (rejected with an error):
-    -c/--config, --noconfig, -r/--relaxed, -a/--accessibility, --pdfua,
-    --catalog, --cache, --flush, --conserve, --max-memory, --fail-fast,
-    --images-dir, --pcl, --pdf-version 2.0
+    --noconfig, -a/--accessibility, --pdfua, --cache, --flush, --conserve,
+    --max-memory, --fail-fast, --images-dir, --pcl, --pdf-version 2.0
 
 EXIT CODES:
     0   success
-    1   the document could not be converted, or the conversion was stopped by
-        --timeout, --limit or --abort-on
-    2   wrong usage, or an option that is not supported
+    1   the document could not be converted or transformed, or the run was stopped
+        by --timeout, --limit, --abort-on or a message of the stylesheet
+    2   wrong usage or configuration file, or an option that is not supported
     3   the document or the generated PDF is not valid
         (--validate-only, --validate, --render-verify)
     4   a file, stdin or stdout could not be read or written
@@ -75,7 +78,7 @@ pub struct Cli {
     #[arg(short = 'f', long = "fo", value_name = "FILE", conflicts_with = "xml")]
     pub fo: Option<PathBuf>,
 
-    /// XML input file, transformed with --xsl (needs the program xsltproc)
+    /// XML input file, transformed with --xsl
     #[arg(long = "xml", value_name = "FILE")]
     pub xml: Option<PathBuf>,
 
@@ -92,6 +95,23 @@ pub struct Cli {
         action = ArgAction::Append
     )]
     pub param: Vec<String>,
+
+    /// XML catalog for the files that the stylesheet and the XML file name (can be
+    /// repeated); without a file, those in the variable XML_CATALOG_FILES
+    #[arg(
+        long = "catalog",
+        value_name = "FILE",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "",
+        value_parser = clap::value_parser!(OsString),
+        action = ArgAction::Append
+    )]
+    pub catalogs: Vec<OsString>,
+
+    /// Configuration file of Apache FOP (fop.xconf); options of the command line win
+    #[arg(short = 'c', long = "config", value_name = "FILE")]
+    pub config: Option<PathBuf>,
 
     // ========== Output ==========
     /// Write PDF
@@ -122,6 +142,10 @@ pub struct Cli {
     /// Write the format given as a MIME type, for example image/svg+xml
     #[arg(long = "out", alias = "at", value_names = ["MIME", "FILE"], num_args = 2, value_parser = clap::value_parser!(OsString))]
     pub out: Vec<OsString>,
+
+    /// Save the XSL-FO document that the stylesheet makes, also in addition to other output
+    #[arg(long = "foout", value_name = "FILE")]
+    pub foout: Option<PathBuf>,
 
     #[arg(long = "pcl", value_name = "FILE", hide = true)]
     pub pcl: Option<PathBuf>,
@@ -260,6 +284,11 @@ pub struct Cli {
     #[arg(long)]
     pub validate_only: bool,
 
+    /// Convert documents with mistakes, although <strict-validation> in the configuration
+    /// file refuses them
+    #[arg(short = 'r', long = "relaxed")]
+    pub relaxed: bool,
+
     /// Check the structure of the generated PDF; on failure nothing is written
     #[arg(long)]
     pub validate: bool,
@@ -323,17 +352,8 @@ pub struct Cli {
     pub show_version: bool,
 
     // ========== Not supported yet ==========
-    #[arg(short = 'c', long = "config", value_name = "FILE", hide = true)]
-    pub config: Option<PathBuf>,
-
     #[arg(long = "noconfig", hide = true)]
     pub noconfig: bool,
-
-    #[arg(short = 'r', long = "relaxed", hide = true)]
-    pub relaxed: bool,
-
-    #[arg(long = "catalog", hide = true)]
-    pub catalog: bool,
 
     #[arg(long = "cache", value_name = "FILE", hide = true)]
     pub font_cache: Option<PathBuf>,

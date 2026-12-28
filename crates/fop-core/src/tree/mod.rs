@@ -34,7 +34,7 @@ mod id_registry;
 mod node;
 mod validation;
 
-pub use builder::FoTreeBuilder;
+pub use builder::{ElementStart, FoEvents, FoTreeBuilder};
 pub use fo_tree::{FoTree, NodeId};
 pub use id_registry::IdRegistry;
 pub use node::{

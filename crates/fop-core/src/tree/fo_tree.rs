@@ -1,10 +1,10 @@
 //! The FO tree
 
 use super::id_registry::IdRegistry;
-use super::node::FoNode;
-use crate::style::{ComputedStyle, Context, StyleResolver};
+use super::node::{FoNode, FoNodeData};
+use crate::style::{ComputedStyle, Context, PageSize, StyleResolver};
 use crate::{FopError, Result};
-use fop_types::Diagnostics;
+use fop_types::{Diagnostics, Length};
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
@@ -67,6 +67,26 @@ pub struct FoTree {
 impl FoTree {
     pub(crate) fn new() -> Self {
         Self::default()
+    }
+
+    /// Set the size of pages whose `page-width` or `page-height` is `auto`, which is
+    /// the initial value. The formatter chooses it (7.27.13, 7.27.15).
+    pub fn set_default_page_size(&mut self, width: Option<Length>, height: Option<Length>) {
+        for node in &mut self.nodes {
+            if !matches!(node.data, FoNodeData::SimplePageMaster { .. }) {
+                continue;
+            }
+            let page = &mut Arc::make_mut(&mut node.style).page;
+            let size = |given: PageSize, default: Option<Length>| match (given, default) {
+                (PageSize::Auto, Some(length)) => PageSize::Length(length),
+                _ => given,
+            };
+            let (width, height) = (size(page.width, width), size(page.height, height));
+            if (width, height) != (page.width, page.height) {
+                let page = Arc::make_mut(page);
+                (page.width, page.height) = (width, height);
+            }
+        }
     }
 
     /// The elements with an `id`
@@ -274,6 +294,41 @@ mod tests {
         assert_eq!(tree.depth(root), 0);
         assert_eq!(tree.depth(grandchild), 2);
         assert_eq!(tree.root().map(|(id, _)| id), Some(root));
+    }
+
+    #[test]
+    fn the_default_size_is_for_pages_without_one() {
+        let document = r#"<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
+            <fo:layout-master-set>
+              <fo:simple-page-master master-name="a"><fo:region-body/></fo:simple-page-master>
+              <fo:simple-page-master master-name="b" page-width="1in"><fo:region-body/>
+              </fo:simple-page-master>
+              <fo:simple-page-master master-name="c" page-height="indefinite"><fo:region-body/>
+              </fo:simple-page-master>
+            </fo:layout-master-set></fo:root>"#;
+        let mut tree = crate::FoTreeBuilder::new()
+            .parse_str(document)
+            .expect("test: FO");
+        let sizes = |tree: &FoTree| -> Vec<_> {
+            tree.iter()
+                .filter(|(_, node)| matches!(node.data, FoNodeData::SimplePageMaster { .. }))
+                .map(|(_, node)| (node.style.page.width, node.style.page.height))
+                .collect()
+        };
+        let before = sizes(&tree);
+        tree.set_default_page_size(None, None);
+        assert_eq!(sizes(&tree), before);
+
+        let pt = |pt| PageSize::Length(Length::from_pt(pt));
+        tree.set_default_page_size(Some(Length::from_pt(300.0)), Some(Length::from_pt(400.0)));
+        assert_eq!(
+            sizes(&tree),
+            [
+                (pt(300.0), pt(400.0)),
+                (pt(72.0), pt(400.0)),
+                (pt(300.0), PageSize::Indefinite)
+            ]
+        );
     }
 
     #[test]

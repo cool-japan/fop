@@ -64,7 +64,8 @@ The first build needs a connection to GitHub as well as crates.io: a version of
 [oxixml](https://github.com/cool-japan/oxixml) that is not published yet comes
 from its repository.
 
-XSLT (`-xml data.xml -xsl style.xsl`) runs the external program `xsltproc`.
+XSLT (`-xml data.xml -xsl style.xsl`) is built in, and `-c fop.xconf` reads a
+configuration file of Apache FOP.
 Options that are not implemented are rejected with an error.
 [USAGE.md](crates/fop-cli/USAGE.md) describes all of them.
 
@@ -114,6 +115,7 @@ program supplies. They have the limits above.
 |---|---|
 | [`fop-types`](crates/fop-types/README.md) | lengths, colours, geometry, font metrics, errors, diagnostics |
 | [`fop-core`](crates/fop-core/README.md) | XML and property parsing, formatting object tree |
+| `fop-xslt` | XSLT transformation of XML to a formatting object tree |
 | [`fop-layout`](crates/fop-layout/README.md) | layout: formatting objects to positioned areas |
 | [`fop-render`](crates/fop-render/README.md) | output of areas as PDF, SVG, PostScript, PNG, JPEG, text |
 | [`fop-pdf-renderer`](crates/fop-pdf-renderer/README.md) | PDF reader and rasterizer for checking the output; `fop-render-pdf` command |

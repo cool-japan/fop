@@ -10,15 +10,43 @@ of this file are run by the test suite.
 | `INPUT` (first argument) | XSL-FO document |
 | `--fo FILE`, `-fo FILE` | the same as an option |
 | `--xml FILE --xsl FILE` | XML document and the XSLT stylesheet that turns it into XSL-FO |
-| `--param NAME VALUE` | parameter for the stylesheet; can be repeated |
+| `--param NAME VALUE` | parameter for the stylesheet, a string; can be repeated. A name in a namespace is written `{uri}name`. A parameter that the stylesheet does not declare has no effect, and gives a warning |
+| `--foout FILE` | saves the XSL-FO document that the stylesheet makes, as XML. It can be the only output, or there can be another one |
+| `--catalog=FILE` | XML catalog (OASIS XML Catalogs) for the files that the stylesheet and the XML document name; can be repeated. `--catalog` alone uses those in the environment variable `XML_CATALOG_FILES`, separated by spaces |
 
-`-` reads from stdin. XSLT needs the program `xsltproc` (libxslt).
+`-` reads from stdin.
 
 ```bash
 fop input.fo output.pdf
 fop - output.pdf < input.fo
 fop --xml data.xml --xsl style.xsl --param title "Hello World" --pdf output.pdf
+fop --xml data.xml --xsl style.xsl --foout output.fo
+fop --xml data.xml --xsl style.xsl --catalog=catalog.xml output.pdf
 ```
+
+### XSLT
+
+The transformation is a part of the program; no other program is started. It
+understands XSLT 1.0 and the essentials of 2.0 and 3.0, with the EXSLT functions
+such as `exsl:node-set`.
+
+- Everything that `xsl:import`, `xsl:include`, `document()` and the like read is subject
+  to [`--allow`](#files-that-the-document-names), and so are the document type definition
+  and the external entities of the XML document. A file that cannot be read is an error,
+  except for a document type definition, which gives a warning. Nothing is loaded from the
+  network; a catalog can lead from `http:` addresses to files. The catalogs themselves
+  do not have to be allowed.
+- `xsl:message` is shown, except with `--quiet`. With `terminate="yes"` it ends the run
+  with exit code 1.
+- `xsl:result-document` writes no files, and gives a warning.
+- `--timeout`, `--limit` and `--strict-limits` include the transformation. The limit for
+  `nodes` also limits the steps that it can take. In a stylesheet, 300 elements can be
+  open at once, and in another document that is read, 1000.
+- Messages about the XSL-FO document have the place in the stylesheet that has made the
+  element, and the name of the stylesheet.
+
+A program that was built without the feature `xslt` (`--no-default-features`) refuses
+`--xml`.
 
 ## Output
 
@@ -55,6 +83,59 @@ for stdout has the pages below each other in one document.
 fop -q input.fo - > output.pdf
 fop input.fo --svg - > output.svg
 ```
+
+## Configuration file
+
+`--config FILE` (`-c FILE`) reads a configuration file of Apache FOP. No file is read
+without the option. Options of the command line win over the file.
+
+```bash
+fop -c fop.xconf input.fo output.pdf
+```
+
+```xml
+<fop version="1.0">
+  <base>.</base>
+  <font-base>fonts</font-base>
+  <target-resolution>300</target-resolution>
+  <default-page-settings width="210mm" height="297mm"/>
+  <renderers>
+    <renderer mime="application/pdf">
+      <fonts>
+        <font embed-url="corporate-bold.ttf">
+          <font-triplet name="Corporate" style="normal" weight="bold"/>
+        </font>
+        <directory recursive="true">more</directory>
+        <auto-detect/>
+      </fonts>
+    </renderer>
+  </renderers>
+</fop>
+```
+
+| Element | Effect |
+|---|---|
+| `base` | as `--base-uri`; a name without a slash at the end is a directory too, unless it is that of a file |
+| `font-base` | what the names of font files are relative to; the default is `base` |
+| `source-resolution` | dots per inch of pictures that have no resolution; the default is 72. It will be of use when the layout shows pictures |
+| `target-resolution` | as `--dpi` |
+| `default-page-settings` | `width` and `height` of pages whose `page-width` or `page-height` is `auto` or missing. Units are `mm`, `cm`, `in`, `pt` and `pc` |
+| `strict-configuration` | with `true`, an entry that has no effect is an error (exit code 2). The default is `false`, other than in Apache FOP |
+| `strict-validation` | with `true`, unknown elements and properties, elements and text in the wrong place, and an `id` that is used twice stop the run (exit code 1). The default is `false`, other than in Apache FOP. `--relaxed` (`-r`) turns it off, and `--severity` changes single kinds |
+| `fonts` / `substitutions` | uses another family in place of one; style and weight are not looked at |
+| `renderer` / `fonts` | the fonts for one format: `font` with `embed-url`, `sub-font` and `font-triplet`, `directory` with `recursive`, `auto-detect` for the fonts of the system. With a `fonts` element, the fonts of the system are used only if `auto-detect` is there |
+| `renderer mime="application/pdf"` | `filterList` with `flate` or `null`, `version`, `pdf-a-mode` with `PDF/A-1b`, `encryption-params` |
+
+Paths and URIs in the file are relative to the file, and those of fonts to `font-base`.
+Only the `renderer` for the format of the output counts. `--allow` is not about the
+fonts in the file.
+
+Every other element and attribute is reported with its line and column: as unknown, or
+as known without having an effect here (`metrics-url` or `accessibility`, for example).
+Of an element that is there twice, the first counts. The version of `--pdfa` counts more
+than a `version` in the file. A value that cannot be read, such as `300pixels` for
+`target-resolution`, is an error (exit code 2).
+Values that say what the program does anyway are not reported.
 
 ## PDF options
 
@@ -134,8 +215,8 @@ fop input.fo output.svg --font-dir fonts --no-system-fonts
 
 | Option | Meaning |
 |---|---|
-| `--base-uri URI` | what relative references, such as `src="logo.png"`, are relative to: a URI, a file, or a directory. The default is the input file, or the XML file with `--xml`. With stdin there is none, and relative references are errors |
-| `--allow PATH` | lets the document read only this file, or what is below this directory; can be repeated. Without the option, every file that you can read is allowed |
+| `--base-uri URI` | what relative references, such as `src="logo.png"`, are relative to: a URI, a file, or a directory. The default is the `base` of the [configuration file](#configuration-file), then the input file, or the XML file with `--xml`. With stdin there is none, and relative references are errors |
+| `--allow PATH` | lets the document and the stylesheet read only this file, or what is below this directory; can be repeated. Without the option, every file that you can read is allowed |
 
 An `xml:base` in the document counts before `--base-uri`. A symbolic link is followed
 only if its target is allowed. Nothing is loaded from the network, and pictures inside
@@ -157,19 +238,19 @@ fop input.fo output.pdf --allow pictures --abort-on error
 
 | Option | Meaning |
 |---|---|
-| `--timeout SECONDS` | stops the run after this time, for example `2.5`. The clock is looked at between and within the steps, so it can take a little longer. Reading from stdin and `xsltproc` are not interrupted |
+| `--timeout SECONDS` | stops the run after this time, for example `2.5`. The clock is looked at between and within the steps, so it can take a little longer. Reading from stdin is not interrupted |
 | `--limit NAME=NUMBER` | stops the run beyond a limit; can be repeated. `none` instead of a number removes the limit |
 | `--strict-limits` | uses the second column of the table below, for documents from strangers. `--limit` changes single values |
 
 | Name | Limits | Default | Strict |
 |---|---|--:|--:|
-| `input-bytes` | size of the XSL-FO document | none | 52428800 |
+| `input-bytes` | size of the XSL-FO document, or of the XML document with `--xml` | none | 52428800 |
 | `nodes` | objects and texts in the document | none | 2000000 |
 | `depth` | elements that are open at once; 200 at most | 200 | 200 |
 | `pages` | pages | none | 10000 |
 | `areas` | areas made by the layout | none | 10000000 |
 | `image-pixels` | width times height of one picture | 100000000 | 50000000 |
-| `resource-bytes` | size of one picture or font | 268435456 | 33554432 |
+| `resource-bytes` | size of one picture, font or file of a stylesheet | 268435456 | 33554432 |
 | `output-bytes` | size of all output files together | none | 536870912 |
 
 A run that is stopped has the exit code 1 (3 with `--validate-only`), and leaves no
@@ -199,7 +280,7 @@ Banner, progress, statistics, warnings and errors go to stderr.
 
 A message about the document is shown once, however often its cause occurs, with the
 line and the column of the element if they are known, and with its name at the end.
-With `--xml` and `--xsl`, this is the place in the result of the transformation.
+With `--xml` and `--xsl`, this is the place in the stylesheet.
 
 ```text
 [ERROR fop_context::sink] line 8, column 43: the image logo.png cannot be shown: the resource does not exist (/home/me/logo.png) [resources.not-found]
@@ -232,8 +313,8 @@ The environment variable `RUST_LOG` selects log messages in detail, for example
 | Code | Meaning |
 |---|---|
 | 0 | success |
-| 1 | the document could not be converted, or the run was stopped by `--timeout`, `--limit` or `--abort-on` |
-| 2 | wrong usage, or an option that is not supported |
+| 1 | the document could not be converted or transformed, or the run was stopped by `--timeout`, `--limit`, `--abort-on` or a message of the stylesheet |
+| 2 | wrong usage, a configuration file with mistakes, or an option that is not supported |
 | 3 | the document or the PDF is not valid (`--validate-only`, `--validate`, `--render-verify`) |
 | 4 | a file, stdin or stdout could not be read or written, or the reader of stdout stopped reading |
 | 70 | internal error |
@@ -265,6 +346,8 @@ fop -fo input.fo -txt output.txt
 fop -fo input.fo -out image/png output.png
 fop -d -dpi 150 -fo input.fo -png output.png
 fop -xml data.xml -xsl style.xsl -param name value -pdf output.pdf
+fop -xml data.xml -xsl style.xsl -foout output.fo
+fop -c fop.xconf -r -fo input.fo -pdf output.pdf
 fop -fo input.fo -pdf output.pdf -o owner -u user -noprint -nocopy -noedit -noannotations
 fop -fo drawing.fo -pdfa1b output.pdf
 fop -version
@@ -272,17 +355,16 @@ fop -version
 
 | Option | Handling |
 |---|---|
-| `-fo`, `-xml`, `-xsl`, `-param`, `-pdf`, `-ps`, `-svg`, `-png`, `-txt`, `-out`, `-dpi`, `-q`, `-d`, `-version`, `-o`, `-u`, `-noprint` and the other restrictions, `-pdfa1b`, `-pdfprofile PDF/A-1b` | supported |
+| `-fo`, `-xml`, `-xsl`, `-param`, `-catalog`, `-foout`, `-c`, `-r`, `-pdf`, `-ps`, `-svg`, `-png`, `-txt`, `-out`, `-dpi`, `-q`, `-d`, `-version`, `-o`, `-u`, `-noprint` and the other restrictions, `-pdfa1b`, `-pdfprofile PDF/A-1b` | supported |
 | `-v` | alone: prints the version; otherwise shows more messages |
 | `-at` | an error: in Apache FOP it writes the area tree as XML, which is not supported. Use `-out` to choose a format by MIME type |
-| `-if`, `-ifin`, `-atin`, `-foout`, `-imagein`, `-pcl`, `-tiff`, `-rtf`, `-afp`, `-mif`, `-awt`, `-print`, `-x`, `-s`, `-l`, `-nocs` | an error |
-| `-c`, `-r`, `-a`, `-cache`, `-flush`, `-conserve`, `-catalog` | an error, see below |
+| `-if`, `-ifin`, `-atin`, `-imagein`, `-pcl`, `-tiff`, `-rtf`, `-afp`, `-mif`, `-awt`, `-print`, `-x`, `-s`, `-l`, `-nocs` | an error |
+| `-a`, `-cache`, `-flush`, `-conserve` | an error, see below |
 
 ## Not supported yet
 
-These options end the program with exit code 2: `-c`/`--config`, `--noconfig`,
-`-r`/`--relaxed`, `-a`/`--accessibility`, `--pdfua`, `--catalog`, `--cache`,
-`--flush`, `--conserve`, `--max-memory`, `--fail-fast` (use `--abort-on error`),
+These options end the program with exit code 2: `--noconfig` (without `--config`, no
+file is read), `-a`/`--accessibility`, `--pdfua`, `--cache`, `--flush`, `--conserve`, `--max-memory`, `--fail-fast` (use `--abort-on error`),
 `--images-dir` (use `--base-uri`), `--pcl` and `--pdf-version 2.0`.
 
 An option that has no effect on the chosen format, such as `--dpi` for PDF,

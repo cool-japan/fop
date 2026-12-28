@@ -1,0 +1,212 @@
+COOLJAPAN FOP
+Copyright 2024-2026 COOLJAPAN OU (Team KitaSan)
+
+This is an independent implementation of XSL-FO in Rust. It is not a product of
+The Apache Software Foundation and is not endorsed by it. "Apache", "Apache FOP"
+and the Apache feather logo are trademarks of The Apache Software Foundation.
+
+------------------------------------------------------------------------------
+Parts derived from Apache FOP
+
+One source file is derived from, or follows, Apache FOP
+(https://xmlgraphics.apache.org/fop/), which is licensed under the Apache
+License, Version 2.0. It has been changed: rewritten in Rust and extended.
+
+  crates/fop-layout/src/layout/table/column.rs
+      distribution of column widths, after AutoLayoutAlgorithm.java
+
+The NOTICE file of Apache FOP reads:
+
+  Apache FOP
+  Copyright 1999-2026 The Apache Software Foundation
+
+  This product includes software developed at
+  The Apache Software Foundation (http://www.apache.org/).
+
+------------------------------------------------------------------------------
+Font metrics
+
+The metrics of the 14 standard PDF fonts in
+crates/fop-types/src/font_metrics/standard14.rs and the character widths in
+crates/fop-pdf-renderer/src/font/standard14.rs come from the Adobe Font Metrics
+files of the Core 14 fonts, Copyright (c) 1985, 1987, 1988, 1989, 1990, 1991,
+1992, 1993, 1997 Adobe Systems Incorporated. All Rights Reserved. They are
+modified: rewritten as Rust tables with a part of the data; the table in
+fop-pdf-renderer is without most of the characters outside ASCII, and some of
+its widths differ. The first file names the source and the copyright of each
+font. The fonts themselves are not included. Helvetica and Times are
+trademarks of their owners. The files come with this statement:
+
+  This file and the 14 PostScript(R) AFM files it accompanies may be used,
+  copied, and distributed for any purpose and without charge, with or without
+  modification, provided that all copyright notices are retained; that the AFM
+  files are not distributed without this file; that all modifications to this
+  file or any of the AFM files are prominently noted in the modified file(s);
+  and that this paragraph is not modified. Adobe Systems has no responsibility
+  or obligation to support the use of the AFM files.
+
+The characters of Symbol and ZapfDingbats in the first file come from mapping
+tables that are Copyright (c) 1991-2011 Unicode, Inc., which grants the right to
+freely use the information supplied in them in the creation of products
+supporting the Unicode Standard.
+
+------------------------------------------------------------------------------
+Libraries in binaries
+
+Programs, Python wheels and WebAssembly modules that are built from this source
+contain the libraries that Cargo.toml names, and those that they need. The
+source packages do not contain them. Most are available under the Apache License,
+Version 2.0. The following have other licences, or parts from elsewhere, that ask
+for a notice. Which of them a binary contains depends on the package and its
+features.
+
+Licence of Unicode, for the crates of ICU4X (icu_*, litemap, potential_utf,
+tinystr, writeable, yoke, zerofrom, zerotrie, zerovec) and the tables of the
+Unicode Character Database in harfrust, in oxixml-unicode and in the crates
+unicode-*, of which some are Copyright (c) 1991-2026 Unicode, Inc.:
+
+  UNICODE LICENSE V3
+
+  COPYRIGHT AND PERMISSION NOTICE
+
+  Copyright © 2020-2024 Unicode, Inc.
+
+  NOTICE TO USER: Carefully read the following legal agreement. BY
+  DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING DATA FILES, AND/OR
+  SOFTWARE, YOU UNEQUIVOCALLY ACCEPT, AND AGREE TO BE BOUND BY, ALL OF THE
+  TERMS AND CONDITIONS OF THIS AGREEMENT. IF YOU DO NOT AGREE, DO NOT
+  DOWNLOAD, INSTALL, COPY, DISTRIBUTE OR USE THE DATA FILES OR SOFTWARE.
+
+  Permission is hereby granted, free of charge, to any person obtaining a
+  copy of data files and any associated documentation (the "Data Files") or
+  software and any associated documentation (the "Software") to deal in the
+  Data Files or Software without restriction, including without limitation
+  the rights to use, copy, modify, merge, publish, distribute, and/or sell
+  copies of the Data Files or Software, and to permit persons to whom the
+  Data Files or Software are furnished to do so, provided that either (a)
+  this copyright and permission notice appear with all copies of the Data
+  Files or Software, or (b) this copyright and permission notice appear in
+  associated Documentation.
+
+  THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
+  KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+  MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF
+  THIRD PARTY RIGHTS.
+
+  IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS NOTICE
+  BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL DAMAGES,
+  OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
+  WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
+  ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THE DATA
+  FILES OR SOFTWARE.
+
+  Except as contained in this notice, the name of a copyright holder shall
+  not be used in advertising or otherwise to promote the sale, use or other
+  dealings in these Data Files or Software without prior written
+  authorization of the copyright holder.
+
+  SPDX-License-Identifier: Unicode-3.0
+
+  —
+
+  Portions of ICU4X may have been adapted from ICU4C and/or ICU4J.
+  ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corporation and others.
+
+BSD licence with three clauses, for tiny-skia and tiny-skia-path:
+
+  Copyright (c) 2011 Google Inc. All rights reserved.
+  Copyright (c) 2020 Yevhenii Reizner All rights reserved.
+
+  Redistribution and use in source and binary forms, with or without
+  modification, are permitted provided that the following conditions are
+  met:
+
+    * Redistributions of source code must retain the above copyright
+      notice, this list of conditions and the following disclaimer.
+
+    * Redistributions in binary form must reproduce the above copyright
+      notice, this list of conditions and the following disclaimer in
+      the documentation and/or other materials provided with the
+      distribution.
+
+    * Neither the name of the copyright holder nor the names of its
+      contributors may be used to endorse or promote products derived
+      from this software without specific prior written permission.
+
+  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+  "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+  LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+  A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+  OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+  SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+  LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+  DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+  THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+  (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+  OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+BSD licence with two clauses, for arrayref:
+
+  Copyright (c) 2015 David Roundy <roundyd@physics.oregonstate.edu>
+  All rights reserved.
+
+  Redistribution and use in source and binary forms, with or without
+  modification, are permitted provided that the following conditions are
+  met:
+
+  1. Redistributions of source code must retain the above copyright
+     notice, this list of conditions and the following disclaimer.
+
+  2. Redistributions in binary form must reproduce the above copyright
+     notice, this list of conditions and the following disclaimer in the
+     documentation and/or other materials provided with the
+     distribution.
+
+  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+  "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+  LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+  A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+  HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+  SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+  LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+  DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+  THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+  (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+  OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+MIT licence, for these crates and parts of crates:
+
+  console, indicatif     Copyright (c) 2017 Armin Ronacher <armin.ronacher@active-4.com>
+  harfrust               Copyright (c) HarfBuzz developers
+                         Copyright (c) 2020 Yevhenii Reizner
+  serde-wasm-bindgen     Copyright (c) 2019 Cloudflare, Inc.
+  slab                   Copyright (c) 2019 Carl Lerche
+  strict-num             Copyright (c) 2022 Yevhenii Reizner
+  strsim                 Copyright (c) 2015 Danny Guo
+                         Copyright (c) 2016 Titus Wormer <tituswormer@gmail.com>
+                         Copyright (c) 2018 Akash Kurdekar
+  tokio                  Copyright (c) Tokio Contributors
+  unit-prefix            Copyright (c) 2024 Benjamin Sago, Fabio Valentini
+  zmij                   (its licence names nobody)
+  subsetter: code from ttf-parser for reading fonts
+                         Copyright (c) 2018 Yevhenii Reizner
+  subsetter: code from fonttools for outlines in CFF fonts
+                         Copyright (c) 2017 Just van Rossum
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in
+  all copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+  THE SOFTWARE.

@@ -5,8 +5,10 @@
 //! - `node_factory`: FO node creation from element names/attributes
 //! - `capture`: Recording of XMP packets and foreign objects
 //! - `report`: Warnings about the element being built
+//! - `events`: Where the events come from: the XML parser, or a program
 
 mod capture;
+mod events;
 mod node_factory;
 mod report;
 mod xmlns;
@@ -14,12 +16,14 @@ mod xmlns;
 use super::validation::NestingValidator;
 use crate::style::StyleResolver;
 use crate::tree::{FoNode, FoNodeData, FoTree, NodeId};
-use crate::xml::{Namespace, ParseLimits, XmlParser};
+use crate::xml::{ParseLimits, XmlParser};
 use crate::{FopError, Result};
 use capture::FragmentRecorder;
+pub use events::{ElementStart, FoEvents};
+use events::{Event, ParsedTag, StartTag};
 use fop_types::{DiagnosticCode, Location};
 use oxixml_fo::FoElement;
-use quick_xml::events::{BytesStart, Event};
+use quick_xml::events::Event as XmlEvent;
 use report::{excerpt, Report};
 use std::collections::HashSet;
 use std::io::BufRead;
@@ -108,6 +112,12 @@ impl FoTreeBuilder {
         self.build(parser)
     }
 
+    /// Build the tree from events instead of text
+    #[must_use = "this returns what takes the events"]
+    pub fn events(self) -> FoEvents {
+        FoEvents::new(self)
+    }
+
     fn build<R: BufRead>(mut self, mut parser: XmlParser<R>) -> Result<FoTree> {
         loop {
             let event = parser.read_event()?;
@@ -117,46 +127,97 @@ impl FoTreeBuilder {
 
             // The scope of an element includes its own start and end tags. The
             // parser reports empty elements as a start and an end tag.
-            if let Event::Start(start) = &event {
+            if let XmlEvent::Start(start) = &event {
                 parser.push_namespace_scope(start);
             }
-            self.dispatch_event(&event, &parser)?;
+            self.xml_event(&event, &parser)?;
             match event {
-                Event::End(_) => parser.pop_namespace_scope(),
-                Event::Eof => break,
+                XmlEvent::End(_) => parser.pop_namespace_scope(),
+                XmlEvent::Eof => break,
                 _ => {}
             }
         }
+        self.finish(parser.location())
+    }
 
+    /// The tree, after the last event
+    fn finish(self, location: Location) -> Result<FoTree> {
         if self.tree.is_empty() {
             return Err(FopError::NotAnFoDocument {
                 found: "missing".to_string(),
-                location: parser.location(),
+                location,
             });
         }
         Ok(self.tree)
     }
 
-    /// Dispatch a single parse event according to the current mode.
-    fn dispatch_event<R: BufRead>(
+    /// Handle an event of the parser.
+    fn xml_event<R: BufRead>(
         &mut self,
-        event: &Event<'static>,
+        event: &XmlEvent<'static>,
         parser: &XmlParser<R>,
     ) -> Result<()> {
+        // What is skipped is not even decoded.
+        if let Mode::Skip { .. } = self.mode {
+            match event {
+                XmlEvent::Start(_) => self.skip_start(),
+                XmlEvent::End(_) => self.skip_end(),
+                _ => {}
+            }
+            return Ok(());
+        }
+        let location = parser.location();
+        match event {
+            XmlEvent::Start(start) => {
+                self.event(&Event::Start(&ParsedTag { start, parser }), location)
+            }
+            XmlEvent::End(_) => self.event(&Event::End, location),
+            XmlEvent::Text(text) => self.event(&Event::Text(&parser.extract_text(text)?), location),
+            XmlEvent::GeneralRef(reference) => {
+                let text = parser.resolve_reference(reference)?;
+                self.event(&Event::Text(&text), location)
+            }
+            XmlEvent::CData(cdata) => {
+                self.event(&Event::CData(&parser.extract_cdata(cdata)?), location)
+            }
+            XmlEvent::Comment(comment) => {
+                self.event(&Event::Comment(&parser.extract_cdata(comment)?), location)
+            }
+            XmlEvent::PI(pi) => {
+                self.event(&Event::Instruction(&parser.extract_cdata(pi)?), location)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn skip_start(&mut self) {
+        if let Mode::Skip { open } = &mut self.mode {
+            *open += 1;
+        }
+    }
+
+    fn skip_end(&mut self) {
+        if let Mode::Skip { open } = &mut self.mode {
+            *open -= 1;
+            if *open == 0 {
+                self.mode = Mode::Build;
+            }
+        }
+    }
+
+    /// Handle an event according to the current mode.
+    fn event(&mut self, event: &Event<'_>, location: Location) -> Result<()> {
         match &mut self.mode {
-            Mode::Skip { open } => {
+            Mode::Skip { .. } => {
                 match event {
-                    Event::Start(_) => *open += 1,
-                    Event::End(_) => *open -= 1,
+                    Event::Start(_) => self.skip_start(),
+                    Event::End => self.skip_end(),
                     _ => {}
-                }
-                if *open == 0 {
-                    self.mode = Mode::Build;
                 }
                 return Ok(());
             }
             Mode::Capture(recorder, _) => {
-                if recorder.record(event, parser)? {
+                if recorder.record(event)? {
                     self.finish_capture();
                 }
                 return Ok(());
@@ -167,68 +228,44 @@ impl FoTreeBuilder {
         match event {
             Event::Start(start) => {
                 self.flush_text()?;
-                let (name, namespace) = parser.extract_name(start)?;
-                if self.current_node.is_none() {
-                    self.check_root(start, &name, namespace, parser)?;
+                let (name, namespace) = start.name()?;
+                if self.current_node.is_none() && !(namespace.is_fo() && name == "root") {
+                    return Err(Self::not_fo(*start, &name));
                 }
                 if namespace.is_fo() {
-                    self.start_element(&name, start, parser)
+                    self.start_element(&name, *start)
                 } else {
-                    self.start_foreign_element(&name, start, parser)
+                    self.start_foreign_element(&name, *start)
                 }
             }
-            Event::End(_) => {
+            Event::End => {
                 self.flush_text()?;
                 self.end_element();
                 Ok(())
             }
-            Event::Text(text) => {
-                self.add_characters(&parser.extract_text(text)?, parser);
-                Ok(())
-            }
-            Event::CData(cdata) => {
-                self.add_characters(&parser.extract_cdata(cdata)?, parser);
-                Ok(())
-            }
-            Event::GeneralRef(reference) => {
-                self.add_characters(&parser.resolve_reference(reference)?, parser);
+            Event::Text(text) | Event::CData(text) => {
+                self.add_characters(text, location);
                 Ok(())
             }
             // Comments and processing instructions do not end a run of text.
-            _ => Ok(()),
+            Event::Comment(_) | Event::Instruction(_) => Ok(()),
         }
     }
 
-    /// Reject documents whose root element is not `fo:root`.
-    fn check_root<R: BufRead>(
-        &self,
-        start: &BytesStart<'_>,
-        name: &str,
-        namespace: Namespace,
-        parser: &XmlParser<R>,
-    ) -> Result<()> {
-        if namespace.is_fo() && name == "root" {
-            return Ok(());
-        }
-        let qualified = parser.extract_cdata(start.name().as_ref())?;
-        let prefix = qualified.split_once(':').map_or("", |(prefix, _)| prefix);
-        let found = match parser.resolve_prefix(prefix) {
+    /// The error for documents whose root element is not `fo:root`
+    fn not_fo(start: &dyn StartTag, name: &str) -> FopError {
+        let found = match start.namespace_name() {
             Some(uri) if !uri.is_empty() => format!("{{{uri}}}{name}"),
             _ => format!("{name} in no namespace"),
         };
-        Err(FopError::NotAnFoDocument {
+        FopError::NotAnFoDocument {
             found,
-            location: parser.location(),
-        })
+            location: start.location(),
+        }
     }
 
     /// Handle the start of an element that is not in the XSL-FO namespace.
-    fn start_foreign_element<R: BufRead>(
-        &mut self,
-        name: &str,
-        start: &BytesStart<'_>,
-        parser: &XmlParser<R>,
-    ) -> Result<()> {
+    fn start_foreign_element(&mut self, name: &str, start: &dyn StartTag) -> Result<()> {
         let parent = self
             .current_node
             .and_then(|id| Some((id, self.tree.get(id)?)));
@@ -243,11 +280,11 @@ impl FoTreeBuilder {
             None => None,
         };
         if let Some(target) = target {
-            self.mode = Mode::Capture(FragmentRecorder::new(start, parser)?, target);
+            self.mode = Mode::Capture(FragmentRecorder::new(start)?, target);
             return Ok(());
         }
 
-        let qualified = parser.extract_cdata(start.name().as_ref())?;
+        let qualified = start.qualified_name()?;
         let subject = format!(
             "{:?} {qualified}",
             DiagnosticCode::UnsupportedExtensionElement
@@ -258,7 +295,7 @@ impl FoTreeBuilder {
                 format!(
                     "the element {qualified} is not supported here; it is ignored with its content"
                 ),
-                parser.location(),
+                start.location(),
             );
         }
         self.mode = Mode::Skip { open: 1 };
@@ -284,13 +321,8 @@ impl FoTreeBuilder {
     }
 
     /// Handle the start of a formatting object.
-    fn start_element<R: BufRead>(
-        &mut self,
-        name: &str,
-        start: &BytesStart<'_>,
-        parser: &XmlParser<R>,
-    ) -> Result<()> {
-        let location = parser.location();
+    fn start_element(&mut self, name: &str, start: &dyn StartTag) -> Result<()> {
+        let location = start.location();
         let parent = self.current_node.and_then(|id| self.tree.get(id));
         if parent.is_some_and(|p| matches!(p.data, FoNodeData::InstreamForeignObject { .. })) {
             // XSL-FO 1.1 section 6.6.6: the content is one element from a
@@ -304,7 +336,7 @@ impl FoTreeBuilder {
             return Ok(());
         }
 
-        let attributes = parser.extract_attributes(start)?;
+        let attributes = start.attributes()?;
         let find = |name: &str| {
             let (_, value) = attributes.iter().find(|(key, _)| key == name)?;
             Some(value.as_str())
@@ -399,10 +431,8 @@ impl FoTreeBuilder {
     }
 
     /// Collect character data.
-    fn add_characters<R: BufRead>(&mut self, characters: &str, parser: &XmlParser<R>) {
-        if self.text.location.is_none() {
-            self.text.location = Some(parser.location());
-        }
+    fn add_characters(&mut self, characters: &str, location: Location) {
+        self.text.location.get_or_insert(location);
         self.text.text.push_str(characters);
     }
 
@@ -507,3 +537,6 @@ mod content_tests;
 
 #[cfg(test)]
 mod diagnostics_tests;
+
+#[cfg(test)]
+mod events_tests;

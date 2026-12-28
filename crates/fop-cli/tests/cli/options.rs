@@ -14,7 +14,7 @@ fn options_in_help() -> BTreeSet<String> {
         .filter_map(|line| line.trim_start().strip_prefix('-'))
         .filter_map(|line| line.split_once("--").or(line.split_once('-')))
         .map(|(_, option)| {
-            let end = option.find([' ', '.', ',']).unwrap_or(option.len());
+            let end = option.find([' ', '.', ',', '[']).unwrap_or(option.len());
             format!("--{}", &option[..end])
         })
         .collect();
@@ -56,6 +56,7 @@ fn every_documented_option_exists() {
         "--all-targets",
         "--example",
         "--path",
+        "--no-default-features",
         "--nocapture",
         "--test",
         "--workspace",
@@ -138,6 +139,23 @@ fn every_option_has_an_effect() {
     }
     dir.write("fonts/boxes.ttf", latin_font("Boxes"));
     dir.write("pictures/logo.bmp", bmp(4, 1, [0, 0, 255]));
+    dir.write("data.xml", "<data/>");
+    dir.write("other.xml", "<other/>");
+    dir.write("name.xsl", stylesheet("<xsl:value-of select='name(*)'/>"));
+    dir.write("a.xsl", stylesheet("a<xsl:value-of select='$a'/>"));
+    dir.write(
+        "mapped.xsl",
+        stylesheet("<xsl:value-of select=\"name(document('urn:x:y')/*)\"/>"),
+    );
+    dir.write(
+        "catalog.xml",
+        "<catalog xmlns='urn:oasis:names:tc:entity:xmlns:xml:catalog'>\
+         <uri name='urn:x:y' uri='other.xml'/></catalog>",
+    );
+    dir.write(
+        "strict.xconf",
+        "<fop><strict-validation>true</strict-validation></fop>",
+    );
     let old = dir.files();
 
     const N: &str = "--no-system-fonts";
@@ -154,20 +172,48 @@ fn every_option_has_an_effect() {
     };
     let pdf = ["input.fo", "o.pdf", N];
     let mut cases = vec![
-        // Input. XSLT is tested in `apache_syntax` with a program in place of xsltproc;
-        // without it, this fails after the stylesheet has been looked for.
+        // Input
         added("--fo", &["--pdf", "o.pdf", N], &["input.fo"]),
         added(
             "--xml",
             &["--pdf", "o.pdf", N],
-            &["missing.xml", "--xsl", "x.xsl"],
+            &["data.xml", "--xsl", "name.xsl"],
         ),
         added(
             "--xsl",
-            &["--xml", "input.fo", "--pdf", "o.pdf"],
-            &["missing.xsl"],
+            &["--xml", "data.xml", "--pdf", "o.pdf"],
+            &["name.xsl"],
         ),
-        added("--param", &pdf, &["name", "value"]),
+        added(
+            "--param",
+            &["--xml", "data.xml", "--xsl", "a.xsl", "o.pdf", N],
+            &["a", "value"],
+        ),
+        (
+            "--catalog",
+            vec!["--xml", "data.xml", "--xsl", "mapped.xsl", "o.pdf", N],
+            vec![
+                "--xml",
+                "data.xml",
+                "--xsl",
+                "mapped.xsl",
+                "o.pdf",
+                N,
+                "--catalog=catalog.xml",
+            ],
+        ),
+        added(
+            "--foout",
+            &["--xml", "data.xml", "--xsl", "a.xsl", "o.pdf", N],
+            &["o.fo"],
+        ),
+        // Configuration
+        added("--config", &["odd.fo", "o.pdf", N], &["strict.xconf"]),
+        added(
+            "--relaxed",
+            &["odd.fo", "o.pdf", N, "--config", "strict.xconf"],
+            &[],
+        ),
         // Output
         added("--pdf", &["input.fo", N], &["o.x"]),
         added("--ps", &["input.fo", N], &["o.x"]),
@@ -262,6 +308,9 @@ fn every_option_has_an_effect() {
     let tested: BTreeSet<String> = cases.iter().map(|(name, ..)| (*name).into()).collect();
     assert_eq!(tested, options_in_help());
 
+    if cfg!(not(feature = "xslt")) {
+        cases.retain(|(.., with)| !with.contains(&"--xml"));
+    }
     for (option, without, with) in cases {
         let before = outcome(&dir, &without, &old);
         // Otherwise a difference would say nothing.
