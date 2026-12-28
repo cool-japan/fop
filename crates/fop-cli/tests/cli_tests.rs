@@ -10,7 +10,13 @@ mod common;
 mod documentation;
 #[path = "cli/failures.rs"]
 mod failures;
+#[path = "cli/options.rs"]
+mod options;
 #[path = "cli/pdf_options.rs"]
 mod pdf_options;
+#[path = "cli/resources.rs"]
+mod resources;
 #[path = "cli/streams.rs"]
 mod streams;
+#[path = "cli/support.rs"]
+mod support;

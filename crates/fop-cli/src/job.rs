@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use crate::cli::Cli;
 use crate::encryption::{Encryption, EncryptionOptions};
 use crate::error::{CliError, CliResult};
+use crate::settings::{ControlOptions, FontOptions, ResourceOptions};
 
 /// Output formats.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -173,8 +174,6 @@ pub struct PdfOptions {
     pub compliance: Option<PdfCompliance>,
     pub encryption: Option<Encryption>,
     pub compress: bool,
-    /// Directory with fonts to embed
-    pub font_dir: Option<PathBuf>,
     /// Number of threads; 0 means one per processor.
     pub jobs: usize,
     /// Check the result; the value is the `--strict` flag.
@@ -191,6 +190,9 @@ pub struct Job {
     pub dpi: Option<u32>,
     pub jpeg_quality: u8,
     pub pdf: PdfOptions,
+    pub fonts: FontOptions,
+    pub resources: ResourceOptions,
+    pub control: ControlOptions,
     pub stats: bool,
     pub json: bool,
 }
@@ -270,7 +272,16 @@ impl Job {
             max_memory,
             fail_fast,
             images_dir,
-            font_dir,
+            font_files,
+            font_dirs,
+            no_system_fonts,
+            base_uri,
+            allow,
+            timeout,
+            limits,
+            strict_limits,
+            abort_on,
+            severities,
         } = cli;
 
         reject_unsupported(&[
@@ -302,16 +313,8 @@ impl Job {
                 "--max-memory",
                 "memory use cannot be limited",
             ),
-            (
-                fail_fast,
-                "--fail-fast",
-                "a run always stops at the first error, so leave it out",
-            ),
-            (
-                images_dir.is_some(),
-                "--images-dir",
-                "image paths are relative to the working directory",
-            ),
+            (fail_fast, "--fail-fast", "use --abort-on error"),
+            (images_dir.is_some(), "--images-dir", "use --base-uri"),
             (
                 accessibility,
                 "--accessibility (-a)",
@@ -441,12 +444,6 @@ impl Job {
                  the built-in PDF reader cannot decrypt them",
             ));
         }
-        if let Some(dir) = font_dir.as_deref().filter(|dir| !dir.is_dir()) {
-            return Err(CliError::io(format!(
-                "Font directory does not exist: {}",
-                dir.display()
-            )));
-        }
         let metadata = Metadata {
             title,
             author,
@@ -454,9 +451,27 @@ impl Job {
             keywords,
         };
 
+        // --- Fonts, resources and limits ---
+        let is_restricted = !allow.is_empty();
+        let has_base = base_uri.is_some();
+        let control = ControlOptions::new(
+            timeout,
+            strict_limits,
+            &limits,
+            output
+                .as_ref()
+                .is_some_and(|o| o.format == OutputFormat::Text),
+            abort_on,
+            &severities,
+        )?;
+        let resources = ResourceOptions::new(base_uri, allow, &input)?;
+        let fonts = FontOptions::new(font_files, font_dirs, !no_system_fonts)?;
+
         // --- Options without effect on the chosen format ---
         let format = output.as_ref().map(|o| o.format);
         let is_pdf = format == Some(OutputFormat::Pdf);
+        // Plain text has neither fonts nor pictures.
+        let is_painted = format.is_some_and(|format| format != OutputFormat::Text);
         let is_raster = format.is_some_and(OutputFormat::is_raster);
         if encryption.is_some() && !is_pdf {
             return Err(CliError::usage(
@@ -474,7 +489,11 @@ impl Job {
             (metadata.subject.is_some() && !is_pdf, "--subject"),
             (metadata.keywords.is_some() && !is_pdf, "--keywords"),
             (no_compress && !is_pdf, "--no-compress"),
-            (font_dir.is_some() && !is_pdf, "--font-dir"),
+            (!fonts.files.is_empty() && !is_painted, "--font-file"),
+            (!fonts.directories.is_empty() && !is_painted, "--font-dir"),
+            (no_system_fonts && !is_painted, "--no-system-fonts"),
+            (has_base && !is_painted, "--base-uri"),
+            (is_restricted && !is_painted, "--allow"),
             (version.is_some() && !is_pdf, "--pdf-version"),
             (pdfa && !is_pdf, "--pdfa"),
             (jobs.is_some() && !is_pdf, "--jobs"),
@@ -506,11 +525,13 @@ impl Job {
                 compliance: pdfa.then_some(PdfCompliance::PdfA1b),
                 encryption,
                 compress: !no_compress,
-                font_dir,
                 jobs: jobs.unwrap_or(1),
                 validate: validate.then_some(strict),
                 render_verify,
             },
+            fonts,
+            resources,
+            control,
             stats,
             json,
         })

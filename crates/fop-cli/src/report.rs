@@ -5,12 +5,14 @@
 //! was asked for as JSON goes to stdout, unless the document is written there.
 
 use console::style;
+use fop_context::Event;
 use indicatif::{ProgressBar, ProgressStyle};
 use log::{LevelFilter, Log};
 use serde_json::{json, Map, Value};
 use std::fmt::Display;
 use std::io::{self, IsTerminal, Write};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 /// Print a line on stderr. Unlike `eprintln!`, a closed stderr is no reason to
@@ -40,6 +42,12 @@ impl Log for CountingLogger {
     }
 
     fn log(&self, record: &log::Record) {
+        if record.target() == PARSER {
+            if let Some(held) = &mut *held() {
+                held.push(record.args().to_string());
+                return;
+            }
+        }
         if record.level() == log::Level::Warn {
             WARNINGS.fetch_add(1, Ordering::Relaxed);
         }
@@ -48,6 +56,46 @@ impl Log for CountingLogger {
 
     fn flush(&self) {
         self.0.flush();
+    }
+}
+
+/// The parser writes its warnings to the log under this name, and returns them with
+/// the document if there is one.
+const PARSER: &str = "fop_types::diagnostics";
+
+/// Warnings of the parser that are not shown yet, while it is running.
+static HELD: Mutex<Option<Vec<String>>> = Mutex::new(None);
+
+fn held() -> MutexGuard<'static, Option<Vec<String>>> {
+    HELD.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Holds back what the parser writes to the log, because it is reported as events
+/// afterwards. If the parser fails, nobody gets its warnings, and dropping this
+/// shows them.
+pub struct ParserMessages(());
+
+pub fn hold_parser_messages() -> ParserMessages {
+    *held() = Some(Vec::new());
+    ParserMessages(())
+}
+
+impl ParserMessages {
+    /// Drop the first messages, which somebody else shows.
+    pub fn replace(self, count: usize) {
+        if let Some(held) = &mut *held() {
+            held.drain(..count.min(held.len()));
+        }
+    }
+}
+
+impl Drop for ParserMessages {
+    fn drop(&mut self) {
+        // The lock has to end before the log needs it.
+        let messages = held().take();
+        for message in messages.into_iter().flatten() {
+            log::warn!("{message}");
+        }
     }
 }
 
@@ -245,6 +293,7 @@ pub fn json_report(
     error: Option<&crate::error::CliError>,
     validation: Option<&ValidationReport>,
     stats: Option<&Stats>,
+    events: &[Event],
 ) -> String {
     let mut report = Map::new();
     report.insert(
@@ -265,10 +314,30 @@ pub fn json_report(
             json!({"status": validation.status, "issues": validation.issues}),
         );
     }
+    report.insert("events".into(), events.iter().map(event_report).collect());
     if let Some(stats) = stats {
         stats.add_to(&mut report);
     }
     format!("{:#}", Value::Object(report))
+}
+
+/// What the JSON report says about an event. The place is there only if it is known.
+fn event_report(event: &Event) -> Value {
+    let mut report = json!({
+        "id": event.id.as_str(),
+        "severity": event.severity.to_string(),
+        "message": event.message,
+        "params": event
+            .params
+            .iter()
+            .map(|(name, value)| ((*name).to_string(), json!(value)))
+            .collect::<Map<_, _>>(),
+    });
+    if let Some(place) = event.location {
+        report["line"] = json!(place.line);
+        report["column"] = json!(place.column);
+    }
+    report
 }
 
 /// Format a duration for people.
@@ -303,6 +372,7 @@ pub fn format_bytes(bytes: u64) -> String {
 mod tests {
     use super::*;
     use crate::error::CliError;
+    use fop_context::{EventId, Location, Severity};
 
     #[test]
     fn durations() {
@@ -345,7 +415,7 @@ mod tests {
             issues: vec![],
         };
         let report: Value =
-            serde_json::from_str(&json_report(None, Some(&validation), Some(&stats)))
+            serde_json::from_str(&json_report(None, Some(&validation), Some(&stats), &[]))
                 .expect("must be JSON");
         assert_eq!(report["status"], "success");
         assert_eq!(report["exit_code"], 0);
@@ -355,10 +425,18 @@ mod tests {
         assert_eq!(report["total"]["input_bytes"], 10);
 
         let error = CliError::validation("say \"no\"");
-        let report: Value =
-            serde_json::from_str(&json_report(Some(&error), None, None)).expect("must be JSON");
+        let event = Event::new(EventId::new("a.b"), Severity::Error, "gone")
+            .with_param("path", "x.png")
+            .at(Location::new(3, 4));
+        let report: Value = serde_json::from_str(&json_report(Some(&error), None, None, &[event]))
+            .expect("must be JSON");
         assert_eq!(report["status"], "error");
         assert_eq!(report["exit_code"], 3);
         assert_eq!(report["message"], "say \"no\"");
+        assert_eq!(
+            report["events"],
+            json!([{"id": "a.b", "severity": "error", "message": "gone",
+                    "params": {"path": "x.png"}, "line": 3, "column": 4}])
+        );
     }
 }

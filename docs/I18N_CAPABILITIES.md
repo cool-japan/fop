@@ -11,24 +11,24 @@ called multilingual output complete. It never worked in converted documents.
   Windows-1252 (English, German, French, Spanish, Portuguese, Italian, Dutch, the
   Scandinavian languages, and signs such as `€`, `–` and `“”`), and Greek letters,
   mathematical and other signs from Symbol and ZapfDingbats.
-- PDF output of all other characters from the fonts of the system and those in the
-  directory given with `--font-dir`, character by character. Lines are measured
+- PDF output of all other characters from the fonts of the system and those given
+  with `--font-file` and `--font-dir`, character by character. Lines are measured
   with the same fonts, which are embedded as subsets, and the text can be searched
   and copied. TrueType and OpenType fonts and collections are supported.
 - The Japanese, Chinese or Korean forms of ideographs by `xml:lang` in PDF, if there
   are fonts for them. Without a language they are Japanese.
 - Kerning, ligatures, combining marks, joined Arabic letters, and the order of
   letters within a piece of right-to-left text.
-- SVG, PostScript, PNG and JPEG output of the same characters from the fonts of the
-  system, at the same places. In SVG, the viewer has to have the font.
+- SVG, PostScript, PNG and JPEG output of the same characters from the same
+  fonts, at the same places. In SVG, the viewer has to have the font.
 - Plain text output of all characters.
 
 ## What does not work
 
 | Feature | Present behaviour |
 |---|---|
-| Characters that neither the system nor `--font-dir` has a font for | printed as boxes, with a warning; the text can still be searched and copied |
-| Fonts of the system in Python and WebAssembly | not used; Japanese, Cyrillic, Arabic and so on are printed as boxes there |
+| Characters that neither the system nor the options have a font for | printed as boxes, with a warning; the text can still be searched and copied |
+| Fonts of the system in WebAssembly | a web page cannot read them; Japanese, Cyrillic, Arabic and so on are printed as boxes there until the page adds a font |
 | Line breaking of text without spaces (Japanese, Chinese, Thai) | missing; the line runs off the page |
 | Right-to-left paragraphs, bidirectional text across several inline elements, `writing-mode="rl-tb"` | missing; laid out from left to right |
 | Copied Arabic text | the characters are in the file in reading order, but some readers, such as `pdftotext`, swap the letters of a ligature and put vowel signs on lines of their own |

@@ -50,6 +50,13 @@ fop input.fo output.pdf -o owner-secret -u user-secret --noprint --nocopy
 fop input.fo output.pdf --validate --render-verify
 ```
 
+Fonts, files that the document names, and limits:
+
+```bash
+fop input.fo output.pdf --font-dir fonts --no-system-fonts
+fop input.fo output.pdf --allow pictures --strict-limits --timeout 60
+```
+
 Options that are not implemented are rejected with an error; none is ignored
 silently.
 

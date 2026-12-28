@@ -8,15 +8,18 @@ mod job;
 mod output;
 mod render;
 mod report;
+mod session;
+mod settings;
 mod verify;
 mod xslt;
 
 use clap::Parser;
-use fop_core::FoTreeBuilder;
+use fop_context::Resource;
 use fop_layout::LayoutEngine;
 use std::ffi::OsString;
-use std::io::{self, Cursor, Read as _};
+use std::io;
 use std::panic::{self, AssertUnwindSafe};
+use std::sync::Arc;
 use std::time::Instant;
 
 use cli::Cli;
@@ -25,6 +28,7 @@ use error::{CliError, CliResult, ErrorContext, ErrorKind};
 use job::{Input, Job, Location};
 use output::OutputFile;
 use report::{Reporter, Stats, ValidationReport, Verbosity};
+use session::{EventLog, Session};
 
 fn main() {
     let code = match start() {
@@ -82,17 +86,28 @@ fn start() -> CliResult<()> {
     let job = Job::new(cli)?;
 
     let mut validation = None;
-    let result = panic::catch_unwind(AssertUnwindSafe(|| run(&job, reporter, &mut validation)))
-        // The panic message itself is already on stderr.
-        .unwrap_or_else(|_| {
-            Err(CliError::internal(
-                "Internal error; please report it together with the document",
-            ))
-        });
+    let events = Arc::new(EventLog::new(
+        job.output.as_ref().map(|output| output.format),
+        job.control.abort_on,
+    ));
+    let result = panic::catch_unwind(AssertUnwindSafe(|| {
+        run(&job, reporter, &events, &mut validation)
+    }))
+    // The panic message itself is already on stderr.
+    .unwrap_or_else(|_| {
+        Err(CliError::internal(
+            "Internal error; please report it together with the document",
+        ))
+    });
 
     if job.json {
         let stats = result.as_ref().ok().filter(|_| job.stats);
-        let text = report::json_report(result.as_ref().err(), validation.as_ref(), stats);
+        let text = report::json_report(
+            result.as_ref().err(),
+            validation.as_ref(),
+            stats,
+            &events.take(),
+        );
         if job.writes_to_stdout() {
             report::message(text);
         } else {
@@ -106,10 +121,12 @@ fn start() -> CliResult<()> {
 fn run(
     job: &Job,
     mut reporter: Reporter,
+    events: &Arc<EventLog>,
     validation: &mut Option<ValidationReport>,
 ) -> CliResult<Stats> {
     let start = Instant::now();
     let mut stats = Stats::default();
+    let session = Session::start(job, Arc::clone(events))?;
 
     reporter.banner();
     let output_file = match job.output.as_ref().and_then(|output| output.target.file()) {
@@ -123,24 +140,15 @@ fn run(
     };
     job.input.check_files()?;
 
-    let fo = read_input(job, &mut reporter, &mut stats)?;
+    let fo = read_input(job, &session, &mut reporter, &mut stats)?;
 
-    let failure = if job.output.is_some() {
-        ErrorKind::Conversion
-    } else {
-        ErrorKind::Validation
-    };
     let name = match job.input.location() {
         Location::Standard => "from stdin".to_string(),
         Location::File(path) => path.display().to_string(),
     };
     reporter.start_phase("Parsing XSL-FO document...");
     let phase = Instant::now();
-    let fo_tree = FoTreeBuilder::new()
-        .parse(Cursor::new(&fo))
-        .or_error(failure, || {
-            format!("Failed to parse XSL-FO document {name}")
-        })?;
+    let fo_tree = session.parse(&fo, &name)?;
     stats.nodes = fo_tree.len();
     stats.parse = phase.elapsed();
     reporter.finish_phase(
@@ -149,7 +157,7 @@ fn run(
     );
 
     let Some(output) = &job.output else {
-        // Each warning is in the log already; the JSON report repeats them.
+        // Each warning is shown already; the JSON report repeats them.
         let warnings = &fo_tree.diagnostics;
         *validation = Some(ValidationReport {
             status: if warnings.is_empty() {
@@ -179,15 +187,18 @@ fn run(
 
     reporter.start_phase("Processing layout...");
     let phase = Instant::now();
-    let conversion = render::conversion(job, output.format)?;
-    let engine = conversion
-        .as_ref()
-        .map_or_else(LayoutEngine::new, |conversion| {
-            LayoutEngine::with_services(conversion.services())
-        });
-    let area_tree = engine
+    let conversion = session.finish(render::conversion(job, output.format, &session))?;
+    // Plain text has no place for pictures.
+    if output.format != job::OutputFormat::Text {
+        session.load_images(&fo_tree, conversion.services())?;
+    }
+    let area_tree = LayoutEngine::with_services(conversion.services())
         .layout(&fo_tree)
-        .or_error(ErrorKind::Conversion, || "Failed to process layout".into())?;
+        .or_error(ErrorKind::Conversion, || "Failed to process layout".into());
+    let area_tree = session.finish(area_tree)?;
+    // The layout engine does not count while it works.
+    session.charge(Resource::Pages, render::page_count(&area_tree))?;
+    session.charge(Resource::Areas, area_tree.len())?;
     stats.areas = area_tree.len();
     stats.layout = phase.elapsed();
     reporter.finish_phase(
@@ -198,9 +209,11 @@ fn run(
     let format = output.format;
     reporter.start_phase(&format!("Rendering {}...", format.name()));
     let phase = Instant::now();
-    let documents = render::render(job, format, &fo_tree, &area_tree, conversion.as_ref())?;
+    let documents = render::render(job, format, &fo_tree, &area_tree, &conversion);
+    let documents = session.finish(documents)?;
     stats.pages = render::page_count(&area_tree);
     stats.output_size = documents.iter().map(|data| data.len() as u64).sum();
+    session.charge(Resource::OutputBytes, documents.iter().map(Vec::len).sum())?;
     stats.render = phase.elapsed();
     reporter.finish_phase(
         &format!("{} rendered ({} pages)", format.name(), stats.pages),
@@ -212,6 +225,7 @@ fn run(
     if format == job::OutputFormat::Pdf {
         check_pdf(job, &documents, &mut reporter, validation)?;
     }
+    session.check()?;
 
     let phase = Instant::now();
     match output_file {
@@ -265,7 +279,12 @@ fn run(
 }
 
 /// Get the XSL-FO document, by way of XSLT if necessary.
-fn read_input(job: &Job, reporter: &mut Reporter, stats: &mut Stats) -> CliResult<Vec<u8>> {
+fn read_input(
+    job: &Job,
+    session: &Session,
+    reporter: &mut Reporter,
+    stats: &mut Stats,
+) -> CliResult<Vec<u8>> {
     let phase = Instant::now();
     let (data, text) = match &job.input {
         Input::Xslt {
@@ -285,18 +304,19 @@ fn read_input(job: &Job, reporter: &mut Reporter, stats: &mut Stats) -> CliResul
         }
         Input::Fo(Location::Standard) => {
             reporter.start_phase("Reading from stdin...");
-            let mut data = Vec::new();
-            io::stdin()
-                .read_to_end(&mut data)
+            let data = session
+                .read(io::stdin().lock())
                 .or_error(ErrorKind::Io, || "Failed to read from stdin".to_string())?;
             stats.input_size = Some(data.len() as u64);
             (data, "Read input from stdin".to_string())
         }
         Input::Fo(Location::File(path)) => {
             reporter.start_phase("Reading input file...");
-            let data = std::fs::read(path).or_error(ErrorKind::Io, || {
-                format!("Failed to read input file: {}", path.display())
-            })?;
+            let data = std::fs::File::open(path)
+                .and_then(|file| session.read(file))
+                .or_error(ErrorKind::Io, || {
+                    format!("Failed to read input file: {}", path.display())
+                })?;
             stats.input_size = Some(data.len() as u64);
             (data, format!("Read input file: {}", path.display()))
         }
