@@ -4,6 +4,7 @@
 mod blocks;
 mod document;
 mod frames;
+mod inline;
 mod lines;
 mod notes;
 mod oracle;

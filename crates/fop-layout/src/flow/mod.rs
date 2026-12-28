@@ -34,6 +34,7 @@ pub use fop_types::Mpt;
 use fop_types::{DiagnosticCode, Length, Resource, Result};
 use inline::collect::Sources;
 use inline::place::Reference;
+use inline::slot::Numbers;
 use page::breaker::{Fault, PageBreaker, Part, Parts, Place, Section};
 use page::inserts::Inserts;
 use std::collections::HashMap;
@@ -194,7 +195,9 @@ impl<'d> DocumentLayout<'d> {
                     bound_at_end: is_bound_at_end(self.index),
                     ..master.body
                 };
-                build::build_part(&mut page.nodes, &list, part, &reference, self.services)?;
+                let numbers = Numbers { page: &page.label };
+                let nodes = &mut page.nodes;
+                build::build_part(nodes, &list, part, &reference, numbers, self.services)?;
                 self.finish(page, sink)?;
             }
             list.drop_before(last.to);
@@ -219,10 +222,7 @@ impl<'d> DocumentLayout<'d> {
             if let Visit::Enter(_, node) = step {
                 if matches!(
                     node.data,
-                    FoNodeData::Leader
-                        | FoNodeData::BasicLink { .. }
-                        | FoNodeData::PageNumber
-                        | FoNodeData::PageNumberCitation { .. }
+                    FoNodeData::PageNumberCitation { .. }
                         | FoNodeData::PageNumberCitationLast { .. }
                 ) {
                     self.unsupported(node)?;

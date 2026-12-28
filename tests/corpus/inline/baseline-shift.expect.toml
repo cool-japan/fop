@@ -1,0 +1,100 @@
+summary = "Baselines of inlines and the height of their lines (XSL-FO 1.1, 7.14.2, 7.14.3 and 7.16.5)."
+new_engine = true
+
+[overprint]
+known_failure = ["inline-01"]
+
+[[check]]
+kind = "anchor"
+word = "Base1"
+baseline = 32.56
+derivation = """
+The line is max-height: 7.18 + 4 above, 2.07 + 3 below, and half of 12 - 9.25 on both
+sides: 20 + 1.375 + 11.18."""
+known_failure = ["inline-01"]
+
+[[check]]
+kind = "anchor"
+word = "up1"
+baseline = 28.56
+derivation = "4 higher."
+known_failure = ["inline-01"]
+
+[[check]]
+kind = "anchor"
+word = "down1"
+baseline = 35.56
+derivation = "3 lower."
+known_failure = ["inline-01"]
+
+[[check]]
+kind = "anchor"
+word = "Base2"
+baseline = 53.56
+derivation = "The first line is 19 high. 39 + 1.375 + 7.18 + 6, since 50% are half of the line-height."
+known_failure = ["inline-01"]
+
+[[check]]
+kind = "anchor"
+word = "half2"
+baseline = 47.56
+derivation = "6 higher."
+known_failure = ["inline-01"]
+
+[[check]]
+kind = "anchor"
+word = "back2"
+baseline = 50.56
+derivation = "25% of 12 lower than its parent."
+known_failure = ["inline-01"]
+
+[[check]]
+kind = "anchor"
+word = "Base3"
+baseline = 65.56
+derivation = "The second line is 18 high. Shifts do not count here: 57 + 8.555."
+known_failure = ["inline-01"]
+
+[[check]]
+kind = "anchor"
+word = "up3"
+baseline = 61.56
+derivation = "4 higher."
+known_failure = ["inline-01"]
+
+[[check]]
+kind = "anchor"
+word = "Base4"
+baseline = 77.56
+derivation = "The third line is 12 high. Nothing is higher than the text of the block: 69 + 8.555."
+known_failure = ["inline-01"]
+
+[[check]]
+kind = "anchor"
+word = "Edge4"
+baseline = 84.74
+derivation = "The ascenders of both sizes are at the same height: 14.36 - 7.18 lower."
+known_failure = ["inline-01"]
+
+[[check]]
+kind = "anchor"
+word = "Base5"
+baseline = 103.37
+derivation = """
+The fourth line has 4.14 + 7.18 below its baseline and is 21.25 high. The letter x is 5.23
+high, and 10.46 at 20pt; half of the difference is 2.615: 90.25 + 1.375 + 14.36 - 2.615."""
+known_failure = ["inline-01"]
+
+[[check]]
+kind = "anchor"
+word = "Mid5"
+baseline = 105.99
+derivation = "2.615 lower."
+known_failure = ["inline-01"]
+
+[[check]]
+kind = "anchor"
+word = "Last6"
+baseline = 120.06
+derivation = "The fifth line has 11.745 above and 6.755 below its baseline: 90.25 + 21.25 + 8.555."
+known_failure = ["inline-01"]

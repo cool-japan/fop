@@ -10,6 +10,7 @@ use super::block::{BlockItem, BoxContent};
 use super::element::{Elastic, List};
 use super::frame::{Between, Case, Frame, FrameId, FrameKind, Mark, MarkKind, SpaceSpec};
 use super::inline::place::{place_line, Reference};
+use super::inline::slot::Numbers;
 use super::page::breaker::Chosen;
 use super::Mpt;
 use crate::area::page::{append, close, open, Decoration, PageNode, PageNodeKind};
@@ -20,7 +21,8 @@ use fop_types::Length;
 use std::collections::HashSet;
 use std::sync::Arc;
 
-/// Adds the areas of a part to a page. `reference` is the column that it fills.
+/// Adds the areas of a part to a page. `reference` is the column that it fills, and
+/// `numbers` are the page numbers that its lines can show.
 ///
 /// Headers and footers of tables and the cells of rows have no areas yet; no source
 /// makes them so far.
@@ -33,12 +35,14 @@ pub fn build_part(
     list: &List<BlockItem>,
     chosen: &Chosen,
     reference: &Reference,
+    numbers: Numbers<'_>,
     services: Services<'_>,
 ) -> Result<()> {
     let mut builder = AreaBuilder {
         nodes,
         list,
         reference,
+        numbers,
         ratio: f64::from(chosen.ratio),
         repeat: chosen.repeat,
         open: Vec::new(),
@@ -73,6 +77,7 @@ struct AreaBuilder<'a, 'l> {
     nodes: &'a mut Vec<PageNode>,
     list: &'l List<BlockItem>,
     reference: &'a Reference,
+    numbers: Numbers<'a>,
     /// How far the spaces are stretched or shrunk
     ratio: f64,
     /// Whether headers and footers of tables are repeated here
@@ -98,7 +103,15 @@ impl<'l> AreaBuilder<'_, 'l> {
                     i: start.resolve(width).to_mpt(),
                     b: self.at,
                 };
-                let line = place_line(services, paragraph, line, at, height, self.reference)?;
+                let line = place_line(
+                    services,
+                    paragraph,
+                    line,
+                    at,
+                    height,
+                    self.reference,
+                    self.numbers,
+                )?;
                 append(self.nodes, line);
             }
         }

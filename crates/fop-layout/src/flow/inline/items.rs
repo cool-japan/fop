@@ -8,7 +8,10 @@
 //! between two of them.
 
 use super::collect::Collected;
+use super::graphic::Graphic;
+use super::metrics;
 use super::white_space::RemovedCounts;
+use crate::area::page::LinkTarget;
 use crate::flow::element::{BreakTo, Elastic, Item, Joint, List, Payload};
 use crate::flow::frame::{between, Frame, SpaceSpec};
 use crate::flow::Mpt;
@@ -16,6 +19,7 @@ use crate::Services;
 use fop_core::{NodeId, Result};
 use fop_fonts::{BreakKind, BreakOpportunity, JustifyRule, LineEnd, ShapedParagraph};
 use fop_resources::ImageId;
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -98,6 +102,10 @@ pub struct ParagraphText {
     pub(super) at_start: Vec<Range<u32>>,
     /// Bytes that have no length at the end of a line
     pub(super) at_end: Vec<Range<u32>>,
+    /// Where the borders and links of inline objects are around the baseline
+    pub(super) boxes: metrics::Boxes,
+    /// The links among these objects
+    pub(super) links: HashMap<NodeId, LinkTarget>,
 }
 
 impl ParagraphText {
@@ -201,6 +209,19 @@ pub struct Piece {
     pub below: Mpt,
     /// How far its own baseline is above that of the line
     pub shift: Mpt,
+    /// What an object looks like, unless its style says all of it
+    pub object: Option<Arc<Object>>,
+}
+
+/// An object that stands in the text as one character
+#[derive(Clone, Debug)]
+pub enum Object {
+    /// An image, or only its room
+    Graphic(Graphic),
+    /// A leader that is a rule of this thickness
+    Rule(Mpt),
+    /// What a leader repeats, as one line
+    Content(Paragraph),
 }
 
 /// What a [`Piece`] is
@@ -214,6 +235,8 @@ pub enum InlineKind {
     Leader(NodeId),
     /// An image, U+FFFC in the text
     Image(ImageId),
+    /// The room of a graphic that cannot be shown, U+FFFC in the text
+    Blank,
     /// Nothing, in an empty inline with an id, a border or a space
     Nothing,
 }

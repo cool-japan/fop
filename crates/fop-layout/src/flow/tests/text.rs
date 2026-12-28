@@ -11,6 +11,7 @@ use crate::flow::block::{Anchor, BlockItem, BlockSource, BoxContent, Measure, Pr
 use crate::flow::element::{BreakTo, List};
 use crate::flow::inline::collect::WORK;
 use crate::flow::inline::place::{place_line, Reference};
+use crate::flow::inline::slot::Numbers;
 use crate::flow::page::inserts::Inserts;
 use crate::flow::style::{CONTENT_OVERFLOW, KEEP_BROKEN, WORD_BROKEN};
 use crate::flow::tree::FrameIds;
@@ -20,7 +21,7 @@ use build_font::{collection, FontBuilder};
 use fop_context::{CollectSink, Context, Event};
 use fop_core::{FoNodeData, FoTree, FoTreeBuilder};
 use fop_fonts::{FontSession, FontSet, FontSetBuilder};
-use fop_resources::{DenyAll, ImageStore, ImageStoreOptions};
+use fop_resources::{AccessPolicy, ImageStore, ImageStoreOptions, PolicyResolver};
 use fop_types::Result;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -58,7 +59,7 @@ pub(super) struct Job {
     pub(super) events: Arc<CollectSink>,
     ctx: Context,
     fonts: FontSession,
-    images: ImageStore,
+    pub(super) images: ImageStore,
 }
 
 impl Job {
@@ -69,11 +70,14 @@ impl Job {
     fn with(fonts: Arc<FontSet>) -> Self {
         let events = Arc::new(CollectSink::default());
         let ctx = Context::builder().sink(events.clone()).build();
+        // Images are in the documents.
+        let resolver = PolicyResolver::new(&AccessPolicy::deny_all(), []);
+        let resolver = resolver.expect("test: a policy without directories");
         Self {
             events,
             ctx: ctx.expect("test: context"),
             fonts: FontSession::new(fonts, FONT_POLICY),
-            images: ImageStore::new(Arc::new(DenyAll), ImageStoreOptions::default()),
+            images: ImageStore::new(Arc::new(resolver), ImageStoreOptions::default()),
         }
     }
 
@@ -155,9 +159,9 @@ pub(super) fn lines(page: &PageArea) -> Vec<Found> {
                 line.left = line.left.min(x - EDGE);
                 line.right = line.right.max(x + width - EDGE);
             }
-            // The tests in `blocks` look at them.
-            PageNodeKind::Block(_) => {}
-            _ => panic!("test: only blocks, lines and text"),
+            PageNodeKind::Late(_) => panic!("test: there are no late places"),
+            // The tests in `blocks` and `inline` look at them.
+            _ => {}
         }
     }
     found
@@ -722,7 +726,15 @@ fn check_widths(tree: &FoTree, align: &str) -> usize {
         let line = &paragraph.lines[*line as usize];
         let place = |line| {
             let at = LogicalPoint::default();
-            let nodes = place_line(job.services(), paragraph, line, at, 12_000, &reference);
+            let nodes = place_line(
+                job.services(),
+                paragraph,
+                line,
+                at,
+                12_000,
+                &reference,
+                Numbers::default(),
+            );
             let nodes = nodes.expect("test: placed");
             let texts = nodes[1..].iter().map(|node| node.rect);
             texts.fold((i32::MAX, i32::MIN), |(left, right), [x, _, width, _]| {

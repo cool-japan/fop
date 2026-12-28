@@ -520,7 +520,8 @@ fn objects_that_are_left_out_are_reported_with_their_place() {
         events,
         [
             (id, Some("footnote"), Some(1)),
-            (id, Some("external-graphic"), Some(2))
+            // The store of the images reports what it cannot get.
+            ("resources.not-found", None, None)
         ]
     );
 }
