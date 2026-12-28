@@ -19,6 +19,7 @@ mod links;
 mod page;
 mod paint;
 mod text;
+mod vector;
 
 /// PDF renderer
 pub struct PdfRenderer {

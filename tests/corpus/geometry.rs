@@ -9,7 +9,8 @@ use crate::written::{applied, corners, ps_pages, svg_filled, then, Filled, NONE}
 use fop_context::Context;
 use fop_core::style::{BorderStyle, Visibility};
 use fop_layout::area::page::{Decoration, PageArea, PageNode, PageNodeKind, PageSink};
-use fop_render::Engine;
+use fop_render::{Conversion, Engine};
+use fop_resources::ImageId;
 
 /// Two numbers with three decimals make a corner, and sines of `f32` a turned one.
 const NEAR: f64 = 0.0025;
@@ -139,7 +140,13 @@ pub fn visit(
     }
 }
 
-fn expected(page: &PageArea) -> Expected {
+/// SVG images are no images in the files but shapes.
+fn is_vector(conversion: &Conversion, image: ImageId) -> bool {
+    let info = conversion.services().images.info(image);
+    info.is_some_and(|info| info.vector.is_some())
+}
+
+fn expected(conversion: &Conversion, page: &PageArea) -> Expected {
     let mut out = Expected::default();
     visit(page, |node, on_page, clip| {
         let rect = node.rect.map(|side| f64::from(side) / 1000.0);
@@ -155,6 +162,7 @@ fn expected(page: &PageArea) -> Expected {
                     out.filled.push((Filled { color, bounds }, visible));
                 }
             }
+            PageNodeKind::Image(image) if is_vector(conversion, *image) => {}
             PageNodeKind::Image(_) => out.images.push(on_page(rect)),
             _ => {}
         }
@@ -189,14 +197,14 @@ fn bounds([x, y, width, height]: [f64; 4]) -> [f64; 4] {
 }
 
 /// Compares every page and returns the numbers of shapes, images and turned viewports.
-pub fn compare(files: &Files, pages: &[PageArea]) -> [usize; 3] {
+pub fn compare(conversion: &Conversion, files: &Files, pages: &[PageArea]) -> [usize; 3] {
     let document = Document::load(&files.pdf).expect("test: read");
     let objects = document.pages().expect("test: pages");
     let ps = ps_pages(&files.ps);
     assert_eq!([objects.len(), ps.len(), files.svg.len()], [pages.len(); 3]);
     let mut counts = [0; 3];
     for (index, page) in pages.iter().enumerate() {
-        let expected = expected(page);
+        let expected = expected(conversion, page);
         let painted = interpret_page(&document, index, &objects[index]).expect("test: content");
         let mut pdf = Vec::new();
         let mut images = Vec::new();
@@ -250,7 +258,7 @@ fn check(source: &str) -> Option<[usize; 3]> {
     let mut pages = Pages::default();
     // Documents that the engine cannot lay out yet have a mark in the corpus.
     let [files, _] = Files::and_pages(&conversion, &fo, &mut pages).ok()?;
-    Some(compare(&files, &pages.0))
+    Some(compare(&conversion, &files, &pages.0))
 }
 
 #[test]

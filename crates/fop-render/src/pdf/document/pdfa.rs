@@ -10,6 +10,7 @@ use super::object::{encode_text_string, PdfValue};
 use super::parse::ContentUse;
 use super::serialize::{ascii_uri, managed_font_name, Prepared};
 use super::types::{LinkAnnotation, LinkDestination, PdfDocument, PdfOutlineItem, PdfPage};
+use super::vector::is_transparency;
 use crate::pdf::font::{FontObjects, TrueTypeProgram};
 use crate::pdf::simple::BuiltinFont;
 
@@ -142,6 +143,21 @@ fn obstacles(document: &PdfDocument, prepared: &Prepared) -> Vec<String> {
                 list_pages(&pages)
             ));
         }
+    }
+    let is_mixed = |page: &PageFacts| {
+        let content = page.content.as_ref();
+        content.is_some_and(|content| content.names.iter().any(|name| is_transparency(name)))
+    };
+    let pages = prepared.pages.iter().enumerate();
+    let pages: Vec<usize> = pages
+        .filter(|(_, page)| is_mixed(page))
+        .map(|(index, _)| index + 1)
+        .collect();
+    if !pages.is_empty() {
+        found.push(format!(
+            "masks or modes of mixing are used on {} (6.4)",
+            list_pages(&pages)
+        ));
     }
     for (index, image) in document.image_xobjects.iter().enumerate() {
         if used_on(&format!("Im{index}")).is_empty() {

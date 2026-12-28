@@ -3,7 +3,9 @@
 use fop_context::{Context, Event, Severity};
 use fop_core::{FoTree, NodeId};
 use fop_fonts::FontSession;
-use fop_resources::{uri_specification, ImageError, ImageId, ImageStore, ResourceError, Uri};
+use fop_resources::{
+    uri_specification, ImageError, ImageFormat, ImageId, ImageStore, ResourceError, Uri,
+};
 
 /// The services of one job: limits and events, fonts and images
 ///
@@ -93,6 +95,30 @@ impl Services<'_> {
                 Err(error.into())
             }
         }
+    }
+
+    /// The image in an `fo:instream-foreign-object`, whose content is `xml`. `None` if it
+    /// is not SVG, which is not reported here.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::load_image`]
+    pub fn foreign_image(
+        &self,
+        tree: &FoTree,
+        node: NodeId,
+        xml: &str,
+    ) -> Option<Result<ImageId, ImageError>> {
+        if ImageFormat::detect(xml.as_bytes()) != ImageFormat::Svg {
+            return None;
+        }
+        // Without a base that can be used, relative references in it find nothing.
+        let base = Uri::base_in_scope(self.base, tree.base_uris(node));
+        let base = base.ok().flatten();
+        Some(
+            self.images
+                .insert_at(self.ctx, xml.as_bytes().into(), base.as_ref()),
+        )
     }
 }
 

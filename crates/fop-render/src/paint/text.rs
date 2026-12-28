@@ -187,6 +187,8 @@ pub(crate) enum TextSource<'a> {
     Area(&'a Area),
     /// The style of a text on a [`PageArea`](page::PageArea)
     Style(&'a ComputedStyle),
+    /// That of a text in an SVG image
+    Shaped(&'a TextStyle),
 }
 
 #[cfg(feature = "raster")]
@@ -205,6 +207,7 @@ impl TextSource<'_> {
                 }
                 text
             }
+            Self::Shaped(style) => style.clone(),
         }
     }
 }

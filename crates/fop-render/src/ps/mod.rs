@@ -15,6 +15,7 @@ mod page;
 mod stream;
 #[cfg(test)]
 mod tests;
+mod vector;
 
 pub use document::PsDocument;
 pub use page::PsPage;
@@ -102,12 +103,12 @@ impl PsRenderer {
             Some(conversion) => Lines::collect(conversion, area_tree)?,
             None => Lines::collect(&Conversion::standard(), area_tree)?,
         };
-        let fonts = Fonts::collect(&lines, area_tree)?;
+        let mut fonts = Fonts::collect(&lines, area_tree)?;
         let mut document = PsDocument::new();
         for (id, area) in paint::pages(area_tree) {
             lines.conversion().context().checkpoint()?;
             let mut page = PsPage::new(area.width(), area.height());
-            page.paint(area_tree, id, (&mut images, &lines, &fonts));
+            page.paint(area_tree, id, (&mut images, &lines, &mut fonts));
             document.add_page(page);
         }
         document.embedded = fonts.embedded;
@@ -135,6 +136,8 @@ struct Images {
     store: DocumentImages,
     of_area: HashMap<AreaId, Rc<PsImage>>,
     known: HashMap<ImageId, Option<Rc<PsImage>>>,
+    /// Those that are painted without their invisible pixels
+    cut_out: HashMap<ImageId, Option<CutOut>>,
 }
 
 impl Images {
@@ -161,6 +164,19 @@ impl Images {
         }
     }
 }
+
+impl Images {
+    /// An image of which only the visible pixels are painted. The outer value is `None` if it
+    /// cannot be shown, and the inner one if all of its pixels are visible.
+    fn find_cut_out(&mut self, image: ImageId) -> Result<Option<CutOut>> {
+        self.store
+            .converted(image, &mut self.cut_out, |images, image| {
+                Ok(PsImage::cut_out(images, image)?.map(Rc::new))
+            })
+    }
+}
+
+type CutOut = Option<Rc<PsImage>>;
 
 fn convert(images: &DocumentImages, image: &LoadedImage) -> Result<Rc<PsImage>> {
     PsImage::new(images, image).map(Rc::new)

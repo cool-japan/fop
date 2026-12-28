@@ -1,11 +1,12 @@
 //! The picture of a page while it is painted.
 
-use super::MAX_PIXELS;
+use super::{far, MAX_PIXELS};
 use crate::paint::{apply, bounds, concat, inverse, Dash, Frame, Matrix, Segment, Shape};
 use fop_types::{Color, FopError, Result};
+use std::rc::Rc;
 use tiny_skia::{
-    FillRule, FilterQuality, Mask, Paint, Path, PathBuilder, Pattern, Pixmap, PixmapRef, Rect,
-    SpreadMode, Transform,
+    BlendMode, FillRule, FilterQuality, Mask, Paint, Path, PathBuilder, Pattern, Pixmap, PixmapRef,
+    Rect, SpreadMode, Transform,
 };
 
 /// Most pixels that the page and its groups have together. A group needs room only from
@@ -55,12 +56,21 @@ impl Area {
     }
 }
 
-/// The clipping rectangle in pixels. All clips have edges along the axes, so what they
-/// have in common is a rectangle, too.
+/// What can be seen, in pixels
 #[derive(Debug)]
-struct Clip {
-    /// `None` if nothing is left
-    rectangle: Option<Rect>,
+pub(super) struct Clip {
+    /// Everything is in this rectangle. `None` if nothing is left.
+    pub rectangle: Option<Rect>,
+    /// What is left of it, together with all clips around. `None` if that is all of it.
+    pub shape: Option<Rc<ShapeMask>>,
+}
+
+/// A mask of the size of the page
+#[derive(Debug)]
+pub(super) struct ShapeMask {
+    pub mask: Mask,
+    /// Everything else is 0.
+    pub used: Area,
 }
 
 /// A mask that is empty outside of `edges`
@@ -71,27 +81,32 @@ struct ClipMask {
 }
 
 /// What is painted as one group
-#[derive(Debug)]
-struct Layer {
+#[derive(Debug, Default)]
+pub(super) struct Layer {
     /// `None` until something is painted
-    pixmap: Option<Pixmap>,
+    pub pixmap: Option<Pixmap>,
     /// Where something is painted
-    used: Option<Area>,
-    opacity: f32,
+    pub used: Option<Area>,
+    pub opacity: f32,
+    pub blend: BlendMode,
+    pub mask: Option<LayerMask>,
 }
+
+/// The mask of a group; `None` hides all of it
+pub(super) type LayerMask = Option<ShapeMask>;
 
 /// A page in pixels. Positions are in points from its top left corner.
 #[derive(Debug)]
 pub(super) struct Canvas {
-    page: Pixmap,
+    pub(super) page: Pixmap,
     /// From the coordinates that hold now, in points, to pixels
-    matrix: Matrix,
+    pub(super) matrix: Matrix,
     /// Those around the open transformations
     matrices: Vec<Matrix>,
-    layers: Vec<Layer>,
+    pub(super) layers: Vec<Layer>,
     /// Empty pictures of groups that are finished
-    spare: Vec<Pixmap>,
-    clips: Vec<Clip>,
+    pub(super) spare: Vec<Pixmap>,
+    pub(super) clips: Vec<Clip>,
     /// Made for the first shape that crosses the edge of a clip, and then used again for
     /// others. It has the size of the page, so there is only one, however deep the clips
     /// are nested.
@@ -99,7 +114,17 @@ pub(super) struct Canvas {
     /// Most pixels of the page and the groups together
     pub(super) maximum: u64,
     /// Why the page cannot be finished
-    error: Option<FopError>,
+    pub(super) error: Option<FopError>,
+    /// Masks for clips and groups that can be used again, all of them 0
+    pub(super) spare_masks: Vec<Mask>,
+    /// Number of the masks, with the spare ones
+    pub(super) masks: u64,
+    /// The mask for the next group
+    pub(super) ready_mask: Option<LayerMask>,
+    /// The page around the cell that is painted now, and the matrix of the cell
+    pub(super) around: Option<(Box<Canvas>, Matrix)>,
+    /// The last cell, and the way from its pixels to the page
+    pub(super) cell: Option<(Pixmap, Transform)>,
 }
 
 impl Canvas {
@@ -124,6 +149,11 @@ impl Canvas {
             mask: None,
             maximum: MAX_LAYER_PIXELS,
             error: None,
+            spare_masks: Vec::new(),
+            masks: 0,
+            ready_mask: None,
+            around: None,
+            cell: None,
         })
     }
 
@@ -156,8 +186,6 @@ impl Canvas {
     }
 
     /// Up to the end the matrix leads from the coordinates of everything to those of now.
-    /// Only turns by multiples of 90 degrees may be around a clip, because all clips are
-    /// rectangles.
     pub fn begin_transform(&mut self, matrix: Matrix) {
         self.matrices.push(self.matrix);
         self.matrix = concat(matrix, self.matrix);
@@ -177,7 +205,7 @@ impl Canvas {
         Transform::from_row(a, b, c, d, e, f)
     }
 
-    fn pixels(&self, frame: Frame) -> Option<Rect> {
+    pub(super) fn pixels(&self, frame: Frame) -> Option<Rect> {
         let (width, height) = (frame.width.max(0.0), frame.height.max(0.0));
         let around = bounds(self.matrix, Frame::new(frame.x, frame.y, width, height));
         Rect::from_ltrb(
@@ -189,7 +217,7 @@ impl Canvas {
     }
 
     /// Where something can be seen
-    fn visible(&self) -> Option<Rect> {
+    pub(super) fn visible(&self) -> Option<Rect> {
         match self.clips.last() {
             Some(clip) => clip.rectangle,
             None => Rect::from_xywh(
@@ -217,22 +245,40 @@ impl Canvas {
     }
 
     pub fn begin_clip(&mut self, frame: Frame) {
+        let [a, b, c, d, ..] = self.matrix;
+        if (a != 0.0 || d != 0.0) && (b != 0.0 || c != 0.0) {
+            // Turned by another angle than 90 degrees
+            self.clip_turned(frame);
+            return;
+        }
         let rectangle = self.pixels(frame).and_then(|frame| {
             let seen = intersection(frame, self.visible()?)?;
             (seen.width() > 0.0 && seen.height() > 0.0).then_some(seen)
         });
-        self.clips.push(Clip { rectangle });
+        let around = self.clips.last();
+        let shape = around.and_then(|around| Some((around.shape.clone()?, around.rectangle)));
+        let shape = match (shape, rectangle) {
+            (Some((_, around)), Some(own)) if around != rectangle => {
+                self.clip_shape(&PathBuilder::from_rect(own), FillRule::Winding);
+                return;
+            }
+            (Some((shape, _)), Some(_)) => Some(shape),
+            _ => None,
+        };
+        self.clips.push(Clip { rectangle, shape });
     }
 
     pub fn end_clip(&mut self) {
-        self.clips.pop();
+        let shape = self.clips.pop().and_then(|clip| clip.shape);
+        if let Some(shape) = shape.and_then(|shape| Rc::try_unwrap(shape).ok()) {
+            self.put_away(shape);
+        }
     }
 
     pub fn begin_group(&mut self, opacity: f64) {
         self.layers.push(Layer {
-            pixmap: None,
-            used: None,
             opacity: opacity as f32,
+            ..Layer::default()
         });
     }
 
@@ -243,8 +289,11 @@ impl Canvas {
         let (Some(mut pixmap), Some(used)) = (layer.pixmap, layer.used) else {
             return;
         };
+        let is_hidden = matches!(layer.mask, Some(None));
+        let mask = layer.mask.flatten();
+        let place = used.rectangle().filter(|_| !is_hidden);
         // What is clipped is not in the group.
-        if let (Some(place), Some(target)) = (used.rectangle(), self.target(used)) {
+        if let Some((place, target)) = place.and_then(|place| Some((place, self.target(used)?))) {
             let paint = Paint {
                 shader: Pattern::new(
                     pixmap.as_ref(),
@@ -254,9 +303,14 @@ impl Canvas {
                     Transform::identity(),
                 ),
                 anti_alias: false,
+                blend_mode: layer.blend,
                 ..Paint::default()
             };
-            target.fill_rect(place, &paint, Transform::identity(), None);
+            let mask = mask.as_ref().map(|shape| &shape.mask);
+            target.fill_rect(place, &paint, Transform::identity(), mask);
+        }
+        if let Some(mask) = mask {
+            self.put_away(mask);
         }
         let width = pixmap.width();
         clear(pixmap.data_mut(), width, 4, used);
@@ -303,6 +357,17 @@ impl Canvas {
         let Some(area) = self.touched(bounds) else {
             return;
         };
+        let Some(path) = far::cut(path, (self.page.width(), self.page.height())) else {
+            return;
+        };
+        let path = &*path;
+        let clip = self.clips.last();
+        if let Some(shape) = clip.and_then(|clip| clip.shape.clone()) {
+            if let Some(target) = self.target(area) {
+                target.fill_path(path, paint, rule, Transform::identity(), Some(&shape.mask));
+            }
+            return;
+        }
         // The mask is moved out while the target is borrowed.
         let mask = match self.crossed_edges(bounds) {
             None => None,
@@ -321,7 +386,7 @@ impl Canvas {
     }
 
     /// The clip, if a shape crosses its edge
-    fn crossed_edges(&self, bounds: Rect) -> Option<Rect> {
+    pub(super) fn crossed_edges(&self, bounds: Rect) -> Option<Rect> {
         let edges = self.clips.last()?.rectangle?;
         let (width, height) = (self.page.width() as f32, self.page.height() as f32);
         // An edge of the page needs no mask.
@@ -554,7 +619,7 @@ impl Canvas {
 }
 
 /// `None` if they have no point in common
-fn intersection(a: Rect, b: Rect) -> Option<Rect> {
+pub(super) fn intersection(a: Rect, b: Rect) -> Option<Rect> {
     Rect::from_ltrb(
         a.left().max(b.left()),
         a.top().max(b.top()),
@@ -564,7 +629,7 @@ fn intersection(a: Rect, b: Rect) -> Option<Rect> {
 }
 
 /// Sets a part of a picture to zero that has so many bytes for a pixel.
-fn clear(data: &mut [u8], width: u32, pixel: usize, area: Area) {
+pub(super) fn clear(data: &mut [u8], width: u32, pixel: usize, area: Area) {
     let row = width as usize * pixel;
     let columns = area.left as usize * pixel..area.right as usize * pixel;
     let rows = data.chunks_exact_mut(row.max(1));

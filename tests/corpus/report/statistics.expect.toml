@@ -71,7 +71,6 @@ The blue rectangle of the SVG image: 100pt wide, centred, directly below the tit
 1pt type of the line adds its descender (0.21) below the image and 0.04 of half-leading
 on both sides, so the line is 50.28 high."""
 known_failure = ["graphics-02"]
-known_failure_new = ["S6-V"]
 
 [[check]]
 kind = "same-line"

@@ -12,9 +12,11 @@ mod pdfa;
 mod serialize;
 mod stream;
 pub mod types;
+mod vector;
 pub(crate) mod xmp;
 
-pub(super) use stream::{DocumentStream, PageParts};
+pub(super) use stream::{DocumentStream, FormKind, PageParts};
+pub(super) use vector::ShadingUse;
 
 pub use object::{ObjectRef, PdfDict, PdfValue};
 

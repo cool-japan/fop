@@ -17,7 +17,7 @@ pub(super) mod tests;
 
 pub(super) use jpeg::stream as jpeg_stream;
 
-use super::{ImageError, ImageFormat, ImageInfo, Raster};
+use super::{svg, ImageError, ImageFormat, ImageInfo, Raster};
 
 /// More pixels than this are never decoded, also without a limit: JPEG files
 /// cannot have many more, and sizes in bytes stay within 64 bits.
@@ -33,6 +33,7 @@ pub(super) fn probe(data: &[u8]) -> Result<ImageInfo, ImageError> {
         ImageFormat::Gif => gif::probe(data),
         #[cfg(feature = "tiff")]
         ImageFormat::Tiff => tiff::probe(data),
+        ImageFormat::Svg => svg::probe(data),
         format => Err(ImageError::UnsupportedFormat(format)),
     }
 }
@@ -47,6 +48,10 @@ pub(super) fn decode(format: ImageFormat, data: &[u8]) -> Result<Raster, ImageEr
         ImageFormat::Gif => gif::decode(data),
         #[cfg(feature = "tiff")]
         ImageFormat::Tiff => tiff::decode(data),
+        ImageFormat::Svg => Err(ImageError::unsupported(
+            format,
+            "only the layout engine for whole pages paints it, and as shapes",
+        )),
         format => Err(ImageError::UnsupportedFormat(format)),
     }
 }

@@ -156,6 +156,28 @@ impl Fonts {
         self.add(conversion, wanted, &format!("Page{page}-"))
     }
 
+    /// Adds what more lines of the page need.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the job is stopped.
+    pub fn collect_more(
+        &mut self,
+        conversion: &Conversion,
+        lines: &[ShapedLine],
+        page: usize,
+    ) -> Result<()> {
+        let mut wanted = Glyphs::default();
+        for line in lines {
+            wanted.add(line, true);
+        }
+        for (key, glyphs) in &mut wanted.fonts {
+            glyphs.retain(|glyph, _| !self.codes.contains_key(&(*key, *glyph)));
+        }
+        wanted.fonts.retain(|_, glyphs| !glyphs.is_empty());
+        self.add(conversion, wanted, &format!("Page{page}-"))
+    }
+
     fn add(&mut self, conversion: &Conversion, wanted: Glyphs, prefix: &str) -> Result<()> {
         if wanted.has_object && !std::mem::replace(&mut self.has_object, true) {
             FontProblems::report_object(conversion.context())?;

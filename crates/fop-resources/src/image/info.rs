@@ -23,7 +23,8 @@ pub enum ImageFormat {
     Bmp,
     /// WebP; not decoded
     WebP,
-    /// SVG; not decoded
+    /// SVG, also compressed. It has no pixels, so it is not decoded: renderers paint
+    /// its [`source`](super::ImageStore::source).
     Svg,
     /// Encapsulated PostScript; not decoded
     Eps,
@@ -175,13 +176,26 @@ pub struct JpegTraits {
     pub adobe_transform: Option<u8>,
 }
 
+/// What only images without pixels have
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct VectorTraits {
+    /// The width that the image gives itself, in pixels of 1/96 inch; greater than 0
+    pub width: f64,
+    /// The height in the same unit
+    pub height: f64,
+    /// Whether a `viewBox` scales the content to this size. Without it, the content has
+    /// its own size, and what is outside of the image is cut off.
+    pub has_view_box: bool,
+}
+
 /// What is known about an image without decoding it
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct ImageInfo {
     /// The format of the file
     pub format: ImageFormat,
-    /// Pixels in a stored row; more than 0
+    /// Pixels in a stored row; more than 0. For SVG images the width in whole pixels.
     pub width: u32,
     /// Number of stored rows; more than 0
     pub height: u32,
@@ -202,6 +216,8 @@ pub struct ImageInfo {
     pub jpeg: Option<JpegTraits>,
     /// Number of pages of a TIFF file, otherwise 1. The first one is used.
     pub pages: u32,
+    /// For SVG images only
+    pub vector: Option<VectorTraits>,
 }
 
 impl ImageInfo {
@@ -223,12 +239,16 @@ impl ImageInfo {
             orientation: Orientation::Normal,
             jpeg: None,
             pages: 1,
+            vector: None,
         }
     }
 
-    /// Number of pixels
+    /// Number of pixels, 0 for SVG images
     #[must_use]
     pub fn pixels(&self) -> u64 {
+        if self.vector.is_some() {
+            return 0;
+        }
         u64::from(self.width) * u64::from(self.height)
     }
 
@@ -236,9 +256,14 @@ impl ImageInfo {
     ///
     /// `default_dpi` is the resolution of images that do not have one, the
     /// `source-resolution` of the configuration. A value that is not a resolution
-    /// counts as 72.
+    /// counts as 72. The lengths in an SVG image do not depend on it: a pixel is 0.75pt
+    /// there.
     #[must_use]
     pub fn intrinsic_size(&self, default_dpi: f64) -> (Length, Length) {
+        if let Some(vector) = self.vector {
+            let points = |pixels: f64| Length::from_pt(pixels * 72.0 / 96.0);
+            return (points(vector.width), points(vector.height));
+        }
         let density = self
             .density
             .or_else(|| Density::per_inch(default_dpi, default_dpi))

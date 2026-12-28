@@ -19,17 +19,22 @@ use tiny_skia::Color;
 mod canvas;
 mod emoji;
 mod encode;
+mod far;
 mod glyphs;
 mod hsl;
 mod layers;
 mod page;
 mod pictures;
+mod sketch;
+mod vector;
 
 use canvas::Canvas;
 use emoji::PictureFonts;
 use glyphs::Glyphs;
 use page::PagePainter;
 use pictures::Pictures;
+
+pub(crate) use sketch::{picture_file, Sketchbook};
 
 pub use page::RasterPageSink;
 

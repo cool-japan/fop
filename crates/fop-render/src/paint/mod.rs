@@ -15,6 +15,7 @@ mod outline;
 mod page;
 mod shape;
 mod text;
+mod vector;
 
 pub(crate) use background::Tiles;
 #[cfg(feature = "raster")]
@@ -22,11 +23,9 @@ pub(crate) use glyphs::MAX_REPORTED;
 pub(crate) use glyphs::{has_objects, items, readable, win_ansi_char, FontProblems, Item};
 pub(crate) use held::{late_places, waits_for_none, without_content, CompletePage, HeldPages};
 pub(crate) use outline::{outline_of, Drawing};
-#[cfg(feature = "raster")]
-pub(crate) use page::apply;
 pub(crate) use page::{
-    bounds, concat, intersection, inverse, is_visible, late_in_late, upwards, LateContent, Matrix,
-    PageWalker, Surroundings, IDENTITY,
+    apply, bounds, concat, intersection, inverse, is_visible, late_in_late, upwards, LateContent,
+    Matrix, PageWalker, Surroundings, IDENTITY,
 };
 pub(crate) use shape::{end_of_dots, Dash, Segment, Shape};
 #[cfg(feature = "raster")]
@@ -35,8 +34,14 @@ pub(crate) use text::{
     compatible_families, decoration_bars, other_fonts, Decoration, Lines, TextRun,
 };
 
+pub(crate) use vector::{
+    is_vector, Abilities, Brush, Course, Gradient, Group, Line, Placed, Spread, TileUse, Vectors,
+};
+
+use crate::engine::Conversion;
 use crate::visible_background;
 use fop_context::EventId;
+use fop_fonts::ShapedLine;
 use fop_layout::area::page::PageNode;
 use fop_layout::area::TraitSet;
 use fop_layout::{Area, AreaId, AreaTree, AreaType};
@@ -131,6 +136,41 @@ pub(crate) trait Painter {
     fn late(&mut self, _place: u32, _around: &Surroundings) {}
     /// The next area on a finished page that is in no other one
     fn begin_part(&mut self, _node: &PageNode) {}
+
+    // The rest is for SVG images. A format without them shows nothing of it.
+
+    fn abilities(&self) -> Abilities {
+        Abilities::NONE
+    }
+    /// The lines that the next image has, which is the one with this number
+    fn fonts(&mut self, _conversion: &Conversion, _image: ImageId, _lines: &[ShapedLine]) {}
+    /// Everything up to `end_picture` is that image in this frame. If this returns `false`,
+    /// it is on the page already and must not be painted; `end_picture` is not called then.
+    fn begin_picture(&mut self, _image: ImageId, _frame: Frame) -> bool {
+        true
+    }
+    fn end_picture(&mut self) {}
+    /// Fill a path by one of the two rules.
+    fn fill(&mut self, _path: &[Segment], _is_even_odd: bool, _brush: Brush<'_>) {}
+    fn stroke(&mut self, _path: &[Segment], _line: &Line, _brush: Brush<'_>) {}
+    /// Up to `end_clip` only what is in the path can be seen.
+    fn begin_clip_path(&mut self, _path: &[Segment], _is_even_odd: bool) {
+        self.begin_clip(Frame::new(0.0, 0.0, 0.0, 0.0));
+    }
+    fn begin_group(&mut self, _group: &Group) {}
+    fn end_group(&mut self) {}
+    /// Up to `end_mask` a mask is painted instead, in shades of gray. The next group gets
+    /// it, and shows as much of itself as the mask is white.
+    fn begin_mask(&mut self) {}
+    fn end_mask(&mut self) {}
+    /// Up to `end_tile` the cell of a pattern is painted, whose corner is at (0, 0). The
+    /// next [`Brush::Tile`] has it. The matrix leads to the coordinates of that shape.
+    fn begin_tile(&mut self, _size: (f64, f64), _matrix: Matrix) {}
+    fn end_tile(&mut self) {}
+    /// Paint a picture of an SVG image, or a part of one that had to become pixels.
+    fn pixels(&mut self, image: ImageId, frame: Frame) {
+        self.image(Picture::Id(image), frame);
+    }
 }
 
 /// The pages of a document in order.

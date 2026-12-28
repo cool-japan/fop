@@ -5,6 +5,7 @@ use super::glyphs::Glyphs;
 use super::pictures::{File, Pictures};
 use super::{RasterFormat, RasterRenderer};
 use crate::engine::Conversion;
+use crate::paint::{Abilities, Brush, Group, Line, Segment, TileUse};
 use crate::paint::{
     CompletePage, Frame, HeldPages, LinkArea, Matrix, PageWalker, Painter, Picture, Shape,
     Surroundings, TextRun, Tiles,
@@ -16,12 +17,12 @@ use fop_resources::ImageId;
 use fop_types::{Length, Result};
 
 /// Paints onto a page. Errors are left in the canvas.
-pub(super) struct PagePainter<'p, 'a> {
+pub(crate) struct PagePainter<'p, 'a> {
     /// Has the images of [`Picture::Area`]
-    pub tree: Option<&'a AreaTree>,
-    pub glyphs: &'p mut Glyphs,
-    pub pictures: &'p mut Pictures<'a>,
-    pub canvas: &'p mut Canvas,
+    pub(super) tree: Option<&'a AreaTree>,
+    pub(super) glyphs: &'p mut Glyphs,
+    pub(super) pictures: &'p mut Pictures<'a>,
+    pub(super) canvas: &'p mut Canvas,
 }
 
 impl PagePainter<'_, '_> {
@@ -97,6 +98,53 @@ impl Painter for PagePainter<'_, '_> {
                 .paint_tiles(File::Id(image), tiles, self.canvas);
             self.keep(result);
         }
+    }
+
+    fn abilities(&self) -> Abilities {
+        Abilities {
+            vectors: true,
+            masks: true,
+            blend: |_| true,
+            tiles: TileUse::All,
+            is_raster: true,
+            resolution: self.canvas.resolution(),
+        }
+    }
+
+    fn fill(&mut self, path: &[Segment], is_even_odd: bool, brush: Brush<'_>) {
+        self.canvas.fill_shape(path, is_even_odd, brush);
+    }
+
+    fn stroke(&mut self, path: &[Segment], line: &Line, brush: Brush<'_>) {
+        self.canvas.stroke_shape(path, line, brush);
+    }
+
+    fn begin_clip_path(&mut self, path: &[Segment], is_even_odd: bool) {
+        self.canvas.begin_clip_path(path, is_even_odd);
+    }
+
+    fn begin_group(&mut self, group: &Group) {
+        self.canvas.begin_mixed_group(group);
+    }
+
+    fn end_group(&mut self) {
+        self.canvas.end_group();
+    }
+
+    fn begin_mask(&mut self) {
+        self.canvas.begin_mask();
+    }
+
+    fn end_mask(&mut self) {
+        self.canvas.end_mask();
+    }
+
+    fn begin_tile(&mut self, size: (f64, f64), matrix: Matrix) {
+        self.canvas.begin_cell(size, matrix);
+    }
+
+    fn end_tile(&mut self) {
+        self.canvas.end_cell();
     }
 }
 
