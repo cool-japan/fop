@@ -15,7 +15,9 @@ readme = "README.md"
 
 [features]
 default = ["raster"]
-raster = ["resvg", "usvg", "tiny-skia", "jpeg-encoder", "oxiarc-jpeg"]
+# Images contain the outlines of the letters, also of the standard fonts, which only
+# the system can supply
+raster = ["resvg", "usvg", "tiny-skia", "jpeg-encoder", "oxiarc-jpeg", "system-fonts"]
 # Off by default: the front ends choose what a program contains
 system-fonts = ["fop-layout/system-fonts"]
 segment-icu = ["fop-layout/segment-icu"]

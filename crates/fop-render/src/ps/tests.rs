@@ -1,6 +1,6 @@
 use super::*;
 use crate::image_pixels::tests::png_file;
-use crate::paint::{Frame, Shape, TextRun};
+use crate::paint::{Frame, Shape};
 use fop_layout::area::{BorderStyle, FontStyle, TextDecoration, TraitSet};
 use fop_layout::{Area, AreaType};
 use fop_types::{Color, Length, Rect};
@@ -184,10 +184,12 @@ fn spacing_and_decoration_are_applied() {
         ..helvetica(10.0)
     };
     let commands = commands(vec![text("a b", 0.0, traits)]);
-    assert!(commands.contains(&"3 0 32 1 0 (a b) awidthshow".to_string()));
+    // XSL-FO 1.1, 7.17.2: half of the space is on either side of a letter, and none at
+    // the ends of the line. The space has the word spacing in place of it (7.17.8):
+    // 6 + 0.5 + 1.5, 6 + 1.5 + 0.5, 6
+    assert!(commands.contains(&"(a b) [8 8 6] xshow".to_string()));
     let line = numbers(with_operator(&commands, "frect")[0]);
-    // 3 letters of 6pt, 3 x 1pt and 1 x 3pt
-    assert_eq!((line[0], line[2], line[3]), (20.0, 24.0, 0.5));
+    assert_eq!((line[0], line[2], line[3]), (20.0, 22.0, 0.5));
     let baseline = numbers(with_operator(&commands, "M")[0])[1];
     assert!(line[1] < baseline && line[1] > baseline - 2.0);
 }
@@ -199,7 +201,12 @@ fn dots_of_a_leader_are_shown() {
         ..helvetica(10.0)
     };
     let commands = commands(vec![text("....", 0.0, traits)]);
-    assert_eq!(with_operator(&commands, "SH"), ["(....) SH"]);
+    // The dots share the 200pt of the area equally (XSL-FO 1.1, 7.22.5). The line
+    // ends with the last one, which is 278/1000 wide.
+    assert_eq!(
+        with_operator(&commands, "xshow"),
+        ["(....) [50 50 50 2.78] xshow"]
+    );
 }
 
 #[test]
@@ -207,7 +214,10 @@ fn characters_without_a_glyph_are_reported() {
     let tree = page_with(vec![text("日本 a 日", 0.0, helvetica(10.0))]);
     let document = PsRenderer::new().render(&tree).expect("test: ps");
     assert_eq!(document.missing_characters(), "日本");
-    assert!(document.to_string().contains("(?? a ?) SH"));
+    let page = document.to_string();
+    assert!(page.contains("( a ) SH"));
+    // The box is a frame: two rectangles that are filled by the rule "even-odd".
+    assert_eq!(page.matches(" eofill\n").count(), 3);
 }
 
 #[test]
@@ -422,16 +432,14 @@ fn a_page_saves_and_restores_the_graphics_state() {
 }
 
 #[test]
-fn a_page_paints_shapes_and_text_without_an_area_tree() {
+fn a_page_paints_shapes_without_an_area_tree() {
     let mut page = PsPage::new(Length::from_pt(100.0), Length::from_pt(100.0));
     let frame = Frame::new(10.0, 20.0, 30.0, 40.0);
     page.add_shape(&Shape::Rectangle {
         frame,
         color: Color::GREEN,
     });
-    page.add_text(&TextRun::new("t", &TraitSet::default(), frame));
-    assert_eq!(page.commands[..2], ["0 1 0 RGB", "10 40 30 40 frect"]);
-    assert_eq!(page.commands.last().map(String::as_str), Some("(t) SH"));
+    assert_eq!(page.commands, ["0 1 0 RGB", "10 40 30 40 frect"]);
 }
 
 // ── Ghostscript ──────────────────────────────────────────────────────────────
@@ -525,12 +533,14 @@ fn ghostscript_shows_everything_in_its_place() {
     let (first, last) = (rows[0], rows[rows.len() - 1]);
     assert!((196..204).contains(&first), "top of the accents: {first}");
     assert!((215..219).contains(&last), "baseline: {last}");
-    // Widths of Times-Bold: E 667, L 667, O 778, Z 667 = 2779, at 20pt 55.6
+    // Widths of Times-Bold: E 667, O 778. Layout has no widths for L and Z with accents
+    // and gives them 500 each, which they are fitted to: 2445, at 20pt 48.9. The Z has
+    // 0.5pt of white space at its right side.
     let right = (0..width)
         .rev()
         .find(|x| (196..219).any(|y| blue(*x, y)))
         .expect("test: ink");
-    assert!((72..77).contains(&right), "right end: {right}");
+    assert!((66..70).contains(&right), "right end: {right}");
 }
 
 #[cfg(feature = "raster")]

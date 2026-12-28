@@ -1,8 +1,10 @@
 //! One page of a PostScript document.
 
 use super::encoding::{self, Encoding};
+use super::fonts::{EmbeddedFont, Fonts, PsFont, Shown};
 use super::Images;
-use crate::paint::{self, number, Dash, Frame, Painter, Segment, Shape, TextRun};
+use crate::paint::{self, number, Dash, Frame, Item, Lines, Painter, Segment, Shape, TextRun};
+use fop_fonts::{FontKey, PlacedGlyph};
 use fop_layout::{AreaId, AreaTree};
 use fop_types::font_metrics::StandardFont;
 use fop_types::{Color, Length};
@@ -18,7 +20,7 @@ pub struct PsPage {
     pub(super) width: f64,
     pub(super) height: f64,
     pub(super) commands: Vec<String>,
-    pub(super) fonts: BTreeSet<(StandardFont, Encoding)>,
+    pub(super) fonts: BTreeSet<PsFont>,
     pub(super) missing: BTreeSet<char>,
     pub(super) has_images: bool,
     pub(super) has_transparency: bool,
@@ -41,9 +43,18 @@ impl PsPage {
         }
     }
 
-    pub(super) fn paint(&mut self, tree: &AreaTree, id: AreaId, images: &Images) {
-        let mut painter = PagePainter { page: self, images };
-        paint::paint_children(tree, id, (0.0, 0.0), &mut painter);
+    pub(super) fn paint(
+        &mut self,
+        tree: &AreaTree,
+        id: AreaId,
+        (images, lines, fonts): (&Images, &Lines, &Fonts),
+    ) {
+        let mut painter = PagePainter {
+            page: self,
+            images,
+            fonts,
+        };
+        paint::paint_children(tree, id, (0.0, 0.0), lines, &mut painter);
     }
 
     fn push(&mut self, command: impl Into<String>) {
@@ -148,45 +159,114 @@ impl PsPage {
         }
     }
 
-    pub(super) fn add_text(&mut self, run: &TextRun<'_>) {
+    pub(super) fn add_text(&mut self, run: &TextRun<'_>, fonts: &Fonts) {
         let Some(opacity) = self.opacity(run.color.a) else {
             return;
         };
-        let font_size = number(run.font_size);
-        if font_size == "0" {
+        if number(run.size) == "0" {
             // Nothing to be seen, and `show` stops the whole document with an
             // error if the font matrix cannot be inverted.
             return;
         }
-        let encoded = encoding::encode(run.face, run.text);
-        self.missing.extend(&encoded.missing);
         self.set_color(run.color, opacity);
-        self.push(format!("{} M", self.point((run.x, run.baseline))));
-        for part in &encoded.parts {
-            self.fonts.insert((part.font, part.encoding));
-            let font = font_name(part.font, part.encoding);
-            self.push(format!("/{font} {font_size} FN"));
-            let text = encoding::literal(&part.bytes);
-            let (word, letter) = (number(run.word_spacing), number(run.letter_spacing));
-            self.push(if word == "0" && letter == "0" {
-                format!("{text} SH")
-            } else {
-                // Code 32 is not a space in the second vector.
-                let word = match part.encoding {
-                    Encoding::WinAnsi | Encoding::BuiltIn => word,
-                    Encoding::Extended => "0".to_string(),
-                };
-                format!("{word} 0 32 {letter} 0 {text} awidthshow")
-            });
+        let mut is_backwards = false;
+        let mut texts: Vec<Shown> = Vec::new();
+        let mut marks = Vec::new();
+        run.items(|item| match item {
+            Item::Run { backwards, .. } => is_backwards = backwards,
+            // The character for objects in a text has no appearance.
+            Item::Object { .. } => {}
+            Item::Cluster(glyphs, text) => {
+                for (index, glyph) in glyphs.iter().enumerate() {
+                    let code = fonts.code(glyphs, index, text, is_backwards);
+                    let Some(code) = code else {
+                        self.missing.extend(text.chars());
+                        let place = (glyph.x.to_pt(), glyph.y.to_pt());
+                        marks.push(run.mark(place, glyph.advance.to_pt(), glyph.size.to_pt()));
+                        continue;
+                    };
+                    if is_filler(glyph, glyphs) {
+                        continue;
+                    }
+                    let size = glyph.size.to_pt();
+                    let (x, y) = (run.x + glyph.x.to_pt(), run.baseline - glyph.y.to_pt());
+                    let end = x + glyph.advance.to_pt();
+                    if let (Some(shown), Some(width)) = (texts.last_mut(), code.width) {
+                        let is_same =
+                            (shown.font, shown.size, shown.y) == (code.font, glyph.size, y);
+                        if let Some(widths) = shown.widths.as_mut().filter(|_| is_same) {
+                            shown.places.pop();
+                            shown.places.extend([x, end]);
+                            shown.bytes.push(code.byte);
+                            widths.push(width * size);
+                            continue;
+                        }
+                    }
+                    texts.push(Shown {
+                        font: code.font,
+                        size: glyph.size,
+                        places: vec![x, end],
+                        y,
+                        bytes: vec![code.byte],
+                        widths: code.width.map(|width| vec![width * size]),
+                    });
+                }
+            }
+        });
+        let mut last = None;
+        for shown in &texts {
+            self.push(format!("{} M", self.point((shown.places[0], shown.y))));
+            self.fonts.insert(shown.font);
+            if last.replace((shown.font, shown.size)) != Some((shown.font, shown.size)) {
+                let name = font_name(shown.font, &fonts.embedded);
+                self.push(format!("/{name} {} FN", number(shown.size.to_pt())));
+            }
+            self.show(shown);
+        }
+        for mark in &marks {
+            self.add_shape(mark);
         }
         for frame in run.decoration_frames() {
             self.fill_rectangle(frame);
         }
     }
+
+    fn show(&mut self, shown: &Shown) {
+        let text = encoding::literal(&shown.bytes);
+        let Some(distances) = shown.distances() else {
+            self.push(format!("{text} SH"));
+            return;
+        };
+        if let (None, [width]) = (&shown.widths, distances.as_slice()) {
+            self.push(format!("{text} {} SQ", number(*width)));
+            return;
+        }
+        // Lines have at most 255 characters.
+        let distances: Vec<String> = distances.into_iter().map(number).collect();
+        let distances: Vec<String> = distances.chunks(16).map(|line| line.join(" ")).collect();
+        let separator = if text.len() > 100 { "\n" } else { " " };
+        self.push(format!("{text}{separator}[{}] xshow", distances.join("\n")));
+    }
+}
+
+/// The space that a standard font shows for a character without width in a group
+fn is_filler(glyph: &PlacedGlyph<'_>, cluster: &[PlacedGlyph<'_>]) -> bool {
+    let is_space = matches!(glyph.font, FontKey::Standard(_)) && glyph.glyph.0 == 32;
+    cluster.len() > 1 && glyph.advance == Length::ZERO && is_space
+}
+
+/// The name of a font of the document.
+pub(super) fn font_name(font: PsFont, embedded: &[EmbeddedFont]) -> String {
+    match font {
+        PsFont::Standard(font, encoding) => encoded_name(font, encoding),
+        PsFont::Embedded(index) => embedded
+            .get(index)
+            .map_or_else(String::new, |font| font.name.clone()),
+    }
 }
 
 /// The name of a font with one of our encoding vectors.
-pub(super) fn font_name(font: StandardFont, encoding: Encoding) -> String {
+pub(super) fn encoded_name(font: StandardFont, encoding: Encoding) -> String {
     match encoding.name() {
         Some(encoding) => format!("{}-{encoding}", font.name()),
         None => font.name().to_string(),
@@ -207,6 +287,7 @@ impl std::fmt::Display for PsPage {
 struct PagePainter<'a> {
     page: &'a mut PsPage,
     images: &'a Images,
+    fonts: &'a Fonts,
 }
 
 impl Painter for PagePainter<'_> {
@@ -236,7 +317,7 @@ impl Painter for PagePainter<'_> {
     }
 
     fn text(&mut self, run: &TextRun<'_>) {
-        self.page.add_text(run);
+        self.page.add_text(run, self.fonts);
     }
 
     fn image(&mut self, area: AreaId, frame: Frame) {

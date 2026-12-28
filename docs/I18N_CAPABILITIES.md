@@ -18,11 +18,10 @@ called multilingual output complete. It never worked in converted documents.
 - The Japanese, Chinese or Korean forms of ideographs by `xml:lang` in PDF, if there
   are fonts for them. Without a language they are Japanese.
 - Kerning, ligatures, combining marks, joined Arabic letters, and the order of
-  letters within a piece of right-to-left text, in PDF.
-- PostScript output of the same standard characters and of Central European
-  letters, if the printer has fonts with them.
-- SVG and plain text output keep all characters. In SVG, the viewer has to
-  supply the font; PNG and JPEG use the fonts of the system.
+  letters within a piece of right-to-left text.
+- SVG, PostScript, PNG and JPEG output of the same characters from the fonts of the
+  system, at the same places. In SVG, the viewer has to have the font.
+- Plain text output of all characters.
 
 ## What does not work
 

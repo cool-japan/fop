@@ -16,6 +16,19 @@ pub(crate) enum Segment {
     Close,
 }
 
+#[cfg(feature = "raster")]
+impl Segment {
+    /// The segment with its points moved
+    pub fn map(self, place: impl Fn(Point) -> Point) -> Self {
+        match self {
+            Self::Move(p) => Self::Move(place(p)),
+            Self::Line(p) => Self::Line(place(p)),
+            Self::Curve(a, b, p) => Self::Curve(place(a), place(b), place(p)),
+            Self::Close => Self::Close,
+        }
+    }
+}
+
 /// How a line is interrupted.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Dash {

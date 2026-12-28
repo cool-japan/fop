@@ -37,7 +37,11 @@ pub fn render(
     }
     let failed = || format!("Failed to render {}", format.name());
     let raster = |raster_format| {
-        RasterRenderer::new(job.dpi.unwrap_or(DEFAULT_DPI))
+        let mut renderer = RasterRenderer::new(job.dpi.unwrap_or(DEFAULT_DPI));
+        if let Some(conversion) = conversion {
+            renderer = renderer.with_conversion(conversion);
+        }
+        renderer
             .render_to_raster(area_tree, raster_format)
             .or_error(ErrorKind::Conversion, failed)
     };
@@ -46,15 +50,17 @@ pub fn render(
             .map(|text| vec![text.into_bytes()])
             .or_error(ErrorKind::Conversion, failed)
     };
+    let svg = || conversion.map_or_else(SvgRenderer::new, SvgRenderer::for_conversion);
     match format {
-        OutputFormat::Svg if job.writes_to_stdout() => {
-            single(SvgRenderer::new().render_to_svg(area_tree))
-        }
-        OutputFormat::Svg => SvgRenderer::new()
+        OutputFormat::Svg if job.writes_to_stdout() => single(svg().render_to_svg(area_tree)),
+        OutputFormat::Svg => svg()
             .render_to_svg_pages(area_tree)
             .map(|pages| pages.into_iter().map(String::into_bytes).collect())
             .or_error(ErrorKind::Conversion, failed),
-        OutputFormat::PostScript => single(PsRenderer::new().render_to_ps(area_tree)),
+        OutputFormat::PostScript => {
+            let renderer = conversion.map_or_else(PsRenderer::new, PsRenderer::for_conversion);
+            single(renderer.render_to_ps(area_tree))
+        }
         OutputFormat::Text => single(TextRenderer::new().render_to_text(area_tree)),
         OutputFormat::Png => raster(RasterFormat::Png),
         OutputFormat::Jpeg => raster(RasterFormat::Jpeg {
@@ -71,12 +77,12 @@ pub fn page_count(area_tree: &AreaTree) -> usize {
         .count()
 }
 
-/// The services for layout and renderer of a PDF file: the fonts of `--font-dir` and
-/// those of the system, which are used for measuring and painting alike.
+/// The services for layout and renderer: the fonts of `--font-dir` and those of the
+/// system, which are used for measuring and painting alike.
 ///
-/// `None` for the other formats, whose renderers know only the standard fonts.
+/// `None` for plain text, which needs no fonts.
 pub fn conversion(job: &Job, format: OutputFormat) -> CliResult<Option<Conversion>> {
-    if format != OutputFormat::Pdf {
+    if format == OutputFormat::Text {
         return Ok(None);
     }
     let context = Context::default();
@@ -96,9 +102,11 @@ pub fn conversion(job: &Job, format: OutputFormat) -> CliResult<Option<Conversio
             );
         }
     }
-    let is_pdfa = job.pdf.compliance.is_some_and(|mode| mode.requires_pdfa());
+    let is_pdf = format == OutputFormat::Pdf;
+    let is_pdfa = is_pdf && job.pdf.compliance.is_some_and(|mode| mode.requires_pdfa());
     let policy = FontPolicy {
-        need_embedding: true,
+        // SVG names its fonts, and an image shows only their shapes.
+        need_embedding: is_pdf || format == OutputFormat::PostScript,
         standard_fonts: if is_pdfa {
             StandardFonts::MustEmbed
         } else {

@@ -84,8 +84,6 @@ still be unusable.
 
 ## Text and inline content
 
-- For all formats but PDF, lines are broken with the widths of the standard fonts.
-  Text in another font can therefore run over the right margin or end too early.
 - Each `fo:inline`, `fo:basic-link`, `fo:page-number` and
   `fo:page-number-citation` starts a new line, and so does the text after it.
 - The following is lost without a warning: `fo:character`, the content of
@@ -154,9 +152,9 @@ still be unusable.
 | PDF | The standard fonts are not embedded, except for PDF/A; fonts of the system and of `--font-dir` are, but no WOFF, Type 1 or CFF2 fonts. Partly transparent text is opaque. A character without a font is printed as a box. The starting state, colour and style of bookmarks are ignored. Tagged PDF, PDF/UA, PDF/X, forms and PDF 2.0 are missing |
 | PDF/A | `--pdfa` writes PDF/A-1b, or fails with a list of what stands in the way. All text has to be in embedded TrueType fonts. The files were **not checked with an independent validator** such as veraPDF |
 | Encryption | Passwords can be given on the command line only, where other users of the computer can see them. Encrypted files cannot be checked with `--render-verify` |
-| SVG | No fonts are embedded; the viewer has to supply them. Links inside the document are missing |
-| PostScript | No fonts are embedded. Characters that the standard fonts lack, such as Japanese, are printed as `?` with a warning. Transparent colours are mixed with white, not with what lies beneath. No EPS, duplex or tray options |
-| PNG, JPEG | Text uses the fonts of the system, not those of `--font-dir`; without any, the conversion of a text fails |
+| SVG | Fonts are named, not embedded. Without them, a viewer shows other letters, but in the right places; Arabic and Indian words have one place each. Links inside the document are missing |
+| PostScript | The standard fonts have to be in the printer. Other fonts are embedded as outlines (type 3), which printers do not hint. A character without a font is printed as a box. `--font-dir` is not supported. Transparent colours are mixed with white, not with what lies beneath. No EPS, duplex or tray options |
+| PNG, JPEG | The standard fonts are drawn with similar ones of the system, such as Liberation; without any, the conversion of such a text fails. `--font-dir` is not supported |
 | Plain text | Borders are not drawn, and there are no options for the encoding or the pitch |
 
 ## Command line, XSLT and bindings

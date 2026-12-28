@@ -4,26 +4,18 @@
 //! glyphs into the document and to see to it that their text can be read back.
 
 use crate::engine::Conversion;
+use crate::paint::{items, other_fonts, readable, win_ansi_char, FontProblems, Item};
 use crate::pdf::document::PdfDocument;
 use crate::pdf::font::Glyph;
-use fop_context::{Event, Severity};
 use fop_fonts::{
-    events, postscript_name, EmbedError, FontKey, FontMetrics, FontSet, GlyphId, PlacedGlyph,
-    RunKind, ShapedLine, TextStyle,
+    postscript_name, EmbedError, FontKey, FontMetrics, FontSet, GlyphId, PlacedGlyph, ShapedLine,
 };
 use fop_layout::area::Area;
-use fop_layout::{area_line, text_style, AreaId, AreaTree};
-use fop_types::font_metrics::{is_invisible, win_ansi_code, StandardFont};
-use fop_types::{FopError, Length, Result};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use fop_layout::{area_line, AreaId, AreaTree};
+use fop_types::font_metrics::StandardFont;
+use fop_types::{Length, Result};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
-
-/// Stands for an image or the like in the text of a paragraph. In the text of a user
-/// it is a character without any appearance.
-const OBJECT: char = '\u{FFFC}';
-
-/// So many damaged glyphs of a font are reported one by one, as with missing ones.
-const MAX_REPORTED: usize = 20;
 
 /// What shows a glyph
 #[derive(Debug, Clone, PartialEq)]
@@ -64,8 +56,7 @@ pub struct TextFonts {
     placeholders: HashMap<FontKey, Code>,
     /// Sizes of the fonts that set the baseline
     metrics: HashMap<FontKey, FontMetrics>,
-    /// How many damaged glyphs of a font were found
-    damaged: HashMap<FontKey, usize>,
+    problems: FontProblems,
     /// The lines of areas that came with a string
     lines: HashMap<AreaId, Arc<ShapedLine>>,
 }
@@ -100,94 +91,6 @@ impl Wanted {
     }
 }
 
-/// A part of a line that has a text of its own
-pub(super) enum Item<'a> {
-    /// The beginning of a run
-    Run {
-        /// The room that most of its glyphs have after them
-        room: Length,
-        /// Whether it is read from right to left
-        backwards: bool,
-    },
-    /// Glyphs that belong together. Their places count from the start of the line.
-    Cluster(&'a [PlacedGlyph<'a>], &'a str),
-    /// The character for an object in the text of the user, with its place and a font
-    /// that is near it
-    Object {
-        x: Length,
-        font: FontKey,
-        size: Length,
-    },
-}
-
-/// Calls `each` for the visible parts of a line from left to right.
-pub(super) fn items(line: &ShapedLine, area: &Area, mut each: impl FnMut(Item<'_>)) {
-    let text = area.text_content().unwrap_or_default();
-    // Layout has taken the ones for images out of it.
-    let has_objects = text.contains(OBJECT);
-    let texts = line.runs.iter().find(|run| run.kind == RunKind::Text);
-    let mut start = Length::ZERO;
-    for (number, run) in line.runs.iter().enumerate() {
-        if run.kind == RunKind::Object {
-            if has_objects {
-                let font = texts.map_or(run.primary, |run| run.font);
-                each(Item::Object {
-                    x: start,
-                    font,
-                    size: run.size,
-                });
-            }
-            continue;
-        }
-        let part = line.part(number..number + 1);
-        let mut glyphs: Vec<PlacedGlyph<'_>> = part.positions().collect();
-        for glyph in &mut glyphs {
-            glyph.x += start;
-        }
-        each(Item::Run {
-            room: usual_room(&glyphs),
-            backwards: run.level % 2 == 1,
-        });
-        for cluster in glyphs.chunk_by(|_, next| !next.first_of_cluster) {
-            let Some(first) = cluster.first() else {
-                continue;
-            };
-            let text = first.cluster_text;
-            // A soft hyphen stands here for the hyphen at the end of the line.
-            let is_hyphen = run.range.is_empty();
-            let is_hint = !is_hyphen && text.chars().all(is_invisible);
-            if !is_hint || cluster.iter().any(|glyph| glyph.missing) {
-                each(Item::Cluster(cluster, text));
-            }
-        }
-        start += line.run_width(number);
-    }
-}
-
-/// The room after most glyphs of a run: that of letter-spacing, of the dots of a
-/// leader, or of justified ideographs. Spaces have another one. It is zero if no value
-/// has the majority, as with kerning.
-fn usual_room(glyphs: &[PlacedGlyph<'_>]) -> Length {
-    let mut counts: BTreeMap<i64, usize> = BTreeMap::new();
-    let is_space = |glyph: &PlacedGlyph<'_>| glyph.cluster_text.chars().all(char::is_whitespace);
-    for pair in glyphs.windows(2) {
-        if pair.iter().any(is_space) {
-            continue;
-        }
-        let room = pair[1].x - pair[0].x - pair[0].advance;
-        *counts.entry(room.to_mpt()).or_default() += 1;
-    }
-    let all: usize = counts.values().sum();
-    let most = counts.into_iter().find(|&(_, count)| 2 * count > all);
-    most.map_or(Length::ZERO, |(room, _)| Length::from_mpt(room))
-}
-
-/// The text of a cluster as a reader should find it: what is left of line ends and
-/// tabs after the treatment of white space is a space.
-pub(super) fn readable(text: &str) -> String {
-    text.replace(['\t', '\n', '\r'], " ")
-}
-
 impl TextFonts {
     /// Adds the glyphs for the texts of `area_tree` to `doc`.
     ///
@@ -208,7 +111,6 @@ impl TextFonts {
         let set = services.fonts.fonts().set();
         self.lines.clear();
         let mut wanted: BTreeMap<FontKey, Wanted> = BTreeMap::new();
-        let mut styles: HashSet<TextStyle> = HashSet::new();
         let mut has_object = false;
         for (id, node) in area_tree.iter() {
             let area = &node.area;
@@ -232,26 +134,13 @@ impl TextFonts {
                     wanted.entry(font).or_default().needs_placeholder = true;
                 }
             });
-            // A layout engine without services does not report what its fonts lack.
-            // If it had these services, they know that it is reported; so this has to be
-            // the same text, in which the same characters belong together.
-            let style = text_style(&area.traits, services);
-            if let Some(text) = area.text_content().filter(|_| is_missing) {
-                services.fonts.shape_line(services.ctx, text, &style)?;
-            }
-            if !styles.contains(&style) {
-                services.fonts.shape_line(services.ctx, " ", &style)?;
-                styles.insert(style);
-            }
+            self.problems.check_text(services, area, is_missing)?;
             if area.shaped_line().is_none() {
                 self.lines.insert(id, line);
             }
         }
         if has_object {
-            let message = "the character U+FFFC (object replacement) of a text has no \
-                           appearance; it is in the text of the document only";
-            let event = Event::new(events::GLYPH_MISSING, Severity::Warning, message);
-            services.ctx.report(event.with_param("subject", "U+FFFC"))?;
+            FontProblems::report_object(services.ctx)?;
         }
         for (key, wanted) in wanted {
             match key {
@@ -304,11 +193,7 @@ impl TextFonts {
             return Ok(());
         };
         let Some(record) = set.record(id) else {
-            return Err(FopError::Font(
-                "the areas were laid out with other fonts than those of the renderer; both have \
-                 to work with the same conversion"
-                    .to_string(),
-            ));
+            return Err(other_fonts());
         };
         let face = set.face(id);
         let name = match &face {
@@ -321,25 +206,9 @@ impl TextFonts {
         let used = match doc.font_manager.use_face(set, id, &wanted.glyphs) {
             Ok(used) => used,
             Err(error) => {
-                let message =
-                    format!("{error}; its characters are printed as boxes. The font is {name}");
-                let forbidden = matches!(error, EmbedError::Forbidden(_));
-                let id = if forbidden {
-                    events::EMBEDDING_FORBIDDEN
-                } else {
-                    events::UNREADABLE
-                };
-                let family = record
-                    .families
-                    .first()
-                    .map_or(name.as_str(), |family| family);
-                // The name comes first, because the faces of a family are problems of
-                // their own.
-                let event = Event::new(id, Severity::Warning, message)
-                    .with_param("subject", name.as_str())
-                    .with_param("family", family)
-                    .with_param("reason", error.to_string());
-                services.ctx.report(event)?;
+                let is_forbidden = matches!(error, EmbedError::Forbidden(_));
+                let reason = error.to_string();
+                FontProblems::report_font(services.ctx, record, &name, &reason, is_forbidden)?;
                 for (glyph, _) in wanted.glyphs {
                     self.codes.insert((key, glyph), None);
                 }
@@ -352,32 +221,11 @@ impl TextFonts {
                 Ok((glyph, text)) => Some(embedded(used.index, glyph, text)),
                 Err(error) => {
                     has_marks = true;
-                    let count = self.damaged.entry(key).or_default();
-                    *count += 1;
-                    if *count == MAX_REPORTED + 1 {
-                        let message = format!(
-                            "more than {MAX_REPORTED} glyphs of the font {name} cannot be used; \
-                             the others are not reported"
-                        );
-                        let event = Event::new(events::GLYPH_DAMAGED, Severity::Warning, message)
-                            .with_param("subject", format!("other glyphs of {name}"));
-                        services.ctx.report(event)?;
-                    }
-                    if *count > MAX_REPORTED {
-                        self.codes.insert((key, *glyph), None);
-                        continue;
-                    }
                     let text = wanted.shown.get(glyph).map_or("", String::as_str);
-                    let message = format!(
-                        "the glyph for \"{}\" in the font {name} cannot be used, and a box is \
-                         printed in its place: {error}",
-                        text.escape_debug()
-                    );
-                    let event = Event::new(events::GLYPH_DAMAGED, Severity::Warning, message)
-                        .with_param("subject", format!("glyph {} of {name}", glyph.0))
-                        .with_param("character", text)
-                        .with_param("reason", error.to_string());
-                    services.ctx.report(event)?;
+                    let reason = error.to_string();
+                    let glyph = (key, *glyph);
+                    self.problems
+                        .report_glyph(services.ctx, &name, glyph, text, &reason)?;
                     None
                 }
             };
@@ -475,16 +323,6 @@ fn want(
         };
         let own = shown.chars().find(is_own).map(String::from);
         fonts.add(glyph.glyph, &own.unwrap_or_default(), &shown);
-    }
-}
-
-/// The character of a code in WinAnsiEncoding
-fn win_ansi_char(code: u8) -> Option<char> {
-    match code {
-        0x20..=0x7E | 0xA0..=0xFF => Some(char::from(code)),
-        // From Œ to ™
-        0x80..=0x9F => ('\u{152}'..='\u{2122}').find(|&c| win_ansi_code(c) == Some(code)),
-        _ => None,
     }
 }
 
