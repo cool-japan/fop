@@ -98,7 +98,11 @@ struct Column {
 /// A page master
 enum Master {
     /// The regions of an `fo:simple-page-master`, with their names
-    Page(Vec<(String, Arc<ResolvedProperties>)>),
+    Page {
+        regions: Vec<(String, Arc<ResolvedProperties>)>,
+        /// Which of them is the first `fo:region-body`
+        body: Option<usize>,
+    },
     /// The first master that an `fo:page-sequence-master` refers to
     Sequence(Option<String>),
 }
@@ -139,6 +143,8 @@ impl Hash for ByAddress {
 struct Scope<'a> {
     open: &'a [Frame],
     masters: &'a HashMap<String, Master>,
+    /// The `master-reference` of the element, if it is an `fo:page-sequence`
+    master: Option<&'a str>,
     /// The column of the table that the element is in, and how many it spans
     column: u32,
     span: u32,
@@ -177,19 +183,27 @@ impl StyleScope for Scope<'_> {
     }
 
     fn region(&self) -> Option<&ResolvedProperties> {
-        let flow = self
-            .nearest(FoElement::Flow)
-            .or_else(|| self.nearest(FoElement::StaticContent))?;
-        let flow_name = flow.name.as_ref()?;
-        let master = self.nearest(FoElement::PageSequence)?.name.as_ref()?;
-        let mut master = self.masters.get(master)?;
+        let name = match self.master {
+            Some(name) => name,
+            None => self.nearest(FoElement::PageSequence)?.name.as_deref()?,
+        };
+        let mut master = self.masters.get(name)?;
         if let Master::Sequence(first) = master {
             master = self.masters.get(first.as_ref()?)?;
         }
-        let Master::Page(regions) = master else {
+        let Master::Page { regions, body } = master else {
             return None;
         };
-        let region = regions.iter().find(|(name, _)| name == flow_name);
+        let region = if self.master.is_some() {
+            // The page sequence itself has the region for its flow.
+            regions.get((*body)?)
+        } else {
+            let flow = self
+                .nearest(FoElement::Flow)
+                .or_else(|| self.nearest(FoElement::StaticContent))?;
+            let flow_name = flow.name.as_ref()?;
+            regions.iter().find(|(name, _)| name == flow_name)
+        };
         region.map(|(_, properties)| &**properties)
     }
 
@@ -343,6 +357,7 @@ impl StyleResolver {
         let scope = Scope {
             open: &self.open,
             masters: &self.masters,
+            master: attribute("master-reference").filter(|_| element == FoElement::PageSequence),
             column: number("column-number")
                 .or(implied)
                 .unwrap_or(1)
@@ -353,11 +368,14 @@ impl StyleResolver {
 
         let specified = sort_attributes(element, attributes, parent.as_ref(), problems);
         let Specified {
-            properties,
+            mut properties,
             written,
             extensions,
             is_clean,
         } = specified;
+        if element == FoElement::PageSequence {
+            keep_orientations(&mut properties);
+        }
         let keys: Vec<PropertyKey> = properties.iter().map(|(key, _)| *key).collect();
         let mut rejected = Vec::new();
         let key = (is_clean && properties.iter().all(is_shareable)).then(|| CacheKey {
@@ -474,7 +492,10 @@ impl StyleResolver {
             FoElement::SimplePageMaster | FoElement::PageSequenceMaster => {
                 if let Some(name) = attribute("master-name") {
                     let master = if element == FoElement::SimplePageMaster {
-                        Master::Page(Vec::new())
+                        Master::Page {
+                            regions: Vec::new(),
+                            body: None,
+                        }
                     } else {
                         Master::Sequence(None)
                     };
@@ -498,7 +519,10 @@ impl StyleResolver {
             _ => return,
         };
         let name = attribute("region-name").unwrap_or(default_name).to_string();
-        if let Some(Master::Page(regions)) = self.open_master() {
+        if let Some(Master::Page { regions, body }) = self.open_master() {
+            if element == FoElement::RegionBody && body.is_none() {
+                *body = Some(regions.len());
+            }
             regions.push((name, Arc::clone(&context.properties)));
         }
     }
@@ -513,6 +537,17 @@ impl StyleResolver {
         };
         let frame = self.open.iter().rev().find(is_master)?;
         self.masters.get_mut(frame.name.as_ref()?)
+    }
+}
+
+/// `reference-orientation="from-page-master-region()"` on an `fo:page-sequence` gives each
+/// region its own orientation (6.4.5), which can be another one on every page. The value 0
+/// stands for this.
+fn keep_orientations(properties: &mut [(PropertyKey, String)]) {
+    for (key, value) in properties {
+        if key.id == P::ReferenceOrientation && value.starts_with("from-page-master-region(") {
+            *value = "0".into();
+        }
     }
 }
 

@@ -720,6 +720,27 @@ fn values_can_come_from_the_page_master() {
     assert_eq!(style.stacking.start_indent, fixed(18.0));
 }
 
+/// 6.4.5: on the page sequence it is the region of the flow. The flow inherits the
+/// writing mode; the orientation can be another one in every region and stays there.
+#[test]
+fn page_sequences_can_have_the_directions_of_their_page_master() {
+    for (reference, direction) in [("m", "rl-tb"), ("s", "rl-tb"), ("none", "lr-tb")] {
+        let document = format!(
+            r#"<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format"><fo:layout-master-set><fo:simple-page-master master-name="m"><fo:region-body region-name="b" writing-mode="rl-tb" reference-orientation="90"/><fo:region-before writing-mode="lr-tb"/></fo:simple-page-master><fo:page-sequence-master master-name="s"><fo:single-page-master-reference master-reference="m"/></fo:page-sequence-master></fo:layout-master-set><fo:page-sequence id="p" master-reference="{reference}" writing-mode="from-page-master-region()" reference-orientation="from-page-master-region()"><fo:flow flow-name="b"><fo:block id="x"/></fo:flow></fo:page-sequence></fo:root>"#
+        );
+        let tree = crate::FoTreeBuilder::new()
+            .parse_str(&document)
+            .expect("test: a valid document");
+        for id in ["p", "x"] {
+            let mode = node(&tree, id).style.language.writing_mode;
+            assert_eq!(mode.as_str(), direction, "{id} with {reference}");
+        }
+        let style = &node(&tree, "p").style;
+        assert_eq!(style.dimensions.reference_orientation, 0);
+        assert!(tree.diagnostics.is_empty());
+    }
+}
+
 #[test]
 fn values_can_come_from_the_nearest_ancestor_that_has_one() {
     let style = style(
