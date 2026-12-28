@@ -18,12 +18,8 @@ fn cell(b: Mpt, fill: impl FnOnce(&mut List<BlockItem>, &Arc<Frame>)) -> Cell {
     fill(&mut list, &frame);
     list.finish(Vec::new());
     Cell {
-        frame,
         at: LogicalPoint { i: 0, b },
-        width: 0,
-        list,
-        first: 0,
-        align: 0.0,
+        ..Cell::new(frame, 0, 0, list)
     }
 }
 
@@ -70,7 +66,7 @@ fn a_row_across_pages_with_a_repeated_header() {
     let solved = solve(&list, &Bodies::of(&[160]));
     let ends = solved.ends();
     assert_eq!(ends.len(), 2);
-    assert_eq!(*group.cuts[ends[0]], [3, 12, 4]);
+    assert_eq!(group.boxes_above(ends[0] as u32), [3, 12, 4]);
     assert_eq!(list.extent(0, ends[0]).opt, 12 + 144);
     // 96 for the long cell, 60 for the last one
     assert_eq!(list.extent(ends[0], ends[1]).opt, 12 + 96);
@@ -112,15 +108,15 @@ fn heights_between_cuts_are_exact() {
         assert_eq!(list.len(), last);
         // How far a cut is from the top: the highest content above it
         let above = |cut: usize| {
-            let cells = group.cells.iter().zip(&group.cuts[cut]);
-            let ends = cells.filter(|(_, &n)| n > 0);
-            ends.map(|(c, &n)| c.at.b + c.list.extent(0, n as usize).opt)
+            let cells = group.cells.iter().zip(group.boxes_above(cut as u32));
+            let ends = cells.filter(|(_, n)| *n > 0);
+            ends.map(|(c, n)| c.at.b + c.list.extent(0, n as usize).opt)
                 .max()
         };
         for a in 0..last {
             for b in a + 1..=last {
                 let height = |cell: usize| {
-                    let (from, to) = (group.cuts[a][cell] as usize, group.cuts[b][cell] as usize);
+                    let [from, to] = [a, b].map(|cut| group.boxes_above(cut as u32)[cell] as usize);
                     let gap = if from > 0 {
                         0
                     } else {
@@ -149,7 +145,8 @@ fn heights_between_cuts_are_exact() {
 fn a_cell_ends_where_it_costs_least() {
     let cells = vec![text(&[3, 3], 10, (2, 2)), text(&[2, 2, 2], 10, (2, 2))];
     let (group, list) = row(cells, 1_000, &plain());
-    let cuts: Vec<_> = group.cuts.iter().map(|c| c.to_vec()).collect();
+    let cuts = 0..=group.last_cut();
+    let cuts: Vec<_> = cuts.map(|cut| group.boxes_above(cut)).collect();
     assert_eq!(
         cuts,
         [[0, 0], [1, 1], [2, 2], [3, 2], [3, 4], [5, 5], [6, 6]]
@@ -192,7 +189,7 @@ fn keeps_of_rising_strength_take_linear_work() {
     let group = SideBySide::new(vec![kept], 50);
     // The last five fit the limit and are not divided, except at the weakest
     // joint for the sake of a stronger keep elsewhere.
-    let boxes = group.cuts.iter().map(|c| c[0]);
+    let boxes = (0..=group.last_cut()).map(|cut| group.boxes_above(cut)[0]);
     assert!(boxes.eq((0..=COUNT - 4).chain([COUNT])));
 }
 
@@ -239,7 +236,7 @@ fn a_forced_break_in_a_cell_breaks_the_row() {
     let solved = solve(&list, &Bodies::of(&[1_000]));
     let ends = solved.ends();
     assert_eq!(ends.len(), 2, "one break only");
-    assert_eq!(*group.cuts[ends[0]], [2, 1]);
+    assert_eq!(group.boxes_above(ends[0] as u32), [2, 1]);
     // Four lines, two blocks of 25
     assert_eq!(list.extent(ends[0], ends[1]).opt, 50);
 }

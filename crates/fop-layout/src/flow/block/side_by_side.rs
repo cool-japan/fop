@@ -1,19 +1,28 @@
 //! Content side by side: the cells of a table row, the two parts of a list item
 //!
 //! The lists of the cells are merged into one list of boxes, each of which ends
-//! at a [cut](SideBySide::cuts). So a row breaks across pages like any other
+//! at a cut. So a row breaks across pages like any other
 //! content.
 //!
 //! If the content after a page break is made again at another width, what is left of
 //! the row is a row of its own. The lists of its cells keep their numbers and begin at
 //! the joint where the page ended, [`Cell::first`].
+//!
+//! Table rows that cells span together are one group with several [rows](Row). A cut is
+//! inside of a row or between two of them. Cells of rows above it are complete there, and
+//! those of rows below have not begun, so that a cut needs the places only for the cells
+//! of one row.
 
+use super::table::rows::TableRows;
 use super::{BlockItem, BoxContent, Resume};
 use crate::flow::axes::LogicalPoint;
 use crate::flow::build::work;
 use crate::flow::element::{BreakCost, BreakTo, Elastic, Item, List};
-use crate::flow::frame::{between, Frame};
+use crate::flow::frame::{between, violated, Frame};
 use crate::flow::Mpt;
+use std::cmp::Reverse;
+use std::collections::HashMap;
+use std::ops::Range;
 use std::sync::Arc;
 
 /// One of several parts side by side
@@ -24,7 +33,7 @@ pub struct Cell {
     /// The width of the reference-area that its content is in. Indents are measured
     /// from the edges of this area, which begins at `at.i`.
     pub width: Mpt,
-    /// Where it begins in the group if nothing is broken
+    /// Where it begins in its first row if nothing is broken
     pub at: LogicalPoint,
     /// Its content, complete; border and padding of the cell are part of the
     /// joints at the ends.
@@ -33,6 +42,55 @@ pub struct Cell {
     pub first: usize,
     /// How much of the room left over goes above the content: 0 to 1
     pub align: f32,
+    /// The rows of the group that it is in
+    pub rows: Range<u32>,
+    /// The distance of its box from the lines between the rows, where it begins and
+    /// where it ends
+    pub gap: Mpt,
+    /// How high it is at least with both gaps if it is not broken. If it is in one row only,
+    /// [`Row::least`] is for this.
+    pub least: Mpt,
+}
+
+impl Cell {
+    /// A cell in a group with one row, at its top
+    #[must_use]
+    pub const fn new(frame: Arc<Frame>, start: Mpt, width: Mpt, list: List<BlockItem>) -> Self {
+        Self {
+            frame,
+            width,
+            at: LogicalPoint { i: start, b: 0 },
+            list,
+            first: 0,
+            align: 0.0,
+            rows: 0..1,
+            gap: 0,
+            least: 0,
+        }
+    }
+}
+
+/// One of the rows in a group
+#[derive(Clone, Debug, Default)]
+pub struct Row {
+    /// The frame of an `fo:table-row`, without a parent. Its keeps and breaks count at
+    /// the edges of the row.
+    pub frame: Option<Arc<Frame>>,
+    /// How high it is at least; of a row that goes on from the page before, the rest
+    pub least: Mpt,
+}
+
+/// A place where a group can be broken
+#[derive(Clone, Debug)]
+struct Cut {
+    /// The first row that is not complete above it
+    row: u32,
+    /// Whether this row has begun above it
+    inside: bool,
+    /// How far it is from the start if nothing is broken
+    height: Mpt,
+    /// The number of boxes above it, for every cell of the row
+    at: Box<[u32]>,
 }
 
 /// Rows or list items that can only be broken together
@@ -40,14 +98,46 @@ pub struct Cell {
 pub struct SideBySide {
     /// The cells
     pub cells: Vec<Cell>,
-    /// The number of boxes above each cut, for every cell. The first cut is the
-    /// start of the group, the last one its end.
-    pub cuts: Vec<Box<[u32]>>,
-    /// How far each cut is from the start if nothing is broken
-    heights: Vec<Mpt>,
+    rows: Vec<Row>,
+    /// For every row the numbers of the cells that are in it
+    in_rows: Vec<Vec<u32>>,
+    /// Where every row begins if nothing is broken, and where the last one ends
+    tops: Vec<Mpt>,
+    /// The first cut is the start of the group, the last one its end.
+    cuts: Vec<Cut>,
     /// What the content asks for before the first box and after the last one of the
     /// row: breaks, and keeps of the first and last blocks in the cells
     outside: [BreakCost; 2],
+    /// What the rows are in a table
+    pub table: Option<TableRows>,
+}
+
+/// The rows that a part has something of
+#[derive(Clone, Debug)]
+pub struct PartRows {
+    /// The number of the first one
+    pub first: u32,
+    /// Where each of them begins in the part, and where the last one ends
+    pub tops: Vec<Mpt>,
+    /// Whether the first one goes on from the page before, and the last one on the next
+    pub broken: [bool; 2],
+}
+
+/// The box of a cell in a part
+#[derive(Clone, Copy, Debug)]
+pub struct Placed<'g> {
+    /// The number of the cell
+    pub number: usize,
+    /// The cell
+    pub cell: &'g Cell,
+    /// The joints of its content that is in the part. They are equal if there is none.
+    pub joints: [usize; 2],
+    /// Where the box begins and ends in the part
+    pub edges: [Mpt; 2],
+    /// How far its content is moved down in it
+    pub shift: Mpt,
+    /// Whether it goes on from the page before, and on the next one
+    pub broken: [bool; 2],
 }
 
 /// What a part has of a cell
@@ -116,7 +206,7 @@ impl List<BlockItem> {
                     .map(|line| line.baseline),
                 BoxContent::Cut { group, cut: 1 } => {
                     let mut cells = group.cells.iter();
-                    cells.find_map(|cell| Some(cell.at.b + cell.list.first_baseline()?))
+                    cells.find_map(|cell| Some(cell.gap + cell.at.b + cell.list.first_baseline()?))
                 }
                 BoxContent::Cut { .. } | BoxContent::Empty => None,
             };
@@ -165,12 +255,66 @@ struct Stop {
     forced: bool,
 }
 
+/// The places where a cell may end
+#[derive(Debug, Default)]
+struct Stops {
+    /// All of them
+    all: Vec<Stop>,
+    /// Those that cost least
+    best: Vec<Stop>,
+}
+
+/// A cell in a row
+#[derive(Debug)]
+struct Column {
+    /// Its number
+    cell: usize,
+    /// Whether this is the last row that it is in
+    is_ending: bool,
+    stops: Arc<Stops>,
+    /// How many of the best places are in this row or above it
+    count: usize,
+}
+
+impl Column {
+    /// The last one of the joints behind the first box and above `bottom` that cost least,
+    /// or 0 if there is none
+    fn cheapest_above(&self, bottom: Mpt) -> u32 {
+        let stops = self.stops.all.iter().skip(1);
+        let stops = stops.take_while(|stop| stop.height <= bottom);
+        let best = stops.min_by_key(|stop| (stop.rank, Reverse(stop.joint)));
+        best.map_or(0, |stop| stop.joint)
+    }
+
+    fn best(&self) -> &[Stop] {
+        &self.stops.best[..self.count]
+    }
+}
+
 /// What a break of a cell costs, in the order in which the page breaker compares
 type Rank = (u16, bool, [(i64, u16); 3]);
 
 const FREE: Rank = (0, false, [(0, 0); 3]);
 
 impl Cell {
+    /// The height of a part of its content, which is not empty, with the room around it.
+    /// `used` is what the page before has of the room above it.
+    fn len(&self, [from, to]: [usize; 2], used: Mpt) -> Mpt {
+        let [is_start, is_end] = [from == 0, to == self.list.len()];
+        let above = if is_start {
+            (self.gap + self.at.b - used).max(0)
+        } else {
+            0
+        };
+        let below = if is_end { self.gap } else { 0 };
+        let len = above + self.list.extent(from, to).opt + below;
+        if is_start && is_end && used == 0 {
+            len.max(self.least)
+        } else {
+            len
+        }
+    }
+
     fn end(&self) -> u32 {
         u32::try_from(self.list.len()).unwrap_or(u32::MAX)
     }
@@ -190,12 +334,14 @@ impl Cell {
 
     /// All joints as places to end, from the first to the last one. They are in this
     /// order in the list of the cell, too, but the first one has another number there if
-    /// the cell goes on from another page.
-    fn joints(&self) -> Vec<Stop> {
-        let mut height = self.at.b;
+    /// the cell goes on from another page. `top` is the place of its first row.
+    fn joints(&self, top: Mpt) -> Vec<Stop> {
+        let mut height = top;
         (self.first..=self.list.len())
             .map(|joint| {
-                height = height.max(self.at.b + self.list.extent(self.first, joint).opt);
+                if joint > self.first {
+                    height = height.max(top + self.len([self.first, joint], 0));
+                }
                 let cost = self.list.joint(joint).map(|j| j.cost.forced);
                 Stop {
                     height,
@@ -262,7 +408,7 @@ fn cheapest_first(joints: &[Stop]) -> (usize, Vec<[usize; 2]>) {
 }
 
 impl SideBySide {
-    /// Finds the cuts of a group.
+    /// Finds the cuts of a group with one row.
     ///
     /// At a cut each cell ends with the last joint above it that costs least.
     /// `limit` is the height of the lowest part that may follow, without
@@ -272,27 +418,70 @@ impl SideBySide {
     /// case that a break elsewhere costs even more.
     #[must_use]
     pub fn new(cells: Vec<Cell>, limit: Mpt) -> Self {
-        let joints: Vec<Vec<Stop>> = cells.iter().map(Cell::joints).collect();
-        let good = cells.iter().zip(&joints).map(|(c, j)| c.stops(j, limit));
-        let good: Vec<Vec<Stop>> = good.collect();
-        let mut group = Self {
-            cuts: vec![cells.iter().map(|c| c.first as u32).collect()],
-            cells,
-            heights: vec![0],
-            outside: Default::default(),
-        };
-        group.cut_at(&good);
-        group.cut_between(&joints);
-        work(group.cuts.len() * group.cells.len());
         // What is before the rest of a row is on another page.
-        let is_rest = group.cells.iter().any(|cell| cell.first > 0);
-        for cell in &group.cells {
-            let [before, after] = &mut group.outside;
-            let joint = cell.list.joint(0).filter(|_| !is_rest);
-            before.join(&joint.map(|joint| joint.cost).unwrap_or_default());
-            after.join(&cell.list.asked_after());
+        let is_rest = cells.iter().any(|cell| cell.first > 0);
+        Self::with_rows(cells, vec![Row::default()], (0, is_rest), limit)
+    }
+
+    /// Finds the cuts of a group with several rows. It begins with the row `start.0`,
+    /// which goes on from another page if `start.1` is set. The cells of the rows before
+    /// it are complete.
+    #[must_use]
+    pub fn with_rows(cells: Vec<Cell>, rows: Vec<Row>, start: (u32, bool), limit: Mpt) -> Self {
+        let mut in_rows = vec![Vec::new(); rows.len()];
+        for (number, cell) in (0..).zip(&cells) {
+            for row in cell.rows.clone() {
+                if let Some(cells) = in_rows.get_mut(row as usize) {
+                    cells.push(number);
+                }
+            }
         }
+        let (row, inside) = start;
+        let mut group = Self {
+            tops: vec![0; row as usize + 1],
+            cuts: Vec::new(),
+            cells,
+            rows,
+            in_rows,
+            outside: Default::default(),
+            table: None,
+        };
+        let first = Cut {
+            row,
+            inside,
+            height: 0,
+            at: group.at_start(row),
+        };
+        let last = group.rows.len() as u32;
+        let end = Cut {
+            row: last,
+            inside: false,
+            height: 0,
+            at: Box::default(),
+        };
+        let tops = group.tops_between(&first, &end, false, &Cell::len);
+        group.tops.extend(tops.into_iter().skip(1));
+        let mut at = first.at.to_vec();
+        group.cuts.push(first);
+        let mut stops = HashMap::new();
+        for row in row as usize..group.rows.len() {
+            at = group.cut_row(row, at, limit, &mut stops);
+        }
+        work(group.cuts.iter().map(|cut| 1 + cut.at.len()).sum());
+        // What is before the rest of a row is on another page.
+        if row == 0 && !inside {
+            group.outside[0] = group.asked_between(0);
+        }
+        group.outside[1] = group.asked_between(last);
         group
+    }
+
+    /// For every cell of a row the joint at which it begins
+    fn at_start(&self, row: u32) -> Box<[u32]> {
+        let cells = self.in_rows.get(row as usize).into_iter().flatten();
+        cells
+            .map(|&c| self.cells[c as usize].first as u32)
+            .collect()
     }
 
     /// What the content of the cells asks for before the row (0) and after it (1): these
@@ -302,6 +491,40 @@ impl SideBySide {
         &self.outside[side]
     }
 
+    /// The number of boxes of a cell above a cut
+    fn above(&self, cut: &Cut, number: usize) -> usize {
+        let cell = &self.cells[number];
+        if cell.rows.end <= cut.row {
+            return cell.list.len();
+        }
+        let cells = self.in_rows.get(cut.row as usize);
+        let place = cells.and_then(|cells| cells.binary_search(&(number as u32)).ok());
+        place.map_or(cell.first, |place| cut.at[place] as usize)
+    }
+
+    /// The number of boxes above a cut, for every cell
+    ///
+    /// # Panics
+    ///
+    /// If there is no such cut.
+    #[must_use]
+    pub fn boxes_above(&self, cut: u32) -> Vec<u32> {
+        let cut = &self.cuts[cut as usize];
+        let cells = 0..self.cells.len();
+        cells.map(|cell| self.above(cut, cell) as u32).collect()
+    }
+
+    /// The first row that is not complete above a cut, and whether it has begun there
+    ///
+    /// # Panics
+    ///
+    /// If there is no such cut.
+    #[must_use]
+    pub fn row_at(&self, cut: u32) -> (u32, bool) {
+        let cut = &self.cuts[cut as usize];
+        (cut.row, cut.inside)
+    }
+
     /// The places in the cells at a cut
     ///
     /// # Panics
@@ -309,8 +532,8 @@ impl SideBySide {
     /// If there is no such cut.
     #[must_use]
     pub fn places(&self, cut: u32) -> Vec<Resume> {
-        let cells = self.cells.iter().zip(&self.cuts[cut as usize]);
-        let places = cells.map(|(cell, &at)| {
+        let cells = self.cells.iter().zip(self.boxes_above(cut));
+        let places = cells.map(|(cell, at)| {
             let joint = at as usize;
             cell.list.resume(joint).unwrap_or(Resume {
                 joint,
@@ -331,19 +554,22 @@ impl SideBySide {
     /// If there is no such cut.
     #[must_use]
     pub fn rest(&self, cut: u32) -> Vec<Cell> {
-        let above = self.heights[cut as usize];
-        let cells = self.cells.iter().zip(&self.cuts[cut as usize]);
-        let rest = cells.map(|(cell, &at)| {
+        let above = self.used(&self.cuts[cut as usize]);
+        let (row, _) = self.row_at(cut);
+        let cells = self.cells.iter().zip(self.boxes_above(cut));
+        let rest = cells.map(|(cell, at)| {
             let first = at as usize;
             let mut list = cell.list.from_joint(first);
             if let Some(&end) = cell.list.joint(first).filter(|_| at == cell.end()) {
                 list.close(end);
             }
+            // What the page before has of the room above it
+            let used = if cell.rows.start == row { above } else { 0 };
             Cell {
                 frame: Arc::clone(&cell.frame),
                 at: LogicalPoint {
                     b: if at == 0 {
-                        (cell.at.b - above).max(0)
+                        (cell.at.b - used).max(-cell.gap)
                     } else {
                         0
                     },
@@ -351,10 +577,167 @@ impl SideBySide {
                 },
                 list,
                 first,
+                rows: cell.rows.clone(),
                 ..*cell
             }
         });
         rest.collect()
+    }
+
+    /// The rows as they are behind a cut
+    ///
+    /// # Panics
+    ///
+    /// If there is no such cut.
+    #[must_use]
+    pub fn rows_after(&self, cut: u32) -> Vec<Row> {
+        let mut rows = self.rows.clone();
+        let cut = &self.cuts[cut as usize];
+        let used = self.used(cut);
+        if let Some(row) = rows.get_mut(cut.row as usize) {
+            row.least -= used;
+        }
+        rows
+    }
+
+    /// How much of the row that is not complete is above a cut
+    fn used(&self, cut: &Cut) -> Mpt {
+        if cut.inside {
+            cut.height - self.tops[cut.row as usize]
+        } else {
+            0
+        }
+    }
+
+    /// The rows
+    #[must_use]
+    pub fn rows(&self) -> &[Row] {
+        &self.rows
+    }
+
+    /// The rows of a part between two cuts
+    ///
+    /// # Panics
+    ///
+    /// If there is no such cut.
+    #[must_use]
+    pub fn part_rows(&self, from: u32, to: u32) -> PartRows {
+        let (from, to) = (&self.cuts[from as usize], &self.cuts[to as usize]);
+        PartRows {
+            first: from.row,
+            tops: self.tops_between(from, to, false, &Cell::len),
+            broken: [from.inside, to.inside],
+        }
+    }
+
+    /// Where the rows of a part begin in it, and where the last one ends. `len` gives the
+    /// height of a part of a cell, as [`Cell::len`] does.
+    ///
+    /// If the part goes on to the end of the group and `is_end_only` is set, there are only
+    /// the first of the places and the last one.
+    fn tops_between(
+        &self,
+        from: &Cut,
+        to: &Cut,
+        is_end_only: bool,
+        len: &dyn Fn(&Cell, [usize; 2], Mpt) -> Mpt,
+    ) -> Vec<Mpt> {
+        let first = from.row as usize;
+        let end = to.row as usize + usize::from(to.inside);
+        let used = self.used(from);
+        let mut tops = vec![0];
+        // The first row that no cell of those above is in
+        let mut alone = first;
+        for row in first..end {
+            let top = tops[row - first];
+            if is_end_only && row == alone && row > first {
+                // Everything from here on is as it is without the break.
+                tops.push(top + self.tops[end] - self.tops[row]);
+                break;
+            }
+            let mut bottom = top;
+            if row < to.row as usize {
+                let used = if row == first { used } else { 0 };
+                bottom += (self.rows[row].least - used).max(0);
+            }
+            work(1);
+            for &number in &self.in_rows[row] {
+                work(1);
+                let number = number as usize;
+                let cell = &self.cells[number];
+                let start = cell.rows.start as usize;
+                alone = alone.max(cell.rows.end as usize);
+                if cell.rows.end as usize != row + 1 && row + 1 != end {
+                    continue;
+                }
+                let joints = [from, to].map(|cut| self.above(cut, number));
+                if joints[0] < joints[1] {
+                    let used = if start == first { used } else { 0 };
+                    let len = len(cell, joints, used);
+                    bottom = bottom.max(tops[start.max(first) - first] + len);
+                }
+            }
+            tops.push(bottom);
+        }
+        tops
+    }
+
+    /// The cells that a part between two cuts has a box of, in the order of their numbers
+    ///
+    /// # Panics
+    ///
+    /// If there is no such cut.
+    #[must_use]
+    pub fn placed(&self, from: u32, to: u32) -> Vec<Placed<'_>> {
+        let rows = self.part_rows(from, to);
+        let (first, count) = (rows.first as usize, rows.tops.len() - 1);
+        let (from, to) = (&self.cuts[from as usize], &self.cuts[to as usize]);
+        let mut numbers: Vec<u32> = Vec::new();
+        for row in first..first + count {
+            let begins = |&&number: &&u32| {
+                row == first || self.cells[number as usize].rows.start as usize == row
+            };
+            numbers.extend(self.in_rows[row].iter().filter(begins));
+        }
+        numbers.sort_unstable();
+        let used = self.used(from);
+        let place = |number: u32| {
+            let number = number as usize;
+            let cell = &self.cells[number];
+            let range = cell.rows.start as usize..cell.rows.end as usize;
+            let last = first + count;
+            // It has begun before if the part begins in one of its rows.
+            let has_begun = range.start < first || range.start == first && from.inside;
+            let goes_on = range.end > last || range.end == last && to.inside;
+            let joints = [from, to].map(|cut| self.above(cut, number));
+            let top = rows.tops[range.start.max(first) - first];
+            let bottom = rows.tops[range.end.min(last) - first];
+            let used = if range.start == first { used } else { 0 };
+            let top = top + if has_begun { 0 } else { cell.gap };
+            let bottom = (bottom - if goes_on { 0 } else { cell.gap }).max(top);
+            let mut shift = 0;
+            if joints[0] < joints[1] {
+                if joints[0] == 0 {
+                    let gap = if has_begun { 0 } else { cell.gap };
+                    shift = (cell.gap + cell.at.b - used - gap).max(0);
+                }
+                if joints[1] == cell.list.len() {
+                    let len = cell.list.extent(joints[0], joints[1]).opt;
+                    let room = (bottom - top - shift - len).max(0);
+                    // `align` is one of three numbers that are exact.
+                    shift += (room as f64 * f64::from(cell.align)) as Mpt;
+                }
+            }
+            Placed {
+                number,
+                cell,
+                joints,
+                edges: [top, bottom],
+                shift,
+                broken: [has_begun, goes_on],
+            }
+        };
+        numbers.into_iter().map(place).collect()
     }
 
     /// The cells that a part between two cuts has something of
@@ -363,52 +746,160 @@ impl SideBySide {
     ///
     /// If there is no such cut.
     pub fn shares(&self, from: u32, to: u32) -> impl Iterator<Item = Share<'_>> {
-        let (from, to) = (from as usize, to as usize);
-        let above = self.heights[from];
-        let ends = self.cuts[from].iter().zip(&self.cuts[to]);
-        let cells = self.cells.iter().zip(ends).filter(|(_, (a, b))| a < b);
-        cells.map(move |(cell, (&a, &b))| Share {
-            cell,
-            from: a as usize,
-            to: b as usize,
-            // A cell further down moves up by what stays on the old part.
-            gap: if a == 0 {
-                (cell.at.b - above).max(0)
-            } else {
-                0
-            },
+        let placed = self.placed(from, to).into_iter();
+        let shares = placed.filter(|placed| placed.joints[0] < placed.joints[1]);
+        shares.map(|placed| Share {
+            cell: placed.cell,
+            from: placed.joints[0],
+            to: placed.joints[1],
+            gap: placed.edges[0] + placed.shift,
         })
     }
 
     /// The cells that are broken at a cut, and where
     fn going_on(&self, cut: usize) -> impl Iterator<Item = (&Cell, usize)> {
-        let cells = self.cells.iter().zip(&self.cuts[cut]);
-        let cells = cells.filter(|(cell, &at)| at > 0 && at < cell.end());
-        cells.map(|(cell, &at)| (cell, at as usize))
+        let cut = &self.cuts[cut];
+        let cells = self.in_rows.get(cut.row as usize).into_iter().flatten();
+        let cells = cells
+            .zip(&cut.at)
+            .map(|(&c, &at)| (&self.cells[c as usize], at));
+        let cells = cells.filter(|(cell, at)| *at > 0 && *at < cell.end());
+        cells.map(|(cell, at)| (cell, at as usize))
     }
 
     /// How much higher the part between two cuts is at least if every reference-area is
     /// `wider`; see [`List::least_growth`]
     #[must_use]
     pub fn least_growth(&self, from: u32, to: u32, wider: Mpt) -> Mpt {
-        let heights = self.shares(from, to).map(|share| {
-            let growth = share.cell.list.least_growth(share.from, share.to, wider);
-            share.gap + share.height() + growth.opt
-        });
-        heights.max().unwrap_or(0) - self.extent(from, to).opt
+        // How the columns of a table share a loss is not known here.
+        let wider = if self.table.is_some() {
+            wider.max(0)
+        } else {
+            wider
+        };
+        let len = |cell: &Cell, joints: [usize; 2], used| {
+            let growth = cell.list.least_growth(joints[0], joints[1], wider).opt;
+            (cell.len(joints, used) + growth).max(0)
+        };
+        let (a, b) = (&self.cuts[from as usize], &self.cuts[to as usize]);
+        let height = self.tops_between(a, b, false, &len).pop();
+        height.unwrap_or(0) - self.extent(from, to).opt
     }
 
-    /// Adds the cuts at which every cell ends well, and the one at the end.
-    fn cut_at(&mut self, stops: &[Vec<Stop>]) {
-        let ends: Box<[u32]> = self.cells.iter().map(Cell::end).collect();
-        let mut heights: Vec<Mpt> = stops.iter().flatten().map(|s| s.height).collect();
+    /// Adds the cuts in a row and the one at its end. `start` has the number of boxes above
+    /// it for each of its cells, and the result those for the next row.
+    fn cut_row(
+        &mut self,
+        row: usize,
+        start: Vec<u32>,
+        limit: Mpt,
+        known: &mut HashMap<u32, Arc<Stops>>,
+    ) -> Vec<u32> {
+        let numbers = std::mem::take(&mut self.in_rows[row]);
+        let (top, bottom) = (self.tops[row], self.tops[row + 1]);
+        let mut columns = Vec::with_capacity(numbers.len());
+        for &number in &numbers {
+            let cell = &self.cells[number as usize];
+            let stops = known.entry(number).or_insert_with(|| {
+                let all = cell.joints(self.tops[cell.rows.start as usize]);
+                let best = cell.stops(&all, limit);
+                Arc::new(Stops { all, best })
+            });
+            let stops = Arc::clone(stops);
+            let is_ending = cell.rows.end as usize == row + 1;
+            if is_ending {
+                known.remove(&number);
+            }
+            // The rest of a cell that goes on is for the rows below.
+            let best = &stops.best;
+            let count = if is_ending {
+                best.len()
+            } else {
+                best.partition_point(|stop| stop.height <= bottom)
+            };
+            columns.push(Column {
+                cell: number as usize,
+                is_ending,
+                count,
+                stops,
+            });
+        }
+
+        let mut found = vec![(start, top)];
+        self.cut_at(&columns, &mut found);
+        // How far every cell has come at the end of the row
+        let last = &found[found.len() - 1].0;
+        let ends = columns.iter().zip(last).map(|(column, &at)| {
+            if column.is_ending {
+                self.cells[column.cell].end()
+            } else {
+                let best = column.best().last();
+                let at = best.map_or(at, |stop| stop.joint.max(at));
+                // Rather a bad place than no break between the rows at all
+                if at == 0 {
+                    column.cheapest_above(bottom)
+                } else {
+                    at
+                }
+            }
+        });
+        let end: Vec<u32> = ends.collect();
+        let mut going_on = columns.iter().zip(&end).filter(|(c, _)| !c.is_ending);
+        let is_break = going_on.all(|(_, &at)| at > 0);
+        found.push((end.clone(), bottom));
+        for (at, height) in self.cut_between(&columns, &found) {
+            self.cuts.push(Cut {
+                row: row as u32,
+                inside: true,
+                height,
+                at: at.into(),
+            });
+        }
+
+        let below = self.in_rows.get(row + 1).into_iter().flatten();
+        let below = below.map(|number| {
+            let place = numbers.binary_search(number).ok();
+            place.map_or(self.cells[*number as usize].first as u32, |at| end[at])
+        });
+        let below: Vec<u32> = below.collect();
+        self.in_rows[row] = numbers;
+        if is_break {
+            self.cuts.push(Cut {
+                row: row as u32 + 1,
+                inside: false,
+                height: bottom,
+                at: below.clone().into(),
+            });
+        }
+        below
+    }
+
+    /// Whether a cut with these places is inside of a row. If all cells that end in the row
+    /// are complete, only the end of the row is left.
+    fn is_inside(&self, columns: &[Column], at: &[u32]) -> bool {
+        let mut places = columns.iter().zip(at);
+        places.any(|(column, &at)| column.is_ending && at < self.cells[column.cell].end())
+    }
+
+    /// Finds the cuts at which every cell ends well, except for that at the end.
+    fn cut_at(&self, columns: &[Column], found: &mut Vec<(Vec<u32>, Mpt)>) {
+        let stops = columns.iter().flat_map(Column::best);
+        let mut heights: Vec<Mpt> = stops.map(|stop| stop.height).collect();
         heights.sort_unstable();
         heights.dedup();
-        let (mut at, mut next) = (self.cuts[0].clone(), vec![0; stops.len()]);
+        let mut at = found[0].0.clone();
+        // Cells of the rows above have passed some of their stops.
+        let next = columns.iter().zip(&at);
+        let next = next.map(|(column, &at)| {
+            let is_known = |stop: &Stop| stop.joint <= at;
+            column.best().partition_point(is_known)
+        });
+        let mut next: Vec<usize> = next.collect();
         for height in heights {
             loop {
                 let mut forced = false;
-                for (cell, stops) in stops.iter().enumerate() {
+                for (cell, column) in columns.iter().enumerate() {
+                    let stops = column.best();
                     while let Some(stop) = stops.get(next[cell]).filter(|s| s.height <= height) {
                         at[cell] = stop.joint;
                         next[cell] += 1;
@@ -419,69 +910,69 @@ impl SideBySide {
                         }
                     }
                 }
-                if at != ends && (forced || self.have_begun(&at, height)) {
-                    self.cut(&at, height);
+                let is_new = found.last().is_none_or(|(last, _)| *last != at);
+                let is_cut = forced || self.have_begun(columns, &at, height);
+                if is_new && is_cut && self.is_inside(columns, &at) {
+                    found.push((at.clone(), height));
                 }
                 if !forced {
                     break;
                 }
             }
         }
-        self.cuts.push(ends);
-        self.heights.push(0);
-        let last = self.last_cut();
-        self.heights[last as usize] = self.extent(0, last).opt;
     }
 
-    /// Adds the cuts at other joints between those that are there.
-    fn cut_between(&mut self, joints: &[Vec<Stop>]) {
-        let cuts = std::mem::take(&mut self.cuts);
-        let heights = std::mem::take(&mut self.heights);
-        for (n, (to, &end)) in cuts.iter().zip(&heights).enumerate() {
-            if let Some(n) = n.checked_sub(1) {
-                let (from, start) = (&cuts[n], heights[n]);
-                let mut stops: Vec<(usize, Stop)> = Vec::new();
-                for (cell, joints) in joints.iter().enumerate() {
-                    let first = self.cells[cell].first;
-                    let [from, to] = [from[cell], to[cell]].map(|at| at as usize - first);
-                    let inside = &joints[from..=to];
-                    let inside = inside.iter().skip(1);
-                    let inside = inside.filter(|s| s.height > start && s.height < end);
-                    stops.extend(inside.map(|&stop| (cell, stop)));
+    /// Adds the cuts at other joints between those that are there, and gives all but the
+    /// first and the last one.
+    fn cut_between(&self, columns: &[Column], found: &[(Vec<u32>, Mpt)]) -> Vec<(Vec<u32>, Mpt)> {
+        let mut cuts: Vec<(Vec<u32>, Mpt)> = Vec::new();
+        for (n, pair) in found.windows(2).enumerate() {
+            let [(from, start), (to, end)] = pair else {
+                continue;
+            };
+            if n > 0 {
+                cuts.push((from.clone(), *start));
+            }
+            let mut stops: Vec<(usize, Stop)> = Vec::new();
+            let index = |cell: usize, at: u32| at as usize - self.cells[columns[cell].cell].first;
+            for (cell, column) in columns.iter().enumerate() {
+                let [from, to] = [from[cell], to[cell]].map(|at| index(cell, at));
+                let inside = column.stops.all[from..=to].iter().skip(1);
+                let inside = inside.filter(|s| s.height > *start && s.height < *end);
+                stops.extend(inside.map(|&stop| (cell, stop)));
+            }
+            stops.sort_by_key(|(_, s)| s.height);
+            let mut at = from.clone();
+            for (n, (cell, stop)) in stops.iter().enumerate() {
+                let now = at[*cell];
+                let rank = columns[*cell].stops.all[index(*cell, now)].rank;
+                if now == from[*cell] || stop.rank <= rank {
+                    at[*cell] = stop.joint;
                 }
-                stops.sort_by_key(|(_, s)| s.height);
-                let mut at = from.clone();
-                for (n, (cell, stop)) in stops.iter().enumerate() {
-                    let now = at[*cell];
-                    let rank = joints[*cell][now as usize - self.cells[*cell].first].rank;
-                    if now == from[*cell] || stop.rank <= rank {
-                        at[*cell] = stop.joint;
-                    }
-                    let same = stops
-                        .get(n + 1)
-                        .is_some_and(|(_, s)| s.height == stop.height);
-                    if !same && at != *to && self.have_begun(&at, stop.height) {
-                        self.cut(&at, stop.height);
-                    }
+                let next = stops.get(n + 1);
+                let is_last = next.is_none_or(|(_, next)| next.height > stop.height);
+                let is_new = *cuts.last().map_or(from, |(last, _)| last) != at && *from != at;
+                if is_last
+                    && is_new
+                    && at != *to
+                    && self.have_begun(columns, &at, stop.height)
+                    && self.is_inside(columns, &at)
+                {
+                    cuts.push((at.clone(), stop.height));
                 }
             }
-            self.cuts.push(to.clone());
-            self.heights.push(end);
         }
+        cuts
     }
 
     /// Whether every cell has content above a cut, unless it stands below it
-    fn have_begun(&self, at: &[u32], height: Mpt) -> bool {
-        let mut cells = self.cells.iter().zip(at);
-        cells.all(|(c, &at)| at > 0 || c.end() == 0 || c.at.b >= height)
-    }
-
-    /// Adds a cut if it is not the same as the one before.
-    fn cut(&mut self, at: &[u32], height: Mpt) {
-        if self.cuts.last().is_some_and(|last| **last != *at) {
-            self.cuts.push(at.into());
-            self.heights.push(height);
-        }
+    fn have_begun(&self, columns: &[Column], at: &[u32], height: Mpt) -> bool {
+        let mut cells = columns.iter().zip(at);
+        cells.all(|(column, &at)| {
+            let cell = &self.cells[column.cell];
+            let top = self.tops[cell.rows.start as usize] + cell.at.b;
+            at > 0 || cell.end() == 0 || cell.at.b > 0 && top >= height
+        })
     }
 
     /// The number of the cut at the end
@@ -498,23 +989,104 @@ impl SideBySide {
     /// If there is no such cut.
     #[must_use]
     pub fn extent(&self, from: u32, to: u32) -> Elastic {
-        let heights = self
-            .shares(from, to)
-            .map(|share| share.gap + share.height());
-        Elastic::rigid(heights.max().unwrap_or(0))
+        let cuts = [from, to].map(|cut| &self.cuts[cut as usize]);
+        let last = cuts[1].row as usize;
+        let height = if from == 0 && !cuts[1].inside {
+            self.tops[last]
+        } else if cuts[1].inside && (from == 0 || cuts[0].row == cuts[1].row) {
+            // The rows above are as high as without a break.
+            let used = self.used(cuts[0]);
+            let needed = self.in_rows[last].iter().map(|&number| {
+                work(1);
+                let cell = &self.cells[number as usize];
+                let joints = cuts.map(|cut| self.above(cut, number as usize));
+                if joints[0] < joints[1] {
+                    let is_first = cell.rows.start == cuts[0].row;
+                    let top = if from == 0 {
+                        self.tops[cell.rows.start as usize]
+                    } else {
+                        0
+                    };
+                    top + cell.len(joints, if is_first { used } else { 0 })
+                } else {
+                    0
+                }
+            });
+            let least = if from == 0 { self.tops[last] } else { 0 };
+            needed.max().unwrap_or(0).max(least)
+        } else {
+            let is_end_only = to == self.last_cut();
+            let tops = self.tops_between(cuts[0], cuts[1], is_end_only, &Cell::len);
+            tops.last().copied().unwrap_or(0)
+        };
+        Elastic::rigid(height)
+    }
+
+    /// What is asked for between a row and the one before it: breaks, and keeps of the
+    /// rows and of the first and last blocks in their cells
+    fn asked_between(&self, row: u32) -> BreakCost {
+        let mut asked = BreakCost::default();
+        let row = row as usize;
+        let mut add = |frame: Option<&Arc<Frame>>, side: usize| {
+            let Some(frame) = frame else { return };
+            let (keep, forced) = if side == 0 {
+                (frame.keep_previous, frame.break_before)
+            } else {
+                (frame.keep_next, frame.break_after)
+            };
+            let [column, page] = violated(frame.kind, keep);
+            asked.join(&BreakCost {
+                column,
+                page,
+                forced,
+                ..BreakCost::default()
+            });
+        };
+        let above = row.checked_sub(1).and_then(|row| self.rows.get(row));
+        add(self.rows.get(row).and_then(|row| row.frame.as_ref()), 0);
+        add(above.and_then(|row| row.frame.as_ref()), 1);
+        for &number in self.in_rows.get(row).into_iter().flatten() {
+            let cell = &self.cells[number as usize];
+            if cell.rows.start as usize == row {
+                let joint = cell.list.joint(0).map(|joint| joint.cost);
+                asked.join(&joint.unwrap_or_default());
+            }
+        }
+        let above = row.checked_sub(1).and_then(|row| self.in_rows.get(row));
+        for &number in above.into_iter().flatten() {
+            let cell = &self.cells[number as usize];
+            if cell.rows.end as usize == row {
+                asked.join(&cell.list.asked_after());
+            }
+        }
+        asked
     }
 
     /// What a break at a cut costs in the cells that go on after it
     fn cost(&self, cut: usize) -> BreakCost {
+        let here = &self.cuts[cut];
         let mut cost = BreakCost::default();
-        for (index, (cell, &at)) in self.cells.iter().zip(&self.cuts[cut]).enumerate() {
+        let row = here.row as usize;
+        if cut > 0 && !here.inside {
+            cost.join(&self.asked_between(here.row));
+        } else if cut == 0 {
+            // What is before the group has a say here, not its rows.
+        } else if let Some(frame) = self.rows.get(row).and_then(|row| row.frame.as_ref()) {
+            let [column, page] = frame.keep_together;
+            cost.column += column;
+            cost.page += page;
+        }
+        let cells = self.in_rows.get(row).into_iter().flatten();
+        for (&number, &at) in cells.zip(&here.at) {
+            let cell = &self.cells[number as usize];
             if at == 0 || at >= cell.end() {
                 continue;
             }
             let Some(joint) = cell.list.joint(at as usize) else {
                 continue;
             };
-            let before = cut.checked_sub(1).map(|cut| self.cuts[cut][index]);
+            let before = cut.checked_sub(1).map(|before| &self.cuts[before]);
+            let before = before.map(|before| self.above(before, number as usize) as u32);
             if joint.cost.forced == BreakTo::None {
                 cost.join(&joint.cost);
             } else if before.is_some_and(|before| before < at) {
@@ -530,12 +1102,14 @@ impl SideBySide {
     /// too early. What follows it is not to be used.
     #[must_use]
     pub fn last_cut_within(&self, is_complete: &[bool]) -> u32 {
-        let goes_on = |cut: &[u32]| {
-            let mut cells = self.cells.iter().zip(cut).zip(is_complete);
-            cells.all(|((cell, &at), &is_complete)| is_complete || at < cell.end())
+        let cut_off = is_complete.iter().enumerate().filter(|(_, &is)| !is);
+        let cut_off: Vec<usize> = cut_off.map(|(number, _)| number).collect();
+        let goes_on = |cut: &Cut| {
+            let mut cells = cut_off.iter();
+            cells.all(|&number| self.above(cut, number) < self.cells[number].list.len())
         };
         // The cuts are in order. At the first one everything goes on.
-        let count = self.cuts.partition_point(|cut| goes_on(cut));
+        let count = self.cuts.partition_point(goes_on);
         u32::try_from(count.saturating_sub(1)).unwrap_or(u32::MAX)
     }
 
@@ -560,6 +1134,8 @@ impl SideBySide {
         // How far the boxes reach that are in the list
         let mut done = 0;
         let mut first = Some(first);
+        // What is below the cut before
+        let mut below = total;
         for cut in 1..=to.min(last) {
             // What is above the cut and what is below it have exact heights.
             // The box ends where the rest begins, and the joint makes up for the
@@ -592,7 +1168,7 @@ impl SideBySide {
             } else {
                 let mut joint = inside;
                 let before = self.extent(0, cut - 1).opt - done;
-                let after = self.extent(cut - 1, last).opt - (total - done);
+                let after = below - (total - done);
                 joint.before += Elastic::rigid(before);
                 joint.after += Elastic::rigid(after);
                 joint.cost.join(&self.cost(cut as usize - 1));
@@ -607,13 +1183,21 @@ impl SideBySide {
             }
             cited = cites;
             done = end;
+            below = rest;
         }
     }
 
     /// The number after the last insert that is cited above a cut
     fn cites(&self, cut: u32) -> u32 {
-        let cells = self.cells.iter().zip(&self.cuts[cut as usize]);
-        let cited = cells.map(|(cell, &at)| cell.list.cited(at as usize));
+        // Those of the rows above are counted at the cuts above.
+        let first = self.cuts[cut.saturating_sub(1) as usize].row as usize;
+        let cut = &self.cuts[cut as usize];
+        let rows = first..(cut.row as usize + 1).min(self.rows.len());
+        let numbers = self.in_rows[rows].iter().flatten();
+        let cited = numbers.map(|&number| {
+            let number = number as usize;
+            self.cells[number].list.cited(self.above(cut, number))
+        });
         cited.max().unwrap_or(0)
     }
 }

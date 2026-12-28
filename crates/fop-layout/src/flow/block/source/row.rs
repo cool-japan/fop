@@ -4,16 +4,19 @@
 //! that a break inside of the row can be followed by the rest of every cell at another
 //! width.
 
-use super::{Block, BlockSource, Done, FlowSource, Step};
-use crate::flow::axes::LogicalPoint;
-use crate::flow::block::side_by_side::{Cell, SideBySide};
+use super::{block_edges, Block, BlockSource, Done, FlowSource, Step};
+use crate::flow::block::side_by_side::{Cell, Row as GroupRow, SideBySide};
+use crate::flow::block::table::rows::TableRows;
 use crate::flow::block::{BlockItem, BoxContent, Measure, Progress, Resume};
 use crate::flow::element::List;
-use crate::flow::frame::{too_few_lines, Edge, FrameKind};
+use crate::flow::frame::{too_few_lines, Edge, Frame, FrameKind};
 use crate::flow::inline::collect::Collector;
+use crate::flow::style::inline_edges;
 use crate::flow::tree::Walk;
 use crate::flow::{LayoutContext, Mpt};
-use fop_core::{FoNode, NodeId, Result};
+use fop_core::style::LengthPercent;
+use fop_core::{ComputedStyle, FoNode, FopError, NodeId, Result};
+use fop_types::Length;
 use std::fmt::Debug;
 use std::sync::Arc;
 
@@ -26,6 +29,18 @@ pub struct CellSpace {
     pub measure: Measure,
     /// What percentages of its outermost blocks refer to
     pub containing: Mpt,
+    /// The border and padding of a cell with a box of its own, whose content fills the
+    /// reference-area
+    pub edge: Option<CellEdge>,
+}
+
+/// Border and padding of a cell
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CellEdge {
+    /// At the before- and the after-edge
+    pub block: [Edge; 2],
+    /// How far it reaches beyond the reference-area at the start- and the end-edge
+    pub inline: [Mpt; 2],
 }
 
 /// How the cells of a row are arranged. It is asked again at every other width.
@@ -38,6 +53,42 @@ pub trait RowLayout: Debug {
     /// known. The rest of a row after a page break is not arranged again.
     /// Cells that are higher than the [limit](BlockSource::limit) can lack their end then.
     fn arrange(&self, cells: &mut [Cell]);
+
+    /// The rows that the cells are in, and what they are in a table. The widths are those
+    /// of [`Self::space`].
+    fn rows(&self, _measure: Measure, _containing: Mpt) -> (Vec<GroupRow>, Option<TableRows>) {
+        (vec![GroupRow::default()], None)
+    }
+}
+
+/// One cell as wide as the content of the object around it: a caption
+#[derive(Debug)]
+pub(super) struct Whole {
+    pub start: LengthPercent,
+    pub style: Arc<ComputedStyle>,
+}
+
+impl RowLayout for Whole {
+    fn space(&self, _: usize, measure: Measure, containing: Mpt) -> CellSpace {
+        let base = Length::from_mpt(containing);
+        let inline = inline_edges(&self.style, base).map(Edge::len);
+        let width = (containing - inline[0] - inline[1]).max(0);
+        let start = self.start.resolve(Length::from_mpt(measure.column));
+        CellSpace {
+            start: start.to_mpt() + inline[0],
+            measure: Measure {
+                column: width,
+                span: width,
+            },
+            containing: width,
+            edge: Some(CellEdge {
+                block: block_edges(&self.style, base),
+                inline,
+            }),
+        }
+    }
+
+    fn arrange(&self, _: &mut [Cell]) {}
 }
 
 /// Cells side by side, at any width
@@ -62,7 +113,7 @@ impl Row<'_> {
             // It has made no boxes since, so that this is the same place.
             return true;
         }
-        let fits = places.len() == self.cells.len() && cut < self.group.cuts.len();
+        let fits = places.len() == self.cells.len() && cut <= self.group.last_cut() as usize;
         if fits {
             self.from = Some((cut as u32, places.to_vec()));
         }
@@ -77,7 +128,7 @@ impl Row<'_> {
         containing: Mpt,
         (len, limit): (Mpt, Mpt),
         cx: &mut LayoutContext<'_>,
-    ) -> Result<(Vec<Cell>, Vec<bool>)> {
+    ) -> Result<(Vec<Cell>, Vec<bool>, u32)> {
         let from = self.from.take();
         let (cut, places) = from.unwrap_or_else(|| (0, self.group.places(0)));
         let mut cells = self.group.rest(cut);
@@ -88,10 +139,15 @@ impl Row<'_> {
             cell.at.i = space.start;
             cell.width = space.measure.column;
             if cell.list.is_closed() {
-                // All of it is on the pages before.
+                // All of it is on the pages before, but not its box.
+                if let Some(edge) = space.edge {
+                    let mut frame = Frame::clone(&cell.frame);
+                    frame.inline = -edge.inline[0]..space.measure.column + edge.inline[1];
+                    cell.frame = Arc::new(frame);
+                }
                 continue;
             }
-            source.containing = Some(space.containing);
+            source.place = Some(space);
             source.limit(limit);
             source.resume(place, space.measure)?;
             are_complete[index] = source.make_all(len, &mut cell.list, cx)?;
@@ -101,7 +157,7 @@ impl Row<'_> {
             source.rest();
         }
         self.from = Some((cut, places));
-        Ok((cells, are_complete))
+        Ok((cells, are_complete, cut))
     }
 }
 
@@ -126,15 +182,36 @@ impl<'t> FlowSource<'t> {
         let (mut sources, mut cells) = (Vec::new(), Vec::new());
         while let Some(object) = next(self, cx)? {
             let space = layout.space(cells.len(), self.measure, containing);
-            let (source, cell) = self.cell(object, kind, space, len, cx)?;
+            let (node, object) = object;
+            let style = Arc::clone(self.walk.style(node, object));
+            let tree = self.walk.tree();
+            let walk = std::mem::replace(&mut self.walk, Walk::nothing(tree));
+            let made = self.cell(walk, (node, style), kind, space, len, cx)?;
+            let (mut source, cell) = made;
+            self.walk = std::mem::replace(&mut source.walk, Walk::nothing(tree));
             sources.push(source);
             cells.push(cell);
         }
-        if cells.is_empty() {
-            return Ok(());
+        if !cells.is_empty() {
+            self.add_row(layout, sources, cells, len, out);
         }
+        Ok(())
+    }
+
+    /// Adds a row from cells that are made. `len` is what [`Self::room`] gives.
+    pub(super) fn add_row(
+        &mut self,
+        layout: Arc<dyn RowLayout>,
+        sources: Vec<FlowSource<'t>>,
+        mut cells: Vec<Cell>,
+        len: Mpt,
+        out: &mut List<BlockItem>,
+    ) {
+        let containing = self.open.last().map_or(0, |open| open.made.width);
         layout.arrange(&mut cells);
-        let group = SideBySide::new(cells, len);
+        let (rows, table) = layout.rows(self.measure, containing);
+        let mut group = SideBySide::with_rows(cells, rows, (0, false), len);
+        group.table = table;
         let end = group.last_cut();
         let row = Row {
             layout,
@@ -143,7 +220,6 @@ impl<'t> FlowSource<'t> {
             from: None,
         };
         self.push_row(row, end, out);
-        Ok(())
     }
 
     /// Does the step of a row again. If it is higher than the limit of the source, only
@@ -158,11 +234,14 @@ impl<'t> FlowSource<'t> {
         let containing = self.open.last().map_or(0, |open| open.made.width);
         let len = self.room(len);
         let limits = (len, self.limit);
-        let (mut cells, are_complete) = row.cells_again(self.measure, containing, limits, cx)?;
-        if cells.iter().all(|cell| cell.first == 0) {
+        let made = row.cells_again(self.measure, containing, limits, cx)?;
+        let (mut cells, are_complete, cut) = made;
+        if cut == 0 && cells.iter().all(|cell| cell.first == 0) {
             row.layout.arrange(&mut cells);
         }
-        let group = SideBySide::new(cells, len);
+        let rows = row.group.rows_after(cut);
+        let mut group = SideBySide::with_rows(cells, rows, row.group.row_at(cut), len);
+        group.table = row.layout.rows(self.measure, containing).1;
         let end = group.last_cut_within(&are_complete);
         self.is_cut_off = end < group.last_cut();
         if end == 0 && self.is_cut_off {
@@ -178,11 +257,16 @@ impl<'t> FlowSource<'t> {
     }
 
     /// What is left of the height of a part for the content of a row, in the worst case:
-    /// with all borders and padding of the blocks around it
-    fn room(&self, len: Mpt) -> Mpt {
+    /// with all borders and padding of the blocks around it, and with the headers and footers
+    /// that are repeated
+    pub(super) fn room(&self, len: Mpt) -> Mpt {
         let frames = self.open.iter().map(|open| &open.made.frame);
-        let edges = frames.flat_map(|frame| frame.edge.map(Edge::len));
-        len - edges.sum::<Mpt>()
+        let around = frames.map(|frame| {
+            let repeats = frame.repeat.iter().flatten().filter(|r| r.at_breaks);
+            let edges = frame.edge.map(Edge::len);
+            edges.iter().sum::<Mpt>() + repeats.map(|repeat| repeat.len).sum::<Mpt>()
+        });
+        len - around.sum::<Mpt>()
     }
 
     /// Adds the boxes of a row up to the cut `end`.
@@ -206,53 +290,64 @@ impl<'t> FlowSource<'t> {
         self.log(Step::Row(row), start..out.len(), Some(before));
     }
 
-    /// Lays out the content of a cell with the walk of this source.
-    fn cell(
+    /// Lays out the content of a cell. `walk` is over it and what follows it, and is behind
+    /// the cell afterwards.
+    pub(super) fn cell(
         &mut self,
-        (node, object): (NodeId, &'t FoNode),
+        walk: Walk<'t>,
+        (node, style): (NodeId, Arc<ComputedStyle>),
         kind: FrameKind,
         space: CellSpace,
         len: Mpt,
         cx: &mut LayoutContext<'_>,
     ) -> Result<(FlowSource<'t>, Cell)> {
-        let tree = self.walk.tree();
         let around = self.collectors.last();
-        let link = around.and_then(|around| around.link(tree));
+        let link = around.and_then(|around| around.link(walk.tree()));
         let root = Arc::new(Block {
             id: cx.ids.assign(),
             node,
             kind,
-            style: Arc::clone(self.walk.style(node, object)),
+            style,
             inline: None,
             around: None,
+            table: None,
         });
-        let walk = std::mem::replace(&mut self.walk, Walk::nothing(tree));
-        let (mut source, frame) = Self::begin_at(walk, root, space.measure, Some(space.containing));
+        let (mut source, frame) = Self::begin_at(walk, root, space.measure, Some(space));
         let collectors = std::mem::take(&mut source.collectors).into_iter();
         let with_link = |collector: Collector| collector.with_link(link.clone());
         source.collectors = collectors.map(with_link).collect();
         let mut list = List::new();
-        let made = source.make_all(len, &mut list, cx).map(|_| ());
-        self.walk = std::mem::replace(&mut source.walk, Walk::nothing(tree));
-        made?;
+        source.make_all(len, &mut list, cx)?;
         source.rest();
-        let cell = Cell {
-            frame,
-            width: space.measure.column,
-            at: LogicalPoint {
-                i: space.start,
-                b: 0,
-            },
-            list,
-            first: 0,
-            align: 0.0,
-        };
+        let cell = Cell::new(frame, space.start, space.measure.column, list);
         Ok((source, cell))
+    }
+
+    /// Lays out a cell again that has been made for another width, from its start.
+    pub(super) fn cell_at(
+        &mut self,
+        start: &Resume,
+        space: CellSpace,
+        len: Mpt,
+        cx: &mut LayoutContext<'_>,
+    ) -> Result<Cell> {
+        self.place = Some(space);
+        self.limit(Mpt::MAX);
+        self.resume(start, space.measure)?;
+        let mut list = List::new();
+        self.make_all(len, &mut list, cx)?;
+        let root = self.open.first().map(|root| Arc::clone(&root.made.frame));
+        self.rest();
+        let frame = root.or_else(|| list.get(0).map(|item| Arc::clone(&item.payload.frame)));
+        let frame = frame.ok_or_else(|| {
+            FopError::Layout("a table cell was lost when it was made again".into())
+        })?;
+        Ok(Cell::new(frame, space.start, space.measure.column, list))
     }
 
     /// Makes all boxes that are left, or those up to the limit. Returns `false` if there
     /// are others. The list is closed in any case.
-    fn make_all(
+    pub(super) fn make_all(
         &mut self,
         len: Mpt,
         out: &mut List<BlockItem>,
@@ -270,7 +365,7 @@ impl<'t> FlowSource<'t> {
     }
 
     /// Frees what is not needed until the content is made again.
-    fn rest(&mut self) {
+    pub(super) fn rest(&mut self) {
         self.collectors = Vec::new();
         self.open = Vec::new();
     }

@@ -350,7 +350,7 @@ impl Drop for Frame {
 
 /// The conditions of a keep that are violated at the end of a column (in lists
 /// of inline content, of a line) and at that of a page
-fn violated(kind: FrameKind, keep: Keep) -> [Tally; 2] {
+pub(super) fn violated(kind: FrameKind, keep: Keep) -> [Tally; 2] {
     if kind == FrameKind::Inline {
         return [Tally::of(keep.within_line); 2];
     }

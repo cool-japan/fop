@@ -456,20 +456,10 @@ fn wrappers_leave_no_trace_in_the_layout() {
     assert!(events(&job).is_empty());
 }
 
-const OBJECTS: [(&str, &str); 3] = [
-    (
-        "table",
-        "<fo:table id=\"o\"><fo:table-body><fo:table-row><fo:table-cell><fo:block>X</fo:block></fo:table-cell></fo:table-row></fo:table-body></fo:table>",
-    ),
-    (
-        "table-and-caption",
-        "<fo:table-and-caption id=\"o\"><fo:table><fo:table-body><fo:table-row><fo:table-cell><fo:block>X</fo:block></fo:table-cell></fo:table-row></fo:table-body></fo:table></fo:table-and-caption>",
-    ),
-    (
-        "block-container",
-        "<fo:block-container id=\"o\"><fo:block>X</fo:block></fo:block-container>",
-    ),
-];
+const OBJECTS: [(&str, &str); 1] = [(
+    "block-container",
+    "<fo:block-container id=\"o\"><fo:block>X</fo:block></fo:block-container>",
+)];
 
 /// Every kind of object that the flow leaves out is reported once, where it is, and
 /// what is around it stays.
@@ -511,6 +501,8 @@ fn nothing_disappears_in_silence() {
     let objects = OBJECTS.map(|(_, object)| object);
     let others = [
         "<fo:block>X</fo:block>",
+        "<fo:table id=\"o\"><fo:table-body><fo:table-row><fo:table-cell><fo:block>X</fo:block></fo:table-cell></fo:table-row></fo:table-body></fo:table>",
+        "<fo:table-and-caption id=\"o\"><fo:table><fo:table-body><fo:table-row><fo:table-cell><fo:block>X</fo:block></fo:table-cell></fo:table-row></fo:table-body></fo:table></fo:table-and-caption>",
         "<fo:list-block id=\"o\" space-before=\"9pt\"><fo:list-item><fo:list-item-label><fo:block>X</fo:block></fo:list-item-label><fo:list-item-body><fo:block>X</fo:block></fo:list-item-body></fo:list-item></fo:list-block>",
         "<fo:list-item><fo:list-item-body><fo:block>X</fo:block></fo:list-item-body></fo:list-item>",
         "<fo:list-item-label><fo:block>X</fo:block></fo:list-item-label>",
@@ -559,7 +551,7 @@ fn work(tree: &FoTree) -> (u64, usize) {
     (WORK.with(std::cell::Cell::get), nodes)
 }
 
-fn assert_linear(what: &str, document: impl Fn(usize) -> FoTree) {
+pub(super) fn assert_linear(what: &str, document: impl Fn(usize) -> FoTree) {
     let (one, few) = work(&document(2_500));
     let (four, many) = work(&document(10_000));
     assert!(

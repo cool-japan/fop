@@ -39,6 +39,7 @@ impl RowLayout for Thirds {
             start,
             measure: measure(width),
             containing: width,
+            edge: None,
         }
     }
 

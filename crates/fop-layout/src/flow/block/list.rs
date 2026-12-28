@@ -29,6 +29,7 @@ impl RowLayout for Parts {
             start: 0,
             measure,
             containing,
+            edge: None,
         }
     }
 

@@ -6,12 +6,15 @@
 //! shaped a second time then, and nothing is reported twice.
 
 mod row;
+mod table;
 
-use super::{float, list, table, viewport};
+use super::table::paint::borderless;
+use super::table::Table;
+use super::{float, list, viewport};
 use super::{Anchor, BlockItem, BlockSource, BoxContent, Measure, Progress, Resume};
 use crate::flow::build::work;
 use crate::flow::element::{Elastic, List};
-use crate::flow::frame::{between, too_few_lines, Edge, Frame, FrameId, FrameKind};
+use crate::flow::frame::{between, too_few_lines, Edge, Frame, FrameId, FrameKind, Repeat};
 use crate::flow::inline::breaker::LineFormat;
 use crate::flow::inline::collect::{Collected, Collector};
 use crate::flow::inline::items::Paragraph;
@@ -21,14 +24,15 @@ use crate::flow::tree::{anchors, Visit, Walk};
 use crate::flow::{LayoutContext, Mpt};
 use crate::Services;
 use fop_context::{Event, Severity};
-use fop_core::style::{Conditionality, LengthConditional};
+use fop_core::style::{Conditionality, Keep, LengthConditional};
 use fop_core::{ComputedStyle, FoNode, FoNodeData, FoTree, FopError, NodeId, Result};
 use fop_types::{DiagnosticCode, Length};
 use row::Row;
-pub use row::{CellSpace, RowLayout};
+pub use row::{CellEdge, CellSpace, RowLayout};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::sync::Arc;
+use table::{Make, Tables};
 
 /// How many lines after those that are needed are made at least
 const SPARE_LINES: u32 = 10;
@@ -48,9 +52,8 @@ pub struct FlowSource<'t> {
     /// One for the flow and for each block that has begun in the walk
     collectors: Vec<Collector>,
     measure: Measure,
-    /// In a cell or a part of a list: what percentages of the outermost blocks refer to.
-    /// In a flow this is its own width.
-    containing: Option<Mpt>,
+    /// The place of the cell or part of a list that this is the content of
+    place: Option<CellSpace>,
     /// The flow itself, and the blocks in it that have begun
     open: Vec<Open>,
     /// The empty blocks since the last box
@@ -69,6 +72,11 @@ pub struct FlowSource<'t> {
     limit: Mpt,
     /// Whether the last row is higher than that and not complete
     is_cut_off: bool,
+    /// What is open at the place where the source goes on. Its frames are made with the
+    /// next box.
+    to_restore: Option<Before>,
+    /// The tables that have begun
+    tables: Tables<'t>,
 }
 
 /// A block, or another object with the frame of one, at any width
@@ -82,6 +90,8 @@ struct Block {
     /// around it
     inline: Option<Arc<Frame>>,
     around: Option<Arc<Block>>,
+    /// The table that this is or is a part of
+    table: Option<Arc<Table>>,
 }
 
 /// The frame of a block at one width
@@ -127,6 +137,8 @@ enum Step<'t> {
     Row(Row<'t>),
     /// An object that is left out leaves its ids.
     LeaveOut(Vec<Anchor>),
+    /// The next part of a table, which consists of other steps
+    Make(Make),
     /// Closes the list.
     Finish,
 }
@@ -176,35 +188,84 @@ impl Block {
 
     /// The width of its content
     fn width(&self, measure: Measure) -> Mpt {
-        let content = self.content(measure);
+        let content = match &self.table {
+            Some(table) => {
+                let around = self.around.as_ref().map_or(0, |b| b.width(measure));
+                self.content_of_table(table, measure, around)
+            }
+            None => self.content(measure),
+        };
         content.end - content.start
     }
 
-    /// Makes its frame. `around` is that of the block around it. If there is none in a
-    /// cell or a part of a list, `containing` is its width.
+    /// Where the content of a table or a part of it begins and ends. `around` is the width
+    /// of what it is in.
+    fn content_of_table(&self, table: &Table, measure: Measure, around: Mpt) -> Range<Mpt> {
+        let is_table = self.kind == FrameKind::Table;
+        let width = if is_table {
+            table.width(measure, around)
+        } else {
+            around
+        };
+        table.range(measure, width)
+    }
+
+    /// Makes its frame. `around` is that of the block around it. If there is none, `place`
+    /// is that of the cell or part of a list that it is. `repeat` are the header and the
+    /// footer of a table.
     fn make(
         &self,
         tree: &FoTree,
         around: Option<&Made>,
         measure: Measure,
-        containing: Option<Mpt>,
+        place: Option<&CellSpace>,
+        repeat: [Option<Arc<Repeat>>; 2],
     ) -> Made {
-        let content = self.content(measure);
+        let content = match &self.table {
+            Some(table) => {
+                let around = around.map(|around| around.width);
+                let around = around.or(place.map(|place| place.containing));
+                self.content_of_table(table, measure, around.unwrap_or(measure.column))
+            }
+            None => self.content(measure),
+        };
         let width = content.end - content.start;
-        let style = Arc::clone(&self.style);
+        let mut style = Arc::clone(&self.style);
+        let is_section = self.kind == FrameKind::RowGroup;
+        let table = self.table.as_ref();
+        if let Some(table) = table {
+            if is_section {
+                style = borderless(&style, table.has_whole_sections());
+            } else if table.collapsed_edge().is_some() {
+                // Its borders are lines on the grid.
+                style = borderless(&style, true);
+            }
+        }
         let Some(around) = around else {
             let mut frame = Frame::new(self.id, self.node, style, self.kind, None);
             frame.inline = content;
+            if let Some(edge) = place.and_then(|place| place.edge) {
+                frame.inline = -edge.inline[0]..measure.column + edge.inline[1];
+                frame.edge = edge.block;
+            }
             frame.anchors = anchors(tree, self.node);
-            let keep = containing.map(|_| self.style.stacking.keep_together);
+            let keep = place.filter(|_| table.is_none());
+            let keep = keep.map(|_| self.style.stacking.keep_together);
             let frame = frame.seal(keep.unwrap_or_default());
-            let width = containing.unwrap_or(width);
+            let width = place.map_or(width, |place| place.containing);
             return Made { frame, width };
         };
         let inline = self.inline.as_ref();
         let parent = inline.map(|inline| rehang(inline, &around.frame));
         let parent = parent.as_ref().unwrap_or(&around.frame);
         let mut frame = Frame::new(self.id, self.node, style, self.kind, Some(parent));
+        if is_section && table.is_some() {
+            // The parts of a table have no spaces and keeps, nor borders of their own.
+            frame.inline = content;
+            frame.anchors = anchors(tree, self.node);
+            let frame = frame.seal(Keep::default());
+            return Made { frame, width };
+        }
         let style = &self.style;
         let containing = Length::from_mpt(around.width);
         let [before, after] = inline_edges(style, containing);
@@ -213,6 +274,12 @@ impl Block {
         frame.space =
             [margin.space_before, margin.space_after].map(|space| space_spec(&space, containing));
         frame.edge = block_edges(style, containing);
+        if let Some(edge) = table.and_then(|table| table.collapsed_edge()) {
+            // The outer halves of the lines at the sides stick out.
+            frame.inline = content;
+            frame.edge = edge;
+        }
+        frame.repeat = repeat;
         frame.keep_next = style.breaks.keep_with_next;
         frame.keep_previous = style.breaks.keep_with_previous;
         frame.break_before = style.breaks.before.into();
@@ -278,6 +345,7 @@ impl<'t> FlowSource<'t> {
             style: Arc::clone(&style),
             inline: None,
             around: None,
+            table: None,
         });
         Self::begin_at(Walk::inside(tree, flow), block, measure, None).0
     }
@@ -287,9 +355,9 @@ impl<'t> FlowSource<'t> {
         walk: Walk<'t>,
         root: Arc<Block>,
         measure: Measure,
-        containing: Option<Mpt>,
+        place: Option<CellSpace>,
     ) -> (Self, Arc<Frame>) {
-        let made = root.make(walk.tree(), None, measure, containing);
+        let made = root.make(walk.tree(), None, measure, place.as_ref(), [None, None]);
         let base = Length::from_mpt(made.width);
         let node = (root.node, Arc::clone(&root.style));
         let frame = Arc::clone(&made.frame);
@@ -297,7 +365,7 @@ impl<'t> FlowSource<'t> {
             walk,
             collectors: vec![Collector::new(node, Some(&made.frame), base)],
             measure,
-            containing,
+            place,
             open: vec![Open::new(root, made)],
             empty: Vec::new(),
             empty_blocks: Vec::new(),
@@ -307,6 +375,8 @@ impl<'t> FlowSource<'t> {
             again: VecDeque::new(),
             limit: Mpt::MAX,
             is_cut_off: false,
+            to_restore: None,
+            tables: Tables::default(),
         };
         (source, frame)
     }
@@ -335,9 +405,7 @@ impl<'t> FlowSource<'t> {
                 self.enter(id, node, FrameKind::Block, cx);
                 Ok(())
             }
-            FoNodeData::Table | FoNodeData::TableAndCaption => {
-                table::table(self, id, node, out, cx)
-            }
+            FoNodeData::Table | FoNodeData::TableAndCaption => self.table(id, node, len, cx),
             FoNodeData::BlockContainer => viewport::block_container(self, id, node, out, cx),
             // Collectors take the floats in and before the text of a block.
             FoNodeData::Float => float::float(self, id, node, out, cx),
@@ -385,21 +453,36 @@ impl<'t> FlowSource<'t> {
         let style = Arc::clone(self.walk.style(id, node));
         let around = self.collectors.last();
         let link = around.and_then(|around| around.link(self.walk.tree()));
-        let inline = around.and_then(Collector::frame);
-        let inline = inline.filter(|frame| frame.kind == FrameKind::Inline);
-        self.begin(Arc::new(Block {
-            id: cx.ids.assign(),
-            node: id,
-            kind,
-            style: Arc::clone(&style),
-            inline: inline.cloned(),
-            around: self.open.last().map(|open| Arc::clone(&open.block)),
-        }));
+        let block = self.block((id, Arc::clone(&style)), kind, None, cx);
+        self.begin(block, [None, None]);
         let made = self.open.last().map(|open| &open.made);
         let base = Length::from_mpt(made.map_or(0, |made| made.width));
         let frame = made.map(|made| &made.frame);
         let collector = Collector::new((id, style), frame, base);
         self.collectors.push(collector.with_link(link));
+    }
+
+    /// A block that is to begin in the innermost one
+    fn block(
+        &self,
+        (node, style): (NodeId, Arc<ComputedStyle>),
+        kind: FrameKind,
+        table: Option<Arc<Table>>,
+        cx: &mut LayoutContext<'_>,
+    ) -> Arc<Block> {
+        let inline = self.collectors.last().and_then(Collector::frame);
+        let inline = inline.filter(|frame| frame.kind == FrameKind::Inline);
+        // The parts of a table are in the table.
+        let inline = inline.filter(|_| kind != FrameKind::RowGroup || table.is_none());
+        Arc::new(Block {
+            id: cx.ids.assign(),
+            node,
+            kind,
+            style,
+            inline: inline.cloned(),
+            around: self.open.last().map(|open| Arc::clone(&open.block)),
+            table,
+        })
     }
 
     /// Ends the innermost block. One without any content has a box only if it has a
@@ -418,11 +501,15 @@ impl<'t> FlowSource<'t> {
         cx: &mut LayoutContext<'_>,
     ) -> Result<Progress> {
         match step {
-            Step::Begin(block) => self.begin(block),
+            Step::Begin(block) => {
+                let repeat = self.repeats(&block, cx)?;
+                self.begin(block, repeat);
+            }
             Step::End => self.end(out),
             Step::Text(text) => self.text(text, len, out, cx)?,
             Step::Row(row) => self.row_again(row, len, out, cx)?,
             Step::LeaveOut(anchors) => self.leave_ids(anchors),
+            Step::Make(make) => self.make(make, len, out, cx)?,
             Step::Finish => {
                 self.finish(out);
                 return Ok(Progress::Finished);
@@ -464,13 +551,14 @@ impl<'t> FlowSource<'t> {
         Ok(Progress::More)
     }
 
-    fn begin(&mut self, block: Arc<Block>) {
+    fn begin(&mut self, block: Arc<Block>, repeat: [Option<Arc<Repeat>>; 2]) {
         // Text after a block is never the first line of the block around it.
         let around = self.open.last_mut().map(|around| {
             around.at_start = false;
             &around.made
         });
-        let made = block.make(self.walk.tree(), around, self.measure, self.containing);
+        let place = self.place.as_ref();
+        let made = block.make(self.walk.tree(), around, self.measure, place, repeat);
         self.open.push(Open::new(Arc::clone(&block), made));
         self.log(Step::Begin(block), 0..0, None);
     }
@@ -720,34 +808,14 @@ impl<'t> FlowSource<'t> {
     }
 
     /// Makes the frames of the blocks that are open before a step, at the present width.
-    fn restore(&mut self, before: Before) {
-        let (tree, measure, containing) = (self.walk.tree(), self.measure, self.containing);
+    fn restore(&mut self, before: Before, cx: &mut LayoutContext<'_>) -> Result<()> {
         let mut known: HashMap<FrameId, Made> = HashMap::new();
-        let mut remake = |block: &Arc<Block>| -> Vec<(Arc<Block>, Made)> {
-            let mut inner = Vec::new();
-            let mut next = Some(block);
-            let mut around = None;
-            while let Some(block) = next {
-                if let Some(made) = known.get(&block.id) {
-                    around = Some(made.clone());
-                    break;
-                }
-                work(1);
-                inner.push(Arc::clone(block));
-                next = block.around.as_ref();
-            }
-            let mut made = Vec::with_capacity(inner.len());
-            for block in inner.into_iter().rev() {
-                let new = block.make(tree, around.as_ref(), measure, containing);
-                known.insert(block.id, new.clone());
-                around = Some(new.clone());
-                made.push((block, new));
-            }
-            made
+        let open = match &before.innermost {
+            Some(innermost) => self.remake(innermost, &mut known, cx)?,
+            None => Vec::new(),
         };
-        let open = before.innermost.iter();
-        let open = open.flat_map(&mut remake);
         self.open = open
+            .into_iter()
             .map(|(block, made)| Open {
                 // Something is in it, or the step knows better.
                 at_start: false,
@@ -755,7 +823,7 @@ impl<'t> FlowSource<'t> {
             })
             .collect();
         for block in &before.empty {
-            remake(block);
+            self.remake(block, &mut known, cx)?;
         }
         let frames = before.empty.iter().filter_map(|block| {
             let made = known.get(&block.id)?;
@@ -764,6 +832,40 @@ impl<'t> FlowSource<'t> {
         self.empty = frames.collect();
         self.empty_blocks = before.empty;
         self.anchors = before.anchors;
+        Ok(())
+    }
+
+    /// Makes the frames of a block and of those around it that are not `known` yet. Gives
+    /// them from the outermost to the innermost one.
+    fn remake(
+        &mut self,
+        block: &Arc<Block>,
+        known: &mut HashMap<FrameId, Made>,
+        cx: &mut LayoutContext<'_>,
+    ) -> Result<Vec<(Arc<Block>, Made)>> {
+        let mut inner = Vec::new();
+        let mut next = Some(block);
+        let mut around = None;
+        while let Some(block) = next {
+            if let Some(made) = known.get(&block.id) {
+                around = Some(made.clone());
+                break;
+            }
+            work(1);
+            inner.push(Arc::clone(block));
+            next = block.around.as_ref();
+        }
+        let mut made = Vec::with_capacity(inner.len());
+        for block in inner.into_iter().rev() {
+            let width = around.as_ref().map_or(0, |around: &Made| around.width);
+            let repeat = self.repeats_in(&block, width, cx)?;
+            let (tree, place) = (self.walk.tree(), self.place.as_ref());
+            let new = block.make(tree, around.as_ref(), self.measure, place, repeat);
+            known.insert(block.id, new.clone());
+            around = Some(new.clone());
+            made.push((block, new));
+        }
+        Ok(made)
     }
 }
 
@@ -778,6 +880,9 @@ impl BlockSource for FlowSource<'_> {
     ) -> Result<Progress> {
         if self.is_cut_off {
             return Ok(Progress::CutOff);
+        }
+        if let Some(before) = self.to_restore.take() {
+            self.restore(before, cx)?;
         }
         self.forget(out);
         let boxes = out.len();
@@ -837,7 +942,7 @@ impl BlockSource for FlowSource<'_> {
                 .drain(..last.map_or(before.empty.len(), |at| at + 1));
             before.anchors.clear();
         }
-        self.restore(before);
+        self.to_restore = Some(before);
         let mut step = done.step;
         if let (Step::Row(row), Some(cut)) = (&mut step, given.checked_sub(done.alone.len())) {
             if !row.go_on_at(cut, &at.cells) {
@@ -1022,7 +1127,7 @@ fn last_box(list: &List<BlockItem>) -> Option<&BlockItem> {
 
 /// Border and padding at the before and the after edge of a block, with percentages
 /// of the width `base`
-fn block_edges(style: &ComputedStyle, base: Length) -> [Edge; 2] {
+pub(super) fn block_edges(style: &ComputedStyle, base: Length) -> [Edge; 2] {
     let (sides, padding) = (&style.border.sides, &style.border.padding);
     let length = |given: LengthConditional| {
         let retain = given.conditionality == Conditionality::Retain;

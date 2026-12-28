@@ -39,7 +39,7 @@ use page::breaker::{Fault, PageBreaker, Place};
 use page::inserts::Inserts;
 use page::parts::{Pages, Run, LAST_PAGE_TOO_SMALL, NO_MASTER_LEFT, TOO_FEW_LINES, UNKNOWN_MASTER};
 use std::collections::HashMap;
-use style::{CONTENT_OVERFLOW, KEEP_BROKEN};
+use style::{CONTENT_OVERFLOW, HEADER_NOT_REPEATED, KEEP_BROKEN};
 use tree::{FrameIds, Visit, Walk};
 
 /// What the generators and breakers of one page sequence share
@@ -72,8 +72,8 @@ impl LayoutContext<'_> {
 
 /// Lays out a document, one page sequence after the other
 ///
-/// So far only blocks and lists with their text, borders and backgrounds are laid out, in
-/// one column. Other formatting objects are reported.
+/// So far only blocks, lists and tables with their text, borders and backgrounds are laid
+/// out, in one column. Other formatting objects are reported.
 #[derive(Debug)]
 pub struct DocumentLayout<'d> {
     tree: &'d FoTree,
@@ -299,10 +299,13 @@ impl<'d> DocumentLayout<'d> {
                                and that of the other pages is used";
                 (LAST_PAGE_TOO_SMALL, joint, message.into())
             }
-            // There are neither footnotes nor tables yet.
-            Fault::InsertOverflow(..)
-            | Fault::InsertKeepBroken(_)
-            | Fault::HeaderNotRepeated(_) => return Ok(()),
+            Fault::HeaderNotRepeated(joint) => {
+                let message = "the header and footer of a table leave no room for its rows \
+                               on a page and are left out there";
+                (HEADER_NOT_REPEATED, joint, message.into())
+            }
+            // There are no footnotes yet.
+            Fault::InsertOverflow(..) | Fault::InsertKeepBroken(_) => return Ok(()),
         };
         let mut event = Event::new(id, Severity::Warning, message);
         let is_cause: fn(&BreakCost) -> bool = match fault {

@@ -49,7 +49,7 @@ pub struct Walk<'t> {
     /// The nodes that have begun
     open: Vec<NodeId>,
     next: Option<Visit<'t>>,
-    retrieved: Option<Retrieved>,
+    retrieved: Option<Arc<Retrieved>>,
 }
 
 impl<'t> Walk<'t> {
@@ -73,6 +73,27 @@ impl<'t> Walk<'t> {
             open: Vec::new(),
             next: None,
             retrieved: None,
+        }
+    }
+
+    /// A walk over the content of a node that this walk is at or has still to come to. The
+    /// styles are those that this walk gives.
+    #[must_use]
+    pub fn within(&self, node: NodeId) -> Self {
+        Self {
+            retrieved: self.retrieved.clone(),
+            ..Self::inside(self.tree, node)
+        }
+    }
+
+    /// The same walk once more, from the place where it is
+    #[must_use]
+    pub fn again(&self) -> Self {
+        Self {
+            tree: self.tree,
+            open: self.open.clone(),
+            next: self.next,
+            retrieved: self.retrieved.clone(),
         }
     }
 
@@ -104,10 +125,10 @@ impl<'t> Walk<'t> {
         };
         let first = self.tree.children(marker).next();
         if first.is_some() {
-            self.retrieved = Some(Retrieved {
+            self.retrieved = Some(Arc::new(Retrieved {
                 retriever,
                 styles: self.tree.retrieved_styles(marker, retriever),
-            });
+            }));
             self.next = enter(self.tree, first);
         }
     }

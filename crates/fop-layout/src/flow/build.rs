@@ -7,6 +7,7 @@
 
 use super::axes::{LogicalPoint, LogicalRect, LogicalSize};
 use super::block::side_by_side::RowPart;
+use super::block::table::paint::{close_row, OnPage, Rows};
 use super::block::{BlockItem, BoxContent};
 use super::element::{Elastic, List};
 use super::frame::{Between, Case, Frame, FrameId, FrameKind, Mark, MarkKind, SpaceSpec};
@@ -26,8 +27,6 @@ use std::sync::Arc;
 /// Adds the areas of a part to a page. `reference` is the column that it fills, and
 /// `numbers` are the page numbers that its lines can show.
 ///
-/// Headers and footers of tables have no areas yet; no source makes them so far.
-///
 /// # Errors
 ///
 /// If a line cannot be shaped or the job has to stop
@@ -46,6 +45,8 @@ pub fn build_part(
         numbers,
         ratio: f64::from(chosen.ratio),
         repeat: chosen.repeat,
+        is_cell: false,
+        rows: OnPage::default(),
         open: Vec::new(),
         at: 0,
     };
@@ -61,6 +62,8 @@ struct Open<'l> {
     top: Mpt,
     /// Whether it began on an earlier page
     goes_on: bool,
+    /// The rows of a table that are on this page
+    rows: OnPage,
 }
 
 struct AreaBuilder<'a, 'l> {
@@ -72,6 +75,10 @@ struct AreaBuilder<'a, 'l> {
     ratio: f64,
     /// Whether headers and footers of tables are repeated here
     repeat: bool,
+    /// Whether the outermost frame is that of a table cell, whose box is there already
+    is_cell: bool,
+    /// The rows of a header or footer that is painted by itself
+    rows: OnPage,
     /// The frames around the place where the builder is
     open: Vec<Open<'l>>,
     /// This place, from the top of the part
@@ -81,7 +88,7 @@ struct AreaBuilder<'a, 'l> {
 impl<'l> AreaBuilder<'_, 'l> {
     /// Adds the areas of the boxes from one joint to another one, with breaks at both.
     fn part(&mut self, from: usize, to: usize, services: Services<'_>) -> Result<()> {
-        self.joint(from, Case::After);
+        self.joint(from, Case::After, services)?;
         let mut next = from;
         while next < to {
             services.ctx.checkpoint()?;
@@ -93,7 +100,7 @@ impl<'l> AreaBuilder<'_, 'l> {
                 next + 1
             };
             let case = if next == to { Case::Before } else { Case::None };
-            self.joint(next, case);
+            self.joint(next, case, services)?;
         }
         Ok(())
     }
@@ -102,6 +109,9 @@ impl<'l> AreaBuilder<'_, 'l> {
     /// part to the other, whatever cuts there are between. The spaces in them have their
     /// best length, which is the one that the breaker knows.
     fn row(&mut self, row: RowPart<'l>, services: Services<'_>) -> Result<()> {
+        if row.group.table.is_some() {
+            return self.table_rows(row, services);
+        }
         for share in row.group.shares(row.from, row.to) {
             let reference = self.reference.cell(share.cell.at.i, share.cell.width);
             let mut cell = AreaBuilder {
@@ -111,12 +121,85 @@ impl<'l> AreaBuilder<'_, 'l> {
                 numbers: self.numbers,
                 ratio: 0.0,
                 repeat: true,
+                is_cell: false,
+                rows: OnPage::default(),
                 open: Vec::new(),
                 at: self.at + share.gap,
             };
             cell.part(share.from, share.to, services)?;
         }
         self.at += row.group.extent(row.from, row.to).opt;
+        Ok(())
+    }
+
+    /// Adds the areas of table rows. Every cell has a box as high as its rows, also where
+    /// its content has ended on an earlier page.
+    fn table_rows(&mut self, row: RowPart<'l>, services: Services<'_>) -> Result<()> {
+        let (from, to) = (row.from, row.to);
+        let rows = Rows::new(row.group, (from, to), self.reference, self.at);
+        let Some(rows) = rows else {
+            return Ok(());
+        };
+        let is_table = |open: &&mut Open<'_>| open.frame.kind == FrameKind::Table;
+        let on_page = self.open.iter_mut().rev().find(is_table);
+        let on_page = on_page.map_or(&mut self.rows, |open| &mut open.rows);
+        let around = rows.backgrounds(self.nodes, on_page);
+        for placed in rows.cells(from, to) {
+            services.ctx.checkpoint()?;
+            let area = rows.open_cell(self.nodes, &placed);
+            let [from, to] = placed.joints;
+            if from < to {
+                let cell = placed.cell;
+                let reference = self.reference.cell(cell.at.i, cell.width);
+                let mut cell = AreaBuilder {
+                    nodes: &mut *self.nodes,
+                    list: &cell.list,
+                    reference: &reference,
+                    numbers: self.numbers,
+                    ratio: 0.0,
+                    repeat: true,
+                    is_cell: true,
+                    rows: OnPage::default(),
+                    open: Vec::new(),
+                    at: self.at + placed.edges[0] + placed.shift,
+                };
+                cell.part(from, to, services)?;
+            }
+            close(self.nodes, area);
+        }
+        close_row(self.nodes, around);
+        self.at += row.group.extent(from, to).opt;
+        Ok(())
+    }
+
+    /// Adds the header (0) or footer (1) of a table, whose frame is the innermost one.
+    fn repeated(
+        &mut self,
+        frame: &'l Frame,
+        side: usize,
+        at: Mpt,
+        services: Services<'_>,
+    ) -> Result<()> {
+        let Some(repeat) = &frame.repeat[side] else {
+            return Ok(());
+        };
+        let mut inner = AreaBuilder {
+            nodes: &mut *self.nodes,
+            list: &repeat.content,
+            reference: self.reference,
+            numbers: self.numbers,
+            ratio: 0.0,
+            repeat: true,
+            is_cell: false,
+            rows: OnPage::default(),
+            open: Vec::new(),
+            at,
+        };
+        inner.part(0, repeat.content.len(), services)?;
+        let rows = inner.rows;
+        if let Some(open) = self.open.last_mut() {
+            open.rows.extend(rows);
+        }
         Ok(())
     }
 
@@ -153,9 +236,9 @@ impl<'l> AreaBuilder<'_, 'l> {
 
     /// Opens and closes the frames that begin and end at a joint, and goes on to the
     /// box after it or to the end of the part.
-    fn joint(&mut self, number: usize, case: Case) {
+    fn joint(&mut self, number: usize, case: Case, services: Services<'_>) -> Result<()> {
         let Some(around) = self.list.between(number) else {
-            return;
+            return Ok(());
         };
         work(1 + around.closing.len() + around.opening.len());
         let [leading, before_line] = self.leading(number, &around, case);
@@ -170,6 +253,9 @@ impl<'l> AreaBuilder<'_, 'l> {
             let mut top = start;
             for frame in broken.iter().rev() {
                 self.enter(frame, top, true);
+                if self.is_repeated(frame, 0) {
+                    self.repeated(frame, 0, top + frame.edge[0].retained(), services)?;
+                }
                 top += self.broken_edge(frame, 0);
             }
         }
@@ -178,15 +264,16 @@ impl<'l> AreaBuilder<'_, 'l> {
         let mut marks: Vec<Mark<'l>> = Vec::new();
         let set = |space: Elastic| space.at(ratio);
         let len = around.place(case, self.repeat, set, |mark| marks.push(mark));
-        for mark in marks.iter().filter(|mark| mark.kind == MarkKind::Edge) {
+        for mark in &marks {
             let at = start + mark.at;
             // Frames that are broken are opened above and closed below, because they
             // have marks only if they retain some of their edge.
             let is_broken = known.contains(&mark.frame.id);
-            match (mark.side, case) {
-                (0, Case::After) | (1, Case::Before) if is_broken => {}
-                (0, _) => self.enter(mark.frame, at, false),
-                _ => self.leave(at, false),
+            match (mark.kind, mark.side, case) {
+                (_, 0, Case::After) | (_, 1, Case::Before) if is_broken => {}
+                (MarkKind::Repeat, side, _) => self.repeated(mark.frame, side, at, services)?,
+                (MarkKind::Edge, 0, _) => self.enter(mark.frame, at, false),
+                (MarkKind::Edge, ..) => self.leave(at, false),
             }
         }
         self.at = start + len + before_line;
@@ -200,9 +287,22 @@ impl<'l> AreaBuilder<'_, 'l> {
                 bottom -= self.broken_edge(open.frame, 1);
             }
             for bottom in bottoms.into_iter().rev() {
+                if let Some(frame) = self.open.last().map(|open| open.frame) {
+                    if self.is_repeated(frame, 1) {
+                        let at = bottom - self.broken_edge(frame, 1);
+                        self.repeated(frame, 1, at, services)?;
+                    }
+                }
                 self.leave(bottom, true);
             }
         }
+        Ok(())
+    }
+
+    /// Whether a frame that is broken has its header (0) or footer (1) again here
+    fn is_repeated(&self, frame: &Frame, side: usize) -> bool {
+        let repeat = frame.repeat[side].as_ref();
+        repeat.is_some_and(|repeat| self.repeat && repeat.at_breaks)
     }
 
     /// What a frame that is broken has at the start (0) or the end (1) of the part
@@ -228,7 +328,8 @@ impl<'l> AreaBuilder<'_, 'l> {
 
     /// Begins the area of a frame. Its size is set when it ends.
     fn enter(&mut self, frame: &'l Frame, top: Mpt, goes_on: bool) {
-        let has_area = !matches!(frame.kind, FrameKind::Flow | FrameKind::ListPart);
+        let has_box = self.is_cell && self.open.is_empty();
+        let has_area = !has_box && !matches!(frame.kind, FrameKind::Flow | FrameKind::ListPart);
         let area = has_area.then(|| {
             let decoration = Decoration {
                 style: Arc::clone(&frame.style),
@@ -242,6 +343,7 @@ impl<'l> AreaBuilder<'_, 'l> {
             area,
             top,
             goes_on,
+            rows: OnPage::default(),
         });
     }
 
@@ -253,6 +355,8 @@ impl<'l> AreaBuilder<'_, 'l> {
         let Some(area) = open.area else {
             return;
         };
+        let ends = [open.goes_on, goes_on];
+        open.rows.lines(self.nodes, self.reference, ends);
         close(self.nodes, area);
         let Some(node) = self.nodes.get_mut(area) else {
             return;
