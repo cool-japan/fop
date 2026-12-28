@@ -16,6 +16,10 @@ struct Writer {
     words: Vec<String>,
     /// Whether paragraphs have ids and markers and can begin in another column
     has_columns: bool,
+    /// Whether there are containers with a height or place, side floats and SVG images
+    has_windows: bool,
+    /// Whether there is a side float
+    has_beside: bool,
     /// The words of blocks over all columns, of those in lists and tables, and the first word
     /// of every paragraph
     spanning: Vec<Range<usize>>,
@@ -124,8 +128,59 @@ impl Writer {
         self.fo.push_str("</fo:block>");
     }
 
+    /// A turned container, one with another at a place of its own in it, text beside a float,
+    /// or an SVG image. Notes and before-floats can be cited in all of the text.
+    fn window(&mut self, rng: &mut Rng) {
+        let from = self.words.len();
+        let turn = 90 * rng.below(4);
+        let height = 48 + 12 * rng.below(3);
+        let container = format!(
+            r#"<fo:block-container start-indent="0pt" width="90pt" height="{height}pt" reference-orientation="{turn}""#
+        );
+        match rng.below(4) {
+            0 => {
+                let _ = write!(self.fo, "{container}>");
+                self.paragraph(rng, "");
+                self.fo.push_str("</fo:block-container>");
+            }
+            1 => {
+                let _ = write!(self.fo, r#"{container} overflow="hidden">"#);
+                self.paragraph(rng, "");
+                let _ = write!(
+                    self.fo,
+                    r#"{container} absolute-position="absolute" left="12pt" top="{turn}pt">"#
+                );
+                self.paragraph(rng, "");
+                self.fo
+                    .push_str("</fo:block-container></fo:block-container>");
+            }
+            2 => {
+                self.has_beside = true;
+                let side = ["start", "end"][rng.below(2) as usize];
+                let _ = write!(
+                    self.fo,
+                    r#"<fo:block><fo:float float="{side}">{container}>"#
+                );
+                self.paragraph(rng, "");
+                self.fo.push_str("</fo:block-container></fo:float>");
+                self.word(format!("t{}", self.words.len()));
+                self.fo.push_str("</fo:block>");
+            }
+            _ => {
+                let _ = write!(
+                    self.fo,
+                    r##"<fo:block><fo:instream-foreign-object content-width="{height}pt"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 3"><rect width="{turn}" height="3" fill="#336699"/></svg></fo:instream-foreign-object></fo:block>"##
+                );
+            }
+        }
+        self.aside.push(from..self.words.len());
+    }
+
     fn content(&mut self, rng: &mut Rng, depth: u32) {
         for _ in 0..1 + rng.below(3) {
+            if self.has_windows && rng.one_in(2) {
+                self.window(rng);
+            }
             let kind = if depth == 0 { 0 } else { rng.below(9) };
             let from = self.words.len();
             match kind {
@@ -465,9 +520,15 @@ const GAP: usize = 20;
 
 /// A document like those above on pages with columns, of which some parts are over all of them
 fn write_columns(seed: u64) -> (Writer, FoTree, Columns) {
+    write_with(seed, false)
+}
+
+/// The same, with containers of every kind, side floats and SVG images if `has_windows`
+fn write_with(seed: u64, has_windows: bool) -> (Writer, FoTree, Columns) {
     let mut rng = Rng(seed * 0x9E37_79B9 + 7);
     let mut writer = Writer {
         has_columns: true,
+        has_windows,
         ..Writer::default()
     };
     for _ in 0..2 + rng.below(4) {
@@ -512,6 +573,13 @@ fn write_columns(seed: u64) -> (Writer, FoTree, Columns) {
 /// A document in columns for other tests
 pub(in crate::flow::tests) fn random_columns(seed: u64) -> (FoTree, bool) {
     (write_columns(seed).1, true)
+}
+
+/// Such a document with containers, side floats and SVG images, and whether it can be loaded at
+/// once
+pub(in crate::flow::tests) fn random_together(seed: u64) -> (FoTree, bool) {
+    let (writer, tree, _) = write_with(seed, true);
+    (tree, !writer.has_beside)
 }
 
 /// Pages of different sizes with one to three columns, and mostly another kind for the last one.
@@ -718,4 +786,40 @@ fn random_columns_keep_everything_apart() {
         sums[0] > 1_500 && sums[1] > 5_000 && sums[2] > 400 && sums[3] > 1_000,
         "{sums:?}"
     );
+}
+
+/// Every word is there once, wherever the containers around it are turned to.
+#[test]
+fn nothing_is_lost_with_containers_and_side_floats() {
+    let counts = in_parallel(1..=400, |seed| {
+        let (writer, tree, _) = write_with(seed, true);
+        let (pages, found) = events(&tree);
+        // A word can be broken, but its parts follow each other.
+        let mut letters = String::new();
+        for node in pages.pages.iter().flat_map(|page| &page.nodes) {
+            if let PageNodeKind::Text(run) = &node.kind {
+                let glyphs = run.line.positions().filter(|glyph| glyph.first_of_cluster);
+                let text = glyphs.map(|glyph| glyph.cluster_text);
+                letters.extend(text.filter(|text| !text.trim().is_empty()));
+            }
+        }
+        let count = |word: &str| {
+            let after = letters.match_indices(word).map(|(at, _)| at + word.len());
+            let is_whole = |&at: &usize| !letters[at..].starts_with(|c: char| c.is_ascii_digit());
+            after.filter(is_whole).count()
+        };
+        let wrong: Vec<_> = writer
+            .words
+            .iter()
+            .filter(|word| count(word) != 1)
+            .collect();
+        assert!(
+            wrong.is_empty(),
+            "seed {seed}: {wrong:?} {found:?}\n{}",
+            writer.fo
+        );
+        [pages.pages.len(), writer.notes + writer.floats]
+    });
+    let [pages, notes] = [0, 1].map(|n| counts.iter().map(|counts| counts[n]).sum::<usize>());
+    assert!(pages > 1_000 && notes > 1_000, "{pages} {notes}");
 }

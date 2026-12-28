@@ -3,7 +3,7 @@
 use super::breaks::{document as pages_of, words, FIRST, LAST, SIDES};
 use super::floats::random_floats;
 use super::lists::{random_blocks, Kind};
-use super::notes_on_pages::{random_columns, random_notes};
+use super::notes_on_pages::{random_columns, random_notes, random_together};
 use super::references::{alternating, before, document as pages_with, sequence, Pages, REGIONS};
 use super::references_in_cells::random_objects;
 use super::support::{in_parallel, Rng};
@@ -554,6 +554,14 @@ fn dropping_changes_nothing_with_notes() {
 fn dropping_changes_nothing_in_columns() {
     let [pages, loaded] = compare_kept(|seed| random_columns(1_000 + seed));
     assert!(pages > 700 && loaded == 240, "{pages} {loaded}");
+}
+
+/// The same with containers that are turned or have a place of their own, side floats and SVG
+/// images, with notes and before-floats in all of them
+#[test]
+fn dropping_changes_nothing_of_everything_together() {
+    let [pages, loaded] = compare_kept(|seed| random_together(1_000 + seed));
+    assert!(pages > 700 && loaded > 50, "{pages} {loaded}");
 }
 
 /// Floats beside the text of columns. What follows the end of a column is laid out again if a

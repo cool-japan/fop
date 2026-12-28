@@ -6,7 +6,7 @@
 mod before;
 mod random;
 
-pub(super) use random::{random_columns, random_notes};
+pub(super) use random::{random_columns, random_notes, random_together};
 
 use super::blocks::assert_linear;
 use super::containers::{at, boxes, starts};
