@@ -177,8 +177,11 @@ BSD licence with two clauses, for arrayref:
 MIT licence, for these crates and parts of crates:
 
   console, indicatif     Copyright (c) 2017 Armin Ronacher <armin.ronacher@active-4.com>
+  float-cmp              Copyright (c) 2014-2020 Optimal Computing (NZ) Ltd
   harfrust               Copyright (c) HarfBuzz developers
                          Copyright (c) 2020 Yevhenii Reizner
+  imagesize              Copyright (c) 2017 Maiddog
+  pico-args              Copyright (c) 2019 Yevhenii Reizner
   serde-wasm-bindgen     Copyright (c) 2019 Cloudflare, Inc.
   slab                   Copyright (c) 2019 Carl Lerche
   strict-num             Copyright (c) 2022 Yevhenii Reizner
@@ -187,10 +190,12 @@ MIT licence, for these crates and parts of crates:
                          Copyright (c) 2018 Akash Kurdekar
   tokio                  Copyright (c) Tokio Contributors
   unit-prefix            Copyright (c) 2024 Benjamin Sago, Fabio Valentini
+  xmlwriter              Copyright (c) 2019 Reizner Evgeniy
   zmij                   (its licence names nobody)
   subsetter: code from ttf-parser for reading fonts
                          Copyright (c) 2018 Yevhenii Reizner
   subsetter: code from fonttools for outlines in CFF fonts
+  kurbo: code from fonttools for the moments of outlines
                          Copyright (c) 2017 Just van Rossum
 
   Permission is hereby granted, free of charge, to any person obtaining a copy

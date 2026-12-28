@@ -26,11 +26,11 @@ open findings behind it, with their ids, are the `known_failure` marks in
 - [ ] **5. Compound layout**: tables that break, lists, footnotes, floats,
   columns
 - [ ] **6. Painting**: one common layer below all output formats; SVG images.
-  PNG and JPEG pages are painted without `usvg` already
+  Both are there, but documents show pictures only with the new layout engine
 - [ ] **7. Streaming**: the same engine page by page
 - [ ] **8. Languages**: line breaking and bidirectional text
-- [ ] **9. Conformance and operation**: bookmarks, PDF/A, tagged PDF, XSLT in
-  Rust, configuration file, limits, bindings, migration guide
+- [ ] **9. Conformance and operation**: bookmarks, PDF/A, tagged PDF, limits,
+  bindings, migration guide. XSLT in Rust and the configuration file are done
 
 ## Not in 0.2.0
 
