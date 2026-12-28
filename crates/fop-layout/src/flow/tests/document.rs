@@ -624,7 +624,7 @@ fn two_sequences() -> FoTree {
 }
 
 #[test]
-fn every_page_sequence_gives_an_empty_page() {
+fn every_page_sequence_begins_a_page() {
     let fo = two_sequences();
     let job = Job::new(Limits::default());
     let mut pages = Pages::default();
@@ -635,23 +635,33 @@ fn every_page_sequence_gives_an_empty_page() {
         .iter()
         .map(|p| (p.index, &*p.label, p.size, p.nodes.len()))
         .collect();
-    // A4 is 210mm wide, that is 595.276pt.
+    // A4 is 210mm wide, that is 595.276pt. On each page is a line with a text.
     let expected = [
-        (0, "1", (300_000, 200_000), 0),
-        (1, "2", (595_276, 100_000), 0),
+        (0, "1", (300_000, 200_000), 2),
+        (1, "2", (595_276, 100_000), 2),
     ];
     assert_eq!(found, expected);
 
-    // What is missing on the pages is not lost in silence.
+    assert!(job.events.take().is_empty());
+}
+
+/// What is missing on the pages is not lost in silence.
+#[test]
+fn what_is_not_laid_out_is_reported() {
+    let fo = flow("<fo:block>a</fo:block><fo:list-block/><fo:table/>");
+    let job = Job::new(Limits::default());
+    let mut pages = Pages::default();
+    let layout = DocumentLayout::new(&fo, job.services());
+    layout.run(&mut pages).expect("test: laid out");
+    assert_eq!(pages.0.len(), 1);
     let events = job.events.take();
-    let (_, first) = fo
-        .iter()
-        .find(|(_, node)| matches!(node.data, FoNodeData::Flow { .. }))
-        .expect("test: a flow");
-    assert_eq!(events.len(), 1, "{events:?}");
-    assert_eq!(events[0].id.as_str(), "fo.unsupported-element");
-    assert_eq!(events[0].location, Some(first.location));
-    assert_eq!(events[0].param("element"), Some("flow"));
+    let found = events.iter().map(|e| (e.id.as_str(), e.param("element")));
+    let id = "fo.unsupported-element";
+    let expected = [(id, Some("list-block")), (id, Some("table"))];
+    assert_eq!(found.collect::<Vec<_>>(), expected);
+    let table = fo.iter().find(|(_, node)| node.data == FoNodeData::Table);
+    let table = table.map(|(_, node)| node.location);
+    assert_eq!(events[1].location, table);
 }
 
 #[test]

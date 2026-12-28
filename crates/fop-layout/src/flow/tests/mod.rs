@@ -9,6 +9,7 @@ mod oracle;
 mod pages;
 mod rows;
 mod support;
+mod text;
 mod whole;
 
 use super::axes::{Axes, LogicalPoint, LogicalRect, LogicalSize, PhysicalRect};
