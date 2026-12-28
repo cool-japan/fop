@@ -18,7 +18,6 @@ kind = "link"
 word = "INTERNAL"
 to_page = 2
 derivation = "The block with the id is on page 2."
-known_failure_new = ["S4-P2"]
 
 [[check]]
 kind = "same-line"

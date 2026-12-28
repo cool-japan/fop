@@ -218,6 +218,26 @@ pub fn anchors(tree: &FoTree, id: NodeId) -> Vec<Anchor> {
     anchors
 }
 
+/// The ids of all objects inside of another one that is not laid out as a whole, so that
+/// references to them have somewhere to lead to. Those in an `fo:marker` count only where
+/// it is retrieved.
+#[must_use]
+pub fn anchors_within(tree: &FoTree, id: NodeId) -> Vec<Anchor> {
+    let mut anchors = Vec::new();
+    let mut walk = Walk::inside(tree, id);
+    while let Some(step) = walk.next() {
+        let Visit::Enter(id, node) = step else {
+            continue;
+        };
+        if matches!(node.data, FoNodeData::Marker { .. }) {
+            walk.skip_content();
+        } else if node.id.is_some() {
+            anchors.extend([Anchor::Id(id), Anchor::IdEnd(id)]);
+        }
+    }
+    anchors
+}
+
 #[cfg(test)]
 pub(super) mod test_support;
 

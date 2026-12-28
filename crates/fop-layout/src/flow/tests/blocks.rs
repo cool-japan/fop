@@ -452,7 +452,11 @@ fn wrappers_leave_no_trace_in_the_layout() {
     let list = job.boxes(&tree, 200_000);
     let first = list.get(0).expect("test: a box");
     let wrapper = tree.id_registry().lookup_id("w").expect("test: the id");
-    assert!(first.payload.anchors.contains(&Anchor::Id(wrapper)));
+    assert!(first
+        .payload
+        .anchors
+        .iter()
+        .any(|bound| bound.anchor == Anchor::Id(wrapper)));
     assert!(events(&job).is_empty());
 }
 
@@ -504,7 +508,13 @@ fn objects_that_are_left_out_are_reported() {
             // A link to it leads to what follows it.
             let list = job.boxes(&tree, 200_000);
             let next = list.get(1).expect("test: a box");
-            assert!(next.payload.anchors.contains(&Anchor::Id(id)), "{element}");
+            assert!(
+                next.payload
+                    .anchors
+                    .iter()
+                    .any(|bound| bound.anchor == Anchor::Id(id)),
+                "{element}"
+            );
         }
     }
 }
@@ -542,7 +552,7 @@ fn nothing_disappears_in_silence() {
         let job = Job::new();
         let pages = job.pages(&tree);
         let text: String = lines(&pages[0]).into_iter().map(|line| line.text).collect();
-        let shown = if object == "<fo:page-number/>" {
+        let shown = if object.starts_with("<fo:page-number") {
             text == "a1"
         } else {
             text.contains('X')

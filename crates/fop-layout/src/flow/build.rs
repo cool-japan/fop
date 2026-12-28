@@ -6,13 +6,13 @@
 //! the breaks that were chosen.
 
 use super::axes::{LogicalPoint, LogicalRect, LogicalSize};
-use super::block::{BlockItem, BoxContent};
+use super::block::{BlockItem, Bound, BoxContent};
 use super::element::{Elastic, List};
 use super::frame::{Between, Case, Frame, FrameId, FrameKind, Mark, MarkKind, SpaceSpec};
 use super::inline::leader::limit_areas;
 use super::inline::place::{place_line, Reference};
-use super::inline::slot::Numbers;
 use super::page::breaker::Chosen;
+use super::reference::{LateLine, References};
 use super::Mpt;
 use crate::area::page::{append, close, open, Decoration, PageNode, PageNodeKind};
 use crate::Services;
@@ -20,10 +20,12 @@ use fop_core::style::Sides;
 use fop_core::Result;
 use fop_types::Length;
 use std::collections::HashSet;
+use std::iter::successors;
+use std::ops::Range;
 use std::sync::Arc;
 
-/// Adds the areas of a part to a page. `reference` is the column that it fills, and
-/// `numbers` are the page numbers that its lines can show.
+/// Adds the areas of a part to a page. `reference` is the column that it fills. Ids and
+/// markers go to `references`, which also have the page numbers that lines can show.
 ///
 /// Headers and footers of tables and the cells of rows have no areas yet; no source
 /// makes them so far.
@@ -36,19 +38,20 @@ pub fn build_part(
     list: &List<BlockItem>,
     chosen: &Chosen,
     reference: &Reference,
-    numbers: Numbers<'_>,
+    references: &mut References<'_>,
     services: Services<'_>,
 ) -> Result<()> {
     let mut builder = AreaBuilder {
         nodes,
         list,
         reference,
-        numbers,
+        references,
         ratio: f64::from(chosen.ratio),
         repeat: chosen.repeat,
         open: Vec::new(),
         at: 0,
     };
+    builder.go_on(chosen.from);
     builder.joint(chosen.from, Case::After);
     for number in chosen.from..chosen.to {
         services.ctx.checkpoint()?;
@@ -90,11 +93,12 @@ struct Open<'l> {
     goes_on: bool,
 }
 
-struct AreaBuilder<'a, 'l> {
+struct AreaBuilder<'a, 'd, 'l> {
     nodes: &'a mut Vec<PageNode>,
     list: &'l List<BlockItem>,
     reference: &'a Reference,
-    numbers: Numbers<'a>,
+    /// Where ids and markers are noted
+    references: &'a mut References<'d>,
     /// How far the spaces are stretched or shrunk
     ratio: f64,
     /// Whether headers and footers of tables are repeated here
@@ -105,7 +109,7 @@ struct AreaBuilder<'a, 'l> {
     at: Mpt,
 }
 
-impl<'l> AreaBuilder<'_, 'l> {
+impl<'l> AreaBuilder<'_, '_, 'l> {
     /// Adds the areas inside of a box.
     fn content(&mut self, number: usize, services: Services<'_>) -> Result<()> {
         let Some(item) = self.list.get(number) else {
@@ -113,28 +117,123 @@ impl<'l> AreaBuilder<'_, 'l> {
         };
         let height = item.len.at(self.ratio);
         if let BoxContent::Line { paragraph, line } = &item.payload.content {
-            if let Some(line) = paragraph.lines.get(*line as usize) {
+            let number = *line;
+            if let Some(line) = paragraph.lines.get(number as usize) {
                 let start = item.payload.frame.style.stacking.start_indent;
                 let width = Length::from_mpt(self.reference.size.i);
                 let at = LogicalPoint {
                     i: start.resolve(width).to_mpt(),
                     b: self.at,
                 };
-                let line = place_line(
+                let placed = place_line(
                     services,
                     paragraph,
                     line,
                     at,
                     height,
                     self.reference,
-                    self.numbers,
+                    self.references.numbers(),
                 )?;
-                append(self.nodes, line);
+                if placed.missing.is_empty() {
+                    append(self.nodes, placed.nodes);
+                } else {
+                    let line = LateLine {
+                        paragraph: Arc::clone(paragraph),
+                        line: number,
+                        at,
+                        height,
+                        reference: *self.reference,
+                    };
+                    let place = self.references.wait(line, &placed.missing);
+                    let (node, kind) = (Some(paragraph.frame.node), PageNodeKind::Late(place));
+                    append(self.nodes, [PageNode::new(node, placed.area, kind)]);
+                }
+                // The line can cite what is in it, so it has to wait first.
+                for marker in placed.continued {
+                    self.references.goes_on(marker);
+                }
+                for (anchor, at) in placed.bound {
+                    self.references.anchor(anchor, at);
+                }
                 limit_areas(services, self.nodes)?;
             }
         }
         self.at += height;
         Ok(())
+    }
+
+    /// Notes the markers of inline objects around the first box that have begun on an earlier
+    /// page. Blocks are noted when they [go on](Self::enter), and lines know what is in
+    /// them.
+    fn go_on(&mut self, number: usize) {
+        let frame = self.list.get(number).map(|item| &item.payload.frame);
+        for frame in successors(frame, |frame| frame.parent.as_ref()) {
+            work(1);
+            if frame.kind == FrameKind::Inline {
+                for &anchor in &frame.anchors {
+                    self.references.goes_on(anchor);
+                }
+            }
+        }
+    }
+
+    /// Notes what is bound to places between the boxes at a joint, as far as it is on this
+    /// side of a break. `start` is where the box before ends.
+    fn bound(&mut self, number: usize, around: &Between<'_>, case: Case, start: Mpt) {
+        let is_here = |bound: &Bound| match case {
+            Case::None => true,
+            Case::Before => !bound.is_after(around.empty_before()),
+            Case::After => bound.is_after(around.empty_before()),
+        };
+        let before = number.checked_sub(1).filter(|_| case != Case::After);
+        let ended = (before.and_then(|number| self.list.get(number)))
+            .filter(|_| self.list.get(number).is_none());
+        let next = self.list.get(number);
+        let ended = ended.map(|item| (item, start, true));
+        for (item, at, is_end) in ended
+            .into_iter()
+            .chain(next.map(|item| (item, start, false)))
+        {
+            let payload = &item.payload;
+            let anchors = (payload.anchors.iter()).filter(|b| (b.at == Bound::AT_END) == is_end);
+            let mut anchors = anchors.filter(|b| is_end || is_here(b)).peekable();
+            if anchors.peek().is_none() {
+                continue;
+            }
+            // A reference should lead to what follows: the first block that begins here, or
+            // the line.
+            let outermost = around.opening.iter().find(|f| f.kind != FrameKind::Flow);
+            let open = outermost
+                .filter(|_| case != Case::Before)
+                .and_then(|outermost| {
+                    let mut open = self.open.iter();
+                    open.find(|open| open.frame.id == outermost.id)
+                });
+            let (frame, at) = match (open, case) {
+                (Some(open), _) => (open.frame, open.top),
+                (None, Case::Before) => (&*payload.frame, at),
+                (None, _) => (&*payload.frame, self.at),
+            };
+            let [x, y, ..] = self.rect(frame.inline.clone(), at..at);
+            for bound in anchors {
+                self.references.anchor(bound.anchor, [x, y]);
+            }
+        }
+    }
+
+    /// A rectangle between places in the two directions
+    fn rect(&self, inline: Range<Mpt>, block: Range<Mpt>) -> [i32; 4] {
+        // Indents can leave less than nothing, as negative spaces can.
+        self.reference.rect(LogicalRect {
+            at: LogicalPoint {
+                i: inline.start,
+                b: block.start,
+            },
+            size: LogicalSize {
+                i: (inline.end - inline.start).max(0),
+                b: (block.end - block.start).max(0),
+            },
+        })
     }
 
     /// Opens and closes the frames that begin and end at a joint, and goes on to the
@@ -145,7 +244,7 @@ impl<'l> AreaBuilder<'_, 'l> {
         };
         work(1 + around.closing.len() + around.opening.len());
         let [leading, before_line] = self.leading(number, &around, case);
-        let start = self.at + leading;
+        let (end_of_box, start) = (self.at, self.at + leading);
         let broken: Vec<&'l Frame> = if case == Case::None {
             Vec::new()
         } else {
@@ -189,6 +288,7 @@ impl<'l> AreaBuilder<'_, 'l> {
                 self.leave(bottom, true);
             }
         }
+        self.bound(number, &around, case, end_of_box);
     }
 
     /// What a frame that is broken has at the start (0) or the end (1) of the part
@@ -214,6 +314,11 @@ impl<'l> AreaBuilder<'_, 'l> {
 
     /// Begins the area of a frame. Its size is set when it ends.
     fn enter(&mut self, frame: &'l Frame, top: Mpt, goes_on: bool) {
+        if goes_on {
+            for &anchor in &frame.anchors {
+                self.references.goes_on(anchor);
+            }
+        }
         let area = (frame.kind != FrameKind::Flow).then(|| {
             let decoration = Decoration {
                 style: Arc::clone(&frame.style),
@@ -235,6 +340,18 @@ impl<'l> AreaBuilder<'_, 'l> {
         let Some(open) = self.open.pop() else {
             return;
         };
+        let frame = open.frame;
+        let rect = self.rect(frame.inline.clone(), open.top..bottom);
+        for &anchor in &frame.anchors {
+            let is_here = if anchor.is_start() {
+                !open.goes_on
+            } else {
+                !goes_on
+            };
+            if is_here {
+                self.references.anchor(anchor, [rect[0], rect[1]]);
+            }
+        }
         let Some(area) = open.area else {
             return;
         };
@@ -242,18 +359,7 @@ impl<'l> AreaBuilder<'_, 'l> {
         let Some(node) = self.nodes.get_mut(area) else {
             return;
         };
-        let frame = open.frame;
-        // Indents can leave less than nothing, as negative spaces can.
-        node.rect = self.reference.rect(LogicalRect {
-            at: LogicalPoint {
-                i: frame.inline.start,
-                b: open.top,
-            },
-            size: LogicalSize {
-                i: (frame.inline.end - frame.inline.start).max(0),
-                b: (bottom - open.top).max(0),
-            },
-        });
+        node.rect = rect;
         if let PageNodeKind::Block(decoration) = &mut node.kind {
             // The writing mode that has told which border is at the top
             let mode = frame.style.language.writing_mode;

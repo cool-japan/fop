@@ -2,14 +2,15 @@
 
 use super::boxes::BoxStack;
 use super::breaker::{Spaces, TOLERANCE};
-use super::items::{InlineKind, Line, Object, Paragraph, Piece};
+use super::items::{InlineKind, Line, Object, Paragraph, Piece, Slot};
 use super::leader::{self, Room};
 use super::order::{self, joint_edges, Edge, Logical, Part, Visual};
 use super::slot::Numbers;
 use crate::area::page::{close, open, PageNode, PageNodeKind, TextRun};
 use crate::flow::axes::{Axes, LogicalPoint, LogicalRect, LogicalSize, PhysicalRect};
+use crate::flow::block::Anchor;
 use crate::flow::element::Elastic;
-use crate::flow::frame::{between, Between, Case};
+use crate::flow::frame::{between, Between, Case, Frame, FrameId};
 use crate::flow::style::{base_direction, CONTENT_OVERFLOW};
 use crate::flow::Mpt;
 use crate::Services;
@@ -55,14 +56,31 @@ pub(super) fn points(length: Mpt) -> i32 {
     Length::from_mpt(length).millipoints()
 }
 
+/// A line on a page
+#[derive(Clone, Debug)]
+pub struct Placed {
+    /// Its areas, unless something is missing
+    pub nodes: Vec<PageNode>,
+    /// The rectangle of the line itself
+    pub area: [i32; 4],
+    /// The ids and markers of the inline objects that begin or end in it, with the left
+    /// end of the object and the top of the line. If a number is missing, its reserved text
+    /// decides how far to the left they are.
+    pub bound: Vec<(Anchor, [i32; 2])>,
+    /// The markers of the inline objects that go on in it from the line before
+    pub continued: Vec<Anchor>,
+    /// The citations whose pages are not known
+    pub missing: Vec<(Slot, Arc<ComputedStyle>)>,
+}
+
 /// Makes the areas of a line: that of the line itself and all in it. Ends of nodes
 /// count from the first of them.
 ///
 /// `at` is where the content of the block and the line begin. `height` is what the
 /// page has given to the line, usually the best height.
 ///
-/// `numbers` are the page numbers that are known. Citations get their room, but no area
-/// yet.
+/// `numbers` are the page numbers that are known. If a citation in the line is not, there
+/// are no areas yet.
 ///
 /// # Errors
 ///
@@ -75,7 +93,7 @@ pub fn place_line(
     height: Mpt,
     reference: &Reference,
     numbers: Numbers<'_>,
-) -> Result<Vec<PageNode>> {
+) -> Result<Placed> {
     let (from, to) = (line.items.start as usize, line.items.end as usize);
     let mut spot = Spot {
         baseline: 0,
@@ -87,7 +105,10 @@ pub fn place_line(
     let align = alignment(style, line.last, reference.bound_at_end);
     let judged = paragraph.items.extent(from, to);
     content.fit(line.width, judged, align == TextAlign::Justify);
-    content.report_numbers(services, line.width, judged)?;
+    let missing = numbers.missing(paragraph, content.pieces.clone());
+    if missing.is_empty() {
+        content.report_numbers(services, line.width, judged)?;
+    }
     let width = content.width();
     let rest = (line.width - width).max(0);
     let offset = match align {
@@ -108,30 +129,40 @@ pub fn place_line(
     // Half of what a line loses is above its text.
     let baseline = line.baseline + (height - line.height.opt) / 2;
     let baseline = area[1].saturating_add(points(baseline));
-    let mut nodes = Vec::new();
+    let x = Mpt::from(rect(start + offset, width)[0]);
+    let mut placed = Placed {
+        nodes: Vec::new(),
+        area,
+        bound: content.places(x, area[1]),
+        continued: std::mem::take(&mut content.continued),
+        missing,
+    };
+    if !placed.missing.is_empty() {
+        return Ok(placed);
+    }
+    let nodes = &mut placed.nodes;
     let block = Some(paragraph.frame.node);
     let line = PageNode::new(block, area, PageNodeKind::Line { baseline });
-    let line = open(&mut nodes, line);
+    let line = open(nodes, line);
 
-    let x = Mpt::from(rect(start + offset, width)[0]);
     spot.baseline = baseline;
     // A link around the block has every line of it.
     let target = paragraph.text.link.clone().filter(|_| width > 0);
     let link = target.map(|target| {
         let node = PageNode::new(block, [0; 4], PageNodeKind::Link(target));
-        open(&mut nodes, node)
+        open(nodes, node)
     });
-    content.paint(&mut nodes, services, x, &spot)?;
+    content.paint(nodes, services, x, &spot)?;
     if let Some(link) = link {
-        close(&mut nodes, link);
+        close(nodes, link);
         let height = height_of(&nodes[link + 1..]);
         if let Some(node) = nodes.get_mut(link) {
             let (top, height) = height.unwrap_or((area[1], area[3]));
             node.rect = [points(x), top, points(width), height];
         }
     }
-    close(&mut nodes, line);
-    Ok(nodes)
+    close(nodes, line);
+    Ok(placed)
 }
 
 /// The top of some areas and the height of all of them together
@@ -210,6 +241,11 @@ pub(super) struct LineContent<'p> {
     items: Vec<Item>,
     /// The joints that have edges, in the order of the text
     joints: Vec<(usize, Case)>,
+    /// The ids and markers of the objects that begin and end here, with the object and the
+    /// piece beside them
+    bound: Vec<(Anchor, FrameId, usize)>,
+    /// The markers of the objects that go on from the line before
+    continued: Vec<Anchor>,
     /// Their edges as long as the ratio makes them
     edges: Vec<Edge>,
     /// The numbers that take the place of reserved text, by the first of the runs of
@@ -218,7 +254,7 @@ pub(super) struct LineContent<'p> {
     /// How much shorter the numbers are than what was reserved
     saved: Mpt,
     /// The first number that is longer
-    long: Option<String>,
+    long: Option<Arc<str>>,
     /// How far the elastic parts are stretched or shrunk
     ratio: f64,
 }
@@ -251,6 +287,8 @@ impl<'p> LineContent<'p> {
             ],
             items: Vec::new(),
             joints: Vec::new(),
+            bound: Vec::new(),
+            continued: Vec::new(),
             edges: Vec::new(),
             slots: HashMap::new(),
             saved: 0,
@@ -266,13 +304,18 @@ impl<'p> LineContent<'p> {
                 continue;
             };
             if let InlineKind::Slot(slot) = piece.kind {
-                let number = spot.numbers.shape(services, slot, &piece.frame.style)?;
+                let style = &piece.frame.style;
+                let text = spot.numbers.text(slot, style);
+                let number = text
+                    .as_ref()
+                    .map(|text| Numbers::shape(services, text, style));
+                let number = number.transpose()?;
                 if let Some(number) = &number {
                     let reserved = content.shaped.part(runs.clone()).width().to_mpt();
                     let saved = reserved - number.width().to_mpt();
                     content.saved += saved;
                     if saved < 0 && content.long.is_none() {
-                        content.long = spot.numbers.text(slot).map(str::to_owned);
+                        content.long = text;
                     }
                 }
                 content.slots.insert(runs.start, number);
@@ -347,7 +390,26 @@ impl<'p> LineContent<'p> {
     /// Adds the edges at a joint to those of the line, and their numbers to the text.
     fn add_joint(&mut self, at: usize, case: Case, text: &mut Vec<Logical>) {
         let from = self.edges.len();
-        joint_edges(&self.between(at, case), case, self.ratio, &mut self.edges);
+        let between = self.between(at, case);
+        joint_edges(&between, case, self.ratio, &mut self.edges);
+        let mut bind = |frame: &Frame, starts: bool, piece: usize| {
+            let anchors = frame.anchors.iter().filter(|a| a.is_start() == starts);
+            self.bound
+                .extend(anchors.map(|anchor| (*anchor, frame.id, piece)));
+        };
+        // What ends at the start of the line belongs to the one before.
+        if case != Case::After {
+            let before = at.saturating_sub(1);
+            (between.closing.iter()).for_each(|frame| bind(frame, false, before));
+        }
+        if case != Case::Before {
+            (between.opening.iter()).for_each(|frame| bind(frame, true, at));
+        }
+        if case == Case::After {
+            let anchors = between.broken_frames().flat_map(|frame| &frame.anchors);
+            let is_marker = |a: &&Anchor| matches!(a, Anchor::Marker(_) | Anchor::MarkerEnd(_));
+            self.continued.extend(anchors.filter(is_marker));
+        }
         if self.edges.len() > from {
             self.joints.push((at, case));
             text.extend((from..self.edges.len()).map(Logical::Edge));
@@ -467,7 +529,51 @@ impl<'p> LineContent<'p> {
             Length::from_mpt(over)
         );
         let event = Event::new(CONTENT_OVERFLOW, Severity::Warning, message);
-        Ok(services.ctx.report(event.with_param("line", number))?)
+        Ok(services.ctx.report(event.with_param("line", &**number))?)
+    }
+
+    /// Where the ids and markers are of the objects that begin and end here. `x` is where
+    /// the content begins on the page.
+    fn places(&self, mut x: Mpt, top: i32) -> Vec<(Anchor, [i32; 2])> {
+        if self.bound.is_empty() {
+            return Vec::new();
+        }
+        let start = x;
+        let (mut pieces, mut edges) = (HashMap::new(), HashMap::new());
+        for item in &self.items {
+            match item {
+                &Item::Edge(edge) => {
+                    let edge = &self.edges[edge];
+                    let mark = edge.mark(x);
+                    edges.entry(mark.frame).or_insert(mark.x);
+                    x += edge.width();
+                }
+                &Item::Empty(number) => {
+                    pieces.entry(number).or_insert(x);
+                }
+                Item::Runs(runs) => {
+                    let Some(piece) = self.piece(runs.start) else {
+                        continue;
+                    };
+                    let number = self.shaped.runs[runs.start].span as usize;
+                    pieces.entry(number).or_insert(x);
+                    x += self.part(runs).width().to_mpt() + self.object(piece);
+                }
+            }
+        }
+        let bound = self.bound.iter().map(|(anchor, frame, piece)| {
+            let left = edges.get(frame).or_else(|| pieces.get(piece));
+            (*anchor, [points(left.copied().unwrap_or(start)), top])
+        });
+        bound.collect()
+    }
+
+    /// The glyphs of some runs, with a number in the place of the text reserved for it
+    fn part(&self, runs: &Range<usize>) -> ShapedLine {
+        match self.slots.get(&runs.start) {
+            Some(Some(number)) => number.clone(),
+            _ => self.shaped.part(runs.clone()),
+        }
     }
 
     /// Adds the areas of the content. `x` is where it begins on the page.
@@ -521,10 +627,7 @@ impl<'p> LineContent<'p> {
             ..*spot
         };
         let node = piece.frame.node;
-        let part = match self.slots.get(&runs.start) {
-            Some(Some(number)) => number.clone(),
-            _ => self.shaped.part(runs.clone()),
-        };
+        let part = self.part(runs);
         let width = part.width().to_mpt() + self.object(piece);
         match piece.kind {
             // U+FFFC is text, too, if it was typed; it has no appearance then.

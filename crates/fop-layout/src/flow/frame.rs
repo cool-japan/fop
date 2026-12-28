@@ -726,6 +726,12 @@ impl<'f> Between<'f> {
         successors(self.breaking().common, around).skip_while(is_bare)
     }
 
+    /// How many of the empty blocks stay with the box before if the break is made here
+    #[must_use]
+    pub const fn empty_before(&self) -> usize {
+        self.place
+    }
+
     /// The step in which a break is made
     fn breaking(&self) -> &Step<'f> {
         &self.steps[self.place]

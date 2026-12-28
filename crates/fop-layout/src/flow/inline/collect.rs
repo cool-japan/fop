@@ -4,16 +4,20 @@ use super::graphic::{svg_size, Graphic, DEFAULT_DPI};
 use super::items::{InlineKind, Object, Paragraph, ParagraphText, Piece, Slot};
 use super::leader;
 use super::metrics::set_reach;
+use super::slot::Numbers;
 use super::white_space::{is_line_end, linefeed, treat, Removed, RemovedCounts, Unit, UnitKind};
 use crate::area::page::LinkTarget;
 use crate::flow::block::Anchor;
 use crate::flow::element::Elastic;
 use crate::flow::frame::{Edge, Frame, FrameId, FrameKind, SpaceSpec};
 use crate::flow::page::number::NumberFormat;
+use crate::flow::reference::check_citation;
 use crate::flow::style::{
     base_direction, inline_edges, inline_spaces, FontStyles, TextStyles, CONTENT_OVERFLOW,
 };
-use crate::flow::tree::{anchors, is_block_level, page_sequence, FrameIds, Visit, Walk};
+use crate::flow::tree::{
+    anchors, anchors_within, is_block_level, page_sequence, FrameIds, Visit, Walk,
+};
 use crate::flow::Mpt;
 use crate::Services;
 use fop_context::{Event, Severity};
@@ -97,6 +101,8 @@ pub struct Sources<'c> {
     pub ids: &'c mut FrameIds,
     /// Which `fo:marker` each `fo:retrieve-marker` shows; the others show nothing
     pub markers: &'c HashMap<NodeId, NodeId>,
+    /// The page numbers that are known. The others get reserved text.
+    pub numbers: Numbers<'c>,
 }
 
 /// One paragraph of a [`Collector`] while its text is collected
@@ -105,6 +111,7 @@ struct Gather<'g> {
     services: Services<'g>,
     ids: &'g mut FrameIds,
     markers: &'g HashMap<NodeId, NodeId>,
+    numbers: Numbers<'g>,
     /// What stays from one paragraph to the next
     all: &'g mut Collector,
     /// The frame that stands for the paragraph
@@ -209,6 +216,7 @@ impl Collector {
             services: sources.services,
             ids: sources.ids,
             markers: sources.markers,
+            numbers: sources.numbers,
             all: self,
             root,
             drafts: Vec::new(),
@@ -279,15 +287,15 @@ impl Gather<'_> {
             }
             FoNodeData::PageNumber => {
                 let sequence = walk.page_sequence(id);
-                self.slot(walk.tree(), id, &style, Slot::PageNumber, sequence);
+                self.slot(walk.tree(), id, &style, Slot::PageNumber, sequence)?;
             }
             FoNodeData::PageNumberCitation { ref_id } => {
                 let sequence = cited_sequence(walk, id, ref_id);
-                self.slot(walk.tree(), id, &style, Slot::Citation(id), sequence);
+                self.slot(walk.tree(), id, &style, Slot::Citation(id), sequence)?;
             }
             FoNodeData::PageNumberCitationLast { ref_id } => {
                 let sequence = cited_sequence(walk, id, ref_id);
-                self.slot(walk.tree(), id, &style, Slot::CitationLast(id), sequence);
+                self.slot(walk.tree(), id, &style, Slot::CitationLast(id), sequence)?;
             }
             // It must not be inside of another one (6.6.9), where the patterns of both would
             // multiply.
@@ -297,7 +305,7 @@ impl Gather<'_> {
                 self.open(walk.tree(), id, &style, false);
             }
             FoNodeData::Leader => {
-                self.open(walk.tree(), id, &style, true);
+                self.open_whole(walk.tree(), id, &style, true);
                 self.leader(walk, id, &style)?;
             }
             FoNodeData::ExternalGraphic { src } => {
@@ -334,13 +342,22 @@ impl Gather<'_> {
             FoNodeData::Footnote => {
                 self.unsupported(node)?;
                 self.open(walk.tree(), id, &style, false);
+                let tree = walk.tree();
+                let is_body = |id: &NodeId| {
+                    let node = tree.get(*id);
+                    node.is_some_and(|node| node.data == FoNodeData::FootnoteBody)
+                };
+                for body in tree.children(id).filter(is_body) {
+                    self.bind(anchors(tree, body));
+                    self.bind(anchors_within(tree, body));
+                }
             }
             FoNodeData::InlineContainer
             | FoNodeData::ScalingValueCitation { .. }
             | FoNodeData::Float
             | FoNodeData::InitialPropertySet => {
                 self.unsupported(node)?;
-                self.open(walk.tree(), id, &style, false);
+                self.open_whole(walk.tree(), id, &style, false);
                 walk.skip_content();
             }
             // Those without any effect are reported by the parser.
@@ -396,6 +413,22 @@ impl Gather<'_> {
             bidi: None,
             used: false,
         });
+    }
+
+    /// The same for an object whose content is left out or has no place of its own.
+    /// References to what is in it lead to the object.
+    fn open_whole(&mut self, tree: &FoTree, node: NodeId, style: &Arc<ComputedStyle>, areas: bool) {
+        self.open(tree, node, style, areas);
+        self.bind(anchors_within(tree, node));
+    }
+
+    /// Adds ids to those of the innermost object, which has no content yet.
+    fn bind(&mut self, anchors: Vec<Anchor>) {
+        if let Some(open) = self.all.open.last_mut().filter(|_| !anchors.is_empty()) {
+            let mut frame = Frame::clone(&open.frame);
+            frame.anchors.extend(anchors);
+            open.frame = Arc::new(frame);
+        }
     }
 
     /// Ends the innermost object. If it is empty, a piece without text stands for
@@ -519,7 +552,11 @@ impl Gather<'_> {
                 parent = Arc::clone(&open.frame);
                 continue;
             }
-            let (starts, others): (Vec<_>, Vec<_>) = open.frame.anchors.iter().partition(starts);
+            let (starts, others): (Vec<_>, Vec<_>) = open
+                .frame
+                .anchors
+                .iter()
+                .partition(|anchor| anchor.is_start());
             if starts.is_empty() {
                 continue;
             }
@@ -645,7 +682,7 @@ impl Gather<'_> {
         }
     }
 
-    /// Text that stands for a number that is not known yet
+    /// The number of a page, or text that stands for it as long as it is not known
     fn slot(
         &mut self,
         tree: &FoTree,
@@ -653,12 +690,19 @@ impl Gather<'_> {
         style: &Arc<ComputedStyle>,
         slot: Slot,
         sequence: Option<NodeId>,
-    ) {
+    ) -> Result<()> {
+        if let (Slot::Citation(id) | Slot::CitationLast(id), Some(_)) =
+            (slot, self.numbers.references)
+        {
+            check_citation(self.services, tree, id)?;
+        }
         self.open(tree, id, style, true);
         self.in_word = true;
-        let text = reserved(tree, sequence);
+        let known = self.numbers.text(slot, style);
+        let text = known.unwrap_or_else(|| reserved(tree, sequence).into());
         let fonts = self.style(style);
         self.fixed(&text, InlineKind::Slot(slot), &fonts.normal, Elastic::ZERO);
+        Ok(())
     }
 
     /// Adds a leader, and takes its content from the walk.
@@ -699,6 +743,7 @@ impl Gather<'_> {
             services: self.services,
             ids: &mut *self.ids,
             markers: self.markers,
+            numbers: self.numbers,
         };
         let mut inner = Collector::new((id, Arc::clone(style)), None, self.all.base);
         inner.in_leader = true;
@@ -994,18 +1039,14 @@ fn cut(frame: &Frame, side: Option<usize>, parent: &Arc<Frame>) -> Arc<Frame> {
         } else {
             part.keep_next = Keep::default();
         }
-        part.anchors.retain(|anchor| starts(&anchor) != (side == 0));
+        part.anchors
+            .retain(|anchor| anchor.is_start() != (side == 0));
     }
     // Only a frame that adds a condition of its own gets it again.
     let outer = frame.around().map(|around| around.keep_together);
     let own = outer.is_none_or(|outer| outer != before);
     let keep = frame.style.stacking.keep_together;
     part.seal(if own { keep } else { Keep::default() })
-}
-
-/// Whether an anchor is for the first area of its object, not for the last one
-fn starts(anchor: &&Anchor) -> bool {
-    matches!(anchor, Anchor::Id(_) | Anchor::Marker(_))
 }
 
 /// Whether an empty inline with this frame leaves something on its line

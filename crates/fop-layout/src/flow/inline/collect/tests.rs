@@ -60,6 +60,7 @@ impl Job {
             services: self.services(),
             ids: &mut ids,
             markers,
+            numbers: Numbers::default(),
         };
         let mut walk = Walk::inside(tree, block);
         let (mut paragraphs, mut around) = (Vec::new(), Vec::new());
@@ -630,6 +631,7 @@ fn nested_blocks_share_the_walk() {
         inserts: &mut Inserts::default(),
         ids: &mut FrameIds::default(),
         markers: &markers,
+        numbers: Numbers::default(),
     };
     let block = node(&tree, "b");
     let mut walk = Walk::inside(&tree, block);

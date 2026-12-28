@@ -684,6 +684,7 @@ fn an_unknown_place_is_an_error() {
         inserts: &mut inserts,
         ids: &mut ids,
         markers: &markers,
+        numbers: crate::flow::Numbers::default(),
     };
     let measure = Measure {
         column: 100_000,

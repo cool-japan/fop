@@ -67,7 +67,7 @@ fn a_border_is_open_where_the_page_ends() {
 /// A link around a block has all lines of it, also those made again at another width.
 #[test]
 fn links_go_on_at_another_width() {
-    let content = r#"<fo:block orphans="1" widows="1">aa <fo:basic-link internal-destination="t"><fo:block text-align="end">bbb ccc ddd eee fff ggg</fo:block></fo:basic-link></fo:block>"#;
+    let content = r#"<fo:block id="t" orphans="1" widows="1">aa <fo:basic-link internal-destination="t"><fo:block text-align="end">bbb ccc ddd eee fff ggg</fo:block></fo:basic-link></fo:block>"#;
     let job = Job::new();
     let tree = document(&[("a", 60, 24), ("b", 96, 24)], FIRST, content);
     let pages = job.pages(&tree);

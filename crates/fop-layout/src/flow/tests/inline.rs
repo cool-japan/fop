@@ -262,7 +262,7 @@ fn an_empty_inline_shows_its_border() {
 /// Every line has one rectangle for a link, whatever is in it.
 #[test]
 fn links_have_one_rectangle_in_each_line() {
-    let content = r#"<fo:block>a <fo:basic-link internal-destination="t">bb <fo:inline font-weight="bold">cc dd</fo:inline> ee</fo:basic-link> <fo:basic-link external-destination="url('x:y')">f</fo:basic-link></fo:block>"#;
+    let content = r#"<fo:block id="t">a <fo:basic-link internal-destination="t">bb <fo:inline font-weight="bold">cc dd</fo:inline> ee</fo:basic-link> <fo:basic-link external-destination="url('x:y')">f</fo:basic-link></fo:block>"#;
     let found = painted(48, content);
     let links = found.iter().filter(|(name, _)| name.starts_with("link"));
     let links: Vec<_> = links.cloned().collect();
@@ -280,7 +280,7 @@ fn links_have_one_rectangle_in_each_line() {
 #[test]
 fn links_enclose_images() {
     let content = format!(
-        r#"<fo:block><fo:basic-link internal-destination="t"><fo:external-graphic src="{}"/></fo:basic-link></fo:block>"#,
+        r#"<fo:block id="t"><fo:basic-link internal-destination="t"><fo:external-graphic src="{}"/></fo:basic-link></fo:block>"#,
         png(30, 20, None)
     );
     // The descender of the link is below the image.
@@ -560,7 +560,7 @@ fn leaders_in_leaders_are_left_out() {
 /// A link around blocks has every line in them, but not what follows it.
 #[test]
 fn links_around_blocks_have_all_their_lines() {
-    let content = r#"<fo:block>a<fo:basic-link internal-destination="t">b<fo:block>c<fo:block start-indent="20pt">d <fo:basic-link internal-destination="u">e</fo:basic-link></fo:block></fo:block>f</fo:basic-link></fo:block><fo:block>g</fo:block>"#;
+    let content = r#"<fo:block id="t">a<fo:basic-link internal-destination="t">b<fo:block id="u">c<fo:block start-indent="20pt">d <fo:basic-link internal-destination="u">e</fo:basic-link></fo:block></fo:block>f</fo:basic-link></fo:block><fo:block>g</fo:block>"#;
     let found = painted(100, content);
     let links = found.iter().filter(|(name, _)| name.starts_with("link"));
     let links: Vec<_> = links.cloned().collect();

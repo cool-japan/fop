@@ -119,6 +119,7 @@ impl Job {
             inserts: &mut inserts,
             ids: &mut ids,
             markers: &markers,
+            numbers: Numbers::default(),
         };
         let is_flow = |data: &FoNodeData| matches!(data, FoNodeData::Flow { .. });
         let flow = tree.iter().find(|(_, node)| is_flow(&node.data));
@@ -747,7 +748,7 @@ fn check_widths(tree: &FoTree, align: &str) -> usize {
                 &reference,
                 Numbers::default(),
             );
-            let nodes = nodes.expect("test: placed");
+            let nodes = nodes.expect("test: placed").nodes;
             let texts = nodes[1..].iter().map(|node| node.rect);
             texts.fold((i32::MAX, i32::MIN), |(left, right), [x, _, width, _]| {
                 (left.min(x), right.max(x + width))
@@ -875,7 +876,7 @@ fn empty_blocks_and_ids_are_not_lost() {
         .payload
         .anchors
         .iter()
-        .filter_map(|anchor| match anchor {
+        .filter_map(|bound| match &bound.anchor {
             Anchor::Id(node) => tree.get(*node).and_then(|node| node.id.as_deref()),
             _ => None,
         });
@@ -893,7 +894,7 @@ fn empty_blocks_and_ids_are_not_lost() {
         .payload
         .anchors
         .iter()
-        .map(|anchor| match anchor {
+        .map(|bound| match &bound.anchor {
             Anchor::Id(node) => (tree.get(*node).and_then(|node| node.id.as_deref()), true),
             Anchor::IdEnd(node) => (tree.get(*node).and_then(|node| node.id.as_deref()), false),
             other => panic!("test: {other:?}"),

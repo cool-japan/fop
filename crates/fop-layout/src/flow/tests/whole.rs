@@ -13,9 +13,9 @@ use crate::flow::build::{build_part, height};
 use crate::flow::element::{BreakTo, Elastic, List};
 use crate::flow::frame::{Edge, Frame, FrameKind, Repeat, SpaceSpec};
 use crate::flow::inline::place::Reference;
-use crate::flow::inline::slot::Numbers;
 use crate::flow::page::breaker::{Chosen, Place};
 use crate::flow::page::inserts::InsertRange;
+use crate::flow::reference::References;
 use crate::flow::Mpt;
 use fop_core::style::Keep;
 use std::collections::HashMap;
@@ -429,6 +429,8 @@ fn every_part_has_the_height_of_what_stands_in_it() {
 fn every_area_is_where_the_model_has_it() {
     let mut rng = Rng(2);
     let job = Job::new();
+    let tree = fop_core::FoTree::default();
+    let mut references = References::new(&tree);
     let (mut areas, mut broken) = (0, 0);
     for n in 0..600 {
         let flow = Flow::random(&mut rng);
@@ -458,7 +460,7 @@ fn every_area_is_where_the_model_has_it() {
                     &flow.list,
                     &chosen,
                     &reference,
-                    Numbers::default(),
+                    &mut references,
                     job.services(),
                 )
                 .expect("test: built");

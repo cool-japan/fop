@@ -308,6 +308,16 @@ impl<'d> Choices<'d> {
         }
     }
 
+    /// Whether a page master has an outer region with this name
+    #[must_use]
+    pub fn has_side(&self, name: &str) -> bool {
+        let mut masters = self.runs.iter().flat_map(|(_, choices)| choices);
+        masters.any(|(_, master)| {
+            let mut sides = master.plan.sides.iter();
+            sides.any(|side| &*side.region.name == name)
+        })
+    }
+
     /// What is wrong in the page masters or not taken into account
     #[must_use]
     pub fn problems(&self) -> &[Problem] {
@@ -449,7 +459,8 @@ impl Region {
     }
 
     /// From the coordinates of the turned content to those of the page
-    fn transform(&self) -> Option<[f32; 6]> {
+    #[must_use]
+    pub fn transform(&self) -> Option<[f32; 6]> {
         let [x, y, width, height] = self.rect;
         let (matrix, corner) = match self.axes.turns {
             0 => return None,
