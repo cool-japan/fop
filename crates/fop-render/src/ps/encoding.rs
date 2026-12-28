@@ -243,7 +243,7 @@ mod tests {
         let fonts = Fonts::collect(&lines, &tree).expect("test: fonts");
         let mut encoded = Encoded::default();
         for (_, area, line) in lines.iter(&tree) {
-            items(line, area, |item| {
+            items(line, crate::paint::has_objects(area), |item| {
                 let Item::Cluster(glyphs, text) = item else {
                     return;
                 };

@@ -4,6 +4,7 @@
 //! can take over: PDF has all kinds of samples, PostScript no transparency, and
 //! SVG only whole PNG and JPEG files.
 
+use crate::engine::Conversion;
 use fop_context::{CollectSink, Context};
 use fop_layout::{AreaId, AreaTree};
 use fop_resources::{
@@ -20,11 +21,14 @@ use std::sync::Arc;
 ///
 /// The area tree holds the files of its images. The store makes one image of
 /// equal files, and reports the ones that cannot be shown as events of the
-/// context.
+/// context. Finished pages refer to images in the store of the conversion instead.
 #[derive(Debug)]
-pub(crate) struct DocumentImages {
-    ctx: Context,
-    store: ImageStore,
+pub(crate) enum DocumentImages {
+    Own {
+        ctx: Context,
+        store: Box<ImageStore>,
+    },
+    Shared(Conversion),
 }
 
 impl Default for DocumentImages {
@@ -46,10 +50,55 @@ impl DocumentImages {
     pub fn new(ctx: Context) -> Self {
         // A renderer decodes an image once and keeps what it has made of it.
         let options = ImageStoreOptions::default().with_cache_bytes(0);
-        Self {
+        Self::Own {
             ctx,
-            store: ImageStore::new(Arc::new(DenyAll), options),
+            store: Box::new(ImageStore::new(Arc::new(DenyAll), options)),
         }
+    }
+
+    /// Those of a conversion, which layout has loaded
+    pub fn of(conversion: &Conversion) -> Self {
+        Self::Shared(conversion.clone())
+    }
+
+    fn context(&self) -> &Context {
+        match self {
+            Self::Own { ctx, .. } => ctx,
+            Self::Shared(conversion) => conversion.context(),
+        }
+    }
+
+    fn store(&self) -> &ImageStore {
+        match self {
+            Self::Own { store, .. } => store,
+            Self::Shared(conversion) => conversion.services().images,
+        }
+    }
+
+    /// An image that is in the store already
+    pub fn get(&self, id: ImageId) -> Result<LoadedImage> {
+        let info = self.store().info(id).ok_or_else(missing)?;
+        Ok(LoadedImage { id, info })
+    }
+
+    /// The image in another form. `known` has those that are converted already; `None`
+    /// stands for one that cannot be shown, which has been reported.
+    ///
+    /// # Errors
+    ///
+    /// Everything except [`FopError::Image`], which concerns the image alone.
+    pub fn converted<T: Clone>(
+        &self,
+        id: ImageId,
+        known: &mut HashMap<ImageId, Option<T>>,
+        convert: impl FnOnce(&Self, &LoadedImage) -> Result<T>,
+    ) -> Result<Option<T>> {
+        if let Some(converted) = known.get(&id) {
+            return Ok(converted.clone());
+        }
+        let converted = shown(convert(self, &self.get(id)?))?;
+        known.insert(id, converted.clone());
+        Ok(converted)
     }
 
     /// For callers that get every problem as an error and need no events
@@ -73,25 +122,23 @@ impl DocumentImages {
     /// [`FopError::Image`] if the file is not an image that can be shown, which
     /// has been reported. Every other error has to end the job.
     pub fn load(&self, file: &[u8]) -> Result<LoadedImage> {
-        let id = self.store.insert(&self.ctx, Arc::from(file))?;
-        let info = self.store.info(id);
-        let info = info.ok_or_else(missing)?;
-        Ok(LoadedImage { id, info })
+        let id = self.store().insert(self.context(), Arc::from(file))?;
+        self.get(id)
     }
 
     /// Decodes the pixels. Errors are like those of [`Self::load`].
     pub fn decode(&self, image: &LoadedImage) -> Result<Arc<Raster>> {
-        Ok(self.store.decode(&self.ctx, image.id)?)
+        Ok(self.store().decode(self.context(), image.id)?)
     }
 
     /// The file, if it is a JPEG image that other programs can read, too
     pub fn jpeg_stream(&self, image: &LoadedImage) -> Option<JpegStream> {
-        self.store.jpeg_stream(image.id)
+        self.store().jpeg_stream(image.id)
     }
 
     /// The file as it is in the area tree
     fn source(&self, image: &LoadedImage) -> Result<Arc<[u8]>> {
-        let source = self.store.source(image.id);
+        let source = self.store().source(image.id);
         source.ok_or_else(missing)
     }
 
@@ -139,17 +186,12 @@ impl DocumentImages {
         let Some(image) = shown(self.load(file))? else {
             return Ok(None);
         };
-        if let Some(converted) = known.get(&image.id) {
-            return Ok(converted.clone());
-        }
-        let converted = shown(convert(self, &image))?;
-        known.insert(image.id, converted.clone());
-        Ok(converted)
+        self.converted(image.id, known, convert)
     }
 }
 
 /// `None` for an image that cannot be shown. The store has reported it.
-fn shown<T>(result: Result<T>) -> Result<Option<T>> {
+pub(crate) fn shown<T>(result: Result<T>) -> Result<Option<T>> {
     match result {
         Ok(value) => Ok(Some(value)),
         Err(FopError::Image(_)) => Ok(None),

@@ -1,5 +1,7 @@
 //! The glyphs of a line, for every backend, and what is wrong with them.
 
+#[cfg(feature = "raster")]
+use super::text::{TextRun, TextSource};
 use fop_context::{Context, Event, Severity};
 use fop_fonts::{
     events, FaceRecord, FontKey, GlyphId, PlacedGlyph, RunKind, ShapedLine, ShapedRun, TextStyle,
@@ -43,11 +45,16 @@ pub(crate) enum Item<'a> {
     },
 }
 
-/// Calls `each` for the visible parts of a line from left to right.
-pub(crate) fn items(line: &ShapedLine, area: &Area, mut each: impl FnMut(Item<'_>)) {
-    let text = area.text_content().unwrap_or_default();
-    // Layout has taken the ones for images out of it.
-    let has_objects = text.contains(OBJECT);
+/// Whether the user has typed the character for objects in the text of an area. Layout has
+/// taken the ones for images out of it.
+pub(crate) fn has_objects(area: &Area) -> bool {
+    area.text_content()
+        .is_some_and(|text| text.contains(OBJECT))
+}
+
+/// Calls `each` for the visible parts of a line from left to right. `has_objects` tells
+/// whether runs for objects are characters of the text.
+pub(crate) fn items(line: &ShapedLine, has_objects: bool, mut each: impl FnMut(Item<'_>)) {
     let texts = line.runs.iter().find(|run| run.kind == RunKind::Text);
     let mut start = Length::ZERO;
     for (number, run) in line.runs.iter().enumerate() {
@@ -152,6 +159,27 @@ impl FontProblems {
         if !self.styles.contains(&style) {
             services.fonts.shape_line(services.ctx, " ", &style)?;
             self.styles.insert(style);
+        }
+        Ok(())
+    }
+
+    /// The same for a text from either source. The engine for finished pages has reported
+    /// what its fonts lack, but those of the system can be others.
+    #[cfg(feature = "raster")]
+    pub fn check_run(
+        &mut self,
+        services: Services<'_>,
+        run: &TextRun<'_>,
+        is_missing: bool,
+    ) -> Result<()> {
+        match run.source {
+            TextSource::Area(area) => self.check_text(services, area, is_missing)?,
+            TextSource::Style(_) if is_missing => {
+                let style = run.source.text_style(services);
+                let fonts = services.fonts;
+                fonts.shape_line(services.ctx, &run.line.text, &style)?;
+            }
+            TextSource::Style(_) => {}
         }
         Ok(())
     }

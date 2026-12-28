@@ -10,8 +10,11 @@ pub mod page;
 pub(crate) mod parse;
 mod pdfa;
 mod serialize;
+mod stream;
 pub mod types;
 pub(crate) mod xmp;
+
+pub(super) use stream::{DocumentStream, PageParts};
 
 pub use object::{ObjectRef, PdfDict, PdfValue};
 

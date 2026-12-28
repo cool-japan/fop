@@ -1,13 +1,21 @@
 //! Lines of text and their place on the page.
 
-use super::glyphs::{items, Item};
+use super::glyphs::{has_objects, items, Item};
 use super::{Frame, Segment, Shape};
 use crate::engine::Conversion;
+use fop_core::style::{self, FontFamily};
+use fop_core::ComputedStyle;
+#[cfg(feature = "raster")]
+use fop_fonts::{FontFeature, TextStyle};
 use fop_fonts::{FontKey, FontMetrics, ShapedLine};
-use fop_layout::area::{Area, FontVariant, TextDecoration};
-use fop_layout::{area_line, text_style, AreaId, AreaTree};
+use fop_layout::area::{page, Area, FontStyle, FontVariant, TextDecoration};
+use fop_layout::flow::style::font_request;
+#[cfg(feature = "raster")]
+use fop_layout::flow::style::text_style as text_style_of;
+use fop_layout::{area_line, text_style, AreaId, AreaTree, Services};
 use fop_types::font_metrics::StandardFont;
-use fop_types::{Color, FopError, Result};
+use fop_types::{Color, FopError, Length, Result};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -139,15 +147,25 @@ impl Lines {
         let units = f64::from(metrics.units_per_em.max(1));
         let extent = (f64::from(metrics.ascent) + f64::from(metrics.descent)) / units;
         let shift = traits.baseline_shift.unwrap_or(0.0) * size;
+        let is_slanted = matches!(
+            traits.font_style,
+            Some(FontStyle::Italic | FontStyle::Oblique)
+        );
         Some(TextRun {
-            area,
+            #[cfg(feature = "raster")]
+            source: TextSource::Area(area),
+            families: traits.font_family.as_deref().unwrap_or_default().into(),
+            weight: traits.font_weight.unwrap_or(400),
+            is_slanted,
+            decoration: Decoration::of_area(area),
+            has_objects: has_objects(area),
             line,
             x: frame.x,
             baseline: frame.y + (frame.height + extent * size) / 2.0 - shift,
             size,
             color: traits.color.unwrap_or(Color::BLACK),
             is_small_caps: self.small_caps.contains(&id),
-            metrics,
+            metrics: *metrics,
         })
     }
 }
@@ -161,10 +179,56 @@ pub(crate) fn other_fonts() -> FopError {
     )
 }
 
+/// Where the properties of a text come from; only pixels need more than the text itself
+#[cfg(feature = "raster")]
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum TextSource<'a> {
+    /// An area of an area tree
+    Area(&'a Area),
+    /// The style of a text on a [`PageArea`](page::PageArea)
+    Style(&'a ComputedStyle),
+}
+
+#[cfg(feature = "raster")]
+impl TextSource<'_> {
+    /// The style for more text of the same kind
+    pub fn text_style(self, services: Services<'_>) -> TextStyle {
+        match self {
+            Self::Area(area) => text_style(&area.traits, services),
+            Self::Style(style) => {
+                let mut text = text_style_of(style);
+                if has_small_caps(style, services) {
+                    text.features = vec![FontFeature {
+                        tag: *b"smcp",
+                        value: 1,
+                    }];
+                }
+                text
+            }
+        }
+    }
+}
+
+fn has_small_caps(style: &ComputedStyle, services: Services<'_>) -> bool {
+    // As in layout: small capitals are never imitated.
+    style.font.variant == style::FontVariant::SmallCaps
+        && services.fonts.has_feature(&font_request(style), *b"smcp")
+}
+
 /// A text on one line, ready to be painted.
 #[derive(Debug)]
 pub(crate) struct TextRun<'a> {
-    pub area: &'a Area,
+    #[cfg(feature = "raster")]
+    pub source: TextSource<'a>,
+    /// `font-family`, `font-weight` and whether `font-style` is another one than `normal`.
+    /// The glyphs can be of other fonts.
+    pub families: Cow<'a, str>,
+    pub weight: u16,
+    pub is_slanted: bool,
+    pub decoration: Decoration,
+    /// Whether runs of the kind [`Object`](fop_fonts::RunKind::Object) are characters
+    /// that the user has typed
+    pub has_objects: bool,
     pub line: &'a ShapedLine,
     /// Left end of the line, from which the places of the glyphs count
     pub x: f64,
@@ -175,22 +239,51 @@ pub(crate) struct TextRun<'a> {
     pub color: Color,
     /// Whether small letters are shown as small capitals
     pub is_small_caps: bool,
-    metrics: &'a FontMetrics,
+    pub metrics: FontMetrics,
 }
 
-impl TextRun<'_> {
-    /// Calls `each` for the visible parts of the line from left to right.
-    pub fn items(&self, each: impl FnMut(Item<'_>)) {
-        items(self.line, self.area, each);
+impl<'a> TextRun<'a> {
+    /// The text of a finished page that begins at `x`. `None` if there is nothing to see:
+    /// an empty text, or one of no size.
+    pub fn of_page(conversion: &Conversion, run: &'a page::TextRun, x: f64) -> Option<Self> {
+        let first = run.line.runs.first()?;
+        let size = first.size.to_pt();
+        if size <= 0.0 {
+            return None;
+        }
+        let services = conversion.services();
+        let font = &run.style.font;
+        Some(Self {
+            #[cfg(feature = "raster")]
+            source: TextSource::Style(&run.style),
+            families: families(&run.style).into(),
+            weight: font.weight,
+            is_slanted: font.style != style::FontStyle::Normal,
+            decoration: Decoration::of_style(&run.style),
+            has_objects: true,
+            line: &run.line,
+            x,
+            baseline: Length::from_millipoints(run.baseline).to_pt(),
+            size,
+            color: run.style.text.color,
+            is_small_caps: has_small_caps(&run.style, services),
+            metrics: services.fonts.fonts().set().metrics(first.primary),
+        })
     }
 
-    /// The lines of `text-decoration`.
-    pub fn decoration_frames(&self) -> Vec<Frame> {
-        let decoration = self.area.traits.text_decoration;
-        let decoration = decoration.unwrap_or(TextDecoration::NONE);
+    /// Calls `each` for the visible parts of the line from left to right.
+    pub fn items(&self, each: impl FnMut(Item<'_>)) {
+        items(self.line, self.has_objects, each);
+    }
+
+    /// The lines of `text-decoration` with their colours
+    pub fn decoration_frames(&self) -> Vec<(Frame, Color)> {
         let width = self.line.width().to_pt();
-        decoration_bars(decoration, self.metrics, self.size)
-            .map(|(edge, thickness)| Frame::new(self.x, self.baseline - edge, width, thickness))
+        decoration_bars(self.decoration, &self.metrics, self.size)
+            .map(|(edge, thickness, color)| {
+                let top = self.baseline - edge;
+                (Frame::new(self.x, top, width, thickness), color)
+            })
             .collect()
     }
 
@@ -222,13 +315,50 @@ impl TextRun<'_> {
     }
 }
 
+/// The value of `font-family` as a list with commas
+fn families(style: &ComputedStyle) -> String {
+    let names: Vec<&str> = style.font.family.iter().map(FontFamily::as_str).collect();
+    names.join(", ")
+}
+
+/// The colours of the lines of `text-decoration`. They are those of the object that has the
+/// property, not of the text (XSL-FO 1.1, 7.17.4).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct Decoration {
+    underline: Option<Color>,
+    overline: Option<Color>,
+    line_through: Option<Color>,
+}
+
+impl Decoration {
+    /// An area knows only the colour of its text.
+    pub fn of_area(area: &Area) -> Self {
+        let color = area.traits.color.unwrap_or(Color::BLACK);
+        let given = area.traits.text_decoration.unwrap_or(TextDecoration::NONE);
+        Self {
+            underline: given.underline.then_some(color),
+            overline: given.overline.then_some(color),
+            line_through: given.line_through.then_some(color),
+        }
+    }
+
+    fn of_style(style: &ComputedStyle) -> Self {
+        let given = &style.text.decoration;
+        Self {
+            underline: given.underline,
+            overline: given.overline,
+            line_through: given.line_through,
+        }
+    }
+}
+
 /// The upper edge above the baseline and the thickness of each line of
-/// `text-decoration` in points (XSL-FO 1.1, 7.17.4)
+/// `text-decoration` in points (XSL-FO 1.1, 7.17.4), and its colour
 pub(crate) fn decoration_bars(
-    decoration: TextDecoration,
+    decoration: Decoration,
     metrics: &FontMetrics,
     size: f64,
-) -> impl Iterator<Item = (f64, f64)> {
+) -> impl Iterator<Item = (f64, f64, Color)> {
     let scale = size / f64::from(metrics.units_per_em.max(1));
     let (underline, strikeout) = (metrics.underline, metrics.strikeout);
     // A line above the text is as far from it as it is thick, half of it counted.
@@ -247,16 +377,17 @@ pub(crate) fn decoration_bars(
         ),
     ]
     .into_iter()
-    .filter(|(is_set, ..)| *is_set)
-    .map(move |(_, edge, thickness)| (edge * scale, f64::from(thickness) * scale))
+    .filter_map(move |(color, edge, thickness)| {
+        Some((edge * scale, f64::from(thickness) * scale, color?))
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fop_layout::area::{FontStyle, TraitSet};
+    use fop_layout::area::TraitSet;
     use fop_layout::layout::TextAlign;
-    use fop_types::{Length, Rect};
+    use fop_types::Rect;
 
     /// Shows a text of these traits in a frame.
     fn with_run<T>(text: &str, traits: &TraitSet, frame: Frame, see: impl Fn(TextRun) -> T) -> T {
@@ -356,11 +487,12 @@ mod tests {
         });
         assert_eq!(frames.len(), 2);
         // Four letters of 6pt and the space between them (XSL-FO 1.1, 7.17.2)
-        for frame in &frames {
+        for (frame, color) in &frames {
+            assert_eq!(*color, Color::BLACK);
             assert!((frame.width - 27.0).abs() < 1e-6, "{frame:?}");
             assert!((frame.height - 0.5).abs() < 1e-6);
         }
-        assert!(frames[0].y > baseline, "below the baseline");
-        assert!(frames[1].y < baseline, "through the letters");
+        assert!(frames[0].0.y > baseline, "below the baseline");
+        assert!(frames[1].0.y < baseline, "through the letters");
     }
 }

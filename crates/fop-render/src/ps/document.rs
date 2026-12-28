@@ -116,14 +116,8 @@ impl PsDocument {
     }
 
     /// The standard fonts with their encodings
-    fn standard(&self) -> BTreeSet<(StandardFont, Encoding)> {
-        let fonts = self.fonts().into_iter();
-        fonts
-            .filter_map(|font| match font {
-                PsFont::Standard(font, encoding) => Some((font, encoding)),
-                PsFont::Embedded(_) => None,
-            })
-            .collect()
+    fn standard(&self) -> StandardFonts {
+        standard_fonts(&self.fonts())
     }
 
     fn write_header(&self, f: &mut Formatter<'_>) -> Result {
@@ -175,49 +169,18 @@ impl PsDocument {
     fn write_setup(&self, f: &mut Formatter<'_>) -> Result {
         writeln!(f, "%%BeginSetup")?;
         for encoding in self.encodings() {
-            let Some(name) = encoding.name() else {
-                continue;
-            };
-            let glyphs = encoding.glyphs();
-            writeln!(f, "%%BeginResource: encoding {name}")?;
-            writeln!(f, "/{name} [ 32 {{ /.notdef }} repeat")?;
-            for line in glyphs.chunks(8) {
-                writeln!(f, "/{}", line.join(" /"))?;
-            }
-            writeln!(f, "{} {{ /.notdef }} repeat ] def", 224 - glyphs.len())?;
-            writeln!(f, "%%EndResource")?;
+            write_encoding(f, encoding)?;
         }
-        let faces: BTreeSet<StandardFont> =
-            self.standard().into_iter().map(|(face, _)| face).collect();
-        for face in faces {
-            writeln!(f, "%%IncludeResource: font {}", face.name())?;
-        }
+        let standard = self.standard();
+        write_included(f, &standard)?;
         writeln!(f, "FopProcs begin")?;
-        for (face, encoding) in self.standard() {
-            let Some(name) = encoding.name() else {
-                continue;
-            };
-            let new_name = encoded_name(face, encoding);
-            writeln!(f, "/{new_name} /{} {name} RE", face.name())?;
-        }
-        for font in self.embedded() {
-            writeln!(f, "%%BeginResource: font {}", font.name)?;
-            write!(f, "{font}")?;
-            writeln!(f, "%%EndResource")?;
-        }
+        write_font_setup(f, &standard, self.embedded())?;
         writeln!(f, "end")?;
         writeln!(f, "%%EndSetup")
     }
 
     fn write_page(&self, f: &mut Formatter<'_>, page_number: usize, page: &PsPage) -> Result {
-        writeln!(f, "%%Page: {page_number} {page_number}")?;
-        write_bounding_box(f, "Page", page.width, page.height)?;
-        let orientation = if page.width > page.height {
-            "Landscape"
-        } else {
-            "Portrait"
-        };
-        writeln!(f, "%%PageOrientation: {orientation}")?;
+        write_page_comments(f, page_number, page)?;
         writeln!(f, "%%PageMedia: {}", media_name(page))?;
         let names = page.fonts.iter().map(|font| match font {
             PsFont::Standard(font, _) => font.name().to_string(),
@@ -243,16 +206,193 @@ impl PsDocument {
 impl Display for PsDocument {
     fn fmt(&self, f: &mut Formatter<'_>) -> Result {
         self.write_header(f)?;
-        writeln!(f, "%%BeginProlog")?;
-        writeln!(f, "%%BeginResource: procset FopProcs 1.0 0")?;
-        f.write_str(PROCEDURES)?;
-        writeln!(f, "%%EndResource")?;
-        writeln!(f, "%%EndProlog")?;
+        write_prolog(f)?;
         self.write_setup(f)?;
         for (index, page) in self.pages.iter().enumerate() {
             self.write_page(f, index + 1, page)?;
         }
         writeln!(f, "%%Trailer")?;
+        writeln!(f, "%%EOF")
+    }
+}
+
+fn write_prolog(f: &mut Formatter<'_>) -> Result {
+    writeln!(f, "%%BeginProlog")?;
+    writeln!(f, "%%BeginResource: procset FopProcs 1.0 0")?;
+    f.write_str(PROCEDURES)?;
+    writeln!(f, "%%EndResource")?;
+    writeln!(f, "%%EndProlog")
+}
+
+fn write_encoding(f: &mut Formatter<'_>, encoding: Encoding) -> Result {
+    let Some(name) = encoding.name() else {
+        return Ok(());
+    };
+    let glyphs = encoding.glyphs();
+    writeln!(f, "%%BeginResource: encoding {name}")?;
+    writeln!(f, "/{name} [ 32 {{ /.notdef }} repeat")?;
+    for line in glyphs.chunks(8) {
+        writeln!(f, "/{}", line.join(" /"))?;
+    }
+    writeln!(f, "{} {{ /.notdef }} repeat ] def", 224 - glyphs.len())?;
+    writeln!(f, "%%EndResource")
+}
+
+/// Standard fonts with their encodings
+type StandardFonts = BTreeSet<(StandardFont, Encoding)>;
+
+fn standard_fonts<'a>(fonts: impl IntoIterator<Item = &'a PsFont>) -> StandardFonts {
+    let fonts = fonts.into_iter();
+    fonts
+        .filter_map(|font| match font {
+            PsFont::Standard(font, encoding) => Some((*font, *encoding)),
+            PsFont::Embedded(_) => None,
+        })
+        .collect()
+}
+
+fn write_included(f: &mut Formatter<'_>, standard: &StandardFonts) -> Result {
+    let faces: BTreeSet<StandardFont> = standard.iter().map(|(face, _)| *face).collect();
+    for face in faces {
+        writeln!(f, "%%IncludeResource: font {}", face.name())?;
+    }
+    Ok(())
+}
+
+/// Makes the fonts ready for use.
+fn write_font_setup<'a>(
+    f: &mut Formatter<'_>,
+    standard: &StandardFonts,
+    embedded: impl Iterator<Item = &'a EmbeddedFont>,
+) -> Result {
+    for &(face, encoding) in standard {
+        let Some(name) = encoding.name() else {
+            continue;
+        };
+        let new_name = encoded_name(face, encoding);
+        writeln!(f, "/{new_name} /{} {name} RE", face.name())?;
+    }
+    for font in embedded {
+        writeln!(f, "%%BeginResource: font {}", font.name)?;
+        write!(f, "{font}")?;
+        writeln!(f, "%%EndResource")?;
+    }
+    Ok(())
+}
+
+fn write_page_comments(f: &mut Formatter<'_>, page_number: usize, page: &PsPage) -> Result {
+    writeln!(f, "%%Page: {page_number} {page_number}")?;
+    write_bounding_box(f, "Page", page.width, page.height)?;
+    let orientation = if page.width > page.height {
+        "Landscape"
+    } else {
+        "Portrait"
+    };
+    writeln!(f, "%%PageOrientation: {orientation}")
+}
+
+/// The beginning of a document whose pages are not known yet
+///
+/// Everything that depends on them is at the end. As every page has to be complete on its
+/// own, its fonts are in its setup.
+pub(super) struct StreamHeader;
+
+impl Display for StreamHeader {
+    fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+        writeln!(f, "%!PS-Adobe-3.0")?;
+        writeln!(f, "%%Creator: FOP (Rust) {}", env!("CARGO_PKG_VERSION"))?;
+        // Images need it, and whether there are any is not known.
+        writeln!(f, "%%LanguageLevel: 3")?;
+        writeln!(f, "%%DocumentData: Clean7Bit")?;
+        writeln!(f, "%%Pages: (atend)")?;
+        writeln!(f, "%%PageOrder: Ascend")?;
+        writeln!(f, "%%BoundingBox: (atend)")?;
+        writeln!(f, "%%HiResBoundingBox: (atend)")?;
+        writeln!(f, "%%DocumentNeededResources: (atend)")?;
+        writeln!(f, "%%DocumentSuppliedResources: (atend)")?;
+        writeln!(f, "%%EndComments")?;
+        write_prolog(f)?;
+        writeln!(f, "%%BeginSetup")?;
+        for encoding in ENCODINGS {
+            write_encoding(f, encoding)?;
+        }
+        writeln!(f, "%%EndSetup")
+    }
+}
+
+const ENCODINGS: [Encoding; 2] = [Encoding::WinAnsi, Encoding::Extended];
+
+/// A page that needs nothing from others
+pub(super) struct StreamPage<'a> {
+    pub number: usize,
+    pub page: &'a PsPage,
+    pub embedded: &'a [EmbeddedFont],
+}
+
+impl Display for StreamPage<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+        let page = self.page;
+        write_page_comments(f, self.number, page)?;
+        let standard = standard_fonts(&page.fonts);
+        let names = page.fonts.iter().map(|font| match font {
+            PsFont::Standard(font, _) => font.name().to_string(),
+            embedded @ PsFont::Embedded(_) => font_name(*embedded, self.embedded),
+        });
+        write_fonts(f, "%%PageResources:", names)?;
+        writeln!(f, "%%BeginPageSetup")?;
+        let (width, height) = (number(page.width), number(page.height));
+        writeln!(f, "<< /PageSize [{width} {height}] >> setpagedevice")?;
+        // The fonts are forgotten after the page.
+        writeln!(f, "/FopPage save def")?;
+        write_included(f, &standard)?;
+        writeln!(f, "FopProcs begin")?;
+        write_font_setup(f, &standard, self.embedded.iter())?;
+        writeln!(f, "%%EndPageSetup")?;
+        write!(f, "{page}")?;
+        writeln!(f, "%%PageTrailer")?;
+        writeln!(f, "end")?;
+        writeln!(f, "showpage")?;
+        writeln!(f, "FopPage restore")
+    }
+}
+
+/// What the end of a document says about all of its pages
+#[derive(Debug, Default)]
+pub(super) struct StreamTrailer {
+    pages: usize,
+    width: f64,
+    height: f64,
+    needed: BTreeSet<StandardFont>,
+    supplied: Vec<String>,
+}
+
+impl StreamTrailer {
+    pub fn add(&mut self, page: &StreamPage<'_>) {
+        self.pages += 1;
+        self.width = self.width.max(page.page.width);
+        self.height = self.height.max(page.page.height);
+        let standard = standard_fonts(&page.page.fonts);
+        self.needed
+            .extend(standard.into_iter().map(|(face, _)| face));
+        let names = page.embedded.iter().map(|font| font.name.clone());
+        self.supplied.extend(names);
+    }
+}
+
+impl Display for StreamTrailer {
+    fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+        writeln!(f, "%%Trailer")?;
+        writeln!(f, "%%Pages: {}", self.pages)?;
+        write_bounding_box(f, "", self.width, self.height)?;
+        let needed = self.needed.iter().map(|font| font.name());
+        write_fonts(f, "%%DocumentNeededResources:", needed)?;
+        writeln!(f, "%%DocumentSuppliedResources: procset FopProcs 1.0 0")?;
+        for name in ENCODINGS.into_iter().filter_map(Encoding::name) {
+            writeln!(f, "%%+ encoding {name}")?;
+        }
+        for name in &self.supplied {
+            writeln!(f, "%%+ font {name}")?;
+        }
         writeln!(f, "%%EOF")
     }
 }

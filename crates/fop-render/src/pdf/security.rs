@@ -10,6 +10,7 @@
 mod primitives;
 
 use fop_types::{FopError, Result};
+use sha2::{Digest as _, Sha256};
 
 use crate::pdf::document::object::{encode_pdf_doc, PdfDict, PdfValue};
 use primitives::{
@@ -695,6 +696,21 @@ pub fn generate_file_id(seed: &str) -> Vec<u8> {
 /// A file identifier from the content of a file
 pub(crate) fn digest_file_id(parts: &[&[u8]]) -> Vec<u8> {
     sha256(parts)[..16].to_vec()
+}
+
+/// The same as [`digest_file_id`] for content that is not kept
+#[derive(Debug, Default)]
+pub(crate) struct ContentDigest(Sha256);
+
+impl ContentDigest {
+    pub fn update(&mut self, bytes: &[u8]) {
+        self.0.update(bytes);
+    }
+
+    /// The identifier for what there is so far
+    pub fn file_id(&self) -> Vec<u8> {
+        self.0.clone().finalize()[..16].to_vec()
+    }
 }
 
 /// A random file identifier

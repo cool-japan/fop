@@ -75,6 +75,27 @@ pub(crate) fn background(frame: Frame, color: Color, radii: [f64; 4]) -> Shape {
     Shape::Path { segments, color }
 }
 
+/// What is left of a box and of the radii of its corners without a border of these widths
+/// (top, right, bottom, left)
+pub(crate) fn inside(frame: Frame, widths: [f64; 4], radii: [f64; 4]) -> (Frame, [f64; 4]) {
+    let [top, right, bottom, left] = widths;
+    let inner = Frame::new(
+        frame.x + left,
+        frame.y + top,
+        (frame.width - left - right).max(0.0),
+        (frame.height - top - bottom).max(0.0),
+    );
+    let radii = fitting_radii(frame, radii);
+    let widest = [
+        left.max(top),
+        right.max(top),
+        right.max(bottom),
+        left.max(bottom),
+    ];
+    let radii = std::array::from_fn(|corner| (radii[corner] - widest[corner]).max(0.0));
+    (inner, radii)
+}
+
 /// The border of an area. The arrays are in the order top, right, bottom, left.
 pub(crate) fn borders(
     frame: Frame,
@@ -103,21 +124,7 @@ pub(crate) fn borders(
             .map(|(from, to, color)| {
                 let mut segments = Vec::new();
                 for part in [from, to] {
-                    let inset = widths.map(|w| w * part);
-                    let [top, right, bottom, left] = inset;
-                    let inner = Frame::new(
-                        frame.x + left,
-                        frame.y + top,
-                        (frame.width - left - right).max(0.0),
-                        (frame.height - top - bottom).max(0.0),
-                    );
-                    let radii = [
-                        radii[0] - left.max(top),
-                        radii[1] - right.max(top),
-                        radii[2] - right.max(bottom),
-                        radii[3] - left.max(bottom),
-                    ]
-                    .map(|r| r.max(0.0));
+                    let (inner, radii) = inside(frame, widths.map(|w| w * part), radii);
                     rounded(inner, radii, &mut segments);
                 }
                 Shape::Path { segments, color }

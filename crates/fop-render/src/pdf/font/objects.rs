@@ -5,6 +5,7 @@ use crate::pdf::cidfont::{to_unicode_cmap, width_array, width_value};
 use crate::pdf::document::object::{ObjectRef, ObjectWriter, PdfDict, PdfValue, StreamData};
 use fop_types::font_metrics::{win_ansi_code, StandardFont};
 use fop_types::{FopError, Result};
+use std::io::Write;
 
 /// Everything that is written about a font.
 #[derive(Debug, Clone)]
@@ -114,11 +115,17 @@ impl FontObjects {
         }
     }
 
-    /// Write the font and return its dictionary object.
+    /// Write the font and return its dictionary object, which is `target` if pages refer
+    /// to that already.
     ///
     /// `cid_set` is the content of a `/CIDSet` stream, if there is to be one.
-    pub fn write(&self, writer: &mut ObjectWriter, cid_set: Option<&[u8]>) -> Result<ObjectRef> {
-        let stream = |writer: &mut ObjectWriter, dict, data: &[u8]| {
+    pub fn write<W: Write>(
+        &self,
+        writer: &mut ObjectWriter<W>,
+        target: Option<ObjectRef>,
+        cid_set: Option<&[u8]>,
+    ) -> Result<ObjectRef> {
+        let stream = |writer: &mut ObjectWriter<W>, dict, data: &[u8]| {
             let target = writer.allocate();
             writer.write_stream(target, dict, data, StreamData::Compressible)?;
             Ok::<_, fop_types::FopError>(target)
@@ -139,7 +146,7 @@ impl FontObjects {
         writer.write_dict(descriptor, descriptor_dict)?;
         let descendant = writer.allocate();
         writer.write(descendant, &self.widths_or_descendant(descriptor))?;
-        let font = writer.allocate();
+        let font = target.unwrap_or_else(|| writer.allocate());
         writer.write_dict(font, self.font_dict(descriptor, descendant, to_unicode))?;
         Ok(font)
     }

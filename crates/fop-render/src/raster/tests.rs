@@ -183,10 +183,10 @@ mod files {
         });
         let id = tree.add_area(area.clone());
         let lines = Lines::collect(&Conversion::standard(), &tree).expect("test: lines");
-        let mut glyphs = Glyphs::new(&lines, Some(&system), None);
+        let mut glyphs = Glyphs::new(lines.conversion(), Some(&system), None);
         let frame = crate::paint::Frame::new(0.0, 0.0, 20.0, 20.0);
         let run = lines.run(id, &area, frame).expect("test: run");
-        let drawn = glyphs.area(run.area, run.line).expect("test: glyphs");
+        let drawn = glyphs.drawn(&run).expect("test: glyphs");
         let mut across = Vec::new();
         for drawn in &drawn {
             let Drawn::Glyph { look, x, scale, .. } = drawn else {

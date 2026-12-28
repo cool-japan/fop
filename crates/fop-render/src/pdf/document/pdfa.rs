@@ -3,11 +3,12 @@
 //! A file that claims a conformance it does not have is worse than none, so output in
 //! PDF/A mode fails with a list of everything that stands in the way.
 
-use fop_types::{FopError, Result};
+use fop_types::{FopError, Length, Result};
 
 use super::object::{encode_text_string, PdfValue};
+use super::parse::ContentUse;
 use super::serialize::{ascii_uri, managed_font_name, Prepared};
-use super::types::{LinkDestination, PdfDocument, PdfOutlineItem};
+use super::types::{LinkAnnotation, LinkDestination, PdfDocument, PdfOutlineItem, PdfPage};
 use crate::pdf::font::FontObjects;
 use crate::pdf::simple::BuiltinFont;
 
@@ -26,15 +27,56 @@ const MAX_REAL: f64 = 32_767.0;
 /// Largest side of a page in points (the same limits)
 const MAX_PAGE: f64 = 14_400.0;
 
-/// Fail when the document cannot conform to PDF/A-1b
-pub(super) fn check(document: &PdfDocument, prepared: &Prepared) -> Result<()> {
+/// What matters of a page that may be written already
+#[derive(Debug)]
+pub(super) struct PageFacts {
+    /// `None` when the content could not be read
+    pub content: Option<ContentUse>,
+    /// The larger side in points
+    pub side: f64,
+    pub links: usize,
+    /// Length of the longest target of a link in bytes
+    pub longest_link: usize,
+}
+
+impl PageFacts {
+    pub fn of(page: &PdfPage) -> Self {
+        let content = ContentUse::of(&page.content);
+        Self::new(content, (page.width, page.height), &page.link_annotations)
+    }
+
+    pub fn new(
+        content: Option<ContentUse>,
+        (width, height): (Length, Length),
+        links: &[LinkAnnotation],
+    ) -> Self {
+        let lengths = links.iter().map(|link| match &link.destination {
+            LinkDestination::External(target) => ascii_uri(target).len(),
+            LinkDestination::Internal(target) => target.len(),
+        });
+        Self {
+            content,
+            side: width.to_pt().max(height.to_pt()),
+            links: links.len(),
+            longest_link: lengths.max().unwrap_or(0),
+        }
+    }
+}
+
+/// Fail when the document cannot conform to PDF/A-1b. `is_written` tells whether pages are
+/// in the output already.
+pub(super) fn check(document: &PdfDocument, prepared: &Prepared, is_written: bool) -> Result<()> {
     let obstacles = obstacles(document, prepared);
     if obstacles.is_empty() {
         return Ok(());
     }
+    let consequence = if is_written {
+        "so the file is not complete and cannot be used"
+    } else {
+        "so nothing was written"
+    };
     let mut message =
-        "the document cannot conform to PDF/A-1b (ISO 19005-1), so nothing was written:"
-            .to_string();
+        format!("the document cannot conform to PDF/A-1b (ISO 19005-1), {consequence}:");
     for obstacle in obstacles {
         message.push_str("\n  - ");
         message.push_str(&obstacle);
@@ -53,18 +95,22 @@ fn obstacles(document: &PdfDocument, prepared: &Prepared) -> Vec<String> {
             document.version
         ));
     }
-    if document.pages.len() > MAX_ARRAY {
+    if prepared.pages.len() > MAX_ARRAY {
         found.push(format!(
             "it has {} pages in one node of the page tree; the limit is {MAX_ARRAY} (6.1.12)",
-            document.pages.len()
+            prepared.pages.len()
         ));
     }
 
     let used_on = |name: &str| -> Vec<usize> {
-        let uses = prepared.content.iter().enumerate();
-        uses.filter(|(_, content)| content.as_ref().is_some_and(|c| c.names.contains(name)))
-            .map(|(index, _)| index + 1)
-            .collect()
+        let uses = prepared.pages.iter().enumerate();
+        uses.filter(|(_, page)| {
+            page.content
+                .as_ref()
+                .is_some_and(|c| c.names.contains(name))
+        })
+        .map(|(index, _)| index + 1)
+        .collect()
     };
     let helvetica = BuiltinFont::Helvetica;
     for font in std::iter::once(&helvetica).chain(&document.standard_fonts) {
@@ -127,9 +173,9 @@ fn obstacles(document: &PdfDocument, prepared: &Prepared) -> Vec<String> {
             ));
         }
     }
-    for (index, (page, content)) in document.pages.iter().zip(&prepared.content).enumerate() {
+    for (index, page) in prepared.pages.iter().enumerate() {
         let number = index + 1;
-        match content {
+        match &page.content {
             None => found.push(format!(
                 "the content of page {number} cannot be read and so not checked"
             )),
@@ -162,29 +208,22 @@ fn obstacles(document: &PdfDocument, prepared: &Prepared) -> Vec<String> {
                 }
             }
         }
-        if page.width.to_pt().max(page.height.to_pt()) > MAX_PAGE {
+        if page.side > MAX_PAGE {
             found.push(format!(
                 "page {number} is larger than {MAX_PAGE} points (6.1.12)"
             ));
         }
     }
 
-    for (index, page) in document.pages.iter().enumerate() {
+    for (index, page) in prepared.pages.iter().enumerate() {
         let number = index + 1;
-        if page.link_annotations.len() > MAX_ARRAY {
+        if page.links > MAX_ARRAY {
             found.push(format!(
                 "page {number} has {} links; the limit is {MAX_ARRAY} (6.1.12)",
-                page.link_annotations.len()
+                page.links
             ));
         }
-        let is_long = page
-            .link_annotations
-            .iter()
-            .any(|link| match &link.destination {
-                LinkDestination::External(target) => ascii_uri(target).len() > MAX_STRING,
-                LinkDestination::Internal(target) => target.len() > MAX_STRING,
-            });
-        if is_long {
+        if page.longest_link > MAX_STRING {
             found.push(format!(
                 "a link on page {number} is longer than {MAX_STRING} bytes (6.1.12)"
             ));

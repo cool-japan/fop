@@ -11,6 +11,8 @@ pub mod pdf;
 pub mod ps;
 #[cfg(feature = "raster")]
 pub mod raster;
+#[cfg(test)]
+mod sheet;
 pub mod svg;
 pub mod text;
 
@@ -20,14 +22,14 @@ pub use image::{ImageFormat, ImageInfo, ImagePlacement};
 pub use parallel::ParallelRenderer;
 pub use pdf::{
     EncryptionAlgorithm, EncryptionDict, PdfBuiltinFont, PdfCompliance, PdfDocument, PdfGraphics,
-    PdfPermissions, PdfRenderer, PdfSecurity, PdfValidator, SimpleDocumentBuilder,
+    PdfPageSink, PdfPermissions, PdfRenderer, PdfSecurity, PdfValidator, SimpleDocumentBuilder,
     ValidationResult,
 };
-pub use ps::{PsDocument, PsRenderer};
+pub use ps::{PsDocument, PsPageSink, PsRenderer};
 #[cfg(feature = "raster")]
-pub use raster::{RasterFormat, RasterRenderer};
-pub use svg::{SvgDocument, SvgGraphics, SvgRenderer};
-pub use text::TextRenderer;
+pub use raster::{RasterFormat, RasterPageSink, RasterRenderer};
+pub use svg::{SvgDocument, SvgGraphics, SvgPageSink, SvgRenderer};
+pub use text::{TextPageSink, TextRenderer};
 
 /// The background colour an area actually paints.
 ///

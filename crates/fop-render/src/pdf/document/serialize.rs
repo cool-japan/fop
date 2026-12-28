@@ -1,15 +1,16 @@
 //! Turning a document into the bytes of a file
 
-use fop_types::{FopError, Result};
+use fop_types::{FopError, Length, Result};
 use std::collections::HashMap;
+use std::io::Write;
 
 use super::gradient;
 use super::info::{is_language_tag, reproducible, Metadata};
 use super::object::{ObjectRef, ObjectWriter, PdfDict, PdfValue, StreamData};
 use super::outline::write_outline;
 use super::parse::ContentUse;
-use super::pdfa;
-use super::types::{LinkAnnotation, LinkDestination, PdfDocument, Targets};
+use super::pdfa::{self, PageFacts};
+use super::types::{LinkAnnotation, LinkDestination, PdfDocument, PdfExtGState, Targets};
 use super::xmp::{self, Packet};
 use crate::pdf::compliance::srgb_icc_profile;
 use crate::pdf::font::FontObjects;
@@ -20,8 +21,7 @@ use crate::pdf::simple::BuiltinFont;
 /// What the pages need, found out before anything is written
 pub(super) struct Prepared {
     pub fonts: Vec<FontObjects>,
-    /// For each page; `None` when its content could not be read
-    pub content: Vec<Option<ContentUse>>,
+    pub pages: Vec<PageFacts>,
     pub packet: Option<Packet>,
     pub metadata: Metadata,
 }
@@ -30,14 +30,26 @@ impl Prepared {
     /// Whether a page uses a resource, or may use it because it could not be read
     fn uses(&self, name: &str) -> bool {
         let names = |content: &ContentUse| content.names.contains(name);
-        (self.content.iter()).any(|content| content.as_ref().is_none_or(names))
+        (self.pages.iter()).any(|page| page.content.as_ref().is_none_or(names))
     }
 }
 
-/// Objects that several pages refer to
-struct SharedObjects {
-    /// Resource category, resource name and object
-    resources: Vec<(&'static str, String, ObjectRef)>,
+/// An object that several pages refer to: resource category, resource name and object
+pub(super) type SharedObject = (&'static str, String, ObjectRef);
+
+/// What the end of a file needs besides the document
+pub(super) struct Ending<'a> {
+    pub catalog: ObjectRef,
+    pub page_tree: ObjectRef,
+    /// The outline, if there is one
+    pub outline: Option<ObjectRef>,
+    pub pages: &'a [ObjectRef],
+    pub packet: Option<&'a Packet>,
+    pub metadata: &'a Metadata,
+    pub encryption: Option<EncryptionDict>,
+    pub file_id: Option<Vec<u8>>,
+    /// The version in the header, and the one that the file needs
+    pub versions: [(u32, u32); 2],
 }
 
 /// The name under which pages refer to a font of the font manager
@@ -59,6 +71,24 @@ impl PdfDocument {
     /// that does not conform (all obstacles are listed), PDF/UA-1, an XMP packet that is
     /// not well-formed, a malformed date, or no random numbers for encryption.
     pub fn to_bytes(&self) -> Result<Vec<u8>> {
+        let (packet, metadata) = self.prepare()?;
+        let prepared = Prepared {
+            fonts: self.font_manager.font_objects()?,
+            pages: self.pages.iter().map(PageFacts::of).collect(),
+            metadata,
+            packet,
+        };
+        if self.compliance.requires_pdfa() {
+            pdfa::check(self, &prepared, false)?;
+        }
+
+        let content = || self.write(&prepared, None, None);
+        let (encryption, file_id) = self.encryption_and_id(content)?;
+        self.write(&prepared, encryption, file_id)
+    }
+
+    /// Checks what can be checked before the pages and reads the metadata.
+    pub(super) fn prepare(&self) -> Result<(Option<Packet>, Metadata)> {
         // `set_compliance` refuses it, but the field is public.
         if self.compliance.requires_pdfua() {
             return Err(FopError::Generic(
@@ -84,19 +114,17 @@ impl PdfDocument {
                 packet.is_xmp()
             });
         let fields = packet.as_ref().map(Packet::fields).unwrap_or_default();
-        let prepared = Prepared {
-            fonts: self.font_manager.font_objects()?,
-            content: (self.pages.iter())
-                .map(|page| ContentUse::of(&page.content))
-                .collect(),
-            metadata: Metadata::new(&self.info, &fields)?,
-            packet,
-        };
-        if self.compliance.requires_pdfa() {
-            pdfa::check(self, &prepared)?;
-        }
+        let metadata = Metadata::new(&self.info, &fields)?;
+        Ok((packet, metadata))
+    }
 
-        let (encryption, file_id) = match (&self.security, &self.encryption) {
+    /// The encryption, and the file identifier unless it can be made at the end of the
+    /// file. `content` gives bytes that depend on the content, for reproducible files.
+    pub(super) fn encryption_and_id(
+        &self,
+        content: impl FnOnce() -> Result<Vec<u8>>,
+    ) -> Result<(Option<EncryptionDict>, Option<Vec<u8>>)> {
+        Ok(match (&self.security, &self.encryption) {
             (Some(security), _) => {
                 let file_id = match &self.file_id {
                     Some(file_id) => file_id.clone(),
@@ -108,7 +136,7 @@ impl PdfDocument {
                             b"\0",
                             security.user_password.as_bytes(),
                             b"\0",
-                            &self.write(&prepared, None, None)?,
+                            &content()?,
                         ])
                     }
                     None => random_file_id()?,
@@ -128,8 +156,7 @@ impl PdfDocument {
                 (Some(encryption.clone()), self.file_id.clone())
             }
             (None, None) => (None, self.file_id.clone()),
-        };
-        self.write(&prepared, encryption, file_id)
+        })
     }
 
     /// The images that pages use, with their names
@@ -143,6 +170,17 @@ impl PdfDocument {
             .filter(|(name, _)| prepared.uses(name))
     }
 
+    /// The version of [`Self::version`]
+    pub(super) fn asked_version(&self) -> Result<(u32, u32)> {
+        self.version
+            .split_once('.')
+            .and_then(|(major, minor)| Some((major.parse().ok()?, minor.parse().ok()?)))
+            .filter(|version| matches!(version, (1, 0..=7) | (2, 0)))
+            .ok_or_else(|| {
+                FopError::Generic(format!("\"{}\" is not a version of PDF", self.version))
+            })
+    }
+
     /// The version of the file: the one asked for, unless encryption or an image needs
     /// a later one
     fn effective_version(
@@ -150,14 +188,7 @@ impl PdfDocument {
         prepared: &Prepared,
         encryption: Option<&EncryptionDict>,
     ) -> Result<(u32, u32)> {
-        let asked = self
-            .version
-            .split_once('.')
-            .and_then(|(major, minor)| Some((major.parse().ok()?, minor.parse().ok()?)))
-            .filter(|version| matches!(version, (1, 0..=7) | (2, 0)))
-            .ok_or_else(|| {
-                FopError::Generic(format!("\"{}\" is not a version of PDF", self.version))
-            })?;
+        let asked = self.asked_version()?;
         let of_encryption = encryption.map(|encryption| encryption.algorithm.required_version());
         let of_images = self
             .used_images(prepared)
@@ -176,14 +207,12 @@ impl PdfDocument {
         file_id: Option<Vec<u8>>,
     ) -> Result<Vec<u8>> {
         let version = self.effective_version(prepared, encryption.as_ref())?;
-        let encrypt_dict = encryption.as_ref().map(EncryptionDict::to_dict);
-        let needs_extension =
-            version.0 == 1 && (encryption.as_ref()).is_some_and(|e| e.algorithm.needs_extension());
         let mut writer = ObjectWriter::new(
+            Vec::new(),
             &format!("{}.{}", version.0, version.1),
             self.compress,
-            encryption,
-        );
+            encryption.clone(),
+        )?;
 
         let catalog = writer.allocate();
         let page_tree = writer.allocate();
@@ -191,32 +220,53 @@ impl PdfDocument {
         // place for a font that is not embedded.
         let has_helvetica = !self.compliance.requires_pdfa() || prepared.uses("F1");
         let helvetica = has_helvetica.then(|| writer.allocate());
-        let outline = self
-            .outline
-            .as_ref()
-            .map(|outline| (outline, writer.allocate()));
-        let page_refs = {
-            let mut shared = SharedObjects {
-                resources: Vec::new(),
-            };
+        let outline = self.outline.as_ref().map(|_| writer.allocate());
+        let pages = {
+            let mut shared = Vec::new();
             if let Some(helvetica) = helvetica {
                 writer.write_dict(helvetica, standard_font(BuiltinFont::Helvetica))?;
-                (shared.resources).push(("Font", "F1".to_string(), helvetica));
+                shared.push(("Font", "F1".to_string(), helvetica));
             }
             self.write_shared(&mut writer, prepared, &mut shared)?;
             self.write_pages(&mut writer, prepared, page_tree, &shared)?
         };
-        writer.write_dict(
+        let ending = Ending {
+            catalog,
             page_tree,
+            outline,
+            pages: &pages,
+            packet: prepared.packet.as_ref(),
+            metadata: &prepared.metadata,
+            encryption,
+            file_id,
+            versions: [version; 2],
+        };
+        self.write_ending(writer, ending)
+    }
+
+    /// Writes everything after the pages and what they refer to.
+    pub(super) fn write_ending<W: Write>(
+        &self,
+        mut writer: ObjectWriter<W>,
+        ending: Ending<'_>,
+    ) -> Result<W> {
+        writer.write_dict(
+            ending.page_tree,
             PdfDict::of_type("Pages")
-                .with("Kids", references(&page_refs))
-                .with("Count", page_refs.len() as i64),
+                .with("Kids", references(ending.pages))
+                .with("Count", ending.pages.len() as i64),
         )?;
 
-        let mut root = PdfDict::of_type("Catalog").with("Pages", page_tree);
-        if let Some((outline, target)) = outline {
+        let mut root = PdfDict::of_type("Catalog").with("Pages", ending.page_tree);
+        let [in_header, needed] = ending.versions;
+        if needed > in_header {
+            // 7.5.2: the later one of header and catalog counts.
+            let version = format!("{}.{}", needed.0, needed.1);
+            root.insert("Version", PdfValue::name(version));
+        }
+        if let Some((outline, target)) = self.outline.as_ref().zip(ending.outline) {
             let targets = Targets {
-                pages: &page_refs,
+                pages: ending.pages,
                 destinations: &self.destinations,
             };
             write_outline(&mut writer, outline, target, &targets)?;
@@ -224,11 +274,7 @@ impl PdfDocument {
             root.insert("PageMode", PdfValue::name("UseOutlines"));
         }
         let metadata = writer.allocate();
-        let packet = xmp::build(
-            prepared.packet.as_ref(),
-            &prepared.metadata,
-            self.compliance,
-        )?;
+        let packet = xmp::build(ending.packet, ending.metadata, self.compliance)?;
         writer.write_stream(
             metadata,
             PdfDict::of_type("Metadata").with("Subtype", PdfValue::name("XML")),
@@ -247,24 +293,26 @@ impl PdfDocument {
                 log::warn!("PDF: \"{lang}\" is not a language tag; /Lang is left out");
             }
         }
-        if needs_extension {
+        let algorithm = ending.encryption.as_ref().map(|e| e.algorithm);
+        if needed.0 == 1 && algorithm.is_some_and(|algorithm| algorithm.needs_extension()) {
             let extension = PdfDict::new()
                 .with("BaseVersion", PdfValue::name("1.7"))
                 .with("ExtensionLevel", 8);
             root.insert("Extensions", PdfDict::new().with("ADBE", extension));
         }
-        writer.write_dict(catalog, root)?;
+        writer.write_dict(ending.catalog, root)?;
 
         let info = writer.allocate();
-        writer.write_dict(info, prepared.metadata.to_dict())?;
-        let mut trailer = PdfDict::new().with("Root", catalog).with("Info", info);
-        if let Some(dict) = encrypt_dict {
+        writer.write_dict(info, ending.metadata.to_dict())?;
+        let mut trailer = PdfDict::new()
+            .with("Root", ending.catalog)
+            .with("Info", info);
+        if let Some(encryption) = &ending.encryption {
             let encrypt = writer.allocate();
-            writer.write_encryption_dict(encrypt, dict)?;
+            writer.write_encryption_dict(encrypt, encryption.to_dict())?;
             trailer.insert("Encrypt", encrypt);
         }
-        let file_id =
-            PdfValue::Bytes(file_id.unwrap_or_else(|| digest_file_id(&[writer.written()])));
+        let file_id = PdfValue::Bytes(ending.file_id.unwrap_or_else(|| writer.file_id()));
         trailer.insert("ID", vec![file_id.clone(), file_id]);
         writer.finish(trailer)
     }
@@ -272,9 +320,9 @@ impl PdfDocument {
     /// Write the fonts, images, gradients and graphics states that pages use
     fn write_shared(
         &self,
-        writer: &mut ObjectWriter,
+        writer: &mut ObjectWriter<impl Write>,
         prepared: &Prepared,
-        shared: &mut SharedObjects,
+        shared: &mut Vec<SharedObject>,
     ) -> Result<()> {
         for &font in &self.standard_fonts {
             let name = font.resource_name().to_string();
@@ -283,7 +331,7 @@ impl PdfDocument {
             }
             let target = writer.allocate();
             writer.write_dict(target, standard_font(font))?;
-            shared.resources.push(("Font", name, target));
+            shared.push(("Font", name, target));
         }
         for (index, font) in prepared.fonts.iter().enumerate() {
             if !prepared.uses(&managed_font_name(index)) {
@@ -294,15 +342,13 @@ impl PdfDocument {
             } else {
                 None
             };
-            let target = font.write(writer, cid_set.as_deref())?;
-            shared
-                .resources
-                .push(("Font", managed_font_name(index), target));
+            let target = font.write(writer, None, cid_set.as_deref())?;
+            shared.push(("Font", managed_font_name(index), target));
         }
         let mut profiles = HashMap::new();
         for (name, image) in self.used_images(prepared) {
             let target = image.write(writer, &mut profiles, self.compliance.requires_pdfa())?;
-            shared.resources.push(("XObject", name, target));
+            shared.push(("XObject", name, target));
         }
         for (index, item) in self.gradients.iter().enumerate() {
             if !prepared.uses(&format!("Sh{index}")) {
@@ -312,34 +358,25 @@ impl PdfDocument {
             writer.write_dict(function, gradient::function(&item.gradient)?)?;
             let target = writer.allocate();
             writer.write_dict(target, gradient::shading(&item.gradient, function))?;
-            shared
-                .resources
-                .push(("Shading", format!("Sh{index}"), target));
+            shared.push(("Shading", format!("Sh{index}"), target));
         }
         for (index, state) in self.ext_g_states.iter().enumerate() {
             if !prepared.uses(&format!("GS{index}")) {
                 continue;
             }
             let target = writer.allocate();
-            writer.write_dict(
-                target,
-                PdfDict::of_type("ExtGState")
-                    .with("ca", state.fill_opacity)
-                    .with("CA", state.stroke_opacity),
-            )?;
-            shared
-                .resources
-                .push(("ExtGState", format!("GS{index}"), target));
+            writer.write_dict(target, graphics_state(state))?;
+            shared.push(("ExtGState", format!("GS{index}"), target));
         }
         Ok(())
     }
 
     fn write_pages(
         &self,
-        writer: &mut ObjectWriter,
+        writer: &mut ObjectWriter<impl Write>,
         prepared: &Prepared,
         parent: ObjectRef,
-        shared: &SharedObjects,
+        shared: &[SharedObject],
     ) -> Result<Vec<ObjectRef>> {
         // Links lead to any page, also to later ones.
         let pages = writer.allocate_many(self.pages.len());
@@ -347,36 +384,17 @@ impl PdfDocument {
             pages: &pages,
             destinations: &self.destinations,
         };
-        for ((page, content_use), &target) in self.pages.iter().zip(&prepared.content).zip(&pages) {
+        for ((page, facts), &target) in self.pages.iter().zip(&prepared.pages).zip(&pages) {
             let content = writer.allocate();
             let annotations = writer.allocate_many(page.link_annotations.len());
 
-            let mut resources = PdfDict::new();
-            for category in ["Font", "XObject", "Shading", "ExtGState"] {
-                let mut entries = PdfDict::new();
-                for (_, name, object) in shared.resources.iter().filter(|r| r.0 == category) {
-                    // Only what the page uses, so that a page can be taken out of the
-                    // file without all the fonts and images of the document.
-                    let used = content_use.as_ref().is_none_or(|c| c.names.contains(name));
-                    if used {
-                        entries.insert(name, *object);
-                    }
-                }
-                if !entries.is_empty() {
-                    resources.insert(category, entries);
-                }
-            }
-            let mut dict = PdfDict::of_type("Page")
-                .with("Parent", parent)
-                .with(
-                    "MediaBox",
-                    PdfValue::numbers(&[0.0, 0.0, page.width.to_pt(), page.height.to_pt()]),
-                )
-                .with("Resources", resources)
-                .with("Contents", content);
-            if !annotations.is_empty() {
-                dict.insert("Annots", references(&annotations));
-            }
+            let uses = |name: &str| {
+                let content = facts.content.as_ref();
+                content.is_none_or(|content| content.names.contains(name))
+            };
+            let resources = resources(shared, uses);
+            let size = (page.width, page.height);
+            let dict = page_dict(parent, size, resources, content.into(), &annotations);
             writer.write_dict(target, dict)?;
             writer.write_stream(
                 content,
@@ -392,11 +410,58 @@ impl PdfDocument {
     }
 }
 
-fn references(objects: &[ObjectRef]) -> Vec<PdfValue> {
+/// The resources with the names in use, so that a page can be taken out of the file without
+/// all the fonts and images of the document
+pub(super) fn resources<'o>(
+    shared: impl IntoIterator<Item = &'o SharedObject, IntoIter: Clone>,
+    uses: impl Fn(&str) -> bool,
+) -> PdfDict {
+    let shared = shared.into_iter();
+    let mut resources = PdfDict::new();
+    for category in ["Font", "XObject", "Shading", "Pattern", "ExtGState"] {
+        let mut entries = PdfDict::new();
+        for (_, name, object) in shared.clone().filter(|shared| shared.0 == category) {
+            if uses(name) {
+                entries.insert(name, *object);
+            }
+        }
+        if !entries.is_empty() {
+            resources.insert(category, entries);
+        }
+    }
+    resources
+}
+
+pub(super) fn page_dict(
+    parent: ObjectRef,
+    (width, height): (Length, Length),
+    resources: PdfDict,
+    contents: PdfValue,
+    annotations: &[ObjectRef],
+) -> PdfDict {
+    let media_box = PdfValue::numbers(&[0.0, 0.0, width.to_pt(), height.to_pt()]);
+    let mut dict = PdfDict::of_type("Page")
+        .with("Parent", parent)
+        .with("MediaBox", media_box)
+        .with("Resources", resources)
+        .with("Contents", contents);
+    if !annotations.is_empty() {
+        dict.insert("Annots", references(annotations));
+    }
+    dict
+}
+
+pub(super) fn graphics_state(state: &PdfExtGState) -> PdfDict {
+    PdfDict::of_type("ExtGState")
+        .with("ca", state.fill_opacity)
+        .with("CA", state.stroke_opacity)
+}
+
+pub(super) fn references(objects: &[ObjectRef]) -> Vec<PdfValue> {
     objects.iter().copied().map(PdfValue::from).collect()
 }
 
-fn standard_font(font: BuiltinFont) -> PdfDict {
+pub(super) fn standard_font(font: BuiltinFont) -> PdfDict {
     let mut dict = PdfDict::of_type("Font")
         .with("Subtype", PdfValue::name("Type1"))
         .with("BaseFont", PdfValue::name(font.base_font_name()));
@@ -406,7 +471,7 @@ fn standard_font(font: BuiltinFont) -> PdfDict {
     dict
 }
 
-fn write_output_intent(writer: &mut ObjectWriter) -> Result<ObjectRef> {
+fn write_output_intent(writer: &mut ObjectWriter<impl Write>) -> Result<ObjectRef> {
     let intent = writer.allocate();
     let profile = writer.allocate();
     writer.write_dict(
@@ -430,7 +495,11 @@ fn write_output_intent(writer: &mut ObjectWriter) -> Result<ObjectRef> {
     Ok(intent)
 }
 
-fn link_annotation(link: &LinkAnnotation, page: ObjectRef, targets: &Targets) -> PdfDict {
+pub(super) fn link_annotation(
+    link: &LinkAnnotation,
+    page: ObjectRef,
+    targets: &Targets,
+) -> PdfDict {
     let dict = PdfDict::of_type("Annot")
         .with("Subtype", PdfValue::name("Link"))
         .with("Rect", PdfValue::numbers(&link.rect))

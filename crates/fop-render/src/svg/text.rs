@@ -11,7 +11,6 @@
 use super::{color_attribute, escape_xml, fill};
 use crate::paint::{compatible_families, number, readable, Item, TextRun};
 use fop_fonts::{FaceRecord, FontKey, FontSet, PlacedGlyph, ShapedRun, Slant, Stretch};
-use fop_layout::area::FontStyle;
 use fop_types::font_metrics::StandardFont;
 use fop_types::Length;
 use std::fmt::Write;
@@ -303,17 +302,11 @@ fn size_attribute(size: Length) -> String {
 /// The font by its name. `is_own` says that it is the first font of the style, and not
 /// one for characters that this lacks.
 fn family_attributes(run: &TextRun<'_>, font: FontKey, is_own: bool, set: &FontSet) -> String {
-    let traits = &run.area.traits;
-    let own = traits.font_family.as_deref().unwrap_or_default();
+    let own = &*run.families;
     let (families, weight, slanted, stretch) = match font {
         FontKey::Standard(font) => {
-            let slanted = matches!(
-                traits.font_style,
-                Some(FontStyle::Italic | FontStyle::Oblique)
-            );
-            let weight = traits.font_weight.unwrap_or(400);
             let families = standard_families(own, font, is_own);
-            (families, weight, slanted, None)
+            (families, run.weight, run.is_slanted, None)
         }
         FontKey::Face(id) => {
             // The face that was used, or the viewer would thicken or slant it.
@@ -404,8 +397,10 @@ fn family_list<'a>(names: impl Iterator<Item = &'a str>, generic: &str) -> Strin
 /// The bars of `text-decoration`. The attribute of this name would leave gaps between
 /// letters with places of their own, and depend on the font of the viewer.
 pub(super) fn decoration_elements(run: &TextRun<'_>) -> Vec<String> {
-    let color = color_attribute("fill", &run.color);
     let frames = run.decoration_frames().into_iter();
-    let rect = |frame| format!("<rect {}{color} />", super::frame_attributes(frame));
+    let rect = |(frame, color)| {
+        let color = color_attribute("fill", &color);
+        format!("<rect {}{color} />", super::frame_attributes(frame))
+    };
     frames.map(rect).collect()
 }

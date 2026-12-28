@@ -132,7 +132,7 @@ fn characters_without_a_glyph_are_marked_and_invisible_ones_are_not() {
     let rect = Rect::new(Length::ZERO, Length::ZERO, Length::ZERO, Length::ZERO);
     let area = Area::text(rect, String::new());
     let mut seen = Vec::new();
-    items(&found.lines[0], &area, |item| {
+    items(&found.lines[0], has_objects(&area), |item| {
         if let Item::Cluster(glyphs, text) = item {
             assert_eq!(found.fonts.code(&glyphs[0]), None);
             // 12pt: a full em for an ideograph, half of it for others
@@ -172,7 +172,7 @@ fn a_line_of_many_objects_does_not_take_long() {
     let area = Area::text(rect, "\u{FFFC}".to_string());
     let start = std::time::Instant::now();
     let mut count = 0;
-    items(&found.lines[0], &area, |_| count += 1);
+    items(&found.lines[0], has_objects(&area), |_| count += 1);
     assert_eq!(count, 100_000);
     assert!(start.elapsed() < std::time::Duration::from_secs(5));
 }

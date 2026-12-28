@@ -5,8 +5,9 @@
 //! such.
 
 use crate::engine::{Conversion, Engine};
-use crate::paint::Lines;
+use crate::paint::{paint_children, Lines};
 use fop_context::{CollectSink, Context};
+use fop_core::FoTree;
 use fop_fonts::{events, FontPolicy, FontSet, FontSetBuilder, Origin, StandardFonts};
 use fop_layout::AreaTree;
 use fop_types::{FopError, Result};
@@ -27,8 +28,10 @@ mod pictures;
 use canvas::Canvas;
 use emoji::PictureFonts;
 use glyphs::Glyphs;
-use page::Pages;
+use page::PagePainter;
 use pictures::Pictures;
+
+pub use page::RasterPageSink;
 
 /// Largest image that is produced: 600 MB while it is drawn. An A0 poster at
 /// 300 dpi has 139 million pixels.
@@ -56,6 +59,7 @@ pub enum RasterFormat {
 /// The standard 14 fonts are drawn with fonts that have the same widths, such as
 /// Liberation, or with similar ones. They are looked for in the fonts of the conversion
 /// and then among those of the system.
+#[derive(Clone)]
 pub struct RasterRenderer {
     /// Resolution in dots per inch
     dpi: u32,
@@ -147,6 +151,42 @@ impl RasterRenderer {
         let standard = Conversion::standard();
         let conversion = self.conversion.as_ref().unwrap_or(&standard);
         let lines = Lines::collect(conversion, area_tree)?;
+        let context = conversion.context();
+        let mut glyphs = self.glyphs(conversion);
+        let mut pictures = Pictures::new(context.clone());
+        for (index, (id, area)) in crate::paint::pages(area_tree).enumerate() {
+            context.checkpoint()?;
+            let size = (area.width().to_pt(), area.height().to_pt());
+            let mut canvas = self.canvas(index, size, format)?;
+            let mut painter = PagePainter {
+                tree: Some(area_tree),
+                glyphs: &mut glyphs,
+                pictures: &mut pictures,
+                canvas: &mut canvas,
+            };
+            paint_children(area_tree, id, (0.0, 0.0), &lines, &mut painter);
+            each(index, self.encoded(index, canvas, format)?)?;
+        }
+        Ok(())
+    }
+
+    /// Takes the pages of the layout engine as they are finished and passes on each image
+    /// with the number of its page, which begins with 0.
+    ///
+    /// `fo_tree` and the conversion have to be those of the layout. A page with content that
+    /// depends on later pages, such as their number, waits for it, and so do those after it.
+    /// At the end, [`RasterPageSink::finish`] has to be called.
+    pub fn stream<'a, F: FnMut(usize, Vec<u8>) -> Result<()>>(
+        &self,
+        fo_tree: &'a FoTree,
+        format: RasterFormat,
+        each: F,
+    ) -> RasterPageSink<'a, F> {
+        RasterPageSink::new(fo_tree, self.clone(), format, each)
+    }
+
+    /// Finds the glyphs for the texts of a document.
+    fn glyphs(&self, conversion: &Conversion) -> Glyphs {
         let system = self
             .conversion
             .is_none()
@@ -155,36 +195,33 @@ impl RasterRenderer {
         let set = conversion.services().fonts.fonts().set();
         let uses_system =
             system.is_some() || set.faces().any(|(_, face)| face.origin == Origin::System);
-        let context = conversion.context();
-        let mut pages = Pages {
-            tree: area_tree,
-            lines: &lines,
-            glyphs: Glyphs::new(
-                &lines,
-                system.as_ref(),
-                uses_system.then(PictureFonts::default),
-            ),
-            pictures: Pictures::new(context.clone()),
-        };
-        for (index, (id, area)) in crate::paint::pages(area_tree).enumerate() {
-            context.checkpoint()?;
-            debug!("Rasterizing page {} at {} dpi", index + 1, self.dpi);
-            let size = (area.width().to_pt(), area.height().to_pt());
-            let pixels = self.pixel_size(size, format)?;
-            let mut canvas = Canvas::new(pixels, size).map_err(|e| page_error(index, &e))?;
-            let transparent = self.transparent && format == RasterFormat::Png;
-            if !transparent {
-                canvas.fill_with(Color::WHITE);
-            }
-            pages.paint(id, &mut canvas);
-            let pixmap = canvas.finish()?;
-            let file = match format {
-                RasterFormat::Png => encode::png(pixmap, self.dpi, transparent),
-                RasterFormat::Jpeg { quality } => encode::jpeg(pixmap, self.dpi, quality),
-            };
-            each(index, file.map_err(|e| page_error(index, &e))?)?;
+        let pictures = uses_system.then(PictureFonts::default);
+        Glyphs::new(conversion, system.as_ref(), pictures)
+    }
+
+    /// The paper for a page of this size in points
+    fn canvas(&self, index: usize, size: (f64, f64), format: RasterFormat) -> Result<Canvas> {
+        debug!("Rasterizing page {} at {} dpi", index + 1, self.dpi);
+        let canvas = self.pixel_size(size, format);
+        let canvas = canvas.and_then(|pixels| Canvas::new(pixels, size));
+        let mut canvas = canvas.map_err(|e| page_error(index, &e))?;
+        if !self.is_transparent(format) {
+            canvas.fill_with(Color::WHITE);
         }
-        Ok(())
+        Ok(canvas)
+    }
+
+    fn is_transparent(&self, format: RasterFormat) -> bool {
+        self.transparent && format == RasterFormat::Png
+    }
+
+    fn encoded(&self, index: usize, canvas: Canvas, format: RasterFormat) -> Result<Vec<u8>> {
+        let pixmap = canvas.finish()?;
+        let file = match format {
+            RasterFormat::Png => encode::png(pixmap, self.dpi, self.is_transparent(format)),
+            RasterFormat::Jpeg { quality } => encode::jpeg(pixmap, self.dpi, quality),
+        };
+        file.map_err(|e| page_error(index, &e))
     }
 
     /// The size of an image for a page of this size in points.

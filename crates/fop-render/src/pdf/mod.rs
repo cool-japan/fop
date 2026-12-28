@@ -26,4 +26,4 @@ pub use security::{EncryptionAlgorithm, EncryptionDict, PdfPermissions, PdfSecur
 pub use simple::{BuiltinFont as PdfBuiltinFont, SimpleDocumentBuilder};
 pub use streaming::StreamingPdfRenderer;
 pub use validator::{PdfValidator, ValidationResult};
-pub use writer::PdfRenderer;
+pub use writer::{PdfPageSink, PdfRenderer};

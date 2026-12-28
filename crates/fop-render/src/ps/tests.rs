@@ -446,7 +446,7 @@ fn a_page_paints_shapes_without_an_area_tree() {
 
 /// The first page as Ghostscript shows it at 72 dpi: width, height and RGB
 /// samples. `None` if Ghostscript is not installed.
-fn ghostscript(name: &str, program: &str) -> Option<(usize, usize, Vec<u8>)> {
+pub(super) fn ghostscript(name: &str, program: &str) -> Option<(usize, usize, Vec<u8>)> {
     let directory = std::env::temp_dir();
     let input = directory.join(format!("fop-{name}-{}.ps", std::process::id()));
     std::fs::write(&input, program).expect("test: write");

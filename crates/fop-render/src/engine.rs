@@ -37,7 +37,9 @@
 use fop_context::{Context, ContextBuilder, Limits};
 use fop_fonts::{FontPolicy, FontSession, FontSet, StandardFonts};
 use fop_layout::Services;
-use fop_resources::{DenyAll, ImageStore, ImageStoreOptions, ResourceResolver, Uri};
+use fop_resources::{
+    AccessPolicy, DenyAll, ImageStore, ImageStoreOptions, PolicyResolver, ResourceResolver, Uri,
+};
 use std::fmt;
 use std::sync::{Arc, PoisonError, RwLock};
 
@@ -48,6 +50,15 @@ pub struct Engine {
     fonts: RwLock<Arc<FontSet>>,
     resolver: Arc<dyn ResourceResolver>,
     limits: Limits,
+}
+
+/// Refuses everything but the data in the document itself.
+fn only_data() -> Arc<dyn ResourceResolver> {
+    match PolicyResolver::new(&AccessPolicy::deny_all(), []) {
+        Ok(resolver) => Arc::new(resolver),
+        // Only directories can be wrong, and there are none.
+        Err(_) => Arc::new(DenyAll),
+    }
 }
 
 impl fmt::Debug for Engine {
@@ -73,7 +84,7 @@ impl Engine {
     pub fn new(fonts: Arc<FontSet>) -> Self {
         Self {
             fonts: RwLock::new(fonts),
-            resolver: Arc::new(DenyAll),
+            resolver: only_data(),
             limits: Limits::default(),
         }
     }
