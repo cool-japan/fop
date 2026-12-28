@@ -17,6 +17,8 @@ pub const TOO_FEW_LINES: EventId = EventId::new("layout.too-few-lines");
 pub const LAST_PAGE_TOO_SMALL: EventId = EventId::new("layout.last-page-too-small");
 /// All page masters of a sequence are used up, or none of the alternatives fits a page.
 pub const NO_MASTER_LEFT: EventId = EventId::new("layout.no-page-master-left");
+/// A page sequence master refers to a page master that does not exist.
+pub const UNKNOWN_MASTER: EventId = EventId::new("layout.unknown-page-master");
 
 /// A sub-sequence specifier of an `fo:page-sequence-master` (6.4.8)
 #[derive(Clone, Debug)]
@@ -137,6 +139,8 @@ pub(in crate::flow) struct Pages<'m> {
     count: Option<u32>,
     /// Without any page master
     default: Master,
+    /// The names of page masters that the sequence refers to, but that do not exist
+    missing: Vec<&'m str>,
     /// The index of the first page of the sequence in the document
     first: u32,
 }
@@ -159,6 +163,11 @@ impl<'m> Pages<'m> {
         } else {
             sequences.get(reference).map_or(&[][..], Vec::as_slice)
         };
+        let names = given.iter().flat_map(|run| &run.choices);
+        let names = names.map(|choice| choice.master);
+        let mut missing: Vec<_> = names.filter(|name| !masters.contains_key(name)).collect();
+        missing.sort_unstable();
+        missing.dedup();
         let mut runs = Vec::new();
         let mut count = Some(0_u32);
         for run in given.iter().filter(|run| run.most != Some(0)) {
@@ -178,6 +187,7 @@ impl<'m> Pages<'m> {
             runs,
             count,
             default: Master::default(),
+            missing,
             first,
         }
     }
@@ -185,6 +195,12 @@ impl<'m> Pages<'m> {
     /// Whether there is no page master with the name at all
     pub(in crate::flow) fn is_unknown(&self) -> bool {
         self.runs.is_empty()
+    }
+
+    /// The names of page masters that the `fo:page-sequence-master` refers to, but that
+    /// do not exist. The references to them are left out.
+    pub(in crate::flow) fn missing(&self) -> &[&'m str] {
+        &self.missing
     }
 
     /// The regions with a property that is not taken into account, and its name

@@ -22,11 +22,18 @@ use crate::flow::{LayoutContext, Mpt};
 use crate::Services;
 use fop_context::{Event, Severity};
 use fop_core::style::{Conditionality, Keep, LengthConditional};
-use fop_core::{ComputedStyle, FoNode, FoNodeData, FoTree, NodeId, Result};
+use fop_core::{ComputedStyle, FoNode, FoNodeData, FoTree, FopError, NodeId, Result};
 use fop_types::{DiagnosticCode, Length};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::sync::Arc;
+
+/// How many lines after those that are needed are made at least
+const SPARE_LINES: u32 = 10;
+/// How many lines are made at most to find out whether there are enough for `widows`.
+/// Otherwise a large number would have the whole rest of a paragraph made again at every
+/// change of width.
+const COUNTED_LINES: u32 = 100;
 
 /// The content of an `fo:flow` as boxes: lines of text in blocks of any depth
 ///
@@ -510,7 +517,7 @@ impl<'t> FlowSource<'t> {
             let height = lines.line(std::iter::empty()).height.min.max(1);
             let wanted = u32::try_from(len / height).unwrap_or(u32::MAX);
             // The last lines could be others if more of the text was known.
-            let spare = widows.max(3);
+            let spare = widows.clamp(SPARE_LINES, COUNTED_LINES);
             let rest = Rest {
                 text: &text.collected,
                 from,
@@ -528,7 +535,7 @@ impl<'t> FlowSource<'t> {
                     ..text.clone()
                 });
                 paragraph.lines.truncate(count);
-                others = spare;
+                others = rest.at_least(spare, widows);
             }
             paragraph
         } else {
@@ -743,25 +750,29 @@ impl BlockSource for FlowSource<'_> {
         Ok(Progress::More)
     }
 
-    fn resume(&mut self, at: &Resume, measure: Measure) {
+    fn resume(&mut self, at: &Resume, measure: Measure) -> Result<()> {
+        let unknown = || {
+            let message = format!("box {} cannot be made at another width", at.joint);
+            Err(FopError::Layout(message))
+        };
         self.measure = measure;
         let found = self
             .done
             .iter()
             .rposition(|done| done.boxes.contains(&at.joint));
         let Some(found) = found else {
-            return;
+            return unknown();
         };
         let mut later = self.done.split_off(found);
         let Some(done) = later.pop_front() else {
-            return;
+            return unknown();
         };
         let mut again: VecDeque<Step> = later.into_iter().map(|done| done.step).collect();
         again.append(&mut self.again);
         self.again = again;
 
         let Some(mut before) = done.before else {
-            return;
+            return unknown();
         };
         let given = at.joint - done.boxes.start;
         if let Some(last) = given.checked_sub(1) {
@@ -789,6 +800,7 @@ impl BlockSource for FlowSource<'_> {
             }
         }
         self.again.push_front(step);
+        Ok(())
     }
 
     fn lines_after(
@@ -818,11 +830,12 @@ impl BlockSource for FlowSource<'_> {
             format: line_format(&block.style, content.end - content.start),
             lines: &BlockLines::new(cx.services.fonts, &block.style),
         };
-        let (paragraph, complete) = rest.lines(most, 1, cx.services)?;
+        let counted = most.min(COUNTED_LINES);
+        let (paragraph, complete) = rest.lines(counted, 1, cx.services)?;
         Ok(if complete {
             most.min(paragraph.lines.len() as u32)
         } else {
-            most
+            rest.at_least(counted, most)
         })
     }
 }
@@ -837,6 +850,18 @@ struct Rest<'r> {
 }
 
 impl Rest<'_> {
+    /// Whether there are `most` lines, if there are at least `counted`: the lower of the
+    /// two if not. Every line has a byte; more than [`COUNTED_LINES`] are not made only to
+    /// find out how they compare with `widows`.
+    fn at_least(&self, counted: u32, most: u32) -> u32 {
+        let bytes = self.text.text.shaped.text().len();
+        if bytes.saturating_sub(self.from.0 as usize) < most as usize {
+            counted.min(most)
+        } else {
+            most.max(counted)
+        }
+    }
+
     /// Its first lines: at least `most` and, unless it ends before, `spare` more. Tells
     /// whether they are all.
     fn lines(&self, most: u32, spare: u32, services: Services<'_>) -> Result<(Paragraph, bool)> {

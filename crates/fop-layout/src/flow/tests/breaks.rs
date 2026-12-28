@@ -7,15 +7,18 @@ use super::blocks::{areas, Area};
 use super::support::Rng;
 use super::text::{lines, Found, Job};
 use crate::area::page::{PageArea, PageNodeKind};
+use crate::flow::block::source::FlowSource;
+use crate::flow::block::{BlockSource, Measure, Resume};
 use crate::flow::inline::collect::WORK;
+use crate::flow::LayoutContext;
 use fop_context::Severity;
-use fop_core::{FoTree, FoTreeBuilder};
+use fop_core::{FoNodeData, FoTree, FoTreeBuilder};
 use fop_types::Color;
 use std::fmt::Write as _;
 
 /// A document with page masters of these names and sizes of their bodies, and with the
 /// content of an `fo:page-sequence-master`
-fn document(masters: &[(&str, u32, u32)], sequence: &str, content: &str) -> FoTree {
+pub(super) fn document(masters: &[(&str, u32, u32)], sequence: &str, content: &str) -> FoTree {
     let mut set = String::new();
     for (name, width, height) in masters {
         let (width, height) = (width + 20, height + 20);
@@ -32,32 +35,32 @@ fn document(masters: &[(&str, u32, u32)], sequence: &str, content: &str) -> FoTr
 }
 
 /// `a` for the first page and `b` for all others
-const FIRST: &str = r#"<fo:single-page-master-reference master-reference="a"/><fo:repeatable-page-master-reference master-reference="b"/>"#;
+pub(super) const FIRST: &str = r#"<fo:single-page-master-reference master-reference="a"/><fo:repeatable-page-master-reference master-reference="b"/>"#;
 /// `a` for odd pages and `b` for even ones
-const SIDES: &str = r#"<fo:repeatable-page-master-alternatives><fo:conditional-page-master-reference master-reference="a" odd-or-even="odd"/><fo:conditional-page-master-reference master-reference="b" odd-or-even="even"/></fo:repeatable-page-master-alternatives>"#;
+pub(super) const SIDES: &str = r#"<fo:repeatable-page-master-alternatives><fo:conditional-page-master-reference master-reference="a" odd-or-even="odd"/><fo:conditional-page-master-reference master-reference="b" odd-or-even="even"/></fo:repeatable-page-master-alternatives>"#;
 /// `b` for the last page and `a` for all others
-const LAST: &str = r#"<fo:repeatable-page-master-alternatives><fo:conditional-page-master-reference master-reference="b" page-position="last"/><fo:conditional-page-master-reference master-reference="a"/></fo:repeatable-page-master-alternatives>"#;
+pub(super) const LAST: &str = r#"<fo:repeatable-page-master-alternatives><fo:conditional-page-master-reference master-reference="b" page-position="last"/><fo:conditional-page-master-reference master-reference="a"/></fo:repeatable-page-master-alternatives>"#;
 
 /// The words from `first` on, each with its number
-fn words(first: usize, count: usize) -> String {
+pub(super) fn words(first: usize, count: usize) -> String {
     let words: Vec<_> = (first..first + count).map(|n| format!("{n:03}")).collect();
     words.join(" ")
 }
 
-fn all_words(pages: &[PageArea]) -> String {
+pub(super) fn all_words(pages: &[PageArea]) -> String {
     let lines: Vec<_> = pages.iter().flat_map(lines).map(|line| line.text).collect();
     let text = lines.join(" ");
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// The number of words in every line of every page
-fn shape(pages: &[PageArea]) -> Vec<Vec<usize>> {
+pub(super) fn shape(pages: &[PageArea]) -> Vec<Vec<usize>> {
     let count = |line: &Found| line.text.split_whitespace().count();
     let of = |page| lines(page).iter().map(count).collect();
     pages.iter().map(of).collect()
 }
 
-fn ids(job: &Job) -> Vec<String> {
+pub(super) fn ids(job: &Job) -> Vec<String> {
     let events = job.events.take();
     events.iter().map(|e| e.id.as_str().to_string()).collect()
 }
@@ -200,15 +203,18 @@ fn the_last_page_has_a_width_of_its_own() {
     for (count, expected, events) in [
         (6, vec![vec![2, 2, 2]], vec![]),
         (18, vec![vec![4, 4, 4], vec![2, 2, 2]], vec![]),
-        // Seven or eight words fit two lines of `a`, but not three of `b`.
-        (
-            20,
-            vec![vec![4, 4, 4], vec![4, 4]],
-            vec!["layout.last-page-too-small"],
-        ),
+        // Eight words fit two lines of `a`, but not three of `b`. Another page comes
+        // before the last one.
+        (20, vec![vec![4, 4, 4], vec![4], vec![2, 2]], vec![]),
+        // Nothing is left to break.
+        (3, vec![vec![3]], vec!["layout.last-page-too-small"]),
     ] {
         let job = Job::new();
         let content = format!("<fo:block>{}</fo:block>", words(0, count));
+        let mut masters = masters;
+        if count == 3 {
+            masters[1].2 = 12;
+        }
         let pages = job.pages(&document(&masters, LAST, &content));
         assert_eq!(shape(&pages), expected, "{count}");
         assert_eq!(all_words(&pages), words(0, count));
@@ -541,6 +547,161 @@ fn widows_and_orphans_are_counted_at_their_own_width() {
     }
     let found = (breaks, broken, avoidable);
     assert!(breaks > 500 && broken > 50 && avoidable > 20, "{found:?}");
+}
+
+/// A number that no paragraph has does not make every page lay out the whole rest.
+#[test]
+fn a_large_number_of_widows_takes_linear_work() {
+    let steps = |count: usize| {
+        let text = vec!["abc"; count].join(" ");
+        let content = format!(r#"<fo:block widows="1000000">{text}</fo:block>"#);
+        let tree = document(&[("a", 100, 120), ("b", 60, 120)], SIDES, &content);
+        let job = Job::new();
+        WORK.with(|work| work.set(0));
+        let pages = job.pages(&tree);
+        assert_eq!(all_words(&pages), text);
+        // Every break is reported.
+        let breaks = pages.len() as u64 - 1;
+        assert_eq!(
+            job.services().ctx.summary().count(Severity::Warning),
+            breaks
+        );
+        WORK.with(std::cell::Cell::get)
+    };
+    let (few, many) = (steps(1_000), steps(4_000));
+    assert!(many < few * 6, "{few} and {many} steps");
+}
+
+/// What is on a page is what a document with only the rest of the text begins with, laid
+/// out at the width of this page alone.
+#[test]
+fn a_page_is_like_the_first_one_of_the_rest() {
+    let same = r#"<fo:repeatable-page-master-reference master-reference="a"/>"#;
+    let (mut compared, mut different) = (0, 0);
+    for seed in 1..=100 {
+        let mut rng = Rng(seed * 0x1357_9bdf);
+        let word = |number| {
+            let len = 1 + rng.below(9) as usize;
+            format!("{number}{}", &"abcdefghi"[..len])
+        };
+        let text: Vec<_> = (0..120).map(word).collect();
+        let align = ["start", "justify", "end"][rng.below(3) as usize];
+        let others = [
+            "",
+            r#"last-line-end-indent="20pt""#,
+            r#"start-indent="11pt""#,
+        ];
+        let others = others[rng.below(3) as usize];
+        let mut size = |name| {
+            let height = 36 + 12 * rng.below(6) as u32;
+            (name, 90 + rng.below(150) as u32, height)
+        };
+        let masters = [size("a"), size("b")];
+        let block = |words: &[String]| {
+            let words = words.join(" ");
+            format!(
+                r#"<fo:block orphans="1" widows="1" text-align="{align}" {others}>{words}</fo:block>"#
+            )
+        };
+        let pages = Job::new().pages(&document(&masters, SIDES, &block(&text)));
+        let mut from = 0;
+        for (number, page) in pages.iter().enumerate() {
+            let found = lines(page);
+            let alone = [("a", masters[number % 2].1, 5_000)];
+            let rest = Job::new().pages(&document(&alone, same, &block(&text[from..])));
+            let rest = lines(&rest[0]);
+            compared += 1;
+            // Which lines are best depends a little on the text far behind them, which is
+            // not looked at.
+            different += usize::from(found != rest[..found.len()]);
+            let words = found.iter().map(|l| l.text.split_whitespace().count());
+            from += words.sum::<usize>();
+        }
+        assert_eq!(from, text.len(), "seed {seed}");
+    }
+    let found = (compared, different);
+    assert!(compared > 500 && different * 50 < compared, "{found:?}");
+}
+
+/// Breaks between empty blocks, and blocks inside of inline objects that go on
+#[test]
+fn random_empty_blocks_and_inlines_keep_their_text() {
+    const ATTRIBUTES: [&str; 7] = [
+        "",
+        r#"break-before="page""#,
+        r#"break-after="even-page""#,
+        r#"break-before="odd-page""#,
+        r#"space-before="7pt" space-before.conditionality="retain""#,
+        r#"padding="2pt" border="1pt solid red""#,
+        r#"keep-with-next="always""#,
+    ];
+    for seed in 1..=120 {
+        let mut rng = Rng(seed * 0x2468_ace1);
+        let (mut content, mut open, mut count) = (String::new(), Vec::new(), 0);
+        for _ in 0..60 {
+            match rng.below(9) {
+                0 | 1 => {
+                    let attributes = ATTRIBUTES[rng.below(7) as usize];
+                    let _ = write!(content, "<fo:block {attributes}>");
+                    open.push("</fo:block>");
+                }
+                2 => {
+                    content.push_str(r#"<fo:inline color="red">"#);
+                    open.push("</fo:inline>");
+                }
+                3..=5 => content.push_str(open.pop().unwrap_or_default()),
+                6 => content.push_str(r#"<fo:block break-before="page"/>"#),
+                _ => {
+                    let number = 1 + rng.below(25) as usize;
+                    let _ = write!(content, "{} ", words(count, number));
+                    count += number;
+                }
+            }
+        }
+        open.iter().rev().for_each(|end| content.push_str(end));
+        let content = format!("<fo:block>{content}</fo:block>");
+        let width = 60 + 6 * rng.below(20) as u32;
+        for sequence in [FIRST, SIDES, LAST] {
+            let tree = document(&[("a", 100, 60), ("b", width, 50)], sequence, &content);
+            let pages = Job::new().pages(&tree);
+            assert_eq!(all_words(&pages), words(0, count), "seed {seed}: {content}");
+        }
+    }
+}
+
+/// If the source does not know how a box was made, the text behind it would be lost.
+#[test]
+fn an_unknown_place_is_an_error() {
+    let tree = document(&[("a", 100, 60)], FIRST, "<fo:block>abc</fo:block>");
+    let is_flow = |data: &FoNodeData| matches!(data, FoNodeData::Flow { .. });
+    let flow = tree.iter().find(|(_, node)| is_flow(&node.data));
+    let flow = flow.expect("test: a flow").0;
+    let job = Job::new();
+    let (mut inserts, mut ids, markers) = Default::default();
+    let mut cx = LayoutContext {
+        tree: &tree,
+        services: job.services(),
+        inserts: &mut inserts,
+        ids: &mut ids,
+        markers: &markers,
+    };
+    let measure = Measure {
+        column: 100_000,
+        span: 100_000,
+    };
+    let mut source = FlowSource::new(&tree, flow, measure, &mut cx);
+    let place = Resume {
+        joint: 7,
+        node: flow,
+        offset: 0,
+        cells: Vec::new(),
+        lines_before: 0,
+    };
+    let error = source.resume(&place, measure).expect_err("test: unknown");
+    assert_eq!(
+        error.to_string(),
+        "Layout error: box 7 cannot be made at another width"
+    );
 }
 
 /// For the time that it takes, in a release build

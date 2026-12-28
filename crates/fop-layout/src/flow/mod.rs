@@ -36,7 +36,7 @@ use inline::collect::Sources;
 use inline::place::Reference;
 use page::breaker::{Fault, PageBreaker, Place};
 use page::inserts::Inserts;
-use page::parts::{Pages, Run, LAST_PAGE_TOO_SMALL, NO_MASTER_LEFT, TOO_FEW_LINES};
+use page::parts::{Pages, Run, LAST_PAGE_TOO_SMALL, NO_MASTER_LEFT, TOO_FEW_LINES, UNKNOWN_MASTER};
 use std::collections::HashMap;
 use style::{CONTENT_OVERFLOW, KEEP_BROKEN};
 use tree::{FrameIds, Visit, Walk};
@@ -146,6 +146,13 @@ impl<'d> DocumentLayout<'d> {
                 format!("there is no page master \"{master_reference}\"; the pages are A4");
             let id = DiagnosticCode::UnsupportedElement.event_id();
             self.warn(id, message, ("element", "page-sequence-master"), sequence)?;
+        }
+        for name in parts.missing().iter().filter(|_| !parts.is_unknown()) {
+            let message = format!(
+                "there is no page master \"{name}\"; the references to it in \
+                 \"{master_reference}\" are left out"
+            );
+            self.warn(UNKNOWN_MASTER, message, ("master", name), sequence)?;
         }
         for (region, property) in parts.ignored() {
             let message = format!("{property} of the region body has no effect yet");

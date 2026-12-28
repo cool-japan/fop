@@ -151,8 +151,9 @@ pub enum Fault {
     /// `layout.too-few-lines`: there is a break at a joint, although it leaves fewer
     /// lines than `orphans` or `widows` ask for.
     TooFewLines(usize),
-    /// `layout.last-page-too-small`: the last page has another width, at which the text
-    /// after a joint does not fit it. It is laid out like a page before the last one.
+    /// `layout.last-page-too-small`: the last page has another width, at which not even
+    /// the box after a joint fits it, which is all that is left. It is laid out like a
+    /// page before the last one.
     LastPageTooSmall(usize),
     /// `layout.keep-broken`: the same inside of a footnote.
     InsertKeepBroken(InsertAt),
@@ -230,6 +231,9 @@ pub struct PageBreaker {
     /// The page that is the last one although the text does not fit its master for the
     /// last page
     refused: Option<u32>,
+    /// A joint after which the text does not fit the master for the last page, so that
+    /// another page has to come first
+    too_much: Option<usize>,
     /// Whether the text from the root on is to be laid out for the last part
     unsure: bool,
     /// The first page from which on all parts are known to be the same
@@ -249,6 +253,7 @@ impl PageBreaker {
             begun: false,
             width: 0,
             refused: None,
+            too_much: None,
             unsure: false,
             alike: None,
             looks: 0,
@@ -322,7 +327,7 @@ impl PageBreaker {
                 return Ok(Vec::new());
             }
             if key.waits && first == 0 {
-                self.turn(width(parts, self.nodes[0].place), list, source, parts);
+                self.turn(width(parts, self.nodes[0].place), list, source, parts)?;
                 continue;
             }
             if key.waits || key.done {
@@ -420,18 +425,19 @@ impl PageBreaker {
         list: &mut List<BlockItem>,
         source: &mut dyn BlockSource,
         parts: &dyn Parts,
-    ) {
+    ) -> Result<()> {
         if let Some(at) = list
             .resume(self.nodes[0].joint)
             .filter(|_| width != self.width)
         {
             list.truncate(at.joint);
-            source.resume(&at, measure(width));
+            source.resume(&at, measure(width))?;
         }
         self.width = width;
         self.open.clear();
         let key = self.key(0, list, parts);
         self.open.insert(key, 0);
+        Ok(())
     }
 
     /// Chooses the best way when all of them are at the end or wait, and returns its
@@ -553,7 +559,8 @@ impl PageBreaker {
     }
 
     /// Lays out the last part at its own width. Returns nothing if the text does not
-    /// fit it; then it is a part like the others.
+    /// fit it. Then the part ends earlier and another one follows, or it is a part like
+    /// the others if only one box is left.
     fn last_part(
         &mut self,
         list: &mut List<BlockItem>,
@@ -564,7 +571,8 @@ impl PageBreaker {
         self.unsure = false;
         let root = self.nodes[0];
         let part = parts.part(root.place, section(), true);
-        self.turn(part.width, list, source, parts);
+        let is_single = is_end(list, root.joint + 1);
+        self.turn(part.width, list, source, parts)?;
         let end = self.load_part(root.joint, part.len, list, source, cx)?;
         if is_end(list, end) {
             let mut open = Open::new(list, cx.inserts, &root);
@@ -587,9 +595,13 @@ impl PageBreaker {
                 return Ok(self.path(self.nodes.len() - 1));
             }
         }
-        self.faults.push(Fault::LastPageTooSmall(root.joint));
-        self.refused = Some(root.place.page);
-        self.turn(width(parts, root.place), list, source, parts);
+        if is_single {
+            self.faults.push(Fault::LastPageTooSmall(root.joint));
+            self.refused = Some(root.place.page);
+        } else {
+            self.too_much = Some(root.joint);
+        }
+        self.turn(width(parts, root.place), list, source, parts)?;
         Ok(Vec::new())
     }
 
@@ -605,7 +617,7 @@ impl PageBreaker {
 
     /// Takes as many boxes from the source as the steps from a state depend on.
     ///
-    /// Returns the joint up to which footnotes matter: about two parts ahead.
+    /// Returns what is ahead of it.
     fn load(
         &mut self,
         at: usize,
@@ -613,18 +625,43 @@ impl PageBreaker {
         source: &mut dyn BlockSource,
         parts: &dyn Parts,
         cx: &mut LayoutContext<'_>,
-    ) -> Result<usize> {
+    ) -> Result<Ahead> {
         let node = self.nodes[at];
-        let longest = longest(parts, node.place);
+        let [normal, last] = self.both(node.place, parts);
+        let longest = normal.len.max(self.room(last));
         let end = self.load_part(node.joint, longest, list, source, cx)?;
         let next = parts.after(node.place, section(), BreakTo::None);
         if width(parts, next) != self.width {
             // What is behind the next break is made again.
-            return Ok(end);
+            return Ok(Ahead {
+                notes: end,
+                is_last_near: false,
+            });
         }
+        let last = parts.part(next, section(), true);
+        let is_last_near = last.width != self.width && {
+            let mut end = self.load_part(node.joint, normal.len, list, source, cx)?;
+            if end < list.len() {
+                end = self.load_part(end, self.room(last), list, source, cx)?;
+            }
+            end >= list.len()
+        };
         let ahead = end + (end - node.joint);
         fill(list, source, cx, longest, |l| ahead < l.len())?;
-        Ok(ahead.min(list.len()))
+        Ok(Ahead {
+            notes: ahead.min(list.len()),
+            is_last_near,
+        })
+    }
+
+    /// How high the boxes can be, at the width that they have now, that fit a part of
+    /// another width. This is about right for full lines.
+    fn room(&self, part: Part) -> Mpt {
+        if part.width <= self.width {
+            return part.len;
+        }
+        let scale = part.width as f64 / self.width.max(1) as f64;
+        ((part.len as f64 * scale) as Mpt).clamp(part.len, Part::UNLIMITED)
     }
 
     /// Takes boxes until a part that begins at `from` is too long or the flow ends, and
@@ -692,12 +729,10 @@ impl PageBreaker {
     }
 
     /// The ways to end the part that begins at a state.
-    ///
-    /// `ahead` is the joint up to which footnotes matter.
     fn steps(
         &mut self,
         at: usize,
-        ahead: usize,
+        ahead: Ahead,
         list: &List<BlockItem>,
         parts: &dyn Parts,
         inserts: &Inserts,
@@ -714,11 +749,14 @@ impl PageBreaker {
             open.end_at(from, normal, Follows::Notes);
             return open.steps;
         }
-        let longest = normal.len.max(last.len);
+        let longest = normal.len.max(self.room(last));
+        let is_too_much = self.too_much == Some(from);
         for to in from + 1..=list.len() {
             self.looks += 1;
             if is_end(list, to) {
-                open.end_at(to, last, Follows::Nothing);
+                if !is_too_much {
+                    open.end_at(to, last, Follows::Nothing);
+                }
                 open.end_at(to, normal, Follows::Notes);
             } else {
                 open.end_at(to, normal, Follows::Text);
@@ -734,9 +772,11 @@ impl PageBreaker {
         let mut steps = open.steps;
         // A later break leaves less for the parts after it, so an earlier one
         // is of use only if it costs less. This holds as long as the parts are
-        // alike and no footnote changes the room in them.
+        // alike and no footnote changes the room in them. In front of a last part of
+        // another width, the lines after a break are not yet known.
         let next = parts.after(node.place, section(), BreakTo::None);
-        if node.inserts.0 >= list.cited(ahead)
+        if node.inserts.0 >= list.cited(ahead.notes)
+            && !ahead.is_last_near
             && width(parts, next) == self.width
             && all_alike(parts, next)
         {
@@ -1058,6 +1098,16 @@ struct Open<'a> {
     steps: Vec<Step>,
 }
 
+/// What follows a state
+#[derive(Clone, Copy)]
+struct Ahead {
+    /// The joint up to which footnotes matter: about two parts ahead
+    notes: usize,
+    /// Whether the part after the next break can be the last one and have a width of its
+    /// own
+    is_last_near: bool,
+}
+
 /// What comes after a part
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Follows {
@@ -1112,13 +1162,8 @@ impl<'a> Open<'a> {
         }
         let unsure = last && to > from && self.width != 0 && self.width != part.width;
         if unsure {
-            // Lines of another width have about the same area, but the last one of a
-            // paragraph can be short. Whether they fit is tried out later.
-            let scale = self.width as f64 / part.width.max(1) as f64;
-            let scaled = |len: Mpt| (len as f64 * scale) as Mpt;
-            let last = self.list.get(to - 1).map_or(0, |item| item.len.min);
-            body.min = scaled(body.min - last);
-            body.opt = scaled(body.opt);
+            // Whether they fit is tried out later.
+            body += self.list.least_growth(from, to, part.width - self.width);
         }
         if body.min > part.len && !first {
             return;

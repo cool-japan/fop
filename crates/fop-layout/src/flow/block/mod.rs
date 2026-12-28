@@ -84,7 +84,52 @@ pub enum BoxContent {
     Empty,
 }
 
+/// Lines without a line feed between them
+#[derive(Default)]
+struct Run {
+    count: Mpt,
+    height: Mpt,
+    /// The width of what is in them
+    text: Mpt,
+    /// The width of the widest one
+    width: Mpt,
+}
+
+impl Run {
+    fn add(&mut self, text: Mpt, width: Mpt, height: Mpt) {
+        self.count += 1;
+        self.height += height;
+        self.text = self.text.saturating_add(text.max(0));
+        self.width = self.width.max(width);
+    }
+
+    fn growth(&self, wider: Mpt) -> Mpt {
+        if self.count == 0 {
+            return 0;
+        }
+        let width = (self.width + wider).max(1);
+        // `Mpt` has no stable division that rounds up.
+        let lines = (self.text / width + Mpt::from(self.text % width > 0)).max(1);
+        (self.height / self.count).saturating_mul(lines - self.count)
+    }
+}
+
 impl BoxContent {
+    /// The width of the text in a line, with its spaces as narrow as they can be
+    fn natural_width(&self) -> Mpt {
+        let Self::Line { paragraph, line } = self else {
+            return 0;
+        };
+        let line = paragraph.lines.get(*line as usize);
+        line.map_or(0, |line| {
+            let items = &line.items;
+            let len = paragraph
+                .items
+                .extent(items.start as usize, items.end as usize);
+            len.min
+        })
+    }
+
     /// The half-leading of a line that is no part of its height
     #[must_use]
     pub fn leading(&self) -> Option<[SpaceSpec; 2]> {
@@ -156,6 +201,42 @@ impl List<BlockItem> {
             .between(self.len())
             .map_or_else(Joint::default, |between| between.joint(false));
         self.close(joint);
+    }
+
+    /// How much higher the boxes from `a` to `b` are at least if every line is `wider`;
+    /// negative if they are lower
+    ///
+    /// Lines are filled without any room left over, and percentages do not change.
+    #[must_use]
+    pub fn least_growth(&self, a: usize, b: usize, wider: Mpt) -> Elastic {
+        let mut growth = 0;
+        // The lines up to the end of a paragraph or a line feed in it
+        let mut run = Run::default();
+        let mut paragraph_before = None;
+        for number in a..b {
+            let Some(item) = self.get(number) else {
+                continue;
+            };
+            let BoxContent::Line { paragraph, line } = &item.payload.content else {
+                continue;
+            };
+            let Some(line) = paragraph.lines.get(*line as usize) else {
+                continue;
+            };
+            let paragraph = Arc::as_ptr(&paragraph.text);
+            if paragraph_before.replace(paragraph) != Some(paragraph) {
+                growth += std::mem::take(&mut run).growth(wider);
+            }
+            run.add(
+                item.payload.content.natural_width(),
+                line.width,
+                item.len.opt,
+            );
+            if line.last {
+                growth += std::mem::take(&mut run).growth(wider);
+            }
+        }
+        Elastic::rigid(growth + run.growth(wider))
     }
 
     /// The place of a joint in the content, unless the box after it is dropped or not
@@ -256,7 +337,12 @@ pub trait BlockSource {
     ///
     /// Frames that are open there are made again with the same
     /// [`FrameId`](super::frame::FrameId).
-    fn resume(&mut self, at: &Resume, measure: Measure);
+    ///
+    /// # Errors
+    ///
+    /// If the source does not know how the box after the joint was made. The content
+    /// from there on would be lost.
+    fn resume(&mut self, at: &Resume, measure: Measure) -> Result<()>;
 
     /// The number of lines that a paragraph still has after a place inside of it if
     /// it goes on at a width; counts up to `most`.
