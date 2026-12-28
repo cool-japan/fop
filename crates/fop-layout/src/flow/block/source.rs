@@ -1,6 +1,8 @@
 //! Boxes from formatting objects, on demand
 
+use super::{float, list, table, viewport};
 use super::{Anchor, BlockItem, BlockSource, BoxContent, Measure, Progress, Resume};
+use crate::flow::build::work;
 use crate::flow::element::{Elastic, Item, Joint, List};
 use crate::flow::frame::{
     between, too_few_lines, Between, Case, Edge, Frame, FrameKind, SpaceSpec,
@@ -21,10 +23,12 @@ use std::sync::Arc;
 
 /// The content of an `fo:flow` as boxes: lines of text in blocks of any depth
 ///
-/// Tables, lists and block-containers are reported and left out.
+/// The blocks that have begun are on a stack of its own, so that the depth of the
+/// document does not matter. Other block-level objects have a function in a file of
+/// their own, which gets the source with the walk inside of the object.
 #[derive(Debug)]
 pub struct FlowSource<'t> {
-    walk: Walk<'t>,
+    pub(super) walk: Walk<'t>,
     measure: Measure,
     /// The flow itself, and the blocks in it that have begun
     open: Vec<Open>,
@@ -96,8 +100,65 @@ impl<'t> FlowSource<'t> {
         }
     }
 
-    /// Begins a block.
-    fn enter(&mut self, id: NodeId, node: &'t FoNode, cx: &mut LayoutContext<'_>) {
+    /// Lays out a block-level object whose [`Visit::Enter`] has been taken.
+    fn object(
+        &mut self,
+        id: NodeId,
+        node: &'t FoNode,
+        out: &mut List<BlockItem>,
+        cx: &mut LayoutContext<'_>,
+    ) -> Result<()> {
+        match &node.data {
+            FoNodeData::Block => {
+                self.enter(id, node, FrameKind::Block, cx);
+                Ok(())
+            }
+            FoNodeData::ListBlock => list::list_block(self, id, node, out, cx),
+            FoNodeData::Table | FoNodeData::TableAndCaption => {
+                table::table(self, id, node, out, cx)
+            }
+            FoNodeData::BlockContainer => viewport::block_container(self, id, node, out, cx),
+            // Collectors take the floats in and before the text of a block.
+            FoNodeData::Float => float::float(self, id, node, out, cx),
+            _ => self.leave_out(id, node, "this formatting object is not laid out yet", cx),
+        }
+    }
+
+    /// Reports an object and goes on behind it. A link to it leads to what follows it.
+    pub(super) fn leave_out(
+        &mut self,
+        id: NodeId,
+        node: &FoNode,
+        reason: &str,
+        cx: &LayoutContext<'_>,
+    ) -> Result<()> {
+        let name = node.data.element_name();
+        let event_id = DiagnosticCode::UnsupportedElement.event_id();
+        let event = Event::new(
+            event_id,
+            Severity::Warning,
+            format!("fo:{name} is left out: {reason}"),
+        );
+        let event = event.with_param("element", name).at(node.location);
+        cx.services.ctx.report(event)?;
+        self.anchors.extend(anchors(self.walk.tree(), id));
+        self.walk.skip_content();
+        self.walk.next();
+        if let Some(block) = self.open.last_mut() {
+            block.indent = 0;
+        }
+        Ok(())
+    }
+
+    /// Begins a block or another object with the spaces, borders, indents, breaks and
+    /// keeps of a block. Its content is laid out inside of it until [`Self::leave`].
+    pub(super) fn enter(
+        &mut self,
+        id: NodeId,
+        node: &'t FoNode,
+        kind: FrameKind,
+        cx: &mut LayoutContext<'_>,
+    ) {
         let style = Arc::clone(self.walk.style(id, node));
         let Some(around) = self.open.last_mut() else {
             return;
@@ -110,7 +171,7 @@ impl<'t> FlowSource<'t> {
         let parent = around.collector.frame();
         let number = cx.ids.assign();
         let shared = Arc::clone(&style);
-        let mut frame = Frame::new(number, id, shared, FrameKind::Block, parent);
+        let mut frame = Frame::new(number, id, shared, kind, parent);
         // Indents are measured from the reference-area to the content (4.4.1).
         let stacking = &style.stacking;
         let start = stacking.start_indent.resolve(column).to_mpt();
@@ -144,7 +205,7 @@ impl<'t> FlowSource<'t> {
 
     /// Ends the innermost block. One without any content has a box only if it has a
     /// border or padding.
-    fn leave(&mut self, out: &mut List<BlockItem>) {
+    pub(super) fn leave(&mut self, out: &mut List<BlockItem>) {
         let Some(block) = self.open.pop() else {
             return;
         };
@@ -219,7 +280,8 @@ impl<'t> FlowSource<'t> {
         Ok(())
     }
 
-    /// Adds a box with the empty blocks before it.
+    /// Adds a box of the innermost block, `frame`, with the empty blocks before it. For a
+    /// line there is its half-leading, and whether a break before it leaves too few lines.
     fn push(
         &mut self,
         out: &mut List<BlockItem>,
@@ -239,6 +301,7 @@ impl<'t> FlowSource<'t> {
             between(from.map(|f| &**f), &[], to.map(|f| &**f)).forced_breaks() > 0
         };
         let empty = std::mem::take(&mut self.empty);
+        work(empty.len());
         let mut waiting: Option<Arc<Frame>> = None;
         for frame in empty {
             let before = self.empty.last();
@@ -337,6 +400,7 @@ impl BlockSource for FlowSource<'_> {
         let boxes = out.len();
         while out.len() == boxes {
             cx.services.ctx.checkpoint()?;
+            work(1);
             if let Some(block) = self.open.last_mut() {
                 let found = block
                     .collector
@@ -346,17 +410,7 @@ impl BlockSource for FlowSource<'_> {
                 }
             }
             match self.walk.next() {
-                Some(Visit::Enter(id, node)) if node.data == FoNodeData::Block => {
-                    self.enter(id, node, cx);
-                }
-                Some(Visit::Enter(_, node)) => {
-                    unsupported(node, cx)?;
-                    self.walk.skip_content();
-                    self.walk.next();
-                    if let Some(block) = self.open.last_mut() {
-                        block.indent = 0;
-                    }
-                }
+                Some(Visit::Enter(id, node)) => self.object(id, node, out, cx)?,
                 Some(Visit::Leave(..)) => self.leave(out),
                 None => {
                     self.finish(out);
@@ -398,15 +452,6 @@ fn add_leading(
     add(&mut joint.none, Case::None);
     add(&mut joint.before, Case::Before);
     add(&mut joint.after, Case::After);
-}
-
-/// Reports a block-level object that is left out.
-fn unsupported(node: &FoNode, cx: &LayoutContext<'_>) -> Result<()> {
-    let name = node.data.element_name();
-    let message = format!("fo:{name}: this formatting object has no effect on the output yet");
-    let id = DiagnosticCode::UnsupportedElement.event_id();
-    let event = Event::new(id, Severity::Warning, message).with_param("element", name);
-    Ok(cx.services.ctx.report(event.at(node.location))?)
 }
 
 /// Border and padding at the before and the after edge of a block, with percentages

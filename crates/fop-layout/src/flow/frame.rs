@@ -10,6 +10,7 @@ use super::element::{BreakCost, BreakTo, Elastic, Joint, List, Tally};
 use super::Mpt;
 use fop_core::style::{Keep, KeepStrength};
 use fop_core::{ComputedStyle, NodeId};
+use std::iter::successors;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -293,6 +294,17 @@ impl Frame {
     #[must_use]
     pub fn broken_len(&self, side: usize) -> Mpt {
         self.broken[side].len(true)
+    }
+}
+
+/// Frees the frames around it one after the other, because blocks can be nested deeper
+/// than the stack is.
+impl Drop for Frame {
+    fn drop(&mut self) {
+        let mut next = self.parent.take();
+        while let Some(mut frame) = next.and_then(Arc::into_inner) {
+            next = frame.parent.take();
+        }
     }
 }
 
@@ -698,6 +710,20 @@ impl<'f> Between<'f> {
             resolved([after, None], false, ends),
             resolved([None, before], begins, false),
         ]
+    }
+
+    /// The frames that are broken if the break is made here, from the innermost outwards
+    ///
+    /// The first one is [`Between::common`], unless the break is before or after an
+    /// empty block that is deeper or less deep than the boxes. A frame without any box
+    /// has no area that could be broken, so it is left out.
+    pub fn broken_frames(&self) -> impl Iterator<Item = &'f Frame> + '_ {
+        let around = |frame: &&'f Frame| frame.around().map(|f| &**f);
+        let is_bare = |frame: &&'f Frame| {
+            let is_inside = self.common.is_none_or(|common| frame.depth > common.depth);
+            is_inside && !self.has_box(frame, 0) && !self.has_box(frame, 1)
+        };
+        successors(self.breaking().common, around).skip_while(is_bare)
     }
 
     /// The step in which a break is made

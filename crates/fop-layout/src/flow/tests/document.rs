@@ -635,10 +635,11 @@ fn every_page_sequence_begins_a_page() {
         .iter()
         .map(|p| (p.index, &*p.label, p.size, p.nodes.len()))
         .collect();
-    // A4 is 210mm wide, that is 595.276pt. On each page is a line with a text.
+    // A4 is 210mm wide, that is 595.276pt. On each page is a block, in it a line, and in
+    // that a text.
     let expected = [
-        (0, "1", (300_000, 200_000), 2),
-        (1, "2", (595_276, 100_000), 2),
+        (0, "1", (300_000, 200_000), 3),
+        (1, "2", (595_276, 100_000), 3),
     ];
     assert_eq!(found, expected);
 

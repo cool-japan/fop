@@ -30,7 +30,9 @@ fail, and all others must pass. `cargo test --test corpus known_failures --
 | Document | Content | Passed | Checks |
 |---|---|--:|--:|
 | [block/baseline](../tests/corpus/block/baseline.fo) | Position of the baseline in a line area (XSL-FO 1.1, 4.5 and 7.16.4) | 7 | 7 |
+| [block/empty](../tests/corpus/block/empty.fo) | Blocks without content (XSL-FO 1.1, 4.2.5, rule 3d, and 4.3.1) | 8 | 14 |
 | [block/margins](../tests/corpus/block/margins.fo) | Corresponding properties (XSL-FO 1.1, 5.3.2) | 6 | 7 |
+| [block/nested-spaces](../tests/corpus/block/nested-spaces.fo) | Spaces of nested blocks (XSL-FO 1.1, 4.2.5 and 4.3.1) | 7 | 16 |
 | [block/padding-and-border](../tests/corpus/block/padding-and-border.fo) | Block areas with border and padding (XSL-FO 1.1, 4.2.3 and 7.8) | 4 | 11 |
 | [block/space-after](../tests/corpus/block/space-after.fo) | space-after and the resolution of adjacent spaces (XSL-FO 1.1, 4.3.1) | 6 | 7 |
 | [block/space-conditionality](../tests/corpus/block/space-conditionality.fo) | Conditional space (XSL-FO 1.1, 4.3.1 and 7.11.5: the initial conditionality is discard) | 7 | 9 |
@@ -71,7 +73,7 @@ fail, and all others must pass. `cargo test --test corpus known_failures --
 | [text/cdata-and-comments](../tests/corpus/text/cdata-and-comments.fo) | Text split over several XML events is one run of characters | 6 | 6 |
 | [text/character-references](../tests/corpus/text/character-references.fo) | References in text (XML 1.0, 4.4): no character is lost and no line is broken at a reference | 10 | 10 |
 | [text/spaces-at-inline-boundaries](../tests/corpus/text/spaces-at-inline-boundaries.fo) | White space at inline boundaries (XSL-FO 1.1, 7.16.8: only space around line ends is removed) | 3 | 7 |
-| **Total** | | **296** | **458** |
+| **Total** | | **311** | **488** |
 <!-- end of corpus results -->
 
 The numbers count checks, not features. A document that fails one check may

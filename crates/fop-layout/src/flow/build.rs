@@ -1,19 +1,29 @@
 //! From the boxes of a finished part to the areas of its page
+//!
+//! Every block that is not empty gets one area on each page that it is on: its border
+//! rectangle, with the areas of its content as descendants. The places come from the
+//! [resolver](Between::place) that has given the breaker its lengths, so that they fit
+//! the breaks that were chosen.
 
-use super::axes::LogicalPoint;
+use super::axes::{LogicalPoint, LogicalRect, LogicalSize};
 use super::block::{BlockItem, BoxContent};
 use super::element::{Elastic, List};
+use super::frame::{Between, Case, Frame, FrameId, FrameKind, Mark, MarkKind, SpaceSpec};
 use super::inline::place::{place_line, Reference};
 use super::page::breaker::Chosen;
-use crate::area::page::{append, PageNode};
+use super::Mpt;
+use crate::area::page::{append, close, open, Decoration, PageNode, PageNodeKind};
 use crate::Services;
+use fop_core::style::Sides;
 use fop_core::Result;
 use fop_types::Length;
+use std::collections::HashSet;
+use std::sync::Arc;
 
 /// Adds the areas of a part to a page. `reference` is the column that it fills.
 ///
-/// So far these are only lines. Borders and backgrounds of blocks have their room,
-/// but are not painted.
+/// Headers and footers of tables and the cells of rows have no areas yet; no source
+/// makes them so far.
 ///
 /// # Errors
 ///
@@ -25,35 +35,221 @@ pub fn build_part(
     reference: &Reference,
     services: Services<'_>,
 ) -> Result<()> {
-    let ratio = f64::from(chosen.ratio);
-    let mut top = list.joint(chosen.from).map_or(0, |joint| {
-        let repeated = if chosen.repeat {
-            Elastic::ZERO
-        } else {
-            joint.repeated[1]
-        };
-        (joint.after - repeated).at(ratio)
-    });
+    let mut builder = AreaBuilder {
+        nodes,
+        list,
+        reference,
+        ratio: f64::from(chosen.ratio),
+        repeat: chosen.repeat,
+        open: Vec::new(),
+        at: 0,
+    };
+    builder.joint(chosen.from, Case::After);
     for number in chosen.from..chosen.to {
         services.ctx.checkpoint()?;
-        let Some(item) = list.get(number) else {
-            continue;
+        builder.content(number, services)?;
+        let case = if number + 1 == chosen.to {
+            Case::Before
+        } else {
+            Case::None
         };
-        let height = item.len.at(ratio);
-        if let BoxContent::Line { paragraph, line } = &item.payload.content {
-            if let Some(line) = paragraph.lines.get(*line as usize) {
-                let style = &item.payload.frame.style;
-                let width = Length::from_mpt(reference.size.i);
-                let at = LogicalPoint {
-                    i: style.stacking.start_indent.resolve(width).to_mpt(),
-                    b: top,
-                };
-                let line = place_line(services, paragraph, line, at, height, reference)?;
-                append(nodes, line);
-            }
-        }
-        let gap = list.joint(number + 1).map(|joint| joint.none.at(ratio));
-        top += height + gap.unwrap_or(0);
+        builder.joint(number + 1, case);
     }
     Ok(())
+}
+
+/// A frame that has begun on this page or goes on from the one before
+struct Open<'l> {
+    frame: &'l Frame,
+    /// The number of its area; the frame of the flow has none.
+    area: Option<usize>,
+    /// Where its border rectangle begins
+    top: Mpt,
+    /// Whether it began on an earlier page
+    goes_on: bool,
+}
+
+struct AreaBuilder<'a, 'l> {
+    nodes: &'a mut Vec<PageNode>,
+    list: &'l List<BlockItem>,
+    reference: &'a Reference,
+    /// How far the spaces are stretched or shrunk
+    ratio: f64,
+    /// Whether headers and footers of tables are repeated here
+    repeat: bool,
+    /// The frames around the place where the builder is
+    open: Vec<Open<'l>>,
+    /// This place, from the top of the part
+    at: Mpt,
+}
+
+impl<'l> AreaBuilder<'_, 'l> {
+    /// Adds the areas inside of a box.
+    fn content(&mut self, number: usize, services: Services<'_>) -> Result<()> {
+        let Some(item) = self.list.get(number) else {
+            return Ok(());
+        };
+        let height = item.len.at(self.ratio);
+        if let BoxContent::Line { paragraph, line } = &item.payload.content {
+            if let Some(line) = paragraph.lines.get(*line as usize) {
+                let start = item.payload.frame.style.stacking.start_indent;
+                let width = Length::from_mpt(self.reference.size.i);
+                let at = LogicalPoint {
+                    i: start.resolve(width).to_mpt(),
+                    b: self.at,
+                };
+                let line = place_line(services, paragraph, line, at, height, self.reference)?;
+                append(self.nodes, line);
+            }
+        }
+        self.at += height;
+        Ok(())
+    }
+
+    /// Opens and closes the frames that begin and end at a joint, and goes on to the
+    /// box after it or to the end of the part.
+    fn joint(&mut self, number: usize, case: Case) {
+        let Some(around) = self.list.between(number) else {
+            return;
+        };
+        work(1 + around.closing.len() + around.opening.len());
+        let [leading, before_line] = self.leading(number, &around, case);
+        let start = self.at + leading;
+        let broken: Vec<&'l Frame> = if case == Case::None {
+            Vec::new()
+        } else {
+            around.broken_frames().collect()
+        };
+        let known: HashSet<FrameId> = broken.iter().map(|frame| frame.id).collect();
+        if case == Case::After {
+            let mut top = start;
+            for frame in broken.iter().rev() {
+                self.enter(frame, top, true);
+                top += self.broken_edge(frame, 0);
+            }
+        }
+
+        let ratio = self.ratio;
+        let mut marks: Vec<Mark<'l>> = Vec::new();
+        let set = |space: Elastic| space.at(ratio);
+        let len = around.place(case, self.repeat, set, |mark| marks.push(mark));
+        for mark in marks.iter().filter(|mark| mark.kind == MarkKind::Edge) {
+            let at = start + mark.at;
+            // Frames that are broken are opened above and closed below, because they
+            // have marks only if they retain some of their edge.
+            let is_broken = known.contains(&mark.frame.id);
+            match (mark.side, case) {
+                (0, Case::After) | (1, Case::Before) if is_broken => {}
+                (0, _) => self.enter(mark.frame, at, false),
+                _ => self.leave(at, false),
+            }
+        }
+        self.at = start + len + before_line;
+
+        if case == Case::Before {
+            // The edges at the end follow each other from the innermost outwards.
+            let mut bottom = start + len;
+            let mut bottoms = Vec::with_capacity(self.open.len());
+            for open in &self.open {
+                bottoms.push(bottom);
+                bottom -= self.broken_edge(open.frame, 1);
+            }
+            for bottom in bottoms.into_iter().rev() {
+                self.leave(bottom, true);
+            }
+        }
+    }
+
+    /// What a frame that is broken has at the start (0) or the end (1) of the part
+    fn broken_edge(&self, frame: &Frame, side: usize) -> Mpt {
+        let again = frame.repeat[side].as_ref();
+        let again = again.filter(|repeat| self.repeat && repeat.at_breaks);
+        frame.edge[side].retained() + again.map_or(0, |repeat| repeat.len)
+    }
+
+    /// The half-leading that is no part of the lines around a joint: right after the
+    /// line before, and right before the line after
+    fn leading(&self, number: usize, around: &Between<'_>, case: Case) -> [Mpt; 2] {
+        let of = |number: usize| -> Option<[SpaceSpec; 2]> {
+            match &self.list.get(number)?.payload.content {
+                BoxContent::Line { paragraph, line } => {
+                    let line = paragraph.lines.get(*line as usize)?;
+                    Some(line.leading)
+                }
+                BoxContent::Cut { .. } | BoxContent::Empty => None,
+            }
+        };
+        let before = number.checked_sub(1).and_then(of).map(|spaces| spaces[1]);
+        let after = of(number).map(|spaces| spaces[0]);
+        let has_len = |space: &SpaceSpec| space.len != Elastic::ZERO;
+        if !before.iter().chain(&after).any(has_len) {
+            return [0; 2];
+        }
+        let spaces = around.leading(case, before, after);
+        spaces.map(|space| space.at(self.ratio))
+    }
+
+    /// Begins the area of a frame. Its size is set when it ends.
+    fn enter(&mut self, frame: &'l Frame, top: Mpt, goes_on: bool) {
+        let area = (frame.kind != FrameKind::Flow).then(|| {
+            let decoration = Decoration {
+                style: Arc::clone(&frame.style),
+                open: [false; 4],
+            };
+            let kind = PageNodeKind::Block(decoration);
+            open(self.nodes, PageNode::new(Some(frame.node), [0; 4], kind))
+        });
+        self.open.push(Open {
+            frame,
+            area,
+            top,
+            goes_on,
+        });
+    }
+
+    /// Ends the area of the innermost frame, which goes on in another part or not.
+    fn leave(&mut self, bottom: Mpt, goes_on: bool) {
+        let Some(open) = self.open.pop() else {
+            return;
+        };
+        let Some(area) = open.area else {
+            return;
+        };
+        close(self.nodes, area);
+        let Some(node) = self.nodes.get_mut(area) else {
+            return;
+        };
+        let frame = open.frame;
+        // Indents can leave less than nothing, as negative spaces can.
+        node.rect = self.reference.rect(LogicalRect {
+            at: LogicalPoint {
+                i: frame.inline.start,
+                b: open.top,
+            },
+            size: LogicalSize {
+                i: (frame.inline.end - frame.inline.start).max(0),
+                b: (bottom - open.top).max(0),
+            },
+        });
+        if let PageNodeKind::Block(decoration) = &mut node.kind {
+            // The writing mode that has told which border is at the top
+            let mode = frame.style.language.writing_mode;
+            let sides = Sides {
+                before: open.goes_on && !frame.edge[0].retain_border,
+                after: goes_on && !frame.edge[1].retain_border,
+                start: false,
+                end: false,
+            };
+            decoration.open = sides.physical(mode);
+        }
+    }
+}
+
+#[cfg(not(test))]
+pub(super) const fn work(_: usize) {}
+
+/// Counts the work of a test, which has to grow no faster than the document.
+#[cfg(test)]
+pub(super) fn work(steps: usize) {
+    super::inline::collect::WORK.with(|work| work.set(work.get() + steps as u64));
 }

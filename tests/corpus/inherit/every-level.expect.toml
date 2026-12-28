@@ -1,4 +1,5 @@
 summary = "Inheritance through page-sequence, flow, block and inline (XSL-FO 1.1, 5.1.4)."
+new_engine = true
 
 [[check]]
 kind = "style"

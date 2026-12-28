@@ -36,7 +36,9 @@ macro_rules! corpus {
 corpus! {
     block {
         baseline => "baseline",
+        empty => "empty",
         margins => "margins",
+        nested_spaces => "nested-spaces",
         padding_and_border => "padding-and-border",
         space_after => "space-after",
         space_conditionality => "space-conditionality",

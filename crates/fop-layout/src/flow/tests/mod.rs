@@ -1,12 +1,14 @@
 //! The worked examples of the design, and the breakers against exhaustive
 //! search
 
+mod blocks;
 mod document;
 mod frames;
 mod lines;
 mod notes;
 mod oracle;
 mod pages;
+mod random;
 mod rows;
 mod support;
 mod text;

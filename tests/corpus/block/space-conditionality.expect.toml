@@ -1,5 +1,6 @@
 summary = """
 Conditional space (XSL-FO 1.1, 4.3.1 and 7.11.5: the initial conditionality is discard)."""
+new_engine = true
 
 [[check]]
 kind = "anchor"

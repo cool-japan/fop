@@ -70,8 +70,8 @@ impl LayoutContext<'_> {
 
 /// Lays out a document, one page sequence after the other
 ///
-/// So far only the text of blocks in the flow is laid out, in one column on pages
-/// that are all alike. Everything else is reported.
+/// So far only blocks with their text, borders and backgrounds are laid out, in one
+/// column on pages that are all alike. Other formatting objects are reported.
 #[derive(Debug)]
 pub struct DocumentLayout<'d> {
     tree: &'d FoTree,

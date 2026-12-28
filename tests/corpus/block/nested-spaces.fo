@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Spaces of parents, children and neighbours meet unless something stands between them. -->
+<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
+  <fo:layout-master-set>
+    <fo:simple-page-master master-name="page" page-width="300pt" page-height="300pt"
+        margin-top="20pt" margin-bottom="20pt" margin-left="20pt" margin-right="20pt">
+      <fo:region-body/>
+    </fo:simple-page-master>
+  </fo:layout-master-set>
+  <fo:page-sequence master-reference="page">
+    <fo:flow flow-name="xsl-region-body" font-family="Helvetica" font-size="10pt" line-height="12pt">
+      <fo:block space-after="10pt">ONE</fo:block>
+      <fo:block space-before="4pt" space-after="6pt" background-color="#dddddd">
+        <fo:block space-before="15pt" space-after="25pt">TWO</fo:block>
+      </fo:block>
+      <fo:block space-before="12pt">THREE</fo:block>
+      <fo:block space-before="10pt" space-after="3pt" padding-top="5pt" padding-bottom="5pt"
+          background-color="#ccddee">
+        <fo:block space-before="8pt" space-after="7pt">FOUR</fo:block>
+      </fo:block>
+      <fo:block space-before="2pt" space-before.precedence="1" space-after="4pt"
+          space-after.precedence="force">FIVE</fo:block>
+      <fo:block space-before="30pt">
+        <fo:block space-before="8pt" space-before.precedence="force">SIX</fo:block>
+      </fo:block>
+      <fo:wrapper space-before="50pt">
+        <fo:block space-before="9pt">SEVEN</fo:block>
+      </fo:wrapper>
+      <fo:block break-before="page" space-before="40pt" space-before.conditionality="retain">
+        <fo:block space-before="10pt">EIGHT</fo:block>
+      </fo:block>
+      <fo:block break-before="page" space-before="40pt">
+        <fo:block space-before="10pt" space-before.conditionality="retain">NINE</fo:block>
+      </fo:block>
+    </fo:flow>
+  </fo:page-sequence>
+</fo:root>
