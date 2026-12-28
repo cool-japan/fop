@@ -171,6 +171,7 @@ impl<'a> Shown<'a> {
                 shown.backwards = backwards;
             }
             Item::Cluster(glyphs, text) => shown.cluster(glyphs, text),
+            Item::Hint(..) => {}
             Item::Object { x, font, size, .. } => {
                 let code = fonts.placeholder(font);
                 shown.set_spacing(Length::ZERO);

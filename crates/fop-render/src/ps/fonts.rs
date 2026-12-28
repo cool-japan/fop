@@ -53,6 +53,8 @@ pub(super) struct Code {
 #[derive(Debug)]
 pub(super) struct EmbeddedFont {
     pub name: String,
+    /// Whether the licence forbids to leave out a part of the font
+    pub is_part_of_whole: bool,
     units_per_em: u16,
     glyphs: Vec<(String, Arc<Drawing>)>,
 }
@@ -82,6 +84,7 @@ impl Fonts {
             let (mut is_missing, mut is_backwards) = (false, false);
             items(line, area, |item| match item {
                 Item::Run { backwards, .. } => is_backwards = backwards,
+                Item::Hint(..) => {}
                 Item::Object { .. } => has_object = true,
                 Item::Cluster(glyphs, text) => {
                     for (index, glyph) in glyphs.iter().enumerate() {
@@ -132,9 +135,12 @@ impl Fonts {
             return Ok(());
         };
         let name = postscript_name(&face);
+        let used: HashSet<GlyphId> = wanted.keys().copied().collect();
+        let mut is_part_of_whole = false;
         match embedding(&face) {
             Embedding::Subset => {}
             Embedding::CompleteOnly => {
+                is_part_of_whole = true;
                 for glyph in 0..glyph_count(&face) {
                     wanted.entry(GlyphId(glyph)).or_default();
                 }
@@ -158,7 +164,10 @@ impl Fonts {
                 Ok(drawing) => {
                     glyphs.push((glyph, (glyph_name(glyph, &text, &mut names), drawing)));
                 }
-                Err(reason) => problems.report_glyph(ctx, &name, (key, glyph), &text, &reason)?,
+                Err(reason) if used.contains(&glyph) => {
+                    problems.report_glyph(ctx, &name, (key, glyph), &text, &reason)?;
+                }
+                Err(_) => {}
             }
         }
         while !glyphs.is_empty() {
@@ -173,6 +182,7 @@ impl Fonts {
             self.embedded.push(EmbeddedFont {
                 // Two faces can have the same name.
                 name: format!("{name}-Fop{}", self.embedded.len() + 1),
+                is_part_of_whole,
                 units_per_em,
                 glyphs: content,
             });
@@ -416,6 +426,7 @@ mod tests {
         let line = Segment::Line((1.0, 2.0));
         let font = EmbeddedFont {
             name: "Test".to_string(),
+            is_part_of_whole: false,
             units_per_em: 1000,
             glyphs: vec![(
                 "uni0041".to_string(),

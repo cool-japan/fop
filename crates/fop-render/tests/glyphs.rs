@@ -348,3 +348,87 @@ fn lines_of_text_are_as_long_as_the_text() {
         "{line}"
     );
 }
+
+/// OpenType, OS/2, fsType 0x0100: "the font may not be subsetted prior to embedding". The
+/// font has 300 characters and `.notdef`, so it needs two fonts of type 3, though the page
+/// shows a glyph of the first one only.
+#[test]
+fn postscript_contains_the_whole_font_if_a_part_is_not_allowed() {
+    let characters: String = ('\u{4E00}'..).take(300).collect();
+    let font = FontBuilder::new("Whole").chars(&characters, 1000);
+    let program = |bits| {
+        let (conversion, sink) = conversion(vec![font.clone().fs_type(bits).build()]);
+        let tree = page("Whole", "\u{4E00}");
+        let program = PsRenderer::for_conversion(&conversion).render_to_ps(&tree);
+        assert_eq!(events(&sink), [""; 0]);
+        program.expect("test: ps")
+    };
+    let count = |program: &str| program.matches(" 1000 50 0 950 700 CD\n").count();
+    let whole = program(0x0100);
+    assert_eq!(count(&whole), 300);
+    assert_eq!(whole.matches("%%BeginResource: font Whole-").count(), 2);
+    assert_eq!(count(&program(0)), 1);
+    if let Some(ink) = ghostscript("whole", &whole) {
+        assert_boxes(&ink, &[(10, 20)]);
+    }
+}
+
+/// In a whole font, a damaged glyph that no text uses is no problem of the document.
+#[test]
+fn damaged_glyphs_that_are_not_used_are_not_reported() {
+    let font = FontBuilder::new("Broken").chars("ab", 1000).fs_type(0x0100);
+    let (conversion, sink) = conversion(vec![with_damage(&font)]);
+    let program = PsRenderer::for_conversion(&conversion).render_to_ps(&page("Broken", "b"));
+    assert!(!program.expect("test: ps").contains(" eofill\n"));
+    assert_eq!(events(&sink), [""; 0]);
+}
+
+/// Neither a font that must stay whole nor one that may not be embedded hides it.
+#[test]
+fn damaged_glyphs_are_found_whatever_the_licence_says() {
+    let font = FontBuilder::new("Broken").chars("ab", 1000);
+    let whole = with_damage(&font.clone().fs_type(0x0100));
+    let (whole, sink) = conversion(vec![whole]);
+    let program = PsRenderer::for_conversion(&whole).render_to_ps(&page("Broken", "ab"));
+    let program = program.expect("test: ps");
+    assert_eq!(program.matches(" eofill\n").count(), 1);
+    assert_eq!(events(&sink), ["fonts.glyph-damaged"]);
+    #[cfg(feature = "raster")]
+    {
+        let (closed, sink) = conversion(vec![with_damage(&font.fs_type(2))]);
+        let ink = raster(&closed, &page("Broken", "ab"));
+        assert!(ink.columns(10, 30).is_some(), "a box");
+        assert_eq!(events(&sink), ["fonts.glyph-damaged"]);
+    }
+}
+
+/// U+200C keeps the letters of a word apart (The Unicode Standard, 23.2, "Cursive
+/// Connection"). Without it, the viewer joins them, and the word is another one.
+#[test]
+fn svg_keeps_the_characters_that_control_joining() {
+    let font = FontBuilder::new("Persian").chars("\u{645}\u{6CC}\u{62E}", 500);
+    let font = font
+        .chars("ab", 500)
+        .char('\u{200C}', 0)
+        .char('\u{200D}', 0);
+    // With a space, as in all fonts for reading, these are glyphs of their own.
+    let font = font.char(' ', 250);
+    let (conversion, _) = conversion(vec![font.build()]);
+    for word in [
+        "\u{645}\u{6CC}\u{200C}\u{62E}\u{645}",
+        "\u{645}\u{200D}",
+        "\u{200D}\u{645}",
+    ] {
+        let text = svg(&conversion, &page("Persian", word));
+        assert!(text.contains(&format!(">{word}<")), "{word:?}: {text}");
+    }
+    // They do not take the places from other letters.
+    let text = svg(&conversion, &page("Persian", "a\u{200C}b\u{200C}a"));
+    for (x, letter) in [(10, "a\u{200C}"), (20, "b\u{200C}"), (30, "a")] {
+        assert!(text.contains(&format!(r#"<tspan x="{x}""#)), "{text}");
+        assert!(text.contains(&format!(">{letter}</tspan>")), "{text}");
+    }
+    // Others have done their work in the layout.
+    let text = svg(&conversion, &page("Persian", "a\u{200B}b\u{2060}a\u{AD}b"));
+    assert!(text.contains(">abab<"), "{text}");
+}

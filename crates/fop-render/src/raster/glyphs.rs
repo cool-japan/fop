@@ -159,6 +159,7 @@ impl Collector<'_> {
         let (mut run, mut is_backwards, mut has_object) = (0, false, false);
         items(line, area, |item| match item {
             Item::Run { backwards, .. } => (run, is_backwards) = (run + 1, backwards),
+            Item::Hint(..) => {}
             Item::Object { .. } => has_object = true,
             Item::Cluster(glyphs, text) => {
                 let without_text = |glyph: &PlacedGlyph<'_>| PlacedGlyph {

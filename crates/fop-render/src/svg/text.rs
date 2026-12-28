@@ -70,6 +70,15 @@ pub(super) fn text_element(run: &TextRun<'_>, set: &FontSet) -> String {
                 is_accent: glyphs.iter().all(|glyph| glyph.advance == Length::ZERO),
             });
         }
+        Item::Hint(x, text) if text.chars().any(changes_glyphs) => {
+            spans.clusters.push(Cluster {
+                x: run.x + x.to_pt(),
+                text: text.to_string(),
+                // It belongs to the letter before it.
+                is_accent: true,
+            });
+        }
+        Item::Hint(..) => {}
         Item::Object { at, x, font, size } => {
             runs.extend(spans.take());
             let object = Span {
@@ -181,7 +190,8 @@ impl Spans {
             next.is_accent
         });
         let mut spans: Vec<Span> = Vec::new();
-        let is_word = |text: &str| text.chars().any(is_joining);
+        // An accent-like character without a letter before it belongs to the next one.
+        let is_word = |text: &str| text.chars().any(is_joining) || text.chars().all(changes_glyphs);
         let mut in_word = false;
         for Cluster { x, text, .. } in clusters {
             let was_in_word = std::mem::replace(&mut in_word, is_word(&text));
@@ -240,7 +250,6 @@ fn is_joining(c: char) -> bool {
         | '\u{10A00}'..='\u{10A5F}' // Kharoshthi
         | '\u{11000}'..='\u{11FFF}' // Brahmi and scripts that come from it
         | '\u{1807}' | '\u{180A}'..='\u{180F}' | '\u{1820}'..='\u{18AA}' // Mongolian
-        | '\u{200C}' | '\u{200D}'
         | '\u{A840}'..='\u{A873}' // Phags-pa
         | '\u{FB50}'..='\u{FD3D}' | '\u{FD50}'..='\u{FDFB}' | '\u{FE70}'..='\u{FEFC}'
         | '\u{10AC0}'..='\u{10AEF}' // Manichaean
@@ -250,6 +259,15 @@ fn is_joining(c: char) -> bool {
         | '\u{10F30}'..='\u{10FCB}' // Sogdian, Old Uyghur, Chorasmian
         | '\u{1E900}'..='\u{1E94B}' // Adlam
     )
+}
+
+/// Whether an invisible character has an effect on the glyphs next to it: grapheme joiner,
+/// joiner and non-joiner, variation selectors and tags. The viewer needs them as layout
+/// did. It does not need places to break a line or the order of the text.
+fn changes_glyphs(c: char) -> bool {
+    matches!(c,
+        '\u{034F}' | '\u{180B}'..='\u{180D}' | '\u{180F}' | '\u{200C}' | '\u{200D}'
+        | '\u{FE00}'..='\u{FE0F}' | '\u{E0020}'..='\u{E007F}' | '\u{E0100}'..='\u{E01EF}')
 }
 
 /// The character for the hyphen at the end of a line, if this run is one. U+00AD, which

@@ -175,7 +175,7 @@ impl PsPage {
         run.items(|item| match item {
             Item::Run { backwards, .. } => is_backwards = backwards,
             // The character for objects in a text has no appearance.
-            Item::Object { .. } => {}
+            Item::Object { .. } | Item::Hint(..) => {}
             Item::Cluster(glyphs, text) => {
                 for (index, glyph) in glyphs.iter().enumerate() {
                     let code = fonts.code(glyphs, index, text, is_backwards);

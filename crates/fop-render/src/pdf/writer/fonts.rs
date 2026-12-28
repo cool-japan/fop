@@ -129,6 +129,7 @@ impl TextFonts {
                     is_missing |= glyphs.iter().any(|glyph| glyph.missing);
                     want(&mut wanted, set, glyphs, text);
                 }
+                Item::Hint(..) => {}
                 Item::Object { font, .. } => {
                     has_object = true;
                     wanted.entry(font).or_default().needs_placeholder = true;

@@ -29,6 +29,9 @@ pub(crate) enum Item<'a> {
     },
     /// Glyphs that belong together. Their places count from the start of the line.
     Cluster(&'a [PlacedGlyph<'a>], &'a str),
+    /// Characters without any appearance, and their place. They matter only to a format
+    /// whose viewer chooses the glyphs again.
+    Hint(Length, &'a str),
     /// The character for an object in the text of the user, with its place and a font
     /// that is near it
     Object {
@@ -80,6 +83,8 @@ pub(crate) fn items(line: &ShapedLine, area: &Area, mut each: impl FnMut(Item<'_
             let is_hint = !is_hyphen && text.chars().all(is_invisible);
             if !is_hint || cluster.iter().any(|glyph| glyph.missing) {
                 each(Item::Cluster(cluster, text));
+            } else {
+                each(Item::Hint(first.x, text));
             }
         }
         start += line.run_width(number);

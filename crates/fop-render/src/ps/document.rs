@@ -108,8 +108,11 @@ impl PsDocument {
     fn embedded(&self) -> impl Iterator<Item = &EmbeddedFont> {
         let fonts = self.fonts();
         let is_used = move |index: usize| fonts.contains(&PsFont::Embedded(index));
+        // Of a font that must not be divided, all parts are in the document.
         let fonts = self.embedded.iter().enumerate();
-        fonts.filter_map(move |(index, font)| is_used(index).then_some(font))
+        fonts.filter_map(move |(index, font)| {
+            (font.is_part_of_whole || is_used(index)).then_some(font)
+        })
     }
 
     /// The standard fonts with their encodings

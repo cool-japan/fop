@@ -1,7 +1,7 @@
 //! Outlines of glyphs, for formats that cannot name the font.
 
 use super::Segment;
-use fop_fonts::{outline, FontSubset, GlyphId, LoadedFace, OutlinePen};
+use fop_fonts::{checked_outline, FontSubset, GlyphId, LoadedFace, OutlinePen};
 use std::sync::Arc;
 
 /// The shape of a glyph in font units, with y upwards from the baseline. It is filled
@@ -43,9 +43,9 @@ pub(crate) fn outline_of(
     text: &str,
 ) -> Result<Drawing, String> {
     let mut pen = Pen::default();
-    let is_drawn = outline(face, glyph, &mut pen);
-    // A font tells nobody whether a glyph is meant to be empty. If it cannot be put
-    // into a subset either, it is damaged.
+    let is_drawn = checked_outline(face, glyph, &mut pen).map_err(|error| error.to_string())?;
+    // Other damage, as of the tables that say where the outline is, is known to the
+    // subset, if the font allows one.
     if !is_drawn && !text.chars().all(char::is_whitespace) {
         let subset = FontSubset::new(Arc::clone(face));
         let damaged = subset.map(|mut subset| subset.damaged_glyphs(&[glyph]));
