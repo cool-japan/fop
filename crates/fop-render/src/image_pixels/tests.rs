@@ -168,11 +168,7 @@ fn equal_files_are_converted_once_and_broken_ones_are_left_out() {
     assert_eq!(found, [Some(1), None, Some(2), Some(1), None]);
     let events = sink.take();
     let ids: Vec<&str> = events.iter().map(|event| event.id.as_str()).collect();
-    assert!(!ids.is_empty());
-    assert!(
-        ids.iter().all(|id| *id == "images.unsupported-format"),
-        "{ids:?}"
-    );
+    assert_eq!(ids, ["images.unsupported-format"], "one for both uses");
 }
 
 #[test]
@@ -271,6 +267,11 @@ fn rasters_survive_as_png() {
         *read,
         raster(Samples::U8(colors), RasterColor::Rgb, alpha())
     );
+    // A table may be longer than one bit can count, but not in PNG.
+    let long = RasterColor::Indexed(vec![[1, 2, 3], [4, 5, 6], [7, 8, 9]]);
+    let file = write_png(&raster(bits(), long, None)).expect("test: PNG");
+    let read = decode(&file).expect("test: decode");
+    assert_eq!(*read, raster(bits(), palette(), None));
     // Inks become light: 255 - ink, darkened by black
     let inks = vec![0, 0, 0, 0, 255, 0, 0, 0, 0, 0, 0, 255];
     let file = write_png(&raster(Samples::U8(inks), RasterColor::Cmyk, None)).expect("test: PNG");

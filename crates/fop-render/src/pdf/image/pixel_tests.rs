@@ -463,7 +463,8 @@ fn orientation_is_in_the_matrix() {
 #[cfg(feature = "raster")]
 mod jpeg {
     use super::*;
-    use crate::image_pixels::tests::jpeg::{cmyk_file, jpeg_file, two_blocks, with_orientation};
+    use crate::image_pixels::tests::jpeg::{cmyk_file, jpeg_file, two_blocks};
+    use crate::image_pixels::tests::jpeg::{with_orientation, ycck_file};
     use oxiarc_jpeg::{ColorSpace, EncodeProcess, EntropyCoding, InputColor, MarkerPolicy};
 
     fn integers(values: &[i64]) -> PdfValue {
@@ -482,6 +483,7 @@ mod jpeg {
         let ink = ([255, 0, 0, 0], [0, 0, 0, 255]);
         let adobe = cmyk_file(ink.0, ink.1, true);
         let plain = cmyk_file(ink.0, ink.1, false);
+        let ycck = ycck_file(ink.0, ink.1);
         let inverted = integers(&[1, 0, 1, 0, 1, 0, 1, 0]);
         let cases = [
             ("gray", &gray, "DeviceGray", None),
@@ -489,6 +491,7 @@ mod jpeg {
             ("progressive", &progressive, "DeviceRGB", None),
             ("turned", &turned, "DeviceGray", None),
             ("Adobe", &adobe, "DeviceCMYK", Some(&inverted)),
+            ("YCCK", &ycck, "DeviceCMYK", Some(&inverted)),
             ("plain CMYK", &plain, "DeviceCMYK", None),
         ];
         for (name, file, space, decode) in cases {
@@ -584,12 +587,14 @@ mod jpeg {
         let (cyan, black) = ([255, 0, 0, 0], [0, 0, 0, 255]);
         let adobe = cmyk_file(cyan, black, true);
         let plain = cmyk_file(cyan, black, false);
-        let pdf = render(&[&adobe, &plain]).to_bytes().expect("test: bytes");
+        let ycck = ycck_file(cyan, black);
+        let pdf = render(&[&adobe, &plain, &ycck]);
+        let pdf = pdf.to_bytes().expect("test: bytes");
         let Some(samples) = poppler("cmyk", &pdf) else {
             return;
         };
-        // Images 40 x 20 points at 10, 10 and at 10, 40
-        for (kind, y) in [("Adobe", 20), ("plain", 50)] {
+        // Images 40 x 20 points at 10, 10, at 10, 40 and at 10, 70
+        for (kind, y) in [("Adobe", 20), ("plain", 50), ("YCCK", 80)] {
             let pixel = |x: usize| &samples[(y * 100 + x) * 3..][..3];
             let (left, right) = (pixel(15), pixel(45));
             let is_cyan = left[0] < 60 && left[1] > 130 && left[2] > 180;

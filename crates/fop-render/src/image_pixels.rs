@@ -13,6 +13,7 @@ use fop_resources::{
 use fop_types::{FopError, Result};
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::ops::Range;
 use std::sync::Arc;
 
 /// The images of one document
@@ -66,7 +67,7 @@ impl DocumentImages {
     pub fn load(&self, file: &[u8]) -> Result<LoadedImage> {
         let id = self.store.insert(&self.ctx, Arc::from(file))?;
         let info = self.store.info(id);
-        let info = info.ok_or_else(|| FopError::Image("the image is missing".to_string()))?;
+        let info = info.ok_or_else(missing)?;
         Ok(LoadedImage { id, info })
     }
 
@@ -83,7 +84,7 @@ impl DocumentImages {
     /// The file as it is in the area tree
     fn source(&self, image: &LoadedImage) -> Result<Arc<[u8]>> {
         let source = self.store.source(image.id);
-        source.ok_or_else(|| FopError::Image("the image is missing".to_string()))
+        source.ok_or_else(missing)
     }
 
     /// Converts the images of a document and returns them by their areas.
@@ -102,15 +103,15 @@ impl DocumentImages {
         mut convert: impl FnMut(&Self, &LoadedImage) -> Result<T>,
     ) -> Result<HashMap<AreaId, T>> {
         let mut images = HashMap::new();
+        // The store copies a file and calculates its SHA-256 every time, which is
+        // slow for a logo on every page.
+        let mut files: HashMap<&[u8], Option<T>> = HashMap::new();
         for (area, file) in crate::paint::images(tree) {
-            let Some(image) = shown(self.load(file))? else {
-                continue;
-            };
-            let converted = match known.get(&image.id) {
+            let converted = match files.get(file) {
                 Some(converted) => converted.clone(),
                 None => {
-                    let converted = shown(convert(self, &image))?;
-                    known.insert(image.id, converted.clone());
+                    let converted = self.convert_file(file, known, &mut convert)?;
+                    files.insert(file, converted.clone());
                     converted
                 }
             };
@@ -119,6 +120,23 @@ impl DocumentImages {
             }
         }
         Ok(images)
+    }
+
+    fn convert_file<T: Clone>(
+        &self,
+        file: &[u8],
+        known: &mut HashMap<ImageId, Option<T>>,
+        convert: &mut impl FnMut(&Self, &LoadedImage) -> Result<T>,
+    ) -> Result<Option<T>> {
+        let Some(image) = shown(self.load(file))? else {
+            return Ok(None);
+        };
+        if let Some(converted) = known.get(&image.id) {
+            return Ok(converted.clone());
+        }
+        let converted = shown(convert(self, &image))?;
+        known.insert(image.id, converted.clone());
+        Ok(converted)
     }
 }
 
@@ -161,8 +179,15 @@ fn to_8_bits(sample: u16) -> u8 {
     ((u32::from(sample) + 128) / 257) as u8
 }
 
+// These two are mistakes of the program, which nobody has reported. They are not of
+// the kind that leaves an image out, so that they do not go unnoticed.
+
+fn missing() -> FopError {
+    FopError::Generic("the store of images has lost one".to_string())
+}
+
 fn unknown_samples() -> FopError {
-    FopError::Image("its samples are of an unknown kind".to_string())
+    FopError::Generic("the samples of an image are of an unknown kind".to_string())
 }
 
 /// All samples with 8 bits, and the numbers of a palette as such
@@ -252,8 +277,11 @@ impl<'a> Pixels<'a> {
 }
 
 /// An image file for programs that read PNG and ordinary JPEG files, such as web
-/// browsers. Nothing in it tells them to turn the picture; that is up to the
-/// caller.
+/// browsers and `usvg`. Nothing in it tells them to turn the picture; that is up to
+/// the caller.
+///
+/// Files of unusual kinds, which our decoders know but others do not, are written
+/// again as PNG.
 ///
 /// The pixels are always decoded: one damaged image can keep a whole document from
 /// being shown.
@@ -264,9 +292,15 @@ pub(crate) fn portable_file(
     let raster = images.decode(image)?;
     let upright = image.info.orientation == Orientation::Normal;
     match image.info.format {
-        ImageFormat::Png if upright => return Ok(("image/png", images.source(image)?.to_vec())),
+        ImageFormat::Png if upright => {
+            let file = images.source(image)?;
+            if is_plain_png(&file) {
+                return Ok(("image/png", file.to_vec()));
+            }
+        }
         ImageFormat::Jpeg if image.info.color != ColorModel::Cmyk => {
-            if let Some(stream) = images.jpeg_stream(image) {
+            let stream = images.jpeg_stream(image);
+            if let Some(stream) = stream.filter(|stream| is_plain_jpeg(image, stream)) {
                 let file = if upright {
                     stream.data.to_vec()
                 } else {
@@ -280,28 +314,65 @@ pub(crate) fn portable_file(
     Ok(("image/png", write_png(&raster)?))
 }
 
+/// Whether a PNG file begins and ends as the standard says. Files for iPhones begin
+/// with a chunk of their own and have another kind of compression; `usvg` reads
+/// neither these nor files without an end.
+fn is_plain_png(file: &[u8]) -> bool {
+    file.get(12..16) == Some(b"IHDR") && file.ends_with(b"\0\0\0\0IEND\xae\x42\x60\x82")
+}
+
+/// Whether other programs read a JPEG file, too. `usvg` reads neither files with red,
+/// green and blue instead of YCbCr nor those whose colours are reduced in an unusual
+/// way.
+fn is_plain_jpeg(image: &LoadedImage, stream: &JpegStream) -> bool {
+    let adobe = image.info.jpeg.and_then(|jpeg| jpeg.adobe_transform);
+    let is_rgb = adobe == Some(0) || stream.color_transform == Some(0);
+    if stream.color == ColorModel::Rgb && is_rgb {
+        return false;
+    }
+    // Baseline and progressive files begin the frame with C0 to C2. After the length,
+    // the bits, the size and a number, there are three bytes for every component. The
+    // second one has the horizontal and the vertical factor.
+    let file = &stream.data;
+    let frame = jpeg_segments(file).find(|(marker, _)| (0xc0..=0xc2).contains(marker));
+    let components = frame.and_then(|(_, segment)| file[segment].get(10..));
+    let mut factors =
+        (components.unwrap_or_default().chunks_exact(3)).map(|component| component[1]);
+    matches!(factors.next(), Some(0x11 | 0x12 | 0x21 | 0x22 | 0x41))
+        && factors.all(|factor| factor == 0x11)
+}
+
+/// The segments between the start of a JPEG file and its first scan, as their marker
+/// and all of their bytes
+fn jpeg_segments(file: &[u8]) -> impl Iterator<Item = (u8, Range<usize>)> + '_ {
+    let mut at = 2;
+    std::iter::from_fn(move || {
+        // Any number of FF may stand in front of a marker.
+        while file.get(at..at + 2)? == [0xff, 0xff] {
+            at += 1;
+        }
+        // FF, a marker, and a length that includes itself
+        let &[0xff, marker, high, low] = file.get(at..at + 4)? else {
+            return None;
+        };
+        let end = at + 2 + usize::from(u16::from_be_bytes([high, low]));
+        if marker == 0xda || end > file.len() {
+            return None;
+        }
+        Some((marker, std::mem::replace(&mut at, end)..end))
+    })
+}
+
 /// A JPEG file without its EXIF data, where the orientation is
 fn without_exif(file: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(file.len());
     let mut at = 0;
-    let mut segment = 2;
-    // Segments stand between the start of the image and the first scan: FF, a
-    // marker, and a length that includes itself.
-    while let Some(&[0xff, marker, high, low]) = file.get(segment..segment + 4) {
-        let end = segment + 2 + usize::from(u16::from_be_bytes([high, low]));
-        if marker == 0xff {
-            // Any number of these may stand in front of a marker.
-            segment += 1;
-            continue;
+    for (marker, segment) in jpeg_segments(file) {
+        let content = file.get(segment.start + 4..segment.end);
+        if marker == 0xe1 && content.is_some_and(|content| content.starts_with(b"Exif\0")) {
+            out.extend_from_slice(&file[at..segment.start]);
+            at = segment.end;
         }
-        if marker == 0xda || end > file.len() {
-            break;
-        }
-        if marker == 0xe1 && file[segment + 4..].starts_with(b"Exif\0") {
-            out.extend_from_slice(&file[at..segment]);
-            at = end;
-        }
-        segment = end;
     }
     out.extend_from_slice(&file[at..]);
     out
@@ -326,10 +397,13 @@ pub(crate) fn write_png(raster: &Raster) -> Result<Vec<u8>> {
             if (1..=256).contains(&palette.len()) =>
         {
             info.color_type = ColorType::Indexed;
+            let mut colors = palette.len();
             if matches!(raster.samples, Samples::Bits1(_)) {
                 info.bit_depth = BitDepth::One;
+                // More of them are not allowed.
+                colors = colors.min(2);
             }
-            info.palette = Some(palette.concat().into());
+            info.palette = Some(palette[..colors].concat().into());
             data.into()
         }
         (Samples::U16(samples), RasterColor::Gray | RasterColor::Rgb, alpha) => {

@@ -43,6 +43,15 @@ pub(crate) fn cmyk_file(left: [u8; 4], right: [u8; 4], adobe: bool) -> Vec<u8> {
     })
 }
 
+/// The same as Photoshop writes it: inverted, with the first three inks as YCbCr
+pub(crate) fn ycck_file(left: [u8; 4], right: [u8; 4]) -> Vec<u8> {
+    let stored = |ink: [u8; 4]| ink.map(|value| 255 - value);
+    let pixels = two_blocks(&stored(left), &stored(right));
+    jpeg_file(&pixels, InputColor::Cmyk, |options| {
+        options.jpeg_color_space = Some(oxiarc_jpeg::ColorSpace::Ycck);
+    })
+}
+
 /// The file with EXIF data that says how to turn it, as a camera writes it
 pub(crate) fn with_orientation(jpeg: &[u8], orientation: u8) -> Vec<u8> {
     let exif = exif(orientation);
@@ -67,14 +76,22 @@ fn portable(file: &[u8]) -> (&'static str, Vec<u8>) {
 fn cmyk_becomes_rgb() {
     // Full magenta, half black
     let ink = [0, 255, 0, 128];
-    for adobe in [true, false] {
-        let file = cmyk_file(ink, ink, adobe);
+    let files = [
+        ("Adobe", cmyk_file(ink, ink, true)),
+        ("plain", cmyk_file(ink, ink, false)),
+        ("YCCK", ycck_file(ink, ink)),
+    ];
+    for (kind, file) in files {
         let (media_type, file) = portable(&file);
         assert_eq!(media_type, "image/png");
         let (channels, samples) = samples(&file);
         assert_eq!((channels, samples.len()), (3, 16 * 8 * 3));
         // 255 x (255 - 128) / 255 = 127
-        assert_eq!(samples[..3], [127, 0, 127], "Adobe: {adobe}");
+        // YCbCr is rounded.
+        let near = samples[..3].iter().zip([127, 0, 127]);
+        let near = near.map(|(a, b): (&u8, u8)| a.abs_diff(b)).max();
+        let tolerance = u8::from(kind == "YCCK");
+        assert!(near <= Some(tolerance), "{kind}: {:?}", &samples[..3]);
     }
 }
 
@@ -109,4 +126,7 @@ fn browsers_get_no_second_reason_to_turn_a_picture() {
         [&upright[..2], &[0xff; 2], &upright[2..]].concat()
     );
     assert_eq!(without_exif(&turned[..12]), turned[..12]);
+    // A length that does not even include itself
+    let short = [0xff, 0xd8, 0xff, 0xe1, 0, 0, 0xff, 0xda, 0, 2];
+    assert_eq!(without_exif(&short), short);
 }

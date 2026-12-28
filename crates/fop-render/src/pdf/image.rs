@@ -159,9 +159,10 @@ impl ImageXObject {
             ColorModel::Gray => "DeviceGray",
             ColorModel::Rgb => "DeviceRGB",
             ColorModel::Cmyk => "DeviceCMYK",
+            // Not `FopError::Image`, which would mean that this has been reported
             _ => {
-                return Err(FopError::Image(
-                    "its colours are of an unknown kind".to_string(),
+                return Err(FopError::Generic(
+                    "the colours of an image are of an unknown kind".to_string(),
                 ))
             }
         };

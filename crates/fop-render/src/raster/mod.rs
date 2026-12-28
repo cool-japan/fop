@@ -727,6 +727,106 @@ mod page_tests {
         }
     }
 
+    /// `usvg` leaves an image out if it cannot read the file. What our decoders read
+    /// has to come to it in a form that it knows.
+    #[test]
+    fn unusual_files_are_not_lost() {
+        use crate::image_pixels::tests::jpeg::{jpeg_file, two_blocks, ycck_file};
+        use crate::image_pixels::tests::png_file;
+        use oxiarc_jpeg::{ColorSpace, EncodeOptions, EncodeProcess, InputColor};
+        use oxiarc_jpeg::{MarkerPolicy, Subsampling};
+
+        let pixels = two_blocks(&[255, 0, 0], &[0, 0, 255]);
+        let jpeg = |change: &dyn Fn(&mut EncodeOptions)| {
+            jpeg_file(&pixels, InputColor::Rgb, |options| change(options))
+        };
+        let rgb = |options: &mut EncodeOptions| options.jpeg_color_space = Some(ColorSpace::Rgb);
+        let without_marker = |options: &mut EncodeOptions| {
+            rgb(options);
+            options.write_adobe = MarkerPolicy::Never;
+            options.write_jfif = MarkerPolicy::Never;
+        };
+        let progressive = |options: &mut EncodeOptions| {
+            rgb(options);
+            options.process = EncodeProcess::Progressive;
+        };
+        let mut files = vec![
+            ("RGB".to_string(), jpeg(&rgb)),
+            ("RGB without a marker".into(), jpeg(&without_marker)),
+            ("progressive RGB".into(), jpeg(&progressive)),
+            ("YCCK".into(), ycck_file([0, 255, 255, 0], [255, 255, 0, 0])),
+        ];
+        let mut grays = Vec::new();
+        let one = (1, 1);
+        for subsampling in [
+            Subsampling::S444,
+            Subsampling::S422,
+            Subsampling::S440,
+            Subsampling::S420,
+            Subsampling::S411,
+            Subsampling::Custom([(2, 2), (2, 1), (2, 1), one]),
+            Subsampling::Custom([(2, 2), (1, 2), (1, 2), one]),
+            Subsampling::Custom([(1, 1), (2, 2), (2, 2), one]),
+            Subsampling::Custom([(4, 2), one, one, one]),
+            Subsampling::Custom([(3, 1), one, one, one]),
+        ] {
+            for process in [EncodeProcess::default(), EncodeProcess::Progressive] {
+                let file = jpeg(&|options| {
+                    (options.subsampling, options.process) = (subsampling, process);
+                });
+                files.push((format!("{subsampling:?} {process:?}"), file));
+            }
+        }
+
+        // One component can have factors, too, though they have no effect.
+        for factors in [(2, 2), (1, 2), (4, 1), (3, 1)] {
+            let gray = two_blocks(&[76], &[29]);
+            let file = jpeg_file(&gray, InputColor::Luma, |options| {
+                options.subsampling = Subsampling::Custom([factors; 4]);
+            });
+            grays.push((format!("gray {factors:?}"), file));
+        }
+
+        let row = [255, 0, 0, 0, 0, 255];
+        let (color, depth) = (oxiarc_png::ColorType::Rgb, oxiarc_png::BitDepth::Eight);
+        let png = png_file((2, 1), color, depth, None, &row);
+        files.push(("no end".into(), png[..png.len() - 12].to_vec()));
+        // As in apps for iPhones: a chunk before the header, no zlib header, and BGRA
+        let row = [0, 0, 0, 255, 255, 255, 0, 0, 255];
+        let packed = oxiarc_deflate::deflate(&row, 6).expect("test: deflate");
+        let mut apple = png[..8].to_vec();
+        let chunks: [(&[u8; 4], &[u8]); 4] = [
+            (b"CgBI", &[0x50, 0, 0x20, 2]),
+            (b"IHDR", &[0, 0, 0, 2, 0, 0, 0, 1, 8, 6, 0, 0, 0]),
+            (b"IDAT", &packed),
+            (b"IEND", &[]),
+        ];
+        for (kind, content) in chunks {
+            let checksum =
+                oxiarc_png::chunk::chunk_crc(oxiarc_png::chunk::ChunkType(*kind), content);
+            apple.extend((content.len() as u32).to_be_bytes());
+            apple.extend(kind);
+            apple.extend(content);
+            apple.extend(checksum.to_be_bytes());
+        }
+        files.push(("Apple".into(), apple));
+
+        let colored = [[255, 0, 0], [0, 0, 255]];
+        let files = files.into_iter().map(|file| (file, colored));
+        let grays = grays.into_iter().map(|file| (file, [[76; 3], [29; 3]]));
+        for ((name, file), [left, right]) in files.chain(grays) {
+            let area = Area::viewport_with_image(rect(0.0, 0.0, 80.0, 40.0), file);
+            let tree = document((80.0, 40.0), vec![area]);
+            let png = decoded(&first(RasterRenderer::new(72), &tree, RasterFormat::Png));
+            // Far from the middle, where reduced colours mix
+            for (x, color) in [(3, left), (76, right)] {
+                let pixel = png.pixel(x, 20);
+                let near = pixel.iter().zip(color).all(|(a, b)| a.abs_diff(b) <= 3);
+                assert!(near, "{name}, {x}: {pixel:?} instead of {color:?}");
+            }
+        }
+    }
+
     /// Two halves in one colour each: JPEG loses little of that, also at a low
     /// quality, but not where they meet.
     #[test]

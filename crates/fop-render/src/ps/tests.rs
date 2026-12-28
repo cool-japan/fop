@@ -536,7 +536,8 @@ fn ghostscript_shows_everything_in_its_place() {
 #[cfg(feature = "raster")]
 #[test]
 fn ghostscript_shows_inks_and_turned_pictures() {
-    use crate::image_pixels::tests::jpeg::{cmyk_file, jpeg_file, two_blocks, with_orientation};
+    use crate::image_pixels::tests::jpeg::{cmyk_file, jpeg_file, two_blocks};
+    use crate::image_pixels::tests::jpeg::{with_orientation, ycck_file};
     use oxiarc_jpeg::InputColor;
 
     let (cyan, black) = ([255, 0, 0, 0], [0, 0, 0, 255]);
@@ -545,12 +546,14 @@ fn ghostscript_shows_inks_and_turned_pictures() {
         cmyk_file(cyan, black, true),
         cmyk_file(cyan, black, false),
         with_orientation(&gray, 8),
+        ycck_file(cyan, black),
     ];
     // Two rows: opaque, and with an opacity of a half
     let mut areas = Vec::new();
     for (index, file) in files.into_iter().enumerate() {
         for (y, opacity) in [(10.0, None), (110.0, Some(0.5))] {
-            let frame = rect(10.0 + 90.0 * index as f64, y, 80.0, 80.0);
+            let (column, row) = ((index % 3) as f64, (index / 3) as f64);
+            let frame = rect(10.0 + 90.0 * column, y + 200.0 * row, 80.0, 80.0);
             let mut area = Area::viewport_with_image(frame, file.clone());
             area.traits.opacity = opacity;
             areas.push(area);
@@ -560,7 +563,7 @@ fn ghostscript_shows_inks_and_turned_pictures() {
         .render_to_ps(&page_with(areas))
         .expect("test: ps");
     // Nothing is decoded and stored again.
-    assert_eq!(program.matches("/DCTDecode filter").count(), 6);
+    assert_eq!(program.matches("/DCTDecode filter").count(), 8);
     let Some((width, _, samples)) = ghostscript("inks", &program) else {
         return;
     };
@@ -568,11 +571,11 @@ fn ghostscript_shows_inks_and_turned_pictures() {
         let i = (y * width + x) * 3;
         [samples[i], samples[i + 1], samples[i + 2]]
     };
-    for left in [10, 100] {
-        let ([r, g, b], dark) = (pixel(left + 20, 50), pixel(left + 60, 50));
+    for (left, top) in [(10, 0), (100, 0), (10, 200)] {
+        let ([r, g, b], dark) = (pixel(left + 20, top + 50), pixel(left + 60, top + 50));
         assert!(r < 60 && g > 130 && b > 180, "{left}: {:?}", [r, g, b]);
         assert!(dark.iter().all(|&light| light < 60), "{left}: {dark:?}");
-        let ([r, g, b], dark) = (pixel(left + 20, 150), pixel(left + 60, 150));
+        let ([r, g, b], dark) = (pixel(left + 20, top + 150), pixel(left + 60, top + 150));
         assert!((90..190).contains(&r) && g > 180 && b > 210, "{left}");
         assert!(
             dark.iter().all(|light| (100..180).contains(light)),
