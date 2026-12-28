@@ -48,6 +48,7 @@ pub struct Engine {
     fonts: RwLock<Arc<FontSet>>,
     resolver: Arc<dyn ResourceResolver>,
     limits: Limits,
+    images: ImageStoreOptions,
 }
 
 impl fmt::Debug for Engine {
@@ -75,6 +76,7 @@ impl Engine {
             fonts: RwLock::new(fonts),
             resolver: Arc::new(PolicyResolver::default()),
             limits: Limits::default(),
+            images: ImageStoreOptions::default(),
         }
     }
 
@@ -89,6 +91,13 @@ impl Engine {
     #[must_use = "this returns a new value without modifying anything"]
     pub fn with_limits(mut self, limits: Limits) -> Self {
         self.limits = limits;
+        self
+    }
+
+    /// Sets how images are kept, and the resolution of those that have none.
+    #[must_use = "this returns a new value without modifying anything"]
+    pub fn with_image_options(mut self, options: ImageStoreOptions) -> Self {
+        self.images = options;
         self
     }
 
@@ -123,7 +132,7 @@ impl Engine {
         Conversion(Arc::new(Inner {
             ctx,
             fonts: FontSession::new(self.fonts(), policy),
-            images: ImageStore::new(Arc::clone(&self.resolver), ImageStoreOptions::default()),
+            images: ImageStore::new(Arc::clone(&self.resolver), self.images),
             base,
         }))
     }

@@ -16,18 +16,22 @@ pub struct ImageId(u32);
 /// Settings of an [`ImageStore`]
 ///
 /// The limits for one image are in the [`Limits`](fop_context::Limits) of the job.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct ImageStoreOptions {
     /// Bytes of decoded images to keep for the next use: 128 MiB at first. An
     /// image that is larger alone is decoded every time.
     pub cache_bytes: usize,
+    /// The resolution of images that do not have one, in dots per inch: 72 at first.
+    /// It is the `source-resolution` of the configuration.
+    pub default_dpi: f64,
 }
 
 impl Default for ImageStoreOptions {
     fn default() -> Self {
         Self {
             cache_bytes: 128 * 1024 * 1024,
+            default_dpi: 72.0,
         }
     }
 }
@@ -37,6 +41,13 @@ impl ImageStoreOptions {
     #[must_use]
     pub fn with_cache_bytes(mut self, bytes: usize) -> Self {
         self.cache_bytes = bytes;
+        self
+    }
+
+    /// Sets [`Self::default_dpi`]
+    #[must_use]
+    pub fn with_default_dpi(mut self, dpi: f64) -> Self {
+        self.default_dpi = dpi;
         self
     }
 }
@@ -98,6 +109,7 @@ pub struct ImageStore {
     loaded: Mutex<HashMap<Hash, Arc<Slot>>>,
     images: Mutex<Images>,
     rasters: Mutex<RasterCache>,
+    default_dpi: f64,
 }
 
 type Hash = [u8; 32];
@@ -133,7 +145,14 @@ impl ImageStore {
             loaded: Mutex::default(),
             images: Mutex::default(),
             rasters: Mutex::new(RasterCache::new(options.cache_bytes)),
+            default_dpi: options.default_dpi,
         }
+    }
+
+    /// The resolution for [`ImageInfo::intrinsic_size`]
+    #[must_use]
+    pub fn default_dpi(&self) -> f64 {
+        self.default_dpi
     }
 
     /// Loads an image and reads its header

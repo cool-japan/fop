@@ -1,6 +1,6 @@
 //! The text of a paragraph, collected from inline objects of any depth
 
-use super::graphic::{svg_size, Graphic, DEFAULT_DPI};
+use super::graphic::{svg_size, Graphic};
 use super::items::{InlineKind, Object, Paragraph, ParagraphText, Piece, Slot};
 use super::leader;
 use super::metrics::set_reach;
@@ -865,7 +865,7 @@ impl Gather<'_> {
             Err(_) => None,
         };
         let info = image.and_then(|image| services.images.info(image));
-        let size = info.map(|info| info.intrinsic_size(DEFAULT_DPI));
+        let size = info.map(|info| info.intrinsic_size(services.images.default_dpi()));
         let Some(node) = tree.get(id) else {
             return Ok(());
         };

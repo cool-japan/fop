@@ -401,7 +401,7 @@ impl<'a> PageWalker<'a> {
             Some(Ok(image)) => services
                 .images
                 .info(image)
-                .map(|info| (image, info.intrinsic_size(DEFAULT_DPI))),
+                .map(|info| (image, info.intrinsic_size(services.images.default_dpi()))),
             Some(Err(ImageError::Stopped(reason))) => return Err(reason.into()),
             // It has been reported.
             Some(Err(_)) | None => None,
@@ -410,9 +410,6 @@ impl<'a> PageWalker<'a> {
         Ok(image)
     }
 }
-
-/// The resolution of images that have none, as in layout
-const DEFAULT_DPI: f64 = 72.0;
 
 /// Ends what ends before the node `number`.
 fn close(open: &mut Vec<Open>, number: usize, now: &mut Surroundings, painter: &mut impl Painter) {

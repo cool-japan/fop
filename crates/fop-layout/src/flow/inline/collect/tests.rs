@@ -6,7 +6,7 @@ use crate::flow::tree::test_support::{body, flow, node, sequence};
 use crate::flow::LayoutContext;
 use fop_context::{CollectSink, Context};
 use fop_fonts::{FontPolicy, FontSession, FontSet, StandardFonts};
-use fop_resources::{DenyAll, ImageStore, ImageStoreOptions};
+use fop_resources::{DenyAll, ImageStore, ImageStoreOptions, PolicyResolver};
 
 /// Services with the standard fonts
 pub(in crate::flow::inline) struct Job {
@@ -701,5 +701,28 @@ fn an_inline_that_begins_with_a_block() {
         ];
         assert_eq!(parts, expected, "{space:?}");
         assert_eq!(found[0].text.begun, [Anchor::Id(i)], "{space:?}");
+    }
+}
+
+/// `source-resolution` of the configuration: the image of one pixel has no resolution
+/// of its own.
+#[test]
+fn the_size_of_an_image_without_resolution_depends_on_the_setting() {
+    let data = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNoAAAAggCBd81ytgAAAABJRU5ErkJggg==";
+    let content = format!("<fo:block id=\"b\"><fo:external-graphic src=\"{data}\"/></fo:block>");
+    for (dpi, points) in [(None, 1.0), (Some(144.0), 0.5), (Some(36.0), 2.0)] {
+        let mut job = Job::new();
+        let options = ImageStoreOptions::default();
+        let options = dpi.map_or(options, |dpi| options.with_default_dpi(dpi));
+        job.images = ImageStore::new(Arc::new(PolicyResolver::default()), options);
+        let (found, _) = collect(&job, &content);
+        let sizes: Vec<_> = (found[0].text.pieces.iter())
+            .filter_map(|piece| match piece.object.as_deref() {
+                Some(Object::Graphic(graphic)) => Some((graphic.width, graphic.inner)),
+                _ => None,
+            })
+            .collect();
+        let size = Length::from_pt(points).to_mpt();
+        assert_eq!(sizes, [(size, size)], "{dpi:?}");
     }
 }

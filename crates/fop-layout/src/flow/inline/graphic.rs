@@ -14,9 +14,6 @@ use fop_core::{ComputedStyle, NodeId};
 use fop_resources::ImageId;
 use fop_types::Length;
 
-/// The resolution of images that do not have one, in dots per inch
-pub(super) const DEFAULT_DPI: f64 = 72.0;
-
 /// A graphic with its sizes
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Graphic {

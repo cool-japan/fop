@@ -150,8 +150,7 @@ fn the_tree_is_that_of_the_written_document() {
     assert!(packet(&tree).contains("<!--why--><?p i?>"));
     let (_, last) = tree
         .iter()
-        .filter(|(_, node)| matches!(node.data, FoNodeData::InstreamForeignObject { .. }))
-        .next_back()
+        .rfind(|(_, node)| matches!(node.data, FoNodeData::InstreamForeignObject { .. }))
         .expect("test: a picture");
     let FoNodeData::InstreamForeignObject { foreign_xml, .. } = &last.data else {
         panic!("test: a picture");
