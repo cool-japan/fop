@@ -42,7 +42,7 @@ mod services;
 
 pub use area::{Area, AreaId, AreaTree, AreaType};
 pub use fop_types::{FopError, Result};
-pub use layout::properties::measure_text_width;
+pub use layout::properties::{area_line, measure_text_width, text_style};
 pub use layout::{
     ColumnWidth, KnuthPlassBreaker, LayoutEngine, ListLayout, ListMarkerStyle, PageBreaker,
     TableLayout,
