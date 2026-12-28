@@ -83,6 +83,7 @@ fn secret_document() -> (PdfDocument, Vec<&'static [u8]>) {
         bits_per_component: 8,
         filter: "DCTDecode".to_string(),
         data: b"\xFF\xD8SECRETIMAGE".to_vec(),
+        ..ImageXObject::default()
     });
     first.content.extend_from_slice(b"q /Im0 Do Q\n");
     document.add_page(first);

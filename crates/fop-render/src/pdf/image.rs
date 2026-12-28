@@ -1,15 +1,24 @@
 //! PDF Image XObject support
 //!
-//! Handles embedding images (PNG, JPEG) as XObjects in PDF documents.
+//! JPEG files go into the PDF as they are, where a reader of the PDF can decode
+//! them. The samples of all other images are stored with FlateDecode, and their
+//! transparency as a soft mask.
 
-use crate::image::{ImageFormat, ImageInfo};
-use fop_types::Result;
-use jpeg_decoder::Decoder;
+use super::document::object::{ObjectRef, ObjectWriter, PdfDict, PdfValue, StreamData};
+use super::document::PdfDocument;
+use crate::image::ImageInfo;
+use crate::image_pixels::{big_endian, DocumentImages, LoadedImage, Pixels};
+use fop_layout::{AreaId, AreaTree};
+use fop_resources::{ColorModel, ImageFormat, ImageId, JpegStream, Orientation, Raster};
+use fop_resources::{RasterColor, Samples};
+use fop_types::{FopError, Result};
 use oxiarc_deflate::zlib_compress;
-use std::io::Cursor;
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::sync::Arc;
 
 /// PDF Image XObject representation
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct ImageXObject {
     /// Image width in pixels
     pub width: u32,
@@ -17,201 +26,345 @@ pub struct ImageXObject {
     /// Image height in pixels
     pub height: u32,
 
-    /// Color space (DeviceRGB, DeviceGray, etc.)
+    /// The device colour space of the samples, or of the colours in `palette`:
+    /// DeviceGray, DeviceRGB or DeviceCMYK
     pub color_space: String,
 
-    /// Bits per component (typically 8)
+    /// Bits per component: 1, 8 or 16
     pub bits_per_component: u8,
 
-    /// Filter name (DCTDecode for JPEG, FlateDecode for PNG)
+    /// Filter name (DCTDecode for JPEG, FlateDecode for all others)
     pub filter: String,
 
-    /// Raw image data (JPEG data for DCTDecode, compressed for FlateDecode)
+    /// Image data (JPEG data for DCTDecode, compressed for FlateDecode)
     pub data: Vec<u8>,
+
+    /// The colours as red, green and blue, if the samples are their numbers; at
+    /// most 256
+    pub palette: Option<Vec<[u8; 3]>>,
+
+    /// ICC profile for the colours, with as many components as `color_space`
+    pub icc_profile: Option<Arc<[u8]>>,
+
+    /// Whether the largest sample stands for no ink, as in the CMYK files of Adobe
+    pub inverted: bool,
+
+    /// The parameter `ColorTransform` of DCTDecode
+    pub color_transform: Option<u8>,
+
+    /// The opacity of each pixel with 8 bits, compressed for FlateDecode
+    pub soft_mask: Option<Vec<u8>>,
+
+    /// How the picture has to be turned when it is painted
+    pub orientation: Orientation,
+}
+
+/// An image of a document as a page uses it
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ImageUse {
+    /// Its index in the images of the document
+    pub index: usize,
+    /// How the stored picture has to be turned
+    pub orientation: Orientation,
+}
+
+/// The images that a document has already, so that each of them is stored once
+#[derive(Debug, Default)]
+pub(super) struct ImageCollection {
+    images: DocumentImages,
+    known: HashMap<ImageId, Option<ImageUse>>,
+}
+
+impl ImageCollection {
+    /// Adds the images of an area tree to the document and returns them by their
+    /// areas. Those that cannot be shown are reported and left out.
+    pub fn collect(
+        &mut self,
+        tree: &AreaTree,
+        document: &mut PdfDocument,
+    ) -> Result<HashMap<AreaId, ImageUse>> {
+        self.images.convert(tree, &mut self.known, |images, image| {
+            let object = ImageXObject::new(images, image)?;
+            let orientation = object.orientation;
+            Ok(ImageUse {
+                index: document.add_image_xobject(object),
+                orientation,
+            })
+        })
+    }
 }
 
 impl ImageXObject {
+    /// Create an XObject from an image file of any format that can be decoded
+    ///
+    /// # Errors
+    ///
+    /// If the image is damaged, too large, or of an unknown kind.
+    pub fn from_bytes(file: &[u8]) -> Result<Self> {
+        let images = DocumentImages::silent();
+        Self::new(&images, &images.load(file)?)
+    }
+
     /// Create an XObject from ImageInfo
+    ///
+    /// # Errors
+    ///
+    /// Like [`Self::from_bytes`]
     pub fn from_image_info(info: &ImageInfo) -> Result<Self> {
-        match info.format {
-            ImageFormat::JPEG => Self::from_jpeg(&info.data),
-            ImageFormat::PNG => Self::from_png(&info.data),
-            ImageFormat::Unknown => Err(fop_types::FopError::Generic(
-                "Cannot create XObject from unknown image format".to_string(),
-            )),
-        }
+        Self::from_bytes(&info.data)
     }
 
     /// Create an XObject from JPEG data
     ///
-    /// JPEG images can be embedded directly in PDF using the DCTDecode filter,
-    /// which allows the raw JPEG data to be used without decompression.
+    /// The file is embedded unchanged with the DCTDecode filter, unless it is of a
+    /// kind that PDF does not allow; then its samples are.
+    ///
+    /// # Errors
+    ///
+    /// If this is not a JPEG file, and like [`Self::from_bytes`]
     pub fn from_jpeg(jpeg_data: &[u8]) -> Result<Self> {
-        // Decode JPEG to extract metadata
-        let mut decoder = Decoder::new(Cursor::new(jpeg_data));
-        decoder.read_info().map_err(|e| {
-            fop_types::FopError::Generic(format!("Failed to read JPEG info: {}", e))
-        })?;
-
-        let metadata = decoder.info().ok_or_else(|| {
-            fop_types::FopError::Generic("JPEG decoder info not available".to_string())
-        })?;
-
-        let width = metadata.width;
-        let height = metadata.height;
-
-        // Determine color space from pixel format
-        let color_space = match metadata.pixel_format {
-            jpeg_decoder::PixelFormat::L8 => "DeviceGray",
-            jpeg_decoder::PixelFormat::L16 => "DeviceGray",
-            jpeg_decoder::PixelFormat::RGB24 => "DeviceRGB",
-            jpeg_decoder::PixelFormat::CMYK32 => "DeviceCMYK",
-        };
-
-        Ok(Self {
-            width: width as u32,
-            height: height as u32,
-            color_space: color_space.to_string(),
-            bits_per_component: 8,
-            filter: "DCTDecode".to_string(),
-            data: jpeg_data.to_vec(),
-        })
+        Self::of_format(jpeg_data, ImageFormat::Jpeg)
     }
 
     /// Create an XObject from PNG data
     ///
-    /// PNG images require decompression and recompression with FlateDecode.
+    /// # Errors
+    ///
+    /// If this is not a PNG file, and like [`Self::from_bytes`]
     pub fn from_png(png_data: &[u8]) -> Result<Self> {
-        use std::io::Cursor;
-        // Decode PNG using png crate
-        let decoder = png::Decoder::new(Cursor::new(png_data));
-        let mut reader = decoder
-            .read_info()
-            .map_err(|e| fop_types::FopError::Generic(format!("PNG decode error: {}", e)))?;
+        Self::of_format(png_data, ImageFormat::Png)
+    }
 
-        let info = reader.info();
-        let width = info.width;
-        let height = info.height;
-        let color_type = info.color_type;
-        let bit_depth = info.bit_depth;
-
-        // Validate bit depth
-        if bit_depth != png::BitDepth::Eight {
-            return Err(fop_types::FopError::Generic(
-                "Only 8-bit PNG images are supported".to_string(),
-            ));
+    fn of_format(file: &[u8], expected: ImageFormat) -> Result<Self> {
+        let format = ImageFormat::detect(file);
+        if format != expected {
+            return Err(FopError::Image(format!(
+                "this is not a {expected} image (format: {format})"
+            )));
         }
+        Self::from_bytes(file)
+    }
 
-        // Determine color space and expected components
-        let (color_space, components) = match color_type {
-            png::ColorType::Rgb => ("DeviceRGB", 3),
-            png::ColorType::Rgba => ("DeviceRGB", 3), // We'll strip alpha
-            png::ColorType::Grayscale => ("DeviceGray", 1),
-            png::ColorType::GrayscaleAlpha => ("DeviceGray", 1), // We'll strip alpha
-            png::ColorType::Indexed => {
-                return Err(fop_types::FopError::Generic(
-                    "Indexed PNG images are not supported".to_string(),
+    pub(super) fn new(images: &DocumentImages, image: &LoadedImage) -> Result<Self> {
+        let mut object = match images.jpeg_stream(image) {
+            Some(stream) => Self::of_jpeg_stream(stream, image)?,
+            None => Self::of_raster(&*images.decode(image)?)?,
+        };
+        object.orientation = image.info.orientation;
+        Ok(object)
+    }
+
+    fn of_jpeg_stream(stream: JpegStream, image: &LoadedImage) -> Result<Self> {
+        let color_space = match stream.color {
+            ColorModel::Gray => "DeviceGray",
+            ColorModel::Rgb => "DeviceRGB",
+            ColorModel::Cmyk => "DeviceCMYK",
+            _ => {
+                return Err(FopError::Image(
+                    "its colours are of an unknown kind".to_string(),
                 ))
             }
         };
-
-        // Allocate buffer for decoded image
-        let buf_size = reader.output_buffer_size().ok_or_else(|| {
-            fop_types::FopError::Generic("PNG: could not determine output buffer size".to_string())
-        })?;
-        let mut buf = vec![0; buf_size];
-        let output_info = reader
-            .next_frame(&mut buf)
-            .map_err(|e| fop_types::FopError::Generic(format!("PNG frame error: {}", e)))?;
-
-        // Get actual decoded data
-        let decoded_data = &buf[..output_info.buffer_size()];
-
-        // Strip alpha channel if present
-        let rgb_data = if color_type == png::ColorType::Rgba {
-            Self::strip_alpha_rgba(decoded_data, width, height)
-        } else if color_type == png::ColorType::GrayscaleAlpha {
-            Self::strip_alpha_grayscale(decoded_data, width, height)
-        } else {
-            decoded_data.to_vec()
-        };
-
-        // Validate data size
-        let expected_size = (width * height) as usize * components;
-        if rgb_data.len() != expected_size {
-            return Err(fop_types::FopError::Generic(format!(
-                "Unexpected PNG data size: got {}, expected {}",
-                rgb_data.len(),
-                expected_size
-            )));
-        }
-
-        // Compress data using FlateDecode (zlib)
-        let compressed_data = Self::compress_data(&rgb_data)?;
-
         Ok(Self {
-            width,
-            height,
+            width: image.info.width,
+            height: image.info.height,
             color_space: color_space.to_string(),
             bits_per_component: 8,
-            filter: "FlateDecode".to_string(),
-            data: compressed_data,
+            filter: "DCTDecode".to_string(),
+            data: stream.data.to_vec(),
+            icc_profile: stream.icc,
+            inverted: stream.inverted,
+            color_transform: stream.color_transform,
+            ..Self::default()
         })
     }
 
-    /// Strip alpha channel from RGBA data
-    fn strip_alpha_rgba(rgba_data: &[u8], width: u32, height: u32) -> Vec<u8> {
-        let pixel_count = (width * height) as usize;
-        let mut rgb_data = Vec::with_capacity(pixel_count * 3);
+    fn of_raster(raster: &Raster) -> Result<Self> {
+        let eight = |raster| -> Result<_> {
+            let pixels = Pixels::colors(raster)?;
+            let color_space = match pixels.channels {
+                1 => "DeviceGray",
+                4 => "DeviceCMYK",
+                _ => "DeviceRGB",
+            };
+            Ok((color_space, 8, pixels.samples, None))
+        };
+        let (color_space, bits, samples, palette) = match (&raster.samples, &raster.color) {
+            (Samples::Bits1(data) | Samples::U8(data), RasterColor::Indexed(palette))
+                if (1..=256).contains(&palette.len()) =>
+            {
+                let bits = raster.samples.bits();
+                ("DeviceRGB", bits, Cow::from(data), Some(palette.clone()))
+            }
+            (Samples::Bits1(data), RasterColor::Gray) => ("DeviceGray", 1, data.into(), None),
+            (Samples::U16(data), RasterColor::Gray) => {
+                ("DeviceGray", 16, big_endian(data).into(), None)
+            }
+            (Samples::U16(data), RasterColor::Rgb) => {
+                ("DeviceRGB", 16, big_endian(data).into(), None)
+            }
+            (Samples::U16(data), RasterColor::Cmyk) => {
+                ("DeviceCMYK", 16, big_endian(data).into(), None)
+            }
+            _ => eight(raster)?,
+        };
+        let soft_mask = raster.alpha.as_deref().map(compress).transpose()?;
+        Ok(Self {
+            width: raster.width,
+            height: raster.height,
+            color_space: color_space.to_string(),
+            bits_per_component: bits,
+            filter: "FlateDecode".to_string(),
+            data: compress(&samples)?,
+            palette,
+            icc_profile: raster.icc.clone(),
+            soft_mask,
+            ..Self::default()
+        })
+    }
 
-        for i in 0..pixel_count {
-            let offset = i * 4;
-            rgb_data.push(rgba_data[offset]); // R
-            rgb_data.push(rgba_data[offset + 1]); // G
-            rgb_data.push(rgba_data[offset + 2]); // B
-                                                  // Skip alpha channel
+    /// The first version of PDF that has everything this image needs
+    pub(super) fn required_version(&self) -> (u32, u32) {
+        let samples = match (self.bits_per_component, &self.soft_mask) {
+            (16, _) => (1, 5),
+            (_, Some(_)) => (1, 4),
+            _ => (1, 0),
+        };
+        let profile = self.usable_profile().map_or((1, 0), profile_version);
+        samples.max(profile)
+    }
+
+    /// The ICC profile, unless it is for something else than PDF allows (ISO
+    /// 32000-1, table 67)
+    fn usable_profile(&self) -> Option<&Arc<[u8]>> {
+        self.icc_profile.as_ref().filter(|profile| {
+            let class = profile.get(12..16).unwrap_or_default();
+            let is_for_colors = matches!(class, b"scnr" | b"mntr" | b"prtr" | b"spac");
+            is_for_colors && profile.get(8).is_some_and(|major| (2..=4).contains(major))
+        })
+    }
+
+    /// The ICC profile that a file of this kind gets. PDF 1.4, the base of PDF/A-1,
+    /// has no profiles of version 4.
+    pub(super) fn profile_for(&self, pdf_a: bool) -> Option<&Arc<[u8]>> {
+        self.usable_profile()
+            .filter(|profile| !pdf_a || profile_version(profile) <= (1, 4))
+    }
+
+    /// The entries of the dictionary that describe the samples
+    fn describe(&self, profile: Option<ObjectRef>) -> PdfDict {
+        let device = PdfValue::name(&self.color_space);
+        let base = match profile {
+            Some(profile) => PdfValue::Array(vec![PdfValue::name("ICCBased"), profile.into()]),
+            None => device,
+        };
+        let space = match &self.palette {
+            Some(palette) => PdfValue::Array(vec![
+                PdfValue::name("Indexed"),
+                base,
+                PdfValue::Integer(palette.len() as i64 - 1),
+                PdfValue::Bytes(palette.concat()),
+            ]),
+            None => base,
+        };
+        let mut dict = PdfDict::of_type("XObject")
+            .with("Subtype", PdfValue::name("Image"))
+            .with("Width", i64::from(self.width))
+            .with("Height", i64::from(self.height))
+            .with("ColorSpace", space)
+            .with("BitsPerComponent", i64::from(self.bits_per_component))
+            .with("Filter", PdfValue::name(&self.filter));
+        if self.inverted {
+            let ranges = [1, 0].repeat(self.components());
+            let ranges: Vec<PdfValue> = ranges.into_iter().map(PdfValue::Integer).collect();
+            dict.insert("Decode", ranges);
         }
-
-        rgb_data
-    }
-
-    /// Strip alpha channel from grayscale+alpha data
-    fn strip_alpha_grayscale(ga_data: &[u8], width: u32, height: u32) -> Vec<u8> {
-        let pixel_count = (width * height) as usize;
-        let mut gray_data = Vec::with_capacity(pixel_count);
-
-        for i in 0..pixel_count {
-            let offset = i * 2;
-            gray_data.push(ga_data[offset]); // Gray
-                                             // Skip alpha channel
+        if let Some(transform) = self.color_transform {
+            let parameters = PdfDict::new().with("ColorTransform", i64::from(transform));
+            dict.insert("DecodeParms", parameters);
         }
-
-        gray_data
+        dict
     }
 
-    /// Compress data using zlib (FlateDecode)
-    fn compress_data(data: &[u8]) -> Result<Vec<u8>> {
-        zlib_compress(data, 6)
-            .map_err(|e| fop_types::FopError::Generic(format!("Compression error: {}", e)))
+    /// Components of the device colour space
+    fn components(&self) -> usize {
+        match self.color_space.as_str() {
+            "DeviceGray" => 1,
+            "DeviceCMYK" => 4,
+            _ => 3,
+        }
     }
 
-    /// Generate the PDF XObject dictionary and stream
+    /// Writes the image and the objects that belong to it. `profiles` has the ICC
+    /// profiles that are in the file already.
+    pub(super) fn write(
+        &self,
+        writer: &mut ObjectWriter,
+        profiles: &mut HashMap<Arc<[u8]>, ObjectRef>,
+        pdf_a: bool,
+    ) -> Result<ObjectRef> {
+        let target = writer.allocate();
+        let profile = match self.profile_for(pdf_a) {
+            None => None,
+            Some(profile) => Some(match profiles.get(profile) {
+                Some(&object) => object,
+                None => {
+                    let object = writer.allocate();
+                    let dict = PdfDict::new()
+                        .with("N", self.components() as i64)
+                        .with("Alternate", PdfValue::name(&self.color_space));
+                    writer.write_stream(object, dict, profile, StreamData::Compressible)?;
+                    profiles.insert(Arc::clone(profile), object);
+                    object
+                }
+            }),
+        };
+        let mut dict = self.describe(profile);
+        if let Some(mask) = &self.soft_mask {
+            let object = writer.allocate();
+            let mask_dict = Self {
+                width: self.width,
+                height: self.height,
+                color_space: "DeviceGray".to_string(),
+                bits_per_component: 8,
+                filter: "FlateDecode".to_string(),
+                ..Self::default()
+            }
+            .describe(None);
+            writer.write_stream(object, mask_dict, mask, StreamData::Verbatim)?;
+            dict.insert("SMask", object);
+        }
+        writer.write_stream(target, dict, &self.data, StreamData::Verbatim)?;
+        Ok(target)
+    }
+
+    /// Generate the PDF XObject dictionary up to the start of the stream
+    ///
+    /// The ICC profile and the soft mask are objects of their own, which this
+    /// cannot refer to; [`PdfDocument`] writes them.
     pub fn to_pdf_stream(&self, object_id: u32) -> String {
-        let mut result = String::new();
-
-        // Object header
-        result.push_str(&format!("{} 0 obj\n", object_id));
-        result.push_str("<<\n");
-        result.push_str("/Type /XObject\n");
-        result.push_str("/Subtype /Image\n");
-        result.push_str(&format!("/Width {}\n", self.width));
-        result.push_str(&format!("/Height {}\n", self.height));
-        result.push_str(&format!("/ColorSpace /{}\n", self.color_space));
-        result.push_str(&format!("/BitsPerComponent {}\n", self.bits_per_component));
-        result.push_str(&format!("/Filter /{}\n", self.filter));
-        result.push_str(&format!("/Length {}\n", self.data.len()));
-        result.push_str(">>\n");
-        result.push_str("stream\n");
+        let mut result = format!("{object_id} 0 obj\n<<\n/Type /XObject\n/Subtype /Image\n");
+        let space = match &self.palette {
+            Some(palette) => {
+                let colors = palette.as_flattened().iter();
+                let colors: String = colors.map(|byte| format!("{byte:02X}")).collect();
+                let last = palette.len().saturating_sub(1);
+                format!("[/Indexed /{} {last} <{colors}>]", self.color_space)
+            }
+            None => format!("/{}", self.color_space),
+        };
+        result.push_str(&format!(
+            "/Width {}\n/Height {}\n/ColorSpace {space}\n/BitsPerComponent {}\n/Filter /{}\n",
+            self.width, self.height, self.bits_per_component, self.filter
+        ));
+        if self.inverted {
+            let ranges = vec!["1 0"; self.components()].join(" ");
+            result.push_str(&format!("/Decode [{ranges}]\n"));
+        }
+        if let Some(transform) = self.color_transform {
+            result.push_str(&format!("/DecodeParms <</ColorTransform {transform}>>\n"));
+        }
+        result.push_str(&format!("/Length {}\n>>\nstream\n", self.data.len()));
 
         // Binary data will be added separately
         result
@@ -228,9 +381,28 @@ impl ImageXObject {
     }
 }
 
+fn compress(data: &[u8]) -> Result<Vec<u8>> {
+    zlib_compress(data, 6).map_err(|e| FopError::Generic(format!("Compression error: {e}")))
+}
+
+/// The version of PDF that came with this version of ICC profiles (ISO 32000-1,
+/// table 67). The header has it as major version, minor version and revision.
+fn profile_version(profile: &Arc<[u8]>) -> (u32, u32) {
+    match (profile.get(8), profile.get(9).map(|minor| minor >> 4)) {
+        (Some(4), Some(0)) => (1, 5),
+        (Some(4), Some(1)) => (1, 6),
+        (Some(4), _) => (1, 7),
+        _ => (1, 3),
+    }
+}
+
+#[cfg(test)]
+mod pixel_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::image::ImageFormat;
 
     // Minimal JPEG header (SOI + SOF0 + EOI)
     fn minimal_jpeg() -> Vec<u8> {
@@ -305,9 +477,9 @@ mod tests {
     /// Create a minimal valid PNG image (1x1 red pixel)
     fn create_test_png() -> Vec<u8> {
         let mut png_data = Vec::new();
-        let mut encoder = png::Encoder::new(&mut png_data, 1, 1);
-        encoder.set_color(png::ColorType::Rgb);
-        encoder.set_depth(png::BitDepth::Eight);
+        let mut encoder = oxiarc_png::Encoder::new(&mut png_data, 1, 1);
+        encoder.set_color(oxiarc_png::ColorType::Rgb);
+        encoder.set_depth(oxiarc_png::BitDepth::Eight);
 
         let mut writer = encoder.write_header().expect("test: should succeed");
         let data = vec![255, 0, 0]; // Red pixel
@@ -356,7 +528,7 @@ mod tests {
             0, 255, 0, 128, // Green with half alpha
         ];
 
-        let rgb = ImageXObject::strip_alpha_rgba(&rgba, 2, 1);
+        let rgb = pixel_tests::colors(oxiarc_png::ColorType::Rgba, 2, &rgba);
 
         assert_eq!(rgb, vec![255, 0, 0, 0, 255, 0]);
     }
@@ -368,7 +540,7 @@ mod tests {
             64, 128, // Gray 64 with half alpha
         ];
 
-        let gray = ImageXObject::strip_alpha_grayscale(&ga, 2, 1);
+        let gray = pixel_tests::colors(oxiarc_png::ColorType::GrayscaleAlpha, 2, &ga);
 
         assert_eq!(gray, vec![128, 64]);
     }
@@ -411,7 +583,7 @@ mod tests_extended {
 
     // ── JPEG magic bytes and header ──────────────────────────────────────────
 
-    /// Minimal valid JPEG with real scan data (enough for jpeg_decoder)
+    /// The headers of a JPEG file, without a scan
     fn minimal_jpeg() -> Vec<u8> {
         vec![
             0xFF, 0xD8, // SOI
@@ -434,9 +606,9 @@ mod tests_extended {
 
     fn create_test_png_1x1() -> Vec<u8> {
         let mut png_data = Vec::new();
-        let mut encoder = png::Encoder::new(&mut png_data, 1, 1);
-        encoder.set_color(png::ColorType::Rgb);
-        encoder.set_depth(png::BitDepth::Eight);
+        let mut encoder = oxiarc_png::Encoder::new(&mut png_data, 1, 1);
+        encoder.set_color(oxiarc_png::ColorType::Rgb);
+        encoder.set_depth(oxiarc_png::BitDepth::Eight);
         let mut writer = encoder.write_header().expect("test: should succeed");
         writer
             .write_image_data(&[255u8, 0, 0])
@@ -447,9 +619,9 @@ mod tests_extended {
 
     fn create_test_png_gray() -> Vec<u8> {
         let mut png_data = Vec::new();
-        let mut encoder = png::Encoder::new(&mut png_data, 2, 2);
-        encoder.set_color(png::ColorType::Grayscale);
-        encoder.set_depth(png::BitDepth::Eight);
+        let mut encoder = oxiarc_png::Encoder::new(&mut png_data, 2, 2);
+        encoder.set_color(oxiarc_png::ColorType::Grayscale);
+        encoder.set_depth(oxiarc_png::BitDepth::Eight);
         let mut writer = encoder.write_header().expect("test: should succeed");
         writer
             .write_image_data(&[100u8, 150, 200, 250])
@@ -460,9 +632,9 @@ mod tests_extended {
 
     fn create_test_png_rgba() -> Vec<u8> {
         let mut png_data = Vec::new();
-        let mut encoder = png::Encoder::new(&mut png_data, 1, 1);
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
+        let mut encoder = oxiarc_png::Encoder::new(&mut png_data, 1, 1);
+        encoder.set_color(oxiarc_png::ColorType::Rgba);
+        encoder.set_depth(oxiarc_png::BitDepth::Eight);
         let mut writer = encoder.write_header().expect("test: should succeed");
         writer
             .write_image_data(&[255u8, 128, 0, 200])
@@ -644,7 +816,7 @@ mod tests_extended {
     fn test_strip_alpha_rgba_pixel_order() {
         // 2 pixels: RGBA RGBA → RGB RGB
         let rgba = vec![10u8, 20, 30, 255, 40, 50, 60, 128];
-        let rgb = ImageXObject::strip_alpha_rgba(&rgba, 2, 1);
+        let rgb = pixel_tests::colors(oxiarc_png::ColorType::Rgba, 2, &rgba);
         assert_eq!(rgb, vec![10, 20, 30, 40, 50, 60]);
     }
 
@@ -652,7 +824,7 @@ mod tests_extended {
     fn test_strip_alpha_grayscale_alpha_removed() {
         // 3 pixels: GA GA GA → G G G
         let ga = vec![50u8, 255, 100, 128, 200, 64];
-        let gray = ImageXObject::strip_alpha_grayscale(&ga, 3, 1);
+        let gray = pixel_tests::colors(oxiarc_png::ColorType::GrayscaleAlpha, 3, &ga);
         assert_eq!(gray, vec![50, 100, 200]);
     }
 

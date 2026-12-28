@@ -1,302 +1,395 @@
-//! Decoding of PNG and JPEG images to 8-bit samples.
+//! The images of an area tree, as the renderers need them.
 //!
-//! The SVG and raster backends embed the original file and decode it only to
-//! find out whether it is intact; the PostScript backend needs the samples.
+//! `fop-resources` reads and decodes the files. The renderers differ in what they
+//! can take over: PDF has all kinds of samples, PostScript no transparency, and
+//! SVG only whole PNG and JPEG files.
 
+use fop_context::{CollectSink, Context};
+use fop_layout::{AreaId, AreaTree};
+use fop_resources::{
+    ColorModel, DenyAll, ImageFormat, ImageId, ImageInfo, ImageStore, ImageStoreOptions,
+    JpegStream, Orientation, Raster, RasterColor, Samples,
+};
 use fop_types::{FopError, Result};
-use std::io::Cursor;
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::sync::Arc;
 
-/// Largest image that is decoded, in pixels. A PNG file of a few hundred
-/// kilobytes can describe gigabytes of samples.
-const MAX_PIXELS: u64 = 100_000_000;
-
-/// The samples of an image, row by row from the top, without transparency.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Pixels {
-    pub width: u32,
-    pub height: u32,
-    /// 1 for gray, 3 for RGB
-    pub channels: u8,
-    pub samples: Vec<u8>,
+/// The images of one document
+///
+/// The area tree holds the files of its images. The store makes one image of
+/// equal files, and reports the ones that cannot be shown as events of the
+/// context.
+#[derive(Debug)]
+pub(crate) struct DocumentImages {
+    ctx: Context,
+    store: ImageStore,
 }
 
-/// The file formats that can be read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FileFormat {
-    Png,
-    Jpeg {
-        /// Gray or RGB with 8 bits in one of the lossy modes, which every JPEG
-        /// reader understands
-        plain: bool,
-    },
-}
-
-/// Decode an image. Transparent parts are blended with white, the paper.
-pub(crate) fn decode(data: &[u8]) -> Result<(FileFormat, Pixels)> {
-    if data.starts_with(b"\x89PNG\r\n\x1a\n") {
-        Ok((FileFormat::Png, decode_png(data)?))
-    } else if data.starts_with(b"\xff\xd8\xff") {
-        decode_jpeg(data)
-    } else {
-        Err(FopError::Generic(
-            "unknown image format (only PNG and JPEG can be read)".to_string(),
-        ))
+impl Default for DocumentImages {
+    /// Problems go to the log.
+    fn default() -> Self {
+        Self::new(Context::default())
     }
 }
 
-fn check_size(width: u32, height: u32) -> Result<()> {
-    if width == 0 || height == 0 {
-        return Err(FopError::Generic("the image is empty".to_string()));
-    }
-    if u64::from(width) * u64::from(height) > MAX_PIXELS {
-        return Err(FopError::Generic(format!(
-            "the image of {width} x {height} pixels is too large (maximum {MAX_PIXELS} pixels)"
-        )));
-    }
-    Ok(())
+/// An image that can be shown, as far as its header tells
+#[derive(Debug, Clone)]
+pub(crate) struct LoadedImage {
+    pub id: ImageId,
+    pub info: Arc<ImageInfo>,
 }
 
-fn decode_png(data: &[u8]) -> Result<Pixels> {
-    let error = |e: png::DecodingError| FopError::Generic(format!("PNG decode error: {e}"));
-
-    let mut decoder = png::Decoder::new(Cursor::new(data));
-    // Palettes, 1, 2 and 4 bits, tRNS transparency and 16 bits all become
-    // 8-bit gray or RGB, with an alpha channel if there is transparency.
-    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
-    let mut reader = decoder.read_info().map_err(error)?;
-    let (width, height) = reader.info().size();
-    check_size(width, height)?;
-    let size = reader
-        .output_buffer_size()
-        .ok_or_else(|| FopError::Generic("the PNG image is too large".to_string()))?;
-    let mut samples = vec![0; size];
-    let frame = reader.next_frame(&mut samples).map_err(error)?;
-    samples.truncate(frame.buffer_size());
-
-    let on_paper = |sample: u8, alpha: u8| {
-        let (sample, alpha) = (u32::from(sample), u32::from(alpha));
-        ((sample * alpha + 255 * (255 - alpha) + 127) / 255) as u8
-    };
-    let (channels, samples) = match frame.color_type {
-        png::ColorType::Grayscale => (1, samples),
-        png::ColorType::Rgb => (3, samples),
-        png::ColorType::GrayscaleAlpha => (
-            1,
-            samples
-                .chunks_exact(2)
-                .map(|p| on_paper(p[0], p[1]))
-                .collect(),
-        ),
-        png::ColorType::Rgba => (
-            3,
-            samples
-                .chunks_exact(4)
-                .flat_map(|p| [0, 1, 2].map(|i| on_paper(p[i], p[3])))
-                .collect(),
-        ),
-        png::ColorType::Indexed => {
-            return Err(FopError::Generic(
-                "the palette of the PNG image was not expanded".to_string(),
-            ))
+impl DocumentImages {
+    /// Problems become events of this context.
+    pub fn new(ctx: Context) -> Self {
+        // A renderer decodes an image once and keeps what it has made of it.
+        let options = ImageStoreOptions::default().with_cache_bytes(0);
+        Self {
+            ctx,
+            store: ImageStore::new(Arc::new(DenyAll), options),
         }
-    };
-    Ok(Pixels {
-        width,
-        height,
-        channels,
-        samples,
+    }
+
+    /// For callers that get every problem as an error and need no events
+    pub fn silent() -> Self {
+        let context = Context::builder().sink(Arc::new(CollectSink::default()));
+        Self::new(context.build().unwrap_or_default())
+    }
+
+    /// Reads the header of an image file.
+    ///
+    /// # Errors
+    ///
+    /// [`FopError::Image`] if the file is not an image that can be shown, which
+    /// has been reported. Every other error has to end the job.
+    pub fn load(&self, file: &[u8]) -> Result<LoadedImage> {
+        let id = self.store.insert(&self.ctx, Arc::from(file))?;
+        let info = self.store.info(id);
+        let info = info.ok_or_else(|| FopError::Image("the image is missing".to_string()))?;
+        Ok(LoadedImage { id, info })
+    }
+
+    /// Decodes the pixels. Errors are like those of [`Self::load`].
+    pub fn decode(&self, image: &LoadedImage) -> Result<Arc<Raster>> {
+        Ok(self.store.decode(&self.ctx, image.id)?)
+    }
+
+    /// The file, if it is a JPEG image that other programs can read, too
+    pub fn jpeg_stream(&self, image: &LoadedImage) -> Option<JpegStream> {
+        self.store.jpeg_stream(image.id)
+    }
+
+    /// The file as it is in the area tree
+    fn source(&self, image: &LoadedImage) -> Result<Arc<[u8]>> {
+        let source = self.store.source(image.id);
+        source.ok_or_else(|| FopError::Image("the image is missing".to_string()))
+    }
+
+    /// Converts the images of a document and returns them by their areas.
+    ///
+    /// `known` has the images that are converted already, so that equal ones are
+    /// converted once; `None` stands for one that cannot be shown. Such images are
+    /// left out.
+    ///
+    /// # Errors
+    ///
+    /// Everything except [`FopError::Image`], which concerns one image alone.
+    pub fn convert<T: Clone>(
+        &self,
+        tree: &AreaTree,
+        known: &mut HashMap<ImageId, Option<T>>,
+        mut convert: impl FnMut(&Self, &LoadedImage) -> Result<T>,
+    ) -> Result<HashMap<AreaId, T>> {
+        let mut images = HashMap::new();
+        for (area, file) in crate::paint::images(tree) {
+            let Some(image) = shown(self.load(file))? else {
+                continue;
+            };
+            let converted = match known.get(&image.id) {
+                Some(converted) => converted.clone(),
+                None => {
+                    let converted = shown(convert(self, &image))?;
+                    known.insert(image.id, converted.clone());
+                    converted
+                }
+            };
+            if let Some(converted) = converted {
+                images.insert(area, converted);
+            }
+        }
+        Ok(images)
+    }
+}
+
+/// `None` for an image that cannot be shown. The store has reported it.
+fn shown<T>(result: Result<T>) -> Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(FopError::Image(_)) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// The matrix `[a b c d e f]` that turns a stored picture into the shown one.
+///
+/// Both are one unit wide and high with the origin at the top left corner and y
+/// downwards. A point goes to `(a x + c y + e, b x + d y + f)`.
+pub(crate) fn turn(orientation: Orientation) -> [f64; 6] {
+    match orientation {
+        Orientation::Normal => [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+        Orientation::FlipHorizontal => [-1.0, 0.0, 0.0, 1.0, 1.0, 0.0],
+        Orientation::Rotate180 => [-1.0, 0.0, 0.0, -1.0, 1.0, 1.0],
+        Orientation::FlipVertical => [1.0, 0.0, 0.0, -1.0, 0.0, 1.0],
+        Orientation::Transpose => [0.0, 1.0, 1.0, 0.0, 0.0, 0.0],
+        Orientation::Rotate90 => [0.0, 1.0, -1.0, 0.0, 1.0, 0.0],
+        Orientation::Transverse => [0.0, -1.0, -1.0, 0.0, 1.0, 1.0],
+        Orientation::Rotate270 => [0.0, -1.0, 1.0, 0.0, 0.0, 1.0],
+    }
+}
+
+/// The same as [`turn`] for the unit squares of PDF and PostScript, which have the
+/// origin at the bottom left corner and y upwards
+pub(crate) fn turn_upwards(orientation: Orientation) -> [f64; 6] {
+    let [a, b, c, d, e, f] = turn(orientation);
+    // 0 minus the value, because -0 would be written with its sign.
+    [a, 0.0 - b, 0.0 - c, d, c + e, 1.0 - d - f]
+}
+
+/// The nearest value of 8 bits: 65535 = 255 x 257
+fn to_8_bits(sample: u16) -> u8 {
+    ((u32::from(sample) + 128) / 257) as u8
+}
+
+fn unknown_samples() -> FopError {
+    FopError::Image("its samples are of an unknown kind".to_string())
+}
+
+/// All samples with 8 bits, and the numbers of a palette as such
+fn samples_of_8_bits(raster: &Raster) -> Result<Cow<'_, [u8]>> {
+    Ok(match &raster.samples {
+        Samples::U8(samples) => Cow::Borrowed(samples),
+        Samples::U16(samples) => samples.iter().map(|&sample| to_8_bits(sample)).collect(),
+        Samples::Bits1(bits) => {
+            let width = raster.width as usize;
+            let white = match raster.color {
+                RasterColor::Indexed(_) => 1,
+                _ => 255,
+            };
+            bits.chunks(width.div_ceil(8).max(1))
+                .flat_map(|row| {
+                    (0..width).map(move |x| {
+                        let bit = row.get(x / 8).map_or(0, |byte| byte >> (7 - x % 8) & 1);
+                        bit * white
+                    })
+                })
+                .collect()
+        }
+        _ => return Err(unknown_samples()),
     })
 }
 
-fn decode_jpeg(data: &[u8]) -> Result<(FileFormat, Pixels)> {
-    use jpeg_decoder::{CodingProcess, PixelFormat};
-    let error = |e: jpeg_decoder::Error| FopError::Generic(format!("JPEG decode error: {e}"));
+/// The samples of an image with 8 bits each, row by row from the top
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Pixels<'a> {
+    /// 1 for gray, 3 for RGB, 4 for CMYK, where 0 is no ink
+    pub channels: u8,
+    pub samples: Cow<'a, [u8]>,
+}
 
-    // The decoder fills up missing data without a word.
-    if !data.windows(2).any(|marker| marker == b"\xff\xd9") {
-        return Err(FopError::Generic("the JPEG image is truncated".to_string()));
+impl<'a> Pixels<'a> {
+    /// The colours without the transparency
+    pub fn colors(raster: &'a Raster) -> Result<Self> {
+        let samples = samples_of_8_bits(raster)?;
+        let (channels, samples) = match &raster.color {
+            RasterColor::Gray => (1, samples),
+            RasterColor::Rgb => (3, samples),
+            RasterColor::Cmyk => (4, samples),
+            RasterColor::Indexed(palette) => {
+                let color =
+                    |&index: &u8| palette.get(usize::from(index)).copied().unwrap_or_default();
+                (3, samples.iter().flat_map(color).collect())
+            }
+            _ => return Err(unknown_samples()),
+        };
+        Ok(Self { channels, samples })
     }
-    let mut decoder = jpeg_decoder::Decoder::new(Cursor::new(data));
-    decoder.read_info().map_err(error)?;
-    let info = decoder
-        .info()
-        .ok_or_else(|| FopError::Generic("the JPEG image has no header".to_string()))?;
-    let (width, height) = (u32::from(info.width), u32::from(info.height));
-    check_size(width, height)?;
-    let samples = decoder.decode().map_err(error)?;
 
-    let lossy = info.coding_process != CodingProcess::Lossless;
-    let (plain, channels, samples) = match info.pixel_format {
-        PixelFormat::L8 => (lossy, 1, samples),
-        PixelFormat::RGB24 => (lossy, 3, samples),
-        // Two bytes per sample in the byte order of the machine
-        PixelFormat::L16 => (
-            false,
-            1,
-            samples
-                .chunks_exact(2)
-                .map(|p| (u16::from_ne_bytes([p[0], p[1]]) >> 8) as u8)
-                .collect(),
-        ),
-        PixelFormat::CMYK32 => (
-            false,
-            3,
-            samples
-                .chunks_exact(4)
-                .flat_map(|p| {
-                    let black = 255 - u32::from(p[3]);
-                    [0, 1, 2].map(|i| ((255 - u32::from(p[i])) * black / 255) as u8)
-                })
-                .collect(),
-        ),
-    };
-    Ok((
-        FileFormat::Jpeg { plain },
-        Pixels {
-            width,
-            height,
-            channels,
+    /// The colours with what shows through where the image is transparent: white,
+    /// the paper
+    pub fn on_paper(raster: &'a Raster) -> Result<Self> {
+        let mut pixels = Self::colors(raster)?;
+        if let Some(alpha) = &raster.alpha {
+            let paper = if pixels.channels == 4 { 0 } else { 255 };
+            let samples = pixels.samples.to_mut();
+            let rows = samples.chunks_exact_mut(pixels.channels.into());
+            for (pixel, &alpha) in rows.zip(alpha) {
+                let alpha = u32::from(alpha);
+                for sample in pixel {
+                    let mixed = u32::from(*sample) * alpha + paper * (255 - alpha);
+                    *sample = ((mixed + 127) / 255) as u8;
+                }
+            }
+        }
+        Ok(pixels)
+    }
+
+    /// The same without CMYK
+    fn without_inks(self) -> Self {
+        if self.channels != 4 {
+            return self;
+        }
+        let light = |ink: u8| 255 - u32::from(ink);
+        let samples = self.samples.chunks_exact(4);
+        let samples = samples
+            .flat_map(|p| [0, 1, 2].map(|i| (light(p[i]) * light(p[3]) / 255) as u8))
+            .collect();
+        Self {
+            channels: 3,
             samples,
-        },
-    ))
+        }
+    }
+}
+
+/// An image file for programs that read PNG and ordinary JPEG files, such as web
+/// browsers. Nothing in it tells them to turn the picture; that is up to the
+/// caller.
+///
+/// The pixels are always decoded: one damaged image can keep a whole document from
+/// being shown.
+pub(crate) fn portable_file(
+    images: &DocumentImages,
+    image: &LoadedImage,
+) -> Result<(&'static str, Vec<u8>)> {
+    let raster = images.decode(image)?;
+    let upright = image.info.orientation == Orientation::Normal;
+    match image.info.format {
+        ImageFormat::Png if upright => return Ok(("image/png", images.source(image)?.to_vec())),
+        ImageFormat::Jpeg if image.info.color != ColorModel::Cmyk => {
+            if let Some(stream) = images.jpeg_stream(image) {
+                let file = if upright {
+                    stream.data.to_vec()
+                } else {
+                    without_exif(&stream.data)
+                };
+                return Ok(("image/jpeg", file));
+            }
+        }
+        _ => {}
+    }
+    Ok(("image/png", write_png(&raster)?))
+}
+
+/// A JPEG file without its EXIF data, where the orientation is
+fn without_exif(file: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(file.len());
+    let mut at = 0;
+    let mut segment = 2;
+    // Segments stand between the start of the image and the first scan: FF, a
+    // marker, and a length that includes itself.
+    while let Some(&[0xff, marker, high, low]) = file.get(segment..segment + 4) {
+        let end = segment + 2 + usize::from(u16::from_be_bytes([high, low]));
+        if marker == 0xff {
+            // Any number of these may stand in front of a marker.
+            segment += 1;
+            continue;
+        }
+        if marker == 0xda || end > file.len() {
+            break;
+        }
+        if marker == 0xe1 && file[segment + 4..].starts_with(b"Exif\0") {
+            out.extend_from_slice(&file[at..segment]);
+            at = end;
+        }
+        segment = end;
+    }
+    out.extend_from_slice(&file[at..]);
+    out
+}
+
+/// A PNG file with the picture; inks become RGB
+pub(crate) fn write_png(raster: &Raster) -> Result<Vec<u8>> {
+    use oxiarc_png::{BitDepth, ColorType};
+
+    let mut info = oxiarc_png::Info::with_size(raster.width, raster.height);
+    info.icc_profile = match raster.color {
+        RasterColor::Cmyk => None,
+        _ => raster.icc.as_deref().map(Cow::Borrowed),
+    };
+    let samples: Cow<'_, [u8]> = match (&raster.samples, &raster.color, &raster.alpha) {
+        // PNG stores these in the same way.
+        (Samples::Bits1(bits), RasterColor::Gray, None) => {
+            (info.color_type, info.bit_depth) = (ColorType::Grayscale, BitDepth::One);
+            bits.into()
+        }
+        (Samples::Bits1(data) | Samples::U8(data), RasterColor::Indexed(palette), None)
+            if (1..=256).contains(&palette.len()) =>
+        {
+            info.color_type = ColorType::Indexed;
+            if matches!(raster.samples, Samples::Bits1(_)) {
+                info.bit_depth = BitDepth::One;
+            }
+            info.palette = Some(palette.concat().into());
+            data.into()
+        }
+        (Samples::U16(samples), RasterColor::Gray | RasterColor::Rgb, alpha) => {
+            info.bit_depth = BitDepth::Sixteen;
+            let channels = raster.color.components();
+            info.color_type = png_color(channels, alpha.is_some());
+            match alpha {
+                None => big_endian(samples).into(),
+                Some(alpha) => samples
+                    .chunks_exact(channels)
+                    .zip(alpha)
+                    .flat_map(|(pixel, &alpha)| {
+                        let alpha = [alpha; 2];
+                        let pixel = pixel.iter().flat_map(|sample| sample.to_be_bytes());
+                        pixel.chain(alpha)
+                    })
+                    .collect(),
+            }
+        }
+        (_, _, alpha) => {
+            let pixels = Pixels::colors(raster)?.without_inks();
+            let channels = usize::from(pixels.channels);
+            info.color_type = png_color(channels, alpha.is_some());
+            match alpha {
+                None => pixels.samples,
+                Some(alpha) => (pixels.samples.chunks_exact(channels).zip(alpha))
+                    .flat_map(|(pixel, alpha)| pixel.iter().chain([alpha]).copied())
+                    .collect(),
+            }
+        }
+    };
+
+    let error = |e: oxiarc_png::EncodingError| {
+        FopError::Generic(format!("an image cannot be written as PNG: {e}"))
+    };
+    let mut file = Vec::new();
+    let encoder = oxiarc_png::Encoder::with_info(&mut file, info).map_err(error)?;
+    let mut writer = encoder.write_header().map_err(error)?;
+    writer.write_image_data(&samples).map_err(error)?;
+    writer.finish().map_err(error)?;
+    Ok(file)
+}
+
+fn png_color(channels: usize, alpha: bool) -> oxiarc_png::ColorType {
+    use oxiarc_png::ColorType;
+    match (channels, alpha) {
+        (1, false) => ColorType::Grayscale,
+        (1, true) => ColorType::GrayscaleAlpha,
+        (_, false) => ColorType::Rgb,
+        (_, true) => ColorType::Rgba,
+    }
+}
+
+/// The byte order of PNG and PDF
+pub(crate) fn big_endian(samples: &[u16]) -> Vec<u8> {
+    samples
+        .iter()
+        .flat_map(|sample| sample.to_be_bytes())
+        .collect()
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
-    use super::*;
-
-    /// A PNG file with the given raw rows.
-    pub(crate) fn png_file(
-        size: (u32, u32),
-        color: png::ColorType,
-        depth: png::BitDepth,
-        palette: Option<(&[u8], &[u8])>,
-        rows: &[u8],
-    ) -> Vec<u8> {
-        let mut file = Vec::new();
-        let mut encoder = png::Encoder::new(&mut file, size.0, size.1);
-        encoder.set_color(color);
-        encoder.set_depth(depth);
-        if let Some((palette, transparency)) = palette {
-            encoder.set_palette(palette.to_vec());
-            encoder.set_trns(transparency.to_vec());
-        }
-        let mut writer = encoder.write_header().expect("test: PNG header");
-        writer.write_image_data(rows).expect("test: PNG data");
-        drop(writer);
-        file
-    }
-
-    fn samples(file: &[u8]) -> (u8, Vec<u8>) {
-        let (_, pixels) = decode(file).expect("test: decode");
-        (pixels.channels, pixels.samples)
-    }
-
-    #[test]
-    fn palettes_are_expanded_and_transparency_shows_the_paper() {
-        let file = png_file(
-            (3, 1),
-            png::ColorType::Indexed,
-            png::BitDepth::Two,
-            Some((&[255, 0, 0, 0, 0, 255, 0, 0, 0], &[255, 255, 0])),
-            // Pixels 0, 1, 2
-            &[0b0001_1000],
-        );
-        assert_eq!(
-            samples(&file),
-            (3, vec![255, 0, 0, 0, 0, 255, 255, 255, 255])
-        );
-    }
-
-    #[test]
-    fn all_bit_depths_become_eight_bits() {
-        use png::BitDepth::{Four, One, Sixteen};
-        use png::ColorType::{Grayscale, Rgb};
-        let gray = |depth, rows: &[u8]| png_file((2, 1), Grayscale, depth, None, rows);
-        assert_eq!(samples(&gray(One, &[0b0100_0000])), (1, vec![0, 255]));
-        assert_eq!(samples(&gray(Four, &[0x5F])), (1, vec![0x55, 255]));
-        assert_eq!(
-            samples(&gray(Sixteen, &[0x12, 0x34, 0xAB, 0xCD])),
-            (1, vec![0x12, 0xAB])
-        );
-        let rgb = png_file((1, 1), Rgb, Sixteen, None, &[1, 9, 2, 9, 3, 9]);
-        assert_eq!(samples(&rgb), (3, vec![1, 2, 3]));
-    }
-
-    #[test]
-    fn alpha_is_blended_with_white() {
-        let file = png_file(
-            (2, 1),
-            png::ColorType::Rgba,
-            png::BitDepth::Eight,
-            None,
-            &[255, 0, 0, 255, 0, 0, 0, 0],
-        );
-        assert_eq!(samples(&file), (3, vec![255, 0, 0, 255, 255, 255]));
-    }
-
-    #[test]
-    fn unusable_files_are_errors() {
-        let rows: Vec<u8> = (0..64 * 64 * 3).map(|i| (i * 7 % 251) as u8).collect();
-        let png = png_file(
-            (64, 64),
-            png::ColorType::Rgb,
-            png::BitDepth::Eight,
-            None,
-            &rows,
-        );
-        assert!(decode(&png).is_ok());
-        for bad in [&png[..png.len() / 2], b"GIF89a", b"", b"\xff\xd8\xff"] {
-            assert!(decode(bad).is_err());
-        }
-        // Only the header claims to be large.
-        let mut large = png;
-        large[16..24].copy_from_slice(&[0, 1, 0, 0, 0, 1, 0, 0]);
-        let checksum = crc32(&large[12..29]);
-        large[29..33].copy_from_slice(&checksum.to_be_bytes());
-        let error = decode(&large).expect_err("test: too large").to_string();
-        assert!(error.contains("65536 x 65536"), "{error}");
-    }
-
-    fn crc32(data: &[u8]) -> u32 {
-        !data.iter().fold(!0, |crc: u32, byte| {
-            (0..8).fold(crc ^ u32::from(*byte), |crc, _| {
-                (crc >> 1) ^ (0xEDB8_8320 * (crc & 1))
-            })
-        })
-    }
-
-    #[cfg(feature = "raster")]
-    mod jpeg {
-        use super::*;
-        use jpeg_encoder::ColorType;
-
-        pub(crate) fn jpeg_file(color: ColorType, sample: &[u8]) -> Vec<u8> {
-            let mut file = Vec::new();
-            jpeg_encoder::Encoder::new(&mut file, 100)
-                .encode(&sample.repeat(256), 16, 16, color)
-                .expect("test: JPEG");
-            file
-        }
-
-        #[test]
-        fn cmyk_becomes_rgb() {
-            // Full magenta, half black
-            let file = jpeg_file(ColorType::Cmyk, &[0, 255, 0, 128]);
-            let (format, pixels) = decode(&file).expect("test: decode");
-            assert_eq!(format, FileFormat::Jpeg { plain: false });
-            let near = |a: u8, b: u8| a.abs_diff(b) <= 3;
-            let p = &pixels.samples[..3];
-            assert!(near(p[0], 127) && near(p[1], 0) && near(p[2], 127), "{p:?}");
-        }
-
-        #[test]
-        fn a_truncated_file_is_an_error() {
-            let file = jpeg_file(ColorType::Rgb, &[200, 10, 10]);
-            let (format, pixels) = decode(&file).expect("test: decode");
-            assert_eq!(format, FileFormat::Jpeg { plain: true });
-            assert_eq!((pixels.width, pixels.height, pixels.channels), (16, 16, 3));
-            assert!(decode(&file[..file.len() - 20]).is_err());
-        }
-    }
-}
+pub(crate) mod tests;

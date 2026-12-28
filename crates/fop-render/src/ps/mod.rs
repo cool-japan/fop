@@ -17,6 +17,7 @@ mod tests;
 pub use document::PsDocument;
 pub use page::PsPage;
 
+use crate::image_pixels::DocumentImages;
 use crate::paint;
 use fop_layout::{AreaId, AreaTree};
 use fop_types::{FopError, Result};
@@ -52,7 +53,7 @@ impl PsRenderer {
                 )));
             }
         }
-        let document = self.render(area_tree);
+        let document = self.render(area_tree)?;
         let missing = document.missing_characters();
         if !missing.is_empty() {
             warn!(
@@ -69,32 +70,23 @@ impl PsRenderer {
     }
 
     /// Render an area tree without reporting what cannot be shown.
-    fn render(&self, area_tree: &AreaTree) -> PsDocument {
-        let images = collect_images(area_tree);
+    fn render(&self, area_tree: &AreaTree) -> Result<PsDocument> {
+        let images = collect_images(area_tree)?;
         let mut document = PsDocument::new();
         for (id, area) in paint::pages(area_tree) {
             let mut page = PsPage::new(area.width(), area.height());
             page.paint(area_tree, id, &images);
             document.add_page(page);
         }
-        document
+        Ok(document)
     }
 }
 
 type Images = HashMap<AreaId, Rc<PsImage>>;
 
 /// Images that cannot be decoded are reported and left out.
-fn collect_images(area_tree: &AreaTree) -> Images {
-    let mut known: HashMap<&[u8], Option<Rc<PsImage>>> = HashMap::new();
-    paint::images(area_tree)
-        .filter_map(|(id, data)| {
-            let image = known.entry(data).or_insert_with(|| {
-                PsImage::new(data)
-                    .map(Rc::new)
-                    .map_err(|e| warn!("An image is left out: {e}"))
-                    .ok()
-            });
-            image.clone().map(|image| (id, image))
-        })
-        .collect()
+fn collect_images(area_tree: &AreaTree) -> Result<Images> {
+    DocumentImages::default().convert(area_tree, &mut HashMap::new(), |images, image| {
+        PsImage::new(images, image).map(Rc::new)
+    })
 }

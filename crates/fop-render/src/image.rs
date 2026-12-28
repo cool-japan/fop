@@ -1,11 +1,17 @@
-//! Image support for PDF rendering
+//! Images as the caller of a renderer sees them
 //!
-//! Handles image insertion (PNG, JPEG) with dimension and format detection.
+//! `fop-resources` reads the files. This is what is known about one of them and
+//! where it goes on a page.
 
-use fop_types::{Length, Result};
+use crate::image_pixels::DocumentImages;
+use fop_resources::ColorModel;
+use fop_types::{FopError, Length, Result};
 
 /// Image format
+///
+/// The names of [`fop_resources::ImageFormat`] that can be decoded
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ImageFormat {
     /// PNG format
     PNG,
@@ -13,8 +19,30 @@ pub enum ImageFormat {
     /// JPEG format
     JPEG,
 
-    /// Unknown format
+    /// TIFF format, with the feature `tiff`
+    TIFF,
+
+    /// GIF format, with the feature `gif`
+    GIF,
+
+    /// Windows or OS/2 bitmap
+    BMP,
+
+    /// Unknown format, or one that cannot be decoded
     Unknown,
+}
+
+impl From<fop_resources::ImageFormat> for ImageFormat {
+    fn from(format: fop_resources::ImageFormat) -> Self {
+        match format {
+            fop_resources::ImageFormat::Png => Self::PNG,
+            fop_resources::ImageFormat::Jpeg => Self::JPEG,
+            fop_resources::ImageFormat::Tiff => Self::TIFF,
+            fop_resources::ImageFormat::Gif => Self::GIF,
+            fop_resources::ImageFormat::Bmp => Self::BMP,
+            _ => Self::Unknown,
+        }
+    }
 }
 
 /// Image information
@@ -32,7 +60,7 @@ pub struct ImageInfo {
     /// Bits per component: 1, 2, 4, 8 or 16
     pub bits_per_component: u8,
 
-    /// Colour space: DeviceGray, DeviceRGB, DeviceCMYK, or Indexed for a PNG
+    /// Colour space: DeviceGray, DeviceRGB, DeviceCMYK, or Indexed for an
     /// image with a palette
     pub color_space: String,
 
@@ -42,96 +70,28 @@ pub struct ImageInfo {
 
 impl ImageInfo {
     /// Create image info from raw data
+    ///
+    /// # Errors
+    ///
+    /// If the data is not an image whose header can be read.
     pub fn from_bytes(data: &[u8]) -> Result<Self> {
-        // Detect format from magic bytes
-        let format = Self::detect_format(data)?;
-
-        match format {
-            ImageFormat::PNG => Self::parse_png(data),
-            ImageFormat::JPEG => Self::parse_jpeg(data),
-            ImageFormat::Unknown => Err(fop_types::FopError::Generic(
-                "Unknown image format".to_string(),
-            )),
-        }
-    }
-
-    /// Detect image format from magic bytes
-    fn detect_format(data: &[u8]) -> Result<ImageFormat> {
-        if data.len() < 8 {
-            return Ok(ImageFormat::Unknown);
-        }
-
-        // PNG: 89 50 4E 47 0D 0A 1A 0A
-        if data[0..8] == [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A] {
-            return Ok(ImageFormat::PNG);
-        }
-
-        // JPEG: FF D8 FF
-        if data.len() >= 3 && data[0..3] == [0xFF, 0xD8, 0xFF] {
-            return Ok(ImageFormat::JPEG);
-        }
-
-        Ok(ImageFormat::Unknown)
-    }
-
-    /// Parse PNG image
-    fn parse_png(data: &[u8]) -> Result<Self> {
-        use std::io::Cursor;
-        // Decode PNG using png crate to extract metadata
-        let decoder = png::Decoder::new(Cursor::new(data));
-        let reader = decoder
-            .read_info()
-            .map_err(|e| fop_types::FopError::Generic(format!("PNG decode error: {}", e)))?;
-
-        let info = reader.info();
-        let width_px = info.width;
-        let height_px = info.height;
-        let color_type = info.color_type;
-        let bits_per_component = info.bit_depth as u8;
-
-        // Determine color space
-        let color_space = match color_type {
-            png::ColorType::Rgb | png::ColorType::Rgba => "DeviceRGB",
-            png::ColorType::Grayscale | png::ColorType::GrayscaleAlpha => "DeviceGray",
-            png::ColorType::Indexed => "Indexed",
+        let image = DocumentImages::silent().load(data)?;
+        let color_space = match image.info.color {
+            ColorModel::Gray => "DeviceGray",
+            ColorModel::Rgb => "DeviceRGB",
+            ColorModel::Cmyk => "DeviceCMYK",
+            ColorModel::Indexed => "Indexed",
+            _ => {
+                return Err(FopError::Image(
+                    "its colours are of an unknown kind".to_string(),
+                ))
+            }
         };
-
         Ok(Self {
-            format: ImageFormat::PNG,
-            width_px,
-            height_px,
-            bits_per_component,
-            color_space: color_space.to_string(),
-            data: data.to_vec(),
-        })
-    }
-
-    /// Parse JPEG image using jpeg-decoder
-    fn parse_jpeg(data: &[u8]) -> Result<Self> {
-        use jpeg_decoder::Decoder;
-        use std::io::Cursor;
-
-        let mut decoder = Decoder::new(Cursor::new(data));
-        decoder.read_info().map_err(|e| {
-            fop_types::FopError::Generic(format!("Failed to read JPEG info: {}", e))
-        })?;
-
-        let metadata = decoder.info().ok_or_else(|| {
-            fop_types::FopError::Generic("JPEG decoder info not available".to_string())
-        })?;
-
-        let color_space = match metadata.pixel_format {
-            jpeg_decoder::PixelFormat::L8 => "DeviceGray",
-            jpeg_decoder::PixelFormat::L16 => "DeviceGray",
-            jpeg_decoder::PixelFormat::RGB24 => "DeviceRGB",
-            jpeg_decoder::PixelFormat::CMYK32 => "DeviceCMYK",
-        };
-
-        Ok(Self {
-            format: ImageFormat::JPEG,
-            width_px: metadata.width as u32,
-            height_px: metadata.height as u32,
-            bits_per_component: 8,
+            format: image.info.format.into(),
+            width_px: image.info.width,
+            height_px: image.info.height,
+            bits_per_component: image.info.bits,
             color_space: color_space.to_string(),
             data: data.to_vec(),
         })
@@ -223,21 +183,21 @@ mod tests {
     #[test]
     fn test_detect_png() {
         let png_header = vec![0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
-        let format = ImageInfo::detect_format(&png_header).expect("test: should succeed");
+        let format = ImageFormat::from(fop_resources::ImageFormat::detect(&png_header));
         assert_eq!(format, ImageFormat::PNG);
     }
 
     #[test]
     fn test_detect_jpeg() {
         let jpeg_header = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46]; // JFIF header
-        let format = ImageInfo::detect_format(&jpeg_header).expect("test: should succeed");
+        let format = ImageFormat::from(fop_resources::ImageFormat::detect(&jpeg_header));
         assert_eq!(format, ImageFormat::JPEG);
     }
 
     #[test]
     fn test_detect_unknown() {
         let unknown = vec![0x00, 0x00, 0x00, 0x00];
-        let format = ImageInfo::detect_format(&unknown).expect("test: should succeed");
+        let format = ImageFormat::from(fop_resources::ImageFormat::detect(&unknown));
         assert_eq!(format, ImageFormat::Unknown);
     }
 
@@ -245,8 +205,8 @@ mod tests {
     fn png_header_with_a_palette_and_low_bit_depth() {
         let file = crate::image_pixels::tests::png_file(
             (3, 1),
-            png::ColorType::Indexed,
-            png::BitDepth::Two,
+            oxiarc_png::ColorType::Indexed,
+            oxiarc_png::BitDepth::Two,
             Some((&[255, 0, 0, 0, 0, 255, 0, 0, 0], &[])),
             &[0b0001_1000],
         );

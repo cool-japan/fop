@@ -5,9 +5,8 @@
 
 use super::document::{PdfDocument, PdfPage};
 use super::font_config::FontConfig;
-use super::image::ImageXObject;
+use super::image::{ImageCollection, ImageUse};
 use super::writer::{PagePainter, TextFonts};
-use crate::image::ImageInfo;
 use fop_layout::{AreaId, AreaTree, AreaType};
 use fop_types::Result;
 use std::collections::HashMap;
@@ -22,8 +21,11 @@ pub struct StreamingPdfRenderer {
     /// The PDF document being built
     document: PdfDocument,
 
-    /// Map from area IDs to image indices (within current page)
-    image_map: HashMap<AreaId, usize>,
+    /// The images of all pages so far
+    images: ImageCollection,
+
+    /// Map from area IDs to images (within current page)
+    image_map: HashMap<AreaId, ImageUse>,
 
     /// Map from area IDs to graphics states with an opacity (current page)
     opacity_map: HashMap<AreaId, usize>,
@@ -43,6 +45,7 @@ impl StreamingPdfRenderer {
 
         Self {
             document,
+            images: ImageCollection::default(),
             image_map: HashMap::new(),
             opacity_map: HashMap::new(),
             fonts: TextFonts::default(),
@@ -63,11 +66,8 @@ impl StreamingPdfRenderer {
     ///
     /// Returns Ok(()) if the page was successfully added, or an error otherwise.
     pub fn add_page(&mut self, area_tree: &AreaTree) -> Result<()> {
-        // Clear image map for this page
-        self.image_map.clear();
-
         // First pass: collect all images and add them to the document
-        self.collect_images(area_tree)?;
+        self.image_map = self.images.collect(area_tree, &mut self.document)?;
         self.collect_opacities(area_tree);
         // This renderer has no configuration for fonts, so it uses the standard ones.
         self.fonts
@@ -128,19 +128,6 @@ impl StreamingPdfRenderer {
         self.document.info.subject = Some(subject);
     }
 
-    /// Collect all images from the area tree and add them to the document
-    fn collect_images(&mut self, area_tree: &AreaTree) -> Result<()> {
-        for (id, node) in area_tree.iter() {
-            if matches!(node.area.area_type, AreaType::Viewport) {
-                if let Some(image_data) = node.area.image_data() {
-                    let image_index = self.add_image_from_data(image_data)?;
-                    self.image_map.insert(id, image_index);
-                }
-            }
-        }
-        Ok(())
-    }
-
     /// Add a graphics state for every area that is not opaque
     fn collect_opacities(&mut self, area_tree: &AreaTree) {
         self.opacity_map.clear();
@@ -152,13 +139,6 @@ impl StreamingPdfRenderer {
                 }
             }
         }
-    }
-
-    /// Add an image to the document from raw image data
-    fn add_image_from_data(&mut self, image_data: &[u8]) -> Result<usize> {
-        let image_info = ImageInfo::from_bytes(image_data)?;
-        let xobject = ImageXObject::from_image_info(&image_info)?;
-        Ok(self.document.add_image_xobject(xobject))
     }
 
     /// Render a single page from the area tree

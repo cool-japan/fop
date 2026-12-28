@@ -39,7 +39,9 @@ fn text(content: &str, y: f64, traits: TraitSet) -> Area {
 
 /// The commands of the only page.
 fn commands(areas: Vec<Area>) -> Vec<String> {
-    let document = PsRenderer::new().render(&page_with(areas));
+    let document = PsRenderer::new()
+        .render(&page_with(areas))
+        .expect("test: ps");
     let output = document.to_string();
     let start = output.find("%%EndPageSetup\n").expect("test: page") + 15;
     let end = output.find("%%PageTrailer").expect("test: page end");
@@ -203,7 +205,7 @@ fn dots_of_a_leader_are_shown() {
 #[test]
 fn characters_without_a_glyph_are_reported() {
     let tree = page_with(vec![text("日本 a 日", 0.0, helvetica(10.0))]);
-    let document = PsRenderer::new().render(&tree);
+    let document = PsRenderer::new().render(&tree).expect("test: ps");
     assert_eq!(document.missing_characters(), "日本");
     assert!(document.to_string().contains("(?? a ?) SH"));
 }
@@ -215,7 +217,7 @@ fn opacity_is_mixed_with_white() {
     area.traits.opacity = Some(0.25);
     let after = text("x", 20.0, helvetica(10.0));
     let tree = page_with(vec![area, after]);
-    let document = PsRenderer::new().render(&tree);
+    let document = PsRenderer::new().render(&tree).expect("test: ps");
     assert!(document.has_transparency());
     let output = document.to_string();
     assert!(output.contains("0.75 0.75 0.75 RGB\n0 390 10 10 frect"));
@@ -242,7 +244,7 @@ fn invisible_areas_do_not_cover_others() {
         text("x", 0.0, transparent),
         image,
     ]);
-    let document = PsRenderer::new().render(&tree);
+    let document = PsRenderer::new().render(&tree).expect("test: ps");
     assert!(!document.has_transparency());
     let page = document.to_string();
     // Only the red area is painted. White would hide it.
@@ -370,8 +372,8 @@ fn four_pixels() -> Vec<u8> {
     let rows = [255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255];
     png_file(
         (2, 2),
-        png::ColorType::Rgb,
-        png::BitDepth::Eight,
+        oxiarc_png::ColorType::Rgb,
+        oxiarc_png::BitDepth::Eight,
         None,
         &rows,
     )
@@ -393,7 +395,9 @@ fn an_image_fills_its_area() {
 fn a_translucent_image_is_mixed_with_white() {
     let mut image = Area::viewport_with_image(rect(0.0, 0.0, 9.0, 9.0), four_pixels());
     image.traits.opacity = Some(0.25);
-    let document = PsRenderer::new().render(&page_with(vec![image]));
+    let document = PsRenderer::new()
+        .render(&page_with(vec![image]))
+        .expect("test: ps");
     assert!(document.has_transparency());
     // The smallest sample, black, becomes 1 - 0.25.
     assert!(document
@@ -527,4 +531,55 @@ fn ghostscript_shows_everything_in_its_place() {
         .find(|x| (196..219).any(|y| blue(*x, y)))
         .expect("test: ink");
     assert!((72..77).contains(&right), "right end: {right}");
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn ghostscript_shows_inks_and_turned_pictures() {
+    use crate::image_pixels::tests::jpeg::{cmyk_file, jpeg_file, two_blocks, with_orientation};
+    use oxiarc_jpeg::InputColor;
+
+    let (cyan, black) = ([255, 0, 0, 0], [0, 0, 0, 255]);
+    let gray = jpeg_file(&two_blocks(&[0], &[255]), InputColor::Luma, |_| {});
+    let files = [
+        cmyk_file(cyan, black, true),
+        cmyk_file(cyan, black, false),
+        with_orientation(&gray, 8),
+    ];
+    // Two rows: opaque, and with an opacity of a half
+    let mut areas = Vec::new();
+    for (index, file) in files.into_iter().enumerate() {
+        for (y, opacity) in [(10.0, None), (110.0, Some(0.5))] {
+            let frame = rect(10.0 + 90.0 * index as f64, y, 80.0, 80.0);
+            let mut area = Area::viewport_with_image(frame, file.clone());
+            area.traits.opacity = opacity;
+            areas.push(area);
+        }
+    }
+    let program = PsRenderer::new()
+        .render_to_ps(&page_with(areas))
+        .expect("test: ps");
+    // Nothing is decoded and stored again.
+    assert_eq!(program.matches("/DCTDecode filter").count(), 6);
+    let Some((width, _, samples)) = ghostscript("inks", &program) else {
+        return;
+    };
+    let pixel = |x: usize, y: usize| {
+        let i = (y * width + x) * 3;
+        [samples[i], samples[i + 1], samples[i + 2]]
+    };
+    for left in [10, 100] {
+        let ([r, g, b], dark) = (pixel(left + 20, 50), pixel(left + 60, 50));
+        assert!(r < 60 && g > 130 && b > 180, "{left}: {:?}", [r, g, b]);
+        assert!(dark.iter().all(|&light| light < 60), "{left}: {dark:?}");
+        let ([r, g, b], dark) = (pixel(left + 20, 150), pixel(left + 60, 150));
+        assert!((90..190).contains(&r) && g > 180 && b > 210, "{left}");
+        assert!(
+            dark.iter().all(|light| (100..180).contains(light)),
+            "{left}"
+        );
+    }
+    // Orientation 8: the first pixel of a row is at the bottom.
+    assert_eq!((pixel(230, 30), pixel(230, 70)), ([255; 3], [0; 3]));
+    assert_eq!((pixel(195, 70), pixel(265, 70)), ([0; 3], [0; 3]));
 }

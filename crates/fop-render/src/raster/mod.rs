@@ -104,7 +104,7 @@ impl RasterRenderer {
             },
             ..usvg::Options::default()
         };
-        let images = Images::collect(area_tree);
+        let images = Images::collect(area_tree)?;
         SvgRenderer::new()
             .render_pages(area_tree, &images)
             .enumerate()
@@ -663,8 +663,8 @@ mod page_tests {
     fn an_image_fills_its_area() {
         let file = crate::image_pixels::tests::png_file(
             (1, 2),
-            png::ColorType::Rgb,
-            png::BitDepth::Eight,
+            oxiarc_png::ColorType::Rgb,
+            oxiarc_png::BitDepth::Eight,
             None,
             &[255, 0, 0, 0, 0, 255],
         );
@@ -680,6 +680,49 @@ mod page_tests {
             }
             for (x, y) in [(left - 2, 40), (left + 32, 40), (left, 17), (left, 62)] {
                 assert_eq!(png.pixel(x, y), [255, 255, 255], "{x}, {y}");
+            }
+        }
+    }
+
+    /// Every kind of file in areas of 20 x 20 points: what is on the left and right
+    #[test]
+    fn all_kinds_of_images_are_drawn() {
+        use crate::image_pixels::tests::jpeg::{cmyk_file, jpeg_file, two_blocks};
+        use crate::image_pixels::tests::jpeg::{with_orientation, InputColor};
+        use crate::image_pixels::tests::{bmp_file, png_file};
+
+        let sixteen = [[255; 2], [0; 2], [0; 2], [0; 2], [0; 2], [255; 2]].concat();
+        let (rgb, wide) = (oxiarc_png::ColorType::Rgb, oxiarc_png::BitDepth::Sixteen);
+        let gray = jpeg_file(&two_blocks(&[0], &[255]), InputColor::Luma, |_| {});
+        let (red, blue) = ([255, 0, 0], [0, 0, 255]);
+        let (black, white) = ([0; 3], [255; 3]);
+        let cases = [
+            (png_file((2, 1), rgb, wide, None, &sixteen), red, blue),
+            (bmp_file(2, &[&[red, blue]]), red, blue),
+            (
+                cmyk_file([0, 255, 255, 0], [255, 255, 0, 0], true),
+                red,
+                blue,
+            ),
+            (
+                cmyk_file([0, 255, 255, 0], [255, 255, 0, 0], false),
+                red,
+                blue,
+            ),
+            (gray.clone(), black, white),
+            (with_orientation(&gray, 2), white, black),
+        ];
+        let areas = cases.iter().enumerate().map(|(index, (file, ..))| {
+            let frame = rect(20.0 * index as f64, 0.0, 20.0, 20.0);
+            Area::viewport_with_image(frame, file.clone())
+        });
+        let tree = document((120.0, 20.0), areas.collect());
+        let png = decoded(&first(RasterRenderer::new(72), &tree, RasterFormat::Png));
+        for (index, (_, left, right)) in cases.iter().enumerate() {
+            for (x, color) in [(2, left), (17, right)] {
+                let pixel = png.pixel(index * 20 + x, 10);
+                let near = pixel.iter().zip(color).all(|(a, b)| a.abs_diff(*b) <= 2);
+                assert!(near, "{index}, {x}: {pixel:?} instead of {color:?}");
             }
         }
     }

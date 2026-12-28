@@ -1,7 +1,8 @@
 //! Images in PostScript files.
 
-use crate::image_pixels::{self, FileFormat};
+use crate::image_pixels::{turn_upwards, DocumentImages, LoadedImage, Pixels};
 use crate::paint::number;
+use fop_resources::{ColorModel, Orientation};
 use fop_types::{FopError, Result};
 use oxiarc_deflate::zlib_compress;
 
@@ -10,29 +11,49 @@ use oxiarc_deflate::zlib_compress;
 pub(super) struct PsImage {
     width: u32,
     height: u32,
-    /// 1 for DeviceGray, 3 for DeviceRGB
+    /// 1 for DeviceGray, 3 for DeviceRGB, 4 for DeviceCMYK
     channels: u8,
+    /// Whether the largest sample stands for no ink
+    inverted: bool,
+    orientation: Orientation,
+    /// The filter that decodes the data, with its parameters
     filter: &'static str,
     /// The filtered data in ASCII base 85, with the end marker
     data: String,
 }
 
 impl PsImage {
-    pub fn new(file: &[u8]) -> Result<Self> {
-        let (format, pixels) = image_pixels::decode(file)?;
-        let (filter, data) = match format {
+    /// The pixels are always decoded, because a printer that finds an error in the
+    /// middle of the data gives up the whole document.
+    pub fn new(images: &DocumentImages, image: &LoadedImage) -> Result<Self> {
+        let raster = images.decode(image)?;
+        let (channels, inverted, filter, data) = match images.jpeg_stream(image) {
             // PostScript reads the file as it is.
-            FileFormat::Jpeg { plain: true } => ("DCTDecode", ascii85(file)),
-            _ => {
+            Some(stream) => {
+                let channels = match stream.color {
+                    ColorModel::Gray => 1,
+                    ColorModel::Cmyk => 4,
+                    _ => 3,
+                };
+                let filter = match stream.color_transform {
+                    Some(0) => "<< /ColorTransform 0 >> /DCTDecode",
+                    _ => "/DCTDecode",
+                };
+                (channels, stream.inverted, filter, ascii85(&stream.data))
+            }
+            None => {
+                let pixels = Pixels::on_paper(&raster)?;
                 let compressed = zlib_compress(&pixels.samples, 6)
                     .map_err(|e| FopError::Generic(format!("compression failed: {e}")))?;
-                ("FlateDecode", ascii85(&compressed))
+                (pixels.channels, false, "/FlateDecode", ascii85(&compressed))
             }
         };
         Ok(Self {
-            width: pixels.width,
-            height: pixels.height,
-            channels: pixels.channels,
+            width: raster.width,
+            height: raster.height,
+            channels,
+            inverted,
+            orientation: image.info.orientation,
             filter,
             data,
         })
@@ -42,23 +63,27 @@ impl PsImage {
     /// if the opacity is less than 1.
     pub fn program(&self, opacity: f64) -> String {
         let (width, height) = (self.width, self.height);
-        let black = number(1.0 - opacity);
-        let space = if self.channels == 1 {
-            "DeviceGray"
-        } else {
-            "DeviceRGB"
-        };
         // The colour values for the smallest and the largest sample
-        let decode = vec![format!("{black} 1"); usize::from(self.channels)].join(" ");
+        let (space, range) = match (self.channels, self.inverted) {
+            (1, _) => ("DeviceGray", format!("{} 1", number(1.0 - opacity))),
+            (4, false) => ("DeviceCMYK", format!("0 {}", number(opacity))),
+            (4, true) => ("DeviceCMYK", format!("{} 0", number(opacity))),
+            _ => ("DeviceRGB", format!("{} 1", number(1.0 - opacity))),
+        };
+        let decode = vec![range; usize::from(self.channels)].join(" ");
+        let turned = match self.orientation {
+            Orientation::Normal => String::new(),
+            other => format!("[{}] concat\n", turn_upwards(other).map(number).join(" ")),
+        };
         // ImageMatrix leads from the unit square to the samples, the first row
         // of which is at the top. All tokens up to `exec` are read before the
         // image reads its data from the file; flushfile skips the end marker.
         format!(
-            "/{space} setcolorspace\n\
+            "{turned}/{space} setcolorspace\n\
              /ImageData currentfile /ASCII85Decode filter def\n\
              << /ImageType 1 /Width {width} /Height {height} /BitsPerComponent 8\n   \
              /Decode [{decode}] /ImageMatrix [{width} 0 0 -{height} 0 {height}]\n   \
-             /DataSource ImageData /{} filter >>\n\
+             /DataSource ImageData {} filter >>\n\
              {{ image ImageData flushfile }} exec\n\
              {}\n",
             self.filter, self.data
@@ -100,7 +125,17 @@ fn ascii85(data: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "raster")]
+    use crate::image_pixels::tests::jpeg::{jpeg_file, two_blocks};
     use crate::image_pixels::tests::png_file;
+    #[cfg(feature = "raster")]
+    use oxiarc_jpeg::InputColor;
+
+    fn image(file: &[u8]) -> PsImage {
+        let images = DocumentImages::silent();
+        let loaded = images.load(file).expect("test: load");
+        PsImage::new(&images, &loaded).expect("test: image")
+    }
 
     #[test]
     fn base_85() {
@@ -116,12 +151,12 @@ mod tests {
     fn the_matrix_is_in_pixels_with_the_first_row_at_the_top() {
         let file = png_file(
             (3, 2),
-            png::ColorType::Grayscale,
-            png::BitDepth::Eight,
+            oxiarc_png::ColorType::Grayscale,
+            oxiarc_png::BitDepth::Eight,
             None,
             &[0, 50, 100, 150, 200, 250],
         );
-        let program = PsImage::new(&file).expect("test: image").program(1.0);
+        let program = image(&file).program(1.0);
         assert!(program.contains("/Width 3 /Height 2"), "{program}");
         assert!(program.contains("/ImageMatrix [3 0 0 -2 0 2]"), "{program}");
         assert!(program.contains("/DeviceGray setcolorspace"), "{program}");
@@ -130,12 +165,9 @@ mod tests {
     #[cfg(feature = "raster")]
     #[test]
     fn ordinary_jpeg_files_are_passed_through() {
-        let mut file = Vec::new();
-        jpeg_encoder::Encoder::new(&mut file, 90)
-            .encode(&[128; 8 * 8 * 3], 8, 8, jpeg_encoder::ColorType::Rgb)
-            .expect("test: JPEG");
-        let image = PsImage::new(&file).expect("test: image");
-        assert_eq!(image.filter, "DCTDecode");
+        let file = jpeg_file(&two_blocks(&[128; 3], &[128; 3]), InputColor::Rgb, |_| {});
+        let image = image(&file);
+        assert_eq!(image.filter, "/DCTDecode");
         assert_eq!(image.data, ascii85(&file));
     }
 }

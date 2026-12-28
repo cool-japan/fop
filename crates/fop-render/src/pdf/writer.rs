@@ -3,8 +3,7 @@
 use super::compliance::extract_dc_fields;
 use super::document::{PdfDocument, PdfPage};
 use super::font_config::FontConfig;
-use super::image::ImageXObject;
-use crate::image::ImageInfo;
+use super::image::{ImageCollection, ImageUse, ImageXObject};
 use fop_layout::{AreaId, AreaTree, AreaType};
 use fop_types::{Length, Result};
 use std::collections::HashMap;
@@ -137,32 +136,28 @@ impl PdfRenderer {
         Ok(fonts)
     }
 
-    /// Collect all images from the area tree and add them to the document
+    /// Collect all images from the area tree and add them to the document, equal ones
+    /// once. An image that cannot be shown is reported and left out.
     fn collect_images(
         &self,
         area_tree: &AreaTree,
         doc: &mut PdfDocument,
-        image_map: &mut HashMap<AreaId, usize>,
+        image_map: &mut HashMap<AreaId, ImageUse>,
     ) -> Result<()> {
-        for (id, node) in area_tree.iter() {
-            // Check if this is a Viewport area (used for images)
-            if matches!(node.area.area_type, AreaType::Viewport) {
-                // Extract image data from the area
-                if let Some(image_data) = node.area.image_data() {
-                    // Add the image to the document
-                    let image_index = self.add_image_from_data(doc, image_data)?;
-                    image_map.insert(id, image_index);
-                }
-            }
-        }
+        image_map.extend(ImageCollection::default().collect(area_tree, doc)?);
         Ok(())
     }
 
     /// Add an image to the document from raw image data
+    ///
+    /// Every call adds one. The images of an area tree are stored once, however often
+    /// they occur.
+    ///
+    /// # Errors
+    ///
+    /// Like [`ImageXObject::from_bytes`]
     pub fn add_image_from_data(&self, doc: &mut PdfDocument, image_data: &[u8]) -> Result<usize> {
-        let image_info = ImageInfo::from_bytes(image_data)?;
-        let xobject = ImageXObject::from_image_info(&image_info)?;
-        Ok(doc.add_image_xobject(xobject))
+        Ok(doc.add_image_xobject(ImageXObject::from_bytes(image_data)?))
     }
 
     /// Public wrapper for collect_images (for parallel rendering)
@@ -170,7 +165,7 @@ impl PdfRenderer {
         &self,
         area_tree: &AreaTree,
         doc: &mut PdfDocument,
-        image_map: &mut HashMap<AreaId, usize>,
+        image_map: &mut HashMap<AreaId, ImageUse>,
     ) -> Result<()> {
         self.collect_images(area_tree, doc, image_map)
     }
@@ -190,7 +185,7 @@ impl PdfRenderer {
         &self,
         area_tree: &AreaTree,
         page_id: AreaId,
-        image_map: &HashMap<AreaId, usize>,
+        image_map: &HashMap<AreaId, ImageUse>,
         opacity_map: &HashMap<AreaId, usize>,
         font_cache: &TextFonts,
     ) -> Result<PdfPage> {
@@ -235,7 +230,7 @@ impl PdfRenderer {
         &self,
         area_tree: &AreaTree,
         page_id: AreaId,
-        image_map: &HashMap<AreaId, usize>,
+        image_map: &HashMap<AreaId, ImageUse>,
         opacity_map: &HashMap<AreaId, usize>,
         font_cache: &TextFonts,
     ) -> Result<PdfPage> {
@@ -301,9 +296,9 @@ mod tests {
 
         // Create a minimal valid PNG image (1x1 red pixel)
         let mut png_data = Vec::new();
-        let mut encoder = png::Encoder::new(&mut png_data, 1, 1);
-        encoder.set_color(png::ColorType::Rgb);
-        encoder.set_depth(png::BitDepth::Eight);
+        let mut encoder = oxiarc_png::Encoder::new(&mut png_data, 1, 1);
+        encoder.set_color(oxiarc_png::ColorType::Rgb);
+        encoder.set_depth(oxiarc_png::BitDepth::Eight);
 
         let mut writer = encoder.write_header().expect("test: should succeed");
         let data = vec![255, 0, 0]; // Red pixel
@@ -334,9 +329,9 @@ mod tests {
 
         // Create a minimal PNG
         let mut png_data = Vec::new();
-        let mut encoder = png::Encoder::new(&mut png_data, 2, 2);
-        encoder.set_color(png::ColorType::Rgb);
-        encoder.set_depth(png::BitDepth::Eight);
+        let mut encoder = oxiarc_png::Encoder::new(&mut png_data, 2, 2);
+        encoder.set_color(oxiarc_png::ColorType::Rgb);
+        encoder.set_depth(oxiarc_png::BitDepth::Eight);
 
         let mut writer = encoder.write_header().expect("test: should succeed");
         let data = vec![255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255]; // 2x2 RGBW
@@ -533,9 +528,9 @@ mod tests_writer_comprehensive {
 
     fn make_png_1x1_red() -> Vec<u8> {
         let mut buf = Vec::new();
-        let mut enc = png::Encoder::new(&mut buf, 1, 1);
-        enc.set_color(png::ColorType::Rgb);
-        enc.set_depth(png::BitDepth::Eight);
+        let mut enc = oxiarc_png::Encoder::new(&mut buf, 1, 1);
+        enc.set_color(oxiarc_png::ColorType::Rgb);
+        enc.set_depth(oxiarc_png::BitDepth::Eight);
         let mut w = enc.write_header().expect("test: should succeed");
         w.write_image_data(&[255, 0, 0])
             .expect("test: should succeed");

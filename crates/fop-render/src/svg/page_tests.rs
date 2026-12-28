@@ -1,6 +1,8 @@
 //! Whole pages, from the area tree to SVG.
 
 use super::*;
+#[cfg(feature = "raster")]
+use crate::image_pixels::tests::bmp_file;
 use crate::image_pixels::tests::png_file;
 use fop_layout::area::{BorderStyle, TextDecoration, TraitSet};
 use fop_layout::layout::OverflowBehavior;
@@ -56,8 +58,8 @@ fn attribute<'a>(svg: &'a str, name: &str) -> Option<&'a str> {
 fn small_png() -> Vec<u8> {
     png_file(
         (1, 1),
-        png::ColorType::Indexed,
-        png::BitDepth::Eight,
+        oxiarc_png::ColorType::Indexed,
+        oxiarc_png::BitDepth::Eight,
         Some((&[9, 8, 7], &[])),
         &[0],
     )
@@ -263,4 +265,35 @@ fn base_64() {
 #[test]
 fn characters_that_xml_forbids_are_left_out() {
     assert_eq!(escape_xml("a\u{1}\u{FFFF}<'\t"), "a&lt;&apos;\t");
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn readers_of_svg_get_only_files_that_they_know() {
+    use crate::image_pixels::tests::jpeg::{cmyk_file, jpeg_file, two_blocks, with_orientation};
+    use oxiarc_jpeg::InputColor;
+
+    let gray = jpeg_file(&two_blocks(&[0], &[255]), InputColor::Luma, |_| {});
+    let page = |file: &[u8]| {
+        let area = Area::viewport_with_image(rect(10.0, 20.0, 60.0, 30.0), file.to_vec());
+        page_with(vec![area])
+    };
+    let is_png = |svg: &str| svg.contains(r#"xlink:href="data:image/png;base64,iVBORw0KGgo"#);
+    assert!(is_png(&page(&bmp_file(1, &[&[[1, 2, 3]]]))));
+    assert!(is_png(&page(&cmyk_file([9; 4], [0; 4], true))));
+
+    let original = format!(
+        r#"xlink:href="data:image/jpeg;base64,{}""#,
+        base64_encode(&gray)
+    );
+    let upright = page(&gray);
+    assert!(upright.contains(&original));
+    assert!(upright.contains(r#"transform="translate(10 20) scale(60 30)""#));
+    // The matrix turns it, so the file must not say it again.
+    let turned = page(&with_orientation(&gray, 6));
+    assert!(turned.contains(&original));
+    assert!(
+        turned.contains(r#"scale(60 30) matrix(0 1 -1 0 1 0)""#),
+        "{turned}"
+    );
 }
