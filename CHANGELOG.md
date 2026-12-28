@@ -53,7 +53,7 @@ An audit after 0.1.2 compared the documentation with the output. The entries for
 - **Layout interface**: `LayoutEngine`, `StreamingLayoutEngine` and `KnuthPlassBreaker` have a lifetime parameter and take fonts, limits and pictures with `with_services`. A finished area tree has `AreaContent::Line` in place of `AreaContent::Text`; `Area::text_content` works for both. `fop_types::FontRegistry` is replaced by `StandardFont`.
 - **`letter-spacing` and `word-spacing`**: a space gets `word-spacing` and no longer `letter-spacing` too.
 - **Python** 3.9 or later is required. `FopConverter` uses the fonts of the system and writes the title and other metadata, and `verbose` has an effect. So has `setVerbose` in WebAssembly.
-- **Values that are refused**: the new version of the property engine also reports property functions of the wrong type, divisions by zero, numbers without an end, and lengths and weights outside their range.
+- **Values that are reported as invalid** and ignored are also functions that give a value of the wrong type, such as `color="from-parent(font-size)"`, divisions by zero, lengths beyond the range of numbers, a `font-weight` outside 100 to 900, and `line-height="auto"`.
 - **PDF reader** (`fop-pdf-renderer`): rewritten. It has limits for damaged or hostile files, reports everything it skips or approximates, and has a strict mode.
 - The `quick-xml` dependency comes from `oxixml-quickxml-compat`. Until version 0.2.0 of the `oxixml` crates is published, they are taken from their repository on GitHub.
 - PNG, JPEG and font files are read with `oxiarc-png`, `oxiarc-jpeg` and `read-fonts`. The crates `png`, `jpeg-decoder`, `jpeg-encoder`, `image`, `usvg` and `resvg`, and with them `flate2` and `miniz_oxide`, are no longer among the dependencies; `ttf-parser` is only with the feature `woff` of `fop-fonts`.
@@ -69,12 +69,13 @@ An audit after 0.1.2 compared the documentation with the output. The entries for
 - **`fo:wrapper`** no longer hides its content.
 - **Column widths of tables** in percent or `proportional-column-width()`, `number-columns-repeated` and `number-rows-spanned` are honoured.
 - **`size="landscape"`** turns the page, which is A4 without a size.
-- **Components of `line-height`** such as `line-height.minimum` no longer set the others to zero, and a component of a property can be `inherit`.
+- **Components of properties**, such as `line-height.minimum` and `space-before.optimum`, are read; they were ignored. A component that is not given keeps its value, and one can be `inherit`.
 - **Percentages** in indents, margins, spaces and the margins and extents of page masters refer to the size that XSL-FO names, and those of `baseline-shift` to the line height of the parent.
 - **Columns**: `column-count` and `column-gap` are read from `fo:region-body`, and the columns continue on the next page.
 - **`fo:leader`** with a `leader-pattern-width` of zero no longer ends the program.
 - **`fo:basic-link` in an inline** or link is laid out.
 - **Long expressions** with more than 500 operators in a property value are reported as invalid; they could exhaust the stack.
+- **Python**: wheels are not linked to `libpython` any more; with a current `maturin` they could not be built on Linux.
 - **WebAssembly**: `validate()` returns valid JSON whatever the error message contains.
 - **Text**: `&amp;`, `&#160;` and other references, text after comments and CDATA sections are no longer lost. Entities of the DTD and other encodings than UTF-8 are read.
 - **Whole documents are no longer rejected** for `#ccc`, `rgb()`, `fo:title`, `single-page-master-reference`, `text-align="inside"` or an invalid value. Invalid values are reported and ignored.

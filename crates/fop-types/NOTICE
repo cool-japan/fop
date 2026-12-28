@@ -62,8 +62,8 @@ features.
 
 Licence of Unicode, for the crates of ICU4X (icu_*, litemap, potential_utf,
 tinystr, writeable, yoke, zerofrom, zerotrie, zerovec) and the tables of the
-Unicode Character Database in harfrust and in the crates unicode-*, of which some
-are Copyright (c) 1991-2026 Unicode, Inc.:
+Unicode Character Database in harfrust, in oxixml-unicode and in the crates
+unicode-*, of which some are Copyright (c) 1991-2026 Unicode, Inc.:
 
   UNICODE LICENSE V3
 
@@ -176,14 +176,14 @@ BSD licence with two clauses, for arrayref:
 
 MIT licence, for these crates and parts of crates:
 
-  console, indicatif     Copyright (c) 2017 Armin Ronacher
+  console, indicatif     Copyright (c) 2017 Armin Ronacher <armin.ronacher@active-4.com>
   harfrust               Copyright (c) HarfBuzz developers
                          Copyright (c) 2020 Yevhenii Reizner
   serde-wasm-bindgen     Copyright (c) 2019 Cloudflare, Inc.
   slab                   Copyright (c) 2019 Carl Lerche
   strict-num             Copyright (c) 2022 Yevhenii Reizner
   strsim                 Copyright (c) 2015 Danny Guo
-                         Copyright (c) 2016 Titus Wormer
+                         Copyright (c) 2016 Titus Wormer <tituswormer@gmail.com>
                          Copyright (c) 2018 Akash Kurdekar
   tokio                  Copyright (c) Tokio Contributors
   unit-prefix            Copyright (c) 2024 Benjamin Sago, Fabio Valentini

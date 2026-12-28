@@ -46,9 +46,10 @@ properties and index elements. They are to give a warning or an error.
   neither is that of the widths in `crates/fop-pdf-renderer/src/font/standard14.rs`.
 - How much of the code named in `NOTICE` is derived from Apache FOP in the legal
   sense needs the judgement of a lawyer.
-- `NOTICE` has the licence texts that dependencies ask for. The wheel and the npm
-  package have not been checked for containing it, and a new dependency can need an
-  entry.
+- `NOTICE` has the licence texts that dependencies ask for; a new dependency can
+  need an entry. The wheel contains it. The npm package does not: `wasm-pack` copies
+  `LICENSE` only, so the workflow has to add `NOTICE` to the package and to `files`
+  in its `package.json`.
 - Both workflows publish when a tag `v*` is pushed.
 - The package `fop` has no library, so `cargo add fop` is of no use. It could
   become the common entry point.
