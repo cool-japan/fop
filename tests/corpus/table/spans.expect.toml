@@ -1,0 +1,90 @@
+summary = """
+Column and row spans, and a row span at a page break (XSL-FO 1.1, 6.7.10, 7.28.12 and
+7.28.13)."""
+new_engine = true
+
+[overprint]
+known_failure = ["table-01", "table-02"]
+
+[on-page]
+known_failure = ["table-01", "table-03"]
+
+[[check]]
+kind = "page-count"
+expect = 2
+derivation = "The first cell has seven lines, one word each, beside 1 + 2 + 2 + 1 lines; the row after it is the eighth. Beside the header there is room for four lines."
+
+[[check]]
+kind = "words"
+page = 1
+expect = "HEAD LINE ace bag cab act big cod add bit age dab dig"
+derivation = "24pt have room for one word, 60pt for two."
+known_failure = ["table-03", "table-08"]
+
+[[check]]
+kind = "words"
+page = 2
+expect = "HEAD LINE aid dot aim ear eel air fan fig fir"
+derivation = "The rest of the cell, with the rows beside it. The fourth row ends with the cell that began in the first one."
+known_failure = ["table-03", "table-08"]
+
+[[check]]
+kind = "anchor"
+page = 1
+word = "LINE"
+right = 120
+baseline = 28.36
+derivation = "The cell is as wide as all columns. The baseline is (12 + 4.72) / 2 = 8.36 below the top."
+known_failure = ["table-03", "table-08"]
+
+[[check]]
+kind = "anchor"
+page = 1
+word = "cod"
+left = 84
+baseline = 52.36
+derivation = "20 + 40 + 24; the second line below the header."
+known_failure = ["table-03", "table-08"]
+
+[[check]]
+kind = "anchor"
+page = 1
+word = "dab"
+left = 60
+baseline = 76.36
+derivation = "20 + 40; the row above has two lines."
+known_failure = ["table-03", "table-08"]
+
+[[check]]
+kind = "anchor"
+page = 2
+word = "eel"
+left = 84
+baseline = 52.36
+derivation = "Below the header and the last line of the third row."
+known_failure = ["table-03", "table-08"]
+
+[[check]]
+kind = "anchor"
+page = 2
+word = "fan"
+left = 20
+baseline = 76.36
+derivation = "Below three more lines of the first cell."
+known_failure = ["table-03", "table-08"]
+
+[[check]]
+kind = "fill"
+page = 1
+colour = "#ffcc00"
+area = [20, 32, 60, 80]
+derivation = "Four lines below the header, to the end of the page."
+known_failure = ["table-03", "table-08"]
+
+[[check]]
+kind = "fill"
+page = 2
+colour = "#ffcc00"
+area = [20, 32, 60, 68]
+derivation = "The other three lines."
+known_failure = ["table-03", "table-08"]

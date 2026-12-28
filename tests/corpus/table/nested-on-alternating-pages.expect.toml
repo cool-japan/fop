@@ -1,0 +1,55 @@
+summary = """
+A table in a cell goes on over pages of different widths, with its header (XSL-FO 1.1,
+6.4.10, 6.7.6 and 7.28.4)."""
+new_engine = true
+
+[overprint]
+known_failure = ["table-01", "table-02"]
+
+[on-page]
+known_failure = ["table-01", "table-03"]
+
+[[check]]
+kind = "page-count"
+expect = 3
+derivation = "A page has three lines. The inner table has nine words and two, below its header."
+known_failure = ["table-03"]
+
+[[check]]
+kind = "words"
+page = 1
+expect = "one hen hog two ace act add six age aid aim"
+derivation = "90 - 24 = 66pt: three words in a line."
+known_failure = ["table-03"]
+
+[[check]]
+kind = "words"
+page = 2
+expect = "ten hen hog odd air ale all"
+derivation = "66 - 24 = 42pt: two words. The header of the inner table is repeated."
+known_failure = ["table-03"]
+
+[[check]]
+kind = "words"
+page = 3
+expect = "hen hog ant any end"
+derivation = "The last row of the inner table."
+known_failure = ["table-03"]
+
+[[check]]
+kind = "anchor"
+page = 2
+word = "air"
+left = 44
+baseline = 40.36
+derivation = "20 + 24; the second line."
+known_failure = ["table-03"]
+
+[[check]]
+kind = "anchor"
+page = 3
+word = "end"
+left = 20
+baseline = 52.36
+derivation = "Below the header and one line of the inner table."
+known_failure = ["table-03"]

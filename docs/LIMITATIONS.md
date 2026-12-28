@@ -77,13 +77,16 @@ fail, and all others must pass. `cargo test --test corpus known_failures --
 | [style/letter-spacing](../tests/corpus/style/letter-spacing.fo) | letter-spacing is part of the PDF text state and must be reset (XSL-FO 1.1, 7.17.2) | 6 | 6 |
 | [style/standard-fonts](../tests/corpus/style/standard-fonts.fo) | Font selection by family, weight and style (XSL-FO 1.1, 7.9) | 17 | 17 |
 | [table/cell-padding](../tests/corpus/table/cell-padding.fo) | Padding of fo:table-cell (XSL-FO 1.1, 6.7.10) | 4 | 8 |
+| [table/collapsed-borders](../tests/corpus/table/collapsed-borders.fo) | Collapsed borders, also where a page ends between two rows (XSL-FO 1.1, 7.28.1; CSS 2.1, 17.6.2) | 3 | 16 |
 | [table/column-widths](../tests/corpus/table/column-widths.fo) | Column widths and spans (XSL-FO 1.1, 6.7.4 and 5.10.4) | 13 | 13 |
+| [table/nested-on-alternating-pages](../tests/corpus/table/nested-on-alternating-pages.fo) | A table in a cell goes on over pages of different widths, with its header (XSL-FO 1.1, 6.4.10, 6.7.6 and 7.28.4) | 2 | 10 |
 | [table/page-breaks](../tests/corpus/table/page-breaks.fo) | Table breaking with repeated header (XSL-FO 1.1, 6.7.6 and 7.28.18) | 3 | 9 |
 | [table/row-height](../tests/corpus/table/row-height.fo) | Row height follows the content (XSL-FO 1.1, 6.7.9) | 4 | 10 |
+| [table/spans](../tests/corpus/table/spans.fo) | Column and row spans, and a row span at a page break (XSL-FO 1.1, 6.7.10, 7.28.12 and 7.28.13) | 3 | 14 |
 | [text/cdata-and-comments](../tests/corpus/text/cdata-and-comments.fo) | Text split over several XML events is one run of characters | 6 | 6 |
 | [text/character-references](../tests/corpus/text/character-references.fo) | References in text (XML 1.0, 4.4): no character is lost and no line is broken at a reference | 10 | 10 |
 | [text/spaces-at-inline-boundaries](../tests/corpus/text/spaces-at-inline-boundaries.fo) | White space at inline boundaries (XSL-FO 1.1, 7.16.8: only space around line ends is removed) | 3 | 7 |
-| **Total** | | **392** | **677** |
+| **Total** | | **400** | **717** |
 <!-- end of corpus results -->
 
 The numbers count checks, not features. A document that fails one check may

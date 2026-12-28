@@ -1,4 +1,5 @@
 summary = "Padding of fo:table-cell (XSL-FO 1.1, 6.7.10). User-reported defect: table padding."
+new_engine = true
 
 [[check]]
 kind = "anchor"

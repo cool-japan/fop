@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Two borders of the same width meet between the third and the fourth row, where the page ends. -->
+<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
+  <fo:layout-master-set>
+    <fo:simple-page-master master-name="page" page-width="140pt" page-height="82pt"
+        margin-top="20pt" margin-bottom="20pt" margin-left="20pt" margin-right="20pt">
+      <fo:region-body/>
+    </fo:simple-page-master>
+  </fo:layout-master-set>
+  <fo:page-sequence master-reference="page">
+    <fo:flow flow-name="xsl-region-body" font-family="Courier" font-size="10pt" line-height="12pt">
+      <fo:table table-layout="fixed" width="100pt" border-collapse="collapse"
+          border-top="4pt solid #cc0000" border-bottom="4pt solid #cc0000">
+        <fo:table-column column-width="50pt" number-columns-repeated="2"/>
+        <fo:table-body>
+          <fo:table-row>
+            <fo:table-cell border-right="2pt solid #aa00aa"><fo:block>A1</fo:block></fo:table-cell>
+            <fo:table-cell><fo:block>B1</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row>
+            <fo:table-cell border-right="2pt solid #aa00aa"><fo:block>A2</fo:block></fo:table-cell>
+            <fo:table-cell><fo:block>B2</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row>
+            <fo:table-cell border-right="2pt solid #aa00aa" border-bottom="2pt solid #0000cc"><fo:block>A3</fo:block></fo:table-cell>
+            <fo:table-cell border-bottom="2pt solid #0000cc"><fo:block>B3</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row>
+            <fo:table-cell border-right="2pt solid #aa00aa" border-top="2pt solid #00aa00"><fo:block>A4</fo:block></fo:table-cell>
+            <fo:table-cell border-top="2pt solid #00aa00"><fo:block>B4</fo:block></fo:table-cell>
+          </fo:table-row>
+        </fo:table-body>
+      </fo:table>
+      <fo:block>end</fo:block>
+    </fo:flow>
+  </fo:page-sequence>
+</fo:root>

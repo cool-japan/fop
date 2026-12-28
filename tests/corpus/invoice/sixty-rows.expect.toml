@@ -1,7 +1,9 @@
 summary = "Milestone M2 of finding sc-08: an invoice of four pages."
+new_engine = true
 
 [recall]
 known_failure = ["page-01"]
+known_failure_new = ["S4-P2", "S5-E"]
 
 [overprint]
 known_failure = ["table-02"]
@@ -36,6 +38,7 @@ header row (12 + 10 of padding) = 433.89. A row is 10 + 12 + 10 = 32 high, so 13
 fit. The two containers start at the same height; the 7pt line has its baseline higher
 than the 10pt line."""
 known_failure = ["page-01", "table-03"]
+known_failure_new = ["S4-P2", "S5-E"]
 
 [[check]]
 kind = "same-line"
@@ -43,6 +46,7 @@ page = 1
 expect = "Page 1 of 4"
 derivation = "Footer: number of this page and of the page with the last block."
 known_failure = ["page-01"]
+known_failure_new = ["S4-P2"]
 
 [[check]]
 kind = "words"
@@ -52,6 +56,7 @@ derivation = """
 Body height on the other pages: 841.89 - 72 - 120 = 649.89, less the repeated header row
 = 627.89, so 19 rows of 32 fit; 13 + 19 + 19 = 51. The header row is repeated."""
 known_failure = ["page-01", "table-03"]
+known_failure_new = ["S4-P2"]
 
 [[check]]
 kind = "same-line"
@@ -59,6 +64,7 @@ page = 2
 expect = "Page 2 of 4"
 derivation = "Footer: number of this page and of the page with the last block."
 known_failure = ["page-01"]
+known_failure_new = ["S4-P2"]
 
 [[check]]
 kind = "words"
@@ -68,6 +74,7 @@ derivation = """
 Body height on the other pages: 841.89 - 72 - 120 = 649.89, less the repeated header row
 = 627.89, so 19 rows of 32 fit; 13 + 19 + 19 = 51. The header row is repeated."""
 known_failure = ["page-01", "table-03"]
+known_failure_new = ["S4-P2"]
 
 [[check]]
 kind = "same-line"
@@ -75,6 +82,7 @@ page = 3
 expect = "Page 3 of 4"
 derivation = "Footer: number of this page and of the page with the last block."
 known_failure = ["page-01"]
+known_failure_new = ["S4-P2"]
 
 [[check]]
 kind = "words"
@@ -82,6 +90,7 @@ page = 4
 expect = "Invoice 4711 continued Item Description Qty Amount A052 Widget no. 52 52 130.00 € packed in a box A053 Widget no. 53 53 132.50 € packed in a box A054 Widget no. 54 54 135.00 € packed in a box A055 Widget no. 55 55 137.50 € packed in a box A056 Widget no. 56 56 140.00 € packed in a box A057 Widget no. 57 57 142.50 € packed in a box A058 Widget no. 58 58 145.00 € packed in a box A059 Widget no. 59 59 147.50 € packed in a box A060 Widget no. 60 60 150.00 € packed in a box Total 4575.00 € Payable within 30 days Page 4 of 4"
 derivation = "The remaining rows. The header row is repeated."
 known_failure = ["page-01", "table-03"]
+known_failure_new = ["S4-P2", "S5-E"]
 
 [[check]]
 kind = "same-line"
@@ -89,6 +98,7 @@ page = 4
 expect = "Page 4 of 4"
 derivation = "Footer: number of this page and of the page with the last block."
 known_failure = ["page-01"]
+known_failure_new = ["S4-P2"]
 
 [[check]]
 kind = "anchor"
@@ -99,6 +109,7 @@ derivation = """
 Absolutely positioned in region-before: 36 + 80, and below the 12pt line of the sender.
 Baseline +8.555."""
 known_failure = ["page-01", "block-16"]
+known_failure_new = ["S4-P2", "S5-E"]
 
 [[check]]
 kind = "anchor"
@@ -107,6 +118,7 @@ left = 399.14
 baseline = 124.56
 derivation = "Second container: 48 + 300."
 known_failure = ["page-01", "block-16"]
+known_failure_new = ["S4-P2", "S5-E"]
 
 [[check]]
 kind = "style"
@@ -203,3 +215,4 @@ derivation = """
 Total, right-aligned with the body: nine rows, the header and 12pt of space below the
 body top."""
 known_failure = ["table-03"]
+known_failure_new = ["S5-E"]

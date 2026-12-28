@@ -112,9 +112,12 @@ corpus! {
     }
     table {
         cell_padding => "cell-padding",
+        collapsed_borders => "collapsed-borders",
         column_widths => "column-widths",
+        nested_on_alternating_pages => "nested-on-alternating-pages",
         page_breaks => "page-breaks",
         row_height => "row-height",
+        spans => "spans",
     }
     text {
         cdata_and_comments => "cdata-and-comments",

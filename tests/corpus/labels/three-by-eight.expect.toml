@@ -1,4 +1,5 @@
 summary = "Milestone M7 of finding sc-08: thirty address labels on two sheets."
+new_engine = true
 
 [overprint]
 known_failure = ["table-02"]
