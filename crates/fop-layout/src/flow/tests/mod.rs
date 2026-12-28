@@ -1,6 +1,7 @@
 //! The worked examples of the design, and the breakers against exhaustive
 //! search
 
+mod document;
 mod frames;
 mod lines;
 mod notes;

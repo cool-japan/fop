@@ -4,6 +4,7 @@
 //! position of every word. Set `FOP_REQUIRE_POPPLER=1` to turn a missing tool
 //! into a failure.
 
+use crate::expect::Engine;
 use crate::harness_tests::fixtures;
 use crate::runner::Case;
 use crate::support::probe::{Page, Probe, Word};
@@ -172,10 +173,12 @@ fn harness_agrees_with_poppler_on_corpus_output() {
     let documents = crate::runner::documents();
     for id in &documents {
         let case = Case::load(id).unwrap_or_else(|e| panic!("{e}"));
-        // A document that FOP cannot convert is reported by its own test.
-        if let Ok(pdf) = crate::runner::convert_file(&case.path) {
-            words += assert_agreement(id, &pdf);
-            converted += 1;
+        for engine in case.engines() {
+            // A document that FOP cannot convert is reported by its own test.
+            if let Ok(pdf) = crate::runner::convert_file(&case.path, engine) {
+                words += assert_agreement(id, &pdf);
+                converted += usize::from(engine == Engine::Shipped);
+            }
         }
     }
     println!(

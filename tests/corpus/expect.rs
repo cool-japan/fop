@@ -22,13 +22,57 @@ pub enum Outcome {
     Blocked,
 }
 
+/// The two layout engines, until the new one replaces the other
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Engine {
+    /// `fop_layout::layout`, which all front ends use
+    Shipped,
+    /// `fop_layout::flow`
+    New,
+}
+
+impl Engine {
+    /// The key for the marks of this engine
+    pub fn mark(self) -> &'static str {
+        match self {
+            Engine::Shipped => "known_failure",
+            Engine::New => "known_failure_new",
+        }
+    }
+}
+
+/// An expectation file
+#[derive(Debug, Clone)]
+pub struct Expectations {
+    /// The document is converted by the new engine, too.
+    pub new_engine: bool,
+    pub checks: Vec<Check>,
+}
+
 #[derive(Debug, Clone)]
 pub struct Check {
     /// Stable name for reports, such as `anchor#3 (line 42)`.
     pub name: String,
     pub kind: Kind,
-    /// Finding ids that explain why this check fails today.
-    pub known_failure: Vec<String>,
+    pub known: KnownFailure,
+}
+
+/// Why a check fails today, for each engine
+#[derive(Debug, Clone, Default)]
+pub struct KnownFailure {
+    /// Finding ids
+    shipped: Vec<String>,
+    /// Finding ids, and the units of the design that are still to come
+    new: Vec<String>,
+}
+
+impl KnownFailure {
+    pub fn of(&self, engine: Engine) -> &[String] {
+        match engine {
+            Engine::Shipped => &self.shipped,
+            Engine::New => &self.new,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -256,14 +300,17 @@ fn need<T>(value: Option<T>, key: &str) -> Result<T, String> {
 /// adjust them or mark them as a known failure.
 const IMPLICIT: [&str; 4] = ["output", "recall", "overprint", "on-page"];
 
-pub fn parse(text: &str) -> Result<Vec<Check>, String> {
+pub fn parse(text: &str) -> Result<Expectations, String> {
     let mut sections = toml::parse(text)?;
-    let head = sections.remove(0);
-    match head.values.get("summary") {
+    let mut head = Fields {
+        values: sections.remove(0).values,
+    };
+    match head.values.remove("summary") {
         Some(Value::Text(summary)) if !summary.trim().is_empty() => {}
         _ => return Err("the file must start with a summary".into()),
     }
-    if let Some(key) = head.values.keys().find(|k| *k != "summary") {
+    let new_engine = head.flag("new_engine")?;
+    if let Some(key) = head.values.keys().next() {
         return Err(format!("unknown top-level key {key:?}"));
     }
     let mut checks = Vec::new();
@@ -281,32 +328,60 @@ pub fn parse(text: &str) -> Result<Vec<Check>, String> {
             ));
         }
         let line = section.line;
-        let (kind_name, kind, known_failure) =
+        let (kind_name, kind, known) =
             parse_check(section).map_err(|e| format!("check at line {line}: {e}"))?;
         let count = counts.entry(kind_name.clone()).or_default();
         *count += 1;
         checks.push(Check {
             name: format!("{kind_name}#{count} (line {line})"),
             kind,
-            known_failure,
+            known,
         });
     }
     if counts.is_empty() {
         return Err("no [[check]] sections".into());
     }
-    Ok(checks)
+    let marked = |check: &&Check| !check.known.new.is_empty();
+    if let Some(check) = checks.iter().find(marked).filter(|_| !new_engine) {
+        return Err(format!(
+            "{}: known_failure_new has no effect without new_engine = true",
+            check.name
+        ));
+    }
+    Ok(Expectations { new_engine, checks })
 }
 
-fn known_failure(fields: &mut Fields) -> Result<Vec<String>, String> {
-    let ids = fields.texts("known_failure")?;
-    match &ids {
-        Some(ids) if ids.is_empty() => Err("known_failure needs at least one finding id".into()),
-        Some(ids) => match ids.iter().find(|id| !is_finding_id(id)) {
+fn known_failure(fields: &mut Fields) -> Result<KnownFailure, String> {
+    let mut marks = |engine: Engine| {
+        let key = engine.mark();
+        let Some(ids) = fields.texts(key)? else {
+            return Ok(Vec::new());
+        };
+        let allowed =
+            |id: &&String| is_finding_id(id) || engine == Engine::New && is_unit_of_work(id);
+        match ids.iter().find(|id| !allowed(id)) {
             Some(id) => Err(format!("{id:?} is not a finding id")),
-            None => Ok(ids.clone()),
-        },
-        None => Ok(Vec::new()),
-    }
+            None if ids.is_empty() => Err(format!("{key} needs at least one finding id")),
+            None => Ok(ids),
+        }
+    };
+    Ok(KnownFailure {
+        shipped: marks(Engine::Shipped)?,
+        new: marks(Engine::New)?,
+    })
+}
+
+/// The units that the new engine is built in are called `S4-I2` or `S5-B`.
+fn is_unit_of_work(id: &str) -> bool {
+    id.strip_prefix('S')
+        .and_then(|rest| rest.split_once('-'))
+        .is_some_and(|(stage, unit)| {
+            let is = |text: &str, valid: fn(&u8) -> bool| {
+                !text.is_empty() && text.as_bytes().iter().all(valid)
+            };
+            is(stage, u8::is_ascii_digit)
+                && is(unit, |b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        })
 }
 
 /// Finding ids look like `table-01`, `gap-stylesheet-compat-v01` or `robust-v1`.
@@ -334,7 +409,7 @@ fn parse_implicit(name: &str, section: Option<Section>) -> Result<Check, String>
         values: section.map(|s| s.values).unwrap_or_default(),
     };
     let wrap = |e: String| format!("[{name}]: {e}");
-    let known_failure = known_failure(&mut fields).map_err(wrap)?;
+    let known = known_failure(&mut fields).map_err(wrap)?;
     // A deviation from the default needs an explanation.
     let explained = fields.text("derivation").map_err(wrap)?.is_some();
     let adjusted = !fields.values.is_empty();
@@ -357,17 +432,17 @@ fn parse_implicit(name: &str, section: Option<Section>) -> Result<Check, String>
     Ok(Check {
         name: name.into(),
         kind,
-        known_failure,
+        known,
     })
 }
 
-fn parse_check(section: Section) -> Result<(String, Kind, Vec<String>), String> {
+fn parse_check(section: Section) -> Result<(String, Kind, KnownFailure), String> {
     let mut fields = Fields {
         values: section.values,
     };
     let f = &mut fields;
     let name = need(f.text("kind")?, "kind")?;
-    let known_failure = known_failure(f)?;
+    let known = known_failure(f)?;
     let derivation = need(f.text("derivation")?, "derivation")?;
     if derivation.trim().is_empty() {
         return Err("empty derivation".into());
@@ -505,7 +580,7 @@ fn parse_check(section: Section) -> Result<(String, Kind, Vec<String>), String> 
         other => return Err(format!("unknown kind {other:?}")),
     };
     finish(fields)?;
-    Ok((name, kind, known_failure))
+    Ok((name, kind, known))
 }
 
 /// `"2 Title @5"` is a level-2 bookmark leading to page 5.
