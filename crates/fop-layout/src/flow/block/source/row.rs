@@ -242,7 +242,9 @@ impl<'t> FlowSource<'t> {
         let rows = row.group.rows_after(cut);
         let mut group = SideBySide::with_rows(cells, rows, row.group.row_at(cut), len);
         group.table = row.layout.rows(self.measure, containing).1;
+        // What follows the limit is made for another width again.
         let end = group.last_cut_within(&are_complete);
+        let end = end.min(group.first_cut_from(self.limit));
         self.is_cut_off = end < group.last_cut();
         if end == 0 && self.is_cut_off {
             // The step is to be done once more, as if it had made a box.
@@ -264,7 +266,7 @@ impl<'t> FlowSource<'t> {
         let around = frames.map(|frame| {
             let repeats = frame.repeat.iter().flatten().filter(|r| r.at_breaks);
             let edges = frame.edge.map(Edge::len);
-            edges.iter().sum::<Mpt>() + repeats.map(|repeat| repeat.len).sum::<Mpt>()
+            edges.iter().sum::<Mpt>() + repeats.map(|repeat| repeat.len_at_break()).sum::<Mpt>()
         });
         len - around.sum::<Mpt>()
     }

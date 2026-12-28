@@ -1,6 +1,6 @@
 summary = """
 A table in a cell goes on over pages of different widths, with its header (XSL-FO 1.1,
-6.4.10, 6.7.6 and 7.28.4)."""
+6.4.10, 6.7.6 and 7.28.9)."""
 new_engine = true
 
 [overprint]

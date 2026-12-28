@@ -10,7 +10,7 @@ use crate::flow::tree::{anchors, Visit, Walk};
 use crate::flow::LayoutContext;
 use fop_context::{Event, Severity};
 use fop_core::style::ColumnWidth;
-use fop_core::{ComputedStyle, FoNode, FoNodeData, NodeId, Result};
+use fop_core::{ComputedStyle, FoNode, FoNodeData, FoTree, NodeId, Result};
 use fop_types::DiagnosticCode;
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -55,6 +55,14 @@ pub(super) struct Cell {
     pub object: Object,
     pub rows: Range<usize>,
     pub columns: Range<usize>,
+}
+
+impl Cell {
+    /// Whether it is empty and shows neither borders nor a background because of that
+    pub fn is_hidden(&self, tree: &FoTree) -> bool {
+        let object = &self.object;
+        !object.style.stacking.show_empty_cells && super::is_empty(tree, object.node)
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -216,6 +224,55 @@ impl Grid {
         let cell = *cells.get(after.checked_sub(1)?)?;
         let is_there = self.cells[cell].columns.contains(&column);
         is_there.then_some(cell)
+    }
+
+    /// Leaves out the rows in which every cell is empty and hides that (7.28.10). What is
+    /// bound to them stays with the table.
+    pub fn leave_out_hidden_rows(&mut self, tree: &FoTree) {
+        let hidden: Vec<bool> = self.cells.iter().map(|cell| cell.is_hidden(tree)).collect();
+        let is_shown = |row: &Row| row.cells.is_empty() || row.cells.iter().any(|&c| !hidden[c]);
+        let shown: Vec<bool> = self.rows.iter().map(is_shown).collect();
+        if shown.iter().all(|&is| is) {
+            return;
+        }
+        // The number that every row gets, and the end
+        let mut count = 0;
+        let mut numbers = Vec::with_capacity(shown.len() + 1);
+        for &is in &shown {
+            numbers.push(count);
+            count += usize::from(is);
+        }
+        numbers.push(count);
+        let renumber = |rows: &Range<usize>| numbers[rows.start]..numbers[rows.end];
+        for row in self.rows.iter().zip(&shown).filter(|(_, is)| !**is) {
+            let object = row.0.object.iter();
+            let ids = object.flat_map(|object| anchors(tree, object.node));
+            self.anchors.extend(ids);
+        }
+        let mut cells = Vec::with_capacity(self.cells.len());
+        let mut kept = vec![0; self.cells.len()];
+        for (number, mut cell) in std::mem::take(&mut self.cells).into_iter().enumerate() {
+            cell.rows = renumber(&cell.rows);
+            if cell.rows.is_empty() {
+                let mut open = vec![cell.object.node];
+                while let Some(node) = open.pop() {
+                    self.anchors.extend(anchors(tree, node));
+                    open.extend(tree.children(node));
+                }
+            } else {
+                kept[number] = cells.len();
+                cells.push(cell);
+            }
+        }
+        self.cells = cells;
+        let mut shown = shown.into_iter();
+        self.rows.retain(|_| shown.next().unwrap_or(true));
+        for row in &mut self.rows {
+            row.cells.iter_mut().for_each(|cell| *cell = kept[*cell]);
+        }
+        for section in &mut self.sections {
+            section.rows = renumber(&section.rows);
+        }
     }
 
     /// The first section of a kind

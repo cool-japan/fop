@@ -11,6 +11,7 @@ use super::tables::{body, cell, plain, row, table};
 use super::text::{document, lines, Job};
 use crate::area::page::PageArea;
 use crate::flow::block::BoxContent;
+use crate::flow::inline::collect::WORK;
 use fop_core::FoTree;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -163,9 +164,10 @@ impl Random {
         lines.max(cell.height) + 2 * cell.padding + self.separation
     }
 
-    /// The top of every row and the bottom of the last one
+    /// The top of every row and the bottom of the last one. Half of the distance between
+    /// cells is outside of the grid (6.7.3).
     fn tops(&self) -> Vec<i32> {
-        let mut tops = vec![0];
+        let mut tops = vec![self.separation / 2];
         for (row, least) in self.rows.iter().enumerate() {
             let cells = self.cells.iter().filter(|c| c.row + c.rows == row + 1);
             let ends = cells.map(|cell| tops[cell.row] + self.height(cell));
@@ -221,7 +223,7 @@ fn random_grids_have_the_rows_of_the_model() {
 
         let tops = model.tops();
         let mut expected = model.all_lines();
-        let bottom = tops[tops.len() - 1];
+        let bottom = tops[tops.len() - 1] + model.separation / 2;
         expected.push(("end".into(), 0, bottom));
         assert_eq!(sorted(found(&pages[0])), sorted(expected), "seed {seed}");
 
@@ -312,7 +314,9 @@ fn random_grids_keep_their_text_on_all_pages() {
         let sequence = [FIRST, SIDES, LAST][rng.below(3) as usize];
         let mut size = |name| {
             let width = 360 + 12 * rng.below(8) as u32;
-            (name, width, 70 + 5 * rng.below(30) as u32)
+            // The highest cell without a break: 59 and 6 of padding, 4 between cells and as
+            // much at the edges of the table
+            (name, width, 75 + 5 * rng.below(30) as u32)
         };
         let tree = pages_of(&[size("a"), size("b")], sequence, &content);
         let pages = Job::new().pages(&tree);
@@ -436,6 +440,26 @@ fn a_cell_can_span_hundreds_of_rows() {
     let pages = job.pages(&rows(200));
     assert_eq!(pages.len(), 20);
     assert_eq!(all_words(&pages).matches("word").count(), 200);
+}
+
+/// On pages of alternating widths, what is left of such rows is laid out again for every
+/// page, but only one page of it is made.
+#[test]
+fn rows_that_belong_together_on_alternating_pages() {
+    let steps = |count: usize| {
+        let first = cell(&format!(r#"number-rows-spanned="{count}""#), "all");
+        let mut rows = vec![row("", &[first, cell("", "word")])];
+        rows.extend((1..count).map(|_| row("", &[cell(r#"column-number="2""#, "word")])));
+        let content = table(r#"width="100%""#, &[], &body(&rows));
+        let tree = pages_of(&[("a", 200, 120), ("b", 180, 120)], SIDES, &content);
+        WORK.with(|work| work.set(0));
+        let pages = Job::new().pages(&tree);
+        let steps = WORK.with(std::cell::Cell::get);
+        assert_eq!(all_words(&pages).matches("word").count(), count);
+        steps
+    };
+    let (few, many) = (steps(100), steps(400));
+    assert!(many < few * 20, "{few} and {many} steps");
 }
 
 /// How long the rows take, in an optimised build

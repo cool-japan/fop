@@ -47,7 +47,7 @@ fn numbered(count: usize) -> Vec<String> {
     (1..=count).map(|n| plain(&[&n.to_string()])).collect()
 }
 
-/// 6.7.6, 6.7.7, 7.28.9 and 7.28.10: five lines on a page
+/// 6.7.6, 6.7.7, 7.28.17 and 7.28.18: five lines on a page
 #[test]
 fn headers_and_footers_are_repeated() {
     // The footer comes before the body in the document.
@@ -324,6 +324,116 @@ fn collapsed_borders_at_page_breaks() {
     assert_eq!(
         found[1],
         (vec![0, 26], vec![place("c", 1, 2), place("d", 1, 14)])
+    );
+}
+
+/// 17.6.2 where a repeated header or footer meets a row that it does not stand beside in the
+/// document: a line that is there only on this page has room as well.
+#[test]
+fn collapsed_borders_beside_repeated_headers_and_footers() {
+    let found = |content: &str| {
+        let content = table(r#"border-collapse="collapse""#, &["50pt"], content);
+        let same = r#"<fo:repeatable-page-master-reference master-reference="a"/>"#;
+        let tree = pages_of(&[("a", 100, 45)], same, &content);
+        let pages = Job::new().pages(&tree);
+        let of = |page: &PageArea| {
+            let lines = grid_lines(&tree, page).into_iter();
+            let lines = lines.map(|(_, _, rect)| [rect[1] / 1_000, rect[3] / 1_000]);
+            let texts = places(page).into_iter().map(|(text, _, top)| (text, top));
+            (lines.collect::<Vec<_>>(), texts.collect::<Vec<_>>())
+        };
+        pages.iter().map(of).collect::<Vec<_>>()
+    };
+    let at = |text: &str, top| (text.to_string(), top);
+
+    // The line above the third row is 3 in it and 3 in the second one, or in the header.
+    let mut rows = numbered(5);
+    rows[2] = row("", &[cell(r#"border-top="6pt solid black""#, "3")]);
+    let pages = found(&(header(&[plain(&["H"])]) + &body(&rows)));
+    assert_eq!(
+        pages,
+        [
+            (vec![], vec![at("H", 0), at("1", 12), at("2", 24)]),
+            (vec![[12, 18]], vec![at("H", 0), at("3", 18), at("4", 30)]),
+            // The room is there at every break.
+            (vec![], vec![at("H", 0), at("5", 15)]),
+        ]
+    );
+
+    let mut rows = numbered(4);
+    rows[1] = row("", &[cell(r#"border-bottom="6pt solid black""#, "2")]);
+    let pages = found(&(footer(&[plain(&["F"])]) + &body(&rows)));
+    assert_eq!(
+        pages,
+        [
+            (vec![[24, 30]], vec![at("1", 0), at("2", 12), at("F", 30)]),
+            // The third row has room for the line above it.
+            (vec![], vec![at("3", 3), at("4", 15), at("F", 27)]),
+        ]
+    );
+}
+
+/// The room for such a line shows no stripe of the page: the rows on both sides fill it with
+/// their backgrounds.
+#[test]
+fn rows_fill_the_room_at_breaks() {
+    let mut rows = numbered(5);
+    rows[2] = row("", &[cell(r#"border-top="6pt solid black""#, "3")]);
+    let content = header(&[plain(&["H"])]) + &body(&rows);
+    let content = content
+        .replace(
+            "<fo:table-header>",
+            r#"<fo:table-header background-color="red">"#,
+        )
+        .replace(
+            "<fo:table-body>",
+            r#"<fo:table-body background-color="blue">"#,
+        );
+    let content = table(r#"border-collapse="collapse""#, &["50pt"], &content);
+    let pages = on_pages(&Job::new(), (100, 45), &content);
+    let of = |page: &PageArea| {
+        let nodes = page.nodes.iter();
+        let found = nodes.filter_map(|node| match &node.kind {
+            PageNodeKind::Block(d)
+                if [Color::RED, Color::BLUE].contains(&d.style.background.color) =>
+            {
+                let [_, y, _, height] = node.rect;
+                Some([y - 10_000, y - 10_000 + height].map(|edge| edge / 1_000))
+            }
+            _ => None,
+        });
+        found.collect::<Vec<_>>()
+    };
+    let found: Vec<_> = pages.iter().map(of).collect();
+    // The second row has room for the line below it, which is not there.
+    assert_eq!(found[0], [[0, 12], [12, 39]]);
+    assert_eq!(found[1], [[0, 15], [15, 42]]);
+    assert_eq!(found[2], [[0, 15], [15, 27]]);
+}
+
+/// A border of the table that is retained is wider than what the rows at a break have for
+/// the lines beside them.
+#[test]
+fn retained_borders_have_room_at_breaks() {
+    let retained = r#"border-collapse="collapse" border-top="6pt solid red" border-bottom="6pt solid red" border-before-width.conditionality="retain" border-after-width.conditionality="retain""#;
+    let content = table(retained, &["50pt"], &body(&numbered(3)));
+    let same = r#"<fo:repeatable-page-master-reference master-reference="a"/>"#;
+    // 6 + 24 + 6, and one line less on the last page
+    let tree = pages_of(&[("a", 100, 36)], same, &content);
+    let pages = Job::new().pages(&tree);
+    let of = |page: &PageArea| {
+        let lines = grid_lines(&tree, page).into_iter();
+        let lines = lines.map(|(_, _, rect)| [rect[1] / 1_000, rect[3] / 1_000]);
+        let texts = places(page).into_iter().map(|line| line.2);
+        (lines.collect::<Vec<_>>(), texts.collect::<Vec<_>>())
+    };
+    let found: Vec<_> = pages.iter().map(of).collect();
+    assert_eq!(
+        found,
+        [
+            (vec![[0, 6], [30, 36]], vec![6, 18]),
+            (vec![[0, 6], [18, 24]], vec![6]),
+        ]
     );
 }
 

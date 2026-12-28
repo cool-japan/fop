@@ -5,8 +5,9 @@
 //! on the page.
 
 use super::border::{Beside, Line};
+use super::grid::Part;
 use super::rows::TableRows;
-use super::Table;
+use super::{Settled, Table};
 use crate::area::page::{close, open, Decoration, PageNode, PageNodeKind};
 use crate::flow::axes::{LogicalPoint, LogicalRect, LogicalSize};
 use crate::flow::block::side_by_side::{PartRows, Placed, SideBySide};
@@ -59,6 +60,17 @@ fn rect(reference: &Reference, inline: &Range<Mpt>, block: &Range<Mpt>) -> [i32;
     })
 }
 
+/// What a side of some rows meets on their page
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::flow) enum Meets {
+    /// The same as in the document
+    Same,
+    /// The end of the page
+    Break,
+    /// The other rows, or for these the header or footer that is repeated at a break
+    Repeated,
+}
+
 /// Paints a part of a group of rows
 pub(in crate::flow) struct Rows<'a> {
     pub reference: &'a Reference,
@@ -67,6 +79,9 @@ pub(in crate::flow) struct Rows<'a> {
     group: &'a SideBySide,
     rows: &'a TableRows,
     part: PartRows,
+    /// How much further the first row begins above, and the last one ends below: the room
+    /// for lines at a break, which the rows fill up to the middle of the line
+    more: [Mpt; 2],
 }
 
 impl<'a> Rows<'a> {
@@ -83,7 +98,25 @@ impl<'a> Rows<'a> {
             group,
             rows: group.table.as_ref()?,
             part: group.part_rows(from, to),
+            more: [0; 2],
         })
+    }
+
+    /// Fills the room that there is at a break above and below the rows.
+    pub fn beside(mut self, meets: [Meets; 2]) -> Self {
+        let table = self.table();
+        let Settled { gaps, inner, .. } = table.settled();
+        let first = self.rows.first + self.part.first as usize;
+        let last = first + self.part.tops.len().saturating_sub(2);
+        let is_footer = usize::from(table.is_in(Part::Footer, first));
+        let is_body = usize::from(!table.is_in(Part::Header, last));
+        let more = |side: usize, repeated: Mpt| match meets[side] {
+            Meets::Same => 0,
+            Meets::Break => inner[side],
+            Meets::Repeated => repeated,
+        };
+        self.more = [more(0, gaps[is_footer][1]), more(1, gaps[is_body][0])];
+        self
     }
 
     fn table(&self) -> &'a Table {
@@ -98,8 +131,8 @@ impl<'a> Rows<'a> {
             let &[top, bottom] = tops else { return None };
             Some(Row {
                 number: self.rows.first + self.part.first as usize + at,
-                top: self.at + top,
-                bottom: self.at + bottom,
+                top: self.at + top - if at == 0 { self.more[0] } else { 0 },
+                bottom: self.at + bottom + if at == last { self.more[1] } else { 0 },
                 broken: [
                     self.part.broken[0] && at == 0,
                     self.part.broken[1] && at == last,
@@ -111,6 +144,11 @@ impl<'a> Rows<'a> {
     fn width(&self, columns: &Range<usize>) -> Range<Mpt> {
         let offsets = &self.rows.offsets;
         self.rows.start + offsets[columns.start]..self.rows.start + offsets[columns.end]
+    }
+
+    /// How much further the rows reach above and below
+    pub fn more(&self) -> [Mpt; 2] {
+        self.more
     }
 
     /// Adds the backgrounds behind the cells, and remembers the rows. Tells whether the
@@ -170,7 +208,14 @@ impl<'a> Rows<'a> {
         let frame = &placed.cell.frame;
         let start = placed.cell.at.i;
         let inline = start + frame.inline.start..start + frame.inline.end;
-        let [top, bottom] = placed.edges.map(|edge| self.at + edge);
+        let [mut top, mut bottom] = placed.edges;
+        if top == 0 {
+            top -= self.more[0];
+        }
+        if Some(&bottom) == self.part.tops.last() {
+            bottom += self.more[1];
+        }
+        let [top, bottom] = [top, bottom].map(|edge| self.at + edge);
         let rect = rect(self.reference, &inline, &(top..bottom));
         if table.is_hidden(number) {
             let style = ComputedStyle::initial();
@@ -282,15 +327,16 @@ impl OnPage {
             return;
         }
         let borders = table.borders();
+        let rows = &self.rows;
         // In the order of the places, those between columns before those between rows
         let mut lines: Vec<(Line, Range<Mpt>, Range<Mpt>, bool)> = Vec::new();
         let mut before: BTreeMap<usize, Line> = BTreeMap::new();
         // Vertical lines that can go on in the next row, and where they begin
         let mut verticals: BTreeMap<usize, (Line, Range<Mpt>)> = BTreeMap::new();
         let mut horizontals = Vec::new();
-        for number in 0..=self.rows.len() {
-            let above = number.checked_sub(1).and_then(|above| self.rows.get(above));
-            let below = self.rows.get(number);
+        for number in 0..=rows.len() {
+            let above = number.checked_sub(1).and_then(|above| rows.get(above));
+            let below = rows.get(number);
             let Some(at) = below.map(|row| row.top).or(above.map(|row| row.bottom)) else {
                 break;
             };

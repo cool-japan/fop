@@ -274,6 +274,10 @@ impl Block {
         frame.space =
             [margin.space_before, margin.space_after].map(|space| space_spec(&space, containing));
         frame.edge = block_edges(style, containing);
+        if let Some([inline, block]) = table.map(|table| table.outer_separation()) {
+            frame.inline = frame.inline.start - inline..frame.inline.end + inline;
+            frame.edge.iter_mut().for_each(|edge| edge.padding += block);
+        }
         if let Some(edge) = table.and_then(|table| table.collapsed_edge()) {
             // The outer halves of the lines at the sides stick out.
             frame.inline = content;

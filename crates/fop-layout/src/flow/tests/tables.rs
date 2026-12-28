@@ -6,6 +6,7 @@ use super::blocks::areas;
 use super::lists::{place, places};
 use super::text::{document, events, lines, Job, EDGE};
 use crate::area::page::{LinkTarget, PageArea, PageNodeKind};
+use crate::flow::block::Anchor;
 use fop_core::style::BorderStyle;
 use fop_core::FoTree;
 use fop_types::Color;
@@ -58,7 +59,7 @@ fn lefts(content: &str) -> Vec<i32> {
         .collect()
 }
 
-/// 6.7.4, 7.28.4, 7.28.13 and 5.10.4 (proportional-column-width)
+/// 6.7.4, 7.28.9, 7.28.13 and 5.10.4 (proportional-column-width)
 #[test]
 fn columns_have_the_widths_that_are_asked_for() {
     let four = body(&[plain(&["a", "b", "c", "d"])]);
@@ -86,14 +87,16 @@ fn columns_have_the_widths_that_are_asked_for() {
         [0, 30, 50, 80]
     );
     // Equal columns without fo:table-column
-    assert_eq!(fixed("", &[]), [0, 50, 100, 150]);
+    assert_eq!(fixed(r#"width="100%""#, &[]), [0, 50, 100, 150]);
+    // 6.7.3: a table without a width has the automatic layout, whatever is asked for.
+    // Every column is as wide as its content, and no word is wider than 6.
+    assert_eq!(fixed("", &[]), [0, 6, 12, 18]);
     assert_eq!(fixed(r#"width="50%""#, &[]), [0, 25, 50, 75]);
 
     let repeated = r#"<fo:table-column column-width="30pt" number-columns-repeated="3"/><fo:table-column column-width="proportional-column-width(1)"/>"#;
     let content = format!("{repeated}{four}");
-    assert_eq!(fixed("", &[]).len(), 4);
     assert_eq!(lefts(&table("", &[], &content)), [0, 30, 60, 90]);
-    // 7.28.4: a width for more than one column is ignored, and each of them can have an
+    // 7.28.9: a width for more than one column is ignored, and each of them can have an
     // object of its own (the number of the next one is 1 more, 7.28.8).
     let spanned = r#"<fo:table-column column-width="60pt" number-columns-spanned="2"/><fo:table-column column-width="60pt"/><fo:table-column column-width="10pt" number-columns-repeated="2"/>"#;
     let content = format!("{spanned}{four}");
@@ -180,7 +183,7 @@ fn cells_can_take_values_from_their_column() {
     assert_eq!(lefts(&content), [54, 87, 0, 60]);
 }
 
-/// 7.28.11 and 7.28.12
+/// 7.28.13 and 7.28.14
 #[test]
 fn cells_span_columns_and_rows() {
     let content = body(&[
@@ -240,8 +243,8 @@ fn rows_can_be_implied() {
     );
 }
 
-/// 7.28.3: half of the distance is on each side of every cell, also at the edge of the
-/// table.
+/// 7.28.5 and 6.7.3: half of the distance is on each side of every cell, and the other half
+/// of that at the edge of the table is outside of the grid.
 #[test]
 fn separate_cells_have_edges_and_distances_of_their_own() {
     let attributes = r#"border="1pt solid black" padding="2pt""#;
@@ -253,12 +256,12 @@ fn separate_cells_have_edges_and_distances_of_their_own() {
     let separate = r#"border-collapse="separate" border-separation.inline-progression-direction="10pt" border-separation.block-progression-direction="6pt""#;
     let tree = document((200, 400), &table(separate, &["50pt", "60pt"], &content));
     let pages = Job::new().pages(&tree);
-    // 5 + 1 + 2 = 8 from the left, 3 + 1 + 2 = 6 from above; a row is 12 + 2 * 6 high.
+    // 5 + 1 + 2 = 8 from the left, 3 + 3 + 1 + 2 = 9 from above; a row is 12 + 2 * 6 high.
     let expected = [
-        place("a", 8, 6),
-        place("b", 58, 6),
-        place("c", 8, 30),
-        place("d", 58, 30),
+        place("a", 8, 9),
+        place("b", 58, 9),
+        place("c", 8, 33),
+        place("d", 58, 33),
     ];
     assert_eq!(places(&pages[0]), expected);
     let cells: Vec<_> = areas(&tree, &pages[0]);
@@ -267,10 +270,10 @@ fn separate_cells_have_edges_and_distances_of_their_own() {
     assert_eq!(
         cells.collect::<Vec<_>>(),
         [
-            area("a", [5, 3, 45, 21]),
-            area("b", [55, 3, 105, 21]),
-            area("c", [5, 27, 45, 45]),
-            area("d", [55, 27, 105, 45]),
+            area("a", [5, 6, 45, 24]),
+            area("b", [55, 6, 105, 24]),
+            area("c", [5, 30, 45, 48]),
+            area("d", [55, 30, 105, 48]),
         ]
     );
 }
@@ -474,12 +477,13 @@ fn backgrounds_lie_on_each_other() {
             (color(5), first)
         ]
     );
-    // Between separate cells there is only that of the table (17.6.1).
+    // Between separate cells there is only that of the table (17.6.1). It is also in the
+    // half of the distance that is outside of the grid (6.7.3).
     let separate = r#"border-collapse="separate" border-separation="4pt" width="50pt""#;
-    let all = [0, 0, 50, 28];
+    let all = [-2, 0, 52, 32];
     // "a" and "a" are in two lines now: 2 + 24 + 2
-    let first = [2, 2, 18, 26];
-    let second = [22, 2, 48, 26];
+    let first = [2, 4, 18, 28];
+    let second = [22, 4, 48, 28];
     assert_eq!(
         backgrounds(&content(&colored("#000002"), separate)),
         [
@@ -538,7 +542,7 @@ fn rows_and_cells_have_heights() {
     assert_eq!(found, [place("a", 0, 4), place("b", 50, 0)]);
 }
 
-/// 7.28.6: `hide` leaves out borders and background, not the room.
+/// 7.28.10: `hide` leaves out borders and background, not the room.
 #[test]
 fn empty_cells_can_be_hidden() {
     let content = |value: &str| {
@@ -554,6 +558,61 @@ fn empty_cells_can_be_hidden() {
     let shown = [(Color::RED, [0, 0, 50, 24]), (Color::RED, [50, 0, 100, 24])];
     assert_eq!(content("show"), shown);
     assert_eq!(content("hide"), shown[..1]);
+}
+
+/// 7.28.10: a row is as if it had `display: none` if all of its cells hide that they are
+/// empty. What is bound to it is kept.
+#[test]
+fn rows_of_hidden_cells_are_left_out() {
+    let hide = r#"empty-cells="hide""#;
+    let unseen = |text: &str| cell(&format!(r#"{hide} visibility="hidden""#), text);
+    let rows = |middle: [String; 2]| {
+        let high = row(r#"id="gone" height="30pt""#, &middle);
+        let tall = [cell(r#"number-rows-spanned="3""#, "a"), cell("", "b")];
+        let next = [cell(hide, ""), cell(hide, "")];
+        let rows = [
+            row("", &tall),
+            row("", &[cell(hide, "")]),
+            row("", &[cell("", "c")]),
+        ];
+        body(&[plain(&["x", "y"]), high, row("", &next)]) + &body(&rows)
+    };
+    let separate = r#"border-collapse="separate""#;
+    let places_of = |attributes: &str, middle: [String; 2]| {
+        first(&table(attributes, &["50pt", "50pt"], &rows(middle)))
+    };
+    // The empty row beside "a" is not left out: "a" is in it. It has no height of its own.
+    let expected = |down: i32| {
+        [
+            place("x", 0, 0),
+            place("y", 50, 0),
+            place("a", 0, 12 + down),
+            place("b", 50, 12 + down),
+            place("c", 50, 24 + down),
+        ]
+    };
+    let two = [cell(hide, ""), cell(hide, "")];
+    assert_eq!(places_of(separate, two.clone()), expected(0));
+    // Text that is hidden cannot be seen either.
+    let hidden = [cell(hide, ""), unseen("word")];
+    assert_eq!(places_of(separate, hidden), expected(0));
+    // One cell that shows its borders is enough, and collapsed borders know no empty cells.
+    let shown = [cell(hide, ""), cell("", "")];
+    assert_eq!(places_of(separate, shown), expected(30));
+    assert_eq!(places_of("", two.clone()), expected(30));
+
+    let content = table(separate, &["50pt", "50pt"], &rows(two));
+    let tree = document((200, 400), &content);
+    let gone = tree
+        .iter()
+        .find(|(_, node)| node.id.as_deref() == Some("gone"));
+    let gone = gone.expect("test: the row").0;
+    let boxes = Job::new().boxes(&tree, 200_000);
+    let mut anchors = (0..boxes.len()).filter_map(|n| boxes.get(n));
+    assert!(
+        anchors.any(|item| item.payload.anchors.contains(&Anchor::Id(gone))
+            || item.payload.frame.anchors.contains(&Anchor::Id(gone)))
+    );
 }
 
 /// 6.7.2 and 6.7.4
@@ -773,7 +832,10 @@ fn the_number_of_columns_is_limited() {
     )]);
     let job = Job::new();
     let content = format!("{columns}{rows}");
-    let pages = job.pages(&document((200, 400), &table("", &[], &content)));
+    let pages = job.pages(&document(
+        (200, 400),
+        &table(r#"width="100%""#, &[], &content),
+    ));
     let found: Vec<_> = places(&pages[0]).into_iter().map(|line| line.0).collect();
     assert_eq!(found, ["a", "b", "c"]);
     // The properties give no number above 10,000, so that the cells behind it are moved.

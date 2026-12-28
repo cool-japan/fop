@@ -303,6 +303,11 @@ impl<'t> FlowSource<'t> {
             cx.services.ctx.report(event)?;
         }
         table.settle_repeats([0, 1].map(|side| repeats[side].is_some()));
+        for (side, repeat) in repeats.iter_mut().enumerate() {
+            if let Some(repeat) = repeat {
+                Arc::make_mut(&mut repeat.made).gap = table.gap(side);
+            }
+        }
         for repeat in repeats.iter().flatten() {
             // They are the same on every page, and what is wrong in them is reported once.
             let content = &repeat.made.content;
@@ -465,7 +470,8 @@ impl<'t> FlowSource<'t> {
             start,
             measure: self.measure,
             width,
-            made: repeat(list, table.is_repeated_at_breaks(side)),
+            // It is known when both of them are made.
+            made: repeat(list, table.is_repeated_at_breaks(side), 0),
         })
     }
 
@@ -506,7 +512,8 @@ impl<'t> FlowSource<'t> {
                 repeated.source.make_all(UNBROKEN, &mut list, cx)?;
                 repeated.source.rest();
                 (repeated.measure, repeated.width) = (self.measure, width);
-                repeated.made = repeat(list, repeated.made.at_breaks);
+                let Repeat { at_breaks, gap, .. } = *repeated.made;
+                repeated.made = repeat(list, at_breaks, gap);
             }
             *made = Some(Arc::clone(&repeated.made));
         }
@@ -524,10 +531,11 @@ const fn place(measure: Measure, width: Mpt) -> CellSpace {
     }
 }
 
-fn repeat(content: List<BlockItem>, at_breaks: bool) -> Arc<Repeat> {
+fn repeat(content: List<BlockItem>, at_breaks: bool, gap: Mpt) -> Arc<Repeat> {
     Arc::new(Repeat {
         len: content.extent(0, content.len()).opt,
         content,
         at_breaks,
+        gap,
     })
 }

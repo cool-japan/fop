@@ -1113,6 +1113,14 @@ impl SideBySide {
         u32::try_from(count.saturating_sub(1)).unwrap_or(u32::MAX)
     }
 
+    /// The first cut that has a height of at least `limit` above it, or the last one of all
+    #[must_use]
+    pub fn first_cut_from(&self, limit: Mpt) -> u32 {
+        let count = self.cuts.partition_point(|cut| cut.height < limit);
+        self.last_cut()
+            .min(u32::try_from(count).unwrap_or(u32::MAX))
+    }
+
     /// Adds the group to a list, with one box for each cut.
     ///
     /// `first` has the frame of the group and what stands in front of it. The

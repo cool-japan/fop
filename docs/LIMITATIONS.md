@@ -79,7 +79,7 @@ fail, and all others must pass. `cargo test --test corpus known_failures --
 | [table/cell-padding](../tests/corpus/table/cell-padding.fo) | Padding of fo:table-cell (XSL-FO 1.1, 6.7.10) | 4 | 8 |
 | [table/collapsed-borders](../tests/corpus/table/collapsed-borders.fo) | Collapsed borders, also where a page ends between two rows (XSL-FO 1.1, 7.28.1; CSS 2.1, 17.6.2) | 3 | 16 |
 | [table/column-widths](../tests/corpus/table/column-widths.fo) | Column widths and spans (XSL-FO 1.1, 6.7.4 and 5.10.4) | 13 | 13 |
-| [table/nested-on-alternating-pages](../tests/corpus/table/nested-on-alternating-pages.fo) | A table in a cell goes on over pages of different widths, with its header (XSL-FO 1.1, 6.4.10, 6.7.6 and 7.28.4) | 2 | 10 |
+| [table/nested-on-alternating-pages](../tests/corpus/table/nested-on-alternating-pages.fo) | A table in a cell goes on over pages of different widths, with its header (XSL-FO 1.1, 6.4.10, 6.7.6 and 7.28.9) | 2 | 10 |
 | [table/page-breaks](../tests/corpus/table/page-breaks.fo) | Table breaking with repeated header (XSL-FO 1.1, 6.7.6 and 7.28.18) | 3 | 9 |
 | [table/row-height](../tests/corpus/table/row-height.fo) | Row height follows the content (XSL-FO 1.1, 6.7.9) | 4 | 10 |
 | [table/spans](../tests/corpus/table/spans.fo) | Column and row spans, and a row span at a page break (XSL-FO 1.1, 6.7.10, 7.28.12 and 7.28.13) | 3 | 14 |

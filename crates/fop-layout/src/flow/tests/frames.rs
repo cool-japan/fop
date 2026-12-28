@@ -246,6 +246,7 @@ pub fn table(parent: Option<&Arc<Frame>>, id: u32, lens: [Mpt; 2], at_breaks: bo
                     content: rows(1, len),
                     len,
                     at_breaks,
+                    gap: 0,
                 })
             })
         });
@@ -402,6 +403,7 @@ fn chain(rng: &mut Rng, depth: u32, width: Mpt) -> Vec<Arc<Frame>> {
                     content: List::new(),
                     len: 1 + rng.below(9) as Mpt,
                     at_breaks: rng.one_in(2),
+                    gap: 0,
                 })
             })
         };

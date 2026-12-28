@@ -64,6 +64,12 @@ struct Settled {
     repeated: [bool; 2],
     /// Room for the outer half of the lines around a table whose borders collapse
     edge: [Edge; 2],
+    /// The rooms at a break below the repeated header and above the repeated footer: how
+    /// far the middle of the line there is from what is above it and from what is below it
+    gaps: [[Mpt; 2]; 2],
+    /// The part of `edge` at a break that is inside of the lines, for what the rows there
+    /// have no room for
+    inner: [Mpt; 2],
 }
 
 /// An absolute length, or 0 for a percentage of something that is not known
@@ -97,7 +103,10 @@ impl Table {
         cx: &mut LayoutContext<'_>,
     ) -> Result<Self> {
         let (node, style) = object;
-        let grid = Grid::new(walk, cx)?;
+        let mut grid = Grid::new(walk, cx)?;
+        if style.stacking.border_collapse == BorderCollapse::Separate {
+            grid.leave_out_hidden_rows(cx.tree);
+        }
         let table = Self {
             object: Object { node, style },
             grid,
@@ -143,7 +152,10 @@ impl Table {
 
     fn with_columns(mut self) -> Self {
         let grid = &self.grid;
-        let is_auto = self.object.style.table.layout == TableLayout::Auto;
+        let style = &self.object.style;
+        // The fixed layout is for tables with a width (6.7.3).
+        let width = style.dimensions.inline_progression.optimum.given();
+        let is_auto = style.table.layout == TableLayout::Auto || width.is_none();
         let columns = grid.columns.iter().enumerate();
         let widths = columns.map(|(number, column)| {
             let cell = grid.cell_at(0, number).map(|cell| &grid.cells[cell]);
@@ -172,10 +184,7 @@ impl Table {
                 of(stacking.border_separation_block),
             ];
             let cells = self.grid.cells.iter().enumerate();
-            let hidden = cells.filter(|(_, cell)| {
-                let object = &cell.object;
-                !object.style.stacking.show_empty_cells && is_empty(tree, object.node)
-            });
+            let hidden = cells.filter(|(_, cell)| cell.is_hidden(tree));
             self.hidden = hidden.map(|(number, _)| number).collect();
         } else {
             self.insets = Some(self.borders().insets());
@@ -284,7 +293,7 @@ impl Table {
             repeated,
             ..Settled::default()
         };
-        if self.insets.is_some() {
+        if let Some(insets) = &self.insets {
             let borders = self.borders();
             let retained = borders.has_retained();
             let rows = self.ordinary_rows(repeated);
@@ -295,12 +304,22 @@ impl Table {
                 } else {
                     self.grid.rows.len().saturating_sub(1)
                 };
+                if at_breaks {
+                    let part = [Part::Header, Part::Footer][side];
+                    let beside = self.grid.section(part).map(|section| section.rows.clone());
+                    let beside = beside.map(|beside| [beside.end - 1, beside.start][side]);
+                    settled.gaps[side] = beside.map_or([0; 2], |beside| {
+                        borders.gaps(side, beside, rows.clone(), insets)
+                    });
+                }
                 let rows = if at_breaks {
                     outermost..outermost + 1
                 } else {
                     rows.clone()
                 };
-                let [end, at_break] = borders.room(side, rows, retained);
+                let (end, [outer, inner]) = borders.room(side, rows, retained, insets);
+                let at_break = outer + inner;
+                settled.inner[side] = inner;
                 // The room at a break is `border`, which is retained, and what more there is
                 // at the end of the table is the other part.
                 settled.edge[side] = Edge {
@@ -319,6 +338,17 @@ impl Table {
         self.settled.get().copied().unwrap_or_default()
     }
 
+    /// The room at a break between the header (0) or footer (1) and the rows
+    pub(super) fn gap(&self, side: usize) -> Mpt {
+        self.settled().gaps[side].iter().sum()
+    }
+
+    /// The half of the distance between cells that is outside of the grid (6.7.3), in the
+    /// inline- and the block-progression-direction. It has the background of the table.
+    pub(super) fn outer_separation(&self) -> [Mpt; 2] {
+        self.separation.map(|separation| separation / 2)
+    }
+
     /// The border and padding of the table if its borders collapse
     pub(super) fn collapsed_edge(&self) -> Option<[Edge; 2]> {
         self.insets.as_ref().map(|_| self.settled().edge)
@@ -328,6 +358,12 @@ impl Table {
     pub(super) fn is_repeated_at_breaks(&self, side: usize) -> bool {
         let table = &self.object.style.table;
         ![table.omit_header_at_break, table.omit_footer_at_break][side]
+    }
+
+    /// Whether a row is in the header or the footer
+    fn is_in(&self, part: Part, row: usize) -> bool {
+        let section = self.grid.section(part);
+        section.is_some_and(|section| section.rows.contains(&row))
     }
 
     /// The rows that are not repeated
@@ -491,17 +527,19 @@ pub(super) fn content_widths(list: &List<BlockItem>) -> [Mpt; 2] {
     columns::content(list)
 }
 
-/// Whether nothing in an object can be seen, for `empty-cells`
+/// Whether nothing in an object can be seen, for `empty-cells` (7.28.10)
 fn is_empty(tree: &FoTree, node: NodeId) -> bool {
     use fop_core::FoNodeData;
     let mut open = vec![node];
     while let Some(node) = open.pop() {
         for child in tree.children(node) {
-            let Some(data) = tree.get(child).map(|child| &child.data) else {
+            let Some(child_node) = tree.get(child) else {
                 continue;
             };
-            match data {
+            match &child_node.data {
                 FoNodeData::Text(text) if text.trim_ascii().is_empty() => {}
+                FoNodeData::Text(_)
+                    if child_node.style.stacking.visibility != Visibility::Visible => {}
                 FoNodeData::Block
                 | FoNodeData::Wrapper
                 | FoNodeData::Inline

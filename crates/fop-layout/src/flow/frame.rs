@@ -126,6 +126,17 @@ pub struct Repeat {
     pub len: Mpt,
     /// Whether it is repeated at breaks: `table-omit-header-at-break="false"`
     pub at_breaks: bool,
+    /// The room at a break between it and the rows that it does not stand beside in the
+    /// document, for a collapsed line that is wider than what they have for it
+    pub gap: Mpt,
+}
+
+impl Repeat {
+    /// What it takes where the table is broken
+    #[must_use]
+    pub const fn len_at_break(&self) -> Mpt {
+        self.len + self.gap
+    }
 }
 
 /// A block, inline or table part around boxes
@@ -305,7 +316,7 @@ impl Frame {
                 broken.in_part |= self.kind == FrameKind::ListPart;
             }
             if let Some(repeat) = self.repeated(side) {
-                broken.repeats += repeat.len;
+                broken.repeats += repeat.len_at_break();
                 broken.fenced.by_repeat = true;
             }
             self.broken[side] = broken;
@@ -883,7 +894,7 @@ impl<'f> Between<'f> {
             let again = again.map(|r| Piece::Repeat {
                 frame,
                 side,
-                len: r.len,
+                len: r.len_at_break(),
             });
             if side == 0 {
                 out.extend(edge.into_iter().chain(again));

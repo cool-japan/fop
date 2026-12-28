@@ -350,38 +350,101 @@ impl Borders<'_> {
         insets
     }
 
-    /// The room for the outer half of the lines at the before-edge (0) or the after-edge (1)
-    /// of the table, and the most that is needed where a page begins or ends in it. `rows`
-    /// are those that can be next to a break.
-    pub fn room(&self, side: usize, rows: Range<usize>, retained: bool) -> [Mpt; 2] {
-        let widest = |row: usize, is_broken: bool, is_end: bool| {
-            let beside = Some(Beside { row, is_broken });
+    /// The most that a cell of a row lacks for the half of these lines that is in it: the
+    /// upper half (`at` 0) or the lower one (1). `insets` is what the cells have for the
+    /// lines beside their neighbours in the document.
+    fn missing(
+        &self,
+        segments: &[Segment],
+        at: usize,
+        Beside { row, is_broken }: Beside,
+        insets: &[[Mpt; 4]],
+    ) -> Mpt {
+        let grid = self.grid;
+        let of = |Segment { along, line }: &Segment| {
+            let half = line.half()[at];
+            let missing = cells_in(grid, row, along).map(|number| {
+                let cell = &grid.cells[number];
+                // Above the line is the after-edge of a cell.
+                let sides = &cell.object.style.border.sides;
+                let (is_edge, side, inset) = if at == 0 {
+                    (cell.rows.end == row + 1, sides.after, 1)
+                } else {
+                    (cell.rows.start == row, sides.before, 0)
+                };
+                let is_retained = side.width.conditionality == Conditionality::Retain;
+                if is_edge && !is_broken || is_retained {
+                    half - insets[number][inset]
+                } else {
+                    half
+                }
+            });
+            missing.fold(0, Mpt::max)
+        };
+        segments.iter().map(of).fold(0, Mpt::max)
+    }
+
+    /// The room for the lines at the before-edge (0) or the after-edge (1) of the table: for
+    /// the outer half at the end of the table, and the most that is needed where a page
+    /// begins or ends in it, for the outer half and for what the cells have no room for.
+    /// `rows` are those that can be next to a break. `insets` is as in [`Self::gaps`].
+    pub fn room(
+        &self,
+        side: usize,
+        rows: Range<usize>,
+        retained: bool,
+        insets: &[[Mpt; 4]],
+    ) -> (Mpt, [Mpt; 2]) {
+        let needed = |row: usize, is_broken: bool, is_end: bool| {
+            let beside = Beside { row, is_broken };
             let lines = if side == 0 {
-                self.horizontal(None, beside, is_end)
+                self.horizontal(None, Some(beside), is_end)
             } else {
-                self.horizontal(beside, None, is_end)
+                self.horizontal(Some(beside), None, is_end)
             };
             let halves = lines.iter().map(|segment| segment.line.half()[side]);
-            halves.max().unwrap_or(0)
+            let inside = self.missing(&lines, 1 - side, beside, insets);
+            [halves.max().unwrap_or(0), inside]
         };
         let count = self.grid.rows.len();
-        let outermost = if side == 0 {
-            0
-        } else {
-            count.saturating_sub(1)
-        };
         if count == 0 {
-            return [0; 2];
+            return (0, [0; 2]);
         }
-        let at_breaks = rows.map(|row| {
-            let inside = if retained {
-                widest(row, true, false)
+        let outermost = if side == 0 { 0 } else { count - 1 };
+        let mut at_breaks = [0; 2];
+        for row in rows {
+            // A row that is broken has a line there only if something is retained.
+            for is_broken in [false, true].into_iter().take(1 + usize::from(retained)) {
+                let needed = needed(row, is_broken, false);
+                at_breaks = [0, 1].map(|part| at_breaks[part].max(needed[part]));
+            }
+        }
+        (needed(outermost, false, true)[0], at_breaks)
+    }
+
+    /// The room that is missing where a page ends between the row `beside`, the last one of
+    /// the header (`side` 0) or the first one of the footer (1), and each of `rows`: for the
+    /// upper half of the line, and for the lower one. `insets` is what the cells have for
+    /// the lines beside their neighbours in the document.
+    pub fn gaps(
+        &self,
+        side: usize,
+        beside: usize,
+        rows: Range<usize>,
+        insets: &[[Mpt; 4]],
+    ) -> [Mpt; 2] {
+        let mut gaps = [0; 2];
+        for (row, is_broken) in rows.flat_map(|row| [(row, false), (row, true)]) {
+            let row = Beside { row, is_broken };
+            let around = if side == 0 {
+                [Beside::whole(beside), row]
             } else {
-                0
+                [row, Beside::whole(beside)]
             };
-            widest(row, false, false).max(inside)
-        });
-        [widest(outermost, false, true), at_breaks.max().unwrap_or(0)]
+            let lines = self.horizontal(Some(around[0]), Some(around[1]), false);
+            gaps = [0, 1].map(|at| gaps[at].max(self.missing(&lines, at, around[at], insets)));
+        }
+        gaps
     }
 
     /// Whether some border is there at a break inside of a row as well
