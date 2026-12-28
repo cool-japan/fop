@@ -110,6 +110,7 @@ pub(super) fn normalize<'v>(
         {
             return invalid(use_one_of(spec));
         }
+        P::Format => return plain(string(trimmed)),
         _ => {}
     }
 
@@ -154,6 +155,24 @@ pub(super) fn normalize<'v>(
         Cow::Owned(rewritten)
     };
     Ok(Normalized { value, unitless })
+}
+
+/// Quotes a string unless it is an expression.
+///
+/// `001` and `(i)` are formats of page numbers, but expressions with other results. XSL-FO
+/// 1.1 section 5.11 lets the value stand for itself in this case.
+fn string(value: &str) -> Cow<'_, str> {
+    let is_expression = value.starts_with(['"', '\''])
+        || ["from-", "inherited-property-value("]
+            .iter()
+            .any(|function| value.starts_with(function) && value.ends_with(')'));
+    let quote = ['\'', '"']
+        .into_iter()
+        .find(|quote| !value.contains(*quote));
+    match quote {
+        Some(quote) if !is_expression => Cow::Owned(format!("{quote}{value}{quote}")),
+        _ => Cow::Borrowed(value),
+    }
 }
 
 /// How many operators a value has at most; those in strings and URIs are none.
@@ -601,6 +620,22 @@ mod tests {
             ),
         ] {
             assert_eq!(normalized(name, value).as_deref(), Ok(expected), "{value}");
+        }
+    }
+
+    #[test]
+    fn formats_stand_for_themselves() {
+        for (value, expected) in [
+            ("1", "'1'"),
+            ("001", "'001'"),
+            ("(i)", "'(i)'"),
+            ("- 1 -", "'- 1 -'"),
+            ("1'", "\"1'\""),
+            ("'(a)'", "'(a)'"),
+            ("from-parent(format)", "from-parent(format)"),
+            ("inherit", "inherit"),
+        ] {
+            assert_eq!(normalized("format", value).as_deref(), Ok(expected));
         }
     }
 
