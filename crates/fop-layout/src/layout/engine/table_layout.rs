@@ -83,7 +83,7 @@ fn total(widths: &[Length]) -> Length {
     widths.iter().fold(Length::ZERO, |sum, width| sum + *width)
 }
 
-impl LayoutEngine {
+impl LayoutEngine<'_> {
     /// Lay out an `fo:table` at `y_offset`: compute the column widths, create the
     /// table area, and place every section. Returns the table area.
     #[allow(clippy::too_many_arguments)]
@@ -121,7 +121,7 @@ impl LayoutEngine {
         let column_widths = match layout_mode {
             TableLayoutMode::Fixed => layout.compute_fixed_widths(&specs),
             TableLayoutMode::Auto => {
-                self.measure_auto_column_widths(fo_tree, &sections, &specs, &layout)
+                self.measure_auto_column_widths(fo_tree, &sections, &specs, &layout)?
             }
         };
 

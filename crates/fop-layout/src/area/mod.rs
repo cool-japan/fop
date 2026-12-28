@@ -11,7 +11,7 @@ pub mod types;
 pub use area_tree::{AreaId, AreaNode, AreaTree};
 pub use types::{
     Area, AreaContent, AreaType, BorderStyle, ChildFlow, Direction, DisplayAlign, FontStretch,
-    FontStyle, FontVariant, Span, TextDecoration, TextTransform, TraitSet, WritingMode,
+    FontStyle, FontVariant, Span, TextDecoration, TextLine, TextTransform, TraitSet, WritingMode,
 };
 
 #[cfg(test)]

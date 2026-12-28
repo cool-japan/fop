@@ -2,18 +2,15 @@
 //! how wide it is.
 //!
 //! Layout and renderers must agree on the face, or lines run past the margin.
-//! Both therefore use [`StandardFont::resolve`] to select it from the font
-//! properties, and [`StandardFont::glyph`] to find out what is shown for a
-//! character and how far it advances. [`FontMetrics`] measures with the same
-//! function.
+//! Layout chooses fonts with the crate `fop-fonts`, which finds the standard ones by
+//! [`StandardFont::named`] and [`StandardFont::resolve`], and takes what is shown for
+//! a character and how far it advances from [`StandardFont::glyph`].
 //!
 //! The numbers come from Adobe's AFM files; see the head of `standard14.rs` for
 //! source and terms.
 
 use crate::Length;
-use std::collections::HashMap;
 use std::fmt;
-use std::sync::OnceLock;
 
 mod standard14;
 
@@ -570,46 +567,6 @@ impl fmt::Display for FontMetrics {
     }
 }
 
-/// The metrics of the standard 14 fonts by name. Creating one is cheap: all
-/// registries share their data.
-pub struct FontRegistry {
-    fonts: &'static HashMap<&'static str, FontMetrics>,
-}
-
-impl FontRegistry {
-    /// Create a new registry with the 14 standard PDF fonts
-    pub fn new() -> Self {
-        static FONTS: OnceLock<HashMap<&'static str, FontMetrics>> = OnceLock::new();
-        Self {
-            fonts: FONTS.get_or_init(|| {
-                StandardFont::ALL
-                    .into_iter()
-                    .map(|font| (font.name(), FontMetrics::of(font)))
-                    .collect()
-            }),
-        }
-    }
-
-    /// Get font metrics by name
-    pub fn get(&self, name: &str) -> Option<&FontMetrics> {
-        self.fonts.get(name)
-    }
-
-    /// Get font metrics by name, falling back to Helvetica
-    pub fn get_or_default(&self, name: &str) -> &FontMetrics {
-        self.fonts
-            .get(name)
-            .or_else(|| self.fonts.get("Helvetica"))
-            .expect("Helvetica font should always be available")
-    }
-}
-
-impl Default for FontRegistry {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -677,21 +634,15 @@ mod tests {
         assert_eq!(metrics.char_width('€'), 556);
     }
 
+    /// Names that are unknown have no face of their own and are set in Helvetica.
     #[test]
-    fn test_font_registry() {
-        let registry = FontRegistry::new();
-
-        assert!(registry.get("Helvetica").is_some());
-        assert!(registry.get("Times-Roman").is_some());
-        assert!(registry.get("NonExistent").is_none());
-    }
-
-    #[test]
-    fn test_get_or_default() {
-        let registry = FontRegistry::new();
-
-        let metrics = registry.get_or_default("NonExistent");
-        assert_eq!(metrics.name, "Helvetica");
+    fn fonts_are_found_by_name() {
+        for font in StandardFont::ALL {
+            assert_eq!(StandardFont::named(font.name(), false, false), Some(font));
+        }
+        assert_eq!(StandardFont::named("NonExistent", false, false), None);
+        let default = StandardFont::resolve(Some("NonExistent"), None, false);
+        assert_eq!(FontMetrics::of(default).name, "Helvetica");
     }
 
     #[test]
@@ -747,32 +698,25 @@ mod tests {
     }
 
     #[test]
-    fn test_font_registry_all_14_fonts() {
-        let registry = FontRegistry::new();
-
-        // Helvetica family
-        assert!(registry.get("Helvetica").is_some());
-        assert!(registry.get("Helvetica-Bold").is_some());
-        assert!(registry.get("Helvetica-Oblique").is_some());
-        assert!(registry.get("Helvetica-BoldOblique").is_some());
-
-        // Times family
-        assert!(registry.get("Times-Roman").is_some());
-        assert!(registry.get("Times-Bold").is_some());
-        assert!(registry.get("Times-Italic").is_some());
-        assert!(registry.get("Times-BoldItalic").is_some());
-
-        // Courier family
-        assert!(registry.get("Courier").is_some());
-        assert!(registry.get("Courier-Bold").is_some());
-        assert!(registry.get("Courier-Oblique").is_some());
-        assert!(registry.get("Courier-BoldOblique").is_some());
-
-        // Symbol
-        assert!(registry.get("Symbol").is_some());
-
-        // ZapfDingbats
-        assert!(registry.get("ZapfDingbats").is_some());
+    fn there_are_14_fonts() {
+        let names = StandardFont::ALL.map(StandardFont::name);
+        let expected = [
+            "Helvetica",
+            "Helvetica-Bold",
+            "Helvetica-Oblique",
+            "Helvetica-BoldOblique",
+            "Times-Roman",
+            "Times-Bold",
+            "Times-Italic",
+            "Times-BoldItalic",
+            "Courier",
+            "Courier-Bold",
+            "Courier-Oblique",
+            "Courier-BoldOblique",
+            "Symbol",
+            "ZapfDingbats",
+        ];
+        assert_eq!(names, expected);
     }
 
     #[test]
@@ -942,49 +886,22 @@ mod tests {
         assert_eq!(bold_oblique.name, "Courier-BoldOblique");
     }
 
+    /// WX of A in the AFM files
     #[test]
-    fn test_font_registry_variant_widths() {
-        let registry = FontRegistry::new();
-
-        let helv = registry
-            .get("Helvetica")
-            .expect("Helvetica should be registered");
-        let helv_bold = registry
-            .get("Helvetica-Bold")
-            .expect("Helvetica-Bold should be registered");
-
-        // Core bug fix: registry must return distinct widths for bold vs regular
-        assert_eq!(helv.char_width('A'), 667);
-        assert_eq!(helv_bold.char_width('A'), 722);
-        assert_ne!(helv_bold.char_width('A'), helv.char_width('A'));
-
-        // Helvetica-BoldOblique must match Helvetica-Bold
-        let helv_bo = registry
-            .get("Helvetica-BoldOblique")
-            .expect("Helvetica-BoldOblique should be registered");
-        assert_eq!(helv_bo.char_width('A'), 722);
-
-        // Courier variants are all monospaced
-        let courier_bold = registry
-            .get("Courier-Bold")
-            .expect("Courier-Bold should be registered");
-        assert_eq!(courier_bold.char_width('A'), 600);
-
-        // Times-Italic has correct name and distinct widths
-        let times_italic = registry
-            .get("Times-Italic")
-            .expect("Times-Italic should be registered");
-        assert_eq!(times_italic.name, "Times-Italic");
-        assert_eq!(times_italic.char_width('A'), 611);
-
-        // Times-BoldItalic distinct from Times-Roman
-        let times_bi = registry
-            .get("Times-BoldItalic")
-            .expect("Times-BoldItalic should be registered");
-        let times_roman = registry
-            .get("Times-Roman")
-            .expect("Times-Roman should be registered");
-        assert_ne!(times_bi.char_width('A'), times_roman.char_width('A'));
+    fn faces_found_by_name_have_their_own_widths() {
+        for (name, expected) in [
+            ("Helvetica", 667),
+            ("Helvetica-Bold", 722),
+            ("Helvetica-BoldOblique", 722),
+            ("Courier-Bold", 600),
+            ("Times-Roman", 722),
+            ("Times-Italic", 611),
+            ("Times-BoldItalic", 667),
+        ] {
+            let font = StandardFont::named(name, false, false).expect("test: a standard font");
+            let metrics = FontMetrics::of(font);
+            assert_eq!((metrics.name, metrics.char_width('A')), (name, expected));
+        }
     }
 
     #[test]

@@ -3,7 +3,9 @@
 //! Handles `fo:inline`, `fo:basic-link` and `fo:leader`.
 
 use crate::area::{Area, AreaTree, AreaType, TraitSet};
-use crate::layout::properties::{baseline_shift, fixed, line_height, measure_text_metrics, traits};
+use crate::layout::properties::{
+    baseline_shift, fixed, line_height, measure_text_metrics, shape_dots, traits,
+};
 use crate::layout::view::FoView;
 use crate::layout::TextAlign;
 use fop_core::style::{Keyword, LeaderPattern};
@@ -58,7 +60,7 @@ impl InlineContext {
     }
 }
 
-impl LayoutEngine {
+impl LayoutEngine<'_> {
     /// Lay out an inline-level object, or text in one, on the current line of a
     /// block. Returns whether there is anything on the line.
     ///
@@ -151,7 +153,7 @@ impl LayoutEngine {
         let area = if leader.pattern == LeaderPattern::Dots {
             // A pattern cannot be narrower than its content (XSL-FO 1.1 section
             // 7.22.4).
-            let dot = measure_text_metrics(".", &leader_traits, &self.font_registry);
+            let dot = measure_text_metrics(".", &leader_traits, self.services())?;
             let pattern_width = fixed(leader.pattern_width).unwrap_or(dot).max(dot);
             let dots = if pattern_width > Length::ZERO {
                 rect.width.millipoints() / pattern_width.millipoints()
@@ -159,7 +161,8 @@ impl LayoutEngine {
                 0
             };
             let dots = usize::try_from(dots).unwrap_or(0).clamp(1, MAX_DOTS);
-            Area::text(rect, ".".repeat(dots))
+            let line = shape_dots(dots, rect.width, &leader_traits, self.services())?;
+            Area::line(rect, line)
         } else {
             Area::new(AreaType::Inline, rect)
         };

@@ -4,7 +4,8 @@
 //! including line breaking when content exceeds available width.
 
 use crate::area::TraitSet;
-use fop_types::{FontRegistry, Length};
+use crate::layout::properties::{measure_text_metrics, EngineServices};
+use fop_types::Length;
 use std::fmt;
 
 /// Text alignment options
@@ -162,8 +163,8 @@ pub struct LineBreaker {
     /// Available width for lines
     available_width: Length,
 
-    /// Font registry for accurate text measurement
-    font_registry: FontRegistry,
+    /// The standard fonts
+    services: EngineServices<'static>,
 
     /// Letter spacing to apply
     letter_spacing: Length,
@@ -177,7 +178,7 @@ impl LineBreaker {
     pub fn new(available_width: Length) -> Self {
         Self {
             available_width,
-            font_registry: FontRegistry::new(),
+            services: EngineServices::standard(),
             letter_spacing: Length::ZERO,
             word_spacing: Length::ZERO,
         }
@@ -205,24 +206,21 @@ impl LineBreaker {
         self.measure_text_with_font(text, font_size, "Helvetica")
     }
 
-    /// Measure text width with specific font
+    /// Measure text width with specific font: a standard font, or a family that is
+    /// replaced by the most similar one
+    ///
+    /// Letter-spacing is between two characters, and at a space there is
+    /// word-spacing instead of it (XSL-FO 1.1 sections 7.17.2 and 7.17.8).
     pub fn measure_text_with_font(&self, text: &str, font_size: Length, font_name: &str) -> Length {
-        let font_metrics = self.font_registry.get_or_default(font_name);
-        let base_width = font_metrics.measure_text(text, font_size);
-
-        // Add letter spacing: applied between every character (not after the last one)
-        let char_count = text.chars().count();
-        let letter_spacing_total = if char_count > 0 {
-            self.letter_spacing * (char_count.saturating_sub(1) as i32)
-        } else {
-            Length::ZERO
+        let traits = TraitSet {
+            font_family: Some(font_name.to_string()),
+            font_size: Some(font_size),
+            letter_spacing: Some(self.letter_spacing),
+            word_spacing: Some(self.word_spacing),
+            ..TraitSet::default()
         };
-
-        // Add word spacing: applied to each space character
-        let space_count = text.chars().filter(|&c| c == ' ').count();
-        let word_spacing_total = self.word_spacing * (space_count as i32);
-
-        base_width + letter_spacing_total + word_spacing_total
+        // The standard fonts are always there, and nobody stops this job.
+        measure_text_metrics(text, &traits, self.services.get()).unwrap_or_default()
     }
 
     /// Break text into lines using greedy algorithm

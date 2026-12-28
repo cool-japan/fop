@@ -3,16 +3,82 @@
 //! Defines the different types of areas and their associated traits.
 
 use crate::layout::{properties::OverflowBehavior, TextAlign};
+use fop_fonts::{RunKind, ShapedLine};
 use fop_types::{Color, Length, Rect};
+use std::sync::Arc;
 
 /// Content stored in an area
 #[derive(Debug, Clone)]
 pub enum AreaContent {
-    /// Text content
+    /// Text whose font has not been chosen
     Text(String),
+
+    /// Text with its glyphs and their places
+    Line(TextLine),
 
     /// Binary image data (raw bytes)
     ImageData(Vec<u8>),
+}
+
+/// A line, or a part of one, that is ready to paint
+///
+/// Its glyphs and their places are in [`TextLine::shaped`]; its beginning is at the
+/// left edge of the area, and spacing and justification are part of the places.
+#[derive(Debug, Clone)]
+pub struct TextLine {
+    shaped: Arc<ShapedLine>,
+    text: Arc<str>,
+}
+
+impl TextLine {
+    /// The glyphs
+    pub fn shaped(&self) -> &Arc<ShapedLine> {
+        &self.shaped
+    }
+
+    /// The characters in the order of reading, with U+2010 for a hyphen that is
+    /// there because the line ends. [`ShapedLine::text`] is the text of the whole
+    /// paragraph instead.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// A line with all of the text that was shaped. In text of the user U+FFFC is a
+    /// character like others, although it has no glyph, and must not be lost.
+    pub(crate) fn whole(shaped: Arc<ShapedLine>) -> Self {
+        let text = Arc::clone(&shaped.text);
+        Self { shaped, text }
+    }
+}
+
+impl From<Arc<ShapedLine>> for TextLine {
+    fn from(shaped: Arc<ShapedLine>) -> Self {
+        let covers_all = |run: &fop_fonts::ShapedRun| {
+            run.kind == RunKind::Text && run.range == (0..shaped.text.len() as u32)
+        };
+        let text = match &shaped.runs[..] {
+            [run] if covers_all(run) => Arc::clone(&shaped.text),
+            _ => text_of_runs(&shaped).into(),
+        };
+        Self { shaped, text }
+    }
+}
+
+/// The characters of the runs of a line in the order of the paragraph
+fn text_of_runs(line: &ShapedLine) -> String {
+    let runs = line.runs.iter().enumerate();
+    let mut runs: Vec<_> = runs.filter(|(_, run)| run.kind == RunKind::Text).collect();
+    runs.sort_by_key(|(_, run)| (run.range.start, run.range.end));
+    let mut text = String::new();
+    for (number, run) in runs {
+        let range = run.range.start as usize..run.range.end as usize;
+        match line.text.get(range).unwrap_or_default() {
+            // The hyphen of a line end is a run of its own.
+            "" | "\u{AD}" if line.run_width(number) > Length::ZERO => text.push('\u{2010}'),
+            part => text.push_str(part),
+        }
+    }
+    text
 }
 
 /// How an area's children are arranged, which determines where the area may be
@@ -97,6 +163,13 @@ impl Area {
         }
     }
 
+    /// Create a text area with glyphs
+    pub fn line(geometry: Rect, line: impl Into<TextLine>) -> Self {
+        let mut area = Self::new(AreaType::Text, geometry);
+        area.content = Some(AreaContent::Line(line.into()));
+        area
+    }
+
     /// Create a viewport area for an image
     pub fn viewport_with_image(geometry: Rect, image_data: Vec<u8>) -> Self {
         Self {
@@ -157,7 +230,10 @@ impl Area {
 
     /// Check if this area contains text
     pub fn has_text(&self) -> bool {
-        matches!(self.content, Some(AreaContent::Text(_)))
+        matches!(
+            self.content,
+            Some(AreaContent::Text(_) | AreaContent::Line(_))
+        )
     }
 
     /// Check if this area contains image data
@@ -165,10 +241,19 @@ impl Area {
         matches!(self.content, Some(AreaContent::ImageData(_)))
     }
 
-    /// Get text content if this is a text area
+    /// Get text content if this is a text area, with or without glyphs
     pub fn text_content(&self) -> Option<&str> {
         match &self.content {
             Some(AreaContent::Text(s)) => Some(s),
+            Some(AreaContent::Line(line)) => Some(line.text()),
+            _ => None,
+        }
+    }
+
+    /// Get the glyphs and their places if the text of this area has them
+    pub fn shaped_line(&self) -> Option<&Arc<ShapedLine>> {
+        match &self.content {
+            Some(AreaContent::Line(line)) => Some(line.shaped()),
             _ => None,
         }
     }
@@ -519,6 +604,11 @@ pub enum DisplayAlign {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fop_context::Context;
+    use fop_fonts::{
+        BaseDirection, FontPolicy, FontRequest, FontSession, FontSet, LineBreakRule, LineEnd,
+        ParagraphInput, ShapedParagraph, StandardFonts, TextSpan, TextStyle,
+    };
     use fop_types::{Length, Point, Size};
 
     #[test]
@@ -548,6 +638,70 @@ mod tests {
         assert_eq!(area.area_type, AreaType::Text);
         assert!(area.has_text());
         assert_eq!(area.text_content().expect("test: should succeed"), "Hello");
+    }
+
+    /// A paragraph in Courier 10pt
+    fn paragraph(text: &str) -> (FontSession, ShapedParagraph) {
+        let policy = FontPolicy {
+            need_embedding: false,
+            standard_fonts: StandardFonts::ByName,
+        };
+        let session = FontSession::new(FontSet::standard_only(), policy);
+        let style = TextStyle::new(FontRequest::new("Courier"), Length::from_pt(10.0));
+        let input = ParagraphInput {
+            text,
+            spans: &[TextSpan {
+                range: 0..text.len() as u32,
+                style: Arc::new(style),
+            }],
+            base_direction: BaseDirection::Auto,
+            line_break: LineBreakRule::Strict,
+        };
+        let shaped = session.shape_paragraph(&Context::default(), &input);
+        (session, shaped.expect("test: paragraph"))
+    }
+
+    fn line_of(text: &str, range: std::ops::Range<u32>, end: LineEnd) -> Arc<ShapedLine> {
+        let (session, paragraph) = paragraph(text);
+        let line = paragraph.line(&session, range, end);
+        Arc::new(line.expect("test: line"))
+    }
+
+    #[test]
+    fn a_line_with_glyphs_can_be_read_as_text() {
+        let rect = Rect::from_point_size(Point::ZERO, Size::new(Length::ZERO, Length::ZERO));
+        let read = |line: &Arc<ShapedLine>| {
+            let area = Area::line(rect, Arc::clone(line));
+            assert!(area.has_text() && area.shaped_line().is_some());
+            area.text_content().expect("test: text").to_string()
+        };
+        // Only the part of the paragraph that is on the line
+        let line = line_of("one two three", 4..7, LineEnd::Plain);
+        assert_eq!(read(&line), "two");
+        // A hyphen at a soft one, and inside of a word
+        let line = line_of("co\u{ad}op", 0..4, LineEnd::Hyphen);
+        assert_eq!(read(&line), "co\u{2010}");
+        let line = line_of("coop", 0..2, LineEnd::Hyphen);
+        assert_eq!(read(&line), "co\u{2010}");
+        // A soft hyphen that does not show stays, and an image is no text.
+        let line = line_of("co\u{ad}op", 0..6, LineEnd::Plain);
+        assert_eq!(read(&line), "co\u{ad}op");
+        let line = line_of("a\u{fffc}b", 0..5, LineEnd::Plain);
+        assert_eq!(read(&line), "ab");
+    }
+
+    /// The runs of a line with Hebrew are in the order of the page, its text in that
+    /// of reading.
+    #[test]
+    fn text_is_in_the_order_of_reading() {
+        let text = "\u{5d0}\u{5d1} one \u{5d2}\u{5d3}";
+        let line = line_of(text, 0..text.len() as u32, LineEnd::Plain);
+        assert!(line.runs.len() > 1);
+        assert!(line.runs[0].range.start > 0);
+        assert_eq!(TextLine::from(Arc::clone(&line)).text(), text);
+        let first = Arc::new(line.part(0..1));
+        let range = first.runs[0].range.start as usize..first.runs[0].range.end as usize;
+        assert_eq!(TextLine::from(first).text(), &text[range]);
     }
 
     #[test]

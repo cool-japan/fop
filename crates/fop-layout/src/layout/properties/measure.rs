@@ -1,9 +1,18 @@
 //! The width of text
 
-use crate::area::{FontStyle, TraitSet};
+use crate::area::{FontStretch, FontStyle, FontVariant, TraitSet};
+use crate::layout::TextAlign;
+use crate::Services;
+use fop_context::{Action, Context, Event, EventSink};
 use fop_core::ComputedStyle;
-use fop_types::font_metrics::StandardFont;
-use fop_types::{FontRegistry, Length};
+use fop_fonts::{
+    BaseDirection, FontFeature, FontPolicy, FontRequest, FontSession, FontSet, JustifyRule,
+    LanguageTag, LineBreakRule, ParagraphInput, ShapedLine, ShapedParagraph, Slant, StandardFonts,
+    Stretch, TextSpan, TextStyle,
+};
+use fop_resources::{DenyAll, ImageStore, ImageStoreOptions};
+use fop_types::{FopError, Length, Result};
+use std::sync::Arc;
 
 /// Estimate the pixel width of a text string given font properties.
 /// Uses approximate character width metrics — a full implementation would
@@ -63,47 +72,319 @@ fn is_cjk(ch: char) -> bool {
     )
 }
 
-/// The standard font that text with these traits is set in, unless the renderer
-/// is configured with a font of that name.
-///
-/// This is [`StandardFont::resolve`], which the renderers use as well: a line
-/// must be measured with the face that it is painted with.
-pub(crate) fn resolve_standard_font_name(traits: &TraitSet) -> &'static str {
-    let slanted = matches!(
-        traits.font_style,
-        Some(FontStyle::Italic) | Some(FontStyle::Oblique)
-    );
-    StandardFont::resolve(traits.font_family.as_deref(), traits.font_weight, slanted).name()
+/// The services that a layout engine or a line breaker works with
+#[derive(Debug)]
+pub(crate) enum EngineServices<'a> {
+    /// Those of the job
+    Given(Services<'a>),
+    /// Its own, with the standard fonts only
+    Own(Box<OwnServices>),
 }
 
-/// Measure the advance width of `text` using the **real** per-variant font
-/// metrics held by `registry`.
+#[derive(Debug)]
+pub(crate) struct OwnServices {
+    ctx: Context,
+    fonts: FontSession,
+    images: ImageStore,
+}
+
+impl EngineServices<'_> {
+    /// Services with the standard fonts and without images
+    pub(crate) fn standard() -> Self {
+        let policy = FontPolicy {
+            need_embedding: false,
+            standard_fonts: StandardFonts::ByName,
+        };
+        // Only a deadline without a clock could fail.
+        let ctx = Context::builder().sink(Arc::new(DebugSink)).build();
+        Self::Own(Box::new(OwnServices {
+            ctx: ctx.unwrap_or_default(),
+            fonts: FontSession::new(FontSet::standard_only(), policy),
+            images: ImageStore::new(Arc::new(DenyAll), ImageStoreOptions::default()),
+        }))
+    }
+
+    pub(crate) fn get(&self) -> Services<'_> {
+        match self {
+            Self::Given(services) => *services,
+            Self::Own(own) => Services {
+                ctx: &own.ctx,
+                fonts: &own.fonts,
+                images: &own.images,
+                base: None,
+            },
+        }
+    }
+}
+
+/// Receives the events of an engine without services of a job.
 ///
-/// Unlike [`measure_text_width`] (a coarse average-character-width estimator
-/// kept for backwards compatibility), this resolves the concrete Standard-14
-/// face from `traits` via [`resolve_standard_font_name`] and sums the exact AFM
-/// advance widths for every character at the resolved `font-size` (the
-/// initial one when unset).  This is the measurement used by the Knuth-Plass line
-/// breaker and by per-line alignment in the block layout engine, so that line
-/// breaking and area geometry agree on glyph widths.
+/// Such an engine knows the standard fonts only. The renderer that paints its areas
+/// may have the fonts that are missing here, and reports those that it lacks, so a
+/// warning would be repeated or wrong.
+#[derive(Debug)]
+struct DebugSink;
+
+impl EventSink for DebugSink {
+    fn on_event(&self, event: &Event) -> Action {
+        log::debug!("{event} [{}]", event.id);
+        Action::Continue
+    }
+}
+
+/// The style in which text with these traits is shaped
+fn text_style(traits: &TraitSet, services: Services<'_>) -> TextStyle {
+    let font = FontRequest {
+        weight: traits.font_weight.unwrap_or(400),
+        slant: match traits.font_style {
+            None | Some(FontStyle::Normal) => Slant::Normal,
+            Some(FontStyle::Italic) => Slant::Italic,
+            Some(FontStyle::Oblique) => Slant::Oblique,
+        },
+        stretch: match traits.font_stretch.unwrap_or_default() {
+            FontStretch::UltraCondensed => Stretch::UltraCondensed,
+            FontStretch::ExtraCondensed => Stretch::ExtraCondensed,
+            FontStretch::Condensed => Stretch::Condensed,
+            FontStretch::SemiCondensed => Stretch::SemiCondensed,
+            FontStretch::Normal => Stretch::Normal,
+            FontStretch::SemiExpanded => Stretch::SemiExpanded,
+            FontStretch::Expanded => Stretch::Expanded,
+            FontStretch::ExtraExpanded => Stretch::ExtraExpanded,
+            FontStretch::UltraExpanded => Stretch::UltraExpanded,
+        },
+        language: traits.xml_lang.as_deref().and_then(LanguageTag::parse),
+        ..FontRequest::new(traits.font_family.as_deref().unwrap_or_default())
+    };
+    // Without the feature, small capitals would have to be imitated, which neither
+    // this engine nor the renderers do.
+    let small_caps = traits.font_variant == Some(FontVariant::SmallCaps)
+        && services.fonts.has_feature(&font, *b"smcp");
+    TextStyle {
+        font,
+        size: traits
+            .font_size
+            .unwrap_or(ComputedStyle::initial().font.size),
+        letter_spacing: traits.letter_spacing.unwrap_or_default(),
+        word_spacing: traits.word_spacing.unwrap_or_default(),
+        features: small_caps
+            .then_some(FontFeature {
+                tag: *b"smcp",
+                value: 1,
+            })
+            .into_iter()
+            .collect(),
+    }
+}
+
+/// `text` as one line in the font of `traits`, with its natural width
+///
+/// This is the only way in which the engine measures text. The areas get the same
+/// lines, so what is painted is what was measured.
+pub(crate) fn shape_text(
+    text: &str,
+    traits: &TraitSet,
+    services: Services<'_>,
+) -> Result<Arc<ShapedLine>> {
+    let style = text_style(traits, services);
+    Ok(services.fonts.shape_line(services.ctx, text, &style)?)
+}
+
+/// The width of `text` on one line, with kerning and spacing
+///
+/// The sum over the words of a line can differ from the width of the line, because
+/// there is kerning next to spaces, too, and letter-spacing. Measure the line.
 pub(crate) fn measure_text_metrics(
     text: &str,
     traits: &TraitSet,
-    registry: &FontRegistry,
-) -> Length {
+    services: Services<'_>,
+) -> Result<Length> {
     if text.is_empty() {
-        return Length::ZERO;
+        return Ok(Length::ZERO);
     }
-    let font_size = traits
+    Ok(shape_text(text, traits, services)?.width())
+}
+
+/// `text`, which has no white space other than single spaces, as a paragraph.
+/// Its positions are the widths that the line breaker judges by.
+pub(crate) fn shape_words(
+    text: &str,
+    traits: &TraitSet,
+    services: Services<'_>,
+) -> Result<ShapedParagraph> {
+    let length = u32::try_from(text.len())
+        .map_err(|_| FopError::Font("a paragraph has over 4 GiB".to_string()))?;
+    let spans = [TextSpan {
+        range: 0..length,
+        style: Arc::new(text_style(traits, services)),
+    }];
+    let input = ParagraphInput {
+        text,
+        spans: &spans,
+        base_direction: BaseDirection::Auto,
+        line_break: LineBreakRule::Strict,
+    };
+    Ok(services.fonts.shape_paragraph(services.ctx, &input)?)
+}
+
+/// `dots` full stops that fill `width`, as the pattern of a leader: each has the
+/// same part of it (XSL-FO 1.1 section 7.22.5).
+pub(crate) fn shape_dots(
+    dots: usize,
+    width: Length,
+    traits: &TraitSet,
+    services: Services<'_>,
+) -> Result<Arc<ShapedLine>> {
+    let mut style = text_style(traits, services);
+    style.letter_spacing = Length::ZERO;
+    // Kerning between two of them would make the row shorter.
+    style.features.push(FontFeature {
+        tag: *b"kern",
+        value: 0,
+    });
+    let shape = |text: &str, style: &TextStyle| {
+        let line = services.fonts.shape_line(services.ctx, text, style);
+        line.map_err(FopError::from)
+    };
+    let dot = shape(".", &style)?.width();
+    let pitch = width / i32::try_from(dots).unwrap_or(i32::MAX).max(1);
+    style.letter_spacing = (pitch - dot).max(Length::ZERO);
+    shape(&".".repeat(dots), &style)
+}
+
+/// The line that is painted for the text of an area of this width: [`shape_text`],
+/// and in justified text its spaces fill the area
+///
+/// The traits do not tell whether a line was set justified or is just in an area as
+/// wide as the block, such as text in an inline or a page number. The limits are
+/// those of the PDF renderer, which has to answer the same question.
+pub(crate) fn painted_line(
+    text: &str,
+    traits: &TraitSet,
+    width: Length,
+    services: Services<'_>,
+) -> Result<Arc<ShapedLine>> {
+    let line = shape_text(text, traits, services)?;
+    let spaces = text.chars().filter(|c| matches!(c, ' ' | '\u{A0}')).count();
+    let spaces = i32::try_from(spaces).unwrap_or(i32::MAX);
+    let extra = width - line.width();
+    let is_leader = traits.is_leader.is_some();
+    if traits.text_align != Some(TextAlign::Justify)
+        || is_leader
+        || spaces == 0
+        || extra == Length::ZERO
+    {
+        return Ok(line);
+    }
+    let space = shape_text(" ", traits, services)?.width();
+    let size = traits
         .font_size
         .unwrap_or(ComputedStyle::initial().font.size);
-    let name = resolve_standard_font_name(traits);
-    registry.get_or_default(name).measure_text(text, font_size)
+    let each = extra / spaces;
+    // An area that needs more than 1 em at a space is not a full line. The line
+    // breaker takes at most a third of a space away.
+    if each > size || each < Length::from_pt(-0.34 * space.to_pt()) {
+        return Ok(line);
+    }
+    let mut line = Arc::unwrap_or_clone(line);
+    // Lines are broken at spaces only, so there is no room between ideographs.
+    line.justify(
+        extra,
+        JustifyRule {
+            space: Length::from_pt(1.0),
+            ideograph: Length::ZERO,
+        },
+    );
+    Ok(Arc::new(line))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fop_types::font_metrics::StandardFont;
+    use fop_types::FontMetrics;
+
+    /// The renderers choose the face with [`StandardFont::resolve`], and advance by
+    /// the widths of [`StandardFont::glyph`]. This is the independent measure.
+    #[test]
+    fn standard_fonts_are_measured_as_they_are_painted() {
+        let texts = [
+            "Hello, world",
+            "\u{c4}rger \u{20ac} 5 \u{201c}x\u{201d} \u{2014} fi AVA",
+            "\u{3b1}\u{2264}\u{3b2} \u{2713}",
+            "\u{65e5}\u{672c} \u{416} so\u{ad}ft",
+        ];
+        let families = [
+            None,
+            Some("Helvetica"),
+            Some("'Arial'"),
+            Some("serif"),
+            Some("monospace, serif"),
+            Some("cursive"),
+            Some("Times-Bold"),
+            Some("Nowhere, Courier, serif"),
+            Some("DejaVu Serif"),
+            Some("Symbol"),
+            Some("ZapfDingbats"),
+        ];
+        let services = EngineServices::standard();
+        for family in families {
+            for weight in [None, Some(100), Some(500), Some(600), Some(900)] {
+                for (style, slanted) in [
+                    (None, false),
+                    (Some(FontStyle::Italic), true),
+                    (Some(FontStyle::Oblique), true),
+                ] {
+                    let traits = TraitSet {
+                        font_family: family.map(str::to_string),
+                        font_weight: weight,
+                        font_style: style,
+                        font_size: Some(Length::from_pt(10.0)),
+                        ..TraitSet::default()
+                    };
+                    let font = StandardFont::resolve(family, weight, slanted);
+                    let metrics = FontMetrics::of(font);
+                    for text in texts {
+                        let expected = metrics.measure_text(text, Length::from_pt(10.0));
+                        let width = measure_text_metrics(text, &traits, services.get());
+                        let width = width.expect("test: width");
+                        assert_eq!(width, expected, "{family:?} {weight:?} {style:?} {text}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The limits between a line of a justified block and other text in it
+    #[test]
+    fn only_full_lines_are_justified() {
+        let services = EngineServices::standard();
+        let traits = |text_align, is_leader: Option<&str>| TraitSet {
+            font_family: Some("Courier".to_string()),
+            font_size: Some(Length::from_pt(10.0)),
+            text_align: Some(text_align),
+            is_leader: is_leader.map(str::to_string),
+            ..TraitSet::default()
+        };
+        // 5 characters of 6pt with one space
+        for (align, leader, width, expected) in [
+            (TextAlign::Justify, None, 40.0, 40.0),
+            (TextAlign::Justify, None, 40.1, 30.0),
+            // A third of the space
+            (TextAlign::Justify, None, 28.0, 28.0),
+            (TextAlign::Justify, None, 27.9, 30.0),
+            (TextAlign::Left, None, 32.0, 30.0),
+            (TextAlign::Justify, Some("dots"), 32.0, 30.0),
+        ] {
+            let traits = traits(align, leader);
+            let width = Length::from_pt(width);
+            let line = painted_line("ab cd", &traits, width, services.get());
+            let line = line.expect("test: line");
+            assert_eq!(line.width(), Length::from_pt(expected), "{align} {width}");
+        }
+        let traits = traits(TextAlign::Justify, None);
+        let word = painted_line("abcde", &traits, Length::from_pt(32.0), services.get());
+        assert_eq!(word.expect("test: line").width(), Length::from_pt(30.0));
+    }
 
     #[test]
     fn test_measure_text_width_empty() {

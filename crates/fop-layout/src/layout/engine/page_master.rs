@@ -9,7 +9,7 @@ use fop_types::Result;
 use super::types::PageContext;
 use super::LayoutEngine;
 
-impl LayoutEngine {
+impl LayoutEngine<'_> {
     /// Resolve a page-sequence `master-reference` to the concrete
     /// simple-page-master name to use for a single page.
     ///

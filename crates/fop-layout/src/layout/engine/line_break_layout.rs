@@ -3,16 +3,16 @@
 //! This bridges the [`KnuthPlassBreaker`] optimal line breaker and the area
 //! tree: it tokenizes a text run, breaks it into lines over the block's
 //! content width using the resolved font metrics, and appends one positioned
-//! [`Area::text`] per line, honouring `text-align` for horizontal placement and
+//! text area per line, honouring `text-align` for horizontal placement and
 //! width.
 
-use crate::area::{Area, AreaId, AreaTree, TraitSet};
+use crate::area::{AreaId, AreaTree, TraitSet};
 use crate::layout::{KnuthPlassBreaker, TextAlign};
 use fop_types::{Length, Rect, Result};
 
 use super::LayoutEngine;
 
-impl LayoutEngine {
+impl LayoutEngine<'_> {
     /// Break `text` into optimal lines over `content_width` and append one text
     /// area per line under `block_area_id`.
     ///
@@ -45,10 +45,10 @@ impl LayoutEngine {
         line_height: Length,
     ) -> Result<Option<Length>> {
         let justify = matches!(text_align, TextAlign::Justify);
-        let breaker = KnuthPlassBreaker::new(content_width)
+        let breaker = KnuthPlassBreaker::with_services(content_width, self.services())
             .with_justify(justify)
             .with_first_line_indent(first_line_indent);
-        let lines = breaker.break_into_lines(text, traits);
+        let lines = breaker.try_break_into_lines(text, traits)?;
 
         let mut y = start_y;
         let line_count = lines.len();
@@ -76,7 +76,7 @@ impl LayoutEngine {
             };
 
             let rect = Rect::new(x, y, width, line_height);
-            let area = Area::text(rect, line.text.clone()).with_traits(traits.for_text());
+            let area = self.text_area(rect, &line.text, traits.for_text())?;
             let id = area_tree.add_area(area);
             area_tree
                 .append_child(block_area_id, id)

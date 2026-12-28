@@ -57,7 +57,7 @@ impl BlockContent<'_> {
     }
 }
 
-impl LayoutEngine {
+impl LayoutEngine<'_> {
     /// Lay out a block-level object with its top edge (before `space-before`) at
     /// `y_offset` in an area that fills `frame`.
     ///

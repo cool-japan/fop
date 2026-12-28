@@ -46,7 +46,7 @@ pub(in crate::layout) fn has_nested_blocks(fo_tree: FoView<'_>, node_id: NodeId)
     }
 }
 
-impl LayoutEngine {
+impl LayoutEngine<'_> {
     /// Lay out a `fo:list-block` with its top edge (before `space-before`) at
     /// `y_offset` and return the list area.
     ///
