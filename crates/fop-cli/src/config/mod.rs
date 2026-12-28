@@ -24,8 +24,10 @@ use crate::settings::uri_of_file;
 
 /// An element, attribute or value that Apache FOP does not know either
 const UNKNOWN: EventId = EventId::new("config.unknown");
-/// A setting that this program does not have
-const NO_EFFECT: EventId = EventId::new("config.no-effect");
+/// A setting that this program does not have, or cannot use
+pub const NO_EFFECT: EventId = EventId::new("config.no-effect");
+/// A part of the file that the parser leaves out
+const NOT_READ: EventId = EventId::new("config.not-read");
 /// The settings of another output format
 const OTHER_FORMAT: EventId = EventId::new("config.other-format");
 
@@ -40,6 +42,8 @@ pub struct Config {
     pub target_resolution: Option<u32>,
     /// Width and height of pages without a size
     pub page_size: (Option<Length>, Option<Length>),
+    /// Whether an entry without effect is an error
+    pub is_strict: bool,
     /// Whether documents with certain mistakes are refused
     pub strict_validation: bool,
     /// The fonts for the output format, if the file says something about them
@@ -111,7 +115,7 @@ impl Config {
         let document = std::fs::read(path).or_error(ErrorKind::Io, || {
             format!("Failed to read the configuration file {name}")
         })?;
-        let root = Element::parse(&document).or_error(ErrorKind::Usage, || {
+        let (root, warnings) = Element::parse(&document).or_error(ErrorKind::Usage, || {
             format!("The configuration file {name} is not XML")
         })?;
         if root.name != "fop" {
@@ -120,11 +124,15 @@ impl Config {
                 root.name
             )));
         }
-        let reader = Reader {
+        let mut reader = Reader {
             file: path,
             directory: uri_of_file(path)?,
             findings: Vec::new(),
         };
+        for (message, location) in warnings {
+            let message = format!("configuration: {message}");
+            reader.find(NOT_READ, Severity::Warning, location, "text", message);
+        }
         reader.interpret(&root, format)
     }
 }
@@ -141,17 +149,14 @@ impl Reader<'_> {
     fn interpret(mut self, root: &Element, format: Option<OutputFormat>) -> CliResult<Config> {
         let mut config = Config::default();
         let mut font_base = None;
-        let mut is_strict = false;
         self.known_attributes(root, &["version"]);
         self.no_text(root);
         let mut seen: Vec<&str> = Vec::new();
         for element in &root.children {
             let name = element.name.as_str();
-            if seen.contains(&name) && name != "hyphenation-pattern" {
-                self.no_effect(element, None, "the element is there already");
+            if name != "hyphenation-pattern" && self.is_repeated(element, &mut seen) {
                 continue;
             }
-            seen.push(name);
             match name {
                 "base" => config.base = Some(self.directory_uri(element, &self.directory)?),
                 "font-base" => font_base = Some(self.directory_uri(element, &self.directory)?),
@@ -166,26 +171,25 @@ impl Reader<'_> {
                     config.target_resolution = Some(dpi as u32);
                 }
                 "default-page-settings" => {
-                    self.known_attributes(element, &["width", "height"]);
+                    self.leaf(element, &["width", "height"]);
+                    self.no_text(element);
                     config.page_size = (
                         self.length(element, "width")?,
                         self.length(element, "height")?,
                     );
                 }
-                "strict-configuration" => is_strict = self.boolean(element)?,
+                "strict-configuration" => config.is_strict = self.boolean(element)?,
                 "strict-validation" => config.strict_validation = self.boolean(element)?,
                 // These need the others first.
                 "fonts" | "renderers" => {}
                 "complex-scripts" => {
-                    self.known_attributes(element, &["disabled"]);
+                    self.leaf(element, &["disabled"]);
+                    self.no_text(element);
                     if element.attribute("disabled").is_some_and(|v| v != "false") {
                         self.no_effect(element, Some("disabled"), "complex scripts are always set");
                     }
                 }
                 _ => self.without_setting(element, WITHOUT_SETTING),
-            }
-            if !matches!(name, "fonts" | "renderers") {
-                self.no_children(element);
             }
             if matches!(
                 name,
@@ -196,7 +200,7 @@ impl Reader<'_> {
                     | "strict-configuration"
                     | "strict-validation"
             ) {
-                self.known_attributes(element, &[]);
+                self.leaf(element, &[]);
             }
         }
         // Apache FOP has `font-base` only for the fonts, and `base` in its place.
@@ -211,7 +215,7 @@ impl Reader<'_> {
             }
         }
         config.findings = self.findings;
-        if is_strict {
+        if config.is_strict {
             refuse_findings(self.file, &config.findings)?;
         }
         Ok(config)
@@ -222,7 +226,14 @@ impl Reader<'_> {
         let entry = list.iter().find(|(name, ..)| *name == element.name);
         match entry {
             // The program does this in any case.
-            Some((_, Some(usual), _)) if *usual == element.text => {}
+            Some((_, Some(usual), _)) if *usual == element.text => {
+                let known: &[&str] = match element.name.as_str() {
+                    // It is about tagged PDF, too.
+                    "accessibility" => &["keep-empty-tags"],
+                    _ => &[],
+                };
+                self.leaf(element, known);
+            }
             Some((_, _, reason)) => self.no_effect(element, None, reason),
             None => self.unknown(element, None),
         }
@@ -232,14 +243,14 @@ impl Reader<'_> {
         &mut self,
         id: EventId,
         severity: Severity,
-        element: &Element,
+        location: Location,
         about: &str,
         message: String,
     ) {
         // Repeats are recognised by the first parameter, and two entries are none.
-        let Location { line, column } = element.location;
+        let Location { line, column } = location;
         let event = Event::new(id, severity, message)
-            .at(element.location)
+            .at(location)
             .with_param("entry", format!("{line}:{column} {about}"))
             .with_param("path", self.file.display().to_string());
         self.findings.push(event);
@@ -248,18 +259,36 @@ impl Reader<'_> {
     fn unknown(&mut self, element: &Element, attribute: Option<&str>) {
         let about = describe(element, attribute);
         let message = format!("configuration: {about} is unknown");
-        self.find(UNKNOWN, Severity::Warning, element, &about, message);
+        self.find(
+            UNKNOWN,
+            Severity::Warning,
+            element.location,
+            &about,
+            message,
+        );
     }
 
     fn no_effect(&mut self, element: &Element, attribute: Option<&str>, reason: &str) {
         let about = describe(element, attribute);
         let message = format!("configuration: {about} has no effect: {reason}");
-        self.find(NO_EFFECT, Severity::Warning, element, &about, message);
+        self.find(
+            NO_EFFECT,
+            Severity::Warning,
+            element.location,
+            &about,
+            message,
+        );
     }
 
     fn other_format(&mut self, element: &Element, message: String) {
         let about = describe(element, None);
-        self.find(OTHER_FORMAT, Severity::Info, element, &about, message);
+        self.find(
+            OTHER_FORMAT,
+            Severity::Info,
+            element.location,
+            &about,
+            message,
+        );
     }
 
     fn known_attributes(&mut self, element: &Element, known: &[&str]) {
@@ -270,7 +299,20 @@ impl Reader<'_> {
         }
     }
 
-    fn no_children(&mut self, element: &Element) {
+    /// The first of the elements with a name counts, as in Apache FOP. Returns whether
+    /// this is another one.
+    fn is_repeated<'e>(&mut self, element: &'e Element, seen: &mut Vec<&'e str>) -> bool {
+        if seen.contains(&element.name.as_str()) {
+            self.no_effect(element, None, "the element is there already");
+            return true;
+        }
+        seen.push(&element.name);
+        false
+    }
+
+    /// An element that contains a value, or nothing
+    fn leaf(&mut self, element: &Element, known_attributes: &[&str]) {
+        self.known_attributes(element, known_attributes);
         for child in &element.children {
             self.unknown(child, None);
         }
@@ -278,7 +320,15 @@ impl Reader<'_> {
 
     fn no_text(&mut self, element: &Element) {
         if !element.text.is_empty() {
-            self.no_effect(element, None, "the text in it is not a setting");
+            let about = format!("the text in {}", describe(element, None));
+            let message = format!("configuration: {about} has no effect");
+            self.find(
+                NO_EFFECT,
+                Severity::Warning,
+                element.location,
+                &about,
+                message,
+            );
         }
     }
 
@@ -329,8 +379,10 @@ impl Reader<'_> {
     /// The URI in an element, with the slash at the end that a directory needs
     fn directory_uri(&self, element: &Element, base: &Uri) -> CliResult<Uri> {
         let uri = self.reference(element, None, &element.text, base)?;
-        let is_directory = uri.to_file_path().is_ok_and(|path| path.is_dir());
-        if is_directory && !uri.as_str().ends_with('/') {
+        // Apache FOP adds it always. Without it, a mistake in the name would lead to files
+        // in the directory above.
+        let is_file = uri.to_file_path().is_ok_and(|path| path.is_file());
+        if !is_file && !uri.as_str().ends_with('/') {
             let with_slash = format!("{uri}/");
             return Uri::parse(&with_slash).map_err(|_| self.wrong(element, "a URI or a path"));
         }

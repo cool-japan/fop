@@ -18,13 +18,16 @@ pub struct Element {
 }
 
 impl Element {
-    /// Read a document and return its root element.
-    pub fn parse(document: &[u8]) -> Result<Self, FopError> {
+    /// Read a document and return its root element, and what the parser warns of.
+    pub fn parse(document: &[u8]) -> Result<(Self, Vec<(String, Location)>), FopError> {
         let mut parser = XmlParser::with_limits(document, ParseLimits::default());
         let mut open: Vec<Self> = Vec::new();
         let mut root = None;
+        let mut warnings = Vec::new();
         loop {
             let event = parser.read_event()?;
+            let found = parser.take_warnings().into_iter();
+            warnings.extend(found.map(|(_, message, location)| (message, location)));
             // The parser checks that there is one root element, and that the tags match.
             let text = match &event {
                 Event::Start(start) => {
@@ -59,11 +62,14 @@ impl Element {
                 element.text.push_str(&text);
             }
         }
-        root.ok_or_else(|| FopError::XmlErrorWithLocation {
-            message: "there is no element".into(),
-            location: parser.location(),
-            suggestion: None,
-        })
+        match root {
+            Some(root) => Ok((root, warnings)),
+            None => Err(FopError::XmlErrorWithLocation {
+                message: "there is no element".into(),
+                location: parser.location(),
+                suggestion: None,
+            }),
+        }
     }
 
     pub fn attribute(&self, name: &str) -> Option<&str> {
@@ -80,7 +86,8 @@ mod tests {
     #[test]
     fn elements_keep_text_and_places() {
         let document = b"<?xml version='1.0'?>\n<a b='1 &amp; 2'>\n <c> x&#x20;<![CDATA[<y>]]> </c><!-- no --><d/></a>";
-        let root = Element::parse(document).expect("test: well-formed");
+        let (root, warnings) = Element::parse(document).expect("test: well-formed");
+        assert_eq!(warnings, []);
         assert_eq!(root.name, "a");
         assert_eq!(root.attribute("b"), Some("1 & 2"));
         assert_eq!(root.attribute("c"), None);

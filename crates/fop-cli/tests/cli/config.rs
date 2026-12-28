@@ -1,7 +1,7 @@
 //! The configuration file, by its effect on the output.
 
 use crate::common::*;
-use crate::support::{bmp, latin_font, picture_document};
+use crate::support::{bmp, collection, latin_font, picture_document};
 
 const N: &str = "--no-system-fonts";
 
@@ -119,6 +119,41 @@ fn fonts() {
 }
 
 #[test]
+fn a_font_of_a_collection() {
+    let dir = Dir::new();
+    dir.write(
+        "two.ttc",
+        collection(&[latin_font("First"), latin_font("Second")]),
+    );
+    dir.write(
+        "font.fo",
+        ONE_PAGE.replace("<fo:block>", "<fo:block font-family=\"X\">"),
+    );
+    let config = |name: &str, strict: &str| {
+        let fonts = format!(
+            "<fonts><font embed-url='two.ttc' sub-font='{name}'><font-triplet name='X'/></font></fonts>"
+        );
+        let content = renderer("application/pdf", &fonts);
+        dir.write(
+            "fop.xconf",
+            content.replacen("<fop>", &format!("<fop>{strict}"), 1),
+        );
+        dir.fop(&["font.fo", "o.pdf", N, "-c", "fop.xconf", "--no-compress"])
+    };
+    let run = config("Second", "").expect_code(0);
+    assert!(contains(&dir.read("o.pdf"), "+Second"));
+    assert!(!run.stderr.contains("[config."), "{}", run.stderr);
+    config("Third", "")
+        .expect_code(0)
+        .expect_stderr("there is no font 'Third' in the file; the first one is used")
+        .expect_stderr("[config.no-effect]");
+    assert!(contains(&dir.read("o.pdf"), "+First"));
+    config("Third", "<strict-configuration>true</strict-configuration>")
+        .expect_code(2)
+        .expect_stderr("there is no font 'Third' in the file");
+}
+
+#[test]
 fn pdf_settings() {
     let dir = Dir::new();
     dir.write(
@@ -200,7 +235,7 @@ fn what_has_no_effect_is_reported() {
             (Some("config.no-effect"), Some(2), Some(11))
         ]
     );
-    run.expect_stderr("<colour> is unknown (in odd.xconf)");
+    run.expect_stderr("<colour> is unknown (odd.xconf) [config.unknown]");
     with("odd.xconf", &["--abort-on", "warning"]).expect_code(1);
     assert!(!dir.exists("o.txt"));
 

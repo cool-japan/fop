@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use super::element::Element;
 use super::{describe, Config, Reader};
 use crate::error::CliResult;
-use crate::job::OutputFormat;
+use crate::job::{OutputFormat, PDF_VERSIONS};
 
 /// The fonts of a renderer
 #[derive(Debug, Default, PartialEq)]
@@ -179,6 +179,12 @@ impl Reader<'_> {
         Ok(())
     }
 
+    /// An element without a value
+    fn empty(&mut self, element: &Element, known_attributes: &[&str]) {
+        self.leaf(element, known_attributes);
+        self.no_text(element);
+    }
+
     fn referenced_fonts(&mut self, element: &Element) {
         self.no_effect(
             element,
@@ -206,7 +212,7 @@ impl Reader<'_> {
                         continue;
                     }
                 };
-                self.known_attributes(side, &["font-family", "font-style", "font-weight"]);
+                self.empty(side, &["font-family", "font-style", "font-weight"]);
                 for attribute in ["font-style", "font-weight"] {
                     if side
                         .attribute(attribute)
@@ -283,7 +289,12 @@ impl Reader<'_> {
     ) -> CliResult<()> {
         self.no_text(element);
         let is_pdf = format == OutputFormat::Pdf;
+        let mut seen = Vec::new();
         for child in &element.children {
+            // There is a list for each type of content.
+            if child.attribute("type").is_none() && self.is_repeated(child, &mut seen) {
+                continue;
+            }
             match child.name.as_str() {
                 "fonts" if format == OutputFormat::Text => {
                     self.no_effect(child, None, "plain text has no fonts");
@@ -293,11 +304,20 @@ impl Reader<'_> {
                     self.fonts(child, font_base, fonts)?;
                 }
                 "filterList" if is_pdf => self.filters(child, &mut config.pdf),
-                "version" if is_pdf => config.pdf.version = Some(child.text.clone()),
-                "pdf-a-mode" if is_pdf => match child.text.as_str() {
-                    "PDF/A-1b" => config.pdf.pdfa = true,
-                    _ => self.no_effect(child, None, "the only profile is PDF/A-1b"),
-                },
+                "version" if is_pdf => {
+                    self.leaf(child, &[]);
+                    if !PDF_VERSIONS.contains(&child.text.as_str()) {
+                        return Err(self.wrong(child, "1.4, 1.5, 1.6 or 1.7"));
+                    }
+                    config.pdf.version = Some(child.text.clone());
+                }
+                "pdf-a-mode" if is_pdf => {
+                    self.leaf(child, &[]);
+                    match child.text.as_str() {
+                        "PDF/A-1b" => config.pdf.pdfa = true,
+                        _ => self.no_effect(child, None, "the only profile is PDF/A-1b"),
+                    }
+                }
                 "encryption-params" if is_pdf => self.encryption(child, &mut config.pdf)?,
                 _ => self.without_setting(child, WITHOUT_SETTING),
             }
@@ -314,7 +334,7 @@ impl Reader<'_> {
                 self.unknown(value, None);
                 continue;
             }
-            self.known_attributes(value, &[]);
+            self.leaf(value, &[]);
             match (kind, value.text.as_str()) {
                 (None, "flate") => pdf.compress = Some(true),
                 (None, "null") if pdf.compress.is_none() => pdf.compress = Some(false),
@@ -332,7 +352,12 @@ impl Reader<'_> {
     fn encryption(&mut self, element: &Element, pdf: &mut PdfConfig) -> CliResult<()> {
         self.known_attributes(element, &[]);
         self.no_text(element);
+        let mut seen = Vec::new();
         for child in &element.children {
+            if self.is_repeated(child, &mut seen) {
+                continue;
+            }
+            self.leaf(child, &[]);
             match child.name.as_str() {
                 "owner-password" => pdf.owner_password = Some(child.text.clone()),
                 "user-password" => pdf.user_password = Some(child.text.clone()),
@@ -354,6 +379,11 @@ impl Reader<'_> {
                     self.no_effect(child, None, "metadata is always encrypted");
                 }
                 name if RESTRICTIONS.contains(&name) => {
+                    // The element alone says it. Another reading of `false` would be a
+                    // guess about what is allowed.
+                    if !matches!(child.text.as_str(), "" | "true") {
+                        return Err(self.wrong(child, "empty"));
+                    }
                     pdf.restrictions.push(name.to_string());
                 }
                 _ => self.unknown(child, None),
@@ -373,7 +403,7 @@ impl Reader<'_> {
                     }
                 }
                 "directory" => {
-                    self.known_attributes(child, &["recursive"]);
+                    self.leaf(child, &["recursive"]);
                     let recursive = match child.attribute("recursive") {
                         None | Some("false") => false,
                         Some("true") => true,
@@ -392,7 +422,10 @@ impl Reader<'_> {
                         _ => self.no_effect(child, None, "there is no such directory"),
                     }
                 }
-                "auto-detect" => fonts.auto_detect = true,
+                "auto-detect" => {
+                    self.empty(child, &[]);
+                    fonts.auto_detect = true;
+                }
                 "referenced-fonts" => self.referenced_fonts(child),
                 _ => self.unknown(child, None),
             }
@@ -445,7 +478,7 @@ impl Reader<'_> {
                 self.unknown(child, None);
                 continue;
             }
-            self.known_attributes(child, &["name", "style", "weight"]);
+            self.empty(child, &["name", "style", "weight"]);
             triplets.push(self.triplet(child)?);
         }
 

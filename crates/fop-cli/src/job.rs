@@ -440,14 +440,23 @@ impl Job {
         };
 
         // --- PDF ---
-        let version = pdf_version.or(configured.pdf.version);
-        let version = version.map(check_pdf_version).transpose()?;
+        let version = match pdf_version {
+            Some(version) => Some(check_pdf_version(version)?),
+            // The option has a version of its own.
+            None if pdfa => None,
+            None => configured.pdf.version,
+        };
         let pdfa_option = pdfa;
         let pdfa = pdfa || configured.pdf.pdfa;
+        let pdfa_name = if pdfa_option {
+            "--pdfa"
+        } else {
+            "<pdf-a-mode> in the configuration file"
+        };
         if pdfa && version.as_ref().is_some_and(|v| v != "1.4") {
-            return Err(CliError::usage(
-                "--pdfa (PDF/A-1b) requires PDF version 1.4 (ISO 19005-1 §6.1.2)",
-            ));
+            return Err(CliError::usage(format!(
+                "{pdfa_name} (PDF/A-1b) requires PDF version 1.4 (ISO 19005-1 §6.1.2)"
+            )));
         }
         let restricted = |option: bool, name: &str| {
             option
@@ -493,10 +502,10 @@ impl Job {
         }
         .into_request()?;
         if pdfa && encryption.is_some() {
-            return Err(CliError::usage(
-                "--pdfa (PDF/A-1b) is incompatible with encryption options \
-                 (ISO 19005-1 §6.1.3 forbids encryption)",
-            ));
+            return Err(CliError::usage(format!(
+                "{pdfa_name} (PDF/A-1b) is incompatible with encryption options \
+                 (ISO 19005-1 §6.1.3 forbids encryption)"
+            )));
         }
         if render_verify && encryption.is_some() {
             return Err(CliError::usage(
@@ -532,6 +541,7 @@ impl Job {
             .is_none_or(|fonts| fonts.auto_detect);
         let mut fonts = FontOptions::new(font_files, font_dirs, detects && !no_system_fonts)?;
         fonts.configured = configured.fonts.unwrap_or_default();
+        fonts.is_strict = configured.is_strict;
         fonts.substitutions = configured.substitutions;
 
         // --- Options without effect on the chosen format ---
@@ -670,7 +680,7 @@ fn input(
     if !catalogs.is_empty() {
         return Err(CliError::usage(
             "--catalog has no effect without an XSLT stylesheet (--xml and --xsl): \
-             an XSL-FO document cannot name other files that are read",
+             it is about the files that a stylesheet and the XML document name",
         ));
     }
     if !param.is_empty() {
@@ -714,9 +724,12 @@ fn catalog_files(options: Vec<OsString>, variable: Option<OsString>) -> CliResul
     Ok(files)
 }
 
+/// The versions that can be written
+pub const PDF_VERSIONS: [&str; 4] = ["1.4", "1.5", "1.6", "1.7"];
+
 fn check_pdf_version(version: String) -> CliResult<String> {
     match version.as_str() {
-        "1.4" | "1.5" | "1.6" | "1.7" => Ok(version),
+        given if PDF_VERSIONS.contains(&given) => Ok(version),
         // ISO 32000-2 §9.6.2.1 requires the metrics of the standard 14 fonts,
         // which earlier versions allowed to leave out, as the writer does.
         "2.0" => Err(CliError::usage(

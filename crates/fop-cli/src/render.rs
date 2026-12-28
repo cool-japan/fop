@@ -1,5 +1,6 @@
 //! From the area tree to the bytes of the output files.
 
+use fop_context::{Event, Severity};
 use fop_core::{FoTree, FopError};
 use fop_fonts::{FontPolicy, FontSet, FontSetBuilder, FontSource, Origin, StandardFonts};
 use fop_layout::{AreaTree, AreaType};
@@ -13,6 +14,7 @@ use log::{info, warn};
 use std::path::Path;
 use std::sync::Arc;
 
+use crate::config;
 use crate::error::{CliError, CliResult, ErrorContext, ErrorKind};
 use crate::job::{Job, Metadata, OutputFormat, PdfOptions};
 use crate::session::Session;
@@ -138,7 +140,7 @@ fn fonts(job: &Job, session: &Session) -> CliResult<Arc<FontSet>> {
             continue;
         }
         let index = match &font.sub_font {
-            Some(name) => index_in_collection(&font.path, name, session)?,
+            Some(name) => index_in_collection(&font.path, name, job.fonts.is_strict, session)?,
             None => 0,
         };
         for triplet in &font.triplets {
@@ -171,7 +173,12 @@ fn fonts(job: &Job, session: &Session) -> CliResult<Arc<FontSet>> {
 }
 
 /// The position of the font with this name in a collection
-fn index_in_collection(path: &Path, name: &str, session: &Session) -> CliResult<u32> {
+fn index_in_collection(
+    path: &Path,
+    name: &str,
+    is_strict: bool,
+    session: &Session,
+) -> CliResult<u32> {
     // Problems with the file are reported when it is added.
     let fonts = FontSetBuilder::new()
         .add_file(path)
@@ -182,13 +189,21 @@ fn index_in_collection(path: &Path, name: &str, session: &Session) -> CliResult<
         let names = face.full_names.iter().chain(&face.families);
         face.origin == Origin::Explicit && names.into_iter().any(|given| is_name(given))
     });
-    if found.is_none() {
-        warn!(
-            "There is no font '{name}' in {}; the first one is used",
-            path.display()
-        );
+    if let Some(face) = found {
+        return Ok(face.index);
     }
-    Ok(found.map_or(0, |face| face.index))
+    let message = format!("configuration: there is no font '{name}' in the file");
+    if is_strict {
+        return Err(CliError::usage(format!("{message} {}", path.display())));
+    }
+    session.report_findings(&[Event::new(
+        config::NO_EFFECT,
+        Severity::Warning,
+        format!("{message}; the first one is used"),
+    )
+    .with_param("sub-font", name)
+    .with_param("path", path.display().to_string())])?;
+    Ok(0)
 }
 
 fn pdf(

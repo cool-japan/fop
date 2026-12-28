@@ -128,6 +128,90 @@ fn nothing_is_passed_over() {
     assert_eq!(entries.len(), found.len());
 }
 
+/// Known elements with a value that has an effect, or that says what is done anyway
+#[test]
+fn additions_to_known_elements_are_reported() {
+    let (config, _) = accepted(
+        "<fop><use-cache a='1'>false<b/></use-cache>
+ <default-page-settings width='1in'>x<c/></default-page-settings>
+ <image-loading><penalty value='1'/></image-loading>
+ <renderers><renderer mime='application/pdf'>
+  <version d='1'>1.4<e/></version>
+  <version>1.7</version>
+  <pdf-a-mode f='1'>PDF/A-1b</pdf-a-mode>
+  <merge-fonts g='1'>false</merge-fonts>
+  <filterList><value>flate<h/></value></filterList>
+  <filterList type='image'><value>flate</value></filterList>
+  <encryption-params><noprint i='1'/><user-password>u<j/></user-password>
+   <user-password>v</user-password></encryption-params>
+  <fonts><auto-detect k='1'>x</auto-detect><directory>sub<l/></directory>
+   <font embed-url='a.ttf'><font-triplet name='x'>y<m/></font-triplet></font></fonts>
+ </renderer></renderers></fop>",
+    );
+    assert_eq!(config.pdf.version.as_deref(), Some("1.4"));
+    assert_eq!(config.pdf.user_password.as_deref(), Some("u"));
+    let found: Vec<_> = findings(&config)
+        .iter()
+        .map(|text| {
+            let (_, text) = text.split_once(": ").expect("test: a place");
+            let end = text.find(':').unwrap_or(text.len());
+            text[..end].to_string()
+        })
+        .collect();
+    let unknown_attribute =
+        |name: &str, element: &str| format!("the attribute {name} of <{element}> is unknown");
+    let mut expected = vec![
+        unknown_attribute("a", "use-cache"),
+        "the text in <default-page-settings> has no effect".into(),
+        "<image-loading> has no effect".into(),
+        unknown_attribute("d", "version"),
+        "<version> has no effect".into(),
+        unknown_attribute("f", "pdf-a-mode"),
+        unknown_attribute("g", "merge-fonts"),
+        unknown_attribute("i", "noprint"),
+        "<user-password> has no effect".into(),
+        unknown_attribute("k", "auto-detect"),
+        "the text in <auto-detect> has no effect".into(),
+        "the text in <font-triplet> has no effect".into(),
+    ];
+    expected.extend(["b", "c", "e", "h", "j", "l", "m"].map(|name| format!("<{name}> is unknown")));
+    let sorted = |mut texts: Vec<String>| {
+        texts.sort();
+        texts
+    };
+    assert_eq!(sorted(found), sorted(expected));
+}
+
+/// What the parser cannot read is not passed over either.
+#[test]
+fn text_that_is_lost_is_reported() {
+    let (config, _) =
+        accepted("<!DOCTYPE fop [<!ENTITY e SYSTEM 'e.txt'>]>\n<fop><base>sub&e;</base></fop>");
+    let [event] = config.findings.as_slice() else {
+        panic!("one: {:?}", config.findings);
+    };
+    assert_eq!(event.id.as_str(), "config.not-read");
+    assert_eq!(event.location, Some(Location::new(2, 15)));
+}
+
+/// As in Apache FOP, also if there is no such directory. Otherwise names in it would be
+/// looked for in the directory above.
+#[test]
+fn the_base_is_a_directory() {
+    for (given, expected) in [
+        ("nowhere", "nowhere/"),
+        ("nowhere/", "nowhere/"),
+        ("a.ttf", "a.ttf"),
+    ] {
+        let (config, base) = accepted(&format!("<fop><base>{given}</base></fop>"));
+        let found = config.base.map(|uri| uri.to_string());
+        assert_eq!(found, Some(format!("{base}{expected}")));
+    }
+    let (config, _) = accepted("<fop><base>http://example.org/x</base></fop>");
+    let found = config.base.map(|uri| uri.to_string());
+    assert_eq!(found.as_deref(), Some("http://example.org/x/"));
+}
+
 #[test]
 fn a_strict_configuration_allows_only_what_has_an_effect() {
     let strict = |content: &str| {
@@ -167,6 +251,14 @@ fn values_that_cannot_be_read_are_errors() {
         (
             "<renderers><renderer mime='application/pdf'><encryption-params><encryption-length>129</encryption-length></encryption-params></renderer></renderers>",
             "'129' in <encryption-length> is not 40, 128 or 256",
+        ),
+        (
+            "<renderers><renderer mime='application/pdf'><version>2.0</version></renderer></renderers>",
+            "fop.xconf:1:50: '2.0' in <version> is not 1.4, 1.5, 1.6 or 1.7",
+        ),
+        (
+            "<renderers><renderer mime='application/pdf'><encryption-params><noprint>false</noprint></encryption-params></renderer></renderers>",
+            "'false' in <noprint> is not empty",
         ),
     ] {
         let (result, _) = read_for(&format!("<fop>{content}</fop>"), Some(OutputFormat::Pdf));

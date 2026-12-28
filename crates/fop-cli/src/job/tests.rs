@@ -296,6 +296,34 @@ fn options_win_over_the_configuration_file() {
 }
 
 #[test]
+fn pdfa_and_the_configuration_file() {
+    let directory = tempfile::tempdir().expect("test: directory");
+    let file = |name: &str, content: &str| {
+        let path = directory.path().join(name);
+        let content = format!(
+            "<fop><renderers><renderer mime='application/pdf'>{content}</renderer></renderers></fop>"
+        );
+        std::fs::write(&path, content).expect("test: file");
+        path.to_str().expect("test: UTF-8 path").to_string()
+    };
+    // The option brings its version, and wins over that in the file.
+    let version = file("version", "<version>1.7</version>");
+    let job = accepted(&["in.fo", "o.pdf", "-c", &version, "--pdfa"]);
+    assert_eq!(job.pdf.version, None);
+    assert!(job.pdf.compliance.is_some());
+    // The message is about what the user has written.
+    let pdfa = file("pdfa", "<pdf-a-mode>PDF/A-1b</pdf-a-mode>");
+    for option in [["--pdf-version", "1.7"], ["-u", "x"]] {
+        let args = [&["in.fo", "o.pdf", "-c", &pdfa][..], &option].concat();
+        let message = job_of(&args).expect("test: an error");
+        assert!(
+            message.starts_with("<pdf-a-mode> in the configuration file"),
+            "{message}"
+        );
+    }
+}
+
+#[test]
 fn options_that_do_nothing_are_refused() {
     for args in [
         &["--noconfig"][..],

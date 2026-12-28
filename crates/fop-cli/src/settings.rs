@@ -17,6 +17,8 @@ pub struct FontOptions {
     pub system: bool,
     /// The fonts of the configuration file, which are asked after those of the options
     pub configured: Fonts,
+    /// Whether an entry for them that has no effect is an error
+    pub is_strict: bool,
     /// Family, and the one to use in its place
     pub substitutions: Vec<(String, String)>,
 }
@@ -40,6 +42,7 @@ impl FontOptions {
             directories,
             system,
             configured: Fonts::default(),
+            is_strict: false,
             substitutions: Vec::new(),
         })
     }
