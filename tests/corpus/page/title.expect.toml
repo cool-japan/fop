@@ -1,6 +1,7 @@
 summary = """
 fo:title in a page-sequence (XSL-FO 1.1, 6.4.21). Its content does not appear on the
 page."""
+new_engine = true
 
 [[check]]
 kind = "words"
