@@ -96,6 +96,8 @@ pub struct TextRun {
     pub fill: [f64; 3],
     /// False for text render modes 3 and 7 and for text starting outside the clip.
     pub visible: bool,
+    /// True for text render modes 3 and 7, wherever the text is.
+    pub unpainted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -632,6 +634,7 @@ impl Interpreter<'_> {
             self.text_matrix = Matrix::translation(advance + spacing, 0.0).then(self.text_matrix);
         }
         let (x, y) = start.apply(0.0, state.rise);
+        let is_unpainted = matches!(state.render_mode, 3 | 7);
         let length = a.hypot(b).max(f64::MIN_POSITIVE);
         self.painted.push(Painted::Text(TextRun {
             page: self.page,
@@ -644,7 +647,8 @@ impl Interpreter<'_> {
             size: state.size * c.hypot(d),
             direction: (a / length, b / length),
             fill: state.fill,
-            visible: !matches!(state.render_mode, 3 | 7) && is_inside(state.clip, (x, y)),
+            visible: !is_unpainted && is_inside(state.clip, (x, y)),
+            unpainted: is_unpainted,
         }));
         Ok(())
     }

@@ -138,7 +138,8 @@ fn pdf_pages(pdf: &[u8]) -> Vec<Vec<Placed>> {
                     x: glyph.start.0,
                     y: glyph.start.1,
                 },
-                is_mark: !run.visible,
+                // Text outside a clip is in every file.
+                is_mark: run.unpainted,
                 // Of the formats: three decimals, and 0.001 em in PDF
                 limit: 0.003 + 0.001 * run.size,
             });
@@ -174,8 +175,8 @@ fn differences(format: &str, pdf: &[&Placed], other: &[Letter]) -> Vec<String> {
         .collect()
 }
 
-/// Returns the number of glyphs and of marks.
-fn compare(files: &Files) -> Result<(usize, usize), String> {
+/// Compares the places of all letters. Returns the number of glyphs and of marks.
+pub fn compare(files: &Files) -> Result<(usize, usize), String> {
     let (pdf, svg, ps) = (pdf_pages(&files.pdf), &files.svg, ps_pages(&files.ps));
     assert_eq!((svg.len(), ps.len()), (pdf.len(), pdf.len()), "pages");
     let mut problems = Vec::new();

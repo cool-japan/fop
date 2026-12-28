@@ -3,6 +3,7 @@
 //! See `tests/corpus/README.md` for the file format and the rules for adding
 //! documents, and `harness_tests` for the proof that the harness itself works.
 
+mod containers;
 mod direct;
 mod expect;
 mod formats;
@@ -50,6 +51,7 @@ corpus! {
         widows_orphans => "widows-orphans",
     }
     container {
+        in_rows => "in-rows",
         side_floats => "side-floats",
         turned => "turned",
         window_letter => "window-letter",

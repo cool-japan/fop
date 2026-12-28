@@ -24,8 +24,9 @@ struct Expected {
     turned: usize,
 }
 
+/// The pages of the new engine without what comes later
 #[derive(Default)]
-struct Pages(Vec<PageArea>);
+pub struct Pages(pub Vec<PageArea>);
 
 impl PageSink for Pages {
     fn page(&mut self, page: PageArea) -> fop_types::Result<()> {
@@ -39,7 +40,7 @@ impl PageSink for Pages {
     }
 }
 
-fn intersection(a: [f64; 4], b: [f64; 4]) -> Option<[f64; 4]> {
+pub fn intersection(a: [f64; 4], b: [f64; 4]) -> Option<[f64; 4]> {
     let both = [
         a[0].max(b[0]),
         a[1].max(b[1]),
@@ -97,8 +98,13 @@ fn boxes(decoration: &Decoration, [x, y, width, height]: [f64; 4]) -> Vec<([f64;
     found
 }
 
-fn expected(page: &PageArea) -> Expected {
-    let mut out = Expected::default();
+/// Calls `each` with every node of a page, the matrix around it, and what can be seen there,
+/// as `[left, bottom, right, top]` from the lower left corner of the page. The function maps
+/// a rectangle of the node to the page.
+pub fn visit(
+    page: &PageArea,
+    mut each: impl FnMut(&PageNode, &dyn Fn([f64; 4]) -> [f64; 4], Option<[f64; 4]>),
+) {
     let points = |rect: [i32; 4]| rect.map(|side| f64::from(side) / 1000.0);
     let height = f64::from(page.size.1) / 1000.0;
     let whole = [0.0, 0.0, f64::from(page.size.0) / 1000.0, height];
@@ -113,22 +119,33 @@ fn expected(page: &PageArea) -> Expected {
             let corners = corners(x, y, width, h).map(|corner| applied(matrix, corner));
             Filled::new([0.0; 3], corners.map(|(x, y)| (x, height - y))).bounds
         };
-        let rect = points(node.rect);
+        each(node, &on_page, clip);
+        if let PageNodeKind::Viewport {
+            transform,
+            clip: clips,
+        } = &node.kind
+        {
+            if *clips {
+                clip = clip.and_then(|clip| intersection(clip, on_page(points(node.rect))));
+            }
+            if let Some(own) = transform {
+                let mut own = own.map(f64::from);
+                own[4] /= 1000.0;
+                own[5] /= 1000.0;
+                matrix = then(own, matrix);
+            }
+        }
+        around.push((node.end as usize, matrix, clip));
+    }
+}
+
+fn expected(page: &PageArea) -> Expected {
+    let mut out = Expected::default();
+    visit(page, |node, on_page, clip| {
+        let rect = node.rect.map(|side| f64::from(side) / 1000.0);
         match &node.kind {
-            PageNodeKind::Viewport {
-                transform,
-                clip: clips,
-            } => {
-                if *clips {
-                    clip = clip.and_then(|clip| intersection(clip, on_page(rect)));
-                }
-                if let Some(own) = transform {
-                    let mut own = own.map(f64::from);
-                    own[4] /= 1000.0;
-                    own[5] /= 1000.0;
-                    matrix = then(own, matrix);
-                    out.turned += 1;
-                }
+            PageNodeKind::Viewport { transform, .. } => {
+                out.turned += usize::from(transform.is_some());
             }
             PageNodeKind::Block(decoration) | PageNodeKind::InlineBox(decoration) => {
                 assert!(decoration.style.background.opacity >= 1.0);
@@ -141,8 +158,7 @@ fn expected(page: &PageArea) -> Expected {
             PageNodeKind::Image(_) => out.images.push(on_page(rect)),
             _ => {}
         }
-        around.push((node.end as usize, matrix, clip));
-    }
+    });
     out
 }
 
@@ -173,7 +189,7 @@ fn bounds([x, y, width, height]: [f64; 4]) -> [f64; 4] {
 }
 
 /// Compares every page and returns the numbers of shapes, images and turned viewports.
-fn compare(files: &Files, pages: &[PageArea]) -> [usize; 3] {
+pub fn compare(files: &Files, pages: &[PageArea]) -> [usize; 3] {
     let document = Document::load(&files.pdf).expect("test: read");
     let objects = document.pages().expect("test: pages");
     let ps = ps_pages(&files.ps);
@@ -199,6 +215,13 @@ fn compare(files: &Files, pages: &[PageArea]) -> [usize; 3] {
                 Painted::Line { .. } | Painted::Text(_) => {}
             }
         }
+        // The reader does not end what is painted at the edges of the page.
+        let [width, height] = [page.size.0, page.size.1].map(|side| f64::from(side) / 1000.0);
+        pdf.retain_mut(|filled| {
+            let seen = intersection(filled.bounds, [0.0, 0.0, width, height]);
+            filled.bounds = seen.unwrap_or_default();
+            seen.is_some()
+        });
         let svg = svg_filled(&files.svg[index]);
         for (filled, visible) in &expected.filled {
             let (color, bounds) = (filled.color, filled.bounds);
