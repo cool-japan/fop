@@ -4,8 +4,8 @@ use super::{ResourceData, ResourceError, ResourceRequest, ResourceResolver};
 
 /// Refuses every request, also for `data:`
 ///
-/// To allow `data:` only, use a [`PolicyResolver`](super::PolicyResolver) with
-/// [`AccessPolicy::deny_all`](crate::AccessPolicy::deny_all).
+/// To allow `data:` only, use the default of
+/// [`PolicyResolver`](super::PolicyResolver).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DenyAll;
 

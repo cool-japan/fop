@@ -79,6 +79,19 @@ impl PolicyResolver {
     }
 }
 
+impl Default for PolicyResolver {
+    /// Loads only what is in the document itself, as `data:`
+    fn default() -> Self {
+        let policy = AccessPolicy::deny_all();
+        Self {
+            #[cfg(feature = "fs")]
+            files: super::DirectoryResolver::nothing(),
+            policy,
+            added: ChainResolver::default(),
+        }
+    }
+}
+
 impl ResourceResolver for PolicyResolver {
     fn resolve(&self, request: &ResourceRequest<'_>) -> Result<ResourceData, ResourceError> {
         if !self.policy.allows_kind(request.kind) {

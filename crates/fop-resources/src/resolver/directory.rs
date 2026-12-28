@@ -44,6 +44,13 @@ impl DirectoryResolver {
         Ok(Self { policy })
     }
 
+    /// Reads no files
+    pub(super) fn nothing() -> Self {
+        Self {
+            policy: AccessPolicy::deny_all(),
+        }
+    }
+
     /// Whether the policy allows a canonical path
     fn permits(&self, path: &Path) -> bool {
         match self.policy.files() {

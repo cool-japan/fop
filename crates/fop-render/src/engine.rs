@@ -37,7 +37,7 @@
 use fop_context::{Context, ContextBuilder, Limits};
 use fop_fonts::{FontPolicy, FontSession, FontSet, StandardFonts};
 use fop_layout::Services;
-use fop_resources::{DenyAll, ImageStore, ImageStoreOptions, ResourceResolver, Uri};
+use fop_resources::{ImageStore, ImageStoreOptions, PolicyResolver, ResourceResolver, Uri};
 use std::fmt;
 use std::sync::{Arc, PoisonError, RwLock};
 
@@ -73,7 +73,7 @@ impl Engine {
     pub fn new(fonts: Arc<FontSet>) -> Self {
         Self {
             fonts: RwLock::new(fonts),
-            resolver: Arc::new(DenyAll),
+            resolver: Arc::new(PolicyResolver::default()),
             limits: Limits::default(),
         }
     }
@@ -181,3 +181,17 @@ const _: () = {
     shared::<Engine>();
     shared::<Conversion>();
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_engine_without_a_resolver_loads_what_is_in_the_document() {
+        let conversion = Conversion::standard();
+        let Services { ctx, images, .. } = conversion.services();
+        let data = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNoAAAAggCBd81ytgAAAABJRU5ErkJggg==";
+        assert!(images.load(ctx, None, data).is_ok());
+        assert!(images.load(ctx, None, "file:///logo.png").is_err());
+    }
+}

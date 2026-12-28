@@ -96,12 +96,14 @@ fn deny_all() {
     );
     let resolver =
         PolicyResolver::new(&AccessPolicy::deny_all(), []).expect("test: no directories");
-    assert_eq!(load(&resolver, &uri("data:,a"), 9), Ok(b"a".to_vec()));
-    for missing_or_not in ["file:///C:/", "file:///C:/no/such/file"] {
-        assert_eq!(
-            load(&resolver, &uri(missing_or_not), 9),
-            Err(ResourceError::Denied)
-        );
+    for resolver in [resolver, PolicyResolver::default()] {
+        assert_eq!(load(&resolver, &uri("data:,a"), 9), Ok(b"a".to_vec()));
+        for missing_or_not in ["file:///C:/", "file:///C:/no/such/file"] {
+            assert_eq!(
+                load(&resolver, &uri(missing_or_not), 9),
+                Err(ResourceError::Denied)
+            );
+        }
     }
 }
 
