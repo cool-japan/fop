@@ -2,7 +2,7 @@
 //! tree into a PDF file, and the marks for the new engine work like the others.
 
 use crate::expect::{self, Engine};
-use crate::runner::{convert_file, convert_new, documents, judge, paint, with_services, Case};
+use crate::runner::{convert, convert_file, documents, judge, paint, with_services, Case};
 use crate::source::painted_words;
 use crate::support::probe::{Probe, Target, Word};
 use fop_core::{ComputedStyle, FoTree, FoTreeBuilder};
@@ -352,9 +352,8 @@ fn marks_of_the_new_engine_are_checked() {
 /// The visible text of a PDF file, or of a document, without white space and in order
 fn letters<'w>(words: impl IntoIterator<Item = &'w str>) -> String {
     let letters = words.into_iter().flat_map(str::chars);
-    // Dots can come from a leader, a soft hyphen is seen only at the end of a line, and
-    // the standard fonts have no ideographs.
-    let is_seen = |c: &char| !matches!(c, '.' | '\u{AD}' | '\u{3000}'..='\u{9FFF}');
+    // Dots can come from a leader, and a soft hyphen is seen only at the end of a line.
+    let is_seen = |c: &char| !matches!(c, '.' | '\u{AD}');
     letters.filter(is_seen).collect()
 }
 
@@ -576,7 +575,7 @@ fn random_document(random: &mut Random) -> String {
 fn random_documents_keep_their_text() {
     for seed in 1..=60 {
         let fo = random_document(&mut Random(seed * 0x9e37_79b9));
-        let pdf = convert_new(&fo).expect("test: converted");
+        let pdf = convert(&fo, Engine::New).expect("test: converted");
         assert_eq!(painted(&pdf), asked_for(&fo), "seed {seed}: {fo}");
     }
 }

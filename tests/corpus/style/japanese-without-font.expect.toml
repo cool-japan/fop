@@ -1,16 +1,12 @@
 summary = """
 Japanese text is painted with a fallback font instead of question marks. User-reported
-defect: Japanese without a font. The machine needs any font with Japanese glyphs;
-without one FOP has to warn, and this document cannot pass."""
-
-[recall]
-known_failure = ["text-14", "emp-basic-07"]
+defect: Japanese without a font. The corpus provides a font with the characters, which
+the document does not name."""
 
 [[check]]
 kind = "words"
 expect = "START 日本語のテキストです。 END"
 derivation = "The text of the three blocks, recovered through the ToUnicode map."
-known_failure = ["text-14", "emp-basic-07"]
 
 [[check]]
 kind = "absent"

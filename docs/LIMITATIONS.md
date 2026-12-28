@@ -46,7 +46,7 @@ fail, and all others must pass. `cargo test --test corpus known_failures --
 | [inherit/root-properties](../tests/corpus/inherit/root-properties.fo) | Inheritance from fo:root (XSL-FO 1.1, 5.1.4) | 8 | 8 |
 | [inline/alignment](../tests/corpus/inline/alignment.fo) | text-align and text-align-last (XSL-FO 1.1, 7.16.9 and 7.16.10) | 8 | 9 |
 | [inline/baseline-shift](../tests/corpus/inline/baseline-shift.fo) | Baselines of inlines and the height of their lines (XSL-FO 1.1, 7.14.2, 7.14.3 and 7.16.5) | 3 | 17 |
-| [inline/japanese-latin](../tests/corpus/inline/japanese-latin.fo) | Lines of Japanese and Latin text, justified (XSL-FO 1.1, 7.16.9 and 7.16.4) | 7 | 12 |
+| [inline/japanese-latin](../tests/corpus/inline/japanese-latin.fo) | Lines of Japanese and Latin text, justified (XSL-FO 1.1, 7.16.9 and 7.16.4) | 10 | 12 |
 | [inline/leaders](../tests/corpus/inline/leaders.fo) | Leaders: patterns, lengths and alignment (XSL-FO 1.1, 6.6.9 and 7.22) | 3 | 18 |
 | [inline/line-breaking](../tests/corpus/inline/line-breaking.fo) | Line breaking measures the text with the font that is painted | 11 | 11 |
 | [inline/link-across-lines](../tests/corpus/inline/link-across-lines.fo) | A link over a line break (XSL-FO 1.1, 6.9.2): every line has a part of it, with its border (4.3.1) | 7 | 17 |
@@ -77,7 +77,7 @@ fail, and all others must pass. `cargo test --test corpus known_failures --
 | [robust/invalid-values](../tests/corpus/robust/invalid-values.fo) | A property with an invalid value is treated as if it had not been given; the formatter should warn and continue | 8 | 8 |
 | [robust/non-ascii-colour](../tests/corpus/robust/non-ascii-colour.fo) | A colour value with multi-byte characters is invalid, not a reason to crash | 6 | 6 |
 | [style/colour-notations](../tests/corpus/style/colour-notations.fo) | Text colour in all common notations (XSL-FO 1.1, 5.9.11 and 5.10.2) | 14 | 14 |
-| [style/japanese-without-font](../tests/corpus/style/japanese-without-font.fo) | Japanese text is painted with a fallback font instead of question marks | 4 | 6 |
+| [style/japanese-without-font](../tests/corpus/style/japanese-without-font.fo) | Japanese text is painted with a fallback font instead of question marks | 6 | 6 |
 | [style/letter-spacing](../tests/corpus/style/letter-spacing.fo) | letter-spacing is part of the PDF text state and must be reset (XSL-FO 1.1, 7.17.2) | 6 | 6 |
 | [style/standard-fonts](../tests/corpus/style/standard-fonts.fo) | Font selection by family, weight and style (XSL-FO 1.1, 7.9) | 17 | 17 |
 | [table/cell-padding](../tests/corpus/table/cell-padding.fo) | Padding of fo:table-cell (XSL-FO 1.1, 6.7.10) | 4 | 8 |
@@ -90,7 +90,7 @@ fail, and all others must pass. `cargo test --test corpus known_failures --
 | [text/cdata-and-comments](../tests/corpus/text/cdata-and-comments.fo) | Text split over several XML events is one run of characters | 6 | 6 |
 | [text/character-references](../tests/corpus/text/character-references.fo) | References in text (XML 1.0, 4.4): no character is lost and no line is broken at a reference | 10 | 10 |
 | [text/spaces-at-inline-boundaries](../tests/corpus/text/spaces-at-inline-boundaries.fo) | White space at inline boundaries (XSL-FO 1.1, 7.16.8: only space around line ends is removed) | 3 | 7 |
-| **Total** | | **420** | **781** |
+| **Total** | | **425** | **781** |
 <!-- end of corpus results -->
 
 The numbers count checks, not features. A document that fails one check may

@@ -46,6 +46,8 @@ or an endless loop fails that document only. A check has one of these results:
 - blocked: FOP produced no readable PDF file, so the check could not be judged
 
 The conversion uses the standard engine, not the streaming one.
+It has the 14 standard fonts. A document with ideographs or kana also gets a font
+that the test makes: it has just these characters, all 1 em wide.
 
 ## The new layout engine
 

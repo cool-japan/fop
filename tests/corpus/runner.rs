@@ -1,15 +1,15 @@
 //! Finds corpus documents, converts them and judges the results.
 
 use crate::expect::{self, evaluate, Check, Engine, Failure, Kind, Outcome};
-use crate::support::pipeline::convert;
 use crate::support::probe::Probe;
+use crate::widths::build_font::FontBuilder;
 use fop_context::Context;
 use fop_core::{FoTree, FoTreeBuilder};
-use fop_fonts::{FontPolicy, FontSession, FontSet, StandardFonts};
+use fop_fonts::{FontPolicy, FontSession, FontSet, FontSetBuilder, StandardFonts};
 use fop_layout::flow::compat::AreaTreeSink;
 use fop_layout::flow::DocumentLayout;
 use fop_layout::{AreaTree, LayoutEngine, Services};
-use fop_render::PdfRenderer;
+use fop_render::{Conversion, PdfRenderer};
 use fop_resources::{AccessPolicy, ImageStore, ImageStoreOptions, PolicyResolver};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -88,10 +88,37 @@ fn parse(fo: &str) -> Result<FoTree, String> {
     fo.map_err(|e| format!("parse: {e}"))
 }
 
-/// Like [`convert`], with the new engine
-pub fn convert_new(fo: &str) -> Result<Vec<u8>, String> {
-    let fo = parse(fo)?;
-    paint(&with_services(|services| lay_out_new(&fo, services))?, &fo)
+/// The conversion of a document with the standard fonts and, if it has any ideographs or
+/// kana, a font with these characters, each 1 em wide. It stands for the one that a
+/// computer has for Japanese; the document does not name it.
+fn conversion_of(fo: &str) -> Conversion {
+    let is_wide = |c: &char| matches!(c, '\u{3000}'..='\u{9FFF}' | '\u{FF00}'..='\u{FF60}');
+    let wide: String = fo.chars().filter(is_wide).collect();
+    let fonts = if wide.is_empty() {
+        FontSet::standard_only()
+    } else {
+        let font = FontBuilder::new("Wide").chars(&wide, 1000).build();
+        let fonts = FontSetBuilder::new().add_bytes(font.into());
+        fonts.build(&Context::default()).expect("test: fonts")
+    };
+    let policy = FontPolicy {
+        need_embedding: true,
+        standard_fonts: StandardFonts::ByName,
+    };
+    fop_render::Engine::new(fonts).conversion(Context::default(), policy)
+}
+
+/// Convert a document to PDF.
+pub fn convert(fo: &str, engine: Engine) -> Result<Vec<u8>, String> {
+    let conversion = conversion_of(fo);
+    let tree = match engine {
+        Engine::Shipped => shipped_with(fo, conversion.services()),
+        Engine::New => convert_new_with(fo, conversion.services()),
+    };
+    PdfRenderer::for_conversion(&conversion)
+        .render_with_fo(&tree?, &parse(fo)?)
+        .and_then(|document| document.to_bytes())
+        .map_err(|e| format!("render: {e}"))
 }
 
 /// The areas of the new engine for a document
@@ -123,8 +150,8 @@ fn convert_in_child_process() {
     let fo = std::fs::read_to_string(input).expect("test: read document");
     let output = PathBuf::from(output);
     let result = match std::env::var(ENGINE).as_deref() {
-        Ok("new") => convert_new(&fo),
-        Ok("shipped") => convert(&fo),
+        Ok("new") => convert(&fo, Engine::New),
+        Ok("shipped") => convert(&fo, Engine::Shipped),
         other => panic!("test: no such engine: {other:?}"),
     };
     match result {
