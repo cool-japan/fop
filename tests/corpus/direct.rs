@@ -64,7 +64,7 @@ const TURNED: [(&str, usize); 4] = [
     ("container/in-rows", 0),
     ("container/in-rows", 1),
     ("container/turned", 0),
-    ("report/statistics", 3),
+    ("report/statistics", 2),
 ];
 
 fn compare(name: &str, [direct, through_tree]: &[Files; 2]) -> Result<usize, String> {

@@ -386,6 +386,7 @@ fn boxes(
         page,
         area: None,
         has_notes: false,
+        has_columns: false,
     };
     let mut source = FlowSource::new(cx.tree, content, measure, cx);
     source = source.with_surroundings(surroundings);
@@ -408,6 +409,8 @@ pub(in crate::flow) fn whole(list: &List<BlockItem>, room: Mpt) -> Chosen {
         from: 0,
         to: list.len(),
         place: Place::default(),
+        columns: 1,
+        ends_page: true,
         ratio: ratio as f32,
         inserts: InsertRange::default(),
         floats: InsertRange::default(),

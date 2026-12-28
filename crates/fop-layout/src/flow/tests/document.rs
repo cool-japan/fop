@@ -657,7 +657,15 @@ fn page_masters_without_effect_are_reported() {
         // 7.21.3: the content is turned.
         (r#"reference-orientation="90""#, "a", None),
         (
-            r#"column-count="2""#,
+            // 6.4.14: this is an error, and the region has one column.
+            r#"column-count="2" overflow="scroll""#,
+            "a",
+            Some(("property", "column-count")),
+        ),
+        (r#"column-count="2""#, "a", None),
+        // No width is left for a column.
+        (
+            r#"column-count="3" column-gap="50%""#,
             "a",
             Some(("property", "column-count")),
         ),

@@ -1,10 +1,11 @@
 //! The ways to end one page: how far its text goes, and which footnotes and before-floats are
 //! on it
 
-use super::{Cost, Node, Part, Step};
+use super::{Cost, Node, Part, Step, Text};
 use crate::flow::block::BlockItem;
 use crate::flow::build::work;
 use crate::flow::element::{BreakTo, Elastic, List};
+use crate::flow::page::columns::Way;
 use crate::flow::page::inserts::{InsertAt, Inserts, Series};
 use crate::flow::Mpt;
 use std::ops::Range;
@@ -25,6 +26,9 @@ pub(super) struct Open<'a> {
     /// For each before-float from the first unfinished one on: the height of what is above
     /// the text if it is the last one there. It ends like `wholes`.
     tops: Vec<Mpt>,
+    /// If some columns of the page are final, the number of the first footnote that was not
+    /// cited before the page
+    pub begun: Option<u32>,
     pub steps: Vec<Step>,
 }
 
@@ -62,6 +66,12 @@ struct End {
     unsure: bool,
     /// The first footnote and the first before-float after it
     due: [u32; 2],
+    /// What the ends of its columns cost, but for the last one
+    inside: Cost,
+    /// The height that its columns leave empty
+    empty: Mpt,
+    /// The height of its text, also if that is higher than the part
+    height: Elastic,
 }
 
 impl<'a> Open<'a> {
@@ -74,6 +84,7 @@ impl<'a> Open<'a> {
             repeat: true,
             wholes: Vec::new(),
             tops: Vec::new(),
+            begun: None,
             steps: Vec::new(),
         }
     }
@@ -107,12 +118,38 @@ impl<'a> Open<'a> {
         if body.min > part.len && !first {
             return;
         }
+        let whole = Way::whole(to, body);
+        self.end((to, part, follows), body, &whole, unsure);
+    }
+
+    /// Adds the ways in which a page can end whose text is divided among columns.
+    pub fn end_way(&mut self, way: &Way, part: Part, follows: Follows) {
+        let is_other_width = self.width != 0 && self.width != part.width;
+        let unsure = follows == Follows::Nothing && is_other_width;
+        // Columns that are final, and those of another width, can seem to be too high.
+        let body = if way.height.min > part.len {
+            Elastic::rigid(part.len)
+        } else {
+            way.height
+        };
+        self.end((way.to, part, follows), body, way, unsure);
+    }
+
+    /// Adds the ways in which a part can end with a text of this height.
+    fn end(
+        &mut self,
+        (to, part, follows): (usize, Part, Follows),
+        body: Elastic,
+        way: &Way,
+        unsure: bool,
+    ) {
+        let has_text = self.has_text(to);
         let mut cost = Cost::default();
         let mut place = BreakTo::None;
         if let Some(joint) = self.list.joint(to).filter(|_| follows == Follows::Text) {
             place = joint.cost.forced;
             // The break before a part without text has been counted.
-            if place == BreakTo::None && to > from {
+            if place == BreakTo::None && has_text {
                 let keeps = if part.ends_page {
                     joint.cost.page
                 } else {
@@ -132,6 +169,9 @@ impl<'a> Open<'a> {
             place,
             unsure,
             due: [self.list.cited(to), self.list.floated(to)],
+            inside: way.cost,
+            empty: way.empty,
+            height: way.height,
         };
         self.measure_notes(end.due[0], part.len);
         self.measure_floats(end.due[1], part.len);
@@ -145,20 +185,25 @@ impl<'a> Open<'a> {
         }
     }
 
+    /// Whether a part that ends at a joint has text
+    fn has_text(&self, to: usize) -> bool {
+        to > self.node.joint || self.begun.is_some()
+    }
+
     /// Adds the ways to end the part with these floats above it. Tells whether one of them
     /// has all footnotes and leaves the spaces as they are.
     fn end_below(&mut self, end: &End, above: Taken) -> bool {
-        let (from, part) = (self.node.joint, end.part);
+        let (has_text, part) = (self.has_text(end.to), end.part);
         let (body, last) = (end.body, end.follows == Follows::Nothing);
         let has_floats = above.to != self.node.floats;
         let has_all = above.to.0 >= end.due[1];
-        if last && !has_all || has_floats && end.to > from && above.used + body.min > part.len {
+        if last && !has_all || has_floats && has_text && above.used + body.min > part.len {
             return false;
         }
         let mut found = Vec::new();
         // If a float is left over, all of the footnotes can be on this part.
         let follows = if has_all { end.follows } else { Follows::Text };
-        let only = end.to == from && !has_floats;
+        let only = !has_text && !has_floats;
         // Footnotes may use the room that shrunk spaces give, but the less the
         // better.
         let room = part.len - above.used;
@@ -200,27 +245,31 @@ impl<'a> Open<'a> {
             if next.is_some_and(|&next| next + body.opt + notes.used <= part.len) {
                 continue;
             }
-            let mut cost = end.cost + notes.cost + above.cost;
+            let mut cost = end.cost + end.inside + notes.cost + above.cost;
             let give = body.opt - body.min;
             let over = above.used + body.opt + notes.used - part.len;
             let mut ratio = 0.0;
             if over > 0 {
                 if over > give {
                     // Only a first box or a first line of a footnote or float
-                    cost.overflow = over - give;
+                    cost.overflow += over - give;
                 }
                 if give > 0 {
                     ratio = -(over.min(give) as f64) / give as f64;
                     let shrunk = part.len as f64 / 10.0 * -ratio.powi(3);
                     cost.demerits += shrunk as Mpt;
                 }
-            } else if !last && part.len < Part::UNLIMITED {
-                cost.demerits -= over;
+            }
+            if !last && part.len < Part::UNLIMITED {
+                // The other columns can have room although one of them is full.
+                let left = end.empty - over;
+                cost.demerits += if over > 0 { left.max(0) } else { left };
             }
             is_best |= over <= 0 && above.to.1 == 0 && notes.to.0 >= end.due[0];
             // Those that are cited before the part have been late before.
             let begun = notes.to.0 + u32::from(notes.to.1 > 0);
-            let late = begun.max(self.list.cited(from))..end.due[0].max(begun);
+            let cited = self.begun.unwrap_or(self.list.cited(self.node.joint));
+            let late = begun.max(cited)..end.due[0].max(begun);
             self.steps.push(Step {
                 joint: end.to,
                 inserts: notes.to,
@@ -239,6 +288,11 @@ impl<'a> Open<'a> {
                 to: end.place,
                 last,
                 unsure: end.unsure,
+                text: Text {
+                    cost: end.inside,
+                    height: end.height,
+                    room: part.len - above.used - notes.used,
+                },
             });
         }
         is_best
@@ -301,7 +355,7 @@ impl<'a> Open<'a> {
         found.reverse();
         let is_high = tops[0] > end.part.len;
         let is_last = end.follows == Follows::Notes && due - from.0 == 1;
-        if end.to == self.node.joint && (is_high || is_last) {
+        if !self.has_text(end.to) && (is_high || is_last) {
             self.tear_float(end, &mut found);
         }
         // One that has begun goes on on the next part, before any text.

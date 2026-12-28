@@ -117,7 +117,8 @@ impl<'t> FlowSource<'t> {
         separators: [Option<NodeId>; 2],
         cx: &mut LayoutContext<'_>,
     ) -> Result<Self> {
-        let width = self.measure.column;
+        // They stand below all columns.
+        let width = self.measure.span;
         let page = self.surroundings.page;
         let mut parts: [Series<'t>; 2] = Default::default();
         for ((part, separator), kind) in parts.iter_mut().zip(separators).zip(KINDS) {

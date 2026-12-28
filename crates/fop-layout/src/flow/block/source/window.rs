@@ -46,6 +46,8 @@ pub struct Surroundings {
     /// that of the flow, or something in it that neither is one of them nor has a place of
     /// its own
     pub has_notes: bool,
+    /// Whether some pages have several columns, so that `span` has a meaning
+    pub has_columns: bool,
 }
 
 impl Surroundings {
@@ -207,6 +209,7 @@ impl<'t> FlowSource<'t> {
             is_flipped: false,
             is_place: true,
             table: None,
+            spans: around.spans,
             inside: Inside::default(),
         });
         let geometry = self.geometry(&object.1, axes, &open.made);
@@ -325,7 +328,11 @@ impl<'t> FlowSource<'t> {
         let around = match made.within {
             _ if is_fixed => page[0],
             Some(within) => within.width,
-            None => area.unwrap_or(self.measure.column),
+            // The outermost one is a column, or the whole width with span="all".
+            None => area.unwrap_or_else(|| {
+                let root = self.open.first();
+                root.map_or(self.measure.column, |root| root.made.measure.column)
+            }),
         };
         let base = Length::from_mpt(around);
         let length = |length: AutoLength| length.given().map(|l| l.resolve(base).to_mpt());

@@ -6,6 +6,7 @@
 use crate::area::page::{open, Decoration, PageNode, PageNodeKind};
 use crate::flow::axes::{Axes, LogicalPoint, LogicalRect, LogicalSize, PhysicalRect};
 use crate::flow::inline::place::Reference;
+use crate::flow::page::columns::Columns;
 use crate::flow::Mpt;
 use fop_context::EventId;
 use fop_core::style::{
@@ -340,6 +341,13 @@ impl<'d> Choices<'d> {
         (found.map_or(&self.default, |(_, master)| master), is_meant)
     }
 
+    /// Whether pages for text can have more than one column
+    #[must_use]
+    pub fn has_columns(&self) -> bool {
+        let mut masters = self.runs.iter().flat_map(|(_, choices)| choices);
+        masters.any(|(_, master)| master.columns().count > 1)
+    }
+
     /// The first page from which on the choice depends only on the parity of the number
     /// and on whether the page is the last one
     pub(super) fn settled(&self) -> u32 {
@@ -530,6 +538,11 @@ struct Plan {
     sides: Vec<Side>,
 }
 
+/// The number of columns that a region body asks for
+fn asked(body: &Region) -> u32 {
+    body.style.page.column_count.max(1)
+}
+
 /// The size of A4 paper, for pages without a size
 fn paper() -> [Mpt; 2] {
     [210.0, 297.0].map(|side| Length::from_mm(side).to_mpt())
@@ -662,7 +675,29 @@ impl PageMaster {
                 check.unsupported(id, property, "\"indefinite\"");
             }
         }
-        plan.into()
+        let made = Self::from(plan);
+        let body = made.body();
+        if let Some(id) = body
+            .node
+            .filter(|_| u32::from(made.columns().count) != asked(body))
+        {
+            let scrolls = body.style.dimensions.overflow == Overflow::Scroll;
+            check.columns(id, asked(body), scrolls);
+        }
+        made
+    }
+
+    /// The columns of the region body. If there is no room for them, or the region is to be
+    /// scrolled (6.4.14), there is one.
+    #[must_use]
+    pub fn columns(&self) -> Columns {
+        let body = self.body();
+        let span = body.size().i;
+        let gap = body.style.page.column_gap;
+        let gap = gap.resolve(Length::from_mpt(span)).to_mpt().max(0);
+        let scrolls = body.style.dimensions.overflow == Overflow::Scroll;
+        let columns = Columns::new(span, asked(body), gap).filter(|_| !scrolls);
+        columns.unwrap_or(Columns::one(span))
     }
 
     /// `master-name`
@@ -930,9 +965,23 @@ impl Check<'_> {
         if kind == RegionKind::Body {
             self.flow_sides(id, style);
         }
-        if kind == RegionKind::Body && style.page.column_count > 1 {
-            self.unsupported(id, "column-count", "more than one column");
-        }
+    }
+
+    /// Reports columns that a region body cannot have.
+    fn columns(&mut self, id: NodeId, count: u32, scrolls: bool) {
+        let reason = if scrolls {
+            "together with overflow=\"scroll\""
+        } else {
+            "because they would have no width"
+        };
+        self.problems.push(Problem {
+            node: id,
+            id: DiagnosticCode::InvalidPropertyValue.event_id(),
+            param: ("property", "column-count".into()),
+            message: format!(
+                "fo:region-body cannot have {count} columns {reason}; it has one column"
+            ),
+        });
     }
 
     /// The objects in the flow know only the writing mode of the page sequence, which

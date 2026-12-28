@@ -1,6 +1,7 @@
-//! What a page shows of the flow: before-floats, text and footnotes
+//! What a page shows of the flow: before-floats, the text in its columns, and footnotes
 
 use super::breaker::Chosen;
+use super::columns::Columns;
 use super::inserts::{InsertKind, Inserts};
 use super::master::Region;
 use super::regions::whole;
@@ -18,7 +19,11 @@ use fop_core::{FoTree, FopError, Result};
 /// What is in the region body of a page
 pub(in crate::flow) struct Content<'c> {
     list: &'c List<BlockItem>,
-    part: &'c Chosen,
+    parts: &'c [Chosen],
+    /// Where each of these begins below the first one
+    tops: Vec<Mpt>,
+    /// The height of the text
+    height: Mpt,
     inserts: &'c Inserts,
     /// The before-floats at the top
     above: Stack,
@@ -27,14 +32,30 @@ pub(in crate::flow) struct Content<'c> {
 }
 
 impl<'c> Content<'c> {
-    /// What the breaker has chosen for a page
-    pub fn new(list: &'c List<BlockItem>, part: &'c Chosen, inserts: &'c Inserts) -> Self {
+    /// What the breaker has chosen for a page, column by column
+    pub fn new(list: &'c List<BlockItem>, parts: &'c [Chosen], inserts: &'c Inserts) -> Self {
+        // Those of the page are with the last column.
+        let last = parts.last();
+        let floats = last.map(|part| part.floats).unwrap_or_default();
+        let notes = last.map(|part| part.inserts).unwrap_or_default();
+        let mut tops = Vec::with_capacity(parts.len());
+        let (mut top, mut height) = (0, 0);
+        for (number, part) in parts.iter().enumerate() {
+            // Another section begins with its first column.
+            if part.place.column == 0 && number > 0 && part.from < part.to {
+                top = height;
+            }
+            tops.push(top);
+            height = height.max(top + build::height(list, part));
+        }
         Self {
             list,
-            part,
+            parts,
+            tops,
+            height,
             inserts,
-            above: Stack::new(InsertKind::BeforeFloat, &inserts.floats, part.floats),
-            below: Stack::new(InsertKind::Footnote, &inserts.notes, part.inserts),
+            above: Stack::new(InsertKind::BeforeFloat, &inserts.floats, floats),
+            below: Stack::new(InsertKind::Footnote, &inserts.notes, notes),
         }
     }
 
@@ -47,7 +68,10 @@ impl<'c> Content<'c> {
                 }
             }
         }
-        report_lines(self.list, self.part.from..self.part.to, tree, services)
+        for part in self.parts {
+            report_lines(self.list, part.from..part.to, tree, services)?;
+        }
+        Ok(())
     }
 
     fn stacks(&self) -> [(InsertKind, &Stack); 2] {
@@ -59,7 +83,7 @@ impl<'c> Content<'c> {
 
     /// The height that a page needs for it
     pub fn height(&self) -> Mpt {
-        self.above.height + build::height(self.list, self.part) + self.below.height
+        self.above.height + self.height + self.below.height
     }
 
     /// Where the text and the footnotes begin. `display-align` is for the room between the
@@ -67,7 +91,7 @@ impl<'c> Content<'c> {
     fn places(&self, body: &Region) -> [Mpt; 2] {
         let height = self.height();
         let text = self.above.height + body.display_align(height);
-        let end = self.above.height + build::height(self.list, self.part);
+        let end = self.above.height + self.height;
         [text, end.max(body.size().b - self.below.height)]
     }
 
@@ -75,7 +99,7 @@ impl<'c> Content<'c> {
     pub fn build(
         &self,
         nodes: &mut Vec<PageNode>,
-        body: &Region,
+        (body, columns): (&Region, Columns),
         bound_at_end: bool,
         references: &mut References<'_>,
         services: Services<'_>,
@@ -103,11 +127,16 @@ impl<'c> Content<'c> {
             Ok::<_, FopError>(())
         };
         build(InsertKind::BeforeFloat, 0, nodes, references)?;
-        if self.part.from < self.part.to {
-            let reference = body.reference(text, bound_at_end);
-            build_part(
-                nodes, self.list, self.part, &reference, references, services,
-            )?;
+        for (part, top) in self.parts.iter().zip(&self.tops) {
+            if part.from >= part.to {
+                continue;
+            }
+            let mut reference = body.reference(text + top, bound_at_end);
+            if part.columns > 1 {
+                let start = columns.start(part.place.column);
+                reference = reference.cell(start, columns.width);
+            }
+            build_part(nodes, self.list, part, &reference, references, services)?;
         }
         build(InsertKind::Footnote, below, nodes, references)
     }

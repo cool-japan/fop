@@ -161,6 +161,7 @@ fn bodies_of_different_height() {
     let list = paragraph(30, 20, (2, 2));
     let ends = |heights: &[Mpt], last| {
         let bodies = Bodies {
+            columns: 1,
             last,
             ..Bodies::of(heights)
         };
@@ -197,6 +198,7 @@ fn forced_breaks_choose_the_side() {
     );
     let pages = |list: &List<BlockItem>, number| {
         let bodies = Bodies {
+            columns: 1,
             number,
             ..Bodies::of(&[100])
         };
@@ -367,6 +369,7 @@ fn pages_of_different_height_are_optimal() {
     let bodies = |rng: &mut Rng| {
         let heights: Vec<_> = (0..12).map(|_| 40 + rng.below(50) as Mpt).collect();
         Bodies {
+            columns: 1,
             last: rng.one_in(3).then(|| 40 + rng.below(50) as Mpt),
             ..Bodies::of(&heights)
         }

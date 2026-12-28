@@ -148,6 +148,7 @@ fn the_last_page_is_that_with_the_end_of_the_notes() {
     list.finish(Vec::new());
     let mut inserts = notes(10, &[(12, 20)], (1, 1));
     let bodies = Bodies {
+        columns: 1,
         last: Some(100),
         ..Bodies::of(&[200])
     };
@@ -239,6 +240,7 @@ fn no_constraint_is_broken_needlessly_with_notes() {
 #[test]
 fn a_last_page_of_another_height_does_not_hold_notes_back() {
     let (worse, _) = compare(24, true, |rng| Bodies {
+        columns: 1,
         last: Some(height(rng)),
         ..Bodies::of(&[60])
     });

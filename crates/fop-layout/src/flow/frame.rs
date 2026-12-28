@@ -191,6 +191,8 @@ pub struct Frame {
     pub break_before: BreakTo,
     /// `break-after`
     pub break_after: BreakTo,
+    /// Whether it is in a block with `span="all"`. It has this from its parent.
+    pub spans: bool,
     /// Ids and markers
     pub anchors: Vec<Anchor>,
     broken: [Broken; 2],
@@ -286,6 +288,7 @@ impl Frame {
             keep_together: [Tally::FREE; 2],
             break_before: BreakTo::None,
             break_after: BreakTo::None,
+            spans: parent.is_some_and(|parent| parent.spans),
             anchors: Vec::new(),
             broken: [Broken::default(); 2],
         };
@@ -424,12 +427,15 @@ struct Step<'f> {
     closing: Vec<&'f Frame>,
     opening: Vec<&'f Frame>,
     common: Option<&'f Frame>,
+    /// Whether the two places differ in `span`
+    is_section: bool,
 }
 
 impl<'f> Step<'f> {
     /// One step for each frame that closes or opens
     fn new(previous: Option<&'f Frame>, next: Option<&'f Frame>) -> Self {
         let (mut p, mut n) = (previous, next);
+        let is_section = p.zip(n).is_some_and(|(p, n)| p.spans != n.spans);
         let (mut closing, mut opening) = (Vec::new(), Vec::new());
         let depth = |f: Option<&Frame>| f.map_or(0, |f| f.depth + 1);
         while p.map(|f| f.id) != n.map(|f| f.id) {
@@ -450,6 +456,7 @@ impl<'f> Step<'f> {
             closing,
             opening,
             common: n,
+            is_section,
         }
     }
 
@@ -523,7 +530,9 @@ pub fn between<'f>(
     } else {
         let cost = |step: &Step<'_>| {
             let [column, page] = step.keeps();
-            (step.forced() == BreakTo::None, page, column)
+            let is_free = step.forced() == BreakTo::None;
+            // What is on the two sides of a change of `span` is not in one column anyway.
+            (!step.is_section, is_free, page, column)
         };
         // The first one if there are several
         let cheapest = steps.iter().enumerate().min_by_key(|(_, s)| cost(s));
@@ -729,6 +738,12 @@ impl<'f> Between<'f> {
     pub fn forced(&self) -> BreakTo {
         let steps = self.steps.iter().map(Step::forced);
         steps.fold(BreakTo::None, BreakTo::or)
+    }
+
+    /// Whether the two boxes differ in `span`
+    #[must_use]
+    pub fn is_section(&self) -> bool {
+        self.breaking().is_section
     }
 
     /// The number of places between the two boxes that ask for a break

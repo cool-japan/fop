@@ -365,6 +365,11 @@ impl<'t> Floats<'t> {
         self.tail.drop_before(self.tail.len());
     }
 
+    /// Whether some of them go on after the last box or have none yet
+    pub(super) fn reach_on(&self) -> bool {
+        self.has_loose() || self.bottom().is_some_and(|bottom| bottom > self.end)
+    }
+
     /// The lowest end of all floats
     fn bottom(&self) -> Option<Mpt> {
         self.areas.iter().filter_map(|floats| bottom(floats)).max()

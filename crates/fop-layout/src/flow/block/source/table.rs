@@ -551,6 +551,7 @@ impl<'t> FlowSource<'t> {
             is_flipped: false,
             is_place: false,
             table: Some(Arc::clone(table)),
+            spans: false,
             inside: Inside::default(),
         });
         let place = place(measure, width, shift);

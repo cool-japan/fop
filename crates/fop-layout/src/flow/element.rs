@@ -211,7 +211,8 @@ pub struct BreakCost {
     pub emergency: bool,
     /// The list has to be broken here.
     pub forced: BreakTo,
-    /// The box after the joint has another `span`.
+    /// The box after the joint has another `span`, so that it is in another reference-area.
+    /// The content can go on below, and then this joint costs nothing.
     pub section: bool,
     /// What follows stands beside a float before the joint, so that it is laid out again
     /// after a break here, although the next part is as wide.
@@ -228,6 +229,7 @@ impl BreakCost {
         self.page += other.page;
         self.lines |= other.lines;
         self.forced = self.forced.or(other.forced);
+        self.section |= other.section;
         self.remake |= other.remake;
         self.floats = self.floats.max(other.floats);
     }
@@ -250,6 +252,19 @@ pub struct Joint {
     pub repeated: [Elastic; 2],
     /// What a break costs
     pub cost: BreakCost,
+}
+
+impl Joint {
+    /// Lets another reference-area begin at the joint: nothing meets across it, no line is
+    /// torn from another one, and a new column begins in any case.
+    pub fn divide(&mut self) {
+        self.none = self.before + self.after;
+        self.cost.section = true;
+        self.cost.lines = false;
+        if self.cost.forced == BreakTo::Column {
+            self.cost.forced = BreakTo::None;
+        }
+    }
 }
 
 /// A box: content that is never broken

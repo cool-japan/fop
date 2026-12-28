@@ -36,6 +36,8 @@ pub(super) struct Block {
     pub(super) is_place: bool,
     /// The table that this is or is a part of
     pub(super) table: Option<Arc<Table>>,
+    /// Whether it is in a section with `span="all"`, or that section
+    pub(super) spans: bool,
     pub(super) inside: Inside,
 }
 
@@ -179,7 +181,20 @@ impl Block {
                 span: column,
             }
         };
-        containers.into_iter().rev().fold(measure, inside)
+        let own = self.own(measure);
+        containers.into_iter().rev().fold(own, inside)
+    }
+
+    /// The widths of the reference-area of its section
+    fn own(&self, measure: Measure) -> Measure {
+        if self.spans {
+            Measure {
+                column: measure.span,
+                ..measure
+            }
+        } else {
+            measure
+        }
     }
 
     /// The width of its content if the reference-area around it has these widths
@@ -227,7 +242,7 @@ impl Block {
         repeat: [Option<Arc<Repeat>>; 2],
         pushed: [Mpt; 2],
     ) -> Made {
-        let measure = around.map_or(measure, |around| around.measure);
+        let measure = around.map_or(self.own(measure), |around| around.measure);
         let measure = Measure {
             column: measure.column - pushed[0] - pushed[1],
             span: measure.span - pushed[0] - pushed[1],
@@ -259,6 +274,7 @@ impl Block {
         }
         let Some(around) = around else {
             let mut frame = Frame::new(self.id, self.node, style, self.kind, None);
+            frame.spans = self.spans;
             frame.inline = content.clone();
             if let Some(edge) = place.and_then(|place| place.edge) {
                 frame.inline = -edge.inline[0]..measure.column + edge.inline[1];
@@ -397,6 +413,7 @@ pub(super) fn rehang(inline: &Arc<Frame>, block: &Arc<Frame>) -> Arc<Frame> {
         .rev()
         .fold(Arc::clone(block), |parent, frame| {
             let mut frame = Frame::clone(frame);
+            frame.spans = block.spans;
             frame.parent = Some(parent);
             Arc::new(frame)
         })

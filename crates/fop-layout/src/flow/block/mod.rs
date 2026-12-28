@@ -280,6 +280,9 @@ impl List<BlockItem> {
                 joint.cost.join(group.outside(1));
             }
         }
+        if around.is_section() {
+            joint.divide();
+        }
         joint
     }
 
@@ -443,8 +446,6 @@ fn wider_in(frame: &Frame, wider: Mpt) -> Mpt {
 pub enum Progress {
     /// It has added boxes, and more follow.
     More,
-    /// The next box has another `span`.
-    SectionEnd,
     /// It has added nothing, because the last boxes are from a row that is only made up to
     /// the [limit](BlockSource::limit). The rest can be had after another
     /// [`BlockSource::resume`].

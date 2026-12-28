@@ -419,6 +419,7 @@ impl<'t> FlowSource<'t> {
             is_flipped: false,
             is_place: false,
             table: None,
+            spans: false,
             inside: Inside::default(),
         });
         let (mut source, frame) = Self::begin_at(walk, root, space.measure, Some(space));

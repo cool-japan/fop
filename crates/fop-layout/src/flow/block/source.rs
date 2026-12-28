@@ -11,6 +11,7 @@ mod made;
 mod notes;
 mod report;
 mod row;
+mod section;
 mod table;
 pub(in crate::flow) mod window;
 
@@ -150,6 +151,8 @@ enum Step<'t> {
     Place(Rc<Floating<'t>>),
     /// Lets a container reach to the end of the floats in it.
     Fill,
+    /// Goes on in another reference-area, with this for the flow itself.
+    Section(Arc<Block>),
     /// Closes the list.
     Finish,
 }
@@ -200,6 +203,7 @@ impl<'t> FlowSource<'t> {
             is_flipped: false,
             is_place: false,
             table: None,
+            spans: false,
             inside: Inside::default(),
         });
         Self::begin_at(Walk::inside(tree, flow), block, measure, None).0
@@ -252,6 +256,9 @@ impl<'t> FlowSource<'t> {
         out: &mut List<BlockItem>,
         cx: &mut LayoutContext<'_>,
     ) -> Result<()> {
+        if self.surroundings.has_columns {
+            self.enter_section(id, node, out, cx)?;
+        }
         match &node.data {
             // The body of a footnote is only here if it has no other place.
             FoNodeData::Block | FoNodeData::FootnoteBody => {
@@ -355,6 +362,7 @@ impl<'t> FlowSource<'t> {
             is_flipped,
             is_place: false,
             table,
+            spans: around.is_some_and(|around| around.spans),
             inside: Inside::default(),
         })
     }
@@ -389,6 +397,7 @@ impl<'t> FlowSource<'t> {
             Step::Window(window, limits) => self.window_again(window, limits, out, cx)?,
             Step::Place(floating) => self.floating_again(floating, cx)?,
             Step::Fill => self.fill(out),
+            Step::Section(root) => self.change_section(root, out),
             Step::Finish => {
                 self.finish(out);
                 return Ok(Progress::Finished);
@@ -885,6 +894,7 @@ impl<'t> FlowSource<'t> {
     #[inline(never)]
     fn finish(&mut self, out: &mut List<BlockItem>) {
         let (start, before) = (out.len(), self.before());
+        self.end_section(out);
         self.separate_breaks(out, None);
         self.stay_at_end(out);
         if out.is_empty() {

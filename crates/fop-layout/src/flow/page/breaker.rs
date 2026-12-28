@@ -10,11 +10,15 @@
 //! there. When all of them wait, the best one is final, and the source goes on at its
 //! end with the new width.
 //!
-//! This breaks flows with one column; joints with
-//! [`section`](crate::flow::element::BreakCost::section) are not special.
+//! The search goes from page to page. For a page with several columns, `columns::Search` finds
+//! what fits it, and which boxes are in which column is decided when the page is final. If a
+//! column ends beside a float, what follows is made again for the next one, and the rest of the
+//! page is looked for anew.
 
+mod divide;
 mod ends;
 
+use super::columns::{Room, Start, Way};
 use super::inserts::{InsertAt, InsertKind, InsertRange, Inserts, Series};
 use crate::flow::block::{BlockItem, BlockSource, BoxContent, Measure, Progress, Resume};
 use crate::flow::build::work;
@@ -76,6 +80,36 @@ impl Part {
     pub const UNLIMITED: Mpt = Mpt::MAX / 4;
 }
 
+/// A page with all of its columns
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Sheet {
+    /// The number of columns
+    pub columns: u16,
+    /// The height of the columns, at most [`Part::UNLIMITED`]
+    pub len: Mpt,
+    /// The widths of a column and of the page
+    pub measure: Measure,
+}
+
+impl Sheet {
+    /// The page as one part
+    const fn part(&self) -> Part {
+        Part {
+            len: self.len,
+            width: self.measure.column,
+            ends_page: true,
+        }
+    }
+
+    fn room(&self, is_final: bool) -> Room {
+        Room {
+            columns: self.columns,
+            len: self.len,
+            is_final,
+        }
+    }
+}
+
 /// The parts that a flow is broken into
 pub trait Parts {
     /// The part at a place. `last` asks for the part after which nothing follows,
@@ -88,6 +122,20 @@ pub trait Parts {
     /// [`BreakTo::None`] is for a part that is full; the other breaks may skip
     /// columns and leave pages blank.
     fn after(&self, at: Place, section: Section, to: BreakTo) -> Place;
+
+    /// All columns of the page at a place, for blocks of either `span`. Without a method of its
+    /// own, a page has one column.
+    fn sheet(&self, at: Place, last: bool) -> Sheet {
+        let Part { len, width, .. } = self.part(at, section(), last);
+        Sheet {
+            columns: 1,
+            len,
+            measure: Measure {
+                column: width,
+                span: width,
+            },
+        }
+    }
 
     /// A number for a page. If it is the same for two pages, all parts from
     /// them on are the same too.
@@ -136,6 +184,11 @@ pub struct Chosen {
     pub to: usize,
     /// Where it is
     pub place: Place,
+    /// How many columns there are side by side in its section
+    pub columns: u16,
+    /// Whether it is the last one of its page. This one has all footnotes and before-floats of
+    /// the page.
+    pub ends_page: bool,
     /// How far spaces are shrunk: 0 not at all, -1 to their minimum
     pub ratio: f32,
     /// Its footnotes
@@ -202,6 +255,33 @@ struct Step {
     /// Whether the part has another width than the boxes, so that its content is only
     /// known when it is laid out again
     unsure: bool,
+    text: Text,
+}
+
+/// The text of a page, before it is divided among the columns
+#[derive(Clone, Copy, Debug, Default)]
+struct Text {
+    /// What the ends of the columns cost, but for the last one
+    cost: Cost,
+    height: Elastic,
+    /// The height that it can have
+    room: Mpt,
+}
+
+/// The page that the root is in the middle of
+#[derive(Clone, Copy, Debug)]
+struct Begun {
+    start: Start,
+    /// The first footnote that is not cited before the page
+    cited: u32,
+}
+
+/// A page that is final, before its text is divided among the columns
+#[derive(Clone, Debug)]
+struct Passed {
+    from: Node,
+    step: Step,
+    begun: Option<Begun>,
 }
 
 /// A state of the search with the way that leads to it
@@ -258,8 +338,8 @@ pub struct PageBreaker {
     faults: Vec<Fault>,
     start: Place,
     begun: bool,
-    /// The width for which the boxes are made
-    width: Mpt,
+    /// The widths for which the boxes are made
+    measure: Measure,
     /// The height of the lowest part
     lowest: Mpt,
     /// How high rows are made after a change of width
@@ -278,6 +358,10 @@ pub struct PageBreaker {
     unsure: bool,
     /// The first page from which on all parts are known to be the same
     alike: Option<u32>,
+    /// If the root is not at the start of a page, what is before it there
+    inside: Option<Begun>,
+    /// The pages that are returned next
+    passed: Vec<Passed>,
     looks: u64,
 }
 
@@ -291,7 +375,7 @@ impl PageBreaker {
             faults: Vec::new(),
             start,
             begun: false,
-            width: 0,
+            measure: Measure::default(),
             lowest: 0,
             limit: Mpt::MAX,
             turned: None,
@@ -300,6 +384,8 @@ impl PageBreaker {
             too_much: None,
             unsure: false,
             alike: None,
+            inside: None,
+            passed: Vec::new(),
             looks: 0,
         }
     }
@@ -343,7 +429,8 @@ impl PageBreaker {
         parts: &dyn Parts,
         cx: &mut LayoutContext<'_>,
     ) -> Result<Vec<Chosen>> {
-        let chosen = self.choose(list, source, parts, cx)?;
+        let pages = self.choose(list, source, parts, cx)?;
+        let chosen = self.divide(pages, list, parts);
         // The lines after a break are known now, with the width that they have.
         for part in chosen.iter().filter(|part| part.to > part.from) {
             let cost = list.joint(part.from).map(|joint| joint.cost);
@@ -362,7 +449,7 @@ impl PageBreaker {
         cx: &mut LayoutContext<'_>,
     ) -> Result<Vec<Chosen>> {
         if !self.begun {
-            self.width = width(parts, self.start);
+            self.measure = measure(parts, self.start);
             self.lowest = lowest(parts, self.start);
             self.fill(list, source, cx, |l| !l.is_empty())?;
             self.begin(list, parts);
@@ -383,7 +470,7 @@ impl PageBreaker {
                 return Ok(Vec::new());
             }
             if key.waits && first == 0 {
-                self.turn(width(parts, self.nodes[0].place), list, source, parts, cx)?;
+                self.turn(measure(parts, self.nodes[0].place), list, source, parts, cx)?;
                 continue;
             }
             if key.waits || key.done {
@@ -417,10 +504,10 @@ impl PageBreaker {
                 if self.turned.as_ref().is_some_and(|at| at.joint == joint) {
                     self.limit = self.limit.saturating_mul(2);
                 }
-                self.make_again(self.width, list, source, parts, cx)?;
+                self.make_again(self.measure, list, source, parts, cx)?;
                 continue;
             }
-            for step in self.steps(at, ahead, list, parts, cx.inserts) {
+            for step in self.steps(at, &ahead, list, parts, cx.inserts) {
                 self.add(at, step, list, parts);
             }
             if self.open.is_empty() {
@@ -434,12 +521,11 @@ impl PageBreaker {
     fn begin(&mut self, list: &List<BlockItem>, parts: &dyn Parts) {
         self.begun = true;
         let forced = list.joint(0).map_or(BreakTo::None, |j| j.cost.forced);
-        let section = section();
         let mut place = self.start;
         if !list.is_empty() && forced >= BreakTo::EvenPage {
             // Pages of a sequence are numbered one by one. If the second page
             // is right, the first one is not, and stays blank.
-            let next = parts.after(place, section, forced);
+            let next = after(parts, place, forced);
             if next.page == place.page + 1 {
                 place = next;
             }
@@ -462,6 +548,7 @@ impl PageBreaker {
             to: BreakTo::None,
             last: false,
             unsure: false,
+            text: Text::default(),
         };
         self.nodes.push(Node {
             joint: 0,
@@ -488,7 +575,7 @@ impl PageBreaker {
         let (inserts, floats) = (node.inserts, node.floats);
         Key {
             // What is left of the footnotes and floats at the end is made again as well.
-            waits: width(parts, place) != self.width
+            waits: measure(parts, place) != self.measure
                 || is_to_remake(list, joint) && !is_end(list, joint),
             joint,
             done: false,
@@ -504,31 +591,34 @@ impl PageBreaker {
     /// Lets the content from the root on be made again if it has another width.
     fn turn(
         &mut self,
-        width: Mpt,
+        measure: Measure,
         list: &mut List<BlockItem>,
         source: &mut dyn BlockSource,
         parts: &dyn Parts,
         cx: &mut LayoutContext<'_>,
     ) -> Result<()> {
-        if width != self.width {
+        if measure != self.measure {
             let place = self.nodes[0].place;
-            let next = parts.after(place, section(), BreakTo::None);
-            self.limit = if self::width(parts, next) == width {
+            let next = after(parts, place, BreakTo::None);
+            self.limit = if self::measure(parts, next) == measure {
                 Mpt::MAX
             } else {
                 // What is behind the next break is made again. Another part of it is
                 // needed to choose this break.
-                let lens = [false, true].map(|last| parts.part(place, section(), last).len);
+                let lens = [false, true].map(|last| {
+                    let sheet = parts.sheet(place, last);
+                    sheet.len.saturating_mul(sheet.columns.into())
+                });
                 lens[0].max(lens[1]).max(LOWEST_LIMIT).saturating_mul(3)
             };
         }
-        self.make_again(width, list, source, parts, cx)
+        self.make_again(measure, list, source, parts, cx)
     }
 
     /// Goes on with the root as the only state, and with content of this width.
     fn make_again(
         &mut self,
-        width: Mpt,
+        measure: Measure,
         list: &mut List<BlockItem>,
         source: &mut dyn BlockSource,
         parts: &dyn Parts,
@@ -540,22 +630,22 @@ impl PageBreaker {
             // No box has been made since, perhaps because of the limit.
             self.turned.clone().filter(|at| at.joint == joint)
         });
-        let is_other = is_missing || width != self.width || is_to_remake(list, joint);
+        let is_other = is_missing || measure != self.measure || is_to_remake(list, joint);
         if let Some(at) = place.filter(|_| is_other) {
             list.truncate(at.joint);
             // The content that is made again cites them again.
             cx.inserts.notes.truncate(list.cited(at.joint));
             cx.inserts.floats.truncate(list.floated(at.joint));
             source.limit(self.limit);
-            source.resume(&at, measure(width))?;
+            source.resume(&at, measure)?;
             self.turned = Some(at);
         }
-        if width != self.width {
+        if measure != self.measure {
             let root = &self.nodes[0];
             let from = [root.inserts, root.floats];
-            source.fit_inserts(from, width, [self.lowest, self.limit], cx)?;
+            source.fit_inserts(from, measure.span, [self.lowest, self.limit], cx)?;
         }
-        self.width = width;
+        self.measure = measure;
         self.open.clear();
         let key = self.key(0, list, parts);
         self.open.insert(key, 0);
@@ -602,7 +692,7 @@ impl PageBreaker {
         let mut least = None;
         for (key, &at) in self.open.iter().rev().take_while(|(key, _)| key.waits) {
             let node = &self.nodes[at];
-            if key.done || node.step.unsure || width(parts, node.place) != self.width {
+            if key.done || node.step.unsure || measure(parts, node.place) != self.measure {
                 return Ok(None);
             }
             least = Some(least.map_or(node.depth, |least: u32| least.min(node.depth)));
@@ -662,37 +752,39 @@ impl PageBreaker {
         let mut rows = Vec::new();
         for (&key, &at) in self.open.iter().filter(|(key, _)| key.waits) {
             let node = &self.nodes[at];
-            let (joint, width) = if key.done {
+            let (joint, measure) = if key.done {
                 if node.previous == 0 {
                     // The break before it is final.
                     continue;
                 }
                 let place = self.nodes[node.previous].place;
-                (key.joint, parts.part(place, section(), true).width)
+                (key.joint, parts.sheet(place, true).measure)
             } else {
-                (node.joint, width(parts, node.place))
+                (node.joint, measure(parts, node.place))
             };
             let content = list.get(joint).map(|item| &item.payload.content);
             if let Some(BoxContent::Cut { .. }) = content {
-                rows.push((width, joint, at));
+                rows.push((measure, joint, at));
             }
             let Some(BoxContent::Line { paragraph, line }) = content else {
                 continue;
             };
             if paragraph.lines_before + line > 0 {
-                let group = (width, paragraph.frame.id);
+                let widths = [measure.column, measure.span];
+                let group = (widths, paragraph.frame.id);
                 groups.entry(group).or_default().push((joint, at));
             }
         }
-        for (width, joint, at) in rows {
+        for (measure, joint, at) in rows {
             let Some(resume) = list.resume(joint) else {
                 continue;
             };
             self.look();
-            let few = source.has_few_lines(&resume, measure(width), cx)?;
+            let few = source.has_few_lines(&resume, measure, cx)?;
             self.set_few(at, few);
         }
-        for ((width, _), mut ways) in groups {
+        for (([column, span], _), mut ways) in groups {
+            let measure = Measure { column, span };
             ways.sort_unstable();
             let Some(item) = list.get(ways[0].0) else {
                 continue;
@@ -704,7 +796,7 @@ impl PageBreaker {
                     return Ok(true);
                 };
                 self.look();
-                Ok(source.lines_after(&resume, measure(width), widows, cx)? >= widows)
+                Ok(source.lines_after(&resume, measure, widows, cx)? >= widows)
             };
             // The further on a break is, the fewer lines are after it.
             let (mut enough, mut few) = (0, ways.len());
@@ -758,27 +850,41 @@ impl PageBreaker {
     ) -> Result<Vec<Chosen>> {
         self.unsure = false;
         let root = self.nodes[0].clone();
-        let part = parts.part(root.place, section(), true);
+        let sheet = parts.sheet(root.place, true);
+        let part = sheet.part();
         let has_text = !is_end(list, root.joint);
         let is_single = if has_text {
             is_end(list, root.joint + 1)
         } else {
             boxes_left(cx.inserts, &root) == 1
         };
-        self.turn(part.width, list, source, parts, cx)?;
-        let end = if has_text {
+        self.turn(sheet.measure, list, source, parts, cx)?;
+        let mut ways = Vec::new();
+        let end = if has_text && sheet.columns > 1 {
+            let start = Start::page(root.joint);
+            let (found, end) = self.ways(start, sheet.room(true), list, source, cx)?;
+            ways = found;
+            ways.retain(|way| is_end(list, way.to));
+            end
+        } else if has_text {
             self.load_part(root.joint, part.len, list, source, cx)?
         } else {
             root.joint
         };
         if is_end(list, end) {
             let mut open = Open::new(list, cx.inserts, &root);
-            if end > root.joint + 1 {
-                // This tells whether table headers are repeated.
-                open.end_at(root.joint + 1, part, Follows::Text);
-                open.steps.clear();
+            if has_text && sheet.columns > 1 {
+                for way in &ways {
+                    open.end_way(way, part, Follows::Nothing);
+                }
+            } else {
+                if end > root.joint + 1 {
+                    // This tells whether table headers are repeated.
+                    open.end_at(root.joint + 1, part, Follows::Text);
+                    open.steps.clear();
+                }
+                open.end_at(end, part, Follows::Nothing);
             }
-            open.end_at(end, part, Follows::Nothing);
             let step = open.steps.into_iter().min_by_key(|step| step.cost);
             if let Some(step) = step.filter(|step| step.cost.overflow == 0) {
                 self.nodes.push(Node {
@@ -800,17 +906,17 @@ impl PageBreaker {
         } else {
             self.too_much = Some((root.joint, [root.inserts, root.floats]));
         }
-        self.turn(width(parts, root.place), list, source, parts, cx)?;
+        self.turn(measure(parts, root.place), list, source, parts, cx)?;
         Ok(Vec::new())
     }
 
     /// The part at a place, and that for the end of the text
-    fn both(&self, place: Place, parts: &dyn Parts) -> [Part; 2] {
-        let normal = parts.part(place, section(), false);
+    fn both(&self, place: Place, parts: &dyn Parts) -> [Sheet; 2] {
+        let normal = parts.sheet(place, false);
         if self.refused == Some(place.page) {
             [normal; 2]
         } else {
-            [normal, parts.part(place, section(), true)]
+            [normal, parts.sheet(place, true)]
         }
     }
 
@@ -826,19 +932,40 @@ impl PageBreaker {
         cx: &mut LayoutContext<'_>,
     ) -> Result<Ahead> {
         let node = self.nodes[at].clone();
-        let [normal, last] = self.both(node.place, parts);
+        let sheets = self.both(node.place, parts);
+        let [normal, last] = sheets.map(|sheet| sheet.part());
         let longest = normal.len.max(self.room(last));
-        let end = self.load_part(node.joint, longest, list, source, cx)?;
-        let next = parts.after(node.place, section(), BreakTo::None);
-        if width(parts, next) != self.width {
+        let mut ways = None;
+        let is_page = sheets.iter().any(|sheet| sheet.columns > 1);
+        let end = if is_page && !is_end(list, node.joint) {
+            let start = self.start_of(at);
+            let (found, end) = self.load_page(start, sheets, list, source, cx)?;
+            ways = Some(found);
+            end
+        } else {
+            self.load_part(node.joint, longest, list, source, cx)?
+        };
+        let next = after(parts, node.place, BreakTo::None);
+        if self.is_cut_off || measure(parts, next) != self.measure {
             // What is behind the next break is made again.
             return Ok(Ahead {
                 notes: end,
                 is_last_near: false,
+                ways,
             });
         }
-        let last = parts.part(next, section(), true);
-        let is_last_near = last.width != self.width && {
+        let last = parts.sheet(next, true);
+        if is_page {
+            let ahead = end + (end - node.joint);
+            self.fill(list, source, cx, |l| ahead < l.len())?;
+            return Ok(Ahead {
+                notes: ahead.min(list.len()),
+                is_last_near: last.measure != self.measure && list.is_closed(),
+                ways,
+            });
+        }
+        let is_last_near = last.measure != self.measure && {
+            let last = last.part();
             let mut end = self.load_part(node.joint, normal.len, list, source, cx)?;
             if end < list.len() {
                 end = self.load_part(end, self.room(last), list, source, cx)?;
@@ -850,16 +977,18 @@ impl PageBreaker {
         Ok(Ahead {
             notes: ahead.min(list.len()),
             is_last_near,
+            ways: None,
         })
     }
 
     /// How high the boxes can be, at the width that they have now, that fit a part of
     /// another width. This is about right for full lines.
     fn room(&self, part: Part) -> Mpt {
-        if part.width <= self.width {
+        let width = self.measure.column;
+        if part.width <= width {
             return part.len;
         }
-        let scale = part.width as f64 / self.width.max(1) as f64;
+        let scale = part.width as f64 / width.max(1) as f64;
         ((part.len as f64 * scale) as Mpt).clamp(part.len, Part::UNLIMITED)
     }
 
@@ -921,7 +1050,7 @@ impl PageBreaker {
 
     fn add(&mut self, at: usize, step: Step, list: &List<BlockItem>, parts: &dyn Parts) {
         let from = self.nodes[at].clone();
-        let place = parts.after(from.place, section(), step.to);
+        let place = after(parts, from.place, step.to);
         let (is_last, is_unsure) = (step.last, step.unsure);
         let node = Node {
             joint: step.joint,
@@ -962,7 +1091,7 @@ impl PageBreaker {
     fn steps(
         &mut self,
         at: usize,
-        ahead: Ahead,
+        ahead: &Ahead,
         list: &List<BlockItem>,
         parts: &dyn Parts,
         inserts: &Inserts,
@@ -970,9 +1099,11 @@ impl PageBreaker {
         let node = self.nodes[at].clone();
         let from = node.joint;
         let begins = (from, [node.inserts, node.floats]);
-        let [normal, last] = self.both(node.place, parts);
+        let [normal, last] = self.both(node.place, parts).map(|sheet| sheet.part());
         let mut open = Open::new(list, inserts, &node);
-        open.width = self.width;
+        open.width = self.measure.column;
+        let begun = self.inside.filter(|_| at == 0);
+        open.begun = begun.map(|begun| begun.cited);
         if is_end(list, from) {
             // Only footnotes and before-floats are left.
             self.look();
@@ -984,11 +1115,33 @@ impl PageBreaker {
         }
         let longest = normal.len.max(self.room(last));
         let is_too_much = self.too_much == Some(begins);
-        if node.floats.0 < list.floated(from) {
+        if node.floats.0 < list.floated(from) && begun.is_none() {
             // A float can need a page of its own.
             open.end_at(from, normal, Follows::Text);
         }
-        for to in from + 1..=list.len() {
+        if let Some([ways, last_ways]) = &ahead.ways {
+            let last_ways = last_ways.iter().filter(|_| !is_too_much);
+            for way in last_ways.filter(|way| is_end(list, way.to)) {
+                self.look();
+                open.end_way(way, last, Follows::Nothing);
+            }
+            for way in ways {
+                self.look();
+                let follows = if is_end(list, way.to) {
+                    Follows::Notes
+                } else {
+                    Follows::Text
+                };
+                open.end_way(way, normal, follows);
+            }
+            open.steps.sort_by_key(|step| step.joint);
+        }
+        let ends = if ahead.ways.is_some() {
+            0..0
+        } else {
+            from + 1..list.len() + 1
+        };
+        for to in ends {
             self.look();
             if is_end(list, to) {
                 if !is_too_much {
@@ -1011,15 +1164,16 @@ impl PageBreaker {
         // is of use only if it costs less. This holds as long as the parts are
         // alike and no footnote changes the room in them. In front of a last part of
         // another width, the lines after a break are not yet known.
-        let next = parts.after(node.place, section(), BreakTo::None);
+        let next = after(parts, node.place, BreakTo::None);
         if node.inserts.0 >= list.cited(ahead.notes)
             && node.floats.0 >= list.floated(ahead.notes)
             && !ahead.is_last_near
-            && width(parts, next) == self.width
+            && measure(parts, next) == self.measure
             && all_alike(parts, next)
         {
-            let next = [false, true].map(|l| parts.part(next, section(), l).len);
-            prune(&mut steps, list, next[0].min(next[1]));
+            let next = [false, true].map(|last| parts.sheet(next, last).len);
+            let is_divided = ahead.ways.is_some();
+            prune(&mut steps, list, next[0].min(next[1]), is_divided);
         }
         steps
     }
@@ -1155,7 +1309,7 @@ impl PageBreaker {
             let node = &self.nodes[at];
             let cited = list.cited(node.joint);
             let (mut waiting, start) = (node.inserts.0, node.inserts.1 as usize);
-            let mut room = parts.part(node.place, section(), false).len;
+            let mut room = parts.sheet(node.place, false).len;
             while waiting < cited && room > 0 {
                 let start = if waiting == node.inserts.0 { start } else { 0 };
                 room -= notes.extent(waiting, start, notes.len(waiting));
@@ -1208,6 +1362,7 @@ impl PageBreaker {
     /// the root.
     fn commit(&mut self, shared: usize) -> Vec<Chosen> {
         let chosen = self.path(shared);
+        self.inside = self.inside.filter(|_| shared == 0);
         let mut used = vec![false; self.nodes.len()];
         used[shared] = true;
         for &at in self.open.values() {
@@ -1263,6 +1418,8 @@ impl PageBreaker {
                 from: from.joint,
                 to: node.joint,
                 place: from.place,
+                columns: 1,
+                ends_page: true,
                 ratio: node.step.ratio as f32,
                 inserts: InsertRange {
                     from: from.inserts,
@@ -1275,23 +1432,27 @@ impl PageBreaker {
                 repeat: node.step.repeat,
                 last: node.step.last && self.refused != Some(from.place.page),
             });
-            steps.push((from.clone(), node.step.clone()));
+            steps.push(Passed {
+                from: from.clone(),
+                step: node.step.clone(),
+                begun: self.inside.filter(|_| node.previous == 0),
+            });
             at = node.previous;
         }
         chosen.reverse();
-        for (from, step) in steps.iter().rev() {
-            self.note_faults(from, step);
-        }
+        steps.reverse();
+        self.passed = steps;
         chosen
     }
 
-    fn note_faults(&mut self, from: &Node, step: &Step) {
-        if !step.repeat {
+    /// Notes what is wrong with a page. If it is divided, its columns tell what does not fit them.
+    fn note_faults(&mut self, from: &Node, step: &Step, is_divided: bool) {
+        if !step.repeat && !is_divided {
             self.faults.push(Fault::HeaderNotRepeated(from.joint));
         }
-        let over = step.cost.overflow;
+        let over = step.cost.overflow - step.text.cost.overflow;
         let (note, float) = (InsertKind::Footnote, InsertKind::BeforeFloat);
-        if over > 0 && step.joint == from.joint {
+        if over > 0 && step.joint == from.joint && !is_divided {
             let (kind, at) = if step.floats == from.floats {
                 (note, from.inserts)
             } else {
@@ -1364,16 +1525,27 @@ fn is_end(list: &List<BlockItem>, joint: usize) -> bool {
     list.is_closed() && joint == list.len()
 }
 
-/// The width of the part at a place, unless it is the last one
-fn width(parts: &dyn Parts, place: Place) -> Mpt {
-    parts.part(place, section(), false).width
+fn is_section(list: &List<BlockItem>, joint: usize) -> bool {
+    list.joint(joint).is_some_and(|joint| joint.cost.section)
 }
 
-/// The widths of a region body with one column
-const fn measure(width: Mpt) -> Measure {
-    Measure {
-        column: width,
-        span: width,
+/// The widths of the page at a place, unless it is the last one
+fn measure(parts: &dyn Parts, place: Place) -> Measure {
+    parts.sheet(place, false).measure
+}
+
+/// The first place on the next page
+fn after(parts: &dyn Parts, place: Place, to: BreakTo) -> Place {
+    let columns = parts.sheet(place, false).columns;
+    let last = Place {
+        column: columns.saturating_sub(1),
+        ..place
+    };
+    Place {
+        column: 0,
+        used: 0,
+        notes: 0,
+        ..parts.after(last, section(), to)
     }
 }
 
@@ -1387,9 +1559,9 @@ fn lowest(parts: &dyn Parts, mut place: Place) -> Mpt {
     while seen.len() < MOST && !seen.contains(&(parts.class(place.page), place.column)) {
         seen.push((parts.class(place.page), place.column));
         for last in [false, true] {
-            lowest = lowest.min(parts.part(place, section(), last).len);
+            lowest = lowest.min(parts.sheet(place, last).len);
         }
-        place = parts.after(place, section(), BreakTo::None);
+        place = after(parts, place, BreakTo::None);
     }
     lowest
 }
@@ -1398,12 +1570,12 @@ fn lowest(parts: &dyn Parts, mut place: Place) -> Mpt {
 fn all_alike(parts: &dyn Parts, mut place: Place) -> bool {
     /// More different pages are not looked at.
     const MOST: usize = 8;
-    let both = |place| [false, true].map(|last| parts.part(place, section(), last));
+    let both = |place| [false, true].map(|last| parts.sheet(place, last));
     let first = both(place);
     let mut seen = Vec::with_capacity(MOST);
     while seen.len() < MOST && both(place) == first {
         seen.push((parts.class(place.page), place.column));
-        place = parts.after(place, section(), BreakTo::None);
+        place = after(parts, place, BreakTo::None);
         // From here on everything is as it was from there.
         if seen.contains(&(parts.class(place.page), place.column)) {
             return true;
@@ -1414,7 +1586,7 @@ fn all_alike(parts: &dyn Parts, mut place: Place) -> bool {
 
 /// Whether a part from `a` to `b` is too long, and all longer ones are as well,
 /// even without repeated headers and footers
-fn is_too_long(list: &List<BlockItem>, a: usize, b: usize, longest: Mpt) -> bool {
+pub(super) fn is_too_long(list: &List<BlockItem>, a: usize, b: usize, longest: Mpt) -> bool {
     let (Some(start), Some(end)) = (list.joint(a), list.joint(b)) else {
         return false;
     };
@@ -1435,12 +1607,15 @@ fn is_too_long(list: &List<BlockItem>, a: usize, b: usize, longest: Mpt) -> bool
 /// Steps that shrink spaces stay, since they are compared by their demerits. No
 /// step is compared across a box that leaves no room for a table header or
 /// footer in the `next` part: without them the longer rest can be the lower one.
-fn prune(steps: &mut Vec<Step>, list: &List<BlockItem>, next: Mpt) {
+///
+/// On a page that is divided among columns, a space that a break drops counts as room that is
+/// left over. A break that drops more is then no better than the ones before it.
+fn prune(steps: &mut Vec<Step>, list: &List<BlockItem>, next: Mpt, is_divided: bool) {
     let hard = |step: &Step| Cost {
         demerits: 0,
         ..step.cost
     };
-    let mut kept: Vec<(Cost, Elastic)> = Vec::new();
+    let mut kept: Vec<(Cost, Elastic, Mpt)> = Vec::new();
     steps.reverse();
     let has_no_header = |joint: usize| {
         let ends = list.joint(joint).zip(list.joint(joint + 1));
@@ -1455,22 +1630,25 @@ fn prune(steps: &mut Vec<Step>, list: &List<BlockItem>, next: Mpt) {
             return true;
         }
         let (cost, origin) = (hard(step), list.origin(step.joint));
-        let worse = kept
-            .iter()
-            .any(|(c, o)| *c <= cost && o.min >= origin.min && o.opt >= origin.opt);
+        let dropped = list.joint(step.joint).filter(|_| is_divided);
+        let dropped = dropped.map_or(0, |joint| joint.none.opt);
+        let worse = kept.iter().any(|(c, o, d)| {
+            *c <= cost && o.min >= origin.min && o.opt >= origin.opt && *d <= dropped
+        });
         if !worse {
-            kept.push((cost, origin));
+            kept.push((cost, origin, dropped));
         }
         !worse
     });
 }
 
 /// What follows a state
-#[derive(Clone, Copy)]
 struct Ahead {
     /// The joint up to which footnotes matter: about two parts ahead
     notes: usize,
     /// Whether the part after the next break can be the last one and have a width of its
     /// own
     is_last_near: bool,
+    /// The ways to end a page with several columns, and those to end it as the last one
+    ways: Option<[Vec<Way>; 2]>,
 }
