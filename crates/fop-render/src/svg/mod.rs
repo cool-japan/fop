@@ -8,8 +8,8 @@
 use crate::engine::Conversion;
 use crate::image_pixels::{self, DocumentImages, LoadedImage};
 use crate::paint::{
-    self, factor, number, push_number, Dash, Frame, Lines, LinkArea, Matrix, Painter, Picture,
-    Segment, Shape, Target, TextRun, Tiles,
+    self, end_of_dots, factor, number, push_number, Dash, Frame, Lines, LinkArea, Matrix, Painter,
+    Picture, Segment, Shape, Target, TextRun, Tiles,
 };
 use fop_core::FoTree;
 use fop_layout::{Area, AreaId, AreaTree};
@@ -365,22 +365,26 @@ fn shape_element(shape: &Shape) -> String {
             color,
             dash,
         } => {
+            let mut end = *to;
             let dash = match dash {
                 Dash::Dashes { on, off } => {
                     format!(r#"stroke-dasharray="{} {}""#, number(*on), number(*off))
                 }
                 // Dashes of (almost) no length with round ends are dots.
-                Dash::Dots { distance } => format!(
-                    r#"stroke-dasharray="0.001 {}" stroke-linecap="round""#,
-                    number(distance - 0.001)
-                ),
+                Dash::Dots { distance } => {
+                    end = end_of_dots(*from, *to, *distance);
+                    format!(
+                        r#"stroke-dasharray="0.001 {}" stroke-linecap="round""#,
+                        number(distance - 0.001)
+                    )
+                }
             };
             format!(
                 r#"<line x1="{}" y1="{}" x2="{}" y2="{}" stroke-width="{}" {dash}{} />"#,
                 number(from.0),
                 number(from.1),
-                number(to.0),
-                number(to.1),
+                number(end.0),
+                number(end.1),
                 number(*width),
                 color_attribute("stroke", color)
             )

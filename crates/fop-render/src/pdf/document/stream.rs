@@ -5,7 +5,7 @@
 //! each object, and the links to places that are not known yet.
 
 use fop_types::{FopError, Length, Result};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
 use std::sync::Arc;
 
@@ -40,18 +40,22 @@ pub(in crate::pdf) struct DocumentStream<W> {
     pages: Vec<ObjectRef>,
     /// Fonts, images and graphics states
     shared: Vec<SharedObject>,
-    /// The names in `shared`
-    names: HashSet<String>,
+    /// The names in `shared` with their places there
+    names: HashMap<String, usize>,
     profiles: HashMap<Arc<[u8]>, ObjectRef>,
     /// Links to places on later pages, with their object and that of their page
     waiting: Vec<(ObjectRef, ObjectRef, LinkAnnotation)>,
     /// Collected only if the document has to conform to PDF/A
-    facts: Vec<PageFacts>,
+    ///
+    /// They are by the numbers of the pages, which can end in another order.
+    facts: BTreeMap<usize, PageFacts>,
 }
 
 /// A page whose parts are written, but not its dictionary
 #[derive(Debug)]
 pub(in crate::pdf) struct PageParts {
+    /// Number of pages before it
+    index: usize,
     pub target: ObjectRef,
     pub size: (Length, Length),
     /// The streams with the content in their order
@@ -88,17 +92,18 @@ impl PageParts {
 }
 
 impl<W: Write> DocumentStream<W> {
-    /// Starts a file with the settings and the metadata of `document`.
-    pub fn new(document: PdfDocument, output: W) -> Result<Self> {
+    /// Starts a file with the settings and the metadata of `document`. `seed` gives bytes
+    /// that depend on the content.
+    pub fn new(document: PdfDocument, output: W, seed: impl FnOnce() -> Vec<u8>) -> Result<Self> {
         if !document.pages.is_empty() {
             return Err(FopError::Generic(
                 "a document that is written page by page cannot have pages before".to_string(),
             ));
         }
         let (packet, metadata) = document.prepare()?;
-        // The content is not known yet, so for files that have to be the same each time the
-        // identifier is made from the passwords and the metadata.
-        let content = || Ok(format!("{metadata:?}").into_bytes());
+        // The key of RC4 is made of the passwords and the identifier. It must not be the same
+        // for another document, or both could be read by comparing them.
+        let content = || Ok([format!("{metadata:?}").into_bytes(), seed()].concat());
         let (encryption, file_id) = document.encryption_and_id(content)?;
         let algorithm = encryption.as_ref().map(|encryption| encryption.algorithm);
         let of_encryption = algorithm.map(|algorithm| algorithm.required_version());
@@ -124,10 +129,10 @@ impl<W: Write> DocumentStream<W> {
             page_tree,
             pages: Vec::new(),
             shared: Vec::new(),
-            names: HashSet::new(),
+            names: HashMap::new(),
             profiles: HashMap::new(),
             waiting: Vec::new(),
-            facts: Vec::new(),
+            facts: BTreeMap::new(),
         };
         if stream.document.compliance.requires_pdfa() {
             // What can be known now should not be found out after a thousand pages.
@@ -149,8 +154,10 @@ impl<W: Write> DocumentStream<W> {
 
     pub fn begin_page(&mut self, size: (Length, Length)) -> PageParts {
         let target = self.writer.allocate();
+        let index = self.pages.len();
         self.pages.push(target);
         PageParts {
+            index,
             target,
             size,
             contents: Vec::new(),
@@ -161,7 +168,7 @@ impl<W: Write> DocumentStream<W> {
     }
 
     fn share(&mut self, category: &'static str, name: String, object: ObjectRef) {
-        self.names.insert(name.clone());
+        self.names.insert(name.clone(), self.shared.len());
         self.shared.push((category, name, object));
     }
 
@@ -177,7 +184,7 @@ impl<W: Write> DocumentStream<W> {
     pub fn opacity(&mut self, opacity: f64) -> Result<String> {
         let index = self.document.add_ext_g_state(opacity, opacity);
         let name = format!("GS{index}");
-        if !self.names.contains(&name) {
+        if !self.names.contains_key(&name) {
             let target = self.writer.allocate();
             if let Some(state) = self.document.ext_g_states.get(index) {
                 self.writer.write_dict(target, graphics_state(state))?;
@@ -214,15 +221,17 @@ impl<W: Write> DocumentStream<W> {
         content: &[u8],
     ) -> Result<String> {
         let used = format!("Im{image}");
+        let shared = self.names.get(&used).and_then(|at| self.shared.get(*at));
         let dict = PdfDict::of_type("Pattern")
             .with("PatternType", 1)
             .with("PaintType", 1)
-            .with("TilingType", 1)
+            // Without distortion; the room between two images can differ by a pixel.
+            .with("TilingType", 2)
             .with("BBox", PdfValue::numbers(&[0.0, 0.0, width, height]))
             .with("XStep", width)
             .with("YStep", height)
             .with("Matrix", PdfValue::numbers(&matrix))
-            .with("Resources", resources(&self.shared, |name| name == used));
+            .with("Resources", resources(shared, |_| true));
         let target = self.writer.allocate();
         let kind = StreamData::Compressible;
         self.writer.write_stream(target, dict, content, kind)?;
@@ -241,17 +250,29 @@ impl<W: Write> DocumentStream<W> {
         // Embedded fonts get their object now and are written at the end.
         let fonts = self.document.font_manager.font_count();
         let uses = |name: &str| used.is_none_or(|content| content.names.contains(name));
-        if uses("F1") && !self.names.contains("F1") {
+        if uses("F1") && !self.names.contains_key("F1") {
             self.helvetica()?;
         }
         for name in (0..fonts).map(managed_font_name) {
-            if uses(&name) && !self.names.contains(&name) {
+            if uses(&name) && !self.names.contains_key(&name) {
                 let target = self.writer.allocate();
                 self.share("Font", name, target);
             }
         }
         let own = own.iter().filter(|(_, name, _)| uses(name));
-        Ok(resources(self.shared.iter().chain(own), uses))
+        // A look at everything that is shared would take longer for each page.
+        let mut places: Vec<usize> = match used {
+            Some(content) => {
+                let names = content.names.iter();
+                names
+                    .filter_map(|name| self.names.get(name).copied())
+                    .collect()
+            }
+            None => (0..self.shared.len()).collect(),
+        };
+        places.sort_unstable();
+        let shared = places.iter().filter_map(|at| self.shared.get(*at));
+        Ok(resources(shared.chain(own), |_| true))
     }
 
     /// Gives a form a place in the file and a name on the page. Its content follows with
@@ -310,7 +331,7 @@ impl<W: Write> DocumentStream<W> {
         self.writer.write_dict(page.target, dict)?;
         if self.document.compliance.requires_pdfa() {
             let facts = PageFacts::new(page.content_use, page.size, &page.links);
-            self.facts.push(facts);
+            self.facts.insert(page.index, facts);
         }
         for (annotation, link) in annotations.into_iter().zip(page.links) {
             let waits = match &link.destination {
@@ -343,7 +364,7 @@ impl<W: Write> DocumentStream<W> {
     fn check_pdfa(&mut self, is_written: bool) -> Result<Prepared> {
         let prepared = Prepared {
             fonts: self.document.font_manager.font_objects()?,
-            pages: std::mem::take(&mut self.facts),
+            pages: std::mem::take(&mut self.facts).into_values().collect(),
             packet: self.packet.take(),
             metadata: self.metadata.clone(),
         };

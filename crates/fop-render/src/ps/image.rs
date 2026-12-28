@@ -75,28 +75,22 @@ impl PsImage {
         )
     }
 
-    /// The program that paints the image side by side, each `width` wide and `height` high.
-    /// The lower left corner of the first one, at the top left, is at the origin.
-    pub fn tiles(
-        &self,
-        opacity: f64,
-        (width, height): (f64, f64),
-        (columns, rows): (u32, u32),
-    ) -> String {
+    /// The program that makes a pattern of the image the colour. Each is `width` wide and
+    /// `height` high, and the lower left corner of one of them is at the origin.
+    pub fn pattern(&self, opacity: f64, (width, height): (f64, f64)) -> String {
         let (width, height) = (factor(width), factor(height));
         // The data is needed several times, so it has to be kept.
         format!(
             "/ImageData currentfile /ASCII85Decode filter << >> /ReusableStreamDecode filter\n\
              {}\n\
              def\n\
-             0 1 {} {{ /Row exch def 0 1 {} {{ /Column exch def gsave\n\
-             Column {width} mul Row {height} mul neg translate {width} {height} scale\n\
-             ImageData 0 setfileposition\n\
+             << /PatternType 1 /PaintType 1 /TilingType 2 /BBox [0 0 {width} {height}]\n   \
+             /XStep {width} /YStep {height} /ImageData ImageData\n   \
+             /PaintProc {{ begin ImageData 0 setfileposition {width} {height} scale\n\
              {}{}\
-             image grestore }} for }} for\n",
+             image end }}\n\
+             >> matrix makepattern setpattern\n",
             self.data,
-            rows.saturating_sub(1),
-            columns.saturating_sub(1),
             self.preparation(opacity),
             self.dictionary(opacity),
         )

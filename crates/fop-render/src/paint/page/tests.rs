@@ -286,6 +286,7 @@ fn places_for_later_content_know_what_is_around_them() {
     let around = Surroundings {
         matrix: [0.0, -2.0, 2.0, 0.0, 20.0, 90.0],
         visible: Some(Frame::new(0.0, 0.0, 50.0, 60.0)),
+        is_shown: true,
     };
     let expected = format!("late 7 {around:?}");
     assert!(found.contains(&expected), "{found:?}");
@@ -396,4 +397,105 @@ fn matrices_go_from_the_inside_to_the_outside() {
     assert_eq!(apply(upwards(both, 100.0), (1.0, 98.0)), (9.0, 6.0));
     let frame = bounds(turned, Frame::new(10.0, 20.0, 30.0, 5.0));
     assert_eq!(frame, Frame::new(20.0, 60.0, 5.0, 30.0));
+}
+
+/// A place in the content of another one would never be filled.
+#[test]
+fn places_in_later_content_are_an_error() {
+    let sheet = Sheet::new(&[]);
+    let content = LateContent::from([(7, late(8))]);
+    let error = painted_with(&sheet, &late(7), &content).expect_err("test: nested");
+    let expected = "Layout error: place 8 is in the content of another place for later content";
+    assert_eq!(error.to_string(), expected);
+}
+
+/// Without rounded borders the background has no round corners either, or there would be gaps
+/// between them.
+#[test]
+fn corners_that_cannot_be_round_are_reported() {
+    let image = background(&png(1, &[[255, 0, 0]]));
+    let round = r##"x-border-radius="5pt" border="2pt solid black" background-color="#eeeeee""##;
+    let unequal = format!(r#"{round} border-left="4pt solid red""#);
+    let sheet = Sheet::new(&[
+        ("round", round),
+        ("unequal", &unequal),
+        (
+            "dashed",
+            r#"x-border-radius="5pt" border="2pt dashed black""#,
+        ),
+        ("image", &format!("{round} {image}")),
+    ]);
+    let check = |id: &str, is_round: bool, count: usize| {
+        let nodes = || sheet.block(id, [0.0, 0.0, 50.0, 40.0], Vec::new());
+        let found = painted(&sheet, &all([nodes(), nodes()]));
+        let has_curves = found.iter().any(|line| line.contains("curve"));
+        assert_eq!(has_curves, is_round, "{id} {found:?}");
+        let reported = sheet.reported();
+        let ids: Vec<&str> = reported.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(ids, vec!["render.corners-left-out"; count], "{id}");
+    };
+    check("round", true, 0);
+    check("unequal", false, 1);
+    check("dashed", false, 1);
+    check("image", true, 1);
+}
+
+#[derive(Default)]
+struct Kept(Vec<fop_layout::area::page::PageArea>);
+
+impl fop_layout::area::page::PageSink for Kept {
+    fn page(&mut self, page: fop_layout::area::page::PageArea) -> Result<()> {
+        self.0.push(page);
+        Ok(())
+    }
+
+    fn late(&mut self, _: u32, _: u32, _: Vec<PageNode>) -> Result<()> {
+        panic!("test: no citations")
+    }
+}
+
+/// 6.13.6: the content of a marker inherits from the place where it is retrieved, so it can be
+/// in a hidden block. What is hidden itself stays so.
+#[test]
+fn retrieved_markers_are_as_visible_as_their_place() {
+    let source = |hidden: &str| {
+        let data = crate::svg::base64_encode(&png(1, &[[255, 0, 0]]));
+        let image = |more: &str| {
+            format!(r#"<fo:external-graphic src="url(data:image/png;base64,{data})" {more}/>"#)
+        };
+        format!(
+            r##"<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format"><fo:layout-master-set>
+            <fo:simple-page-master master-name="p"><fo:region-body margin-top="50pt"/>
+            <fo:region-before extent="50pt"/></fo:simple-page-master></fo:layout-master-set>
+            <fo:page-sequence master-reference="p">
+            <fo:static-content flow-name="xsl-region-before"><fo:block visibility="{hidden}">
+            <fo:retrieve-marker retrieve-class-name="m"/></fo:block></fo:static-content>
+            <fo:flow flow-name="xsl-region-body"><fo:block visibility="hidden">
+            <fo:marker marker-class-name="m"><fo:block background-color="#ffff00">a{}
+            <fo:basic-link external-destination="http://example.com/">b</fo:basic-link>
+            </fo:block><fo:block visibility="visible">c{}</fo:block>
+            <fo:table table-layout="fixed" width="50pt" border-collapse="collapse"
+            border="1pt solid #0000ff"><fo:table-body><fo:table-cell><fo:block/></fo:table-cell>
+            </fo:table-body></fo:table></fo:marker></fo:block></fo:flow></fo:page-sequence>
+            </fo:root>"##,
+            image(""),
+            image(""),
+        )
+    };
+    let counts = |hidden| {
+        let sheet = Sheet::of(&source(hidden));
+        let mut pages = Kept::default();
+        let layout = fop_layout::flow::DocumentLayout::new(&sheet.fo, sheet.conversion.services());
+        layout.run(&mut pages).expect("test: laid out");
+        let found = painted(&sheet, &pages.0[0].nodes);
+        ["#ffff00", "image", "link", "#0000ff", "\""].map(|start| {
+            let lines = found.iter().filter(|line| line.starts_with(start));
+            lines.count()
+        })
+    };
+    let [background, images, links, borders, texts] = counts("visible");
+    assert_eq!([background, images, links], [1, 2, 1]);
+    assert!(borders >= 4 && texts >= 3, "{borders} {texts}");
+    // Only the text and the image of the second block, which says so
+    assert_eq!(counts("hidden"), [0, 1, 0, 0, 1]);
 }

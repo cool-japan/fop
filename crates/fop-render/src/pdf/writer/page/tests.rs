@@ -1,5 +1,6 @@
 //! Files that are written page by page, from pages made by hand
 
+use super::seed;
 use crate::pdf::{
     PdfCompliance, PdfDocument, PdfPermissions, PdfRenderer, PdfSecurity, PdfValidator,
     ValidationResult,
@@ -329,4 +330,75 @@ fn pdf_a_is_checked_at_both_ends() {
     let error = result.expect_err("test: no font").to_string();
     assert!(error.contains("the file is not complete"), "{error}");
     assert!(error.contains("Courier"), "{error}");
+}
+
+/// Pages can be complete in another order than they have in the file.
+#[test]
+fn obstacles_for_pdf_a_have_the_number_of_their_page() {
+    let sheet = sheet();
+    let mut settings = plain();
+    let result = settings.set_compliance(PdfCompliance::PdfA1b);
+    result.expect("test: possible");
+    let result = written_with(&sheet, settings, |sink| {
+        sink.page(page(0, all([sheet.text("t", "x", (0.0, 20.0)), late(0)])))?;
+        sink.page(page(1, Vec::new()))?;
+        sink.page(page(2, Vec::new()))?;
+        sink.late(0, 0, Vec::new())
+    });
+    let error = result.expect_err("test: no font").to_string();
+    let line = error.lines().find(|line| line.contains("Courier"));
+    let line = line.expect("test: the font");
+    assert!(
+        line.contains("page 1") && !line.contains("page 3"),
+        "{line}"
+    );
+}
+
+#[test]
+fn places_in_later_content_are_an_error() {
+    let sheet = sheet();
+    let result = written_with(&sheet, plain(), |sink| {
+        sink.page(page(0, late(5)))?;
+        sink.late(0, 5, late(6))
+    });
+    let expected = "Layout error: place 6 is in the content of another place for later content";
+    assert_eq!(result.expect_err("test: nested").to_string(), expected);
+}
+
+/// 7.17.4: the line has the colour of the object with the property, so it can be seen through
+/// or not whatever the colour of the text is.
+#[test]
+fn lines_have_their_own_opacity() {
+    let sheet = Sheet::of(
+        r##"<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format"><fo:layout-master-set>
+        <fo:simple-page-master master-name="p"><fo:region-body/></fo:simple-page-master>
+        </fo:layout-master-set><fo:page-sequence master-reference="p">
+        <fo:flow flow-name="xsl-region-body"><fo:block color="#ff0000" font="10pt Courier"
+        text-decoration="underline"><fo:inline id="t" color="#0000ff00">x</fo:inline></fo:block>
+        </fo:flow></fo:page-sequence></fo:root>"##,
+    );
+    assert_eq!(sheet.style("t").text.color.a, 0);
+    let file = written(&sheet, |sink| {
+        sink.page(page(0, sheet.text("t", "x", (0.0, 20.0))))
+    });
+    let content = content(&file, pages(&file)[0]);
+    assert!(content.contains("3 Tr"), "{content}");
+    // One letter is 6 wide, and the line is below the baseline.
+    let line = content.split_once("1 0 0 rg\n0 ");
+    let (_, line) = line.unwrap_or_else(|| panic!("test: no line in {content}"));
+    let numbers: Vec<&str> = line.split(' ').take(3).collect();
+    let top: f64 = numbers[0].parse().expect("test: a number");
+    assert!(top < 80.0 && numbers[1] == "6", "{line}");
+    assert!(!content.contains(" gs"), "{content}");
+}
+
+/// The key of an encrypted file that has to be the same each time depends on this.
+#[test]
+fn documents_have_seeds_of_their_own() {
+    let seeds = ["red", "red", "blue"].map(|color| {
+        let sheet = Sheet::new(&[("a", &format!(r#"color="{color}""#))]);
+        seed(&sheet.fo)
+    });
+    assert_eq!(seeds[0], seeds[1]);
+    assert_ne!(seeds[0], seeds[2]);
 }

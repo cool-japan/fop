@@ -6,14 +6,15 @@ use super::text::{line_operators, LineAt, Num};
 use crate::engine::Conversion;
 use crate::image_pixels::{turn_upwards, DocumentImages};
 use crate::paint::{
-    bounds, concat, factor, inverse, is_visible, upwards, waits_for_none, without_content, Dash,
-    Frame, LateContent, LinkArea, Matrix, PageWalker, Painter, Picture, Segment, Shape,
-    Surroundings, Target, TextRun, Tiles, IDENTITY,
+    bounds, concat, end_of_dots, factor, inverse, is_visible, late_in_late, late_places, upwards,
+    waits_for_none, without_content, Dash, Decoration, Frame, LateContent, LinkArea, Matrix,
+    PageWalker, Painter, Picture, Segment, Shape, Surroundings, Target, TextRun, Tiles, IDENTITY,
 };
 use crate::pdf::document::{
     Destination, DocumentStream, LinkAnnotation, LinkDestination, ObjectRef, PageParts, PdfDocument,
 };
 use crate::pdf::image::{ImageUse, ImageXObject};
+use crate::pdf::security::ContentDigest;
 use fop_core::FoTree;
 use fop_fonts::ShapedLine;
 use fop_layout::area::page::{PageArea, PageNode, PageNodeKind, PageSink};
@@ -84,7 +85,7 @@ impl<'a, W: Write> PdfPageSink<'a, W> {
         Ok(Self {
             walker: PageWalker::new(fo, conversion),
             resources: Resources {
-                stream: DocumentStream::new(settings, output)?,
+                stream: DocumentStream::new(settings, output, || seed(fo))?,
                 fonts: TextFonts::default(),
                 images: DocumentImages::of(conversion),
                 known: HashMap::new(),
@@ -202,6 +203,7 @@ impl<W: Write> PageSink for PdfPageSink<'_, W> {
                 page.index
             )));
         }
+        late_places(&page)?;
         let size = (page.size.0, page.size.1);
         let (width, height) = (
             Length::from_millipoints(size.0),
@@ -223,14 +225,6 @@ impl<W: Write> PageSink for PdfPageSink<'_, W> {
             inside: Inside::Page(0),
         };
         let (pieces, places) = self.paint(&page.nodes, &whole, &mut parts)?;
-        let mut declared = page.late.clone();
-        declared.retain(|place| !places.contains_key(place));
-        if let Some(&place) = declared.first() {
-            return Err(FopError::Layout(format!(
-                "place {place} is not on the page with the index {}, which waits for it",
-                page.index
-            )));
-        }
         let pending = Pending {
             parts,
             pieces,
@@ -252,7 +246,10 @@ impl<W: Write> PageSink for PdfPageSink<'_, W> {
             .places
             .remove(&place)
             .ok_or_else(|| waits_for_none(page, place))?;
-        let (pieces, _) = self.paint(&nodes, &opening, &mut pending.parts)?;
+        let (pieces, places) = self.paint(&nodes, &opening, &mut pending.parts)?;
+        if let Some(place) = places.keys().min() {
+            return Err(late_in_late(*place));
+        }
         let is_place = |piece: &Piece| matches!(piece, Piece::Late(number) if *number == place);
         if let Some(at) = pending.pieces.iter().position(is_place) {
             pending.pieces.splice(at..=at, pieces);
@@ -263,6 +260,15 @@ impl<W: Write> PageSink for PdfPageSink<'_, W> {
         self.pending.insert(page, pending);
         Ok(())
     }
+}
+
+/// Bytes that depend on the document, although no page of it is known yet
+fn seed(fo: &FoTree) -> Vec<u8> {
+    let mut digest = ContentDigest::default();
+    for (_, node) in fo.iter() {
+        digest.update(format!("{node:?}").as_bytes());
+    }
+    digest.file_id()
 }
 
 /// Writes the operators for a page. In them, y grows upwards from the bottom.
@@ -516,10 +522,14 @@ impl<W: Write> Painter for PagePainter<'_, W> {
                         self.write(format_args!("1 J [0 {}] 0 d\n", Num(*distance)));
                     }
                 }
+                let to = match dash {
+                    Dash::Dashes { .. } => *to,
+                    Dash::Dots { distance } => end_of_dots(*from, *to, *distance),
+                };
                 self.write(format_args!("{} w ", Num(*width)));
                 self.point(*from);
                 self.content.push_str("m ");
-                self.point(*to);
+                self.point(to);
                 self.content.push_str("l S\n");
             }
         }
@@ -530,6 +540,9 @@ impl<W: Write> Painter for PagePainter<'_, W> {
         if self.error.is_some() {
             return;
         }
+        // Lines in the colour of an object around the text can have another opacity.
+        let bars = run.decoration_frames();
+        let are_apart = bars.iter().any(|(_, color)| color.a != run.color.a);
         // An opacity of zero makes text invisible without a graphics state for it.
         let is_translucent = !matches!(run.color.a, 0 | 255);
         if is_translucent {
@@ -543,12 +556,21 @@ impl<W: Write> Painter for PagePainter<'_, W> {
             size: run.size,
             metrics: &run.metrics,
             color: run.color,
-            decoration: run.decoration,
+            decoration: if are_apart {
+                Decoration::default()
+            } else {
+                run.decoration
+            },
         };
         let operators = line_operators(&place, &self.resources.fonts);
         self.content.push_str(&operators);
         if is_translucent {
             self.content.push_str("Q\n");
+        }
+        if are_apart {
+            for (frame, color) in bars {
+                self.shape(&Shape::Rectangle { frame, color });
+            }
         }
     }
 
@@ -615,10 +637,7 @@ impl<W: Write> Painter for PagePainter<'_, W> {
             around: *around,
             inside,
         };
-        if self.places.insert(place, opening).is_some() {
-            let error = FopError::Layout(format!("place {place} is on a page twice"));
-            self.error.get_or_insert(error);
-        }
+        self.places.insert(place, opening);
     }
 }
 

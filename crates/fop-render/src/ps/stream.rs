@@ -64,7 +64,11 @@ impl<'a, W: Write> PsPageSink<'a, W> {
             );
             check_size(self.count, size)?;
             self.count += 1;
-            let nodes = page.nodes.iter().chain(late.values().flatten());
+            // In an order that is the same each time
+            let mut contents: Vec<_> = late.iter().collect();
+            contents.sort_unstable_by_key(|(place, _)| **place);
+            let contents = contents.into_iter().flat_map(|(_, nodes)| nodes);
+            let nodes = page.nodes.iter().chain(contents);
             let conversion = self.walker.conversion().clone();
             self.fonts
                 .collect_page(&conversion, visible_lines(nodes), self.count)?;

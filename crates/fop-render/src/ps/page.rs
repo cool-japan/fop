@@ -5,8 +5,8 @@ use super::fonts::{EmbeddedFont, Fonts, PsFont, Shown};
 use super::image::PsImage;
 use super::Images;
 use crate::paint::{
-    self, factor, number, Dash, Frame, Item, Lines, LinkArea, Matrix, Painter, Picture, Segment,
-    Shape, TextRun, Tiles,
+    self, end_of_dots, factor, number, Dash, Frame, Item, Lines, LinkArea, Matrix, Painter,
+    Picture, Segment, Shape, TextRun, Tiles,
 };
 use fop_fonts::{FontKey, PlacedGlyph};
 use fop_layout::{AreaId, AreaTree};
@@ -146,12 +146,14 @@ impl PsPage {
             } => {
                 self.push("gsave");
                 self.set_color(*color, opacity);
+                let mut end = *to;
                 let dash = match dash {
                     Dash::Dashes { on, off } => {
                         format!("[{} {}] 0 setdash", number(*on), number(*off))
                     }
                     // Dashes of no length with round ends are dots.
                     Dash::Dots { distance } => {
+                        end = end_of_dots(*from, *to, *distance);
                         format!("1 setlinecap [0 {}] 0 setdash", number(*distance))
                     }
                 };
@@ -159,7 +161,7 @@ impl PsPage {
                     "{} setlinewidth {dash} NP {} M {} L stroke",
                     number(*width),
                     self.point(*from),
-                    self.point(*to)
+                    self.point(end)
                 ));
                 self.push("grestore");
             }
@@ -385,11 +387,14 @@ impl Painter for PagePainter<'_> {
         };
         let area = self.page.rectangle(tiles.area);
         let corner = self.page.point((first.x, first.y + first.height));
-        self.page
-            .push(format!("gsave {area} rectclip {corner} translate"));
-        let count = (tiles.columns, tiles.rows);
-        let program = image.tiles(opacity, (first.width, first.height), count);
+        self.page.push(format!("gsave {corner} translate"));
+        let program = image.pattern(opacity, (first.width, first.height));
         self.page.push(program.trim_end());
-        self.page.push("grestore");
+        // The pattern stays where it is.
+        let back = [first.x, self.page.height - first.y - first.height].map(|by| number(-by));
+        self.page.push(format!(
+            "{} translate {area} rectfill grestore",
+            back.join(" ")
+        ));
     }
 }

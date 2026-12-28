@@ -20,15 +20,15 @@ pub(crate) use background::Tiles;
 #[cfg(feature = "raster")]
 pub(crate) use glyphs::MAX_REPORTED;
 pub(crate) use glyphs::{has_objects, items, readable, win_ansi_char, FontProblems, Item};
-pub(crate) use held::{waits_for_none, without_content, CompletePage, HeldPages};
+pub(crate) use held::{late_places, waits_for_none, without_content, CompletePage, HeldPages};
 pub(crate) use outline::{outline_of, Drawing};
 #[cfg(feature = "raster")]
 pub(crate) use page::apply;
 pub(crate) use page::{
-    bounds, concat, intersection, inverse, is_visible, upwards, LateContent, Matrix, PageWalker,
-    Surroundings, IDENTITY,
+    bounds, concat, intersection, inverse, is_visible, late_in_late, upwards, LateContent, Matrix,
+    PageWalker, Surroundings, IDENTITY,
 };
-pub(crate) use shape::{Dash, Segment, Shape};
+pub(crate) use shape::{end_of_dots, Dash, Segment, Shape};
 #[cfg(feature = "raster")]
 pub(crate) use text::TextSource;
 pub(crate) use text::{

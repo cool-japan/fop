@@ -7,7 +7,7 @@ use fop_context::{Event, EventId, Severity};
 use fop_core::style::{
     self, BackgroundAttachment, BackgroundImage, Keyword, RuleStyle, Visibility,
 };
-use fop_core::{ComputedStyle, FoTree, NodeId};
+use fop_core::{ComputedStyle, FoNodeData, FoTree, NodeId};
 use fop_layout::area::page::{Decoration, LinkTarget, PageNode, PageNodeKind};
 use fop_layout::area::BorderStyle;
 use fop_layout::flow::style::is_turned;
@@ -18,6 +18,16 @@ use std::sync::Arc;
 
 /// A part of a background that no renderer paints.
 pub(crate) const BACKGROUND_LEFT_OUT: EventId = EventId::new("render.background-left-out");
+
+/// Rounded corners of a box that no renderer paints.
+pub(crate) const CORNERS_LEFT_OUT: EventId = EventId::new("render.corners-left-out");
+
+/// Such content is there when it is painted, so it cannot wait for more.
+pub(crate) fn late_in_late(place: u32) -> FopError {
+    FopError::Layout(format!(
+        "place {place} is in the content of another place for later content"
+    ))
+}
 
 /// The matrix `[a b c d e f]` for `x' = a x + c y + e` and `y' = b x + d y + f`
 pub(crate) type Matrix = [f64; 6];
@@ -89,6 +99,8 @@ pub(crate) struct Surroundings {
     pub matrix: Matrix,
     /// What can be seen, in the coordinates of the page; `None` if nothing can
     pub visible: Option<Frame>,
+    /// Whether `visibility` shows the box around the node
+    pub is_shown: bool,
 }
 
 impl Surroundings {
@@ -98,6 +110,7 @@ impl Surroundings {
         Self {
             matrix: IDENTITY,
             visible: Some(Frame::new(0.0, 0.0, size(width), size(height))),
+            is_shown: true,
         }
     }
 }
@@ -223,7 +236,10 @@ impl<'a> PageWalker<'a> {
                         painter.begin_opacity(opacity);
                         inside.is_group = true;
                     }
-                    if is_visible(&decoration.style) && self.is_visible(node.node) {
+                    let is_shown =
+                        is_visible(&decoration.style) && self.is_visible(node.node, now.is_shown);
+                    now.is_shown = is_visible(&decoration.style);
+                    if is_shown {
                         let is_inline = matches!(node.kind, PageNodeKind::InlineBox(_));
                         let turned = is_inline && is_turned(&decoration.style);
                         self.paint_box(node.node, decoration, turned, place, painter)?;
@@ -243,13 +259,13 @@ impl<'a> PageWalker<'a> {
                     }
                 }
                 PageNodeKind::Image(image) => {
-                    if self.is_visible(node.node) {
+                    if self.is_visible(node.node, now.is_shown) {
                         painter.image(Picture::Id(*image), place);
                     }
                 }
                 PageNodeKind::Link(target) => {
                     // What cannot be seen cannot be clicked.
-                    if self.is_visible(node.node) {
+                    if self.is_visible(node.node, now.is_shown) {
                         let target = match target {
                             LinkTarget::Id(id) => Target::Id(id),
                             LinkTarget::Uri(uri) => Target::Uri(uri),
@@ -263,8 +279,8 @@ impl<'a> PageWalker<'a> {
                         inside.is_link = true;
                     }
                 }
+                PageNodeKind::Late(place) if !is_page => return Err(late_in_late(*place)),
                 PageNodeKind::Late(place) => match late.get(place) {
-                    // There are no late places in such content.
                     Some(nodes) => self.walk(nodes, &LateContent::new(), now, painter, false)?,
                     None => painter.late(*place, &now),
                 },
@@ -275,11 +291,29 @@ impl<'a> PageWalker<'a> {
         Ok(())
     }
 
-    /// Whether the object is visible that made an area. Text and boxes have a style of
-    /// their own, which is another one if they come from an `fo:marker`.
-    fn is_visible(&self, node: Option<NodeId>) -> bool {
-        let node = node.and_then(|node| self.fo.get(node));
-        node.is_none_or(|node| is_visible(&node.style))
+    /// Whether the object is visible that made an area. `is_shown` tells it for the box
+    /// around the area.
+    ///
+    /// Only text and boxes have a style of their own. The style in the tree is another one
+    /// for the content of an `fo:marker`: what it inherits there comes from the place of the
+    /// marker, and not from that where it is retrieved (XSL-FO 1.1, 6.13.6).
+    fn is_visible(&self, node: Option<NodeId>, is_shown: bool) -> bool {
+        let Some(node) = node.and_then(|node| self.fo.get(node)) else {
+            return true;
+        };
+        let own = is_visible(&node.style);
+        if own == is_shown {
+            return own;
+        }
+        let mut around = node.parent();
+        while let Some(node) = around.and_then(|node| self.fo.get(node)) {
+            if matches!(node.data, FoNodeData::Marker { .. }) {
+                let is_inherited = is_visible(&node.style) == own;
+                return if is_inherited { is_shown } else { own };
+            }
+            around = node.parent();
+        }
+        own
     }
 
     fn paint_box(
@@ -290,7 +324,14 @@ impl<'a> PageWalker<'a> {
         place: Frame,
         painter: &mut impl Painter,
     ) -> Result<()> {
-        let edges = Edges::of(decoration, turned);
+        let mut edges = Edges::of(decoration, turned);
+        let has_corners = edges.radii.iter().any(|radius| *radius > 0.0);
+        if has_corners && !shape::can_be_round(edges.widths, edges.colors, edges.styles) {
+            edges.radii = [0.0; 4];
+            let what = "rounded corners are possible only between borders that are solid or \
+                        double and alike on all sides; the corners are square";
+            self.leave_out(node, CORNERS_LEFT_OUT, what)?;
+        }
         let background = &decoration.style.background;
         // XSL-FO 1.1, 4.2.3 and 7.8: the background is that of the padding rectangle.
         let (padding, radii) = shape::inside(place, edges.widths, edges.radii);
@@ -300,18 +341,23 @@ impl<'a> PageWalker<'a> {
         match &background.image {
             BackgroundImage::None => {}
             BackgroundImage::Gradient(_) => {
-                self.leave_out(node, "a gradient as background-image is not painted")?;
+                let what = "a gradient as background-image is not painted";
+                self.leave_out(node, BACKGROUND_LEFT_OUT, what)?;
             }
             BackgroundImage::Uri(source) => {
                 if background.attachment == BackgroundAttachment::Fixed {
                     let what = "background-attachment=\"fixed\" is not possible on paper; the \
                                 image is where \"scroll\" puts it";
-                    self.leave_out(node, what)?;
+                    self.leave_out(node, BACKGROUND_LEFT_OUT, what)?;
                 }
                 let tiles = self
                     .background_image(node, source)?
                     .and_then(|(image, size)| Some((image, Tiles::of(background, padding, size)?)));
                 if let Some((image, tiles)) = tiles {
+                    if radii.iter().any(|radius| *radius > 0.0) {
+                        let what = "the image of a background is not cut off by rounded corners";
+                        self.leave_out(node, CORNERS_LEFT_OUT, what)?;
+                    }
                     painter.background(image, &tiles);
                 }
             }
@@ -326,12 +372,13 @@ impl<'a> PageWalker<'a> {
     fn leave_out(
         &mut self,
         node: Option<NodeId>,
+        id: EventId,
         message: &'static str,
     ) -> std::result::Result<(), StopReason> {
         if !self.reported.insert((node, message)) {
             return Ok(());
         }
-        let mut event = Event::new(BACKGROUND_LEFT_OUT, Severity::Warning, message);
+        let mut event = Event::new(id, Severity::Warning, message);
         if let Some(node) = node.and_then(|node| self.fo.get(node)) {
             event = event.at(node.location);
         }

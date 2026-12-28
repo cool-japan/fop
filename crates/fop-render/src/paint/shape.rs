@@ -96,6 +96,31 @@ pub(crate) fn inside(frame: Frame, widths: [f64; 4], radii: [f64; 4]) -> (Frame,
     (inner, radii)
 }
 
+/// Whether borders on all sides are painted as one ring without seams
+fn is_one_ring(colors: [Color; 4], styles: [BorderStyle; 4]) -> bool {
+    matches!(styles[0], BorderStyle::Solid | BorderStyle::Double)
+        && colors.iter().all(|c| *c == colors[0])
+        && styles.iter().all(|s| *s == styles[0])
+}
+
+/// Whether [`borders`] can make the corners round: there is no border, or it is one ring
+pub(crate) fn can_be_round(widths: [f64; 4], colors: [Color; 4], styles: [BorderStyle; 4]) -> bool {
+    let count = widths.iter().filter(|width| **width > 0.0).count();
+    count == 0 || (count == 4 && is_one_ring(colors, styles))
+}
+
+/// Where a dotted line ends in a format whose dots are dashes of no length. It is a little
+/// behind the last dot, which would be missing if the numbers of the file were rounded up.
+pub(crate) fn end_of_dots(from: Point, to: Point, distance: f64) -> Point {
+    let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+    let length = dx.hypot(dy);
+    if length <= 0.0 {
+        return to;
+    }
+    let part = distance / 4.0 / length;
+    (to.0 + dx * part, to.1 + dy * part)
+}
+
 /// The border of an area. The arrays are in the order top, right, bottom, left.
 pub(crate) fn borders(
     frame: Frame,
@@ -110,10 +135,7 @@ pub(crate) fn borders(
     // A side that is not there takes no space from its neighbours.
     let widths: [f64; 4] = std::array::from_fn(|i| if visible[i] { widths[i] } else { 0.0 });
 
-    let uniform = visible == [true; 4]
-        && colors.iter().all(|c| *c == colors[0])
-        && styles.iter().all(|s| *s == styles[0]);
-    if uniform && matches!(styles[0], BorderStyle::Solid | BorderStyle::Double) {
+    if visible == [true; 4] && is_one_ring(colors, styles) {
         if colors[0].is_transparent() {
             return Vec::new();
         }
@@ -501,6 +523,15 @@ mod tests {
         // The dots have a radius of 1, so the first centre is 1 below the top.
         assert_eq!((*first, *last), ((109.0, 21.0), (109.0, 69.0)));
         assert!((48.0 / distance - 12.0).abs() < 1e-9);
+    }
+
+    /// The dots have a distance of 8 and the last one is at 40, so nothing more begins before
+    /// 48.
+    #[test]
+    fn a_line_goes_on_behind_its_last_dot() {
+        assert_eq!(end_of_dots((0.0, 3.0), (40.0, 3.0), 8.0), (42.0, 3.0));
+        assert_eq!(end_of_dots((1.0, 48.0), (1.0, 8.0), 8.0), (1.0, 6.0));
+        assert_eq!(end_of_dots((1.0, 2.0), (1.0, 2.0), 8.0), (1.0, 2.0));
     }
 
     #[test]

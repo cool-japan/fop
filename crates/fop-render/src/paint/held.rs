@@ -1,7 +1,7 @@
 //! Pages that wait for content which depends on later ones
 
 use super::LateContent;
-use fop_layout::area::page::{PageArea, PageNode};
+use fop_layout::area::page::{PageArea, PageNode, PageNodeKind};
 use fop_types::{FopError, Result};
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -27,8 +27,8 @@ pub(crate) struct HeldPages {
 
 impl HeldPages {
     /// Adds a page and returns those that are complete now.
-    pub fn page(&mut self, mut page: PageArea) -> Result<Vec<CompletePage>> {
-        let open: HashSet<u32> = std::mem::take(&mut page.late).into_iter().collect();
+    pub fn page(&mut self, page: PageArea) -> Result<Vec<CompletePage>> {
+        let open = late_places(&page)?;
         let position = self.first + self.pages.len();
         if !open.is_empty() && self.positions.insert(page.index, position).is_some() {
             return Err(FopError::Layout(format!(
@@ -85,6 +85,32 @@ impl HeldPages {
     }
 }
 
+/// The places on a page whose content is still to come
+///
+/// # Errors
+///
+/// Fails if a number is not on the page or twice, because something would be missing then.
+pub(crate) fn late_places(page: &PageArea) -> Result<HashSet<u32>> {
+    let mut places = HashSet::new();
+    for node in &page.nodes {
+        if let PageNodeKind::Late(place) = node.kind {
+            if !places.insert(place) {
+                return Err(FopError::Layout(format!(
+                    "place {place} is twice on the page with the index {}",
+                    page.index
+                )));
+            }
+        }
+    }
+    match page.late.iter().find(|place| !places.contains(place)) {
+        Some(place) => Err(FopError::Layout(format!(
+            "place {place} is not on the page with the index {}, which waits for it",
+            page.index
+        ))),
+        None => Ok(places),
+    }
+}
+
 pub(crate) fn waits_for_none(page: u32, place: u32) -> FopError {
     FopError::Layout(format!(
         "content for place {place} on the page with the index {page}, which waits for none"
@@ -100,11 +126,18 @@ pub(crate) fn without_content(page: u32, place: u32) -> FopError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fop_layout::area::page::open;
 
     fn page(index: u32, late: &[u32]) -> PageArea {
+        let mut nodes = Vec::new();
+        for place in late {
+            let node = PageNode::new(None, [0; 4], PageNodeKind::Late(*place));
+            open(&mut nodes, node);
+        }
         PageArea {
             index,
             late: late.to_vec(),
+            nodes,
             ..PageArea::default()
         }
     }
@@ -147,5 +180,33 @@ mod tests {
         let error = held.finish().expect_err("test: open");
         let expected = "Layout error: place 1 on the page with the index 7 has no content";
         assert_eq!(error.to_string(), expected);
+    }
+
+    /// Content that would be missing in the output is an error at once, or at the end.
+    #[test]
+    fn places_are_on_their_page_once() {
+        let error = |page| {
+            let result = HeldPages::default().page(page);
+            result.expect_err("test: a wrong page").to_string()
+        };
+        assert_eq!(
+            error(page(3, &[8, 8])),
+            "Layout error: place 8 is twice on the page with the index 3"
+        );
+        let mut nowhere = page(3, &[8]);
+        nowhere.nodes.clear();
+        assert_eq!(
+            error(nowhere),
+            "Layout error: place 8 is not on the page with the index 3, which waits for it"
+        );
+        let mut undeclared = page(3, &[8]);
+        undeclared.late.clear();
+        let mut held = HeldPages::default();
+        assert_eq!(numbers(held.page(undeclared)), []);
+        let error = held.finish().expect_err("test: open").to_string();
+        assert_eq!(
+            error,
+            "Layout error: place 8 on the page with the index 3 has no content"
+        );
     }
 }

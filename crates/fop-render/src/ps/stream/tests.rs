@@ -72,6 +72,8 @@ fn ghostscript_shows_turned_and_repeated_images() {
     let image = sheet.image(file, [10.0, 100.0, 40.0, 10.0]);
     let turned = clip([100.0, 0.0, 5.0, 100.0], turn_left(100.0, image));
     let program = written(&sheet, |sink| sink.page(page(0, all([tiles, turned]))));
+    // The images are not painted one by one: of the smallest there are half a million on a page.
+    assert_eq!(program.matches("makepattern").count(), 1);
     let Some((width, height, samples)) = ghostscript("turned-tiles", &program) else {
         return;
     };

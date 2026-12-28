@@ -1,4 +1,5 @@
-//! The new layout engine in the harness: a page made by hand becomes a PDF file, and the marks for the new engine work like the others.
+//! The new layout engine in the harness: a page made by hand becomes a PDF file, and the
+//! marks for the new engine work like the others.
 
 use crate::expect::{self, Engine};
 use crate::runner::{conversion, convert_file, convert_new, documents, judge, write, Case};
