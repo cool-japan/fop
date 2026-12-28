@@ -1,1 +1,441 @@
-//! Shaped text as a list of boxes and joints
+//! The boxes of a paragraph, and the joints between them
+//!
+//! A box is the text from one place where a line can end to the next one, without
+//! the white space that vanishes there. That white space is the length of the
+//! joint without a break. All lengths are differences of
+//! [`ShapedParagraph::position`], so they add up exactly. Borders, padding and
+//! spaces of inline objects come from the frames of the pieces, inside of a box as
+//! between two of them.
+
+use super::collect::Collected;
+use super::white_space::RemovedCounts;
+use crate::flow::element::{BreakTo, Elastic, Item, Joint, List, Payload};
+use crate::flow::frame::{between, Frame, SpaceSpec};
+use crate::flow::Mpt;
+use crate::Services;
+use fop_core::{NodeId, Result};
+use fop_fonts::{BreakKind, BreakOpportunity, JustifyRule, LineEnd, ShapedParagraph};
+use fop_resources::ImageId;
+use std::ops::Range;
+use std::sync::Arc;
+
+/// A paragraph at one width
+#[derive(Clone, Debug)]
+pub struct Paragraph {
+    /// What does not depend on the width
+    pub text: Arc<ParagraphText>,
+    /// The boxes. The list is closed.
+    pub items: List<Pieces>,
+    /// The lines, when they are known
+    pub lines: Vec<Line>,
+    /// The frame that stands for the paragraph, of kind
+    /// [`FrameKind::Inline`](crate::flow::frame::FrameKind::Inline)
+    pub frame: Arc<Frame>,
+}
+
+impl Paragraph {
+    /// The boxes of a paragraph, still without lines
+    ///
+    /// A word that is wider than `width` can be broken at any character, unless
+    /// `wrap-option` forbids it.
+    ///
+    /// # Errors
+    ///
+    /// If the job has to stop, or if the font has no hyphen that can be used
+    pub fn new(collected: &Collected, services: Services<'_>, width: Mpt) -> Result<Self> {
+        Ok(Self {
+            text: Arc::clone(&collected.text),
+            items: items(&collected.text, services, width)?,
+            lines: Vec::new(),
+            frame: Arc::clone(&collected.frame),
+        })
+    }
+
+    /// The text of a line from joint `from` to joint `to`, without what vanishes at
+    /// its ends
+    #[must_use]
+    pub fn line_text(&self, from: usize, to: usize) -> Range<u32> {
+        let text = |at| self.items.get(at).map(|item| item.payload.text.clone());
+        let last = to.checked_sub(1).filter(|&last| last >= from);
+        let (Some(first), Some(last)) = (text(from), last.and_then(text)) else {
+            return 0..0;
+        };
+        let start = self.text.start_after(first.start).min(last.end);
+        start..self.text.end_before(last.end).max(start)
+    }
+
+    /// Whether the line that ends at joint `to` has a hyphen there. The text does
+    /// not tell: after a soft hyphen before a space there is none.
+    #[must_use]
+    pub fn line_end(&self, to: usize) -> LineEnd {
+        let last = to.checked_sub(1).and_then(|last| self.items.get(last));
+        let Some(offset) = last.map(|item| item.payload.text.end) else {
+            return LineEnd::Plain;
+        };
+        let breaks = self.text.shaped.breaks();
+        let found = breaks.binary_search_by_key(&offset, |at| at.offset);
+        match found.ok().and_then(|at| breaks.get(at)) {
+            Some(at) if at.kind == BreakKind::Hyphen => LineEnd::Hyphen,
+            _ => LineEnd::Plain,
+        }
+    }
+}
+
+/// The text of a paragraph and what it consists of, shared by all widths
+#[derive(Debug)]
+pub struct ParagraphText {
+    /// The glyphs
+    pub shaped: ShapedParagraph,
+    /// The pieces in the order of the text, without gaps. The number of a piece is
+    /// that of its span in the text of the fonts.
+    pub pieces: Vec<Piece>,
+    /// The room for justification. The breaker and
+    /// [`ShapedLine::justify`](fop_fonts::ShapedLine::justify) have to use the same.
+    pub rule: JustifyRule,
+    /// How many characters of the document are not in the text, by rule
+    pub removed: RemovedCounts,
+    /// Bytes that have no length at the start of a line
+    pub(super) at_start: Vec<Range<u32>>,
+    /// Bytes that have no length at the end of a line
+    pub(super) at_end: Vec<Range<u32>>,
+}
+
+impl ParagraphText {
+    /// Whether there is nothing to see, only ids and markers
+    ///
+    /// Such a paragraph has a box, but should not become a line.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        let empty = |piece: &Piece| {
+            let mut frames = std::iter::successors(Some(&piece.frame), |frame| frame.around());
+            frames.all(|frame| frame.edge.iter().all(|edge| edge.is_empty()))
+        };
+        self.shaped.text().is_empty() && self.pieces.iter().all(empty)
+    }
+
+    /// The piece with the character at a byte of the text
+    #[must_use]
+    pub fn piece_at(&self, offset: u32) -> Option<&Piece> {
+        let at = self
+            .pieces
+            .partition_point(|piece| piece.range.end <= offset);
+        self.pieces.get(at)
+    }
+
+    /// Where the text of a line begins that starts at `offset`
+    fn start_after(&self, offset: u32) -> u32 {
+        let next = self.at_start.partition_point(|range| range.end <= offset);
+        let inside = self
+            .at_start
+            .get(next)
+            .filter(|range| range.start <= offset);
+        inside.map_or(offset, |range| range.end)
+    }
+
+    /// Where the text of a line ends that has the text up to `offset`
+    fn end_before(&self, offset: u32) -> u32 {
+        let next = self.at_end.partition_point(|range| range.end < offset);
+        let inside = self.at_end.get(next).filter(|range| range.start < offset);
+        inside.map_or(offset, |range| range.start)
+    }
+
+    /// The length of a part of the text, with the room for justification
+    fn length(&self, range: Range<u32>) -> Elastic {
+        let len = self.shaped.position(range.end) - self.shaped.position(range.start);
+        let gaps = self.shaped.gaps(range);
+        let room = Mpt::from(gaps.spaces) * self.rule.space.to_mpt()
+            + Mpt::from(gaps.ideographs) * self.rule.ideograph.to_mpt();
+        Elastic {
+            min: len,
+            opt: len,
+            max: len + room,
+        }
+    }
+
+    /// Whether a line may end at a place between two characters: not in a number,
+    /// and not where `wrap-option` is `no-wrap`
+    ///
+    /// Between two inline objects the one around both decides.
+    fn wraps(&self, offset: u32) -> bool {
+        let before = offset.checked_sub(1).and_then(|last| self.piece_at(last));
+        let (Some(before), Some(after)) = (before, self.piece_at(offset)) else {
+            return true;
+        };
+        if std::ptr::eq(before, after) {
+            return !matches!(before.kind, InlineKind::Slot(_)) && before.frame.style.text.wrap;
+        }
+        let common = between(Some(&before.frame), &[], Some(&after.frame)).common;
+        common.is_none_or(|frame| frame.style.text.wrap)
+    }
+}
+
+/// The part of a paragraph that a box stands for
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pieces {
+    /// Numbers of the pieces. The first and the last one may reach into the boxes
+    /// next to this one.
+    pub pieces: Range<u32>,
+    /// Bytes of the text up to the next box, with the white space between them
+    pub text: Range<u32>,
+}
+
+impl Payload for Pieces {}
+
+/// A part of a paragraph in one frame and one text style, or an object
+#[derive(Clone, Debug)]
+pub struct Piece {
+    /// The innermost frame around it, of kind
+    /// [`FrameKind::Inline`](crate::flow::frame::FrameKind::Inline)
+    pub frame: Arc<Frame>,
+    /// Bytes of the text
+    pub range: Range<u32>,
+    /// What it is
+    pub kind: InlineKind,
+    /// The width of an object, which the fonts do not know; 0 for text
+    pub len: Elastic,
+    /// How far it reaches above the baseline of the line, when it is known
+    pub above: Mpt,
+    /// How far it reaches below the baseline of the line
+    pub below: Mpt,
+    /// How far its own baseline is above that of the line
+    pub shift: Mpt,
+}
+
+/// What a [`Piece`] is
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum InlineKind {
+    /// Text
+    Text,
+    /// Reserved text in the place of a page number
+    Slot(Slot),
+    /// `fo:leader`, U+FFFC in the text
+    Leader(NodeId),
+    /// An image, U+FFFC in the text
+    Image(ImageId),
+    /// Nothing, in an empty inline with an id, a border or a space
+    Nothing,
+}
+
+/// Which page number
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Slot {
+    /// `fo:page-number`
+    PageNumber,
+    /// This `fo:page-number-citation`, whose `ref-id` may still be unknown
+    Citation(NodeId),
+    /// This `fo:page-number-citation-last`
+    CitationLast(NodeId),
+}
+
+/// A line of a paragraph
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Line {
+    /// Its boxes
+    pub items: Range<u32>,
+    /// Its height
+    pub height: Elastic,
+    /// The space before and after it that `line-height` adds
+    pub leading: [SpaceSpec; 2],
+    /// The distance from its top to the baseline
+    pub baseline: Mpt,
+    /// The width that is there for it
+    pub width: Mpt,
+    /// The distance from the start edge of the block, as for `text-indent`
+    pub start: Mpt,
+    /// Whether it is the last one of the paragraph, or ends at a line feed
+    pub last: bool,
+}
+
+// Other threads can lay out the same paragraph at other widths.
+const _: () = {
+    const fn shared<T: Send + Sync>() {}
+    shared::<Paragraph>();
+};
+
+/// The boxes of a paragraph for lines of about this width
+fn items(text: &ParagraphText, services: Services<'_>, width: Mpt) -> Result<List<Pieces>> {
+    let mut boxes = Boxes {
+        text,
+        services,
+        list: List::new(),
+        state: State::default(),
+    };
+    let breaks = text.shaped.breaks();
+    for at in breaks {
+        services.ctx.checkpoint()?;
+        let is_last = at.offset as usize == text.shaped.text().len();
+        if !is_last && at.kind != BreakKind::Mandatory && !text.wraps(at.offset) {
+            continue;
+        }
+        let before = boxes.state.clone();
+        boxes.add(at)?;
+        if boxes.last_extent() > width {
+            // The same again, with places inside of the word
+            // behind the first character that can be seen
+            let start = text.start_after(before.start);
+            let content = start..text.end_before(at.offset).max(start);
+            let inside = text.shaped.emergency_breaks(content);
+            let mut inside = inside.filter(|&at| text.wraps(at)).peekable();
+            if inside.peek().is_some() {
+                boxes.list.truncate(boxes.list.len() - 1);
+                boxes.state = before;
+                for offset in inside {
+                    boxes.add(&BreakOpportunity {
+                        offset,
+                        content_end: offset,
+                        kind: BreakKind::Emergency,
+                    })?;
+                }
+                boxes.add(at)?;
+            }
+        }
+    }
+    if breaks.is_empty() && !text.pieces.is_empty() {
+        boxes.push(0..0, text.pieces.len());
+    }
+    let last = boxes.state.previous.map(|last| &*text.pieces[last].frame);
+    let mut joint = between(last, &[], None).joint(false);
+    joint.before += boxes.state.gap.before;
+    boxes.list.close(joint);
+    Ok(boxes.list)
+}
+
+struct Boxes<'t> {
+    text: &'t ParagraphText,
+    services: Services<'t>,
+    list: List<Pieces>,
+    state: State,
+}
+
+/// Where the next box begins, and what is known of its joint
+#[derive(Clone, Debug, Default)]
+struct State {
+    /// Where it begins in the text
+    start: u32,
+    /// The last place where a line has to begin
+    line_start: u32,
+    /// The first piece that is not wholly in a box
+    next: usize,
+    /// The last piece of the last box
+    previous: Option<usize>,
+    /// What the text has at the joint after the last box, and what a break costs
+    gap: Joint,
+}
+
+impl Boxes<'_> {
+    /// The length of a line with the last box alone
+    fn last_extent(&self) -> Mpt {
+        let Some(last) = self.list.len().checked_sub(1) else {
+            return 0;
+        };
+        let (joint, item) = (self.list.joint(last), self.list.get(last));
+        let (Some(joint), Some(item)) = (joint, item) else {
+            return 0;
+        };
+        let frame = |number: usize| self.text.pieces.get(number).map(|piece| &*piece.frame);
+        let previous = self.state.previous.and_then(frame);
+        let end = between(previous, &[], frame(self.state.next)).joint(false);
+        joint.after.opt + item.len.opt + end.before.opt + self.state.gap.before.opt
+    }
+
+    /// Adds the box that ends at a place, and finds out what the text has there.
+    fn add(&mut self, at: &BreakOpportunity) -> Result<()> {
+        let (text, session) = (self.text, self.services.fonts);
+        let start = self.state.start;
+        // Where the text ends that is left if the line ends here. It can be before
+        // the box.
+        let line_end = text.end_before(at.offset).max(self.state.line_start);
+        let content_end = line_end.max(start);
+        let is_last = at.offset as usize == text.shaped.text().len();
+
+        let pieces = &text.pieces;
+        let mut end = self.state.next;
+        while pieces
+            .get(end)
+            .is_some_and(|piece| is_last || piece.range.start < at.offset)
+        {
+            end += 1;
+        }
+        self.push(start..at.offset, end);
+        let reaches_on = pieces[..end]
+            .last()
+            .is_some_and(|p| p.range.end > at.offset);
+        self.state.next = if reaches_on { end - 1 } else { end };
+
+        let position = |offset| text.shaped.position(offset);
+        let edges = |at: BreakOpportunity| text.shaped.edges(session, &at);
+        let before = edges(BreakOpportunity {
+            content_end: line_end,
+            ..*at
+        })?;
+        let begin = text.start_after(at.offset);
+        let after = edges(BreakOpportunity {
+            offset: begin,
+            content_end: begin,
+            kind: BreakKind::Allowed,
+        })?;
+        let removed = position(line_end) - position(content_end);
+        let mut gap = Joint {
+            none: text.length(content_end..at.offset),
+            before: Elastic::rigid(removed + before.before),
+            after: Elastic::rigid(position(at.offset) - position(begin) + after.after),
+            ..Joint::default()
+        };
+        gap.cost.emergency = at.kind == BreakKind::Emergency;
+        if at.kind == BreakKind::Mandatory {
+            gap.cost.forced = BreakTo::Column;
+            self.state.line_start = at.offset;
+        }
+        self.state.start = at.offset;
+        self.state.gap = gap;
+        Ok(())
+    }
+
+    /// Adds a box with the pieces up to number `end`.
+    fn push(&mut self, range: Range<u32>, end: usize) {
+        let text = self.text;
+        let pieces = self.state.next..end;
+        let content_end = text.end_before(range.end).max(range.start);
+        // An empty range would count as a gap between two ideographs.
+        let mut len = if content_end == range.start {
+            Elastic::ZERO
+        } else {
+            text.length(range.start..content_end)
+        };
+        for number in pieces.clone() {
+            super::collect::work(1);
+            let piece = &text.pieces[number];
+            // A piece of an object has one character, so no other box has it.
+            len += piece.len;
+            if number > pieces.start {
+                let before = &text.pieces[number - 1].frame;
+                len += between(Some(before), &[], Some(&piece.frame))
+                    .joint(false)
+                    .none;
+            }
+        }
+        let previous = self.state.previous.map(|last| &*text.pieces[last].frame);
+        let first = text.pieces.get(pieces.start).map(|piece| &*piece.frame);
+        let mut joint = between(previous, &[], first).joint(false);
+        joint.none += self.state.gap.none;
+        joint.before += self.state.gap.before;
+        joint.after += self.state.gap.after;
+        joint.cost.emergency = self.state.gap.cost.emergency;
+        joint.cost.forced = self.state.gap.cost.forced;
+        self.state.previous = end.checked_sub(1);
+        self.list.push(
+            joint,
+            Item {
+                len,
+                inserts: 0..0,
+                payload: Pieces {
+                    pieces: pieces.start as u32..pieces.end as u32,
+                    text: range,
+                },
+            },
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests;

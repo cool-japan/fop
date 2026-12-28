@@ -9,6 +9,7 @@ pub mod viewport;
 
 use super::element::{Elastic, Item, Joint, List, Payload};
 use super::frame::{between, Between, Frame};
+use super::inline::items::Paragraph;
 use super::{LayoutContext, Mpt};
 use fop_core::{NodeId, Result};
 use side_by_side::SideBySide;
@@ -65,6 +66,13 @@ impl BlockItem {
 /// The content of a box
 #[derive(Clone, Debug)]
 pub enum BoxContent {
+    /// A line of text and inline objects
+    Line {
+        /// The paragraph that it belongs to
+        paragraph: Arc<Paragraph>,
+        /// Its number in [`Paragraph::lines`]
+        line: u32,
+    },
     /// The part of a table row or list item that ends with a cut
     Cut {
         /// The row or list item
