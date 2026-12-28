@@ -109,6 +109,75 @@ pub struct PlacedGlyph<'a> {
 }
 
 impl ShapedLine {
+    /// A line of one run whose glyphs were placed by someone else, as those of a text
+    /// in an SVG image. `places` are the distances of the glyphs from the left end of the
+    /// line; those of glyphs beyond its end follow from the advances. `metrics` are
+    /// those of the font of the run.
+    ///
+    /// ```
+    /// use fop_fonts::{GlyphFlags, GlyphId, FontKey, FontMetrics, RunKind, ShapedGlyph};
+    /// use fop_fonts::{ShapedLine, ShapedRun};
+    /// use fop_types::{font_metrics::StandardFont, Length};
+    ///
+    /// let glyph = |code, cluster| ShapedGlyph {
+    ///     glyph: GlyphId(code),
+    ///     cluster,
+    ///     x_advance: 600,
+    ///     y_advance: 0,
+    ///     x_offset: 0,
+    ///     y_offset: 0,
+    ///     flags: GlyphFlags::default(),
+    /// };
+    /// let run = ShapedRun {
+    ///     kind: RunKind::Text,
+    ///     font: FontKey::Standard(StandardFont::Courier),
+    ///     primary: FontKey::Standard(StandardFont::Courier),
+    ///     size: Length::from_pt(10.0),
+    ///     units_per_em: 1000,
+    ///     range: 0..2,
+    ///     level: 0,
+    ///     span: 0,
+    ///     letter_spacing: Length::ZERO,
+    ///     word_spacing: Length::ZERO,
+    ///     glyphs: [glyph(65, 0), glyph(66, 1)].into(),
+    /// };
+    /// let places = [Length::from_pt(1.0), Length::from_pt(20.0)];
+    /// let line = ShapedLine::of_glyphs("AB".into(), run, &places, &FontMetrics::default());
+    /// let xs: Vec<f64> = line.positions().map(|glyph| glyph.x.to_pt()).collect();
+    /// assert_eq!(xs, [1.0, 20.0]);
+    /// assert_eq!(line.width().to_pt(), 26.0);
+    /// ```
+    #[must_use = "the result should be used"]
+    pub fn of_glyphs(
+        text: Arc<str>,
+        run: ShapedRun,
+        places: &[Length],
+        metrics: &FontMetrics,
+    ) -> Self {
+        let at_size = |units| scaled(units, run.size, run.units_per_em);
+        let (mut rooms, mut room, mut before) = (Vec::new(), 0, 0);
+        for ((number, glyph), place) in (0..).zip(run.glyphs.iter()).zip(places) {
+            let natural = at_size(before + i64::from(glyph.x_offset));
+            let wanted = place.to_mpt() - natural;
+            if wanted != room {
+                rooms.push((number, wanted - room));
+                room = wanted;
+            }
+            before += i64::from(glyph.x_advance);
+        }
+        let detail = Detail {
+            width: at_size(units(&run.glyphs)) + room,
+            rooms,
+            gaps: Vec::new(),
+            metrics: LineMetrics::of(metrics, run.size),
+        };
+        Self {
+            text,
+            runs: vec![run],
+            details: vec![Arc::new(detail)],
+        }
+    }
+
     /// The width with all spacing; objects count as 0
     #[must_use = "the result should be used"]
     pub fn width(&self) -> Length {
