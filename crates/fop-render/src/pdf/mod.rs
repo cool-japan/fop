@@ -23,7 +23,7 @@ pub use document::PdfDocument;
 pub use font::{FontManager, PdfFont};
 pub use font_config::FontConfig;
 pub use graphics::PdfGraphics;
-pub use image::ImageXObject;
+pub use image::{ImageUse, ImageXObject};
 pub use outline::extract_outline_from_fo_tree;
 pub use security::{EncryptionAlgorithm, EncryptionDict, PdfPermissions, PdfSecurity};
 pub use simple::{BuiltinFont as PdfBuiltinFont, SimpleDocumentBuilder};

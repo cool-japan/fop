@@ -4,6 +4,7 @@ use super::fonts::TextFonts;
 use super::links::link_destination;
 use super::text::{paint_text, TextBox};
 use crate::pdf::document::{LinkDestination, PdfPage};
+use crate::pdf::image::ImageUse;
 use crate::visible_background;
 use fop_layout::area::{Area, TraitSet};
 use fop_layout::{AreaId, AreaTree, AreaType};
@@ -14,8 +15,8 @@ use std::collections::HashMap;
 /// and the streaming renderer share it, so that their pages look the same.
 pub(in crate::pdf) struct PagePainter<'a> {
     pub(in crate::pdf) area_tree: &'a AreaTree,
-    /// Index of the image of an area in the document
-    pub(in crate::pdf) images: &'a HashMap<AreaId, usize>,
+    /// The images of areas
+    pub(in crate::pdf) images: &'a HashMap<AreaId, ImageUse>,
     /// Index of the graphics state with the opacity of an area
     pub(in crate::pdf) opacities: &'a HashMap<AreaId, usize>,
     pub(in crate::pdf) fonts: &'a TextFonts,
@@ -111,7 +112,7 @@ impl PagePainter<'_> {
             }
             (AreaType::Viewport, _) => {
                 if let Some(&image) = self.images.get(&id) {
-                    page.add_image(image, x, bottom, area.width(), area.height());
+                    page.add_turned_image(image, x, bottom, area.width(), area.height());
                 }
                 self.children(page, id, x, y)?;
             }

@@ -100,11 +100,22 @@ fn obstacles(document: &PdfDocument, prepared: &Prepared) -> Vec<String> {
         if used_on(&format!("Im{index}")).is_empty() {
             continue;
         }
-        if !matches!(image.color_space.as_str(), "DeviceRGB" | "DeviceGray") {
+        // An ICC profile says itself what its colours are (6.2.3.2).
+        let is_device = image.profile_for(true).is_none();
+        if is_device && !matches!(image.color_space.as_str(), "DeviceRGB" | "DeviceGray") {
             found.push(format!(
                 "image {} is in {}, but the output intent is an RGB profile (6.2.3.3)",
                 index + 1,
                 image.color_space
+            ));
+        }
+        if image.soft_mask.is_some() {
+            found.push(format!("image {} has transparent parts (6.4)", index + 1));
+        }
+        if image.bits_per_component == 16 {
+            found.push(format!(
+                "image {} has 16 bits per component, which PDF 1.4 does not have (clause 5)",
+                index + 1
             ));
         }
         if !matches!(image.filter.as_str(), "DCTDecode" | "FlateDecode") {

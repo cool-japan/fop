@@ -12,6 +12,8 @@ use std::sync::{Arc, OnceLock};
 use tiny_skia::{Color, Pixmap, Transform};
 use usvg::fontdb::Database;
 
+mod encode;
+
 /// Largest image that is produced: 600 MB while it is drawn. An A0 poster at
 /// 300 dpi has 139 million pixels.
 const MAX_PIXELS: u64 = 150_000_000;
@@ -102,7 +104,7 @@ impl RasterRenderer {
             },
             ..usvg::Options::default()
         };
-        let images = Images::collect(area_tree);
+        let images = Images::collect(area_tree)?;
         SvgRenderer::new()
             .render_pages(area_tree, &images)
             .enumerate()
@@ -155,54 +157,9 @@ impl RasterRenderer {
         let transparent = self.transparent && format == RasterFormat::Png;
         let pixmap = draw(&page.to_document(), width, height, transparent, options)?;
         match format {
-            RasterFormat::Png => self.encode_png(pixmap, transparent),
-            RasterFormat::Jpeg { quality } => self.encode_jpeg(pixmap, quality),
+            RasterFormat::Png => encode::png(pixmap, self.dpi, transparent),
+            RasterFormat::Jpeg { quality } => encode::jpeg(pixmap, self.dpi, quality),
         }
-    }
-
-    fn encode_png(&self, pixmap: Pixmap, transparent: bool) -> Result<Vec<u8>> {
-        let error = |e: png::EncodingError| FopError::Generic(format!("PNG encoding failed: {e}"));
-        let mut file = Vec::new();
-        let mut encoder = png::Encoder::new(&mut file, pixmap.width(), pixmap.height());
-        encoder.set_depth(png::BitDepth::Eight);
-        let per_metre = (f64::from(self.dpi) / 0.0254).round() as u32;
-        encoder.set_pixel_dims(Some(png::PixelDimensions {
-            xppu: per_metre,
-            yppu: per_metre,
-            unit: png::Unit::Meter,
-        }));
-        let samples = if transparent {
-            encoder.set_color(png::ColorType::Rgba);
-            // PNG wants the pure colours, not those multiplied with alpha.
-            pixmap.take_demultiplied()
-        } else {
-            encoder.set_color(png::ColorType::Rgb);
-            opaque_samples(pixmap)
-        };
-        let mut writer = encoder.write_header().map_err(error)?;
-        writer.write_image_data(&samples).map_err(error)?;
-        writer.finish().map_err(error)?;
-        Ok(file)
-    }
-
-    fn encode_jpeg(&self, pixmap: Pixmap, quality: u8) -> Result<Vec<u8>> {
-        let error = |e: String| FopError::Generic(format!("JPEG encoding failed: {e}"));
-        let side = |pixels: u32| u16::try_from(pixels).map_err(|e| error(e.to_string()));
-        let (width, height) = (side(pixmap.width())?, side(pixmap.height())?);
-        let mut file = Vec::new();
-        let mut encoder = jpeg_encoder::Encoder::new(&mut file, quality);
-        if let Ok(dpi) = u16::try_from(self.dpi) {
-            encoder.set_density(jpeg_encoder::PixelDensity::dpi(dpi));
-        }
-        encoder
-            .encode(
-                &opaque_samples(pixmap),
-                width,
-                height,
-                jpeg_encoder::ColorType::Rgb,
-            )
-            .map_err(|e| error(e.to_string()))?;
-        Ok(file)
     }
 }
 
@@ -236,17 +193,6 @@ fn draw(
     let scale = Transform::from_scale(width as f32 / size.width(), height as f32 / size.height());
     resvg::render(&tree, scale, &mut pixmap.as_mut());
     Ok(pixmap)
-}
-
-/// The colours of an image without transparent parts, without the alpha values.
-fn opaque_samples(pixmap: Pixmap) -> Vec<u8> {
-    let mut samples = pixmap.take();
-    let pixels = samples.len() / 4;
-    for i in 0..pixels {
-        samples.copy_within(i * 4..i * 4 + 3, i * 3);
-    }
-    samples.truncate(pixels * 3);
-    samples
 }
 
 /// The fonts of the system, which are looked for only once.
@@ -651,7 +597,7 @@ mod page_tests {
         width: usize,
         channels: usize,
         samples: Vec<u8>,
-        dimensions: Option<png::PixelDimensions>,
+        dimensions: Option<oxiarc_png::PixelDimensions>,
     }
 
     impl Image {
@@ -662,7 +608,7 @@ mod page_tests {
     }
 
     fn decoded(file: &[u8]) -> Image {
-        let mut reader = png::Decoder::new(std::io::Cursor::new(file))
+        let mut reader = oxiarc_png::Decoder::new(std::io::Cursor::new(file))
             .read_info()
             .expect("test: PNG");
         let mut samples = vec![0; reader.output_buffer_size().expect("test: size")];
@@ -717,8 +663,8 @@ mod page_tests {
     fn an_image_fills_its_area() {
         let file = crate::image_pixels::tests::png_file(
             (1, 2),
-            png::ColorType::Rgb,
-            png::BitDepth::Eight,
+            oxiarc_png::ColorType::Rgb,
+            oxiarc_png::BitDepth::Eight,
             None,
             &[255, 0, 0, 0, 0, 255],
         );
@@ -734,6 +680,175 @@ mod page_tests {
             }
             for (x, y) in [(left - 2, 40), (left + 32, 40), (left, 17), (left, 62)] {
                 assert_eq!(png.pixel(x, y), [255, 255, 255], "{x}, {y}");
+            }
+        }
+    }
+
+    /// Every kind of file in areas of 20 x 20 points: what is on the left and right
+    #[test]
+    fn all_kinds_of_images_are_drawn() {
+        use crate::image_pixels::tests::jpeg::{cmyk_file, jpeg_file, two_blocks};
+        use crate::image_pixels::tests::jpeg::{with_orientation, InputColor};
+        use crate::image_pixels::tests::{bmp_file, png_file};
+
+        let sixteen = [[255; 2], [0; 2], [0; 2], [0; 2], [0; 2], [255; 2]].concat();
+        let (rgb, wide) = (oxiarc_png::ColorType::Rgb, oxiarc_png::BitDepth::Sixteen);
+        let gray = jpeg_file(&two_blocks(&[0], &[255]), InputColor::Luma, |_| {});
+        let (red, blue) = ([255, 0, 0], [0, 0, 255]);
+        let (black, white) = ([0; 3], [255; 3]);
+        let cases = [
+            (png_file((2, 1), rgb, wide, None, &sixteen), red, blue),
+            (bmp_file(2, &[&[red, blue]]), red, blue),
+            (
+                cmyk_file([0, 255, 255, 0], [255, 255, 0, 0], true),
+                red,
+                blue,
+            ),
+            (
+                cmyk_file([0, 255, 255, 0], [255, 255, 0, 0], false),
+                red,
+                blue,
+            ),
+            (gray.clone(), black, white),
+            (with_orientation(&gray, 2), white, black),
+        ];
+        let areas = cases.iter().enumerate().map(|(index, (file, ..))| {
+            let frame = rect(20.0 * index as f64, 0.0, 20.0, 20.0);
+            Area::viewport_with_image(frame, file.clone())
+        });
+        let tree = document((120.0, 20.0), areas.collect());
+        let png = decoded(&first(RasterRenderer::new(72), &tree, RasterFormat::Png));
+        for (index, (_, left, right)) in cases.iter().enumerate() {
+            for (x, color) in [(2, left), (17, right)] {
+                let pixel = png.pixel(index * 20 + x, 10);
+                let near = pixel.iter().zip(color).all(|(a, b)| a.abs_diff(*b) <= 2);
+                assert!(near, "{index}, {x}: {pixel:?} instead of {color:?}");
+            }
+        }
+    }
+
+    /// `usvg` leaves an image out if it cannot read the file. What our decoders read
+    /// has to come to it in a form that it knows.
+    #[test]
+    fn unusual_files_are_not_lost() {
+        use crate::image_pixels::tests::jpeg::{jpeg_file, two_blocks, ycck_file};
+        use crate::image_pixels::tests::png_file;
+        use oxiarc_jpeg::{ColorSpace, EncodeOptions, EncodeProcess, InputColor};
+        use oxiarc_jpeg::{MarkerPolicy, Subsampling};
+
+        let pixels = two_blocks(&[255, 0, 0], &[0, 0, 255]);
+        let jpeg = |change: &dyn Fn(&mut EncodeOptions)| {
+            jpeg_file(&pixels, InputColor::Rgb, |options| change(options))
+        };
+        let rgb = |options: &mut EncodeOptions| options.jpeg_color_space = Some(ColorSpace::Rgb);
+        let without_marker = |options: &mut EncodeOptions| {
+            rgb(options);
+            options.write_adobe = MarkerPolicy::Never;
+            options.write_jfif = MarkerPolicy::Never;
+        };
+        let progressive = |options: &mut EncodeOptions| {
+            rgb(options);
+            options.process = EncodeProcess::Progressive;
+        };
+        let mut files = vec![
+            ("RGB".to_string(), jpeg(&rgb)),
+            ("RGB without a marker".into(), jpeg(&without_marker)),
+            ("progressive RGB".into(), jpeg(&progressive)),
+            ("YCCK".into(), ycck_file([0, 255, 255, 0], [255, 255, 0, 0])),
+        ];
+        let mut grays = Vec::new();
+        let one = (1, 1);
+        for subsampling in [
+            Subsampling::S444,
+            Subsampling::S422,
+            Subsampling::S440,
+            Subsampling::S420,
+            Subsampling::S411,
+            Subsampling::Custom([(2, 2), (2, 1), (2, 1), one]),
+            Subsampling::Custom([(2, 2), (1, 2), (1, 2), one]),
+            Subsampling::Custom([(1, 1), (2, 2), (2, 2), one]),
+            Subsampling::Custom([(4, 2), one, one, one]),
+            Subsampling::Custom([(3, 1), one, one, one]),
+        ] {
+            for process in [EncodeProcess::default(), EncodeProcess::Progressive] {
+                let file = jpeg(&|options| {
+                    (options.subsampling, options.process) = (subsampling, process);
+                });
+                files.push((format!("{subsampling:?} {process:?}"), file));
+            }
+        }
+
+        // One component can have factors, too, though they have no effect.
+        for factors in [(2, 2), (1, 2), (4, 1), (3, 1)] {
+            let gray = two_blocks(&[76], &[29]);
+            let file = jpeg_file(&gray, InputColor::Luma, |options| {
+                options.subsampling = Subsampling::Custom([factors; 4]);
+            });
+            grays.push((format!("gray {factors:?}"), file));
+        }
+
+        let row = [255, 0, 0, 0, 0, 255];
+        let (color, depth) = (oxiarc_png::ColorType::Rgb, oxiarc_png::BitDepth::Eight);
+        let png = png_file((2, 1), color, depth, None, &row);
+        files.push(("no end".into(), png[..png.len() - 12].to_vec()));
+        // As in apps for iPhones: a chunk before the header, no zlib header, and BGRA
+        let row = [0, 0, 0, 255, 255, 255, 0, 0, 255];
+        let packed = oxiarc_deflate::deflate(&row, 6).expect("test: deflate");
+        let mut apple = png[..8].to_vec();
+        let chunks: [(&[u8; 4], &[u8]); 4] = [
+            (b"CgBI", &[0x50, 0, 0x20, 2]),
+            (b"IHDR", &[0, 0, 0, 2, 0, 0, 0, 1, 8, 6, 0, 0, 0]),
+            (b"IDAT", &packed),
+            (b"IEND", &[]),
+        ];
+        for (kind, content) in chunks {
+            let checksum =
+                oxiarc_png::chunk::chunk_crc(oxiarc_png::chunk::ChunkType(*kind), content);
+            apple.extend((content.len() as u32).to_be_bytes());
+            apple.extend(kind);
+            apple.extend(content);
+            apple.extend(checksum.to_be_bytes());
+        }
+        files.push(("Apple".into(), apple));
+
+        let colored = [[255, 0, 0], [0, 0, 255]];
+        let files = files.into_iter().map(|file| (file, colored));
+        let grays = grays.into_iter().map(|file| (file, [[76; 3], [29; 3]]));
+        for ((name, file), [left, right]) in files.chain(grays) {
+            let area = Area::viewport_with_image(rect(0.0, 0.0, 80.0, 40.0), file);
+            let tree = document((80.0, 40.0), vec![area]);
+            let png = decoded(&first(RasterRenderer::new(72), &tree, RasterFormat::Png));
+            // Far from the middle, where reduced colours mix
+            for (x, color) in [(3, left), (76, right)] {
+                let pixel = png.pixel(x, 20);
+                let near = pixel.iter().zip(color).all(|(a, b)| a.abs_diff(b) <= 3);
+                assert!(near, "{name}, {x}: {pixel:?} instead of {color:?}");
+            }
+        }
+    }
+
+    /// Two halves in one colour each: JPEG loses little of that, also at a low
+    /// quality, but not where they meet.
+    #[test]
+    fn jpeg_files_have_the_colours_of_the_page() {
+        let mut block = Area::new(AreaType::Block, rect(0.0, 0.0, 32.0, 32.0));
+        block.traits.background_color = Some(fop_types::Color::rgb(200, 30, 60));
+        let tree = document((64.0, 32.0), vec![block]);
+        for (quality, tolerance) in [(100, 2), (90, 4), (75, 6), (30, 16)] {
+            let format = RasterFormat::Jpeg { quality };
+            let file = first(RasterRenderer::new(72), &tree, format);
+            let mut decoder = oxiarc_jpeg::Decoder::new(&file[..]);
+            let info = decoder.read_info().expect("test: JPEG");
+            assert_eq!((info.width, info.height, info.num_components), (64, 32, 3));
+            assert_eq!(info.process, oxiarc_jpeg::CodingProcess::Baseline);
+            let samples = decoder.decode().expect("test: JPEG");
+            for (x, color) in [(3, [200, 30, 60]), (12, [200, 30, 60]), (60, [255; 3])] {
+                let pixel = &samples[(16 * 64 + x) * 3..][..3];
+                let near = pixel
+                    .iter()
+                    .zip(color)
+                    .all(|(a, b)| a.abs_diff(b) <= tolerance);
+                assert!(near, "{quality}: {pixel:?} instead of {color:?}");
             }
         }
     }
@@ -766,7 +881,7 @@ mod page_tests {
         let dimensions = image.dimensions.expect("test: pHYs");
         // 300 / 0.0254 = 11811.02
         assert_eq!((dimensions.xppu, dimensions.yppu), (11811, 11811));
-        assert_eq!(dimensions.unit, png::Unit::Meter);
+        assert_eq!(dimensions.unit, oxiarc_png::Unit::Meter);
 
         let jpeg = first(
             RasterRenderer::new(300),

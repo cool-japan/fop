@@ -4,13 +4,14 @@
 //! shown with the fonts of the viewer. To keep the line widths that layout has
 //! calculated, `font-family` names fonts with the widths of the standard ones.
 
-use crate::image_pixels::{self, FileFormat};
+use crate::image_pixels::{self, DocumentImages, LoadedImage};
 use crate::paint::{
     self, compatible_families, number, Dash, Frame, Painter, Segment, Shape, TextRun,
 };
 use fop_layout::{Area, AreaId, AreaTree};
+use fop_resources::Orientation;
 use fop_types::{Color, Length, Result};
-use log::warn;
+
 use std::collections::HashMap;
 use std::fmt::Write;
 use std::sync::Arc;
@@ -33,7 +34,7 @@ impl SvgRenderer {
     /// SVG has no notion of pages. Files should hold one page each, for which
     /// there is [`Self::render_to_svg_pages`].
     pub fn render_to_svg(&self, area_tree: &AreaTree) -> Result<String> {
-        let images = Images::collect(area_tree);
+        let images = Images::collect(area_tree)?;
         let mut document = SvgDocument::new();
         for page in self.render_pages(area_tree, &images) {
             document.add_page(page);
@@ -43,7 +44,7 @@ impl SvgRenderer {
 
     /// Render every page to an SVG document of its own.
     pub fn render_to_svg_pages(&self, area_tree: &AreaTree) -> Result<Vec<String>> {
-        let images = Images::collect(area_tree);
+        let images = Images::collect(area_tree)?;
         Ok(self
             .render_pages(area_tree, &images)
             .map(|page| page.to_document())
@@ -85,37 +86,22 @@ fn render_page(
 #[derive(Debug, Default)]
 pub(crate) struct Images {
     uris: Vec<Arc<str>>,
-    of_area: HashMap<AreaId, usize>,
+    /// Index of the URI, and how the picture has to be turned
+    of_area: HashMap<AreaId, (usize, Orientation)>,
 }
 
 impl Images {
     /// Images that cannot be decoded are reported and left out.
-    pub fn collect(area_tree: &AreaTree) -> Self {
-        let mut images = Self::default();
-        let mut known: HashMap<&[u8], Option<usize>> = HashMap::new();
-        for (id, data) in paint::images(area_tree) {
-            let index = *known
-                .entry(data)
-                .or_insert_with(|| match image_pixels::decode(data) {
-                    Ok((format, _)) => {
-                        let mime = match format {
-                            FileFormat::Png => "image/png",
-                            FileFormat::Jpeg { .. } => "image/jpeg",
-                        };
-                        let uri = format!("data:{mime};base64,{}", base64_encode(data));
-                        images.uris.push(uri.into());
-                        Some(images.uris.len() - 1)
-                    }
-                    Err(e) => {
-                        warn!("An image is left out: {e}");
-                        None
-                    }
-                });
-            if let Some(index) = index {
-                images.of_area.insert(id, index);
-            }
-        }
-        images
+    pub fn collect(area_tree: &AreaTree) -> Result<Self> {
+        let mut uris: Vec<Arc<str>> = Vec::new();
+        let convert = |images: &DocumentImages, image: &LoadedImage| {
+            let (media_type, file) = image_pixels::portable_file(images, image)?;
+            let uri = format!("data:{media_type};base64,{}", base64_encode(&file));
+            uris.push(uri.into());
+            Ok((uris.len() - 1, image.info.orientation))
+        };
+        let of_area = DocumentImages::default().convert(area_tree, &mut HashMap::new(), convert)?;
+        Ok(Self { uris, of_area })
     }
 }
 
@@ -175,9 +161,9 @@ impl Painter for PagePainter<'_> {
     }
 
     fn image(&mut self, area: AreaId, frame: Frame) {
-        if let Some(&index) = self.images.of_area.get(&area) {
+        if let Some(&(index, orientation)) = self.images.of_area.get(&area) {
             self.graphics
-                .place_image(index, &self.images.uris[index], frame);
+                .place_image(index, &self.images.uris[index], orientation, frame);
         }
     }
 }
@@ -592,17 +578,30 @@ impl SvgGraphics {
     }
 
     /// Show an image of the document, which is written only once.
-    fn place_image(&mut self, index: usize, uri: &Arc<str>, frame: Frame) {
+    fn place_image(
+        &mut self,
+        index: usize,
+        uri: &Arc<str>,
+        orientation: Orientation,
+        frame: Frame,
+    ) {
         if !self.images.iter().any(|(known, _)| *known == index) {
             self.images.push((index, Arc::clone(uri)));
         }
-        self.push(format!(
-            r##"<use xlink:href="#image-{}" transform="translate({} {}) scale({} {})" />"##,
-            index + 1,
+        let mut transform = format!(
+            "translate({} {}) scale({} {})",
             number(frame.x),
             number(frame.y),
             number(frame.width),
             number(frame.height)
+        );
+        if orientation != Orientation::Normal {
+            let matrix = image_pixels::turn(orientation).map(number).join(" ");
+            transform.push_str(&format!(" matrix({matrix})"));
+        }
+        self.push(format!(
+            r##"<use xlink:href="#image-{}" transform="{transform}" />"##,
+            index + 1
         ));
     }
 

@@ -2,9 +2,12 @@
 //!
 //! Implements rendering operations on individual PDF pages.
 
+use fop_resources::Orientation;
 use fop_types::Length;
 
+use crate::image_pixels::turn_upwards;
 use crate::pdf::font::FontManager;
+use crate::pdf::image::ImageUse;
 use crate::pdf::win_ansi;
 
 use super::types::{LinkAnnotation, LinkDestination, PdfPage};
@@ -376,25 +379,55 @@ impl PdfPage {
         width: Length,
         height: Length,
     ) {
+        let image = ImageUse {
+            index: image_index,
+            orientation: Orientation::Normal,
+        };
+        self.add_turned_image(image, x, y, width, height);
+    }
+
+    /// Add an image to the page, turned as its orientation says
+    ///
+    /// The position and the size are those of the picture that is shown, as in
+    /// [`Self::add_image`].
+    pub fn add_turned_image(
+        &mut self,
+        image: ImageUse,
+        x: Length,
+        y: Length,
+        width: Length,
+        height: Length,
+    ) {
         use std::fmt::Write;
         let mut ops = String::new();
 
         // Save graphics state
         let _ = writeln!(&mut ops, "q");
 
-        // Set up transformation matrix: translate, then scale
+        // Set up transformation matrix: turn, scale, then translate
         // PDF images are 1x1 unit square by default, so we scale to width/height
+        let [a, b, c, d, e, f] = turn_upwards(image.orientation);
+        let (width, height) = (width.to_pt(), height.to_pt());
+        let scaled = |factor: f64, size: f64| {
+            if factor == 0.0 {
+                "0".to_string()
+            } else {
+                format!("{:.3}", factor * size)
+            }
+        };
         let _ = writeln!(
             &mut ops,
-            "{:.3} 0 0 {:.3} {:.3} {:.3} cm",
-            width.to_pt(),
-            height.to_pt(),
-            x.to_pt(),
-            y.to_pt()
+            "{} {} {} {} {:.3} {:.3} cm",
+            scaled(a, width),
+            scaled(b, height),
+            scaled(c, width),
+            scaled(d, height),
+            x.to_pt() + e * width,
+            y.to_pt() + f * height
         );
 
         // Draw the image
-        let _ = writeln!(&mut ops, "/Im{} Do", image_index);
+        let _ = writeln!(&mut ops, "/Im{} Do", image.index);
 
         // Restore graphics state
         let _ = writeln!(&mut ops, "Q");

@@ -1,6 +1,7 @@
 //! Turning a document into the bytes of a file
 
 use fop_types::{FopError, Result};
+use std::collections::HashMap;
 
 use super::gradient;
 use super::info::{is_language_tag, reproducible, Metadata};
@@ -12,6 +13,7 @@ use super::types::{LinkAnnotation, LinkDestination, PdfDocument, Targets};
 use super::xmp::{self, Packet};
 use crate::pdf::compliance::srgb_icc_profile;
 use crate::pdf::font::FontObjects;
+use crate::pdf::image::ImageXObject;
 use crate::pdf::security::{digest_file_id, random_file_id, EncryptionAlgorithm, EncryptionDict};
 use crate::pdf::simple::BuiltinFont;
 
@@ -130,8 +132,24 @@ impl PdfDocument {
         self.write(&prepared, encryption, file_id)
     }
 
-    /// The version of the file: the one asked for, unless encryption needs a later one
-    fn effective_version(&self, encryption: Option<&EncryptionDict>) -> Result<(u32, u32)> {
+    /// The images that pages use, with their names
+    fn used_images<'a>(
+        &'a self,
+        prepared: &'a Prepared,
+    ) -> impl Iterator<Item = (String, &'a ImageXObject)> {
+        let images = self.image_xobjects.iter().enumerate();
+        images
+            .map(|(index, image)| (format!("Im{index}"), image))
+            .filter(|(name, _)| prepared.uses(name))
+    }
+
+    /// The version of the file: the one asked for, unless encryption or an image needs
+    /// a later one
+    fn effective_version(
+        &self,
+        prepared: &Prepared,
+        encryption: Option<&EncryptionDict>,
+    ) -> Result<(u32, u32)> {
         let asked = self
             .version
             .split_once('.')
@@ -140,9 +158,15 @@ impl PdfDocument {
             .ok_or_else(|| {
                 FopError::Generic(format!("\"{}\" is not a version of PDF", self.version))
             })?;
-        Ok(encryption.map_or(asked, |encryption| {
-            asked.max(encryption.algorithm.required_version())
-        }))
+        let of_encryption = encryption.map(|encryption| encryption.algorithm.required_version());
+        let of_images = self
+            .used_images(prepared)
+            .map(|(_, image)| image.required_version());
+        // PDF/A-1 is PDF 1.4, and `pdfa` has refused what that does not have.
+        let of_images = of_images.filter(|_| !self.compliance.requires_pdfa()).max();
+        Ok(asked
+            .max(of_encryption.unwrap_or_default())
+            .max(of_images.unwrap_or_default()))
     }
 
     fn write(
@@ -151,7 +175,7 @@ impl PdfDocument {
         encryption: Option<EncryptionDict>,
         file_id: Option<Vec<u8>>,
     ) -> Result<Vec<u8>> {
-        let version = self.effective_version(encryption.as_ref())?;
+        let version = self.effective_version(prepared, encryption.as_ref())?;
         let encrypt_dict = encryption.as_ref().map(EncryptionDict::to_dict);
         let needs_extension =
             version.0 == 1 && (encryption.as_ref()).is_some_and(|e| e.algorithm.needs_extension());
@@ -275,22 +299,10 @@ impl PdfDocument {
                 .resources
                 .push(("Font", managed_font_name(index), target));
         }
-        for (index, image) in self.image_xobjects.iter().enumerate() {
-            if !prepared.uses(&format!("Im{index}")) {
-                continue;
-            }
-            let target = writer.allocate();
-            let dict = PdfDict::of_type("XObject")
-                .with("Subtype", PdfValue::name("Image"))
-                .with("Width", i64::from(image.width))
-                .with("Height", i64::from(image.height))
-                .with("ColorSpace", PdfValue::name(&image.color_space))
-                .with("BitsPerComponent", i64::from(image.bits_per_component))
-                .with("Filter", PdfValue::name(&image.filter));
-            writer.write_stream(target, dict, image.stream_data(), StreamData::Verbatim)?;
-            shared
-                .resources
-                .push(("XObject", format!("Im{index}"), target));
+        let mut profiles = HashMap::new();
+        for (name, image) in self.used_images(prepared) {
+            let target = image.write(writer, &mut profiles, self.compliance.requires_pdfa())?;
+            shared.resources.push(("XObject", name, target));
         }
         for (index, item) in self.gradients.iter().enumerate() {
             if !prepared.uses(&format!("Sh{index}")) {
