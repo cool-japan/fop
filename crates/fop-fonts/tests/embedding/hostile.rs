@@ -207,8 +207,10 @@ fn damaged_glyphs_are_found() {
     for file in [truetype, cff] {
         let font = face(file);
         let all: Vec<GlyphId> = (0..7).map(GlyphId).collect();
-        let subset = FontSubset::new(Arc::clone(&font)).expect("test: a font");
-        let mut found = subset.damaged_glyphs(&all);
+        let mut subset = FontSubset::new(Arc::clone(&font)).expect("test: a font");
+        // In two calls, as for two pages
+        let mut found = subset.damaged_glyphs(&all[..3]);
+        found.extend(subset.damaged_glyphs(&all[3..]));
         found.sort_by_key(|(glyph, _)| glyph.0);
         let numbers: Vec<u16> = found.iter().map(|(glyph, _)| glyph.0).collect();
         assert_eq!(numbers, [2, 3, 4], "{found:?}");
@@ -217,9 +219,159 @@ fn damaged_glyphs_are_found() {
             .all(|(_, e)| matches!(e, EmbedError::Damaged(_))));
         // The others are as they were.
         check(&font, &[1, 5, 6]);
-        let mut subset = subset;
         subset.use_glyph(GlyphId(2), "b");
         assert!(subset.finish().is_err());
+    }
+}
+
+/// 30,000 glyphs that are all the same megabyte: parts without end, the last one of
+/// which does not exist. Reading it for each of them would take 5 billion steps.
+#[test]
+fn a_large_damaged_outline_for_every_glyph() {
+    const COUNT: u16 = 30_000;
+    let mut parts = vec![(0, 0, 0); 160_000];
+    parts.push((u16::MAX, 0, 0));
+    let outline = composite(&parts);
+    let length = outline.len().next_multiple_of(4) as u32;
+    // The offsets go up and down, and begin at the end.
+    let offsets = (0..=COUNT).flat_map(|at| (u32::from(at % 2 == 0) * length).to_be_bytes());
+    let mut data = outline;
+    data.resize(length as usize, 0);
+    let chars: String = ('\u{3400}'..).take(usize::from(COUNT) - 1).collect();
+    let font = FontBuilder::new("Same").chars(&chars, 600);
+    let mut head = table_of(&font.build(), b"head");
+    head[50..52].copy_from_slice(&[0, 1]);
+    let font = font.table(b"head", head).table(b"glyf", data);
+    let font = font.table(b"loca", offsets.collect());
+    let mut subset = FontSubset::new(face(font.build())).expect("test: a font");
+    let all: Vec<GlyphId> = (1..COUNT).map(GlyphId).collect();
+    let start = Instant::now();
+    assert_eq!(subset.damaged_glyphs(&all).len(), all.len());
+    let time = start.elapsed();
+    assert!(time < Duration::from_secs(10), "{time:?}");
+}
+
+/// A triangle whose last coordinate is missing, and a part without its place
+#[test]
+fn outlines_that_are_cut_off() {
+    // One contour, a box, three points, no instructions, their flags, and x and y of
+    // each with two bytes
+    let mut triangle: Vec<u8> = [1u16, 0, 0, 500, 700, 2, 0]
+        .iter()
+        .flat_map(|word| word.to_be_bytes())
+        .collect();
+    triangle.extend([1, 1, 1]);
+    for change in [0i16, 500, -250, 0, 0, 700] {
+        triangle.extend(change.to_be_bytes());
+    }
+    assert_eq!(triangle.len(), 29);
+    // The same with one flag for all three points
+    let mut repeated = triangle.clone();
+    repeated.splice(14..17, [0x09, 2]);
+    let part = composite(&[(1, 0, 0)]);
+    for (outline, short) in [(&triangle, 27), (&repeated, 26), (&part, part.len() - 4)] {
+        // The next glyph begins at once, so nothing else fills the place.
+        let cut = outline[..short].to_vec();
+        for (outline, is_whole) in [(outline.clone(), true), (cut, false)] {
+            let filler = vec![0; (4 - outline.len() % 4) % 4];
+            let mut offsets = vec![0, triangle.len() + 3, triangle.len() + 3 + outline.len()];
+            offsets.insert(0, 0);
+            let data = [&triangle[..], &[0; 3], &outline, &filler].concat();
+            let offsets: Vec<u8> = offsets
+                .iter()
+                .flat_map(|&at| (at as u32).to_be_bytes())
+                .collect();
+            let font = FontBuilder::new("Short").chars("ab", 600);
+            let font = font.table(b"glyf", data).table(b"loca", offsets);
+            let head = {
+                let file = font.build();
+                let mut head = table_of(&file, b"head");
+                head[50..52].copy_from_slice(&[0, 1]);
+                head
+            };
+            let font = face(font.table(b"head", head).build());
+            let mut subset = FontSubset::new(font).expect("test: a font");
+            let found = subset.damaged_glyphs(&[GlyphId(1), GlyphId(2)]);
+            let expected = EmbedError::Damaged("the outline of glyph 2 is cut off".to_string());
+            let expected = (!is_whole).then_some((GlyphId(2), expected));
+            assert_eq!(found, Vec::from_iter(expected), "{short}");
+        }
+    }
+}
+
+/// Each second one of 20,000 glyphs is damaged. If the good ones were checked again for
+/// each of them, this would be 100 million outlines.
+#[test]
+fn many_damaged_glyphs() {
+    const COUNT: u16 = 20_000;
+    let chars: String = ('\u{3400}'..).take(usize::from(COUNT) - 1).collect();
+    let pick = |good: Vec<u8>, bad: &dyn Fn(u16) -> Vec<u8>| -> Vec<Vec<u8>> {
+        let glyph = |number| match number {
+            0 => good.clone(),
+            _ if number % 2 == 0 => bad(number),
+            _ => good.clone(),
+        };
+        (0..COUNT).map(glyph).collect()
+    };
+    let glyphs = pick(rectangle(10, 0, 500, 700), &|own| composite(&[(own, 0, 0)]));
+    let (glyphs, offsets) = glyf(&glyphs);
+    let font = FontBuilder::new("Half").chars(&chars, 600);
+    let truetype = font.table(b"glyf", glyphs).table(b"loca", offsets).build();
+    let good = charstring(&[(&[100, 0], &[21]), (&[300], &[6]), (&[], &[14])]);
+    let cff = Cff::new(pick(good, &|_| vec![2]));
+    let cff = otto(with_cff(FontBuilder::new("Half").chars(&chars, 600), &cff).build());
+    for file in [truetype, cff] {
+        let mut subset = FontSubset::new(face(file)).expect("test: a font");
+        let all: Vec<GlyphId> = (1..COUNT).map(GlyphId).collect();
+        let start = Instant::now();
+        let mut found: Vec<u16> = subset
+            .damaged_glyphs(&all)
+            .iter()
+            .map(|(glyph, _)| glyph.0)
+            .collect();
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            start.elapsed()
+        );
+        found.sort_unstable();
+        assert!(found.into_iter().eq((2..COUNT).step_by(2)));
+    }
+}
+
+/// A glyph that takes all steps of the check does not take them from the others. A font
+/// with many of them must not take long, though.
+#[test]
+fn a_glyph_that_is_too_large_is_alone() {
+    let good = charstring(&[(&[100, 0], &[21]), (&[300], &[6]), (&[], &[14])]);
+    let huge = charstring(&[(&[-107], &[29])]);
+    for (count, others) in [(1, true), (200, false)] {
+        let mut glyphs = vec![vec![14]];
+        glyphs.extend(vec![huge.clone(); count]);
+        glyphs.push(good.clone());
+        let mut cff = Cff::new(glyphs);
+        // Nine levels, each calling the next one 100 times
+        for next in 1..9 {
+            let next = [-107 + next];
+            cff.global
+                .push(charstring(&vec![(&next[..], &[29][..]); 100]));
+        }
+        cff.global
+            .push(charstring(&[(&[1, 1][..], &[21][..]); 100]));
+        let chars: String = ('\u{3400}'..).take(count + 1).collect();
+        let font = otto(with_cff(FontBuilder::new("Huge").chars(&chars, 600), &cff).build());
+        let mut subset = FontSubset::new(face(font)).expect("test: a font");
+        let last = GlyphId(count as u16 + 1);
+        let all: Vec<GlyphId> = (1..=last.0).map(GlyphId).collect();
+        let start = Instant::now();
+        let found = subset.damaged_glyphs(&all);
+        assert!(start.elapsed() < Duration::from_secs(10));
+        assert_eq!(found.len(), count + usize::from(!others));
+        assert_eq!(found.iter().all(|(glyph, _)| *glyph != last), others);
+        if others {
+            subset.use_glyph(last, "x");
+            assert_eq!(subset.finish().map(|program| program.widths.len()), Ok(2));
+        }
     }
 }
 
@@ -528,4 +680,61 @@ fn random_damage() {
         // Much of the damage is in tables that a subset does not need.
         assert!(compared > 1000, "{compared}");
     }
+}
+
+/// Whatever is wrong with some glyphs, the others can be embedded: a subset fails only
+/// if the font cannot even be embedded with a glyph that is empty.
+#[test]
+fn random_damage_costs_glyphs_and_not_the_font() {
+    let mut state = 0x2545_F491_4F6C_DD1D_u64;
+    let mut random = |below: usize| {
+        // xorshift64
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % below as u64) as usize
+    };
+    for file in samples() {
+        let (mut partly, mut failed) = (0, 0);
+        for _ in 0..3000 {
+            let mut damaged = file.clone();
+            for _ in 0..=random(4) {
+                let at = random(damaged.len());
+                damaged[at] = [0, 0xFF, 0x7F, 0x80, random(256) as u8][random(5)];
+            }
+            for font in faces(damaged) {
+                let Ok(mut subset) = FontSubset::new(font) else {
+                    continue;
+                };
+                let empty = subset.clone();
+                let all: Vec<GlyphId> = (1..8).map(GlyphId).collect();
+                let bad = subset.damaged_glyphs(&all);
+                let is_good = |glyph: &&GlyphId| bad.iter().all(|(damaged, _)| damaged != *glyph);
+                for glyph in all.iter().filter(is_good) {
+                    subset.use_glyph(*glyph, "");
+                }
+                match subset.finish() {
+                    Ok(_) => partly += usize::from(!bad.is_empty()),
+                    Err(error) => {
+                        failed += 1;
+                        assert!(empty.finish().is_err(), "{error}, without {bad:?}");
+                    }
+                }
+            }
+        }
+        println!("{partly} without a glyph, {failed} not at all");
+        assert!(partly > 50, "{partly}");
+    }
+}
+
+fn table_of(file: &[u8], tag: &[u8; 4]) -> Vec<u8> {
+    let tables = usize::from(u16::from_be_bytes([file[4], file[5]]));
+    let mut records = file[12..].chunks(16).take(tables);
+    let record = records.find(|record| record.starts_with(tag));
+    let record = record.expect("test: table");
+    let number = |at: usize| {
+        let bytes = record[at..at + 4].try_into().expect("test: four bytes");
+        u32::from_be_bytes(bytes) as usize
+    };
+    file[number(8)..][..number(12)].to_vec()
 }

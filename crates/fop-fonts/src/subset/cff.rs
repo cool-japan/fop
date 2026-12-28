@@ -6,6 +6,7 @@
 //! check reads the program the same way (Adobe Technical Notes 5176 and 5177),
 //! and it is stricter where the two could disagree.
 
+use super::IN_VAIN;
 use crate::embed::{damaged, u16_at};
 use crate::EmbedError;
 
@@ -74,10 +75,62 @@ pub(super) fn check_scale(cff: &[u8], units_per_em: u16) -> Result<(), EmbedErro
 /// Fails if the program is damaged, or if one of the glyphs is or needs too much.
 pub(super) fn check(cff: &[u8], glyphs: impl Iterator<Item = u16>) -> Result<(), EmbedError> {
     let font = Font::read(cff)?;
-    let mut steps = (FREE_STEPS + STEPS_PER_BYTE * cff.len()).min(MAX_STEPS);
-    let mut range_steps = MAX_RANGE_STEPS;
+    let mut limits = Limits::new(cff.len());
     for glyph in glyphs {
-        range_steps = range_steps
+        limits.check(&font, glyph)?;
+    }
+    Ok(())
+}
+
+/// What is left for further glyphs
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Limits {
+    steps: usize,
+    range_steps: usize,
+    /// Steps that damaged glyphs may take in vain before they count as well
+    in_vain: usize,
+}
+
+impl Limits {
+    pub(super) fn new(length: usize) -> Self {
+        let steps = (FREE_STEPS + STEPS_PER_BYTE * length).min(MAX_STEPS);
+        Self {
+            steps,
+            range_steps: MAX_RANGE_STEPS,
+            in_vain: steps.saturating_mul(IN_VAIN),
+        }
+    }
+
+    /// Calls `each` for the damaged ones of the glyphs. All others are good together,
+    /// also with those of earlier calls.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the program itself is damaged.
+    pub(super) fn sort_out(
+        &mut self,
+        cff: &[u8],
+        glyphs: impl Iterator<Item = u16>,
+        mut each: impl FnMut(u16, EmbedError),
+    ) -> Result<(), EmbedError> {
+        let font = Font::read(cff)?;
+        for glyph in glyphs {
+            let before = self.steps;
+            if let Err(error) = self.check(&font, glyph) {
+                // It is not in the subset, so others can have its steps.
+                if let Some(in_vain) = self.in_vain.checked_sub(before - self.steps) {
+                    self.in_vain = in_vain;
+                    self.steps = before;
+                }
+                each(glyph, error);
+            }
+        }
+        Ok(())
+    }
+
+    fn check(&mut self, font: &Font<'_>, glyph: u16) -> Result<(), EmbedError> {
+        self.range_steps = self
+            .range_steps
             .checked_sub(font.select.steps(glyph))
             .ok_or_else(|| damaged("its list of font dictionaries is too long"))?;
         let error = |what: &str| damaged(format!("glyph {glyph}: {what}"));
@@ -94,20 +147,17 @@ pub(super) fn check(cff: &[u8], glyphs: impl Iterator<Item = u16>) -> Result<(),
             stack: Vec::with_capacity(MAX_OPERANDS),
             hints: 0,
             mask_bytes: 0,
-            steps: &mut steps,
+            steps: &mut self.steps,
         };
         match run.program(program, 0) {
-            Ok(_) => {}
-            Err(Stop::Seac) => {
-                return Err(EmbedError::Unsupported(
-                    "a glyph made of two others by \"endchar\"",
-                ));
-            }
-            Err(Stop::TooLarge) => return Err(damaged("its outlines are too large")),
-            Err(Stop::Damaged(what)) => return Err(error(what)),
+            Ok(_) => Ok(()),
+            Err(Stop::Seac) => Err(EmbedError::Unsupported(
+                "a glyph made of two others by \"endchar\"",
+            )),
+            Err(Stop::TooLarge) => Err(damaged("its outlines are too large")),
+            Err(Stop::Damaged(what)) => Err(error(what)),
         }
     }
-    Ok(())
 }
 
 /// Takes the outline away from `.notdef`: the first thing in it is its end.
