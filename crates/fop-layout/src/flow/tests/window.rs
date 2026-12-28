@@ -3,8 +3,8 @@
 use super::breaks::{document as pages_of, words, FIRST, LAST, SIDES};
 use super::floats::random_floats;
 use super::lists::{random_blocks, Kind};
-use super::notes_on_pages::random_notes;
-use super::references::{alternating, before, sequence, Pages, REGIONS};
+use super::notes_on_pages::{random_columns, random_notes};
+use super::references::{alternating, before, document as pages_with, sequence, Pages, REGIONS};
 use super::references_in_cells::random_objects;
 use super::support::{in_parallel, Rng};
 use super::table_oracle::random_table;
@@ -151,7 +151,7 @@ impl PageSink for Counted {
 }
 
 /// Kinds of documents, for [`long`]
-pub(super) const KINDS: [&str; 16] = [
+pub(super) const KINDS: [&str; 19] = [
     "blocks",
     "paragraphs",
     "list",
@@ -168,6 +168,9 @@ pub(super) const KINDS: [&str; 16] = [
     "floats",
     "notes",
     "before",
+    "columns",
+    "sections",
+    "column-floats",
 ];
 
 /// One page sequence with about so many pages. The body has room for ten lines, each of
@@ -324,7 +327,35 @@ pub(super) fn long(kind: &str, pages: usize) -> FoTree {
                 );
             }
         }
+        // Two columns of ten lines
+        "columns" => {
+            for n in 0..20 * pages {
+                let _ = write!(fo, "<fo:block>w{n}</fo:block>");
+            }
+        }
+        // Three lines in columns and two over all of them: 2 + 2 with a note of one line
+        "sections" => {
+            for n in 0..2 * pages {
+                let _ = write!(
+                    fo,
+                    r#"<fo:block>a{n}</fo:block><fo:block>b</fo:block><fo:block>c</fo:block><fo:block span="all">d<fo:footnote><fo:inline>*</fo:inline><fo:footnote-body><fo:block>n</fo:block></fo:footnote-body></fo:footnote></fo:block><fo:block span="all">e</fo:block>"#
+                );
+            }
+        }
+        // Lines beside floats in columns
+        "column-floats" => {
+            for n in 0..10 * pages {
+                let _ = write!(
+                    fo,
+                    r#"<fo:block><fo:float float="start"><fo:block>f</fo:block></fo:float>w{n}</fo:block><fo:block clear="both">c</fo:block>"#
+                );
+            }
+        }
         _ => panic!("test: {kind} is unknown"),
+    }
+    if ["columns", "sections", "column-floats"].contains(&kind) {
+        let regions = r#"<fo:region-body column-count="2" column-gap="12pt"/>"#;
+        return pages_with((252, 120), regions, &sequence("", "", &fo));
     }
     document((120, 120), &fo)
 }
@@ -516,6 +547,33 @@ fn dropping_changes_nothing_beside_floats() {
 fn dropping_changes_nothing_with_notes() {
     let [pages, loaded] = compare_kept(|seed| random_notes(1_000 + seed));
     assert!(pages > 1_500 && loaded > 120, "{pages} {loaded}");
+}
+
+/// The same in columns, with parts that are over all of them
+#[test]
+fn dropping_changes_nothing_in_columns() {
+    let [pages, loaded] = compare_kept(|seed| random_columns(1_000 + seed));
+    assert!(pages > 700 && loaded == 240, "{pages} {loaded}");
+}
+
+/// Floats beside the text of columns. What follows the end of a column is laid out again if a
+/// float has been beside it.
+#[test]
+fn dropping_changes_nothing_beside_floats_in_columns() {
+    let [pages, _] = compare_kept(|seed| {
+        let height = 60 + 20 * (seed % 4) as u32;
+        let parts = [0, 1, 2].map(|part| {
+            let fo = random_floats(3 * seed + part);
+            let fo = fo.replace("id=\"c", &format!("id=\"p{part}-"));
+            let heading = r#"<fo:block span="all">heading</fo:block>"#;
+            fo + if seed % 3 == 0 { heading } else { "" }
+        });
+        let content = sequence("", "", &parts.concat());
+        // Two columns of 180pt
+        let regions = r#"<fo:region-body column-count="2" column-gap="18pt"/>"#;
+        (pages_with((378, height), regions, &content), false)
+    });
+    assert!(pages > 1_500, "{pages}");
 }
 
 /// The pages of the documents, and how many of these have been loaded at once

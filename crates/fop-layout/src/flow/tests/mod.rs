@@ -5,6 +5,8 @@ mod before_floats;
 mod blocks;
 mod breaks;
 mod cells;
+mod column_oracle;
+mod columns;
 mod containers;
 mod document;
 mod floats;

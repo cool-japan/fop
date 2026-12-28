@@ -6,12 +6,13 @@
 mod before;
 mod random;
 
-pub(super) use random::random_notes;
+pub(super) use random::{random_columns, random_notes};
 
 use super::blocks::assert_linear;
 use super::containers::{at, boxes, starts};
 use super::references::{
-    alternating, before, document, event, events, flow, quiet, sequence, with_last, Pages, REGIONS,
+    alternating, before, document, event, events, flow, quiet, sequence, with_last, with_masters,
+    Pages, REGIONS,
 };
 use crate::area::page::{LinkTarget, PageNodeKind};
 use fop_core::FoTree;

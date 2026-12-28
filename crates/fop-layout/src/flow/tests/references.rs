@@ -124,24 +124,30 @@ pub(super) fn with_last(
     regions: &str,
     sequences: &str,
 ) -> FoTree {
-    let mut masters = String::new();
-    let mut choices = String::new();
     let names = ["last", "odd", "even"].into_iter();
     let sizes = [last, Some(sizes[0]), Some(sizes[1])];
-    for (name, size) in names.zip(sizes) {
-        let Some((width, height)) = size else {
-            continue;
-        };
-        let (width, height) = (width + 20, height + 20);
+    let masters = names.zip(sizes).filter_map(|(name, size)| {
         // The names of the regions are the same, but an id can be there only once.
         let regions = if name == "odd" {
             regions.to_owned()
         } else {
             regions.replace(" id=", " role=")
         };
+        Some((name, size?, regions))
+    });
+    with_masters(&masters.collect::<Vec<_>>(), sequences)
+}
+
+/// A document with masters for `odd`, `even` and `last` pages, each with the size of the room on
+/// its pages and its regions
+pub(super) fn with_masters(kinds: &[(&str, (u32, u32), String)], sequences: &str) -> FoTree {
+    let mut masters = String::new();
+    let mut choices = String::new();
+    for (name, (width, height), regions) in kinds {
+        let (width, height) = (width + 20, height + 20);
         write!(masters, r#"<fo:simple-page-master master-name="{name}" page-width="{width}pt" page-height="{height}pt" margin="10pt">{regions}</fo:simple-page-master>"#)
             .expect("test: written");
-        let which = if name == "last" {
+        let which = if *name == "last" {
             "page-position"
         } else {
             "odd-or-even"

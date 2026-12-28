@@ -5,7 +5,7 @@
 
 use super::super::containers::boxes;
 use super::super::references::{alternating, events, flow, sequence, Pages};
-use super::super::support::Rng;
+use super::super::support::{in_parallel, Rng};
 use crate::flow::inline::collect::WORK;
 use std::fmt::Write;
 use std::ops::Range;
@@ -165,14 +165,24 @@ fn words(pages: &Pages, page: usize) -> Vec<(String, [f64; 4])> {
     words
 }
 
-/// Checks a document on pages of these sizes, the odd and the even ones. Tells whether nothing
-/// has been reported.
-fn check(seed: u64, sizes: [(u32, u32); 2]) -> bool {
+/// What is between two columns, in points
+const GAP: u32 = 20;
+
+/// Checks a document on pages with columns of these sizes, the odd and the even ones. Tells
+/// whether nothing has been reported.
+fn check(seed: u64, sizes: [(u32, u32); 2], columns: u32) -> bool {
     let content = Content::random(seed);
     let sequence = sequence("", "", &content.fo);
-    let tree = alternating(sizes, "<fo:region-body/>", &sequence);
+    let regions = format!(r#"<fo:region-body column-count="{columns}" column-gap="{GAP}pt"/>"#);
+    let pages = sizes.map(|(width, height)| (columns * (width + GAP) - GAP, height));
+    let tree = alternating(pages, &regions, &sequence);
     let (pages, found) = events(&tree);
-    let context = || format!("seed {seed}, {sizes:?}, {found:?}\n{}", content.fo);
+    let context = || {
+        format!(
+            "seed {seed}, {columns} of {sizes:?}, {found:?}\n{}",
+            content.fo
+        )
+    };
 
     let of_page: Vec<_> = (0..pages.pages.len())
         .map(|page| words(&pages, page))
@@ -206,10 +216,14 @@ fn check(seed: u64, sizes: [(u32, u32); 2]) -> bool {
     }
     for (page, words) in of_page.iter().enumerate() {
         let (width, height) = sizes[page % 2];
-        let [end_edge, bottom] = [width, height].map(|size| 10.01 + f64::from(size));
+        let bottom = 10.01 + f64::from(height);
         for (word, [left, top, right, end]) in words {
+            let is_in = |column: u32| {
+                let start = 10.0 + f64::from(column * (width + GAP));
+                *left >= start - 0.01 && *right <= start + f64::from(width) + 0.01
+            };
             assert!(
-                *left >= 9.99 && *right <= end_edge && *top >= 9.99 && *end <= bottom,
+                (0..columns).any(is_in) && *top >= 9.99 && *end <= bottom,
                 "{word} at {left} {top}: {}",
                 context()
             );
@@ -257,11 +271,30 @@ fn random_documents_keep_their_text() {
             [(180, 60); 2],
             [(180, 100), (150, 90)],
         ] {
-            quiet += u32::from(check(seed, sizes));
+            quiet += u32::from(check(seed, sizes, 1));
         }
     }
     // Most of them have nothing that sticks out.
     assert!(quiet > 160, "{quiet}");
+}
+
+/// The text after the end of a column has nothing of the floats before it beside it, and is laid
+/// out again, on the same page or on one of another width.
+#[test]
+fn random_documents_keep_their_text_in_columns() {
+    let quiet = in_parallel(1..=300, |seed| {
+        let sizes = [
+            [(180, 200); 2],
+            [(180, 100); 2],
+            [(180, 60); 2],
+            [(180, 100), (150, 90)],
+        ];
+        let columns = 2 + (seed % 2) as u32;
+        let quiet = sizes.map(|sizes| u32::from(check(seed, sizes, columns)));
+        quiet.iter().sum::<u32>()
+    });
+    let quiet: u32 = quiet.iter().sum();
+    assert!(quiet > 600, "{quiet}");
 }
 
 /// A document that is twice as long is no more than twice the work.

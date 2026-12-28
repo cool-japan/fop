@@ -144,9 +144,43 @@ impl<'a> Oracle<'a> {
                 }
             }
         }
+        let texts = if self.bodies.columns > 1 && a < b {
+            self.texts((a, b), whole)
+        } else {
+            vec![(body, Hard::default(), 0)]
+        };
+        let away = ([from, above], [to, below]);
+        let costs = texts.into_iter().filter_map(|(body, inside, empty)| {
+            let mut cost = self.page_with((whole, len, last), (a, b), away, body)?;
+            let over = body.opt + self.notes(from, to) - (whole - floats);
+            if !last {
+                cost.1 += if over > 0 {
+                    (empty - over).max(0)
+                } else {
+                    empty
+                };
+            }
+            Some(add(&cost, &(inside, 0)))
+        });
+        costs.min()
+    }
+
+    /// What a page costs whose text has this height. `whole` is the height of the page and
+    /// `len` what the floats leave of it.
+    fn page_with(
+        &self,
+        (whole, len, last): (Mpt, Mpt, bool),
+        (a, b): (usize, usize),
+        ([from, above], [to, below]): (Away, Away),
+        body: Elastic,
+    ) -> Option<Cost> {
+        let end = b == self.list.len();
+        let floated = self.list.floated(b);
         let notes = self.notes(from, to);
-        // A float that is due and fits as well is not held back.
-        if below.0 < floated && below.1 == 0 {
+        // A float that is due and fits as well is not held back, unless it is the last of
+        // everything: then it can be what is left for the last page, which can be lower.
+        let is_for_last = end && below.0 + 1 == floated && to.0 >= self.list.cited(b);
+        if below.0 < floated && below.1 == 0 && !is_for_last {
             let with = self.floats((above, (below.0 + 1, 0)), (whole, a < b, false));
             if with.is_some_and(|with| body.opt + notes + with <= whole) {
                 return None;
@@ -226,6 +260,106 @@ impl<'a> Oracle<'a> {
         Some((cost, room))
     }
 
+    /// All ways to place some boxes on a page with several columns: the height of the text, what
+    /// the ends of the columns inside of the page cost, and how much of the page is empty beside
+    /// the text. Of those that cost the same only the lowest counts, and none that is lower
+    /// and costs less is left out.
+    fn texts(&self, (a, b): (usize, usize), len: Mpt) -> Vec<(Elastic, Hard, Mpt)> {
+        let mut found = vec![(Elastic::ZERO, Hard::default(), 0)];
+        let mut from = a;
+        for to in a + 1..=b {
+            let cost = self.list.joint(to).expect("test: joint").cost;
+            if to < b && cost.forced > BreakTo::Column {
+                return Vec::new();
+            }
+            if to < b && !cost.section {
+                continue;
+            }
+            let spans = self.list.get(from).expect("test: box").payload.frame.spans;
+            let columns = if spans { 1 } else { self.bodies.columns };
+            let mut columns_used = Vec::new();
+            let begin = (Elastic::ZERO, Hard::default());
+            self.divide(
+                (from, to),
+                (columns, len, from == a),
+                &begin,
+                &mut columns_used,
+            );
+            let text = self.list.inner(from, to).opt / Mpt::from(columns);
+            let mut next: Vec<(Elastic, Hard, Mpt)> = Vec::new();
+            for (above, before, empty) in &found {
+                for (height, cost) in &columns_used {
+                    let hard = add(&(before.clone(), 0), &(cost.clone(), 0)).0;
+                    let empty = empty + height.opt - text;
+                    if (*above + *height).min <= len {
+                        next.push((*above + *height, hard, empty));
+                    }
+                }
+            }
+            let all = next.clone();
+            next.retain(|(height, cost, _)| {
+                !all.iter().any(|(other, less, _)| {
+                    let is_as_good =
+                        less <= cost && other.opt <= height.opt && other.min <= height.min;
+                    is_as_good && (less, other) != (cost, height)
+                })
+            });
+            found = next;
+            from = to;
+        }
+        found
+    }
+
+    /// All ways to divide a section among columns: the height of the highest one, and the cost
+    fn divide(
+        &self,
+        (from, to): (usize, usize),
+        (columns, len, is_top): (u16, Mpt, bool),
+        (height, cost): &(Elastic, Hard),
+        out: &mut Vec<(Elastic, Hard)>,
+    ) {
+        if from == to {
+            out.push((*height, cost.clone()));
+            return;
+        }
+        if columns == 0 {
+            return;
+        }
+        for end in from + 1..=to {
+            let mut piece = self.list.extent(from, end);
+            let joint = |j| self.list.joint(j).expect("test: joint");
+            let repeated = |end| joint(from).repeated[1] + joint(end).repeated[0];
+            if repeated(from + 1) != Elastic::ZERO && self.list.extent(from, from + 1).min > len {
+                piece = piece - repeated(end);
+            }
+            let mut inside = Hard::default();
+            if piece.min > len {
+                if end > from + 1 || !is_top {
+                    // Longer ones can still fit if spaces vanish.
+                    continue;
+                }
+                inside.overflow = piece.min - len;
+                piece = Elastic::rigid(len);
+            }
+            let break_ = joint(end).cost;
+            if end < to && break_.forced == BreakTo::None {
+                inside.always = u32::from(break_.column.always);
+                inside.lines = u32::from(break_.lines);
+                inside.keeps = keeps(break_.column);
+            }
+            let height = Elastic {
+                min: height.min.max(piece.min),
+                opt: height.opt.max(piece.opt),
+                max: height.max.max(piece.max),
+            };
+            let cost = add(&(cost.clone(), 0), &(inside, 0)).0;
+            self.divide((end, to), (columns - 1, len, is_top), &(height, cost), out);
+            if end < to && break_.forced != BreakTo::None {
+                break;
+            }
+        }
+    }
+
     /// The least cost of everything after a place
     pub fn rest(&mut self, a: usize, from: Away, page: u32) -> Cost {
         let end = self.list.len();
@@ -256,17 +390,19 @@ impl<'a> Oracle<'a> {
                     }
                 }
             }
-            if a < b
-                && b < end
-                && self
-                    .list
-                    .joint(b)
-                    .is_some_and(|j| j.cost.forced != BreakTo::None)
-            {
+            let forced = self.list.joint(b).map_or(BreakTo::None, |j| j.cost.forced);
+            // The next column can be on the same page.
+            let goes_on = match self.bodies.columns {
+                1 => forced == BreakTo::None,
+                _ => forced <= BreakTo::Column,
+            };
+            if a < b && b < end && !goes_on {
                 break;
             }
         }
-        let best = best.expect("test: every part takes a box");
+        let best = best.unwrap_or_else(|| {
+            panic!("test: every part takes a box, but not that from {a}, {from:?} on page {page}")
+        });
         self.best.insert((a, from, page), best.clone());
         best.0
     }
