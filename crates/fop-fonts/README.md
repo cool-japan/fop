@@ -10,12 +10,12 @@ subsets for embedding.
 Part of [COOLJAPAN FOP](https://github.com/cool-japan/fop), an independent XSL-FO
 processor in Rust. It is not a product of the Apache Software Foundation.
 
-**Version 0.2.0 is in development and not ready for real documents.** This crate
-is being built: it has its modules, features and the names of its events, and
-the other crates do not use it yet. What does not work yet is in
+**Version 0.2.0 is in development and not ready for real documents.** The
+programming interface will change. Layout and all output formats choose, measure
+and embed fonts through this crate. What does not work yet is in
 [LIMITATIONS.md](../../docs/LIMITATIONS.md).
 
-## Planned contents
+## Contents
 
 | Module | Purpose |
 |---|---|

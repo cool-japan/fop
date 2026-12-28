@@ -9,12 +9,13 @@ URIs, the access policy for external resources, resolvers, and images.
 Part of [COOLJAPAN FOP](https://github.com/cool-japan/fop), an independent XSL-FO
 processor in Rust. It is not a product of the Apache Software Foundation.
 
-**Version 0.2.0 is in development and not ready for real documents.** This crate
-is being built: it has its modules, features and the names of its events, and
-the other crates do not use it yet. What does not work yet is in
+**Version 0.2.0 is in development and not ready for real documents.** The
+programming interface will change. All output formats load pictures through this
+crate, but the layout does not place them on the page yet. SVG images are not
+supported. What does not work yet is in
 [LIMITATIONS.md](../../docs/LIMITATIONS.md).
 
-## Planned contents
+## Contents
 
 | Module | Purpose |
 |---|---|

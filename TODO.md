@@ -11,21 +11,22 @@ open findings behind it, with their ids, are the `known_failure` marks in
 
 ## Stages of 0.2.0
 
-- [ ] **0. Tests and foundation**: acceptance corpus, fuzz targets, corrected
+- [x] **0. Tests and foundation**: acceptance corpus, fuzz targets, corrected
   documentation, licences, dependency policy
 - [ ] **1. Severe defects outside the layout engine**: lost text, rejected
   documents, PDF colours and standard fonts, encryption, PostScript, SVG and
   raster output, crashes
 - [x] **2. Styles**: one computed style per element, with inheritance,
   expressions, all units and compound properties
-- [ ] **3. Fonts and resources**: font search, real metrics, fallback per
-  character, embedding; images; `oxiarc-png` and `oxiarc-jpeg` instead of `png`
-  and `image`
+- [x] **3. Fonts and resources**: font search, real metrics, fallback per
+  character, embedding; loading and decoding of images, with `oxiarc-png` and
+  `oxiarc-jpeg`; limits, deadlines and events of a job. Images get their place on
+  the page with stage 4
 - [ ] **4. Layout core**: inline content in lines, spaces, page breaks
 - [ ] **5. Compound layout**: tables that break, lists, footnotes, floats,
   columns
-- [ ] **6. Painting**: one common layer below all output formats; images and SVG
-  without `usvg`
+- [ ] **6. Painting**: one common layer below all output formats; SVG images.
+  PNG and JPEG pages are painted without `usvg` already
 - [ ] **7. Streaming**: the same engine page by page
 - [ ] **8. Languages**: line breaking and bidirectional text
 - [ ] **9. Conformance and operation**: bookmarks, PDF/A, tagged PDF, XSLT in
@@ -45,8 +46,9 @@ properties and index elements. They are to give a warning or an error.
   neither is that of the widths in `crates/fop-pdf-renderer/src/font/standard14.rs`.
 - How much of the code named in `NOTICE` is derived from Apache FOP in the legal
   sense needs the judgement of a lawyer.
-- Binaries, the wheel and the npm package do not contain the licence texts of
-  their dependencies.
+- `NOTICE` has the licence texts that dependencies ask for. The wheel and the npm
+  package have not been checked for containing it, and a new dependency can need an
+  entry.
 - Both workflows publish when a tag `v*` is pushed.
 - The package `fop` has no library, so `cargo add fop` is of no use. It could
   become the common entry point.

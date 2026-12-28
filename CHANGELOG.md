@@ -21,12 +21,19 @@ An audit after 0.1.2 compared the documentation with the output. The entries for
 ### Added
 
 - Command lines of Apache FOP (`-fo in.fo -pdf out.pdf` and so on), `--title`, `--author`, `--subject`, `--pdf-version`, and exit codes for the kinds of failure.
-- `--font-dir` embeds the fonts of a directory in PDF files, `--keywords`, `--no-compress` and `--encryption aes256|aes128|rc4`.
+- `--keywords`, `--no-compress` and `--encryption aes256|aes128|rc4`.
+- **Fonts**: `--font-file` and `--font-dir` add fonts, `--no-system-fonts` leaves out those of the computer. They can be repeated and apply to PDF, SVG, PostScript, PNG and JPEG. Characters that the selected font lacks come from any other font that has them.
+- **Files that a document names**: `--base-uri` and `--allow`, which limits what may be read. `xml:base` is respected. A picture that is missing, damaged or not allowed is reported with its place in the document.
+- **Limits**: `--timeout`, `--limit NAME=NUMBER` and `--strict-limits`. A run that is stopped leaves no output file.
+- **Messages about the document** have names and severities: `--severity` and `--abort-on`. The JSON report lists them.
+- **Python**: `fop.Engine`, with fonts, access to files, limits, a time limit, and a function that receives the messages. **WebAssembly**: `FopProcessor`, with fonts and other files from the page, limits, a time limit and messages.
+- Three new crates: `fop-context` (limits, cancellation, deadline and events of a job), `fop-resources` (URIs, access policy and images) and `fop-fonts` (search, fallback, shaping, metrics and subsets of fonts).
+- `RasterRenderer::render_pages`, which hands over one page of PNG or JPEG at a time.
 - `PdfDocument::encrypt`, `PdfDocument::destinations`, `FontManager::standard_font`, and the complete metrics of the 14 standard fonts (`StandardFont` in `fop-types`).
 - Warnings with line and column for input that is unknown, invalid or not supported.
 - `Engine` and `Conversion` in `fop-render`: one set of fonts for layout and the PDF renderer. The `fop` command uses the fonts of the system.
 - An acceptance corpus of whole documents, with expectations derived by hand from the XSL-FO Recommendation (`tests/corpus`), and fuzz targets for layout and the PDF reader.
-- `NOTICE`, with the parts derived from Apache FOP, and the licence text in every crate.
+- `NOTICE`, with the parts derived from Apache FOP and the licences of libraries that ask for it, and the licence text in every crate.
 - `deny.toml`, the dependency policy, and `rust-version` 1.89.
 
 ### Changed
@@ -40,9 +47,16 @@ An audit after 0.1.2 compared the documentation with the output. The entries for
 - **SVG** has one file per page (`out.svg`, `out-page2.svg`); on stdout and with `render_to_svg` the pages are below each other. PNG files have a white background unless `with_transparent_background` is used.
 - **Library**: `SimpleDocumentBuilder::save`, `PdfSecurity::compute_encryption_dict`, `EncryptionDict::encrypt_data` and `generate_xmp_metadata` return a `Result`. `PdfObject`, `FontSubsetter`, `PdfPage::add_text_with_font`, `generate_cidtogidmap_stream` and the functions that wrote font objects as text are gone; `add_text_with_font_tracked` adds text in an embedded font. `SvgDocument::add_page` takes an `SvgGraphics`.
 - **Fonts in PDF files** are chosen before the lines are broken, and measured and painted alike, with kerning, ligatures and joined letters. A damaged glyph is printed as a box and does not affect the rest of its font. Each problem with a font is reported once. `FontConfig`, `with_font_config` and `with_system_fonts` are replaced by `PdfRenderer::for_conversion`, `StreamingPdfRenderer::for_conversion` and `ParallelRenderer::with_conversion`; `PdfFont::char_width` returns fractions.
-- **SVG, PostScript, PNG and JPEG** have every letter at the same place as PDF, in the fonts that were measured: `SvgRenderer::for_conversion`, `PsRenderer::for_conversion` and `RasterRenderer::with_conversion`. PostScript embeds the outlines of fonts that are not standard ones, and prints a box in place of `?` for a character without a font. Images are drawn from the outlines of the glyphs; the feature `raster` turns on `system-fonts`.
+- **SVG, PostScript, PNG and JPEG** have every letter at the same place as PDF, in the fonts that were measured: `SvgRenderer::for_conversion`, `PsRenderer::for_conversion` and `RasterRenderer::with_conversion`. PostScript embeds the outlines of fonts that are not standard ones, and prints a box in place of `?` for a character without a font. The feature `raster` turns on `system-fonts`.
+- **PNG and JPEG** pages are painted directly, without a detour through SVG and without `usvg` and `resvg`. Fonts with coloured glyphs are shown in colour, among them the emoji of the system. Pictures that are reduced to half their size or less are averaged instead of sampled.
+- **Pictures in area trees** are decoded by `fop-resources` for all output formats: PNG, JPEG, BMP, TIFF and GIF, with transparency, CMYK, palettes, 16 bits, colour profiles and the orientation in EXIF data. A picture is stored once in a PDF file, and one that is damaged is left out instead of ending the conversion. The version of the PDF rises to what the pictures need, and PDF/A-1b refuses transparency and 16 bits. The layout of documents does not place pictures yet. `ImageFormat` is `non_exhaustive`, `ImageXObject` has new fields, the image maps of `PdfRenderer` hold an `ImageUse`, and `PsRenderer::render` returns a `Result`.
+- **Layout interface**: `LayoutEngine`, `StreamingLayoutEngine` and `KnuthPlassBreaker` have a lifetime parameter and take fonts, limits and pictures with `with_services`. A finished area tree has `AreaContent::Line` in place of `AreaContent::Text`; `Area::text_content` works for both. `fop_types::FontRegistry` is replaced by `StandardFont`.
+- **`letter-spacing` and `word-spacing`**: a space gets `word-spacing` and no longer `letter-spacing` too.
+- **Python** 3.9 or later is required. `FopConverter` uses the fonts of the system and writes the title and other metadata, and `verbose` has an effect. So has `setVerbose` in WebAssembly.
+- **Values that are refused**: the new version of the property engine also reports property functions of the wrong type, divisions by zero, numbers without an end, and lengths and weights outside their range.
 - **PDF reader** (`fop-pdf-renderer`): rewritten. It has limits for damaged or hostile files, reports everything it skips or approximates, and has a strict mode.
-- The `quick-xml` dependency comes from `oxixml-quickxml-compat`. Until version 0.1.4 of the `oxixml` crates is published, they are taken from their repository on GitHub.
+- The `quick-xml` dependency comes from `oxixml-quickxml-compat`. Until version 0.2.0 of the `oxixml` crates is published, they are taken from their repository on GitHub.
+- PNG, JPEG and font files are read with `oxiarc-png`, `oxiarc-jpeg` and `read-fonts`. The crates `png`, `jpeg-decoder`, `jpeg-encoder`, `image`, `usvg` and `resvg`, and with them `flate2` and `miniz_oxide`, are no longer among the dependencies; `ttf-parser` is only with the feature `woff` of `fop-fonts`.
 - The READMEs, the package descriptions and the `fop` command no longer present the product as Apache FOP.
 - `LICENSE` contained a text that differed from the Apache License, Version 2.0 in several clauses. It is replaced by the official text, which is the licence that the packages have always declared.
 - The examples are registered and build again. Those that showed features which do not work are removed.
@@ -54,6 +68,8 @@ An audit after 0.1.2 compared the documentation with the output. The entries for
 - **`font-weight="bold"`, `font-style="italic"`** and font names with spaces or quotes select the right font.
 - **`fo:wrapper`** no longer hides its content.
 - **Column widths of tables** in percent or `proportional-column-width()`, `number-columns-repeated` and `number-rows-spanned` are honoured.
+- **`size="landscape"`** turns the page, which is A4 without a size.
+- **Components of `line-height`** such as `line-height.minimum` no longer set the others to zero, and a component of a property can be `inherit`.
 - **Percentages** in indents, margins, spaces and the margins and extents of page masters refer to the size that XSL-FO names, and those of `baseline-shift` to the line height of the parent.
 - **Columns**: `column-count` and `column-gap` are read from `fo:region-body`, and the columns continue on the next page.
 - **`fo:leader`** with a `leader-pattern-width` of zero no longer ends the program.

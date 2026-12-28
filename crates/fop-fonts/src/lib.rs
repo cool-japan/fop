@@ -1,7 +1,8 @@
 //! Fonts: finding, choosing, shaping, measuring and embedding them
 //!
-//! This crate is being built. It declares its modules, its features, its error
-//! type and the names of its [`events`]; the modules without content follow.
+//! A [`FontSetBuilder`] collects the fonts for all jobs of a program. A
+//! [`FontSession`] chooses, shapes and measures those of one document, and layout and
+//! renderer use the same one. The [`events`] are what this crate reports.
 
 mod embed;
 mod error;
@@ -25,10 +26,7 @@ mod substitute;
 
 pub use error::*;
 
-// A module that is still empty makes its re-export an unused import.
-#[allow(unused_imports)]
 pub use self::{
-    embed::*, face::*, fallback::*, index::*, itemize::*, key::*, line::*, matching::*, metrics::*,
-    outline::*, paragraph::*, request::*, segment::*, session::*, shape::*, subset::*,
-    substitute::*,
+    embed::*, face::*, fallback::*, index::*, key::*, line::*, matching::*, metrics::*, outline::*,
+    paragraph::*, request::*, segment::*, session::*, shape::*, subset::*, substitute::*,
 };

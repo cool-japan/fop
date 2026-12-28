@@ -11,7 +11,8 @@ Part of [COOLJAPAN FOP](https://github.com/cool-japan/fop), an independent XSL-F
 processor in Rust. It is not a product of the Apache Software Foundation.
 
 **Version 0.2.0 is in development and not ready for real documents.** The
-programming interface will change. The other crates do not use the context yet.
+programming interface will change. Layout, renderers, the `fop` command and the
+bindings use this crate for every job.
 What does not work yet is in [LIMITATIONS.md](../../docs/LIMITATIONS.md).
 
 ## Contents
