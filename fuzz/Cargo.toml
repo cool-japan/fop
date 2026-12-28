@@ -16,6 +16,9 @@ cargo-fuzz = true
 [workspace.dependencies]
 libfuzzer-sys = "0.4"
 fop-types = { path = "../crates/fop-types" }
+fop-context = { path = "../crates/fop-context" }
+fop-resources = { path = "../crates/fop-resources", default-features = false }
+fop-fonts = { path = "../crates/fop-fonts", default-features = false }
 fop-core = { path = "../crates/fop-core" }
 fop-layout = { path = "../crates/fop-layout" }
 fop-render = { path = "../crates/fop-render" }
@@ -29,6 +32,9 @@ oxixml-quickxml-compat = { git = "https://github.com/cool-japan/oxixml", branch 
 [dependencies]
 libfuzzer-sys = { workspace = true }
 fop-types = { workspace = true }
+fop-context = { workspace = true }
+fop-resources = { workspace = true }
+fop-fonts = { workspace = true, features = ["segment-icu"] }
 fop-core = { workspace = true }
 fop-layout = { workspace = true }
 fop-render = { workspace = true }
@@ -56,6 +62,13 @@ bench = false
 [[bin]]
 name = "fuzz_layout"
 path = "fuzz_targets/fuzz_layout.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_flow"
+path = "fuzz_targets/fuzz_flow.rs"
 test = false
 doc = false
 bench = false
