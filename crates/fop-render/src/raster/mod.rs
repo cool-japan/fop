@@ -12,6 +12,8 @@ use std::sync::{Arc, OnceLock};
 use tiny_skia::{Color, Pixmap, Transform};
 use usvg::fontdb::Database;
 
+mod encode;
+
 /// Largest image that is produced: 600 MB while it is drawn. An A0 poster at
 /// 300 dpi has 139 million pixels.
 const MAX_PIXELS: u64 = 150_000_000;
@@ -155,54 +157,9 @@ impl RasterRenderer {
         let transparent = self.transparent && format == RasterFormat::Png;
         let pixmap = draw(&page.to_document(), width, height, transparent, options)?;
         match format {
-            RasterFormat::Png => self.encode_png(pixmap, transparent),
-            RasterFormat::Jpeg { quality } => self.encode_jpeg(pixmap, quality),
+            RasterFormat::Png => encode::png(pixmap, self.dpi, transparent),
+            RasterFormat::Jpeg { quality } => encode::jpeg(pixmap, self.dpi, quality),
         }
-    }
-
-    fn encode_png(&self, pixmap: Pixmap, transparent: bool) -> Result<Vec<u8>> {
-        let error = |e: png::EncodingError| FopError::Generic(format!("PNG encoding failed: {e}"));
-        let mut file = Vec::new();
-        let mut encoder = png::Encoder::new(&mut file, pixmap.width(), pixmap.height());
-        encoder.set_depth(png::BitDepth::Eight);
-        let per_metre = (f64::from(self.dpi) / 0.0254).round() as u32;
-        encoder.set_pixel_dims(Some(png::PixelDimensions {
-            xppu: per_metre,
-            yppu: per_metre,
-            unit: png::Unit::Meter,
-        }));
-        let samples = if transparent {
-            encoder.set_color(png::ColorType::Rgba);
-            // PNG wants the pure colours, not those multiplied with alpha.
-            pixmap.take_demultiplied()
-        } else {
-            encoder.set_color(png::ColorType::Rgb);
-            opaque_samples(pixmap)
-        };
-        let mut writer = encoder.write_header().map_err(error)?;
-        writer.write_image_data(&samples).map_err(error)?;
-        writer.finish().map_err(error)?;
-        Ok(file)
-    }
-
-    fn encode_jpeg(&self, pixmap: Pixmap, quality: u8) -> Result<Vec<u8>> {
-        let error = |e: String| FopError::Generic(format!("JPEG encoding failed: {e}"));
-        let side = |pixels: u32| u16::try_from(pixels).map_err(|e| error(e.to_string()));
-        let (width, height) = (side(pixmap.width())?, side(pixmap.height())?);
-        let mut file = Vec::new();
-        let mut encoder = jpeg_encoder::Encoder::new(&mut file, quality);
-        if let Ok(dpi) = u16::try_from(self.dpi) {
-            encoder.set_density(jpeg_encoder::PixelDensity::dpi(dpi));
-        }
-        encoder
-            .encode(
-                &opaque_samples(pixmap),
-                width,
-                height,
-                jpeg_encoder::ColorType::Rgb,
-            )
-            .map_err(|e| error(e.to_string()))?;
-        Ok(file)
     }
 }
 
@@ -236,17 +193,6 @@ fn draw(
     let scale = Transform::from_scale(width as f32 / size.width(), height as f32 / size.height());
     resvg::render(&tree, scale, &mut pixmap.as_mut());
     Ok(pixmap)
-}
-
-/// The colours of an image without transparent parts, without the alpha values.
-fn opaque_samples(pixmap: Pixmap) -> Vec<u8> {
-    let mut samples = pixmap.take();
-    let pixels = samples.len() / 4;
-    for i in 0..pixels {
-        samples.copy_within(i * 4..i * 4 + 3, i * 3);
-    }
-    samples.truncate(pixels * 3);
-    samples
 }
 
 /// The fonts of the system, which are looked for only once.
@@ -651,7 +597,7 @@ mod page_tests {
         width: usize,
         channels: usize,
         samples: Vec<u8>,
-        dimensions: Option<png::PixelDimensions>,
+        dimensions: Option<oxiarc_png::PixelDimensions>,
     }
 
     impl Image {
@@ -662,7 +608,7 @@ mod page_tests {
     }
 
     fn decoded(file: &[u8]) -> Image {
-        let mut reader = png::Decoder::new(std::io::Cursor::new(file))
+        let mut reader = oxiarc_png::Decoder::new(std::io::Cursor::new(file))
             .read_info()
             .expect("test: PNG");
         let mut samples = vec![0; reader.output_buffer_size().expect("test: size")];
@@ -738,6 +684,32 @@ mod page_tests {
         }
     }
 
+    /// Two halves in one colour each: JPEG loses little of that, also at a low
+    /// quality, but not where they meet.
+    #[test]
+    fn jpeg_files_have_the_colours_of_the_page() {
+        let mut block = Area::new(AreaType::Block, rect(0.0, 0.0, 32.0, 32.0));
+        block.traits.background_color = Some(fop_types::Color::rgb(200, 30, 60));
+        let tree = document((64.0, 32.0), vec![block]);
+        for (quality, tolerance) in [(100, 2), (90, 4), (75, 6), (30, 16)] {
+            let format = RasterFormat::Jpeg { quality };
+            let file = first(RasterRenderer::new(72), &tree, format);
+            let mut decoder = oxiarc_jpeg::Decoder::new(&file[..]);
+            let info = decoder.read_info().expect("test: JPEG");
+            assert_eq!((info.width, info.height, info.num_components), (64, 32, 3));
+            assert_eq!(info.process, oxiarc_jpeg::CodingProcess::Baseline);
+            let samples = decoder.decode().expect("test: JPEG");
+            for (x, color) in [(3, [200, 30, 60]), (12, [200, 30, 60]), (60, [255; 3])] {
+                let pixel = &samples[(16 * 64 + x) * 3..][..3];
+                let near = pixel
+                    .iter()
+                    .zip(color)
+                    .all(|(a, b)| a.abs_diff(b) <= tolerance);
+                assert!(near, "{quality}: {pixel:?} instead of {color:?}");
+            }
+        }
+    }
+
     #[test]
     fn paper_is_white_unless_transparent() {
         let mut area = Area::new(AreaType::Block, rect(0.0, 0.0, 50.0, 100.0));
@@ -766,7 +738,7 @@ mod page_tests {
         let dimensions = image.dimensions.expect("test: pHYs");
         // 300 / 0.0254 = 11811.02
         assert_eq!((dimensions.xppu, dimensions.yppu), (11811, 11811));
-        assert_eq!(dimensions.unit, png::Unit::Meter);
+        assert_eq!(dimensions.unit, oxiarc_png::Unit::Meter);
 
         let jpeg = first(
             RasterRenderer::new(300),
