@@ -14,7 +14,7 @@ mod table_layout;
 mod table_measure;
 pub(super) mod types;
 
-use crate::area::{Area, AreaContent, AreaTree, TraitSet};
+use crate::area::{Area, AreaContent, AreaTree, TextLine, TraitSet};
 use crate::layout::properties::{painted_line, EngineServices};
 use crate::layout::view::FoView;
 use crate::layout::PageNumberResolver;
@@ -118,7 +118,7 @@ impl<'a> LayoutEngine<'a> {
     /// An area with a line of text that has just been measured
     pub(super) fn text_area(&self, rect: Rect, text: &str, traits: TraitSet) -> Result<Area> {
         let line = painted_line(text, &traits, rect.width, self.services())?;
-        Ok(Area::line(rect, line).with_traits(traits))
+        Ok(Area::line(rect, TextLine::whole(line)).with_traits(traits))
     }
 
     /// Replaces the texts of a finished tree by the lines that were measured, so
@@ -133,7 +133,7 @@ impl<'a> LayoutEngine<'a> {
             let area = &mut node.area;
             if let Some(AreaContent::Text(text)) = &area.content {
                 let line = painted_line(text, &area.traits, area.width(), self.services())?;
-                area.content = Some(AreaContent::Line(line.into()));
+                area.content = Some(AreaContent::Line(TextLine::whole(line)));
             }
         }
         Ok(())

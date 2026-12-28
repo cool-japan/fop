@@ -236,6 +236,11 @@ pub(crate) fn shape_dots(
 ) -> Result<Arc<ShapedLine>> {
     let mut style = text_style(traits, services);
     style.letter_spacing = Length::ZERO;
+    // Kerning between two of them would make the row shorter.
+    style.features.push(FontFeature {
+        tag: *b"kern",
+        value: 0,
+    });
     let shape = |text: &str, style: &TextStyle| {
         let line = services.fonts.shape_line(services.ctx, text, style);
         line.map_err(FopError::from)

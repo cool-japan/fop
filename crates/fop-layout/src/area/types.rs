@@ -42,6 +42,13 @@ impl TextLine {
     pub fn text(&self) -> &str {
         &self.text
     }
+
+    /// A line with all of the text that was shaped. In text of the user U+FFFC is a
+    /// character like others, although it has no glyph, and must not be lost.
+    pub(crate) fn whole(shaped: Arc<ShapedLine>) -> Self {
+        let text = Arc::clone(&shaped.text);
+        Self { shaped, text }
+    }
 }
 
 impl From<Arc<ShapedLine>> for TextLine {

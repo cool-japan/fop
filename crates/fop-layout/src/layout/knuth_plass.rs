@@ -27,6 +27,7 @@
 use crate::area::TraitSet;
 use crate::layout::properties::{measure_text_metrics, shape_words, EngineServices};
 use crate::Services;
+use fop_fonts::LineEnd;
 use fop_types::{Length, Result};
 
 /// Sentinel for an infinitely undesirable (prohibited) break.
@@ -295,8 +296,9 @@ impl<'a> KnuthPlassBreaker<'a> {
     /// paragraph is terminated by a finishing glue (with near-infinite stretch
     /// so the last line may be short) followed by a forced-break penalty.
     ///
-    /// The widths are distances in the paragraph as a whole. A line can differ from
-    /// their sum by the kerning between a word and the space where it ends.
+    /// A box is as wide as its word at the end of a line, where there is no kerning
+    /// with the space after it. That kerning is in the glue, which a line does not
+    /// have at its end, so that the sum over a line is its width.
     fn text_to_items(&self, text: &str, traits: &TraitSet) -> Result<Vec<Item>> {
         let mut items = Vec::new();
 
@@ -310,7 +312,6 @@ impl<'a> KnuthPlassBreaker<'a> {
         let paragraph = shape_words(&text, traits, services)?;
         // Offsets fit: a longer text is refused.
         let position = |offset: usize| paragraph.position(offset as u32);
-        let distance = |from: usize, to: usize| Length::from_mpt(position(to) - position(from));
         let space_width = measure_text_metrics(" ", traits, services)?;
         let space_pt = space_width.to_pt();
         // Reasonable inter-word elasticity. Shrink is only enabled when the
@@ -325,14 +326,23 @@ impl<'a> KnuthPlassBreaker<'a> {
         let mut start = 0;
         for (i, word) in words.iter().enumerate() {
             let end = start + word.len();
+            let is_last = i + 1 == words.len();
+            // A difference of positions for the last one, as a word on its own is
+            // rounded, and text must fit where its width is just what there is.
+            let width = if is_last {
+                position(end) - position(start)
+            } else {
+                paragraph.width(services.fonts, start as u32..end as u32, LineEnd::Plain)?
+            };
             items.push(Item::Box(TextBox {
-                width: distance(start, end),
+                width: Length::from_mpt(width),
                 text: (*word).to_string(),
             }));
 
-            if i + 1 < words.len() {
+            if !is_last {
+                let next = position(end + 1) - position(start);
                 items.push(Item::Glue(Glue {
-                    width: distance(end, end + 1),
+                    width: Length::from_mpt(next - width),
                     stretch,
                     shrink,
                 }));

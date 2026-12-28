@@ -161,6 +161,63 @@ fn the_width_of_a_line_is_the_sum_from_the_table_of_its_font() {
     assert!(job.sink.take().is_empty());
 }
 
+/// 200 paragraphs of random words, in fonts with random widths and kerning: no text
+/// is lost, and each line and each of its glyphs is where the table puts it.
+#[test]
+fn lines_agree_with_sums_over_random_tables() {
+    const LETTERS: [char; 5] = ['a', 'b', 'c', 'd', ' '];
+    let mut state: u32 = 1;
+    let mut random = |below: u32| {
+        // The generator of Numerical Recipes; its upper bits are the better ones.
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (state >> 8) % below
+    };
+    let mut lines_seen = 0;
+    for _ in 0..10 {
+        let advances = LETTERS.map(|_| 200 + random(600) as i32);
+        let kerns = LETTERS.map(|_| LETTERS.map(|_| random(300) as i32 - 150));
+        let mut font = FontBuilder::new("Boxes");
+        for (left, advance) in advances.into_iter().enumerate() {
+            font = font.char(LETTERS[left], advance as u16);
+            for (right, kern) in kerns[left].into_iter().enumerate() {
+                font = font.kern(LETTERS[left], LETTERS[right], kern as i16);
+            }
+        }
+        let index = |c: char| LETTERS.iter().position(|l| *l == c).expect("test: letter");
+        // At 10pt a unit is 10 millipoints. The last sum is the width.
+        let sums = |text: &str| -> Vec<i32> {
+            let letters: Vec<usize> = text.chars().map(index).collect();
+            let mut sums = vec![0];
+            for (at, letter) in letters.iter().enumerate() {
+                let kern = letters.get(at + 1).map_or(0, |next| kerns[*letter][*next]);
+                sums.push(sums[at] + 10 * (advances[*letter] + kern));
+            }
+            sums
+        };
+        let mut texts_given = Vec::new();
+        for _ in 0..20 {
+            let words = (0..1 + random(40)).map(|_| {
+                let letters = (0..1 + random(6)).map(|_| LETTERS[random(4) as usize]);
+                letters.collect::<String>()
+            });
+            texts_given.push(words.collect::<Vec<_>>().join(" "));
+        }
+        let blocks = texts_given.iter();
+        let blocks = blocks.map(|text| format!("<fo:block>{text}</fo:block>"));
+        let tree = Job::with(&font).layout(&document(&blocks.collect::<String>()));
+        for area in texts(&tree) {
+            let sums = sums(area_text(area));
+            let (width, starts) = sums.split_last().expect("test: a sum");
+            assert_eq!(area.width(), mpt(*width), "{}", area_text(area));
+            assert_eq!(glyphs(area), starts, "{}", area_text(area));
+            lines_seen += 1;
+        }
+        let laid_out: Vec<_> = texts(&tree).into_iter().map(area_text).collect();
+        assert_eq!(laid_out.join(" "), texts_given.join(" "));
+    }
+    assert!(lines_seen > 400, "{lines_seen}");
+}
+
 /// The same document measured in Helvetica, whose a, b and space are 556, 556 and
 /// 278 units wide, is broken elsewhere.
 #[test]
@@ -190,6 +247,37 @@ fn lines_are_broken_by_the_widths_of_the_added_font() {
     let lines = words(&helvetica);
     assert_eq!(lines.iter().sum::<i32>(), 40);
     assert!(lines.iter().all(|words| *words <= 14), "{lines:?}");
+}
+
+/// Kerning with a space counts only if the space is on the line. Each "ab" that is
+/// followed by a space on the line takes 973 + 250 units with it, the last one 1073:
+/// 5 of them have 5965 units and 4 have 4742, although each has a space after it in
+/// the paragraph.
+#[test]
+fn a_line_with_kerning_at_its_end_fits_into_the_block() {
+    let widths = |width: &str| -> Vec<i32> {
+        let job = Job::with(&font());
+        let text = "ab ".repeat(8);
+        let tree = job.layout(&document(&format!(
+            r#"<fo:block end-indent="200pt - {width}">{text}</fo:block>"#
+        )));
+        let lines = places(&tree).into_iter();
+        lines.map(|(_, _, width)| width).collect()
+    };
+    assert_eq!(widths("59.65pt"), [59_650, 2 * 12_230 + 10_730]);
+    assert_eq!(widths("59.64pt"), [47_420, 47_420]);
+}
+
+/// U+FFFC stands for an image in the new layout; here it is a character of the user.
+#[test]
+fn no_character_of_the_text_is_lost() {
+    let text = "a\u{fffc}b \u{fffc} so\u{ad}ft e\u{301} \u{5d0}\u{5d1} (x)";
+    let tree = LayoutEngine::new().layout(&document(&format!(
+        "<fo:block>{text}</fo:block><fo:block><fo:inline>{text}</fo:inline></fo:block>"
+    )));
+    let tree = tree.expect("test: layout");
+    let texts: Vec<_> = texts(&tree).into_iter().map(area_text).collect();
+    assert_eq!(texts, [text, text]);
 }
 
 /// XSL-FO 1.1 sections 7.17.2 and 7.17.8: between two letters there is
@@ -244,6 +332,18 @@ fn the_dots_of_a_leader_fill_its_width() {
     let expected: Vec<i32> = (0..22).map(|dot| dot * 9090).collect();
     assert_eq!(glyphs(leader), expected);
     assert_eq!(area_text(leader), ".".repeat(22));
+}
+
+/// 200pt hold 40 dots of 5pt, also if the font moves two dots together.
+#[test]
+fn the_dots_of_a_leader_are_not_kerned() {
+    let font = FontBuilder::new("Boxes")
+        .char('.', 500)
+        .kern('.', '.', -100);
+    let block = r#"<fo:block><fo:leader leader-pattern="dots" leader-length="100%"/></fo:block>"#;
+    let tree = Job::with(&font).layout(&document(block));
+    let expected: Vec<i32> = (0..40).map(|dot| dot * 5000).collect();
+    assert_eq!(glyphs(texts(&tree)[0]), expected);
 }
 
 /// Numbers are put into an area that exists already.
