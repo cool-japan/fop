@@ -105,8 +105,8 @@ wasm-pack adds type declarations for TypeScript.
 ## Tests
 
 ```bash
-cargo test -p fop-wasm                               # native
-wasm-pack test --headless --firefox crates/fop-wasm  # in a browser
+cargo test -p fop-wasm                                         # native
+wasm-pack test --release --headless --firefox crates/fop-wasm  # in a browser
 ```
 
 The module of 0.2.0 has 5.2 MB after `wasm-opt -Oz`, and 2.1 MB with gzip.

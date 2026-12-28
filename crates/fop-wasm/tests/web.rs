@@ -822,3 +822,26 @@ fn verbose_writes_to_the_console() {
     assert_eq!(js("consoleLines.length"), 1);
     assert!(recorded("consoleLines").contains("fo.unknown-property"));
 }
+
+/// The greatest depth that the limits allow is one that the stack of the module is
+/// enough for. Without optimisation, the functions need several times as much.
+#[cfg(not(debug_assertions))]
+#[wasm_bindgen_test]
+fn the_deepest_document_is_converted() {
+    // Root, page sequence and flow are open around the blocks.
+    let depth = 200 - 3;
+    for name in ["block", "block-container"] {
+        let start = format!("<fo:{name}>").repeat(depth - 1);
+        let end = format!("</fo:{name}>").repeat(depth - 1);
+        let fo = document(&format!("{start}<fo:block>deep</fo:block>{end}"));
+        let mut processor = FopProcessor::new();
+        for format in ["pdf", "svg", "text"] {
+            let output = processor.convert(&fo, Some(format.to_owned()));
+            assert!(output.is_ok(), "{name}, {format}: {output:?}");
+        }
+        let deeper = fo.replace("deep", "<fo:inline>deep</fo:inline>");
+        let error = processor.convert(&deeper, None).expect_err("test: depth");
+        let message = error.as_string().expect("test: text");
+        assert!(message.contains("200"), "{message}");
+    }
+}
