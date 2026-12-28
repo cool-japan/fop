@@ -140,8 +140,6 @@ impl Lines {
         let extent = (f64::from(metrics.ascent) + f64::from(metrics.descent)) / units;
         let shift = traits.baseline_shift.unwrap_or(0.0) * size;
         Some(TextRun {
-            #[cfg(feature = "raster")]
-            id,
             area,
             line,
             x: frame.x,
@@ -166,9 +164,6 @@ pub(crate) fn other_fonts() -> FopError {
 /// A text on one line, ready to be painted.
 #[derive(Debug)]
 pub(crate) struct TextRun<'a> {
-    /// By which the drawings of an image are found
-    #[cfg(feature = "raster")]
-    pub id: AreaId,
     pub area: &'a Area,
     pub line: &'a ShapedLine,
     /// Left end of the line, from which the places of the glyphs count

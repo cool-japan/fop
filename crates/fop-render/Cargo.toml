@@ -17,7 +17,7 @@ readme = "README.md"
 default = ["raster"]
 # Images contain the outlines of the letters, also of the standard fonts, which only
 # the system can supply
-raster = ["resvg", "usvg", "tiny-skia", "jpeg-encoder", "oxiarc-jpeg", "system-fonts"]
+raster = ["tiny-skia", "read-fonts", "harfrust", "oxiarc-jpeg", "system-fonts"]
 # Off by default: the front ends choose what a program contains
 system-fonts = ["fop-layout/system-fonts"]
 segment-icu = ["fop-layout/segment-icu"]
@@ -35,17 +35,15 @@ fop-layout = { workspace = true }
 fop-core = { workspace = true }
 thiserror = { workspace = true }
 log = { workspace = true }
-png = { workspace = true }
 jpeg-decoder = { workspace = true }
 oxiarc-deflate = { workspace = true }
 oxiarc-jpeg = { workspace = true, optional = true }
 oxiarc-png = { workspace = true }
 ttf-parser = { workspace = true }
 subsetter = { workspace = true, features = ["variable-fonts"] }
-resvg = { workspace = true, optional = true }
-usvg = { workspace = true, optional = true }
 tiny-skia = { workspace = true, optional = true }
-jpeg-encoder = { workspace = true, optional = true }
+read-fonts = { workspace = true, optional = true }
+harfrust = { workspace = true, optional = true }
 aes = { workspace = true }
 cbc = { workspace = true }
 sha2 = { workspace = true }

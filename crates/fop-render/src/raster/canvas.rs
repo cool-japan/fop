@@ -1,0 +1,564 @@
+//! The picture of a page while it is painted.
+
+use super::MAX_PIXELS;
+use crate::paint::{Dash, Frame, Segment, Shape};
+use fop_types::{Color, FopError, Result};
+use tiny_skia::{
+    FillRule, FilterQuality, Mask, Paint, Path, PathBuilder, Pattern, Pixmap, PixmapRef, Rect,
+    SpreadMode, Transform,
+};
+
+/// Most pixels that the page and its groups have together. A group needs room only from
+/// the first thing on that is painted in it.
+const MAX_LAYER_PIXELS: u64 = 4 * MAX_PIXELS;
+
+/// What is farther away from the page, in pixels, is cut off where that is possible.
+const MARGIN: f32 = 100.0;
+
+/// The painter refuses paths that are not wider and higher than this, in pixels.
+const THINNEST: f32 = 1.0 / 4096.0;
+
+/// Dashes that are closer than this, in pixels, are not painted one by one.
+const FINEST: f64 = 1.0 / 32.0;
+
+/// A part of the page in whole pixels; the right and bottom edges are outside.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Area {
+    pub left: u32,
+    pub top: u32,
+    pub right: u32,
+    pub bottom: u32,
+}
+
+impl Area {
+    fn union(self, other: Self) -> Self {
+        Self {
+            left: self.left.min(other.left),
+            top: self.top.min(other.top),
+            right: self.right.max(other.right),
+            bottom: self.bottom.max(other.bottom),
+        }
+    }
+
+    fn rectangle(self) -> Option<Rect> {
+        let [left, top, right, bottom] =
+            [self.left, self.top, self.right, self.bottom].map(|edge| edge as f32);
+        Rect::from_ltrb(left, top, right, bottom)
+    }
+
+    pub fn width(self) -> u32 {
+        self.right - self.left
+    }
+
+    pub fn height(self) -> u32 {
+        self.bottom - self.top
+    }
+}
+
+/// The clipping rectangle in pixels. All clips have edges along the axes, so what they
+/// have in common is a rectangle, too.
+#[derive(Debug)]
+struct Clip {
+    /// `None` if nothing is left
+    rectangle: Option<Rect>,
+}
+
+/// A mask that is empty outside of `edges`
+#[derive(Debug)]
+struct ClipMask {
+    edges: Rect,
+    mask: Mask,
+}
+
+/// What is painted as one group
+#[derive(Debug)]
+struct Layer {
+    /// `None` until something is painted
+    pixmap: Option<Pixmap>,
+    /// Where something is painted
+    used: Option<Area>,
+    opacity: f32,
+}
+
+/// A page in pixels. Positions are in points from its top left corner.
+#[derive(Debug)]
+pub(super) struct Canvas {
+    page: Pixmap,
+    /// Pixels for a point
+    scale: (f64, f64),
+    layers: Vec<Layer>,
+    /// Empty pictures of groups that are finished
+    spare: Vec<Pixmap>,
+    clips: Vec<Clip>,
+    /// Made for the first shape that crosses the edge of a clip, and then used again for
+    /// others. It has the size of the page, so there is only one, however deep the clips
+    /// are nested.
+    mask: Option<ClipMask>,
+    /// Most pixels of the page and the groups together
+    pub(super) maximum: u64,
+    /// Why the page cannot be finished
+    error: Option<FopError>,
+}
+
+impl Canvas {
+    /// `size` is that of the page in points. The picture is transparent.
+    pub fn new((width, height): (u32, u32), size: (f64, f64)) -> Result<Self> {
+        let page = Pixmap::new(width, height)
+            .ok_or_else(|| FopError::Generic("Failed to create the image".to_string()))?;
+        Ok(Self {
+            page,
+            scale: (f64::from(width) / size.0, f64::from(height) / size.1),
+            layers: Vec::new(),
+            spare: Vec::new(),
+            clips: Vec::new(),
+            mask: None,
+            maximum: MAX_LAYER_PIXELS,
+            error: None,
+        })
+    }
+
+    pub fn fill_with(&mut self, color: tiny_skia::Color) {
+        self.page.fill(color);
+    }
+
+    /// The finished picture, or the first error
+    pub fn finish(self) -> Result<Pixmap> {
+        match self.error {
+            Some(error) => Err(error),
+            None => Ok(self.page),
+        }
+    }
+
+    /// Keeps the first error. Nothing is painted after it.
+    pub fn fail(&mut self, error: FopError) {
+        self.error.get_or_insert(error);
+    }
+
+    pub fn has_failed(&self) -> bool {
+        self.error.is_some()
+    }
+
+    /// Whether painting has no effect any more, or none here
+    pub fn is_idle(&self) -> bool {
+        self.error.is_some()
+            || self.layers.iter().any(|layer| layer.opacity <= 0.0)
+            || matches!(self.clips.last(), Some(clip) if clip.rectangle.is_none())
+    }
+
+    /// A transformation to pixels, which begins with this one to points: the scale, then
+    /// the place
+    pub fn placed(&self, (x, y): (f64, f64), (across, down): (f64, f64)) -> Transform {
+        let (h, v) = self.scale;
+        Transform::from_row(
+            (across * h) as f32,
+            0.0,
+            0.0,
+            (down * v) as f32,
+            (x * h) as f32,
+            (y * v) as f32,
+        )
+    }
+
+    fn pixels(&self, frame: Frame) -> Option<Rect> {
+        let (h, v) = self.scale;
+        let (width, height) = (frame.width.max(0.0), frame.height.max(0.0));
+        Rect::from_ltrb(
+            (frame.x * h) as f32,
+            (frame.y * v) as f32,
+            ((frame.x + width) * h) as f32,
+            ((frame.y + height) * v) as f32,
+        )
+    }
+
+    /// Where something can be seen
+    fn visible(&self) -> Option<Rect> {
+        match self.clips.last() {
+            Some(clip) => clip.rectangle,
+            None => Rect::from_xywh(
+                0.0,
+                0.0,
+                self.page.width() as f32,
+                self.page.height() as f32,
+            ),
+        }
+    }
+
+    /// The pixels that a shape with these bounds can change. `None` if it is outside.
+    pub fn touched(&self, bounds: Rect) -> Option<Area> {
+        let seen = intersection(bounds, self.visible()?)?;
+        // With the pixels that the edges touch only. Negative values become 0.
+        let low = |edge: f32| (edge.floor() - 1.0) as u32;
+        let high = |edge: f32, limit| ((edge.ceil() + 1.0) as u32).min(limit);
+        let area = Area {
+            left: low(seen.left()),
+            top: low(seen.top()),
+            right: high(seen.right(), self.page.width()),
+            bottom: high(seen.bottom(), self.page.height()),
+        };
+        (area.left < area.right && area.top < area.bottom).then_some(area)
+    }
+
+    pub fn begin_clip(&mut self, frame: Frame) {
+        let rectangle = self.pixels(frame).and_then(|frame| {
+            let seen = intersection(frame, self.visible()?)?;
+            (seen.width() > 0.0 && seen.height() > 0.0).then_some(seen)
+        });
+        self.clips.push(Clip { rectangle });
+    }
+
+    pub fn end_clip(&mut self) {
+        self.clips.pop();
+    }
+
+    pub fn begin_group(&mut self, opacity: f64) {
+        self.layers.push(Layer {
+            pixmap: None,
+            used: None,
+            opacity: opacity as f32,
+        });
+    }
+
+    pub fn end_group(&mut self) {
+        let Some(layer) = self.layers.pop() else {
+            return;
+        };
+        let (Some(mut pixmap), Some(used)) = (layer.pixmap, layer.used) else {
+            return;
+        };
+        // What is clipped is not in the group.
+        if let (Some(place), Some(target)) = (used.rectangle(), self.target(used)) {
+            let paint = Paint {
+                shader: Pattern::new(
+                    pixmap.as_ref(),
+                    SpreadMode::Pad,
+                    FilterQuality::Nearest,
+                    layer.opacity,
+                    Transform::identity(),
+                ),
+                anti_alias: false,
+                ..Paint::default()
+            };
+            target.fill_rect(place, &paint, Transform::identity(), None);
+        }
+        let width = pixmap.width();
+        clear(pixmap.data_mut(), width, 4, used);
+        self.spare.push(pixmap);
+    }
+
+    /// What is painted on now, after the note that `area` of it is used
+    fn target(&mut self, area: Area) -> Option<&mut Pixmap> {
+        let (width, height) = (self.page.width(), self.page.height());
+        let open = self.layers.iter().filter(|layer| layer.pixmap.is_some());
+        let pictures = 2 + open.count() as u64;
+        let Some(layer) = self.layers.last_mut() else {
+            return Some(&mut self.page);
+        };
+        layer.used = Some(layer.used.map_or(area, |used| used.union(area)));
+        if layer.pixmap.is_none() {
+            layer.pixmap = self.spare.pop();
+        }
+        if layer.pixmap.is_none() {
+            if pictures * u64::from(width) * u64::from(height) <= self.maximum {
+                layer.pixmap = Pixmap::new(width, height);
+            }
+            if layer.pixmap.is_none() {
+                self.error.get_or_insert_with(|| {
+                    FopError::Generic(format!(
+                        "{pictures} transparent areas inside of each other need too much memory \
+                         for an image of {width} x {height} pixels"
+                    ))
+                });
+            }
+        }
+        layer.pixmap.as_mut()
+    }
+
+    /// Paints a path that is in pixels.
+    pub fn fill(&mut self, path: &Path, paint: &Paint<'_>, rule: FillRule) {
+        if self.is_idle() {
+            return;
+        }
+        let bounds = path.bounds();
+        if bounds.width() <= THINNEST || bounds.height() <= THINNEST {
+            return;
+        }
+        let Some(area) = self.touched(bounds) else {
+            return;
+        };
+        // The mask is moved out while the target is borrowed.
+        let mask = match self.crossed_edges(bounds) {
+            None => None,
+            Some(edges) => match self.take_mask(edges) {
+                None => return,
+                mask => mask,
+            },
+        };
+        if let Some(target) = self.target(area) {
+            let mask = mask.as_ref().map(|clip| &clip.mask);
+            target.fill_path(path, paint, rule, Transform::identity(), mask);
+        }
+        if mask.is_some() {
+            self.mask = mask;
+        }
+    }
+
+    /// The clip, if a shape crosses its edge
+    fn crossed_edges(&self, bounds: Rect) -> Option<Rect> {
+        let edges = self.clips.last()?.rectangle?;
+        let (width, height) = (self.page.width() as f32, self.page.height() as f32);
+        // An edge of the page needs no mask.
+        let is_inside = (bounds.left() >= edges.left() || edges.left() <= 0.0)
+            && (bounds.top() >= edges.top() || edges.top() <= 0.0)
+            && (bounds.right() <= edges.right() || edges.right() >= width)
+            && (bounds.bottom() <= edges.bottom() || edges.bottom() >= height);
+        (!is_inside).then_some(edges)
+    }
+
+    /// The mask of a clip. Without memory for it the page fails.
+    fn take_mask(&mut self, edges: Rect) -> Option<ClipMask> {
+        let (width, height) = (self.page.width(), self.page.height());
+        let mut mask = match self.mask.take() {
+            Some(ready) if ready.edges == edges => return Some(ready),
+            Some(ClipMask { edges, mut mask }) => {
+                // Only the pixels that the last clip has touched
+                let area = Area {
+                    left: (edges.left().floor() as u32).min(width),
+                    top: (edges.top().floor() as u32).min(height),
+                    right: (edges.right().ceil() as u32).min(width),
+                    bottom: (edges.bottom().ceil() as u32).min(height),
+                };
+                clear(mask.data_mut(), width, 1, area);
+                mask
+            }
+            None => {
+                let mask = Mask::new(width, height);
+                if mask.is_none() {
+                    self.fail(FopError::Generic(format!(
+                        "not enough memory to cut off areas in an image of {width} x {height} \
+                         pixels"
+                    )));
+                }
+                mask?
+            }
+        };
+        let path = PathBuilder::from_rect(edges);
+        mask.fill_path(&path, FillRule::Winding, true, Transform::identity());
+        Some(ClipMask { edges, mask })
+    }
+
+    pub fn shape(&mut self, shape: &Shape) {
+        if self.is_idle() {
+            return;
+        }
+        match shape {
+            Shape::Rectangle { frame, color } => {
+                self.rectangle(*frame, *color);
+            }
+            Shape::Path { segments, color } => {
+                if let Some(path) = path(segments) {
+                    let to_pixels = self.placed((0.0, 0.0), (1.0, 1.0));
+                    if let Some(path) = path.transform(to_pixels) {
+                        self.fill(&path, &solid(*color), FillRule::EvenOdd);
+                    }
+                }
+            }
+            Shape::Line {
+                from,
+                to,
+                width,
+                color,
+                dash,
+            } => self.line((*from, *to), *width, *color, *dash),
+        }
+    }
+
+    fn rectangle(&mut self, frame: Frame, color: Color) {
+        // Two rectangles have a rectangle in common, so this needs no mask, however far
+        // it reaches.
+        let seen = self.pixels(frame).and_then(|frame| {
+            let mut seen = self.visible()?;
+            if self.clips.is_empty() {
+                // The edge of the paper is no edge of the shape.
+                seen = seen.outset(MARGIN, MARGIN)?;
+            }
+            intersection(frame, seen)
+        });
+        if let Some(seen) = seen.filter(|seen| seen.width() > 0.0 && seen.height() > 0.0) {
+            let path = PathBuilder::from_rect(seen);
+            self.fill(&path, &solid(color), FillRule::Winding);
+        }
+    }
+
+    /// Paints the visible dashes or dots one by one. A stroke with dashes would lose
+    /// the last dot by an error of rounding, and take long for a line far beyond the page.
+    fn line(&mut self, (from, to): ((f64, f64), (f64, f64)), width: f64, color: Color, dash: Dash) {
+        let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+        let length = dx.hypot(dy);
+        let half = width / 2.0;
+        let around = Frame::new(
+            from.0.min(to.0) - half,
+            from.1.min(to.1) - half,
+            dx.abs() + width,
+            dy.abs() + width,
+        );
+        let seen = self.pixels(around);
+        let seen = seen.and_then(|around| intersection(around, self.visible()?));
+        let (Some(seen), true) = (seen, length > 0.0) else {
+            return;
+        };
+        let (period, painted) = match dash {
+            Dash::Dashes { on, off } => (on + off, on),
+            Dash::Dots { distance } => (distance, width.min(distance)),
+        };
+        let (h, v) = self.scale;
+        if period.is_nan() || period * h.min(v) < FINEST {
+            // An even tone, as far as an eye can tell
+            let part = if period > 0.0 { painted / period } else { 1.0 };
+            let alpha = (f64::from(color.a) * part.clamp(0.0, 1.0)).round() as u8;
+            self.rectangle(around, Color { a: alpha, ..color });
+            return;
+        }
+        let (ux, uy) = (dx / length, dy / length);
+        let at = |along: f64, across: f64| {
+            let x = from.0 + ux * along - uy * across;
+            let y = from.1 + uy * along + ux * across;
+            ((x * h) as f32, (y * v) as f32)
+        };
+        // How far the visible corners are along the line
+        let corners = [
+            (seen.left(), seen.top()),
+            (seen.right(), seen.top()),
+            (seen.left(), seen.bottom()),
+            (seen.right(), seen.bottom()),
+        ];
+        let along = corners.map(|(x, y)| {
+            let (x, y) = (f64::from(x) / h - from.0, f64::from(y) / v - from.1);
+            x * ux + y * uy
+        });
+        // A dot is also before and behind its centre.
+        let around = if matches!(dash, Dash::Dots { .. }) {
+            half
+        } else {
+            0.0
+        };
+        let nearest = along.into_iter().fold(f64::INFINITY, f64::min) - around;
+        let farthest = along.into_iter().fold(0.0, f64::max) + around;
+        let farthest = farthest.min(length);
+        // Whole periods, and one more on both sides
+        let first = (nearest.max(0.0) / period).floor() - 1.0;
+        let first = first.max(0.0) as u64;
+        // The last dot has its centre at the end.
+        let last = (farthest / period + 0.001).floor() as u64;
+        let mut path = PathBuilder::new();
+        for number in first..=last {
+            let start = number as f64 * period;
+            match dash {
+                Dash::Dashes { on, .. } => {
+                    let end = (start + on).min(length);
+                    let corners = [(start, half), (end, half), (end, -half), (start, -half)];
+                    for (index, (along, across)) in corners.into_iter().enumerate() {
+                        let (x, y) = at(along, across);
+                        if index == 0 {
+                            path.move_to(x, y);
+                        } else {
+                            path.line_to(x, y);
+                        }
+                    }
+                    path.close();
+                }
+                Dash::Dots { .. } => {
+                    let (x, y) = at(start, 0.0);
+                    let (rx, ry) = ((half * h) as f32, (half * v) as f32);
+                    let circle = Rect::from_ltrb(x - rx, y - ry, x + rx, y + ry);
+                    if let Some(circle) = circle {
+                        path.push_oval(circle);
+                    }
+                }
+            }
+        }
+        if let Some(path) = path.finish() {
+            self.fill(&path, &solid(color), FillRule::Winding);
+        }
+    }
+
+    /// Paints a picture whose pixels come to the page by `place`. Only the first
+    /// `size` pixels of its rows and columns are painted, which need not be a whole
+    /// number.
+    pub fn picture(&mut self, picture: PixmapRef<'_>, size: (f32, f32), place: Transform) {
+        let edges = Rect::from_xywh(0.0, 0.0, size.0, size.1).map(PathBuilder::from_rect);
+        let Some(path) = edges.and_then(|path| path.transform(place)) else {
+            return;
+        };
+        let paint = Paint {
+            shader: Pattern::new(picture, SpreadMode::Pad, FilterQuality::Bicubic, 1.0, place),
+            ..Paint::default()
+        };
+        self.fill(&path, &paint, FillRule::Winding);
+    }
+
+    /// Paints a picture that has the pixels of the page, with its corner at this one.
+    pub fn stamp(&mut self, picture: PixmapRef<'_>, (left, top): (u32, u32)) {
+        let place = Transform::from_translate(left as f32, top as f32);
+        let edges = Rect::from_xywh(0.0, 0.0, picture.width() as f32, picture.height() as f32);
+        let path = edges.and_then(|edges| PathBuilder::from_rect(edges).transform(place));
+        let Some(path) = path else {
+            return;
+        };
+        let paint = Paint {
+            shader: Pattern::new(picture, SpreadMode::Pad, FilterQuality::Nearest, 1.0, place),
+            anti_alias: false,
+            ..Paint::default()
+        };
+        self.fill(&path, &paint, FillRule::Winding);
+    }
+}
+
+/// `None` if they have no point in common
+fn intersection(a: Rect, b: Rect) -> Option<Rect> {
+    Rect::from_ltrb(
+        a.left().max(b.left()),
+        a.top().max(b.top()),
+        a.right().min(b.right()),
+        a.bottom().min(b.bottom()),
+    )
+}
+
+/// Sets a part of a picture to zero that has so many bytes for a pixel.
+fn clear(data: &mut [u8], width: u32, pixel: usize, area: Area) {
+    let row = width as usize * pixel;
+    let columns = area.left as usize * pixel..area.right as usize * pixel;
+    let rows = data.chunks_exact_mut(row.max(1));
+    for row in rows.take(area.bottom as usize).skip(area.top as usize) {
+        row[columns.clone()].fill(0);
+    }
+}
+
+pub(super) fn solid(color: Color) -> Paint<'static> {
+    let mut paint = Paint::default();
+    paint.set_color_rgba8(color.r, color.g, color.b, color.a);
+    paint
+}
+
+/// `None` if there is nothing to fill
+pub(super) fn path(segments: &[Segment]) -> Option<Path> {
+    let point = |(x, y): (f64, f64)| (x as f32, y as f32);
+    let mut path = PathBuilder::new();
+    for segment in segments {
+        match *segment {
+            Segment::Move(p) => {
+                let (x, y) = point(p);
+                path.move_to(x, y);
+            }
+            Segment::Line(p) => {
+                let (x, y) = point(p);
+                path.line_to(x, y);
+            }
+            Segment::Curve(a, b, p) => {
+                let ((x1, y1), (x2, y2), (x, y)) = (point(a), point(b), point(p));
+                path.cubic_to(x1, y1, x2, y2, x, y);
+            }
+            Segment::Close => path.close(),
+        }
+    }
+    path.finish()
+}

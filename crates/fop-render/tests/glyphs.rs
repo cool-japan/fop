@@ -122,7 +122,7 @@ fn raster(conversion: &Conversion, tree: &AreaTree) -> Ink {
     let renderer = RasterRenderer::new(72).with_conversion(conversion);
     let pages = renderer.render_to_raster(tree, RasterFormat::Png);
     let file = pages.expect("test: raster").remove(0);
-    let decoder = png::Decoder::new(std::io::Cursor::new(file));
+    let decoder = oxiarc_png::Decoder::new(std::io::Cursor::new(file));
     let mut reader = decoder.read_info().expect("test: png");
     let mut samples = vec![0; reader.output_buffer_size().expect("test: size")];
     let info = reader.next_frame(&mut samples).expect("test: frame");
