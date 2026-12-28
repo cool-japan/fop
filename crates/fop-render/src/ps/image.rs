@@ -20,6 +20,8 @@ pub(super) struct PsImage {
     filter: &'static str,
     /// The filtered data in ASCII base 85, with the end marker
     data: String,
+    /// Whether pixels are mixed with white, if those with the [`key_color`] are not painted
+    cut_out: Option<bool>,
 }
 
 impl PsImage {
@@ -56,7 +58,49 @@ impl PsImage {
             orientation: image.info.orientation,
             filter,
             data,
+            cut_out: None,
         })
+    }
+
+    /// An image without the pixels that are completely transparent. The others are mixed
+    /// with white. `None` if all of them can be seen.
+    pub fn cut_out(images: &DocumentImages, image: &LoadedImage) -> Result<Option<Self>> {
+        let raster = images.decode(image)?;
+        let Some(alpha) = &raster.alpha else {
+            return Ok(None);
+        };
+        let pixels = Pixels::on_paper(&raster)?;
+        let key = key_color(pixels.channels);
+        // Its neighbour looks the same.
+        let mut other = key.to_vec();
+        if let Some(last) = other.last_mut() {
+            *last = if *last == 1 { 0 } else { 255 };
+        }
+        let mut samples = Vec::with_capacity(pixels.samples.len());
+        for (pixel, &alpha) in pixels.samples.chunks_exact(key.len()).zip(alpha) {
+            samples.extend_from_slice(match alpha {
+                0 => key,
+                _ if pixel == key => &other,
+                _ => pixel,
+            });
+        }
+        let compressed = zlib_compress(&samples, 6)
+            .map_err(|e| FopError::Generic(format!("compression failed: {e}")))?;
+        Ok(Some(Self {
+            width: raster.width,
+            height: raster.height,
+            channels: pixels.channels,
+            inverted: false,
+            orientation: image.info.orientation,
+            filter: "/FlateDecode",
+            data: ascii85(&compressed),
+            cut_out: Some(alpha.iter().any(|alpha| !matches!(alpha, 0 | 255))),
+        }))
+    }
+
+    /// Whether colours were mixed with white
+    pub fn is_translucent(&self) -> bool {
+        self.cut_out == Some(true)
     }
 
     /// The program that paints the image into the unit square, mixed with white
@@ -119,14 +163,31 @@ impl PsImage {
         let (width, height) = (self.width, self.height);
         let range = self.space(opacity).1;
         let decode = vec![range; usize::from(self.channels)].join(" ");
+        let kind = if self.cut_out.is_some() {
+            // The pixels with this colour are not painted (PostScript Language Reference,
+            // 4.10.6).
+            let key = key_color(self.channels).iter().map(u8::to_string);
+            format!("4 /MaskColor [{}]", key.collect::<Vec<_>>().join(" "))
+        } else {
+            "1".to_string()
+        };
         // ImageMatrix leads from the unit square to the samples, the first row
         // of which is at the top.
         format!(
-            "<< /ImageType 1 /Width {width} /Height {height} /BitsPerComponent 8\n   \
+            "<< /ImageType {kind} /Width {width} /Height {height} /BitsPerComponent 8\n   \
              /Decode [{decode}] /ImageMatrix [{width} 0 0 -{height} 0 {height}]\n   \
              /DataSource ImageData {} filter >>\n",
             self.filter
         )
+    }
+}
+
+/// Stands for a pixel that is not painted: almost white
+fn key_color(channels: u8) -> &'static [u8] {
+    match channels {
+        1 => &[254],
+        4 => &[0, 0, 0, 1],
+        _ => &[255, 255, 254],
     }
 }
 
@@ -199,6 +260,31 @@ mod tests {
         assert!(program.contains("/Width 3 /Height 2"), "{program}");
         assert!(program.contains("/ImageMatrix [3 0 0 -2 0 2]"), "{program}");
         assert!(program.contains("/DeviceGray setcolorspace"), "{program}");
+    }
+
+    /// The second pixel is invisible, and the third one has the colour that stands for that.
+    #[test]
+    fn invisible_pixels_are_left_out() {
+        let file = png_file(
+            (3, 1),
+            oxiarc_png::ColorType::Rgba,
+            oxiarc_png::BitDepth::Eight,
+            None,
+            &[255, 0, 0, 255, 9, 9, 9, 0, 255, 255, 254, 255],
+        );
+        let images = DocumentImages::silent();
+        let loaded = images.load(&file).expect("test: load");
+        let image = PsImage::cut_out(&images, &loaded).expect("test: image");
+        let image = image.expect("test: a transparent pixel");
+        let samples = [255, 0, 0, 255, 255, 254, 255, 255, 255];
+        let compressed = zlib_compress(&samples, 6).expect("test: compressed");
+        assert_eq!(image.data, ascii85(&compressed));
+        assert!(!image.is_translucent());
+        let program = image.program(1.0);
+        assert!(
+            program.contains("/ImageType 4 /MaskColor [255 255 254]"),
+            "{program}"
+        );
     }
 
     #[cfg(feature = "raster")]

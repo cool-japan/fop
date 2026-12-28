@@ -70,20 +70,26 @@ pub(super) fn function(gradient: &Gradient) -> Result<PdfDict> {
 
     // Two stops at one offset are a sudden change. There is no interval between them, and
     // bounds have to increase (7.10.4).
+    let stops: Vec<_> = stops.iter().map(|stop| (stop.offset, stop.color)).collect();
+    Ok(between(&stops, interpolation))
+}
+
+/// The function for stops from 0 to 1. `piece` gives that between two different ones.
+pub(super) fn between(stops: &[(f64, Color)], piece: impl Fn(Color, Color) -> PdfDict) -> PdfDict {
     let intervals: Vec<_> = stops
         .windows(2)
-        .filter(|pair| pair[0].offset < pair[1].offset)
+        .filter(|pair| pair[0].0 < pair[1].0)
         .collect();
     let mut functions: Vec<PdfDict> = intervals
         .iter()
-        .map(|pair| interpolation(pair[0].color, pair[1].color))
+        .map(|pair| piece(pair[0].1, pair[1].1))
         .collect();
     if functions.len() == 1 {
-        return Ok(functions.remove(0));
+        return functions.remove(0);
     }
-    let bounds: Vec<f64> = intervals.iter().skip(1).map(|p| p[0].offset).collect();
+    let bounds: Vec<f64> = intervals.iter().skip(1).map(|p| p[0].0).collect();
     let encode = [0.0, 1.0].repeat(functions.len());
-    Ok(PdfDict::new()
+    PdfDict::new()
         .with("FunctionType", 3)
         .with("Domain", PdfValue::numbers(&[0.0, 1.0]))
         .with(
@@ -94,18 +100,26 @@ pub(super) fn function(gradient: &Gradient) -> Result<PdfDict> {
                 .collect::<Vec<_>>(),
         )
         .with("Bounds", PdfValue::numbers(&bounds))
-        .with("Encode", PdfValue::numbers(&encode)))
+        .with("Encode", PdfValue::numbers(&encode))
 }
 
 /// Linear interpolation between two colours
-fn interpolation(from: Color, to: Color) -> PdfDict {
-    let components =
-        |c: Color| PdfValue::numbers(&[c.r_f32(), c.g_f32(), c.b_f32()].map(f64::from));
+pub(super) fn interpolation(from: Color, to: Color) -> PdfDict {
+    let components = |c: Color| [c.r_f32(), c.g_f32(), c.b_f32()].map(f64::from);
+    linear(&components(from), &components(to))
+}
+
+/// Linear interpolation between the opacities of two colours
+pub(super) fn opacities(from: Color, to: Color) -> PdfDict {
+    linear(&[f64::from(from.a) / 255.0], &[f64::from(to.a) / 255.0])
+}
+
+fn linear(from: &[f64], to: &[f64]) -> PdfDict {
     PdfDict::new()
         .with("FunctionType", 2)
         .with("Domain", PdfValue::numbers(&[0.0, 1.0]))
-        .with("C0", components(from))
-        .with("C1", components(to))
+        .with("C0", PdfValue::numbers(from))
+        .with("C1", PdfValue::numbers(to))
         .with("N", 1)
 }
 
@@ -114,7 +128,7 @@ mod tests {
     use super::*;
     use fop_types::{Length, Point};
 
-    fn linear(stops: &[(f64, Color)]) -> Gradient {
+    fn linear_gradient(stops: &[(f64, Color)]) -> Gradient {
         let point = |x| Point::new(Length::from_pt(x), Length::ZERO);
         let stops = stops.iter().map(|&(o, c)| ColorStop::new(o, c)).collect();
         Gradient::linear(point(0.0), point(100.0), stops)
@@ -128,7 +142,7 @@ mod tests {
 
     #[test]
     fn two_stops_give_one_interpolation() {
-        let gradient = linear(&[(0.0, Color::BLACK), (1.0, Color::WHITE)]);
+        let gradient = linear_gradient(&[(0.0, Color::BLACK), (1.0, Color::WHITE)]);
         let function = function(&gradient).expect("test: two stops");
         assert_eq!(function.get("FunctionType"), Some(&PdfValue::Integer(2)));
         assert_eq!(numbers(&function, "C0"), [0.0; 3]);
@@ -139,7 +153,7 @@ mod tests {
     /// functions, which together cover the domain.
     #[test]
     fn stops_inside_the_range_are_continued_to_its_ends() {
-        let gradient = linear(&[(0.25, Color::BLACK), (0.75, Color::WHITE)]);
+        let gradient = linear_gradient(&[(0.25, Color::BLACK), (0.75, Color::WHITE)]);
         let function = function(&gradient).expect("test: two stops");
         assert_eq!(numbers(&function, "Bounds"), [0.25, 0.75]);
         assert_eq!(numbers(&function, "Encode"), [0.0, 1.0, 0.0, 1.0, 0.0, 1.0]);
@@ -169,7 +183,7 @@ mod tests {
                 (1.5, Color::BLACK),
             ],
         ] {
-            let function = function(&linear(&stops)).expect("test: stops");
+            let function = function(&linear_gradient(&stops)).expect("test: stops");
             assert_eq!(numbers(&function, "Bounds"), [0.5]);
             let parts = function.get("Functions").and_then(PdfValue::as_array);
             let parts = parts.expect("test: functions");
@@ -178,7 +192,7 @@ mod tests {
             assert_eq!(numbers(first, "C0"), [1.0, 0.0, 0.0]);
             assert_eq!(numbers(last, "C1"), [1.0, 0.0, 0.0]);
         }
-        let edge = linear(&[
+        let edge = linear_gradient(&[
             (0.0, red),
             (0.5, red),
             (0.5, Color::WHITE),
@@ -192,9 +206,10 @@ mod tests {
     #[test]
     fn one_stop_is_one_colour_and_none_is_an_error() {
         for offset in [0.0, 0.5, 1.0] {
-            let function = function(&linear(&[(offset, Color::WHITE)])).expect("test: one stop");
+            let function =
+                function(&linear_gradient(&[(offset, Color::WHITE)])).expect("test: one stop");
             assert!(!format!("{function:?}").contains("Real(0.0), Real(0.0), Real(0.0)"));
         }
-        assert!(function(&linear(&[])).is_err());
+        assert!(function(&linear_gradient(&[])).is_err());
     }
 }

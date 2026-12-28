@@ -3,6 +3,7 @@
 use super::fonts::TextFonts;
 use super::links::{encode_uri, link_destination};
 use super::text::{line_operators, LineAt, Num};
+use super::vector::{self, Aside, Cell, Pictures};
 use crate::engine::Conversion;
 use crate::image_pixels::{turn_upwards, DocumentImages};
 use crate::paint::{
@@ -10,8 +11,10 @@ use crate::paint::{
     waits_for_none, without_content, Dash, Decoration, Frame, LateContent, LinkArea, Matrix,
     PageWalker, Painter, Picture, Segment, Shape, Surroundings, Target, TextRun, Tiles, IDENTITY,
 };
+use crate::paint::{Abilities, Brush, Group, Line};
 use crate::pdf::document::{
-    Destination, DocumentStream, LinkAnnotation, LinkDestination, ObjectRef, PageParts, PdfDocument,
+    Destination, DocumentStream, FormKind, LinkAnnotation, LinkDestination, ObjectRef, PageParts,
+    PdfDocument,
 };
 use crate::pdf::image::{ImageUse, ImageXObject};
 use crate::pdf::security::ContentDigest;
@@ -37,11 +40,12 @@ pub struct PdfPageSink<'a, W: Write> {
 }
 
 /// What the pages share
-struct Resources<W> {
-    stream: DocumentStream<W>,
+pub(super) struct Resources<W> {
+    pub(super) stream: DocumentStream<W>,
     fonts: TextFonts,
     images: DocumentImages,
     known: HashMap<ImageId, Option<ImageUse>>,
+    pub(super) pictures: Pictures,
 }
 
 /// A page that waits for content
@@ -89,6 +93,7 @@ impl<'a, W: Write> PdfPageSink<'a, W> {
                 fonts: TextFonts::default(),
                 images: DocumentImages::of(conversion),
                 known: HashMap::new(),
+                pictures: Pictures::new(),
             },
             pending: BTreeMap::new(),
         })
@@ -136,6 +141,10 @@ impl<'a, W: Write> PdfPageSink<'a, W> {
             pieces: Vec::new(),
             places: HashMap::new(),
             error: None,
+            asides: Vec::new(),
+            mask: None,
+            cell: None,
+            has_form: Vec::new(),
         };
         if let Inside::Page(depth) = place.inside {
             painter.depth = depth;
@@ -147,7 +156,7 @@ impl<'a, W: Write> PdfPageSink<'a, W> {
             .paint(nodes, &LateContent::new(), around, &mut painter);
         match place.inside {
             Inside::Page(_) => painter.end_piece(),
-            Inside::Form(target) => painter.end_form(target, false),
+            Inside::Form(target) => painter.end_form(target, FormKind::Plain),
         }
         if let Some(error) = painter.error {
             return Err(error);
@@ -272,28 +281,35 @@ fn seed(fo: &FoTree) -> Vec<u8> {
 }
 
 /// Writes the operators for a page. In them, y grows upwards from the bottom.
-struct PagePainter<'p, W> {
-    size: (f64, f64),
-    resources: &'p mut Resources<W>,
-    parts: &'p mut PageParts,
-    content: String,
+pub(super) struct PagePainter<'p, W> {
+    pub(super) size: (f64, f64),
+    pub(super) resources: &'p mut Resources<W>,
+    pub(super) parts: &'p mut PageParts,
+    pub(super) content: String,
     /// Number of `q` without a `Q` where `content` begins
     depth: usize,
     /// The outermost first
-    matrices: Vec<Matrices>,
+    pub(super) matrices: Vec<Matrices>,
     /// The content around each group that is open, and the opacity of the group
     groups: Vec<(String, f64)>,
     pieces: Vec<Piece>,
     places: Places,
-    error: Option<FopError>,
+    pub(super) error: Option<FopError>,
+    /// What of an SVG image is in a stream of its own
+    pub(super) asides: Vec<Aside>,
+    /// The mask for the next group and the cell for the next shape
+    pub(super) mask: Option<String>,
+    pub(super) cell: Option<Cell>,
+    /// For each open SVG image, whether it becomes a form
+    pub(super) has_form: Vec<bool>,
 }
 
 /// From the coordinates in use, with y downwards, to others
 #[derive(Clone, Copy)]
-struct Matrices {
-    page: Matrix,
+pub(super) struct Matrices {
+    pub page: Matrix,
     /// Those that the present stream began with
-    stream: Matrix,
+    pub stream: Matrix,
 }
 
 /// The operands of `cm`
@@ -302,7 +318,7 @@ fn operands(matrix: Matrix) -> String {
 }
 
 impl<W: Write> PagePainter<'_, W> {
-    fn now(&self) -> Matrices {
+    pub(super) fn now(&self) -> Matrices {
         self.matrices.last().copied().unwrap_or(Matrices {
             page: IDENTITY,
             stream: IDENTITY,
@@ -310,7 +326,7 @@ impl<W: Write> PagePainter<'_, W> {
     }
 
     /// Begins the content of a form, whose coordinates are the present ones.
-    fn enter_stream(&mut self) {
+    pub(super) fn enter_stream(&mut self) {
         let page = self.now().page;
         self.matrices.push(Matrices {
             page,
@@ -319,22 +335,27 @@ impl<W: Write> PagePainter<'_, W> {
     }
 
     /// Writes the content as a form that is as large as the page.
-    fn end_form(&mut self, target: ObjectRef, is_group: bool) {
+    pub(super) fn end_form(&mut self, target: ObjectRef, kind: FormKind) {
         let content = std::mem::take(&mut self.content);
-        let (width, height) = self.size;
-        let from_page = inverse(upwards(self.now().page, height));
+        let bounds = self.visible_bounds();
         self.matrices.pop();
-        // Without a way back nothing in it has an area.
-        let seen = from_page.map(|matrix| bounds(matrix, Frame::new(0.0, 0.0, width, height)));
-        let seen = seen.unwrap_or(Frame::new(0.0, 0.0, 0.0, 0.0));
-        let bounds = [seen.x, seen.y, seen.x + seen.width, seen.y + seen.height];
         let stream = &mut self.resources.stream;
-        let written = stream.write_form(self.parts, target, bounds, content.as_bytes(), is_group);
+        let written = stream.write_form(self.parts, target, bounds, content.as_bytes(), kind);
         self.check(written);
     }
 
+    /// The edges of the page in the coordinates that are used now
+    pub(super) fn visible_bounds(&self) -> [f64; 4] {
+        let (width, height) = self.size;
+        let from_page = inverse(upwards(self.now().page, height));
+        // Without a way back nothing in it has an area.
+        let seen = from_page.map(|matrix| bounds(matrix, Frame::new(0.0, 0.0, width, height)));
+        let seen = seen.unwrap_or(Frame::new(0.0, 0.0, 0.0, 0.0));
+        [seen.x, seen.y, seen.x + seen.width, seen.y + seen.height]
+    }
+
     /// The value, unless there is an error, which ends the page
-    fn check<T>(&mut self, result: Result<T>) -> Option<T> {
+    pub(super) fn check<T>(&mut self, result: Result<T>) -> Option<T> {
         match result {
             Ok(value) => Some(value),
             Err(error) => {
@@ -344,7 +365,7 @@ impl<W: Write> PagePainter<'_, W> {
         }
     }
 
-    fn write(&mut self, operators: std::fmt::Arguments<'_>) {
+    pub(super) fn write(&mut self, operators: std::fmt::Arguments<'_>) {
         // Writing to a string cannot fail.
         let _ = self.content.write_fmt(operators);
     }
@@ -363,7 +384,7 @@ impl<W: Write> PagePainter<'_, W> {
 
     /// Begins a graphics state with the opacity of a colour in what is around it. Returns
     /// false if nothing would be visible.
-    fn begin_state(&mut self, color: Color) -> bool {
+    pub(super) fn begin_state(&mut self, color: Color) -> bool {
         if self.error.is_some() || color.is_transparent() {
             return false;
         }
@@ -374,7 +395,7 @@ impl<W: Write> PagePainter<'_, W> {
         true
     }
 
-    fn set_opacity(&mut self, opacity: f64) {
+    pub(super) fn set_opacity(&mut self, opacity: f64) {
         let name = self.resources.stream.opacity(opacity);
         if let Some(name) = self.check(name) {
             self.write(format_args!("/{name} gs\n"));
@@ -382,18 +403,18 @@ impl<W: Write> PagePainter<'_, W> {
     }
 
     /// A corner and the size for `re`
-    fn rectangle(&mut self, frame: Frame) {
+    pub(super) fn rectangle(&mut self, frame: Frame) {
         let bottom = self.size.1 - frame.y - frame.height;
         let (x, width, height) = (Num(frame.x), Num(frame.width), Num(frame.height));
         self.write(format_args!("{x} {} {width} {height} re", Num(bottom)));
     }
 
-    fn color(&mut self, color: Color, operator: &str) {
+    pub(super) fn color(&mut self, color: Color, operator: &str) {
         let [r, g, b] = [color.r, color.g, color.b].map(|part| Num(f64::from(part) / 255.0));
         self.write(format_args!("{r} {g} {b} {operator}\n"));
     }
 
-    fn point(&mut self, (x, y): (f64, f64)) {
+    pub(super) fn point(&mut self, (x, y): (f64, f64)) {
         let y = self.size.1 - y;
         self.write(format_args!("{} {} ", Num(x), Num(y)));
     }
@@ -443,7 +464,7 @@ impl<W: Write> Painter for PagePainter<'_, W> {
             return;
         }
         let (target, name) = self.resources.stream.form(self.parts);
-        self.end_form(target, true);
+        self.end_form(target, FormKind::Group);
         self.content = around;
         self.content.push_str("q\n");
         self.set_opacity(opacity);
@@ -638,6 +659,59 @@ impl<W: Write> Painter for PagePainter<'_, W> {
             inside,
         };
         self.places.insert(place, opening);
+    }
+
+    fn abilities(&self) -> Abilities {
+        vector::ABILITIES
+    }
+
+    fn fonts(&mut self, conversion: &Conversion, _image: ImageId, lines: &[ShapedLine]) {
+        let wanted = self.resources.want(conversion, lines.iter());
+        self.check(wanted);
+    }
+
+    fn begin_picture(&mut self, image: ImageId, frame: Frame) -> bool {
+        self.open_picture(image, frame)
+    }
+
+    fn end_picture(&mut self) {
+        self.close_picture();
+    }
+
+    fn fill(&mut self, path: &[Segment], is_even_odd: bool, brush: Brush<'_>) {
+        self.fill_path(path, is_even_odd, brush);
+    }
+
+    fn stroke(&mut self, path: &[Segment], line: &Line, brush: Brush<'_>) {
+        self.stroke_path(path, line, brush);
+    }
+
+    fn begin_clip_path(&mut self, path: &[Segment], is_even_odd: bool) {
+        self.clip_path(path, is_even_odd);
+    }
+
+    fn begin_group(&mut self, group: &Group) {
+        self.open_group(group);
+    }
+
+    fn end_group(&mut self) {
+        self.close_group();
+    }
+
+    fn begin_mask(&mut self) {
+        self.open_mask();
+    }
+
+    fn end_mask(&mut self) {
+        self.close_mask();
+    }
+
+    fn begin_tile(&mut self, size: (f64, f64), matrix: Matrix) {
+        self.open_tile(size, matrix);
+    }
+
+    fn end_tile(&mut self) {
+        self.close_tile();
     }
 }
 

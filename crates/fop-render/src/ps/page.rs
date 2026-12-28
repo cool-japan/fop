@@ -3,12 +3,15 @@
 use super::encoding::{self, Encoding};
 use super::fonts::{EmbeddedFont, Fonts, PsFont, Shown};
 use super::image::PsImage;
+use super::vector::{self, Cell};
 use super::Images;
+use crate::engine::Conversion;
 use crate::paint::{
     self, end_of_dots, factor, number, Dash, Frame, Item, Lines, LinkArea, Matrix, Painter,
     Picture, Segment, Shape, TextRun, Tiles,
 };
-use fop_fonts::{FontKey, PlacedGlyph};
+use crate::paint::{Abilities, Brush, Group, Line};
+use fop_fonts::{FontKey, PlacedGlyph, ShapedLine};
 use fop_layout::{AreaId, AreaTree};
 use fop_resources::ImageId;
 use fop_types::font_metrics::StandardFont;
@@ -53,22 +56,25 @@ impl PsPage {
         &mut self,
         tree: &AreaTree,
         id: AreaId,
-        (images, lines, fonts): (&mut Images, &Lines, &Fonts),
+        (images, lines, fonts): (&mut Images, &Lines, &mut Fonts),
     ) {
         let mut painter = PagePainter {
             page: self,
             images,
             fonts,
+            number: 0,
+            open: Vec::new(),
+            cell: None,
             error: None,
         };
         paint::paint_children(tree, id, (0.0, 0.0), lines, &mut painter);
     }
 
-    fn push(&mut self, command: impl Into<String>) {
+    pub(super) fn push(&mut self, command: impl Into<String>) {
         self.commands.push(command.into());
     }
 
-    fn point(&self, (x, y): (f64, f64)) -> String {
+    pub(super) fn point(&self, (x, y): (f64, f64)) -> String {
         format!("{} {}", number(x), number(self.height - y))
     }
 
@@ -85,7 +91,7 @@ impl PsPage {
     /// The opacity of something with this alpha value inside of the present
     /// areas; `None` if it is invisible and must not be painted at all, because
     /// it would cover what lies beneath with white.
-    fn opacity(&mut self, alpha: u8) -> Option<f64> {
+    pub(super) fn opacity(&mut self, alpha: u8) -> Option<f64> {
         let opacity = f64::from(alpha) / 255.0 * self.opacities.iter().product::<f64>();
         if opacity <= 0.0 {
             return None;
@@ -94,7 +100,7 @@ impl PsPage {
         Some(opacity)
     }
 
-    fn set_color(&mut self, color: Color, opacity: f64) {
+    pub(super) fn set_color(&mut self, color: Color, opacity: f64) {
         let part = |c: u8| number(f64::from(c) / 255.0 * opacity + 1.0 - opacity);
         self.push(format!(
             "{} {} {} RGB",
@@ -303,7 +309,12 @@ impl std::fmt::Display for PsPage {
 pub(super) struct PagePainter<'a> {
     pub page: &'a mut PsPage,
     pub images: &'a mut Images,
-    pub fonts: &'a Fonts,
+    pub fonts: &'a mut Fonts,
+    /// Of the page
+    pub number: usize,
+    /// The cells that are being painted, and the last one
+    pub open: Vec<Cell>,
+    pub cell: Option<Cell>,
     pub error: Option<FopError>,
 }
 
@@ -325,6 +336,22 @@ impl PagePainter<'_> {
         let opacity = self.page.opacity(255)?;
         self.page.has_images = true;
         Some((image, opacity))
+    }
+
+    /// Paints an image that fills the unit square.
+    pub(super) fn place(&mut self, frame: Frame, program: &str) {
+        let (width, height) = (number(frame.width), number(frame.height));
+        let corner = self.page.point((frame.x, frame.y + frame.height));
+        self.page
+            .push(format!("gsave {corner} translate {width} {height} scale"));
+        self.page.push(program.trim_end());
+        self.page.push("grestore");
+    }
+
+    pub(super) fn whole_image(&mut self, image: Picture, frame: Frame) {
+        if let Some((image, opacity)) = self.begin_image(image, frame) {
+            self.place(frame, &image.program(opacity));
+        }
     }
 }
 
@@ -369,15 +396,50 @@ impl Painter for PagePainter<'_> {
     }
 
     fn image(&mut self, image: Picture, frame: Frame) {
-        let Some((image, opacity)) = self.begin_image(image, frame) else {
-            return;
-        };
-        let (width, height) = (number(frame.width), number(frame.height));
-        let corner = self.page.point((frame.x, frame.y + frame.height));
-        self.page
-            .push(format!("gsave {corner} translate {width} {height} scale"));
-        self.page.push(image.program(opacity).trim_end());
-        self.page.push("grestore");
+        self.whole_image(image, frame);
+    }
+
+    fn abilities(&self) -> Abilities {
+        vector::ABILITIES
+    }
+
+    fn fonts(&mut self, conversion: &Conversion, _image: ImageId, lines: &[ShapedLine]) {
+        let added = self.fonts.collect_more(conversion, lines, self.number);
+        if let Err(error) = added {
+            self.error.get_or_insert(error);
+        }
+    }
+
+    fn fill(&mut self, path: &[Segment], is_even_odd: bool, brush: Brush<'_>) {
+        self.fill_path(path, is_even_odd, brush);
+    }
+
+    fn stroke(&mut self, path: &[Segment], line: &Line, brush: Brush<'_>) {
+        self.stroke_path(path, line, brush);
+    }
+
+    fn begin_clip_path(&mut self, path: &[Segment], is_even_odd: bool) {
+        self.clip_path(path, is_even_odd);
+    }
+
+    fn begin_group(&mut self, group: &Group) {
+        self.begin_opacity(group.opacity);
+    }
+
+    fn end_group(&mut self) {
+        self.end_opacity();
+    }
+
+    fn begin_tile(&mut self, size: (f64, f64), matrix: Matrix) {
+        self.open_tile(size, matrix);
+    }
+
+    fn end_tile(&mut self) {
+        self.close_tile();
+    }
+
+    fn pixels(&mut self, image: ImageId, frame: Frame) {
+        self.picture(image, frame);
     }
 
     fn tiles(&mut self, image: ImageId, tiles: &Tiles) {

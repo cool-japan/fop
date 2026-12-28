@@ -11,6 +11,7 @@ use crate::paint::{
     self, end_of_dots, factor, number, push_number, Dash, Frame, Lines, LinkArea, Matrix, Painter,
     Picture, Segment, Shape, Target, TextRun, Tiles,
 };
+use crate::paint::{Abilities, Brush, Group, Line};
 use fop_core::FoTree;
 use fop_layout::{Area, AreaId, AreaTree};
 use fop_resources::{ImageId, Orientation};
@@ -22,6 +23,7 @@ use std::sync::Arc;
 
 mod page;
 mod text;
+mod vector;
 
 pub use page::SvgPageSink;
 
@@ -347,6 +349,46 @@ impl Painter for PagePainter<'_> {
                 .push(format!(r#"<rect {area} fill="url(#{id})" />"#));
         }
     }
+
+    fn abilities(&self) -> Abilities {
+        vector::ABILITIES
+    }
+
+    fn fill(&mut self, path: &[Segment], is_even_odd: bool, brush: Brush<'_>) {
+        self.fill_path(path, is_even_odd, brush);
+    }
+
+    fn stroke(&mut self, path: &[Segment], line: &Line, brush: Brush<'_>) {
+        self.stroke_path(path, line, brush);
+    }
+
+    fn begin_clip_path(&mut self, path: &[Segment], is_even_odd: bool) {
+        self.clip_path(path, is_even_odd);
+    }
+
+    fn begin_group(&mut self, group: &Group) {
+        self.group(group);
+    }
+
+    fn end_group(&mut self) {
+        self.graphics.push("</g>".to_string());
+    }
+
+    fn begin_mask(&mut self) {
+        self.open_mask();
+    }
+
+    fn end_mask(&mut self) {
+        self.close_mask();
+    }
+
+    fn begin_tile(&mut self, size: (f64, f64), matrix: Matrix) {
+        self.open_tile(size, matrix);
+    }
+
+    fn end_tile(&mut self) {
+        self.close_tile();
+    }
 }
 
 fn shape_element(shape: &Shape) -> String {
@@ -547,6 +589,13 @@ pub struct SvgGraphics {
     id_prefix: String,
     clips: usize,
     patterns: usize,
+    /// Number of the definitions for SVG images
+    definitions: usize,
+    /// The ids of the masks and patterns that are being painted
+    open: Vec<String>,
+    /// The mask of the next group and the pattern of the next shape
+    mask: Option<String>,
+    tile: Option<String>,
 }
 
 impl SvgGraphics {
@@ -561,6 +610,10 @@ impl SvgGraphics {
             id_prefix: String::new(),
             clips: 0,
             patterns: 0,
+            definitions: 0,
+            open: Vec::new(),
+            mask: None,
+            tile: None,
         }
     }
 

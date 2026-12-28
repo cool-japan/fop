@@ -1,7 +1,8 @@
 //! Walking over the finished pages of the layout engine
 
 use super::background::Tiles;
-use super::{shape, Frame, LinkArea, Painter, Picture, Shape, Target, TextRun};
+use super::{is_vector, shape, Frame, LinkArea, Painter, Picture, Shape, Target, TextRun};
+use super::{Placed, Vectors};
 use crate::engine::Conversion;
 use fop_context::{Event, EventId, Severity};
 use fop_core::style::{
@@ -136,6 +137,7 @@ pub(crate) struct PageWalker<'a> {
     /// one that cannot be shown.
     backgrounds: HashMap<(Option<NodeId>, Arc<str>), Option<SizedImage>>,
     reported: HashSet<(Option<NodeId>, &'static str)>,
+    vectors: Vectors,
 }
 
 /// A node whose descendants are being painted
@@ -156,6 +158,7 @@ impl<'a> PageWalker<'a> {
             conversion: conversion.clone(),
             backgrounds: HashMap::new(),
             reported: HashSet::new(),
+            vectors: Vectors::default(),
         }
     }
 
@@ -260,7 +263,13 @@ impl<'a> PageWalker<'a> {
                 }
                 PageNodeKind::Image(image) => {
                     if self.is_visible(node.node, now.is_shown) {
-                        painter.image(Picture::Id(*image), place);
+                        if is_vector(&self.conversion, *image) {
+                            let image = self.placed(node.node, *image);
+                            self.vectors
+                                .paint(&self.conversion, &image, place, painter)?;
+                        } else {
+                            painter.image(Picture::Id(*image), place);
+                        }
                     }
                 }
                 PageNodeKind::Link(target) => {
@@ -358,7 +367,13 @@ impl<'a> PageWalker<'a> {
                         let what = "the image of a background is not cut off by rounded corners";
                         self.leave_out(node, CORNERS_LEFT_OUT, what)?;
                     }
-                    painter.background(image, &tiles);
+                    if is_vector(&self.conversion, image) {
+                        let image = self.placed(node, image);
+                        self.vectors
+                            .background(&self.conversion, &image, &tiles, painter)?;
+                    } else {
+                        painter.background(image, &tiles);
+                    }
                 }
             }
         }
@@ -366,6 +381,11 @@ impl<'a> PageWalker<'a> {
             painter.shape(&shape);
         }
         Ok(())
+    }
+
+    fn placed(&self, node: Option<NodeId>, image: ImageId) -> Placed {
+        let node = node.and_then(|node| self.fo.get(node));
+        (image, node.map(|node| node.location))
     }
 
     /// Each problem of an object is reported once, not for each of its areas.

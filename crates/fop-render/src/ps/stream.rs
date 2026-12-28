@@ -76,7 +76,10 @@ impl<'a, W: Write> PsPageSink<'a, W> {
             let mut painter = PagePainter {
                 page: &mut painted,
                 images: &mut self.images,
-                fonts: &self.fonts,
+                fonts: &mut self.fonts,
+                number: self.count,
+                open: Vec::new(),
+                cell: None,
                 error: None,
             };
             let around = Surroundings::page(page.size);

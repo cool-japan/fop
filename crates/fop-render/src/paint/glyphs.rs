@@ -174,12 +174,12 @@ impl FontProblems {
     ) -> Result<()> {
         match run.source {
             TextSource::Area(area) => self.check_text(services, area, is_missing)?,
-            TextSource::Style(_) if is_missing => {
+            TextSource::Style(_) | TextSource::Shaped(_) if is_missing => {
                 let style = run.source.text_style(services);
                 let fonts = services.fonts;
                 fonts.shape_line(services.ctx, &run.line.text, &style)?;
             }
-            TextSource::Style(_) => {}
+            TextSource::Style(_) | TextSource::Shaped(_) => {}
         }
         Ok(())
     }

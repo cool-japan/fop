@@ -27,8 +27,8 @@ use crate::pdf::simple::BuiltinFont;
 pub(in crate::pdf) struct DocumentStream<W> {
     /// The settings of the caller, and the fonts, the places of the ids and what is known
     /// of the images. It has no pages.
-    document: PdfDocument,
-    writer: ObjectWriter<W>,
+    pub(super) document: PdfDocument,
+    pub(super) writer: ObjectWriter<W>,
     packet: Option<Packet>,
     metadata: Metadata,
     encryption: Option<EncryptionDict>,
@@ -39,9 +39,9 @@ pub(in crate::pdf) struct DocumentStream<W> {
     page_tree: ObjectRef,
     pages: Vec<ObjectRef>,
     /// Fonts, images and graphics states
-    shared: Vec<SharedObject>,
+    pub(super) shared: Vec<SharedObject>,
     /// The names in `shared` with their places there
-    names: HashMap<String, usize>,
+    pub(super) names: HashMap<String, usize>,
     profiles: HashMap<Arc<[u8]>, ObjectRef>,
     /// Links to places on later pages, with their object and that of their page
     waiting: Vec<(ObjectRef, ObjectRef, LinkAnnotation)>,
@@ -49,6 +49,19 @@ pub(in crate::pdf) struct DocumentStream<W> {
     ///
     /// They are by the numbers of the pages, which can end in another order.
     facts: BTreeMap<usize, PageFacts>,
+}
+
+/// How the content of a form is painted (ISO 32000-1, 11.6.6)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::pdf) enum FormKind {
+    /// As if it were in the place of the form
+    Plain,
+    /// Put together first
+    Group,
+    /// The same, without what is below
+    Isolated,
+    /// Only how light it is counts.
+    Mask,
 }
 
 /// A page whose parts are written, but not its dictionary
@@ -68,6 +81,14 @@ pub(in crate::pdf) struct PageParts {
 }
 
 impl PageParts {
+    /// Adds what a part of the content uses.
+    pub(super) fn uses(&mut self, used: Option<ContentUse>) {
+        match (&mut self.content_use, used) {
+            (Some(known), Some(new)) => known.add(new),
+            (known, _) => *known = None,
+        }
+    }
+
     /// Writes a part of the content, and returns nothing if it is empty. `open` is the
     /// number of `q` before it that have no `Q`.
     pub fn content<W: Write>(
@@ -79,10 +100,7 @@ impl PageParts {
         if content.is_empty() {
             return Ok(None);
         }
-        match (&mut self.content_use, ContentUse::part(content, open)) {
-            (Some(known), Some(new)) => known.add(new),
-            (known, _) => *known = None,
-        }
+        self.uses(ContentUse::part(content, open));
         let target = stream.writer.allocate();
         let dict = PdfDict::new();
         let kind = StreamData::Compressible;
@@ -167,7 +185,7 @@ impl<W: Write> DocumentStream<W> {
         }
     }
 
-    fn share(&mut self, category: &'static str, name: String, object: ObjectRef) {
+    pub(super) fn share(&mut self, category: &'static str, name: String, object: ObjectRef) {
         self.names.insert(name.clone(), self.shared.len());
         self.shared.push((category, name, object));
     }
@@ -246,7 +264,11 @@ impl<W: Write> DocumentStream<W> {
 
     /// The resources for a content that uses these names, among which can be objects that
     /// only its page has
-    fn resources(&mut self, used: Option<&ContentUse>, own: &[SharedObject]) -> Result<PdfDict> {
+    pub(super) fn resources(
+        &mut self,
+        used: Option<&ContentUse>,
+        own: &[SharedObject],
+    ) -> Result<PdfDict> {
         // Embedded fonts get their object now and are written at the end.
         let fonts = self.document.font_manager.font_count();
         let uses = |name: &str| used.is_none_or(|content| content.names.contains(name));
@@ -285,29 +307,30 @@ impl<W: Write> DocumentStream<W> {
     }
 
     /// Writes a form, whose coordinates are those of the place where it is painted.
-    /// `is_group` tells whether it is put together before it is painted (ISO 32000-1,
-    /// 11.6.6).
     pub fn write_form(
         &mut self,
         page: &mut PageParts,
         target: ObjectRef,
         bounds: [f64; 4],
         content: &[u8],
-        is_group: bool,
+        kind: FormKind,
     ) -> Result<()> {
         let used = ContentUse::of(content);
         let resources = self.resources(used.as_ref(), &page.own)?;
-        match (&mut page.content_use, used) {
-            (Some(known), Some(new)) => known.add(new),
-            (known, _) => *known = None,
-        }
+        page.uses(used);
         let mut dict = PdfDict::of_type("XObject")
             .with("Subtype", PdfValue::name("Form"))
             .with("BBox", PdfValue::numbers(&bounds))
             .with("Resources", resources);
-        if is_group {
-            let group = PdfDict::of_type("Group").with("S", PdfValue::name("Transparency"));
-            dict.insert("Group", group);
+        let group = || PdfDict::of_type("Group").with("S", PdfValue::name("Transparency"));
+        match kind {
+            FormKind::Plain => {}
+            FormKind::Group => dict.insert("Group", group()),
+            FormKind::Isolated => dict.insert("Group", group().with("I", true)),
+            FormKind::Mask => {
+                let group = group().with("I", true);
+                dict.insert("Group", group.with("CS", PdfValue::name("DeviceRGB")));
+            }
         }
         let kind = StreamData::Compressible;
         self.writer.write_stream(target, dict, content, kind)
