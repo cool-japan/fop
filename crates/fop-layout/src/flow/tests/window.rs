@@ -3,7 +3,8 @@
 use super::breaks::{document as pages_of, words, FIRST, LAST, SIDES};
 use super::floats::random_floats;
 use super::lists::{random_blocks, Kind};
-use super::references::{alternating, before, sequence, Pages, REGIONS};
+use super::notes_on_pages::{random_columns, random_notes};
+use super::references::{alternating, before, document as pages_with, sequence, Pages, REGIONS};
 use super::references_in_cells::random_objects;
 use super::support::{in_parallel, Rng};
 use super::table_oracle::random_table;
@@ -68,7 +69,7 @@ pub(in crate::flow) fn count(
     let mut known = std::collections::HashSet::new();
     let boxes = boxes(list, &mut known);
     let [done, to_come, tables] = source.kept();
-    let notes = (0..inserts.end()).filter(|&note| inserts.get(note).is_some());
+    let notes = [&inserts.notes, &inserts.floats].map(|series| series.end() - series.start());
     KEPT.with(|kept| {
         let mut kept = kept.borrow_mut();
         let Some(kept) = kept.as_mut() else {
@@ -81,7 +82,7 @@ pub(in crate::flow) fn count(
             to_come: kept.to_come.max(to_come),
             tables: kept.tables.max(tables),
             states: kept.states.max(breaker.kept()),
-            notes: kept.notes.max(notes.count() as u32),
+            notes: kept.notes.max(notes.iter().sum()),
             rows: kept.rows.max(references.kept()),
         };
     });
@@ -150,7 +151,7 @@ impl PageSink for Counted {
 }
 
 /// Kinds of documents, for [`long`]
-pub(super) const KINDS: [&str; 14] = [
+pub(super) const KINDS: [&str; 19] = [
     "blocks",
     "paragraphs",
     "list",
@@ -165,6 +166,11 @@ pub(super) const KINDS: [&str; 14] = [
     "containers",
     "windows",
     "floats",
+    "notes",
+    "before",
+    "columns",
+    "sections",
+    "column-floats",
 ];
 
 /// One page sequence with about so many pages. The body has room for ten lines, each of
@@ -298,7 +304,58 @@ pub(super) fn long(kind: &str, pages: usize) -> FoTree {
                 );
             }
         }
+        // One line and three of its footnote, so that every fifth footnote is on two pages
+        "notes" => {
+            for n in 0..5 * pages / 2 {
+                let note = "<fo:block>n</fo:block>".repeat(3);
+                let _ = write!(
+                    fo,
+                    r#"<fo:block>w{n}<fo:footnote><fo:inline>*</fo:inline><fo:footnote-body>{note}</fo:footnote-body></fo:footnote></fo:block>"#
+                );
+            }
+        }
+        // A line in one cell, its footnote and its before-float
+        "before" => {
+            for n in 0..10 * pages / 3 {
+                let cell = format!(
+                    r#"w{n}<fo:footnote><fo:inline>*</fo:inline><fo:footnote-body><fo:block>n</fo:block></fo:footnote-body></fo:footnote><fo:float float="before"><fo:block>f</fo:block></fo:float>"#
+                );
+                let _ = write!(
+                    fo,
+                    "{TABLE}<fo:table-body>{}</fo:table-body></fo:table>",
+                    row(&cell, "a")
+                );
+            }
+        }
+        // Two columns of ten lines
+        "columns" => {
+            for n in 0..20 * pages {
+                let _ = write!(fo, "<fo:block>w{n}</fo:block>");
+            }
+        }
+        // Three lines in columns and two over all of them: 2 + 2 with a note of one line
+        "sections" => {
+            for n in 0..2 * pages {
+                let _ = write!(
+                    fo,
+                    r#"<fo:block>a{n}</fo:block><fo:block>b</fo:block><fo:block>c</fo:block><fo:block span="all">d<fo:footnote><fo:inline>*</fo:inline><fo:footnote-body><fo:block>n</fo:block></fo:footnote-body></fo:footnote></fo:block><fo:block span="all">e</fo:block>"#
+                );
+            }
+        }
+        // Lines beside floats in columns
+        "column-floats" => {
+            for n in 0..10 * pages {
+                let _ = write!(
+                    fo,
+                    r#"<fo:block><fo:float float="start"><fo:block>f</fo:block></fo:float>w{n}</fo:block><fo:block clear="both">c</fo:block>"#
+                );
+            }
+        }
         _ => panic!("test: {kind} is unknown"),
+    }
+    if ["columns", "sections", "column-floats"].contains(&kind) {
+        let regions = r#"<fo:region-body column-count="2" column-gap="12pt"/>"#;
+        return pages_with((252, 120), regions, &sequence("", "", &fo));
     }
     document((120, 120), &fo)
 }
@@ -464,10 +521,6 @@ fn dropping_changes_nothing_of_containers_and_floats() {
 
 /// Floats that are beside several blocks, lists, tables and containers, on pages of one or two
 /// widths
-///
-/// They are not loaded at once: what is made again after a break beside a float remembers
-/// whether its floats had a box of their own and what was too wide, and both depend on how much
-/// there was already.
 #[test]
 fn dropping_changes_nothing_beside_floats() {
     let [pages, loaded] = compare_kept(|seed| {
@@ -480,9 +533,47 @@ fn dropping_changes_nothing_beside_floats() {
         });
         let content = sequence("", "", &parts.concat());
         let sizes = [(180, height), (other, height)];
-        (alternating(sizes, "<fo:region-body/>", &content), false)
+        (
+            alternating(sizes, "<fo:region-body/>", &content),
+            other == 180,
+        )
     });
-    assert!(pages > 3_000 && loaded == 0, "{pages} {loaded}");
+    assert!(pages > 3_000 && loaded == 120, "{pages} {loaded}");
+}
+
+/// Footnotes and before-floats in blocks, lists, tables and containers, on pages of one or two
+/// sizes
+#[test]
+fn dropping_changes_nothing_with_notes() {
+    let [pages, loaded] = compare_kept(|seed| random_notes(1_000 + seed));
+    assert!(pages > 1_500 && loaded > 120, "{pages} {loaded}");
+}
+
+/// The same in columns, with parts that are over all of them
+#[test]
+fn dropping_changes_nothing_in_columns() {
+    let [pages, loaded] = compare_kept(|seed| random_columns(1_000 + seed));
+    assert!(pages > 700 && loaded == 240, "{pages} {loaded}");
+}
+
+/// Floats beside the text of columns. What follows the end of a column is laid out again if a
+/// float has been beside it.
+#[test]
+fn dropping_changes_nothing_beside_floats_in_columns() {
+    let [pages, _] = compare_kept(|seed| {
+        let height = 60 + 20 * (seed % 4) as u32;
+        let parts = [0, 1, 2].map(|part| {
+            let fo = random_floats(3 * seed + part);
+            let fo = fo.replace("id=\"c", &format!("id=\"p{part}-"));
+            let heading = r#"<fo:block span="all">heading</fo:block>"#;
+            fo + if seed % 3 == 0 { heading } else { "" }
+        });
+        let content = sequence("", "", &parts.concat());
+        // Two columns of 180pt
+        let regions = r#"<fo:region-body column-count="2" column-gap="18pt"/>"#;
+        (pages_with((378, height), regions, &content), false)
+    });
+    assert!(pages > 1_500, "{pages}");
 }
 
 /// The pages of the documents, and how many of these have been loaded at once
@@ -734,6 +825,51 @@ fn a_stopped_job_does_no_more_work() {
             assert!(work < most, "{kind}: {stop:?}: {work} and {most} steps");
         }
     }
+}
+
+/// A clock that goes on by a second whenever it is read
+#[derive(Default)]
+struct Ticks(AtomicU64);
+
+impl Clock for Ticks {
+    fn now(&self) -> Duration {
+        Duration::from_secs(self.0.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
+/// A page with 40 columns of 20 lines has thousands of places where a column can begin. The
+/// deadline stops the job while these are looked at, not only when the page is complete.
+#[test]
+fn the_deadline_stops_inside_a_page_with_many_columns() {
+    let lines: String = (0..800)
+        .map(|n| format!("<fo:block>w{n}</fo:block>"))
+        .collect();
+    let regions = r#"<fo:region-body column-count="40" column-gap="6pt"/>"#;
+    let tree = pages_with((1_434, 240), regions, &sequence("", "", &lines));
+    let run = |seconds: u64| {
+        let clock: Arc<dyn Clock> = Arc::new(Ticks::default());
+        let ctx = Context::builder().clock(clock);
+        let ctx = ctx.deadline(Duration::from_secs(seconds));
+        let ctx = ctx.build().expect("test: a context");
+        let job = Job::new();
+        let services = Services {
+            ctx: &ctx,
+            ..job.services()
+        };
+        WORK.with(|work| work.set(0));
+        let result = DocumentLayout::new(&tree, services).run(&mut Pages::default());
+        (result, WORK.with(Cell::get))
+    };
+    let (result, all) = run(1_000_000);
+    assert!(result.is_ok(), "{result:?}");
+    // After 60 readings all boxes are there. Without one in the search, the page would be complete
+    // before the 80th.
+    let (result, some) = run(80);
+    assert!(
+        matches!(result, Err(FopError::Stopped(StopReason::DeadlineExceeded))),
+        "{result:?}"
+    );
+    assert!(some < all / 2, "{some} and {all} steps");
 }
 
 /// The areas of a page are counted while it is made: the limit stops the job inside of a

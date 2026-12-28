@@ -18,7 +18,8 @@ fn text(words: &[Mpt], joint: impl Fn(usize) -> Joint) -> List<()> {
     for (n, &len) in words.iter().enumerate() {
         let item = Item {
             len: Elastic::rigid(len),
-            inserts: 0..0,
+            notes: 0..0,
+            floats: 0..0,
             payload: (),
         };
         list.push(joint(n), item);
@@ -152,7 +153,8 @@ fn no_word_is_lost_with_negative_spaces() {
             }
             let item = Item {
                 len: Elastic::rigid(1_000 * rng.below(40) as Mpt),
-                inserts: 0..0,
+                notes: 0..0,
+                floats: 0..0,
                 payload: (),
             };
             list.push(joint, item);

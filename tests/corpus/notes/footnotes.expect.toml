@@ -1,0 +1,106 @@
+summary = "Footnotes stand at the end of the page of their citation, below the separator, and go on on the next page (page-13)."
+new_engine = true
+
+[recall]
+known_failure = ["page-13", "inline-01"]
+
+[overprint]
+known_failure = ["page-13", "inline-01"]
+
+[[check]]
+kind = "page-count"
+expect = 3
+derivation = """
+The body is 120pt high. Page 1: the separator of 8pt and four lines of footnotes, 56pt,
+leave room for five lines of text. Page 2: two lines of text before the forced break, and
+the separator and seven of the ten lines of the fourth footnote. Page 3: the rest."""
+
+[[check]]
+kind = "words"
+page = 1
+expect = "a01 (1) a02 b01 (2) b02 (3) c01 c02 notes n101 n201 n301 n302"
+derivation = "64pt of text are five lines; the footnotes of both cells follow each other."
+known_failure = ["page-13", "inline-01"]
+
+[[check]]
+kind = "words"
+page = 2
+expect = "c03 c04 (4) notes n401 n402 n403 n404 n405 n406 n407"
+derivation = "120 - 24 - 8 = 88 is room for seven lines of 12pt."
+known_failure = ["page-13", "inline-01"]
+
+[[check]]
+kind = "words"
+page = 3
+expect = "c05 notes n408 n409 n410"
+derivation = "The text comes first although the footnote began before it."
+known_failure = ["page-13", "inline-01"]
+
+[[check]]
+kind = "anchor"
+word = "c02"
+left = 50
+baseline = 106.36
+derivation = "The fifth line: 50 + 4 x 12, Courier 10pt in a 12pt line: +8.36."
+known_failure = ["page-13", "inline-01"]
+
+[[check]]
+kind = "anchor"
+word = "notes"
+left = 50
+baseline = 119.416
+derivation = """
+The footnotes end where the body does, at 170: 170 - 48 - 8 = 114. Courier 6pt in 8pt:
+(8 + 0.472 x 6) / 2 = 5.416."""
+known_failure = ["page-13", "inline-01"]
+
+[[check]]
+kind = "anchor"
+word = "n101"
+left = 50
+baseline = 130.36
+derivation = "170 - 48 + 8.36."
+known_failure = ["page-13", "inline-01"]
+
+[[check]]
+kind = "anchor"
+word = "n302"
+left = 50
+baseline = 166.36
+derivation = "The last line of the body, as wide as the body although it is cited in the second cell."
+known_failure = ["page-13", "inline-01"]
+
+[[check]]
+kind = "anchor"
+page = 2
+word = "n401"
+left = 50
+baseline = 94.36
+derivation = "Seven lines before the end of the body: 170 - 84 + 8.36."
+known_failure = ["page-13", "inline-01"]
+
+[[check]]
+kind = "anchor"
+page = 3
+word = "notes"
+left = 50
+baseline = 131.416
+derivation = "Three lines and the separator again: 170 - 36 - 8 + 5.416."
+known_failure = ["page-13", "inline-01"]
+
+[[check]]
+kind = "anchor"
+page = 3
+word = "n410"
+left = 50
+baseline = 166.36
+derivation = "At the end of the body, not after the text."
+known_failure = ["page-13", "inline-01"]
+
+[[check]]
+kind = "link"
+page = 3
+word = "c05"
+to_page = 2
+derivation = "The footnote with the id begins on page 2."
+known_failure = ["page-13", "inline-01"]

@@ -141,6 +141,13 @@ struct Pending {
     at: [Mpt; 2],
 }
 
+/// A side float, which is added when the area around it ends
+struct Floating {
+    /// The container around it in the list, if there is one
+    container: Option<FrameId>,
+    nodes: Vec<PageNode>,
+}
+
 struct AreaBuilder<'a, 'd, 'l> {
     nodes: &'a mut Vec<PageNode>,
     list: &'l List<BlockItem>,
@@ -164,6 +171,9 @@ struct AreaBuilder<'a, 'd, 'l> {
     /// This place, from the top of the part
     at: Mpt,
     pending: Vec<Pending>,
+    /// The blocks after the one where a float is anchored can be beside it as well. It is over
+    /// their backgrounds, so that it comes after all of them.
+    floating: Vec<Floating>,
 }
 
 impl<'a, 'd, 'l> AreaBuilder<'a, 'd, 'l> {
@@ -188,6 +198,7 @@ impl<'a, 'd, 'l> AreaBuilder<'a, 'd, 'l> {
             open: Vec::new(),
             at: 0,
             pending: Vec::new(),
+            floating: Vec::new(),
         }
     }
 }
@@ -238,12 +249,25 @@ impl<'l> AreaBuilder<'_, '_, 'l> {
                 open.lowest = open.lowest.max(top + height);
             }
             let bound_at_end = reference.bound_at_end;
-            let (references, nodes) = (&mut *self.references, &mut *self.nodes);
-            float
-                .viewport
-                .paint(nodes, area, bound_at_end, references, services)?;
+            // Its ids and markers belong to this place.
+            let (references, mut nodes) = (&mut *self.references, Vec::new());
+            let viewport = &float.viewport;
+            viewport.paint(&mut nodes, area, bound_at_end, references, services)?;
+            self.floating.push(Floating {
+                container: float.container,
+                nodes,
+            });
         }
         Ok(())
+    }
+
+    /// Adds the areas of the side floats in a container that ends here, or of those that are
+    /// in none.
+    fn float(&mut self, container: Option<FrameId>) {
+        let is_here = |float: &mut Floating| float.container == container;
+        for float in self.floating.extract_if(.., is_here) {
+            append(self.nodes, float.nodes);
+        }
     }
 
     /// Adds a part and what is placed on the reference-area around it, which is `area`.
@@ -255,6 +279,7 @@ impl<'l> AreaBuilder<'_, '_, 'l> {
         services: Services<'_>,
     ) -> Result<()> {
         self.part(from, to, services)?;
+        self.float(None);
         let pending = std::mem::take(&mut self.pending);
         self.place(pending, area, services)
     }
@@ -323,7 +348,10 @@ impl<'l> AreaBuilder<'_, '_, 'l> {
             }
             // A part of a list is no reference-area: the one around it counts.
             cell.part(share.from, share.to, services)?;
+            let floating = std::mem::take(&mut cell.floating).into_iter();
             let pending = std::mem::take(&mut cell.pending).into_iter();
+            self.floating
+                .extend(floating.map(|float| Floating { container, ..float }));
             self.pending.extend(pending.map(|pending| Pending {
                 container,
                 ..pending
@@ -463,6 +491,7 @@ impl<'l> AreaBuilder<'_, '_, 'l> {
             )
         };
         inner.part(0, repeat.content.len(), services)?;
+        inner.float(None);
         let rows = inner.rows;
         self.references.end_rows(is_known);
         if let Some(open) = self.open.last_mut() {
@@ -526,8 +555,8 @@ impl<'l> AreaBuilder<'_, '_, 'l> {
                 for marker in placed.continued {
                     self.references.goes_on(marker);
                 }
-                for (anchor, at) in placed.bound {
-                    self.references.anchor(anchor, at);
+                for (anchor, area) in placed.bound {
+                    self.references.anchor(anchor, area);
                 }
             }
         }
@@ -583,13 +612,19 @@ impl<'l> AreaBuilder<'_, '_, 'l> {
                 (None, Case::Before) => (&*payload.frame, at),
                 (None, _) => (&*payload.frame, self.at),
             };
-            let [x, y, ..] = self.rect(frame, at..at);
+            // The box is not yet there. In turned content its end is what is seen first.
+            let end = if is_end || case == Case::Before {
+                at
+            } else {
+                at.max(self.at) + item.len.at(self.ratio)
+            };
+            let area = self.rect(frame, at..end);
             for bound in anchors {
                 if let Anchor::Placed(node) = bound.anchor {
                     let placed = payload.placed.iter().find(|placed| placed.node() == node);
                     self.stand(placed, at);
                 }
-                self.references.anchor(bound.anchor, [x, y]);
+                self.references.anchor(bound.anchor, area);
             }
         }
     }
@@ -855,6 +890,9 @@ impl<'l> AreaBuilder<'_, '_, 'l> {
         services: Services<'_>,
     ) -> Result<()> {
         let frame = open.frame;
+        if frame.is_reference() {
+            self.float(Some(frame.id));
+        }
         let is_of = |pending: &mut Pending| pending.container == Some(frame.id);
         let pending: Vec<Pending> = if self.pending.is_empty() {
             Vec::new()

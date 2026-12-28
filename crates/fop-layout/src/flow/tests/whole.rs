@@ -443,8 +443,12 @@ fn every_area_is_where_the_model_has_it() {
                     from: a,
                     to: b,
                     place: Place::default(),
+                    columns: 1,
+                    ends_page: true,
+                    height: 0,
                     ratio: 0.0,
                     inserts: InsertRange::default(),
+                    floats: InsertRange::default(),
                     repeat,
                     last: false,
                 };

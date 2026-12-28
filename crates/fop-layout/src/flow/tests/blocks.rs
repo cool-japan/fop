@@ -461,8 +461,8 @@ fn wrappers_leave_no_trace_in_the_layout() {
 }
 
 const OBJECTS: [(&str, &str); 1] = [(
-    "float",
-    "<fo:float float=\"before\" id=\"o\"><fo:block>X</fo:block></fo:float>",
+    "block",
+    "<fo:table-and-caption><fo:block id=\"o\">X</fo:block></fo:table-and-caption>",
 )];
 
 /// Every kind of object that the flow leaves out is reported once, where it is, and
@@ -534,7 +534,8 @@ fn nothing_disappears_in_silence() {
         "<fo:instream-foreign-object><svg xmlns=\"http://www.w3.org/2000/svg\"/></fo:instream-foreign-object>",
         "<fo:inline-container><fo:block>X</fo:block></fo:inline-container>",
         "<fo:float><fo:block>X</fo:block></fo:float>",
-        "<fo:footnote><fo:inline>1</fo:inline><fo:footnote-body><fo:block>Y</fo:block></fo:footnote-body></fo:footnote>",
+        "<fo:float float=\"before\" id=\"o\"><fo:block>X</fo:block></fo:float>",
+        "<fo:footnote><fo:inline>1</fo:inline><fo:footnote-body><fo:block>X</fo:block></fo:footnote-body></fo:footnote>",
         "<fo:multi-switch><fo:multi-case starting-state=\"show\"><fo:block>X</fo:block></fo:multi-case></fo:multi-switch>",
         "<fo:multi-properties><fo:multi-property-set active-state=\"link\"/><fo:wrapper>X</fo:wrapper></fo:multi-properties>",
     ];
@@ -556,7 +557,7 @@ fn nothing_disappears_in_silence() {
 }
 
 /// The steps that the generators, the line breaker and the builder take
-fn work(tree: &FoTree) -> (u64, usize) {
+pub(super) fn work(tree: &FoTree) -> (u64, usize) {
     WORK.with(|work| work.set(0));
     let pages = Job::new().pages(tree);
     let nodes = pages.iter().map(|page| page.nodes.len()).sum();

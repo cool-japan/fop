@@ -10,12 +10,14 @@ pub mod viewport;
 use super::element::{BreakCost, BreakTo, Elastic, Item, Joint, List, Payload};
 use super::frame::{between, Between, Case, Frame, SpaceSpec};
 use super::inline::items::Paragraph;
+use super::page::inserts::{InsertAt, Note};
 use super::{LayoutContext, Mpt};
 use float::Beside;
 use fop_core::style::LengthPercent;
 use fop_core::{ComputedStyle, NodeId, Result};
 use fop_types::Length;
 use side_by_side::SideBySide;
+use std::ops::Range;
 use std::sync::Arc;
 use viewport::{Placed, Viewport};
 
@@ -33,8 +35,6 @@ pub enum Anchor {
     /// An area of the parent of an `fo:marker` that is neither its first nor its last one,
     /// because the parent goes on around blocks on both sides
     MarkerWithin(NodeId),
-    /// The citation of a footnote or float, by number
-    Insert(u32),
     /// A container with an absolute position
     Placed(NodeId),
 }
@@ -100,6 +100,9 @@ pub struct BlockItem {
     pub placed: Vec<Arc<Placed>>,
     /// What the side floats around it do
     pub beside: Option<Box<Beside>>,
+    /// The footnotes that are cited in it and the before-floats in it, in the order of the
+    /// text, also those in the cells and containers that it holds
+    pub notes: Vec<Arc<Note>>,
 }
 
 impl BlockItem {
@@ -114,6 +117,7 @@ impl BlockItem {
             anchors: Vec::new(),
             placed: Vec::new(),
             beside: None,
+            notes: Vec::new(),
         }
     }
 }
@@ -227,14 +231,13 @@ impl Payload for BlockItem {
 impl List<BlockItem> {
     /// Adds a box with the joint that follows from the frames.
     ///
-    /// `inserts` are the numbers of the footnotes and floats cited in the box,
-    /// `lines` tells whether a break in front of it leaves
+    /// `notes` are the numbers of the footnotes cited in the box, if they are known, `lines` tells whether a break in front of it leaves
     /// [too few lines](super::frame::too_few_lines). The box before must not be
     /// dropped.
     pub fn append(
         &mut self,
         len: Elastic,
-        inserts: std::ops::Range<u32>,
+        notes: std::ops::Range<u32>,
         lines: bool,
         payload: BlockItem,
     ) {
@@ -243,7 +246,8 @@ impl List<BlockItem> {
             joint,
             Item {
                 len,
-                inserts,
+                notes,
+                floats: 0..0,
                 payload,
             },
         );
@@ -275,6 +279,9 @@ impl List<BlockItem> {
             if *cut == group.last_cut() {
                 joint.cost.join(group.outside(1));
             }
+        }
+        if around.is_section() {
+            joint.divide();
         }
         joint
     }
@@ -358,6 +365,12 @@ impl List<BlockItem> {
         Elastic::rigid(growth + run.growth())
     }
 
+    /// What is cited in some of the boxes
+    pub fn notes_in(&self, boxes: Range<usize>) -> impl Iterator<Item = &Arc<Note>> {
+        let boxes = boxes.filter_map(|number| self.get(number));
+        boxes.flat_map(|item| &item.payload.notes)
+    }
+
     /// The place of a joint in the content, unless the box after it is dropped or not
     /// there yet
     #[must_use]
@@ -433,8 +446,6 @@ fn wider_in(frame: &Frame, wider: Mpt) -> Mpt {
 pub enum Progress {
     /// It has added boxes, and more follow.
     More,
-    /// The next box has another `span`.
-    SectionEnd,
     /// It has added nothing, because the last boxes are from a row that is only made up to
     /// the [limit](BlockSource::limit). The rest can be had after another
     /// [`BlockSource::resume`].
@@ -501,6 +512,24 @@ pub trait BlockSource {
     /// If the source does not know how the box after the joint was made. The content
     /// from there on would be lost.
     fn resume(&mut self, at: &Resume, measure: Measure) -> Result<()>;
+
+    /// Lays the footnotes and before-floats of the page sequence out for another width, from
+    /// these two places on. A source whose inserts do not come from it does nothing. The first
+    /// length is that of [`BlockSource::more`]. Those that are farther ahead than the second
+    /// one may stay as they are: they are made again for the next width.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`BlockSource::more`]
+    fn fit_inserts(
+        &mut self,
+        _from: [InsertAt; 2],
+        _width: Mpt,
+        _lens: [Mpt; 2],
+        _cx: &mut LayoutContext<'_>,
+    ) -> Result<()> {
+        Ok(())
+    }
 
     /// The number of lines that a paragraph still has after a place inside of it if
     /// it goes on at a width; counts up to `most`.

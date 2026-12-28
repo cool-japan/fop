@@ -1,6 +1,7 @@
 summary = """
 Milestone M3 of finding sc-08, reduced to one page: an article as the DocBook XSL 1.x
 stylesheets write it."""
+new_engine = true
 
 [recall]
 known_failure = ["page-01", "inline-01"]

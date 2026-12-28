@@ -10,7 +10,7 @@ use crate::flow::compat::{AreaTreeSink, TRANSFORM_LOST};
 use crate::flow::DocumentLayout;
 use crate::Services;
 use fop_context::{CollectSink, Context, Limits};
-use fop_core::{ComputedStyle, FoNodeData, FoTree, FoTreeBuilder, NodeId};
+use fop_core::{ComputedStyle, FoNode, FoNodeData, FoTree, FoTreeBuilder, NodeId};
 use fop_fonts::{FontRequest, FontSession, FontSet, JustifyRule, TextStyle};
 use fop_resources::{DenyAll, ImageStore, ImageStoreOptions};
 use fop_types::{Color, FopError, Length, Resource, Result, StopReason};
@@ -616,7 +616,7 @@ fn every_page_sequence_begins_a_page() {
 #[test]
 fn what_is_not_laid_out_is_reported() {
     let fo = flow(
-        "<fo:block>a</fo:block><fo:block-container/><fo:float float=\"before\"><fo:block>b</fo:block></fo:float>",
+        "<fo:block>a</fo:block><fo:block-container/><fo:table-and-caption><fo:list-block/></fo:table-and-caption>",
     );
     let job = Job::new(Limits::default());
     let mut pages = Pages::default();
@@ -626,11 +626,11 @@ fn what_is_not_laid_out_is_reported() {
     let events = job.events.take();
     let found = events.iter().map(|e| (e.id.as_str(), e.param("element")));
     let id = "fo.unsupported-element";
-    let expected = [(id, Some("float"))];
+    let expected = [(id, Some("list-block"))];
     assert_eq!(found.collect::<Vec<_>>(), expected);
-    let float = fo.iter().find(|(_, node)| node.data == FoNodeData::Float);
-    let float = float.map(|(_, node)| node.location);
-    assert_eq!(events[0].location, float);
+    let is_list = |node: &FoNode| node.data.element_name() == "list-block";
+    let list = fo.iter().find(|(_, node)| is_list(node));
+    assert_eq!(events[0].location, list.map(|(_, node)| node.location));
 }
 
 /// Nor are masters and properties that have no effect yet
@@ -657,7 +657,15 @@ fn page_masters_without_effect_are_reported() {
         // 7.21.3: the content is turned.
         (r#"reference-orientation="90""#, "a", None),
         (
-            r#"column-count="2""#,
+            // 6.4.14: this is an error, and the region has one column.
+            r#"column-count="2" overflow="scroll""#,
+            "a",
+            Some(("property", "column-count")),
+        ),
+        (r#"column-count="2""#, "a", None),
+        // No width is left for a column.
+        (
+            r#"column-count="3" column-gap="50%""#,
             "a",
             Some(("property", "column-count")),
         ),

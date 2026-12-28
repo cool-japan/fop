@@ -50,6 +50,11 @@ corpus! {
         space_conditionality => "space-conditionality",
         widows_orphans => "widows-orphans",
     }
+    column {
+        breaks_and_tables => "breaks-and-tables",
+        notes_and_floats => "notes-and-floats",
+        sections => "sections",
+    }
     container {
         in_rows => "in-rows",
         side_floats => "side-floats",
@@ -95,6 +100,10 @@ corpus! {
         alternating_pages => "alternating-pages",
         labels_and_bodies => "labels-and-bodies",
         page_breaks => "page-breaks",
+    }
+    notes {
+        before_floats => "before-floats",
+        footnotes => "footnotes",
     }
     page {
         body_sizes => "body-sizes",

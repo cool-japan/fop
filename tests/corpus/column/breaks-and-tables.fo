@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- A break to the next column, a table over a column and a page end, and pages with one column in between. -->
+<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format" font-family="Courier" font-size="10pt" line-height="12pt">
+  <fo:layout-master-set>
+    <fo:simple-page-master master-name="two" page-width="320pt" page-height="160pt" margin="50pt">
+      <fo:region-body column-count="2" column-gap="20pt"/>
+    </fo:simple-page-master>
+    <fo:simple-page-master master-name="one" page-width="320pt" page-height="160pt" margin="50pt">
+      <fo:region-body/>
+    </fo:simple-page-master>
+    <fo:page-sequence-master master-name="page">
+      <fo:repeatable-page-master-alternatives>
+        <fo:conditional-page-master-reference master-reference="two" odd-or-even="odd"/>
+        <fo:conditional-page-master-reference master-reference="one" odd-or-even="even"/>
+      </fo:repeatable-page-master-alternatives>
+    </fo:page-sequence-master>
+  </fo:layout-master-set>
+  <fo:page-sequence master-reference="page">
+    <fo:flow flow-name="xsl-region-body">
+      <fo:block>a01</fo:block>
+      <fo:block>a02</fo:block>
+      <fo:block break-before="column">a03</fo:block>
+      <fo:block>a04</fo:block>
+      <fo:table table-layout="fixed" width="100%">
+        <fo:table-column column-width="proportional-column-width(1)"/>
+        <fo:table-header>
+          <fo:table-row><fo:table-cell><fo:block text-align="end">head</fo:block></fo:table-cell></fo:table-row>
+        </fo:table-header>
+        <fo:table-body>
+          <fo:table-row><fo:table-cell><fo:block text-align="end">r01</fo:block></fo:table-cell></fo:table-row>
+          <fo:table-row><fo:table-cell><fo:block text-align="end">r02</fo:block></fo:table-cell></fo:table-row>
+          <fo:table-row><fo:table-cell><fo:block text-align="end">r03</fo:block></fo:table-cell></fo:table-row>
+          <fo:table-row><fo:table-cell><fo:block text-align="end">r04</fo:block></fo:table-cell></fo:table-row>
+          <fo:table-row><fo:table-cell><fo:block text-align="end">r05</fo:block></fo:table-cell></fo:table-row>
+          <fo:table-row><fo:table-cell><fo:block text-align="end">r06</fo:block></fo:table-cell></fo:table-row>
+        </fo:table-body>
+      </fo:table>
+      <fo:block>b01</fo:block>
+      <fo:block>b02</fo:block>
+      <fo:block keep-together.within-column="always" linefeed-treatment="preserve">k01
+k02
+k03
+k04</fo:block>
+      <fo:block>c01</fo:block>
+    </fo:flow>
+  </fo:page-sequence>
+</fo:root>

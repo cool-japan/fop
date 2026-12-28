@@ -184,27 +184,29 @@ fn a_window_can_be_clipped_further() {
 }
 
 /// The lines of the content are as long as the window is high, and the first one is at the
-/// left (90), at the bottom (180) or at the right (270). `b` begins 12pt and 6pt inwards.
+/// left (90), at the bottom (180) or at the right (270). `s` begins 12pt and 6pt inwards. An id
+/// is where the upper left corner of the turned block is seen, not where its text begins: a
+/// link shows the page from there on.
 #[test]
 fn turned_containers() {
     for (degrees, matrix, first, second) in [
         (
             90,
             [0.0, -1.0, 1.0, 0.0, 10_000.0, 82_000.0],
-            (10.0, 82.0),
-            (22.0, 76.0),
+            (10.0, 22.0),
+            (22.0, 22.0),
         ),
         (
             180,
             [-1.0, 0.0, 0.0, -1.0, 40_000.0, 82_000.0],
-            (40.0, 82.0),
-            (34.0, 70.0),
+            (10.0, 70.0),
+            (10.0, 58.0),
         ),
         (
             270,
             [0.0, 1.0, -1.0, 0.0, 40_000.0, 22_000.0],
-            (40.0, 22.0),
-            (28.0, 28.0),
+            (28.0, 22.0),
+            (16.0, 28.0),
         ),
     ] {
         let content = format!(
@@ -233,7 +235,8 @@ fn turned_containers() {
 /// Without a height, turned lines are as long as they need to be: 5 characters are 30pt.
 /// Two quarter turns make a half: the inner window is at (0, 12) in the outer one, 12pt wide
 /// and 18pt high there. The outer one leads (x, y) to (10 + y, 40 - x), the inner one (x, y)
-/// to (y, 30 - x). So its start is at (10 + 30, 40 - 0).
+/// to (y, 30 - x). The block is 18pt by 12pt there, so its corners are at (40, 40) and
+/// (10 + 30 - 18, 40 - 12).
 #[test]
 fn turned_containers_in_each_other() {
     let tree = flow(
@@ -244,13 +247,15 @@ fn turned_containers_in_each_other() {
     let found = windows(&pages, 0);
     assert_eq!(found[0].0, [10.0, 10.0, 40.0, 30.0]);
     assert_eq!(found[1].0, [0.0, 12.0, 12.0, 18.0]);
-    assert_eq!(pages.id("i"), (1, 40.0, 40.0));
+    assert_eq!(pages.id("i"), (1, 22.0, 28.0));
     assert_eq!(pages.lines(0)[2].3, 40.0);
 }
 
 /// The first page of `tests/corpus/container/turned.fo`, 40pt further to the upper left. The
 /// container with "half" is from (0, 24) to (36, 54) in the one around it, which leads (x, y)
-/// to (10 + y, 130 - x): it begins at (0, 54) there.
+/// to (10 + y, 130 - x): it begins at (0, 54) there. All of the blocks are as wide as the
+/// windows allow and 12pt high, and the ids are at the upper left corners that they have after
+/// the turn.
 #[test]
 fn turned_containers_below_each_other() {
     let tree = flow(
@@ -260,11 +265,11 @@ fn turned_containers_below_each_other() {
     let pages = quiet(&tree);
     for (id, x, y) in [
         ("centre", 10.0, 34.0),
-        ("up", 10.0, 130.0),
-        ("end", 22.0, 130.0),
-        ("half", 64.0, 130.0),
-        ("down", 130.0, 170.0),
-        ("right", 58.0, 170.0),
+        ("up", 10.0, 70.0),
+        ("end", 22.0, 70.0),
+        ("half", 34.0, 118.0),
+        ("down", 10.0, 158.0),
+        ("right", 46.0, 170.0),
     ] {
         assert_eq!(pages.id(id), (1, x, y), "{id}");
     }
@@ -688,4 +693,101 @@ fn deep_containers_need_no_stack() {
             .join()
             .expect("test: laid out");
     });
+}
+
+/// An id in a turned line points to the upper left corner of its characters as they are seen.
+/// The container has its corners at 10 and 50 from the left and at 10 and 70 from the top. The
+/// object begins 12pt after the begin of the first line, or of the second one, and is 18pt long.
+#[test]
+fn ids_of_inlines_in_turned_containers() {
+    for (turn, [first, second]) in [
+        // Upwards, the lines from the left to the right
+        ("90", [(10.0, 40.0), (22.0, 40.0)]),
+        // To the left, the lines upwards: 50 - 12 - 18 and 70 - 12
+        ("180", [(20.0, 58.0), (20.0, 46.0)]),
+        // Downwards, the lines from the right to the left
+        ("270", [(38.0, 22.0), (26.0, 22.0)]),
+    ] {
+        for object in [
+            r#"<fo:inline id="ID">cde</fo:inline>"#,
+            r#"<fo:leader id="ID" leader-length="18pt" leader-pattern="rule"/>"#,
+            r#"<fo:basic-link id="ID" internal-destination="a">cde</fo:basic-link>"#,
+        ] {
+            let line = |id: &str| format!("<fo:block>ab{}</fo:block>", object.replace("ID", id));
+            let content = format!(
+                r#"<fo:block-container width="40pt" height="60pt" reference-orientation="{turn}">{}{}</fo:block-container>"#,
+                line("a"),
+                line("b")
+            );
+            let pages = quiet(&flow((120, 96), &content));
+            let point = |id: &str| {
+                let (_, x, y) = pages.id(id);
+                (x, y)
+            };
+            assert_eq!(
+                [point("a"), point("b")],
+                [first, second],
+                "{turn}: {object}"
+            );
+        }
+    }
+}
+
+/// The corner is that of the whole object, not of its first line. The container has its corners
+/// at 10 and 70 from the left and at 10 and 106 from the top. Every object has three lines and
+/// begins one line, 12pt, after the begin of the content, which is as wide as the container. An
+/// `fo:wrapper` has no area of its own: its id stays at its first line.
+#[test]
+fn ids_of_objects_with_several_lines_in_turned_containers() {
+    let three = "<fo:block>a</fo:block><fo:block>b</fo:block><fo:block>c</fo:block>";
+    let table = |of: [&str; 4]| {
+        let [table, body, row, cell] = of;
+        format!(
+            r#"<fo:table table-layout="fixed" width="100%" {table}><fo:table-body {body}><fo:table-row {row}><fo:table-cell {cell}>{three}</fo:table-cell></fo:table-row></fo:table-body></fo:table>"#
+        )
+    };
+    let list = |of: [&str; 3]| {
+        let [list, item, part] = of;
+        format!(
+            r#"<fo:list-block {list}><fo:list-item {item}><fo:list-item-label><fo:block/></fo:list-item-label><fo:list-item-body {part}>{three}</fo:list-item-body></fo:list-item></fo:list-block>"#
+        )
+    };
+    let id = r#"id="i""#;
+    let objects = [
+        ("block", format!("<fo:block {id}>{three}</fo:block>")),
+        (
+            "lines",
+            format!(
+                r#"<fo:block linefeed-treatment="preserve" {id}>{}</fo:block>"#,
+                "a\nb\nc"
+            ),
+        ),
+        (
+            "container",
+            format!("<fo:block-container {id}>{three}</fo:block-container>"),
+        ),
+        ("table", table([id, "", "", ""])),
+        ("body", table(["", id, "", ""])),
+        ("row", table(["", "", id, ""])),
+        ("cell", table(["", "", "", id])),
+        ("list", list([id, "", ""])),
+        ("item", list(["", id, ""])),
+        ("part", list(["", "", id])),
+    ];
+    for (turn, corner) in [
+        ("0", (10.0, 22.0)),
+        ("90", (22.0, 10.0)),
+        // 106 - 12 - 36
+        ("180", (10.0, 58.0)),
+        // 70 - 12 - 36
+        ("270", (22.0, 10.0)),
+    ] {
+        for (name, object) in &objects {
+            let content = format!(
+                r#"<fo:block-container width="60pt" height="96pt" reference-orientation="{turn}"><fo:block>x</fo:block>{object}</fo:block-container>"#
+            );
+            let (_, x, y) = quiet(&flow((120, 120), &content)).id("i");
+            assert_eq!((x, y), corner, "{turn}: {name}");
+        }
+    }
 }

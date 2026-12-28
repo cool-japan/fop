@@ -256,9 +256,9 @@ fn compare_links(files: &Files, pages: &[PageArea], points: &HashMap<&str, &Page
     count
 }
 
-/// The id of a container leads to the corner where its box begins, as seen by the lines around
-/// it: the upper left one of the page only if these are not turned. Returns how many boxes
-/// there are.
+/// The id of a container leads to the upper left corner of its box as it is seen on the page,
+/// also where the lines around it are turned: a reader shows the page from there on to the
+/// right and downwards. Returns how many boxes there are.
 fn compare_ids(pages: &[PageArea], points: &HashMap<&str, &PagePoint>) -> usize {
     let mut boxes = HashMap::new();
     for page in pages {
@@ -266,8 +266,7 @@ fn compare_ids(pages: &[PageArea], points: &HashMap<&str, &PagePoint>) -> usize 
             if let PageNodeKind::Block(decoration) = &node.kind {
                 let color = decoration.style.background.color;
                 let [r, g, b] = [color.r, color.g, color.b].map(usize::from);
-                let [x, y, ..] = rect(node.rect);
-                let corner = from_top(on_page([x, y, 0.0, 0.0]), height(page));
+                let corner = from_top(on_page(rect(node.rect)), height(page));
                 // Those of a header are repeated, and the first one counts.
                 let color = (r << 16) + (g << 8) + b;
                 boxes.entry(color).or_insert((page.index, corner));

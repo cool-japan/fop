@@ -319,6 +319,7 @@ impl<'t> FlowSource<'t> {
             empty: std::mem::take(&mut self.empty),
             placed: self.take_placed(&self.anchors.clone()),
             anchors: std::mem::take(&mut self.anchors),
+            notes: std::mem::take(&mut self.cited),
             ..BlockItem::new(frame, BoxContent::Empty)
         };
         self.empty_blocks.clear();
@@ -418,6 +419,7 @@ impl<'t> FlowSource<'t> {
             is_flipped: false,
             is_place: false,
             table: None,
+            spans: false,
             inside: Inside::default(),
         });
         let (mut source, frame) = Self::begin_at(walk, root, space.measure, Some(space));

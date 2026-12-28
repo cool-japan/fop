@@ -41,14 +41,22 @@ fn without_boxes(page: &Page) -> Page {
 /// Regions without a clip are no areas in the area tree, so that text output does not know
 /// where they are. It has these pages in the order of painting: header, footer, sides, body.
 /// In the letter it has the places of the containers on the page, and in the rows those of the
-/// turned lines.
-const OTHER_ORDER: [&str; 10] = [
+/// turned lines. Floats are painted over the blocks beside them, and so after these, but read
+/// before them; separators after the footnotes and before-floats, and these before columns. Columns
+/// are read line by line.
+const OTHER_ORDER: [&str; 16] = [
+    "column/breaks-and-tables",
+    "column/notes-and-floats",
+    "column/sections",
     "container/in-rows",
+    "container/side-floats",
     "container/window-letter",
     "docbook/article",
     "docbook/book",
     "invoice/sixty-rows",
     "letter/business-letter",
+    "notes/before-floats",
+    "notes/footnotes",
     "page/markers",
     "page/page-x-of-y",
     "page/region-geometry",
@@ -60,7 +68,7 @@ const TURNED: [(&str, usize); 4] = [
     ("container/in-rows", 0),
     ("container/in-rows", 1),
     ("container/turned", 0),
-    ("report/statistics", 3),
+    ("report/statistics", 2),
 ];
 
 fn compare(name: &str, [direct, through_tree]: &[Files; 2]) -> Result<usize, String> {

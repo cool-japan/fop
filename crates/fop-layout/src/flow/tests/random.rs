@@ -6,7 +6,7 @@
 use super::support::{frame_of, Rng};
 use super::text::{document, Job, EDGE};
 use super::whole::{Area, Event, Flow};
-use crate::area::page::PageNodeKind;
+use crate::area::page::{PageNode, PageNodeKind};
 use crate::flow::axes::Axes;
 use crate::flow::element::{BreakTo, Elastic};
 use crate::flow::frame::{Edge, Frame, FrameKind, SpaceSpec};
@@ -200,6 +200,11 @@ impl Writer {
     }
 }
 
+/// Whether an area is the text of a before-float
+fn is_float(node: &PageNode) -> bool {
+    matches!(&node.kind, PageNodeKind::Text(run) if run.line.text.contains('y'))
+}
+
 /// Blocks of every shape, from their attributes to the edges on the page
 #[test]
 fn random_documents_are_laid_out_as_the_model_has_it() {
@@ -227,14 +232,19 @@ fn random_documents_are_laid_out_as_the_model_has_it() {
         let tree = document((200, 4_000), text);
         let found = Job::new().pages(&tree);
         assert_eq!(found.len(), ends.len() - 1, "{text}");
+        let mut floats = 0;
         for (number, (page, ends)) in found.iter().zip(ends.windows(2)).enumerate() {
+            // Every before-float is a line at the top of a page. The text begins below them.
+            let above = page.nodes.iter().filter(|node| is_float(node)).count();
+            floats += above;
+            let above = above as Mpt * LINE;
             let blocks = page.nodes.iter().filter_map(|node| {
                 let PageNodeKind::Block(decoration) = &node.kind else {
                     return None;
                 };
                 let id = tree.get(node.node?)?.id.as_ref()?.parse().ok()?;
                 let [_, top, _, height] = node.rect.map(Mpt::from);
-                let top = top - Mpt::from(EDGE);
+                let top = top - Mpt::from(EDGE) - above;
                 let [before, _, after, _] = decoration.open;
                 Some((id, [top, top + height], [before, after]))
             });
@@ -244,6 +254,7 @@ fn random_documents_are_laid_out_as_the_model_has_it() {
             areas += blocks.len();
             open += blocks.iter().filter(|area| area.2 != [false; 2]).count();
         }
+        assert_eq!(floats, text.matches("y<").count(), "{text}");
         pages += found.len();
     }
     assert!(

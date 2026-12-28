@@ -53,7 +53,8 @@ fn a_break_behind_a_float() {
 }
 
 /// A float goes behind the break in front of the block that it is anchored in, with or
-/// without something that follows it.
+/// without something that follows it. It is painted after that, because the background of a
+/// block beside it would cover it otherwise.
 #[test]
 fn a_break_in_front_of_a_float() {
     let float = float(r#"float="start""#, 24);
@@ -73,7 +74,7 @@ fn a_break_in_front_of_a_float() {
             (120, 96),
             &format!("{block}{empty}{begins}{container}</fo:block>")
         ),
-        [vec![x], vec![], vec![one.clone(), y.clone()]]
+        [vec![x], vec![], vec![y.clone(), one.clone()]]
     );
     // The first break of a flow has nothing in front of it.
     assert_eq!(
@@ -81,7 +82,7 @@ fn a_break_in_front_of_a_float() {
             (120, 96),
             &format!("<fo:block/>{begins}{container}</fo:block>")
         ),
-        [vec![one.clone(), y]]
+        [vec![y, one.clone()]]
     );
     // The empty block has a page, and the float in the text behind it is not on that one.
     assert_eq!(
@@ -91,7 +92,7 @@ fn a_break_in_front_of_a_float() {
                 r#"<fo:block break-before="page"><fo:block break-after="page"/>{float}z</fo:block>"#
             )
         ),
-        [vec![], vec![one, at("z", 34.0, 10.0)]]
+        [vec![], vec![at("z", 34.0, 10.0), one]]
     );
 }
 

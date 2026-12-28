@@ -25,6 +25,8 @@ pub const WORD_BROKEN: EventId = EventId::new("layout.word-broken");
 pub const KEEP_BROKEN: EventId = EventId::new("layout.keep-broken");
 /// A table header or footer leaves no room for rows and is not repeated.
 pub const HEADER_NOT_REPEATED: EventId = EventId::new("layout.header-not-repeated");
+/// A block that is not a child of the flow asks for `span="all"`.
+pub const SPAN_IGNORED: EventId = EventId::new("layout.span-ignored");
 /// A citation refers to an id that no object has.
 pub const UNRESOLVED_REFERENCE: EventId = EventId::new("layout.unresolved-reference");
 

@@ -211,7 +211,8 @@ pub struct BreakCost {
     pub emergency: bool,
     /// The list has to be broken here.
     pub forced: BreakTo,
-    /// The box after the joint has another `span`.
+    /// The box after the joint has another `span`, so that it is in another reference-area.
+    /// The content can go on below, and then this joint costs nothing.
     pub section: bool,
     /// What follows stands beside a float before the joint, so that it is laid out again
     /// after a break here, although the next part is as wide.
@@ -228,6 +229,7 @@ impl BreakCost {
         self.page += other.page;
         self.lines |= other.lines;
         self.forced = self.forced.or(other.forced);
+        self.section |= other.section;
         self.remake |= other.remake;
         self.floats = self.floats.max(other.floats);
     }
@@ -252,13 +254,28 @@ pub struct Joint {
     pub cost: BreakCost,
 }
 
+impl Joint {
+    /// Lets another reference-area begin at the joint: nothing meets across it, no line is
+    /// torn from another one, and a new column begins in any case.
+    pub fn divide(&mut self) {
+        self.none = self.before + self.after;
+        self.cost.section = true;
+        self.cost.lines = false;
+        if self.cost.forced == BreakTo::Column {
+            self.cost.forced = BreakTo::None;
+        }
+    }
+}
+
 /// A box: content that is never broken
 #[derive(Clone, Debug)]
 pub struct Item<P> {
     /// Its length
     pub len: Elastic,
-    /// The footnotes and floats cited in it, by number
-    pub inserts: Range<u32>,
+    /// The footnotes cited in it, by number
+    pub notes: Range<u32>,
+    /// The before-floats in it, by number
+    pub floats: Range<u32>,
     /// What it is
     pub payload: P,
 }
@@ -331,16 +348,19 @@ impl<P: Payload> List<P> {
     /// Adds a box and the joint in front of it.
     ///
     /// A closed list is opened again: its last joint gives way to `joint`. A
-    /// box that cites nothing may have any empty range of inserts.
+    /// box that cites nothing may have any empty range of footnotes or floats.
     pub fn push(&mut self, joint: Joint, mut item: Item<P>) {
         self.joints.truncate(self.boxes.len());
         let start = match (self.starts.back(), self.boxes.back()) {
             (Some(&start), Some(last)) => start + last.len + joint.none,
             _ => Elastic::ZERO,
         };
-        if item.inserts.is_empty() {
-            let cited = self.boxes.back().map_or(0, |last| last.inserts.end);
-            item.inserts = cited..cited;
+        let last = self.boxes.back();
+        let ends = last.map_or([0; 2], |last| [last.notes.end, last.floats.end]);
+        for (range, end) in [&mut item.notes, &mut item.floats].into_iter().zip(ends) {
+            if range.start == range.end {
+                *range = end..end;
+            }
         }
         self.starts.push_back(start);
         self.joints.push_back(joint);
@@ -376,13 +396,29 @@ impl<P: Payload> List<P> {
         self.joints.get_mut(index.checked_sub(self.dropped)?)
     }
 
-    /// The number of the first insert that is not cited before a joint
+    /// Sets the footnotes and before-floats of a box.
+    pub fn cite(&mut self, index: usize, notes: Range<u32>, floats: Range<u32>) {
+        let index = index.checked_sub(self.dropped);
+        if let Some(item) = index.and_then(|index| self.boxes.get_mut(index)) {
+            (item.notes, item.floats) = (notes, floats);
+        }
+    }
+
+    /// The number of the first footnote that is not cited before a joint
     #[must_use]
     pub fn cited(&self, joint: usize) -> u32 {
         joint
             .checked_sub(1)
             .and_then(|last| self.get(last))
-            .map_or(0, |item| item.inserts.end)
+            .map_or(0, |item| item.notes.end)
+    }
+
+    /// The number of the first before-float that is not before a joint
+    #[must_use]
+    pub fn floated(&self, joint: usize) -> u32 {
+        let last = joint.checked_sub(1);
+        let last = last.and_then(|last| self.get(last));
+        last.map_or(0, |item| item.floats.end)
     }
 
     /// The boxes from `a` to `b` with the joints between them. O(1).

@@ -3,7 +3,7 @@
 use crate::flow::block::{BlockItem, BlockSource, BoxContent, Measure, Progress, Resume};
 use crate::flow::element::{BreakTo, Elastic, List};
 use crate::flow::frame::{too_few_lines, Edge, Frame, FrameId, FrameKind, SpaceSpec};
-use crate::flow::page::breaker::{Chosen, Fault, PageBreaker, Part, Parts, Place, Section};
+use crate::flow::page::breaker::{Chosen, Fault, PageBreaker, Part, Parts, Place, Section, Sheet};
 use crate::flow::page::inserts::{Insert, InsertKind, Inserts};
 use crate::flow::tree::FrameIds;
 use crate::flow::{LayoutContext, Mpt};
@@ -138,23 +138,24 @@ pub fn paragraph(count: u32, height: Mpt, few: (u32, u32)) -> List<BlockItem> {
 /// Footnotes of one block each: how many lines, and their height
 pub fn notes(separator: Mpt, notes: &[(u32, Mpt)], few: (u32, u32)) -> Inserts {
     let mut inserts = Inserts::default();
-    inserts.separator = separator;
+    inserts.notes.separator = separator;
     for &(count, height) in notes {
-        inserts.push(Insert {
-            kind: InsertKind::Footnote,
-            list: paragraph(count, height, few),
-        });
+        let list = paragraph(count, height, few);
+        inserts
+            .notes
+            .push(Insert::new(InsertKind::Footnote, None, list));
     }
     inserts
 }
 
-/// Pages with one column. The last height goes on.
+/// Pages. The last height goes on.
 pub struct Bodies {
     pub heights: Vec<Mpt>,
     /// The height of the page with the end of the flow, if it differs
     pub last: Option<Mpt>,
     /// The number of the first page
     pub number: u32,
+    pub columns: u16,
 }
 
 impl Bodies {
@@ -163,6 +164,7 @@ impl Bodies {
             heights: heights.to_vec(),
             last: None,
             number: 1,
+            columns: 1,
         }
     }
 
@@ -178,6 +180,14 @@ impl Parts for Bodies {
             len: self.len(at.page, last),
             width: 0,
             ends_page: true,
+        }
+    }
+
+    fn sheet(&self, at: Place, last: bool) -> Sheet {
+        Sheet {
+            columns: self.columns,
+            len: self.len(at.page, last),
+            measure: Measure::default(),
         }
     }
 

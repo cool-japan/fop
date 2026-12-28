@@ -31,6 +31,12 @@ impl Area {
 
     /// The inside of the rectangle at (x, y) in this area, turned to the left by so many
     /// quarters
+    /// The upper left corner of a rectangle in it, as it is seen on the page
+    fn corner(&self, [x, y, width, height]: [f64; 4]) -> [f64; 2] {
+        let ends = [self.page([x, y]), self.page([x + width, y + height])];
+        [0, 1].map(|axis| ends[0][axis].min(ends[1][axis]))
+    }
+
     fn inside(&self, [x, y, width, height]: [f64; 4], quarters: u64, is_from_right: bool) -> Self {
         let (right, down) = (self.right, self.down);
         let back = |axis: [f64; 2]| axis.map(|a| -a);
@@ -59,7 +65,7 @@ struct Model {
     rng: Rng,
     fo: String,
     count: usize,
-    /// The names of blocks with their first corners on the page
+    /// The names of blocks with their upper left corners as they are seen on the page
     ids: Vec<(String, [f64; 2])>,
     /// The words with the upper left corners of their lines
     words: Vec<(String, [f64; 2])>,
@@ -111,7 +117,8 @@ impl Model {
             r#"<fo:block id="{name}" start-indent="0pt" end-indent="0pt">{name}</fo:block>"#
         )
         .expect("test: written");
-        self.ids.push((name.clone(), area.page([0.0, y])));
+        let at = area.corner([0.0, y, area.size[0], 12.0]);
+        self.ids.push((name.clone(), at));
         let x = if area.is_from_right {
             area.size[0] - 24.0
         } else {
@@ -161,8 +168,13 @@ impl Model {
         } else {
             margin + padding
         };
-        let corner = [x - padding, y];
-        self.ids.push((name, area.page(corner)));
+        let outer = [
+            x - padding,
+            y,
+            width + 2.0 * padding,
+            height + 2.0 * padding,
+        ];
+        self.ids.push((name, area.corner(outer)));
         let rect = [x, y + padding, width, height];
         self.fill(area.inside(rect, quarters, is_from_right), align, depth);
         self.fo.push_str("</fo:block-container>");
@@ -218,8 +230,14 @@ impl Model {
         }
         let (inside, quarters, is_from_right, align) = self.inside();
         let name = self.open(&format!("{given} {inside}"));
-        self.ids
-            .push((name, around.page([rect[0] - padding, rect[1] - padding])));
+        let [x, y, width, height] = rect;
+        let outer = [
+            x - padding,
+            y - padding,
+            width + 2.0 * padding,
+            height + 2.0 * padding,
+        ];
+        self.ids.push((name, around.corner(outer)));
         self.fill(around.inside(rect, quarters, is_from_right), align, depth);
         self.fo.push_str("</fo:block-container>");
     }

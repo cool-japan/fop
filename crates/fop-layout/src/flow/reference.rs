@@ -528,12 +528,22 @@ impl<'d> References<'d> {
         })
     }
 
+    /// The upper left corner of an area as it is seen on the page. In turned content that is
+    /// another corner than in the content itself. A reader that follows a link shows the page
+    /// from its place on, downwards and to the right: from any other corner of the area it
+    /// would show what is beside it.
+    fn corner(&self, [x, y, width, height]: [i32; 4]) -> [i32; 2] {
+        let [a, b] = self.on_page([x, y]);
+        let [c, d] = self.on_page([x.saturating_add(width), y.saturating_add(height)]);
+        [a.min(c), b.min(d)]
+    }
+
     /// Notes that a region is on the page.
     pub fn region(&mut self, region: &Region) {
         if let Some(node) = region.node {
-            let [x, y, ..] = region.rect.map(|at| Length::from_mpt(at).millipoints());
+            let rect = region.rect.map(|at| Length::from_mpt(at).millipoints());
             self.repeat(Some(None));
-            self.begin(node, [x, y]);
+            self.begin(node, rect);
             self.end(node);
             self.repeat(None);
         }
@@ -549,15 +559,15 @@ impl<'d> References<'d> {
         }
     }
 
-    /// Notes something that is bound to a place on the page.
-    pub fn anchor(&mut self, anchor: Anchor, at: [i32; 2]) {
+    /// Notes something that is bound to an area on the page.
+    pub fn anchor(&mut self, anchor: Anchor, area: [i32; 4]) {
         match anchor {
-            Anchor::Id(node) => self.begin(node, at),
+            Anchor::Id(node) => self.begin(node, area),
             Anchor::IdEnd(node) => self.end(node),
             Anchor::Marker(node) => self.marker(node, [true, false]),
             Anchor::MarkerEnd(node) => self.marker(node, [false, true]),
             Anchor::MarkerWithin(node) => self.marker(node, [false; 2]),
-            Anchor::Insert(_) | Anchor::Placed(_) => {}
+            Anchor::Placed(_) => {}
         }
     }
 
@@ -568,7 +578,7 @@ impl<'d> References<'d> {
             if broken[usize::from(!anchor.is_start())] {
                 self.goes_on(anchor);
             } else {
-                self.anchor(anchor, [rect[0], rect[1]]);
+                self.anchor(anchor, rect);
             }
         }
     }
@@ -647,14 +657,14 @@ impl<'d> References<'d> {
     }
 
     /// Notes the first area of an object.
-    pub fn begin(&mut self, node: NodeId, at: [i32; 2]) {
+    pub fn begin(&mut self, node: NodeId, area: [i32; 4]) {
         if self.page.is_copy {
             return;
         }
         let Some(id) = self.id_of(node) else {
             return;
         };
-        let [x, y] = self.on_page(at);
+        let [x, y] = self.corner(area);
         let point = PagePoint {
             page: self.page.index,
             label: Arc::clone(&self.page.label),

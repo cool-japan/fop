@@ -42,6 +42,12 @@ pub struct Surroundings {
     /// The width of the area that absolute positions refer to, if that is not the outermost
     /// one of the source
     pub area: Option<Mpt>,
+    /// Whether the pages have a place for footnotes and before-floats of the source: it is
+    /// that of the flow, or something in it that neither is one of them nor has a place of
+    /// its own
+    pub has_notes: bool,
+    /// Whether some pages have several columns, so that `span` has a meaning
+    pub has_columns: bool,
 }
 
 impl Surroundings {
@@ -120,19 +126,6 @@ impl<'t> FlowSource<'t> {
         self.surroundings.height.filter(|_| self.open.len() == 1)
     }
 
-    /// How far the border rectangle of the innermost block reaches
-    pub(in crate::flow) fn reach(&self) -> Mpt {
-        let made = self.open.last().map(|open| &open.made);
-        made.map_or(0, |made| made.frame.inline.end)
-    }
-
-    /// The width of the reference-area that the innermost block counts from
-    pub(in crate::flow) fn around(&self) -> Mpt {
-        let around = self.open.len().checked_sub(2);
-        let around = around.and_then(|around| self.open.get(around));
-        around.map_or(self.measure.column, |around| around.made.measure.column)
-    }
-
     /// Lays out the content of a container as one box of the innermost block, which is that
     /// of the container. The walk is in it, and stays where it is.
     pub(in crate::flow::block) fn window(
@@ -145,7 +138,7 @@ impl<'t> FlowSource<'t> {
     ) -> Result<()> {
         let width = self.open.last().map_or(0, |open| open.made.width);
         let room = self.surroundings.room(width, limits);
-        let window = self.new_window(object, axes, room, cx)?;
+        let window = self.new_window((object, axes), room, self.surroundings, cx)?;
         self.push_window(window, limits, out);
         Ok(())
     }
@@ -182,21 +175,14 @@ impl<'t> FlowSource<'t> {
     /// Lays out the content of an object for the first time. The walk is in it.
     fn new_window(
         &mut self,
-        object: (NodeId, Arc<ComputedStyle>),
-        axes: Axes,
+        (object, axes): ((NodeId, Arc<ComputedStyle>), Axes),
         room: Room,
+        surroundings: Surroundings,
         cx: &mut LayoutContext<'_>,
     ) -> Result<Window<'t>> {
         let collector = self.collectors.last();
         let link = collector.and_then(|collector| collector.link(self.walk.tree()));
-        Window::new(
-            &self.walk,
-            object,
-            axes,
-            room,
-            (self.surroundings, link),
-            cx,
-        )
+        Window::new(&self.walk, object, axes, room, (surroundings, link), cx)
     }
 
     /// Lays out a container with an absolute position. The walk is in it and goes on behind
@@ -223,11 +209,17 @@ impl<'t> FlowSource<'t> {
             is_flipped: false,
             is_place: true,
             table: None,
+            spans: around.spans,
             inside: Inside::default(),
         });
         let geometry = self.geometry(&object.1, axes, &open.made);
         let room = self.placed_room(&geometry);
-        let window = self.new_window(object.clone(), axes, room, cx)?;
+        // 6.12.3: no footnotes are allowed in it.
+        let surroundings = Surroundings {
+            has_notes: false,
+            ..self.surroundings
+        };
+        let window = self.new_window((object.clone(), axes), room, surroundings, cx)?;
         self.skip();
         let placed = self.placed(&object, &around, geometry, &window);
         let floating = Rc::new(Floating {
@@ -336,7 +328,11 @@ impl<'t> FlowSource<'t> {
         let around = match made.within {
             _ if is_fixed => page[0],
             Some(within) => within.width,
-            None => area.unwrap_or(self.measure.column),
+            // The outermost one is a column, or the whole width with span="all".
+            None => area.unwrap_or_else(|| {
+                let root = self.open.first();
+                root.map_or(self.measure.column, |root| root.made.measure.column)
+            }),
         };
         let base = Length::from_mpt(around);
         let length = |length: AutoLength| length.given().map(|l| l.resolve(base).to_mpt());
@@ -484,6 +480,7 @@ impl<'t> FloatWindow<'t> {
     ) -> Result<Self> {
         let surroundings = Surroundings {
             height: None,
+            has_notes: false,
             ..surroundings
         };
         let axes = Axes { mode, turns: 0 };

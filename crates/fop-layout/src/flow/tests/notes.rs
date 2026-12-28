@@ -50,9 +50,11 @@ fn a_note_line_that_fits_no_page_sticks_out() {
     let mut inserts = notes(10, &[(2, 250)], (1, 1));
     let solved = solve_in(&list, &mut inserts, &Bodies::of(&[200]), 1);
     assert_eq!(solved.ends(), [1, 1, 1]);
+    // The first page has only the line that cites it, so that the note is late.
     let faults = [
-        Fault::InsertOverflow((0, 0), 60),
-        Fault::InsertOverflow((0, 1), 60),
+        Fault::LateNote(0),
+        Fault::InsertOverflow(InsertKind::Footnote, (0, 0), 60),
+        Fault::InsertOverflow(InsertKind::Footnote, (0, 1), 60),
     ];
     assert_eq!(solved.faults, faults);
 }
@@ -83,6 +85,16 @@ fn random(
     boxes: usize,
     elastic: bool,
 ) -> (List<crate::flow::block::BlockItem>, Inserts) {
+    let (list, all) = random_list(rng, boxes, elastic);
+    (list, notes(3, &all, (2, 2)))
+}
+
+/// Boxes that cite footnotes, and how many lines these have and how high they are
+pub(super) fn random_list(
+    rng: &mut Rng,
+    boxes: usize,
+    elastic: bool,
+) -> (List<crate::flow::block::BlockItem>, Vec<(u32, Mpt)>) {
     let mut list = List::new();
     let mut all = Vec::new();
     let mut id = 0;
@@ -122,7 +134,7 @@ fn random(
         }
     }
     list.finish(Vec::new());
-    (list, notes(3, &all, (2, 2)))
+    (list, all)
 }
 
 /// The page with the end of the text is not the last one while a note goes on.
@@ -136,6 +148,7 @@ fn the_last_page_is_that_with_the_end_of_the_notes() {
     list.finish(Vec::new());
     let mut inserts = notes(10, &[(12, 20)], (1, 1));
     let bodies = Bodies {
+        columns: 1,
         last: Some(100),
         ..Bodies::of(&[200])
     };
@@ -163,10 +176,8 @@ fn keeps_broken_in_notes_are_reported() {
     lines(&mut note, &kept, 14, 20, (1, 1));
     note.finish(Vec::new());
     let mut inserts = notes(10, &[], (1, 1));
-    inserts.push(Insert {
-        kind: InsertKind::Footnote,
-        list: note,
-    });
+    let note = Insert::new(InsertKind::Footnote, None, note);
+    inserts.notes.push(note);
     let solved = solve_in(&list, &mut inserts, &Bodies::of(&[200]), 1);
     assert_eq!(solved.parts.len(), 2);
     let broken = solved.parts[0].inserts.to;
@@ -175,7 +186,10 @@ fn keeps_broken_in_notes_are_reported() {
         (0, 8),
         "the line, the separator and 8 lines are 190"
     );
-    assert_eq!(solved.faults, [Fault::InsertKeepBroken(broken)]);
+    assert_eq!(
+        solved.faults,
+        [Fault::InsertKeepBroken(InsertKind::Footnote, broken)]
+    );
 }
 
 /// Compares the breaker with exhaustive search, which also interrupts the notes
@@ -189,7 +203,7 @@ fn compare(seed: u64, elastic: bool, bodies: impl Fn(&mut Rng) -> Bodies) -> (u3
         let bodies = bodies(&mut rng);
         let solved = solve_in(&list, &mut inserts, &bodies, 4);
         let mut oracle = Oracle::new(&list, &inserts, &bodies);
-        let (cost, best) = (oracle.of(&solved.parts), oracle.rest(0, (0, 0), 0));
+        let (cost, best) = (oracle.of(&solved.parts), oracle.rest(0, [(0, 0); 2], 0));
         assert!(cost >= best, "the oracle missed something");
         if cost.0 > best.0 {
             worse += 1;
@@ -226,6 +240,7 @@ fn no_constraint_is_broken_needlessly_with_notes() {
 #[test]
 fn a_last_page_of_another_height_does_not_hold_notes_back() {
     let (worse, _) = compare(24, true, |rng| Bodies {
+        columns: 1,
         last: Some(height(rng)),
         ..Bodies::of(&[60])
     });

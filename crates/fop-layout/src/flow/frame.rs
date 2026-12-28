@@ -172,6 +172,8 @@ pub struct Frame {
     pub inner: [Mpt; 2],
     /// Whether it is a container that hides what is outside of its content-rectangle
     pub is_clipped: bool,
+    /// How far a container reaches beyond the end of the area that it is in
+    pub over: Mpt,
     /// `space-before` and `space-after`
     pub space: [SpaceSpec; 2],
     /// Border and padding
@@ -189,6 +191,8 @@ pub struct Frame {
     pub break_before: BreakTo,
     /// `break-after`
     pub break_after: BreakTo,
+    /// Whether it is in a block with `span="all"`. It has this from its parent.
+    pub spans: bool,
     /// Ids and markers
     pub anchors: Vec<Anchor>,
     broken: [Broken; 2],
@@ -275,6 +279,7 @@ impl Frame {
             within: None,
             inner: [0; 2],
             is_clipped: false,
+            over: 0,
             space: [SpaceSpec::NONE; 2],
             edge: [Edge::default(); 2],
             repeat: [None, None],
@@ -283,6 +288,7 @@ impl Frame {
             keep_together: [Tally::FREE; 2],
             break_before: BreakTo::None,
             break_after: BreakTo::None,
+            spans: parent.is_some_and(|parent| parent.spans),
             anchors: Vec::new(),
             broken: [Broken::default(); 2],
         };
@@ -421,12 +427,15 @@ struct Step<'f> {
     closing: Vec<&'f Frame>,
     opening: Vec<&'f Frame>,
     common: Option<&'f Frame>,
+    /// Whether the two places differ in `span`
+    is_section: bool,
 }
 
 impl<'f> Step<'f> {
     /// One step for each frame that closes or opens
     fn new(previous: Option<&'f Frame>, next: Option<&'f Frame>) -> Self {
         let (mut p, mut n) = (previous, next);
+        let is_section = p.zip(n).is_some_and(|(p, n)| p.spans != n.spans);
         let (mut closing, mut opening) = (Vec::new(), Vec::new());
         let depth = |f: Option<&Frame>| f.map_or(0, |f| f.depth + 1);
         while p.map(|f| f.id) != n.map(|f| f.id) {
@@ -447,6 +456,7 @@ impl<'f> Step<'f> {
             closing,
             opening,
             common: n,
+            is_section,
         }
     }
 
@@ -520,7 +530,9 @@ pub fn between<'f>(
     } else {
         let cost = |step: &Step<'_>| {
             let [column, page] = step.keeps();
-            (step.forced() == BreakTo::None, page, column)
+            let is_free = step.forced() == BreakTo::None;
+            // What is on the two sides of a change of `span` is not in one column anyway.
+            (!step.is_section, is_free, page, column)
         };
         // The first one if there are several
         let cheapest = steps.iter().enumerate().min_by_key(|(_, s)| cost(s));
@@ -728,6 +740,12 @@ impl<'f> Between<'f> {
         steps.fold(BreakTo::None, BreakTo::or)
     }
 
+    /// Whether the two boxes differ in `span`
+    #[must_use]
+    pub fn is_section(&self) -> bool {
+        self.breaking().is_section
+    }
+
     /// The number of places between the two boxes that ask for a break
     ///
     /// If there are several, content has to come between them: an empty block
@@ -809,6 +827,20 @@ impl<'f> Between<'f> {
             is_inside && !self.has_box(frame, 0) && !self.has_box(frame, 1)
         };
         successors(self.breaking().common, around).skip_while(is_bare)
+    }
+
+    /// The frames that begin here, those of the empty blocks as well: after a break, before
+    /// one, or all of them without a break
+    pub fn begun(&self, case: Case) -> impl Iterator<Item = &'f Frame> + '_ {
+        let steps = match case {
+            Case::None => 0..self.steps.len(),
+            Case::Before => 0..self.place,
+            Case::After => self.place..self.steps.len(),
+        };
+        self.steps[steps]
+            .iter()
+            .flat_map(|step| &step.opening)
+            .copied()
     }
 
     /// How many of the empty blocks stay with the box before if the break is made here

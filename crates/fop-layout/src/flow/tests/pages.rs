@@ -161,6 +161,7 @@ fn bodies_of_different_height() {
     let list = paragraph(30, 20, (2, 2));
     let ends = |heights: &[Mpt], last| {
         let bodies = Bodies {
+            columns: 1,
             last,
             ..Bodies::of(heights)
         };
@@ -197,6 +198,7 @@ fn forced_breaks_choose_the_side() {
     );
     let pages = |list: &List<BlockItem>, number| {
         let bodies = Bodies {
+            columns: 1,
             number,
             ..Bodies::of(&[100])
         };
@@ -335,7 +337,7 @@ fn compare(seed: u64, count: u32, header: u64, bodies: impl Fn(&mut Rng) -> Bodi
         let bodies = bodies(&mut rng);
         let mut oracle = Oracle::new(&list, &none, &bodies);
         let solved = solve(&list, &bodies);
-        let (cost, best) = (oracle.of(&solved.parts), oracle.rest(0, (0, 0), 0));
+        let (cost, best) = (oracle.of(&solved.parts), oracle.rest(0, [(0, 0); 2], 0));
         let (found, ends) = (solved.ends(), oracle.ends());
         assert_eq!(
             cost.0, best.0,
@@ -367,6 +369,7 @@ fn pages_of_different_height_are_optimal() {
     let bodies = |rng: &mut Rng| {
         let heights: Vec<_> = (0..12).map(|_| 40 + rng.below(50) as Mpt).collect();
         Bodies {
+            columns: 1,
             last: rng.one_in(3).then(|| 40 + rng.below(50) as Mpt),
             ..Bodies::of(&heights)
         }
@@ -406,7 +409,7 @@ fn the_window_breaks_no_constraint() {
         });
         let solved = solve(&list, &bodies);
         let mut oracle = Oracle::new(&list, &none, &bodies);
-        let (cost, best) = (oracle.of(&solved.parts), oracle.rest(0, (0, 0), 0));
+        let (cost, best) = (oracle.of(&solved.parts), oracle.rest(0, [(0, 0); 2], 0));
         let hard: (&Hard, &Hard) = (&cost.0, &best.0);
         assert_eq!(hard.0, hard.1, "list {n}");
     }

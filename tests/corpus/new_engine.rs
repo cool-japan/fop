@@ -217,12 +217,12 @@ fn the_new_engine_can_load_images_in_the_document_only() {
 const FO: &str = r#"<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
   <fo:layout-master-set>
     <fo:simple-page-master master-name="p" page-width="300pt" page-height="200pt">
-      <fo:region-body/>
+      <fo:region-body margin-right="280pt"/>
     </fo:simple-page-master>
   </fo:layout-master-set>
   <fo:page-sequence master-reference="p">
     <fo:flow flow-name="xsl-region-body">
-      <fo:block><fo:footnote><fo:inline/><fo:footnote-body><fo:block>Hello</fo:block></fo:footnote-body></fo:footnote></fo:block>
+      <fo:block font="10pt Courier">Hello</fo:block>
     </fo:flow>
   </fo:page-sequence>
 </fo:root>"#;
@@ -267,8 +267,8 @@ fn run(expectations: &str) -> crate::runner::Report {
     case.run()
 }
 
-/// The new engine leaves the footnote out (S5-C), so that the page is empty; the other one
-/// paints the word on it.
+/// The word is 30pt long and the body 20pt wide. The new engine breaks it, while the other one
+/// lets it stick out, still on the page.
 #[test]
 fn a_document_is_judged_for_both_engines() {
     let report = run(&expectations("", MARK));
@@ -371,15 +371,30 @@ fn asked_for(fo: &str) -> String {
 fn left_out(document: &str) -> Vec<&'static str> {
     match document {
         "invoice/sixty-rows" => vec!["static-content"; 3],
-        "dita/topic" => vec!["static-content"],
+        "dita/topic" | "notes/footnotes" => vec!["static-content"],
+        "column/notes-and-floats" | "notes/before-floats" => vec!["static-content"; 2],
         _ => Vec::new(),
     }
+}
+
+/// A document of one page with its footnotes where they are read: after the text of the flow
+fn notes_last(fo: &str) -> String {
+    let (open, close) = ("<fo:footnote-body>", "</fo:footnote-body>");
+    let (mut fo, mut notes) = (fo.to_owned(), String::new());
+    while let Some(start) = fo.find(open) {
+        let end = fo[start..].find(close).expect("test: closed") + start + close.len();
+        notes += &fo[start + open.len()..end - close.len()];
+        fo.replace_range(start..end, "");
+    }
+    fo.replace("</fo:flow>", &(notes + "</fo:flow>"))
 }
 
 /// The words of headers and footers that a table repeats after a page break, for all pages
 /// but the first, and those of the static content that is [left out](left_out) of the
 /// document, for all pages
 const REPEATED: &[(&str, &[&str])] = &[
+    ("column/breaks-and-tables", &["head"]),
+    ("column/notes-and-floats", &["figures", "notes"]),
     ("table/page-breaks", &["KEY", "VALUE", "KEY", "VALUE"]),
     (
         "table/nested-on-alternating-pages",
@@ -406,6 +421,8 @@ const REPEATED: &[(&str, &[&str])] = &[
         ],
     ),
     ("dita/topic", &["Installing 1"]),
+    ("notes/footnotes", &["notes", "notes", "notes"]),
+    ("notes/before-floats", &["figures", "figures", "notes"]),
 ];
 
 /// No text is lost, doubled or moved at a line or page end. Words that are broken at
@@ -418,7 +435,7 @@ fn corpus_documents_keep_their_text() {
         if !case.new_engine {
             continue;
         }
-        let mut fo = case.fo.clone();
+        let mut fo = notes_last(&case.fo);
         for element in left_out(&name) {
             let (before, rest) = fo
                 .split_once(&format!("<fo:{element} "))
@@ -429,6 +446,9 @@ fn corpus_documents_keep_their_text() {
         }
         // What these elements show depends on the pages; the checks of the document cover
         // it, page by page.
+        if name == "docbook/article" {
+            fo = fo.replacen("<fo:page-number/>", "1", 1);
+        }
         let changes = ["<fo:page-number-citation", "<fo:retrieve-marker"];
         if changes.iter().any(|element| fo.contains(element)) {
             continue;
@@ -471,17 +491,20 @@ fn corpus_documents_keep_their_text() {
             assert!(!fo.contains("<fo:page-number/>"));
         }
         let is_beside = [
+            "column/",
             "container/",
             "list/",
             "table/",
             "invoice/",
             "labels/",
             "dita/",
+            "notes/",
         ];
         if is_beside.iter().any(|family| name.starts_with(family)) {
             // The cells of a row, or a label and its body, go on side by side on the next
             // page, so that the text is not in the order of the document. Containers with a
-            // position are painted after the rest of their area.
+            // position are painted after the rest of their area. Footnotes and before-floats
+            // are at the ends of their page.
             let probe = Probe::load(&pdf).expect("test: read");
             let words = probe.pages.iter().flat_map(|page| &page.words);
             let words = words.filter(|word| word.visible);
