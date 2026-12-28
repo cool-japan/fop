@@ -49,7 +49,7 @@ pub struct Walk<'t> {
     /// The nodes that have begun
     open: Vec<NodeId>,
     next: Option<Visit<'t>>,
-    retrieved: Option<Retrieved>,
+    retrieved: Option<Arc<Retrieved>>,
 }
 
 impl<'t> Walk<'t> {
@@ -62,6 +62,38 @@ impl<'t> Walk<'t> {
             open: Vec::new(),
             next: enter(tree, first),
             retrieved: None,
+        }
+    }
+
+    /// A walk without any step
+    #[must_use]
+    pub fn nothing(tree: &'t FoTree) -> Self {
+        Self {
+            tree,
+            open: Vec::new(),
+            next: None,
+            retrieved: None,
+        }
+    }
+
+    /// A walk over the content of a node that this walk is at or has still to come to. The
+    /// styles are those that this walk gives.
+    #[must_use]
+    pub fn within(&self, node: NodeId) -> Self {
+        Self {
+            retrieved: self.retrieved.clone(),
+            ..Self::inside(self.tree, node)
+        }
+    }
+
+    /// The same walk once more, from the place where it is
+    #[must_use]
+    pub fn again(&self) -> Self {
+        Self {
+            tree: self.tree,
+            open: self.open.clone(),
+            next: self.next,
+            retrieved: self.retrieved.clone(),
         }
     }
 
@@ -93,10 +125,10 @@ impl<'t> Walk<'t> {
         };
         let first = self.tree.children(marker).next();
         if first.is_some() {
-            self.retrieved = Some(Retrieved {
+            self.retrieved = Some(Arc::new(Retrieved {
                 retriever,
                 styles: self.tree.retrieved_styles(marker, retriever),
-            });
+            }));
             self.next = enter(self.tree, first);
         }
     }
@@ -177,7 +209,8 @@ pub fn page_sequence(tree: &FoTree, node: NodeId) -> Option<NodeId> {
     around.find(|id| matches!(data(tree, *id), Some(FoNodeData::PageSequence { .. })))
 }
 
-/// Whether an object generates block-areas, so that it ends the line before it
+/// Whether an object generates block-areas, so that it ends the line before it. The
+/// parts of a list count too, wherever they are.
 #[must_use]
 pub fn is_block_level(data: &FoNodeData) -> bool {
     matches!(
@@ -187,6 +220,9 @@ pub fn is_block_level(data: &FoNodeData) -> bool {
             | FoNodeData::Table
             | FoNodeData::TableAndCaption
             | FoNodeData::ListBlock
+            | FoNodeData::ListItem
+            | FoNodeData::ListItemLabel
+            | FoNodeData::ListItemBody
     )
 }
 
@@ -236,6 +272,12 @@ pub fn anchors_within(tree: &FoTree, id: NodeId) -> Vec<Anchor> {
         }
     }
     anchors
+}
+
+/// What is bound to an object that is not laid out, and the ids of all objects inside of it
+#[must_use]
+pub fn anchors_of_all(tree: &FoTree, id: NodeId) -> Vec<Anchor> {
+    [anchors(tree, id), anchors_within(tree, id)].concat()
 }
 
 #[cfg(test)]

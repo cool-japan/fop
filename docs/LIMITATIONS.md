@@ -58,6 +58,9 @@ fail, and all others must pass. `cargo test --test corpus known_failures --
 | [letter/business-letter](../tests/corpus/letter/business-letter.fo) | a letter as mail-merge systems produce it | 12 | 21 |
 | [link/bookmarks](../tests/corpus/link/bookmarks.fo) | fo:bookmark-tree (XSL-FO 1.1, 6.11) | 5 | 5 |
 | [link/link-targets](../tests/corpus/link/link-targets.fo) | fo:basic-link (XSL-FO 1.1, 6.9.2) with the uri-specification forms of 5.11 | 7 | 9 |
+| [list/alternating-pages](../tests/corpus/list/alternating-pages.fo) | An item goes on over pages of different widths, with both of its sides (XSL-FO 1.1, 6.4.10 and 6.8.3) | 10 | 15 |
+| [list/labels-and-bodies](../tests/corpus/list/labels-and-bodies.fo) | Labels and bodies of list items stand side by side (XSL-FO 1.1, 6.8, 7.14.6 and 7.30.11 to 7.30.14) | 21 | 22 |
+| [list/page-breaks](../tests/corpus/list/page-breaks.fo) | List items are broken across pages, on both sides at the same time (XSL-FO 1.1, 4.8, 6.8.3 and 7.20) | 3 | 20 |
 | [page/body-sizes](../tests/corpus/page/body-sizes.fo) | A paragraph on pages with bodies of different sizes (XSL-FO 1.1, 6.4.7 to 6.4.12 and 7.20.7) | 17 | 23 |
 | [page/citation-last](../tests/corpus/page/citation-last.fo) | fo:page-number-citation-last and citations across page sequences (XSL-FO 1.1, 6.6.11 and 6.6.12) | 4 | 10 |
 | [page/inside-outside](../tests/corpus/page/inside-outside.fo) | text-align inside and outside (XSL-FO 1.1, 7.16.9): the binding edge is the left one on odd pages of an lr-tb document | 6 | 8 |
@@ -78,13 +81,16 @@ fail, and all others must pass. `cargo test --test corpus known_failures --
 | [style/letter-spacing](../tests/corpus/style/letter-spacing.fo) | letter-spacing is part of the PDF text state and must be reset (XSL-FO 1.1, 7.17.2) | 6 | 6 |
 | [style/standard-fonts](../tests/corpus/style/standard-fonts.fo) | Font selection by family, weight and style (XSL-FO 1.1, 7.9) | 17 | 17 |
 | [table/cell-padding](../tests/corpus/table/cell-padding.fo) | Padding of fo:table-cell (XSL-FO 1.1, 6.7.10) | 4 | 8 |
+| [table/collapsed-borders](../tests/corpus/table/collapsed-borders.fo) | Collapsed borders, also where a page ends between two rows (XSL-FO 1.1, 7.28.1; CSS 2.1, 17.6.2) | 3 | 16 |
 | [table/column-widths](../tests/corpus/table/column-widths.fo) | Column widths and spans (XSL-FO 1.1, 6.7.4 and 5.10.4) | 13 | 13 |
+| [table/nested-on-alternating-pages](../tests/corpus/table/nested-on-alternating-pages.fo) | A table in a cell goes on over pages of different widths, with its header (XSL-FO 1.1, 6.4.10, 6.7.6 and 7.28.9) | 2 | 10 |
 | [table/page-breaks](../tests/corpus/table/page-breaks.fo) | Table breaking with repeated header (XSL-FO 1.1, 6.7.6 and 7.28.18) | 3 | 9 |
 | [table/row-height](../tests/corpus/table/row-height.fo) | Row height follows the content (XSL-FO 1.1, 6.7.9) | 4 | 10 |
+| [table/spans](../tests/corpus/table/spans.fo) | Column and row spans, and a row span at a page break (XSL-FO 1.1, 6.7.10, 7.28.12 and 7.28.13) | 3 | 14 |
 | [text/cdata-and-comments](../tests/corpus/text/cdata-and-comments.fo) | Text split over several XML events is one run of characters | 6 | 6 |
 | [text/character-references](../tests/corpus/text/character-references.fo) | References in text (XML 1.0, 4.4): no character is lost and no line is broken at a reference | 10 | 10 |
 | [text/spaces-at-inline-boundaries](../tests/corpus/text/spaces-at-inline-boundaries.fo) | White space at inline boundaries (XSL-FO 1.1, 7.16.8: only space around line ends is removed) | 3 | 7 |
-| **Total** | | **378** | **684** |
+| **Total** | | **420** | **781** |
 <!-- end of corpus results -->
 
 The numbers count checks, not features. A document that fails one check may

@@ -215,6 +215,17 @@ pub struct BreakCost {
     pub section: bool,
 }
 
+impl BreakCost {
+    /// Adds what the content of a row asks for at the same place. If breaks to pages of
+    /// different parity are asked for, that of `self` counts.
+    pub fn join(&mut self, other: &Self) {
+        self.column += other.column;
+        self.page += other.page;
+        self.lines |= other.lines;
+        self.forced = self.forced.or(other.forced);
+    }
+}
+
 /// What is between two boxes, in the three cases there are
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Joint {
@@ -422,6 +433,27 @@ impl<P: Payload> List<P> {
         self.joints.drain(..count);
         self.starts.drain(..count);
         self.dropped += count;
+    }
+
+    /// An open list for what comes after a joint, with the same numbers. Of the boxes
+    /// before it only the last one is there, as after [`List::drop_before`].
+    #[must_use]
+    pub fn from_joint(&self, joint: usize) -> Self
+    where
+        P: Clone,
+    {
+        let mut rest = Self {
+            dropped: joint,
+            ..Self::default()
+        };
+        let last = joint.checked_sub(1);
+        if let Some((last, item)) = last.and_then(|last| Some((last, self.get(last)?))) {
+            rest.boxes.push_back(item.clone());
+            rest.joints.extend(self.joint(last).copied());
+            rest.starts.push_back(Elastic::ZERO);
+            rest.dropped = last;
+        }
+        rest
     }
 
     /// Removes a joint and everything after it, because the content goes on

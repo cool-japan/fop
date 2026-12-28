@@ -39,6 +39,13 @@ pub enum FrameKind {
     RowGroup,
     /// `fo:list-block`, `fo:list-item`
     List,
+    /// `fo:list-item-label`, `fo:list-item-body`
+    ///
+    /// It generates no area. The spaces at its ends have no effect, even if they are
+    /// retained or forced: each area of the item begins and ends with the
+    /// allocation-rectangles of what is in its parts (6.8.3, 7.14.6). A list of boxes
+    /// begins and ends with it.
+    ListPart,
     /// An inline-area; its `within-line` keeps count, not the others.
     ///
     /// Every box of a paragraph hangs on a frame of this kind, text directly in
@@ -119,6 +126,17 @@ pub struct Repeat {
     pub len: Mpt,
     /// Whether it is repeated at breaks: `table-omit-header-at-break="false"`
     pub at_breaks: bool,
+    /// The room at a break between it and the rows that it does not stand beside in the
+    /// document, for a collapsed line that is wider than what they have for it
+    pub gap: Mpt,
+}
+
+impl Repeat {
+    /// What it takes where the table is broken
+    #[must_use]
+    pub const fn len_at_break(&self) -> Mpt {
+        self.len + self.gap
+    }
 }
 
 /// A block, inline or table part around boxes
@@ -178,6 +196,8 @@ struct Broken {
     /// Whether anything of this is inside of the innermost reference-area; then
     /// spaces next to it are not at the end of the area
     fenced: Fenced,
+    /// Whether they are in a part of a list without a reference-area between
+    in_part: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -191,8 +211,37 @@ impl Broken {
         self.edges + if repeat { self.repeats } else { 0 }
     }
 
-    fn is_fenced(self, repeat: bool) -> bool {
-        self.fenced.by_edge || repeat && self.fenced.by_repeat
+    /// What spaces next to it touch
+    fn end(self, repeat: bool) -> End {
+        if self.fenced.by_edge || repeat && self.fenced.by_repeat {
+            End::Fence
+        } else if self.in_part {
+            End::ListPart
+        } else {
+            End::Reference
+        }
+    }
+}
+
+/// What the start or the end of a run of spaces touches
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum End {
+    /// A box, a border, a padding or a header
+    Fence,
+    /// The edge of a reference-area, where spaces are dropped if they are not retained
+    Reference,
+    /// The end of a part of a list, where spaces have no effect
+    ListPart,
+}
+
+impl End {
+    /// Where a list of boxes or a part of it begins or ends, with `outermost` around it
+    fn of(outermost: Option<&Frame>) -> Self {
+        if outermost.is_some_and(|frame| frame.kind == FrameKind::ListPart) {
+            Self::ListPart
+        } else {
+            Self::Reference
+        }
     }
 }
 
@@ -261,11 +310,13 @@ impl Frame {
             broken.edges += edge;
             if self.is_reference() {
                 broken.fenced = Fenced::default();
+                broken.in_part = false;
             } else {
                 broken.fenced.by_edge |= edge != 0;
+                broken.in_part |= self.kind == FrameKind::ListPart;
             }
             if let Some(repeat) = self.repeated(side) {
-                broken.repeats += repeat.len;
+                broken.repeats += repeat.len_at_break();
                 broken.fenced.by_repeat = true;
             }
             self.broken[side] = broken;
@@ -310,7 +361,7 @@ impl Drop for Frame {
 
 /// The conditions of a keep that are violated at the end of a column (in lists
 /// of inline content, of a line) and at that of a page
-fn violated(kind: FrameKind, keep: Keep) -> [Tally; 2] {
+pub(super) fn violated(kind: FrameKind, keep: Keep) -> [Tally; 2] {
     if kind == FrameKind::Inline {
         return [Tally::of(keep.within_line); 2];
     }
@@ -491,7 +542,7 @@ enum Piece<'f> {
     Broken {
         side: usize,
         len: Mpt,
-        fenced: bool,
+        end: End,
     },
 }
 
@@ -502,17 +553,23 @@ struct Sum<'f, S, M> {
     total: Elastic,
     at: Mpt,
     run: Vec<SpaceSpec>,
-    /// Whether the run touches the start of a reference-area
-    leading: bool,
+    /// What the start of the run touches
+    leading: End,
     /// Edges without length, which stand after the spaces of the run
     waiting: Vec<(&'f Frame, usize)>,
 }
 
 impl<'f, S: Fn(Elastic) -> Mpt, M: FnMut(Mark<'f>)> Sum<'f, S, M> {
-    fn end_run(&mut self, trailing: bool) {
-        let space = resolve_spaces(&self.run, self.leading, trailing);
+    fn end_run(&mut self, trailing: End) {
+        let ends = [self.leading, trailing];
+        let space = if ends.contains(&End::ListPart) {
+            Elastic::ZERO
+        } else {
+            let [leading, trailing] = ends.map(|end| end == End::Reference);
+            resolve_spaces(&self.run, leading, trailing)
+        };
         self.run.clear();
-        self.leading = false;
+        self.leading = End::Fence;
         self.total += space;
         self.at += (self.set)(space);
         for (frame, side) in std::mem::take(&mut self.waiting) {
@@ -558,7 +615,14 @@ impl<'f, S: Fn(Elastic) -> Mpt, M: FnMut(Mark<'f>)> Sum<'f, S, M> {
                 len,
                 hidden,
             } => {
-                self.end_run(side == 1 && frame.is_reference());
+                let at_edge = |of: usize| {
+                    if side == of && frame.is_reference() {
+                        End::Reference
+                    } else {
+                        End::Fence
+                    }
+                };
+                self.end_run(at_edge(1));
                 if side == 0 && !hidden {
                     self.mark(frame, side, MarkKind::Edge);
                 }
@@ -566,19 +630,19 @@ impl<'f, S: Fn(Elastic) -> Mpt, M: FnMut(Mark<'f>)> Sum<'f, S, M> {
                 if side == 1 && !hidden {
                     self.mark(frame, side, MarkKind::Edge);
                 }
-                self.leading = side == 0 && frame.is_reference();
+                self.leading = at_edge(0);
             }
             Piece::Repeat { frame, side, len } => {
-                self.end_run(false);
+                self.end_run(End::Fence);
                 self.mark(frame, side, MarkKind::Repeat);
                 self.advance(len);
             }
-            Piece::Broken { side, len, fenced } => {
+            Piece::Broken { side, len, end } => {
                 if side == 1 {
-                    self.end_run(!fenced);
+                    self.end_run(end);
                 }
                 self.advance(len);
-                self.leading = side == 0 && !fenced;
+                self.leading = if side == 0 { end } else { End::Fence };
             }
         }
     }
@@ -603,8 +667,7 @@ impl<'f> Between<'f> {
         let forced = if self.last {
             BreakTo::None
         } else {
-            let steps = self.steps.iter().map(Step::forced);
-            steps.fold(BreakTo::None, BreakTo::or)
+            self.forced()
         };
         let [column, page] = self.breaking().keeps();
         Joint {
@@ -643,6 +706,14 @@ impl<'f> Between<'f> {
             frame = f.around().map(|a| &**a);
         }
         self.sum(case, repeat, Some(&broken), set, mark).1
+    }
+
+    /// The break that is asked for between the two boxes. At the end of a list it has no
+    /// effect in the list itself.
+    #[must_use]
+    pub fn forced(&self) -> BreakTo {
+        let steps = self.steps.iter().map(Step::forced);
+        steps.fold(BreakTo::None, BreakTo::or)
     }
 
     /// The number of places between the two boxes that ask for a break
@@ -685,8 +756,10 @@ impl<'f> Between<'f> {
                     (is_reference && side == 1, is_reference && side == 0)
                 }
                 Piece::Repeat { .. } => (false, false),
-                Piece::Broken { fenced: false, .. } => continue,
-                Piece::Broken { .. } => (false, false),
+                Piece::Broken {
+                    end: End::Fence, ..
+                } => (false, false),
+                Piece::Broken { .. } => continue,
             };
             edges = Some([edges.map_or(ends, |[first, _]| first), begins]);
         }
@@ -810,7 +883,7 @@ impl<'f> Between<'f> {
                 out.push(Piece::Broken {
                     side,
                     len: frame.broken[side].len(repeat),
-                    fenced: frame.broken[side].is_fenced(repeat),
+                    end: frame.broken[side].end(repeat),
                 });
             }
             return;
@@ -827,7 +900,7 @@ impl<'f> Between<'f> {
             let again = again.map(|r| Piece::Repeat {
                 frame,
                 side,
-                len: r.len,
+                len: r.len_at_break(),
             });
             if side == 0 {
                 out.extend(edge.into_iter().chain(again));
@@ -878,19 +951,29 @@ impl<'f> Between<'f> {
         set: impl Fn(Elastic) -> Mpt,
         mark: impl FnMut(Mark<'f>),
     ) -> (Elastic, Mpt) {
+        // At a break without `walk`, the piece for the frames that are broken knows it.
+        let outermost = match walk {
+            Some(frames) if !frames.is_empty() => frames.last(),
+            _ => self.opening.first().or(self.closing.last()),
+        };
+        let end = End::of(outermost.copied());
         let mut sum = Sum {
             set,
             mark,
             total: Elastic::ZERO,
             at: 0,
             run: Vec::new(),
-            leading: case == Case::After,
+            leading: if case == Case::After { end } else { End::Fence },
             waiting: Vec::new(),
         };
         for piece in self.pieces(case, repeat, walk) {
             sum.piece(&piece);
         }
-        sum.end_run(case == Case::Before);
+        sum.end_run(if case == Case::Before {
+            end
+        } else {
+            End::Fence
+        });
         (sum.total, sum.at)
     }
 }

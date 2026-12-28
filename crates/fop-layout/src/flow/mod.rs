@@ -26,7 +26,7 @@ use crate::area::page::{append, close, PageArea, PageSink};
 use crate::Services;
 use block::source::{report_lines, FlowSource};
 use block::{BlockItem, Measure};
-use element::List;
+use element::{BreakCost, List};
 use fop_context::{Event, EventId, Severity};
 use fop_core::style::{InitialPageNumber, Overflow};
 use fop_core::{FoNode, FoNodeData, FoTree, NodeId};
@@ -46,7 +46,7 @@ use reference::References;
 use std::collections::{HashMap, HashSet};
 use std::iter::successors;
 use std::sync::Arc;
-use style::{CONTENT_OVERFLOW, KEEP_BROKEN};
+use style::{CONTENT_OVERFLOW, HEADER_NOT_REPEATED, KEEP_BROKEN};
 use tree::FrameIds;
 
 /// What the generators and breakers of one page sequence share
@@ -82,8 +82,9 @@ impl LayoutContext<'_> {
 
 /// Lays out a document, one page sequence after the other
 ///
-/// So far only blocks with their text, borders and backgrounds are laid out, in one
-/// column, and static content around them. Other formatting objects are reported.
+/// So far only blocks, lists and tables with their text, borders and backgrounds are laid
+/// out, in one column, and static content around them. Other formatting objects are
+/// reported.
 #[derive(Debug)]
 pub struct DocumentLayout<'d> {
     tree: &'d FoTree,
@@ -555,14 +556,22 @@ impl<'d> DocumentLayout<'d> {
                                and that of the other pages is used";
                 (LAST_PAGE_TOO_SMALL, joint, message.into())
             }
-            // There are neither footnotes nor tables yet.
-            Fault::InsertOverflow(..)
-            | Fault::InsertKeepBroken(_)
-            | Fault::HeaderNotRepeated(_) => return Ok(()),
+            Fault::HeaderNotRepeated(joint) => {
+                let message = "the header and footer of a table leave no room for its rows \
+                               on a page and are left out there";
+                (HEADER_NOT_REPEATED, joint, message.into())
+            }
+            // There are no footnotes yet.
+            Fault::InsertOverflow(..) | Fault::InsertKeepBroken(_) => return Ok(()),
         };
         let mut event = Event::new(id, severity, message);
-        let frame = list.get(joint).map(|item| item.payload.frame.node);
-        if let Some(node) = frame.and_then(|node| self.tree.get(node)) {
+        let is_cause: fn(&BreakCost) -> bool = match fault {
+            Fault::KeepBroken(_) => |cost| cost.page.always > 0,
+            Fault::TooFewLines(_) => |cost| cost.lines,
+            _ => |_| false,
+        };
+        let frame = list.broken_at(joint, is_cause);
+        if let Some(node) = frame.and_then(|frame| self.tree.get(frame.node)) {
             event = event.at(node.location);
         }
         Ok(self.services.ctx.report(event)?)

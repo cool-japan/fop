@@ -308,7 +308,7 @@ fn ids_in_objects_that_are_left_out() {
     let tree = flow(
         (200, 60),
         &format!(
-            r#"<fo:block>a</fo:block><fo:table-and-caption><fo:table id="t"><fo:table-body>{row}</fo:table-body></fo:table></fo:table-and-caption><fo:block>b<fo:inline-container><fo:block id="i">X</fo:block></fo:inline-container> <fo:leader leader-pattern="use-content" leader-length="12pt"><fo:inline id="l">x</fo:inline></fo:leader> <fo:page-number-citation ref-id="c"/><fo:page-number-citation ref-id="i"/><fo:page-number-citation ref-id="l"/></fo:block>"#
+            r#"<fo:block>a</fo:block><fo:block-container><fo:table id="t"><fo:table-body>{row}</fo:table-body></fo:table></fo:block-container><fo:block>b<fo:inline-container><fo:block id="i">X</fo:block></fo:inline-container> <fo:leader leader-pattern="use-content" leader-length="12pt"><fo:inline id="l">x</fo:inline></fo:leader> <fo:page-number-citation ref-id="c"/><fo:page-number-citation ref-id="i"/><fo:page-number-citation ref-id="l"/></fo:block>"#
         ),
     );
     let (pages, events) = events(&tree);

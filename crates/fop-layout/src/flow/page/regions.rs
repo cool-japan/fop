@@ -1,6 +1,6 @@
 //! Static content: what the regions around the body show on every page (6.4.20)
 
-use super::breaker::{Chosen, Place};
+use super::breaker::{Chosen, Part, Place};
 use super::inserts::{InsertRange, Inserts};
 use super::master::{Choices, Region, UNKNOWN_FLOW_NAME};
 use crate::area::page::{append, close, PageNode};
@@ -289,7 +289,7 @@ fn boxes(
     };
     let mut source = FlowSource::new(tree, content, measure, &mut cx);
     let mut list = List::new();
-    while source.more(Mpt::MAX, &mut list, &mut cx)? != Progress::Finished {}
+    while source.more(Part::UNLIMITED, &mut list, &mut cx)? != Progress::Finished {}
     Ok(list)
 }
 

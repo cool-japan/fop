@@ -6,6 +6,7 @@
 //! broken again, so everything is known after one pass.
 
 use super::block::Anchor;
+use super::frame::FrameId;
 use super::inline::items::{Paragraph, Slot};
 use super::inline::place::Reference;
 use super::inline::slot::Numbers;
@@ -20,7 +21,7 @@ use fop_core::style::PageCitationStrategy;
 use fop_core::tree::{RetrieveBoundary, RetrievePosition};
 use fop_core::{ComputedStyle, FoNodeData, FoTree, NodeId, Result};
 use fop_types::{Length, Resource};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 /// The text for the page of an object that is not there
@@ -129,6 +130,8 @@ pub struct References<'d> {
     next: u32,
     /// The last marker of every class
     carried: HashMap<&'d str, Carried>,
+    /// The headers and footers of tables in this page sequence that have been on a page
+    rows: HashSet<(FrameId, usize)>,
     /// The number of the present page sequence, from 1
     sequence: u32,
     /// Whether there are no more pages
@@ -143,6 +146,8 @@ struct Page<'d> {
     label: Arc<str>,
     /// Whether static content is laid out
     is_repeated: bool,
+    /// Whether the rows of a header or footer are there that have been on a page before
+    is_copy: bool,
     transform: Option<[f32; 6]>,
     /// The ids that are here for the first time
     ids: Vec<(Arc<str>, PagePoint)>,
@@ -177,6 +182,7 @@ impl<'d> References<'d> {
             ready: Vec::new(),
             next: 0,
             carried: HashMap::new(),
+            rows: HashSet::new(),
             sequence: 0,
             is_complete: false,
             page: Page::default(),
@@ -192,6 +198,8 @@ impl<'d> References<'d> {
     /// Goes on to the next page sequence.
     pub fn begin_sequence(&mut self) {
         self.sequence += 1;
+        // The numbers of the frames begin again.
+        self.rows.clear();
     }
 
     /// The place of the first area of the object with an id, if its page is finished
@@ -487,6 +495,35 @@ impl<'d> References<'d> {
         }
     }
 
+    /// Notes what is bound to an object with an area on the page. `broken` tells whether it
+    /// goes on from the page before, and on the next one.
+    pub fn object(&mut self, anchors: &[Anchor], rect: [i32; 4], broken: [bool; 2]) {
+        for &anchor in anchors {
+            if broken[usize::from(!anchor.is_start())] {
+                self.goes_on(anchor);
+            } else {
+                self.anchor(anchor, [rect[0], rect[1]]);
+            }
+        }
+    }
+
+    /// Goes over to the header (0) or footer (1) of a table, by the frame of the table. Ids
+    /// and markers in it count only where it is for the first time; from then on it is a
+    /// copy, in which nothing is noted. The result is for [`Self::end_rows`].
+    pub fn begin_rows(&mut self, rows: (FrameId, usize)) -> bool {
+        let is_copy = self.page.is_copy;
+        // Every copy of static content has the same ids.
+        let is_known = !self.page.is_repeated && !self.rows.insert(rows);
+        self.page.is_copy |= is_known;
+        is_copy
+    }
+
+    /// Ends a header or footer. `is_copy` tells whether the table around it is itself in a
+    /// copy.
+    pub fn end_rows(&mut self, is_copy: bool) {
+        self.page.is_copy = is_copy;
+    }
+
     /// Notes that an object that has begun on an earlier page goes on here.
     pub fn goes_on(&mut self, anchor: Anchor) {
         if let Some(node) = anchor.marker() {
@@ -495,13 +532,16 @@ impl<'d> References<'d> {
     }
 
     fn marker(&mut self, node: NodeId, ends: [bool; 2]) {
-        if !self.page.is_repeated {
+        if !self.page.is_repeated && !self.page.is_copy {
             self.page.markers.add(self.tree, node, ends);
         }
     }
 
     /// Notes the first area of an object.
     pub fn begin(&mut self, node: NodeId, at: [i32; 2]) {
+        if self.page.is_copy {
+            return;
+        }
         let Some(id) = self.id_of(node) else {
             return;
         };
@@ -526,6 +566,9 @@ impl<'d> References<'d> {
     /// Notes the last area of an object. That of static content that is on several pages
     /// is known when the document ends.
     pub fn end(&mut self, node: NodeId) {
+        if self.page.is_copy {
+            return;
+        }
         let Some(id) = self.id_of(node) else {
             return;
         };

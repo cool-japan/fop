@@ -105,6 +105,7 @@ impl Flow {
                             content: List::new(),
                             len: 1 + rng.below(9) as Mpt,
                             at_breaks: rng.one_in(2),
+                            gap: 0,
                         })
                     })
                 });
@@ -501,6 +502,7 @@ fn what_is_repeated_can_be_left_out() {
                 content: List::new(),
                 len,
                 at_breaks: true,
+                gap: 0,
             }))
         });
     });

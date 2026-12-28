@@ -3,12 +3,15 @@
 
 mod blocks;
 mod breaks;
+mod cells;
 mod document;
 mod frames;
 mod inline;
 mod inline_breaks;
 mod last;
 mod lines;
+mod list_oracle;
+mod lists;
 mod masters;
 mod notes;
 mod numbers;
@@ -18,6 +21,9 @@ mod random;
 mod references;
 mod rows;
 mod support;
+mod table_breaks;
+mod table_oracle;
+mod tables;
 mod text;
 mod whole;
 

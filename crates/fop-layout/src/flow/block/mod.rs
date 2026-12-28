@@ -7,11 +7,13 @@ pub mod source;
 pub mod table;
 pub mod viewport;
 
-use super::element::{Elastic, Item, Joint, List, Payload};
-use super::frame::{between, Between, Frame, SpaceSpec};
+use super::element::{BreakCost, BreakTo, Elastic, Item, Joint, List, Payload};
+use super::frame::{between, Between, Case, Frame, SpaceSpec};
 use super::inline::items::Paragraph;
 use super::{LayoutContext, Mpt};
+use fop_core::style::LengthPercent;
 use fop_core::{NodeId, Result};
+use fop_types::Length;
 use side_by_side::SideBySide;
 use std::sync::Arc;
 
@@ -138,6 +140,8 @@ struct Run {
     text: Mpt,
     /// The width of the widest one
     width: Mpt,
+    /// How much wider they become
+    wider: Mpt,
 }
 
 impl Run {
@@ -148,11 +152,11 @@ impl Run {
         self.width = self.width.max(width);
     }
 
-    fn growth(&self, wider: Mpt) -> Mpt {
+    fn growth(&self) -> Mpt {
         if self.count == 0 {
             return 0;
         }
-        let width = (self.width + wider).max(1);
+        let width = (self.width + self.wider).max(1);
         // `Mpt` has no stable division that rounds up.
         let lines = (self.text / width + Mpt::from(self.text % width > 0)).max(1);
         (self.height / self.count).saturating_mul(lines - self.count)
@@ -224,9 +228,7 @@ impl List<BlockItem> {
         lines: bool,
         payload: BlockItem,
     ) {
-        let previous = self.len().checked_sub(1).and_then(|i| self.get(i));
-        let previous = previous.map(|item| &*item.payload.frame);
-        let joint = between(previous, &payload.empty, Some(&payload.frame)).joint(lines);
+        let joint = self.joint_before(&payload, lines);
         self.push(
             joint,
             Item {
@@ -237,15 +239,58 @@ impl List<BlockItem> {
         );
     }
 
+    /// The joint between the last box and `next`: what follows from the frames, the
+    /// half-leading of lines, and what the content of rows asks for at their edges
+    fn joint_before(&self, next: &BlockItem, lines: bool) -> Joint {
+        let previous = self.last_payload();
+        let around = between(previous.map(|p| &*p.frame), &next.empty, Some(&next.frame));
+        let mut joint = around.joint(lines);
+        let leading = [
+            previous.and_then(|p| p.content.leading()),
+            next.content.leading(),
+        ];
+        add_leading(&mut joint, &around, leading);
+        if let BoxContent::Cut { group, cut: 1 } = &next.content {
+            let mut cost = *group.outside(0);
+            cost.join(&joint.cost);
+            joint.cost = cost;
+        }
+        if let Some(BoxContent::Cut { group, cut }) = previous.map(|p| &p.content) {
+            // The rest of a row can follow a part of it.
+            if *cut == group.last_cut() {
+                joint.cost.join(group.outside(1));
+            }
+        }
+        joint
+    }
+
     /// Ends the list; `trailing` are the empty blocks after the last box.
     pub fn finish(&mut self, trailing: Vec<Arc<Frame>>) {
         if let Some(last) = self.last_payload_mut() {
             last.trailing = trailing;
         }
-        let joint = self
-            .between(self.len())
-            .map_or_else(Joint::default, |between| between.joint(false));
-        self.close(joint);
+        let joint = self.between(self.len()).map(|around| {
+            let mut joint = around.joint(false);
+            let content = self.last_payload().map(|last| &last.content);
+            add_leading(
+                &mut joint,
+                &around,
+                [content.and_then(BoxContent::leading), None],
+            );
+            if let Some(BoxContent::Cut { group, .. }) = content {
+                joint.cost.join(&BreakCost {
+                    forced: BreakTo::None,
+                    ..*group.outside(1)
+                });
+            }
+            joint
+        });
+        self.close(joint.unwrap_or_default());
+    }
+
+    fn last_payload(&self) -> Option<&BlockItem> {
+        let last = self.len().checked_sub(1)?;
+        self.get(last).map(|item| &item.payload)
     }
 
     /// How much higher the boxes from `a` to `b` are at least if every line is `wider`;
@@ -258,7 +303,17 @@ impl List<BlockItem> {
         // The lines up to the end of a paragraph or a line feed in it
         let mut run = Run::default();
         let mut paragraph_before = None;
-        for number in a..b {
+        let mut next = a;
+        while next < b {
+            let number = next;
+            next += 1;
+            if let Some(row) = self.row(number, b) {
+                growth += std::mem::take(&mut run).growth();
+                growth += row.group.least_growth(row.from, row.to, wider);
+                paragraph_before = None;
+                next = row.end;
+                continue;
+            }
             let Some(item) = self.get(number) else {
                 continue;
             };
@@ -270,7 +325,13 @@ impl List<BlockItem> {
             };
             let paragraph = Arc::as_ptr(&paragraph.text);
             if paragraph_before.replace(paragraph) != Some(paragraph) {
-                growth += std::mem::take(&mut run).growth(wider);
+                growth += std::mem::take(&mut run).growth();
+                // Indents with a percentage change as well, such as `label-end()`.
+                let stacking = &item.payload.frame.style.stacking;
+                let change = |indent: LengthPercent| {
+                    (indent.resolve(Length::from_mpt(wider)) - indent.length).to_mpt()
+                };
+                run.wider = wider - change(stacking.start_indent) - change(stacking.end_indent);
             }
             run.add(
                 item.payload.content.natural_width(),
@@ -278,10 +339,12 @@ impl List<BlockItem> {
                 item.len.opt,
             );
             if line.last {
-                growth += std::mem::take(&mut run).growth(wider);
+                let wider = run.wider;
+                growth += std::mem::take(&mut run).growth();
+                run.wider = wider;
             }
         }
-        Elastic::rigid(growth + run.growth(wider))
+        Elastic::rigid(growth + run.growth())
     }
 
     /// The place of a joint in the content, unless the box after it is dropped or not
@@ -289,19 +352,20 @@ impl List<BlockItem> {
     #[must_use]
     pub fn resume(&self, joint: usize) -> Option<Resume> {
         let item = &self.get(joint)?.payload;
-        let (offset, lines_before) = match &item.content {
-            BoxContent::Line { paragraph, line } => (
-                paragraph.line_offset(*line as usize)?,
-                paragraph.lines_before + line,
-            ),
-            // No source makes cuts so far.
-            BoxContent::Cut { .. } | BoxContent::Empty => (0, 0),
-        };
+        let (mut offset, mut lines_before, mut cells) = (0, 0, Vec::new());
+        match &item.content {
+            BoxContent::Line { paragraph, line } => {
+                offset = paragraph.line_offset(*line as usize)?;
+                lines_before = paragraph.lines_before + line;
+            }
+            BoxContent::Cut { group, cut } => cells = group.places(cut - 1),
+            BoxContent::Empty => {}
+        }
         Some(Resume {
             joint,
             node: item.frame.node,
             offset,
-            cells: Vec::new(),
+            cells,
             lines_before,
         })
     }
@@ -331,6 +395,10 @@ pub enum Progress {
     More,
     /// The next box has another `span`.
     SectionEnd,
+    /// It has added nothing, because the last boxes are from a row that is only made up to
+    /// the [limit](BlockSource::limit). The rest can be had after another
+    /// [`BlockSource::resume`].
+    CutOff,
     /// It has added the last box and closed the list.
     Finished,
 }
@@ -364,8 +432,8 @@ pub struct Resume {
 
 /// Turns formatting objects into boxes
 pub trait BlockSource {
-    /// Adds boxes of about the given length to the list, and closes it after
-    /// the last one.
+    /// Adds boxes to the list, and closes it after the last one. `len` is the height of
+    /// the lowest part that they may have to be broken for.
     ///
     /// # Errors
     ///
@@ -376,6 +444,11 @@ pub trait BlockSource {
         out: &mut List<BlockItem>,
         cx: &mut LayoutContext<'_>,
     ) -> Result<Progress>;
+
+    /// How high the rows are made that go on after the next [`BlockSource::resume`],
+    /// about. If the content is to be made again after a part or two, the work for
+    /// everything behind them would be in vain. A source need not take any notice.
+    fn limit(&mut self, _height: Mpt) {}
 
     /// Goes on from a place, usually at another width. The list to which boxes are
     /// added from then on ends there.
@@ -402,4 +475,38 @@ pub trait BlockSource {
         most: u32,
         cx: &LayoutContext<'_>,
     ) -> Result<u32>;
+
+    /// Whether a break at a place inside of a row leaves fewer lines than `orphans` or
+    /// `widows` in one of the cells, if the row goes on at a width.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`BlockSource::more`]
+    fn has_few_lines(
+        &self,
+        _at: &Resume,
+        _measure: Measure,
+        _cx: &LayoutContext<'_>,
+    ) -> Result<bool> {
+        Ok(false)
+    }
+}
+
+/// Adds the half-leading of the lines before and after a joint that is no part of them.
+fn add_leading(
+    joint: &mut Joint,
+    around: &Between<'_>,
+    [before, after]: [Option<[SpaceSpec; 2]>; 2],
+) {
+    let spaces = before.iter().chain(&after).flatten();
+    if spaces.into_iter().all(|space| space.len == Elastic::ZERO) {
+        return;
+    }
+    let add = |len: &mut Elastic, case| {
+        let spaces = around.leading(case, before.map(|b| b[1]), after.map(|a| a[0]));
+        spaces.into_iter().for_each(|space| *len += space);
+    };
+    add(&mut joint.none, Case::None);
+    add(&mut joint.before, Case::Before);
+    add(&mut joint.after, Case::After);
 }

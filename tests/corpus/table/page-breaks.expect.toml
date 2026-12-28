@@ -1,6 +1,7 @@
 summary = """
 Table breaking with repeated header (XSL-FO 1.1, 6.7.6 and 7.28.18). User-reported
 defect: table rows."""
+new_engine = true
 
 [on-page]
 known_failure = ["table-01", "table-03"]

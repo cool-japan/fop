@@ -1,6 +1,7 @@
 summary = """
 Milestone M5 of finding sc-08, reduced to one page: a topic as the DITA-OT PDF plug-in
 writes it."""
+new_engine = true
 
 [[check]]
 kind = "words"
