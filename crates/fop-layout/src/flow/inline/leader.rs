@@ -190,9 +190,9 @@ pub(super) fn has_content(style: &ComputedStyle) -> bool {
     style.leader.pattern == LeaderPattern::UseContent
 }
 
-/// Stops a job that makes more areas than it may. They are counted when their page is
+/// Stops a job that makes more areas than it may. They are counted when their line is
 /// ready, and a leader of a few bytes can fill the memory before.
-pub(in crate::flow) fn limit_areas(services: Services<'_>, nodes: &[PageNode]) -> Result<()> {
+fn limit_areas(services: Services<'_>, nodes: &[PageNode]) -> Result<()> {
     let count = nodes.len() as u64;
     let maximum = services.ctx.limits().maximum(Resource::Areas);
     if maximum.is_some_and(|maximum| count > maximum) {

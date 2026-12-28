@@ -8,7 +8,7 @@ the engine.
 
 | Target | Measures |
 |---|---|
-| `performance_benchmarks` | parsing, layout, PDF and SVG output and encryption, for several sizes; the group `memory` measures the time of building the data structures, not memory |
+| `performance_benchmarks` | parsing, layout, PDF and SVG output and encryption, for several sizes; the group `memory` measures the time of building the data structures, not memory; the group `flow` measures the new layout engine for documents of two sizes, whose times per element should be equal |
 | `fop_benchmarks` | parsing, layout, output and the computation of styles |
 | `comparison_benchmarks` | the steps of a conversion for documents of several sizes |
 | `parsing` | parsing only |

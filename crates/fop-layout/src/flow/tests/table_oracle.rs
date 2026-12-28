@@ -6,7 +6,7 @@
 use super::blocks::{areas, assert_linear};
 use super::breaks::{all_words, document as pages_of, ids, words, FIRST, LAST, SIDES};
 use super::lists::{check_page, on_pages};
-use super::support::Rng;
+use super::support::{in_parallel, Rng};
 use super::tables::{body, cell, plain, row, table};
 use super::text::{document, lines, Job};
 use crate::area::page::PageArea;
@@ -339,6 +339,11 @@ fn random_grids_keep_their_text_on_all_pages() {
     assert!(count > 700 && turned > 60, "{count}, {turned}");
 }
 
+/// The content of one of these documents
+pub(super) fn random_table(rng: &mut Rng) -> String {
+    Random::new(rng, Kind::Everything).content()
+}
+
 fn check_cells(tree: &FoTree, page: &PageArea, place: &str) {
     let boxes: Vec<_> = areas(tree, page)
         .into_iter()
@@ -440,6 +445,57 @@ fn a_cell_can_span_hundreds_of_rows() {
     let pages = job.pages(&rows(200));
     assert_eq!(pages.len(), 20);
     assert_eq!(all_words(&pages).matches("word").count(), 200);
+}
+
+/// Rows that belong together take linear work as well, whatever ties them: one cell with a
+/// word, one with a line for every row, one that must not be broken, or cells that overlap
+/// like the steps of a stair.
+#[test]
+fn rows_tied_by_spans_take_linear_work() {
+    let under = |attributes: &'static str, every: &'static str| {
+        move |count: usize| {
+            let content = every.repeat(count);
+            let attributes = format!(r#"number-rows-spanned="{count}" {attributes}"#);
+            let first = [cell(&attributes, &content), cell("", "word")];
+            let mut rows = vec![row("", &first)];
+            rows.extend((1..count).map(|_| row("", &[cell(r#"column-number="2""#, "word")])));
+            document((200, 700), &table("", &["60pt", "60pt"], &body(&rows)))
+        }
+    };
+    let one = |count: usize| {
+        let first = cell(&format!(r#"number-rows-spanned="{count}""#), "all");
+        let mut rows = vec![row("", &[first, cell("", "word")])];
+        rows.extend((1..count).map(|_| row("", &[cell(r#"column-number="2""#, "word")])));
+        document((200, 700), &table("", &["60pt", "60pt"], &body(&rows)))
+    };
+    let stair = |count: usize| {
+        let step = |number: usize| {
+            let column = number % 2 + 1;
+            let span = 2.min(count - number);
+            let cells = [cell(
+                &format!(r#"column-number="{column}" number-rows-spanned="{span}""#),
+                "word",
+            )];
+            if number == 0 {
+                row(
+                    "",
+                    &[cells[0].clone(), cell(r#"column-number="2""#, "word")],
+                )
+            } else {
+                row("", &cells)
+            }
+        };
+        let rows: Vec<_> = (0..count).map(step).collect();
+        document((200, 700), &table("", &["60pt", "60pt"], &body(&rows)))
+    };
+    let kept = r#"keep-together.within-page="always""#;
+    in_parallel(0..=3, |case| match case {
+        0 => assert_linear("rows under one cell", one),
+        1 => assert_linear("rows beside a long text", under("", "aaaaaaaa ")),
+        2 => assert_linear("rows beside a kept text", under(kept, "aaaaaaaa ")),
+        // Its first pages take less than the others, so that it is compared for more rows.
+        _ => assert_linear("a stair of cells", |count| stair(2 * count)),
+    });
 }
 
 /// On pages of alternating widths, what is left of such rows is laid out again for every

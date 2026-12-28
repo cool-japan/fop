@@ -20,7 +20,6 @@ use crate::flow::build::work;
 use crate::flow::element::{BreakCost, BreakTo, Elastic, Item, List};
 use crate::flow::frame::{between, violated, Frame};
 use crate::flow::Mpt;
-use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
@@ -103,6 +102,9 @@ pub struct SideBySide {
     in_rows: Vec<Vec<u32>>,
     /// Where every row begins if nothing is broken, and where the last one ends
     tops: Vec<Mpt>,
+    /// How high the group is from the start of a row on if it is broken there, for every
+    /// row behind the first one and for the end
+    rests: Vec<Mpt>,
     /// The first cut is the start of the group, the last one its end.
     cuts: Vec<Cut>,
     /// What the content asks for before the first box and after the last one of the
@@ -260,8 +262,28 @@ struct Stop {
 struct Stops {
     /// All of them
     all: Vec<Stop>,
+    /// For each of them the cheapest one up to it, the last of equal ones. The start is
+    /// left out.
+    cheapest: Vec<u32>,
     /// Those that cost least
     best: Vec<Stop>,
+}
+
+impl Stops {
+    fn new(all: Vec<Stop>, best: Vec<Stop>) -> Self {
+        let mut least: Option<Stop> = None;
+        let cheapest = all.iter().enumerate().map(|(number, &stop)| {
+            if number > 0 && least.is_none_or(|least| stop.rank <= least.rank) {
+                least = Some(stop);
+            }
+            least.map_or(0, |stop| stop.joint)
+        });
+        Self {
+            cheapest: cheapest.collect(),
+            all,
+            best,
+        }
+    }
 }
 
 /// A cell in a row
@@ -280,10 +302,10 @@ impl Column {
     /// The last one of the joints behind the first box and above `bottom` that cost least,
     /// or 0 if there is none
     fn cheapest_above(&self, bottom: Mpt) -> u32 {
-        let stops = self.stops.all.iter().skip(1);
-        let stops = stops.take_while(|stop| stop.height <= bottom);
-        let best = stops.min_by_key(|stop| (stop.rank, Reverse(stop.joint)));
-        best.map_or(0, |stop| stop.joint)
+        // The heights never fall.
+        let above = self.stops.all.partition_point(|stop| stop.height <= bottom);
+        let last = above.checked_sub(1);
+        last.map_or(0, |last| self.stops.cheapest[last])
     }
 
     fn best(&self) -> &[Stop] {
@@ -439,6 +461,7 @@ impl SideBySide {
         let (row, inside) = start;
         let mut group = Self {
             tops: vec![0; row as usize + 1],
+            rests: Vec::new(),
             cuts: Vec::new(),
             cells,
             rows,
@@ -459,8 +482,9 @@ impl SideBySide {
             height: 0,
             at: Box::default(),
         };
-        let tops = group.tops_between(&first, &end, false, &Cell::len);
+        let tops = group.tops_between(&first, &end, &Cell::len);
         group.tops.extend(tops.into_iter().skip(1));
+        group.rests = group.rests_from(row as usize);
         let mut at = first.at.to_vec();
         group.cuts.push(first);
         let mut stops = HashMap::new();
@@ -625,36 +649,25 @@ impl SideBySide {
         let (from, to) = (&self.cuts[from as usize], &self.cuts[to as usize]);
         PartRows {
             first: from.row,
-            tops: self.tops_between(from, to, false, &Cell::len),
+            tops: self.tops_between(from, to, &Cell::len),
             broken: [from.inside, to.inside],
         }
     }
 
     /// Where the rows of a part begin in it, and where the last one ends. `len` gives the
     /// height of a part of a cell, as [`Cell::len`] does.
-    ///
-    /// If the part goes on to the end of the group and `is_end_only` is set, there are only
-    /// the first of the places and the last one.
     fn tops_between(
         &self,
         from: &Cut,
         to: &Cut,
-        is_end_only: bool,
         len: &dyn Fn(&Cell, [usize; 2], Mpt) -> Mpt,
     ) -> Vec<Mpt> {
         let first = from.row as usize;
         let end = to.row as usize + usize::from(to.inside);
         let used = self.used(from);
         let mut tops = vec![0];
-        // The first row that no cell of those above is in
-        let mut alone = first;
         for row in first..end {
             let top = tops[row - first];
-            if is_end_only && row == alone && row > first {
-                // Everything from here on is as it is without the break.
-                tops.push(top + self.tops[end] - self.tops[row]);
-                break;
-            }
             let mut bottom = top;
             if row < to.row as usize {
                 let used = if row == first { used } else { 0 };
@@ -666,7 +679,6 @@ impl SideBySide {
                 let number = number as usize;
                 let cell = &self.cells[number];
                 let start = cell.rows.start as usize;
-                alone = alone.max(cell.rows.end as usize);
                 if cell.rows.end as usize != row + 1 && row + 1 != end {
                     continue;
                 }
@@ -680,6 +692,48 @@ impl SideBySide {
             tops.push(bottom);
         }
         tops
+    }
+
+    /// [`Self::rests`] of a group that begins in the row `first`. The last row ends below
+    /// every chain of cells and rows, one after the other, so that this is the height of
+    /// the highest chain. It is found from the end upwards.
+    fn rests_from(&self, first: usize) -> Vec<Mpt> {
+        let mut rests = vec![0; self.rows.len() + 1];
+        for row in (first + 1..self.rows.len()).rev() {
+            work(1);
+            let mut rest = rests[row + 1] + self.rows[row].least.max(0);
+            for &number in &self.in_rows[row] {
+                work(1);
+                let cell = &self.cells[number as usize];
+                // Those of the rows above are on both sides of the break.
+                if cell.rows.start as usize == row && cell.first < cell.list.len() {
+                    let len = cell.len([cell.first, cell.list.len()], 0);
+                    rest = rest.max(len + rests[cell.rows.end as usize]);
+                }
+            }
+            rests[row] = rest;
+        }
+        rests
+    }
+
+    /// How high the group is below a cut
+    fn rest_after(&self, cut: &Cut) -> Mpt {
+        let row = cut.row as usize;
+        let Some(cells) = self.in_rows.get(row) else {
+            return 0;
+        };
+        let used = self.used(cut);
+        let mut rest = self.rests[row + 1] + (self.rows[row].least - used).max(0);
+        for (&number, &from) in cells.iter().zip(&cut.at) {
+            work(1);
+            let cell = &self.cells[number as usize];
+            let joints = [from as usize, cell.list.len()];
+            if joints[0] < joints[1] {
+                let used = if cell.rows.start == cut.row { used } else { 0 };
+                rest = rest.max(cell.len(joints, used) + self.rests[cell.rows.end as usize]);
+            }
+        }
+        rest
     }
 
     /// The cells that a part between two cuts has a box of, in the order of their numbers
@@ -782,7 +836,7 @@ impl SideBySide {
             (cell.len(joints, used) + growth).max(0)
         };
         let (a, b) = (&self.cuts[from as usize], &self.cuts[to as usize]);
-        let height = self.tops_between(a, b, false, &len).pop();
+        let height = self.tops_between(a, b, &len).pop();
         height.unwrap_or(0) - self.extent(from, to).opt
     }
 
@@ -803,7 +857,7 @@ impl SideBySide {
             let stops = known.entry(number).or_insert_with(|| {
                 let all = cell.joints(self.tops[cell.rows.start as usize]);
                 let best = cell.stops(&all, limit);
-                Arc::new(Stops { all, best })
+                Arc::new(Stops::new(all, best))
             });
             let stops = Arc::clone(stops);
             let is_ending = cell.rows.end as usize == row + 1;
@@ -883,10 +937,6 @@ impl SideBySide {
 
     /// Finds the cuts at which every cell ends well, except for that at the end.
     fn cut_at(&self, columns: &[Column], found: &mut Vec<(Vec<u32>, Mpt)>) {
-        let stops = columns.iter().flat_map(Column::best);
-        let mut heights: Vec<Mpt> = stops.map(|stop| stop.height).collect();
-        heights.sort_unstable();
-        heights.dedup();
         let mut at = found[0].0.clone();
         // Cells of the rows above have passed some of their stops.
         let next = columns.iter().zip(&at);
@@ -895,6 +945,12 @@ impl SideBySide {
             column.best().partition_point(is_known)
         });
         let mut next: Vec<usize> = next.collect();
+        let stops = columns.iter().zip(&next);
+        let stops = stops.flat_map(|(column, &next)| column.best().iter().skip(next));
+        let mut heights: Vec<Mpt> = stops.map(|stop| stop.height).collect();
+        work(heights.len());
+        heights.sort_unstable();
+        heights.dedup();
         for height in heights {
             loop {
                 let mut forced = false;
@@ -1014,9 +1070,10 @@ impl SideBySide {
             });
             let least = if from == 0 { self.tops[last] } else { 0 };
             needed.max().unwrap_or(0).max(least)
+        } else if to == self.last_cut() {
+            self.rest_after(cuts[0])
         } else {
-            let is_end_only = to == self.last_cut();
-            let tops = self.tops_between(cuts[0], cuts[1], is_end_only, &Cell::len);
+            let tops = self.tops_between(cuts[0], cuts[1], &Cell::len);
             tops.last().copied().unwrap_or(0)
         };
         Elastic::rigid(height)

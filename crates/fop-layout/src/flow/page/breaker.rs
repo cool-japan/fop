@@ -15,9 +15,10 @@
 
 use super::inserts::{InsertAt, InsertRange, Inserts};
 use crate::flow::block::{BlockItem, BlockSource, BoxContent, Measure, Progress, Resume};
+use crate::flow::build::work;
 use crate::flow::element::{add_integers, BreakTo, Elastic, Integers, List};
 use crate::flow::frame::too_few_lines;
-use crate::flow::{LayoutContext, Mpt};
+use crate::flow::{loads_all, LayoutContext, Mpt};
 use fop_core::Result;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -280,6 +281,17 @@ impl PageBreaker {
         self.looks
     }
 
+    fn look(&mut self) {
+        self.looks += 1;
+        work(1);
+    }
+
+    /// How many states of the search it knows
+    #[cfg(test)]
+    pub(in crate::flow) fn kept(&self) -> usize {
+        self.nodes.len()
+    }
+
     /// The conditions that the parts returned so far do not meet
     pub fn take_faults(&mut self) -> Vec<Fault> {
         std::mem::take(&mut self.faults)
@@ -333,6 +345,7 @@ impl PageBreaker {
                     return Ok(last);
                 }
             }
+            cx.services.ctx.checkpoint()?;
             let Some((&key, &first)) = self.open.first_key_value() else {
                 return Ok(Vec::new());
             };
@@ -569,7 +582,7 @@ impl PageBreaker {
             let Some(resume) = list.resume(joint) else {
                 continue;
             };
-            self.looks += 1;
+            self.look();
             let few = source.has_few_lines(&resume, measure(width), cx)?;
             self.set_few(at, few);
         }
@@ -584,7 +597,7 @@ impl PageBreaker {
                 let Some(resume) = list.resume(joint) else {
                     return Ok(true);
                 };
-                self.looks += 1;
+                self.look();
                 Ok(source.lines_after(&resume, measure(width), widows, cx)? >= widows)
             };
             // The further on a break is, the fewer lines are after it.
@@ -742,7 +755,7 @@ impl PageBreaker {
         cx: &mut LayoutContext<'_>,
         enough: impl Fn(&List<BlockItem>) -> bool,
     ) -> Result<()> {
-        while !self.is_cut_off && !list.is_closed() && !enough(list) {
+        while !self.is_cut_off && !list.is_closed() && (loads_all() || !enough(list)) {
             match source.more(self.lowest, list, cx)? {
                 Progress::Finished if !list.is_closed() => list.finish(Vec::new()),
                 Progress::CutOff => self.is_cut_off = true,
@@ -752,8 +765,8 @@ impl PageBreaker {
         Ok(())
     }
 
-    /// Takes boxes until a part that begins at `from` is too long or the flow ends, and
-    /// returns this joint.
+    /// Takes boxes until a part that begins at `from` is too long, a break is forced or the
+    /// flow ends, and returns this joint. No part reaches beyond it.
     fn load_part(
         &mut self,
         from: usize,
@@ -765,9 +778,12 @@ impl PageBreaker {
         let mut end = from + 1;
         while {
             // Joint `end` has to be known, and whether the flow ends there.
-            self.looks += 1;
+            self.look();
             self.fill(list, source, cx, |l| end < l.len())?;
-            end < list.len() && !is_too_long(list, from, end, longest)
+            let forced = list.joint(end).map(|joint| joint.cost.forced);
+            end < list.len()
+                && forced.is_none_or(|forced| forced == BreakTo::None)
+                && !is_too_long(list, from, end, longest)
         } {
             end += 1;
         }
@@ -832,7 +848,7 @@ impl PageBreaker {
         open.width = self.width;
         if is_end(list, from) {
             // Only footnotes are left.
-            self.looks += 1;
+            self.look();
             open.end_at(from, last, Follows::Nothing);
             open.end_at(from, normal, Follows::Notes);
             return open.steps;
@@ -840,7 +856,7 @@ impl PageBreaker {
         let longest = normal.len.max(self.room(last));
         let is_too_much = self.too_much == Some(from);
         for to in from + 1..=list.len() {
-            self.looks += 1;
+            self.look();
             if is_end(list, to) {
                 if !is_too_much {
                     open.end_at(to, last, Follows::Nothing);

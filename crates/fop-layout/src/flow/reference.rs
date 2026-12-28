@@ -12,11 +12,11 @@ use super::inline::place::Reference;
 use super::inline::slot::Numbers;
 use super::page::master::Region;
 use super::style::UNRESOLVED_REFERENCE;
-use super::Mpt;
+use super::{keeps_all, Mpt};
 use crate::area::page::{PageNode, PagePoint};
 use crate::flow::axes::LogicalPoint;
 use crate::Services;
-use fop_context::{Event, Severity};
+use fop_context::{Context, Event, Severity};
 use fop_core::style::PageCitationStrategy;
 use fop_core::tree::{RetrieveBoundary, RetrievePosition};
 use fop_core::{ComputedStyle, FoNodeData, FoTree, NodeId, Result};
@@ -130,7 +130,7 @@ pub struct References<'d> {
     next: u32,
     /// The last marker of every class
     carried: HashMap<&'d str, Carried>,
-    /// The headers and footers of tables in this page sequence that have been on a page
+    /// The headers and footers that have been on a page, of tables that go on
     rows: HashSet<(FrameId, usize)>,
     /// The number of the present page sequence, from 1
     sequence: u32,
@@ -154,6 +154,10 @@ struct Page<'d> {
     /// The lines that wait
     late: Vec<u32>,
     markers: Markers<'d>,
+    /// How many of its areas are counted against the limit, and how many there are in the
+    /// present list, with those before the part that is made
+    counted: usize,
+    listed: usize,
 }
 
 /// An `fo:retrieve-marker`
@@ -522,6 +526,49 @@ impl<'d> References<'d> {
     /// copy.
     pub fn end_rows(&mut self, is_copy: bool) {
         self.page.is_copy = is_copy;
+    }
+
+    /// Notes that a table is complete: its header and footer do not come again.
+    pub fn end_table(&mut self, table: FrameId) {
+        if !keeps_all() {
+            for side in 0..2 {
+                self.rows.remove(&(table, side));
+            }
+        }
+    }
+
+    /// How many headers and footers it knows
+    #[cfg(test)]
+    pub(super) fn kept(&self) -> usize {
+        self.rows.len()
+    }
+
+    /// Counts the areas of the page that is being made against their limit. `nodes` is how
+    /// many there are in the list that a part is [begun](Self::begin_areas) in.
+    ///
+    /// # Errors
+    ///
+    /// If there are too many or the job has to stop
+    pub fn count_areas(&mut self, nodes: usize, ctx: &Context) -> Result<()> {
+        let new = nodes.saturating_sub(self.page.listed);
+        self.page.listed += new;
+        self.page.counted += new;
+        Ok(ctx.charge(Resource::Areas, new as u64)?)
+    }
+
+    /// Goes over to a list with so many areas, which are counted when the page ends.
+    pub fn begin_areas(&mut self, nodes: usize) {
+        self.page.listed = nodes;
+    }
+
+    /// Counts the areas of the page that have not been counted, if it has `nodes` of them.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::count_areas`]
+    pub fn count_others(&self, nodes: usize, ctx: &Context) -> Result<()> {
+        let others = nodes.saturating_sub(self.page.counted);
+        Ok(ctx.charge(Resource::Areas, others as u64)?)
     }
 
     /// Notes that an object that has begun on an earlier page goes on here.

@@ -13,6 +13,7 @@ mod lines;
 mod list_oracle;
 mod lists;
 mod masters;
+mod memory;
 mod notes;
 mod numbers;
 mod oracle;
@@ -27,6 +28,7 @@ mod table_oracle;
 mod tables;
 mod text;
 mod whole;
+pub(super) mod window;
 
 use super::axes::{Axes, LogicalPoint, LogicalRect, LogicalSize, PhysicalRect};
 use super::block::BlockItem;

@@ -34,7 +34,11 @@ pub enum ContextError {
 /// The default context has the default [`Limits`], no deadline, and writes events
 /// to the log.
 #[derive(Clone)]
-pub struct Context(Arc<Inner>);
+pub struct Context {
+    inner: Arc<Inner>,
+    /// Whether events are left out
+    is_quiet: bool,
+}
 
 struct Inner {
     limits: Limits,
@@ -152,7 +156,7 @@ impl Context {
     /// The limits of the job
     #[must_use = "the result should be used"]
     pub fn limits(&self) -> &Limits {
-        &self.0.limits
+        &self.inner.limits
     }
 
     /// Whether to go on
@@ -167,7 +171,7 @@ impl Context {
     /// Returns why the job has to stop.
     pub fn checkpoint(&self) -> Result<(), StopReason> {
         self.check_flags()?;
-        match &self.0.deadline {
+        match &self.inner.deadline {
             Some(deadline)
                 if deadline.checkpoints.fetch_add(1, Ordering::Relaxed) % CLOCK_INTERVAL == 0 =>
             {
@@ -178,10 +182,10 @@ impl Context {
     }
 
     fn check_flags(&self) -> Result<(), StopReason> {
-        if let Some(&reason) = self.0.stopped.get() {
+        if let Some(&reason) = self.inner.stopped.get() {
             return Err(reason);
         }
-        if self.0.token.is_cancelled() {
+        if self.inner.token.is_cancelled() {
             return Err(self.stop(StopReason::Cancelled));
         }
         Ok(())
@@ -212,7 +216,7 @@ impl Context {
     /// the job has to stop or has been stopped before.
     pub fn charge(&self, resource: Resource, amount: u64) -> Result<(), StopReason> {
         self.check_flags()?;
-        let inner = &*self.0;
+        let inner = &*self.inner;
         if let Some(deadline) = inner.deadline.as_ref().filter(|_| is_large(resource)) {
             self.check_clock(deadline)?;
         }
@@ -242,7 +246,10 @@ impl Context {
     /// Returns [`StopReason::AbortedByEvent`] when the policy or the receiver
     /// stops the job, or why the job has been stopped before.
     pub fn report(&self, mut event: Event) -> Result<(), StopReason> {
-        let inner = &*self.0;
+        let inner = &*self.inner;
+        if self.is_quiet {
+            return inner.stopped.get().map_or(Ok(()), |&reason| Err(reason));
+        }
         event.severity = inner.policy.effective(event.id, event.severity);
         let mut abort = inner.policy.aborts(event.severity);
 
@@ -256,10 +263,38 @@ impl Context {
         inner.stopped.get().map_or(Ok(()), |&reason| Err(reason))
     }
 
+    /// The same job without events, for a step that is done a second time
+    ///
+    /// What [`Context::report`] gets is neither counted nor delivered, and does not stop
+    /// the job, because it has been reported before. Limits, cancellation and the deadline
+    /// are those of the job.
+    ///
+    /// ```
+    /// use fop_context::{Context, Event, EventId, Limits, Resource, Severity};
+    ///
+    /// let limits = Limits::default().with_max_pages(Some(1));
+    /// let context = Context::builder().limits(limits).build()?;
+    /// let again = context.without_events();
+    /// again.report(Event::new(EventId::new("example.event"), Severity::Error, "text"))?;
+    /// assert_eq!(context.summary().count(Severity::Error), 0);
+    ///
+    /// again.charge(Resource::Pages, 1)?;
+    /// assert!(context.charge(Resource::Pages, 1).is_err());
+    /// assert!(again.checkpoint().is_err());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use = "this returns a new value without modifying anything"]
+    pub fn without_events(&self) -> Self {
+        Self {
+            inner: Arc::clone(&self.inner),
+            is_quiet: true,
+        }
+    }
+
     /// How many events there were until now
     #[must_use = "the result should be used"]
     pub fn summary(&self) -> EventSummary {
-        self.0
+        self.inner
             .events
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -268,7 +303,11 @@ impl Context {
 
     /// Count an event; returns whether to deliver it
     fn count(&self, event: &Event, always: bool) -> bool {
-        let mut state = self.0.events.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self
+            .inner
+            .events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         state.summary.counts[event.severity as usize] += 1;
         let delivered = state.delivered.entry(event.id).or_default();
         let is_new = delivered.len() < Self::MAX_DELIVERED && delivered.insert(Subject::of(event));
@@ -280,7 +319,7 @@ impl Context {
 
     /// Stop the job; returns the reason of the first stop
     fn stop(&self, reason: StopReason) -> StopReason {
-        *self.0.stopped.get_or_init(|| reason)
+        *self.inner.stopped.get_or_init(|| reason)
     }
 }
 
@@ -306,9 +345,9 @@ impl Default for Context {
 impl fmt::Debug for Context {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Context")
-            .field("limits", &self.0.limits)
-            .field("policy", &self.0.policy)
-            .field("stopped", &self.0.stopped.get())
+            .field("limits", &self.inner.limits)
+            .field("policy", &self.inner.policy)
+            .field("stopped", &self.inner.stopped.get())
             .finish_non_exhaustive()
     }
 }
@@ -401,7 +440,7 @@ impl ContextBuilder {
     }
 
     fn finish(self, deadline: Option<Deadline>) -> Context {
-        Context(Arc::new(Inner {
+        let inner = Arc::new(Inner {
             limits: self.limits,
             token: self.token,
             deadline,
@@ -410,7 +449,11 @@ impl ContextBuilder {
             stopped: OnceLock::new(),
             totals: Totals::default(),
             events: Mutex::default(),
-        }))
+        });
+        Context {
+            inner,
+            is_quiet: false,
+        }
     }
 }
 

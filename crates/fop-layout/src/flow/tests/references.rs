@@ -21,7 +21,7 @@ use std::fmt::Write;
 #[derive(Default)]
 pub(super) struct Pages {
     pub(super) pages: Vec<PageArea>,
-    late: HashMap<(u32, u32), Vec<PageNode>>,
+    pub(super) late: HashMap<(u32, u32), Vec<PageNode>>,
 }
 
 impl PageSink for Pages {

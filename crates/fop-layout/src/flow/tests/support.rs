@@ -14,6 +14,8 @@ use fop_core::{ComputedStyle, FoTree, NodeId, Result};
 use fop_fonts::{FontPolicy, FontSession, FontSet, StandardFonts};
 use fop_resources::{DenyAll, ImageStore, ImageStoreOptions};
 use std::collections::HashMap;
+use std::ops::RangeInclusive;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock};
 
 static STYLE: LazyLock<Arc<ComputedStyle>> = LazyLock::new(Arc::default);
@@ -31,6 +33,37 @@ pub const fn keep(strength: KeepStrength) -> Keep {
         within_column: strength,
         within_page: strength,
     }
+}
+
+/// What a test finds for each of its seeds. They are shared out among threads, because an
+/// oracle over hundreds of documents takes minutes otherwise. The counters of the layout
+/// belong to a thread, so that those of two seeds do not mix.
+pub fn in_parallel<T: Send>(seeds: RangeInclusive<u64>, test: impl Fn(u64) -> T + Sync) -> Vec<T> {
+    let count = std::thread::available_parallelism().map_or(1, usize::from);
+    let next = AtomicU64::new(*seeds.start());
+    let run = || {
+        let mut found = Vec::new();
+        loop {
+            let seed = next.fetch_add(1, Ordering::Relaxed);
+            if !seeds.contains(&seed) {
+                return found;
+            }
+            found.push((seed, test(seed)));
+        }
+    };
+    let mut found = Vec::new();
+    std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..count.min(8)).map(|_| scope.spawn(run)).collect();
+        for thread in threads {
+            match thread.join() {
+                Ok(some) => found.extend(some),
+                // The message is that of the seed.
+                Err(panic) => std::panic::resume_unwind(panic),
+            }
+        }
+    });
+    found.sort_unstable_by_key(|(seed, _)| *seed);
+    found.into_iter().map(|(_, value)| value).collect()
 }
 
 /// A frame whose number is also that of its formatting object

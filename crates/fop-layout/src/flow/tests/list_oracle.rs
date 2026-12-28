@@ -3,7 +3,7 @@
 
 use super::breaks::{all_words, document as pages_of, ids, words, FIRST, SIDES};
 use super::lists::{block, item, list, random_blocks, Kind};
-use super::support::Rng;
+use super::support::{in_parallel, Rng};
 use super::text::{lines, Job};
 use crate::area::page::{PageArea, PageNodeKind};
 use crate::flow::block::source::FlowSource;
@@ -154,8 +154,7 @@ fn heights(page: &PageArea) -> String {
 /// against each other after a break, and the best place for the next one can be another.
 #[test]
 fn making_an_item_again_changes_nothing() {
-    let mut pages_seen = 0;
-    for seed in 1..=300 {
+    let pages = in_parallel(1..=300, |seed| {
         let mut rng = Rng(seed * 0x517c_c1b7);
         let (mut content, mut texts) = (String::new(), Vec::new());
         random_blocks(&mut rng, 3, Kind::Plain, &mut texts, &mut content);
@@ -173,8 +172,9 @@ fn making_an_item_again_changes_nothing() {
             assert_eq!(a, b, "seed {seed}, page {n}");
         }
         assert_eq!(same.len(), turned.len(), "seed {seed}");
-        pages_seen += same.len();
-    }
+        same.len()
+    });
+    let pages_seen: usize = pages.iter().sum();
     assert!(pages_seen > 1_000, "{pages_seen}");
 }
 
@@ -318,8 +318,7 @@ fn texts(at: &Resume) -> String {
 /// changes no break.
 #[test]
 fn the_limit_for_rows_changes_no_break() {
-    let (mut with, mut without) = (0, 0);
-    for seed in 1..=150 {
+    let steps = in_parallel(1..=150, |seed| {
         let mut rng = Rng(seed * 0x2545_f491);
         let (mut content, mut texts) = (String::new(), Vec::new());
         random_blocks(&mut rng, 3, Kind::Everything, &mut texts, &mut content);
@@ -339,9 +338,10 @@ fn the_limit_for_rows_changes_no_break() {
         let (limited, steps) = broken(&tree, &parts, true);
         let (all, all_steps) = broken(&tree, &parts, false);
         assert_eq!(limited, all, "seed {seed}");
-        with += steps;
-        without += all_steps;
-    }
+        (steps, all_steps)
+    });
+    let with: u64 = steps.iter().map(|(with, _)| with).sum();
+    let without: u64 = steps.iter().map(|(_, without)| without).sum();
     assert!(with < without, "{with} and {without} steps");
 }
 
