@@ -185,7 +185,7 @@ impl ParagraphText {
     }
 
     /// Where the text of a line begins that starts at `offset`
-    fn start_after(&self, offset: u32) -> u32 {
+    pub(super) fn start_after(&self, offset: u32) -> u32 {
         let next = self.at_start.partition_point(|range| range.end <= offset);
         let inside = self
             .at_start
@@ -339,6 +339,9 @@ pub struct Line {
     pub width: Mpt,
     /// The distance from the start edge of the block, as for `text-indent`
     pub start: Mpt,
+    /// How much more that is on a page that is bound at its end edge: a float with
+    /// `float="inside"` or `outside` is on the other side of it there.
+    pub flipped: Mpt,
     /// Whether it is the last one of the paragraph, or ends at a line feed
     pub last: bool,
 }

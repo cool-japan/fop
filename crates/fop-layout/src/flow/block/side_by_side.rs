@@ -1088,6 +1088,7 @@ impl SideBySide {
             };
             let before = cut.checked_sub(1).map(|before| &self.cuts[before]);
             let before = before.map(|before| self.above(before, number as usize) as u32);
+            cost.remake |= joint.cost.remake;
             if joint.cost.forced == BreakTo::None {
                 cost.join(&joint.cost);
             } else if before.is_some_and(|before| before < at) {

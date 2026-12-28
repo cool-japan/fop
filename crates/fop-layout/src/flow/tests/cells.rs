@@ -37,6 +37,7 @@ impl RowLayout for Thirds {
         let third = containing / 3;
         let (start, width) = [(0, third), (third, containing - third)][cell];
         CellSpace {
+            shift: 0,
             start,
             measure: measure(width),
             containing: width,

@@ -5,6 +5,7 @@
 //! again when the content goes on at another width. The text is neither collected nor
 //! shaped a second time then, and nothing is reported twice.
 
+mod beside;
 mod row;
 mod table;
 pub(in crate::flow) mod window;
@@ -12,20 +13,21 @@ pub(in crate::flow) mod window;
 use super::table::paint::borderless;
 use super::table::Table;
 use super::viewport::{clips, content, is_from_right, Within};
-use super::{float, list, viewport};
+use super::{list, viewport};
 use super::{Anchor, BlockItem, BlockSource, Bound, BoxContent, Measure, Progress, Resume};
 use crate::flow::axes::Axes;
 use crate::flow::build::work;
 use crate::flow::element::{Elastic, List};
 use crate::flow::frame::{between, too_few_lines, Edge, Frame, FrameId, FrameKind, Repeat};
-use crate::flow::inline::breaker::LineFormat;
+use crate::flow::inline::breaker::{Inset, LineFormat};
 use crate::flow::inline::collect::{Collected, Collector};
-use crate::flow::inline::items::Paragraph;
+use crate::flow::inline::items::{Paragraph, ParagraphText};
 use crate::flow::inline::metrics::BlockLines;
 use crate::flow::style::{inline_edges, space_spec};
 use crate::flow::tree::{anchors, anchors_of_all, Visit, Walk};
 use crate::flow::{LayoutContext, Mpt};
 use crate::Services;
+use beside::{Floats, SideFloat};
 use fop_context::{Event, Severity};
 use fop_core::style::{Conditionality, Keep, LengthConditional, WritingMode};
 use fop_core::{ComputedStyle, FoNode, FoNodeData, FoTree, FopError, NodeId, Result};
@@ -69,7 +71,7 @@ pub struct FlowSource<'t> {
     /// What is bound to them and to paragraphs without text
     anchors: Vec<Bound>,
     /// The empty blocks that have got a box in the present step
-    alone: Vec<FrameId>,
+    alone: Vec<Alone>,
     /// The steps from which the last boxes come
     done: VecDeque<Done<'t>>,
     /// Steps that come before those of the walk
@@ -86,6 +88,10 @@ pub struct FlowSource<'t> {
     /// The containers with an absolute position since the last box
     floating: Vec<Rc<Floating<'t>>>,
     surroundings: Surroundings,
+    /// The side floats at the end of the list, while there are any
+    floats: Option<Box<Floats<'t>>>,
+    /// Whether a part begins with the next box
+    is_fresh: bool,
 }
 
 /// A block, or another object with the frame of one, at any width
@@ -123,6 +129,13 @@ struct Made {
     within: Option<Within>,
     /// The directions there
     mode: WritingMode,
+    /// The whole width of that area; `measure` is only what floats leave of it if they push
+    /// the block as a whole.
+    full: Mpt,
+    /// How far they push it at its start edge
+    shift: Mpt,
+    /// Whether they push it or a block around it
+    is_pushed: bool,
 }
 
 /// A block that has begun
@@ -142,13 +155,26 @@ struct Open {
 
 /// Text of the innermost block
 #[derive(Clone, Debug)]
-struct Text {
+struct Text<'t> {
     collected: Collected,
     /// Whether it begins with `text-indent`
     is_indented: bool,
     /// The byte where the next line begins and the number of lines before it, if some
     /// lines are done
     from: Option<(u32, u32)>,
+    /// The side floats in it
+    floats: Rc<[Rc<SideFloat<'t>>]>,
+    /// How many of them have a place
+    done: usize,
+}
+
+/// An empty block or floats that have got a box, so that a break can be before what follows
+#[derive(Clone, Copy, Debug)]
+struct Alone {
+    /// The block of the box
+    id: FrameId,
+    /// How many of the floats that were there before the step are still left
+    floats: usize,
 }
 
 /// Something that the source does
@@ -157,7 +183,7 @@ enum Step<'t> {
     Begin(Arc<Block>),
     /// Ends the innermost block.
     End,
-    Text(Text),
+    Text(Text<'t>),
     /// Cells side by side in the innermost block
     Row(Row<'t>),
     /// An object that is left out leaves its ids.
@@ -168,6 +194,8 @@ enum Step<'t> {
     Window(Window<'t>, viewport::Limits),
     /// A container with an absolute position
     Place(Rc<Floating<'t>>),
+    /// Lets a container reach to the end of the floats in it.
+    Fill,
     /// Closes the list.
     Finish,
 }
@@ -180,8 +208,8 @@ struct Done<'t> {
     boxes: Range<usize>,
     /// What was there before, if there are any
     before: Option<Before<'t>>,
-    /// The empty blocks that have the first of the boxes
-    alone: Vec<FrameId>,
+    /// What the first of the boxes are for
+    alone: Vec<Alone>,
 }
 
 /// The state of the source without what depends on the width
@@ -191,6 +219,8 @@ struct Before<'t> {
     empty: Vec<Arc<Block>>,
     anchors: Vec<Bound>,
     floating: Vec<Rc<Floating<'t>>>,
+    /// The side floats without a box
+    floats: Vec<Rc<SideFloat<'t>>>,
 }
 
 /// Frees the blocks around it one after the other, as [`Frame`] does.
@@ -301,7 +331,8 @@ impl Block {
 
     /// Makes its frame. `around` is that of the block around it. If there is none, `place`
     /// is that of the cell or part of a list that it is. `repeat` are the header and the
-    /// footer of a table.
+    /// footer of a table. `pushed` is how far floats push its edges, beyond those of the
+    /// block around it, or back if that is negative.
     fn make(
         &self,
         tree: &FoTree,
@@ -309,16 +340,26 @@ impl Block {
         measure: Measure,
         place: Option<&CellSpace>,
         repeat: [Option<Arc<Repeat>>; 2],
+        pushed: [Mpt; 2],
     ) -> Made {
         let measure = around.map_or(measure, |around| around.measure);
+        let measure = Measure {
+            column: measure.column - pushed[0] - pushed[1],
+            span: measure.span - pushed[0] - pushed[1],
+        };
+        let shift = match around {
+            Some(around) => around.shift + pushed[0],
+            None => place.map_or(0, |place| place.shift),
+        };
         let content = match &self.table {
             Some(table) => {
-                let around = around.map(|around| around.width);
+                let around = around.map(|around| around.width - pushed[0] - pushed[1]);
                 let around = around.or(place.map(|place| place.containing));
                 self.content_of_table(table, measure, around.unwrap_or(measure.column))
             }
             None => self.content(measure, around.map_or(0, |around| around.width)),
         };
+        let content = content.start + shift..content.end + shift;
         let width = content.end - content.start;
         let mut style = Arc::clone(&self.style);
         let is_section = self.kind == FrameKind::RowGroup;
@@ -352,6 +393,9 @@ impl Block {
                 width,
                 content,
                 measure,
+                full: measure.column,
+                shift,
+                is_pushed: false,
                 within: None,
                 mode: if mode.is_horizontal() {
                     mode
@@ -369,6 +413,9 @@ impl Block {
             frame,
             width,
             content,
+            measure,
+            shift,
+            is_pushed: around.is_pushed || pushed != [0; 2],
             ..around.clone()
         };
         if is_section && table.is_some() {
@@ -442,6 +489,8 @@ impl Made {
             column: self.width,
             span: self.width,
         };
+        self.full = self.width;
+        self.shift = 0;
         self.content = 0..self.width;
     }
 }
@@ -517,7 +566,8 @@ impl<'t> FlowSource<'t> {
         measure: Measure,
         place: Option<CellSpace>,
     ) -> (Self, Arc<Frame>) {
-        let made = root.make(walk.tree(), None, measure, place.as_ref(), [None, None]);
+        let tree = walk.tree();
+        let made = root.make(tree, None, measure, place.as_ref(), [None, None], [0; 2]);
         let base = Length::from_mpt(made.width);
         let node = (root.node, Arc::clone(&root.style));
         let frame = Arc::clone(&made.frame);
@@ -539,6 +589,8 @@ impl<'t> FlowSource<'t> {
             tables: Tables::default(),
             floating: Vec::new(),
             surroundings: Surroundings::default(),
+            floats: None,
+            is_fresh: true,
         };
         (source, frame)
     }
@@ -569,8 +621,6 @@ impl<'t> FlowSource<'t> {
             }
             FoNodeData::Table | FoNodeData::TableAndCaption => self.table(id, node, len, cx),
             FoNodeData::BlockContainer => viewport::block_container(self, id, node, out, cx),
-            // Collectors take the floats in and before the text of a block.
-            FoNodeData::Float => float::float(self, id, node, out, cx),
             _ => self.leave_out(id, node, "this formatting object is not laid out yet", cx),
         }
     }
@@ -684,6 +734,7 @@ impl<'t> FlowSource<'t> {
             Step::Make(make) => self.make(make, len, out, cx)?,
             Step::Window(window, limits) => self.window_again(window, limits, out, cx)?,
             Step::Place(floating) => self.floating_again(floating, cx)?,
+            Step::Fill => self.fill(out),
             Step::Finish => {
                 self.finish(out);
                 return Ok(Progress::Finished);
@@ -706,12 +757,19 @@ impl<'t> FlowSource<'t> {
             let is_indented = open.at_start;
             let found = collector.paragraph(&mut self.walk, &mut cx.sources())?;
             if let Some(collected) = found {
+                let floats = self.side_floats(&collected.floats, cx)?;
                 let text = Text {
                     collected,
                     is_indented,
                     from: None,
+                    floats,
+                    done: 0,
                 };
                 self.text(text, len, out, cx)?;
+                if !self.again.is_empty() {
+                    // The rest of the text comes before what follows it.
+                    return Ok(Progress::More);
+                }
             }
         }
         match self.walk.next() {
@@ -728,12 +786,10 @@ impl<'t> FlowSource<'t> {
 
     fn begin(&mut self, block: Arc<Block>, repeat: [Option<Arc<Repeat>>; 2]) {
         // Text after a block is never the first line of the block around it.
-        let around = self.open.last_mut().map(|around| {
+        if let Some(around) = self.open.last_mut() {
             around.at_start = false;
-            &around.made
-        });
-        let place = self.place.as_ref();
-        let made = block.make(self.walk.tree(), around, self.measure, place, repeat);
+        }
+        let made = self.make_beside(&block, repeat);
         self.open.push(Open {
             empty_before: self.empty.len(),
             ..Open::new(Arc::clone(&block), made)
@@ -741,7 +797,42 @@ impl<'t> FlowSource<'t> {
         self.log(Step::Begin(block), 0..0, None);
     }
 
+    /// Makes the frame of a block that begins in the innermost one, where the floats leave
+    /// room for it.
+    fn make_beside(&mut self, block: &Arc<Block>, repeat: [Option<Arc<Repeat>>; 2]) -> Made {
+        let again = self.floats.as_ref().map(|_| repeat.clone());
+        let around = self.open.last().map(|open| &open.made);
+        let back = table_room(block, around).2;
+        let mut made = self.make_in(block, repeat, back);
+        if let Some(repeat) = again {
+            let frame = Arc::clone(&made.frame);
+            let content = if block.is_container() {
+                frame.inline.start + frame.inner[0]..frame.inline.end - frame.inner[1]
+            } else {
+                made.content.clone()
+            };
+            let pushed = self.stand_beside(block, (&frame, content));
+            if pushed != [0; 2] {
+                made = self.make_in(block, repeat, pushed);
+            }
+        }
+        if block.is_container() {
+            self.enter_area();
+        }
+        made
+    }
+
+    /// See [`Block::make`].
+    fn make_in(&self, block: &Block, repeat: [Option<Arc<Repeat>>; 2], pushed: [Mpt; 2]) -> Made {
+        let around = self.open.last().map(|open| &open.made);
+        let (tree, place) = (self.walk.tree(), self.place.as_ref());
+        block.make(tree, around, self.measure, place, repeat, pushed)
+    }
+
     fn end(&mut self, out: &mut List<BlockItem>) {
+        if self.has_floats_inside() {
+            self.fill(out);
+        }
         let start = out.len();
         // A container without content still has the area that something is placed on.
         let is_needed = self.open.last().is_some_and(|open| {
@@ -757,6 +848,9 @@ impl<'t> FlowSource<'t> {
         let Some(block) = self.open.pop() else {
             return;
         };
+        if block.block.is_container() {
+            self.leave_area();
+        }
         let has_edge = is_needed;
         let frame = block.made.frame;
         if !block.has_box && has_edge {
@@ -825,6 +919,7 @@ impl<'t> FlowSource<'t> {
             empty: self.empty_blocks.clone(),
             anchors: self.anchors.clone(),
             floating: self.floating.clone(),
+            floats: self.floats_before(),
         }
     }
 
@@ -853,13 +948,14 @@ impl<'t> FlowSource<'t> {
     /// break, these are the lines for about `len`, and another step has the others.
     fn text(
         &mut self,
-        text: Text,
+        text: Text<'t>,
         len: Mpt,
         out: &mut List<BlockItem>,
-        cx: &LayoutContext<'_>,
+        cx: &mut LayoutContext<'_>,
     ) -> Result<()> {
         if text.collected.text.is_empty() {
             self.bind(&anchors_of(&text.collected));
+            self.wait(&text.floats, out, cx)?;
             self.log(Step::Text(text), 0..0, None);
             return Ok(());
         }
@@ -885,8 +981,21 @@ impl<'t> FlowSource<'t> {
             None => open.block.width(self.measure),
         };
         let mut format = line_format(&style, width);
+        if open.made.full != open.made.measure.column {
+            let full = Length::from_mpt(open.made.full);
+            let indent = style.stacking.start_indent.resolve(full);
+            format.displaced = open.made.content.start - indent.to_mpt();
+        }
+        if text.from.is_none() && text.is_indented {
+            let indent = style.text.indent.resolve(Length::from_mpt(around));
+            format.indent = indent.to_mpt();
+        }
         let (orphans, widows) = (style.stacking.orphans, style.stacking.widows);
         let lines = BlockLines::new(cx.services.fonts, &style);
+
+        if self.is_beside(&text) {
+            return self.text_beside(text, (format, &lines), (len, before), out, cx);
+        }
 
         let mut next = None;
         // The lines that are not in `paragraph`, or fewer
@@ -917,10 +1026,6 @@ impl<'t> FlowSource<'t> {
             }
             paragraph
         } else {
-            if text.is_indented {
-                let indent = style.text.indent.resolve(Length::from_mpt(around));
-                format.indent = indent.to_mpt();
-            }
             let mut paragraph = Paragraph::new(&text.collected, cx.services, format.narrowest())?;
             paragraph.break_lines(&lines, &format);
             paragraph
@@ -959,6 +1064,7 @@ impl<'t> FlowSource<'t> {
         content: BoxContent,
         few_lines: bool,
     ) {
+        self.stay_before_break(out, &frame);
         self.separate_breaks(out, Some(&frame));
         self.push_box(out, len, frame, content, few_lines);
     }
@@ -999,8 +1105,11 @@ impl<'t> FlowSource<'t> {
         self.empty.pop();
         let later = bound_after(&mut self.anchors, at + 1);
         let frame = Arc::clone(alone);
-        self.alone.push(frame.id);
         self.push_box(out, Elastic::ZERO, frame, BoxContent::Empty, false);
+        self.alone.push(Alone {
+            id: alone.id,
+            floats: self.floats_before().len(),
+        });
         self.empty = after;
         self.anchors = later;
     }
@@ -1014,14 +1123,21 @@ impl<'t> FlowSource<'t> {
         few_lines: bool,
     ) {
         let anchors = std::mem::take(&mut self.anchors);
-        let payload = BlockItem {
+        let mut payload = BlockItem {
             empty: std::mem::take(&mut self.empty),
             placed: self.take_placed(&anchors),
             anchors,
             ..BlockItem::new(frame, content)
         };
         self.empty_blocks.clear();
-        out.append(len, 0..0, few_lines, payload);
+        let at = out.len();
+        if let Some(settled) = self.settle_beside(&mut payload) {
+            out.append(Elastic::rigid(len.opt), 0..0, few_lines, payload);
+            self.hold(out, at, settled);
+        } else {
+            out.append(len, 0..0, few_lines, payload);
+        }
+        self.is_fresh = false;
     }
 
     /// The containers whose places are among these.
@@ -1039,6 +1155,7 @@ impl<'t> FlowSource<'t> {
     /// Closes the list.
     fn finish(&mut self, out: &mut List<BlockItem>) {
         let (start, before) = (out.len(), self.before());
+        self.stay_at_end(out);
         self.separate_breaks(out, None);
         if out.is_empty() {
             // A flow without any content still has a page.
@@ -1058,24 +1175,45 @@ impl<'t> FlowSource<'t> {
             }));
             out.finish(std::mem::take(&mut self.empty));
         }
+        self.hold_end(out);
         self.log(Step::Finish, start..out.len(), Some(before));
     }
 
     /// Makes the frames of the blocks that are open before a step, at the present width.
-    fn restore(&mut self, before: Before<'t>, cx: &mut LayoutContext<'_>) -> Result<()> {
+    fn restore(
+        &mut self,
+        before: Before<'t>,
+        out: &List<BlockItem>,
+        cx: &mut LayoutContext<'_>,
+    ) -> Result<()> {
         let mut known: HashMap<FrameId, Made> = HashMap::new();
         let open = match &before.innermost {
             Some(innermost) => self.remake(innermost, &mut known, cx)?,
             None => Vec::new(),
         };
-        self.open = open
-            .into_iter()
-            .map(|(block, made)| Open {
+        self.open = Vec::with_capacity(open.len());
+        let mut floats = before.floats;
+        for (block, mut made) in open {
+            let has_floats = !floats.is_empty() || self.floats.is_some();
+            if has_floats && !self.open.is_empty() {
+                // Those that are not in the block have been in front of it.
+                let (later, now): (Vec<_>, Vec<_>) =
+                    floats.into_iter().partition(|float| float.is_in(&block));
+                self.wait(&now, out, cx)?;
+                floats = later;
+                if self.floats.is_some() {
+                    let around = self.open.last().map(|open| open.made.clone());
+                    let repeat = self.repeats_in(&block, around.as_ref(), cx)?;
+                    made = self.make_beside(&block, repeat);
+                    known.insert(block.id, made.clone());
+                }
+            }
+            self.open.push(Open {
                 // Something is in it, or the step knows better.
                 at_start: false,
                 ..Open::new(block, made)
-            })
-            .collect();
+            });
+        }
         for block in &before.empty {
             self.remake(block, &mut known, cx)?;
         }
@@ -1094,7 +1232,7 @@ impl<'t> FlowSource<'t> {
             }
         }
         self.floating = before.floating;
-        Ok(())
+        self.wait(&floats, out, cx)
     }
 
     /// Makes the frames of a block and of those around it that are not `known` yet. Gives
@@ -1121,7 +1259,7 @@ impl<'t> FlowSource<'t> {
         for block in inner.into_iter().rev() {
             let repeat = self.repeats_in(&block, around.as_ref(), cx)?;
             let (tree, place) = (self.walk.tree(), self.place.as_ref());
-            let new = block.make(tree, around.as_ref(), self.measure, place, repeat);
+            let new = block.make(tree, around.as_ref(), self.measure, place, repeat, [0; 2]);
             known.insert(block.id, new.clone());
             around = Some(new.clone());
             made.push((block, new));
@@ -1143,7 +1281,7 @@ impl BlockSource for FlowSource<'_> {
             return Ok(Progress::CutOff);
         }
         if let Some(before) = self.to_restore.take() {
-            self.restore(before, cx)?;
+            self.restore(before, out, cx)?;
         }
         self.forget(out);
         let boxes = out.len();
@@ -1170,6 +1308,8 @@ impl BlockSource for FlowSource<'_> {
 
     fn resume(&mut self, at: &Resume, measure: Measure) -> Result<()> {
         self.is_cut_off = false;
+        self.floats = None;
+        self.is_fresh = true;
         let unknown = || {
             let message = format!("box {} cannot be made at another width", at.joint);
             Err(FopError::Layout(message))
@@ -1186,24 +1326,26 @@ impl BlockSource for FlowSource<'_> {
         let Some(done) = later.pop_front() else {
             return unknown();
         };
-        for done in later.into_iter().rev() {
-            self.again.push_front(done.step);
-        }
-
         let Some(mut before) = done.before else {
             return unknown();
         };
         let given = at.joint - done.boxes.start;
         if let Some(last) = given.checked_sub(1) {
             // The empty blocks up to the box before have been in it.
-            let last = done.alone.get(last);
-            let last = last.and_then(|id| before.empty.iter().position(|b| b.id == *id));
+            let alone = done.alone.get(last);
+            let left = alone.map_or(0, |alone| alone.floats);
+            before
+                .floats
+                .drain(..before.floats.len().saturating_sub(left));
+            let last = alone.map(|alone| before.empty.iter().position(|b| b.id == alone.id));
             let stays = |anchors: &[Bound], floating: &Floating<'_>| {
                 let place = Anchor::Placed(floating.node());
                 anchors.iter().any(|bound| bound.anchor == place)
             };
             match last {
-                Some(at) => {
+                // The box of floats is before them.
+                Some(None) => {}
+                Some(Some(at)) => {
                     before.empty.drain(..=at);
                     before.anchors = bound_after(&mut before.anchors, at + 1);
                 }
@@ -1225,15 +1367,33 @@ impl BlockSource for FlowSource<'_> {
         if let Step::Text(text) = &mut step {
             if given > done.alone.len() {
                 text.from = Some((at.offset, at.lines_before));
+                // Those up to the end of the line before have been placed with it.
+                let floats = &text.collected.floats;
+                text.done = floats.partition_point(|float| float.offset <= at.offset);
             }
-            // The rest of it has steps of its own if it was long.
-            let goes_on = |step: &Step<'_>| match step {
-                Step::Text(rest) => Arc::ptr_eq(&rest.collected.text, &text.collected.text),
-                _ => false,
-            };
-            while self.again.front().is_some_and(goes_on) {
-                self.again.pop_front();
+        }
+        // A text that has been divided has further steps. The first one makes them again.
+        let text_of = |step: &Step<'_>| match step {
+            Step::Text(text) => Some(Arc::clone(&text.collected.text)),
+            _ => None,
+        };
+        let is_rest = |text: &Option<Arc<ParagraphText>>, step: &Step<'_>| {
+            let same = text.as_ref().zip(text_of(step));
+            same.is_some_and(|(text, other)| Arc::ptr_eq(text, &other))
+        };
+        let mut text = text_of(&step);
+        let mut steps = Vec::with_capacity(later.len());
+        for done in later {
+            if !is_rest(&text, &done.step) {
+                text = text_of(&done.step);
+                steps.push(done.step);
             }
+        }
+        while self.again.front().is_some_and(|step| is_rest(&text, step)) {
+            self.again.pop_front();
+        }
+        for step in steps.into_iter().rev() {
+            self.again.push_front(step);
         }
         self.again.push_front(step);
         Ok(())
@@ -1304,13 +1464,24 @@ impl Rest<'_> {
     /// Its first lines: at least `most` and, unless it ends before, `spare` more. Tells
     /// whether they are all.
     fn lines(&self, most: u32, spare: u32, services: Services<'_>) -> Result<(Paragraph, bool)> {
+        self.lines_beside(most, spare, &[], services)
+    }
+
+    /// The same with floats beside the first of them
+    fn lines_beside(
+        &self,
+        most: u32,
+        spare: u32,
+        insets: &[Inset],
+        services: Services<'_>,
+    ) -> Result<(Paragraph, bool)> {
         let count = Mpt::from(most) + Mpt::from(spare);
         let mut len = (count + 1).saturating_mul(self.format.width.max(1));
         loop {
             let width = self.format.narrowest();
             let rest = Paragraph::rest(self.text, services, width, self.from, len)?;
             let (mut paragraph, complete) = rest;
-            paragraph.break_lines(self.lines, &self.format);
+            paragraph.break_lines_beside(self.lines, &self.format, insets);
             if complete || paragraph.lines.len() as Mpt >= count {
                 return Ok((paragraph, complete));
             }
@@ -1320,6 +1491,33 @@ impl Rest<'_> {
     }
 }
 
+/// The room for a table in the block `around`: the width of that, the widths of the
+/// reference-area, and how far it is pushed there.
+///
+/// A table is never beside floats. If it is too wide for a block that they push, it stands
+/// where it would without them.
+fn table_room(block: &Block, around: Option<&Made>) -> (Mpt, Measure, [Mpt; 2]) {
+    let Some(around) = around else {
+        return (0, Measure::default(), [0; 2]);
+    };
+    let table = block.table.as_ref();
+    let table = table.filter(|_| block.kind == FrameKind::Table);
+    let is_narrow = around.full != around.measure.column;
+    let is_too_wide = |table: &Arc<Table>| {
+        is_narrow && !table.fits(around.measure, table.width(around.measure, around.width))
+    };
+    if !table.is_some_and(is_too_wide) {
+        return (around.width, around.measure, [0; 2]);
+    }
+    let less = around.full - around.measure.column;
+    let measure = Measure {
+        column: around.full,
+        span: around.measure.span + less,
+    };
+    let back = [-around.shift, around.shift - less];
+    (around.width + less, measure, back)
+}
+
 /// How a block limits its lines, without `text-indent`
 fn line_format(style: &ComputedStyle, width: Mpt) -> LineFormat {
     let end_indent = style.text.last_line_end_indent;
@@ -1327,6 +1525,7 @@ fn line_format(style: &ComputedStyle, width: Mpt) -> LineFormat {
         width,
         indent: 0,
         end_indent: end_indent.resolve(Length::from_mpt(width)).to_mpt(),
+        displaced: 0,
     }
 }
 
@@ -1419,8 +1618,13 @@ fn report_placed(
     services: Services<'_>,
 ) -> Result<()> {
     let items = boxes.filter_map(|number| list.get(number));
-    for placed in items.flat_map(|item| &item.payload.placed) {
-        placed.report(tree, services)?;
+    for item in items {
+        for placed in &item.payload.placed {
+            placed.report(tree, services)?;
+        }
+        for float in item.payload.beside.iter().flat_map(|beside| &beside.floats) {
+            float.viewport.report(float.viewport.size, tree, services)?;
+        }
     }
     Ok(())
 }

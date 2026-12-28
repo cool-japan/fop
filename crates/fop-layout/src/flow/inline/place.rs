@@ -166,7 +166,12 @@ pub fn place_line(
         _ => 0,
     };
 
-    let start = at.i + line.start;
+    let flipped = if reference.bound_at_end {
+        line.flipped
+    } else {
+        0
+    };
+    let start = at.i + line.start + flipped;
     let rect = |i, len| {
         reference.rect(LogicalRect {
             at: LogicalPoint { i, b: at.b },

@@ -34,6 +34,8 @@ pub struct CellSpace {
     /// The border and padding of a cell with a box of its own, whose content fills the
     /// reference-area
     pub edge: Option<CellEdge>,
+    /// How far floats push what is in it, if it is only a part of a table that they push
+    pub shift: Mpt,
 }
 
 /// Border and padding of a cell
@@ -87,6 +89,7 @@ impl RowLayout for Whole {
                 block: block_edges(&self.style, base),
                 inline,
             }),
+            shift: 0,
         }
     }
 
@@ -128,7 +131,7 @@ impl Row<'_> {
         &mut self,
         measure: Measure,
         containing: Mpt,
-        (len, limit): (Mpt, Mpt),
+        (shift, len, limit): (Mpt, Mpt, Mpt),
         cx: &mut LayoutContext<'_>,
     ) -> Result<(Vec<Cell>, Vec<bool>, u32)> {
         let from = self.from.take();
@@ -138,7 +141,7 @@ impl Row<'_> {
         let sources = self.cells.iter_mut().zip(&places);
         for (index, (cell, (source, place))) in cells.iter_mut().zip(sources).enumerate() {
             let space = self.layout.space(index, measure, containing);
-            cell.at.i = space.start;
+            cell.at.i = space.start + shift;
             cell.width = space.measure.column;
             if cell.list.is_closed() {
                 // All of it is on the pages before, but not its box.
@@ -183,7 +186,7 @@ impl<'t> FlowSource<'t> {
         let len = self.room(len);
         let (mut sources, mut cells) = (Vec::new(), Vec::new());
         while let Some(object) = next(self, cx)? {
-            let space = layout.space(cells.len(), measure, containing);
+            let space = self.push_space(layout.space(cells.len(), measure, containing));
             let (node, object) = object;
             let style = Arc::clone(self.walk.style(node, object));
             let tree = self.walk.tree();
@@ -214,6 +217,7 @@ impl<'t> FlowSource<'t> {
         let (rows, table) = layout.rows(measure, containing);
         let mut group = SideBySide::with_rows(cells, rows, (0, false), len);
         group.table = table;
+        self.push_table(&mut group);
         let end = group.last_cut();
         let row = Row {
             layout,
@@ -235,7 +239,7 @@ impl<'t> FlowSource<'t> {
     ) -> Result<()> {
         let (containing, measure) = self.inside();
         let len = self.room(len);
-        let limits = (len, self.limit);
+        let limits = (self.shift(), len, self.limit);
         let made = row.cells_again(measure, containing, limits, cx)?;
         let (mut cells, are_complete, cut) = made;
         if cut == 0 && cells.iter().all(|cell| cell.first == 0) {
@@ -244,6 +248,7 @@ impl<'t> FlowSource<'t> {
         let rows = row.group.rows_after(cut);
         let mut group = SideBySide::with_rows(cells, rows, row.group.row_at(cut), len);
         group.table = row.layout.rows(measure, containing).1;
+        self.push_table(&mut group);
         // What follows the limit is made for another width again.
         let end = group.last_cut_within(&are_complete);
         let end = end.min(group.first_cut_from(self.limit));
@@ -265,6 +270,25 @@ impl<'t> FlowSource<'t> {
     pub(super) fn inside(&self) -> (Mpt, Measure) {
         let made = self.open.last().map(|open| &open.made);
         made.map_or((0, self.measure), |made| (made.width, made.measure))
+    }
+
+    /// How far floats push the innermost block
+    pub(super) fn shift(&self) -> Mpt {
+        self.open.last().map_or(0, |open| open.made.shift)
+    }
+
+    /// The place of a cell in the innermost block, with what floats push that
+    pub(super) fn push_space(&self, space: CellSpace) -> CellSpace {
+        CellSpace {
+            start: space.start + self.shift(),
+            ..space
+        }
+    }
+
+    fn push_table(&self, group: &mut SideBySide) {
+        if let Some(rows) = &mut group.table {
+            rows.start += self.shift();
+        }
     }
 
     /// What is left of the height of a part for the content of a row, in the worst case:
@@ -289,16 +313,23 @@ impl<'t> FlowSource<'t> {
         open.has_box = true;
         open.at_start = false;
         let frame = Arc::clone(&open.made.frame);
+        self.stay_before_break(out, &frame);
         self.separate_breaks(out, Some(&frame));
         // `append_up_to` sets the content.
-        let first = BlockItem {
+        let mut first = BlockItem {
             empty: std::mem::take(&mut self.empty),
             placed: self.take_placed(&self.anchors.clone()),
             anchors: std::mem::take(&mut self.anchors),
             ..BlockItem::new(frame, BoxContent::Empty)
         };
         self.empty_blocks.clear();
+        let settled = self.settle_beside(&mut first);
+        let first_box = out.len();
         Arc::clone(&row.group).append_up_to(end, out, first);
+        if let Some(settled) = settled {
+            self.hold(out, first_box, settled);
+        }
+        self.is_fresh = false;
         self.log(Step::Row(row), start..out.len(), Some(before));
     }
 

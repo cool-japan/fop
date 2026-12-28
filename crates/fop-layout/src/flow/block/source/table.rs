@@ -82,6 +82,8 @@ struct Repeated<'t> {
     start: Resume,
     measure: Measure,
     width: Mpt,
+    /// See [`Made::shift`].
+    shift: Mpt,
     made: Arc<Repeat>,
 }
 
@@ -237,6 +239,7 @@ impl<'t> FlowSource<'t> {
         });
         let (containing, measure) = self.inside();
         let space = super::RowLayout::space(&*layout, 0, measure, containing);
+        let space = self.push_space(space);
         let len = self.room(len);
         let kind = FrameKind::Reference(Axes::default());
         let (source, cell) = self.cell(walk, object, kind, space, len, cx)?;
@@ -256,7 +259,7 @@ impl<'t> FlowSource<'t> {
         self.tables
             .known
             .retain(|_, table| table.block.strong_count() > 0);
-        let (around, measure) = self.inside();
+        let (_, measure) = self.inside();
         let mut table = Table::new(object.clone(), walk.again(), align, cx)?;
         let mut measured = HashMap::new();
         if table.is_measured() {
@@ -275,10 +278,13 @@ impl<'t> FlowSource<'t> {
         }
         table.settle_widths(measure.column);
         let table = Arc::new(table);
+        let block = self.block(object, FrameKind::Table, Some(Arc::clone(&table)), cx);
+        let made = self.open.last().map(|open| &open.made);
+        let (around, measure, back) = super::table_room(&block, made);
+        let shift = self.shift() + back[0];
         let width = table.width(measure, around);
         table.report_width(measure, width, cx)?;
 
-        let block = self.block(object, FrameKind::Table, Some(Arc::clone(&table)), cx);
         let mut begun = Begun {
             block: Arc::downgrade(&block),
             walk,
@@ -288,7 +294,14 @@ impl<'t> FlowSource<'t> {
         let mut repeats = [None, None];
         for (side, repeat) in repeats.iter_mut().enumerate() {
             if let Some(section) = table.repeatable(side) {
-                *repeat = Some(self.repeated(&table, side, &section, &mut begun, width, cx)?);
+                *repeat = Some(self.repeated(
+                    &table,
+                    side,
+                    &section,
+                    &mut begun,
+                    (measure, width, shift),
+                    cx,
+                )?);
             }
         }
         // Where not even they alone fit, they are rows like others.
@@ -380,7 +393,7 @@ impl<'t> FlowSource<'t> {
         let (mut sources, mut cells) = (Vec::new(), Vec::new());
         let objects: Vec<_> = layout.cells().collect();
         for (number, node, style) in objects {
-            let space = table.space(number, measure, containing);
+            let space = self.push_space(table.space(number, measure, containing));
             let begun = self.tables.known.get_mut(&block);
             let measured = begun.and_then(|begun| begun.measured.remove(&number));
             if let Some(Measured { mut source, start }) = measured {
@@ -416,7 +429,7 @@ impl<'t> FlowSource<'t> {
         side: usize,
         section: &SectionRows,
         begun: &mut Begun<'t>,
-        width: Mpt,
+        (measure, width, shift): (Measure, Mpt, Mpt),
         cx: &mut LayoutContext<'_>,
     ) -> Result<Repeated<'t>> {
         let tree = self.walk.tree();
@@ -433,8 +446,7 @@ impl<'t> FlowSource<'t> {
             is_place: false,
             table: Some(Arc::clone(table)),
         });
-        let measure = self.inside().1;
-        let place = place(measure, width);
+        let place = place(measure, width, shift);
         let block = Arc::downgrade(&root);
         let id = root.id;
         let begun_at = Self::begin_at(Walk::nothing(tree), root, measure, Some(place));
@@ -479,6 +491,7 @@ impl<'t> FlowSource<'t> {
             start,
             measure,
             width,
+            shift,
             // It is known when both of them are made.
             made: repeat(list, table.is_repeated_at_breaks(side), 0),
         })
@@ -509,20 +522,24 @@ impl<'t> FlowSource<'t> {
         let Some(begun) = self.tables.known.get_mut(&block.id) else {
             return Ok(made);
         };
-        let (around, measure) =
-            around.map_or((0, self.measure), |around| (around.width, around.measure));
+        let (shift, (around, measure, back)) = match around {
+            Some(made) => (made.shift, super::table_room(block, around)),
+            None => (0, (0, self.measure, [0; 2])),
+        };
+        let shift = shift + back[0];
         let width = table.width(measure, around);
         for (made, repeated) in made.iter_mut().zip(&mut begun.repeats) {
             let Some(repeated) = repeated else {
                 continue;
             };
-            if (repeated.measure, repeated.width) != (measure, width) {
-                repeated.source.place = Some(place(measure, width));
+            let known = (repeated.measure, repeated.width, repeated.shift);
+            if known != (measure, width, shift) {
+                repeated.source.place = Some(place(measure, width, shift));
                 repeated.source.resume(&repeated.start, measure)?;
                 let mut list = List::new();
                 repeated.source.make_all(UNBROKEN, &mut list, cx)?;
                 repeated.source.rest();
-                (repeated.measure, repeated.width) = (measure, width);
+                (repeated.measure, repeated.width, repeated.shift) = (measure, width, shift);
                 let Repeat { at_breaks, gap, .. } = *repeated.made;
                 repeated.made = repeat(list, at_breaks, gap);
             }
@@ -533,12 +550,13 @@ impl<'t> FlowSource<'t> {
 }
 
 /// The place of a header or footer in a table of this width
-const fn place(measure: Measure, width: Mpt) -> CellSpace {
+const fn place(measure: Measure, width: Mpt, shift: Mpt) -> CellSpace {
     CellSpace {
         start: 0,
         measure,
         containing: width,
         edge: None,
+        shift,
     }
 }
 

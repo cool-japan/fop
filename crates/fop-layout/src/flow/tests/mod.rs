@@ -6,6 +6,7 @@ mod breaks;
 mod cells;
 mod containers;
 mod document;
+mod floats;
 mod frames;
 mod inline;
 mod inline_breaks;

@@ -263,6 +263,16 @@ impl Table {
         }
     }
 
+    /// Whether its columns have room in a table of this width
+    pub(super) fn fits(&self, measure: Measure, width: Mpt) -> bool {
+        self.excess(measure, width) <= 1
+    }
+
+    fn excess(&self, measure: Measure, width: Mpt) -> Mpt {
+        let offsets = self.offsets(width);
+        offsets.last().map_or(0, |&end| end) - self.available(measure).max(0)
+    }
+
     /// Reports columns that need more room than there is.
     pub(super) fn report_width(
         &self,
@@ -270,8 +280,7 @@ impl Table {
         width: Mpt,
         cx: &LayoutContext<'_>,
     ) -> Result<()> {
-        let offsets = self.offsets(width);
-        let over = offsets.last().map_or(0, |&end| end) - self.available(measure).max(0);
+        let over = self.excess(measure, width);
         // Rounding can add something.
         if over <= 1 {
             return Ok(());

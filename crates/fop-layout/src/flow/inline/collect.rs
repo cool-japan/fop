@@ -23,7 +23,8 @@ use crate::flow::Mpt;
 use crate::Services;
 use fop_context::{Event, Severity};
 use fop_core::style::{
-    Direction, Keep, LinefeedTreatment, Overflow, SuppressAtLineBreak, TextTransform, UnicodeBidi,
+    Direction, Float, Keep, LinefeedTreatment, Overflow, SuppressAtLineBreak, TextTransform,
+    UnicodeBidi,
 };
 use fop_core::{ComputedStyle, FoNode, FoNodeData, FoTree, NodeId, Result};
 use fop_fonts::{JustifyRule, LineBreakRule, ParagraphInput, TextSpan, TextStyle};
@@ -46,6 +47,21 @@ pub struct Collected {
     pub text: Arc<ParagraphText>,
     /// The frame of kind [`FrameKind::Inline`] that stands for the paragraph
     pub frame: Arc<Frame>,
+    /// The side floats in it, in the order of the text
+    pub floats: Vec<FloatAt>,
+}
+
+/// An `fo:float` in a paragraph
+#[derive(Clone, Debug)]
+pub struct FloatAt {
+    /// The byte of the text that follows it
+    pub offset: u32,
+    /// The `fo:float`
+    pub node: NodeId,
+    /// Its style there
+    pub style: Arc<ComputedStyle>,
+    /// Where the link around it leads
+    pub link: Option<LinkTarget>,
 }
 
 /// An inline object that has begun
@@ -67,6 +83,8 @@ struct Draft {
     style: Arc<TextStyle>,
     len: Elastic,
     object: Option<Arc<Object>>,
+    /// The side float in front of it
+    float: Option<FloatAt>,
 }
 
 /// Collects the paragraphs of one block
@@ -372,6 +390,21 @@ impl Gather<'_> {
                 self.container(walk, id, node, &style)?;
                 walk.skip_content();
             }
+            FoNodeData::Float if self.all.in_leader => {
+                self.report(node, "is left out inside of an fo:leader")?;
+                walk.skip_content();
+                self.open(walk.tree(), id, &style, false);
+            }
+            // Its content is in the flow then (7.19.2).
+            FoNodeData::Float if style.position.float == Float::None => {
+                self.open(walk.tree(), id, &style, false);
+            }
+            FoNodeData::Float if style.position.float != Float::Before => {
+                self.float(walk.tree(), id, &style);
+                self.open(walk.tree(), id, &style, false);
+                self.unbind();
+                walk.skip_content();
+            }
             FoNodeData::Float => {
                 self.report_as(node, " is left out: it has no place on the page yet")?;
                 self.open_whole(walk.tree(), id, &style, false);
@@ -455,6 +488,36 @@ impl Gather<'_> {
             frame.anchors.extend(anchors);
             open.frame = Arc::new(frame);
         }
+    }
+
+    /// Takes the ids from the innermost object, because it has a box of its own elsewhere.
+    fn unbind(&mut self) {
+        if let Some(open) = self.all.open.last_mut() {
+            let mut frame = Frame::clone(&open.frame);
+            frame.anchors.clear();
+            open.frame = Arc::new(frame);
+        }
+    }
+
+    /// Notes a side float. It is no content of the object that it is in, so that this is
+    /// as empty as before; see [`Self::control`].
+    fn float(&mut self, tree: &FoTree, node: NodeId, style: &Arc<ComputedStyle>) {
+        let frame = self.inner();
+        let link = self.all.link(tree);
+        let style_of_text = self.style(&frame.style).normal;
+        self.drafts.push(Draft {
+            style: style_of_text,
+            frame,
+            kind: InlineKind::Text,
+            len: Elastic::ZERO,
+            object: None,
+            float: Some(FloatAt {
+                offset: 0,
+                node,
+                style: Arc::clone(style),
+                link,
+            }),
+        });
     }
 
     /// Ends the innermost object. If it is empty, a piece without text stands for
@@ -606,6 +669,7 @@ impl Gather<'_> {
                 style,
                 len: Elastic::ZERO,
                 object: None,
+                float: None,
             });
         }
     }
@@ -627,6 +691,7 @@ impl Gather<'_> {
             style: Arc::clone(style),
             len,
             object: None,
+            float: None,
         });
         // The fonts refuse a text of 4 GiB, and pieces need more than that.
         (self.drafts.len() - 1) as u32
@@ -958,8 +1023,19 @@ impl Gather<'_> {
             }
         }
         let mut units = units.into_iter().peekable();
-        for (number, draft) in drafts.into_iter().enumerate() {
+        let mut floats = Vec::new();
+        for (number, mut draft) in drafts.into_iter().enumerate() {
             let start = text.len() as u32;
+            if let Some(float) = draft.float.take() {
+                floats.push(FloatAt {
+                    offset: start,
+                    ..float
+                });
+                // Nothing else can stand for floats without any text.
+                if units.peek().is_none() && pieces.is_empty() {
+                    draft.kind = InlineKind::Nothing;
+                }
+            }
             while let Some(unit) = units.next_if(|unit| unit.piece as usize == number) {
                 let at = text.len() as u32;
                 text.push(unit.c);
@@ -1046,6 +1122,7 @@ impl Gather<'_> {
         Ok(Some(Collected {
             text,
             frame: Arc::clone(&self.root),
+            floats,
         }))
     }
 

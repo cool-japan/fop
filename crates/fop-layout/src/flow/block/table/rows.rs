@@ -22,7 +22,7 @@ pub struct TableRows {
     /// The number of the first cell
     pub(super) first_cell: usize,
     /// Where the table begins in the reference-area
-    pub(super) start: Mpt,
+    pub(in crate::flow::block) start: Mpt,
     /// Where the columns begin and the last one ends in the table
     pub(super) offsets: Arc<[Mpt]>,
 }
@@ -97,6 +97,7 @@ impl Table {
         let end = range.start + offsets[columns.end] - after - edge.inline[1];
         let width = (end - start).max(0);
         CellSpace {
+            shift: 0,
             start,
             measure: Measure {
                 column: width,
@@ -114,6 +115,7 @@ impl Table {
         let edges = edge.inline.iter().sum::<Mpt>() + self.separation[0];
         let width = (self.available(measure) - edges).max(0);
         CellSpace {
+            shift: 0,
             start: 0,
             measure: Measure {
                 column: width,

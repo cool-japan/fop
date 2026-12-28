@@ -87,6 +87,18 @@ pub struct LineFormat {
     pub indent: Mpt,
     /// `last-line-end-indent` (7.16.3)
     pub end_indent: Mpt,
+    /// How far floats push the start edge of the whole block. That is a part of the
+    /// place of the lines, not of their width.
+    pub displaced: Mpt,
+}
+
+/// What floats take of the room for a line
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Inset {
+    /// At its start edge, and the same on a page that is bound at its end edge
+    pub start: [Mpt; 2],
+    /// At both edges together
+    pub both: Mpt,
 }
 
 impl LineFormat {
@@ -103,6 +115,16 @@ impl Paragraph {
     /// Divides the paragraph into lines, with their heights and baselines. The rest of a
     /// paragraph has no indent.
     pub fn break_lines(&mut self, block: &BlockLines, format: &LineFormat) {
+        self.break_lines_beside(block, format, &[]);
+    }
+
+    /// The same with floats beside the first lines
+    pub fn break_lines_beside(
+        &mut self,
+        block: &BlockLines,
+        format: &LineFormat,
+        insets: &[Inset],
+    ) {
         let end = self.items.len();
         self.lines.clear();
         if end <= self.first {
@@ -113,18 +135,27 @@ impl Paragraph {
         let mut indented = closing;
         indented.before += Elastic::rigid(format.end_indent);
         self.items.close(indented);
-        let first = [(format.width - format.indent).max(0)];
+        let inset = |line: usize| insets.get(line).copied().unwrap_or_default();
+        let indent = |line: usize| if line == 0 { format.indent } else { 0 };
+        let special = insets.len().max(usize::from(format.indent != 0));
+        let first: Vec<Mpt> = (0..special)
+            .map(|line| (format.width - indent(line) - inset(line).both).max(0))
+            .collect();
         let widths = Widths {
-            first: if format.indent == 0 { &[] } else { &first },
+            first: &first,
             rest: format.width.max(0),
         };
         let broken = break_lines(&self.items, self.first, widths, self.spaces());
         super::collect::work(broken.looks);
         self.items.close(closing);
         let mut from = self.first;
-        for to in broken.ends {
+        for (number, to) in broken.ends.into_iter().enumerate() {
             let size = block.line(self.line_pieces(from, to));
-            let start = if from == self.first { format.indent } else { 0 };
+            let indent = indent(number);
+            let Inset {
+                start: [start, bound_at_end],
+                both,
+            } = inset(number);
             let end_indent = if to == end { format.end_indent } else { 0 };
             let forced = self.items.joint(to).map(|joint| joint.cost.forced);
             self.lines.push(Line {
@@ -132,8 +163,9 @@ impl Paragraph {
                 height: size.height,
                 leading: size.leading,
                 baseline: size.baseline,
-                width: format.width - start - end_indent,
-                start,
+                width: format.width - indent - both - end_indent,
+                start: format.displaced + indent + start,
+                flipped: bound_at_end - start,
                 last: to == end || forced.is_some_and(|forced| forced != BreakTo::None),
             });
             from = to;
@@ -161,6 +193,38 @@ impl Paragraph {
             (Some(first), Some(last)) => first.start as usize..last.end as usize,
             _ => 0..0,
         }
+    }
+
+    /// How much longer a line is than its room, 0 if it fits or can be shrunk to do so
+    #[must_use]
+    pub fn excess(&self, line: &Line) -> Mpt {
+        let (from, to) = (line.items.start as usize, line.items.end as usize);
+        let len = self.items.extent(from, to);
+        let len = if self.spaces() == Spaces::Rigid {
+            len.opt
+        } else {
+            len.min
+        };
+        let over = len - line.width;
+        if over > TOLERANCE {
+            over
+        } else {
+            0
+        }
+    }
+
+    /// The byte where the text of a line ends
+    #[must_use]
+    pub(in crate::flow) fn line_end_offset(&self, line: usize) -> Option<u32> {
+        let last = (self.lines.get(line)?.items.end as usize).checked_sub(1)?;
+        Some(self.items.get(last)?.payload.text.end)
+    }
+
+    /// Whether something that can be seen is in a line before a byte of the text
+    #[must_use]
+    pub(in crate::flow) fn has_text_before(&self, line: usize, offset: u32) -> bool {
+        self.line_offset(line)
+            .is_some_and(|start| self.text.start_after(start) < offset)
     }
 
     /// Reports words that had to be broken in some of the lines, lines that are too long
@@ -222,14 +286,8 @@ impl Paragraph {
                 let message = format!("the line \"{text}\" ends where a keep forbids it");
                 self.report(KEEP_BROKEN, message, ("line", text), to - 1, tree, services)?;
             }
-            let len = self.items.extent(from, to);
-            let len = if self.spaces() == Spaces::Rigid {
-                len.opt
-            } else {
-                len.min
-            };
-            let over = len - line.width;
-            if over > TOLERANCE {
+            let over = self.excess(line);
+            if over > 0 {
                 let text = self.excerpt(from, to);
                 let over = Length::from_mpt(over);
                 let message = format!("the line \"{text}\" is {over} wider than its area");

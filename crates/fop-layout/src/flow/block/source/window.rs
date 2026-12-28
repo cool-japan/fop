@@ -9,7 +9,8 @@ use crate::area::page::LinkTarget;
 use crate::flow::axes::Axes;
 use crate::flow::block::table::content_widths;
 use crate::flow::block::viewport::{
-    axes, edges, is_from_right, report_values, Across, Limits, Placed, Viewport, Within,
+    axes, edges, is_from_right, report_values, report_width, Across, Limits, Placed, Viewport,
+    Within,
 };
 use crate::flow::block::{Anchor, BlockItem, Bound, BoxContent, Measure, Resume};
 use crate::flow::build::height;
@@ -261,7 +262,14 @@ impl<'t> FlowSource<'t> {
         // follows, whatever keeps and breaks ask for.
         open.has_empty = true;
         let (tree, place) = (self.walk.tree(), &floating.place);
-        let made = place.make(tree, Some(&open.made), self.measure, None, [None, None]);
+        let made = place.make(
+            tree,
+            Some(&open.made),
+            self.measure,
+            None,
+            [None, None],
+            [0; 2],
+        );
         self.anchors.push(Bound {
             anchor: Anchor::Placed(floating.node()),
             at: 2 * self.empty.len() as u32 + 1,
@@ -439,6 +447,67 @@ pub(in crate::flow) fn inline_container<'t>(
     })
 }
 
+/// The content of a side float
+#[derive(Debug)]
+pub(super) struct FloatWindow<'t> {
+    window: Window<'t>,
+    surroundings: Surroundings,
+    /// The width of the reference-area that it is made for
+    area: Mpt,
+}
+
+impl<'t> FloatWindow<'t> {
+    /// Lays out the content of a float in a reference-area of the width `area`. The walk is
+    /// before the float or behind it.
+    pub(super) fn new(
+        walk: &Walk<'t>,
+        (node, style): (NodeId, Arc<ComputedStyle>),
+        (surroundings, link, mode): (Surroundings, Option<LinkTarget>, WritingMode),
+        area: Mpt,
+        cx: &mut LayoutContext<'_>,
+    ) -> Result<Self> {
+        let surroundings = Surroundings {
+            height: None,
+            ..surroundings
+        };
+        let axes = Axes { mode, turns: 0 };
+        let room = surroundings.room(area, Limits::AUTO);
+        let object = (node, Arc::clone(&style));
+        let window = Window::new(walk, object, axes, room, (surroundings, link), cx)?;
+        let mut float = Self {
+            window,
+            surroundings,
+            area,
+        };
+        float.shrink(cx)?;
+        report_width(&float.made(), &style, area, cx)?;
+        Ok(float)
+    }
+
+    /// Lays the content out again if the area has another width.
+    pub(super) fn fit(&mut self, area: Mpt, cx: &mut LayoutContext<'_>) -> Result<()> {
+        if area == self.area {
+            return Ok(());
+        }
+        self.area = area;
+        let room = self.surroundings.room(area, Limits::AUTO);
+        self.window.fit(room, cx)?;
+        self.shrink(cx)
+    }
+
+    /// Makes it as wide as its content needs it (6.12.2).
+    fn shrink(&mut self, cx: &mut LayoutContext<'_>) -> Result<()> {
+        let [least, best] = content_widths(&self.window.made.list);
+        let width = best.min(self.area.max(least));
+        let room = self.surroundings.room(width, Limits::AUTO);
+        self.window.fit(room, cx)
+    }
+
+    pub(super) fn made(&self) -> Arc<Viewport> {
+        Arc::clone(&self.window.made)
+    }
+}
+
 struct Geometry {
     width: Mpt,
     across: Across,
@@ -459,6 +528,7 @@ fn space(line: Mpt) -> CellSpace {
             span: line,
         },
         containing: line,
+        shift: 0,
         edge: Some(CellEdge {
             block: [Edge::default(); 2],
             inline: [0; 2],

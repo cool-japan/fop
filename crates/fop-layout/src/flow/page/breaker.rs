@@ -204,7 +204,8 @@ struct Node {
 /// What two states must share so that their futures are equal
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Key {
-    /// Whether the next part has another width than the boxes, or the last one had it.
+    /// Whether the next part has another width than the boxes, or the last one had it, or
+    /// the boxes are made for a place beside a float that is on the part before.
     /// These states come after all others.
     waits: bool,
     /// For a last part that had another width, the joint where it begins
@@ -359,6 +360,9 @@ impl PageBreaker {
                 self.narrow();
                 continue;
             }
+            if let Some(best) = self.decide(list, source, parts, cx)? {
+                return Ok(self.commit_to(best));
+            }
             let Some((key, at)) = self.open.pop_first() else {
                 return Ok(Vec::new());
             };
@@ -430,7 +434,8 @@ impl PageBreaker {
         let place = node.place;
         Key {
             // Footnotes have a width of their own.
-            waits: width(parts, place) != self.width && !is_end(list, node.joint),
+            waits: (width(parts, place) != self.width || is_to_remake(list, node.joint))
+                && !is_end(list, node.joint),
             joint: node.joint,
             done: false,
             class: self.class(place, parts),
@@ -478,7 +483,8 @@ impl PageBreaker {
             // No box has been made since, perhaps because of the limit.
             self.turned.clone().filter(|at| at.joint == joint)
         });
-        if let Some(at) = place.filter(|_| is_missing || width != self.width) {
+        let is_other = is_missing || width != self.width || is_to_remake(list, joint);
+        if let Some(at) = place.filter(|_| is_other) {
             list.truncate(at.joint);
             source.limit(self.limit);
             source.resume(&at, measure(width))?;
@@ -518,9 +524,60 @@ impl PageBreaker {
         Ok(self.commit_to(before))
     }
 
-    /// Ends all ways but the one to a state, and returns the parts up to there.
+    /// Chooses among the ways if one of them waits because the content after its break
+    /// stands beside a float now, and all others are as long. Those that wait cannot go on
+    /// to be compared further ahead.
+    fn decide(
+        &mut self,
+        list: &List<BlockItem>,
+        source: &dyn BlockSource,
+        parts: &dyn Parts,
+        cx: &LayoutContext<'_>,
+    ) -> Result<Option<usize>> {
+        let mut least = None;
+        for (key, &at) in self.open.iter().rev().take_while(|(key, _)| key.waits) {
+            let node = &self.nodes[at];
+            if key.done || node.step.unsure || width(parts, node.place) != self.width {
+                return Ok(None);
+            }
+            least = Some(least.map_or(node.depth, |least: u32| least.min(node.depth)));
+        }
+        let Some(depth) = least.filter(|&depth| depth > 0) else {
+            return Ok(None);
+        };
+        let is_short = |(key, &at): (&Key, &usize)| key.done || self.nodes[at].depth < depth;
+        if self.open.iter().any(is_short) {
+            return Ok(None);
+        }
+        self.count_lines(list, source, parts, cx)?;
+        let mut best = None;
+        for &at in self.open.values() {
+            let mut at = at;
+            while self.nodes[at].depth > depth {
+                at = self.nodes[at].previous;
+            }
+            best = match best {
+                Some(best) if best == at || !self.is_better(at, best) => Some(best),
+                _ => Some(at),
+            };
+        }
+        Ok(best)
+    }
+
+    /// Whether a state is on the way to another one
+    fn is_on_way(&self, state: usize, mut to: usize) -> bool {
+        // A state comes after its ancestors.
+        while to > state {
+            to = self.nodes[to].previous;
+        }
+        to == state
+    }
+
+    /// Ends all ways but those over a state, and returns the parts up to there.
     fn commit_to(&mut self, at: usize) -> Vec<Chosen> {
-        self.open.retain(|_, &mut open| open == at);
+        let mut open = std::mem::take(&mut self.open);
+        open.retain(|_, &mut open| self.is_on_way(at, open));
+        self.open = open;
         if at == 0 {
             Vec::new()
         } else {
@@ -1064,6 +1121,11 @@ const fn section() -> Section {
         columns: 1,
         first_joint: 0,
     }
+}
+
+/// Whether the content after a joint is another one after a break there
+fn is_to_remake(list: &List<BlockItem>, joint: usize) -> bool {
+    list.joint(joint).is_some_and(|joint| joint.cost.remake)
 }
 
 fn is_end(list: &List<BlockItem>, joint: usize) -> bool {

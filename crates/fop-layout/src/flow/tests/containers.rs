@@ -10,7 +10,7 @@ use crate::area::page::PageNodeKind;
 use fop_core::FoTree;
 
 /// The rectangles of the boxes of an object on a page, in points
-fn boxes(tree: &FoTree, pages: &Pages, page: usize, id: &str) -> Vec<[f64; 4]> {
+pub(super) fn boxes(tree: &FoTree, pages: &Pages, page: usize, id: &str) -> Vec<[f64; 4]> {
     let object = tree.id_registry().lookup_id(id).expect("test: an id");
     let nodes = pages.pages[page].nodes.iter();
     let nodes = nodes
@@ -32,12 +32,12 @@ fn windows(pages: &Pages, page: usize) -> Vec<([f64; 4], Option<[f32; 6]>, bool)
 }
 
 /// The text, left end and top of every line of a page
-fn starts(pages: &Pages, page: usize) -> Vec<(String, f64, f64)> {
+pub(super) fn starts(pages: &Pages, page: usize) -> Vec<(String, f64, f64)> {
     let lines = pages.lines(page).into_iter();
     lines.map(|(text, x, _, y)| (text, x, y)).collect()
 }
 
-fn at(text: &str, x: f64, y: f64) -> (String, f64, f64) {
+pub(super) fn at(text: &str, x: f64, y: f64) -> (String, f64, f64) {
     (text.to_owned(), x, y)
 }
 

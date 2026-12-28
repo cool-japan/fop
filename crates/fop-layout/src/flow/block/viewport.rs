@@ -89,6 +89,13 @@ pub(super) struct Limits {
 }
 
 impl Limits {
+    /// None at all
+    pub const AUTO: Self = Self {
+        min: 0,
+        given: None,
+        max: Mpt::MAX,
+    };
+
     /// `base` is what percentages refer to. Without it they are as if they were not given
     /// (7.15.3).
     pub fn new(range: &LengthRange, base: Option<Mpt>) -> Self {
@@ -623,6 +630,24 @@ pub(super) fn block_container<'t>(
         source.leave(out);
     }
     Ok(())
+}
+
+/// Reports a float that is wider than the area where it stands.
+pub(super) fn report_width(
+    viewport: &Viewport,
+    style: &ComputedStyle,
+    area: Mpt,
+    cx: &LayoutContext<'_>,
+) -> Result<()> {
+    let over = viewport.size[0] - area;
+    if over <= 1 {
+        return Ok(());
+    }
+    let node = cx.tree.get(viewport.node);
+    let name = node.map_or("", |node| node.data.element_name());
+    let over = Length::from_mpt(over);
+    let message = format!("fo:{name} is {over} wider than the area that it is in");
+    overflow(style, node, message, cx.services)
 }
 
 /// Reports values of properties that have no effect on a container yet.

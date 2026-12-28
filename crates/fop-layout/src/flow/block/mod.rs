@@ -11,6 +11,7 @@ use super::element::{BreakCost, BreakTo, Elastic, Item, Joint, List, Payload};
 use super::frame::{between, Between, Case, Frame, SpaceSpec};
 use super::inline::items::Paragraph;
 use super::{LayoutContext, Mpt};
+use float::Beside;
 use fop_core::style::LengthPercent;
 use fop_core::{ComputedStyle, NodeId, Result};
 use fop_types::Length;
@@ -97,6 +98,8 @@ pub struct BlockItem {
     pub anchors: Vec<Bound>,
     /// The containers that are at [`Anchor::Placed`] among these
     pub placed: Vec<Arc<Placed>>,
+    /// What the side floats around it do
+    pub beside: Option<Box<Beside>>,
 }
 
 impl BlockItem {
@@ -110,6 +113,7 @@ impl BlockItem {
             trailing: Vec::new(),
             anchors: Vec::new(),
             placed: Vec::new(),
+            beside: None,
         }
     }
 }
@@ -256,6 +260,11 @@ impl List<BlockItem> {
             next.content.leading(),
         ];
         add_leading(&mut joint, &around, leading);
+        if let Some(beside) = &next.beside {
+            // Lines beside floats stay where they are.
+            joint.none = Elastic::rigid(joint.none.opt + beside.extra);
+            joint.after += Elastic::rigid(beside.extra);
+        }
         if let BoxContent::Cut { group, cut: 1 } = &next.content {
             let mut cost = *group.outside(0);
             cost.join(&joint.cost);

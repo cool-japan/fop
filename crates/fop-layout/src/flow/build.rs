@@ -198,6 +198,7 @@ impl<'l> AreaBuilder<'_, '_, 'l> {
         let mut next = from;
         while next < to {
             services.ctx.checkpoint()?;
+            self.side_floats(next, services)?;
             next = if let Some(row) = self.list.row(next, to) {
                 let ends = [next == from, row.end == to];
                 let end = row.end;
@@ -209,6 +210,29 @@ impl<'l> AreaBuilder<'_, '_, 'l> {
             };
             let case = if next == to { Case::Before } else { Case::None };
             self.joint(next, case, services)?;
+        }
+        Ok(())
+    }
+
+    /// Adds the side floats that stand at a box, which begins where the builder is.
+    fn side_floats(&mut self, number: usize, services: Services<'_>) -> Result<()> {
+        let beside = self.list.get(number);
+        let beside = beside.and_then(|item| item.payload.beside.as_deref());
+        for float in beside.iter().flat_map(|beside| &beside.floats) {
+            services.ctx.checkpoint()?;
+            let within = float.within;
+            let reference = within.map_or(*self.reference, |w| w.reference(self.reference));
+            let start = float.start[usize::from(reference.bound_at_end)];
+            let [width, height] = float.viewport.size;
+            let top = self.at + float.down;
+            let area = reference.area_of(start..start + width, top..top + height);
+            let rect = area.map(|at| Length::from_mpt(at).millipoints());
+            self.references.object(&float.anchors, rect, [false; 2]);
+            let bound_at_end = reference.bound_at_end;
+            let (references, nodes) = (&mut *self.references, &mut *self.nodes);
+            float
+                .viewport
+                .paint(nodes, area, bound_at_end, references, services)?;
         }
         Ok(())
     }
@@ -639,7 +663,13 @@ impl<'l> AreaBuilder<'_, '_, 'l> {
             return Ok(());
         };
         work(1 + around.closing.len() + around.opening.len());
-        let [leading, before_line] = self.leading(number, &around, case);
+        // Lines beside floats are where they have been broken for.
+        let next = self.list.get(number).filter(|_| case != Case::Before);
+        let beside = next.and_then(|item| item.payload.beside.as_deref());
+        let extra = beside.map_or(0, |beside| beside.extra);
+        let is_rigid = beside.is_some() && case == Case::None;
+        let ratio = if is_rigid { 0.0 } else { self.ratio };
+        let [leading, before_line] = self.leading(number, &around, (case, ratio));
         self.expect(number, &around, case);
         let (end_of_box, start) = (self.at, self.at + leading);
         let broken: Vec<&'l Frame> = if case == Case::None {
@@ -660,12 +690,11 @@ impl<'l> AreaBuilder<'_, '_, 'l> {
             }
         }
 
-        let ratio = self.ratio;
         let mut marks: Vec<Mark<'l>> = Vec::new();
         let set = |space: Elastic| space.at(ratio);
         let len = around.place(case, self.repeat, set, |mark| marks.push(mark));
         for mark in &marks {
-            let at = start + mark.at;
+            let at = start + mark.at + if mark.side == 0 { extra } else { 0 };
             // Frames that are broken are opened above and closed below, because they
             // have marks only if they retain some of their edge.
             let is_broken = known.contains(&mark.frame.id);
@@ -678,7 +707,7 @@ impl<'l> AreaBuilder<'_, '_, 'l> {
                 (MarkKind::Edge, ..) => self.leave(at, false, services)?,
             }
         }
-        self.at = start + len + before_line;
+        self.at = start + len + extra + before_line;
 
         if case == Case::Before {
             // The edges at the end follow each other from the innermost outwards.
@@ -718,7 +747,7 @@ impl<'l> AreaBuilder<'_, '_, 'l> {
 
     /// The half-leading that is no part of the lines around a joint: right after the
     /// line before, and right before the line after
-    fn leading(&self, number: usize, around: &Between<'_>, case: Case) -> [Mpt; 2] {
+    fn leading(&self, number: usize, around: &Between<'_>, (case, ratio): (Case, f64)) -> [Mpt; 2] {
         let of = |number: usize| self.list.get(number)?.payload.content.leading();
         let before = number.checked_sub(1).and_then(of).map(|spaces| spaces[1]);
         let after = of(number).map(|spaces| spaces[0]);
@@ -727,7 +756,7 @@ impl<'l> AreaBuilder<'_, '_, 'l> {
             return [0; 2];
         }
         let spaces = around.leading(case, before, after);
-        spaces.map(|space| space.at(self.ratio))
+        spaces.map(|space| space.at(ratio))
     }
 
     /// Whether the next frame around those that are open is a table cell. Its box is there
