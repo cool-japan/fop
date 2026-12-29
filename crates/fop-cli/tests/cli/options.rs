@@ -235,6 +235,8 @@ fn every_option_has_an_effect() {
         added("--keywords", &pdf, &["K"]),
         added("--pdf-version", &pdf, &["1.7"]),
         added("--pdfa", &pdf, &[]),
+        added("--accessibility", &pdf, &[]),
+        added("--pdf-ua", &pdf, &[]),
         // Without it there is no file.
         added(
             "--pdfa-transparency",

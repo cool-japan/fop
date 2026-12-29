@@ -240,15 +240,19 @@ pub fn translate(args: Vec<OsString>) -> Result<Vec<OsString>, String> {
                 let value = mandatory(&name, rest.next_if(|next| !is_option(next)))?;
                 match value.to_str() {
                     Some("PDF/A-1b") => push_flag("--pdfa", &mut flags, &mut out),
-                    Some("PDF/UA-1") => push_flag("--pdfua", &mut flags, &mut out),
+                    Some("PDF/A-1a") => push_flag("--pdfa=PDF/A-1a", &mut flags, &mut out),
+                    Some("PDF/A-2a") => push_flag("--pdfa=PDF/A-2a", &mut flags, &mut out),
+                    Some("PDF/A-3a") => push_flag("--pdfa=PDF/A-3a", &mut flags, &mut out),
+                    Some("PDF/UA-1") => push_flag("--pdf-ua", &mut flags, &mut out),
                     Some("PDF/A-2b") => push_flag("--pdfa=PDF/A-2b", &mut flags, &mut out),
                     Some("PDF/A-2u") => push_flag("--pdfa=PDF/A-2u", &mut flags, &mut out),
                     Some("PDF/A-3b") => push_flag("--pdfa=PDF/A-3b", &mut flags, &mut out),
                     Some("PDF/A-3u") => push_flag("--pdfa=PDF/A-3u", &mut flags, &mut out),
                     _ => {
                         return Err(format!(
-                            "PDF profile '{}' is not supported (supported: PDF/A-1b, PDF/A-2b, \
-                             PDF/A-2u, PDF/A-3b and PDF/A-3u)",
+                            "PDF profile '{}' is not supported (supported: PDF/A-1a, PDF/A-1b, \
+                             PDF/A-2a, PDF/A-2b, PDF/A-2u, PDF/A-3a, PDF/A-3b, PDF/A-3u and \
+                             PDF/UA-1)",
                             value.to_string_lossy()
                         ))
                     }
@@ -384,6 +388,8 @@ mod tests {
         check(&["-pdfa1b", "b.pdf"], &["--pdf=b.pdf", "--pdfa"]);
         check(&["-pdfprofile", "PDF/A-1b"], &["--pdfa"]);
         check(&["-pdfprofile", "PDF/A-3u"], &["--pdfa=PDF/A-3u"]);
+        check(&["-pdfprofile", "PDF/A-1a"], &["--pdfa=PDF/A-1a"]);
+        check(&["-pdfprofile", "PDF/UA-1"], &["--pdf-ua"]);
     }
 
     #[test]
@@ -437,7 +443,7 @@ mod tests {
                 "{error}"
             );
         }
-        for name in ["PDF/X-3:2003", "PDF/A-2a"] {
+        for name in ["PDF/X-3:2003", "PDF/A-1u"] {
             let error = run(&["-pdfprofile", name]).expect_err("");
             assert!(error.contains(name), "{error}");
         }

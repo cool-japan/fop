@@ -35,6 +35,8 @@ pub struct PdfConfig {
     pub compress: Option<bool>,
     pub version: Option<String>,
     pub pdfa: Option<PdfALevel>,
+    /// Whether the file has to conform to PDF/UA-1
+    pub is_ua: bool,
     pub owner_password: Option<String>,
     pub user_password: Option<String>,
     /// The name that `--encryption` has for it
@@ -58,7 +60,6 @@ const RESTRICTIONS: [&str; 8] = [
 /// Elements of `<renderer>` that this program has no setting for, for all formats
 const WITHOUT_SETTING: &[(&str, Option<&str>, &str)] = &[
     // PDF
-    ("pdf-ua-mode", None, "tagged PDF cannot be written"),
     ("pdf-x-mode", None, "PDF/X cannot be written"),
     ("pdf-vt-mode", None, "PDF/VT cannot be written"),
     ("output-profile", None, "there is one colour profile, sRGB"),
@@ -319,8 +320,15 @@ impl Reader<'_> {
                         None => self.no_effect(
                             child,
                             None,
-                            "the profiles are PDF/A-1b, 2b, 2u, 3b and 3u",
+                            "the profiles are PDF/A-1a, 1b, 2a, 2b, 2u, 3a, 3b and 3u",
                         ),
+                    }
+                }
+                "pdf-ua-mode" if is_pdf => {
+                    self.leaf(child, &[]);
+                    match child.text.as_str() {
+                        "PDF/UA-1" => config.pdf.is_ua = true,
+                        _ => self.no_effect(child, None, "the profile is PDF/UA-1"),
                     }
                 }
                 "encryption-params" if is_pdf => self.encryption(child, &mut config.pdf)?,

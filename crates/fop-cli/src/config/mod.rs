@@ -48,6 +48,8 @@ pub struct Config {
     pub strict_validation: bool,
     /// The fonts for the output format, if the file says something about them
     pub fonts: Option<Fonts>,
+    /// Whether PDF files are tagged
+    pub is_accessible: bool,
     /// Family, and the one to use in its place
     pub substitutions: Vec<(String, String)>,
     pub pdf: PdfConfig,
@@ -58,11 +60,6 @@ pub struct Config {
 /// Elements of `<fop>` that this program has no setting for, and the value that says
 /// what it does anyway
 const WITHOUT_SETTING: &[(&str, Option<&str>, &str)] = &[
-    (
-        "accessibility",
-        Some("false"),
-        "tagged PDF cannot be written",
-    ),
     (
         "hyphenation-base",
         None,
@@ -180,6 +177,15 @@ impl Reader<'_> {
                 }
                 "strict-configuration" => config.is_strict = self.boolean(element)?,
                 "strict-validation" => config.strict_validation = self.boolean(element)?,
+                "accessibility" => {
+                    config.is_accessible = self.boolean(element)?;
+                    self.leaf(element, &["keep-empty-tags"]);
+                    let keeps = element.attribute("keep-empty-tags");
+                    if config.is_accessible && keeps == Some("true") {
+                        let reason = "only cells of tables are tagged without content";
+                        self.no_effect(element, Some("keep-empty-tags"), reason);
+                    }
+                }
                 // These need the others first.
                 "fonts" | "renderers" => {}
                 "complex-scripts" => {
@@ -227,12 +233,7 @@ impl Reader<'_> {
         match entry {
             // The program does this in any case.
             Some((_, Some(usual), _)) if *usual == element.text => {
-                let known: &[&str] = match element.name.as_str() {
-                    // It is about tagged PDF, too.
-                    "accessibility" => &["keep-empty-tags"],
-                    _ => &[],
-                };
-                self.leaf(element, known);
+                self.leaf(element, &[]);
             }
             Some((_, _, reason)) => self.no_effect(element, None, reason),
             None => self.unknown(element, None),

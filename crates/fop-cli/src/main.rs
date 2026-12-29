@@ -20,6 +20,7 @@ use clap::Parser;
 use fop_context::Resource;
 #[cfg(feature = "xslt")]
 use fop_render::OutputFile;
+use fop_render::PdfCompliance;
 use std::ffi::OsString;
 use std::io;
 use std::panic::{self, AssertUnwindSafe};
@@ -383,8 +384,8 @@ fn check_pdf(
         reporter.start_phase("Validating PDF...");
         let phase = Instant::now();
         let password = (job.pdf.encryption.as_ref()).map_or("", Encryption::user_password);
-        let level = job.pdf.compliance.and_then(|mode| mode.pdfa());
-        let (report, outcome) = verify::validate(pdf, strict, password, level);
+        let mode = job.pdf.compliance.unwrap_or(PdfCompliance::Standard);
+        let (report, outcome) = verify::validate(pdf, strict, password, mode);
         if outcome.is_ok() {
             reporter.finish_phase("PDF validation passed", phase.elapsed());
             // The JSON report contains them anyway.

@@ -2,7 +2,7 @@
 
 use fop_context::Event;
 use fop_core::Length;
-use fop_render::{PdfALevel, PdfCompliance, PdfPermissions, TransparentImages};
+use fop_render::{PdfCompliance, PdfPermissions, TransparentImages};
 use fop_resources::Uri;
 use log::warn;
 use std::ffi::{OsStr, OsString};
@@ -188,6 +188,8 @@ pub struct PdfOptions {
     pub version: Option<String>,
     pub metadata: Metadata,
     pub compliance: Option<PdfCompliance>,
+    /// Whether the file is tagged in any case
+    pub is_accessible: bool,
     pub transparent_images: TransparentImages,
     pub encryption: Option<Encryption>,
     pub compress: bool,
@@ -257,7 +259,7 @@ impl Job {
             pdf_version,
             pdfa,
             pdfa_transparency,
-            pdfua,
+            pdf_ua,
             accessibility,
             // The default, unless --no-compress comes later or the configuration says so.
             compress,
@@ -330,16 +332,6 @@ impl Job {
             ),
             (fail_fast, "--fail-fast", "use --abort-on error"),
             (images_dir.is_some(), "--images-dir", "use --base-uri"),
-            (
-                accessibility,
-                "--accessibility (-a)",
-                "tagged PDF cannot be written",
-            ),
-            (
-                pdfua,
-                "--pdfua",
-                "tagged PDF, which PDF/UA-1 needs, cannot be written",
-            ),
             (pcl.is_some(), "--pcl", "PCL cannot be written"),
         ])?;
 
@@ -466,16 +458,26 @@ impl Job {
                 )));
             }
         }
+        let is_ua = pdf_ua || configured.pdf.is_ua;
+        if is_ua && pdfa.is_none() && version.as_deref().is_some_and(|v| v != "1.7") {
+            let name = if pdf_ua {
+                "--pdf-ua"
+            } else {
+                "<pdf-ua-mode> in the configuration file"
+            };
+            return Err(CliError::usage(format!(
+                "{name} requires PDF version 1.7, on which ISO 14289-1 is based"
+            )));
+        }
         // Only part 1 does not have transparency.
-        let transparent_images = match (pdfa_transparency.as_deref(), pdfa) {
+        let is_part_1 = pdfa.is_some_and(|level| level.part() == 1);
+        let transparent_images = match (pdfa_transparency.as_deref(), is_part_1) {
             (None, _) => TransparentImages::default(),
-            (Some("flatten"), Some(PdfALevel::A1b)) => TransparentImages::Flatten,
-            (Some(_), Some(PdfALevel::A1b)) => TransparentImages::Refuse,
-            (Some(_), _) => {
-                return Err(CliError::usage(
-                    "--pdfa-transparency is for PDF/A-1b only, which has no transparency",
-                ))
-            }
+            (Some("flatten"), true) => TransparentImages::Flatten,
+            (Some(_), true) => TransparentImages::Refuse,
+            (Some(_), _) => return Err(CliError::usage(
+                "--pdfa-transparency is for PDF/A-1a and PDF/A-1b only, which have no transparency",
+            )),
         };
         let restricted = |option: bool, name: &str| {
             option
@@ -595,6 +597,8 @@ impl Job {
             (is_restricted && !loads, "--allow"),
             (version.is_some() && !is_pdf, "--pdf-version"),
             (pdfa_option && !is_pdf, "--pdfa"),
+            (pdf_ua && !is_pdf, "--pdf-ua"),
+            (accessibility && !is_pdf, "--accessibility"),
             (
                 pdfa_transparency.is_some() && !is_pdf,
                 "--pdfa-transparency",
@@ -629,7 +633,9 @@ impl Job {
             pdf: PdfOptions {
                 version,
                 metadata,
-                compliance: pdfa.map(PdfCompliance::from),
+                compliance: Some(PdfCompliance::new(pdfa, is_ua))
+                    .filter(|mode| *mode != PdfCompliance::Standard),
+                is_accessible: accessibility || configured.is_accessible,
                 transparent_images,
                 encryption,
                 compress: match (compress, no_compress) {

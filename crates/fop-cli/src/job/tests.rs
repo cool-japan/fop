@@ -2,6 +2,7 @@ use super::*;
 use crate::error::ErrorKind;
 use clap::Parser;
 use fop_context::{CollectSink, Context, Event, EventId, Severity};
+use fop_render::PdfALevel;
 use std::sync::Arc;
 
 fn job(args: &[&str]) -> CliResult<Job> {
@@ -333,8 +334,6 @@ fn options_that_do_nothing_are_refused() {
         &["--max-memory", "100"],
         &["--fail-fast"],
         &["--images-dir", "x"],
-        &["--accessibility"],
-        &["--pdfua"],
         &["--pcl", "x"],
         &["--pdf-version", "2.0"],
     ] {
@@ -381,6 +380,26 @@ fn pdf_options() {
 }
 
 #[test]
+fn tagged_pdf() {
+    let run = |args: &[&'static str]| {
+        let pdf = accepted(&[&["in.fo", "out.pdf"], args].concat()).pdf;
+        (pdf.compliance, pdf.is_accessible)
+    };
+    assert_eq!(run(&[]), (None, false));
+    assert_eq!(run(&["-a"]), (None, true));
+    assert_eq!(run(&["--accessibility"]), (None, true));
+    let ua = Some(PdfCompliance::PdfUA1);
+    assert_eq!(run(&["--pdf-ua"]), (ua, false));
+    assert_eq!(run(&["--pdf-ua", "--pdf-version", "1.7"]), (ua, false));
+    let both = Some(PdfCompliance::PdfAUA1(PdfALevel::A2a));
+    assert_eq!(run(&["--pdf-ua", "--pdfa=2a"]), (both, false));
+    refused(
+        &["in.fo", "out.pdf", "--pdf-ua", "--pdf-version", "1.4"],
+        "--pdf-ua requires PDF version 1.7",
+    );
+}
+
+#[test]
 fn pdfa_conflicts() {
     let with = |args: &[&'static str]| [&["in.fo", "out.pdf", "--pdfa"], args].concat();
     assert_eq!(
@@ -393,6 +412,9 @@ fn pdfa_conflicts() {
         ("--pdfa=PDF/A-1b", PdfCompliance::PdfA1b),
         ("--pdfa=PDF/A-2b", PdfCompliance::PdfA2b),
         ("--pdfa=2u", PdfCompliance::PdfA2u),
+        ("--pdfa=PDF/A-1a", PdfCompliance::PdfA1a),
+        ("--pdfa=2a", PdfCompliance::PdfA2a),
+        ("--pdfa=3A", PdfCompliance::PdfA3a),
         ("--pdfa=3B", PdfCompliance::PdfA3b),
         ("--pdfa=pdf/a-3u", PdfCompliance::PdfA3u),
     ] {

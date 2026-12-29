@@ -327,7 +327,8 @@ fn properties_without_effect_are_reported() {
             r#"glyph-orientation-horizontal="90""#,
             Some("glyph-orientation-horizontal"),
         ),
-        (r#"role="H1""#, Some("role")),
+        // It has an effect in tagged PDF.
+        (r#"role="H1""#, None),
         (r#"role="none""#, None),
         (r#"source-document="url(a.xml)""#, Some("source-document")),
         (r#"source-document="none""#, None),

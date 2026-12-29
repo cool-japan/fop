@@ -39,7 +39,6 @@ fn unknown_and_unsupported_words_are_errors() {
     for (word, message) in [
         ("-conserve", "--conserve is not supported yet"),
         ("-flush", "--flush is not supported yet"),
-        ("-a", "--accessibility (-a) is not supported yet"),
         ("-x", "'-x' is not supported"),
         ("-at", "use -out <mime> <file>"),
         ("-print", "'-print' is not supported"),

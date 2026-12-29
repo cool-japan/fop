@@ -1,6 +1,6 @@
 //! Checks of the generated PDF (`--validate` and `--render-verify`).
 
-use fop_render::{PdfALevel, PdfValidator, ValidationResult};
+use fop_render::{PdfCompliance, PdfValidator, ValidationResult};
 use log::info;
 
 use crate::error::{CliError, CliResult, ErrorContext, ErrorKind};
@@ -10,12 +10,12 @@ use crate::report::ValidationReport;
 const DEFAULT_DPI: u32 = 72;
 
 /// Check a PDF, which the password opens if it is encrypted. With `strict`, warnings
-/// are failures. `level` is the profile of PDF/A that it was written for.
+/// are failures. `mode` is what it has to conform to.
 pub fn validate(
     pdf: &[u8],
     strict: bool,
     password: &str,
-    level: Option<PdfALevel>,
+    mode: PdfCompliance,
 ) -> (ValidationReport, CliResult<()>) {
     let validator = if strict {
         PdfValidator::new_strict()
@@ -23,9 +23,14 @@ pub fn validate(
         PdfValidator::new()
     }
     .with_password(password);
-    let validator = match level {
+    let validator = match mode.pdfa() {
         Some(level) => validator.with_pdfa(level),
         None => validator,
+    };
+    let validator = if mode.requires_pdfua() {
+        validator.with_pdfua()
+    } else {
+        validator
     };
     let result = validator.validate_pdf(pdf);
     let failed = result.has_errors() || (strict && !result.is_ok());
