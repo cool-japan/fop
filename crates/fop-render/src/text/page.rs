@@ -7,8 +7,7 @@ use crate::paint::{
     Shape, Surroundings, TextRun, Tiles,
 };
 use fop_core::{FoNodeData, FoTree, NodeId};
-use fop_layout::area::line_text;
-use fop_layout::area::{PageArea, PageNode, PageSink};
+use fop_layout::area::{line_text, Origin, PageArea, PageNode, PageSink};
 use fop_resources::ImageId;
 use fop_types::Result;
 use std::collections::HashMap;
@@ -176,7 +175,7 @@ impl Collector<'_, '_> {
     }
 
     /// Adds a text that fills this rectangle, unless it is cut off.
-    fn add(&mut self, text: String, place: Frame, font_size: f64) {
+    fn add(&mut self, text: String, place: Frame, font_size: f64, origin: Option<&Origin>) {
         let (now, turn) = self.now();
         let on_page = bounds(now.matrix, place);
         let is_seen = |seen| intersection(seen, on_page).is_some();
@@ -191,6 +190,7 @@ impl Collector<'_, '_> {
             height: place.height.max(font_size),
             middle: place.y + place.height / 2.0,
             font_size: font_size.max(1.0),
+            origin: origin.cloned(),
         };
         let (region, column) = (self.region, self.column);
         let place = (region, column, turn);
@@ -269,11 +269,11 @@ impl Painter for Collector<'_, '_> {
         let below = -f64::from(metrics.descent) * unit;
         let width = run.line.width().to_pt();
         let place = Frame::new(run.x, run.baseline - above, width, above + below);
-        self.add(line_text(run.line), place, run.size);
+        self.add(line_text(run.line), place, run.size, run.origin);
     }
 
     fn image(&mut self, _image: ImageId, frame: Frame) {
-        self.add("[IMAGE]".to_string(), frame, 12.0);
+        self.add("[IMAGE]".to_string(), frame, 12.0, None);
     }
 
     /// The image of a background says nothing.
