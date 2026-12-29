@@ -11,14 +11,9 @@ use read_fonts::model::glyph::outline::{DrawMemory, DrawOptions, PathElement};
 use read_fonts::model::Font;
 use read_fonts::FileRef;
 
-const DEJAVU_SANS: &str = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf";
-
 fn dejavu_bytes() -> Vec<u8> {
-    assert!(
-        std::path::Path::new(DEJAVU_SANS).exists(),
-        "DejaVu Sans not found at {DEJAVU_SANS:?}; install fonts-dejavu-core",
-    );
-    std::fs::read(DEJAVU_SANS).expect("test: read DejaVu Sans")
+    let font = crate::installed_font::dejavu_sans(400);
+    font.expect("test: install fonts-dejavu-core").to_vec()
 }
 
 /// The data of DejaVu Sans with another `fsType`. Its `OS/2` table has version 1,
@@ -280,8 +275,8 @@ fn subsets_have_a_tag_that_depends_on_the_glyphs() {
 
 #[test]
 fn a_face_of_a_collection_is_embedded_alone() {
-    let bold = std::fs::read(DEJAVU_SANS.replace(".ttf", "-Bold.ttf")).expect("test: bold font");
-    let both = collection(&[dejavu_bytes(), bold]);
+    let bold = crate::installed_font::dejavu_sans(700).expect("test: bold font");
+    let both = collection(&[dejavu_bytes(), bold.to_vec()]);
     let objects = objects(both, 1, "A");
     assert!(objects.base_font.ends_with("+DejaVuSans-Bold"));
     // Advance of A in DejaVu Sans Bold: 1585 units
@@ -372,23 +367,13 @@ fn astral_characters_roundtrip() {
 /// (ISO 32000-1, 9.7.4.2 and table 126). Needs a font with such outlines.
 #[test]
 fn cff_fonts_are_embedded_as_cid_font_type_0() {
-    let directories = ["opentype", "OTF", "truetype"];
-    let root = std::path::Path::new("/usr/share/fonts");
-    let mut open: Vec<_> = directories.iter().map(|name| root.join(name)).collect();
-    let mut files = Vec::new();
-    while let Some(directory) = open.pop() {
-        for entry in std::fs::read_dir(directory).into_iter().flatten().flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                open.push(path);
-            } else if path.extension().is_some_and(|e| e == "otf") {
-                files.push(path);
-            }
+    let fonts = crate::installed_font::installed_fonts();
+    let cff = fonts.faces().find_map(|(id, _)| {
+        let face = fonts.face(id)?;
+        let data = face.data().to_vec();
+        if data.starts_with(b"ttcf") {
+            return None;
         }
-    }
-    files.sort();
-    let cff = files.iter().find_map(|path| {
-        let data = std::fs::read(path).ok()?;
         let font = PdfFont::from_ttf_data(data.clone()).ok()?;
         let usable = "Hamburg".chars().all(|c| font.char_width(c).is_some())
             && matches!(&font.source, Source::Embedded(p) if p.subset.kind() == ProgramKind::CffCid);

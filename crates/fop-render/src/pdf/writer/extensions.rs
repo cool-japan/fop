@@ -3,6 +3,7 @@
 use crate::engine::Conversion;
 use crate::paint::LINK_LEFT_OUT;
 use crate::pdf::document::info::{is_language_tag, is_trapped, PdfDate};
+use crate::pdf::document::xmp::Packet;
 use crate::pdf::document::{
     is_mime_type, mime_type, FileRelationship, PdfAttachment, PdfDocument, PdfInfo, PdfOutlineItem,
 };
@@ -18,6 +19,9 @@ fn ignored(what: &str, why: &str, location: Location) -> Event {
     let message = format!("{what} is ignored: {why}");
     Event::new(ENTRY_IGNORED, Severity::Warning, message).at(location)
 }
+
+/// Metadata in `fo:declarations` that are not XMP
+const METADATA_LEFT_OUT: EventId = EventId::new("render.metadata-left-out");
 
 /// The scheme of links to embedded files, as in Apache FOP
 pub(super) const EMBEDDED_FILE: &str = "embedded-file:";
@@ -166,12 +170,51 @@ pub(super) fn complete(
         let event = Event::new(ENTRY_IGNORED, Severity::Warning, message);
         doc.problems.push(event);
     }
+    check_metadata(doc)?;
     for problem in std::mem::take(&mut doc.problems) {
         conversion.context().report(problem)?;
     }
     for file in &fo_tree.extensions.embedded_files {
         let attachment = attachment(file, fo_tree, conversion)?;
         doc.attachments.push(attachment);
+    }
+    Ok(())
+}
+
+/// Finds what of the XMP packet will not be in the file.
+fn check_metadata(doc: &mut PdfDocument) -> Result<()> {
+    let Some(packet) = doc.xmp_metadata.as_deref().map(Packet::parse).transpose()? else {
+        return Ok(());
+    };
+    // `fo:declarations` may have elements of any namespace (XSL-FO 1.1, 6.4.3).
+    if !packet.is_xmp() {
+        let message = "the metadata of the document are left out, because their root element is \
+                       neither x:xmpmeta (adobe:ns:meta/) nor rdf:RDF; only a title, an author, \
+                       a subject, keywords and a language in them are used";
+        let event = Event::new(METADATA_LEFT_OUT, Severity::Warning, message);
+        doc.problems.push(event);
+        doc.xmp_metadata = None;
+        return Ok(());
+    }
+    let fields = packet.fields();
+    let dates = [
+        ("creation date", &doc.info.creation_date, fields.created),
+        (
+            "modification date",
+            &doc.info.modification_date,
+            fields.modified,
+        ),
+    ];
+    for (name, explicit, date) in dates {
+        let date = date.filter(|date| explicit.is_none() && PdfDate::parse_xmp(date).is_none());
+        if let Some(date) = date {
+            let message = format!(
+                "the {name} in the XMP metadata is ignored: \"{date}\" is not a date such as \
+                 2026-02-20T12:00:00Z"
+            );
+            let event = Event::new(ENTRY_IGNORED, Severity::Warning, message);
+            doc.problems.push(event);
+        }
     }
     Ok(())
 }

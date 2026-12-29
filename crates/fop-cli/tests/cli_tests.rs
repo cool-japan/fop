@@ -14,6 +14,8 @@ mod documentation;
 mod failures;
 #[path = "cli/hyphenation.rs"]
 mod hyphenation;
+#[path = "../../../tests/support/installed_font.rs"]
+mod installed_font;
 #[path = "cli/library.rs"]
 mod library;
 #[path = "cli/options.rs"]

@@ -15,6 +15,9 @@ pub const GLYPH_DAMAGED: EventId = EventId::new("fonts.glyph-damaged");
 pub const DUPLICATE_FACE: EventId = EventId::new("fonts.duplicate-face");
 /// A font file is damaged or cannot be read
 pub const UNREADABLE: EventId = EventId::new("fonts.unreadable");
+/// A font needs too much work to shape a text, which is set without ligatures, kerning and
+/// joined letters
+pub const NOT_SHAPED: EventId = EventId::new("fonts.not-shaped");
 /// The licence of the font does not allow embedding, or its outlines are of a kind
 /// that no document can contain (`CFF2`)
 pub const EMBEDDING_FORBIDDEN: EventId = EventId::new("fonts.embedding-forbidden");
@@ -40,6 +43,7 @@ mod tests {
             GLYPH_DAMAGED,
             DUPLICATE_FACE,
             UNREADABLE,
+            NOT_SHAPED,
             EMBEDDING_FORBIDDEN,
             VARIABLE_DEFAULT_ONLY,
             SYSTEM_FONT_USED,
@@ -54,6 +58,7 @@ mod tests {
                 ("fonts.glyph-damaged", None),
                 ("fonts.duplicate-face", None),
                 ("fonts.unreadable", Some("fontLoadingErrorAtAutoDetection")),
+                ("fonts.not-shaped", None),
                 ("fonts.embedding-forbidden", None),
                 ("fonts.variable-default-only", None),
                 ("fonts.system-font-used", None),

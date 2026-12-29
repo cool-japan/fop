@@ -5,6 +5,8 @@ use super::support::Rng;
 use super::text::Job;
 use crate::area::PageArea;
 use crate::flow::inline::collect::WORK;
+use fop_context::Severity;
+use fop_core::FoTreeBuilder;
 
 /// The width of the body of each page
 fn widths(pages: &[PageArea]) -> Vec<u32> {
@@ -166,4 +168,29 @@ fn unknown_page_masters_are_reported() {
         .collect();
     let message = "there is no page master \"none\"; the references to it in \"s\" are left out";
     assert_eq!(found, [("layout.unknown-page-master", message)]);
+}
+
+/// XSL-FO 1.1, 7.27.9: without the page master, no page has the size and the margins that the
+/// document asks for, so this is an error and has a name that programs can tell from others.
+#[test]
+fn a_sequence_without_a_page_master_is_an_error() {
+    let fo = r#"<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format"><fo:layout-master-set><fo:simple-page-master master-name="p"><fo:region-body/></fo:simple-page-master></fo:layout-master-set>
+<fo:page-sequence master-reference="q"><fo:flow flow-name="xsl-region-body"><fo:block>x</fo:block></fo:flow></fo:page-sequence></fo:root>"#;
+    let tree = FoTreeBuilder::new()
+        .parse_str(fo)
+        .expect("test: a document");
+    let job = Job::new();
+    assert_eq!(job.pages(&tree).len(), 1);
+    let events = job.events.take();
+    let [event] = &events[..] else {
+        panic!("{events:?}");
+    };
+    assert_eq!(event.id.as_str(), "layout.unknown-page-master");
+    assert_eq!(event.severity, Severity::Error);
+    assert_eq!(event.param("master"), Some("q"));
+    assert_eq!(event.location.map(|place| place.line), Some(2));
+    assert_eq!(
+        event.message,
+        "there is no page master \"q\"; the pages are A4"
+    );
 }

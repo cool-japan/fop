@@ -216,3 +216,66 @@ fn the_time_of_the_conversion() {
     assert!(pdf.windows(date.len()).any(|part| part == date));
     assert_eq!(pdf, make());
 }
+
+/// The encryption needs a later version (ISO 32000-1, table 20: `AESV2` is of PDF 1.6). The
+/// event says whose version is ignored.
+#[test]
+fn a_version_that_is_ignored_has_its_origin() {
+    let directory = directory();
+    let file = write(
+        &directory,
+        "fop.xconf",
+        "<fop version=\"1.0\"><renderers><renderer mime=\"application/pdf\">\
+         <version>1.5</version></renderer></renderers></fop>",
+    );
+    let context = Context::new().with_configuration_file(file);
+    let fo = two_pages();
+    for (version, origin, message) in [
+        (
+            None,
+            "configuration",
+            "so the version 1.5 in the configuration file is ignored",
+        ),
+        (
+            Some(fop::PdfVersion::V1_4),
+            "options",
+            "so the version 1.4 is ignored",
+        ),
+    ] {
+        let options = fop::PdfOptions {
+            version,
+            encryption: fop::EncryptionOptions {
+                user_password: Some("u".into()),
+                algorithm: Some(fop_render::EncryptionAlgorithm::Aes128),
+                ..fop::EncryptionOptions::default()
+            },
+            ..fop::PdfOptions::default()
+        };
+        let (pdf, report) = convert(Input::text(&fo), options, &context).expect("test: PDF");
+        assert!(pdf.starts_with(b"%PDF-1.6"));
+        let [event] = &report.events[..] else {
+            panic!("{:?}", report.events);
+        };
+        assert_eq!(event.id, fop::events::VERSION_IGNORED);
+        assert_eq!(event.param("origin"), Some(origin));
+        assert!(event.message.ends_with(message), "{}", event.message);
+    }
+}
+
+/// Only 1000 problems of a document are kept; that there are more is an event, too.
+#[test]
+fn problems_that_are_not_listed_are_counted() {
+    let blocks: String = (0..1003)
+        .map(|n| format!("<fo:block odd{n}=\"1\"/>"))
+        .collect();
+    let (_, report) = convert(
+        Input::text(document(&blocks)),
+        Format::Text,
+        &Context::new(),
+    )
+    .expect("test: text");
+    assert_eq!(report.events.len(), 1001);
+    let last = report.events.last().expect("test: an event");
+    assert_eq!(last.id, fop::events::PROBLEMS_OMITTED);
+    assert_eq!(last.param("count"), Some("3"));
+}

@@ -2,7 +2,7 @@
 
 use crate::error::{Error, ErrorContext, ErrorKind, Result};
 use crate::files::Files;
-use crate::options::{PdfSettings, Settings};
+use crate::options::{PdfSettings, SettingOrigin, Settings};
 use crate::{events, Format, Job};
 use fop_context::{Event, Resource, Severity};
 use fop_core::FoTree;
@@ -481,13 +481,20 @@ fn settings_of(options: &PdfSettings, mut document: PdfDocument, job: &Job) -> R
             format!("{major}.{minor}")
         });
         if let Some(needed) = needed.filter(|needed| needed.as_str() > version.name()) {
-            let message =
-                format!("The encryption needs PDF {needed}, so version {version} is ignored");
+            let place = options.version_origin;
+            let origin = match place {
+                SettingOrigin::Configuration => "configuration",
+                SettingOrigin::Options => "options",
+            };
+            let message = format!(
+                "The encryption needs PDF {needed}, so the version {version}{place} is ignored"
+            );
             let event = Event::new(events::VERSION_IGNORED, Severity::Warning, message);
             job.report(
                 event
                     .with_param("needed", needed)
-                    .with_param("given", version.name()),
+                    .with_param("given", version.name())
+                    .with_param("origin", origin),
             )?;
         }
     }

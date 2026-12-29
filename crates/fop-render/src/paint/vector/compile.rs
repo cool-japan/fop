@@ -125,12 +125,18 @@ impl Images<'_> {
         let problem = parse(text).and_then(|document| {
             let left = self.max_depth.saturating_sub(depth);
             let height = limits::check(&document, left, &mut spent)?;
-            Ok((height, limits::ignored(&document, true)))
+            let mut notes = limits::problems(&document);
+            notes.extend(
+                limits::ignored(&document, true)
+                    .into_iter()
+                    .map(str::to_string),
+            );
+            Ok((height, notes))
         });
         self.found().spent = spent;
         let error = match problem {
-            Ok((height, ignored)) => {
-                for what in ignored {
+            Ok((height, notes)) => {
+                for what in notes {
                     self.note(Note::simplified(what));
                 }
                 self.found().depth = depth.saturating_add(height + 1);
@@ -228,6 +234,9 @@ pub(super) fn scene(
         }),
     };
     for what in limits::ignored(&document, false) {
+        images.note(Note::simplified(what));
+    }
+    for what in limits::problems(&document) {
         images.note(Note::simplified(what));
     }
     let fonts = Fonts::new(conversion);

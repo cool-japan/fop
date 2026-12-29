@@ -63,16 +63,8 @@ impl PdfDocument {
             .as_deref()
             .map(Packet::parse)
             .transpose()?
-            .filter(|packet| {
-                // `fo:declarations` may have elements of any namespace (XSL-FO 1.1, 6.4.3).
-                if !packet.is_xmp() {
-                    log::warn!(
-                        "PDF: the metadata is left out, because its root element is neither \
-                         x:xmpmeta (adobe:ns:meta/) nor rdf:RDF"
-                    );
-                }
-                packet.is_xmp()
-            });
+            // The writer has reported others, which `fo:declarations` may have.
+            .filter(Packet::is_xmp);
         let fields = packet.as_ref().map(Packet::fields).unwrap_or_default();
         let metadata = Metadata::new(&self.info, &fields)?;
         Ok((packet, metadata))
@@ -208,10 +200,9 @@ impl PdfDocument {
             root.insert("OutputIntents", vec![intent.into()]);
         }
         if let Some(lang) = &self.info.lang {
+            // The writer has reported others.
             if is_language_tag(lang) {
                 root.insert("Lang", PdfValue::text(lang));
-            } else {
-                log::warn!("PDF: \"{lang}\" is not a language tag; /Lang is left out");
             }
         }
         let algorithm = ending.encryption.as_ref().map(|e| e.algorithm);
@@ -397,7 +388,7 @@ pub(super) fn link_annotation(
             }
             dict
         }
-        LinkDestination::Internal(id) => match targets.destination(id, "a link") {
+        LinkDestination::Internal(id) => match targets.destination(id) {
             Some(destination) => dict.with("Dest", destination),
             None => dict,
         },

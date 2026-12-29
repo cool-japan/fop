@@ -112,8 +112,12 @@ impl DocumentImages {
     }
 
     /// The file, if it is a JPEG image that other programs can read, too
-    pub fn jpeg_stream(&self, image: &LoadedImage) -> Option<JpegStream> {
-        self.store().jpeg_stream(image.id)
+    ///
+    /// # Errors
+    ///
+    /// Like [`Self::decode`], if the image has too many pixels.
+    pub fn jpeg_stream(&self, image: &LoadedImage) -> Result<Option<JpegStream>> {
+        Ok(self.store().jpeg_stream(self.context(), image.id)?)
     }
 
     /// The file as it is
@@ -282,7 +286,7 @@ pub(crate) fn portable_file(
             }
         }
         ImageFormat::Jpeg if image.info.color != ColorModel::Cmyk => {
-            let stream = images.jpeg_stream(image);
+            let stream = images.jpeg_stream(image)?;
             if let Some(stream) = stream.filter(|stream| is_plain_jpeg(image, stream)) {
                 let file = if upright {
                     stream.data.to_vec()

@@ -41,6 +41,9 @@ mod build_outlines;
 mod cpu_time;
 mod engine;
 mod image_pixels;
+#[cfg(test)]
+#[path = "../../../tests/support/installed_font.rs"]
+mod installed_font;
 mod output;
 mod paint;
 mod parallel;

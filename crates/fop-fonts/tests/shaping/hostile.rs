@@ -1,6 +1,7 @@
 //! Long texts: the work grows with the length and not faster
 
 use super::*;
+use fop_context::Severity;
 use fop_fonts::{FontError, HarfrustShaper, ShapeItem, ShapedGlyph, TextShaper};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -149,4 +150,49 @@ fn a_hundred_thousand_of_a_kind() {
         assert!(line.width().to_mpt() >= 5_000, "{c:?}");
         assert_eq!(paragraph.clusters().last().map(|c| c.range.end), Some(end));
     }
+}
+
+/// GSUB that replaces `glyph` by 64 of it, five times in a row: 64^5 glyphs for one letter
+/// (OpenType 1.9, "GSUB", lookup type 2)
+fn exploding(glyph: u16) -> Vec<u8> {
+    const TIMES: u16 = 64;
+    const LOOKUPS: u16 = 5;
+    let (scripts, features, lookups) = (10_u16, 30_u16, 54_u16);
+    let first = 2 + 2 * LOOKUPS;
+    let mut words = vec![1, 0, scripts, features, lookups];
+    // The script DFLT, with one feature
+    words.extend([1, 0x4446, 0x4C54, 8, 4, 0, 0, 0xFFFF, 1, 0]);
+    // The feature ccmp, which applies to every text
+    words.extend([1, 0x6363, 0x6D70, 8, 0, LOOKUPS]);
+    words.extend(0..LOOKUPS);
+    words.push(0);
+    // All lookups are the same table.
+    words.push(LOOKUPS);
+    words.extend((0..LOOKUPS).map(|_| first));
+    // A lookup with one part: the coverage is behind the sequence.
+    words.extend([2, 0, 1, 8]);
+    words.extend([1, 8 + 2 + 2 * TIMES, 1, 8, TIMES]);
+    words.extend((0..TIMES).map(|_| glyph));
+    words.extend([1, 1, glyph]);
+    words.iter().flat_map(|word| word.to_be_bytes()).collect()
+}
+
+/// Such a text is set letter by letter, and that is an event, so that a program can refuse it.
+#[test]
+fn a_font_that_needs_too_much_work_is_reported() {
+    let plain = FontBuilder::new("Hostile").char('a', 500);
+    let session = FontSession::new(set(&[plain.table(b"GSUB", exploding(1))]), POLICY);
+    let (ctx, sink) = context();
+    let line = session
+        .shape_line(&ctx, "aa", &style("Hostile"))
+        .expect("test: a line");
+    // Two letters of 500 units at 10pt
+    assert_eq!(line.width().to_mpt(), 10_000);
+    let events = sink.take();
+    let events: Vec<_> = events
+        .iter()
+        .map(|event| (event.id.as_str(), event.severity, event.param("family")))
+        .collect();
+    let expected = ("fonts.not-shaped", Severity::Warning, Some("Hostile"));
+    assert_eq!(events, [expected]);
 }

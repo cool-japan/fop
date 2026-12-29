@@ -55,6 +55,9 @@ enum Dictionary {
     Info,
 }
 
+/// The namespace of RDF, which XMP metadata is written in
+const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+
 /// Where a recorded subtree goes
 #[derive(Clone, Copy)]
 enum CaptureTarget {
@@ -312,6 +315,12 @@ impl FoTreeBuilder {
                     Some(CaptureTarget::ForeignObject(id))
                 }
                 FoNodeData::Declarations if name == "xmpmeta" => Some(CaptureTarget::XmpPacket),
+                // The element x:xmpmeta around it is optional (ISO 16684-1).
+                FoNodeData::Declarations
+                    if name == "RDF" && start.namespace_name().as_deref() == Some(RDF) =>
+                {
+                    Some(CaptureTarget::XmpPacket)
+                }
                 _ => None,
             },
             None => None,
@@ -512,6 +521,16 @@ impl FoTreeBuilder {
             let cmyk = values.find(|value| is_cmyk(value));
             self.tree.first_cmyk = cmyk.map(|value| (excerpt(value), location));
         }
+        if name == "root" {
+            let given = find("xml:lang")
+                .or_else(|| find("xml-lang"))
+                .filter(|lang| !matches!(lang.trim(), "" | "none" | "inherit"));
+            // `language` and `country` say the same, and count more (XSL-FO 1.1, 7.31.24 and
+            // 5.2). An `xml:lang` stays as it is, so that a wrong one can be reported.
+            let language = &style.language;
+            let computed = language.to_tag().filter(|_| language.tag.is_none());
+            self.tree.document_lang = computed.or_else(|| given.map(str::to_string));
+        }
         let node_data = node_factory::create_node_data(name, &attributes, &mut report)?;
 
         if let FoNodeData::Marker { marker_class_name } = &node_data {
@@ -545,20 +564,6 @@ impl FoTreeBuilder {
                 ),
                 location,
             );
-        }
-        if name == "root" {
-            self.tree.document_lang = find("xml:lang")
-                .or_else(|| find("xml-lang"))
-                .filter(|lang| !matches!(lang.trim(), "" | "none" | "inherit"))
-                .map(str::to_string)
-                .or_else(|| {
-                    // `xml:lang` is a shorthand for these (7.31.24).
-                    let language = node.style.language.language.as_deref()?;
-                    let country = node.style.language.country.as_deref();
-                    let script = node.style.language.script.as_deref();
-                    let parts = [Some(language), script, country].into_iter().flatten();
-                    Some(parts.collect::<Vec<_>>().join("-"))
-                });
         }
 
         let base_uri = find("xml:base").map(Box::from);

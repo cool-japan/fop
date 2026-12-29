@@ -188,6 +188,26 @@ pub struct Language {
     pub glyph_orientation_vertical: Option<f32>,
 }
 
+impl Language {
+    /// The language as a tag (BCP 47), such as `de-CH`; `None` if it is not known
+    ///
+    /// `xml:lang` is a shorthand for `language`, `script` and `country` (XSL-FO 1.1, 7.31.24),
+    /// so it does not matter which of them the document has. The parts are as they are there,
+    /// and need not make up a valid tag.
+    #[must_use = "the result should be used"]
+    pub fn to_tag(&self) -> Option<String> {
+        if let Some(tag) = &self.tag {
+            return Some(tag.to_string());
+        }
+        let mut tag = self.language.as_deref()?.to_string();
+        for part in [&self.script, &self.country].into_iter().flatten() {
+            tag.push('-');
+            tag.push_str(part);
+        }
+        Some(tag)
+    }
+}
+
 impl Default for Language {
     fn default() -> Self {
         Self {

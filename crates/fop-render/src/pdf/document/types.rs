@@ -91,13 +91,9 @@ impl Targets<'_> {
     /// factor of the reader (ISO 32000-1, 12.3.2.2).
     ///
     /// For an unknown `id` there is none: a name would have to be in the name tree (12.3.2.3).
-    /// Layout has reported such a reference. `what` is the source.
-    pub fn destination(&self, id: &str, what: &str) -> Option<PdfValue> {
-        let place = self.place(id);
-        if place.is_none() {
-            log::debug!("{what} leads to the unknown id \"{id}\"");
-        }
-        place
+    /// Layout has reported such a reference.
+    pub fn destination(&self, id: &str) -> Option<PdfValue> {
+        self.place(id)
     }
 }
 

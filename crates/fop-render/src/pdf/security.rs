@@ -45,7 +45,8 @@ impl EncryptionAlgorithm {
     }
 
     /// Number of bytes of a password that count; readers ignore the rest
-    fn password_length(self) -> usize {
+    #[must_use = "the result should be used"]
+    pub fn password_length(self) -> usize {
         match self {
             Self::Rc4128 | Self::Aes128 => 32,
             Self::Aes256 => 127,
@@ -218,6 +219,32 @@ impl PdfSecurity {
         Ok(())
     }
 
+    /// Which passwords, `user` or `owner`, are longer than the algorithm allows. Only their
+    /// first [`EncryptionAlgorithm::password_length`] bytes count.
+    #[must_use = "the result should be used"]
+    pub fn shortened_passwords(&self) -> Vec<&'static str> {
+        let is_long = |password: &str| {
+            password_bytes(password, self.algorithm)
+                .is_ok_and(|bytes| bytes.len() > self.algorithm.password_length())
+        };
+        let passwords = [
+            ("user", &self.user_password),
+            ("owner", &self.owner_password),
+        ];
+        let long = passwords.iter().filter(|(_, password)| is_long(password));
+        long.map(|(kind, _)| *kind).collect()
+    }
+
+    /// Whether the restrictions hold for nobody, because both passwords are the same as far
+    /// as they count
+    #[must_use = "the result should be used"]
+    pub fn has_useless_restrictions(&self) -> bool {
+        let encoded = |password: &str| encode_password(password, self.algorithm).ok();
+        self.permissions != PdfPermissions::default()
+            && !self.owner_password.is_empty()
+            && encoded(&self.owner_password) == encoded(&self.user_password)
+    }
+
     /// Compute the encryption dictionary and the key of a file.
     ///
     /// `file_id` is the first string of `/ID`; AES-256 does not depend on it.
@@ -227,17 +254,6 @@ impl PdfSecurity {
     /// When a password has characters that the algorithm cannot represent, or when the
     /// operating system has no random numbers.
     pub fn compute_encryption_dict(&self, file_id: &[u8]) -> Result<EncryptionDict> {
-        for (kind, password) in [
-            ("user", &self.user_password),
-            ("owner", &self.owner_password),
-        ] {
-            if password_bytes(password, self.algorithm)?.len() > self.algorithm.password_length() {
-                log::warn!(
-                    "PDF encryption: only the first {} bytes of the {kind} password count",
-                    self.algorithm.password_length()
-                );
-            }
-        }
         let user = encode_password(&self.user_password, self.algorithm)?;
         let owner = if !self.owner_password.is_empty() {
             encode_password(&self.owner_password, self.algorithm)?
@@ -246,12 +262,6 @@ impl PdfSecurity {
         } else {
             hex(&random::<16>()?).into_bytes()
         };
-        if owner == user && self.permissions != PdfPermissions::default() {
-            log::warn!(
-                "PDF encryption: the owner password is the user password, so whoever opens \
-                 the document has all permissions"
-            );
-        }
         let p_value = self.permissions.to_p_value();
         match self.algorithm {
             EncryptionAlgorithm::Rc4128 | EncryptionAlgorithm::Aes128 => {

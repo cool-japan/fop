@@ -554,10 +554,7 @@ fn strict_validation_of_an_empty_document_warns() {
 
 /// DejaVu Sans, `None` with a message where it is not installed
 fn dejavu_sans() -> Option<Vec<u8>> {
-    let candidates = ["truetype/dejavu", "TTF", "dejavu", "dejavu-sans-fonts"];
-    let fonts = std::path::Path::new("/usr/share/fonts");
-    let font = (candidates.iter())
-        .find_map(|name| std::fs::read(fonts.join(name).join("DejaVuSans.ttf")).ok());
+    let font = crate::installed_font::dejavu_sans(400).map(|font| font.to_vec());
     if font.is_none() {
         eprintln!("skipped: DejaVu Sans is not installed");
     }

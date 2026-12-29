@@ -94,11 +94,9 @@ fn each_character_takes_the_first_family_that_has_it() {
 #[test]
 fn fallback_fonts_are_embedded_only_if_they_are_needed() {
     let mut fonts = FontSetBuilder::new();
-    for style in ["", "-Bold"] {
-        let path = format!("/usr/share/fonts/truetype/dejavu/DejaVuSans{style}.ttf");
-        let path = std::path::Path::new(&path);
-        assert!(path.exists(), "install fonts-dejavu-core");
-        fonts = fonts.add_file(path);
+    for weight in [400, 700] {
+        let font = crate::installed_font::dejavu_sans(weight);
+        fonts = fonts.add_bytes(font.expect("test: install fonts-dejavu-core"));
     }
     let found = collect(fonts, &[("Ж\u{E000}", "Helvetica", None)]);
     assert_eq!(names(&found.doc), ["DejaVuSans"]);

@@ -392,10 +392,10 @@ fn lines_around_letters_fit_them() {
         let content = format!(r#"<text y="20" font-family="Helvetica" {stroke}>Sum</text>"#);
         let mut sheet = Sheet::new(&[]);
         if has_font {
-            let path = std::path::Path::new("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf");
-            assert!(path.exists(), "install fonts-dejavu-core");
+            let font = crate::installed_font::dejavu_sans(400);
+            let font = font.expect("test: install fonts-dejavu-core");
             let context = fop_context::Context::default();
-            let fonts = FontSetBuilder::new().add_file(path).build(&context);
+            let fonts = FontSetBuilder::new().add_bytes(font).build(&context);
             let policy = FontPolicy {
                 need_embedding: false,
                 standard_fonts: StandardFonts::ByName,

@@ -430,24 +430,6 @@ fn the_first_colour_in_cmyk_is_known() {
     assert_eq!(found("color='rgb-icc(1, 2, 3, p, 1)' id='#CMYK'"), None);
 }
 
-/// `xml:lang` is a shorthand for `language` and `country` (XSL-FO 1.1, 7.31.24).
-#[test]
-fn language_and_country_of_the_root_are_that_of_the_document() {
-    for (attributes, expected) in [
-        (r#"language="en" country="GB""#, Some("en-GB")),
-        (r#"language="ja""#, Some("ja")),
-        (r#"xml:lang="de-CH" language="en""#, Some("de-CH")),
-        (r#"country="GB""#, None),
-    ] {
-        let source = format!(
-            r#"<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format" {attributes}><fo:layout-master-set/></fo:root>"#
-        );
-        let tree = FoTreeBuilder::new().parse_str(&source);
-        let language = tree.expect("test: a document").document_lang;
-        assert_eq!(language.as_deref(), expected, "{attributes}");
-    }
-}
-
 #[test]
 fn test_parse_xml_lang_sets_document_lang() {
     let xml = r#"<?xml version="1.0"?>
@@ -763,4 +745,58 @@ fn test_xmp_no_injection_when_all_declared_locally() {
         packet.contains("Local Decl Test"),
         "content preserved: {packet}"
     );
+}
+
+/// `xml:lang` stands for `language`, `script` and `country` (XSL-FO 1.1, 7.31.24), so these say
+/// the language of the document as well. `none` is no language (7.10.2).
+#[test]
+fn the_language_of_the_document_can_come_from_the_properties() {
+    for (attributes, expected) in [
+        ("language=\"en\"", Some("en")),
+        ("language=\"en\" country=\"US\"", Some("en-US")),
+        (
+            "language=\"zh\" script=\"Hant\" country=\"TW\"",
+            Some("zh-Hant-TW"),
+        ),
+        ("xml:lang=\"de-1996\"", Some("de-1996")),
+        // The longhand counts more than the shorthand (5.2).
+        ("xml:lang=\"en-US\" country=\"GB\"", Some("en-GB")),
+        ("xml:lang=\"de-CH\" language=\"en\"", Some("en-CH")),
+        // It stays as it is, so that the output can say that it is no tag.
+        ("xml:lang=\"en_US\"", Some("en_US")),
+        ("country=\"US\"", None),
+        ("language=\"none\"", None),
+        ("xml:lang=\"none\"", None),
+    ] {
+        let xml = make_minimal_fo("<fo:block>Text</fo:block>");
+        let xml = xml.replacen("<fo:root ", &format!("<fo:root {attributes} "), 1);
+        let tree = FoTreeBuilder::new().parse(Cursor::new(xml));
+        let tree = tree.expect("test: a document");
+        assert_eq!(tree.document_lang.as_deref(), expected, "{attributes}");
+    }
+}
+
+/// The element `x:xmpmeta` is optional around `rdf:RDF` (ISO 16684-1). An element of the same
+/// name in another namespace is none of XMP.
+#[test]
+fn metadata_can_begin_with_rdf() {
+    let packets = |namespace: &str| {
+        let xml = make_minimal_fo("<fo:block>Text</fo:block>");
+        let packet = format!(
+            "<fo:declarations><r:RDF xmlns:r=\"{namespace}\"><r:a/></r:RDF></fo:declarations>\
+             <fo:page-sequence "
+        );
+        let xml = xml.replacen("<fo:page-sequence ", &packet, 1);
+        let tree = FoTreeBuilder::new().parse(Cursor::new(xml));
+        tree.expect("test: a document").xmp_packets
+    };
+    let namespace = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+    let expected = format!("<r:RDF xmlns:r=\"{namespace}\"><r:a/></r:RDF>");
+    let found = packets(namespace);
+    assert_eq!(found.len(), 1);
+    assert!(
+        found[0].starts_with(&expected[..expected.len() - 20]),
+        "{found:?}"
+    );
+    assert_eq!(packets("urn:other"), [""; 0]);
 }

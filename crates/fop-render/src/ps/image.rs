@@ -29,7 +29,7 @@ impl PsImage {
     /// middle of the data gives up the whole document.
     pub fn new(images: &DocumentImages, image: &LoadedImage) -> Result<Self> {
         let raster = images.decode(image)?;
-        let (channels, inverted, filter, data) = match images.jpeg_stream(image) {
+        let (channels, inverted, filter, data) = match images.jpeg_stream(image)? {
             // PostScript reads the file as it is.
             Some(stream) => {
                 let channels = match stream.color {

@@ -404,8 +404,6 @@ fn cells_have_their_headers_and_spans() {
     assert_eq!(attributes(&written.pdf, "TD"), ["ColSpan 2", "", ""]);
 }
 
-/// A reader counts the cells of a row to find the header of one (ISO 14289-1, 7.5). So they are
-/// in the order of the columns, and there is one for every place that the document leaves out.
 /// An explicit role wins (XSL-FO 1.1, 7.5.1), also for the empty corner of a header. A header
 /// cell outside of the header is that of its row (ISO 32000-1, table 349).
 #[test]
@@ -446,6 +444,8 @@ fn links_to_nothing_are_text() {
     assert_eq!(result, ValidationResult::Valid);
 }
 
+/// A reader counts the cells of a row to find the header of one (ISO 14289-1, 7.5). So they are
+/// in the order of the columns, and there is one for every place that the document leaves out.
 #[test]
 fn every_row_has_a_cell_for_every_column() {
     let cell = |text: &str, attributes: &str| {
@@ -1039,4 +1039,20 @@ fn long_ways_in_a_line_are_divided() {
         validator.validate_pdf(&written.pdf),
         ValidationResult::Valid
     );
+}
+
+/// PDF/UA needs a language, which the properties give as well as `xml:lang`.
+#[test]
+fn pdfua_with_the_property_language() {
+    for (attributes, expected) in [
+        ("language=\"en\"", "/Lang (en)"),
+        ("language=\"en\" country=\"US\"", "/Lang (en-US)"),
+    ] {
+        let fo = document(attributes, "<fo:block>a</fo:block>");
+        let written = write(&fo, PdfCompliance::PdfUA1).expect("test: conforms");
+        let text = String::from_utf8_lossy(&written.pdf);
+        assert_eq!(text.matches("/Lang (").count(), 1);
+        assert!(text.contains(expected), "{attributes}");
+        assert_eq!(ids(&written), [""; 0]);
+    }
 }

@@ -56,7 +56,7 @@ fn write_items(
         if let Some(uri) = &item.external_destination {
             dict.insert("A", external_action(uri, WindowUse::AsUsual));
         } else if let Some(id) = &item.internal_destination {
-            if let Some(destination) = targets.destination(id, "a bookmark") {
+            if let Some(destination) = targets.destination(id) {
                 dict.insert("Dest", destination);
             }
         } else if let Some(&page) = item.page_index.and_then(|i| targets.pages.get(i)) {

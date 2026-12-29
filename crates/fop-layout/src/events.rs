@@ -66,7 +66,8 @@ pub const REPEATED_FLOW_NAME: EventId = EventId::new("layout.repeated-flow-name"
 /// All page masters of a sequence are used up, or none of the alternatives fits a page.
 pub const NO_MASTER_LEFT: EventId = EventId::new("layout.no-page-master-left");
 
-/// A page sequence master refers to a page master that does not exist.
+/// A page sequence refers to a page master that does not exist, so that its pages are A4 (an
+/// error), or its page sequence master does, which goes on without it (a warning).
 pub const UNKNOWN_MASTER: EventId = EventId::new("layout.unknown-page-master");
 
 /// Two page masters or page sequence masters have the same name.

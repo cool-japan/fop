@@ -1,6 +1,6 @@
 //! The fonts of one job, and the entry to shaping
 
-use crate::events::{GLYPH_MISSING, UNREADABLE};
+use crate::events::{GLYPH_MISSING, NOT_SHAPED, UNREADABLE};
 use crate::paragraph::{HyphenGlyph, RunInfo};
 use crate::request::excerpt;
 use crate::shape::{has_no_width, shape_standard};
@@ -323,11 +323,42 @@ impl FontSession {
         if set.face(id).is_some() {
             return Ok(());
         }
-        let family = set.record(id).and_then(|face| face.families.first());
-        let family = family.map_or("a font", |family| family);
+        let family = self.family(font);
         let message = format!("the file of the font \"{family}\" cannot be read any more");
         let event = Event::new(UNREADABLE, Severity::Warning, message);
         ctx.report(event.with_param("family", family))
+    }
+
+    /// Reports a text that the rules of its font were not applied to.
+    pub(crate) fn report_not_shaped(
+        &self,
+        ctx: &Context,
+        font: FontKey,
+        glyphs: &[ShapedGlyph],
+    ) -> Result<(), StopReason> {
+        let is_shaped = |glyph: &ShapedGlyph| !glyph.flags.contains(GlyphFlags::NOT_SHAPED);
+        if glyphs.iter().all(is_shaped) {
+            return Ok(());
+        }
+        let family = self.family(font);
+        let message = format!(
+            "the font \"{family}\" needs too much work to shape a text, which is set without \
+             ligatures, kerning and joined letters"
+        );
+        let event = Event::new(NOT_SHAPED, Severity::Warning, message);
+        ctx.report(event.with_param("family", family))
+    }
+
+    /// The name of a font for messages
+    fn family(&self, font: FontKey) -> &str {
+        match font {
+            FontKey::Standard(font) => font.name(),
+            FontKey::Face(id) => {
+                let face = self.fonts.set().record(id);
+                let family = face.and_then(|face| face.families.first());
+                family.map_or("a font", |family| family)
+            }
+        }
     }
 
     /// The hyphen of a style next to text in `font`

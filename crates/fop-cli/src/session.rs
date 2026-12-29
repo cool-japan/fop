@@ -91,7 +91,9 @@ impl Session {
             }
         };
         let tree = tree.map_err(|error| self.error(error))?;
-        messages.replace(tree.diagnostics.iter().count());
+        // The last one says that there are more, which is an event as well.
+        let has_more = tree.diagnostics.suppressed() > 0;
+        messages.replace(tree.diagnostics.iter().count() + usize::from(has_more));
         let reported = self.job.report_problems(&tree);
         reported.map_err(|error| self.error(error))?;
         Ok(tree)
@@ -170,11 +172,17 @@ impl EventLog {
 fn about_options(event: &Event) -> Option<String> {
     let param = |name| event.param(name).unwrap_or_default();
     Some(match event.id {
-        VERSION_IGNORED => format!(
-            "The encryption needs PDF {}, so --pdf-version {} is ignored",
-            param("needed"),
-            param("given")
-        ),
+        VERSION_IGNORED => {
+            let given = param("given");
+            let given = match param("origin") {
+                "configuration" => format!("<version>{given}</version> in the configuration file"),
+                _ => format!("--pdf-version {given}"),
+            };
+            format!(
+                "The encryption needs PDF {}, so {given} is ignored",
+                param("needed")
+            )
+        }
         INFORMATION_IGNORED => format!(
             "--{} is ignored, because the document defines it as '{}'",
             param("name"),

@@ -296,6 +296,8 @@ impl From<PdfOptionError> for Error {
 pub struct PdfSettings {
     /// The version, unless it is that of the other settings
     pub version: Option<PdfVersion>,
+    /// Where the version comes from
+    pub version_origin: SettingOrigin,
     /// Title, author and so on
     pub information: DocumentInformation,
     /// The time that the file is made at
@@ -366,6 +368,7 @@ impl PdfSettings {
         }
         Ok(Self {
             version,
+            version_origin: origin_of(options.version.is_some()),
             information: options.information.clone(),
             produced_at: options.produced_at,
             compliance: Some(PdfCompliance::new(pdfa, is_ua))
@@ -402,7 +405,7 @@ fn encryption(
     if is_empty(&owner) && is_empty(&user) && !is_restricted {
         return Err(PdfOptionError::NoProtection);
     }
-    let mut note = |id, text: &str| notes.push(Event::new(id, Severity::Warning, text));
+    let mut note = |id, text: &str| notes.push(Event::new(id, Severity::Warning, text.to_string()));
     if user.as_deref() == Some("") {
         note(
             events::EMPTY_USER_PASSWORD,
@@ -422,6 +425,22 @@ fn encryption(
     // Not every password is possible with every algorithm.
     let checked = security.check_passwords();
     checked.map_err(|error| PdfOptionError::Password(error.to_string()))?;
+    for password in security.shortened_passwords() {
+        let message = format!(
+            "Only the first {} bytes of the {password} password count",
+            algorithm.password_length()
+        );
+        let event = Event::new(events::PASSWORD_SHORTENED, Severity::Warning, message);
+        notes.push(event.with_param("password", password));
+    }
+    if security.has_useless_restrictions() {
+        notes.push(Event::new(
+            events::USELESS_RESTRICTIONS,
+            Severity::Warning,
+            "The owner password is the user password, so whoever opens the document has all \
+             permissions",
+        ));
+    }
     Ok(Some(security))
 }
 

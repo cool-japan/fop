@@ -162,11 +162,11 @@ fn describe(doc: &mut PdfDocument, fo_tree: &fop_core::FoTree) {
     if let Ok(Some(outline)) = super::outline::extract_outline_from_fo_tree(fo_tree) {
         doc.set_outline(outline);
     }
-    // Set document language from fo:root xml:lang attribute
+    // Set document language from fo:root
     if let Some(ref lang) = fo_tree.document_lang {
         doc.info.lang = Some(lang.clone());
     }
-    // Bridge XMP metadata from fo:declarations <x:xmpmeta> blocks.
+    // Bridge XMP metadata from the elements of fo:declarations.
     // The first packet wins; `extensions` reports the others.
     if let Some(source) = fo_tree.xmp_packets.first() {
         // `/Info` says the same as the packet. A broken one makes the conversion fail later.

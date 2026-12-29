@@ -6,7 +6,7 @@
 //! | `options.*` | an option that has no effect or not the one that is meant |
 //! | `fo.*`, `xslt.*` | the document, and the stylesheet that made it |
 //! | `resources.*`, `images.*`, `fonts.*` | what the document needs |
-//! | `layout.*`, `pdf.*` and others | the pages and the output |
+//! | `layout.*`, `render.*` and others | the pages and the output |
 
 use fop_context::{Action, Event, EventId, EventSink, Severity};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -15,14 +15,24 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 pub const EMPTY_USER_PASSWORD: EventId = EventId::new("options.empty-user-password");
 /// The algorithm of the encryption can be broken.
 pub const WEAK_ENCRYPTION: EventId = EventId::new("options.weak-encryption");
+/// A password is longer than the algorithm of the encryption allows. The parameter
+/// `password` is `user` or `owner`.
+pub const PASSWORD_SHORTENED: EventId = EventId::new("options.password-shortened");
+/// The passwords of the owner and of the user are the same, so that the restrictions hold
+/// for nobody.
+pub const USELESS_RESTRICTIONS: EventId = EventId::new("options.useless-restrictions");
 /// The encryption needs a later version of PDF than the one that was asked for. The
-/// parameters are the version that is `needed`, and the one that was `given`.
+/// parameters are the version that is `needed`, the one that was `given`, and the `origin` of
+/// that, which is `options` or `configuration`.
 pub const VERSION_IGNORED: EventId = EventId::new("options.version-ignored");
 /// The document says itself what an option says. The parameters are the `name` of the
 /// option and the `value` in the document.
 pub const INFORMATION_IGNORED: EventId = EventId::new("options.information-ignored");
 /// The directories for fonts have none. The parameter `path` names them.
 pub const NO_FONTS: EventId = EventId::new("options.no-fonts-in-directory");
+/// The document has more problems than are kept. The parameter `count` is the number of those
+/// that are not listed.
+pub const PROBLEMS_OMITTED: EventId = EventId::new("fo.problems-omitted");
 
 /// Between the job and the receiver of the caller
 pub(crate) struct JobSink {

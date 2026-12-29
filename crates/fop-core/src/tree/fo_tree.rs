@@ -57,9 +57,10 @@ pub struct FoTree {
     retrieval: HashMap<NodeId, Context>,
     /// The attribute `xml:base` of the few nodes that have one
     base_uris: HashMap<NodeId, Box<str>>,
-    /// The attribute `xml:lang` of `fo:root`, for example `en` or `ja`
+    /// The language of `fo:root`, for example `en` or `de-CH`: its `xml:lang`, or what
+    /// `language`, `script` and `country` say
     pub document_lang: Option<String>,
-    /// The `x:xmpmeta` elements in `fo:declarations`, each as XML
+    /// The elements `x:xmpmeta` and `rdf:RDF` in `fo:declarations`, each as XML
     pub xmp_packets: Vec<String>,
     /// The elements of Apache FOP's extensions that say something about the whole document
     pub extensions: Extensions,

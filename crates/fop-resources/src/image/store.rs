@@ -351,23 +351,37 @@ impl ImageStore {
     /// `None` for all formats except JPEG, and for JPEG images that a reader of the
     /// PDF may not be able to decode: arithmetic coding, lossless coding, more than
     /// 8 bits, or a file without its end. They have to be decoded.
-    #[must_use]
-    pub fn jpeg_stream(&self, id: ImageId) -> Option<JpegStream> {
-        let entry = self.entry(id)?;
-        entry.info.jpeg?;
-        decode::jpeg_stream(&entry.source)
+    ///
+    /// # Errors
+    ///
+    /// If the image has too many pixels, as with [`Self::decode`]: nothing is decoded here,
+    /// but by the program that shows the document.
+    pub fn jpeg_stream(
+        &self,
+        ctx: &Context,
+        id: ImageId,
+    ) -> Result<Option<JpegStream>, ImageError> {
+        let entry = self.entry(id).ok_or(ImageError::UnknownId)?;
+        if entry.info.jpeg.is_none() {
+            return Ok(None);
+        }
+        match check_pixels(ctx, &entry.info) {
+            Ok(()) => Ok(decode::jpeg_stream(&entry.source)),
+            // This refuses it as well, and reports it once.
+            Err(ImageError::TooLarge { .. }) => self.decode(ctx, id).map(|_| None),
+            Err(error) => Err(error),
+        }
     }
 
-    /// Whether an image can be shown as far as its header tells: one that has to be decoded
-    /// must not have more pixels than the limit. JPEG files can be in a PDF file as they are,
-    /// and SVG images have no pixels.
+    /// Whether an image can be shown as far as its header tells: it must not have more pixels
+    /// than the limit. SVG images have none.
     ///
     /// # Errors
     ///
     /// Those of [`Self::decode`] about the size, which are reported once
     pub fn admit(&self, ctx: &Context, id: ImageId) -> Result<(), ImageError> {
         let entry = self.entry(id).ok_or(ImageError::UnknownId)?;
-        if matches!(entry.info.format, ImageFormat::Jpeg | ImageFormat::Svg) {
+        if entry.info.format == ImageFormat::Svg {
             return Ok(());
         }
         let mut failure = lock(&entry.failure);

@@ -7,7 +7,7 @@
 mod tables;
 
 use super::extensions::EMBEDDED_FILE;
-use crate::paint::{is_visible, language};
+use crate::paint::is_visible;
 use crate::pdf::document::info::is_language_tag;
 use crate::pdf::document::structure::{
     Details, ElementId, Mark, Order, Scope, LATER_TYPES, STANDARD_TYPES,
@@ -726,7 +726,7 @@ impl Tagger {
             }
         }
         // What is written has to be a tag, and only what is another one than around it.
-        let language = language(&object.style);
+        let language = object.style.language.to_tag();
         if let Some(tag) = language.as_ref().filter(|tag| !is_language_tag(tag)) {
             // That of the document is reported by itself.
             if fo.document_lang.as_ref().map(|lang| lang.trim()) != Some(tag) {
@@ -859,8 +859,8 @@ impl Tagger {
         let around = node.parent().and_then(|parent| fo.get(parent));
         // Most objects without an area of their own are of no interest.
         let is_foreign = || {
-            let around = around.and_then(|around| language(&around.style));
-            language(&node.style) != around && !has_blocks(fo, id)
+            let around = around.and_then(|around| around.style.language.to_tag());
+            node.style.language.to_tag() != around && !has_blocks(fo, id)
         };
         let has_words = access
             .is_some_and(|access| access.alternative_text.is_some() || access.expansion.is_some());
@@ -1155,7 +1155,6 @@ fn has_blocks(fo: &FoTree, id: NodeId) -> bool {
     false
 }
 
-/// The language of a style, which should be a tag (BCP 47)
 /// The header, body or footer that a cell is in. Wrappers can be between the parts of a table.
 fn section<'t>(fo: &'t FoTree, cell: &FoNode) -> Option<&'t FoNode> {
     let mut around = ancestors(fo, cell.parent());

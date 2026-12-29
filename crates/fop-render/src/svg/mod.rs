@@ -8,8 +8,8 @@
 use crate::engine::Conversion;
 use crate::image_pixels::{self, DocumentImages, LoadedImage};
 use crate::paint::{
-    alternative_text, end_of_dots, factor, language, number, push_number, Dash, Frame, LinkArea,
-    Matrix, Painter, Segment, Shape, Target, TextRun, Tiles,
+    alternative_text, end_of_dots, factor, number, push_number, Dash, Frame, LinkArea, Matrix,
+    Painter, Segment, Shape, Target, TextRun, Tiles,
 };
 use crate::paint::{Abilities, Brush, Group, Line};
 use crate::pdf::is_language_tag;
@@ -187,7 +187,11 @@ fn is_harmless(uri: &str) -> bool {
 impl Painter for PagePainter<'_> {
     fn enter(&mut self, node: &PageNode, _inside: &[PageNode]) {
         if let PageNodeKind::Text(run) = &node.kind {
-            let language = language(&run.style).filter(|tag| is_language_tag(tag));
+            let language = run
+                .style
+                .language
+                .to_tag()
+                .filter(|tag| is_language_tag(tag));
             self.language = language.filter(|tag| self.graphics.language.as_ref() != Some(tag));
         }
         // SVG 1.1, 5.4: a title describes the element that it is the first child of.

@@ -231,15 +231,19 @@ fn too_many_pixels_are_refused_before_decoding() {
     assert_eq!([Some(11), Some(12), None].map(decode), [false, true, true]);
 }
 
-/// Layout asks before it gives an image its room. A JPEG file may go into a PDF file as it is.
+/// Layout asks before it gives an image its room, also for a JPEG file, which the limit holds
+/// for in a PDF file, too.
 #[test]
 fn too_many_pixels_are_known_before_decoding() {
     for (name, file) in claiming_60000() {
-        let is_jpeg = ImageFormat::detect(&file) == ImageFormat::Jpeg;
         let job = job(&[("a", file)]);
         let id = job.load("a").expect(name);
         for _ in 0..2 {
-            assert_eq!(job.images.admit(&job.ctx, id).is_ok(), is_jpeg, "{name}");
+            let refused = job.images.admit(&job.ctx, id);
+            assert!(
+                matches!(refused, Err(ImageError::TooLarge { .. })),
+                "{name}"
+            );
         }
         assert!(job.images.decode(&job.ctx, id).is_err());
         // It is said once.
@@ -248,6 +252,37 @@ fn too_many_pixels_are_known_before_decoding() {
     let job = job(&[("a", sample("RGBA PNG"))]);
     let id = job.load("a").expect("test: load");
     assert_eq!(job.images.admit(&job.ctx, id), Ok(()));
+}
+
+/// The limit is for each picture, not for the way it goes into a document: a PDF contains the
+/// JPEG file as it is, and its reader has to decode it.
+#[test]
+fn too_many_pixels_are_refused_in_a_jpeg_stream() {
+    let file = sample("progressive JPEG");
+    let jpeg = [("a", file)];
+    let run = |maximum| {
+        let limits = Limits::default().with_max_image_pixels(maximum);
+        let job = job_with(limits, ImageStoreOptions::default(), &jpeg);
+        let id = job.load("a").expect("test: load");
+        let info = job.images.info(id).expect("test: info");
+        let stream = job.images.jpeg_stream(&job.ctx, id);
+        (job, id, info, stream)
+    };
+    let (_, _, info, stream) = run(None);
+    assert!(matches!(stream, Ok(Some(_))));
+    let pixels = u64::from(info.width) * u64::from(info.height);
+    assert!(matches!(run(Some(pixels)).3, Ok(Some(_))));
+
+    let (job, id, info, stream) = run(Some(pixels - 1));
+    let expected = ImageError::TooLarge {
+        width: info.width,
+        height: info.height,
+        maximum: pixels - 1,
+    };
+    assert_eq!(stream, Err(expected.clone()));
+    assert_eq!(job.images.jpeg_stream(&job.ctx, id), Err(expected.clone()));
+    assert_eq!(job.images.decode(&job.ctx, id).map(|_| ()), Err(expected));
+    assert_eq!(job.only_event().0, events::IMAGE_TOO_LARGE.as_str());
 }
 
 /// Ignores the limit in the request
@@ -417,7 +452,11 @@ fn jpeg_data_stays_available_for_a_pdf() {
         ("d", sample("RGBA PNG")),
     ];
     let job = job(&files);
-    let stream = |name| job.images.jpeg_stream(job.load(name).expect("test: load"));
+    let stream = |name| {
+        let id = job.load(name).expect("test: load");
+        let stream = job.images.jpeg_stream(&job.ctx, id);
+        stream.expect("test: not too large")
+    };
     let a = stream("a").expect("test: CMYK");
     assert_eq!((&a.data[..], a.color), (&cmyk[..], ColorModel::Cmyk));
     assert!(a.inverted);

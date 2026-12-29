@@ -315,3 +315,96 @@ fn validate_only_reports_the_warnings_about_the_document() {
         "{issue}"
     );
 }
+
+/// The events of a JSON report without information, such as that about the fonts of the system
+fn warnings(report: &serde_json::Value) -> Vec<&serde_json::Value> {
+    let events = report["events"].as_array().expect("test: a list");
+    let events = events.iter();
+    events.filter(|event| event["severity"] != "info").collect()
+}
+
+/// The test rendering draws no form XObjects, which SVG pictures become. That is one event for
+/// all pages, which a program finds in the report and can stop at.
+#[test]
+fn render_verify_says_what_it_does_not_check() {
+    let dir = Dir::new();
+    let picture = "<fo:block><fo:instream-foreign-object>\
+         <svg xmlns=\"http://www.w3.org/2000/svg\" width=\"9\" height=\"9\">\
+         <rect width=\"9\" height=\"9\"/></svg></fo:instream-foreign-object></fo:block>";
+    let page = format!("<fo:block break-before=\"page\">a</fo:block>{picture}");
+    let start = two_pages().find("<fo:block").expect("test: a block");
+    let end = two_pages().find("</fo:flow>").expect("test: a flow");
+    let document = format!(
+        "{}{}{}",
+        &two_pages()[..start],
+        page.repeat(3),
+        &two_pages()[end..]
+    );
+    dir.write("svg.fo", document);
+    let run = dir.fop(&[
+        "svg.fo",
+        "a.pdf",
+        "--render-verify",
+        "--no-compress",
+        "--output-format",
+        "json",
+    ]);
+    // The first use of a picture is written into the page itself.
+    let pdf = dir.read("a.pdf");
+    let forms = String::from_utf8_lossy(&pdf).matches(" Do\n").count();
+    assert_eq!(forms, 2);
+    let run = run
+        .expect_code(0)
+        .expect_stderr("Render-verify incomplete (3 pages, of which parts were not checked)");
+    let report = run.json();
+    let events = warnings(&report);
+    let [event] = &events[..] else {
+        panic!("{events:?}");
+    };
+    assert_eq!(event["id"], "verify.not-checked");
+    assert_eq!(event["params"]["page"], "2");
+    let message = event["message"].as_str().expect("test: a text");
+    assert!(message.contains("on 2 pages, first on page 2"), "{message}");
+
+    dir.fop(&[
+        "svg.fo",
+        "b.pdf",
+        "--render-verify",
+        "--abort-on",
+        "warning",
+    ])
+    .expect_code(1)
+    .expect_stderr("Stopped by the event verify.not-checked");
+    assert!(!dir.exists("b.pdf"));
+}
+
+/// What an SVG picture loses is an event with the place of the picture. The lines of the crate
+/// that reads SVG are for its developers, and only there with `--verbose`.
+#[test]
+fn an_svg_picture_with_an_error_is_reported() {
+    let dir = Dir::new();
+    let picture = "<fo:instream-foreign-object>\
+         <svg xmlns=\"http://www.w3.org/2000/svg\" width=\"9\" height=\"9\">\
+         <rect id=\"r\" width=\"9\"/></svg></fo:instream-foreign-object><fo:block>";
+    dir.write(
+        "svg.fo",
+        ONE_PAGE
+            .replacen("<fo:block>", &format!("<fo:block>{picture}"), 1)
+            .replacen("</fo:block>", "</fo:block></fo:block>", 1),
+    );
+    let run = dir.fop(&["svg.fo", "a.pdf", "--output-format", "json"]);
+    let run = run.expect_code(0);
+    assert!(!run.stderr.contains("usvg"), "{}", run.stderr);
+    let report = run.json();
+    let events = warnings(&report);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["id"], "render.svg-simplified");
+    let expected = "the rect \"r\" in an SVG image has no height and is left out";
+    assert_eq!(events[0]["message"], expected);
+    dir.fop(&["svg.fo", "a.pdf", "--verbose"])
+        .expect_code(0)
+        .expect_stderr("usvg");
+    dir.fop(&["svg.fo", "b.pdf", "--abort-on", "warning"])
+        .expect_code(1);
+    assert!(!dir.exists("b.pdf"));
+}

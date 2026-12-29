@@ -48,10 +48,7 @@ impl Log for CountingLogger {
                 return;
             }
         }
-        if record.target() == SVG_FONTS {
-            return;
-        }
-        if record.level() == log::Level::Warn {
+        if record.level() == log::Level::Warn && !is_said_otherwise(record.target()) {
             WARNINGS.fetch_add(1, Ordering::Relaxed);
         }
         self.0.log(record);
@@ -62,13 +59,17 @@ impl Log for CountingLogger {
     }
 }
 
+/// Whether the warnings of a part of the program are only details for its developers, because
+/// events say the same about the document: the reader of SVG and that of PDF.
+fn is_said_otherwise(target: &str) -> bool {
+    ["usvg", "fop_pdf_renderer"]
+        .iter()
+        .any(|part| target.starts_with(part))
+}
+
 /// The parser writes its warnings to the log under this name, and returns them with
 /// the document if there is one.
 const PARSER: &str = "fop_types::diagnostics";
-
-/// The reader of SVG images writes under this name which characters its first font for a
-/// text does not have. Events tell those that no font has.
-const SVG_FONTS: &str = "usvg::text::layout";
 
 /// Warnings of the parser that are not shown yet, while it is running.
 static HELD: Mutex<Option<Vec<String>>> = Mutex::new(None);
@@ -119,7 +120,8 @@ impl Verbosity {
     fn default_filter(self) -> &'static str {
         match self {
             // Warnings are about the document, so --quiet does not hide them.
-            Self::Quiet | Self::Normal => "warn",
+            // Of those that `is_said_otherwise` is about, there are events.
+            Self::Quiet | Self::Normal => "warn,usvg=error,fop_pdf_renderer=error",
             Self::Verbose => "info",
             Self::Debug => "debug",
         }

@@ -80,6 +80,10 @@ An audit after 0.1.2 compared the documentation with the output. The entries for
 - **`letter-spacing` and `word-spacing`**: a space gets `word-spacing` and no longer `letter-spacing` too.
 - **Python** 3.9 or later is required. `FopConverter` uses the fonts of the system and writes the title and other metadata, and `verbose` has an effect. So has `setVerbose` in WebAssembly.
 - **WebAssembly** throws `Error` objects with `name`, `kind`, `code`, `file`, `line` and `column` instead of strings. In Rust, `FopConverter::fo_to_pdf`, `fo_to_svg` and `fo_to_text` return `fop_wasm::error::Failure`. `supportedFormats()` returns the names of all formats of the build. The methods of `FopConverter` that JavaScript calls take a `JsValue` in Rust.
+- **A `master-reference` that names no page master** is the event `layout.unknown-page-master` with the severity error, instead of the warning `fo.unsupported-element`, so that `--abort-on error` stops at it. Without that, the document is still converted, with pages of A4.
+- **What was only written to the log is an event now**, which the JSON report, `--severity`, `--abort-on`, the library and the bindings see: `render.metadata-left-out`, `fonts.not-shaped`, `fo.problems-omitted`, `options.password-shortened`, `options.useless-restrictions`, `render.svg-simplified` for mistakes in SVG pictures, and `render.pdf-entry-ignored` for a date in the metadata that is none. The messages of the SVG library are shown with `-v` only.
+- `--render-verify` reports each thing that it cannot draw once, as the warning `verify.not-checked`, and says at the end that the check is incomplete.
+- `ImageStore::jpeg_stream` takes the `Context` and returns a `Result`.
 - **Values that are reported as invalid** and ignored are also functions that give a value of the wrong type, such as `color="from-parent(font-size)"`, divisions by zero, lengths beyond the range of numbers, a `font-weight` outside 100 to 900, and `line-height="auto"`.
 - **PDF reader** (`fop-pdf-renderer`): rewritten. It has limits for damaged or hostile files, reports everything it skips or approximates, and has a strict mode.
 - The `quick-xml` dependency comes from `oxixml-quickxml-compat`. Until version 0.2.0 of the `oxixml` crates is published, they are taken from their repository on GitHub.
@@ -132,7 +136,6 @@ The output changes as well, and pages can break at other places. Besides what is
 - **`text-align` and `text-align-last`**: `left` is `start` and `right` is `end` in every writing mode (7.16.9).
 - **`margin="auto"`** beside a table or container with a width puts it in the middle, or at the other side.
 - **`reference-orientation`** takes only the seven angles of 7.21.3. Others were rounded in silence, and are invalid values now.
-- **`language` and `country` on `fo:root`** are the language of the document, as `xml:lang` is.
 - **`keep-together.within-line="always"`** holds inside of words, such as the number in the label of a list item.
 - **Static content for a region body** is shown on pages without a part of the flow, such as "This page intentionally left blank".
 - **Arabic text as PDF/A-1a**: long lines of raised and lowered letters no longer lead to numbers that PDF/A-1 forbids. A Thai tone mark over SARA AM is part of the text of tagged files.
@@ -146,6 +149,11 @@ The output changes as well, and pages can break at other places. Besides what is
 - An `fo:block-container` with a border and without margins is not reported as too wide.
 - New warnings: colours in CMYK that become RGB (`render.cmyk-as-rgb`, from `FoTree::first_cmyk`), pages that viewers do not show (`render.page-too-large`), pictures that cover what is beside their area, columns of tables that lose width, and alternating writing modes.
 - PostScript files name the sizes of their paper (`%%DocumentMedia`).
+- **Subtractions with a space before the minus only**, as in `font-size="22pt -2pt"`, are calculated for all properties. Those that cannot be negative were refused.
+- **`language`, `script` and `country` on `fo:root`** are the language of the document, as `xml:lang` is, so that `--pdf-ua` accepts what DocBook XSL writes.
+- **`rdf:RDF` directly in `fo:declarations`** is the metadata of the PDF file; it was left out.
+- The limit `image-pixels` holds for JPEG pictures in PDF files, too.
+- The message about a version of PDF that is too low names the configuration file if it comes from there.
 - **The hyphen** of a divided word is `-` in fonts whose U+2010 is as wide as a letter, such as those for Chinese and Japanese. A `hyphenation-character` of the document is used as it is. `TextStyle::hyphen` and `Language::hyphenation_character` are `None` without one.
 - **Tagged PDF**: poppler lost the text after ligatures, Thai vowels and other places with a replacement text; these are not inside other marked content any more. A second header or footer of a table is a `TBody`. The whole `xml:lang` is written, also with variants.
 - **The prefix `fox:` of another namespace** no longer makes an attribute one of Apache FOP.
