@@ -127,10 +127,9 @@ fn pages_go_to_any_output() {
 /// DejaVu Sans is in the package `fonts-dejavu-core`.
 #[test]
 fn two_threads_embed_the_same_fonts() {
-    let path = std::path::Path::new("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf");
-    assert!(path.exists(), "install fonts-dejavu-core");
+    let font = crate::installed_font::dejavu_sans(400).expect("test: install fonts-dejavu-core");
     let context = fop_context::Context::default();
-    let fonts = fop_fonts::FontSetBuilder::new().add_file(path);
+    let fonts = fop_fonts::FontSetBuilder::new().add_bytes(font);
     let engine = Engine::new(fonts.build(&context).expect("test: fonts"));
     let policy = fop_fonts::FontPolicy {
         need_embedding: true,

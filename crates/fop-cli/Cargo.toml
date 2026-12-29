@@ -51,6 +51,8 @@ log = { workspace = true }
 serde_json = { workspace = true }
 
 [dev-dependencies]
+# The fonts of the computer
+fop-fonts = { workspace = true, features = ["system-fonts"] }
 tempfile = { workspace = true }
 assert_cmd = { workspace = true }
 # The PDF reader of the tests

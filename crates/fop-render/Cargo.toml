@@ -59,6 +59,8 @@ filtra = { workspace = true, optional = true }
 getrandom = { workspace = true, features = ["wasm_js"] }
 
 [dev-dependencies]
+# The fonts of the computer
+fop-fonts = { workspace = true, features = ["system-fonts"] }
 # Used by the end-to-end font-subset round-trip test: it loads a generated PDF
 # back through the workspace's own pure-Rust PDF renderer to prove the embedded
 # subset's CIDToGIDMap / cmap / widths stay consistent (text + glyph rendering).

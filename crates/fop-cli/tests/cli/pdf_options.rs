@@ -378,11 +378,7 @@ fn restrictions() {
 /// (ISO 19005-1, 6.3.4).
 #[test]
 fn fonts_of_a_directory_are_embedded() {
-    let Some(font) = ["truetype/dejavu", "TTF", "dejavu", "dejavu-sans-fonts"]
-        .iter()
-        .map(|dir| format!("/usr/share/fonts/{dir}/DejaVuSans.ttf"))
-        .find_map(|path| std::fs::read(path).ok())
-    else {
+    let Some(font) = crate::installed_font::dejavu_sans(400) else {
         eprintln!("skipped: DejaVu Sans is not installed");
         return;
     };
@@ -430,16 +426,8 @@ fn fonts_of_a_directory_are_embedded() {
 #[test]
 fn japanese_without_a_font_family() {
     const TEXT: &str = "日本語の文章です。名前はまだ無い。吾輩は";
-    fn has_cjk(directory: &std::path::Path) -> bool {
-        let entries = std::fs::read_dir(directory).into_iter().flatten().flatten();
-        entries.map(|entry| entry.path()).any(|path| {
-            let name = path
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned());
-            (path.is_dir() && has_cjk(&path)) || name.is_some_and(|name| name.contains("CJK"))
-        })
-    }
-    if !has_cjk(std::path::Path::new("/usr/share/fonts")) {
+    let fonts = crate::installed_font::installed_fonts();
+    if !fonts.families().any(|name| name.contains(" CJK ")) {
         eprintln!("skipped: no font of Noto CJK is installed");
         return;
     }

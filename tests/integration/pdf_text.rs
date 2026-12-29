@@ -16,7 +16,6 @@ use fop_render::{Engine, PdfRenderer};
 use fop_types::font_metrics::{win_ansi_code, StandardFont};
 use read_fonts::{FontRef, TableProvider};
 use std::io::Cursor;
-use std::path::Path;
 
 /// 300pt wide and 200pt high with margins of 20pt.
 fn document(flow: &str) -> String {
@@ -35,13 +34,15 @@ fn document(flow: &str) -> String {
     )
 }
 
-const DEJAVU_SANS: &str = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf";
+fn dejavu_sans() -> std::sync::Arc<[u8]> {
+    crate::installed_font::dejavu_sans(400).expect("test: install fonts-dejavu-core")
+}
 
 fn render_with_dejavu(fo: &str) -> Vec<u8> {
-    let path = Path::new(DEJAVU_SANS);
-    assert!(path.exists(), "install fonts-dejavu-core");
     let context = Context::default();
-    let fonts = FontSetBuilder::new().add_file(path).build(&context);
+    let fonts = FontSetBuilder::new()
+        .add_bytes(dejavu_sans())
+        .build(&context);
     let engine = Engine::new(fonts.expect("test: fonts"));
     let policy = FontPolicy {
         need_embedding: true,
@@ -243,7 +244,7 @@ fn embedded_fonts_are_shown_with_their_own_glyphs_and_widths() {
              >iW Ж</fo:block>
            <fo:block font-family="Times" font-size="10pt">Aж</fo:block>"#,
     ));
-    let data = std::fs::read(DEJAVU_SANS).expect("test: font");
+    let data = dejavu_sans();
     let font = FontRef::new(&data).expect("test: font");
     let units_per_em = font.head().expect("test: font").units_per_em();
     let (cmap, hmtx) = (font.cmap().expect("test"), font.hmtx().expect("test"));
