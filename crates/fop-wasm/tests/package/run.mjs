@@ -1,0 +1,16 @@
+// run.mjs PACKAGE DIRECTORY: runs check.mjs with a package for Node.js. The directory has the
+// input, and gets the files.
+
+import { readFileSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { join } from 'node:path';
+import { check } from './check.mjs';
+
+const [path, directory] = process.argv.slice(2);
+const fop = createRequire(import.meta.url)(join(path, 'fop_wasm.js'));
+const read = (name) => new Uint8Array(readFileSync(join(directory, name)));
+const { documents, options } = JSON.parse(new TextDecoder().decode(read('input.json')));
+const input = { font: read('font.ttf'), picture: read('picture.bmp'), documents, options };
+for (const [name, bytes] of Object.entries(check(fop, input))) {
+  writeFileSync(join(directory, `${name}.pdf`), bytes);
+}
