@@ -489,7 +489,7 @@ impl FoTreeBuilder {
             location,
         };
         let accessibility = Accessibility::take(&mut attributes, start, element, &mut report)?;
-        name_corners(&mut attributes, start);
+        name_corners(&mut attributes, start, &mut report);
         let find = |name: &str| {
             let (_, value) = attributes.iter().find(|(key, _)| key == name)?;
             Some(value.as_str())
@@ -689,22 +689,29 @@ impl Default for FoTreeBuilder {
 }
 
 /// Gives the prefix `fox` to the attributes for rounded corners that are in the namespace of
-/// Apache FOP with another one.
-fn name_corners(attributes: &mut [(String, String)], start: &dyn StartTag) {
-    for (name, _) in attributes {
-        let Some((prefix, local)) = name.split_once(':').filter(|(p, _)| *p != "fox") else {
-            continue;
+/// Apache FOP with another one, and takes out those that are in another namespace.
+fn name_corners(
+    attributes: &mut Vec<(String, String)>,
+    start: &dyn StartTag,
+    problems: &mut dyn Problems,
+) {
+    attributes.retain_mut(|(name, _)| {
+        let Some((prefix, local)) = name.split_once(':') else {
+            return true;
         };
         let local = format!("fox:{local}");
         if corner_radius(&local).is_none() {
-            continue;
+            return true;
         }
         let namespaces = start.namespaces_in_scope();
         let is_fox = |(known, uri): &(String, String)| known == prefix && uri == Namespace::FOX_URI;
         if namespaces.iter().any(is_fox) {
             *name = local;
+            return true;
         }
-    }
+        problems.unknown(name);
+        false
+    });
 }
 
 #[cfg(test)]
