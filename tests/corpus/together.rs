@@ -46,6 +46,11 @@ struct Writer {
     is_inside: bool,
 }
 
+/// One of those documents
+pub fn random_document(seed: u64) -> String {
+    Writer::new(seed).finish().0
+}
+
 impl Writer {
     fn new(seed: u64) -> Self {
         Self {
