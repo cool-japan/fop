@@ -251,7 +251,7 @@ greatest memory and the time of the whole process, the middle of three runs (PNG
 | 2 pages | PNG, 96 dpi | 19 MB | 0.1 s |
 | 1385 pages of justified text, 5.9 MB of XSL-FO | PDF | 30 MB | 2.0 s |
 | | PostScript | 31 MB | 2.4 s |
-| | SVG, one file per page | 31 MB | 2.4 s |
+| | SVG, one file per page | 31 MB | 2.4 s, or 15 s on an SSD, because each file is written through to the disk |
 | | PNG, 96 dpi | 31 MB | 92 s |
 | the same with "page 3 of 1385" on each page | PDF | 39 MB | 2.1 s |
 | | PostScript, SVG or text | 240 MB | 1.5 to 2.5 s |

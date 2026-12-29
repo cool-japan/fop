@@ -184,7 +184,7 @@ The interface of 0.1 is still there. Its errors are `FopError` objects too, not 
 
 ## Size
 
-The module has 12.3 MB, and 4.8 MB with gzip, after `wasm-opt -Oz`, which `wasm-pack build
+The module has 12.3 MB, and 4.9 MB with gzip, after `wasm-opt -Oz`, which `wasm-pack build
 --release` runs. Without default features it has 7.3 MB, and 3.0 MB with gzip; that has PDF
 with all its options, PostScript, SVG and text. The features add:
 

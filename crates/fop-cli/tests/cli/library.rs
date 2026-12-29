@@ -1,6 +1,6 @@
 //! The command writes what the library writes with the same settings.
 
-use crate::common::{stylesheet, two_pages, Dir, SOURCE_DATE_EPOCH};
+use crate::common::{two_pages, Dir, SOURCE_DATE_EPOCH};
 use fop::{
     Context, DocumentInformation, Format, Input, JpegOptions, Output, OutputOptions, PdfOptions,
     PngOptions,
@@ -123,7 +123,8 @@ fn images_are_those_of_the_library() {
 fn a_stylesheet_gives_the_file_of_the_library() {
     let dir = Dir::new();
     dir.write("data.xml", "<data/>");
-    dir.write("style.xsl", stylesheet("<xsl:value-of select='$a'/>"));
+    let sheet = crate::common::stylesheet("<xsl:value-of select='$a'/>");
+    dir.write("style.xsl", sheet);
     dir.fop(&[
         "-q",
         "-xml",
