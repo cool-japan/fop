@@ -484,3 +484,46 @@ fn the_lines_are_those_of_the_plain_search() {
     }
     assert!(lines > 200_000, "{lines} lines");
 }
+
+/// Beside a float that is higher than 64 lines, short lines are considered only where they are
+/// considered elsewhere, too. In justified words without keeps they are of no use, so that the
+/// lines are those of the plain search, which tries all of them.
+#[test]
+fn many_lines_with_a_width_of_their_own_are_those_of_the_plain_search() {
+    let mut rng = Rng(5);
+    let mut lines = 0;
+    for n in 0..20 {
+        let mut list = List::new();
+        for _ in 0..200 + rng.below(600) {
+            let none = Elastic {
+                min: 2_000,
+                opt: 2_800,
+                max: 4_200,
+            };
+            let joint = Joint {
+                none,
+                ..Joint::default()
+            };
+            list.push(
+                joint,
+                Item {
+                    len: Elastic::rigid(2_000 + rng.below(20_000) as Mpt),
+                    notes: 0..0,
+                    floats: 0..0,
+                    payload: (),
+                },
+            );
+        }
+        list.close(Joint::default());
+        let first = vec![60_000 + rng.below(40_000) as Mpt; 65 + rng.below(40) as usize];
+        let widths = Widths {
+            first: &first,
+            rest: 140_000,
+        };
+        let found = break_lines(&list, 0, widths, Spaces::Elastic);
+        let plain = Search::new(&list, 0, widths, Spaces::Elastic).run();
+        assert_eq!((found.ends, found.cost), plain, "list {n}");
+        lines += plain.0.len();
+    }
+    assert!(lines > 1_000, "{lines} lines");
+}

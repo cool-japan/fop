@@ -166,7 +166,8 @@ pub fn place_line(
     let area = rect(start, line.width.max(0));
     let pieces = paragraph.pieces_of(from, to);
     if let Some(missing) = numbers.all_missing(paragraph, pieces) {
-        // The same is done again when they are known. A table of contents has many such lines.
+        // The same is done again when they are known. A list of page numbers
+        // without leaders has many such lines.
         return Ok(Placed {
             area,
             missing,

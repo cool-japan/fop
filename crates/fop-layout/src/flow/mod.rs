@@ -38,6 +38,7 @@ use inline::collect::Sources;
 use inline::slot::Numbers;
 use page::breaker::{Chosen, Fault, PageBreaker, Place};
 use page::columns::Columns;
+use page::columns::Tried;
 use page::content::Content;
 use page::inserts::{InsertKind, Inserts, LATE_FOOTNOTE};
 use page::master::{
@@ -98,6 +99,8 @@ pub struct DocumentLayout<'d> {
     references: References<'d>,
     /// The page number of the last page
     last_number: Option<u64>,
+    /// How many ways to divide text among columns have been tried out
+    tried: Tried,
 }
 
 /// A page sequence while its pages are made
@@ -128,6 +131,7 @@ impl<'d> DocumentLayout<'d> {
             index: 0,
             references: References::new(tree),
             last_number: None,
+            tried: Tried::default(),
         }
     }
 
@@ -347,7 +351,7 @@ impl<'d> DocumentLayout<'d> {
             source.with_notes(sequence.statics.separators(), &mut cx)?
         };
         let mut list = List::new();
-        let mut breaker = PageBreaker::new(Place::default());
+        let mut breaker = PageBreaker::new(Place::default()).with_tried(self.tried);
         // The columns of a page whose last one is not known yet
         let mut waiting: Vec<Chosen> = Vec::new();
         loop {
@@ -370,6 +374,7 @@ impl<'d> DocumentLayout<'d> {
             }
             let Some(last) = chosen.last() else {
                 if waiting.is_empty() {
+                    self.tried = breaker.tried().after(list.len());
                     return Ok(());
                 }
                 // Its columns would be lost without a word.

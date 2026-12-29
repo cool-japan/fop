@@ -8,6 +8,7 @@
 //! section of a page are filled one after the other.
 
 use super::breaker::{is_too_long, too_long_for, Cost};
+use super::inserts::InsertAt;
 use crate::flow::block::{BlockItem, Measure};
 use crate::flow::build::work;
 use crate::flow::element::{BreakTo, Elastic, List};
@@ -86,7 +87,7 @@ const MOST_TRIED: u64 = 4_000_000;
 const USUAL: u64 = 250_000;
 
 /// How many of them can be tried out for other sections before the first joint and for every
-/// box of the flow. After that, there are fewer for each section.
+/// box of the document. After that, there are fewer for each section.
 const ALLOWED: [u64; 2] = [50_000_000, 3_000];
 
 /// How many ways to end a page are kept to be used again
@@ -137,8 +138,11 @@ impl Start {
 pub(super) struct Room {
     /// How many columns it has
     pub columns: u16,
-    /// How high they are
+    /// How high they can be
     pub len: Mpt,
+    /// The height of the page. It is more than theirs if room is left for footnotes and
+    /// before-floats.
+    pub page: Mpt,
     /// Whether no column may end where what follows is laid out again
     pub is_final: bool,
 }
@@ -210,6 +214,18 @@ pub(super) struct Section {
     pub len: Mpt,
 }
 
+impl Section {
+    /// How many columns there are to be tried out at most: the first, second or another one,
+    /// from any joint to another one
+    pub fn ways(&self, reach: Reach) -> u64 {
+        let boxes = (reach.joint - self.joint) as u64;
+        boxes
+            .min(self.columns.into())
+            .saturating_mul(boxes)
+            .saturating_mul(reach.column as u64)
+    }
+}
+
 /// Which boxes a [`Search`] has looked at for a section
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Reach {
@@ -254,6 +270,8 @@ pub(super) struct Found {
     pub trace: Rc<Trace>,
     /// The joint that none goes beyond
     pub end: usize,
+    /// The first footnote and before-float of the page, if others could give other ways
+    pub inserts: Option<[InsertAt; 2]>,
 }
 
 /// What is known of the boxes from earlier searches, since several states of the page breaker
@@ -263,25 +281,59 @@ pub(super) struct Known {
     found: BTreeMap<usize, Vec<Found>>,
     ways: usize,
     heights: Heights,
-    /// How many columns have been tried out for sections with more ways than usual
-    tried: u64,
-    /// How many can be
-    allowed: u64,
+    pub tried: Tried,
+    /// Everything before this joint is final.
+    joint: usize,
     /// Whether not all ways have been tried out since a page became final
     is_narrow: bool,
 }
 
+/// What has been tried out for sections with more ways than usual, in all page sequences so far.
+/// Many short ones may not take longer than one that is long.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Tried {
+    columns: u64,
+    /// The boxes of the page sequences that are finished
+    boxes: u64,
+}
+
+impl Tried {
+    /// The same after a page sequence with so many boxes
+    #[must_use]
+    pub const fn after(self, boxes: usize) -> Self {
+        Self {
+            boxes: self.boxes.saturating_add(boxes as u64),
+            ..self
+        }
+    }
+
+    /// How many columns can be tried out before the end of so many boxes of this page sequence
+    const fn allowed(self, joint: usize) -> u64 {
+        let boxes = self.boxes.saturating_add(joint as u64);
+        ALLOWED[0].saturating_add(ALLOWED[1].saturating_mul(boxes))
+    }
+}
+
 impl Known {
     /// The ways from a place
-    pub fn find(&self, start: Start, room: Room) -> Option<Found> {
+    pub fn find(&self, start: Start, room: Room, inserts: [InsertAt; 2]) -> Option<Found> {
         let found = self.found.get(&start.joint)?;
-        let is_it = |found: &&Found| found.trace.start == start && found.trace.room == room;
+        let is_it = |found: &&Found| {
+            found.trace.start == start
+                && found.trace.room == room
+                && found.inserts.is_none_or(|found| found == inserts)
+        };
         found.iter().find(is_it).cloned()
     }
 
-    pub fn add(&mut self, search: Search, end: usize) -> Found {
+    /// Keeps the ways of a search. `inserts` are the first footnote and before-float of the page
+    /// if they depend on these.
+    pub fn add(&mut self, search: Search, end: usize, inserts: Option<[InsertAt; 2]>) -> Found {
         let joint = search.trace.start.joint;
-        let found = search.end(end);
+        let found = Found {
+            inserts,
+            ..search.end(end)
+        };
         // States are looked at in the order of their joints.
         while self.ways > MOST_WAYS && self.drop_first() {}
         self.ways += found.ways.len();
@@ -298,7 +350,7 @@ impl Known {
 
     /// Everything before a joint is final.
     pub fn drop_before(&mut self, joint: usize) {
-        self.allowed = ALLOWED[0].saturating_add(ALLOWED[1].saturating_mul(joint as u64));
+        self.joint = joint;
         while self.found.keys().next().is_some_and(|&first| first < joint) {
             self.drop_first();
         }
@@ -312,23 +364,35 @@ impl Known {
         self.heights = Heights::default();
     }
 
-    /// Whether so much has been tried out that a page has to be chosen
+    /// Whether so much has been tried out that a page has to be chosen, if there are many ways
+    /// to divide it
     pub fn is_exhausted(&self) -> bool {
-        self.tried / 2 > self.allowed
+        self.is_narrow && self.has_tried(2)
     }
 
-    /// A page is final. Tells whether not all ways to divide it have been tried out.
-    pub fn end_page(&mut self) -> bool {
-        std::mem::take(&mut self.is_narrow)
+    /// Whether so many times more has been tried out than is allowed
+    fn has_tried(&self, times: u64) -> bool {
+        self.tried.columns / times > self.tried.allowed(self.joint)
+    }
+
+    /// A page is final, so that the next one can be chosen from all ways again.
+    pub fn end_page(&mut self) {
+        self.is_narrow = false;
+    }
+
+    /// Whether so many ways are too many to try all of them
+    pub fn is_many(&self, ways: u64) -> bool {
+        ways > USUAL && (ways > MOST_TRIED || self.has_tried(1))
     }
 
     /// Which ways to try out if there are so many
-    fn tries(&mut self, columns: u16, ways: u64) -> Tries {
-        if columns == 1 || ways <= USUAL || ways <= MOST_TRIED && self.tried <= self.allowed {
+    fn tries(&mut self, columns: u16, ways: u64, room: Room) -> Tries {
+        // Room is left for footnotes only where the ways without it are too many already.
+        if columns == 1 || !self.is_many(ways) && room.len == room.page {
             return Tries::All;
         }
         self.is_narrow = true;
-        Tries::Last(if self.is_exhausted() { 1 } else { 16 })
+        Tries::Last(if self.has_tried(2) { 1 } else { 16 })
     }
 }
 
@@ -340,12 +404,13 @@ struct Heights {
     count: usize,
 }
 
-/// The height of some boxes in a column, and whether table headers and footers are repeated
-/// there
+/// The height of some boxes in a column, on a page of any height
 #[derive(Clone, Copy, Debug)]
 struct Height {
-    len: Elastic,
-    repeat: bool,
+    /// With the table headers and footers that are repeated, and without them
+    len: [Elastic; 2],
+    /// They are repeated on pages that are at least this high.
+    repeated_from: Mpt,
     /// All higher columns are too long as well if they can only be less high than this.
     too_long_for: Mpt,
 }
@@ -413,6 +478,7 @@ impl Search {
             ways: self.ways.into(),
             trace: Rc::new(self.trace),
             end,
+            inserts: None,
         }
     }
 
@@ -446,21 +512,17 @@ impl Search {
         known: &mut Known,
         ctx: &Context,
     ) -> Result<()> {
-        let boxes = (reach.joint - section.joint) as u64;
-        let ways = boxes
-            .min(section.columns.into())
-            .saturating_mul(boxes)
-            .saturating_mul(reach.column as u64);
+        let ways = section.ways(reach);
         let looked = Looked {
             section,
             reach,
             to: reach.joint,
-            tries: known.tries(section.columns, ways),
+            tries: known.tries(section.columns, ways, self.trace.room),
         };
         self.trace.looked.push(looked);
         let columns = self.look_at(list, looked, &mut known.heights, ctx)?;
         if ways > USUAL {
-            known.tried += columns.tried;
+            known.tried.columns = known.tried.columns.saturating_add(columns.tried);
         }
         Ok(())
     }
@@ -554,6 +616,11 @@ struct Columned {
 }
 
 impl Trace {
+    /// Where the text of the page begins
+    pub const fn start(&self) -> Start {
+        self.start
+    }
+
     /// Whether not all ways to divide the page have been tried out
     pub fn is_narrow(&self) -> bool {
         self.looked.iter().any(|looked| looked.tries != Tries::All)
@@ -577,7 +644,7 @@ impl Trace {
         let is_first = first == self.start.joint;
         let pieces = Pieces {
             list,
-            page: self.room.len,
+            page: self.room.page,
             len: section.len,
             is_top: is_first && self.start.column == 0 && self.start.used == 0,
         };
@@ -817,7 +884,7 @@ impl Pieces<'_> {
             let joint = list.joint(joint);
             joint.map_or(Elastic::ZERO, |joint| joint.repeated[side])
         };
-        let mut len = list.extent(from, to);
+        let len = list.extent(from, to);
         let too_long_for = too_long_for(list, from, to, len.min);
         let first = if to == from + 1 {
             len
@@ -825,19 +892,21 @@ impl Pieces<'_> {
             list.extent(from, from + 1)
         };
         let is_free = |to| repeated(from, 1) + repeated(to, 0) == Elastic::ZERO;
-        let repeat = first.min <= self.page || is_free(from + 1);
-        if !repeat {
-            len = len - repeated(from, 1) - repeated(to, 0);
-        }
         Height {
-            len,
-            repeat,
+            len: [len, len - repeated(from, 1) - repeated(to, 0)],
+            repeated_from: if is_free(from + 1) {
+                Mpt::MIN
+            } else {
+                first.min
+            },
             too_long_for,
         }
     }
 
     /// One box that is higher than the page is in a column at the top of a page.
-    fn fit(&self, Height { len, repeat, .. }: Height, is_one: bool) -> Option<Fitting> {
+    fn fit(&self, height: Height, is_one: bool) -> Option<Fitting> {
+        let repeat = height.repeated_from <= self.page;
+        let len = height.len[usize::from(!repeat)];
         let is_high = self.is_top && is_one && len.min > self.page;
         if len.min > self.len && !is_high {
             return None;
@@ -916,7 +985,7 @@ pub(super) fn arrange(
         let fill = Fill {
             pieces: Pieces {
                 list,
-                page: room.len,
+                page: room.page,
                 len: len_here.max(height.min),
                 is_top,
             },
@@ -1084,5 +1153,27 @@ impl Fill<'_> {
             }
         }
         best
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A page sequence begins with what those before it have tried out, and what their boxes
+    /// allow counts for it as well.
+    #[test]
+    fn all_page_sequences_share_what_can_be_tried_out() {
+        let mut known = Known::default();
+        assert!(!known.is_many(MOST_TRIED) && known.is_many(MOST_TRIED + 1));
+        known.tried.columns = ALLOWED[0] + 10 * ALLOWED[1] + 1;
+        assert!(known.is_many(USUAL + 1) && !known.is_many(USUAL));
+        let mut next = Known {
+            tried: known.tried.after(10),
+            ..Known::default()
+        };
+        assert!(next.is_many(USUAL + 1));
+        next.drop_before(1);
+        assert!(!next.is_many(MOST_TRIED), "one box more");
     }
 }

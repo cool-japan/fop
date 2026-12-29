@@ -7,7 +7,9 @@
 
 use super::blocks::assert_linear;
 use super::containers::{at, boxes, starts};
-use super::references::{before, document, event, events, quiet, sequence, with_masters, Pages};
+use super::references::{
+    before, document, event, events, quiet, sequence, with_last, with_masters, Pages,
+};
 use crate::area::page::{LinkTarget, PageNodeKind};
 use fop_core::FoTree;
 
@@ -773,6 +775,92 @@ fn pages_with_many_columns_and_a_note_are_not_almost_empty() {
     let texts = texts.collect::<String>();
     let count = |digit: char| texts.chars().filter(|&char| char == digit).count();
     assert_eq!(['1', '2', '3'].map(count), [4_200, 1, 1]);
+}
+
+/// If not all ways are tried out, the footnotes still find room below the text. A page of 600pt
+/// with x lines in 100 columns has 12x / 100 of text and, with a note for every 20 of them,
+/// 12x / 20 of notes: at most 833 lines. So 1700 lines need three pages. The event is there once
+/// for each of the first two; the few lines of the last one are divided in all ways.
+#[test]
+fn many_columns_leave_room_for_footnotes() {
+    let lines = [block(&note("2", "3")), block("1").repeat(19)].concat();
+    let (pages, found) = events(&many_columns(100, &lines.repeat(85)));
+    let many = event("layout.many-columns", "");
+    assert_eq!(found, vec![many; 2]);
+    let pages = every_page(&pages);
+    assert_eq!(pages.len(), 3);
+    let digits = |page: &[(String, f64, f64)]| {
+        let texts = page.iter().map(|line| line.0.as_str());
+        texts.collect::<String>()
+    };
+    for page in &pages {
+        let count = |digit: char| digits(page).chars().filter(|&char| char == digit).count();
+        assert_eq!(
+            count('2'),
+            count('3'),
+            "each note is on the page that cites it"
+        );
+    }
+    let all: String = pages.iter().map(|page| digits(page)).collect();
+    let text: String = all.chars().filter(|&char| char != '3').collect();
+    assert_eq!(text, format!("2{}", "1".repeat(19)).repeat(85));
+}
+
+/// A header of 24pt and a row are higher than a last page of 30pt, but not than the 100pt of the
+/// pages before it, on which a column has the header and six rows. What is known of a column on
+/// one of them does not count for the other one.
+#[test]
+fn a_header_is_repeated_where_it_fits_the_height_of_the_page() {
+    let row = |text: &str| {
+        format!(
+            "<fo:table-row><fo:table-cell>{}</fo:table-cell></fo:table-row>",
+            block(text)
+        )
+    };
+    let table = |rows: std::ops::RangeInclusive<u32>| {
+        let rows: String = rows.map(|number| row(&number.to_string())).collect();
+        let header = [row("h"), row("h")].concat();
+        format!(
+            r#"<fo:table table-layout="fixed" width="100%"><fo:table-header>{header}</fo:table-header><fo:table-body>{rows}</fo:table-body></fo:table>"#
+        )
+    };
+    let sizes = [(132, 100); 2];
+    let tree = |last: u32, rows| {
+        let table = sequence("", "", &table(rows));
+        with_last(sizes, Some((132, last)), TWO, &table)
+    };
+    let full = [
+        column(&["h", "h", "1", "2", "3", "4", "5", "6"], 10.0, 10.0),
+        column(&["h", "h", "7", "8", "9", "10", "11", "12"], 82.0, 10.0),
+    ]
+    .concat();
+    let (pages, found) = events(&tree(30, 1..=13));
+    assert_eq!(found, [event("layout.header-not-repeated", "")]);
+    assert_eq!(
+        every_page(&pages),
+        [full.clone(), column(&["13"], 10.0, 10.0)]
+    );
+    // One of 36pt has room for both.
+    let pages = quiet(&tree(36, 1..=13));
+    let last = column(&["h", "h", "13"], 10.0, 10.0);
+    assert_eq!(every_page(&pages), [full.clone(), last]);
+
+    // The second page has 30pt and takes two rows for each column. The last one has 36pt, also
+    // for the boxes that have been tried out on a page of 30pt before.
+    let table = sequence("", "", &table(1..=18));
+    let tree = with_last([(132, 100), (132, 30)], Some((132, 36)), TWO, &table);
+    let (pages, found) = events(&tree);
+    let not_repeated = event("layout.header-not-repeated", "");
+    assert!(!found.is_empty() && found.iter().all(|found| *found == not_repeated));
+    let second = [
+        column(&["13", "14"], 10.0, 10.0),
+        column(&["15", "16"], 82.0, 10.0),
+    ];
+    let last = [
+        column(&["h", "h", "17"], 10.0, 10.0),
+        column(&["h", "h", "18"], 82.0, 10.0),
+    ];
+    assert_eq!(every_page(&pages), [full, second.concat(), last.concat()]);
 }
 
 /// Every line is to stay with the next one, so that no break is better than another one, and
