@@ -14,9 +14,9 @@ mod report;
 mod xmlns;
 
 use super::validation::NestingValidator;
-use crate::style::StyleResolver;
+use crate::style::{corner_radius, StyleResolver};
 use crate::tree::{FoNode, FoNodeData, FoTree, NodeId};
-use crate::xml::{ParseLimits, XmlParser};
+use crate::xml::{Namespace, ParseLimits, XmlParser};
 use crate::{FopError, Result};
 use capture::FragmentRecorder;
 pub use events::{ElementStart, FoEvents};
@@ -339,7 +339,8 @@ impl FoTreeBuilder {
             return Ok(());
         }
 
-        let attributes = start.attributes()?;
+        let mut attributes = start.attributes()?;
+        name_corners(&mut attributes, start);
         let find = |name: &str| {
             let (_, value) = attributes.iter().find(|(key, _)| key == name)?;
             Some(value.as_str())
@@ -537,6 +538,25 @@ fn is_xml_space(c: char) -> bool {
 impl Default for FoTreeBuilder {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// Gives the prefix `fox` to the attributes for rounded corners that are in the namespace of
+/// Apache FOP with another one.
+fn name_corners(attributes: &mut [(String, String)], start: &dyn StartTag) {
+    for (name, _) in attributes {
+        let Some((prefix, local)) = name.split_once(':').filter(|(p, _)| *p != "fox") else {
+            continue;
+        };
+        let local = format!("fox:{local}");
+        if corner_radius(&local).is_none() {
+            continue;
+        }
+        let namespaces = start.namespaces_in_scope();
+        let is_fox = |(known, uri): &(String, String)| known == prefix && uri == Namespace::FOX_URI;
+        if namespaces.iter().any(is_fox) {
+            *name = local;
+        }
     }
 }
 

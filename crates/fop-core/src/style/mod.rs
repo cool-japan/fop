@@ -58,7 +58,7 @@ pub use groups::*;
 pub use keyword::*;
 pub use value::*;
 
-pub(crate) use resolver::{Context, Problems, StyleResolver};
+pub(crate) use resolver::{corner_radius, Context, Problems, StyleResolver};
 
 use convert::StyleParts;
 use std::sync::{Arc, LazyLock};

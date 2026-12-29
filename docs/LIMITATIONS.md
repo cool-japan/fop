@@ -153,7 +153,9 @@ still be unusable.
 ## Tables
 
 - The `height` of `fo:table`, a `writing-mode` of a table that is not that around it, and
-  `visibility="collapse"` of a row have no effect (warning).
+  `visibility="collapse"` of a column have no effect (warning). A row with it is left out, but
+  what its cells contain does not count for the widths of columns either, and cells that span
+  it are not clipped.
 - A caption beside its table (`caption-side="start"` or `"end"` and the like) is put before or
   after it (warning).
 - A header or footer with an `fo:retrieve-table-marker` has the same height on all pages where
@@ -170,9 +172,10 @@ still be unusable.
 - Nothing is loaded from the network.
 - A gradient as `background-image`, an extension, is not painted, and
   `background-attachment="fixed"` counts as `scroll` (warnings).
-- Rounded corners have names of their own: `x-border-radius` and
-  `x-border-before-start-radius` and so on. Those of Apache FOP (`fox:border-radius`) have no
-  effect (warning).
+- Rounded corners (`fox:border-radius`, `fox:border-before-start-radius` and so on, with one
+  or two lengths, as in Apache FOP) need borders that are solid or double and alike on all
+  sides, or none. The picture of a background and the content are not cut off by them (warning
+  for the picture).
 
 ## Output formats
 
@@ -226,7 +229,7 @@ still be unusable.
 
 The command line is compatible for the options that are implemented, but the
 output is not. Do not replace Apache FOP with this version. Extensions
-(`fox:`), the intermediate format, the area tree as XML, and the formats PCL,
+(`fox:`) other than rounded corners, the intermediate format, the area tree as XML, and the formats PCL,
 AFP, RTF and TIFF are missing. A line is 1.2 times as high as the font size by default, as
 in Apache FOP. A page without a size is A4. A migration guide will follow when the output
 can be compared.

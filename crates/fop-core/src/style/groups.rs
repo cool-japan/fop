@@ -439,17 +439,36 @@ impl<T: Copy> Sides<T> {
     }
 }
 
-/// The radii of rounded corners, an extension
+/// The two radii of a rounded corner, which is a quarter of an ellipse at the outer edge of
+/// the border
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CornerRadius {
+    /// In the direction of the lines
+    pub inline: Length,
+    /// Across the lines
+    pub block: Length,
+}
+
+impl From<Length> for CornerRadius {
+    fn from(radius: Length) -> Self {
+        Self {
+            inline: radius,
+            block: radius,
+        }
+    }
+}
+
+/// The radii of rounded corners, an extension of Apache FOP
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct CornerRadii {
-    /// `x-border-before-start-radius`
-    pub before_start: Length,
-    /// `x-border-before-end-radius`
-    pub before_end: Length,
-    /// `x-border-after-end-radius`
-    pub after_end: Length,
-    /// `x-border-after-start-radius`
-    pub after_start: Length,
+    /// `fox:border-before-start-radius` or `x-border-before-start-radius`
+    pub before_start: CornerRadius,
+    /// `fox:border-before-end-radius` or `x-border-before-end-radius`
+    pub before_end: CornerRadius,
+    /// `fox:border-after-end-radius` or `x-border-after-end-radius`
+    pub after_end: CornerRadius,
+    /// `fox:border-after-start-radius` or `x-border-after-start-radius`
+    pub after_start: CornerRadius,
 }
 
 /// Borders and padding; not inherited
@@ -462,7 +481,7 @@ pub struct Border {
     pub sides: Sides<BorderSide>,
     /// `padding-*`
     pub padding: Sides<LengthConditional>,
-    /// `x-border-*-radius`
+    /// `fox:border-*-radius` or `x-border-*-radius`
     pub radii: CornerRadii,
 }
 

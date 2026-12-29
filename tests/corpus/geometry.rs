@@ -7,7 +7,7 @@ use crate::support::content::{interpret_page, Painted};
 use crate::support::object::Document;
 use crate::written::{applied, corners, ps_pages, svg_filled, then, Filled, NONE};
 use fop_context::Context;
-use fop_core::style::{BorderStyle, Visibility};
+use fop_core::style::{BorderStyle, CornerRadius, Visibility};
 use fop_core::FoTree;
 use fop_layout::area::{Decoration, PageArea, PageNode, PageNodeKind, PageSink};
 use fop_render::{Conversion, Engine};
@@ -64,7 +64,11 @@ fn boxes(decoration: &Decoration, [x, y, width, height]: [f64; 4]) -> Vec<([f64;
         radii.after_start,
     ];
     let is_visible = style.stacking.visibility == Visibility::Visible;
-    if !is_visible || corners.iter().any(|radius| radius.millipoints() != 0) {
+    if !is_visible
+        || corners
+            .iter()
+            .any(|radius| *radius != CornerRadius::default())
+    {
         return Vec::new();
     }
     let color = |c: fop_types::Color| [c.r, c.g, c.b].map(|part| f64::from(part) / 255.0);
