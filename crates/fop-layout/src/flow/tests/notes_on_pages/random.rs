@@ -707,7 +707,7 @@ fn check_columns(
 /// are read one after the other. Ids and markers follow the lines.
 #[test]
 fn random_columns_keep_everything_apart() {
-    let counts = in_parallel(1..=500, |seed| {
+    let counts = in_parallel(1..=520, |seed| {
         let (writer, tree, columns) = write_columns(seed);
         let (mut pages, found) = events(&tree);
         let context = format!("seed {seed}: {found:?}\n{}", writer.fo);

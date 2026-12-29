@@ -133,6 +133,12 @@ impl<'a> Oracle<'a> {
         // goes on.
         let last = end && to.0 >= self.list.cited(b) && below.0 >= floated;
         let whole = self.bodies.len(page, last);
+        // No text can come to the room before a forced break, so it costs nothing. After one to
+        // the next column it can, if there are several.
+        let forced = self.list.joint(b).map_or(BreakTo::None, |j| j.cost.forced);
+        let is_forced =
+            forced > BreakTo::Column || forced > BreakTo::None && self.bodies.columns == 1;
+        let is_final = last || is_forced && to.0 >= self.list.cited(b) && below.0 >= floated;
         let is_last = end && floated == above.0 + 1;
         let floats = self.floats((above, below), (whole, a < b, is_last))?;
         let len = whole - floats;
@@ -156,14 +162,20 @@ impl<'a> Oracle<'a> {
         };
         let away = ([from, above], [to, below]);
         let costs = texts.into_iter().filter_map(|(body, inside, empty)| {
-            let mut cost = self.page_with((whole, len, last), (a, b), away, body)?;
+            let mut cost = self.page_with((whole, len, is_final), (a, b), away, body)?;
             let over = body.opt + self.notes(from, to) - (whole - floats);
-            if !last {
+            if !is_final {
                 cost.1 += if over > 0 {
                     (empty - over).max(0)
                 } else {
                     empty
                 };
+                // A space that is dropped at the end of the page is no room left over.
+                if a < b && b < self.list.len() {
+                    let joint = self.list.joint(b).expect("test: joint");
+                    let space = joint.none.opt - joint.before.opt - joint.after.opt;
+                    cost.1 -= space.max(0) / Mpt::from(self.bodies.columns);
+                }
             }
             Some(add(&cost, &(inside, 0)))
         });
@@ -171,10 +183,10 @@ impl<'a> Oracle<'a> {
     }
 
     /// What a page costs whose text has this height. `whole` is the height of the page and
-    /// `len` what the floats leave of it.
+    /// `len` what the floats leave of it. Room that is left over on a final one costs nothing.
     fn page_with(
         &self,
-        (whole, len, last): (Mpt, Mpt, bool),
+        (whole, len, is_final): (Mpt, Mpt, bool),
         (a, b): (usize, usize),
         ([from, above], [to, below]): (Away, Away),
         body: Elastic,
@@ -228,7 +240,7 @@ impl<'a> Oracle<'a> {
             let shrunk = over.min(give) as f64 / give as f64;
             room += (whole as f64 / 10.0 * shrunk * shrunk * shrunk) as Mpt;
         }
-        if over < 0 && !last {
+        if over < 0 && !is_final {
             room -= over;
         }
         if !end && a < b {

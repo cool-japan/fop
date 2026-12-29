@@ -1188,6 +1188,7 @@ impl PageBreaker {
         let mut open = Open::new(list, inserts, &node);
         open.width = self.measure.column;
         open.is_last_other = sheets[1].measure != self.measure;
+        open.columns = sheets[0].columns;
         let begun = self.inside.filter(|_| at == 0);
         open.begun = begun.map(|begun| begun.cited);
         if is_end(list, from) {
@@ -1732,8 +1733,9 @@ pub(super) fn too_long_for(list: &List<BlockItem>, a: usize, b: usize, extent: M
 /// step is compared across a box that leaves no room for a table header or
 /// footer in the `next` part: without them the longer rest can be the lower one.
 ///
-/// On a page that is divided among columns, a space that a break drops counts as room that is
-/// left over. A break that drops more is then no better than the ones before it.
+/// On a page that is divided among columns, a space that is dropped between two of them counts
+/// as room that is left over. A break after a space, which can be there next time, is then no
+/// better than the ones before it.
 fn prune(steps: &mut Vec<Step>, list: &List<BlockItem>, next: Mpt, is_divided: bool) {
     let hard = |step: &Step| Cost {
         demerits: 0,

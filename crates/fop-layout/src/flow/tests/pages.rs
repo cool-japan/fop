@@ -215,6 +215,50 @@ fn forced_breaks_choose_the_side() {
     assert_eq!(pages(&blocks(10, &[&page, &page]), 1), [0, 1]);
 }
 
+/// A paragraph of ten lines of 10, a figure of 60, and a figure of 100 with a space of 20
+/// before it, on pages of 200
+fn figures_after_a_paragraph() -> List<BlockItem> {
+    let mut list = List::new();
+    lines(&mut list, &block(None, 1, |_| {}), 10, 10, (2, 2));
+    push(&mut list, &block(None, 2, |_| {}), 60, 0, false);
+    let spaced = block(None, 3, |f| f.space[0].len = Elastic::rigid(20));
+    push(&mut list, &spaced, 100, 0, false);
+    list
+}
+
+/// Whether a chapter or the end of the flow follows, the first page has all that fits it: it
+/// does not end after eight lines, with 120 left over, for the only reason that the second
+/// page is full then.
+#[test]
+fn a_page_before_a_chapter_is_as_full_as_one_before_the_end() {
+    let ends = |is_chapter: bool| {
+        let mut list = figures_after_a_paragraph();
+        if is_chapter {
+            let chapter = block(None, 4, |f| f.break_before = BreakTo::Page);
+            lines(&mut list, &chapter, 3, 10, (2, 2));
+        }
+        list.finish(Vec::new());
+        // Pages that are not alike: all ways are compared.
+        solve(&list, &Bodies::of(&[200, 200, 210])).ends()
+    };
+    assert_eq!(ends(false), [11, 12]);
+    assert_eq!(ends(true), [11, 12, 15]);
+}
+
+/// The third page begins with a figure of 190 in any case, so 120 are left over on the first
+/// two. That a break after eight lines drops no space is no reason to leave them all on the
+/// first one; at equal cost the earlier page is fuller.
+#[test]
+fn a_dropped_space_is_no_room_left_over() {
+    let mut list = figures_after_a_paragraph();
+    for (id, height) in [(4, 190), (5, 190)] {
+        push(&mut list, &block(None, id, |_| {}), height, 0, false);
+    }
+    list.finish(Vec::new());
+    let solved = solve(&list, &Bodies::of(&[200, 200, 210]));
+    assert_eq!(solved.ends(), [11, 12, 13, 14]);
+}
+
 #[test]
 fn a_flow_without_boxes_has_no_parts() {
     let mut list = List::new();

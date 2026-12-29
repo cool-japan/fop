@@ -259,6 +259,11 @@ pub struct Joint {
 }
 
 impl Joint {
+    /// The space that a break drops
+    pub fn dropped(&self) -> Mpt {
+        (self.none - self.before - self.after).opt.max(0)
+    }
+
     /// Lets another reference-area begin at the joint: nothing meets across it, no line is
     /// torn from another one, and a new column begins in any case.
     pub fn divide(&mut self) {

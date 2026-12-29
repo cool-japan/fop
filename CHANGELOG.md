@@ -126,7 +126,7 @@ The output changes as well, and pages can break at other places. Besides what is
 - **`line-height`**: blocks honour it, and `0` is accepted.
 - **`font-size` in `em` or `%`** refers to the size of the parent; it was ignored.
 - **Lists** and **blocks nested in blocks** are laid out.
-- **Page breaks**: content that is taller than the page continues on the next one, with headers and footers, `break-before`, `break-after`, keeps, and widows and orphans. So do tables, with their headers and footers.
+- **Page breaks**: content that is taller than the page continues on the next one, with headers and footers, `break-before`, `break-after`, keeps, and widows and orphans. So do tables, with their headers and footers. A page is as full as it can be, also before a chapter and beside footnotes.
 - **Inline elements** (`fo:inline`, `fo:basic-link`, `fo:page-number` and others) stay in their line; each used to begin a new one.
 - **Rows of tables** are as high as their content or their `height`, cell padding has an effect, and captions and the backgrounds of rows are painted.
 - **Space**: `space-after`, margins, padding and spaces that meet follow the Recommendation. `line-height="normal"` is 1.2 times the font size.

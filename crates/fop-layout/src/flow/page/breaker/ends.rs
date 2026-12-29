@@ -21,6 +21,8 @@ pub(super) struct Open<'a> {
     /// Whether they are made for other widths than the last part has: those of its columns or
     /// that of blocks and footnotes over all of them
     pub is_last_other: bool,
+    /// The number of columns of the page
+    pub columns: u16,
     /// Whether table headers and footers are repeated in this part
     repeat: bool,
     /// For each footnote from the first unfinished one on: the height of the
@@ -78,6 +80,8 @@ struct End {
     inside: Cost,
     /// The height that its columns leave empty
     empty: Mpt,
+    /// The space that the break after it drops
+    dropped: Mpt,
     /// The height of its text, also if that is higher than the part
     height: Elastic,
 }
@@ -90,6 +94,7 @@ impl<'a> Open<'a> {
             node,
             width: 0,
             is_last_other: false,
+            columns: 1,
             repeat: true,
             wholes: Vec::new(),
             tops: Vec::new(),
@@ -155,8 +160,12 @@ impl<'a> Open<'a> {
         let has_text = self.has_text(to);
         let mut cost = Cost::default();
         let mut place = BreakTo::None;
+        let mut dropped = 0;
         if let Some(joint) = self.list.joint(to).filter(|_| follows == Follows::Text) {
             place = joint.cost.forced;
+            if has_text {
+                dropped = joint.dropped() / Mpt::from(self.columns.max(1));
+            }
             // The break before a part without text has been counted.
             if place == BreakTo::None && has_text {
                 let keeps = if part.ends_page {
@@ -180,6 +189,7 @@ impl<'a> Open<'a> {
             due: [self.list.cited(to), self.list.floated(to)],
             inside: way.cost,
             empty: way.empty,
+            dropped,
             height: way.height,
         };
         self.measure_notes(end.due[0], part.len);
@@ -268,10 +278,18 @@ impl<'a> Open<'a> {
                     cost.demerits += shrunk as Mpt;
                 }
             }
-            if !last && part.len < Part::UNLIMITED {
+            // Nor does the room before a forced break count: no text can come there. If it did,
+            // it would make no difference on which of the pages before the break the room is.
+            // After a break to the next column it can, if there are several.
+            let within = [BreakTo::None, BreakTo::Column][usize::from(self.columns > 1)];
+            let is_final = last || complete && end.place > within;
+            if !is_final && part.len < Part::UNLIMITED {
                 // The other columns can have room although one of them is full.
                 let left = end.empty - over;
                 cost.demerits += if over > 0 { left.max(0) } else { left };
+                // If dropped spaces were room that is left over, a break inside of a paragraph
+                // would cost less than one after it, however much more room it leaves.
+                cost.demerits -= end.dropped;
             }
             is_best |= over <= 0 && above.to.1 == 0 && notes.to.0 >= end.due[0];
             // Those that are cited before the part have been late before.
