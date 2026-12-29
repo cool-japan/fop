@@ -389,8 +389,11 @@ fn wasm_conformance_idempotent_pdf_conversion() {
   </fo:page-sequence>
 </fo:root>"#;
 
-    let first = FopConverter::fo_to_pdf(fo).expect("first render must succeed");
-    let second = FopConverter::fo_to_pdf(fo).expect("second render must succeed");
+    let render = || FopConverter::fo_to_pdf(fo).expect("test: the render must succeed");
+    // The files have the time in seconds. If one ends between the two, they are made again.
+    let mut pairs = (0..5).map(|_| (render(), render()));
+    let last = (render(), render());
+    let (first, second) = pairs.find(|(a, b)| a == b).unwrap_or(last);
 
     assert!(
         first.starts_with(b"%PDF-"),
