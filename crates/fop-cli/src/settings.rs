@@ -1,6 +1,8 @@
 //! The options for fonts, resources, limits and events.
 
 use fop_context::{EventPolicy, Limits, Severity};
+use fop_fonts::LanguageTag;
+use fop_layout::hyphenation::PatternFiles;
 use fop_resources::{AccessPolicy, PolicyResolver, Uri, UriError};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -55,6 +57,8 @@ pub struct ResourceOptions {
     pub resolver: PolicyResolver,
     /// The resolution of pictures that have none
     pub source_resolution: Option<f64>,
+    /// Files with patterns for hyphenation. They are read by the same rules.
+    pub patterns: PatternFiles,
 }
 
 impl ResourceOptions {
@@ -83,8 +87,31 @@ impl ResourceOptions {
             base,
             resolver,
             source_resolution: None,
+            patterns: PatternFiles::default(),
         })
     }
+}
+
+/// The files of `--hyphenation` after those of the configuration file, so that they count
+pub fn pattern_files(mut files: PatternFiles, options: &[String]) -> CliResult<PatternFiles> {
+    for option in options {
+        let wrong = |reason: &str| CliError::usage(format!("--hyphenation {option}: {reason}"));
+        let (language, path) = option
+            .split_once('=')
+            .ok_or_else(|| wrong("the form is LANG=FILE"))?;
+        let language = LanguageTag::parse(language)
+            .filter(|tag| tag.language().bytes().all(|b| b.is_ascii_alphabetic()))
+            .ok_or_else(|| wrong("there is no language such as de or de-CH before the sign ="))?;
+        let path = Path::new(path);
+        if !path.is_file() {
+            return Err(CliError::io(format!(
+                "File with hyphenation patterns does not exist: {}",
+                path.display()
+            )));
+        }
+        files.add(language, uri_of_file(path)?);
+    }
+    Ok(files)
 }
 
 /// A URI, or the path of a file or directory

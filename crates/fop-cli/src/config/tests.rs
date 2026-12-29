@@ -58,7 +58,7 @@ fn global_settings() {
 fn nothing_is_passed_over() {
     let (config, _) = accepted(
         "<fop color='red'>
- <hyphenation-base>hyph</hyphenation-base>
+ <cache-file>fonts</cache-file>
  <accessibility>true</accessibility>
  <colour/>
  <base href='x'>.<b/></base>
@@ -86,7 +86,7 @@ fn nothing_is_passed_over() {
     let found = findings(&config);
     let expected = [
         "line 1, column 1: the attribute color of <fop> is unknown",
-        "line 2, column 2: <hyphenation-base> has no effect: ",
+        "line 2, column 2: <cache-file> has no effect: ",
         "line 3, column 2: <accessibility> has no effect: tagged PDF cannot be written",
         "line 4, column 2: <colour> is unknown",
         "line 5, column 18: <b> is unknown",

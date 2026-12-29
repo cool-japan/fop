@@ -327,7 +327,8 @@ pub fn conversion(job: &Job, format: OutputFormat, session: &Session) -> CliResu
     }
     let engine = Engine::new(fonts)
         .with_resolver(Arc::new(job.resources.resolver.clone()))
-        .with_image_options(images);
+        .with_image_options(images)
+        .with_patterns(job.resources.patterns.clone());
     let base = job.resources.base.clone();
     Ok(engine.conversion_of(session.context.clone(), policy, base))
 }

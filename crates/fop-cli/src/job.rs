@@ -13,7 +13,7 @@ use crate::cli::Cli;
 use crate::config::Config;
 use crate::encryption::{Encryption, EncryptionOptions};
 use crate::error::{CliError, CliResult, ErrorContext, ErrorKind};
-use crate::settings::{ControlOptions, FontOptions, ResourceOptions};
+use crate::settings::{pattern_files, ControlOptions, FontOptions, ResourceOptions};
 
 /// Output formats.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -299,6 +299,7 @@ impl Job {
             font_files,
             font_dirs,
             no_system_fonts,
+            hyphenation,
             base_uri,
             allow,
             timeout,
@@ -534,6 +535,7 @@ impl Job {
         )?;
         let mut resources = ResourceOptions::new(base_uri, configured.base, allow, &input)?;
         resources.source_resolution = configured.source_resolution;
+        resources.patterns = pattern_files(configured.patterns, &hyphenation)?;
         // As in Apache FOP, a configuration of fonts has to ask for those of the system.
         let detects = configured
             .fonts
