@@ -247,6 +247,89 @@ fn any_other_font_is_chosen_by_likeness() {
     assert_eq!(font("Times", 700, Slant::Normal), "2");
 }
 
+/// CSS2, 15.3: what stands in for a font is of its kind. What does not say of which kind it is
+/// comes after those that do.
+#[test]
+fn a_fallback_is_of_the_same_kind() {
+    let hebrew = |name: &str| FontBuilder::new(name).chars("ש", 600);
+    let fonts = [
+        // Nothing is known about it.
+        hebrew("Aaa"),
+        hebrew("Bbb Mono").serifs(true),
+        hebrew("Ccc").serifs(true),
+        hebrew("Ddd").serifs(false),
+        hebrew("Eee Mono").serifs(false),
+    ];
+    let (ctx, _) = context();
+    let view = view(&ctx, &fonts);
+    let font = |families: &str| {
+        runs(&view, &ctx, &FontRequest::new(families), "ש")[0]
+            .1
+            .clone()
+    };
+    assert_eq!(font("Helvetica"), "3");
+    assert_eq!(font("Times"), "2");
+    assert_eq!(font("Courier"), "4");
+}
+
+/// The font that takes the place of a standard one in PDF/A comes first, and a word has one
+/// font if that has all of it.
+#[test]
+fn words_have_one_font() {
+    let latin = |name: &str| FontBuilder::new(name).chars("Łódźx", 600);
+    let fonts = [
+        latin("Aaa").serifs(false),
+        latin("Liberation Sans").chars("Ελάδα", 600).serifs(false),
+        latin("Liberation Mono"),
+        FontBuilder::new("Liberation Serif").chars("Ł", 600),
+    ];
+    let (ctx, _) = context();
+    let view = view(&ctx, &fonts);
+    let runs = |families: &str, text: &str| runs(&view, &ctx, &FontRequest::new(families), text);
+    assert_eq!(
+        runs("Arial", "xx Łódź 5 ód"),
+        pairs(&[("xx ", "Helvetica"), ("Łódź", "1"), (" 5 ód", "Helvetica")])
+    );
+    assert_eq!(runs("Courier", "Łódź"), pairs(&[("Łódź", "2")]));
+    // Symbol has Greek letters, but none with an accent.
+    assert_eq!(
+        runs("Helvetica", "αβ Ελλάδα"),
+        pairs(&[("αβ", "Symbol"), (" ", "Helvetica"), ("Ελλάδα", "1")])
+    );
+    // No font has all of this one: every letter comes from the best.
+    assert_eq!(
+        runs("Times", "Łóq"),
+        pairs(&[("Ł", "3"), ("óq", "Times-Roman")])
+    );
+    // A font that the caller has chosen keeps its letters.
+    assert_eq!(
+        runs("Liberation Serif, Helvetica", "Łó"),
+        pairs(&[("Ł", "3"), ("ó", "Helvetica")])
+    );
+}
+
+/// Letters that Symbol does not have keep the weight and the slant of the text (7.9.7, 7.9.8).
+#[test]
+fn letters_beside_symbols_have_the_style_of_the_text() {
+    let (ctx, _) = context();
+    let view = view(&ctx, &[FontBuilder::new("Aaa")]);
+    for (weight, slant, font) in [
+        (400, Slant::Normal, "Helvetica"),
+        (700, Slant::Normal, "Helvetica-Bold"),
+        (400, Slant::Italic, "Helvetica-Oblique"),
+        (700, Slant::Oblique, "Helvetica-BoldOblique"),
+    ] {
+        for family in ["Symbol", "ZapfDingbats"] {
+            let request = FontRequest {
+                weight,
+                slant,
+                ..FontRequest::new(family)
+            };
+            assert_eq!(runs(&view, &ctx, &request, "ab"), pairs(&[("ab", font)]));
+        }
+    }
+}
+
 #[test]
 fn the_caller_can_set_fallbacks() {
     let fonts = [

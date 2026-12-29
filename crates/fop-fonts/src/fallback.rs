@@ -245,7 +245,11 @@ impl FontSetView {
     /// 3. the standard fonts, among them Symbol and ZapfDingbats,
     /// 4. the families for the language that the caller set, then, for East Asian
     ///    characters, a built-in list by language,
-    /// 5. any other font: those of the caller first, then by likeness.
+    /// 5. any other font: those of the caller first, then the one that was made with the
+    ///    widths of the standard font, then by likeness: pitch, serifs and style.
+    ///
+    /// If a standard font lacks a letter of a word, the whole word gets the first of its
+    /// fonts that has all of it.
     ///
     /// Characters for private use mean something in one font only, so they are
     /// not taken from fonts of the system unless the request names them.
@@ -261,8 +265,9 @@ impl FontSetView {
         forms: HanForms,
         previous: Option<FontKey>,
     ) -> Result<Vec<FontRun>, StopReason> {
-        let mut runs: Vec<FontRun> = Vec::new();
+        let mut clusters: Vec<FontRun> = Vec::new();
         let mut around = Surroundings { forms, previous };
+        let mut word = Word::default();
         for (start, cluster) in text.grapheme_indices(true) {
             ctx.checkpoint()?;
             let range = start..start + cluster.len();
@@ -281,18 +286,62 @@ impl FontSetView {
             }
             around.previous = found.or(around.previous);
             let (font, missing) = (found.unwrap_or(fonts.primary()), found.is_none());
-            match runs.last_mut() {
-                Some(run) if run.font == font && run.missing == missing => {
-                    run.range.end = range.end;
-                }
-                _ => runs.push(FontRun {
-                    range,
-                    font,
-                    missing,
-                }),
+            let script = word_script(cluster).filter(|_| !missing);
+            if script != word.script {
+                self.unite(fonts, text, word, &mut clusters);
+                word = Word {
+                    start: clusters.len(),
+                    script,
+                };
+            }
+            clusters.push(FontRun {
+                range,
+                font,
+                missing,
+            });
+        }
+        self.unite(fonts, text, word, &mut clusters);
+        clusters.dedup_by(|next, run| {
+            let is_same = run.font == next.font && run.missing == next.missing;
+            if is_same {
+                run.range.end = next.range.end;
+            }
+            is_same
+        });
+        Ok(clusters)
+    }
+
+    /// Gives all of a word one font if the standard font of the request lacks a letter of
+    /// it: there is another one that looks the same. Fonts of the caller keep what they have.
+    fn unite(&self, fonts: &ChosenFonts, text: &str, word: Word, clusters: &mut [FontRun]) {
+        let Some(word) = clusters
+            .get_mut(word.start..)
+            .filter(|_| word.script.is_some())
+        else {
+            return;
+        };
+        let mut found: Vec<FontKey> = Vec::new();
+        for run in word.iter() {
+            if !found.contains(&run.font) {
+                found.push(run.font);
             }
         }
-        Ok(runs)
+        let is_own = |font: &FontKey| fonts.fonts().contains(font);
+        let is_chosen = |font: &FontKey| is_own(font) && matches!(font, FontKey::Face(_));
+        if found.len() < 2 || found.iter().all(is_own) || found.iter().any(is_chosen) {
+            return;
+        }
+        let shows = |font: &FontKey| {
+            let own = fonts.fonts().contains(font);
+            let mut clusters = word.iter().filter_map(|run| text.get(run.range.clone()));
+            clusters.all(|cluster| self.shows(*font, cluster, own))
+        };
+        // The substitute of a standard font has more letters than Symbol.
+        let companion = self.companion(fonts).map(FontKey::Face);
+        let all = found.iter().copied().chain(companion).find(shows);
+        if let Some(font) = all {
+            word.iter_mut().for_each(|run| run.font = font);
+        }
     }
 
     fn font_for(
@@ -374,8 +423,9 @@ impl FontSetView {
     /// from which it takes the character, such as Symbol
     fn standard_for(&self, fonts: &ChosenFonts, cluster: &str) -> Option<FontKey> {
         let base = self.similar_standard(fonts);
+        let text = text_font(base, fonts);
         if self.policy().standard_fonts == StandardFonts::MustEmbed {
-            let candidates = [base, StandardFont::Symbol, StandardFont::ZapfDingbats];
+            let candidates = [base, text, StandardFont::Symbol, StandardFont::ZapfDingbats];
             return candidates
                 .into_iter()
                 .filter_map(|font| self.compatible(font).map(FontKey::Face))
@@ -383,7 +433,9 @@ impl FontSetView {
         }
         let mut found = None;
         for c in cluster.chars() {
-            match base.glyph(c) {
+            // `text` keeps the weight and the slant that Symbol does not have.
+            let glyph = base.own_glyph(c).unwrap_or_else(|| text.glyph(c));
+            match glyph {
                 StandardGlyph::Nothing => {}
                 StandardGlyph::Painted { font, .. } if found.is_none_or(|f| f == font) => {
                     found = Some(font);
@@ -465,20 +517,51 @@ impl FontSetView {
         })
     }
 
+    /// The face that takes the place of the standard font like the request where that has to
+    /// be in the output. It looks the same and has more letters.
+    fn companion(&self, fonts: &ChosenFonts) -> Option<FaceId> {
+        let font = text_font(self.similar_standard(fonts), fonts);
+        let style = Style::of(fonts.request());
+        let usual = match font {
+            _ if font.is_fixed_pitch() => "Courier New",
+            _ if font.is_serif() => "Times New Roman",
+            _ => "Arial",
+        };
+        self.compatible(font).or_else(|| self.quietly(usual, style))
+    }
+
     /// All usable faces: those that the caller added first, so that the result
-    /// depends on the machine as little as possible; then by serifs, style and name.
+    /// depends on the machine as little as possible; then the companion of the standard
+    /// font, and the others by pitch, serifs, style and name.
     fn order(&self, fonts: &ChosenFonts) -> Vec<FaceId> {
         let style = Style::of(fonts.request());
         let serifs = self.has_serifs(fonts);
+        let is_fixed = match fonts.primary() {
+            FontKey::Standard(font) => font.is_fixed_pitch(),
+            FontKey::Face(id) => {
+                let face = self.set().record(id);
+                face.is_some_and(|face| face.fixed_pitch == Some(true))
+            }
+        };
+        let companion = self.companion(fonts);
         let mut order: Vec<_> = self
             .set()
             .faces()
             .filter(|(_, face)| self.may_use(face) && !face.is_placeholder())
             .map(|(id, face)| {
                 let system = face.origin == Origin::System;
-                let differs = face.serif.unwrap_or(false) != serifs;
+                // A face that does not say what it is comes after those that are right.
+                let kind = (
+                    (face.fixed_pitch == Some(true)) != is_fixed,
+                    match face.serif {
+                        Some(own) if own == serifs => 0,
+                        None => 1,
+                        Some(_) => 2,
+                    },
+                );
+                let place = (system, companion != Some(id), kind);
                 let name = face.families.first();
-                ((system, differs, style.distance(face), name, id), id)
+                ((place, style.distance(face), name, id), id)
             })
             .collect();
         order.sort_by(|a, b| a.0.cmp(&b.0));
@@ -533,6 +616,36 @@ impl FontSetView {
         };
         ctx.report(event.with_param("families", families.into_owned()))
     }
+}
+
+/// Some clusters of one script
+#[derive(Clone, Copy, Default)]
+struct Word {
+    /// The number of the first one
+    start: usize,
+    /// `None` for what has no letters
+    script: Option<Script>,
+}
+
+/// The script of a letter, if it is one that is written in words
+fn word_script(cluster: &str) -> Option<Script> {
+    let mut letters = cluster.chars().filter(|c| c.is_alphabetic());
+    let script = letters.next()?.script();
+    let is_other = matches!(script, Script::Common | Script::Inherited | Script::Unknown)
+        || cluster.chars().find_map(east_asian_script).is_some();
+    (!is_other).then_some(script)
+}
+
+/// The font itself, or the sans-serif one in the style of the request in the place of a
+/// font of symbols
+fn text_font(font: StandardFont, fonts: &ChosenFonts) -> StandardFont {
+    let request = fonts.request();
+    let named = || {
+        let is_slanted = request.slant.is_slanted();
+        StandardFont::named("sans-serif", is_bold(request.weight), is_slanted)
+    };
+    let text = font.is_symbolic().then(named).flatten();
+    text.unwrap_or(font)
 }
 
 /// The characters of a cluster in the order in which they first appear
