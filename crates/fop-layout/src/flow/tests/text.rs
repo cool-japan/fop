@@ -16,6 +16,7 @@ use crate::flow::inline::slot::Numbers;
 use crate::flow::page::inserts::Inserts;
 use crate::flow::tree::FrameIds;
 use crate::flow::{DocumentLayout, LayoutContext, Mpt};
+use crate::hyphenation::Hyphenator;
 use crate::Services;
 use build_font::{collection, FontBuilder};
 use fop_context::{CollectSink, Context, Event, Limits};
@@ -96,6 +97,7 @@ impl Job {
             fonts: &self.fonts,
             images: &self.images,
             base: None,
+            hyphenation: Hyphenator::built_in(),
         }
     }
 

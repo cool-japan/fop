@@ -32,7 +32,7 @@ and embed fonts through this crate. What does not work yet is in
 | Feature | Default | Purpose |
 |---|---|---|
 | `system-fonts` | yes | scan directories, among them those of the platform |
-| `segment-icu` | yes | line breaks by `icu_segmenter`; otherwise by `unicode-linebreak` |
+| `segment-icu` | yes | line breaks by `icu_segmenter`, also between the words of Thai, Lao, Khmer and Burmese; otherwise by `unicode-linebreak` |
 | `woff` | no | read WOFF and WOFF2 |
 
 ## License

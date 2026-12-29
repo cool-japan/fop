@@ -62,7 +62,7 @@ fop-resources = { workspace = true, features = ["fs", "gif", "tiff"] }
 fop-fonts = { workspace = true, features = ["segment-icu", "system-fonts"] }
 fop-core = { workspace = true }
 fop-layout = { workspace = true }
-fop-render = { workspace = true, features = ["raster"] }
+fop-render = { workspace = true, features = ["raster", "hyphenation"] }
 
 [dev-dependencies]
 fop-xslt = { workspace = true }
@@ -109,12 +109,17 @@ subsetter = { version = "0.2.6", default-features = false }
 # harfrust takes the `Font` of this version of read-fonts: upgrade them together
 harfrust = "0.16.2"
 read-fonts = "0.47"
+# Patterns for hyphenation inside of the program. Only languages whose patterns have a
+# licence that deny.toml allows are switched on, see fop-layout; NOTICE has the licences.
+hypher = { version = "0.1.8", default-features = false, features = ["alloc"] }
 unicode-bidi = "0.3.18"
 unicode-normalization = "0.1.26"
 unicode-script = "0.5.9"
 unicode-segmentation = "1.14"
 unicode-linebreak = "0.1.5"
-icu_segmenter = { version = "2.4", default-features = false, features = ["compiled_data"] }
+# `lstm` divides texts in Thai, Lao, Khmer and Burmese into words with small models, in
+# place of dictionaries of several megabytes
+icu_segmenter = { version = "2.4", default-features = false, features = ["compiled_data", "lstm"] }
 oxifont-webfont = { version = "0.2.2", features = ["woff1", "woff2"] }
 pyo3 = { version = "0.30", features = ["abi3-py39"] }
 env_logger = "0.11"

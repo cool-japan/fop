@@ -2,20 +2,22 @@
 //!
 //! This is the total fit of Knuth and Plass (1981) with a result for every
 //! paragraph: nothing is impossible, only expensive. A loose line costs
-//! demerits; a violated keep, a break inside of a word and a word that sticks
-//! out are ranks above them.
+//! demerits; a violated keep, a hyphen in too many lines in a row, a break inside of a word
+//! that is too long and a word that sticks out are ranks above them.
 
 mod search;
 
+use self::search::Search;
 use super::items::{InlineKind, Line, Object, Paragraph, Piece};
 use super::metrics::BlockLines;
-use crate::events::{CONTENT_OVERFLOW, KEEP_BROKEN, WORD_BROKEN};
+use crate::events::{CONTENT_OVERFLOW, HYPHENATION_LADDER, KEEP_BROKEN, WORD_BROKEN};
 use crate::flow::element::{BreakTo, Elastic, List, Payload, Tally};
 use crate::flow::Mpt;
 use crate::Services;
 use fop_context::{Event, EventId, Severity};
 use fop_core::style::TextAlign;
 use fop_core::{FoTree, Result};
+use fop_fonts::LineEnd;
 use fop_types::Length;
 use std::ops::{Add, Range};
 
@@ -32,9 +34,11 @@ pub struct LineCost {
     pub overflow: Mpt,
     /// Breaks inside of words
     pub emergency: u32,
+    /// Lines with a hyphen beyond `hyphenation-ladder-count`
+    pub ladder: u32,
     /// Violated conditions of `keep-together.within-line` and its neighbours
     pub keeps: Tally,
-    /// Loose and tight lines, and neighbours that are uneven
+    /// Loose and tight lines, neighbours that are uneven, and hyphens
     pub demerits: u64,
 }
 
@@ -44,6 +48,7 @@ impl Add for LineCost {
         Self {
             overflow: self.overflow.saturating_add(other.overflow),
             emergency: self.emergency + other.emergency,
+            ladder: self.ladder + other.ladder,
             keeps: self.keeps + other.keeps,
             demerits: self.demerits.saturating_add(other.demerits),
         }
@@ -144,7 +149,8 @@ impl Paragraph {
             first: &first,
             rest: format.width.max(0),
         };
-        let broken = break_lines(&self.items, self.first, widths, self.spaces());
+        let ladder = self.ladder();
+        let broken = break_lines(&self.items, self.first, widths, self.spaces(), ladder);
         super::collect::work(broken.looks);
         self.items.close(closing);
         let mut from = self.first;
@@ -249,12 +255,13 @@ impl Paragraph {
             let next = words.partition_point(|word| word.end <= at);
             words.get(next).filter(|word| word.start < at)
         };
+        let numbers = lines.clone();
         let lines = self.lines.get(lines).unwrap_or_default();
         // The end of the last word that has been reported. One that goes on from the
         // line before has been reported with that line.
         let first = lines.first().map(|line| line.items.start as usize);
         let mut reported = first.and_then(word_at).map_or(0, |word| word.end);
-        for line in lines {
+        for (number, line) in numbers.zip(lines) {
             let (from, to) = (line.items.start as usize, line.items.end as usize);
             for piece in &self.text.pieces[self.pieces_of(from, to)] {
                 if let Some(Object::Container(container)) = piece.object.as_deref() {
@@ -282,6 +289,15 @@ impl Paragraph {
                 let message = format!("the line \"{text}\" ends where a keep forbids it");
                 self.report(KEEP_BROKEN, message, ("line", text), to - 1, tree, services)?;
             }
+            if self.ends_ladder(number) {
+                let text = self.excerpt(from, to);
+                let message = format!(
+                    "the line \"{text}\" ends with a hyphen, as more lines before it than \
+                     hyphenation-ladder-count allows"
+                );
+                let parameter = ("line", text);
+                self.report(HYPHENATION_LADDER, message, parameter, from, tree, services)?;
+            }
             let over = self.excess(line);
             if over > 0 {
                 let text = self.excerpt(from, to);
@@ -298,6 +314,25 @@ impl Paragraph {
             }
         }
         Ok(())
+    }
+
+    /// How many lines in a row may end with a hyphen
+    fn ladder(&self) -> Option<u32> {
+        self.frame.style.language.hyphenation_ladder_count
+    }
+
+    /// Whether this line is the first one of a row that is beyond the limit
+    fn ends_ladder(&self, line: usize) -> bool {
+        let is_hyphenated = |line: &Line| self.line_end(line.items.end as usize) == LineEnd::Hyphen;
+        let before = self.lines.get(..=line).unwrap_or_default().iter().rev();
+        self.ladder().is_some_and(|limit| {
+            let limit = limit as usize;
+            before
+                .take(limit + 2)
+                .take_while(|line| is_hyphenated(line))
+                .count()
+                == limit + 1
+        })
     }
 
     /// What of its lines is elastic
@@ -377,13 +412,15 @@ impl From<bool> for Spaces {
 /// `from` is the joint at which the first line begins, so that a paragraph can
 /// go on with other widths after a page break. `spaces` can be `true` for justified text,
 /// in which spaces take up the room left over in a line, and `false` for other text. The
-/// length of a line has to be the [sum](List::inner) of its boxes and joints.
+/// length of a line has to be the [sum](List::inner) of its boxes and joints. No more lines
+/// in a row than `ladder` should end with a hyphen.
 #[must_use]
 pub fn break_lines<P: Payload>(
     list: &List<P>,
     from: usize,
     widths: Widths<'_>,
     spaces: impl Into<Spaces>,
+    ladder: Option<u32>,
 ) -> Broken {
-    search::Search::new(list, from, widths, spaces.into()).run()
+    Search::new(list, from, widths, spaces.into(), ladder).run()
 }

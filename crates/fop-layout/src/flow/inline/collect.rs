@@ -1248,11 +1248,13 @@ impl Gather<'_> {
         let has_elastic_leader = pieces.iter().any(|piece| {
             matches!(piece.kind, InlineKind::Leader(_)) && piece.len.min < piece.len.opt
         });
+        let word_breaks = super::hyphenate::word_breaks(&text, &pieces, tree, services)?;
         let input = ParagraphInput {
             text: &text,
             spans: &spans,
             base_direction: base_direction(&self.all.block_style),
             line_break: LineBreakRule::default(),
+            word_breaks: &word_breaks,
         };
         let shaped = services.fonts.shape_paragraph(services.ctx, &input)?;
         let [at_start, at_end] = vanishing;

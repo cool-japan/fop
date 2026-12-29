@@ -15,8 +15,9 @@
 //! | four dotted circles in a row, a fault | `◌◌|◌◌` | `◌◌◌◌` |
 //! | the signs U+1107F and U+1342F, whose class has changed | `漢𑁿漢` | `漢𑁿|漢` |
 //!
-//! Japanese text without such quotation marks has the same places in both. Neither
-//! divides words of Thai, Lao, Khmer and Burmese.
+//! Japanese text without such quotation marks has the same places in both. Only
+//! `icu_segmenter` divides texts in Thai, Lao, Khmer and Burmese into words, by the models
+//! that it has for these languages.
 
 use crate::shape::{is_separator, is_word_space};
 use std::borrow::Cow;
@@ -63,8 +64,36 @@ pub struct BreakOpportunity {
     pub kind: BreakKind,
 }
 
-/// The opportunities of a text, the last of them at its end
-pub(crate) fn opportunities(text: &str, rule: LineBreakRule) -> Vec<BreakOpportunity> {
+/// The opportunities of a text, the last of them at its end. `inside` are places in words,
+/// where a line gets a hyphen.
+pub(crate) fn opportunities(
+    text: &str,
+    rule: LineBreakRule,
+    inside: &[u32],
+) -> Vec<BreakOpportunity> {
+    let breaks = between_words(text, rule);
+    if inside.is_empty() {
+        return breaks;
+    }
+    let mut all = Vec::with_capacity(breaks.len() + inside.len());
+    let mut inside = inside.iter().copied().peekable();
+    for at in breaks {
+        while let Some(offset) = inside.next_if(|&offset| offset <= at.offset) {
+            // What is known of a place without them counts more.
+            if offset < at.offset {
+                all.push(BreakOpportunity {
+                    offset,
+                    content_end: offset,
+                    kind: BreakKind::Hyphen,
+                });
+            }
+        }
+        all.push(at);
+    }
+    all
+}
+
+fn between_words(text: &str, rule: LineBreakRule) -> Vec<BreakOpportunity> {
     let mut breaks = Vec::new();
     let mut start = 0;
     let mut add = |offset: usize| {
@@ -128,7 +157,41 @@ fn icu(text: &str) -> impl Iterator<Item = usize> + '_ {
     use icu_segmenter::options::LineBreakOptions;
     use icu_segmenter::LineSegmenter;
     // The default is the strictest value, as in UAX #14.
-    LineSegmenter::new_for_non_complex_scripts(LineBreakOptions::default()).segment_str(text)
+    let options = LineBreakOptions::default();
+    let segmenter = if text.contains(is_without_spaces) {
+        LineSegmenter::new_lstm(options)
+    } else {
+        LineSegmenter::new_for_non_complex_scripts(options)
+    };
+    segmenter.segment_str(text)
+}
+
+/// Thai, Lao, Burmese and Khmer, whose words are written without spaces between them
+#[cfg(feature = "segment-icu")]
+fn is_without_spaces(c: char) -> bool {
+    matches!(c, '\u{E00}'..='\u{EFF}' | '\u{1000}'..='\u{109F}' | '\u{1780}'..='\u{17FF}'
+        | '\u{19E0}'..='\u{19FF}' | '\u{A9E0}'..='\u{A9FF}' | '\u{AA60}'..='\u{AA7F}')
+}
+
+/// Whether two letters of Thai or Lao cannot be on different lines: a vowel that is written
+/// before its consonant, or a sign that belongs to the letter before it
+pub(crate) fn belongs_together(before: char, after: char) -> bool {
+    matches!(before, '\u{E40}'..='\u{E44}' | '\u{EC0}'..='\u{EC4}')
+        || matches!(
+            after,
+            '\u{E2F}'
+                | '\u{E30}'
+                | '\u{E32}'
+                | '\u{E33}'
+                | '\u{E45}'
+                | '\u{E46}'
+                | '\u{EAF}'
+                | '\u{EB0}'
+                | '\u{EB2}'
+                | '\u{EB3}'
+                | '\u{EBD}'
+                | '\u{EC6}'
+        )
 }
 
 #[cfg(any(test, not(feature = "segment-icu")))]
@@ -221,7 +284,7 @@ mod tests {
     }
 
     fn with(text: &str, rule: LineBreakRule) -> String {
-        let breaks = opportunities(text, rule);
+        let breaks = opportunities(text, rule, &[]);
         divided(text, breaks.iter().map(|at| at.offset as usize))
     }
 
@@ -269,7 +332,7 @@ mod tests {
     fn kinds_of_places_and_the_spaces_that_vanish() {
         use BreakKind::{Allowed, Hyphen, Mandatory};
         let kinds = |text| {
-            let all = opportunities(text, STRICT).into_iter();
+            let all = opportunities(text, STRICT, &[]).into_iter();
             all.map(|at| (at.offset, at.content_end, at.kind))
                 .collect::<Vec<_>>()
         };
@@ -305,6 +368,27 @@ mod tests {
             assert_eq!(divided(text, icu(text)), by_icu);
             assert_eq!(divided(text, small(text)), by_small);
         }
+    }
+
+    /// Words by the models: "Thai language", "country", "hello" and "people" in the four
+    /// scripts whose words have no spaces between them
+    #[cfg(feature = "segment-icu")]
+    #[test]
+    fn words_without_spaces() {
+        for (text, expected) in [
+            ("ภาษาไทยภาษา", "ภาษา|ไทย|ภาษา"),
+            ("ພາສາລາວພາສາ", "ພາສາ|ລາວ|ພາສາ"),
+            ("ភាសាខ្មែរភាសា", "ភាសា|ខ្មែរ|ភាសា"),
+            ("မြန်မာစကားမြန်မာ", "မြန်မာ|စကား|မြန်မာ"),
+        ] {
+            assert_eq!(divided(text, icu(text)), expected);
+            assert_eq!(divided(text, small(text)), text, "the small one");
+        }
+        // Text around them is not changed by that.
+        assert_eq!(
+            divided("東京、「大阪」ภาษาไทย a", icu("東京、「大阪」ภาษาไทย a")),
+            "東|京、|「大|阪」|ภาษา|ไทย |a"
+        );
     }
 
     #[cfg(feature = "segment-icu")]

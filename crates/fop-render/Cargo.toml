@@ -25,6 +25,7 @@ woff = ["fop-layout/woff"]
 fs = ["fop-layout/fs"]
 tiff = ["fop-layout/tiff"]
 gif = ["fop-layout/gif"]
+hyphenation = ["fop-layout/hyphenation"]
 
 [dependencies]
 fop-types = { workspace = true }

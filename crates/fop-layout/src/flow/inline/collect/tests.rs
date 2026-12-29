@@ -4,6 +4,7 @@ use super::*;
 use crate::flow::page::inserts::Inserts;
 use crate::flow::tree::test_support::{body, flow, node, sequence};
 use crate::flow::LayoutContext;
+use crate::hyphenation::Hyphenator;
 use fop_context::{CollectSink, Context};
 use fop_fonts::{FontPolicy, FontSession, FontSet, StandardFonts};
 use fop_resources::{DenyAll, ImageStore, ImageStoreOptions, PolicyResolver};
@@ -40,6 +41,7 @@ impl Job {
             fonts: &self.fonts,
             images: &self.images,
             base: None,
+            hyphenation: Hyphenator::built_in(),
         }
     }
 

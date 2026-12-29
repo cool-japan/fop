@@ -3,6 +3,7 @@
 use super::support::FONT_POLICY;
 use crate::area::{PageArea, PageNode, PageSink};
 use crate::flow::DocumentLayout;
+use crate::hyphenation::Hyphenator;
 use crate::Services;
 use fop_context::{CollectSink, Context, Limits};
 use fop_core::{FoNode, FoTree, FoTreeBuilder};
@@ -59,6 +60,7 @@ impl Job {
             fonts: &self.fonts,
             images: &self.images,
             base: None,
+            hyphenation: Hyphenator::built_in(),
         }
     }
 }

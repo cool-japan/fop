@@ -12,6 +12,8 @@ mod document;
 mod first_line;
 mod floats;
 mod frames;
+#[cfg(feature = "hyphenation")]
+mod hyphenation;
 mod inline;
 mod inline_breaks;
 mod last;

@@ -32,7 +32,7 @@ fop-fonts = { workspace = true }
 fop-core = { workspace = true }
 fop-xslt = { workspace = true, optional = true }
 fop-layout = { workspace = true }
-fop-render = { workspace = true, features = ["raster", "fs", "gif", "segment-icu", "system-fonts", "tiff"] }
+fop-render = { workspace = true, features = ["raster", "fs", "gif", "hyphenation", "segment-icu", "system-fonts", "tiff"] }
 fop-pdf-renderer = { workspace = true }
 
 # Reads the configuration file, together with the parser of fop-core

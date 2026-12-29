@@ -140,6 +140,7 @@ impl ShapedLine {
     ///     letter_spacing: Length::ZERO,
     ///     word_spacing: Length::ZERO,
     ///     glyphs: [glyph(65, 0), glyph(66, 1)].into(),
+    ///     hyphen: None,
     /// };
     /// let places = [Length::from_pt(1.0), Length::from_pt(20.0)];
     /// let line = ShapedLine::of_glyphs("AB".into(), run, &places, &FontMetrics::default());
@@ -443,15 +444,10 @@ impl<'a> LineBuilder<'a> {
         Self { paragraph, session }
     }
 
-    /// A hyphen in the style of the character before `offset`: U+2010, or else the
-    /// hyphen of the keyboard, from the font of that character if it has one
+    /// The hyphen in the style of the character before `offset`, from the font of that
+    /// character if it has one
     pub(crate) fn hyphen(&self, offset: u32) -> Option<Hyphen<'a>> {
-        let before = offset.checked_sub(1)?..offset;
-        let number = self.paragraph.runs_in(&before).start;
-        let run = self.paragraph.runs().get(number)?;
-        let info = self.paragraph.info(number)?;
-        let (font, glyph) = self.session.hyphen(run.font, &info.style);
-        let metrics = self.session.fonts().set().metrics(font);
+        let (run, info, hyphen) = self.paragraph.hyphen_after(self.session, offset)?;
         let text = self.paragraph.text().get(..offset as usize)?;
         let start = if text.ends_with(SOFT_HYPHEN) {
             offset - SOFT_HYPHEN.len_utf8() as u32
@@ -460,15 +456,16 @@ impl<'a> LineBuilder<'a> {
         };
         let glyph = ShapedGlyph {
             cluster: start,
-            ..glyph
+            ..hyphen.glyph
         };
         Some(Hyphen {
             run: ShapedRun {
                 kind: RunKind::Text,
-                font,
-                units_per_em: metrics.units_per_em,
+                font: hyphen.font,
+                units_per_em: hyphen.units_per_em,
                 range: start..offset,
                 glyphs: Arc::new([glyph]),
+                hyphen: Some(info.style.hyphen),
                 ..run.clone()
             },
             info,

@@ -1,7 +1,7 @@
 //! Lines of a paragraph
 
 use super::support::Rng;
-use crate::flow::element::{BreakCost, BreakTo, Elastic, Item, Joint, List, Tally};
+use crate::flow::element::{BreakCost, BreakTo, Elastic, Item, Joint, LineHyphen, List, Tally};
 use crate::flow::inline::breaker::{break_lines, LineCost, Widths};
 use crate::flow::Mpt;
 use fop_core::style::KeepStrength;
@@ -45,7 +45,7 @@ const fn all(rest: Mpt) -> Widths<'static> {
 fn loose_lines_are_avoided_ahead() {
     // Three words fill the width of 60 exactly; 20 and 50 do not fit together.
     let list = text(&[18_000, 18_000, 18_000, 20_000, 50_000, 5_000], spaces);
-    let broken = break_lines(&list, 0, all(60_000), true);
+    let broken = break_lines(&list, 0, all(60_000), true, None);
     assert_eq!(broken.ends, [2, 4, 6]);
     // By hand: 21 and 19 are left over for a stretch of 1.5, so the ratios are
     // 14 and 38 / 3. The last line costs 100, and both changes from a normal
@@ -59,20 +59,23 @@ fn loose_lines_are_avoided_ahead() {
 fn spaces_shrink_before_a_word_goes_down() {
     // 3 x 19 + 2 x 3 = 63, at least 61: the line is 61.5 wide.
     let list = text(&[19_000; 6], spaces);
-    let broken = break_lines(&list, 0, all(61_500), true);
+    let broken = break_lines(&list, 0, all(61_500), true, None);
     assert_eq!(broken.ends, [3, 6]);
     // Ragged lines keep their spaces.
-    let broken = break_lines(&list, 0, all(61_500), false);
+    let broken = break_lines(&list, 0, all(61_500), false, None);
     assert_eq!(broken.ends, [2, 4, 6]);
     // 50 millipoints too much cannot be seen, 51 are too much.
-    assert_eq!(break_lines(&list, 0, all(62_950), false).ends, [3, 6]);
-    assert_eq!(break_lines(&list, 0, all(62_949), false).ends, [2, 4, 6]);
+    assert_eq!(break_lines(&list, 0, all(62_950), false, None).ends, [3, 6]);
+    assert_eq!(
+        break_lines(&list, 0, all(62_949), false, None).ends,
+        [2, 4, 6]
+    );
 }
 
 #[test]
 fn a_word_wider_than_the_line_sticks_out() {
     let list = text(&[10_000, 90_000, 10_000], spaces);
-    let broken = break_lines(&list, 0, all(60_000), true);
+    let broken = break_lines(&list, 0, all(60_000), true, None);
     assert_eq!(broken.ends, [1, 2, 3]);
     assert_eq!(broken.cost.overflow, 30_000);
 }
@@ -87,8 +90,8 @@ fn a_hyphen_takes_room_at_the_break_only() {
     let words = [20_000, 20_000, 20_000];
     let list = text(&words, hyphen);
     // 20 + 3 + 20 = 43, with the hyphen 47
-    assert_eq!(break_lines(&list, 0, all(47_000), false).ends, [2, 3]);
-    assert_eq!(break_lines(&list, 0, all(46_000), false).ends, [1, 3]);
+    assert_eq!(break_lines(&list, 0, all(47_000), false, None).ends, [2, 3]);
+    assert_eq!(break_lines(&list, 0, all(46_000), false, None).ends, [1, 3]);
 }
 
 #[test]
@@ -101,7 +104,7 @@ fn forced_breaks_end_lines() {
         joint
     };
     let list = text(&[10_000; 5], forced);
-    let broken = break_lines(&list, 0, all(100_000), true);
+    let broken = break_lines(&list, 0, all(100_000), true, None);
     assert_eq!(broken.ends, [2, 3, 5]);
     assert_eq!(broken.cost.demerits, 300);
 }
@@ -119,7 +122,7 @@ fn a_kept_group_goes_to_the_next_line() {
     };
     // The first word is less than half of the line; 2 to 4 fill the next one.
     let list = text(&[10_000, 18_000, 18_000, 18_000], kept);
-    let broken = break_lines(&list, 0, all(60_000), true);
+    let broken = break_lines(&list, 0, all(60_000), true, None);
     assert_eq!(broken.ends, [1, 4]);
     assert!(broken.cost.keeps.is_free());
 }
@@ -160,7 +163,13 @@ fn no_word_is_lost_with_negative_spaces() {
             list.push(joint, item);
         }
         list.close(Joint::default());
-        let broken = break_lines(&list, 0, all(1_000 * rng.below(80) as Mpt), rng.one_in(2));
+        let broken = break_lines(
+            &list,
+            0,
+            all(1_000 * rng.below(80) as Mpt),
+            rng.one_in(2),
+            None,
+        );
         assert_eq!(broken.ends.last(), Some(&count), "list {n}");
         assert!(broken.ends.is_sorted_by(|a, b| a < b), "list {n}");
     }
@@ -174,9 +183,14 @@ fn lines_have_different_widths() {
         first: &[45_000, 25_000],
         rest: 70_000,
     };
-    assert_eq!(break_lines(&list, 0, widths, true).ends, [2, 3, 6, 9]);
-    assert_eq!(break_lines(&list, 3, all(45_000), true).ends, [5, 7, 9]);
-    assert!(break_lines(&list, 9, all(45_000), true).ends.is_empty());
+    assert_eq!(break_lines(&list, 0, widths, true, None).ends, [2, 3, 6, 9]);
+    assert_eq!(
+        break_lines(&list, 3, all(45_000), true, None).ends,
+        [5, 7, 9]
+    );
+    assert!(break_lines(&list, 9, all(45_000), true, None)
+        .ends
+        .is_empty());
 }
 
 /// What the lines up to `n` cost, computed apart from the breaker
@@ -184,6 +198,7 @@ struct Exhaustive<'a> {
     list: &'a List<()>,
     widths: Widths<'a>,
     justify: bool,
+    ladder: Option<u32>,
 }
 
 impl Exhaustive<'_> {
@@ -229,14 +244,31 @@ impl Exhaustive<'_> {
         Some((cost, class))
     }
 
-    fn best(&self, a: usize, class: i32, line: usize) -> LineCost {
+    /// `row` is the number of lines with a hyphen before `a`.
+    fn best(&self, a: usize, class: i32, line: usize, row: u32) -> LineCost {
         if a == self.list.len() {
             return LineCost::default();
         }
         let mut best: Option<LineCost> = None;
         for b in a + 1..=self.list.len() {
             if let Some((cost, next)) = self.line(a, b, line) {
-                let mut sum = cost + self.best(b, next, line + 1);
+                let hyphen = |at: usize| match self.list.joint(at) {
+                    Some(joint) if at < self.list.len() && joint.cost.forced == BreakTo::None => {
+                        joint.cost.hyphen
+                    }
+                    _ => LineHyphen::None,
+                };
+                let row = if hyphen(b) == LineHyphen::None {
+                    0
+                } else {
+                    row + 1
+                };
+                let mut sum = cost + self.best(b, next, line + 1, row);
+                sum.ladder += u32::from(self.ladder.is_some_and(|limit| row > limit));
+                if hyphen(b) == LineHyphen::Costly {
+                    let follows = row > 1 && hyphen(a) == LineHyphen::Costly;
+                    sum.demerits += if follows { 12_500 } else { 2_500 };
+                }
                 sum.demerits += if (next - class).abs() > 1 { 10_000 } else { 0 };
                 best = Some(best.map_or(sum, |best| best.min(sum)));
             }
@@ -290,13 +322,14 @@ fn no_constraint_is_broken_needlessly() {
                 first: if rng.one_in(3) { &first } else { &[] },
                 rest: 60_000,
             };
-            let broken = break_lines(&list, 0, widths, justify);
+            let broken = break_lines(&list, 0, widths, justify, None);
             let oracle = Exhaustive {
                 list: &list,
                 widths,
                 justify,
+                ladder: None,
             };
-            let best = oracle.best(0, 1, 0);
+            let best = oracle.best(0, 1, 0, 0);
             let hard = |cost: LineCost| LineCost {
                 demerits: 0,
                 ..cost
@@ -310,9 +343,50 @@ fn no_constraint_is_broken_needlessly() {
     }
 }
 
+/// Every set of lines is compared: the limit for hyphens in a row holds where it can, and the
+/// lines are the best ones.
+#[test]
+fn hyphens_and_their_limit() {
+    let mut rng = Rng(29);
+    let (mut better, mut beyond) = (0, 0);
+    for n in 0..4_000 {
+        let mut list = words(&mut rng, 11, false);
+        for at in 1..list.len() {
+            let is_inside = rng.one_in(2);
+            if let Some(joint) = list.joint_mut(at).filter(|_| is_inside) {
+                joint.cost.hyphen = LineHyphen::Costly;
+                joint.before = Elastic::rigid(3_000);
+            }
+        }
+        let widths = all(60_000);
+        let justify = rng.one_in(2);
+        let ladder = [None, Some(1), Some(2)][rng.below(3) as usize];
+        let broken = break_lines(&list, 0, widths, justify, ladder);
+        let oracle = |ladder| Exhaustive {
+            list: &list,
+            widths,
+            justify,
+            ladder,
+        };
+        let best = oracle(ladder).best(0, 1, 0, 0);
+        assert_eq!(
+            broken.cost.ladder, best.ladder,
+            "list {n}: {:?}",
+            broken.ends
+        );
+        assert_eq!(broken.cost.overflow, best.overflow, "list {n}");
+        assert!(broken.cost >= best, "the oracle missed something");
+        better += u32::from(broken.cost > best);
+        beyond += u32::from(best.ladder > 0);
+    }
+    // Lines that are less than half full are a last resort.
+    assert!(better < 4_000 / 10, "{better} paragraphs cost more");
+    assert!(beyond > 20, "{beyond} paragraphs beyond the limit");
+}
+
 fn looks(count: usize, width: Mpt) -> u64 {
     let list = words(&mut Rng(8), count, false);
-    let broken = break_lines(&list, 0, all(width), true);
+    let broken = break_lines(&list, 0, all(width), true, None);
     assert_eq!(broken.ends.last(), Some(&count));
     broken.looks
 }

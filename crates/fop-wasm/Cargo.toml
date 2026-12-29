@@ -17,13 +17,15 @@ keywords = ["xsl-fo", "pdf", "wasm", "webassembly"]
 crate-type = ["cdylib", "rlib"]
 
 # A browser has neither font directories nor files. segment-icu follows the rules
-# of line breaking more closely and makes the module larger.
+# of line breaking more closely and makes the module larger, by 0.3 MB with gzip.
+# So do the patterns of hyphenation, by 0.4 MB of 2.9 MB.
 [features]
 default = ["gif", "tiff"]
 segment-icu = ["fop-render/segment-icu"]
 woff = ["fop-render/woff"]
 tiff = ["fop-render/tiff"]
 gif = ["fop-render/gif"]
+hyphenation = ["fop-render/hyphenation"]
 
 [dependencies]
 fop-context = { workspace = true }

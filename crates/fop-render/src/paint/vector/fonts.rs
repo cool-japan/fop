@@ -334,6 +334,7 @@ impl Letters {
             letter_spacing: Length::ZERO,
             word_spacing: Length::ZERO,
             glyphs: self.glyphs.as_slice().into(),
+            hyphen: None,
         };
         let places = self.places.iter();
         let places: Vec<Length> = places.map(|x| Length::from_pt(x * scale)).collect();

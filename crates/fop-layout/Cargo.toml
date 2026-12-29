@@ -21,6 +21,45 @@ woff = ["fop-fonts/woff"]
 fs = ["fop-resources/fs"]
 tiff = ["fop-resources/tiff"]
 gif = ["fop-resources/gif"]
+# Patterns for the languages whose patterns have a licence that deny.toml allows. NOTICE has
+# the licences and the languages that are left out.
+hyphenation = [
+    "dep:hypher",
+    "hypher/albanian",
+    "hypher/assamese",
+    "hypher/belarusian",
+    "hypher/bengali",
+    "hypher/bulgarian",
+    "hypher/croatian",
+    "hypher/czech",
+    "hypher/danish",
+    "hypher/english",
+    "hypher/estonian",
+    "hypher/finnish",
+    "hypher/french",
+    "hypher/galician",
+    "hypher/german",
+    "hypher/gujarati",
+    "hypher/hindi",
+    "hypher/italian",
+    "hypher/kannada",
+    "hypher/latin",
+    "hypher/lithuanian",
+    "hypher/malayalam",
+    "hypher/marathi",
+    "hypher/mongolian",
+    "hypher/norwegian",
+    "hypher/oriya",
+    "hypher/panjabi",
+    "hypher/polish",
+    "hypher/portuguese",
+    "hypher/sanskrit",
+    "hypher/slovenian",
+    "hypher/spanish",
+    "hypher/tamil",
+    "hypher/telugu",
+    "hypher/turkmen",
+]
 
 [dependencies]
 fop-types = { workspace = true }
@@ -28,6 +67,10 @@ fop-context = { workspace = true }
 fop-resources = { workspace = true }
 fop-fonts = { workspace = true }
 fop-core = { workspace = true }
+hypher = { workspace = true, optional = true }
+quick-xml = { workspace = true }
+unicode-normalization = { workspace = true }
+unicode-segmentation = { workspace = true }
 
 [dev-dependencies]
 oxiarc-png = { workspace = true }

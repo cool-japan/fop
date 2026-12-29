@@ -58,7 +58,7 @@ fn lines(paragraph: &Paragraph, width: Mpt) -> Vec<&str> {
         first: &[],
         rest: width,
     };
-    let broken = break_lines(&paragraph.items, 0, widths, false);
+    let broken = break_lines(&paragraph.items, 0, widths, false, None);
     let mut from = 0;
     let text = paragraph.text.shaped.text();
     broken

@@ -80,7 +80,7 @@ pub(crate) fn items(line: &ShapedLine, mut each: impl FnMut(Item<'_>)) {
             };
             let text = first.cluster_text;
             // A soft hyphen stands here for the hyphen at the end of the line.
-            let is_hyphen = run.range.is_empty();
+            let is_hyphen = run.hyphen.is_some();
             let is_hint = !is_hyphen && text.chars().all(is_invisible);
             if !is_hint || cluster.iter().any(|glyph| glyph.missing) {
                 each(Item::Cluster(cluster, text));

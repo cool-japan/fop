@@ -33,6 +33,7 @@ use fop_context::Context;
 use fop_core::FoTreeBuilder;
 use fop_fonts::{FontPolicy, FontSession, FontSet, StandardFonts};
 use fop_layout::area::{PageArea, PageNode, PageSink};
+use fop_layout::hyphenation::Hyphenator;
 use fop_layout::{DocumentLayout, Services};
 use fop_resources::{DenyAll, ImageStore, ImageStoreOptions};
 use std::sync::Arc;
@@ -69,6 +70,7 @@ let services = Services {
     fonts: &FontSession::new(FontSet::standard_only(), policy),
     images: &ImageStore::new(Arc::new(DenyAll), ImageStoreOptions::default()),
     base: None,
+    hyphenation: Hyphenator::built_in(),
 };
 let mut pages = Count(0);
 DocumentLayout::new(&tree, services).run(&mut pages)?;

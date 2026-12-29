@@ -11,7 +11,7 @@
 use fop_core::{ComputedStyle, NodeId};
 use fop_fonts::ShapedLine;
 use fop_resources::ImageId;
-use fop_types::{Length, Result};
+use fop_types::Result;
 use std::sync::Arc;
 
 /// A finished page
@@ -183,21 +183,19 @@ fn index(len: usize) -> u32 {
     u32::try_from(len).unwrap_or(u32::MAX)
 }
 
-/// The characters of a [`TextRun`] in the order of reading, with U+2010 for a hyphen that is
-/// there because the line ends
+/// The characters of a [`TextRun`] in the order of reading, with the hyphen that is there
+/// because the line ends
 ///
 /// [`ShapedLine::text`] is the text of the whole paragraph instead.
 pub fn line_text(line: &ShapedLine) -> String {
-    let runs = line.runs.iter().enumerate();
-    let mut runs: Vec<_> = runs.collect();
-    runs.sort_by_key(|(_, run)| (run.range.start, run.range.end));
+    let mut runs: Vec<_> = line.runs.iter().collect();
+    runs.sort_by_key(|run| (run.range.start, run.range.end));
     let mut text = String::new();
-    for (number, run) in runs {
+    for run in runs {
         let range = run.range.start as usize..run.range.end as usize;
-        match line.text.get(range).unwrap_or_default() {
-            // The hyphen of a line end is a run of its own.
-            "" | "\u{AD}" if line.run_width(number) > Length::ZERO => text.push('\u{2010}'),
-            part => text.push_str(part),
+        match run.hyphen {
+            Some(hyphen) => text.push(hyphen),
+            None => text.push_str(line.text.get(range).unwrap_or_default()),
         }
     }
     text
@@ -238,6 +236,7 @@ mod tests {
         BaseDirection, FontPolicy, FontRequest, FontSession, FontSet, LineBreakRule, LineEnd,
         ParagraphInput, StandardFonts, TextSpan, TextStyle,
     };
+    use fop_types::Length;
 
     fn line(baseline: i32) -> PageNode {
         PageNode::new(None, [0; 4], PageNodeKind::Line { baseline })
@@ -284,6 +283,7 @@ mod tests {
             }],
             base_direction: BaseDirection::Auto,
             line_break: LineBreakRule::Strict,
+            word_breaks: &[],
         };
         let paragraph = session.shape_paragraph(&Context::default(), &input);
         let paragraph = paragraph.expect("test: paragraph");

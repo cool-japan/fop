@@ -13,10 +13,7 @@ use crate::Services;
 type Asks = fn(&FoNode) -> bool;
 
 /// A property, and whether an object would look different with it
-const PROPERTIES: [(&str, Asks); 20] = [
-    ("hyphenate", |node| {
-        is_text(node) && node.style.language.hyphenate
-    }),
+const PROPERTIES: [(&str, Asks); 19] = [
     ("font-size-adjust", |node| {
         is_text(node) && node.style.font.size_adjust.is_some()
     }),

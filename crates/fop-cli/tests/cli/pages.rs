@@ -307,7 +307,7 @@ fn standard_output_gets_the_same_as_a_file() {
 fn properties_without_effect_are_reported() {
     let dir = Dir::new();
     let blocks = [
-        (r#"hyphenate="true" language="en""#, Some("hyphenate")),
+        (r#"hyphenate="true" language="en""#, None),
         (
             r#"score-spaces="false" text-decoration="underline""#,
             Some("score-spaces"),

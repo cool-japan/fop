@@ -1,5 +1,6 @@
 //! What layout takes from the rest of the program
 
+use crate::hyphenation::Hyphenator;
 use fop_context::{Context, Event, Severity};
 use fop_core::{FoTree, NodeId};
 use fop_fonts::FontSession;
@@ -19,6 +20,7 @@ use fop_resources::{
 /// ```
 /// use fop_context::Context;
 /// use fop_fonts::{FontPolicy, FontRequest, FontSession, FontSet, StandardFonts, TextStyle};
+/// use fop_layout::hyphenation::Hyphenator;
 /// use fop_layout::Services;
 /// use fop_resources::{DenyAll, ImageStore, ImageStoreOptions};
 /// use fop_types::Length;
@@ -33,6 +35,7 @@ use fop_resources::{
 ///     fonts: &FontSession::new(FontSet::standard_only(), policy),
 ///     images: &ImageStore::new(Arc::new(DenyAll), ImageStoreOptions::default()),
 ///     base: None,
+///     hyphenation: Hyphenator::built_in(),
 /// };
 ///
 /// // Courier has 600 units for each character.
@@ -52,6 +55,8 @@ pub struct Services<'a> {
     /// The URI of the document, or the base that the caller has set instead. Without
     /// it, relative references work only below an absolute `xml:base`.
     pub base: Option<&'a Uri>,
+    /// Patterns for `hyphenate="true"`
+    pub hyphenation: &'a Hyphenator,
 }
 
 impl Services<'_> {
@@ -218,6 +223,7 @@ mod tests {
         fonts: FontSession,
         images: ImageStore,
         base: Uri,
+        hyphenation: Hyphenator,
     }
 
     impl Job {
@@ -241,6 +247,7 @@ mod tests {
                 fonts: FontSession::new(Arc::clone(fonts), policy),
                 images: ImageStore::new(Arc::clone(files), ImageStoreOptions::default()),
                 base: Uri::parse("http://example.org/doc/a.fo").unwrap(),
+                hyphenation: Hyphenator::default(),
             }
         }
 
@@ -250,6 +257,7 @@ mod tests {
                 fonts: &self.fonts,
                 images: &self.images,
                 base: Some(&self.base),
+                hyphenation: &self.hyphenation,
             }
         }
 
