@@ -69,6 +69,14 @@ impl PatternFiles {
         self.base = Some(base);
     }
 
+    /// Takes over the files of another value, which win over those that are here.
+    pub fn extend(&mut self, other: &Self) {
+        self.files.extend_from_slice(&other.files);
+        if other.base.is_some() {
+            self.base.clone_from(&other.base);
+        }
+    }
+
     /// The files for a language, the best first, and whether the user has named each of them
     fn of(&self, tag: &LanguageTag) -> Vec<(Uri, bool)> {
         let mut found = Vec::new();

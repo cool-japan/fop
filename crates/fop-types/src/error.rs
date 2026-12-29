@@ -78,6 +78,10 @@ pub enum FopError {
     #[error("Layout error: {0}")]
     Layout(String),
 
+    /// The document cannot conform to a standard for its output, such as PDF/A
+    #[error("{0}")]
+    Conformance(String),
+
     /// Missing required attribute
     #[error("Missing required attribute {attribute} on element {element}")]
     MissingAttribute { element: String, attribute: String },
