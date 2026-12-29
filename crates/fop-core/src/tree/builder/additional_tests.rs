@@ -727,3 +727,56 @@ fn test_xmp_no_injection_when_all_declared_locally() {
         "content preserved: {packet}"
     );
 }
+
+/// `xml:lang` stands for `language`, `script` and `country` (XSL-FO 1.1, 7.31.24), so these say
+/// the language of the document as well. `none` is no language (7.10.2).
+#[test]
+fn the_language_of_the_document_can_come_from_the_properties() {
+    for (attributes, expected) in [
+        ("language=\"en\"", Some("en")),
+        ("language=\"en\" country=\"US\"", Some("en-US")),
+        (
+            "language=\"zh\" script=\"Hant\" country=\"TW\"",
+            Some("zh-Hant-TW"),
+        ),
+        ("xml:lang=\"de-1996\"", Some("de-1996")),
+        // The longhand counts more than the shorthand (5.2).
+        ("xml:lang=\"en-US\" country=\"GB\"", Some("en-GB")),
+        // It stays as it is, so that the output can say that it is no tag.
+        ("xml:lang=\"en_US\"", Some("en_US")),
+        ("country=\"US\"", None),
+        ("language=\"none\"", None),
+        ("xml:lang=\"none\"", None),
+    ] {
+        let xml = make_minimal_fo("<fo:block>Text</fo:block>");
+        let xml = xml.replacen("<fo:root ", &format!("<fo:root {attributes} "), 1);
+        let tree = FoTreeBuilder::new().parse(Cursor::new(xml));
+        let tree = tree.expect("test: a document");
+        assert_eq!(tree.document_lang.as_deref(), expected, "{attributes}");
+    }
+}
+
+/// The element `x:xmpmeta` is optional around `rdf:RDF` (ISO 16684-1). An element of the same
+/// name in another namespace is none of XMP.
+#[test]
+fn metadata_can_begin_with_rdf() {
+    let packets = |namespace: &str| {
+        let xml = make_minimal_fo("<fo:block>Text</fo:block>");
+        let packet = format!(
+            "<fo:declarations><r:RDF xmlns:r=\"{namespace}\"><r:a/></r:RDF></fo:declarations>\
+             <fo:page-sequence "
+        );
+        let xml = xml.replacen("<fo:page-sequence ", &packet, 1);
+        let tree = FoTreeBuilder::new().parse(Cursor::new(xml));
+        tree.expect("test: a document").xmp_packets
+    };
+    let namespace = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+    let expected = format!("<r:RDF xmlns:r=\"{namespace}\"><r:a/></r:RDF>");
+    let found = packets(namespace);
+    assert_eq!(found.len(), 1);
+    assert!(
+        found[0].starts_with(&expected[..expected.len() - 20]),
+        "{found:?}"
+    );
+    assert_eq!(packets("urn:other"), [""; 0]);
+}

@@ -916,3 +916,25 @@ fn unchanged_groups_are_shared_with_the_parent() {
     let initial = ComputedStyle::initial();
     assert!(Arc::ptr_eq(&inner.margin, &initial.margin));
 }
+
+/// Section 5.9: in an expression a minus with a space before it subtracts, and only the result
+/// has to be a size that the property can have.
+#[test]
+fn subtractions_with_spaces() {
+    let container = |attributes: &str| {
+        let content = r#"<fo:block/></fo:block-container>"#;
+        style(&format!(
+            r#"<fo:block-container id="x" {attributes}>{content}"#
+        ))
+    };
+    let style = container(r#"font-size="22pt -2pt" width="80pt -20pt" padding-start="5pt - 2pt""#);
+    assert_eq!(style.font.size, pt(20.0));
+    let same = container(r#"width="60pt" padding-start="3pt""#);
+    assert_eq!(style.dimensions, same.dimensions);
+    assert_eq!(style.border, same.border);
+
+    let wrong = r#"<fo:block-container id="x" width="20pt -80pt"><fo:block/></fo:block-container>"#;
+    let tree = parse_in("", wrong);
+    assert_eq!(tree.diagnostics.iter().count(), 1);
+    assert_eq!(node(&tree, "x").style.dimensions, container("").dimensions);
+}

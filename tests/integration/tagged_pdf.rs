@@ -982,3 +982,19 @@ fn damaged_structures_are_found() {
         );
     }
 }
+
+/// PDF/UA needs a language, which the properties give as well as `xml:lang`.
+#[test]
+fn pdfua_with_the_property_language() {
+    for (attributes, expected) in [
+        ("language=\"en\"", "/Lang (en)"),
+        ("language=\"en\" country=\"US\"", "/Lang (en-US)"),
+    ] {
+        let fo = document(attributes, "<fo:block>a</fo:block>");
+        let written = write(&fo, PdfCompliance::PdfUA1).expect("test: conforms");
+        let text = String::from_utf8_lossy(&written.pdf);
+        assert_eq!(text.matches("/Lang (").count(), 1);
+        assert!(text.contains(expected), "{attributes}");
+        assert_eq!(ids(&written), [""; 0]);
+    }
+}

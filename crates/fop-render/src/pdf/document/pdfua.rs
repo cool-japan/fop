@@ -35,8 +35,8 @@ pub(super) fn obstacles(
     let language = document.info.lang.as_deref();
     if !language.is_some_and(is_language_tag) {
         found.push(
-            "its language is not known (7.2); give it with xml:lang on fo:root, such as \
-             xml:lang=\"en\""
+            "its language is not known (7.2); give it with xml:lang or language on fo:root, such \
+             as xml:lang=\"en\""
                 .to_string(),
         );
     }

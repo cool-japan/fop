@@ -117,6 +117,7 @@ pub(super) fn normalize<'v>(
     let mut rewriter = Rewriter {
         spec,
         key,
+        is_expression: false,
         unitless: Vec::new(),
     };
     if key.id == P::TextShadow && trimmed != "none" && !trimmed.starts_with("from-") {
@@ -125,6 +126,10 @@ pub(super) fn normalize<'v>(
         return Ok(Normalized { value, unitless });
     }
     let tokens = tokenize(trimmed);
+    // Only a shorthand has a list of lengths. Any other property has one value, so that its
+    // parts are those of an expression, such as `22pt -2pt` (XSL-FO 1.1, 5.9). [`check`]
+    // looks at the result.
+    rewriter.is_expression = tokens.len() > 1 && !key.id.is_shorthand();
     let mut rewritten = String::new();
     let mut end = 0;
     for (index, &(start, token)) in tokens.iter().enumerate() {
@@ -209,6 +214,8 @@ fn continues(token: &str) -> bool {
 struct Rewriter<'s, 'v> {
     spec: &'s PropertySpec,
     key: PropertyKey,
+    /// Whether the tokens are parts of one expression and not a list of values
+    is_expression: bool,
     unitless: Vec<&'v str>,
 }
 
@@ -291,7 +298,8 @@ impl<'v> Rewriter<'_, 'v> {
                 && !rest.contains(['+', '-', '*', '('])
         });
         let id = self.key.id;
-        if is_literal && targets(&id).iter().any(|id| !allows_negative(*id)) {
+        if is_literal && !self.is_expression && targets(&id).iter().any(|id| !allows_negative(*id))
+        {
             return invalid("the length must not be negative");
         }
         Ok(())
@@ -708,6 +716,21 @@ mod tests {
         // The same characters in a URI are no operators.
         let uri = format!("url(data:image/png;base64,{})", "+/".repeat(2_000));
         assert_eq!(normalized("background-image", &uri), Ok(uri.clone()));
+    }
+
+    /// A minus needs white space before it, but not after it (XSL-FO 1.1, 5.9: a name can
+    /// contain a `-`). In a list, it is a sign.
+    #[test]
+    fn a_minus_after_a_space_subtracts() {
+        for name in ["font-size", "width", "padding-top", "border-top-width"] {
+            for value in ["22pt -2pt", "-2pt + 22pt", "22pt + -2pt"] {
+                assert_eq!(normalized(name, value).as_deref(), Ok(value), "{name}");
+            }
+        }
+        assert_eq!(normalized("width", "22 -2").as_deref(), Ok("22px -2px"));
+        for name in ["padding", "border-width"] {
+            assert!(normalized(name, "22pt -2pt").is_err(), "{name}");
+        }
     }
 
     #[test]
