@@ -17,13 +17,16 @@ mod xmlns;
 
 use super::validation::NestingValidator;
 use crate::style::StyleResolver;
-use crate::tree::{EmbeddedFile, FoNode, FoNodeData, FoTree, NamedDestination, NodeId};
+use crate::tree::{
+    Accessibility, EmbeddedFile, FoNode, FoNodeData, FoTree, NamedDestination, NodeId,
+};
 use crate::xml::{Namespace, ParseLimits, XmlParser};
 use crate::{FopError, Result};
 use capture::FragmentRecorder;
 use entries::EntryReader;
+pub(super) use events::{Attributes, StartTag};
 pub use events::{ElementStart, FoEvents};
-use events::{Event, ParsedTag, StartTag};
+use events::{Event, ParsedTag};
 use fop_types::{DiagnosticCode, Location};
 use oxixml_fo::FoElement;
 use quick_xml::events::Event as XmlEvent;
@@ -463,22 +466,23 @@ impl FoTreeBuilder {
             return Ok(());
         }
 
-        let attributes = start.attributes()?;
-        let find = |name: &str| {
-            let (_, value) = attributes.iter().find(|(key, _)| key == name)?;
-            Some(value.as_str())
-        };
         // Whatever is in a marker gets another style where it is retrieved.
         let is_in_marker = parent
             .is_some_and(|p| p.specified.is_some() || matches!(p.data, FoNodeData::Marker { .. }));
 
+        let mut attributes = start.attributes()?;
+        let element = FoElement::parse(name);
         let mut report = Report {
             diagnostics: &mut self.tree.diagnostics,
             reported: &mut self.reported,
             element: name,
             location,
         };
-        let element = FoElement::parse(name);
+        let accessibility = Accessibility::take(&mut attributes, start, element, &mut report)?;
+        let find = |name: &str| {
+            let (_, value) = attributes.iter().find(|(key, _)| key == name)?;
+            Some(value.as_str())
+        };
         for violation in self.nesting.enter(element) {
             report.nesting(&violation);
         }
@@ -486,6 +490,7 @@ impl FoTreeBuilder {
         let node_data = node_factory::create_node_data(name, &attributes, &mut report)?;
 
         let mut node = FoNode::new(node_data, style, location);
+        node.accessibility = accessibility;
         // Stylesheets write id="" when they have no value.
         node.id = find("id")
             .map(str::trim)

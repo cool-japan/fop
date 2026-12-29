@@ -1,6 +1,6 @@
 //! The nodes of the FO tree
 
-use super::NodeId;
+use super::{Accessibility, NodeId};
 use crate::style::ComputedStyle;
 use fop_types::Location;
 use oxixml_fo::FoElement;
@@ -18,6 +18,10 @@ pub struct FoNode {
 
     /// The attribute `id`
     pub id: Option<String>,
+
+    /// What the document says about it for readers that do not see the pages; most objects
+    /// have nothing of it
+    pub accessibility: Option<Box<Accessibility>>,
 
     /// Where the start tag or the text begins
     pub location: Location,
@@ -40,6 +44,7 @@ impl FoNode {
             data,
             style,
             id: None,
+            accessibility: None,
             location,
             specified: None,
             parent: None,

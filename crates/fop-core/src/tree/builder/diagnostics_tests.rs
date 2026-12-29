@@ -445,8 +445,8 @@ fn aural_properties_are_reported_once() {
 #[test]
 fn unknown_attributes_are_reported_once() {
     let tree = parse(
-        "<fo:block fnot-size='1pt' fox:alt-text='x' space-before.optimum='1pt' xml:space='default'/>
-         <fo:block fnot-size='1pt' fox:alt-text='x' space-before.optimum='1pt'/>",
+        "<fo:block fnot-size='1pt' fox:unknown='x' space-before.optimum='1pt' xml:space='default'/>
+         <fo:block fnot-size='1pt' fox:unknown='x' space-before.optimum='1pt'/>",
     );
     // XSL-FO 1.1 section 5.11: space-before.optimum is a property.
     assert_eq!(
@@ -833,4 +833,42 @@ fn states_of_bookmarks() {
     assert_eq!(state("starting-state='show'"), (false, 0));
     assert_eq!(state("starting-state='hide'"), (true, 0));
     assert_eq!(state("starting-state='open'"), (false, 1));
+}
+
+/// The attributes of Apache FOP for accessibility are found by the name of their namespace,
+/// whatever its prefix is.
+#[test]
+fn accessibility_attributes() {
+    let tree = parse(
+        "<fo:external-graphic src='a.png' xmlns:f='http://xmlgraphics.apache.org/fop/extensions'
+             f:alt-text=' A cat ' fox:abbreviation=''/>
+         <fo:inline fox:abbreviation='and so on'>etc.</fo:inline>
+         <fo:table-column fox:header='true'/><fo:table-cell fox:header='false'/>
+         <fo:table-cell fox:header='yes'/>
+         <fo:block fox:header='true' xmlns:fox='urn:other' fox:alt-text='x'/>",
+    );
+    let found: Vec<_> = tree
+        .iter()
+        .filter_map(|(_, node)| node.accessibility.as_deref().cloned())
+        .collect();
+    let expected = [
+        crate::tree::Accessibility {
+            alternative_text: Some("A cat".to_string()),
+            ..Default::default()
+        },
+        crate::tree::Accessibility {
+            expansion: Some("and so on".to_string()),
+            ..Default::default()
+        },
+        crate::tree::Accessibility {
+            is_header: true,
+            ..Default::default()
+        },
+    ];
+    assert_eq!(found, expected);
+    let found = codes(&tree);
+    let count = |code| found.iter().filter(|found| **found == code).count();
+    assert_eq!(count(DiagnosticCode::InvalidPropertyValue), 1);
+    // fox:header and fox:alt-text of the other namespace
+    assert_eq!(count(DiagnosticCode::UnsupportedExtensionAttribute), 2);
 }

@@ -686,8 +686,10 @@ fn sort_attributes<'a>(
             continue;
         }
         // XSL-FO 1.1 leaves out many objects where Apache FOP and stylesheets
-        // have a decoration.
-        if !element.accepts_property(key.id) && key.id != P::TextDecoration {
+        // have a decoration, and the wrapper, which has a role in Apache FOP.
+        let is_extra =
+            key.id == P::TextDecoration || key.id == P::Role && element == FoElement::Wrapper;
+        if !element.accepts_property(key.id) && !is_extra {
             problems.inapplicable(name);
             continue;
         }
@@ -741,12 +743,14 @@ impl Refinement<'_> {
         parent: Option<&Context>,
         pool: &mut StylePool,
     ) -> Context {
-        let is_decoration = |(key, _): &(PropertyKey, String)| key.id == P::TextDecoration;
-        let decoration = properties
-            .iter()
-            .position(is_decoration)
-            .filter(|_| !element.accepts_property(P::TextDecoration))
-            .map(|index| (properties.remove(index), written.remove(index)));
+        // What the element has although XSL-FO 1.1 does not say so
+        let mut extra = Vec::new();
+        for id in [P::TextDecoration, P::Role] {
+            let place = properties.iter().position(|(key, _)| key.id == id);
+            if let Some(index) = place.filter(|_| !element.accepts_property(id)) {
+                extra.push((id, properties.remove(index), written.remove(index)));
+            }
+        }
 
         let shift = properties
             .iter()
@@ -762,11 +766,10 @@ impl Refinement<'_> {
         if let Some(shift) = shift {
             self.complete_baseline_shift(shift, parent, &mut computed);
         }
-        if let Some((property, written)) = decoration {
+        for (id, property, written) in extra {
             // An element for which the property is defined evaluates it.
             let inline = self.refine(FoElement::Inline, vec![property], vec![written]);
-            let value = inline.value(P::TextDecoration).clone();
-            computed.set(P::TextDecoration, value);
+            computed.set(id, inline.value(id).clone());
         }
         let extensions = self.extensions(extensions, &computed);
         let parent = parent.map(|context| &context.style);
