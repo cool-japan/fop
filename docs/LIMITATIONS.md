@@ -197,7 +197,7 @@ still be unusable.
 ## Graphics
 
 - Pictures are PNG, JPEG, BMP, GIF, TIFF and SVG; in WebAssembly, GIF and TIFF only if the
-  package is built with the features of these names. What an output format cannot show of an
+  package is built with the features of these names, as it is on npm. What an output format cannot show of an
   SVG picture is reported. WebP, WMF, EMF, EPS and PDF are not supported. A picture that cannot be
   shown is reported as an error and left out; the rest of the document is converted.
 - Nothing is loaded from the network.
@@ -212,7 +212,7 @@ still be unusable.
 
 | Format | Limits |
 |---|---|
-| PDF | The standard fonts are not embedded; all others are, but no WOFF, Type 1 or CFF2 fonts. A character without a font is printed as a box. `show-destination="new"` opens a new window only for PDF files on the same computer (warning otherwise). Of `pdf:catalog`, only the entries in [USAGE.md](../crates/fop-cli/USAGE.md#what-a-document-can-say-about-its-pdf-file) have an effect. Links can lead to embedded files, bookmarks cannot (warning). PDF/X, forms and PDF 2.0 are missing |
+| PDF | The standard fonts are not embedded; all others are, but no Type 1 or CFF2 fonts, and WOFF only in WebAssembly. A character without a font is printed as a box. `show-destination="new"` opens a new window only for PDF files on the same computer (warning otherwise). Of `pdf:catalog`, only the entries in [USAGE.md](../crates/fop-cli/USAGE.md#what-a-document-can-say-about-its-pdf-file) have an effect. Links can lead to embedded files, bookmarks cannot (warning). PDF/X, forms and PDF 2.0 are missing |
 | Tagged PDF, PDF/UA | `-a` writes the structure of the document, and `--pdf-ua` writes PDF/UA-1 or fails with a list of what stands in the way. The structure was compared with the documents by the validator of this program for the whole acceptance corpus and for random documents, and looked at with `pdfinfo` of poppler for some of them. **No independent validator** such as veraPDF or PAC was run, and no screen reader was tried. What only people can judge is not checked: whether a text describes its picture, whether headings are marked with `role` (an `fo:block` is a paragraph otherwise), whether tables are used for tables, and contrast. PDF/UA leaves out links in headers and footers (warning). A `role` with a URI has no effect (warning). `keep-empty-tags` of the configuration file has none either: of the objects without content only cells of tables get a tag. Below `fo:root`, only language, script and country of `xml:lang` are written, not variants such as in `de-1996` or private languages. With `-a` alone, roles that do not fit into each other are written as they are; `--validate --strict` finds them, and `--pdf-ua` refuses them. The tree is in memory until the end of the file, unlike the pages |
 | PDF/A | `--pdfa` writes PDF/A-1a, 1b, 2a, 2b, 2u, 3a, 3b and 3u, or fails with a list of what stands in the way. The files are written to the rules of ISO 19005-1, -2 and -3, and checked by the validator of this program only, **not with an independent validator** such as veraPDF. All text has to be in embedded fonts; similar ones of the system, such as Liberation, take the place of the standard fonts. Level A has the structure of tagged PDF, with the limits above; in PDF/A-1a, the groups of rows of a table have no elements, because PDF 1.4 has none. Colours in CMYK are refused, because the output intent is sRGB. PDF/A-1 refuses transparency; that of pictures can be mixed with white. It also refuses pictures with 16 bits per component and leaves out ICC profiles of version 4 (warning). In a packet of XMP metadata, unknown properties without an extension schema and values of the wrong type are refused; the properties for TIFF and EXIF are not checked. PDF/A-2 refuses embedded files, even those that are PDF/A |
 | Encryption | Passwords on the command line can be seen by other users of the computer; in a configuration file they are plain text. Encrypted files cannot be checked with `--render-verify` |
@@ -239,8 +239,14 @@ still be unusable.
 - The time limit works at any moment, except while the document is parsed.
 - `--validate-only` calls a document valid if it can be read. Elements that are
   not allowed where they are give a warning only.
-- WebAssembly has no options for PNG, JPEG and PostScript output, encryption, PDF/A,
-  tagged PDF, or the title and other document information, and no XSLT.
+- In WebAssembly, everything that a document, a stylesheet or the configuration names has to
+  be handed over by name; there are no XML catalogs. The standard fonts are not in the
+  module, so PDF/A, PDF/UA, PNG and JPEG need an added font. A conversion occupies its
+  thread, and only `setTimeout` or a function for events that returns `false` ends it.
+- After a defect of the program (error `internal`), the WebAssembly module works on, but the
+  memory of that call is lost until the module is loaded again. If the stack of the engine is
+  used up, which happens to a caller that has nearly used it up itself, the module refuses
+  all later work.
 - No interface can select single pages of a document.
 - In Python, a conversion runs in a thread of its own, and Ctrl+C and a `CancelToken` end it
   within a moment, except while a document is parsed. `cancel` and the time limit cannot
@@ -257,7 +263,7 @@ still be unusable.
   which is about 220 KB for each page.
 - `convert` and `convert_pages` in Python and the functions in WebAssembly return the whole
   output, unlike `write` in Python, and SVG for standard output
-  is made as a whole too.
+  is made as a whole too. The memory of WebAssembly never shrinks, and ends at 4 GB.
 - No comparison with the speed or memory use of Apache FOP exists. The figures
   in earlier versions of the documentation had no basis.
 

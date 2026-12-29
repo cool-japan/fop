@@ -124,9 +124,9 @@ The programs in `examples/` run with `cargo run --example NAME`:
 
 [fop-python](crates/fop-python/README.md) (package `fop2` on PyPI) has all formats and
 options of the library, XSLT included.
-[fop-wasm](crates/fop-wasm/README.md) (package `@cooljapan/fop` on npm) converts XSL-FO to
-PDF, SVG and text, with fonts, limits and a function for warnings that the program
-supplies. They have the limits above.
+[fop-wasm](crates/fop-wasm/README.md) (package `@cooljapan/fop` on npm) has them too, for
+browsers and Node.js; the program supplies fonts, pictures, stylesheets and the
+configuration file as bytes. They have the limits above.
 
 ## Crates
 
