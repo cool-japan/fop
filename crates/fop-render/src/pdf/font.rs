@@ -248,7 +248,8 @@ pub(super) struct UsedFace {
 }
 
 /// The fonts of a document in the order of their resource names: font `i` is
-/// `/F{i + 2}`, because `/F1` is always Helvetica in WinAnsiEncoding.
+/// `/F{i + 2}`, because `/F1` is always Helvetica in WinAnsiEncoding. It is in the
+/// file if a page uses it.
 #[derive(Debug, Clone, Default)]
 pub struct FontManager {
     fonts: Vec<PdfFont>,

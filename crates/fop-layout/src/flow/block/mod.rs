@@ -7,13 +7,13 @@ pub mod source;
 pub mod table;
 pub mod viewport;
 
-use super::element::{BreakCost, BreakTo, Elastic, Item, Joint, List, Payload};
+use super::element::{BreakCost, BreakTo, Elastic, Item, Joint, List, Payload, Tally};
 use super::frame::{between, Between, Case, Frame, SpaceSpec};
 use super::inline::items::Paragraph;
 use super::page::inserts::{InsertAt, Note};
 use super::{LayoutContext, Mpt};
 use float::Beside;
-use fop_core::style::LengthPercent;
+use fop_core::style::{HyphenationKeep, KeepStrength, LengthPercent};
 use fop_core::{ComputedStyle, NodeId, Result};
 use fop_types::Length;
 use side_by_side::SideBySide;
@@ -264,6 +264,17 @@ impl List<BlockItem> {
             next.content.leading(),
         ];
         add_leading(&mut joint, &around, leading);
+        if let Some(BoxContent::Line { paragraph, line }) = previous.map(|p| &p.content) {
+            let kept = Tally::of(KeepStrength::Always);
+            match paragraph.hyphenation_keep(*line as usize) {
+                HyphenationKeep::Auto => {}
+                HyphenationKeep::Column => {
+                    joint.cost.column += kept;
+                    joint.cost.page += kept;
+                }
+                HyphenationKeep::Page => joint.cost.page += kept,
+            }
+        }
         if let Some(beside) = &next.beside {
             // Lines beside floats stay where they are.
             joint.none = Elastic::rigid(joint.none.opt + beside.extra);

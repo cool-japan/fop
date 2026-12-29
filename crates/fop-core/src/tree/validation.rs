@@ -39,6 +39,8 @@ struct Level {
     part: usize,
     has_content: bool,
     has_blocks: bool,
+    /// Whether what a marker has can stand in the place of what is missing
+    retrieves: bool,
 }
 
 impl Level {
@@ -75,6 +77,7 @@ impl NestingValidator {
         if let Some(parent) = self.open.last_mut() {
             parent.has_content |= element != Some(FoElement::Marker);
             parent.has_blocks = true;
+            parent.retrieves |= element == Some(FoElement::RetrieveTableMarker);
         }
         self.open.push(Level {
             element,
@@ -82,6 +85,7 @@ impl NestingValidator {
             part: 0,
             has_content: false,
             has_blocks: false,
+            retrieves: false,
         });
         violations
     }
@@ -104,6 +108,10 @@ impl NestingValidator {
         let model = element.content_model();
         if model.block_required && !level.has_blocks {
             return vec![Violation::new("it needs a block-level child")];
+        }
+        // The body of a table is never retrieved.
+        if level.retrieves && element != FoElement::Table {
+            return Vec::new();
         }
         let is_missing = |count: &u32, min: u32| *count < min;
         let mut parts = model.particles.iter().zip(&level.counts);
@@ -132,8 +140,14 @@ impl NestingValidator {
                 violations.push(not_allowed(*ancestor));
             }
         }
+        // Section 6.13.7: also in the place of a header or footer
+        let is_part =
+            child == FoElement::RetrieveTableMarker && host(&self.open) == Some(FoElement::Table);
         for (element, required) in REQUIRED_ANCESTORS {
-            if *element == child && !required.iter().any(|ancestor| has_ancestor(*ancestor)) {
+            if *element == child
+                && !is_part
+                && !required.iter().any(|ancestor| has_ancestor(*ancestor))
+            {
                 let names: Vec<String> = required.iter().map(|e| e.qualified_name()).collect();
                 let message = format!("it is only allowed in {}", names.join(" and "));
                 violations.push(Violation::new(message));
@@ -144,6 +158,13 @@ impl NestingValidator {
         }
 
         let host = host(&self.open);
+        // Section 6.13.5: a marker can have what stands in the place of an
+        // fo:retrieve-table-marker, which can be for whole parts of a table.
+        let is_in_place = child == FoElement::RetrieveTableMarker
+            || host == Some(FoElement::Marker) && PARTS_OF_TABLES.contains(&child);
+        if is_in_place {
+            return violations;
+        }
         let Some(level) = self.open.last_mut() else {
             return violations;
         };
@@ -235,6 +256,14 @@ fn names(part: &oxixml_fo::fo::Particle) -> String {
     names.join(" or ")
 }
 
+/// The parts of a table that a marker can have
+const PARTS_OF_TABLES: [FoElement; 4] = [
+    FoElement::TableHeader,
+    FoElement::TableFooter,
+    FoElement::TableRow,
+    FoElement::TableCell,
+];
+
 /// Constraints on descendants, from the descriptions of the objects
 const FORBIDDEN_DESCENDANTS: &[(FoElement, &[FoElement])] = &[
     // Section 6.6.9
@@ -247,6 +276,15 @@ const FORBIDDEN_DESCENDANTS: &[(FoElement, &[FoElement])] = &[
             FoElement::Float,
             FoElement::Footnote,
             FoElement::Marker,
+        ],
+    ),
+    // Section 6.13.5
+    (
+        FoElement::Marker,
+        &[
+            FoElement::Marker,
+            FoElement::RetrieveMarker,
+            FoElement::RetrieveTableMarker,
         ],
     ),
     // Section 6.12.2
@@ -270,11 +308,7 @@ const REQUIRED_ANCESTORS: &[(FoElement, &[FoElement])] = &[
     // Section 6.13.7
     (
         FoElement::RetrieveTableMarker,
-        &[
-            FoElement::TableHeader,
-            FoElement::TableFooter,
-            FoElement::TableCaption,
-        ],
+        &[FoElement::TableHeader, FoElement::TableFooter],
     ),
     // Sections 6.13.8 and 6.13.9
     (
@@ -394,6 +428,74 @@ mod tests {
                 assert!(message.starts_with(&expected), "{message}");
             }
         }
+    }
+
+    /// What is wrong in elements in each other, from the outermost one on
+    fn nested(names: &[&str]) -> Vec<Violation> {
+        let mut validator = NestingValidator::default();
+        let element = |name| Some(FoElement::parse(name).expect("test: a name"));
+        let mut violations = Vec::new();
+        for name in names {
+            violations.extend(validator.enter(element(name)));
+        }
+        for _ in names {
+            violations.extend(validator.leave());
+        }
+        violations
+    }
+
+    /// Sections 6.13.5 and 6.13.7
+    #[test]
+    fn markers_in_tables() {
+        let retriever = "retrieve-table-marker";
+        for allowed in [
+            &["table-header", retriever][..],
+            &["table-footer", "table-row", retriever],
+            &[
+                "table-header",
+                "table-row",
+                "table-cell",
+                "block",
+                "inline",
+                retriever,
+            ],
+        ] {
+            assert_eq!(nested(allowed), [], "{allowed:?}");
+        }
+        // In the place of a header or footer
+        let missing = nested(&["table", retriever]);
+        assert_eq!(missing, [Violation::new("it needs fo:table-body")]);
+        for part in ["table-header", "table-footer", "table-row", "table-cell"] {
+            let mut validator = NestingValidator::default();
+            for name in ["flow", "marker"] {
+                validator.enter(FoElement::parse(name));
+            }
+            assert_eq!(validator.enter(FoElement::parse(part)), [], "{part}");
+        }
+        for (parents, message) in [
+            (
+                &["table-body", "table-row", "table-cell", "block"][..],
+                "it is only allowed in fo:table-header and fo:table-footer",
+            ),
+            (
+                &["table-caption", "block"],
+                "it is only allowed in fo:table-header and fo:table-footer",
+            ),
+        ] {
+            let path = [parents, &[retriever]].concat();
+            assert_eq!(nested(&path), [Violation::new(message)], "{parents:?}");
+        }
+        let mut validator = NestingValidator::default();
+        for name in ["flow", "table-header", "marker"] {
+            validator.enter(FoElement::parse(name));
+        }
+        let in_marker = validator.enter(FoElement::parse(retriever));
+        assert_eq!(in_marker.len(), 1);
+        let message = &in_marker[0].message;
+        assert!(
+            message.starts_with("it is not allowed in fo:marker, "),
+            "{message}"
+        );
     }
 
     #[test]

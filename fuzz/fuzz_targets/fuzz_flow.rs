@@ -9,6 +9,7 @@ use fop_context::{CollectSink, Context, Limits};
 use fop_core::{FoTree, FoTreeBuilder};
 use fop_fonts::{FontPolicy, FontSession, FontSet, StandardFonts};
 use fop_layout::area::{PageArea, PageNode, PageSink};
+use fop_layout::hyphenation::Hyphenator;
 use fop_layout::{DocumentLayout, Services};
 use fop_resources::{DenyAll, ImageStore, ImageStoreOptions};
 use fop_types::{FopError, Result};
@@ -81,6 +82,7 @@ fn layout(tree: &FoTree) -> (Result<()>, Checked) {
         fonts: &FontSession::new(FontSet::standard_only(), policy),
         images: &ImageStore::new(Arc::new(DenyAll), ImageStoreOptions::default()),
         base: None,
+        hyphenation: Hyphenator::built_in(),
     };
     let mut pages = Checked::default();
     let result = DocumentLayout::new(tree, services).run(&mut pages);

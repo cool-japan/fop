@@ -4,8 +4,8 @@ use crate::events;
 use crate::text::decode_xml;
 use fop_context::{Context, Event, Severity};
 use fop_resources::{ResourceError, ResourceKind, ResourceRequest, ResourceResolver, Uri};
-use oxixml_catalog::{Catalog, CatalogLoader};
-use std::collections::HashMap;
+use oxixml_catalog::{Catalog, CatalogLoader, UnusableCatalog};
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use thiserror::Error;
@@ -25,12 +25,12 @@ pub struct Catalogs {
     found: Arc<Found>,
 }
 
-/// What has been found out already. The library asks for the catalogs that are named in
-/// another one again for every address.
+/// What has been found out already
 #[derive(Default)]
 struct Found {
-    /// The text of such a catalog by its URI, or `None` if it cannot be used
-    texts: Mutex<HashMap<String, Option<String>>>,
+    /// The catalogs that are named in another one and cannot be used, by their URIs. The
+    /// library asks for them again for every address.
+    unusable: Mutex<HashSet<String>>,
     /// The new address, if there is one, by public and other identifier
     addresses: Mutex<HashMap<Identifiers, Option<String>>>,
 }
@@ -90,6 +90,9 @@ impl Catalogs {
     /// The same catalogs for one transformation, which reports itself what it cannot use
     pub(crate) fn for_one_run(mut self) -> Self {
         self.found = Arc::default();
+        for catalog in &self.catalogs {
+            catalog.forget_loaded();
+        }
         self
     }
 
@@ -165,38 +168,37 @@ struct NextCatalogs<'a> {
 
 impl CatalogLoader for NextCatalogs<'_> {
     fn load(&self, uri: &str) -> Option<String> {
-        let texts = &self.catalogs.found.texts;
-        if let Some(text) = lock(texts).get(uri) {
-            return text.clone();
+        if lock(&self.catalogs.found.unusable).contains(uri) {
+            return None;
         }
-        let text = self.read(uri);
-        lock(texts).insert(uri.to_string(), text.clone());
-        text
+        let result = Uri::parse(uri)
+            .map_err(|error| CatalogError::Unreadable(error.into()))
+            .and_then(|uri| self.catalogs.read(self.ctx, &uri));
+        result.map_err(|error| self.leave_out(uri, &error)).ok()
+    }
+
+    fn unusable(&self, uri: &str, reason: &UnusableCatalog) {
+        match reason {
+            // `load` has said why.
+            UnusableCatalog::Unavailable => {}
+            UnusableCatalog::Malformed(error) => self.leave_out(uri, error),
+            reason => self.leave_out(uri, reason),
+        }
     }
 }
 
 impl NextCatalogs<'_> {
-    fn read(&self, uri: &str) -> Option<String> {
-        let result = Uri::parse(uri)
-            .map_err(|error| CatalogError::Unreadable(error.into()))
-            .and_then(|uri| self.catalogs.read(self.ctx, &uri))
-            .and_then(|text| {
-                // The library passes over a catalog with a mistake in silence.
-                parse(&text, uri)?;
-                Ok(text)
-            });
-        match result {
-            Ok(text) => Some(text),
-            Err(error) => {
-                let name = uri.rsplit('/').next().unwrap_or(uri);
-                let message = format!("the XML catalog {name} is left out: {error}");
-                let event = Event::new(events::CATALOG_NOT_READ, Severity::Warning, message)
-                    .with_param("uri", uri);
-                // If this ends the job, that is noticed at the next step.
-                let _ = self.ctx.report(event);
-                None
-            }
+    /// Says once why a catalog has no effect.
+    fn leave_out(&self, uri: &str, reason: &dyn fmt::Display) {
+        if !lock(&self.catalogs.found.unusable).insert(uri.to_string()) {
+            return;
         }
+        let name = uri.rsplit('/').next().unwrap_or(uri);
+        let message = format!("the XML catalog {name} is left out: {reason}");
+        let event =
+            Event::new(events::CATALOG_NOT_READ, Severity::Warning, message).with_param("uri", uri);
+        // If this ends the job, that is noticed at the next step.
+        let _ = self.ctx.report(event);
     }
 }
 

@@ -1,7 +1,7 @@
 //! The fonts of one job, and the entry to shaping
 
 use crate::events::{GLYPH_MISSING, UNREADABLE};
-use crate::paragraph::RunInfo;
+use crate::paragraph::{HyphenGlyph, RunInfo};
 use crate::request::excerpt;
 use crate::shape::{has_no_width, shape_standard};
 use crate::{
@@ -131,6 +131,7 @@ impl FontSession {
             spans: &spans,
             base_direction: BaseDirection::Auto,
             line_break: LineBreakRule::Strict,
+            word_breaks: &[],
         };
         let paragraph = ShapedParagraph::new(self, ctx, &input, false)?;
         let line = Arc::new(paragraph.line(self, 0..length, LineEnd::Plain)?);
@@ -329,8 +330,8 @@ impl FontSession {
         ctx.report(event.with_param("family", family))
     }
 
-    /// The font and the glyph of a hyphen next to text in `font`
-    pub(crate) fn hyphen(&self, font: FontKey, style: &TextStyle) -> (FontKey, ShapedGlyph) {
+    /// The hyphen of a style next to text in `font`
+    pub(crate) fn hyphen(&self, font: FontKey, style: &TextStyle) -> HyphenGlyph {
         // The fonts of the paragraph may have left the cache since.
         let chosen = self.quiet_fonts(&style.font);
         let own = chosen
@@ -338,17 +339,27 @@ impl FontSession {
             .flat_map(|chosen| chosen.fonts().iter().copied());
         let by_name = self.fonts.policy().standard_fonts == StandardFonts::ByName;
         let last = by_name.then_some(FontKey::Standard(StandardFont::Helvetica));
-        let glyph = |glyph, x_advance, flags| ShapedGlyph {
-            glyph,
-            cluster: 0,
-            x_advance,
-            y_advance: 0,
-            x_offset: 0,
-            y_offset: 0,
-            flags,
+        let found = |font, glyph, x_advance, flags| HyphenGlyph {
+            font,
+            units_per_em: self.fonts.set().metrics(font).units_per_em,
+            glyph: ShapedGlyph {
+                glyph,
+                cluster: 0,
+                x_advance,
+                y_advance: 0,
+                x_offset: 0,
+                y_offset: 0,
+                flags,
+            },
+        };
+        // Both are the same sign, and many fonts have only one of them.
+        let characters: &[char] = match style.hyphen {
+            '\u{2010}' => &['\u{2010}', '-'],
+            '-' => &['-', '\u{2010}'],
+            ref other => std::slice::from_ref(other),
         };
         for font in [font].into_iter().chain(own).chain(last) {
-            let found = ['\u{2010}', '-'].into_iter().find_map(|c| match font {
+            let glyph = characters.iter().find_map(|&c| match font {
                 FontKey::Standard(font) => match font.own_glyph(c)? {
                     StandardGlyph::Painted { code, width, .. } => {
                         Some((GlyphId(code.into()), i32::from(width)))
@@ -361,15 +372,12 @@ impl FontSession {
                     Some((glyph, face.advance(glyph)))
                 }
             });
-            if let Some((found, advance)) = found {
-                return (font, glyph(found, advance, GlyphFlags::default()));
+            if let Some((glyph, advance)) = glyph {
+                return found(font, glyph, advance, GlyphFlags::default());
             }
         }
-        let em = self.fonts.set().metrics(font).units_per_em;
-        (
-            font,
-            glyph(GlyphId(0), i32::from(em) / 2, GlyphFlags::MISSING),
-        )
+        let half = i32::from(self.fonts.set().metrics(font).units_per_em) / 2;
+        found(font, GlyphId(0), half, GlyphFlags::MISSING)
     }
 }
 

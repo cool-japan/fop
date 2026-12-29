@@ -53,6 +53,14 @@ pub enum XsltError {
         /// The number of steps that is allowed
         maximum: u64,
     },
+    /// The result of the stylesheet, or what it keeps in variables, is too large.
+    #[error("the stylesheet makes more than {nodes} nodes or {text} bytes of text")]
+    TooLarge {
+        /// The number of nodes that may exist at once, attributes included
+        nodes: u64,
+        /// The number of bytes of text and names in them
+        text: u64,
+    },
     /// The result contains no element.
     #[error("the result of the stylesheet is {found}, not an XSL-FO document")]
     NoDocument {

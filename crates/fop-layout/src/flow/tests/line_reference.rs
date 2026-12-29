@@ -3,13 +3,15 @@
 //! the same cost.
 
 use super::support::Rng;
-use crate::flow::element::{BreakTo, Elastic, Item, Joint, List, Payload, Tally};
+use crate::flow::element::{BreakTo, Elastic, Item, Joint, LineHyphen, List, Payload, Tally};
 use crate::flow::inline::breaker::{break_lines, LineCost, Spaces, Widths};
 use crate::flow::Mpt;
 use fop_core::style::KeepStrength;
 
 const TOLERANCE: Mpt = 50;
 const UNEVEN: u64 = 10_000;
+const HYPHEN: u64 = 2_500;
+const TWO_HYPHENS: u64 = 10_000;
 
 /// A state of the search: a joint at which a line may begin
 #[derive(Clone, Copy, Debug)]
@@ -20,6 +22,8 @@ struct Node {
     line: usize,
     /// The class of the line that ends there: 0 is tight, 3 very loose.
     fitness: usize,
+    /// Lines in a row with a hyphen up to there, if their number is limited
+    ladder: u32,
     cost: LineCost,
     previous: usize,
     /// The lines from here that are considered although they are short
@@ -67,6 +71,7 @@ struct Search<'a, P> {
     /// For every joint the next one after it at which a line must end
     forced: Vec<usize>,
     from: usize,
+    ladder: Option<u32>,
 }
 
 impl<'a, P: Payload> Search<'a, P> {
@@ -78,6 +83,7 @@ impl<'a, P: Payload> Search<'a, P> {
             spaces,
             forced: vec![end; end.saturating_sub(from) + 1],
             from,
+            ladder: None,
         };
         let mut next = end;
         for joint in (from..end).rev() {
@@ -87,6 +93,11 @@ impl<'a, P: Payload> Search<'a, P> {
             }
         }
         search
+    }
+
+    fn hyphen(&self, joint: usize) -> LineHyphen {
+        let joint = self.list.joint(joint).filter(|_| !self.is_forced(joint));
+        joint.map_or(LineHyphen::None, |joint| joint.cost.hyphen)
     }
 
     fn width(&self, line: usize) -> Mpt {
@@ -112,6 +123,7 @@ impl<'a, P: Payload> Search<'a, P> {
             .joint(joint)
             .map_or_else(LineCost::default, |joint| LineCost {
                 emergency: u32::from(joint.cost.emergency),
+                ladder: u32::from(self.ladder.is_some() && joint.cost.hyphen != LineHyphen::None),
                 keeps: joint.cost.column,
                 ..LineCost::default()
             })
@@ -252,6 +264,7 @@ impl<'a, P: Payload> Search<'a, P> {
             joint: self.from,
             line: 0,
             fitness: 1,
+            ladder: u32::from(self.rank(self.from).ladder > 0),
             cost: LineCost::default(),
             previous: 0,
             short,
@@ -285,6 +298,19 @@ impl<'a, P: Payload> Search<'a, P> {
                         let node = &nodes[open.at];
                         let uneven = u64::from(fitness.abs_diff(node.fitness) > 1) * UNEVEN;
                         let mut cost = node.cost + cost;
+                        let hyphens = [node.joint, b].map(|at| self.hyphen(at));
+                        let (mut ladder, mut beyond) = (0, false);
+                        if !end.forced && hyphens[1] != LineHyphen::None {
+                            if let Some(limit) = self.ladder {
+                                beyond = node.ladder >= limit;
+                                ladder = limit.min(node.ladder + 1);
+                            }
+                            if hyphens[1] == LineHyphen::Costly {
+                                let two = hyphens[0] == LineHyphen::Costly;
+                                cost.demerits += HYPHEN + u64::from(two) * TWO_HYPHENS;
+                            }
+                        }
+                        cost.ladder = node.cost.ladder + u32::from(beyond);
                         cost.demerits = cost.demerits.saturating_add(uneven);
                         offer(
                             &mut best,
@@ -292,6 +318,7 @@ impl<'a, P: Payload> Search<'a, P> {
                                 joint: b,
                                 line: (node.line + 1).min(special),
                                 fitness,
+                                ladder,
                                 cost,
                                 previous: open.at,
                                 short: ShortLines::All,
@@ -370,7 +397,9 @@ impl<'a, P: Payload> Search<'a, P> {
             origin - open.origin.opt < near
                 && open.joint > self.from
                 && matches!(open.short, ShortLines::Cheaper(_, last) if last > node.joint)
-                && (other.fitness, other.line) == (node.fitness, node.line)
+                && (other.fitness, other.line, other.ladder)
+                    == (node.fitness, node.line, node.ladder)
+                && self.hyphen(other.joint) == self.hyphen(node.joint)
         });
         let Some(alike) = alike else {
             return false;
@@ -387,7 +416,7 @@ impl<'a, P: Payload> Search<'a, P> {
 fn offer(best: &mut Vec<Node>, node: Node) {
     let same = best
         .iter_mut()
-        .find(|n| (n.fitness, n.line) == (node.fitness, node.line));
+        .find(|n| (n.fitness, n.line, n.ladder) == (node.fitness, node.line, node.ladder));
     match same {
         Some(old) if old.cost <= node.cost => {}
         Some(old) => *old = node,
@@ -477,12 +506,55 @@ fn the_lines_are_those_of_the_plain_search() {
             0
         };
         let spaces = [Spaces::Elastic, Spaces::Rigid, Spaces::Shrinking][rng.below(3) as usize];
-        let found = break_lines(&list, from, widths, spaces);
+        let found = break_lines(&list, from, widths, spaces, None);
         let plain = Search::new(&list, from, widths, spaces).run();
         assert_eq!((found.ends, found.cost), plain, "list {n}");
         lines += plain.0.len();
     }
     assert!(lines > 200_000, "{lines} lines");
+}
+
+/// The same with hyphens, and with a limit for the lines in a row that end with one
+#[test]
+fn lines_with_hyphens_are_those_of_the_plain_search() {
+    let mut rng = Rng(41);
+    let mut beyond = 0;
+    for n in 0..40_000 {
+        let mut list = boxes(&mut rng);
+        for at in 0..list.len() {
+            let hyphen = match rng.below(5) {
+                0 => LineHyphen::Free,
+                1 | 2 => LineHyphen::Costly,
+                _ => LineHyphen::None,
+            };
+            if let Some(joint) = list.joint_mut(at) {
+                joint.cost.hyphen = hyphen;
+                if hyphen != LineHyphen::None {
+                    joint.before += Elastic::rigid(300);
+                    joint.cost.emergency = false;
+                }
+            }
+        }
+        let first = [20_000 + rng.below(60_000) as Mpt, 30_000];
+        let widths = Widths {
+            first: if rng.one_in(3) { &first } else { &[] },
+            rest: [10_000, 60_000, 900_000][rng.below(3) as usize] + rng.below(30_000) as Mpt,
+        };
+        let from = if rng.one_in(4) {
+            rng.below(list.len() as u64) as usize
+        } else {
+            0
+        };
+        let spaces = [Spaces::Elastic, Spaces::Rigid, Spaces::Shrinking][rng.below(3) as usize];
+        let ladder = [None, Some(1), Some(2), Some(5)][rng.below(4) as usize];
+        let found = break_lines(&list, from, widths, spaces, ladder);
+        let mut plain = Search::new(&list, from, widths, spaces);
+        plain.ladder = ladder;
+        let plain = plain.run();
+        assert_eq!((found.ends, found.cost), plain, "list {n}, {ladder:?}");
+        beyond += u32::from(plain.1.ladder > 0);
+    }
+    assert!(beyond > 1_000, "{beyond} paragraphs beyond the limit");
 }
 
 /// Beside a float that is higher than 64 lines, short lines are considered only where they are
@@ -520,7 +592,7 @@ fn many_lines_with_a_width_of_their_own_are_those_of_the_plain_search() {
             first: &first,
             rest: 140_000,
         };
-        let found = break_lines(&list, 0, widths, Spaces::Elastic);
+        let found = break_lines(&list, 0, widths, Spaces::Elastic, None);
         let plain = Search::new(&list, 0, widths, Spaces::Elastic).run();
         assert_eq!((found.ends, found.cost), plain, "list {n}");
         lines += plain.0.len();

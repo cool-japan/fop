@@ -6,6 +6,7 @@ use fop_core::{ComputedStyle, FoNode, FoTree, NodeId};
 use fop_fonts::{FontPolicy, FontSession, FontSetBuilder, ShapedLine, StandardFonts};
 use fop_layout::area::line_text;
 use fop_layout::area::{PageArea, PageNode, PageNodeKind, PageSink};
+use fop_layout::hyphenation::Hyphenator;
 use fop_layout::{DocumentLayout, Services};
 use fop_resources::{DenyAll, ImageStore, ImageStoreOptions};
 use fop_types::{Length, Result};
@@ -56,6 +57,7 @@ impl Job {
             fonts: &self.fonts,
             images: &self.images,
             base: None,
+            hyphenation: Hyphenator::built_in(),
         };
         let mut pages = Pages::default();
         DocumentLayout::new(tree, services).run(&mut pages)?;

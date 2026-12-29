@@ -35,9 +35,9 @@ mod node;
 mod validation;
 
 pub use builder::{ElementStart, FoEvents, FoTreeBuilder};
-pub use fo_tree::{FoTree, NodeId};
+pub use fo_tree::{FirstLineStyles, FoTree, NodeId};
 pub use id_registry::IdRegistry;
 pub use node::{
     BlankOrNotBlank, FoNode, FoNodeData, OddOrEven, PagePosition, RetrieveBoundary,
-    RetrievePosition,
+    RetrieveBoundaryWithinTable, RetrievePosition, RetrievePositionWithinTable,
 };

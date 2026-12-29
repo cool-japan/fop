@@ -14,11 +14,12 @@ use super::white_space::RemovedCounts;
 use crate::area::LinkTarget;
 use crate::flow::block::viewport::Viewport;
 use crate::flow::block::Anchor;
-use crate::flow::element::{BreakTo, Elastic, Item, Joint, List, Payload};
+use crate::flow::element::{BreakTo, Elastic, Item, Joint, LineHyphen, List, Payload};
 use crate::flow::frame::{between, Frame, SpaceSpec};
 use crate::flow::page::inserts::Note;
 use crate::flow::Mpt;
 use crate::Services;
+use fop_core::style::HyphenationKeep;
 use fop_core::{NodeId, Result};
 use fop_fonts::{BreakKind, BreakOpportunity, JustifyRule, LineEnd, ShapedParagraph};
 use fop_resources::ImageId;
@@ -69,6 +70,14 @@ impl Paragraph {
         })
     }
 
+    /// The byte of `other` with which the second line begins, if there is one. `other` is the
+    /// same text in the styles of that line.
+    #[must_use]
+    pub fn after_first_line(&self, other: &ParagraphText) -> Option<u32> {
+        let next = self.line_offset(1);
+        next.map(|next| self.text.offset_in(other, next))
+    }
+
     /// The boxes from the byte `from` on, where a line begins after a page break
     ///
     /// `from` is not 0, and `lines_before` is the number of lines before it. The boxes
@@ -96,6 +105,18 @@ impl Paragraph {
             frame: Arc::clone(&collected.frame),
         };
         Ok((paragraph, complete))
+    }
+
+    /// Which breaks after a line `hyphenation-keep` forbids, if the line ends with a hyphen
+    #[must_use]
+    pub fn hyphenation_keep(&self, line: usize) -> HyphenationKeep {
+        let keep = self.frame.style.language.hyphenation_keep;
+        let is_hyphenated = |line: &Line| self.line_end(line.items.end as usize) == LineEnd::Hyphen;
+        if keep != HyphenationKeep::Auto && self.lines.get(line).is_some_and(is_hyphenated) {
+            keep
+        } else {
+            HyphenationKeep::Auto
+        }
     }
 
     /// The byte of the text at which a line begins
@@ -189,6 +210,10 @@ pub struct ParagraphText {
     /// The footnotes that are cited in the text and the before-floats in it, with the byte
     /// that follows each of them
     pub(super) notes: Vec<(u32, Arc<Note>)>,
+    /// The bytes with characters that belong to the same character of the document as those
+    /// before them. No line begins there. They are only known in a paragraph whose first line
+    /// has a style of its own.
+    pub(super) continues: Vec<u32>,
 }
 
 impl ParagraphText {
@@ -218,6 +243,24 @@ impl ParagraphText {
         self.pieces.get(at)
     }
 
+    /// The byte of `other`, the same text in other styles, with the character that is at
+    /// `offset` in this one
+    fn offset_in(&self, other: &Self, offset: u32) -> u32 {
+        let starts = |text: &'_ Self, at: u32| text.continues.binary_search(&at).is_err();
+        let before = self
+            .shaped
+            .text()
+            .get(..offset as usize)
+            .unwrap_or_default();
+        let before = before
+            .char_indices()
+            .filter(|(at, _)| starts(self, *at as u32));
+        let text = other.shaped.text();
+        let mut others = text.char_indices().map(|(at, _)| at as u32);
+        let mut others = others.by_ref().filter(|&at| starts(other, at));
+        others.nth(before.count()).unwrap_or(text.len() as u32)
+    }
+
     /// Where the text of a line begins that starts at `offset`
     pub(super) fn start_after(&self, offset: u32) -> u32 {
         let next = self.at_start.partition_point(|range| range.end <= offset);
@@ -237,7 +280,11 @@ impl ParagraphText {
 
     /// The length of a part of the text, with the room for justification
     pub(super) fn length(&self, range: Range<u32>) -> Elastic {
-        let len = self.shaped.position(range.end) - self.shaped.position(range.start);
+        let len = if range.is_empty() {
+            0
+        } else {
+            self.shaped.position(range.end) - self.shaped.position(range.start)
+        };
         let gaps = self.shaped.gaps(range);
         let room = Mpt::from(gaps.spaces) * self.rule.space.to_mpt()
             + Mpt::from(gaps.ideographs) * self.rule.ideograph.to_mpt();
@@ -253,6 +300,9 @@ impl ParagraphText {
     ///
     /// Between two inline objects the one around both decides.
     fn wraps(&self, offset: u32) -> bool {
+        if self.continues.binary_search(&offset).is_ok() {
+            return false;
+        }
         let before = offset.checked_sub(1).and_then(|last| self.piece_at(last));
         let (Some(before), Some(after)) = (before, self.piece_at(offset)) else {
             return true;
@@ -598,19 +648,42 @@ impl Boxes<'_> {
             ..*at
         })?;
         let begin = text.start_after(at.offset);
-        let after = edges(BreakOpportunity {
-            offset: begin,
-            content_end: begin,
-            kind: BreakKind::Allowed,
-        })?;
-        let removed = position(line_end) - position(content_end);
+        // Inside of a word nothing vanishes, and there are many such places.
+        let after = if begin == at.offset {
+            before
+        } else {
+            edges(BreakOpportunity {
+                offset: begin,
+                content_end: begin,
+                kind: BreakKind::Allowed,
+            })?
+        };
+        let distance = |from, to| {
+            if from == to {
+                0
+            } else {
+                position(to) - position(from)
+            }
+        };
         let mut gap = Joint {
             none: text.length(content_end..at.offset),
-            before: Elastic::rigid(removed + before.before),
-            after: Elastic::rigid(position(at.offset) - position(begin) + after.after),
+            before: Elastic::rigid(distance(content_end, line_end) + before.before),
+            after: Elastic::rigid(distance(begin, at.offset) + after.after),
             ..Joint::default()
         };
         gap.cost.emergency = at.kind == BreakKind::Emergency;
+        if at.kind == BreakKind::Hyphen {
+            let before = at
+                .offset
+                .checked_sub(1)
+                .and_then(|last| text.piece_at(last));
+            let divides = |piece: &Piece| piece.frame.style.language.hyphenate;
+            gap.cost.hyphen = if before.is_some_and(divides) {
+                LineHyphen::Costly
+            } else {
+                LineHyphen::Free
+            };
+        }
         if at.kind == BreakKind::Mandatory {
             gap.cost.forced = BreakTo::Column;
             self.state.line_start = at.offset;
@@ -648,6 +721,7 @@ impl Boxes<'_> {
         joint.before += self.state.gap.before;
         joint.after += self.state.gap.after;
         joint.cost.emergency = self.state.gap.cost.emergency;
+        joint.cost.hyphen = self.state.gap.cost.hyphen;
         joint.cost.forced = self.state.gap.cost.forced;
         self.state.previous = end.checked_sub(1);
         self.list.push(

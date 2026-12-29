@@ -32,8 +32,7 @@ Known to the parser does not mean supported in the output. The main gaps of this
 crate:
 
 - The fonts of the system (`font="caption"`, `system-font()`) are not known.
-- `active-state`, `switch-to`, `case-name` and the properties of
-  `fo:retrieve-table-marker` are not stored.
+- `active-state`, `switch-to` and `case-name` are not stored.
 
 ```rust
 use fop_core::FoTreeBuilder;

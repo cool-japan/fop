@@ -94,7 +94,14 @@ pub(super) fn subject(row: &Row) -> FoElement {
         // The values of `absolute-position` need a container.
         return FoElement::BlockContainer;
     }
-    let preferred = [FoElement::RegionBody, FoElement::Block, FoElement::Inline];
+    // Those of regions have to be zero (section 6.4.14).
+    let is_zero = |name: &str| {
+        name.starts_with("padding") || (name.starts_with("border") && !name.ends_with("collapse"))
+    };
+    let preferred = match is_zero(row.name) {
+        true => [FoElement::TableCell, FoElement::Block, FoElement::Inline],
+        false => [FoElement::RegionBody, FoElement::Block, FoElement::Inline],
+    };
     let mut elements = preferred.iter().chain(FoElement::all());
     *elements
         .find(|element| element.accepts_property(row.id))

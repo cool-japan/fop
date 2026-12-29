@@ -3,13 +3,16 @@ use crate::error::{place, XsltError};
 use crate::events;
 use crate::loader::Loader;
 use crate::names::Names;
-use crate::parameters::{declared, expanded};
+use crate::parameters::expanded;
 use crate::result::FoResult;
 use fop_context::{Context, Event, Resource, Severity, StopReason};
-use fop_resources::{DenyAll, ResourceKind, ResourceResolver, Uri};
+use fop_resources::{DenyAll, ResourceResolver, Uri};
 use fop_types::Location;
-use oxixml_infoset::{AtomicValue, NodeRef};
-use oxixml_xslt::{Message, Parameters, ResourceError, StaticOptions, Stylesheet};
+use oxixml_infoset::{AtomicValue, ExpandedName, NodeRef};
+use oxixml_xslt::{
+    Cancellation, CompiledStylesheet, Message, Parameters, ResourceError, StaticOptions, Stylesheet,
+};
+use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -75,8 +78,35 @@ const STACK_SIZE: usize = 512 * 1024;
 /// So many instructions are allowed for each node that the document may have.
 const STEPS_PER_NODE: u64 = 100;
 
+/// So many nodes may be in the trees of the transformation at once for each of them.
+/// Attributes are nodes there, and so is what is in variables.
+const TREE_NODES_PER_NODE: u64 = 4;
+
+/// So many bytes of text and names may be in these trees for each of their nodes.
+const TEXT_PER_TREE_NODE: u64 = 10;
+
 /// The nodes to calculate with if their number is not limited
 const USUAL_NODES: u64 = 10_000_000;
+
+/// How much the stylesheet may use. This depends on the nodes that the document may have.
+#[derive(Clone, Copy)]
+struct Maxima {
+    steps: u64,
+    nodes: u64,
+    text: u64,
+}
+
+impl Maxima {
+    fn new(ctx: &Context) -> Self {
+        let nodes = ctx.limits().max_nodes.unwrap_or(USUAL_NODES);
+        let tree_nodes = nodes.saturating_mul(TREE_NODES_PER_NODE);
+        Self {
+            steps: nodes.saturating_mul(STEPS_PER_NODE),
+            nodes: tree_nodes,
+            text: tree_nodes.saturating_mul(TEXT_PER_TREE_NODE),
+        }
+    }
+}
 
 impl<'a> Transformation<'a> {
     /// Transform with this stylesheet.
@@ -90,9 +120,10 @@ impl<'a> Transformation<'a> {
         }
     }
 
-    /// Set a parameter of the stylesheet. The value is a string, not an expression; the
-    /// name may have a namespace, as in `{urn:example}name`. One that the stylesheet does
-    /// not declare has no effect, and gives a warning.
+    /// Set a parameter of the stylesheet. The value is a string, not an expression, and
+    /// becomes a value of the type that the stylesheet declares for it. The name may have
+    /// a namespace, as in `{urn:example}name`. A parameter that the stylesheet does not
+    /// declare has no effect, and gives a warning.
     #[must_use]
     pub fn with_parameter(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.parameters.push((name.into(), value.into()));
@@ -120,9 +151,9 @@ impl<'a> Transformation<'a> {
     /// the caller has when it makes the tree of them.
     ///
     /// The transformation has a thread of its own, with a large stack. If the job is
-    /// cancelled, this returns at once. The thread ends then when the stylesheet reads a
-    /// file, and otherwise at the deadline or after a number of steps that depends on
-    /// the maximum of nodes.
+    /// cancelled or its time is up, this returns at once, and the thread ends at its next
+    /// step. The steps, and the nodes and the text of the trees that the stylesheet makes,
+    /// are limited in proportion to the maximum of nodes.
     ///
     /// # Errors
     ///
@@ -144,13 +175,7 @@ impl<'a> Transformation<'a> {
             stylesheet: Given::new(&self.stylesheet),
             document: Given::new(&document),
             parameters: self.parameters.clone(),
-            maximum_steps: ctx
-                .limits()
-                .max_nodes
-                .unwrap_or(USUAL_NODES)
-                .saturating_mul(STEPS_PER_NODE),
-            #[cfg(not(target_arch = "wasm32"))]
-            time_left: ctx.time_left(),
+            maxima: Maxima::new(ctx),
         };
         work.finish(ctx)
     }
@@ -177,8 +202,8 @@ impl Given {
         }
     }
 
-    fn parse(&self, loader: &Loader, kind: ResourceKind) -> Result<NodeRef, XsltError> {
-        let error = match loader.parse_given(&self.bytes, self.uri.as_deref(), kind) {
+    fn parse(&self, loader: &Loader) -> Result<NodeRef, XsltError> {
+        let error = match loader.parse_given(&self.bytes, self.uri.as_deref()) {
             Ok(root) => return Ok(root),
             Err(error) => error,
         };
@@ -207,9 +232,7 @@ struct Work {
     stylesheet: Given,
     document: Given,
     parameters: Vec<(String, String)>,
-    maximum_steps: u64,
-    #[cfg(not(target_arch = "wasm32"))]
-    time_left: Option<std::time::Duration>,
+    maxima: Maxima,
 }
 
 impl Work {
@@ -264,33 +287,38 @@ impl Work {
 
     fn transform(self) -> Result<FoResult, XsltError> {
         let loader = &self.loader;
-        let stylesheet = self.stylesheet.parse(loader, ResourceKind::Stylesheet)?;
+        let stylesheet = self.stylesheet.parse(loader)?;
         let mut options = StaticOptions::new()
             .with_resolver(Arc::new(loader.clone()))
-            .with_functions(oxixml_fn::exslt::registry());
+            .with_functions(oxixml_fn::exslt::registry())
+            .with_stack_size(STACK_SIZE);
         if let Some(uri) = &self.stylesheet.uri {
             options = options.with_base_uri(uri);
+        }
+        // Which of them are static is known only when the stylesheet is compiled. Other
+        // ones have no effect here.
+        for (name, value) in &self.parameters {
+            let value = AtomicValue::untyped_atomic(value);
+            options = options.with_static_parameter_name(expanded(name), value);
         }
         let messages = Arc::new(Messages::new(loader.clone(), self.stylesheet.name.clone()));
         let failed = |error| self.error(error, &messages);
         let stylesheet = Stylesheet::compile_with(&stylesheet, options).map_err(failed)?;
-        self.check_parameters();
-        let document = self.document.parse(loader, ResourceKind::Entity)?;
+        let given = self.parameters_of(&stylesheet);
+        let document = self.document.parse(loader)?;
 
+        let job = loader.clone();
         let mut parameters = Parameters::new()
             .with_node_origins(true)
+            // Only the tree is needed.
+            .with_serialization(false)
             .with_stack_size(STACK_SIZE)
-            .with_step_limit(self.maximum_steps);
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(left) = self.time_left {
-            // A little later than the job, whose reason is the better one
-            let later = std::time::Duration::from_millis(100);
-            if let Some(end) = std::time::Instant::now().checked_add(left.saturating_add(later)) {
-                parameters = parameters.with_deadline(end);
-            }
-        }
-        for (name, value) in &self.parameters {
-            parameters = parameters.with_parameter_name(expanded(name), AtomicValue::string(value));
+            .with_step_limit(self.maxima.steps)
+            .with_node_limit(self.maxima.nodes)
+            .with_text_limit(self.maxima.text)
+            .with_cancellation(Cancellation::new(move || job.has_ended()));
+        for (name, value) in given {
+            parameters = parameters.with_parameter_name(name, value);
         }
         let sink = Arc::clone(&messages);
         parameters = parameters.with_message_sink(move |message| sink.take(message));
@@ -302,24 +330,37 @@ impl Work {
         FoResult::new(&result, loader, &self.stylesheet.name)
     }
 
-    /// Warns of parameters that no part of the stylesheet declares.
-    fn check_parameters(&self) {
-        if self.parameters.is_empty() {
-            return;
-        }
-        let modules = self.loader.modules();
-        let declared: Vec<_> = modules.iter().flat_map(declared).collect();
-        for (name, _) in &self.parameters {
-            if !declared.contains(&expanded(name)) {
-                let message =
-                    format!("the stylesheet has no parameter {name}; its value has no effect");
-                self.loader.report(
-                    Event::new(events::UNKNOWN_PARAMETER, Severity::Warning, message)
-                        .with_param("name", name)
-                        .with_param("stylesheet", &self.stylesheet.name),
-                );
+    /// The parameters that the stylesheet declares, with their values. Warns of the others.
+    fn parameters_of(&self, stylesheet: &CompiledStylesheet) -> Vec<(ExpandedName, AtomicValue)> {
+        let declared: HashMap<_, _> = stylesheet
+            .parameters()
+            .map(|parameter| (parameter.name(), parameter))
+            .collect();
+        let mut given = Vec::new();
+        for (name, value) in &self.parameters {
+            let expanded = expanded(name);
+            match declared.get(&expanded) {
+                Some(parameter) if parameter.is_static() => {}
+                Some(parameter) => {
+                    // An untyped value is converted to the type that is declared.
+                    let value = match parameter.sequence_type() {
+                        Some(_) => AtomicValue::untyped_atomic(value),
+                        None => AtomicValue::string(value),
+                    };
+                    given.push((expanded, value));
+                }
+                None => {
+                    let message =
+                        format!("the stylesheet has no parameter {name}; its value has no effect");
+                    self.loader.report(
+                        Event::new(events::UNKNOWN_PARAMETER, Severity::Warning, message)
+                            .with_param("name", name)
+                            .with_param("stylesheet", &self.stylesheet.name),
+                    );
+                }
             }
         }
+        given
     }
 
     fn error(&self, error: oxixml_xslt::XsltError, messages: &Messages) -> XsltError {
@@ -333,10 +374,15 @@ impl Work {
                 message,
             };
         }
-        // Constructs that are not supported have this code too.
-        if error.is("OXIXML0001") && error.message().contains("its budget of") {
+        if error.is("OXIXML0002") {
             return XsltError::TooManySteps {
-                maximum: self.maximum_steps,
+                maximum: self.maxima.steps,
+            };
+        }
+        if error.is("OXIXML0003") {
+            return XsltError::TooLarge {
+                nodes: self.maxima.nodes,
+                text: self.maxima.text,
             };
         }
         XsltError::Stylesheet {

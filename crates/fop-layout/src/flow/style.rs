@@ -237,6 +237,7 @@ pub fn text_style(style: &ComputedStyle) -> TextStyle {
     TextStyle {
         letter_spacing: spacing(style.text.letter_spacing),
         word_spacing: spacing(style.text.word_spacing),
+        hyphen: style.language.hyphenation_character,
         ..TextStyle::new(font_request(style), style.font.size)
     }
 }
@@ -342,7 +343,7 @@ mod tests {
     #[test]
     fn every_font_property_reaches_the_request() {
         let style = style(
-            r#"font-family="'Noto Serif', serif" font-size="9pt" font-weight="bold" font-style="italic" font-stretch="condensed" font-selection-strategy="character-by-character" xml:lang="zh-Hant-TW" letter-spacing="1pt" word-spacing="2pt""#,
+            r#"font-family="'Noto Serif', serif" font-size="9pt" font-weight="bold" font-style="italic" font-stretch="condensed" font-selection-strategy="character-by-character" xml:lang="zh-Hant-TW" letter-spacing="1pt" word-spacing="2pt" hyphenation-character="=""#,
         );
         let expected = TextStyle {
             font: FontRequest {
@@ -360,6 +361,7 @@ mod tests {
             letter_spacing: Length::from_pt(1.0),
             word_spacing: Length::from_pt(2.0),
             features: Vec::new(),
+            hyphen: '=',
         };
         assert_eq!(text_style(&style), expected);
     }

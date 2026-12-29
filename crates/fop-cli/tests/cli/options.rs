@@ -125,6 +125,9 @@ fn every_option_has_an_effect() {
     );
     dir.write("logo.fo", picture_document("logo.bmp"));
     dir.write("logo.bmp", bmp(2, 1, [255, 0, 0]));
+    let dutch = r#"<fo:block hyphenate="true" language="nl">"#;
+    dir.write("dutch.fo", ONE_PAGE.replace("<fo:block>", dutch));
+    dir.write("dutch.tex", "\\patterns{l1l}");
     dir.write(
         "odd.fo",
         ONE_PAGE.replace("<fo:block>", "<fo:block odd='1'>"),
@@ -261,6 +264,11 @@ fn every_option_has_an_effect() {
         ),
         added("--font-dir", &["font.fo", "o.pdf", N], &["fonts"]),
         added("--no-system-fonts", &["cyrillic.fo", "o.pdf"], &[]),
+        added(
+            "--hyphenation",
+            &["dutch.fo", "o.pdf", N],
+            &["nl=dutch.tex"],
+        ),
         // Resources
         added("--base-uri", &["logo.fo", "o.pdf", N], &["elsewhere/"]),
         added("--allow", &["logo.fo", "o.pdf", N], &["pictures"]),

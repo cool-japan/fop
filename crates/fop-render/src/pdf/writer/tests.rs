@@ -43,15 +43,38 @@ fn pages_have_their_own_sizes() {
     assert_eq!(media_boxes(&file), expected);
 }
 
-/// ISO 32000-1, 7.5.2, 7.5.5, 7.7.2 and 7.7.3; Helvetica is `/F1` of every document.
+/// ISO 32000-1, 7.5.2, 7.5.5, 7.7.2 and 7.7.3
 #[test]
 fn files_have_the_parts_of_a_pdf() {
     let file = text(&convert(&placed(A4, "")));
     assert!(file.starts_with("%PDF-"));
     assert!(file.trim_end().ends_with("%%EOF"));
-    for part in ["/Type /Catalog", "/Type /Pages", "/BaseFont /Helvetica"] {
+    for part in ["/Type /Catalog", "/Type /Pages", "/Type /Page\n"] {
         assert!(file.contains(part), "{part}");
     }
+}
+
+/// A file has the fonts that its pages use and no others.
+#[test]
+fn files_have_only_the_fonts_in_use() {
+    let block = |family: &str| format!(r#"<fo:block font-family="{family}">text</fo:block>"#);
+    let fonts = |contents: &[String]| {
+        let contents: Vec<_> = contents.iter().map(|c| (A4, c.as_str())).collect();
+        let file = text(&convert(&pages(&contents)));
+        let fonts = file.split("/BaseFont /").skip(1);
+        let names = fonts.map(|font| font.split_whitespace().next().unwrap_or_default());
+        names.map(str::to_string).collect::<Vec<_>>()
+    };
+    assert_eq!(fonts(&[String::new()]), [""; 0]);
+    assert_eq!(fonts(&[block("Courier")]), ["Courier"]);
+    // Two pages share it.
+    assert_eq!(
+        fonts(&[block("Helvetica"), block("Helvetica")]),
+        ["Helvetica"]
+    );
+    let mut both = fonts(&[block("Times"), block("Helvetica")]);
+    both.sort();
+    assert_eq!(both, ["Helvetica", "Times-Roman"]);
 }
 
 /// ISO 32000-1, table 317: `/Title` is the title of the document, so there is none if the

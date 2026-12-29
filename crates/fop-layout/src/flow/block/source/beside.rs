@@ -155,6 +155,8 @@ struct Lines {
     usable: usize,
     /// Whether they reach the end of the text
     is_complete: bool,
+    /// The byte that follows them, if the paragraph does not have it
+    next: Option<u32>,
     slots: Vec<Slot>,
 }
 
@@ -1001,11 +1003,8 @@ impl<'t> FlowSource<'t> {
         let mut count = found.usable;
         let mut waiting = Vec::new();
         while let Some(float) = text.floats.get(text.done).cloned() {
-            let offset = text
-                .collected
-                .floats
-                .get(text.done)
-                .map_or(0, |at| at.offset);
+            let of_line = text.first_line().map_or(&text.collected, |first| first);
+            let offset = of_line.floats.get(text.done).map_or(0, |at| at.offset);
             let ends = |line: usize| found.paragraph.line_end_offset(line);
             let at = (0..found.paragraph.lines.len())
                 .find(|&line| ends(line).is_some_and(|end| offset <= end));
@@ -1063,7 +1062,7 @@ impl<'t> FlowSource<'t> {
         }
         self.log(Step::Text(first), start..out.len(), Some(before));
         if !is_complete {
-            let offset = found.paragraph.line_offset(count);
+            let offset = found.next.or_else(|| found.paragraph.line_offset(count));
             let lines_before = found.paragraph.lines_before + count as u32;
             if let Some(offset) = offset {
                 text.from = Some((offset, lines_before));
@@ -1158,16 +1157,11 @@ impl<'t> FlowSource<'t> {
         loop {
             attempt += 1;
             let insets: Vec<Inset> = slots.iter().map(|slot| slot.inset).collect();
-            let (paragraph, usable, is_complete) =
-                self.broken(text, (format, lines), &insets, len, cx)?;
-            let paragraph = Arc::new(paragraph);
+            let mut broken = self.broken(text, (format, lines), &insets, len, cx)?;
+            let paragraph = Arc::clone(&broken.paragraph);
             let Some(floats) = &self.floats else {
-                return Ok(Lines {
-                    paragraph,
-                    usable,
-                    is_complete,
-                    slots,
-                });
+                broken.slots = slots;
+                return Ok(broken);
             };
             let mut place = Floats::clone(floats);
             let mut item = self.line_item(&paragraph, 0);
@@ -1211,12 +1205,8 @@ impl<'t> FlowSource<'t> {
                 found.pop();
             }
             if found == slots || attempt >= MOST_ATTEMPTS {
-                return Ok(Lines {
-                    paragraph,
-                    usable,
-                    is_complete,
-                    slots,
-                });
+                broken.slots = slots;
+                return Ok(broken);
             }
             slots = found;
         }
@@ -1230,13 +1220,31 @@ impl<'t> FlowSource<'t> {
         insets: &[Inset],
         len: Mpt,
         cx: &LayoutContext<'_>,
-    ) -> Result<(Paragraph, usize, bool)> {
+    ) -> Result<Lines> {
+        let made = |paragraph, usable, is_complete| Lines {
+            paragraph: Arc::new(paragraph),
+            usable,
+            is_complete,
+            next: None,
+            slots: Vec::new(),
+        };
+        if let Some(first) = text.first_line() {
+            let mut paragraph = Paragraph::new(first, cx.services, format.narrowest())?;
+            paragraph.break_lines_beside(lines, &format, insets);
+            let next = paragraph.after_first_line(&text.collected.text);
+            // The others stay, although only the first one is used: where it ends depends on
+            // how narrow they are.
+            return Ok(Lines {
+                next,
+                ..made(paragraph, 1, next.is_none())
+            });
+        }
         let Some(from) = text.from else {
             let collected = &text.collected;
             let mut paragraph = Paragraph::new(collected, cx.services, format.narrowest())?;
             paragraph.break_lines_beside(lines, &format, insets);
             let count = paragraph.lines.len();
-            return Ok((paragraph, count, true));
+            return Ok(made(paragraph, count, true));
         };
         let height = lines.line(std::iter::empty()).height.min.max(1);
         let wanted = u32::try_from(len.max(0) / height).unwrap_or(u32::MAX);
@@ -1255,7 +1263,7 @@ impl<'t> FlowSource<'t> {
         if !is_complete {
             count = count.saturating_sub(spare as usize).max(1);
         }
-        Ok((paragraph, count, is_complete))
+        Ok(made(paragraph, count, is_complete))
     }
 }
 

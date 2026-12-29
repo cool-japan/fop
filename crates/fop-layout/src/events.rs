@@ -8,6 +8,21 @@ pub const CONTENT_OVERFLOW: EventId = EventId::new("layout.content-overflow");
 /// A word is wider than its line and is broken where the rules allow no line end.
 pub const WORD_BROKEN: EventId = EventId::new("layout.word-broken");
 
+/// Text with `hyphenate="true"` has no language, or one without patterns for hyphenation.
+pub const HYPHENATION_LANGUAGE: EventId = EventId::new("layout.hyphenation-language");
+
+/// Words are hyphenated with the patterns for another country.
+pub const HYPHENATION_VARIANT: EventId = EventId::new("layout.hyphenation-variant");
+
+/// A file with patterns for hyphenation cannot be used.
+pub const HYPHENATION_FILE: EventId = EventId::new("layout.hyphenation-file");
+
+/// A part of a file with patterns for hyphenation has no effect.
+pub const HYPHENATION_PART: EventId = EventId::new("layout.hyphenation-part");
+
+/// More lines in a row than `hyphenation-ladder-count` allows end with a hyphen.
+pub const HYPHENATION_LADDER: EventId = EventId::new("layout.hyphenation-ladder");
+
 /// A page, column or line ends where a keep condition forbids it.
 pub const KEEP_BROKEN: EventId = EventId::new("layout.keep-broken");
 

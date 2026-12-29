@@ -6,7 +6,8 @@
 use super::report::Report;
 use crate::style::Problems;
 use crate::tree::{
-    BlankOrNotBlank, FoNodeData, OddOrEven, PagePosition, RetrieveBoundary, RetrievePosition,
+    BlankOrNotBlank, FoNodeData, OddOrEven, PagePosition, RetrieveBoundary,
+    RetrieveBoundaryWithinTable, RetrievePosition, RetrievePositionWithinTable,
 };
 use crate::{FopError, Result};
 use fop_types::DiagnosticCode;
@@ -310,9 +311,35 @@ pub(super) fn create_node_data(
             Ok(FoNodeData::Title)
         }
         "retrieve-table-marker" => {
-            unsupported(name, report);
+            use {
+                RetrieveBoundaryWithinTable as Boundary, RetrievePositionWithinTable as Position,
+            };
             Ok(FoNodeData::RetrieveTableMarker {
                 retrieve_class_name: required("retrieve-class-name")?,
+                retrieve_position: keyword(
+                    "retrieve-position-within-table",
+                    get("retrieve-position-within-table"),
+                    &[
+                        ("first-starting", Position::FirstStarting),
+                        (
+                            "first-including-carryover",
+                            Position::FirstIncludingCarryover,
+                        ),
+                        ("last-starting", Position::LastStarting),
+                        ("last-ending", Position::LastEnding),
+                    ],
+                    report,
+                ),
+                retrieve_boundary: keyword(
+                    "retrieve-boundary-within-table",
+                    get("retrieve-boundary-within-table"),
+                    &[
+                        ("table", Boundary::Table),
+                        ("table-fragment", Boundary::TableFragment),
+                        ("page", Boundary::Page),
+                    ],
+                    report,
+                ),
             })
         }
         "folio-prefix" => Ok(FoNodeData::FolioPrefix),

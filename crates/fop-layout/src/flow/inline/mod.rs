@@ -5,6 +5,7 @@ mod boxes;
 pub mod breaker;
 pub mod collect;
 pub mod graphic;
+mod hyphenate;
 pub mod items;
 pub mod leader;
 pub mod metrics;

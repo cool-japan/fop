@@ -10,7 +10,7 @@ of this file are run by the test suite.
 | `INPUT` (first argument) | XSL-FO document |
 | `--fo FILE`, `-fo FILE` | the same as an option |
 | `--xml FILE --xsl FILE` | XML document and the XSLT stylesheet that turns it into XSL-FO |
-| `--param NAME VALUE` | parameter for the stylesheet, a string; can be repeated. A name in a namespace is written `{uri}name`. A parameter that the stylesheet does not declare has no effect, and gives a warning |
+| `--param NAME VALUE` | parameter for the stylesheet, a string, which is converted to the type that the stylesheet declares; can be repeated. A name in a namespace is written `{uri}name`. A parameter that the stylesheet does not declare has no effect, and gives a warning |
 | `--foout FILE` | saves the XSL-FO document that the stylesheet makes, as XML. It can be the only output, or there can be another one |
 | `--catalog=FILE` | XML catalog (OASIS XML Catalogs) for the files that the stylesheet and the XML document name; can be repeated. `--catalog` alone uses those in the environment variable `XML_CATALOG_FILES`, separated by spaces |
 
@@ -40,8 +40,10 @@ such as `exsl:node-set`.
   with exit code 1.
 - `xsl:result-document` writes no files, and gives a warning.
 - `--timeout`, `--limit` and `--strict-limits` include the transformation. The limit for
-  `nodes` also limits the steps that it can take. In a stylesheet, 300 elements can be
-  open at once, and in another document that is read, 1000.
+  `nodes` also limits the steps that it can take, and what is in its result and its
+  variables at once: four nodes, attributes included, and 40 bytes of text for each node of
+  the limit. Without a limit, that of 10000000 nodes counts for this. In each document
+  that is read, 10000 elements can be open at once.
 - Messages about the XSL-FO document have the place in the stylesheet that has made the
   element, and the name of the stylesheet.
 
@@ -122,6 +124,8 @@ fop -c fop.xconf input.fo output.pdf
 | `font-base` | what the names of font files are relative to; the default is `base` |
 | `source-resolution` | dots per inch of pictures that have no resolution; the default is 72 |
 | `target-resolution` | as `--dpi` |
+| `hyphenation-pattern` | a file with patterns for the words of one language, as with [`--hyphenation`](#hyphenation): `lang` and `country` say for which, and the content is the name of the file; `.xml` is added to a name without `.xml` or `.tex`. `extension="hyp"`, the compiled form, cannot be read |
+| `hyphenation-base` | the directory of these files; the default is `base`. In a directory that is named here, a file such as `nl.xml` or `de_CH.xml` is found without a `hyphenation-pattern` |
 | `default-page-settings` | `width` and `height` of pages whose `page-width` or `page-height` is `auto` or missing. Units are `mm`, `cm`, `in`, `pt` and `pc` |
 | `strict-configuration` | with `true`, an entry that has no effect is an error (exit code 2). The default is `false`, other than in Apache FOP |
 | `strict-validation` | with `true`, unknown elements and properties, elements and text in the wrong place, and an `id` that is used twice stop the run (exit code 1). The default is `false`, other than in Apache FOP. `--relaxed` (`-r`) turns it off, and `--severity` changes single kinds |
@@ -213,6 +217,24 @@ the options.
 fop input.fo output.pdf --font-dir fonts
 fop input.fo output.svg --font-dir fonts --no-system-fonts
 ```
+
+## Hyphenation
+
+Words are divided at the ends of lines in text with `hyphenate="true"` and a `language` (or
+`xml:lang`). The program has the patterns for 34 languages, which
+[docs/LIMITATIONS.md](../../docs/LIMITATIONS.md#text-and-inline-content) lists. Text in
+another language is not hyphenated, with one warning for each language.
+
+| Option | Meaning |
+|---|---|
+| `--hyphenation LANG=FILE` | uses the patterns in this file for a language, such as `nl`, or for a language in a country, such as `de-CH`, also in place of those of the program; can be repeated. The file is one of TeX (`\patterns`, `\hyphenation`) or an XML file of Apache FOP (`hyphenation-info`), and at most 16 MiB large |
+
+```bash
+fop input.fo output.pdf --hyphenation nl=hyph-nl.tex --hyphenation de-CH=swiss.xml
+```
+
+The files are read by the same rules as those that the document names: with `--allow`,
+their place has to be allowed, too.
 
 ## Files that the document names
 

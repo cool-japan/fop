@@ -733,6 +733,39 @@ fn a_parameter_that_nobody_declares_is_reported() {
     );
 }
 
+/// A parameter becomes a value of the type that the stylesheet declares. Those that are
+/// static are known when the stylesheet is compiled.
+#[test]
+fn parameters_have_the_declared_types() {
+    let content = "<xsl:param name=\"n\" as=\"xs:integer\" xmlns:xs=\"http://www.w3.org/2001/XMLSchema\"/>\
+         <xsl:param name=\"s\" as=\"xs:string\" xmlns:xs=\"http://www.w3.org/2001/XMLSchema\"/>\
+         <xsl:param name=\"none\"/><xsl:param name=\"on\" static=\"yes\" select=\"'no'\"/>\
+         <xsl:template match=\"/\"><fo:root><fo:page-sequence master-reference=\"p\"><fo:flow flow-name=\"f\"><fo:block>\
+         <xsl:value-of select=\"$n + 1, $s, string-length($none)\"/>\
+         <xsl:text use-when=\"$on = 'yes'\"> on</xsl:text></fo:block></fo:flow></fo:page-sequence></fo:root></xsl:template>";
+    let stylesheet = stylesheet(content);
+    let run = |parameters: &[(&str, &str)]| {
+        let events = Arc::new(CollectSink::default());
+        let ctx = Context::builder().sink(events.clone()).build();
+        let result = parameters
+            .iter()
+            .fold(
+                Transformation::new(Source::new("s", stylesheet.as_bytes())),
+                |all, (name, value)| all.with_parameter(*name, *value),
+            )
+            .run(&ctx.expect("test: context"), Source::new("d", b"<a/>"));
+        assert_eq!(events.take(), []);
+        result
+            .map(|result| text(&result.fo_tree(Default::default()).expect("test: FO")))
+            .map_err(|error| error.to_string())
+    };
+    let all = [("n", "41"), ("s", "05"), ("none", "007"), ("on", "yes")];
+    assert_eq!(run(&all), Ok("42 05 3 on".into()));
+    assert_eq!(run(&all[..3]), Ok("42 05 3".into()));
+    let error = run(&[("n", "x"), ("s", "")]).expect_err("test: no number");
+    assert!(error.contains("XTTE0590"), "{error}");
+}
+
 /// A stylesheet that never ends, and does so in one instruction after the other
 fn endless() -> String {
     block(
@@ -744,7 +777,9 @@ fn endless() -> String {
 #[test]
 fn the_deadline_and_the_caller_stop_an_endless_stylesheet() {
     let stylesheet = endless();
-    let transformation = Transformation::new(Source::new("s", stylesheet.as_bytes()));
+    let resolver = files(&[]);
+    let transformation = Transformation::new(Source::new("s", stylesheet.as_bytes()))
+        .with_resolver(Arc::clone(&resolver));
     let start = Instant::now();
     let ctx = Context::builder().deadline(Duration::from_millis(300));
     let result = transformation.run(
@@ -757,10 +792,7 @@ fn the_deadline_and_the_caller_stop_an_endless_stylesheet() {
     ));
 
     let token = CancelToken::default();
-    let ctx = Context::builder()
-        .cancel_token(token.clone())
-        // So that the thread ends too
-        .limits(Limits::default().with_max_nodes(Some(20_000)));
+    let ctx = Context::builder().cancel_token(token.clone());
     let ctx = ctx.build().expect("test: context");
     let result = std::thread::scope(|scope| {
         scope.spawn(|| {
@@ -773,6 +805,12 @@ fn the_deadline_and_the_caller_stop_an_endless_stylesheet() {
         result,
         Err(XsltError::Stopped(StopReason::Cancelled))
     ));
+    // The threads end too, and drop the resolver, which the transformation and this
+    // function have as well.
+    while Arc::strong_count(&resolver) > 2 && start.elapsed() < Duration::from_secs(20) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(Arc::strong_count(&resolver), 2);
     assert!(start.elapsed() < Duration::from_secs(20));
 }
 
@@ -800,6 +838,31 @@ fn limits_hold() {
         steps.map(|_| ()).map_err(|error| error.to_string()),
         Err("the stylesheet does not end within 100000 steps".into())
     );
+    // The steps are enough for a hundred times as many nodes, and the trees may have four
+    // times as many: here the root element and 3999 empty ones. The document node does not
+    // count.
+    let many = |count: usize| {
+        let content = format!(
+            "<xsl:template match=\"/\"><fo:root><xsl:for-each select=\"1 to {count}\"><fo:block/>\
+             </xsl:for-each></fo:root></xsl:template>"
+        );
+        let limits = Limits::default().with_max_nodes(Some(1000));
+        run(limits, &stylesheet(&content), "<a/>").map(|_| ())
+    };
+    let too_large = "the stylesheet makes more than 4000 nodes or 40000 bytes of text";
+    assert!(many(3_999).is_ok());
+    let error = many(4_000).map_err(|error| error.to_string());
+    assert_eq!(error, Err(too_large.into()));
+    // A text that doubles
+    let content = "<xsl:template match=\"/\"><fo:root><xsl:call-template name=\"d\"/></fo:root>\
+        </xsl:template><xsl:template name=\"d\"><xsl:param name=\"t\" select=\"'0123456789'\"/>\
+        <xsl:variable name=\"v\"><x><xsl:value-of select=\"concat($t, $t)\"/></x></xsl:variable>\
+        <xsl:call-template name=\"d\"><xsl:with-param name=\"t\" select=\"$v\"/></xsl:call-template>\
+        </xsl:template>";
+    let limits = Limits::default().with_max_nodes(Some(1000));
+    let text = run(limits, &stylesheet(content), "<a/>").map(|_| ());
+    let error = text.map_err(|error| error.to_string());
+    assert_eq!(error, Err(too_large.into()));
     let input = run(
         Limits::default().with_max_input_bytes(Some(4)),
         &block(""),
@@ -843,32 +906,28 @@ fn deep_recursion_and_deep_documents_do_no_harm() {
          <xsl:value-of select=\"count($v//a), count(key('k', 'a')), deep-equal(/, $v)\"/>\
          </fo:block></fo:flow></fo:page-sequence></fo:root></xsl:template>",
     );
-    assert_eq!(Run::new(&count, &nested(1000)).text(), "1000 1000 true");
-    // `<a>` has three characters.
-    for depth in [1001, 100_000] {
-        assert_eq!(
-            Run::new(&count, &nested(depth)).error(),
-            "data.xml:1:3001: more than 1000 elements are open at once"
-        );
+    assert_eq!(Run::new(&count, &nested(10_000)).text(), "10000 10000 true");
+    // The parser refuses more levels. `<a>` has three characters.
+    for depth in [10_001, 100_000] {
+        let error = Run::new(&count, &nested(depth)).error();
+        assert!(error.starts_with("data.xml:1:30001: "), "{error}");
+        assert!(error.contains("10000"), "{error}");
     }
     // A document that is read by the stylesheet
     let run = Run::with(
-        files(&[("file:///job/styles/deep.xml", &nested(1001))]),
+        files(&[("file:///job/styles/deep.xml", &nested(10_001))]),
         &block("<xsl:value-of select=\"count(document('deep.xml')//a)\"/>"),
         "<a/>",
     );
     let error = run.error();
-    assert!(
-        error.contains("deep.xml:1:3001: more than 1000 elements"),
-        "{error}"
-    );
+    assert!(error.contains("deep.xml:1:30001: "), "{error}");
 
-    // Instructions need more. There are the root element, the template and the block, too.
+    // Instructions need the stack when they are compiled.
     let instructions = |depth: usize| {
         let content = format!(
             "<xsl:template name=\"n\">{}<fo:block>x</fo:block>{}</xsl:template>",
-            "<xsl:if test=\"1\">".repeat(depth - 3),
-            "</xsl:if>".repeat(depth - 3)
+            "<xsl:if test=\"1\">".repeat(depth),
+            "</xsl:if>".repeat(depth)
         );
         stylesheet(&content)
     };
@@ -886,19 +945,40 @@ fn deep_recursion_and_deep_documents_do_no_harm() {
         )
     };
     assert_eq!(include(300).text(), "x");
-    for depth in [301, 20_000] {
-        let error = include(depth).error();
-        assert!(error.starts_with("n.xsl:2:"), "{error}");
-        assert!(
-            error.contains("more than 300 elements are open at once"),
-            "{error}"
-        );
-        let error = Run::new(&instructions(depth), "<a/>").error();
-        assert!(
-            error.contains("more than 300 elements are open at once"),
-            "{error}"
-        );
+    for error in [
+        include(9_900).error(),
+        Run::new(&instructions(9_900), "<a/>").error(),
+    ] {
+        assert!(error.contains("OXIXML0005"), "{error}");
     }
+
+    // Trees that become so deep in steps, or are parsed by the stylesheet
+    let steps = stylesheet(
+        "<xsl:template match=\"/\"><xsl:variable name=\"v\"><xsl:call-template name=\"wrap\">\
+         <xsl:with-param name=\"n\" select=\"1200\"/><xsl:with-param name=\"in\" select=\"/a\"/>\
+         </xsl:call-template></xsl:variable><xsl:variable name=\"copy\"><xsl:copy-of select=\"$v\"/>\
+         </xsl:variable><fo:root><fo:page-sequence master-reference=\"p\"><fo:flow flow-name=\"f\">\
+         <fo:block><xsl:value-of select=\"count($copy//*)\"/></fo:block></fo:flow></fo:page-sequence>\
+         </fo:root></xsl:template>\
+         <xsl:template name=\"wrap\"><xsl:param name=\"n\"/><xsl:param name=\"in\"/><xsl:choose>\
+         <xsl:when test=\"$n = 0\"><xsl:copy-of select=\"$in\"/></xsl:when><xsl:otherwise>\
+         <xsl:variable name=\"more\"><a><xsl:copy-of select=\"$in\"/></a></xsl:variable>\
+         <xsl:call-template name=\"wrap\"><xsl:with-param name=\"n\" select=\"$n - 1\"/>\
+         <xsl:with-param name=\"in\" select=\"$more\"/></xsl:call-template></xsl:otherwise>\
+         </xsl:choose></xsl:template>",
+    );
+    assert_eq!(Run::new(&steps, "<a/>").text(), "1201");
+    let parsed = |depth: usize| {
+        block(&format!(
+            "<xsl:variable name=\"v\" select=\"parse-xml(concat(string-join(for $i in 1 to {depth} \
+             return '&lt;a>', ''), string-join(for $i in 1 to {depth} return '&lt;/a>', '')))\"/>\
+             <xsl:variable name=\"copy\"><xsl:copy-of select=\"$v\"/></xsl:variable>\
+             <xsl:value-of select=\"count($copy//a)\"/>"
+        ))
+    };
+    assert_eq!(Run::new(&parsed(10_000), "<a/>").text(), "10000");
+    let error = Run::new(&parsed(50_000), "<a/>").error();
+    assert!(error.contains("FODC0006"), "{error}");
 
     // Templates for every level need the stack; the depth of the result is limited.
     let copy = stylesheet(

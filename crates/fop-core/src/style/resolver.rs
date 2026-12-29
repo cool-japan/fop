@@ -1,7 +1,7 @@
 //! Computes the style of each element while a document is read
 
 use super::convert::{self, computed_style, percent_of_line_height};
-use super::groups::CornerRadii;
+use super::groups::{CornerRadii, CornerRadius};
 use super::normalize::{check, explain, normalize, targets, Rejection, MAX_COUNT};
 use super::table_grid::TableGrid;
 use super::{ComputedStyle, LengthPercent, PercentBase, StylePool};
@@ -642,15 +642,38 @@ fn is_aural(id: P) -> bool {
 
 /// Whether an attribute is one of the extensions that [`StyleResolver`] evaluates.
 fn is_extension(name: &str) -> bool {
-    matches!(
+    name == "opacity" || corner_radius(name).is_some()
+}
+
+/// The name of a property for rounded corners without what marks it as an extension: `fox:`
+/// as in Apache FOP, or `x-`
+pub(crate) fn corner_radius(name: &str) -> Option<&str> {
+    let name = name
+        .strip_prefix("fox:")
+        .or_else(|| name.strip_prefix("x-"))?;
+    let is_known = matches!(
         name,
-        "opacity"
-            | "x-border-radius"
-            | "x-border-before-start-radius"
-            | "x-border-before-end-radius"
-            | "x-border-after-start-radius"
-            | "x-border-after-end-radius"
-    )
+        "border-radius"
+            | "border-before-start-radius"
+            | "border-before-end-radius"
+            | "border-after-start-radius"
+            | "border-after-end-radius"
+    );
+    is_known.then_some(name)
+}
+
+/// The parts of a value that white space outside of parentheses separates
+fn split_value(value: &str) -> Vec<&str> {
+    let mut depth = 0_u32;
+    let parts = value.split(|c: char| {
+        match c {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        depth == 0 && matches!(c, ' ' | '\t' | '\n' | '\r')
+    });
+    parts.filter(|part| !part.is_empty()).collect()
 }
 
 fn sort_attributes<'a>(
@@ -752,13 +775,7 @@ impl Refinement<'_> {
             .iter()
             .find(|(key, value)| key.id == P::BaselineShift && value.contains('%'))
             .map(|(_, value)| value.clone());
-        let margins = (element == FoElement::RegionBody)
-            .then(|| self.margins_of_body(&properties, &written))
-            .flatten();
         let mut computed = self.refine(element, properties, written);
-        for (margin, value) in margins.into_iter().flatten() {
-            computed.set(margin, value);
-        }
         if let Some(shift) = shift {
             self.complete_baseline_shift(shift, parent, &mut computed);
         }
@@ -780,41 +797,6 @@ impl Refinement<'_> {
             style: pool.share(parts, parent),
             properties: Arc::new(computed),
         }
-    }
-
-    /// The margins of an `fo:region-body` that has borders or padding.
-    ///
-    /// A margin that is not specified is the indent less the border and the
-    /// padding (XSL-FO 1.1 section 5.3.2). Those of this region have to be zero
-    /// (section 6.4.14), so they must not move it out of the page.
-    fn margins_of_body(
-        &self,
-        properties: &[(PropertyKey, String)],
-        written: &[&Attribute],
-    ) -> Option<[(P, Value); 4]> {
-        let is_zero = |(key, _): &(PropertyKey, String)| {
-            let is_border_or_padding = |id: &P| {
-                let name = id.name();
-                name.starts_with("border-") || name.starts_with("padding-")
-            };
-            targets(&key.id).iter().all(is_border_or_padding)
-        };
-        if !properties.iter().any(is_zero) {
-            return None;
-        }
-        let others = properties.iter().zip(written).filter(|(p, _)| !is_zero(p));
-        let (properties, written) = others.map(|(p, &w)| (p.clone(), w)).unzip();
-        // What is wrong with them is reported when all are evaluated.
-        let mut evaluation = Refinement {
-            options: self.options,
-            scope: self.scope,
-            problems: &mut (),
-            is_clean: true,
-            rejected: Vec::new(),
-        };
-        let computed = evaluation.refine(FoElement::RegionBody, properties, written);
-        let margins = [P::MarginTop, P::MarginRight, P::MarginBottom, P::MarginLeft];
-        Some(margins.map(|margin| (margin, computed.value(margin).clone())))
     }
 
     /// Percentages in `baseline-shift` refer to the line height of the parent
@@ -882,6 +864,18 @@ impl Refinement<'_> {
                                       which are taken to be the same";
                         self.problems.approximated(name, reason);
                         self.is_clean = false;
+                        return Ok(());
+                    }
+                    // Those of all regions have to be zero (sections 6.4.14 to 6.4.18).
+                    FoError::RegionBorderOrPadding { property, .. } => {
+                        let is_culprit =
+                            |(key, _): &(PropertyKey, String)| key.to_string() == *property;
+                        if let Some(index) = properties.iter().position(is_culprit) {
+                            let (name, value) = written[index];
+                            let reason = "it has to be 0 on a region";
+                            self.problems.invalid(name, value, reason);
+                            self.is_clean = false;
+                        }
                         return Ok(());
                     }
                     // Nothing else can go wrong with an attribute.
@@ -985,7 +979,8 @@ impl Refinement<'_> {
         for is_shorthand in [true, false] {
             for attribute in attributes {
                 let (name, value) = *attribute;
-                if (name == "x-border-radius") != is_shorthand {
+                let corner = corner_radius(name);
+                if (corner == Some("border-radius")) != is_shorthand {
                     continue;
                 }
                 if name == "opacity" {
@@ -997,11 +992,11 @@ impl Refinement<'_> {
                     }
                 } else if let Some(radius) = self.radius(attribute, computed) {
                     let radii = &mut extensions.radii;
-                    match name.as_str() {
-                        "x-border-before-start-radius" => radii.before_start = radius,
-                        "x-border-before-end-radius" => radii.before_end = radius,
-                        "x-border-after-start-radius" => radii.after_start = radius,
-                        "x-border-after-end-radius" => radii.after_end = radius,
+                    match corner.unwrap_or_default() {
+                        "border-before-start-radius" => radii.before_start = radius,
+                        "border-before-end-radius" => radii.before_end = radius,
+                        "border-after-start-radius" => radii.after_start = radius,
+                        "border-after-end-radius" => radii.after_end = radius,
                         _ => {
                             *radii = CornerRadii {
                                 before_start: radius,
@@ -1017,7 +1012,31 @@ impl Refinement<'_> {
         extensions
     }
 
-    fn radius(&mut self, attribute: &Attribute, computed: &ResolvedProperties) -> Option<Length> {
+    /// One length, or two: along the lines and across them. An expression such as `1pt + 2pt`
+    /// is one.
+    fn radius(
+        &mut self,
+        attribute: &Attribute,
+        computed: &ResolvedProperties,
+    ) -> Option<CornerRadius> {
+        let (name, value) = attribute;
+        if let [inline, block] = split_value(value)[..] {
+            let mut one =
+                |value: &str| self.radius_length(&(name.clone(), value.to_string()), computed);
+            let (inline, block) = (one(inline), one(block));
+            return Some(CornerRadius {
+                inline: inline?,
+                block: block?,
+            });
+        }
+        self.radius_length(attribute, computed).map(Into::into)
+    }
+
+    fn radius_length(
+        &mut self,
+        attribute: &Attribute,
+        computed: &ResolvedProperties,
+    ) -> Option<Length> {
         // Any property that takes a single length can evaluate the expression.
         const LENGTH: PropertyKey = PropertyKey::whole(P::RuleThickness);
         let (name, value) = attribute;

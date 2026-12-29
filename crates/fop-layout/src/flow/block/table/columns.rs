@@ -7,7 +7,7 @@
 use super::grid::Column;
 use crate::flow::block::side_by_side::SideBySide;
 use crate::flow::block::{BlockItem, BoxContent};
-use crate::flow::element::{BreakTo, List};
+use crate::flow::element::{BreakCost, BreakTo, LineHyphen, List};
 use crate::flow::frame::Frame;
 use crate::flow::inline::items::Paragraph;
 use crate::flow::Mpt;
@@ -344,7 +344,8 @@ fn of_paragraph(paragraph: &Paragraph) -> [Mpt; 2] {
     for joint in paragraph.first + 1..=items.len() {
         let cost = items.joint(joint).map(|joint| joint.cost);
         let is_last = joint == items.len();
-        let is_word = cost.is_none_or(|cost| !cost.emergency);
+        let is_inside = |cost: BreakCost| cost.emergency || cost.hyphen == LineHyphen::Costly;
+        let is_word = !cost.is_some_and(is_inside);
         let is_line = cost.is_none_or(|cost| cost.forced != BreakTo::None);
         if is_last || is_word {
             widths[0] = widths[0].max(items.extent(word, joint).opt);

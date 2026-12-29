@@ -5,6 +5,7 @@
 //! borders at this joint follow from them.
 
 use super::axes::Axes;
+use super::block::source::Changing;
 use super::block::viewport::Within;
 use super::block::{Anchor, BlockItem};
 use super::element::{BreakCost, BreakTo, Elastic, Joint, List, Tally};
@@ -128,6 +129,9 @@ pub struct Repeat {
     pub len: Mpt,
     /// Whether it is repeated at breaks: `table-omit-header-at-break="false"`
     pub at_breaks: bool,
+    /// What is different on every page, if it retrieves markers. `content` and `len` are then
+    /// only what the breaks are chosen with.
+    pub changes: Option<Arc<Changing>>,
     /// The room at a break between it and the rows that it does not stand beside in the
     /// document, for a collapsed line that is wider than what they have for it
     pub gap: Mpt,
@@ -136,8 +140,16 @@ pub struct Repeat {
 impl Repeat {
     /// What it takes where the table is broken
     #[must_use]
-    pub const fn len_at_break(&self) -> Mpt {
-        self.len + self.gap
+    pub fn len_at_break(&self) -> Mpt {
+        self.room(true) + self.gap
+    }
+
+    /// Its height: `len`, or where the table is broken what is kept free there for one that
+    /// changes
+    #[must_use]
+    pub fn room(&self, is_break: bool) -> Mpt {
+        let changes = self.changes.as_ref().filter(|_| is_break);
+        changes.map_or(self.len, |changes| changes.room_at_break)
     }
 }
 

@@ -14,9 +14,9 @@ mod report;
 mod xmlns;
 
 use super::validation::NestingValidator;
-use crate::style::StyleResolver;
+use crate::style::{corner_radius, Problems, StyleResolver};
 use crate::tree::{FoNode, FoNodeData, FoTree, NodeId};
-use crate::xml::{ParseLimits, XmlParser};
+use crate::xml::{Namespace, ParseLimits, XmlParser};
 use crate::{FopError, Result};
 use capture::FragmentRecorder;
 pub use events::{ElementStart, FoEvents};
@@ -67,6 +67,10 @@ pub struct FoTreeBuilder {
     nesting: NestingValidator,
     limits: ParseLimits,
     current_node: Option<NodeId>,
+    /// The blocks around it that have had an `fo:initial-property-set`
+    first_lines: Vec<NodeId>,
+    /// The last object with an `fo:marker`, and the class names of its markers
+    marked: (Option<NodeId>, HashSet<String>),
     mode: Mode,
     text: PendingText,
     /// Subjects of warnings that are given once in a document
@@ -82,6 +86,8 @@ impl FoTreeBuilder {
             nesting: NestingValidator::default(),
             limits: ParseLimits::default(),
             current_node: None,
+            first_lines: Vec::new(),
+            marked: (None, HashSet::new()),
             mode: Mode::Build,
             text: PendingText::default(),
             reported: HashSet::new(),
@@ -336,14 +342,19 @@ impl FoTreeBuilder {
             return Ok(());
         }
 
-        let attributes = start.attributes()?;
+        let mut attributes = start.attributes()?;
+        name_corners(&mut attributes, start);
         let find = |name: &str| {
             let (_, value) = attributes.iter().find(|(key, _)| key == name)?;
             Some(value.as_str())
         };
-        // Whatever is in a marker gets another style where it is retrieved.
-        let is_in_marker = parent
-            .is_some_and(|p| p.specified.is_some() || matches!(p.data, FoNodeData::Marker { .. }));
+        // Whatever is in a marker gets another style where it is retrieved, and the text after
+        // an fo:initial-property-set one in the first line.
+        let is_restyled = parent.is_some_and(|p| {
+            p.specified.is_some()
+                || matches!(p.data, FoNodeData::Marker { .. })
+                || self.current_node == self.first_lines.last().copied()
+        });
 
         let mut report = Report {
             diagnostics: &mut self.tree.diagnostics,
@@ -357,6 +368,18 @@ impl FoTreeBuilder {
         }
         let style = self.styles.start(element, &attributes, &mut report);
         let node_data = node_factory::create_node_data(name, &attributes, &mut report)?;
+
+        if let FoNodeData::Marker { marker_class_name } = &node_data {
+            // Markers come before all other children, so that those of an object are together.
+            if self.marked.0 != self.current_node {
+                self.marked = (self.current_node, HashSet::new());
+            }
+            // Sections 6.13.5 and 7.25.1
+            if !self.marked.1.insert(marker_class_name.trim().to_string()) {
+                let reason = "another fo:marker of the same object has this name";
+                report.invalid("marker-class-name", marker_class_name, reason);
+            }
+        }
 
         let mut node = FoNode::new(node_data, style, location);
         // Stylesheets write id="" when they have no value.
@@ -385,11 +408,16 @@ impl FoTreeBuilder {
 
         let base_uri = find("xml:base").map(Box::from);
         let id = node.id.clone();
-        let retrieves = matches!(
+        let keeps_context = matches!(
             node.data,
-            FoNodeData::RetrieveMarker { .. } | FoNodeData::RetrieveTableMarker { .. }
+            FoNodeData::RetrieveMarker { .. }
+                | FoNodeData::RetrieveTableMarker { .. }
+                | FoNodeData::InitialPropertySet
         );
-        if is_in_marker {
+        let is_set = node.data == FoNodeData::InitialPropertySet;
+        self.first_lines
+            .extend(self.current_node.filter(|_| is_set));
+        if is_restyled {
             node.specified = Some(attributes.into_boxed_slice());
         }
         let node_id = self.tree.append(self.current_node, node)?;
@@ -399,7 +427,7 @@ impl FoTreeBuilder {
         if let Some(uri) = base_uri {
             self.tree.set_base_uri(node_id, uri);
         }
-        if let Some(context) = self.styles.context().filter(|_| retrieves) {
+        if let Some(context) = self.styles.context().filter(|_| keeps_context) {
             self.tree.set_retrieval(node_id, context);
         }
         self.current_node = Some(node_id);
@@ -424,6 +452,8 @@ impl FoTreeBuilder {
                 report.nesting(&violation);
             }
         }
+        let is_ended = |block: &mut NodeId| Some(*block) == self.current_node;
+        while self.first_lines.pop_if(is_ended).is_some() {}
         self.current_node = self
             .current_node
             .and_then(|current| self.tree.get(current))
@@ -523,6 +553,25 @@ fn is_xml_space(c: char) -> bool {
 impl Default for FoTreeBuilder {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// Gives the prefix `fox` to the attributes for rounded corners that are in the namespace of
+/// Apache FOP with another one.
+fn name_corners(attributes: &mut [(String, String)], start: &dyn StartTag) {
+    for (name, _) in attributes {
+        let Some((prefix, local)) = name.split_once(':').filter(|(p, _)| *p != "fox") else {
+            continue;
+        };
+        let local = format!("fox:{local}");
+        if corner_radius(&local).is_none() {
+            continue;
+        }
+        let namespaces = start.namespaces_in_scope();
+        let is_fox = |(known, uri): &(String, String)| known == prefix && uri == Namespace::FOX_URI;
+        if namespaces.iter().any(is_fox) {
+            *name = local;
+        }
     }
 }
 

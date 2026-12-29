@@ -340,9 +340,9 @@ impl<'a> PageWalker<'a> {
         painter: &mut impl Painter,
     ) -> Result<()> {
         let mut edges = Edges::of(decoration, turned);
-        let has_corners = edges.radii.iter().any(|radius| *radius > 0.0);
+        let has_corners = edges.radii.iter().flatten().any(|radius| *radius > 0.0);
         if has_corners && !shape::can_be_round(edges.widths, edges.colors, edges.styles) {
-            edges.radii = [0.0; 4];
+            edges.radii = [[0.0; 2]; 4];
             let what = "rounded corners are possible only between borders that are solid or \
                         double and alike on all sides; the corners are square";
             self.leave_out(node, CORNERS_LEFT_OUT, what)?;
@@ -369,7 +369,7 @@ impl<'a> PageWalker<'a> {
                     .background_image(node, source)?
                     .and_then(|(image, size)| Some((image, Tiles::of(background, padding, size)?)));
                 if let Some((image, tiles)) = tiles {
-                    if radii.iter().any(|radius| *radius > 0.0) {
+                    if radii.iter().flatten().any(|radius| *radius > 0.0) {
                         let what = "the image of a background is not cut off by rounded corners";
                         self.leave_out(node, CORNERS_LEFT_OUT, what)?;
                     }
@@ -470,7 +470,7 @@ struct Edges {
     widths: [f64; 4],
     colors: [fop_types::Color; 4],
     styles: [BorderStyle; 4],
-    radii: [f64; 4],
+    radii: [shape::Radius; 4],
 }
 
 impl Edges {
@@ -508,9 +508,9 @@ impl Edges {
             styles,
             radii: std::array::from_fn(|corner| {
                 if cut[corner] {
-                    0.0
+                    [0.0; 2]
                 } else {
-                    radii[corner].to_pt()
+                    [radii[corner].inline.to_pt(), radii[corner].block.to_pt()]
                 }
             }),
         }

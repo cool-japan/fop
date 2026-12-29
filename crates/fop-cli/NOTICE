@@ -112,6 +112,101 @@ unicode-*, of which some are Copyright (c) 1991-2026 Unicode, Inc.:
   Portions of ICU4X may have been adapted from ICU4C and/or ICU4J.
   ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corporation and others.
 
+Patterns for the hyphenation of 34 languages, in the crate hypher. They come from the
+hyph-utf8 package (https://www.hyphenation.org/tex) and other TeX files, and are
+modified: changed into tables of a binary form, without the exceptions in the TeX
+files. Where a file can be used under one of several licences, the one named here
+applies.
+
+  Under the MIT licence, whose text is below:
+
+  Albanian               Copyright (C) 2020 Claudio Beccari, Sabina Koliqi
+                         (C) 2025 Arthur Rosendahl
+  Assamese, Bengali, Gujarati, Hindi, Kannada, Malayalam, Marathi, Oriya,
+  Panjabi, Tamil, Telugu Copyright (C) 2016 Santhosh Thottingal
+  Belarusian             Copyright (C) 2016 Maksim Salau
+  Czech                  Copyright (c) 2019 Sojka
+  Danish                 Copyright (C) 1994 Frank Jensen
+  Estonian               Copyright (C) 2004-2015 Enn Saar
+  Finnish                Copyright (C) 2020 Teemu Likonen, Arthur Rosendahl
+  French                 Copyright (C) 1994-2002 Daniel Flipo, Bernard Gaulle,
+                         2016 Arthur Reutenauer
+  German                 Copyright (c) 2013-2024 Stephan Hennig, Werner Lemberg,
+                         Günter Milde, Sander van Geloven, Georg Pfeiffer,
+                         Gisbert W. Selke, Tobias Wendorf, Keno Wehr
+  Italian                Copyright (C) 2008-2011 Claudio Beccari
+  Latin                  Copyright (C) 1999-2016 Claudio Beccari
+  Lithuanian             Copyright (C) 1992 Sigitas Tolušis, Yannis Haralambous
+  Mongolian              Copyright (C) 2007-2015 by Dorjgotov Batmunkh
+  Polish                 Copyright (C) 1987-1995 Hanna Kołodziejska, Bogusław
+                         Jackowski, Marek Ryćko
+  Slovenian              Copyright (C) 1990 Matjaž Vrečko
+  Spanish                Copyright (C) 1993, 1997 Javier Bezos, 2001-2019
+                         Javier Bezos, CervanTeX
+  Turkmen                Copyright (C) 2010-2015 Nazar Annagurban
+
+  English (American), Copyright (C) 1990, 2004, 2005 Gerard D.C. Kuiken, and
+  Norwegian, Copyright (C) 2004, 2005 Rune Kleveland, Ole Michael Selberg:
+
+    Copying and distribution of this file, with or without modification, are
+    permitted in any medium without royalty provided the copyright notice and
+    this notice are preserved.
+
+  Sanskrit, Copyright (C) 2006-2011 Yves Codet:
+
+    You may freely use, copy, modify and/or distribute this file.
+
+  Galician, Copyright (C) 2006, 2007, 2008, 2010 Javier A. Múgica: given to the
+  public domain with the Unlicense.
+
+  Bulgarian, Copyright (C) 2000, 2004, 2017 Anton Zinoviev:
+
+    This software may be used, modified, copied, distributed, and sold, both in
+    source and binary form provided that the above copyright notice and these
+    terms are retained. The name of the author may not be used to endorse or
+    promote products derived from this software without prior permission. THIS
+    SOFTWARE IS PROVIDES "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES ARE
+    DISCLAIMED. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY DAMAGES ARISING
+    IN ANY WAY OUT OF THE USE OF THIS SOFTWARE.
+
+  Croatian, Copyright (C) 1994, 1996, 2011, 2015 Igor Marinović:
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this file and any associated documentation (the "Data Files") to deal in
+    the Data Files without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, and/or sell copies of the
+    Data Files, and to permit persons to whom the Data Files are furnished to do
+    so, provided that (a) this copyright and permission notice appear with all
+    copies of the Data Files, (b) this copyright and permission notice appear in
+    associated documentation, and (c) there is clear notice in each modified Data
+    File as well as in the documentation associated with the Data File(s) that
+    the data has been modified.
+
+    THE DATA FILES ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF THIRD PARTY RIGHTS.
+    IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS NOTICE BE
+    LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL DAMAGES, OR
+    ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER
+    IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+    OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THE DATA FILES.
+
+    Except as contained in this notice, the name of a copyright holder shall not
+    be used in advertising or otherwise to promote the sale, use or other
+    dealings in these Data Files without prior written authorization of the
+    copyright holder.
+
+  Portuguese, under the BSD licence with three clauses, whose conditions and
+  disclaimer are below: Copyright (C) 1987, 1994, 1996, 2015 Pedro J. de Rezende,
+  1996, 2015 J. Joao Dias Almeida, 2024 Leonardo Araujo and Aline Benevides. The
+  names that must not be used to promote products are those of the University of
+  Campinas and of the University of Minho, and those of the contributors.
+
+  Left out, as their files are only under the LaTeX Project Public License:
+  Afrikaans, Catalan, Dutch, Georgian, Greek, Icelandic, Kurdish, Russian, Serbian,
+  Swedish, Turkish and Ukrainian; under the GPL: Slovak; under the MPL, the LGPL or
+  the GPL: Hungarian.
+
 BSD licence with three clauses, for tiny-skia and tiny-skia-path:
 
   Copyright (c) 2011 Google Inc. All rights reserved.
@@ -177,10 +272,19 @@ BSD licence with two clauses, for arrayref:
 MIT licence, for these crates and parts of crates:
 
   console, indicatif     Copyright (c) 2017 Armin Ronacher <armin.ronacher@active-4.com>
+  core_maths             Copyright (c) 2024 Robert Bastian
   float-cmp              Copyright (c) 2014-2020 Optimal Computing (NZ) Ltd
   harfrust               Copyright (c) HarfBuzz developers
                          Copyright (c) 2020 Yevhenii Reizner
   imagesize              Copyright (c) 2017 Maiddog
+  libm                   Copyright (c) 2018 Jorge Aparicio
+                         Copyright © 2005-2020 Rich Felker, et al.
+                         Copyright © 1993,2004 Sun Microsystems or
+                         Copyright © 2003-2011 David Schultz or
+                         Copyright © 2003-2009 Steven G. Kargl or
+                         Copyright © 2003-2009 Bruce D. Evans or
+                         Copyright © 2008 Stephen L. Moshier or
+                         Copyright © 2017-2018 Arm Limited
   pico-args              Copyright (c) 2019 Yevhenii Reizner
   serde-wasm-bindgen     Copyright (c) 2019 Cloudflare, Inc.
   slab                   Copyright (c) 2019 Carl Lerche

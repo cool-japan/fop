@@ -493,6 +493,21 @@ impl SideBySide {
         group
     }
 
+    /// The same cells in the same rows, the last of which is higher by `more`
+    #[must_use]
+    pub fn with_last_row(
+        &self,
+        cells: Vec<Cell>,
+        mut rows: Vec<Row>,
+        more: Mpt,
+        limit: Mpt,
+    ) -> Self {
+        if let (Some(row), &[.., top, bottom]) = (rows.last_mut(), &*self.tops) {
+            row.least = bottom - top + more;
+        }
+        Self::with_rows(cells, rows, (0, false), limit)
+    }
+
     /// For every cell of a row the joint at which it begins
     fn at_start(&self, row: u32) -> Box<[u32]> {
         let cells = self.in_rows.get(row as usize).into_iter().flatten();

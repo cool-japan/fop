@@ -35,6 +35,8 @@ pub(in crate::flow::block) struct TiedRows {
     cells: Range<usize>,
     /// The frame of each row that is an object
     frames: Vec<Option<Arc<Frame>>>,
+    /// How much higher the last row is than it has to be
+    pub(in crate::flow::block) more: Mpt,
 }
 
 impl TiedRows {
@@ -61,6 +63,7 @@ impl TiedRows {
             cells: grid.cells_of(&rows),
             rows,
             frames,
+            more: 0,
         }
     }
 
@@ -171,6 +174,10 @@ impl RowLayout for TiedRows {
             };
         }
         self.align_baselines(cells);
+    }
+
+    fn more(&self) -> Mpt {
+        self.more
     }
 
     fn rows(&self, measure: Measure, containing: Mpt) -> (Vec<Row>, Option<TableRows>) {

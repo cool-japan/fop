@@ -5,6 +5,7 @@ use fop_core::FoTree;
 use fop_fonts::{FontPolicy, FontSession, FontSet, StandardFonts};
 use fop_layout::area::{PageArea, PageNode, PageSink};
 use fop_layout::flow::DocumentLayout;
+use fop_layout::hyphenation::Hyphenator;
 use fop_layout::Services;
 use fop_resources::{DenyAll, ImageStore, ImageStoreOptions};
 use fop_types::Result;
@@ -37,6 +38,7 @@ pub fn laid_out(tree: &FoTree) -> usize {
         fonts: &FontSession::new(FontSet::standard_only(), policy),
         images: &ImageStore::new(Arc::new(DenyAll), ImageStoreOptions::default()),
         base: None,
+        hyphenation: Hyphenator::built_in(),
     };
     let mut pages = Count::default();
     let done = DocumentLayout::new(tree, services).run(&mut pages);

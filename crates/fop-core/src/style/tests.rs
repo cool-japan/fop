@@ -321,12 +321,42 @@ fn extensions_are_not_inherited() {
     let tree = parse_in("", content);
     let outer = &node(&tree, "y").style;
     assert_eq!(outer.background.opacity, 0.5);
-    assert_eq!(outer.border.radii.before_start, pt(10.0));
-    assert_eq!(outer.border.radii.after_end, pt(1.0));
+    assert_eq!(outer.border.radii.before_start, pt(10.0).into());
+    assert_eq!(outer.border.radii.after_end, pt(1.0).into());
     let inner = &node(&tree, "x").style;
     assert_eq!(inner.background.opacity, 1.0);
     assert_eq!(inner.border.radii, CornerRadii::default());
     assert!(tree.diagnostics.is_empty());
+}
+
+/// The names and the two values of Apache FOP. Its namespace can have any prefix.
+#[test]
+fn corners_have_two_radii() {
+    let radius = |inline, block| CornerRadius {
+        inline: pt(inline),
+        block: pt(block),
+    };
+    let document = r#"<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format" xmlns:e="http://xmlgraphics.apache.org/fop/extensions" xmlns:fox="http://xmlgraphics.apache.org/fop/extensions"><fo:layout-master-set><fo:simple-page-master master-name="m"><fo:region-body/></fo:simple-page-master></fo:layout-master-set><fo:page-sequence master-reference="m"><fo:flow flow-name="xsl-region-body"><fo:block id="a" font-size="10pt" fox:border-after-end-radius="1pt" fox:border-radius=" 2em  (1pt + 2pt) " x-border-before-end-radius="1pt + 3pt"/><fo:block id="b" e:border-before-start-radius="4pt 5pt" e:border-after-start-radius="6pt"/><fo:block id="c" fox:border-radius="1pt 2pt 3pt"/><fo:block id="d" fox:border-radius="1pt -2pt"/></fo:flow></fo:page-sequence></fo:root>"#;
+    let tree = FoTreeBuilder::new().parse_str(document);
+    let tree = tree.expect("test: a document");
+    let radii = |id| node(&tree, id).style.border.radii;
+    let expected = CornerRadii {
+        before_start: radius(20.0, 3.0),
+        before_end: radius(4.0, 4.0),
+        after_end: radius(1.0, 1.0),
+        after_start: radius(20.0, 3.0),
+    };
+    assert_eq!(radii("a"), expected);
+    let expected = CornerRadii {
+        before_start: radius(4.0, 5.0),
+        after_start: radius(6.0, 6.0),
+        ..CornerRadii::default()
+    };
+    assert_eq!(radii("b"), expected);
+    // Three values and a negative one are not valid.
+    assert_eq!(radii("c"), CornerRadii::default());
+    assert_eq!(radii("d"), CornerRadii::default());
+    assert_eq!(tree.diagnostics.iter().count(), 2);
 }
 
 // ── compound properties ─────────────────────────────────────────────────────

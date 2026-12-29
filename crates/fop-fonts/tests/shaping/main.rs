@@ -126,6 +126,7 @@ pub fn shape_parts(
         spans: &spans,
         base_direction,
         line_break: LineBreakRule::Strict,
+        word_breaks: &[],
     };
     let shaped = session.shape_paragraph(&ctx, &input);
     (shaped.expect("test: shaped"), sink)

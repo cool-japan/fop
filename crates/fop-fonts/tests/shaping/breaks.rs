@@ -47,6 +47,107 @@ fn a_soft_hyphen_shows_at_the_end_of_a_line() {
     );
 }
 
+fn with_breaks(session: &FontSession, text: &str, style: TextStyle, at: &[u32]) -> ShapedParagraph {
+    let input = ParagraphInput {
+        text,
+        spans: &[TextSpan {
+            range: 0..text.len() as u32,
+            style: Arc::new(style),
+        }],
+        base_direction: BaseDirection::Auto,
+        line_break: LineBreakRule::Strict,
+        word_breaks: at,
+    };
+    let paragraph = session.shape_paragraph(&fop_context::Context::default(), &input);
+    paragraph.expect("test: a paragraph")
+}
+
+/// The place is inside of the ligature of the three letters. It stays whole if the line does
+/// not end there; if it does, the line ends with f 300 and the hyphen 350, as if the word had
+/// been written like that.
+#[test]
+fn a_place_inside_of_a_ligature() {
+    let session = session();
+    let paragraph = with_breaks(&session, "affi", any(), &[2]);
+    let plain = shape(&session, "affi", any());
+    let whole = |paragraph: &ShapedParagraph| glyphs(&line(&session, paragraph, 0..4));
+    assert_eq!(whole(&paragraph), whole(&plain));
+    assert_eq!(whole(&paragraph).len(), 2, "a and the ligature");
+    let at = paragraph.breaks()[0];
+    let expected = BreakOpportunity {
+        offset: 2,
+        content_end: 2,
+        kind: BreakKind::Hyphen,
+    };
+    assert_eq!(at, expected);
+    assert_eq!(paragraph.breaks().len(), 2);
+    let place = |c| latin().glyph(c);
+    let first = paragraph.line(&session, 0..2, LineEnd::Hyphen);
+    let first = first.expect("test: a line");
+    assert_eq!(glyphs(&first), [place('a'), place('f'), place('\u{2010}')]);
+    assert_eq!(first.width().to_mpt(), 5_000 + 3_000 + 3_500);
+    let edges = paragraph.edges(&session, &at).expect("test: edges");
+    assert_eq!(paragraph.position(2) + edges.before, 11_500);
+    let rest = shape(&session, "fi", any());
+    let rest = line(&session, &rest, 0..2);
+    let second = line(&session, &paragraph, 2..4);
+    assert_eq!(glyphs(&second), glyphs(&rest));
+    let length = paragraph.position(4) - paragraph.position(2) + edges.after;
+    assert_eq!(length, rest.width().to_mpt());
+}
+
+/// A place that is one between words anyway gets no hyphen.
+#[test]
+fn places_that_are_known_already() {
+    let session = session();
+    let paragraph = with_breaks(&session, "ab cd-ef", any(), &[1, 3, 6, 7]);
+    let kinds: Vec<_> = paragraph
+        .breaks()
+        .iter()
+        .map(|at| (at.offset, at.kind))
+        .collect();
+    let expected = [
+        (1, BreakKind::Hyphen),
+        (3, BreakKind::Allowed),
+        (6, BreakKind::Allowed),
+        (7, BreakKind::Hyphen),
+        (8, BreakKind::Mandatory),
+    ];
+    assert_eq!(kinds, expected);
+}
+
+/// `hyphenation-character`: any character, from the font that has it. One that no font has is
+/// reported with its own code.
+#[test]
+fn another_character_for_the_hyphen() {
+    let session = session();
+    let end = |hyphen: char| {
+        let style = TextStyle { hyphen, ..any() };
+        let paragraph = with_breaks(&session, "abcd", style, &[2]);
+        let line = paragraph.line(&session, 0..2, LineEnd::Hyphen);
+        let line = line.expect("test: a line");
+        let last = line.runs.last().expect("test: a run");
+        (last.hyphen, last.glyphs[0].glyph.0)
+    };
+    assert_eq!(end('x'), (Some('x'), latin().glyph('x')));
+    assert_eq!(end('-').0, Some('-'));
+    assert_ne!(end('-').1, 0);
+    assert_eq!(end('✂'), (Some('✂'), 0));
+}
+
+/// Vowels that are written in front of their consonant and signs after it: `เ|ท` and `ก|ำ` are
+/// no places for a line end, in Thai or in Lao.
+#[test]
+fn emergency_places_in_thai_and_lao() {
+    let session = session();
+    for (text, expected) in [("กาเทกำ", &[6, 12][..]), ("ກາເທກຳ", &[6, 12])]
+    {
+        let paragraph = shape(&session, text, any());
+        let found: Vec<u32> = paragraph.emergency_breaks(0..text.len() as u32).collect();
+        assert_eq!(found, expected, "{text}");
+    }
+}
+
 /// The room between the last letter and the hyphen stays, that after it does not.
 #[test]
 fn letter_spacing_before_a_hyphen() {

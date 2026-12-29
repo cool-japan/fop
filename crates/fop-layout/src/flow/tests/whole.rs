@@ -102,6 +102,7 @@ impl Flow {
                 f.repeat = [0; 2].map(|_| {
                     rng.one_in(2).then(|| {
                         Arc::new(Repeat {
+                            changes: None,
                             content: List::new(),
                             len: 1 + rng.below(9) as Mpt,
                             at_breaks: rng.one_in(2),
@@ -503,6 +504,7 @@ fn what_is_repeated_can_be_left_out() {
     let table = frame_of(FrameKind::Table, None, 1, Keep::default(), |f| {
         f.repeat = [30, 20].map(|len| {
             Some(Arc::new(Repeat {
+                changes: None,
                 content: List::new(),
                 len,
                 at_breaks: true,

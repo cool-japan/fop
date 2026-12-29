@@ -36,6 +36,7 @@ use fop_context::{Context, ContextBuilder, Limits};
 use fop_core::FoTree;
 use fop_fonts::{FontPolicy, FontSession, FontSet, StandardFonts};
 use fop_layout::area::PageSink;
+use fop_layout::hyphenation::{Hyphenator, PatternFiles};
 use fop_layout::{DocumentLayout, Services};
 use fop_resources::{ImageStore, ImageStoreOptions, PolicyResolver, ResourceResolver, Uri};
 use fop_types::Result;
@@ -50,6 +51,7 @@ pub struct Engine {
     resolver: Arc<dyn ResourceResolver>,
     limits: Limits,
     images: ImageStoreOptions,
+    patterns: Arc<PatternFiles>,
 }
 
 impl fmt::Debug for Engine {
@@ -78,6 +80,7 @@ impl Engine {
             resolver: Arc::new(PolicyResolver::default()),
             limits: Limits::default(),
             images: ImageStoreOptions::default(),
+            patterns: Arc::default(),
         }
     }
 
@@ -99,6 +102,14 @@ impl Engine {
     #[must_use = "this returns a new value without modifying anything"]
     pub fn with_image_options(mut self, options: ImageStoreOptions) -> Self {
         self.images = options;
+        self
+    }
+
+    /// Sets files with patterns for hyphenation. The resolver loads them, and its policy
+    /// counts for them as for the files that a document names.
+    #[must_use = "this returns a new value without modifying anything"]
+    pub fn with_patterns(mut self, patterns: PatternFiles) -> Self {
+        self.patterns = Arc::new(patterns);
         self
     }
 
@@ -146,6 +157,7 @@ impl Engine {
             ctx,
             fonts: FontSession::new(fonts, policy),
             images: ImageStore::new(Arc::clone(&self.resolver), self.images),
+            hyphenation: Hyphenator::new(Arc::clone(&self.resolver), Arc::clone(&self.patterns)),
             base,
         }))
     }
@@ -164,6 +176,7 @@ struct Inner {
     ctx: Context,
     fonts: FontSession,
     images: ImageStore,
+    hyphenation: Hyphenator,
     base: Option<Uri>,
 }
 
@@ -216,6 +229,7 @@ impl Conversion {
             fonts: &self.0.fonts,
             images: &self.0.images,
             base: self.0.base.as_ref(),
+            hyphenation: &self.0.hyphenation,
         }
     }
 

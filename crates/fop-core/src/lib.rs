@@ -30,7 +30,7 @@ pub mod xml;
 
 pub use fop_types::{Color, ColorStop, FopError, Gradient, Length, Point, Result};
 pub use style::ComputedStyle;
-pub use tree::{FoNode, FoNodeData, FoTree, FoTreeBuilder, IdRegistry, NodeId};
+pub use tree::{FirstLineStyles, FoNode, FoNodeData, FoTree, FoTreeBuilder, IdRegistry, NodeId};
 pub use xml::XmlParser;
 
 /// The examples of the README are tests.

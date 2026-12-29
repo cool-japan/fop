@@ -255,6 +255,12 @@ pub struct Cli {
     #[arg(long)]
     pub no_system_fonts: bool,
 
+    // ========== Hyphenation ==========
+    /// Patterns for the words of a language, in a file of TeX or of Apache FOP, for example
+    /// nl=hyph-nl.tex or de-CH=swiss.xml (can be repeated)
+    #[arg(long = "hyphenation", value_name = "LANG=FILE", action = ArgAction::Append)]
+    pub hyphenation: Vec<String>,
+
     // ========== Resources ==========
     /// What relative references in the document are relative to: a URI, a file or a
     /// directory [default: the input file]

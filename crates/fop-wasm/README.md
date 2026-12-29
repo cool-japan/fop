@@ -108,7 +108,18 @@ cargo test -p fop-wasm                                         # native
 wasm-pack test --release --headless --firefox crates/fop-wasm  # in a browser
 ```
 
-The module of 0.2.0 has about 7 MB after `wasm-opt -Oz`, and 2.8 MB with gzip.
+The module of 0.2.0 has about 7.2 MB after `wasm-opt -Oz`, and 2.9 MB with gzip.
+
+Two features that the other packages have are off by default, because of their size:
+
+| Feature | Purpose | Adds, with gzip |
+|---|---|--:|
+| `hyphenation` | patterns for `hyphenate="true"` in 34 languages; without them, only soft hyphens work, and a warning says so | 0.4 MB |
+| `segment-icu` | words of Thai, Lao, Khmer and Burmese | 0.3 MB |
+
+```bash
+wasm-pack build --release crates/fop-wasm -- --features hyphenation
+```
 
 ## License
 

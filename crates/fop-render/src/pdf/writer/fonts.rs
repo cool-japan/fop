@@ -30,7 +30,7 @@ pub(super) struct Code {
 }
 
 impl Code {
-    /// The space of `/F1`, which every document has
+    /// The space of `/F1`, which every document can have without a font program
     fn space() -> Self {
         Self {
             font: 1,

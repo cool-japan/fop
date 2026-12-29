@@ -2,7 +2,7 @@
 
 use crate::itemize::{itemize, BidiParagraph, Item, Itemized};
 use crate::line::LineBuilder;
-use crate::segment::opportunities;
+use crate::segment::{belongs_together, opportunities};
 use crate::shape::{analyse, grapheme_starts, ClusterInfo, ClusterKind, Script};
 use crate::{
     BreakKind, BreakOpportunity, FontError, FontFeature, FontKey, FontRequest, FontSession,
@@ -39,6 +39,10 @@ pub struct TextStyle {
     pub word_spacing: Length,
     /// Features to switch on or off
     pub features: Vec<FontFeature>,
+    /// What stands at the end of a line that ends inside of a word
+    /// (`hyphenation-character`). U+2010 is the hyphen of the keyboard in fonts that do
+    /// not have it.
+    pub hyphen: char,
 }
 
 impl TextStyle {
@@ -51,9 +55,13 @@ impl TextStyle {
             letter_spacing: Length::ZERO,
             word_spacing: Length::ZERO,
             features: Vec::new(),
+            hyphen: HYPHEN,
         }
     }
 }
+
+/// The hyphen of typesetting
+const HYPHEN: char = '\u{2010}';
 
 /// A part of a paragraph with one style
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -77,6 +85,9 @@ pub struct ParagraphInput<'a> {
     pub base_direction: BaseDirection,
     /// Rules for line ends
     pub line_break: LineBreakRule,
+    /// Bytes inside of words before which lines can end with a hyphen, in their order.
+    /// Those after soft hyphens are known without this.
+    pub word_breaks: &'a [u32],
 }
 
 /// What a run holds
@@ -116,6 +127,9 @@ pub struct ShapedRun {
     pub word_spacing: Length,
     /// The glyphs from left to right
     pub glyphs: Arc<[ShapedGlyph]>,
+    /// [`TextStyle::hyphen`] if the run is the hyphen at the end of a line, which is not in
+    /// the text
+    pub hyphen: Option<char>,
 }
 
 /// Characters that belong together: a letter with its accents, or a ligature
@@ -219,6 +233,16 @@ pub struct ShapedParagraph {
     paragraphs: Vec<BidiParagraph>,
     /// Width of all runs without spacing
     total: Mpt,
+    /// The hyphens of the runs that a line can end inside of with one
+    hyphens: Vec<Option<HyphenGlyph>>,
+}
+
+/// The hyphen for text in a style
+#[derive(Clone, Debug)]
+pub(crate) struct HyphenGlyph {
+    pub font: FontKey,
+    pub units_per_em: u16,
+    pub glyph: ShapedGlyph,
 }
 
 /// The glyphs for a part of a run: whole, or put together
@@ -315,7 +339,7 @@ impl ShapedParagraph {
         check(input)?;
         let Itemized { items, paragraphs } = itemize(session, ctx, input)?;
         let breaks = if with_breaks {
-            opportunities(input.text, input.line_break)
+            opportunities(input.text, input.line_break, input.word_breaks)
         } else {
             Vec::new()
         };
@@ -331,6 +355,7 @@ impl ShapedParagraph {
             breaks,
             paragraphs,
             total: 0,
+            hyphens: Vec::new(),
         };
         let mut graphemes = grapheme_starts(input.text, 0).peekable();
         for item in items {
@@ -340,7 +365,7 @@ impl ShapedParagraph {
             };
             shaped.add(session, ctx, item, &span.style, &mut graphemes)?;
         }
-        shaped.report_missing_hyphen(session, ctx)?;
+        shaped.find_hyphens(session, ctx)?;
         Ok(shaped)
     }
 
@@ -377,6 +402,7 @@ impl ShapedParagraph {
             letter_spacing: style.letter_spacing,
             word_spacing: style.word_spacing,
             glyphs: Arc::new([]),
+            hyphen: None,
         };
         let mut clusters = Vec::new();
         if item.object {
@@ -416,18 +442,48 @@ impl ShapedParagraph {
         Ok(())
     }
 
-    /// A soft hyphen is invisible, so the search for fonts does not ask for the
-    /// hyphen that appears at a line end.
-    fn report_missing_hyphen(&self, session: &FontSession, ctx: &Context) -> Result<(), FontError> {
-        let builder = LineBuilder::new(self, session);
-        let hyphens = self.breaks.iter().filter(|at| at.kind == BreakKind::Hyphen);
-        for hyphen in hyphens.filter_map(|at| builder.hyphen(at.offset)) {
-            let missing = |glyph: &ShapedGlyph| glyph.flags.contains(GlyphFlags::MISSING);
-            if hyphen.run.glyphs.iter().any(missing) {
-                return Ok(session.report_character(ctx, '\u{2010}', &hyphen.info.style)?);
+    /// Finds the hyphens that can appear at line ends. The search for the fonts of the text
+    /// does not ask for them, so what is missing is reported here.
+    fn find_hyphens(&mut self, session: &FontSession, ctx: &Context) -> Result<(), FontError> {
+        let mut hyphens = Vec::new();
+        for at in self.breaks.iter().filter(|at| at.kind == BreakKind::Hyphen) {
+            let number = self.run_before(at.offset);
+            let (Some(run), Some(info)) = (self.runs.get(number), self.infos.get(number)) else {
+                continue;
+            };
+            if hyphens.len() > number {
+                continue;
             }
+            hyphens.resize(number, None);
+            let hyphen = session.hyphen(run.font, &info.style);
+            if hyphen.glyph.flags.contains(GlyphFlags::MISSING) {
+                session.report_character(ctx, info.style.hyphen, &info.style)?;
+            }
+            hyphens.push(Some(hyphen));
         }
+        self.hyphens = hyphens;
         Ok(())
+    }
+
+    /// The number of the run with the character before a place
+    fn run_before(&self, offset: u32) -> usize {
+        self.runs_in(&(offset.saturating_sub(1)..offset)).start
+    }
+
+    /// The run with the character before a place, and its hyphen
+    pub(crate) fn hyphen_after(
+        &self,
+        session: &FontSession,
+        offset: u32,
+    ) -> Option<(&ShapedRun, &RunInfo, HyphenGlyph)> {
+        if offset == 0 {
+            return None;
+        }
+        let number = self.run_before(offset);
+        let (run, info) = (self.runs.get(number)?, self.infos.get(number)?);
+        let known = self.hyphens.get(number).cloned().flatten();
+        let hyphen = known.unwrap_or_else(|| session.hyphen(run.font, &info.style));
+        Some((run, info, hyphen))
     }
 
     fn add_clusters(&mut self, clusters: &[ClusterInfo], range: &Range<u32>, style: &TextStyle) {
@@ -506,8 +562,19 @@ impl ShapedParagraph {
             .filter(|&(number, _)| {
                 self.kinds.get(number) != Some(&ClusterKind::Invisible)
                     && self.continues.get(number) != Some(&true)
+                    && !self.belongs_to_letter_before(number)
             })
             .map(|(_, cluster)| cluster.range.start)
+    }
+
+    fn belongs_to_letter_before(&self, cluster: usize) -> bool {
+        let start = self.clusters.get(cluster);
+        let start = start.map_or(0, |cluster| cluster.range.start as usize);
+        let Some((before, after)) = self.text.split_at_checked(start) else {
+            return false;
+        };
+        let letters = before.chars().next_back().zip(after.chars().next());
+        letters.is_some_and(|(before, after)| belongs_together(before, after))
     }
 
     /// Number of the first cluster that begins at `offset` or after it
@@ -683,11 +750,12 @@ impl ShapedParagraph {
         edges.before += self.change_at_end(session, at.content_end)?;
         edges.after += self.change_at_start(session, at.offset)?;
         if at.kind == BreakKind::Hyphen {
-            if let Some(hyphen) = LineBuilder::new(self, session).hyphen(at.offset) {
-                edges.before += hyphen.width();
+            if let Some((run, info, hyphen)) = self.hyphen_after(session, at.offset) {
+                let advance = i64::from(hyphen.glyph.x_advance);
+                edges.before += scaled(advance, run.size, hyphen.units_per_em);
                 // The room between the last letter and the hyphen stays.
                 if let [Some(room), ..] = place(at.content_end) {
-                    edges.before += room + hyphen.halves().0;
+                    edges.before += room + halves(ClusterKind::Other, &info.style).0;
                 }
             }
         }

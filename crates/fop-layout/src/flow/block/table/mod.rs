@@ -17,7 +17,7 @@ use crate::events::TABLE_TOO_WIDE;
 use crate::flow::element::List;
 use crate::flow::frame::Edge;
 use crate::flow::style::inline_edges;
-use crate::flow::tree::Walk;
+use crate::flow::tree::{Origin, Walk};
 use crate::flow::{LayoutContext, Mpt};
 use border::Borders;
 use columns::Width;
@@ -103,7 +103,7 @@ impl Table {
         if style.stacking.border_collapse == BorderCollapse::Separate {
             grid.leave_out_hidden_rows(cx.tree);
         }
-        let table = Self {
+        let mut table = Self {
             object: Object { node, style },
             grid,
             columns: Vec::new(),
@@ -116,7 +116,78 @@ impl Table {
             offsets: Mutex::new(None),
         };
         table.report_unsupported(cx)?;
-        Ok(table.with_columns().with_borders(cx.tree))
+        table = table.with_columns();
+        // Their widths in the first row count for those of the columns.
+        table.grid.leave_out_collapsed_rows(cx.tree);
+        Ok(table.with_borders(cx.tree))
+    }
+
+    /// The table on one page: header and footer are what `walk`, which is over the content of
+    /// the table, finds with the markers of the page. Of the other rows there are only those
+    /// around `rows`, whose number is the second result.
+    pub(super) fn on_page(
+        &self,
+        walk: Walk<'_>,
+        rows: Range<usize>,
+        cx: &mut LayoutContext<'_>,
+    ) -> Result<(Self, Range<usize>)> {
+        let rows = self.grid.tied_around(rows);
+        let mut ends = Grid::ends(walk, self.columns.len(), cx)?;
+        let style = &self.object.style;
+        if style.stacking.border_collapse == BorderCollapse::Separate {
+            ends.leave_out_hidden_rows(cx.tree);
+        }
+        ends.leave_out_collapsed_rows(cx.tree);
+        let table = Self {
+            object: self.object.clone(),
+            grid: self.grid.on_page(&ends, rows.clone()),
+            columns: self.columns.clone(),
+            natural: self.natural,
+            align: self.align,
+            separation: self.separation,
+            insets: None,
+            hidden: Vec::new(),
+            settled: self.settled.clone(),
+            offsets: Mutex::new(None),
+        };
+        Ok((table.with_borders(cx.tree), rows))
+    }
+
+    /// The number of a row, in this table with the rows `rows` of `other` between header and
+    /// footer, that has the number `row` there
+    fn number_on_page(&self, other: &Self, rows: &Range<usize>, row: usize) -> usize {
+        let first = |table: &Self, part: Part| table.grid.section(part).map(|s| s.rows.start);
+        let header = self.grid.section(Part::Header).map_or(0, |s| s.rows.end);
+        if other.is_in(Part::Footer, row) {
+            let there = first(other, Part::Footer).unwrap_or(row);
+            return first(self, Part::Footer).map_or(row, |here| here + row - there);
+        }
+        if other.is_in(Part::Header, row) {
+            row
+        } else {
+            header + row.saturating_sub(rows.start)
+        }
+    }
+
+    /// The outermost row of the table beside its header (0) or footer (1)
+    pub(super) fn beside(&self, side: usize) -> Range<usize> {
+        let rows = self.ordinary_rows([true; 2]);
+        if side == 0 {
+            rows.start..(rows.start + 1).min(rows.end)
+        } else {
+            rows.end.saturating_sub(1).max(rows.start)..rows.end
+        }
+    }
+
+    /// The rows of the header (0) or footer (1)
+    pub(super) fn end_section(&self, side: usize) -> Option<SectionRows> {
+        let section = self.grid.section([Part::Header, Part::Footer][side])?;
+        (!section.rows.is_empty()).then(|| SectionRows::of(section))
+    }
+
+    /// The marker that a cell comes from, if it is retrieved
+    pub(super) fn origin(&self, cell: usize) -> Option<&Origin> {
+        self.grid.cells[cell].origin.as_ref()
     }
 
     fn report_unsupported(&self, cx: &LayoutContext<'_>) -> Result<()> {
@@ -136,12 +207,18 @@ impl Table {
                            rows";
             unsupported(cx, node, "height", message)?;
         }
-        let rows = self.grid.rows.iter().filter_map(|row| row.object.as_ref());
-        let is_collapsed = |row: &&Object| row.style.stacking.visibility == Visibility::Collapse;
-        for row in rows.filter(is_collapsed) {
-            let message = "visibility=\"collapse\" of an fo:table-row has no effect yet; the \
-                           row is shown";
-            unsupported(cx, row.node, "visibility", message)?;
+        let columns = self.grid.columns.iter();
+        let columns = columns.filter_map(|column| column.object.as_ref());
+        // The property is inherited. Of a table that has it all rows are left out.
+        let is_collapsed = |column: &&Object| {
+            let collapses =
+                |style: &ComputedStyle| style.stacking.visibility == Visibility::Collapse;
+            collapses(&column.style) && !collapses(style)
+        };
+        for column in columns.filter(is_collapsed) {
+            let message = "visibility=\"collapse\" of an fo:table-column has no effect yet; the \
+                           column is shown";
+            unsupported(cx, column.node, "visibility", message)?;
         }
         Ok(())
     }

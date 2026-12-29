@@ -13,12 +13,19 @@
 //!   them count as one.
 
 use super::{Broken, LineCost, Spaces, Widths, TOLERANCE};
-use crate::flow::element::{BreakTo, Elastic, List, Payload};
+use crate::flow::element::{BreakCost, BreakTo, Elastic, LineHyphen, List, Payload};
 use crate::flow::Mpt;
+use fop_types::NumberMap;
 use std::cmp::Ordering;
 
 /// The demerits for neighbours whose spaces differ by more than one class
 const UNEVEN: u64 = 10_000;
+
+/// The demerits for a hyphen that nobody has asked for: those of the penalty 50, as in TeX
+const HYPHEN: u64 = 2_500;
+
+/// Those for two such lines in a row, also as in TeX
+const TWO_HYPHENS: u64 = 10_000;
 
 /// If more lines than this have a width of their own, such as beside a high float, short ones
 /// among them are considered only where others are, too. Else every joint could begin any of
@@ -57,6 +64,11 @@ struct Open {
     line: usize,
     /// The class of the line that ends there: 0 is tight, 3 very loose.
     fitness: usize,
+    /// The hyphen at the end of that line
+    hyphen: LineHyphen,
+    /// How many lines in a row end with a hyphen there, but no more than are allowed. 0 if
+    /// there is no limit
+    ladder: u32,
     cost: LineCost,
     /// Where its line would have begun without a break
     origin: Elastic,
@@ -71,6 +83,7 @@ struct Open {
 struct Offer {
     fitness: usize,
     line: usize,
+    ladder: u32,
     cost: LineCost,
     previous: usize,
 }
@@ -89,6 +102,7 @@ struct Stop {
     run: [usize; 2],
     /// The next joint at which a line must end; the joint itself if it is one
     forced: usize,
+    hyphen: LineHyphen,
 }
 
 impl Stop {
@@ -105,6 +119,8 @@ pub(super) struct Search<'a, P> {
     widths: Widths<'a>,
     spaces: Spaces,
     from: usize,
+    /// How many lines in a row may end with a hyphen
+    ladder: Option<u32>,
     /// For the joints after `from`
     stops: Vec<Stop>,
     /// Whether no line gets shorter by another box
@@ -119,12 +135,19 @@ pub(super) struct Search<'a, P> {
 }
 
 impl<'a, P: Payload> Search<'a, P> {
-    pub fn new(list: &'a List<P>, from: usize, widths: Widths<'a>, spaces: Spaces) -> Self {
+    pub fn new(
+        list: &'a List<P>,
+        from: usize,
+        widths: Widths<'a>,
+        spaces: Spaces,
+        ladder: Option<u32>,
+    ) -> Self {
         let mut search = Self {
             list,
             widths,
             spaces,
             from,
+            ladder,
             stops: Vec::with_capacity(list.len().saturating_sub(from)),
             is_rising: true,
             is_ordered: true,
@@ -156,6 +179,7 @@ impl<'a, P: Payload> Search<'a, P> {
                 end: self.limited(reach + before),
                 run: [joint; 2],
                 forced: if is_forced { joint } else { end },
+                hyphen: self.hyphen(joint),
             };
             if let Some(last) = self.stops.last() {
                 self.is_rising &= stop.reach.min >= last.reach.min;
@@ -187,6 +211,23 @@ impl<'a, P: Payload> Search<'a, P> {
         }
     }
 
+    /// The hyphen of a line that ends at a joint
+    fn hyphen(&self, joint: usize) -> LineHyphen {
+        let joint = self.list.joint(joint);
+        let joint = joint.filter(|joint| joint.cost.forced == BreakTo::None);
+        joint.map_or(LineHyphen::None, |joint| joint.cost.hyphen)
+    }
+
+    /// The number of lines in a row with a hyphen, if one with this hyphen follows on `before`
+    /// of them, and whether that is one too many
+    fn climb(&self, before: u32, hyphen: LineHyphen) -> (u32, u32) {
+        match self.ladder {
+            Some(limit) if hyphen != LineHyphen::None && before >= limit => (limit, 1),
+            Some(_) if hyphen != LineHyphen::None => (before + 1, 0),
+            _ => (0, 0),
+        }
+    }
+
     /// What a break at a joint after `from` has to do with the lines before it
     fn stop(&self, joint: usize) -> &Stop {
         &self.stops[joint - self.from - 1]
@@ -196,13 +237,16 @@ impl<'a, P: Payload> Search<'a, P> {
     fn has_equal_rank(&self, a: usize, b: usize) -> bool {
         match (self.list.joint(a), self.list.joint(b)) {
             (Some(a), Some(b)) => {
-                a.cost.emergency == b.cost.emergency && a.cost.column == b.cost.column
+                let has_hyphen = |cost: &BreakCost| cost.hyphen != LineHyphen::None;
+                a.cost.emergency == b.cost.emergency
+                    && a.cost.column == b.cost.column
+                    && (self.ladder.is_none() || has_hyphen(&a.cost) == has_hyphen(&b.cost))
             }
             _ => false,
         }
     }
 
-    /// What a break costs, without the demerits of the line before it
+    /// What a break costs at most, without the demerits of the line before it
     fn rank(&self, joint: usize) -> LineCost {
         if self.stop(joint).is_forced() {
             return LineCost::default();
@@ -211,6 +255,8 @@ impl<'a, P: Payload> Search<'a, P> {
             .joint(joint)
             .map_or_else(LineCost::default, |joint| LineCost {
                 emergency: u32::from(joint.cost.emergency),
+                // It depends on the lines before whether it is one too many.
+                ladder: u32::from(self.ladder.is_some() && joint.cost.hyphen != LineHyphen::None),
                 keeps: joint.cost.column,
                 ..LineCost::default()
             })
@@ -381,6 +427,7 @@ impl<'a, P: Payload> Search<'a, P> {
         let first = Offer {
             fitness: 1,
             line: 0,
+            ladder: self.climb(0, self.hyphen(self.from)).0,
             cost: LineCost::default(),
             previous: 0,
         };
@@ -437,7 +484,7 @@ impl<'a, P: Payload> Search<'a, P> {
     fn end_lines(&mut self, b: usize, active: &mut Active, best: &mut Best) {
         let special = self.widths.first.len();
         let (stop, rank) = (*self.stop(b), self.rank(b));
-        let is_forced = stop.is_forced();
+        let (is_forced, is_free) = (stop.is_forced(), rank.keeps.is_free());
         let mut looks = 0;
         let search = &*self;
         let slots = &active.slots;
@@ -460,32 +507,52 @@ impl<'a, P: Payload> Search<'a, P> {
                 }
             };
             if useful {
+                let is_done = || is_forced || (!waits && is_over(open));
                 let number = (open.line + 1).min(special);
-                let before = LineCost {
+                let (ladder, beyond) = search.climb(open.ladder, stop.hyphen);
+                let sums = Sums {
+                    overflow: open.cost.overflow,
                     emergency: open.cost.emergency + rank.emergency,
-                    ..open.cost
+                    ladder: open.cost.ladder + beyond,
                 };
-                if best.excludes(number, &before) {
-                    return is_forced || (!waits && is_over(open));
+                // Most lines cost far more than the best one. That is found out before
+                // anything else is.
+                let is_free = is_free && open.cost.keeps.is_free();
+                if best.excludes(number, sums, open.cost.demerits, is_free) {
+                    return is_done();
                 }
                 let (over, demerits, fitness) = search.demerits(len, is_forced, open.width);
                 if over == 0 || b == open.joint + 1 {
                     let uneven = u64::from(fitness.abs_diff(open.fitness) > 1) * UNEVEN;
-                    let demerits = before.demerits.saturating_add(demerits);
-                    let cost = LineCost {
-                        overflow: before.overflow.saturating_add(over),
-                        keeps: if rank.keeps.is_free() {
-                            before.keeps
-                        } else {
-                            before.keeps + rank.keeps
-                        },
-                        demerits: demerits.saturating_add(uneven),
-                        ..before
+                    let hyphens = match (open.hyphen, stop.hyphen) {
+                        (LineHyphen::Costly, LineHyphen::Costly) => HYPHEN + TWO_HYPHENS,
+                        (_, LineHyphen::Costly) => HYPHEN,
+                        _ => 0,
                     };
+                    let demerits = demerits + hyphens + uneven;
+                    let demerits = open.cost.demerits.saturating_add(demerits);
+                    let sums = Sums {
+                        overflow: sums.overflow.saturating_add(over),
+                        ..sums
+                    };
+                    if best.excludes(number, sums, demerits, is_free) {
+                        return is_done();
+                    }
                     let line = Offer {
                         fitness,
                         line: number,
-                        cost,
+                        ladder,
+                        cost: LineCost {
+                            overflow: sums.overflow,
+                            emergency: sums.emergency,
+                            ladder: sums.ladder,
+                            keeps: if rank.keeps.is_free() {
+                                open.cost.keeps
+                            } else {
+                                open.cost.keeps + rank.keeps
+                            },
+                            demerits,
+                        },
                         previous: open.at,
                     };
                     best.offer(line);
@@ -529,6 +596,8 @@ impl<'a, P: Payload> Search<'a, P> {
             joint,
             line: line.line,
             fitness: line.fitness,
+            hyphen: self.hyphen(joint),
+            ladder: line.ladder,
             cost: line.cost,
             origin: self.origin(joint),
             width: self.widths.get(line.line),
@@ -547,6 +616,7 @@ impl<'a, P: Payload> Search<'a, P> {
         }
         let near = self.widths.get(line.line) / 256;
         let origin = self.origin(joint).opt;
+        let hyphen = self.hyphen(joint);
         let mut alike = None;
         for (number, awake) in active.awake.iter().enumerate().rev() {
             self.looks += 1;
@@ -560,6 +630,7 @@ impl<'a, P: Payload> Search<'a, P> {
             if open.joint > self.from
                 && matches!(open.short, ShortLines::Cheaper(_, last) if last > joint)
                 && (open.fitness, open.line) == (line.fitness, line.line)
+                && (open.hyphen, open.ladder) == (hyphen, line.ladder)
             {
                 alike = Some((number, open.cost));
                 break;
@@ -616,24 +687,45 @@ impl Active {
     }
 }
 
+/// The parts of a cost that are plain sums, so that a difference stays
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Sums {
+    overflow: Mpt,
+    emergency: u32,
+    ladder: u32,
+}
+
+impl Sums {
+    fn of(cost: &LineCost) -> Self {
+        Self {
+            overflow: cost.overflow,
+            emergency: cost.emergency,
+            ladder: cost.ladder,
+        }
+    }
+}
+
 /// What the best line to a joint costs. One that costs so much more that it would have to be
 /// an even neighbour of all that follows, and still not make up for it, is of no use.
 #[derive(Clone, Copy, Debug)]
 struct Bound {
-    /// The parts of the cost that are plain sums, so that a difference stays
-    sums: (Mpt, u32),
+    sums: Sums,
     /// The greatest demerits of use for a line with these sums that violates no keep
     demerits: u64,
 }
 
 impl Bound {
     const NONE: Self = Self {
-        sums: (Mpt::MAX, u32::MAX),
+        sums: Sums {
+            overflow: Mpt::MAX,
+            emergency: u32::MAX,
+            ladder: u32::MAX,
+        },
         demerits: u64::MAX,
     };
 
     fn include(&mut self, cost: &LineCost) {
-        let sums = (cost.overflow, cost.emergency);
+        let sums = Sums::of(cost);
         if sums < self.sums {
             *self = Self { sums, ..Self::NONE };
         }
@@ -643,12 +735,13 @@ impl Bound {
         }
     }
 
-    /// Whether another line is better, whatever follows
-    fn excludes(&self, cost: &LineCost) -> bool {
-        match (cost.overflow, cost.emergency).cmp(&self.sums) {
+    /// Whether another line is better, whatever follows. `is_free` tells whether this one
+    /// violates no keep.
+    fn excludes(&self, sums: Sums, demerits: u64, is_free: bool) -> bool {
+        match sums.cmp(&self.sums) {
             Ordering::Less => false,
             Ordering::Greater => true,
-            Ordering::Equal => cost.demerits > self.demerits && cost.keeps.is_free(),
+            Ordering::Equal => demerits > self.demerits && is_free,
         }
     }
 }
@@ -660,10 +753,19 @@ struct Best {
     lines: Vec<Offer>,
     /// For each line number and class one more than the index of the line
     places: Vec<[u32; CLASSES]>,
+    /// The same for lines that others with a hyphen are before, by [`ladder_key`]. There are
+    /// only some if their number is limited.
+    ladders: NumberMap<u64, u32>,
     /// For each line number. If breaks are close, all lines are kept, since one that is of
     /// no use can still count for another one near it.
     bounds: Vec<Bound>,
     is_sparse: bool,
+}
+
+/// Tells apart the lines of a joint that others with a hyphen are before.
+fn ladder_key(line: &Offer) -> u64 {
+    // Neither is ever as large as 2^31.
+    (line.line as u64) << 33 | u64::from(line.ladder) << 2 | line.fitness as u64
 }
 
 impl Best {
@@ -671,18 +773,27 @@ impl Best {
         Self {
             lines: Vec::new(),
             places: vec![[0; CLASSES]; special + 1],
+            ladders: NumberMap::default(),
             bounds: vec![Bound::NONE; special + 1],
             is_sparse,
         }
     }
 
-    fn excludes(&self, line: usize, cost: &LineCost) -> bool {
-        self.is_sparse && self.bounds[line].excludes(cost)
+    fn excludes(&self, line: usize, sums: Sums, demerits: u64, is_free: bool) -> bool {
+        self.is_sparse && self.bounds[line].excludes(sums, demerits, is_free)
     }
 
     fn offer(&mut self, line: Offer) {
-        self.bounds[line.line].include(&line.cost);
-        let place = &mut self.places[line.line][line.fitness];
+        // At one joint, none has fewer lines with a hyphen before it than 1, or all have 0.
+        // One with more of them says nothing about others, because it can cost more later.
+        if line.ladder <= 1 {
+            self.bounds[line.line].include(&line.cost);
+        }
+        let place = if line.ladder == 0 {
+            &mut self.places[line.line][line.fitness]
+        } else {
+            self.ladders.entry(ladder_key(&line)).or_default()
+        };
         match place.checked_sub(1) {
             Some(at) => {
                 let old = &mut self.lines[at as usize];
@@ -702,9 +813,12 @@ impl Best {
         for line in &self.lines {
             self.places[line.line] = [0; CLASSES];
         }
+        self.ladders.clear();
         let (bounds, is_sparse) = (&self.bounds, self.is_sparse);
-        self.lines
-            .retain(|line| !is_sparse || !bounds[line.line].excludes(&line.cost));
+        self.lines.retain(|Offer { line, cost, .. }| {
+            let is_free = cost.keeps.is_free();
+            !is_sparse || !bounds[*line].excludes(Sums::of(cost), cost.demerits, is_free)
+        });
         // Each number has a line that stays.
         for line in &self.lines {
             self.bounds[line.line] = Bound::NONE;

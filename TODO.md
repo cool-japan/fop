@@ -28,8 +28,8 @@ the finding; there is none at present.
 - [x] **6. Painting**: one common layer below all output formats; SVG images
 - [ ] **7. Streaming**: the same engine page by page. All formats are written so;
   pages that cite later ones still wait, except in PDF
-- [ ] **8. Languages**: hyphenation and the words of Thai. Line breaking and
-  bidirectional text are done
+- [x] **8. Languages**: hyphenation, the words of Thai, line breaking and
+  bidirectional text
 - [ ] **9. Conformance and operation**: bookmarks, PDF/A, tagged PDF, limits,
   bindings, migration guide. XSLT in Rust and the configuration file are done
 

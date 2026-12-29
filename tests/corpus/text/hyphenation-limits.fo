@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Limits for the division of words: lines in a row, and letters that stay together. -->
+<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
+  <fo:layout-master-set>
+    <fo:simple-page-master master-name="page" page-width="100pt" page-height="240pt"
+        margin-top="20pt" margin-bottom="20pt" margin-left="20pt" margin-right="20pt">
+      <fo:region-body/>
+    </fo:simple-page-master>
+  </fo:layout-master-set>
+  <fo:page-sequence master-reference="page">
+    <fo:flow flow-name="xsl-region-body" font-family="Courier" font-size="10pt" line-height="12pt"
+        hyphenate="true">
+      <fo:block language="de">zum Eisenbahn a Eisenbahn</fo:block>
+      <fo:block language="de" hyphenation-ladder-count="1">vom Eisenbahn a Eisenbahn</fo:block>
+      <fo:block language="de" hyphenation-push-character-count="5">an Eisenbahn</fo:block>
+      <fo:block language="de" hyphenation-character="=">so Eisenbahn</fo:block>
+      <fo:block language="de" hyphenate="false">ab Eisenbahn</fo:block>
+    </fo:flow>
+  </fo:page-sequence>
+</fo:root>

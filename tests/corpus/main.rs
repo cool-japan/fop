@@ -76,6 +76,7 @@ corpus! {
     inline {
         alignment => "alignment",
         baseline_shift => "baseline-shift",
+        first_line => "first-line",
         japanese_latin => "japanese-latin",
         leaders => "leaders",
         line_breaking => "line-breaking",
@@ -85,6 +86,7 @@ corpus! {
         mixed_styles => "mixed-styles",
     }
     invoice {
+        carried_forward => "carried-forward",
         sixty_rows => "sixty-rows",
     }
     labels {
@@ -145,6 +147,8 @@ corpus! {
     text {
         cdata_and_comments => "cdata-and-comments",
         character_references => "character-references",
+        hyphenation => "hyphenation",
+        hyphenation_limits => "hyphenation-limits",
         spaces_at_inline_boundaries => "spaces-at-inline-boundaries",
     }
 }

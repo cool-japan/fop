@@ -140,6 +140,7 @@ fn spans_have_to_cover_the_text() {
             spans: &spans,
             base_direction: BaseDirection::LeftToRight,
             line_break: LineBreakRule::Strict,
+            word_breaks: &[],
         };
         session.shape_paragraph(&ctx, &input).map(|_| ())
     };

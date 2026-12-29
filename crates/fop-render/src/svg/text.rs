@@ -59,9 +59,10 @@ pub(super) fn text_element(run: &TextRun<'_>, set: &FontSet) -> String {
             };
         }
         Item::Cluster(glyphs, text) => {
-            let text = match text {
-                "\u{AD}" => spans.hyphen.to_string(),
-                text => readable(text).into_owned(),
+            // The text has a soft hyphen there, which is invisible in a viewer.
+            let text = match spans.hyphen {
+                Some(hyphen) => hyphen.to_string(),
+                None => readable(text).into_owned(),
             };
             spans.clusters.push(Cluster {
                 x: run.x + left_edge(glyphs),
@@ -166,7 +167,7 @@ struct Spans {
     font: String,
     more: &'static str,
     letter_spacing: Length,
-    hyphen: char,
+    hyphen: Option<char>,
     /// From left to right
     clusters: Vec<Cluster>,
 }
@@ -269,21 +270,20 @@ fn changes_glyphs(c: char) -> bool {
         | '\u{FE00}'..='\u{FE0F}' | '\u{E0020}'..='\u{E007F}' | '\u{E0100}'..='\u{E01EF}')
 }
 
-/// The character for the hyphen at the end of a line, if this run is one. U+00AD, which
-/// the text has there, is invisible in a viewer.
-fn hyphen(run: &ShapedRun, set: &FontSet) -> char {
-    let has_hyphen = |c: char| match run.font {
-        FontKey::Standard(_) => false,
+/// The character for the hyphen at the end of a line, if this run is one. Fonts can have
+/// only one of the two signs for it.
+fn hyphen(run: &ShapedRun, set: &FontSet) -> Option<char> {
+    let is_shown = |c: char| match run.font {
+        FontKey::Standard(_) => c == '-',
         FontKey::Face(id) => {
             let glyph = set.face(id).and_then(|face| face.glyph(c));
             glyph.is_some() && glyph == run.glyphs.first().map(|glyph| glyph.glyph)
         }
     };
-    if run.range.is_empty() && has_hyphen('\u{2010}') {
-        '\u{2010}'
-    } else {
-        '-'
-    }
+    let signs = ['\u{2010}', '-'];
+    let hyphen = run.hyphen?;
+    let shown = signs.into_iter().find(|&c| is_shown(c));
+    Some(shown.filter(|_| signs.contains(&hyphen)).unwrap_or(hyphen))
 }
 
 fn font_attributes(run: &TextRun<'_>, shaped: &ShapedRun, set: &FontSet) -> String {

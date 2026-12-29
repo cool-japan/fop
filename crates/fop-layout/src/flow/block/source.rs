@@ -7,6 +7,7 @@
 
 mod again;
 mod beside;
+mod changing;
 mod made;
 mod notes;
 mod report;
@@ -27,11 +28,12 @@ use crate::flow::inline::collect::{Collected, Collector};
 use crate::flow::inline::items::Paragraph;
 use crate::flow::inline::metrics::BlockLines;
 use crate::flow::page::inserts::Note;
-use crate::flow::tree::{anchors_of_all, Visit, Walk};
+use crate::flow::tree::{anchors_of_all, initial_property_set, Visit, Walk};
 use crate::flow::unsupported::is_reported;
 use crate::flow::{keeps_all, LayoutContext, Mpt};
 use again::Rest;
 use beside::{Floats, SideFloat, Waiting};
+pub use changing::{height as table_end_height, Changing, OnePage};
 use fop_context::{Event, Severity};
 use fop_core::{ComputedStyle, FoNode, FoNodeData, FoTree, NodeId, Result};
 use fop_types::NumberSet;
@@ -111,6 +113,8 @@ pub struct FlowSource<'t> {
 #[derive(Clone, Debug)]
 struct Text<'t> {
     collected: Collected,
+    /// The same text as the first line of its block has it, if that has properties of its own
+    first_line: Option<Rc<Collected>>,
     /// Whether it begins with `text-indent`
     is_indented: bool,
     /// The byte where the next line begins and the number of lines before it, if some
@@ -122,6 +126,13 @@ struct Text<'t> {
     done: usize,
     /// If it has no characters, how many of them had a place when this step got a box
     boxed: Option<usize>,
+}
+
+impl Text<'_> {
+    /// Its first line, if that has properties of its own and is still to come
+    fn first_line(&self) -> Option<&Rc<Collected>> {
+        self.first_line.as_ref().filter(|_| self.from.is_none())
+    }
 }
 
 /// An empty block or floats that have got a box, so that a break can be before what follows
@@ -447,12 +458,29 @@ impl<'t> FlowSource<'t> {
         let base = Length::from_mpt(open.made.width);
         collector.resize(&open.made.frame, base, self.surroundings);
         let is_indented = open.at_start;
-        let Some(collected) = collector.paragraph(&mut self.walk, &mut cx.sources())? else {
+        let set = Some(open.block.node).filter(|_| is_indented);
+        let set = set.and_then(|block| initial_property_set(self.walk.tree(), block));
+        let walk = &mut self.walk;
+        let (collected, first_line) = match set {
+            Some(set) => {
+                let sources = &mut cx.sources();
+                let paragraph = collector.paragraph_with_first_line(set, walk, sources)?;
+                let is_block = matches!(walk.peek(), Some(Visit::Enter(..)));
+                let is_empty = paragraph.as_ref().is_none_or(|(_, first)| first.is_none());
+                if is_block && is_empty {
+                    report_first_line(walk.tree(), set, cx)?;
+                }
+                paragraph.unzip()
+            }
+            None => (collector.paragraph(walk, &mut cx.sources())?, None),
+        };
+        let Some(collected) = collected else {
             return Ok(None);
         };
         let floats = self.side_floats(&collected.floats, cx)?;
         Ok(Some(Box::new(Text {
             collected,
+            first_line: first_line.flatten().map(Rc::new),
             is_indented,
             from: None,
             floats,
@@ -701,7 +729,18 @@ impl<'t> FlowSource<'t> {
         let mut next = None;
         // The lines that are not in `paragraph`, or fewer
         let mut others = 0;
-        let paragraph = if let Some(from) = text.from {
+        let paragraph = if let Some(first) = text.first_line().cloned() {
+            let mut paragraph = Paragraph::new(&first, cx.services, format.narrowest())?;
+            paragraph.break_lines(&lines, &format);
+            let offset = paragraph.after_first_line(&text.collected.text);
+            paragraph.lines.truncate(1);
+            next = offset.map(|offset| Text {
+                from: Some((offset, 1)),
+                ..text.clone()
+            });
+            others = u32::from(next.is_some());
+            paragraph
+        } else if let Some(from) = text.from {
             let height = lines.line(std::iter::empty()).height.min.max(1);
             let wanted = u32::try_from(len / height).unwrap_or(u32::MAX);
             // The last lines could be others if more of the text was known.
@@ -934,6 +973,23 @@ fn line_format(style: &ComputedStyle, width: Mpt) -> LineFormat {
         end_indent: end_indent.resolve(Length::from_mpt(width)).to_mpt(),
         displaced: 0,
     }
+}
+
+/// Reports an `fo:initial-property-set` whose block has no line before the first block in it.
+#[inline(never)]
+fn report_first_line(tree: &FoTree, set: NodeId, cx: &LayoutContext<'_>) -> Result<()> {
+    let Some(node) = tree.get(set) else {
+        return Ok(());
+    };
+    let message = "fo:initial-property-set: this formatting object has no effect on a block \
+                   that begins with another one";
+    let event = Event::new(
+        DiagnosticCode::UnsupportedElement.event_id(),
+        Severity::Warning,
+        message,
+    );
+    let event = event.with_param("element", node.data.element_name());
+    Ok(cx.services.ctx.report(event.at(node.location))?)
 }
 
 /// What is bound to a paragraph without text: the anchors of all inlines around the

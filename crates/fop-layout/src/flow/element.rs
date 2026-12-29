@@ -213,6 +213,8 @@ pub struct BreakCost {
     pub lines: bool,
     /// The break is inside of a word that is longer than the line.
     pub emergency: bool,
+    /// Whether the line that ends here gets a hyphen
+    pub hyphen: LineHyphen,
     /// The list has to be broken here.
     pub forced: BreakTo,
     /// The box after the joint has another `span`, so that it is in another reference-area.
@@ -223,6 +225,19 @@ pub struct BreakCost {
     pub remake: bool,
     /// How far floats before the joint reach down below the box before it
     pub floats: Mpt,
+}
+
+/// The hyphen at the end of a line that ends inside of a word
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum LineHyphen {
+    /// There is none.
+    #[default]
+    None,
+    /// It is at a soft hyphen in text without `hyphenate="true"`. The author has asked for
+    /// it, so it costs nothing.
+    Free,
+    /// It is in text with `hyphenate="true"`, where other line ends are better.
+    Costly,
 }
 
 impl BreakCost {

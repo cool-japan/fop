@@ -7,6 +7,7 @@ use crate::flow::page::breaker::{Chosen, Fault, PageBreaker, Part, Parts, Place,
 use crate::flow::page::inserts::{Insert, Inserts};
 use crate::flow::tree::FrameIds;
 use crate::flow::{LayoutContext, Mpt};
+use crate::hyphenation::Hyphenator;
 use crate::Services;
 use fop_context::Context;
 use fop_core::style::{Keep, KeepStrength};
@@ -270,6 +271,7 @@ pub fn solve_in(
         fonts: &FontSession::new(FontSet::standard_only(), FONT_POLICY),
         images: &ImageStore::new(Arc::new(DenyAll), ImageStoreOptions::default()),
         base: None,
+        hyphenation: Hyphenator::built_in(),
     };
     let mut cx = LayoutContext {
         tree: &tree,

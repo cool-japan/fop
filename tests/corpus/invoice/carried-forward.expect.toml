@@ -1,0 +1,125 @@
+summary = "An invoice of three pages with the sum carried forward in the header and in the footer of its table (XSL-FO 1.1, 6.13.7)"
+
+[[check]]
+kind = "page-count"
+expect = 3
+derivation = "Thirteen lines of 12pt fit into the 160pt of the body. On page 1 one is the header and one the footer, so that 11 items are left; on page 2 the header has two lines, so that 10 are left; 24 - 21 = 3 are on page 3."
+
+[[check]]
+kind = "words"
+page = 1
+expect = "Item Amount Item 01 5 Item 02 10 Item 03 15 Item 04 20 Item 05 25 Item 06 30 Item 07 35 Item 08 40 Item 09 45 Item 10 50 Item 11 55 Subtotal 330"
+derivation = "The marker of the first row is empty: no row is retrieved. 5 x (1 + ... + 11) = 330."
+
+[[check]]
+kind = "words"
+page = 2
+expect = "Item Amount Carried forward 330 Item 12 60 Item 13 65 Item 14 70 Item 15 75 Item 16 80 Item 17 85 Item 18 90 Item 19 95 Item 20 100 Item 21 105 Subtotal 1155"
+derivation = "The first row that starts here is the 12th, with the sum of the 11 before it. 5 x 231 = 1155."
+
+[[check]]
+kind = "words"
+page = 3
+expect = "Item Amount Carried forward 1155 Item 22 110 Item 23 115 Item 24 120 Total 1500"
+derivation = "The last row has the marker for the end of the invoice. 5 x 300 = 1500."
+
+[[check]]
+kind = "anchor"
+page = 1
+word = "Subtotal"
+left = 20
+baseline = 172.56
+derivation = "Below 12 lines: 20 + 144 + 8.56. Helvetica 10pt in a line of 12pt: (12 + 5.11) / 2 = 8.56 below its top."
+
+[[check]]
+kind = "anchor"
+page = 1
+word = "330"
+right = 280
+baseline = 172.56
+derivation = "In the same line, at the right edge of the second column."
+
+[[check]]
+kind = "anchor"
+page = 1
+word = "5"
+right = 280
+baseline = 40.56
+derivation = "The second line, 20 + 12 + 8.56: the header has one row on this page."
+
+[[check]]
+kind = "anchor"
+page = 2
+word = "Carried"
+left = 20
+baseline = 40.56
+derivation = "The second row of the header: 20 + 12 + 8.56."
+
+[[check]]
+kind = "anchor"
+page = 2
+word = "330"
+right = 280
+baseline = 40.56
+derivation = "In the same line."
+
+[[check]]
+kind = "anchor"
+page = 2
+word = "60"
+right = 280
+baseline = 52.56
+derivation = "The amount of item 12 is in the third line."
+
+[[check]]
+kind = "anchor"
+page = 2
+word = "1155"
+right = 280
+baseline = 172.56
+derivation = "2 + 10 lines are above it."
+
+[[check]]
+kind = "anchor"
+page = 3
+word = "1155"
+right = 280
+baseline = 40.56
+derivation = "The second row of the header."
+
+[[check]]
+kind = "anchor"
+page = 3
+word = "Total"
+left = 20
+baseline = 88.56
+derivation = "2 + 3 lines are above it: 20 + 60 + 8.56."
+
+[[check]]
+kind = "anchor"
+page = 3
+word = "1500"
+right = 280
+baseline = 88.56
+derivation = "In the same line."
+
+[[check]]
+kind = "style"
+page = 2
+word = "Carried"
+font = "Helvetica-BoldOblique"
+derivation = "The row is italic, and bold comes from the header, in which it is retrieved."
+
+[[check]]
+kind = "fill"
+page = 2
+colour = "#dddddd"
+area = [20, 164, 280, 176]
+derivation = "The background of the footer is behind its row, on every page."
+
+[[check]]
+kind = "fill"
+page = 3
+colour = "#dddddd"
+area = [20, 80, 280, 92]
+derivation = "The same on the last page."

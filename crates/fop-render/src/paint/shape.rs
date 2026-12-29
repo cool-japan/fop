@@ -6,6 +6,9 @@ use fop_types::Color;
 
 type Point = (f64, f64);
 
+/// The horizontal and the vertical radius of a corner
+pub(crate) type Radius = [f64; 2];
+
 /// Part of a path.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Segment {
@@ -65,9 +68,9 @@ pub(crate) enum Shape {
 
 /// The background of an area with the given radii of the corners (top left,
 /// top right, bottom right, bottom left).
-pub(crate) fn background(frame: Frame, color: Color, radii: [f64; 4]) -> Shape {
+pub(crate) fn background(frame: Frame, color: Color, radii: [Radius; 4]) -> Shape {
     let radii = fitting_radii(frame, radii);
-    if radii == [0.0; 4] {
+    if radii == [[0.0; 2]; 4] {
         return Shape::Rectangle { frame, color };
     }
     let mut segments = Vec::new();
@@ -77,7 +80,7 @@ pub(crate) fn background(frame: Frame, color: Color, radii: [f64; 4]) -> Shape {
 
 /// What is left of a box and of the radii of its corners without a border of these widths
 /// (top, right, bottom, left)
-pub(crate) fn inside(frame: Frame, widths: [f64; 4], radii: [f64; 4]) -> (Frame, [f64; 4]) {
+pub(crate) fn inside(frame: Frame, widths: [f64; 4], radii: [Radius; 4]) -> (Frame, [Radius; 4]) {
     let [top, right, bottom, left] = widths;
     let inner = Frame::new(
         frame.x + left,
@@ -86,13 +89,16 @@ pub(crate) fn inside(frame: Frame, widths: [f64; 4], radii: [f64; 4]) -> (Frame,
         (frame.height - top - bottom).max(0.0),
     );
     let radii = fitting_radii(frame, radii);
-    let widest = [
-        left.max(top),
-        right.max(top),
-        right.max(bottom),
-        left.max(bottom),
-    ];
-    let radii = std::array::from_fn(|corner| (radii[corner] - widest[corner]).max(0.0));
+    let edges = [[left, top], [right, top], [right, bottom], [left, bottom]];
+    let radii = std::array::from_fn(|corner| {
+        let [x, y] = radii[corner];
+        let [dx, dy] = edges[corner];
+        if x > dx && y > dy {
+            [x - dx, y - dy]
+        } else {
+            [0.0; 2]
+        }
+    });
     (inner, radii)
 }
 
@@ -127,7 +133,7 @@ pub(crate) fn borders(
     widths: [f64; 4],
     colors: [Color; 4],
     styles: [BorderStyle; 4],
-    radii: [f64; 4],
+    radii: [Radius; 4],
 ) -> Vec<Shape> {
     let visible: [bool; 4] = std::array::from_fn(|i| {
         widths[i] > 0.0 && !matches!(styles[i], BorderStyle::None | BorderStyle::Hidden)
@@ -349,25 +355,26 @@ fn rectangle_around(corners: &[Point; 4], color: Color) -> Shape {
 }
 
 /// Make radii smaller where neighbours do not both fit on one side.
-fn fitting_radii(frame: Frame, radii: [f64; 4]) -> [f64; 4] {
-    let radii = radii.map(|r| r.max(0.0));
+fn fitting_radii(frame: Frame, radii: [Radius; 4]) -> [Radius; 4] {
+    // Without one of the radii there is no curve.
+    let radii = radii.map(|[x, y]| if x > 0.0 && y > 0.0 { [x, y] } else { [0.0; 2] });
     let [tl, tr, br, bl] = radii;
     let factor = [
-        (tl + tr, frame.width),
-        (tr + br, frame.height),
-        (br + bl, frame.width),
-        (bl + tl, frame.height),
+        (tl[0] + tr[0], frame.width),
+        (tr[1] + br[1], frame.height),
+        (br[0] + bl[0], frame.width),
+        (bl[1] + tl[1], frame.height),
     ]
     .into_iter()
     .filter(|(sum, _)| *sum > 0.0)
     .map(|(sum, side)| (side / sum).max(0.0))
     .fold(1.0, f64::min);
-    radii.map(|r| r * factor)
+    radii.map(|radius| radius.map(|r| r * factor))
 }
 
 /// Append a rectangle with rounded corners.
-fn rounded(frame: Frame, radii: [f64; 4], segments: &mut Vec<Segment>) {
-    // Distance of the control points that comes closest to a quarter circle
+fn rounded(frame: Frame, radii: [Radius; 4], segments: &mut Vec<Segment>) {
+    // Distance of the control points that comes closest to a quarter of an ellipse
     const KAPPA: f64 = 0.552_284_75;
     let (left, top) = (frame.x, frame.y);
     let (right, bottom) = (left + frame.width, top + frame.height);
@@ -379,19 +386,19 @@ fn rounded(frame: Frame, radii: [f64; 4], segments: &mut Vec<Segment>) {
         ((left, bottom), (-1.0, 0.0), (0.0, -1.0)),
     ];
     for (i, ((cx, cy), before, after)) in corners.into_iter().enumerate() {
-        let r = radii[i];
-        let start = (cx - before.0 * r, cy - before.1 * r);
+        let [rx, ry] = radii[i];
+        let start = (cx - before.0 * rx, cy - before.1 * ry);
         segments.push(if i == 0 {
             Segment::Move(start)
         } else {
             Segment::Line(start)
         });
-        if r > 0.0 {
-            let c = r * (1.0 - KAPPA);
+        if rx > 0.0 {
+            let (x, y) = (rx * (1.0 - KAPPA), ry * (1.0 - KAPPA));
             segments.push(Segment::Curve(
-                (cx - before.0 * c, cy - before.1 * c),
-                (cx + after.0 * c, cy + after.1 * c),
-                (cx + after.0 * r, cy + after.1 * r),
+                (cx - before.0 * x, cy - before.1 * y),
+                (cx + after.0 * x, cy + after.1 * y),
+                (cx + after.0 * rx, cy + after.1 * ry),
             ));
         }
     }
@@ -425,7 +432,7 @@ mod tests {
 
     fn sides(widths: [f64; 4], styles: [BorderStyle; 4]) -> Vec<Shape> {
         let colors = [Color::BLACK, Color::BLUE, Color::RED, Color::GREEN];
-        borders(BOX, widths, colors, styles, [0.0; 4])
+        borders(BOX, widths, colors, styles, [[0.0; 2]; 4])
     }
 
     #[test]
@@ -461,7 +468,7 @@ mod tests {
             [3.0; 4],
             [Color::RED; 4],
             [BorderStyle::Solid; 4],
-            [0.0; 4],
+            [[0.0; 2]; 4],
         );
         assert_eq!(shapes.len(), 1);
         assert_eq!(
@@ -545,18 +552,54 @@ mod tests {
 
     #[test]
     fn radii_are_reduced_until_they_fit() {
-        assert_eq!(fitting_radii(BOX, [50.0; 4]), [25.0; 4]);
-        assert_eq!(fitting_radii(BOX, [5.0, 0.0, 0.0, 9.0])[3], 9.0);
-        let shape = background(BOX, Color::RED, [5.0, 0.0, 0.0, 0.0]);
+        assert_eq!(fitting_radii(BOX, [[50.0; 2]; 4]), [[25.0; 2]; 4]);
+        assert_eq!(
+            fitting_radii(BOX, [[5.0; 2], [0.0; 2], [0.0; 2], [9.0; 2]])[3],
+            [9.0; 2]
+        );
+        let shape = background(BOX, Color::RED, [[5.0; 2], [0.0; 2], [0.0; 2], [0.0; 2]]);
         // The top left corner is cut off, the others are not.
         assert_eq!(
             corners(&shape),
             [(10.0, 25.0), (110.0, 20.0), (110.0, 70.0), (10.0, 70.0)]
         );
         assert!(matches!(
-            background(BOX, Color::RED, [0.0; 4]),
+            background(BOX, Color::RED, [[0.0; 2]; 4]),
             Shape::Rectangle { .. }
         ));
+    }
+
+    /// CSS Backgrounds and Borders 3, 5.2 and 5.5, which Apache FOP names for its corners
+    #[test]
+    fn corners_can_be_ellipses() {
+        // 60 + 60 are too long for 100, and so all radii are 5 / 6 of what is asked for.
+        assert_eq!(fitting_radii(BOX, [[60.0, 12.0]; 4]), [[50.0, 10.0]; 4],);
+        // Without one of the two there is no curve.
+        assert_eq!(fitting_radii(BOX, [[60.0, 0.0]; 4]), [[0.0; 2]; 4]);
+        // The inner edge is nearer by the width of the border on each side.
+        let radii = [[20.0, 10.0], [3.0, 10.0], [20.0, 10.0], [20.0, 1.0]];
+        let (inner, radii) = inside(BOX, [1.0, 3.0, 2.0, 4.0], radii);
+        assert_eq!(inner, Frame::new(14.0, 21.0, 93.0, 47.0));
+        assert_eq!(radii, [[16.0, 9.0], [0.0; 2], [17.0, 8.0], [0.0; 2]]);
+        let shape = background(
+            BOX,
+            Color::RED,
+            [[0.0; 2], [20.0, 10.0], [0.0; 2], [0.0; 2]],
+        );
+        let Shape::Path { segments, .. } = shape else {
+            panic!("not a path");
+        };
+        assert_eq!(segments[1], Segment::Line((90.0, 20.0)));
+        let Segment::Curve(a, b, end) = segments[2] else {
+            panic!("{segments:?}");
+        };
+        assert_eq!(end, (110.0, 30.0));
+        // The point in the middle of the curve is that of the ellipse around (90, 30) at 45
+        // degrees.
+        let middle = |p: [f64; 4]| (p[0] + 3.0 * p[1] + 3.0 * p[2] + p[3]) / 8.0;
+        let half = std::f64::consts::FRAC_1_SQRT_2;
+        assert!((middle([90.0, a.0, b.0, end.0]) - (90.0 + 20.0 * half)).abs() < 1e-3);
+        assert!((middle([20.0, a.1, b.1, end.1]) - (30.0 - 10.0 * half)).abs() < 1e-3);
     }
 
     #[test]

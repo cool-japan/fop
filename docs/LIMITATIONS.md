@@ -55,6 +55,7 @@ fail, and all others must pass. `cargo test --test corpus known_failures --
 | [inherit/root-properties](../tests/corpus/inherit/root-properties.fo) | Inheritance from fo:root (XSL-FO 1.1, 5.1.4) | 8 | 8 |
 | [inline/alignment](../tests/corpus/inline/alignment.fo) | text-align and text-align-last (XSL-FO 1.1, 7.16.9 and 7.16.10) | 9 | 9 |
 | [inline/baseline-shift](../tests/corpus/inline/baseline-shift.fo) | Baselines of inlines and the height of their lines (XSL-FO 1.1, 7.14.2, 7.14.3 and 7.16.5) | 17 | 17 |
+| [inline/first-line](../tests/corpus/inline/first-line.fo) | First lines with properties of their own, and the lines after them (XSL-FO 1.1, 6.6.4) | 15 | 15 |
 | [inline/japanese-latin](../tests/corpus/inline/japanese-latin.fo) | Lines of Japanese and Latin text, justified (XSL-FO 1.1, 7.16.9 and 7.16.4) | 12 | 12 |
 | [inline/leaders](../tests/corpus/inline/leaders.fo) | Leaders: patterns, lengths and alignment (XSL-FO 1.1, 6.6.9 and 7.22) | 18 | 18 |
 | [inline/line-breaking](../tests/corpus/inline/line-breaking.fo) | Line breaking measures the text with the font that is painted | 11 | 11 |
@@ -62,6 +63,7 @@ fail, and all others must pass. `cargo test --test corpus known_failures --
 | [inline/long-words](../tests/corpus/inline/long-words.fo) | Words that are wider than their line are broken instead of sticking out | 13 | 13 |
 | [inline/mixed-sizes](../tests/corpus/inline/mixed-sizes.fo) | Height and baseline of lines with type of several sizes (XSL-FO 1.1, 4.5 and 7.16.6) | 17 | 17 |
 | [inline/mixed-styles](../tests/corpus/inline/mixed-styles.fo) | Inline formatting inside one line | 12 | 12 |
+| [invoice/carried-forward](../tests/corpus/invoice/carried-forward.fo) | An invoice of three pages with the sum carried forward in the header and in the footer of its table (XSL-FO 1.1, 6.13.7) | 21 | 21 |
 | [invoice/sixty-rows](../tests/corpus/invoice/sixty-rows.fo) | an invoice of four pages | 27 | 27 |
 | [labels/three-by-eight](../tests/corpus/labels/three-by-eight.fo) | thirty address labels on two sheets | 16 | 16 |
 | [letter/business-letter](../tests/corpus/letter/business-letter.fo) | a letter as mail-merge systems produce it | 21 | 21 |
@@ -100,8 +102,10 @@ fail, and all others must pass. `cargo test --test corpus known_failures --
 | [table/spans](../tests/corpus/table/spans.fo) | Column and row spans, and a row span at a page break (XSL-FO 1.1, 6.7.10, 7.28.12 and 7.28.13) | 14 | 14 |
 | [text/cdata-and-comments](../tests/corpus/text/cdata-and-comments.fo) | Text split over several XML events is one run of characters | 6 | 6 |
 | [text/character-references](../tests/corpus/text/character-references.fo) | References in text (XML 1.0, 4.4): no character is lost and no line is broken at a reference | 10 | 10 |
+| [text/hyphenation-limits](../tests/corpus/text/hyphenation-limits.fo) | hyphenation-ladder-count, hyphenation-push-character-count, hyphenation-character and hyphenate (XSL-FO 1.1, 7.10 and 7.16.1) | 9 | 9 |
+| [text/hyphenation](../tests/corpus/text/hyphenation.fo) | Words are divided where the dictionaries of their language divide them, and the hyphen counts for the width of justified lines (XSL-FO 1.1, 7.10 and 7.16.9) | 14 | 14 |
 | [text/spaces-at-inline-boundaries](../tests/corpus/text/spaces-at-inline-boundaries.fo) | White space at inline boundaries (XSL-FO 1.1, 7.16.8: only space around line ends is removed) | 7 | 7 |
-| **Total** | | **936** | **936** |
+| **Total** | | **995** | **995** |
 <!-- end of corpus results -->
 
 The numbers count checks, not features. A document that fails one check may
@@ -111,26 +115,54 @@ still be unusable.
 
 - Styles are computed as the Recommendation says, with inheritance, expressions
   and compound properties. These have no effect yet, and give a warning if they would have
-  one: `hyphenate`, `font-size-adjust`, `score-spaces`, `text-shadow`, `relative-position`,
+  one: `font-size-adjust`, `score-spaces`, `text-shadow`, `relative-position`,
   `text-decoration="blink"`, `glyph-orientation-horizontal`, `scaling-method`,
   `allowed-width-scale`, `allowed-height-scale`, `rendering-intent`, `media-usage`, `role`,
   `source-document`, and `show-destination`, `indicate-destination`,
   `destination-placement-offset` and the `target-` properties of links.
 - The aural properties, such as `speak` and `volume`, have no effect (warning).
 - Properties that only serve something without an effect have no warning of their own, such
-  as the others for hyphenation, and those for indexes and change bars. `content-type` has
+  as those for indexes and change bars. `content-type` has
   none either: the type of a picture is seen from its content.
 - The fonts of the system (`font="caption"`, `system-font()`) are not known (warning).
 
 ## Text and inline content
 
-- Words are not hyphenated, except at soft hyphens (U+00AD) in the text. A word that is
-  wider than its line is broken at any letter, with a warning.
-- `fo:initial-property-set`, `fo:scaling-value-citation`, `fo:title` and the elements for
-  indexes and change bars have no effect (warning).
-- A string for `text-align` counts as an invalid value (warning).
-- Thai, Lao, Khmer and Burmese text is not divided into words, but broken at any letter,
+- With `hyphenate="true"`, words are divided in these languages: Albanian, Assamese,
+  Belarusian, Bengali, Bulgarian, Croatian, Czech, Danish, English, Estonian, Finnish,
+  French, Galician, German (reformed spelling), Gujarati, Hindi, Italian, Kannada, Latin,
+  Lithuanian, Malayalam, Marathi, Mongolian, Norwegian, Oriya, Panjabi, Polish, Portuguese,
+  Sanskrit, Slovenian, Spanish, Tamil, Telugu and Turkmen. English is always divided as in
+  America (reported for other countries).
+- The licences of the patterns for these languages do not allow them to be part of the
+  program: Afrikaans, Catalan, Dutch, Georgian, Greek, Hungarian, Icelandic, Kurdish,
+  Russian, Serbian, Slovak, Swedish, Turkish and Ukrainian. Give a file with them with
+  `--hyphenation` or in `fop.xconf`. Without one, text in a language that has no patterns is
+  not hyphenated (one warning for each language). The WebAssembly package can be built with
+  patterns, but has none by default.
+- Patterns do not know every word. The lists of exceptions that belong to the patterns for
+  Norwegian, Polish and Portuguese are not used, and that for English is. Divisions that
+  change the spelling (`Zuk-ker`) are not made; those in a file of the user are left out
   with a warning.
+- The patterns of a language say how many letters stay together at the ends of a word, such as
+  3 at the end in English. Smaller values of `hyphenation-push-character-count` and
+  `hyphenation-remain-character-count` have no effect.
+- Words with digits, addresses and the like are not hyphenated, and a word with a soft hyphen
+  (U+00AD) is divided only there. Soft hyphens work without `hyphenate="true"`, too.
+- An added hyphen is shown in every script, also in those of India. In a PDF file its text is
+  a soft hyphen. Some readers nevertheless copy a hyphen or the end of the line.
+- `hyphenation-keep` and `hyphenation-ladder-count` give way, with a warning, if there is no
+  other way to set the text.
+- A word that is wider than its line, and cannot be hyphenated so that it fits, is broken at
+  any letter, with a warning.
+- `fo:scaling-value-citation`, `fo:title` and the elements for indexes and change bars have
+  no effect (warning).
+- `fo:initial-property-set` has no effect if its block begins with another block (warning).
+  Where the first line ends is chosen as if all lines of the block had its properties.
+- A string for `text-align` counts as an invalid value (warning).
+- Thai, Lao, Khmer and Burmese text is divided into words by statistical models, which are
+  wrong now and then. The WebAssembly package does not have them, unless it is built with the
+  feature `segment-icu`: there such text is broken at any letter, with a warning.
 - Languages and fonts: see [I18N_CAPABILITIES.md](I18N_CAPABILITIES.md).
 
 ## Blocks and pages
@@ -149,10 +181,18 @@ still be unusable.
 ## Tables
 
 - The `height` of `fo:table`, a `writing-mode` of a table that is not that around it, and
-  `visibility="collapse"` of a row have no effect (warning).
+  `visibility="collapse"` of a column have no effect (warning). A row with it is left out, but
+  what its cells contain does not count for the widths of columns either, and cells that span
+  it are not clipped.
 - A caption beside its table (`caption-side="start"` or `"end"` and the like) is put before or
   after it (warning).
-- `fo:retrieve-table-marker` has no effect (warning).
+- A header or footer with an `fo:retrieve-table-marker` has the same height on all pages where
+  its table goes on: that for the marker with the most rows or the most text. On a page where
+  it needs less, its last row is higher. One that needs more reaches over the rows beside it
+  (warning `layout.content-overflow`).
+- Footnotes and before-floats that a header or footer retrieves in this way stand where they
+  are retrieved (warning `layout.misplaced-note`). A header or footer that is as high as a page
+  is not repeated and retrieves nothing (warning `layout.header-not-repeated`).
 
 ## Graphics
 
@@ -163,9 +203,10 @@ still be unusable.
 - Nothing is loaded from the network.
 - A gradient as `background-image`, an extension, is not painted, and
   `background-attachment="fixed"` counts as `scroll` (warnings).
-- Rounded corners have names of their own: `x-border-radius` and
-  `x-border-before-start-radius` and so on. Those of Apache FOP (`fox:border-radius`) have no
-  effect (warning).
+- Rounded corners (`fox:border-radius`, `fox:border-before-start-radius` and so on, with one
+  or two lengths, as in Apache FOP) need borders that are solid or double and alike on all
+  sides, or none. The picture of a background and the content are not cut off by them (warning
+  for the picture).
 
 ## Output formats
 
@@ -191,11 +232,10 @@ still be unusable.
 - XSLT (`-xml` and `-xsl`) is that of the library `oxixml-xslt`: 1.0
   completely, and the essentials of 2.0 and 3.0, but no streaming, packages,
   `xsl:merge`, `xsl:evaluate` and schemas. `xsl:result-document` with an address writes nothing.
-  Parameters are strings. A transformation needs about 3 KB of memory for each element of
-  its result, and there is no limit for that, only for its time and its steps. A
-  stylesheet can build a tree with ten thousands of levels step by step, or with
-  `parse-xml()`; copying it ends the program, because the library calls itself for every
-  level.
+  Parameters are given as text. The result and the variables of a stylesheet are limited, but
+  not the length of a string or of a sequence, or the memory for many of them at once: a
+  hostile stylesheet that makes them longer and longer uses up the memory before the time
+  limit ends it. Run those of strangers in a process with a limit of its own.
 - The time limit works at any moment, except while the document is parsed.
 - `--validate-only` calls a document valid if it can be read. Elements that are
   not allowed where they are give a warning only.
@@ -220,7 +260,7 @@ still be unusable.
 
 The command line is compatible for the options that are implemented, but the
 output is not. Do not replace Apache FOP with this version. Extensions
-(`fox:`), the intermediate format, the area tree as XML, and the formats PCL,
+(`fox:`) other than rounded corners, the intermediate format, the area tree as XML, and the formats PCL,
 AFP, RTF and TIFF are missing. A line is 1.2 times as high as the font size by default, as
 in Apache FOP. A page without a size is A4. A migration guide will follow when the output
 can be compared.

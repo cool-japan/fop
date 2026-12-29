@@ -20,6 +20,11 @@ fn run_commands(source: &str, text: &str) -> usize {
         "<catalog xmlns='urn:oasis:names:tc:entity:xmlns:xml:catalog'/>",
     );
     dir.write("fop.xconf", "<fop><base>pictures</base></fop>");
+    dir.write("hyph-nl.tex", "\\patterns{n1b}");
+    dir.write(
+        "swiss.xml",
+        "<hyphenation-info><patterns>n1b</patterns></hyphenation-info>",
+    );
     for name in ["fonts", "pictures"] {
         std::fs::create_dir(dir.path(name)).expect("test: mkdir");
     }

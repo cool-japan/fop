@@ -114,6 +114,7 @@ fn many_spans() {
         spans: &spans,
         base_direction: BaseDirection::LeftToRight,
         line_break: LineBreakRule::Strict,
+        word_breaks: &[],
     };
     let paragraph = session.shape_paragraph(&ctx, &input).expect("test: shaped");
     assert_eq!(paragraph.runs().len(), 10_000);

@@ -75,7 +75,9 @@ fn parse_word(line: &str) -> Seen {
             .replace("&gt;", ">")
             .replace("&quot;", "\"")
             .replace("&apos;", "'")
-            .replace("&amp;", "&"),
+            .replace("&amp;", "&")
+            // The harness reads the shape. In WinAnsiEncoding both codes have the same.
+            .replace('\u{AD}', "-"),
         x0: number("xMin"),
         x1: number("xMax"),
         y0: number("yMin"),
@@ -127,7 +129,8 @@ fn disagreements(page: &Page, seen: &[Seen]) -> (usize, Vec<String>) {
                 } else {
                     ([s.y0, s.y1], [s.x0, s.x1])
                 };
-                s.text == w.text
+                // Another character for the hyphen has the text of a hyphen, too.
+                (s.text == w.text || w.text.ends_with('=') && s.text == w.text.replace('=', "-"))
                     && (seen_along[0] - along[0]).abs() < 0.5
                     && (seen_along[1] - along[1]).abs() < 0.5
                     && seen_across[0] <= across

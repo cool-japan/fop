@@ -288,6 +288,7 @@ impl<'b> Baselines<'b> {
             matches!(
                 node.data,
                 FoNodeData::Inline
+                    | FoNodeData::InitialPropertySet
                     | FoNodeData::BasicLink { .. }
                     | FoNodeData::Character { .. }
                     | FoNodeData::PageNumber

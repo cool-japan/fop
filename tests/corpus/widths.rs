@@ -131,7 +131,10 @@ fn compare(engine: &Engine) -> usize {
         let places: Vec<_> = line
             .positions()
             .filter(|glyph| {
-                glyph.cluster_text.is_empty() || !glyph.cluster_text.chars().all(is_invisible)
+                // The hyphen at the end of a line has this text, too.
+                let is_hyphen = glyph.cluster_text == "\u{AD}" && glyph.advance != Length::ZERO;
+                let is_invisible = glyph.cluster_text.chars().all(is_invisible);
+                glyph.cluster_text.is_empty() || is_hyphen || !is_invisible
             })
             .collect();
         let text: String = places.iter().map(|glyph| glyph.cluster_text).collect();

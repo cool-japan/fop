@@ -15,6 +15,8 @@ pub use renderer::{Fonts, PdfConfig};
 use element::Element;
 use fop_context::{Event, EventId, Location, Severity};
 use fop_core::Length;
+use fop_fonts::LanguageTag;
+use fop_layout::hyphenation::PatternFiles;
 use fop_resources::Uri;
 use std::path::Path;
 
@@ -51,6 +53,8 @@ pub struct Config {
     /// Family, and the one to use in its place
     pub substitutions: Vec<(String, String)>,
     pub pdf: PdfConfig,
+    /// Files with patterns for hyphenation
+    pub patterns: PatternFiles,
     /// What has no effect
     pub findings: Vec<Event>,
 }
@@ -62,16 +66,6 @@ const WITHOUT_SETTING: &[(&str, Option<&str>, &str)] = &[
         "accessibility",
         Some("false"),
         "tagged PDF cannot be written",
-    ),
-    (
-        "hyphenation-base",
-        None,
-        "words are not hyphenated with files of patterns",
-    ),
-    (
-        "hyphenation-pattern",
-        None,
-        "words are not hyphenated with files of patterns",
     ),
     (
         "break-indent-inheritance",
@@ -148,7 +142,7 @@ struct Reader<'a> {
 impl Reader<'_> {
     fn interpret(mut self, root: &Element, format: Option<OutputFormat>) -> CliResult<Config> {
         let mut config = Config::default();
-        let mut font_base = None;
+        let (mut font_base, mut pattern_base) = (None, None);
         self.known_attributes(root, &["version"]);
         self.no_text(root);
         let mut seen: Vec<&str> = Vec::new();
@@ -181,7 +175,16 @@ impl Reader<'_> {
                 "strict-configuration" => config.is_strict = self.boolean(element)?,
                 "strict-validation" => config.strict_validation = self.boolean(element)?,
                 // These need the others first.
-                "fonts" | "renderers" => {}
+                "fonts" | "renderers" | "hyphenation-pattern" => {}
+                "hyphenation-base" => {
+                    let base = self.directory_uri(element, &self.directory)?;
+                    if base.to_file_path().is_ok_and(|path| !path.is_dir()) {
+                        self.no_effect(element, None, "there is no such directory");
+                    } else {
+                        config.patterns.set_base(base.clone());
+                    }
+                    pattern_base = Some(base);
+                }
                 "complex-scripts" => {
                     self.leaf(element, &["disabled"]);
                     self.no_text(element);
@@ -195,6 +198,7 @@ impl Reader<'_> {
                 name,
                 "base"
                     | "font-base"
+                    | "hyphenation-base"
                     | "source-resolution"
                     | "target-resolution"
                     | "strict-configuration"
@@ -203,6 +207,9 @@ impl Reader<'_> {
                 self.leaf(element, &[]);
             }
         }
+        let pattern_base = pattern_base
+            .or_else(|| config.base.clone())
+            .unwrap_or_else(|| self.directory.clone());
         // Apache FOP has `font-base` only for the fonts, and `base` in its place.
         let font_base = font_base
             .or_else(|| config.base.clone())
@@ -210,6 +217,7 @@ impl Reader<'_> {
         for element in &root.children {
             match element.name.as_str() {
                 "fonts" => self.global_fonts(element, &mut config)?,
+                "hyphenation-pattern" => self.pattern(element, &pattern_base, &mut config)?,
                 "renderers" => self.renderers(element, format, &font_base, &mut config)?,
                 _ => {}
             }
@@ -219,6 +227,46 @@ impl Reader<'_> {
             refuse_findings(self.file, &config.findings)?;
         }
         Ok(config)
+    }
+
+    /// The file with the patterns for one language
+    fn pattern(&mut self, element: &Element, base: &Uri, config: &mut Config) -> CliResult<()> {
+        self.leaf(element, &["lang", "country", "extension"]);
+        let country = element.attribute("country").filter(|c| !c.is_empty());
+        let codes = [element.attribute("lang"), Some(country.unwrap_or("xx"))];
+        let is_code = |code: &str| {
+            (2..=3).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_alphabetic())
+        };
+        let language = codes[0].and_then(|lang| LanguageTag::new(lang, None, country));
+        let language = language.filter(|_| codes.into_iter().flatten().all(is_code));
+        let Some(language) = language else {
+            self.no_effect(
+                element,
+                None,
+                "the attributes lang and country are not codes such as de and CH",
+            );
+            return Ok(());
+        };
+        let name = &element.text;
+        let has_ending = [".xml", ".tex"].iter().any(|ending| name.ends_with(ending));
+        let name = match element.attribute("extension") {
+            Some("hyp") => {
+                self.no_effect(
+                    element,
+                    None,
+                    "files with patterns that Apache FOP has compiled cannot be read; use the \
+                     XML file",
+                );
+                return Ok(());
+            }
+            // Then Apache FOP takes the name as it is.
+            Some("xml") => name.clone(),
+            _ if has_ending || name.is_empty() => name.clone(),
+            _ => format!("{name}.xml"),
+        };
+        let file = self.reference(element, None, &name, base)?;
+        config.patterns.add(language, file);
+        Ok(())
     }
 
     /// Handle an element that is in a list of those without a setting, or unknown.
