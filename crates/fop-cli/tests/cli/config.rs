@@ -266,3 +266,20 @@ fn what_has_no_effect_is_reported() {
         assert_eq!(dir.read("o.txt"), b"old", "{config}: nothing is changed");
     }
 }
+
+/// The message names the file, not an option that nobody gave.
+#[test]
+fn a_version_that_the_encryption_does_not_allow() {
+    let dir = Dir::new();
+    let version = "<version>1.4</version>";
+    dir.write("fop.xconf", renderer("application/pdf", version));
+    let common = ["input.fo", "o.pdf", N, "-c", "fop.xconf", "-u", "u"];
+    let run = dir.fop(&common).expect_code(0);
+    let expected = "The encryption needs PDF 1.7, so <version>1.4</version> in the configuration \
+                    file is ignored";
+    let run = run.expect_stderr(expected);
+    assert!(!run.stderr.contains("--pdf-version"), "{}", run.stderr);
+    dir.fop(&[&common[..], &["--pdf-version", "1.5"]].concat())
+        .expect_code(0)
+        .expect_stderr("The encryption needs PDF 1.7, so --pdf-version 1.5 is ignored");
+}

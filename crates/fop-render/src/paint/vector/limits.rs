@@ -5,10 +5,12 @@
 //! here are upper bounds and take a time that depends on the source only.
 
 mod css;
+mod problems;
 mod round;
 mod text;
 
 use css::Rules;
+pub(super) use problems::problems;
 use round::Units;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;

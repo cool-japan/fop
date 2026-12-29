@@ -90,7 +90,8 @@ impl FontData {
                 FontSource::Memory(bytes) => Some(Arc::clone(bytes)),
                 FontSource::File(_) => self
                     .read_file()
-                    .map_err(|error| log::warn!("a font cannot be read any more: {error}"))
+                    // Whoever uses the font reports that it is gone.
+                    .map_err(|error| log::debug!("a font cannot be read any more: {error}"))
                     .ok(),
             })
             .as_ref()

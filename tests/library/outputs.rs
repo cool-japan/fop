@@ -216,3 +216,97 @@ fn a_conversion_that_fails_leaves_files_alone() {
         two_pages().as_bytes()
     );
 }
+
+/// The flow after these declarations
+fn with_declarations(declarations: &str) -> String {
+    let declarations =
+        format!("<fo:declarations>{declarations}</fo:declarations><fo:page-sequence ");
+    document("<fo:block>Hello</fo:block>").replacen("<fo:page-sequence ", &declarations, 1)
+}
+
+/// What is said about metadata, and whether the file has the title
+fn metadata(declarations: &str) -> (Vec<(String, Option<String>)>, bool) {
+    let fo = with_declarations(declarations);
+    let options = PdfOptions {
+        compress: Some(false),
+        ..PdfOptions::default()
+    };
+    let (pdf, report) = convert(Input::text(&fo), options, &Context::new()).expect("test: PDF");
+    let events = report.events.iter();
+    let events = events.map(|event| (event.id.to_string(), Some(event.message.clone())));
+    (events.collect(), contains(&pdf, "/Title (Plan)"))
+}
+
+const DESCRIPTION: &str = "<rdf:Description rdf:about=\"\" \
+     xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\">\
+     <dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">Plan</rdf:li></rdf:Alt></dc:title>";
+const RDF: &str = "xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"";
+
+/// What of the metadata does not reach the file is an event, which a program sees and
+/// `abort_on` can stop at. `x:xmpmeta` around the metadata is optional (ISO 16684-1).
+#[test]
+fn metadata_that_are_left_out_are_reported() {
+    let rdf = format!("<rdf:RDF {RDF}>{DESCRIPTION}</rdf:Description></rdf:RDF>");
+    assert_eq!(metadata(&rdf), (Vec::new(), true));
+    let wrapped = format!("<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">{rdf}</x:xmpmeta>");
+    assert_eq!(metadata(&wrapped), (Vec::new(), true));
+
+    let wrong = wrapped.replace("adobe:ns:meta/", "urn:other");
+    let (events, has_title) = metadata(&wrong);
+    // The title of the file is not a part of the metadata stream.
+    assert!(has_title);
+    let [(id, Some(message))] = &events[..] else {
+        panic!("{events:?}");
+    };
+    assert_eq!(id, "render.metadata-left-out");
+    assert!(message.contains("neither x:xmpmeta (adobe:ns:meta/) nor rdf:RDF"));
+
+    let date = "<xmp:CreateDate>yesterday</xmp:CreateDate></rdf:Description>";
+    let (events, has_title) = metadata(&rdf.replace("</rdf:Description>", date));
+    assert!(has_title);
+    let expected = "the creation date in the XMP metadata is ignored: \"yesterday\" is not a date \
+                    such as 2026-02-20T12:00:00Z";
+    let expected = (
+        "render.pdf-entry-ignored".to_string(),
+        Some(expected.to_string()),
+    );
+    assert_eq!(events, [expected]);
+}
+
+/// ISO 32000-1, 7.6.3.3: 32 bytes of a password count in the algorithms before AES-256. If
+/// both passwords are the same, the first one is taken for that of the owner (7.6.3.4).
+#[test]
+fn passwords_that_do_not_count_as_a_whole_are_reported() {
+    let fo = document("<fo:block>Hello</fo:block>");
+    let run = |owner: &str, user: &str, algorithm| {
+        let options = PdfOptions {
+            encryption: EncryptionOptions {
+                user_password: Some(user.into()),
+                owner_password: Some(owner.into()),
+                algorithm: Some(algorithm),
+                permissions: fop_render::PdfPermissions {
+                    allow_print: false,
+                    ..Default::default()
+                },
+            },
+            ..PdfOptions::default()
+        };
+        let (_, report) = convert(Input::text(&fo), options, &Context::new()).expect("test: PDF");
+        let events = report.events.iter();
+        let events = events.map(|event| {
+            let password = event.param("password").unwrap_or_default();
+            format!("{} {password}", event.id)
+        });
+        events.collect::<Vec<_>>()
+    };
+    use fop_render::EncryptionAlgorithm::{Aes128, Aes256};
+    let long = "a".repeat(33);
+    assert_eq!(run(&long, "u", Aes256), [""; 0]);
+    assert_eq!(run(&long[..32], "u", Aes128), [""; 0]);
+    let shortened = "options.password-shortened owner";
+    assert_eq!(run(&long, "u", Aes128), [shortened]);
+    let useless = "options.useless-restrictions ";
+    assert_eq!(run("same", "same", Aes256), [useless]);
+    // The same 32 bytes
+    assert_eq!(run(&long, &long[..32], Aes128), [shortened, useless]);
+}

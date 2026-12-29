@@ -90,13 +90,11 @@ impl Targets<'_> {
     /// The value of `/Dest` for an `id`: an explicit destination that keeps the zoom
     /// factor of the reader (ISO 32000-1, 12.3.2.2).
     ///
-    /// For an unknown `id` it is a name that leads nowhere, which
-    /// [`PdfValidator`](crate::pdf::PdfValidator) reports. `what` is the source.
-    pub fn destination(&self, id: &str, what: &str) -> PdfValue {
-        self.place(id).unwrap_or_else(|| {
-            log::warn!("{what} leads to the unknown id \"{id}\"");
-            PdfValue::Bytes(id.as_bytes().to_vec())
-        })
+    /// For an unknown `id`, which the layout has reported, it is a name that leads nowhere.
+    /// [`PdfValidator`](crate::pdf::PdfValidator) finds it.
+    pub fn destination(&self, id: &str) -> PdfValue {
+        self.place(id)
+            .unwrap_or_else(|| PdfValue::Bytes(id.as_bytes().to_vec()))
     }
 }
 

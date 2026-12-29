@@ -419,6 +419,7 @@ impl ShapedParagraph {
         } else {
             session.report_unreadable(ctx, run.font)?;
             let glyphs = session.shape(&self.text, &run, &info, range.clone())?;
+            session.report_not_shaped(ctx, run.font, &glyphs)?;
             if !item.missing {
                 session.report_missing(ctx, &self.text, style, &glyphs)?;
             }

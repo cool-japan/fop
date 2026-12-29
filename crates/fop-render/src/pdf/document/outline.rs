@@ -56,7 +56,7 @@ fn write_items(
         if let Some(uri) = &item.external_destination {
             dict.insert("A", external_action(uri, WindowUse::AsUsual));
         } else if let Some(id) = &item.internal_destination {
-            dict.insert("Dest", targets.destination(id, "a bookmark"));
+            dict.insert("Dest", targets.destination(id));
         } else if let Some(&page) = item.page_index.and_then(|i| targets.pages.get(i)) {
             // The page as the reader shows it
             let fit = [PdfValue::Null, PdfValue::Null, PdfValue::Null];

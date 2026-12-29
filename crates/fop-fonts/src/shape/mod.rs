@@ -130,6 +130,9 @@ impl GlyphFlags {
     pub const MISSING: Self = Self(2);
     /// The space between two words
     pub const SPACE: Self = Self(4);
+    /// The font needs too much work for the text, so that the glyphs are those of the single
+    /// characters, without ligatures, kerning and joined letters. This is reported.
+    pub const NOT_SHAPED: Self = Self(8);
 
     /// Whether all flags of `other` are set
     #[must_use = "the result should be used"]

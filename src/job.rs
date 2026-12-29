@@ -2,13 +2,13 @@
 
 use crate::configuration::Configuration;
 use crate::error::{Error, ErrorKind, Result};
-use crate::events::JobSink;
+use crate::events::{JobSink, PROBLEMS_OMITTED};
 use crate::input::Content;
 use crate::options::Settings;
 #[cfg(feature = "xslt")]
 use crate::xslt::{self, Transformed};
 use crate::{fonts, render, Context, Format, Target, Written};
-use fop_context::{Event, Resource, StopReason};
+use fop_context::{Event, Resource, Severity, StopReason};
 use fop_core::xml::ParseLimits;
 use fop_core::{FoTree, FoTreeBuilder};
 use fop_fonts::{FontPolicy, FontSet, StandardFonts};
@@ -315,6 +315,12 @@ impl Job {
     pub fn report_problems(&self, tree: &FoTree) -> Result<()> {
         for diagnostic in tree.diagnostics.iter() {
             self.report(Event::from(diagnostic))?;
+        }
+        let count = tree.diagnostics.suppressed();
+        if count > 0 {
+            let message = format!("{count} more problems of the document are not listed");
+            let event = Event::new(PROBLEMS_OMITTED, Severity::Warning, message);
+            self.report(event.with_param("count", count.to_string()))?;
         }
         self.charge(Resource::Nodes, tree.len())?;
         self.check()

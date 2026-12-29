@@ -132,7 +132,6 @@ impl TextShaper for HarfrustShaper {
         harfrust::shape(&ShaperFont::new(font), &mut buffer, options)
             .map_err(|error| FontError::Other(format!("text cannot be shaped: {error}")))?;
         if !buffer.allocation_successful() {
-            log::warn!("a font needs too much work to shape a text; it is set without shaping");
             one_by_one(item.font, text, start, item.direction, out);
             return Ok(());
         }
@@ -202,11 +201,11 @@ fn one_by_one(
             _ => shaped_as(c),
         };
         let glyph = font.glyph(shown);
-        let mut flags = GlyphFlags::default();
+        let mut flags = GlyphFlags::NOT_SHAPED;
         if glyph.is_none() && !invisible {
-            flags = GlyphFlags::MISSING;
+            flags = flags | GlyphFlags::MISSING;
         } else if is_word_space(c) {
-            flags = GlyphFlags::SPACE;
+            flags = flags | GlyphFlags::SPACE;
         }
         let glyph = glyph.unwrap_or(GlyphId(0));
         ShapedGlyph {
