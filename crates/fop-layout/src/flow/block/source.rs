@@ -22,6 +22,7 @@ use super::{Anchor, BlockItem, BlockSource, Bound, BoxContent, Measure, Progress
 use crate::flow::build::work;
 use crate::flow::element::{Elastic, List};
 use crate::flow::frame::{between, too_few_lines, Frame, FrameKind, Repeat};
+use crate::flow::hash::NumberSet;
 use crate::flow::inline::breaker::LineFormat;
 use crate::flow::inline::collect::{Collected, Collector};
 use crate::flow::inline::items::Paragraph;
@@ -41,7 +42,7 @@ use notes::Away;
 pub use report::report_lines;
 use row::Row;
 pub use row::{CellEdge, CellSpace, RowLayout};
-use std::collections::{HashSet, VecDeque};
+use std::collections::VecDeque;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -584,7 +585,7 @@ impl<'t> FlowSource<'t> {
     /// follows, one that has begun before and ends here to what was before it.
     fn bind(&mut self, anchors: &[Anchor]) {
         let after = 2 * self.empty.len() as u32 + 1;
-        let starts: HashSet<Anchor> = anchors.iter().copied().filter(Anchor::is_start).collect();
+        let starts: NumberSet<Anchor> = anchors.iter().copied().filter(Anchor::is_start).collect();
         self.anchors.extend(anchors.iter().map(|&anchor| {
             let start = match anchor {
                 Anchor::IdEnd(node) => Anchor::Id(node),
@@ -688,7 +689,7 @@ impl<'t> FlowSource<'t> {
             format.indent = indent.to_mpt();
         }
         let (orphans, widows) = (style.stacking.orphans, style.stacking.widows);
-        let lines = BlockLines::new(cx.services.fonts, &style);
+        let lines = BlockLines::new(cx.ids.styles.metrics(cx.services.fonts, &style), &style);
 
         if self.is_beside(&text) {
             return self.text_beside(text, (format, &lines), (len, before), out, cx);
@@ -883,7 +884,7 @@ impl<'t> FlowSource<'t> {
         if self.floating.is_empty() {
             return Vec::new();
         }
-        let nodes: HashSet<Anchor> = anchors.iter().map(|bound| bound.anchor).collect();
+        let nodes: NumberSet<Anchor> = anchors.iter().map(|bound| bound.anchor).collect();
         let is_here =
             |floating: &mut Rc<Floating<'t>>| nodes.contains(&Anchor::Placed(floating.node()));
         let here = self.floating.extract_if(.., is_here);
@@ -936,7 +937,7 @@ fn line_format(style: &ComputedStyle, width: Mpt) -> LineFormat {
 /// pieces, but of each of them once
 fn anchors_of(collected: &Collected) -> Vec<Anchor> {
     let mut anchors = Vec::new();
-    let mut known = HashSet::new();
+    let mut known = NumberSet::default();
     for piece in &collected.text.pieces {
         let mut inlines = Vec::new();
         let mut next = Some(&piece.frame);

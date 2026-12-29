@@ -7,14 +7,15 @@
 //! which column has which boxes when the end of the page is known. The columns of the last
 //! section of a page are filled one after the other.
 
-use super::breaker::{is_too_long, Cost};
+use super::breaker::{is_too_long, too_long_for, Cost};
 use crate::flow::block::{BlockItem, Measure};
 use crate::flow::build::work;
 use crate::flow::element::{BreakTo, Elastic, List};
 use crate::flow::Mpt;
 use fop_context::Context;
 use fop_core::{FopError, Result};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
+use std::rc::Rc;
 
 /// The columns of a region body, all of the same width
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,6 +76,33 @@ impl Columns {
 
 /// How many ways to one joint are kept, of which each costs less than the lower ones
 const MOST: usize = 16;
+
+/// More columns of boxes than this are not all tried out for a section. Three columns with 50
+/// lines each are 22,500, and eight with 200 lines 2,560,000.
+const MOST_TRIED: u64 = 4_000_000;
+
+/// The columns of boxes that are tried out for a usual section. Since a page begins at a joint
+/// only once, these are linear work.
+const USUAL: u64 = 250_000;
+
+/// How many of them can be tried out for other sections before the first joint and for every
+/// box of the flow. After that, there are fewer for each section.
+const ALLOWED: [u64; 2] = [50_000_000, 3_000];
+
+/// How many ways to end a page are kept to be used again
+const MOST_WAYS: usize = 1 << 17;
+
+/// How many heights of columns are kept to be used again
+const MOST_KEPT: usize = 1 << 19;
+
+/// Which ways to divide a section are tried out
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tries {
+    All,
+    /// Those where a column begins at one of so many of the last joints that the one before it
+    /// can end at, or of so many of the last ones that no keep is against
+    Last(usize),
+}
 
 /// Where the text of a page begins
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -182,22 +210,180 @@ pub(super) struct Section {
     pub len: Mpt,
 }
 
+/// Which boxes a [`Search`] has looked at for a section
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Reach {
+    /// The joint that no column goes beyond
+    pub joint: usize,
+    /// How many boxes a column can have
+    pub column: usize,
+}
+
+/// How a section has been searched
+#[derive(Clone, Copy, Debug)]
+struct Looked {
+    section: Section,
+    reach: Reach,
+    /// The joint up to which the ways are asked for
+    to: usize,
+    tries: Tries,
+}
+
+/// How the ways to end a page have been found, so that one of them can be found again
+#[derive(Clone, Debug)]
+pub(super) struct Trace {
+    start: Start,
+    room: Room,
+    looked: Vec<Looked>,
+}
+
 /// Finds the ways to end one page.
 #[derive(Debug)]
 pub(super) struct Search {
-    start: Start,
-    room: Room,
+    trace: Trace,
     bases: Vec<Base>,
     /// The first of the bases of the section that is looked at next
     first: usize,
-    pub ways: Vec<Way>,
+    ways: Vec<Way>,
+}
+
+/// The ways to end one page
+#[derive(Clone, Debug)]
+pub(super) struct Found {
+    pub ways: Rc<[Way]>,
+    pub trace: Rc<Trace>,
+    /// The joint that none goes beyond
+    pub end: usize,
+}
+
+/// What is known of the boxes from earlier searches, since several states of the page breaker
+/// can be at one joint, and columns begin at the same joints in the ways from different ones
+#[derive(Debug, Default)]
+pub(super) struct Known {
+    found: BTreeMap<usize, Vec<Found>>,
+    ways: usize,
+    heights: Heights,
+    /// How many columns have been tried out for sections with more ways than usual
+    tried: u64,
+    /// How many can be
+    allowed: u64,
+    /// Whether not all ways have been tried out since a page became final
+    is_narrow: bool,
+}
+
+impl Known {
+    /// The ways from a place
+    pub fn find(&self, start: Start, room: Room) -> Option<Found> {
+        let found = self.found.get(&start.joint)?;
+        let is_it = |found: &&Found| found.trace.start == start && found.trace.room == room;
+        found.iter().find(is_it).cloned()
+    }
+
+    pub fn add(&mut self, search: Search, end: usize) -> Found {
+        let joint = search.trace.start.joint;
+        let found = search.end(end);
+        // States are looked at in the order of their joints.
+        while self.ways > MOST_WAYS && self.drop_first() {}
+        self.ways += found.ways.len();
+        self.found.entry(joint).or_default().push(found.clone());
+        found
+    }
+
+    fn drop_first(&mut self) -> bool {
+        let first = self.found.pop_first();
+        let ways = first.iter().flat_map(|(_, found)| found);
+        self.ways -= ways.map(|found| found.ways.len()).sum::<usize>();
+        first.is_some()
+    }
+
+    /// Everything before a joint is final.
+    pub fn drop_before(&mut self, joint: usize) {
+        self.allowed = ALLOWED[0].saturating_add(ALLOWED[1].saturating_mul(joint as u64));
+        while self.found.keys().next().is_some_and(|&first| first < joint) {
+            self.drop_first();
+        }
+        self.heights.drop_before(joint);
+    }
+
+    /// Boxes have been removed.
+    pub fn clear(&mut self) {
+        self.found.clear();
+        self.ways = 0;
+        self.heights = Heights::default();
+    }
+
+    /// Whether so much has been tried out that a page has to be chosen
+    pub fn is_exhausted(&self) -> bool {
+        self.tried / 2 > self.allowed
+    }
+
+    /// A page is final. Tells whether not all ways to divide it have been tried out.
+    pub fn end_page(&mut self) -> bool {
+        std::mem::take(&mut self.is_narrow)
+    }
+
+    /// Which ways to try out if there are so many
+    fn tries(&mut self, columns: u16, ways: u64) -> Tries {
+        if columns == 1 || ways <= USUAL || ways <= MOST_TRIED && self.tried <= self.allowed {
+            return Tries::All;
+        }
+        self.is_narrow = true;
+        Tries::Last(if self.is_exhausted() { 1 } else { 16 })
+    }
+}
+
+/// The heights of columns by the joints where they begin and end
+#[derive(Debug, Default)]
+struct Heights {
+    first: usize,
+    from: VecDeque<Vec<Height>>,
+    count: usize,
+}
+
+/// The height of some boxes in a column, and whether table headers and footers are repeated
+/// there
+#[derive(Clone, Copy, Debug)]
+struct Height {
+    len: Elastic,
+    repeat: bool,
+    /// All higher columns are too long as well if they can only be less high than this.
+    too_long_for: Mpt,
+}
+
+impl Heights {
+    fn drop_before(&mut self, joint: usize) {
+        while self.first < joint {
+            let Some(dropped) = self.from.pop_front() else {
+                self.first = joint;
+                break;
+            };
+            self.count -= dropped.len();
+            self.first += 1;
+        }
+    }
+
+    /// Those of the columns that begin at a joint, from the shortest one on
+    fn of(&mut self, from: usize) -> &mut Vec<Height> {
+        if self.from.is_empty() || from < self.first {
+            self.from.clear();
+            (self.first, self.count) = (from, 0);
+        }
+        let at = from - self.first;
+        if self.from.len() <= at {
+            self.from.resize_with(at + 1, Vec::new);
+        }
+        &mut self.from[at]
+    }
 }
 
 impl Search {
     pub fn new(start: Start, room: Room) -> Self {
         let mut search = Self {
-            start,
-            room,
+            trace: Trace {
+                start,
+                room,
+                looked: Vec::new(),
+            },
             bases: vec![Base {
                 joint: start.joint,
                 cost: Cost::default(),
@@ -221,6 +407,15 @@ impl Search {
         search
     }
 
+    /// All ways, of which none goes beyond a joint
+    pub fn end(self, end: usize) -> Found {
+        Found {
+            ways: self.ways.into(),
+            trace: Rc::new(self.trace),
+            end,
+        }
+    }
+
     /// The next section on the page, if there is room for one. The box after its first joint
     /// has to be known.
     pub fn section(&self, list: &List<BlockItem>) -> Option<Section> {
@@ -228,19 +423,18 @@ impl Search {
         let used = bases.iter().map(|base| base.height.min).min()?;
         let joint = bases.first()?.joint;
         let begun = if self.first == 0 {
-            self.start.column
+            self.trace.start.column
         } else {
             0
         };
         Some(Section {
             joint,
-            columns: columns_at(list, joint, self.room.columns).saturating_sub(begun),
-            len: self.room.len - used,
+            columns: columns_at(list, joint, self.trace.room.columns).saturating_sub(begun),
+            len: self.trace.room.len - used,
         })
     }
 
-    /// Adds the ways to end the page in the section, of which the boxes up to the joint `reach`
-    /// can be used.
+    /// Adds the ways to end the page in the section.
     ///
     /// # Errors
     ///
@@ -248,79 +442,48 @@ impl Search {
     pub fn look(
         &mut self,
         list: &List<BlockItem>,
-        section: Section,
-        reach: usize,
+        (section, reach): (Section, Reach),
+        known: &mut Known,
         ctx: &Context,
     ) -> Result<()> {
-        let is_first = self.first == 0;
-        let is_top = is_first && self.start.column == 0 && self.start.used == 0;
-        let (height, text) = if is_first {
-            (self.start.tallest, self.start.text)
-        } else {
-            (0, 0)
+        let boxes = (reach.joint - section.joint) as u64;
+        let ways = boxes
+            .min(section.columns.into())
+            .saturating_mul(boxes)
+            .saturating_mul(reach.column as u64);
+        let looked = Looked {
+            section,
+            reach,
+            to: reach.joint,
+            tries: known.tries(section.columns, ways),
         };
-        let all = columns_at(list, section.joint, self.room.columns);
-        let pieces = Pieces {
-            list,
-            page: self.room.len,
-            len: section.len,
-            is_top,
-        };
-        let begin = Label {
-            cost: Cost::default(),
-            height: Elastic::rigid(height),
-        };
-        // The best columns up to each joint, however many they are
-        let mut found: BTreeMap<usize, Vec<Label>> = BTreeMap::new();
-        let mut starts = BTreeMap::from([(section.joint, vec![begin])]);
-        for _ in 0..section.columns {
-            let mut ends: BTreeMap<usize, Vec<Label>> = BTreeMap::new();
-            for (&from, labels) in &starts {
-                ctx.checkpoint()?;
-                let left = if from == section.joint {
-                    Cost::default()
-                } else {
-                    column_break(list, from)
-                };
-                for to in from + 1..=reach {
-                    work(1);
-                    if let Some(piece) = pieces.get(from, to) {
-                        let ends = ends.entry(to).or_default();
-                        for label in labels {
-                            let height = Elastic {
-                                min: label.height.min.max(piece.len.min),
-                                opt: label.height.opt.max(piece.len.opt),
-                                max: label.height.max.max(piece.len.max),
-                            };
-                            let mut cost = label.cost + left;
-                            cost.overflow += piece.overflow;
-                            add(ends, Label { cost, height });
-                        }
-                    }
-                    if stops(list, to) != Stop::No || is_too_long(list, from, to, section.len) {
-                        break;
-                    }
-                }
-            }
-            starts.clear();
-            for (to, labels) in ends {
-                let known = found.entry(to).or_default();
-                let mut new = labels;
-                // More columns for the same boxes are of no use.
-                new.retain(|label| !known.iter().any(|known| known.is_as_good(label)));
-                if new.is_empty() {
-                    continue;
-                }
-                new.iter().for_each(|&label| add(known, label));
-                let goes_on = matches!(stops(list, to), Stop::No | Stop::Column);
-                if goes_on && !(self.room.is_final && is_remade(list, to)) {
-                    starts.insert(to, new);
-                }
-            }
+        self.trace.looked.push(looked);
+        let columns = self.look_at(list, looked, &mut known.heights, ctx)?;
+        if ways > USUAL {
+            known.tried += columns.tried;
         }
+        Ok(())
+    }
+
+    /// Adds the ways to end the page in a section.
+    fn look_at(
+        &mut self,
+        list: &List<BlockItem>,
+        looked: Looked,
+        heights: &mut Heights,
+        ctx: &Context,
+    ) -> Result<Columned> {
+        let section = looked.section;
+        let text = if self.first == 0 {
+            self.trace.start.text
+        } else {
+            0
+        };
+        let all = columns_at(list, section.joint, self.trace.room.columns);
+        let columns = self.trace.columns(list, looked, heights, ctx)?;
         let mut bases: Vec<Base> = Vec::new();
         let above = self.first..self.bases.len();
-        for (to, labels) in found {
+        for (to, labels) in (section.joint..).zip(&columns.found) {
             let mut ways: Vec<Way> = Vec::new();
             let text = text + list.inner(section.joint, to).opt;
             for (number, label) in above
@@ -338,7 +501,8 @@ impl Search {
                 let is_as_good = |a: &Way, b: &Way| {
                     a.cost <= b.cost && a.height.opt <= b.height.opt && a.height.min <= b.height.min
                 };
-                if way.height.min > self.room.len || ways.iter().any(|w| is_as_good(w, &way)) {
+                if way.height.min > self.trace.room.len || ways.iter().any(|w| is_as_good(w, &way))
+                {
                     continue;
                 }
                 ways.retain(|w| !is_as_good(&way, w));
@@ -357,15 +521,7 @@ impl Search {
         }
         self.first = self.bases.len();
         self.bases.append(&mut bases);
-        Ok(())
-    }
-
-    /// Looks at all sections up to a joint. The boxes have to be there.
-    fn look_up_to(&mut self, list: &List<BlockItem>, to: usize, ctx: &Context) -> Result<()> {
-        while let Some(section) = self.section(list).filter(|s| s.joint < to) {
-            self.look(list, section, to, ctx)?;
-        }
-        Ok(())
+        Ok(columns)
     }
 
     /// The sections on the way to the end of a page: where they begin and the height of each
@@ -385,11 +541,179 @@ impl Search {
     }
 }
 
+/// By the joint where a section begins, those at which each of its columns can begin
+type Begun = BTreeMap<usize, Vec<Vec<usize>>>;
+
+/// The columns that have been tried out for a section
+struct Columned {
+    /// The best ones up to each joint
+    found: Vec<Vec<Label>>,
+    /// If they are not all, the joints at which each column can begin
+    begun: Vec<Vec<usize>>,
+    tried: u64,
+}
+
+impl Trace {
+    /// Whether not all ways to divide the page have been tried out
+    pub fn is_narrow(&self) -> bool {
+        self.looked.iter().any(|looked| looked.tries != Tries::All)
+    }
+
+    /// The best columns of a section up to each joint, however many they are
+    fn columns(
+        &self,
+        list: &List<BlockItem>,
+        looked: Looked,
+        known: &mut Heights,
+        ctx: &Context,
+    ) -> Result<Columned> {
+        let Looked {
+            section,
+            reach,
+            to: asked,
+            tries,
+        } = looked;
+        let first = section.joint;
+        let is_first = first == self.start.joint;
+        let pieces = Pieces {
+            list,
+            page: self.room.len,
+            len: section.len,
+            is_top: is_first && self.start.column == 0 && self.start.used == 0,
+        };
+        let height = if is_first { self.start.tallest } else { 0 };
+        let begin = Label {
+            cost: Cost::default(),
+            height: Elastic::rigid(height),
+        };
+        let mut found: Vec<Vec<Label>> = vec![Vec::new(); reach.joint - first + 1];
+        let mut ends = found.clone();
+        let (mut begun, mut tried) = (Vec::new(), 0);
+        let stops: Vec<Stop> = (first..=reach.joint).map(|to| stops(list, to)).collect();
+        let mut starts = vec![(first, vec![begin])];
+        for _ in 0..section.columns {
+            if starts.first().is_none_or(|(from, _)| *from >= asked) {
+                break;
+            }
+            if tries != Tries::All {
+                begun.push(starts.iter().map(|(from, _)| *from).collect());
+            }
+            // The joints that these columns end at
+            let mut range = [usize::MAX, 0];
+            for (from, labels) in &starts {
+                ctx.checkpoint()?;
+                let from = *from;
+                let left = if from == first {
+                    Cost::default()
+                } else {
+                    column_break(list, from)
+                };
+                let is_kept = known.count < MOST_KEPT;
+                let heights = known.of(from);
+                let had = heights.len();
+                for to in from + 1..=reach.joint {
+                    work(1);
+                    tried += 1;
+                    let height = match heights.get(to - from - 1) {
+                        Some(&height) => height,
+                        None => {
+                            let height = pieces.height(from, to);
+                            if is_kept {
+                                heights.push(height);
+                            }
+                            height
+                        }
+                    };
+                    if let Some(piece) = pieces.fit(height, to == from + 1) {
+                        let ends = &mut ends[to - first];
+                        range = [range[0].min(to), range[1].max(to)];
+                        for label in labels {
+                            let height = Elastic {
+                                min: label.height.min.max(piece.len.min),
+                                opt: label.height.opt.max(piece.len.opt),
+                                max: label.height.max.max(piece.len.max),
+                            };
+                            let mut cost = label.cost + left;
+                            cost.overflow += piece.overflow;
+                            add(ends, Label { cost, height });
+                        }
+                    }
+                    if stops[to - first] != Stop::No || section.len < height.too_long_for {
+                        break;
+                    }
+                }
+                known.count += heights.len() - had;
+            }
+            starts.clear();
+            for to in range[0]..=range[1] {
+                let known = &mut found[to - first];
+                let mut new = std::mem::take(&mut ends[to - first]);
+                // More columns for the same boxes are of no use.
+                new.retain(|label| !known.iter().any(|known| known.is_as_good(label)));
+                if new.is_empty() {
+                    continue;
+                }
+                new.iter().for_each(|&label| add(known, label));
+                let goes_on = matches!(stops[to - first], Stop::No | Stop::Column);
+                if goes_on && !(self.room.is_final && is_remade(list, to)) {
+                    starts.push((to, new));
+                }
+            }
+            if let Tries::Last(count) = tries {
+                keep_last(&mut starts, count, list);
+            }
+        }
+        Ok(Columned {
+            found,
+            begun,
+            tried,
+        })
+    }
+
+    /// Finds the ways to a joint again. If not all have been tried out, this gives also the
+    /// joints at which the columns can begin, by the joint where their section does.
+    fn again(
+        &self,
+        to: usize,
+        list: &List<BlockItem>,
+        heights: &mut Heights,
+        ctx: &Context,
+    ) -> Result<(Search, Begun)> {
+        let mut begun = Begun::new();
+        let mut search = Search::new(self.start, self.room);
+        for looked in self.looked.iter().filter(|l| l.section.joint < to) {
+            let mut looked = Looked { to, ..*looked };
+            if looked.tries == Tries::All {
+                looked.reach.joint = looked.reach.joint.min(to);
+            }
+            let columns = search.look_at(list, looked, heights, ctx)?;
+            if looked.tries != Tries::All {
+                begun.insert(looked.section.joint, columns.begun);
+            }
+        }
+        Ok((search, begun))
+    }
+}
+
 /// How much of a section with columns of this height is empty, spread over all columns. `text` is
 /// the height that its content would have in one of them. It can be a little higher than all
 /// columns together, because a break drops the space around it.
 fn empty(height: Mpt, text: Mpt, columns: u16) -> Mpt {
     height - text / Mpt::from(columns.max(1))
+}
+
+/// Keeps some of the last joints where the next column can begin.
+fn keep_last(starts: &mut Vec<(usize, Vec<Label>)>, count: usize, list: &List<BlockItem>) {
+    let (mut last, mut free) = (count, count);
+    starts.reverse();
+    starts.retain(|(joint, _)| {
+        let is_last = last > 0;
+        last = last.saturating_sub(1);
+        let is_free = free > 0 && column_break(list, *joint) == Cost::default();
+        free -= usize::from(is_free);
+        is_last || is_free
+    });
+    starts.reverse();
 }
 
 /// Adds a label unless another one is as good.
@@ -482,15 +806,19 @@ struct Fitting {
 }
 
 impl Pieces<'_> {
-    /// The boxes between two joints, unless they are too high for a column. One box that is
-    /// higher than the page is in a column at the top of a page.
+    /// The boxes between two joints, unless they are too high for a column
     fn get(&self, from: usize, to: usize) -> Option<Fitting> {
+        self.fit(self.height(from, to), to == from + 1)
+    }
+
+    fn height(&self, from: usize, to: usize) -> Height {
         let list = self.list;
         let repeated = |joint, side: usize| {
             let joint = list.joint(joint);
             joint.map_or(Elastic::ZERO, |joint| joint.repeated[side])
         };
         let mut len = list.extent(from, to);
+        let too_long_for = too_long_for(list, from, to, len.min);
         let first = if to == from + 1 {
             len
         } else {
@@ -501,7 +829,16 @@ impl Pieces<'_> {
         if !repeat {
             len = len - repeated(from, 1) - repeated(to, 0);
         }
-        let is_high = self.is_top && to == from + 1 && len.min > self.page;
+        Height {
+            len,
+            repeat,
+            too_long_for,
+        }
+    }
+
+    /// One box that is higher than the page is in a column at the top of a page.
+    fn fit(&self, Height { len, repeat, .. }: Height, is_one: bool) -> Option<Fitting> {
+        let is_high = self.is_top && is_one && len.min > self.page;
         if len.min > self.len && !is_high {
             return None;
         }
@@ -541,13 +878,13 @@ pub(super) struct Piece {
 /// [way](Search::ways) there has this cost and height. The text can be as high as `len`.
 pub(super) fn arrange(
     list: &List<BlockItem>,
-    (start, room): (Start, Room),
+    (trace, known): (&Trace, &mut Known),
     (to, cost, height): (usize, Cost, Elastic),
     len: Mpt,
     ctx: &Context,
 ) -> Result<Vec<Piece>> {
-    let mut search = Search::new(start, room);
-    search.look_up_to(list, to, ctx)?;
+    let (start, room) = (trace.start, trace.room);
+    let (search, tried) = trace.again(to, list, &mut known.heights, ctx)?;
     let is_it = |way: &&Way| way.to == to && way.cost == cost && way.height == height;
     let ways = search.ways.iter();
     let Some(way) = ways.rev().find(is_it) else {
@@ -588,7 +925,8 @@ pub(super) fn arrange(
             begun,
             used,
         };
-        pieces.extend(fill.fill(from, end, ctx)?);
+        let starts = tried.get(&from).map(Vec::as_slice);
+        pieces.extend(fill.fill([from, end], starts, ctx)?);
         used += len_here;
     }
     Ok(pieces)
@@ -608,31 +946,66 @@ struct Fill<'a> {
 /// where the first of them ends
 type Rest = (Cost, Mpt, usize);
 
+/// The same for each joint from one on, if a column can begin there
+#[derive(PartialEq)]
+struct Rests {
+    first: usize,
+    rests: Vec<Option<Rest>>,
+}
+
+impl Rests {
+    fn at(&self, joint: usize) -> Option<&Rest> {
+        self.rests.get(joint.checked_sub(self.first)?)?.as_ref()
+    }
+}
+
 impl Fill<'_> {
-    /// The columns from `from` to `to` that cost least, and of these the fullest first ones
-    fn fill(&self, from: usize, to: usize, ctx: &Context) -> Result<Vec<Piece>> {
-        // For the columns after each one, what the boxes from a joint on cost there
-        let mut rests: Vec<BTreeMap<usize, Rest>> = Vec::new();
-        for column in (self.begun..self.columns).rev() {
-            let mut best = BTreeMap::new();
-            let is_first = column == self.begun;
-            let starts = if is_first {
-                from..from + 1
-            } else {
-                from + 1..to
-            };
-            for start in starts {
-                ctx.checkpoint()?;
-                if let Some(rest) = self.rest(start, to, rests.last()) {
-                    best.insert(start, rest);
+    /// The columns from `from` to `to` that cost least, and of these the fullest first ones.
+    /// If the ways have not all been tried out, `starts` are the joints at which each column
+    /// begins in those that have been.
+    fn fill(
+        &self,
+        [from, to]: [usize; 2],
+        starts: Option<&[Vec<usize>]>,
+        ctx: &Context,
+    ) -> Result<Vec<Piece>> {
+        let count = usize::from(self.columns.saturating_sub(self.begun));
+        // For so many columns after each one, what the boxes from a joint on cost there
+        let mut rests: Vec<Rests> = Vec::new();
+        for left in 0..count {
+            let is_first = left + 1 == count;
+            let starts = starts.map(|starts| starts.get(count - 1 - left));
+            let joints = match starts {
+                None if is_first => from..(from + 1).min(to),
+                None => from..to,
+                Some(starts) => {
+                    let ends = starts.and_then(|starts| starts.first().zip(starts.last()));
+                    ends.map_or(from..from, |(first, last)| *first..(last + 1).min(to))
                 }
+            };
+            let mut best = Rests {
+                first: joints.start,
+                rests: vec![None; joints.len()],
+            };
+            for (start, rest) in joints.zip(&mut best.rests) {
+                ctx.checkpoint()?;
+                let is_there = |starts: &Vec<usize>| starts.binary_search(&start).is_ok();
+                if starts.is_none_or(|starts| starts.is_some_and(is_there)) {
+                    *rest = self.rest(start, to, rests.last());
+                }
+            }
+            if starts.is_none() && !is_first && rests.last() == Some(&best) {
+                // Further columns make no difference.
+                break;
             }
             rests.push(best);
         }
         let mut pieces = Vec::new();
         let mut at = from;
         for column in self.begun..self.columns {
-            let rest = rests.pop().and_then(|best| best.get(&at).copied());
+            let left = usize::from(self.columns - 1 - column);
+            let rest = rests.get(left).or(rests.last());
+            let rest = rest.and_then(|best| best.at(at).copied());
             let Some((_, _, end)) = rest else {
                 break;
             };
@@ -677,7 +1050,7 @@ impl Fill<'_> {
         }
     }
 
-    fn rest(&self, from: usize, to: usize, next: Option<&BTreeMap<usize, Rest>>) -> Option<Rest> {
+    fn rest(&self, from: usize, to: usize, next: Option<&Rests>) -> Option<Rest> {
         let list = self.pieces.list;
         let mut best: Option<Rest> = None;
         for end in from + 1..=to {
@@ -693,7 +1066,7 @@ impl Fill<'_> {
                 let after = if end == to {
                     Some((Cost::default(), 0))
                 } else {
-                    let after = next.and_then(|next| next.get(&end));
+                    let after = next.and_then(|next| next.at(end));
                     after.map(|&(cost, shrunk, _)| (column_break(list, end) + cost, shrunk))
                 };
                 if let Some((later, more)) = after.filter(|_| is_open) {

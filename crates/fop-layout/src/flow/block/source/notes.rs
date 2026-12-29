@@ -70,7 +70,7 @@ impl Series<'_> {
 
     /// The space around an insert next to the one before it and to the separator
     fn space(&self, kind: InsertKind, before: Option<&Insert>, list: &List<BlockItem>) -> [Mpt; 2] {
-        let before = before.map_or(0, |before| distance(&before.list, list));
+        let before = before.map_or(0, |before| distance(before.list(), list));
         let around = match kind {
             InsertKind::Footnote => distance(&self.above, list),
             InsertKind::BeforeFloat => distance(list, &self.above),
@@ -166,10 +166,9 @@ impl<'t> FlowSource<'t> {
                     let series = cx.inserts.of_mut(kind);
                     let before = range.end.checked_sub(1).and_then(|last| series.get(last));
                     let space = part.space(kind, before, &list);
-                    series.push(Insert {
-                        space,
-                        ..Insert::new(kind, Some(note.node), list)
-                    });
+                    let mut insert = Insert::new(kind, Some(note.node), list);
+                    insert.space = space;
+                    series.push(insert);
                     part.sources.push_back(source);
                     range.end += 1;
                 }
@@ -209,7 +208,7 @@ impl<'t> FlowSource<'t> {
                 let (Some(source), Some(insert)) = (source, insert) else {
                     continue;
                 };
-                let mut list = std::mem::take(&mut insert.list);
+                let mut list = insert.take();
                 if let Some(at) = list.resume(joint) {
                     let mut most = limit;
                     loop {
@@ -232,7 +231,8 @@ impl<'t> FlowSource<'t> {
                 let before = number.checked_sub(1).and_then(|before| series.get(before));
                 let space = part.space(kind, before, &list);
                 if let Some(insert) = series.get_mut(number) {
-                    (insert.list, insert.space) = (list, space);
+                    insert.put(list);
+                    insert.space = space;
                 }
             }
         }

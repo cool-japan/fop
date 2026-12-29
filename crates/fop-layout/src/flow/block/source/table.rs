@@ -33,7 +33,8 @@ const UNBROKEN: Mpt = Mpt::MAX / 4;
 type Object = (NodeId, Arc<ComputedStyle>);
 
 /// The cells of a table are made to measure them, and once more for their places if there
-/// are more than this. A long table would otherwise be in memory as a whole.
+/// are more than this and than one row has. A long table would otherwise be in memory as a
+/// whole, as every row is.
 const KEPT_CELLS: usize = if cfg!(test) { 3 } else { 500 };
 
 /// The parts of a table that are still to come
@@ -302,6 +303,7 @@ impl<'t> FlowSource<'t> {
         if table.is_measured() {
             cx.ids.note_measured_table();
             let mut widths = Vec::new();
+            let kept = KEPT_CELLS.max(table.columns());
             for number in table.measured_cells() {
                 let (node, style) = table.cell_object(number);
                 cx.services.ctx.checkpoint()?;
@@ -312,7 +314,7 @@ impl<'t> FlowSource<'t> {
                 // If tables in each other were measured again and again, their cells would be
                 // made twice as often in each of them as in the one around it.
                 let has_measured = cx.ids.measured_tables() > tables;
-                let is_kept = measured.len() < KEPT_CELLS || has_measured || keeps_all();
+                let is_kept = measured.len() < kept || has_measured || keeps_all();
                 if let Some(start) = list.resume(0).filter(|_| is_kept) {
                     measured.insert(number, Measured { source, start });
                 }

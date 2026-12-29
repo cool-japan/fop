@@ -131,6 +131,56 @@ fn broken_objects_have_one_edge() {
     assert_eq!(places, [(2, 1), (4, 2)]);
 }
 
+/// Lines from left to right, some objects of which begin or end in another line: the short
+/// way gives what the long one does, and it is taken if every object has text.
+#[test]
+fn usual_lines_keep_their_order() {
+    let mut seed = 7_u64;
+    let mut below = |limit: u64| {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695);
+        (seed >> 33) % limit
+    };
+    let mut kept = 0;
+    for _ in 0..20_000 {
+        let (mut text, mut edges) = (Vec::new(), Vec::new());
+        let (mut open, mut runs, mut objects) = (vec![100, 101], 0, 0);
+        for _ in 0..below(10) {
+            let (frame, first) = match below(4) {
+                0 => {
+                    objects += 1;
+                    open.push(objects);
+                    (objects, true)
+                }
+                1 => match open.pop() {
+                    Some(frame) => (frame, false),
+                    None => continue,
+                },
+                _ => {
+                    text.push(Logical::Part(Part::Run(runs)));
+                    runs += 1;
+                    continue;
+                }
+            };
+            text.push(Logical::Edge(edges.len()));
+            edges.push(Edge {
+                frame: FrameId(frame),
+                first,
+                left: first,
+                len: 1,
+                space: 0,
+                border: true,
+            });
+        }
+        let levels = vec![0; runs];
+        let found = rearranged(&text, &edges, &levels, 0);
+        assert_eq!(visual(&text, &edges, &levels, 0), found, "{text:?}");
+        kept += usize::from(!edges.is_empty() && keeps_order(&text, &edges, &levels, 0));
+    }
+    assert!(kept > 2_000, "{kept}");
+}
+
 /// Every line of up to three objects and six runs of three levels, against the rule itself:
 /// the edges are beside the outermost parts of an object, and nothing is lost.
 #[test]
@@ -173,6 +223,7 @@ fn random_lines_against_the_rule() {
         let levels: Vec<u8> = order.iter().map(|&run| levels[run]).collect();
         let base = below(2) as u8;
         let found = visual(&text, &edges, &levels, base);
+        assert_eq!(found, rearranged(&text, &edges, &levels, base), "{source}");
         assert_eq!(found.len(), text.len(), "{source}");
         let at = |wanted: Visual| {
             let place = found.iter().position(|item| *item == wanted);

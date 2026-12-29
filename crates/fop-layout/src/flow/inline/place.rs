@@ -11,7 +11,9 @@ use crate::flow::axes::{Axes, LogicalPoint, LogicalRect, LogicalSize, PhysicalRe
 use crate::flow::block::viewport::Viewport;
 use crate::flow::block::Anchor;
 use crate::flow::element::Elastic;
+use crate::flow::few::Few;
 use crate::flow::frame::{between, Between, Case, Frame, FrameId};
+use crate::flow::hash::NumberMap;
 use crate::flow::style::{base_direction, CONTENT_OVERFLOW};
 use crate::flow::Mpt;
 use crate::Services;
@@ -20,7 +22,6 @@ use fop_core::style::{TextAlign, TextAlignLast};
 use fop_core::{ComputedStyle, NodeId, Result};
 use fop_fonts::{BaseDirection, ShapedLine};
 use fop_types::Length;
-use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -103,7 +104,7 @@ pub(super) fn points(length: Mpt) -> i32 {
 }
 
 /// A line on a page
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Placed {
     /// Its areas, unless something is missing
     pub nodes: Vec<PageNode>,
@@ -149,6 +150,29 @@ pub fn place_line(
         reference,
         numbers,
     };
+    let flipped = if reference.bound_at_end {
+        line.flipped
+    } else {
+        0
+    };
+    let start = at.i + line.start + flipped;
+    let rect = |i, len| {
+        reference.rect(LogicalRect {
+            at: LogicalPoint { i, b: at.b },
+            size: LogicalSize { i: len, b: height },
+        })
+    };
+    // Indents can leave less than nothing.
+    let area = rect(start, line.width.max(0));
+    let pieces = paragraph.pieces_of(from, to);
+    if let Some(missing) = numbers.all_missing(paragraph, pieces) {
+        // The same is done again when they are known. A table of contents has many such lines.
+        return Ok(Placed {
+            area,
+            missing,
+            ..Placed::default()
+        });
+    }
     let mut content = LineContent::new(services, paragraph, from..to, &spot)?;
     let style = &paragraph.frame.style;
     let align = alignment(style, line.last, reference.bound_at_end);
@@ -166,20 +190,6 @@ pub fn place_line(
         _ => 0,
     };
 
-    let flipped = if reference.bound_at_end {
-        line.flipped
-    } else {
-        0
-    };
-    let start = at.i + line.start + flipped;
-    let rect = |i, len| {
-        reference.rect(LogicalRect {
-            at: LogicalPoint { i, b: at.b },
-            size: LogicalSize { i: len, b: height },
-        })
-    };
-    // Indents can leave less than nothing.
-    let area = rect(start, line.width.max(0));
     // Half of what a line loses is above its text.
     let baseline = line.baseline + (height - line.height.opt) / 2;
     let baseline = area[1].saturating_add(points(baseline));
@@ -305,7 +315,7 @@ pub(super) struct LineContent<'p> {
     edges: Vec<Edge>,
     /// The numbers that take the place of reserved text, by the first of the runs of
     /// that. The room of the reserved text has to be taken away.
-    slots: HashMap<usize, Option<ShapedLine>>,
+    slots: NumberMap<usize, Option<ShapedLine>>,
     /// How much shorter the numbers are than what was reserved
     saved: Mpt,
     /// The first number that is longer
@@ -345,7 +355,7 @@ impl<'p> LineContent<'p> {
             bound: Vec::new(),
             continued: Vec::new(),
             edges: Vec::new(),
-            slots: HashMap::new(),
+            slots: NumberMap::default(),
             saved: 0,
             long: None,
             ratio: 0.0,
@@ -387,12 +397,13 @@ impl<'p> LineContent<'p> {
     /// Puts everything into the order of the page.
     fn arrange(&mut self) {
         let runs = &self.shaped.runs;
-        let mut order: Vec<usize> = (0..runs.len()).collect();
+        let mut order: Few<usize, 8> = Few::default();
+        order.extend(0..runs.len());
         order.sort_by_key(|&run| runs[run].range.start);
-        let mut order = order.into_iter().peekable();
+        let mut order = order.iter().copied().peekable();
         let pieces = &self.paragraph.text.pieces;
 
-        let mut text = Vec::new();
+        let mut text = Vec::with_capacity(2 * self.pieces.len() + 2);
         self.add_joint(self.pieces.start, Case::After, &mut text);
         for number in self.pieces.clone() {
             super::collect::work(1);
@@ -413,11 +424,13 @@ impl<'p> LineContent<'p> {
         }
         self.add_joint(self.pieces.end, Case::Before, &mut text);
 
-        let levels: Vec<u8> = self.shaped.runs.iter().map(|run| run.level).collect();
+        let mut levels: Few<u8, 8> = Few::default();
+        levels.extend(self.shaped.runs.iter().map(|run| run.level));
         let base = match base_direction(&self.paragraph.frame.style) {
             BaseDirection::RightToLeft => 1,
             _ => 0,
         };
+        self.items.reserve(text.len());
         for item in order::visual(&text, &self.edges, &levels, base) {
             let run = match item {
                 Visual::Edge(edge) => {
@@ -457,10 +470,16 @@ impl<'p> LineContent<'p> {
         // What ends at the start of the line belongs to the one before.
         if case != Case::After {
             let before = at.saturating_sub(1);
-            (between.closing.iter()).for_each(|frame| bind(frame, false, before));
+            between
+                .closing()
+                .iter()
+                .for_each(|frame| bind(frame, false, before));
         }
         if case != Case::Before {
-            (between.opening.iter()).for_each(|frame| bind(frame, true, at));
+            between
+                .opening()
+                .iter()
+                .for_each(|frame| bind(frame, true, at));
         }
         if case == Case::After {
             let anchors = between.broken_frames().flat_map(|frame| &frame.anchors);
@@ -547,7 +566,7 @@ impl<'p> LineContent<'p> {
             return;
         }
         let rule = self.paragraph.text.rule;
-        let widths = |shaped: &ShapedLine, slots: &HashMap<usize, Option<ShapedLine>>| {
+        let widths = |shaped: &ShapedLine, slots: &NumberMap<usize, Option<ShapedLine>>| {
             let runs = self.items.iter().filter_map(|item| match item {
                 Item::Runs(runs) if slots.contains_key(&runs.start) => Some(runs.clone()),
                 _ => None,
@@ -608,7 +627,7 @@ impl<'p> LineContent<'p> {
         }
         let start = x;
         // Where they begin, and where the last part of them ends
-        let (mut pieces, mut edges) = (HashMap::new(), HashMap::new());
+        let (mut pieces, mut edges) = (NumberMap::default(), NumberMap::default());
         for item in &self.items {
             match item {
                 &Item::Edge(edge) => {

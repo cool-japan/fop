@@ -87,7 +87,7 @@ impl Stack {
             at += match before.and_then(|number| Some((number, series.get(number)?))) {
                 Some((number, insert)) if number + 1 != part.number => {
                     let next = series.get(part.number).filter(|_| place.1 == 0);
-                    next.map_or(0, |next| distance(&insert.list, &next.list))
+                    next.map_or(0, |next| distance(insert.list(), next.list()))
                 }
                 before => {
                     let is_first = before.is_none();

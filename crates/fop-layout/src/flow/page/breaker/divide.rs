@@ -1,17 +1,17 @@
 //! Pages with several columns: what fits them, and which boxes are in which column
 
 use super::{
-    is_section, is_to_remake, is_too_long, measure, Begun, Chosen, Cost, Fault, Node, PageBreaker,
-    Parts, Passed, Place, Sheet, Text,
+    is_section, is_to_remake, is_too_long, Begun, Chosen, Cost, Fault, Node, PageBreaker, Parts,
+    Passed, Place, Sheet,
 };
 use crate::flow::block::{BlockItem, BlockSource};
 use crate::flow::build::height;
 use crate::flow::element::{BreakTo, Elastic, List};
-use crate::flow::page::columns::{self, arrange, Piece, Room, Search, Start, Way};
+use crate::flow::page::columns::{self, arrange, Found, Piece, Reach, Room, Search, Start};
 use crate::flow::page::inserts::InsertRange;
 use crate::flow::{LayoutContext, Mpt};
 use fop_context::Context;
-use fop_core::Result;
+use fop_core::{FopError, Result};
 
 impl PageBreaker {
     /// Where the text of the page begins that a state is at
@@ -21,8 +21,7 @@ impl PageBreaker {
     }
 
     /// Finds the ways to end a page with several columns, for a page inside of the text and for
-    /// the last one, and takes the boxes for that from the source. Gives also the joint that no
-    /// way goes beyond.
+    /// the last one, and takes the boxes for that from the source.
     pub(super) fn load_page(
         &mut self,
         start: Start,
@@ -30,24 +29,24 @@ impl PageBreaker {
         list: &mut List<BlockItem>,
         source: &mut dyn BlockSource,
         cx: &mut LayoutContext<'_>,
-    ) -> Result<([Vec<Way>; 2], usize)> {
+    ) -> Result<[Found; 2]> {
         let is_other = last.measure != self.measure;
         // What is laid out for a last page is not laid out again inside of it.
         let is_final = normal.measure != self.measure;
-        let (ways, end) = self.ways(start, normal.room(is_final), list, source, cx)?;
+        let ways = self.ways(start, normal.room(is_final), list, source, cx)?;
         if normal == last {
-            return Ok(([ways.clone(), ways], end));
+            return Ok([ways.clone(), ways]);
         }
         let len = self.room(last);
         let room = Room {
             len,
             ..last.room(is_other)
         };
-        let (others, other_end) = self.ways(start, room, list, source, cx)?;
-        Ok(([ways, others], end.max(other_end)))
+        let others = self.ways(start, room, list, source, cx)?;
+        Ok([ways, others])
     }
 
-    /// The ways to end a page of one kind, and the joint that none goes beyond
+    /// The ways to end a page of one kind
     pub(super) fn ways(
         &mut self,
         start: Start,
@@ -55,26 +54,36 @@ impl PageBreaker {
         list: &mut List<BlockItem>,
         source: &mut dyn BlockSource,
         cx: &mut LayoutContext<'_>,
-    ) -> Result<(Vec<Way>, usize)> {
+    ) -> Result<Found> {
         // The first box tells how many columns it has.
         self.fill(list, source, cx, |l| start.joint < l.len())?;
+        self.known.drop_before(self.nodes[0].joint);
+        if let Some(known) = self.known.find(start, room).filter(|_| !self.is_cut_off) {
+            self.look();
+            return Ok(known);
+        }
         let mut search = Search::new(start, room);
         let mut reach = start.joint + 1;
         while let Some(section) = search.section(list) {
             reach = section.joint;
+            let mut column = 0;
             for _ in 0..section.columns {
+                let from = reach;
                 reach = self.load_column(reach, section.len, list, source, cx)?;
+                column = column.max(reach - from);
                 if self.is_cut_off || columns::is_last_column(list, reach) {
                     break;
                 }
             }
             if self.is_cut_off {
-                break;
+                return Ok(search.end(reach));
             }
-            search.look(list, section, reach, cx.services.ctx)?;
+            let joint = reach;
+            let looked = (section, Reach { joint, column });
+            search.look(list, looked, &mut self.known, cx.services.ctx)?;
             self.look();
         }
-        Ok((search.ways, reach))
+        Ok(self.known.add(search, reach))
     }
 
     /// Takes boxes until a column that begins at `from` is too long or something ends it, and
@@ -126,11 +135,18 @@ impl PageBreaker {
             let mut pieces = if sheet.columns == 1 {
                 sections(list, &page)
             } else {
-                let Text { cost, height, room } = passed.step.text;
-                // A page of another width is laid out for that now, and stays.
-                let is_final = sheet.measure != measure(parts, page.place);
-                let end = (page.to, cost, height);
-                arrange(list, (start, sheet.room(is_final)), end, room, ctx)?
+                let Some(text) = &passed.step.text else {
+                    let message = "a page was not divided among its columns";
+                    return Err(FopError::Layout(message.into()));
+                };
+                let known = &mut self.known;
+                arrange(
+                    list,
+                    (&text.trace, known),
+                    (page.to, text.cost, text.height),
+                    passed.step.room,
+                    ctx,
+                )?
             };
             let is_cut =
                 |pair: &[Piece]| pair[1].column > pair[0].column && is_to_remake(list, pair[0].to);
@@ -157,7 +173,7 @@ impl PageBreaker {
                         page: page.place.page,
                         column: piece.column,
                         used: piece.used,
-                        notes: sheet.len - passed.step.text.room,
+                        notes: sheet.len - passed.step.room,
                     },
                     columns: piece.columns,
                     ends_page,
@@ -215,7 +231,7 @@ impl PageBreaker {
             ..from.clone()
         }];
         self.open.clear();
-        let key = self.key(0, list, parts);
+        let key = self.key(self.nodes[0].begins(), list, parts);
         self.open.insert(key, 0);
     }
 

@@ -11,11 +11,12 @@ use crate::flow::block::source::window::{inline_container, Around, Surroundings}
 use crate::flow::block::Anchor;
 use crate::flow::element::Elastic;
 use crate::flow::frame::{Edge, Frame, FrameId, FrameKind, SpaceSpec};
+use crate::flow::hash::{NumberMap, NumberSet};
 use crate::flow::page::inserts::{InsertKind, Note, MISPLACED_NOTE};
 use crate::flow::page::number::NumberFormat;
 use crate::flow::reference::check_citation;
 use crate::flow::style::{
-    base_direction, inline_edges, inline_spaces, FontStyles, TextStyles, CONTENT_OVERFLOW,
+    base_direction, inline_edges, inline_spaces, FontStyles, CONTENT_OVERFLOW,
 };
 use crate::flow::tree::{
     anchors, anchors_within, is_block_level, page_sequence, FrameIds, Visit, Walk,
@@ -32,7 +33,7 @@ use fop_fonts::{JustifyRule, LineBreakRule, ParagraphInput, TextSpan, TextStyle}
 use fop_resources::{uri_specification, ImageError, ImageFormat, ImageId};
 use fop_types::{DiagnosticCode, Length};
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 /// The end of an embedding or override of the bidi algorithm
@@ -107,7 +108,6 @@ enum Away {
 /// block while it lays out what is inside of them.
 #[derive(Debug)]
 pub struct Collector {
-    styles: TextStyles,
     /// What percentages refer to
     base: Length,
     /// The `fo:block` or other object that the text is in
@@ -153,7 +153,7 @@ struct Gather<'g> {
     /// Whether the character before was part of a word, for `text-transform`
     in_word: bool,
     /// Where the links lead that are open here
-    links: HashMap<NodeId, LinkTarget>,
+    links: NumberMap<NodeId, LinkTarget>,
     /// The starts of the objects around the next block that have had no content yet. The
     /// last piece has them as well.
     begun: Vec<Anchor>,
@@ -173,7 +173,6 @@ impl Collector {
     ) -> Self {
         let (block, block_style) = block;
         Self {
-            styles: TextStyles::default(),
             base,
             block,
             block_style,
@@ -259,7 +258,7 @@ impl Collector {
             units: Vec::new(),
             removed: RemovedCounts::default(),
             in_word: false,
-            links: HashMap::new(),
+            links: NumberMap::default(),
             begun: Vec::new(),
         }
         .run(walk)
@@ -318,7 +317,7 @@ impl Gather<'_> {
     }
 
     fn style(&mut self, style: &Arc<ComputedStyle>) -> FontStyles {
-        self.all.styles.get(self.services.fonts, style)
+        self.ids.styles.get(self.services.fonts, style)
     }
 
     fn enter<'t>(&mut self, walk: &mut Walk<'t>, id: NodeId, node: &'t FoNode) -> Result<()> {
@@ -601,7 +600,7 @@ impl Gather<'_> {
     /// White space that has been removed is no content of an object.
     fn interrupt(&mut self) {
         let opens = self.all.open.iter().zip(1..);
-        let opens: HashMap<FrameId, usize> = opens.map(|(open, n)| (open.frame.id, n)).collect();
+        let opens: NumberMap<FrameId, usize> = opens.map(|(open, n)| (open.frame.id, n)).collect();
         if opens.is_empty() {
             return;
         }
@@ -644,7 +643,7 @@ impl Gather<'_> {
         if used == 0 {
             return;
         }
-        let mut changed: HashMap<FrameId, Arc<Frame>> = HashMap::new();
+        let mut changed: NumberMap<FrameId, Arc<Frame>> = NumberMap::default();
         let mut parent = Arc::clone(&self.root);
         for open in self.all.open.iter().take_while(|open| open.used) {
             parent = cut(&open.frame, Some(1), &parent);
@@ -770,8 +769,8 @@ impl Gather<'_> {
         let inline = &style.inline;
         let treat = inline.treat_as_word_space;
         let mut fonts = self.style(style);
-        fonts.normal = self.all.styles.word_space(&fonts.normal, treat);
-        fonts.small = fonts.small.map(|s| self.all.styles.word_space(&s, treat));
+        fonts.normal = self.ids.styles.word_space(&fonts.normal, treat);
+        fonts.small = fonts.small.map(|s| self.ids.styles.word_space(&s, treat));
         let text = character.encode_utf8(&mut [0; 4]).to_owned();
         self.styled(&text, style, &fonts, inline.suppress_at_line_break);
     }
@@ -1076,7 +1075,7 @@ impl Gather<'_> {
         for unit in &units {
             seen[unit.piece as usize] = true;
         }
-        let mut known = HashSet::new();
+        let mut known = NumberSet::default();
         for (draft, seen) in drafts.iter().zip(seen) {
             if seen || draft.kind != InlineKind::Text {
                 adds_marks(&draft.frame, &mut known);
@@ -1142,7 +1141,7 @@ impl Gather<'_> {
         }
         // Without a line there is no other place for what is bound to objects.
         let mut begun = Vec::new();
-        let mut ended = HashSet::new();
+        let mut ended = NumberSet::default();
         let others = pieces.len() - usize::from(!self.begun.is_empty());
         if let Some(first) = pieces[..others].iter().position(is_visible) {
             if others < pieces.len() {
@@ -1156,7 +1155,10 @@ impl Gather<'_> {
 
         let services = self.services;
         let block = &self.all.block_style;
-        let boxes = set_reach(&mut pieces, block, self.all.base, tree, services.fonts);
+        let boxes = {
+            let styles = (&mut self.ids.styles, services.fonts);
+            set_reach(&mut pieces, block, self.all.base, tree, styles)
+        };
         let has_elastic_leader = pieces.iter().any(|piece| {
             matches!(piece.kind, InlineKind::Leader(_)) && piece.len.min < piece.len.opt
         });
@@ -1194,15 +1196,10 @@ impl Gather<'_> {
     /// of the block, and an eighth of an em between ideographs
     fn rule(&mut self) -> Result<JustifyRule> {
         let block = Arc::clone(&self.all.block_style);
-        let style = self.style(&block).normal;
-        let plain = TextStyle::new(style.font.clone(), style.size);
-        let space = self
-            .services
-            .fonts
-            .shape_line(self.services.ctx, " ", &plain)?;
+        let space = self.ids.styles.space(self.services, &block)?;
         Ok(JustifyRule {
-            space: Length::from_mpt(space.width().to_mpt() / 2),
-            ideograph: Length::from_mpt(style.size.to_mpt() / 8),
+            space: Length::from_mpt(space.to_mpt() / 2),
+            ideograph: Length::from_mpt(block.font.size.to_mpt() / 8),
         })
     }
 }
@@ -1303,16 +1300,16 @@ fn is_visible(piece: &Piece) -> bool {
 
 /// The ends of the objects that have begun before the paragraph and end before the last of
 /// these pieces, which is the first that can be seen: a block was the last content of them.
-fn ended_before(pieces: &[Piece]) -> HashSet<Anchor> {
+fn ended_before(pieces: &[Piece]) -> NumberSet<Anchor> {
     let Some((first, before)) = pieces.split_last() else {
-        return HashSet::new();
+        return NumberSet::default();
     };
     if before.is_empty() {
-        return HashSet::new();
+        return NumberSet::default();
     }
     let around = std::iter::successors(Some(&first.frame), |frame| frame.around());
-    let mut known: HashSet<FrameId> = around.map(|frame| frame.id).collect();
-    let mut ended = HashSet::new();
+    let mut known: NumberSet<FrameId> = around.map(|frame| frame.id).collect();
+    let mut ended = NumberSet::default();
     for piece in before {
         let mut next = Some(&piece.frame);
         while let Some(frame) = next.filter(|frame| known.insert(frame.id)) {
@@ -1329,7 +1326,7 @@ fn ended_before(pieces: &[Piece]) -> HashSet<Anchor> {
 
 /// Adds a frame and those around it to the ones that have a piece. Tells whether one of
 /// those that had none leaves something on its line.
-fn adds_marks(frame: &Arc<Frame>, known: &mut HashSet<FrameId>) -> bool {
+fn adds_marks(frame: &Arc<Frame>, known: &mut NumberSet<FrameId>) -> bool {
     let mut found = false;
     let mut next = Some(frame);
     while let Some(frame) = next.filter(|frame| known.insert(frame.id)) {

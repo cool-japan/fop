@@ -9,15 +9,15 @@
 //! baselines are derived from these, as 7.14.1 allows for fonts without a table.
 
 use crate::flow::frame::{Frame, FrameId};
-use crate::flow::style::font_request;
+use crate::flow::hash::NumberMap;
+use crate::flow::style::TextStyles;
 use crate::flow::Mpt;
 use fop_core::style::{
     AlignmentAdjust, AlignmentBaseline, BaselineShift, DominantBaseline, LineHeight,
 };
 use fop_core::{ComputedStyle, FoNodeData, FoTree};
-use fop_fonts::FontSession;
+use fop_fonts::{FontSession, LineMetrics};
 use fop_types::Length;
-use std::collections::HashMap;
 use std::sync::Arc;
 
 /// `line-height="normal"` in percent of the font size (7.16.4 recommends 100 to 120)
@@ -73,8 +73,7 @@ impl Heights {
 }
 
 impl Table {
-    fn of(fonts: &FontSession, style: &ComputedStyle) -> Self {
-        let metrics = fonts.primary_metrics(&font_request(style), style.font.size);
+    fn of(metrics: LineMetrics) -> Self {
         Self::Font {
             ascent: metrics.ascent.to_mpt(),
             descent: metrics.descent.to_mpt(),
@@ -142,25 +141,31 @@ pub(super) struct Placed {
 /// The places of all objects of a paragraph
 pub(super) struct Baselines<'b> {
     pub tree: &'b FoTree,
-    pub fonts: &'b FontSession,
+    styles: (&'b mut TextStyles, &'b FontSession),
     /// The heights of graphics, rules and containers, by their frames
-    pub graphics: HashMap<FrameId, Heights>,
+    pub graphics: NumberMap<FrameId, Heights>,
     /// By the address of the frame
-    known: HashMap<*const Frame, Placed>,
+    known: NumberMap<*const Frame, Placed>,
 }
 
 impl<'b> Baselines<'b> {
     pub fn new(
         tree: &'b FoTree,
-        fonts: &'b FontSession,
-        graphics: HashMap<FrameId, Heights>,
+        styles: (&'b mut TextStyles, &'b FontSession),
+        graphics: NumberMap<FrameId, Heights>,
     ) -> Self {
         Self {
             tree,
-            fonts,
+            styles,
             graphics,
-            known: HashMap::new(),
+            known: NumberMap::default(),
         }
+    }
+
+    /// The heights of the first font of a style
+    pub fn metrics(&mut self, style: &Arc<ComputedStyle>) -> LineMetrics {
+        let (styles, fonts) = &mut self.styles;
+        styles.metrics(fonts, style)
     }
 
     /// The place of the object of a frame. Each frame is looked at once.
@@ -194,27 +199,27 @@ impl<'b> Baselines<'b> {
         }
     }
 
-    fn root(&self, style: &ComputedStyle) -> Placed {
+    fn root(&mut self, style: &Arc<ComputedStyle>) -> Placed {
         Placed {
             shift: 0,
             raised: 0,
-            table: Table::of(self.fonts, style),
+            table: Table::of(self.metrics(style)),
             origin: 0,
             dominant: named(style.inline.dominant_baseline)
                 .unwrap_or(AlignmentBaseline::Alphabetic),
         }
     }
 
-    fn child(&self, frame: &Frame, parent: &Placed, around: &ComputedStyle) -> Placed {
+    fn child(&mut self, frame: &Frame, parent: &Placed, around: &ComputedStyle) -> Placed {
         if !self.is_aligned(frame) {
             return *parent;
         }
-        let style = &*frame.style;
+        let style = &frame.style;
         let given = &style.inline;
         let graphic = self.graphics.get(&frame.id).copied();
         let table = match graphic {
             Some(heights) => heights.table(),
-            None => Table::of(self.fonts, style),
+            None => Table::of(self.metrics(style)),
         };
         let of_parent = match given.alignment_baseline {
             AlignmentBaseline::Auto | AlignmentBaseline::Baseline => parent.dominant,

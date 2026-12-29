@@ -468,9 +468,9 @@ fn frames_made_again_give_the_same_joint() {
             let same = between(Some(&old[4]), &[], Some(&old[depth]));
             let again = between(Some(&old[4]), &[], Some(&new[depth]));
             assert_eq!(same.joint(false), again.joint(false));
-            assert_eq!(again.closing.len(), 4 - depth);
-            assert!(again.opening.is_empty());
-            let common = again.common.expect("test: a common frame");
+            assert_eq!(again.closing().len(), 4 - depth);
+            assert!(again.opening().is_empty());
+            let common = again.common().expect("test: a common frame");
             assert_eq!(common.inline, 0..250, "that of the new width");
         }
     }

@@ -600,7 +600,7 @@ impl<'l> AreaBuilder<'_, '_, 'l> {
             }
             // A reference should lead to what follows: the first block that begins here, or
             // the line.
-            let outermost = around.opening.iter().find(|f| f.kind != FrameKind::Flow);
+            let outermost = around.opening().iter().find(|f| f.kind != FrameKind::Flow);
             let open = outermost
                 .filter(|_| case != Case::Before)
                 .and_then(|outermost| {
@@ -705,7 +705,7 @@ impl<'l> AreaBuilder<'_, '_, 'l> {
         let Some(around) = self.list.between(number) else {
             return Ok(());
         };
-        work(1 + around.closing.len() + around.opening.len());
+        work(1 + around.closing().len() + around.opening().len());
         // Lines beside floats are where they have been broken for.
         let next = self.list.get(number).filter(|_| case != Case::Before);
         let beside = next.and_then(|item| item.payload.beside.as_deref());

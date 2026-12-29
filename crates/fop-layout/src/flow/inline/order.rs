@@ -8,11 +8,12 @@
 
 use super::boxes::EdgeMark;
 use crate::flow::element::Elastic;
-use crate::flow::frame::{Between, Case, FrameId};
+use crate::flow::few::Few;
+use crate::flow::frame::{Between, Case, FrameId, Mark};
+use crate::flow::hash::NumberSet;
 use crate::flow::style::base_direction;
 use crate::flow::Mpt;
 use fop_fonts::BaseDirection;
-use std::collections::HashSet;
 
 /// An edge of an inline object with the space around it
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,19 +50,19 @@ impl Edge {
 /// Adds the edges of one joint, in the order of the text. They are as long as the joint;
 /// `ratio` tells how far its spaces are stretched or shrunk.
 pub(super) fn joint_edges(around: &Between<'_>, case: Case, ratio: f64, edges: &mut Vec<Edge>) {
-    let mut marks = Vec::new();
+    let mut marks: Few<Mark<'_>, 4> = Few::default();
     let set = |space: Elastic| space.at(ratio);
     let whole = around.place(case, true, set, |mark| marks.push(mark));
     if marks.is_empty() {
         return;
     }
-    let broken: HashSet<FrameId> = match case {
-        Case::None => HashSet::new(),
+    let broken: NumberSet<FrameId> = match case {
+        Case::None => NumberSet::default(),
         _ => around.broken_frames().map(|frame| frame.id).collect(),
     };
     let start = edges.len();
     let mut at = 0;
-    for mark in marks {
+    for mark in &*marks {
         let edge = &mark.frame.edge[mark.side];
         let is_broken = broken.contains(&mark.frame.id);
         let len = if is_broken {
@@ -124,6 +125,50 @@ pub(super) enum Logical {
 /// `levels` are the bidi levels of the runs from left to right, and `base` is that of the
 /// paragraph.
 pub(super) fn visual(text: &[Logical], edges: &[Edge], levels: &[u8], base: u8) -> Vec<Visual> {
+    if keeps_order(text, edges, levels, base) {
+        // The usual line
+        let part = |item: &Logical| match *item {
+            Logical::Part(part) => Visual::Part(part),
+            Logical::Edge(edge) => Visual::Edge(edge),
+        };
+        return text.iter().map(part).collect();
+    }
+    rearranged(text, edges, levels, base)
+}
+
+/// Whether it is plain that nothing changes its place: all text goes from left to right, and
+/// every object that begins or ends has text
+fn keeps_order(text: &[Logical], edges: &[Edge], levels: &[u8], base: u8) -> bool {
+    if base != 0 || levels.iter().any(|&level| level != 0) {
+        return false;
+    }
+    if edges.is_empty() {
+        return true;
+    }
+    // Whether an object has begun without any text yet
+    let mut is_open = false;
+    let mut runs = 0;
+    for item in text {
+        match *item {
+            Logical::Part(Part::Run(run)) if run == runs => {
+                runs += 1;
+                is_open = false;
+            }
+            Logical::Part(_) => return false,
+            Logical::Edge(edge) => {
+                let edge = &edges[edge];
+                if edge.left != edge.first || !edge.first && (is_open || runs == 0) {
+                    return false;
+                }
+                is_open |= edge.first;
+            }
+        }
+    }
+    !is_open && runs == levels.len()
+}
+
+/// The same for any line
+fn rearranged(text: &[Logical], edges: &[Edge], levels: &[u8], base: u8) -> Vec<Visual> {
     let parts = place_parts(text, levels, base);
     let mut places = vec![0; text.len()];
     for (place, &(number, _)) in parts.iter().enumerate() {

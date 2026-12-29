@@ -48,7 +48,9 @@ pub struct Insert {
     /// The object whose content it is, and which tells its place in the document
     pub node: Option<NodeId>,
     /// Its content, complete
-    pub list: List<BlockItem>,
+    list: List<BlockItem>,
+    /// The height of all of it, which is asked for by every page that it could be on
+    height: Mpt,
     /// The space after the insert before it, and the one next to the separator if nothing is
     /// between them: in front of a footnote, but after a before-float
     pub space: [Mpt; 2],
@@ -57,13 +59,32 @@ pub struct Insert {
 impl Insert {
     /// One without a space in front of it
     #[must_use]
-    pub const fn new(kind: InsertKind, node: Option<NodeId>, list: List<BlockItem>) -> Self {
+    pub fn new(kind: InsertKind, node: Option<NodeId>, list: List<BlockItem>) -> Self {
         Self {
             kind,
             node,
+            height: list.extent(0, list.len()).opt,
             list,
             space: [0; 2],
         }
+    }
+
+    /// Its content
+    #[must_use]
+    pub const fn list(&self) -> &List<BlockItem> {
+        &self.list
+    }
+
+    /// Takes the content out to make it again. It has to be given back with [`Self::put`].
+    pub fn take(&mut self) -> List<BlockItem> {
+        self.height = 0;
+        std::mem::take(&mut self.list)
+    }
+
+    /// Gives it other content.
+    pub fn put(&mut self, list: List<BlockItem>) {
+        self.height = list.extent(0, list.len()).opt;
+        self.list = list;
     }
 }
 
@@ -162,6 +183,16 @@ impl Series {
     pub fn extent(&self, number: u32, from: usize, to: usize) -> Mpt {
         let insert = self.get(number);
         insert.map_or(0, |insert| insert.list.extent(from, to).opt)
+    }
+
+    /// The height of an insert from a joint to its end
+    #[must_use]
+    pub fn rest(&self, number: u32, from: usize) -> Mpt {
+        let insert = self.get(number);
+        insert.map_or(0, |insert| match from {
+            0 => insert.height,
+            _ => insert.list.extent(from, insert.list.len()).opt,
+        })
     }
 
     /// The number of boxes of an insert

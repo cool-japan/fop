@@ -333,7 +333,7 @@ impl<'t> Floats<'t> {
         let top = self.top(item);
         let tops: Vec<Mpt> = {
             let (_, between) = self.natural_top(item);
-            let above = |waits: &Loose<'_>| edges_in(&waits.float.around, &between.opening);
+            let above = |waits: &Loose<'_>| edges_in(&waits.float.around, between.opening());
             self.waiting.iter().map(|f| top - above(f)).collect()
         };
         for (waits, top) in std::mem::take(&mut self.waiting).into_iter().zip(tops) {

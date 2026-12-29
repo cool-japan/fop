@@ -5,10 +5,11 @@ use super::{Cost, Node, Part, Step, Text};
 use crate::flow::block::BlockItem;
 use crate::flow::build::work;
 use crate::flow::element::{BreakTo, Elastic, List};
-use crate::flow::page::columns::Way;
+use crate::flow::page::columns::{Trace, Way};
 use crate::flow::page::inserts::{InsertAt, Inserts, Series};
 use crate::flow::Mpt;
 use std::ops::Range;
+use std::rc::Rc;
 
 /// The ways to end one part, as they are found
 pub(super) struct Open<'a> {
@@ -33,6 +34,10 @@ pub(super) struct Open<'a> {
     /// cited before the page
     pub begun: Option<u32>,
     pub steps: Vec<Step>,
+    /// The ways of the floats and of the footnotes at one end, to be used again
+    found: [Vec<Taken>; 2],
+    /// Where the ways of a page with several columns come from
+    pub trace: Option<Rc<Trace>>,
 }
 
 /// What comes after a part
@@ -89,7 +94,9 @@ impl<'a> Open<'a> {
             wholes: Vec::new(),
             tops: Vec::new(),
             begun: None,
-            steps: Vec::new(),
+            steps: Vec::with_capacity(32),
+            found: Default::default(),
+            trace: None,
         }
     }
 
@@ -177,14 +184,19 @@ impl<'a> Open<'a> {
         };
         self.measure_notes(end.due[0], part.len);
         self.measure_floats(end.due[1], part.len);
-        for above in self.above(&end) {
-            let is_best = self.end_below(&end, above);
+        let [mut floats, mut notes] = std::mem::take(&mut self.found);
+        floats.clear();
+        self.above(&end, &mut floats);
+        for &above in &floats {
+            notes.clear();
+            let is_best = self.end_below(&end, above, &mut notes);
             // With fewer floats above it, the same text leaves more room, and all that is
             // left for the next parts is the same but for these floats.
             if is_best {
                 break;
             }
         }
+        self.found = [floats, notes];
     }
 
     /// Whether a part that ends at a joint has text
@@ -194,7 +206,7 @@ impl<'a> Open<'a> {
 
     /// Adds the ways to end the part with these floats above it. Tells whether one of them
     /// has all footnotes and leaves the spaces as they are.
-    fn end_below(&mut self, end: &End, above: Taken) -> bool {
+    fn end_below(&mut self, end: &End, above: Taken, found: &mut Vec<Taken>) -> bool {
         let (has_text, part) = (self.has_text(end.to), end.part);
         let (body, last) = (end.body, end.follows == Follows::Nothing);
         let has_floats = above.to != self.node.floats;
@@ -202,29 +214,23 @@ impl<'a> Open<'a> {
         if last && !has_all || has_floats && has_text && above.used + body.min > part.len {
             return false;
         }
-        let mut found = Vec::new();
         // If a float is left over, all of the footnotes can be on this part.
         let follows = if has_all { end.follows } else { Follows::Text };
         let only = !has_text && !has_floats;
         // Footnotes may use the room that shrunk spaces give, but the less the
         // better.
         let room = part.len - above.used;
-        self.notes(
-            end.due[0],
-            room - body.opt,
-            part,
-            (only, follows),
-            &mut found,
-        );
+        self.notes(end.due[0], room - body.opt, part, (only, follows), found);
         if body.min < body.opt {
-            self.notes(
-                end.due[0],
-                room - body.min,
-                part,
-                (only, follows),
-                &mut found,
-            );
+            self.notes(end.due[0], room - body.min, part, (only, follows), found);
         }
+        let text = self.trace.as_ref().map(|trace| {
+            Rc::new(Text {
+                cost: end.inside,
+                height: end.height,
+                trace: Rc::clone(trace),
+            })
+        });
         let mut is_best = false;
         for (index, notes) in found.iter().enumerate() {
             let complete = has_all && notes.to.0 >= end.due[0];
@@ -290,11 +296,8 @@ impl<'a> Open<'a> {
                 to: end.place,
                 last,
                 unsure: end.unsure,
-                text: Text {
-                    cost: end.inside,
-                    height: end.height,
-                    room: part.len - above.used - notes.used,
-                },
+                room: part.len - above.used - notes.used,
+                text: text.clone(),
             });
         }
         is_best
@@ -311,7 +314,7 @@ impl<'a> Open<'a> {
                 return;
             }
             let start = if float == from { start as usize } else { 0 };
-            let len = floats.extent(float, start, floats.len(float));
+            let len = floats.rest(float, start);
             let above = match (float.checked_sub(1), self.tops.last()) {
                 (Some(before), Some(above)) => above - floats.space_after(before),
                 _ => floats.separator,
@@ -332,7 +335,7 @@ impl<'a> Open<'a> {
     ///
     /// They are not broken. Only one that is higher than the part goes on, on the next one,
     /// and has no text below it.
-    fn above(&self, end: &End) -> Vec<Taken> {
+    fn above(&self, end: &End, found: &mut Vec<Taken>) {
         let (from, due) = (self.node.floats, end.due[1]);
         let nothing = Taken {
             to: from,
@@ -340,10 +343,10 @@ impl<'a> Open<'a> {
             cost: left_over(from, due, end.part),
         };
         if from.0 >= due {
-            return vec![nothing];
+            found.push(nothing);
+            return;
         }
         let tops = &self.tops[..self.tops.len().min((due - from.0) as usize)];
-        let mut found: Vec<Taken> = Vec::new();
         for (&used, number) in tops.iter().zip(from.0..) {
             if used <= end.part.len {
                 let to = (number + 1, 0);
@@ -358,13 +361,12 @@ impl<'a> Open<'a> {
         let is_high = tops[0] > end.part.len;
         let is_last = end.follows == Follows::Notes && due - from.0 == 1;
         if !self.has_text(end.to) && (is_high || is_last) {
-            self.tear_float(end, &mut found);
+            self.tear_float(end, found);
         }
         // One that has begun goes on on the next part, before any text.
         if from.1 == 0 {
             found.push(nothing);
         }
-        found
     }
 
     /// Adds the ways to end a part that has nothing else inside of the first float.
@@ -406,7 +408,7 @@ impl<'a> Open<'a> {
             }
             let start = if note == from { start as usize } else { 0 };
             // If there is no insert with this number, there is nothing to place.
-            let len = notes.extent(note, start, notes.len(note));
+            let len = notes.rest(note, start);
             let last = self.wholes.last().copied();
             let space = notes.space((note, start as u32), last.is_none());
             let (used, most) = last.unwrap_or((notes.separator, Mpt::MIN));
@@ -507,7 +509,7 @@ fn tear(
     let Some(insert) = series.get(at.0) else {
         return;
     };
-    let list = &insert.list;
+    let list = insert.list();
     let start = at.1 as usize;
     let fits = |joint| used + list.extent(start, joint).opt <= room;
     // Finds the end of what fits without a look at every line, since a long
@@ -559,7 +561,7 @@ fn interrupted(notes: &Series, to: InsertAt, cited: u32, part: Part) -> Cost {
     // A torn note has begun, the others have not.
     let begun = to.0 + u32::from(to.1 > 0);
     let demerits = if to.1 > 0 {
-        let left = notes.extent(to.0, to.1 as usize, notes.len(to.0));
+        let left = notes.rest(to.0, to.1 as usize);
         (part.len / 10 * 3).saturating_add((left - part.len).max(0) / 10)
     } else {
         0

@@ -8,8 +8,8 @@ use super::metrics::is_decorated;
 use super::place::points;
 use crate::area::page::{close, open, Decoration, PageNode, PageNodeKind};
 use crate::flow::frame::{Frame, FrameId};
+use crate::flow::hash::NumberMap;
 use crate::flow::Mpt;
-use std::collections::HashMap;
 use std::sync::Arc;
 
 /// Where an edge of an object is on the page
@@ -41,7 +41,7 @@ pub(super) struct BoxStack<'p> {
     baseline: i32,
     open: Vec<OpenBox>,
     /// Where each of them is in the stack
-    places: HashMap<FrameId, usize>,
+    places: NumberMap<FrameId, usize>,
     /// The edges since the last content
     pub marks: Vec<EdgeMark>,
     /// Where the last content ends
@@ -54,7 +54,7 @@ impl<'p> BoxStack<'p> {
             text,
             baseline,
             open: Vec::new(),
-            places: HashMap::new(),
+            places: NumberMap::default(),
             marks: Vec::new(),
             end: x,
         }
@@ -122,7 +122,7 @@ impl<'p> BoxStack<'p> {
         self.leave(nodes, 0, &marks);
     }
 
-    fn take_marks(&mut self) -> HashMap<FrameId, EdgeMark> {
+    fn take_marks(&mut self) -> NumberMap<FrameId, EdgeMark> {
         let marks = std::mem::take(&mut self.marks);
         marks.into_iter().map(|mark| (mark.frame, mark)).collect()
     }
@@ -132,7 +132,7 @@ impl<'p> BoxStack<'p> {
         &mut self,
         nodes: &mut Vec<PageNode>,
         stay: usize,
-        marks: &HashMap<FrameId, EdgeMark>,
+        marks: &NumberMap<FrameId, EdgeMark>,
     ) {
         let mut right = self.end;
         while self.open.len() > stay {

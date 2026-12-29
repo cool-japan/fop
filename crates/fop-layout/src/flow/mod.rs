@@ -13,7 +13,9 @@ pub mod block;
 pub mod build;
 pub mod compat;
 pub mod element;
+pub mod few;
 pub mod frame;
+pub mod hash;
 pub mod inline;
 pub mod page;
 pub mod reference;
@@ -48,7 +50,7 @@ use reference::References;
 use std::collections::{HashMap, HashSet};
 use std::iter::successors;
 use std::sync::Arc;
-use style::{CONTENT_OVERFLOW, HEADER_NOT_REPEATED, KEEP_BROKEN};
+use style::{CONTENT_OVERFLOW, HEADER_NOT_REPEATED, KEEP_BROKEN, MANY_COLUMNS};
 use tree::FrameIds;
 
 /// What the generators and breakers of one page sequence share
@@ -596,7 +598,7 @@ impl<'d> DocumentLayout<'d> {
             _ => None,
         };
         let insert = away.and_then(|(kind, (number, _))| inserts.of(kind).get(number));
-        let list = insert.map_or(list, |insert| &insert.list);
+        let list = insert.map_or(list, |insert| insert.list());
         let joint_in = away.map_or(0, |(_, (_, joint))| joint as usize);
         let what = match away {
             Some((InsertKind::Footnote, _)) => "a footnote",
@@ -629,6 +631,11 @@ impl<'d> DocumentLayout<'d> {
                 let message = "the header and footer of a table leave no room for its rows \
                                on a page and are left out there";
                 (HEADER_NOT_REPEATED, joint, message.into())
+            }
+            Fault::ManyColumns(joint) => {
+                let message = "there are too many ways to divide the text of a page among its \
+                               columns, and only some of them are compared";
+                (MANY_COLUMNS, joint, message.into())
             }
             Fault::InsertOverflow(_, _, over) => {
                 let over = Length::from_mpt(over);

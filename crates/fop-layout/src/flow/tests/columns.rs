@@ -688,6 +688,108 @@ fn columns_and_sections_take_linear_work() {
     });
 }
 
+/// The columns of a page of 600pt and this many columns of 12pt without a gap, which are as
+/// wide as a number of two digits
+fn many_columns(count: u32, content: &str) -> FoTree {
+    let regions = format!(r#"<fo:region-body column-count="{count}" column-gap="0pt"/>"#);
+    document((12 * count, 600), &regions, &sequence("", "", content))
+}
+
+/// In 60 columns of 50 lines, 2700 lines could be in 60 * 50 * 2700 = 8,100,000 different
+/// columns, which is too much. The columns are filled as always, and the event is there once
+/// for the page. A heading over all columns would fit below them if they had 45 lines each,
+/// but this may be missed. No line is lost then.
+#[test]
+fn only_some_ways_to_divide_text_among_many_columns_are_compared() {
+    let line = block("1");
+    let (pages, found) = events(&many_columns(60, &line.repeat(2_700)));
+    assert_eq!(found, [event("layout.many-columns", "")]);
+    let columns = (0..54).map(|number| column(&["1"; 50], 10.0 + 12.0 * f64::from(number), 10.0));
+    assert_eq!(every_page(&pages), [columns.flatten().collect::<Vec<_>>()]);
+
+    let heading = with(r#"span="all""#, "-");
+    let (pages, found) = events(&many_columns(
+        60,
+        &[line.repeat(2_700), heading.clone()].concat(),
+    ));
+    assert!(found
+        .iter()
+        .all(|found| *found == event("layout.many-columns", "")));
+    let texts = every_page(&pages).concat().into_iter().map(|line| line.0);
+    let expected = "1".repeat(2_700) + "-";
+    assert_eq!(texts.collect::<String>(), expected);
+
+    // 30 columns with 25 lines each have 30 * 50 * 750 = 1,125,000 ways. The heading is right
+    // below them.
+    let pages = quiet(&many_columns(30, &[line.repeat(750), heading].concat()));
+    assert_eq!(
+        starts(&pages, 0).last(),
+        Some(&at("-", 10.0, 10.0 + 25.0 * 12.0))
+    );
+}
+
+/// If every line is to stay with the next one, each column and each page breaks one keep. 4200
+/// lines need 84 columns of 50 lines, however they are divided, so that the first page is
+/// full. Pages with a single column would break as many keeps.
+#[test]
+fn pages_with_many_columns_and_keeps_are_full() {
+    let line = with(r#"keep-with-next.within-column="always""#, "1");
+    let (pages, found) = events(&many_columns(60, &line.repeat(4_200)));
+    let many = event("layout.many-columns", "");
+    assert_eq!(found.iter().filter(|found| **found == many).count(), 1);
+    let columns = |count: u32| {
+        let columns = 0..count;
+        let columns =
+            columns.map(|number| column(&["1"; 50], 10.0 + 12.0 * f64::from(number), 10.0));
+        columns.flatten().collect::<Vec<_>>()
+    };
+    assert_eq!(every_page(&pages), [columns(60), columns(24)]);
+
+    // A block of 45 lines that is to stay on one page begins the next one, although more than
+    // half of the last column stays empty.
+    let whole = with(
+        r#"keep-together.within-page="always""#,
+        &"<fo:block>2</fo:block>".repeat(45),
+    );
+    let content = [block("1").repeat(2_960), whole].concat();
+    let (pages, found) = events(&many_columns(60, &content));
+    assert_eq!(found, [many]);
+    let mut first = columns(60);
+    first.truncate(2_960);
+    assert_eq!(every_page(&pages), [first, column(&["2"; 45], 10.0, 10.0)]);
+}
+
+/// A footnote takes a line or two from each of the 60 columns, so that 4200 lines with a keep
+/// need two pages, and three if the first one is not divided best. No line is lost.
+#[test]
+fn pages_with_many_columns_and_a_note_are_not_almost_empty() {
+    let keep = r#"keep-with-next.within-column="always""#;
+    let note = "<fo:footnote><fo:inline>2</fo:inline><fo:footnote-body><fo:block>3</fo:block></fo:footnote-body></fo:footnote>";
+    let content = [with(keep, note), with(keep, "1").repeat(4_200)].concat();
+    let (pages, _) = events(&many_columns(60, &content));
+    let pages = every_page(&pages);
+    assert!((2..=3).contains(&pages.len()), "{}", pages.len());
+    let texts = pages.concat().into_iter().map(|line| line.0);
+    let texts = texts.collect::<String>();
+    let count = |digit: char| texts.chars().filter(|&char| char == digit).count();
+    assert_eq!(['1', '2', '3'].map(count), [4_200, 1, 1]);
+}
+
+/// Every line is to stay with the next one, so that no break is better than another one, and
+/// every page has 5000 lines in 100 columns.
+#[test]
+fn many_columns_take_linear_work() {
+    let lines = |attributes: &'static str| {
+        // Two pages against eight. One page alone is less work, since nothing is before it.
+        move |count: usize| many_columns(100, &with(attributes, "1").repeat(4 * count))
+    };
+    assert_linear("many columns", lines(""));
+    assert_linear(
+        "many columns with keeps",
+        lines(r#"keep-with-next.within-column="always""#),
+    );
+}
+
 /// A paragraph on pages with two and with one column
 fn alternating_columns(text: &str) -> FoTree {
     parsed(&["odd", "even"], "even", &block(text))

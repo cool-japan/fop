@@ -9,16 +9,16 @@ use super::baseline::{line_height, Baselines, Heights};
 use super::items::{InlineKind, Object, Piece};
 use crate::flow::element::Elastic;
 use crate::flow::frame::{Frame, FrameId, SpaceSpec};
-use crate::flow::style::font_request;
+use crate::flow::hash::NumberMap;
+use crate::flow::style::TextStyles;
 use crate::flow::Mpt;
 use fop_core::style::{
     BackgroundImage, BorderSide, Conditionality, LengthConditional, LengthPercent, LineHeight,
     LineHeightShiftAdjustment, LineStackingStrategy, SpacePrecedence,
 };
 use fop_core::{ComputedStyle, FoNodeData, FoTree};
-use fop_fonts::FontSession;
+use fop_fonts::{FontSession, LineMetrics};
 use fop_types::Length;
-use std::collections::HashMap;
 use std::sync::Arc;
 
 /// How far something reaches above and below a baseline
@@ -55,9 +55,7 @@ struct Nominal {
 }
 
 impl Nominal {
-    fn new(fonts: &FontSession, style: &ComputedStyle) -> Self {
-        let size = style.font.size;
-        let metrics = fonts.primary_metrics(&font_request(style), size);
+    fn new(metrics: LineMetrics, style: &ComputedStyle) -> Self {
         let given = &style.inline;
         let font = Reach {
             above: given.text_altitude.unwrap_or(metrics.ascent).to_mpt(),
@@ -121,10 +119,10 @@ pub struct LineSize {
 }
 
 impl BlockLines {
-    /// The lines of a block with this style
+    /// The lines of a block with this style, whose first font has these heights
     #[must_use]
-    pub fn new(fonts: &FontSession, style: &ComputedStyle) -> Self {
-        let nominal = Nominal::new(fonts, style);
+    pub fn new(metrics: LineMetrics, style: &ComputedStyle) -> Self {
+        let nominal = Nominal::new(metrics, style);
         let strategy = style.text.line_stacking_strategy;
         // A height that is given as a length is forced and retained (7.16.4), so
         // that its leading is simply a part of the line. With `line-height` as the
@@ -194,7 +192,7 @@ impl BlockLines {
 
 /// The border rectangles of the inline objects of a paragraph that can be seen or
 /// clicked, as distances above and below the baseline of the line
-pub(super) type Boxes = HashMap<FrameId, [Mpt; 2]>;
+pub(super) type Boxes = NumberMap<FrameId, [Mpt; 2]>;
 
 /// Finds out where the baselines of the pieces of a paragraph are, and how far these
 /// reach with all inlines around them.
@@ -208,7 +206,7 @@ pub(super) fn set_reach(
     block: &Arc<ComputedStyle>,
     base: Length,
     tree: &FoTree,
-    fonts: &FontSession,
+    (styles, fonts): (&mut TextStyles, &FontSession),
 ) -> Boxes {
     let graphics = pieces.iter().filter_map(|piece| {
         let [above, below] = match piece.object.as_deref()? {
@@ -225,14 +223,14 @@ pub(super) fn set_reach(
         Some((piece.frame.id, heights))
     });
     let mut reaches = Reaches {
-        baselines: Baselines::new(tree, fonts, graphics.collect()),
+        baselines: Baselines::new(tree, (styles, fonts), graphics.collect()),
         base,
         expanded: block.text.line_stacking_strategy == LineStackingStrategy::LineHeight,
         unshifted: block.text.line_height_shift_adjustment
             == LineHeightShiftAdjustment::DisregardShifts,
-        styles: HashMap::new(),
-        frames: HashMap::new(),
-        boxes: HashMap::new(),
+        styles: NumberMap::default(),
+        frames: NumberMap::default(),
+        boxes: NumberMap::default(),
     };
     let nominal = reaches.style(block);
     for piece in pieces {
@@ -271,16 +269,16 @@ struct Reaches<'r> {
     /// Whether `baseline-shift` does not count
     unshifted: bool,
     /// By the address of the style
-    styles: HashMap<*const ComputedStyle, Reach>,
+    styles: NumberMap<*const ComputedStyle, Reach>,
     /// By the address of the frame, and for pieces without content separately
-    frames: HashMap<(*const Frame, bool), Option<Reach>>,
+    frames: NumberMap<(*const Frame, bool), Option<Reach>>,
     boxes: Boxes,
 }
 
 impl Reaches<'_> {
     fn style(&mut self, style: &Arc<ComputedStyle>) -> Reach {
         *self.styles.entry(Arc::as_ptr(style)).or_insert_with(|| {
-            let nominal = Nominal::new(self.baselines.fonts, style);
+            let nominal = Nominal::new(self.baselines.metrics(style), style);
             if self.expanded {
                 nominal.expanded()
             } else {
@@ -313,7 +311,7 @@ impl Reaches<'_> {
 
     /// Remembers the border rectangle of an object if something of it can be seen.
     fn add_box(&mut self, frame: &Arc<Frame>) {
-        let style = &*frame.style;
+        let style = &frame.style;
         let tree = self.baselines.tree;
         let data = tree.get(frame.node).map(|node| &node.data);
         // The frame of the paragraph stands for the block, or for the leader around it.
@@ -341,7 +339,7 @@ impl Reaches<'_> {
                 above: heights.above,
                 below: 0,
             },
-            None => Nominal::new(self.baselines.fonts, style).font,
+            None => Nominal::new(self.baselines.metrics(style), style).font,
         };
         let content = content.raised(shift);
         let area = [content.above + edges[0], content.below + edges[1]];

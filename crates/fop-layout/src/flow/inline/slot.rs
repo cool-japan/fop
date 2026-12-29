@@ -5,10 +5,11 @@
 
 use super::items::{InlineKind, Object, Paragraph, Slot};
 use crate::flow::reference::References;
-use crate::flow::style::TextStyles;
+use crate::flow::style::normal_style;
 use crate::Services;
 use fop_core::{ComputedStyle, Result};
 use fop_fonts::ShapedLine;
+use std::iter::successors;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -44,9 +45,37 @@ impl Numbers<'_> {
         text: &str,
         style: &Arc<ComputedStyle>,
     ) -> Result<ShapedLine> {
-        let style = TextStyles::default().get(services.fonts, style).normal;
+        let style = normal_style(services.fonts, style);
         let line = services.fonts.shape_line(services.ctx, text, &style)?;
         Ok(ShapedLine::clone(&line))
+    }
+
+    /// The citations in some pieces of a paragraph if no page number of them is known and
+    /// nothing else in them concerns the page: no id, marker or container
+    pub(super) fn all_missing(
+        &self,
+        paragraph: &Paragraph,
+        pieces: Range<usize>,
+    ) -> Option<Vec<(Slot, Arc<ComputedStyle>)>> {
+        self.references?;
+        let mut missing = Vec::new();
+        for piece in paragraph.text.pieces.get(pieces).unwrap_or_default() {
+            match piece.kind {
+                InlineKind::Text => {}
+                InlineKind::Slot(slot)
+                    if slot != Slot::PageNumber
+                        && self.text(slot, &piece.frame.style).is_none() =>
+                {
+                    missing.push((slot, Arc::clone(&piece.frame.style)));
+                }
+                _ => return None,
+            }
+            let mut frames = successors(Some(&piece.frame), |frame| frame.around());
+            if frames.any(|frame| !frame.anchors.is_empty()) {
+                return None;
+            }
+        }
+        (!missing.is_empty()).then_some(missing)
     }
 
     /// The citations in some pieces of a paragraph whose page is not known, also those that

@@ -8,6 +8,7 @@ use super::axes::Axes;
 use super::block::viewport::Within;
 use super::block::{Anchor, BlockItem};
 use super::element::{BreakCost, BreakTo, Elastic, Joint, List, Tally};
+use super::few::Few;
 use super::Mpt;
 use fop_core::style::{Keep, KeepStrength};
 use fop_core::{ComputedStyle, NodeId};
@@ -424,8 +425,8 @@ pub enum MarkKind {
 /// The frames between two places in the content
 #[derive(Clone, Debug)]
 struct Step<'f> {
-    closing: Vec<&'f Frame>,
-    opening: Vec<&'f Frame>,
+    closing: Few<&'f Frame, 4>,
+    opening: Few<&'f Frame, 4>,
     common: Option<&'f Frame>,
     /// Whether the two places differ in `span`
     is_section: bool,
@@ -436,7 +437,7 @@ impl<'f> Step<'f> {
     fn new(previous: Option<&'f Frame>, next: Option<&'f Frame>) -> Self {
         let (mut p, mut n) = (previous, next);
         let is_section = p.zip(n).is_some_and(|(p, n)| p.spans != n.spans);
-        let (mut closing, mut opening) = (Vec::new(), Vec::new());
+        let (mut closing, mut opening) = (Few::default(), Few::default());
         let depth = |f: Option<&Frame>| f.map_or(0, |f| f.depth + 1);
         while p.map(|f| f.id) != n.map(|f| f.id) {
             let (dp, dn) = (depth(p), depth(n));
@@ -482,14 +483,10 @@ impl<'f> Step<'f> {
 /// The frames that end and begin between two boxes
 #[derive(Clone, Debug)]
 pub struct Between<'f> {
-    /// The frames of the box before that end, from the innermost outwards
-    pub closing: Vec<&'f Frame>,
-    /// The frames of the box after that begin, from the outermost inwards
-    pub opening: Vec<&'f Frame>,
-    /// The innermost frame around both
-    pub common: Option<&'f Frame>,
-    /// The way from one box to the other through the empty blocks, at least one
-    /// step
+    /// From one box to the other, whatever is between them
+    whole: Step<'f>,
+    /// The way through the empty blocks, one step for each and one more, or nothing if there
+    /// are none
     steps: Vec<Step<'f>>,
     /// The step in which a break is made
     place: usize,
@@ -511,10 +508,9 @@ pub fn between<'f>(
     next: Option<&'f Frame>,
 ) -> Between<'f> {
     let whole = Step::new(previous, next);
-    let mut steps = Vec::with_capacity(empty.len() + 1);
-    if empty.is_empty() {
-        steps.push(whole.clone());
-    } else {
+    let mut steps = Vec::new();
+    if !empty.is_empty() {
+        steps.reserve_exact(empty.len() + 1);
         let mut from = previous;
         for to in empty.iter().map(|f| Some(&**f)).chain([next]) {
             steps.push(Step::new(from, to));
@@ -524,7 +520,7 @@ pub fn between<'f>(
     // At the ends of the list there is nothing on the other side that the empty
     // blocks could stay with.
     let place = if next.is_none() {
-        steps.len() - 1
+        empty.len()
     } else if previous.is_none() {
         0
     } else {
@@ -539,9 +535,7 @@ pub fn between<'f>(
         cheapest.map_or(0, |(at, _)| at)
     };
     Between {
-        closing: whole.closing,
-        opening: whole.opening,
-        common: whole.common,
+        whole,
         steps,
         place,
         last: next.is_none(),
@@ -576,11 +570,13 @@ struct Sum<'f, S, M> {
     mark: M,
     total: Elastic,
     at: Mpt,
-    run: Vec<SpaceSpec>,
+    run: Few<SpaceSpec, 4>,
     /// What the start of the run touches
     leading: End,
     /// Edges without length, which stand after the spaces of the run
-    waiting: Vec<(&'f Frame, usize)>,
+    waiting: Few<(&'f Frame, usize), 4>,
+    /// Whether the places of the edges are asked for
+    is_marked: bool,
 }
 
 impl<'f, S: Fn(Elastic) -> Mpt, M: FnMut(Mark<'f>)> Sum<'f, S, M> {
@@ -596,8 +592,10 @@ impl<'f, S: Fn(Elastic) -> Mpt, M: FnMut(Mark<'f>)> Sum<'f, S, M> {
         self.leading = End::Fence;
         self.total += space;
         self.at += (self.set)(space);
-        for (frame, side) in std::mem::take(&mut self.waiting) {
-            self.mark(frame, side, MarkKind::Edge);
+        if !self.waiting.is_empty() {
+            for &(frame, side) in &*std::mem::take(&mut self.waiting) {
+                self.mark(frame, side, MarkKind::Edge);
+            }
         }
     }
 
@@ -629,7 +627,7 @@ impl<'f, S: Fn(Elastic) -> Mpt, M: FnMut(Mark<'f>)> Sum<'f, S, M> {
             } if !frame.is_reference() => {
                 if side == 1 {
                     self.mark(frame, side, MarkKind::Edge);
-                } else {
+                } else if self.is_marked {
                     self.waiting.push((frame, side));
                 }
             }
@@ -673,6 +671,33 @@ impl<'f, S: Fn(Elastic) -> Mpt, M: FnMut(Mark<'f>)> Sum<'f, S, M> {
 }
 
 impl<'f> Between<'f> {
+    /// The frames of the box before that end, from the innermost outwards
+    #[must_use]
+    pub fn closing(&self) -> &[&'f Frame] {
+        &self.whole.closing
+    }
+
+    /// The frames of the box after that begin, from the outermost inwards
+    #[must_use]
+    pub fn opening(&self) -> &[&'f Frame] {
+        &self.whole.opening
+    }
+
+    /// The innermost frame around both
+    #[must_use]
+    pub const fn common(&self) -> Option<&'f Frame> {
+        self.whole.common
+    }
+
+    /// The way from one box to the other through the empty blocks, at least one step
+    fn steps(&self) -> &[Step<'f>] {
+        if self.steps.is_empty() {
+            std::slice::from_ref(&self.whole)
+        } else {
+            &self.steps
+        }
+    }
+
     /// The joint between the two boxes
     ///
     /// `lines` tells whether a break leaves fewer lines than `orphans` or
@@ -723,7 +748,7 @@ impl<'f> Between<'f> {
         set: impl Fn(Elastic) -> Mpt,
         mark: impl FnMut(Mark<'f>),
     ) -> Mpt {
-        let mut broken = Vec::new();
+        let mut broken: Few<&'f Frame, 4> = Few::default();
         let mut frame = self.breaking().common.filter(|_| case != Case::None);
         while let Some(f) = frame {
             broken.push(f);
@@ -736,7 +761,7 @@ impl<'f> Between<'f> {
     /// effect in the list itself.
     #[must_use]
     pub fn forced(&self) -> BreakTo {
-        let steps = self.steps.iter().map(Step::forced);
+        let steps = self.steps().iter().map(Step::forced);
         steps.fold(BreakTo::None, BreakTo::or)
     }
 
@@ -753,7 +778,7 @@ impl<'f> Between<'f> {
     #[must_use]
     pub fn forced_breaks(&self) -> usize {
         let forced = |step: &&Step<'_>| step.forced() != BreakTo::None;
-        self.steps.iter().filter(forced).count()
+        self.steps().iter().filter(forced).count()
     }
 
     /// The half-leading of two lines that is no part of them: right after the line
@@ -773,14 +798,14 @@ impl<'f> Between<'f> {
         // Whether the spaces touch the start or end of a reference-area, before the
         // first of the edges between them and after the last one
         let mut edges: Option<[bool; 2]> = None;
-        for piece in self.pieces(case, true, None) {
+        self.pieces(case, true, None, &mut |piece| {
             let (ends, begins) = match piece {
-                Piece::Space(_) => continue,
+                Piece::Space(_) => return,
                 Piece::Edge {
                     frame, side, len, ..
                 } => {
                     if len == 0 && !frame.is_reference() {
-                        continue;
+                        return;
                     }
                     let is_reference = frame.is_reference();
                     (is_reference && side == 1, is_reference && side == 0)
@@ -789,13 +814,14 @@ impl<'f> Between<'f> {
                 Piece::Broken {
                     end: End::Fence, ..
                 } => (false, false),
-                Piece::Broken { .. } => continue,
+                Piece::Broken { .. } => return,
             };
             edges = Some([edges.map_or(ends, |[first, _]| first), begins]);
-        }
+        });
         let resolved = |spaces: [Option<SpaceSpec>; 2], leading, trailing| {
-            let spaces: Vec<_> = spaces.into_iter().flatten().collect();
-            resolve_spaces(&spaces, leading, trailing)
+            let mut few: Few<SpaceSpec, 2> = Few::default();
+            few.extend(spaces.into_iter().flatten());
+            resolve_spaces(&few, leading, trailing)
         };
         let (after, before) = match case {
             Case::None => (after, before),
@@ -823,7 +849,9 @@ impl<'f> Between<'f> {
     pub fn broken_frames(&self) -> impl Iterator<Item = &'f Frame> + '_ {
         let around = |frame: &&'f Frame| frame.around().map(|f| &**f);
         let is_bare = |frame: &&'f Frame| {
-            let is_inside = self.common.is_none_or(|common| frame.depth > common.depth);
+            let is_inside = self
+                .common()
+                .is_none_or(|common| frame.depth > common.depth);
             is_inside && !self.has_box(frame, 0) && !self.has_box(frame, 1)
         };
         successors(self.breaking().common, around).skip_while(is_bare)
@@ -833,13 +861,13 @@ impl<'f> Between<'f> {
     /// one, or all of them without a break
     pub fn begun(&self, case: Case) -> impl Iterator<Item = &'f Frame> + '_ {
         let steps = match case {
-            Case::None => 0..self.steps.len(),
+            Case::None => 0..self.steps().len(),
             Case::Before => 0..self.place,
-            Case::After => self.place..self.steps.len(),
+            Case::After => self.place..self.steps().len(),
         };
-        self.steps[steps]
+        self.steps()[steps]
             .iter()
-            .flat_map(|step| &step.opening)
+            .flat_map(|step| &*step.opening)
             .copied()
     }
 
@@ -851,13 +879,13 @@ impl<'f> Between<'f> {
 
     /// The step in which a break is made
     fn breaking(&self) -> &Step<'f> {
-        &self.steps[self.place]
+        &self.steps()[self.place]
     }
 
     /// Whether a frame is around one of the two boxes, not only around empty
     /// blocks
     fn has_box(&self, frame: &Frame, side: usize) -> bool {
-        let of = [&self.opening, &self.closing][side];
+        let of = [self.opening(), self.closing()][side];
         let Some(outer) = (if side == 0 { of.first() } else { of.last() }) else {
             return false;
         };
@@ -873,26 +901,26 @@ impl<'f> Between<'f> {
             .is_some_and(|f| f.id == frame.id)
     }
 
-    fn close(&self, out: &mut Vec<Piece<'f>>, step: &Step<'f>) {
-        for &frame in &step.closing {
+    fn close(&self, out: &mut impl FnMut(Piece<'f>), step: &Step<'f>) {
+        for &frame in &*step.closing {
             if let Some(footer) = &frame.repeat[1] {
-                out.push(Piece::Repeat {
+                out(Piece::Repeat {
                     frame,
                     side: 1,
                     len: footer.len,
                 });
             }
             self.edge(out, frame, 1);
-            out.push(Piece::Space(frame.space[1]));
+            out(Piece::Space(frame.space[1]));
         }
     }
 
-    fn open(&self, out: &mut Vec<Piece<'f>>, step: &Step<'f>) {
-        for &frame in &step.opening {
-            out.push(Piece::Space(frame.space[0]));
+    fn open(&self, out: &mut impl FnMut(Piece<'f>), step: &Step<'f>) {
+        for &frame in &*step.opening {
+            out(Piece::Space(frame.space[0]));
             self.edge(out, frame, 0);
             if let Some(header) = &frame.repeat[0] {
-                out.push(Piece::Repeat {
+                out(Piece::Repeat {
                     frame,
                     side: 0,
                     len: header.len,
@@ -901,11 +929,11 @@ impl<'f> Between<'f> {
         }
     }
 
-    fn edge(&self, out: &mut Vec<Piece<'f>>, frame: &'f Frame, side: usize) {
+    fn edge(&self, out: &mut impl FnMut(Piece<'f>), frame: &'f Frame, side: usize) {
         let len = frame.edge[side].len();
-        let hidden = self.steps.len() > 1 && !self.has_box(frame, side);
+        let hidden = self.steps().len() > 1 && !self.has_box(frame, side);
         if len != 0 || !hidden || frame.is_reference() {
-            out.push(Piece::Edge {
+            out(Piece::Edge {
                 frame,
                 side,
                 len,
@@ -917,14 +945,14 @@ impl<'f> Between<'f> {
     /// What the frames that are broken have on one side
     fn broken(
         &self,
-        out: &mut Vec<Piece<'f>>,
+        out: &mut impl FnMut(Piece<'f>),
         side: usize,
         repeat: bool,
         inwards: Option<&[&'f Frame]>,
     ) {
         let Some(frames) = inwards else {
             if let Some(frame) = self.breaking().common {
-                out.push(Piece::Broken {
+                out(Piece::Broken {
                     side,
                     len: frame.broken[side].len(repeat),
                     end: frame.broken[side].end(repeat),
@@ -947,9 +975,9 @@ impl<'f> Between<'f> {
                 len: r.len_at_break(),
             });
             if side == 0 {
-                out.extend(edge.into_iter().chain(again));
+                edge.into_iter().chain(again).for_each(&mut *out);
             } else {
-                out.extend(again.into_iter().chain(edge));
+                again.into_iter().chain(edge).for_each(&mut *out);
             }
         };
         if side == 0 {
@@ -959,30 +987,37 @@ impl<'f> Between<'f> {
         }
     }
 
-    fn pieces(&self, case: Case, repeat: bool, walk: Option<&[&'f Frame]>) -> Vec<Piece<'f>> {
-        let mut out = Vec::new();
-        let whole = |out: &mut Vec<_>, steps: &[Step<'f>]| {
-            for step in steps {
-                self.close(out, step);
-                self.open(out, step);
-            }
-        };
+    /// Hands over what is between the two boxes, in its order.
+    fn pieces(
+        &self,
+        case: Case,
+        repeat: bool,
+        walk: Option<&[&'f Frame]>,
+        out: &mut impl FnMut(Piece<'f>),
+    ) {
+        let steps = self.steps();
         // The empty blocks before the break belong to the old part, the others
         // to the new one.
         match case {
-            Case::None => whole(&mut out, &self.steps),
+            Case::None => self.whole_steps(out, steps),
             Case::Before => {
-                whole(&mut out, &self.steps[..self.place]);
-                self.close(&mut out, self.breaking());
-                self.broken(&mut out, 1, repeat, walk);
+                self.whole_steps(out, &steps[..self.place]);
+                self.close(out, self.breaking());
+                self.broken(out, 1, repeat, walk);
             }
             Case::After => {
-                self.broken(&mut out, 0, repeat, walk);
-                self.open(&mut out, self.breaking());
-                whole(&mut out, &self.steps[self.place + 1..]);
+                self.broken(out, 0, repeat, walk);
+                self.open(out, self.breaking());
+                self.whole_steps(out, &steps[self.place + 1..]);
             }
         }
-        out
+    }
+
+    fn whole_steps(&self, out: &mut impl FnMut(Piece<'f>), steps: &[Step<'f>]) {
+        for step in steps {
+            self.close(out, step);
+            self.open(out, step);
+        }
     }
 
     /// `walk` are the frames that are broken, from the innermost outwards;
@@ -998,7 +1033,7 @@ impl<'f> Between<'f> {
         // At a break without `walk`, the piece for the frames that are broken knows it.
         let outermost = match walk {
             Some(frames) if !frames.is_empty() => frames.last(),
-            _ => self.opening.first().or(self.closing.last()),
+            _ => self.opening().first().or(self.closing().last()),
         };
         let end = End::of(outermost.copied());
         let mut sum = Sum {
@@ -1006,13 +1041,12 @@ impl<'f> Between<'f> {
             mark,
             total: Elastic::ZERO,
             at: 0,
-            run: Vec::new(),
+            run: Few::default(),
             leading: if case == Case::After { end } else { End::Fence },
-            waiting: Vec::new(),
+            waiting: Few::default(),
+            is_marked: walk.is_some(),
         };
-        for piece in self.pieces(case, repeat, walk) {
-            sum.piece(&piece);
-        }
+        self.pieces(case, repeat, walk, &mut |piece| sum.piece(&piece));
         sum.end_run(if case == Case::Before {
             end
         } else {

@@ -53,7 +53,7 @@ impl<'c> Content<'c> {
         for (kind, stack) in self.stacks() {
             for part in &stack.parts {
                 if let Some(insert) = self.inserts.of(kind).get(part.number) {
-                    report_lines(&insert.list, part.joints.clone(), tree, services)?;
+                    report_lines(insert.list(), part.joints.clone(), tree, services)?;
                 }
             }
         }
@@ -108,9 +108,9 @@ impl<'c> Content<'c> {
                 let chosen = Chosen {
                     from: part.joints.start,
                     to: part.joints.end,
-                    ..whole(&insert.list, Mpt::MAX)
+                    ..whole(insert.list(), Mpt::MAX)
                 };
-                let list = &insert.list;
+                let list = insert.list();
                 build_part(nodes, list, &chosen, &reference, references, services)?;
             }
             Ok::<_, FopError>(())

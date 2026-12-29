@@ -14,6 +14,7 @@ mod frames;
 mod inline;
 mod inline_breaks;
 mod last;
+mod line_reference;
 mod lines;
 mod list_oracle;
 mod lists;

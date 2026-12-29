@@ -13,6 +13,7 @@ use crate::flow::inline::collect::Collected;
 use crate::flow::inline::items::{Paragraph, ParagraphText};
 use crate::flow::inline::metrics::BlockLines;
 use crate::flow::page::inserts::InsertAt;
+use crate::flow::style::font_request;
 use crate::flow::{LayoutContext, Mpt};
 use crate::Services;
 use fop_core::{FopError, Result};
@@ -370,11 +371,13 @@ impl BlockSource for FlowSource<'_> {
         let Some(block) = before.innermost.as_ref().filter(|_| at.lines_before > 0) else {
             return Ok(most);
         };
+        let (style, fonts) = (&block.style, cx.services.fonts);
+        let metrics = fonts.primary_metrics(&font_request(style), style.font.size);
         let rest = Rest {
             text: &text.collected,
             from: (at.offset, at.lines_before),
             format: line_format(&block.style, block.width(measure)),
-            lines: &BlockLines::new(cx.services.fonts, &block.style),
+            lines: &BlockLines::new(metrics, style),
         };
         let counted = most.min(COUNTED_LINES);
         let (paragraph, complete) = rest.lines(counted, 1, cx.services)?;

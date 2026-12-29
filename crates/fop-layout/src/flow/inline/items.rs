@@ -16,13 +16,13 @@ use crate::flow::block::viewport::Viewport;
 use crate::flow::block::Anchor;
 use crate::flow::element::{BreakTo, Elastic, Item, Joint, List, Payload};
 use crate::flow::frame::{between, Frame, SpaceSpec};
+use crate::flow::hash::{NumberMap, NumberSet};
 use crate::flow::page::inserts::Note;
 use crate::flow::Mpt;
 use crate::Services;
 use fop_core::{NodeId, Result};
 use fop_fonts::{BreakKind, BreakOpportunity, JustifyRule, LineEnd, ShapedParagraph};
 use fop_resources::ImageId;
-use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -33,6 +33,8 @@ pub struct Paragraph {
     pub text: Arc<ParagraphText>,
     /// The boxes. The list is closed.
     pub items: List<Pieces>,
+    /// The joints around each word that has places for breaks inside, in their order
+    pub(super) broken_words: Vec<Range<usize>>,
     /// The lines, when they are known
     pub lines: Vec<Line>,
     /// The joint at which the first line begins. A paragraph that
@@ -55,9 +57,11 @@ impl Paragraph {
     ///
     /// If the job has to stop, or if the font has no hyphen that can be used
     pub fn new(collected: &Collected, services: Services<'_>, width: Mpt) -> Result<Self> {
+        let items = items(&collected.text, services, width)?;
         Ok(Self {
             text: Arc::clone(&collected.text),
-            items: items(&collected.text, services, width)?,
+            broken_words: broken_words(&items),
+            items,
             lines: Vec::new(),
             first: 0,
             lines_before: 0,
@@ -84,6 +88,7 @@ impl Paragraph {
         let (items, complete) = rest(&collected.text, services, width, (from, most))?;
         let paragraph = Self {
             text: Arc::clone(&collected.text),
+            broken_words: broken_words(&items),
             items,
             lines: Vec::new(),
             first: 1,
@@ -166,14 +171,14 @@ pub struct ParagraphText {
     /// Where the borders and links of inline objects are around the baseline
     pub(super) boxes: metrics::Boxes,
     /// The links among these objects
-    pub(super) links: HashMap<NodeId, LinkTarget>,
+    pub(super) links: NumberMap<NodeId, LinkTarget>,
     /// Whether a leader in it can be shorter than its best length
     pub(super) has_elastic_leader: bool,
     /// Where the link around the block leads
     pub(super) link: Option<LinkTarget>,
     /// The ends of objects around the block before the text that have nothing after that
     /// block. They belong to what is before the first line.
-    pub(in crate::flow) ended: HashSet<Anchor>,
+    pub(in crate::flow) ended: NumberSet<Anchor>,
     /// The starts of objects around the block after the text that have nothing before that
     /// block. They belong to what follows the last line.
     pub(in crate::flow) begun: Vec<Anchor>,
@@ -251,7 +256,7 @@ impl ParagraphText {
         if std::ptr::eq(before, after) {
             return !matches!(before.kind, InlineKind::Slot(_)) && before.frame.style.text.wrap;
         }
-        let common = between(Some(&before.frame), &[], Some(&after.frame)).common;
+        let common = between(Some(&before.frame), &[], Some(&after.frame)).common();
         common.is_none_or(|frame| frame.style.text.wrap)
     }
 }
@@ -431,6 +436,20 @@ fn rest(
     boxes.state.line_start = from;
     let complete = boxes.fill(&breaks[after..], width, Some(most))?;
     Ok((boxes.close(), complete))
+}
+
+/// See [`Paragraph::broken_words`].
+fn broken_words(items: &List<Pieces>) -> Vec<Range<usize>> {
+    let mut words: Vec<Range<usize>> = Vec::new();
+    for at in 1..items.len() {
+        if items.joint(at).is_some_and(|joint| joint.cost.emergency) {
+            match words.last_mut() {
+                Some(word) if word.end == at => word.end = at + 1,
+                _ => words.push(at - 1..at + 1),
+            }
+        }
+    }
+    words
 }
 
 struct Boxes<'t> {

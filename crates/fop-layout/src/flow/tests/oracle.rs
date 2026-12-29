@@ -75,7 +75,7 @@ impl<'a> Oracle<'a> {
         let mut height = self.inserts.notes.separator;
         let mut at = from;
         while at < to {
-            let list = &self.inserts.notes.get(at.0).expect("test: a note").list;
+            let list = self.inserts.notes.get(at.0).expect("test: a note").list();
             let end = if at.0 == to.0 {
                 to.1 as usize
             } else {
@@ -89,7 +89,12 @@ impl<'a> Oracle<'a> {
 
     /// The height of a float from a place on, or up to another one in it
     fn float(&self, from: InsertAt, to: Option<usize>) -> Mpt {
-        let list = &self.inserts.floats.get(from.0).expect("test: a float").list;
+        let list = self
+            .inserts
+            .floats
+            .get(from.0)
+            .expect("test: a float")
+            .list();
         list.extent(from.1 as usize, to.unwrap_or(list.len())).opt
     }
 
@@ -204,7 +209,7 @@ impl<'a> Oracle<'a> {
             let one_float = a == b && from == to && has_floats && {
                 let float = &self.inserts.floats.get(above.0).expect("test: a float");
                 let next = (above.0, above.1 + 1);
-                below == next || below == (above.0 + 1, 0) && float.list.len() == next.1 as usize
+                below == next || below == (above.0 + 1, 0) && float.list().len() == next.1 as usize
             };
             let one_box = b == a + 1 && from == to && !has_floats || one_float;
             let one_line = a == b
@@ -212,7 +217,7 @@ impl<'a> Oracle<'a> {
                 && (to == (from.0, from.1 + 1)
                     || to == (from.0 + 1, 0) && {
                         let note = self.inserts.notes.get(from.0).expect("test: a note");
-                        note.list.len() == from.1 as usize + 1
+                        note.list().len() == from.1 as usize + 1
                     });
             if !one_box && !one_line {
                 return None;
@@ -236,7 +241,7 @@ impl<'a> Oracle<'a> {
         }
         let cited = self.list.cited(b);
         if to.1 > 0 {
-            let note = &self.inserts.notes.get(to.0).expect("test: a note").list;
+            let note = self.inserts.notes.get(to.0).expect("test: a note").list();
             let left = note.extent(to.1 as usize, note.len()).opt;
             room += whole / 10 * 3 + (left - whole).max(0) / 10;
         }
@@ -246,14 +251,14 @@ impl<'a> Oracle<'a> {
                 .floats
                 .get(below.0)
                 .expect("test: a float")
-                .list;
+                .list();
             let joint = float.joint(below.1 as usize).expect("test: joint").cost;
             cost.lines += u32::from(joint.lines);
         }
         let left = floated.saturating_sub(below.0 + u32::from(below.1 > 0));
         room += whole / 10 * Mpt::from(left);
         if to.1 > 0 && to != from {
-            let note = &self.inserts.notes.get(to.0).expect("test: a note").list;
+            let note = self.inserts.notes.get(to.0).expect("test: a note").list();
             cost.lines += u32::from(note.joint(to.1 as usize).expect("test: joint").cost.lines);
         }
         cost.late = (to.0..cited).filter(|&note| (note, 0) >= to).count() as u32;
@@ -438,7 +443,7 @@ fn places(series: &Series, from: InsertAt, due: u32) -> Vec<InsertAt> {
     let mut at = from;
     while at.0 < due {
         let insert = series.get(at.0).expect("test: an insert");
-        at = if at.1 as usize + 1 < insert.list.len() {
+        at = if at.1 as usize + 1 < insert.list().len() {
             (at.0, at.1 + 1)
         } else {
             (at.0 + 1, 0)

@@ -185,6 +185,10 @@ impl AddAssign for Tally {
 /// The sum of two counts of integer keeps
 #[must_use]
 pub fn add_integers(mut a: Integers, b: Integers) -> Integers {
+    if b.iter().all(|&(_, count)| count == 0) {
+        // Most breaks violate none.
+        return a;
+    }
     for (strength, count) in b.into_iter().filter(|e| e.1 > 0) {
         if let Some(same) = a.iter_mut().find(|e| e.0 == strength) {
             same.1 = same.1.saturating_add(count);

@@ -2,6 +2,8 @@
 
 use super::element::Elastic;
 use super::frame::{Edge, SpaceSpec};
+use super::hash::NumberMap;
+use crate::services::Services;
 use fop_context::EventId;
 use fop_core::style::{
     Conditionality, FontFamily, FontSelectionStrategy, FontStretch, FontStyle, FontVariant,
@@ -10,11 +12,12 @@ use fop_core::style::{
 };
 use fop_core::ComputedStyle;
 use fop_fonts::{
-    BaseDirection, FamilyName, FontFeature, FontRequest, FontSession, LanguageTag,
+    BaseDirection, FamilyName, FontFeature, FontRequest, FontSession, LanguageTag, LineMetrics,
     SelectionStrategy, Slant, Stretch, TextStyle,
 };
-use fop_types::Length;
-use std::collections::{HashMap, HashSet};
+use fop_types::{Length, Result};
+use std::collections::hash_map::Entry;
+use std::collections::HashSet;
 use std::sync::Arc;
 
 /// Content is larger than the area that it is in.
@@ -25,6 +28,8 @@ pub const WORD_BROKEN: EventId = EventId::new("layout.word-broken");
 pub const KEEP_BROKEN: EventId = EventId::new("layout.keep-broken");
 /// A table header or footer leaves no room for rows and is not repeated.
 pub const HEADER_NOT_REPEATED: EventId = EventId::new("layout.header-not-repeated");
+/// There are too many ways to divide text among columns to find the best one.
+pub const MANY_COLUMNS: EventId = EventId::new("layout.many-columns");
 /// A block that is not a child of the flow asks for `span="all"`.
 pub const SPAN_IGNORED: EventId = EventId::new("layout.span-ignored");
 /// A citation refers to an id that no object has.
@@ -43,46 +48,75 @@ pub struct FontStyles {
     pub small: Option<Arc<TextStyle>>,
 }
 
-/// Makes the text styles of a block, equal ones only once
+type Shared = HashSet<Arc<TextStyle>>;
+
+/// Makes the text styles of a page sequence, equal ones only once
 ///
 /// A pointer to the same style lets the fonts find their choice again without
 /// comparing it.
 #[derive(Debug, Default)]
 pub struct TextStyles {
-    /// By the address of the computed style, which is kept with the result
-    known: HashMap<usize, (Arc<ComputedStyle>, FontStyles)>,
-    shared: HashSet<Arc<TextStyle>>,
+    /// By the addresses of the groups of properties that they depend on
+    known: NumberMap<[usize; 3], Known>,
+    shared: Shared,
+}
+
+/// What is known of the text in a computed style
+#[derive(Debug)]
+struct Known {
+    /// It keeps the groups at their addresses.
+    _style: Arc<ComputedStyle>,
+    styles: FontStyles,
+    metrics: LineMetrics,
+    /// How wide a word space is, without the spacing that is added to it
+    space: Option<Length>,
 }
 
 impl TextStyles {
     /// The text styles for a computed style
     pub fn get(&mut self, fonts: &FontSession, style: &Arc<ComputedStyle>) -> FontStyles {
-        let key = Arc::as_ptr(style) as usize;
-        if let Some((_, known)) = self.known.get(&key) {
-            return known.clone();
+        self.known(fonts, style).styles.clone()
+    }
+
+    /// The heights of the first available font of a computed style
+    pub fn metrics(&mut self, fonts: &FontSession, style: &Arc<ComputedStyle>) -> LineMetrics {
+        self.known(fonts, style).metrics
+    }
+
+    /// The width of a word space without `letter-spacing` and `word-spacing`
+    ///
+    /// # Errors
+    ///
+    /// If the job has to stop, or if there is no font for it
+    pub fn space(&mut self, services: Services<'_>, style: &Arc<ComputedStyle>) -> Result<Length> {
+        let known = self.known(services.fonts, style);
+        if let Some(space) = known.space {
+            return Ok(space);
         }
-        let mut text = text_style(style);
-        let mut small = None;
-        if style.font.variant == FontVariant::SmallCaps {
-            if fonts.has_feature(&text.font, *b"smcp") {
-                text.features.push(FontFeature {
-                    tag: *b"smcp",
-                    value: 1,
-                });
-            } else {
-                let size = text.size.to_mpt() * SMALL_CAPS / 100;
-                small = Some(self.share(TextStyle {
-                    size: Length::from_mpt(size),
-                    ..text.clone()
-                }));
+        let style = &known.styles.normal;
+        let plain = TextStyle::new(style.font.clone(), style.size);
+        let line = services.fonts.shape_line(services.ctx, " ", &plain)?;
+        Ok(*known.space.insert(line.width()))
+    }
+
+    fn known(&mut self, fonts: &FontSession, style: &Arc<ComputedStyle>) -> &mut Known {
+        let key = [
+            Arc::as_ptr(&style.font) as usize,
+            Arc::as_ptr(&style.text) as usize,
+            Arc::as_ptr(&style.language) as usize,
+        ];
+        match self.known.entry(key) {
+            Entry::Occupied(known) => known.into_mut(),
+            Entry::Vacant(place) => {
+                let styles = styles(&mut self.shared, fonts, style);
+                place.insert(Known {
+                    _style: Arc::clone(style),
+                    metrics: fonts.primary_metrics(&styles.normal.font, style.font.size),
+                    styles,
+                    space: None,
+                })
             }
         }
-        let styles = FontStyles {
-            normal: self.share(text),
-            small,
-        };
-        self.known.insert(key, (Arc::clone(style), styles.clone()));
-        styles
     }
 
     /// The style of an `fo:character` that is or is not to be a word space,
@@ -100,17 +134,51 @@ impl TextStyles {
             TreatAsWordSpace::True => changed.letter_spacing = changed.word_spacing,
             TreatAsWordSpace::False => changed.word_spacing = changed.letter_spacing,
         }
-        self.share(changed)
+        share(&mut self.shared, changed)
     }
+}
 
-    fn share(&mut self, style: TextStyle) -> Arc<TextStyle> {
-        if let Some(shared) = self.shared.get(&style) {
-            return Arc::clone(shared);
+/// The text styles for a computed style. All that they depend on is in the groups of its
+/// properties for the font, the text and the language.
+fn styles(shared: &mut Shared, fonts: &FontSession, style: &ComputedStyle) -> FontStyles {
+    let mut text = text_style(style);
+    let mut small = None;
+    if style.font.variant == FontVariant::SmallCaps {
+        if fonts.has_feature(&text.font, *b"smcp") {
+            text.features.push(FontFeature {
+                tag: *b"smcp",
+                value: 1,
+            });
+        } else {
+            let size = text.size.to_mpt() * SMALL_CAPS / 100;
+            small = Some(share(
+                shared,
+                TextStyle {
+                    size: Length::from_mpt(size),
+                    ..text.clone()
+                },
+            ));
         }
-        let style = Arc::new(style);
-        self.shared.insert(Arc::clone(&style));
-        style
     }
+    FontStyles {
+        normal: share(shared, text),
+        small,
+    }
+}
+
+/// The style of the letters that are no small capitals, for a single text
+pub(super) fn normal_style(fonts: &FontSession, style: &ComputedStyle) -> Arc<TextStyle> {
+    styles(&mut Shared::default(), fonts, style).normal
+}
+
+/// The same style as one that is there already, or a new one
+fn share(shared: &mut Shared, style: TextStyle) -> Arc<TextStyle> {
+    if let Some(known) = shared.get(&style) {
+        return Arc::clone(known);
+    }
+    let style = Arc::new(style);
+    shared.insert(Arc::clone(&style));
+    style
 }
 
 /// The font that a style asks for

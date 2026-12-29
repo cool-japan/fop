@@ -2,15 +2,19 @@
 
 use super::block::Anchor;
 use super::frame::FrameId;
+use super::style::TextStyles;
 use fop_core::{ComputedStyle, FoNode, FoNodeData, FoTree, NodeId};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-/// Gives out the numbers of [frames](super::frame::Frame), each of them once
+/// What the flow and the static content of a page sequence share: it gives out the numbers of
+/// [frames](super::frame::Frame), each of them once, and knows the styles of texts
 #[derive(Debug, Default)]
 pub struct FrameIds {
     next: u32,
     measured_tables: u32,
+    /// The styles of the texts so far
+    pub styles: TextStyles,
 }
 
 impl FrameIds {

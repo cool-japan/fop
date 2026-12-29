@@ -206,6 +206,11 @@ impl Table {
         self.grid.anchors.clone()
     }
 
+    /// How many columns there are
+    pub(super) const fn columns(&self) -> usize {
+        self.columns.len()
+    }
+
     /// Whether the widths of some columns come from their content
     pub(super) fn is_measured(&self) -> bool {
         let mut columns = self.columns.iter();
