@@ -5,8 +5,8 @@ tests and on conversions with the `fop` command. Versions 0.1.0 to 0.1.2 have
 the same limits and more: they were described as complete and ready for
 production, which was wrong.
 
-XSL-FO input that is not supported gives a warning in many cases, but not in all:
-content can be missing without any message. Look at the output before you use it.
+XSL-FO input that is not supported gives a warning, and so does content that does not fit
+where it should be. Read the warnings, and look at the output before you use it.
 
 ## Results of the acceptance corpus
 
@@ -109,80 +109,50 @@ still be unusable.
 ## Styles
 
 - Styles are computed as the Recommendation says, with inheritance, expressions
-  and compound properties. The layout engine does not use all of them, and does
-  not always say so.
+  and compound properties. A few have no effect yet. `hyphenate`, `font-size-adjust`,
+  `score-spaces`, `text-shadow` and `relative-position` give a warning then.
 - The fonts of the system (`font="caption"`, `system-font()`) are not known (warning).
 
 ## Text and inline content
 
-- Each `fo:inline`, `fo:basic-link`, `fo:page-number` and
-  `fo:page-number-citation` starts a new line, and so does the text after it.
-- The following is lost without a warning: `fo:character`, the content of
-  `fo:inline-container`, `fo:bidi-override`, `fo:multi-switch` and
-  leaders with `leader-pattern="use-content"`, and
-  `fo:page-number-citation-last`. A block inside of an inline is lost with a
-  warning.
-- Hyphenation and `text-align-last` have no effect, and `text-align` has none on
-  inline elements. White space is always collapsed, also with
-  `white-space="pre"`.
-- `text-transform`, `font-variant="small-caps"` and `visibility` have no effect:
-  text that should be hidden is printed.
-- A leader takes a line of its own. Rules go over the whole width, whatever
-  `leader-length` says.
-- Links, bookmarks and page number citations do not find an `id` on `fo:inline`,
-  `fo:wrapper`, `fo:table-row` or `fo:table-cell` (warning for links and
-  bookmarks).
+- Words are not hyphenated, except at soft hyphens (U+00AD) in the text. A word that is
+  wider than its line is broken at any letter, with a warning.
+- `fo:initial-property-set`, `fo:scaling-value-citation` and the elements for indexes and
+  change bars have no effect (warning).
+- A string for `text-align` counts as an invalid value (warning).
+- Thai, Lao, Khmer and Burmese text is not divided into words, but broken at any letter.
 - Languages and fonts: see [I18N_CAPABILITIES.md](I18N_CAPABILITIES.md).
 
 ## Blocks and pages
 
-- Margins above and below, padding and `space-after` have no effect on the
-  position of the content. `space-before` is kept at the top of a page, where it should be
-  discarded.
-- `fo:block-container` is laid out like a block: its position, size and
-  rotation are ignored, and its background and border enclose the laid out
-  content instead of the specified area.
-- `fo:float` is laid out like a block: nothing flows around it. A float inside of
-  a block is lost, and so is one with `float="before"` or `float="none"`.
-- Page numbers are always 1, 2, 3 and so on: `format`, `initial-page-number` and
-  `force-page-count` have no effect.
-- The content of a retrieved marker takes a line of its own.
-- Headers, footers and side regions with a `region-name` of their own (such as
-  `xsl-region-after-odd`) stay empty, without a warning. Only the standard names
-  work, except for the body.
-- The extents of the other regions are added to the margins of
-  `fo:region-body`, so the body is smaller than specified.
-- Backgrounds and borders of regions, `display-align` and `overflow` have no
-  effect.
-- Footnotes appear at the bottom of the page, but the text above does not make
-  room for them and may be painted over them.
-- A `master-reference` to a page master that does not exist gives an A4 page and
-  a warning.
+- A page sequence has one `fo:flow`, and a page one `fo:region-body`. Further ones, and
+  flow maps, are left out with a warning.
+- Vertical writing modes have no effect (warning). `reference-orientation` works.
+- `overflow="repeat"` and `clip` with a rectangle have no effect (warning).
+- A page whose region body has no width or height ends the conversion with an error.
+- `page-width` and `page-height` with `indefinite` have no effect (warning).
+- On a page with very many columns, or with columns that are very narrow, not every way to
+  divide the text is tried (warning `layout.many-columns`).
 
 ## Tables
 
-- A table does not break across pages. It moves to the next page as a whole,
-  which can leave an empty page, and the rows that do not fit there either are
-  lost beyond its end. Headers are not repeated.
-- `fo:table-and-caption` is lost with its table, without a warning. So are rows
-  without `fo:table-row` (`starts-row`, `ends-row`).
-- The background of a row is not painted.
-- Every row is 30pt high, whatever it contains.
-- The blocks of a cell are painted over each other, and cell padding has no
-  effect.
+- The `height` of `fo:table`, a `writing-mode` of a table that is not that around it, and
+  `visibility="collapse"` of a row have no effect (warning).
+- `fo:retrieve-table-marker` has no effect (warning).
 
 ## Graphics
 
-- `fo:external-graphic`, `fo:instream-foreign-object` and `background-image` are
-  not shown. The `fop` command and the bindings load the pictures of `fo:external-graphic`
-  to report those that are missing or not allowed, and warn that the pictures of the
-  first two are not in the output.
+- Pictures are PNG, JPEG, BMP, GIF, TIFF and SVG; in WebAssembly, GIF and TIFF only if the
+  package is built with the features of these names. What an output format cannot show of an
+  SVG picture is reported. WMF, EMF, EPS and PDF are not supported (warning).
+- Nothing is loaded from the network.
+- Rounded corners are extensions of Apache FOP and are missing.
 
 ## Output formats
 
 | Format | Limits |
 |---|---|
-| PDF | The standard fonts are not embedded, except for PDF/A; all others are, but no WOFF, Type 1 or CFF2 fonts. Partly transparent text is opaque. A character without a font is printed as a box. The starting state, colour and style of bookmarks are ignored. Tagged PDF, PDF/UA, PDF/X, forms and PDF 2.0 are missing |
+| PDF | The standard fonts are not embedded, except for PDF/A; all others are, but no WOFF, Type 1 or CFF2 fonts. A character without a font is printed as a box. The starting state, colour and style of bookmarks are ignored. Tagged PDF, PDF/UA, PDF/X, forms and PDF 2.0 are missing |
 | PDF/A | `--pdfa` writes PDF/A-1b, or fails with a list of what stands in the way. All text has to be in embedded TrueType fonts. The files were **not checked with an independent validator** such as veraPDF |
 | Encryption | Passwords on the command line can be seen by other users of the computer; in a configuration file they are plain text. Encrypted files cannot be checked with `--render-verify` |
 | SVG | Fonts are named, not embedded. Without them, a viewer shows other letters, but in the right places; Arabic and Indian words have one place each. Links inside the document are missing |
@@ -198,8 +168,7 @@ still be unusable.
 - Of the configuration file (`fop.xconf`), only the settings in
   [USAGE.md](../crates/fop-cli/USAGE.md#configuration-file) have an effect; all others
   are reported. `strict-configuration` and `strict-validation` are off unless the file
-  turns them on, and `source-resolution` has no visible effect as long as the layout
-  shows no pictures.
+  turns them on.
 - XSLT (`-xml` and `-xsl`) is that of the library `oxixml-xslt`: 1.0
   completely, and the essentials of 2.0 and 3.0, but no streaming, packages,
   `xsl:merge`, `xsl:evaluate` and schemas. `xsl:result-document` with an address writes nothing.
@@ -207,10 +176,7 @@ still be unusable.
   its result, and there is no limit for that, only for its time and its steps. A
   stylesheet can build a tree with ten thousands of levels step by step, or with `parse-xml()`; copying it ends the program, because the library
   calls itself for every level.
-- Limits for pages, areas and the size of the output are checked when these are
-  complete: they prevent the output file, but not the work. Only PNG and JPEG output
-  stops at the page that is too much for the size. The time limit works at
-  any moment, except while the document is parsed.
+- The time limit works at any moment, except while the document is parsed.
 - `--validate-only` calls a document valid if it can be read. Elements that are
   not allowed where they are give a warning only.
 - Python and WebAssembly have no options for PNG, JPEG and PostScript output,
@@ -218,11 +184,15 @@ still be unusable.
 
 ## Memory and speed
 
-- The whole document, its areas and the whole output file are kept in memory. Of PNG
-  and JPEG output, there is only one page at a time.
-  There is a streaming engine in `fop-layout`, but it is a prototype with more
-  limits (it ignores page masters and headers), the `fop` command does not use
-  it, and it does not bound the memory either.
+- The document is kept in memory, but its pages are written and forgotten one by one. A
+  report of 2000 pages needs about 70 MB, of which the greater part is for the 9 MB of its
+  XSL-FO.
+- A page that cites the number of a later page, as in "page 3 of 12", waits for it. A PDF
+  file has room for the number, so that the page itself is written at once. All other
+  formats keep the page until then: with such a footer on every page, the memory grows
+  with the number of pages, by about 200 to 400 KB for each.
+- The Python and WebAssembly functions return the whole output, and SVG for standard output
+  is made as a whole too.
 - No comparison with the speed or memory use of Apache FOP exists. The figures
   in earlier versions of the documentation had no basis.
 
@@ -231,9 +201,8 @@ still be unusable.
 The command line is compatible for the options that are implemented, but the
 output is not. Do not replace Apache FOP with this version. Extensions
 (`fox:`), the intermediate format, the area tree as XML, and the formats PCL,
-AFP, RTF and TIFF are missing. A line is exactly as high as the font size by
-default, where Apache FOP takes 1.2 times the size, and a page without a size is
-A4. A migration guide will follow when the output can be compared.
+AFP, RTF and TIFF are missing. A line is 1.2 times as high as the font size by default, as in Apache FOP. A page without a
+size is A4. A migration guide will follow when the output can be compared.
 
 ## Reporting problems
 

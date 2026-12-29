@@ -55,8 +55,8 @@ EXIT CODES:
     4   a file, stdin or stdout could not be read or written
     70  internal error
 
-An existing output file is removed before the conversion starts, so that the result
-of an earlier run is never mistaken for a new one. Exit code 2 changes no files.";
+The output file appears when it is complete. After a failure there is no new one, and an
+older file with its name is as it was.";
 
 #[derive(Parser, Debug)]
 #[command(
@@ -343,7 +343,7 @@ pub struct Cli {
     #[arg(long, value_name = "FORMAT", default_value = "text")]
     pub output_format: String,
 
-    /// Number of threads for rendering PDF pages (0: one per processor)
+    /// Number of threads for PDF, of which two are used at most (0: one per processor)
     #[arg(short = 'j', long, value_name = "N")]
     pub jobs: Option<usize>,
 

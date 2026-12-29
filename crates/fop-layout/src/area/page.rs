@@ -1,4 +1,4 @@
-//! The output model of the new layout engine: finished pages and where they go
+//! The output model of the layout engine: finished pages and where they go
 //!
 //! A page is one vector of [`PageNode`]s in painting order. It goes to a
 //! [`PageSink`] as soon as it cannot change, and nothing refers to it afterwards.

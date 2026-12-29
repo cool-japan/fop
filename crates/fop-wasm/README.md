@@ -9,9 +9,8 @@ These are the WebAssembly bindings of [COOLJAPAN FOP](https://github.com/cool-ja
 an independent XSL-FO processor in Rust. It is not a product of the Apache
 Software Foundation.
 
-**Version 0.2.0 is in development and not ready for real documents.** What does
-not work yet is in [LIMITATIONS.md](https://github.com/cool-japan/fop/blob/master/docs/LIMITATIONS.md). In particular,
-pictures are loaded and checked, but not shown. These bindings have no options for
+**Version 0.2.0 is in development; check the output before you use it.** What does
+not work yet is in [LIMITATIONS.md](https://github.com/cool-japan/fop/blob/master/docs/LIMITATIONS.md). These bindings have no options for
 PNG, JPEG and PostScript output, encryption, PDF/A or a title; the `fop` command has.
 
 ## Usage

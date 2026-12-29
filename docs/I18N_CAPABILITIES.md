@@ -17,8 +17,11 @@ called multilingual output complete. It never worked in converted documents.
   and copied. TrueType and OpenType fonts and collections are supported.
 - The Japanese, Chinese or Korean forms of ideographs by `xml:lang` in PDF, if there
   are fonts for them. Without a language they are Japanese.
-- Kerning, ligatures, combining marks, joined Arabic letters, and the order of
-  letters within a piece of right-to-left text.
+- Kerning, ligatures, combining marks and joined Arabic letters.
+- Lines of Japanese and Chinese text, which end where the rules of the Unicode Standard
+  (UAX #14) allow it: not before a closing bracket or a full stop, for example.
+- Right-to-left and mixed text in one paragraph, also across several inline elements
+  (UAX #9), `fo:bidi-override`, and `writing-mode="rl-tb"`.
 - SVG, PostScript, PNG and JPEG output of the same characters from the same
   fonts, at the same places. In SVG, the viewer has to have the font.
 - Plain text output of all characters.
@@ -29,14 +32,12 @@ called multilingual output complete. It never worked in converted documents.
 |---|---|
 | Characters that neither the system nor the options have a font for | printed as boxes, with a warning; the text can still be searched and copied |
 | Fonts of the system in WebAssembly | a web page cannot read them; Japanese, Cyrillic, Arabic and so on are printed as boxes there until the page adds a font |
-| Line breaking of text without spaces (Japanese, Chinese, Thai) | missing; the line runs off the page |
-| Right-to-left paragraphs, bidirectional text across several inline elements, `writing-mode="rl-tb"` | missing; laid out from left to right |
+| Words of Thai, Lao, Khmer and Burmese text, which has no spaces between them | not known; a line can end at any letter, with a warning |
 | Copied Arabic text | the characters are in the file in reading order, but some readers, such as `pdftotext`, swap the letters of a ligature and put vowel signs on lines of their own |
-| `fo:bidi-override` | the content is lost |
-| Vertical text, `writing-mode="tb-rl"` | missing; not planned for 0.2.0 |
-| Hyphenation (`hyphenate`) | missing |
+| Vertical text, `writing-mode="tb-rl"` | missing, with a warning; not planned for 0.2.0 |
+| Hyphenation (`hyphenate`) | missing, with a warning; soft hyphens in the text work |
 
 The library `fop-render` can also write text in an embedded font at a given
 position, see `examples/embed_font.rs`.
 
-Stage 8 of the [plan](../TODO.md) adds line breaking and writing directions.
+Stage 8 of the [plan](../TODO.md) continues this work.

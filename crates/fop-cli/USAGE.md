@@ -77,7 +77,10 @@ fop input.fo --out text/plain output.dat
 
 `-` writes to stdout, in every format. stdout then contains nothing but the
 document. Images can be written to stdout only if the document has one page; SVG
-for stdout has the pages below each other in one document.
+for stdout has the pages below each other in one document. PDF, PostScript and text go to
+stdout while the document is laid out; if the run fails later, the reader has already got a
+part of them, so look at the exit code. With `--validate`, `--render-verify` or `--pdfa`,
+stdout gets the PDF only at the end, when it is known to be good.
 
 ```bash
 fop -q input.fo - > output.pdf
@@ -117,7 +120,7 @@ fop -c fop.xconf input.fo output.pdf
 |---|---|
 | `base` | as `--base-uri`; a name without a slash at the end is a directory too, unless it is that of a file |
 | `font-base` | what the names of font files are relative to; the default is `base` |
-| `source-resolution` | dots per inch of pictures that have no resolution; the default is 72. It will be of use when the layout shows pictures |
+| `source-resolution` | dots per inch of pictures that have no resolution; the default is 72 |
 | `target-resolution` | as `--dpi` |
 | `default-page-settings` | `width` and `height` of pages whose `page-width` or `page-height` is `auto` or missing. Units are `mm`, `cm`, `in`, `pt` and `pc` |
 | `strict-configuration` | with `true`, an entry that has no effect is an error (exit code 2). The default is `false`, other than in Apache FOP |
@@ -145,7 +148,7 @@ Values that say what the program does anyway are not reported.
 | `--pdf-version V` | version: 1.4 (default), 1.5, 1.6 or 1.7. Encryption with AES raises a lower version |
 | `--no-compress` | leaves page contents and fonts uncompressed, for example to look at them; `--compress` is the default |
 | `--pdfa` | writes PDF/A-1b. If the document cannot conform, the conversion fails and lists all reasons. All text has to be in embedded TrueType fonts, see [Fonts](#fonts); the standard fonts are not embedded |
-| `-j N`, `--jobs N` | threads for rendering pages; 0 means one per processor. For now, every number except 1 (the default) starts one thread per page |
+| `-j N`, `--jobs N` | with a number above 1, a second thread writes the pages while the next ones are laid out; more than two threads are never used. 0 means one per processor. The default is 1. The file is the same in any case |
 | `--validate` | check the PDF: objects, streams, page tree, page contents, fonts, links and bookmarks; `--strict` turns its warnings (such as a link to a missing target) into failures. This is not a check of PDF/A |
 | `--render-verify` | read the PDF back and rasterize it |
 
@@ -226,9 +229,6 @@ A picture that is missing or not allowed is reported as an error with its place 
 document, and the document is written without it: **the exit code is 0**. With
 `--abort-on error` the run stops there, with the exit code 1.
 
-The pictures are loaded and checked, but **the layout does not show them yet**, which
-gives a warning.
-
 ```bash
 fop input.fo output.pdf --base-uri pictures
 fop input.fo output.pdf --allow pictures --abort-on error
@@ -255,8 +255,8 @@ fop input.fo output.pdf --allow pictures --abort-on error
 
 A run that is stopped has the exit code 1 (3 with `--validate-only`), and leaves no
 output file. A picture or a font beyond its limit does not stop the run; it is left
-out, with a message. Pages, areas and the output are counted when they are complete, so
-these three limits do not save time or memory yet; use `--timeout` too.
+out, with a message. Pages, areas and the output are counted while they are made, so that a
+run stops at the first one that is too much.
 
 ```bash
 fop input.fo output.pdf --strict-limits --limit pages=500 --timeout 60
@@ -325,12 +325,11 @@ The document is written to a temporary file in the target directory and renamed
 when it is complete, so the output file is never incomplete. This needs write
 permission for the directory.
 
-**An existing output file is deleted before the conversion starts.** If the run
-fails, for whatever reason, there is no output file, and a script cannot mistake
-the result of an earlier run for a new one. Apache FOP deletes the file as well.
-A mistake on the command line (exit code 2) changes nothing, and neither does a
-write-protected output file. Of several images, only the file with the requested
-name is deleted in advance.
+If the run fails, for whatever reason, there is no new output file, and **an older file with
+the same name is left as it was**. A script has to look at the exit code. (Apache FOP
+deletes the older file.) Of several images, either all files appear or none does; files of
+an earlier run for pages that the document no longer has are not removed. A device or a
+pipe that is named as the output file gets the document at the end.
 
 ## Command lines of Apache FOP
 

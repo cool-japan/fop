@@ -20,15 +20,16 @@ open findings behind it, with their ids, are the `known_failure` marks in
   expressions, all units and compound properties
 - [x] **3. Fonts and resources**: font search, real metrics, fallback per
   character, embedding; loading and decoding of images, with `oxiarc-png` and
-  `oxiarc-jpeg`; limits, deadlines and events of a job. Images get their place on
-  the page with stage 4
-- [ ] **4. Layout core**: inline content in lines, spaces, page breaks
-- [ ] **5. Compound layout**: tables that break, lists, footnotes, floats,
+  `oxiarc-jpeg`; limits, deadlines and events of a job
+- [ ] **4. Layout core**: inline content in lines, spaces, page breaks. Everything
+  uses the new engine; the former one is still to be removed
+- [x] **5. Compound layout**: tables that break, lists, footnotes, floats,
   columns
-- [ ] **6. Painting**: one common layer below all output formats; SVG images.
-  Both are there, but documents show pictures only with the new layout engine
-- [ ] **7. Streaming**: the same engine page by page
-- [ ] **8. Languages**: line breaking and bidirectional text
+- [x] **6. Painting**: one common layer below all output formats; SVG images
+- [ ] **7. Streaming**: the same engine page by page. All formats are written so;
+  pages that cite later ones still wait, except in PDF
+- [ ] **8. Languages**: hyphenation and the words of Thai. Line breaking and
+  bidirectional text are done
 - [ ] **9. Conformance and operation**: bookmarks, PDF/A, tagged PDF, limits,
   bindings, migration guide. XSLT in Rust and the configuration file are done
 

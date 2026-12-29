@@ -13,36 +13,33 @@ Apache Software Foundation and does not produce the same output as Apache FOP.
 
 ## Status: 0.2.0 is in development
 
-**Do not use it for real documents yet.** An audit after version 0.1.2 found
-that it could not typeset an ordinary business document correctly, although its
-documentation said otherwise. The most important limits, all of which still
-apply to the present state of 0.2.0:
-
-- **WebAssembly has no fonts of its own** beyond the 14 standard ones, which have no
-  Japanese, Cyrillic or Arabic letters; the page has to hand others over. The `fop`
-  command and Python use the fonts of the system.
-- **Inline elements break the line.** Each `fo:inline`, `fo:basic-link` and
-  `fo:page-number` starts a new line.
-- **Tables do not break across pages** and have a fixed row height, and the
-  blocks of a cell are painted over each other.
-- **Content is lost without a warning**: tables with a caption, and
-  headers and footers in regions with a name of their own, as the DocBook
-  stylesheets write them.
-- **Images are not shown.** They are loaded and checked, and a warning says so.
-
-Version 0.2.0 replaces the style system, the layout engine and the output
-backends; the programming interface changes with it. What works today:
+**Check the output before you use it for real documents.** An audit after version 0.1.2
+found that it could not typeset an ordinary business document correctly, although its
+documentation said otherwise. Version 0.2.0 replaces the style system, the layout engine
+and the output backends; the programming interface changes with it. All of them are in use
+now, but not yet in a release. What works:
 
 - parsing of XSL-FO, with warnings for input that is ignored or invalid
 - styles: inheritance, expressions, shorthands and relative units for all
-  properties of XSL-FO 1.1, although the layout engine does not use all of them
-- blocks with `space-before`, indents, backgrounds and borders, and line and page
-  breaking of plain text
-- lists, headers and footers in regions with the standard names, page numbers,
-  and footnotes that do not avoid the text above them
-- text in its colour and in the right standard font, bold and italic included
+  properties of XSL-FO 1.1
+- text in lines with fonts, colours, links, page numbers and pictures in them, in
+  Japanese as well as in Latin text, and from right to left
+- blocks, lists and tables with borders, padding and spaces, broken across pages with
+  repeated headers, keeps, widows and orphans
+- block-containers with positions and turns, floats, footnotes, and columns
+- headers, footers, markers, page numbers and page masters
+- pictures, SVG included
 - links, bookmarks, document information and encryption with AES-256 in PDF
 - the same pages as SVG, PostScript, PNG, JPEG and plain text
+- long documents: each page is written and forgotten when it is finished
+
+The most important limits:
+
+- There is no hyphenation, no vertical text and no tagged PDF.
+- **WebAssembly has no fonts of its own** beyond the 14 standard ones, which have no
+  Japanese, Cyrillic or Arabic letters; the page has to hand others over. The `fop`
+  command and Python use the fonts of the system.
+- Extensions of Apache FOP (`fox:`) have no effect.
 
 [docs/LIMITATIONS.md](docs/LIMITATIONS.md) has the details and a table of test
 results that is generated from the [acceptance corpus](tests/corpus/README.md).
@@ -72,35 +69,36 @@ Options that are not implemented are rejected with an error.
 ## Rust
 
 There is no single library crate yet; `fop-core`, `fop-layout` and `fop-render`
-are the three steps of a conversion:
+are the three steps of a conversion. The renderer calls the layout:
 
 ```rust
 use fop_core::FoTreeBuilder;
-use fop_layout::LayoutEngine;
 use fop_render::PdfRenderer;
 
 fn convert(xsl_fo: &str) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     let fo_tree = FoTreeBuilder::new().parse_str(xsl_fo)?;
-    let area_tree = LayoutEngine::new().layout(&fo_tree)?;
-    let pdf = PdfRenderer::new().render_with_fo(&area_tree, &fo_tree)?;
-    Ok(pdf.to_bytes()?)
+    Ok(PdfRenderer::new().convert(&fo_tree)?)
 }
 ```
+
+`convert` uses the standard fonts only. With an `Engine`, a program has its own fonts,
+pictures, limits and events, and `PdfRenderer::stream` writes to a file page by page; the
+example `streaming` shows it.
 
 The programs in `examples/` run with `cargo run --example NAME`:
 
 | Example | Shows |
 |---|---|
 | `hello_pdf` | conversion of a document to PDF |
-| `output_formats` | PDF, SVG, PostScript and text from one area tree |
+| `output_formats` | one document as PDF, SVG, PostScript and text |
 | `parse_fo_document` | the formatting object tree of a document |
-| `layout_demo` | the positioned areas of a document |
+| `layout_demo` | the areas of every page of a document |
 | `properties`, `shorthand` | computed values and what shorthands set |
 | `validation` | which element may contain which |
 | `basic_types` | lengths, colours and geometry |
 | `embed_font` | text in an embedded font, with the PDF writer alone |
 | `pdf_encryption` | passwords and permissions |
-| `streaming` | the prototype of the streaming engine |
+| `streaming` | a PDF file that is written page by page |
 
 ## Python and WebAssembly
 
@@ -116,8 +114,8 @@ program supplies. They have the limits above.
 | [`fop-types`](crates/fop-types/README.md) | lengths, colours, geometry, font metrics, errors, diagnostics |
 | [`fop-core`](crates/fop-core/README.md) | XML and property parsing, formatting object tree |
 | `fop-xslt` | XSLT transformation of XML to a formatting object tree |
-| [`fop-layout`](crates/fop-layout/README.md) | layout: formatting objects to positioned areas |
-| [`fop-render`](crates/fop-render/README.md) | output of areas as PDF, SVG, PostScript, PNG, JPEG, text |
+| [`fop-layout`](crates/fop-layout/README.md) | layout: formatting objects to pages with positioned areas |
+| [`fop-render`](crates/fop-render/README.md) | output of pages as PDF, SVG, PostScript, PNG, JPEG, text |
 | [`fop-pdf-renderer`](crates/fop-pdf-renderer/README.md) | PDF reader and rasterizer for checking the output; `fop-render-pdf` command |
 | [`fop-cli`](crates/fop-cli/README.md) | the `fop` command |
 | [`fop-python`](crates/fop-python/README.md), [`fop-wasm`](crates/fop-wasm/README.md) | bindings |

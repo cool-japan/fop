@@ -4,40 +4,48 @@
 [![Documentation](https://docs.rs/fop-layout/badge.svg)](https://docs.rs/fop-layout)
 [![License](https://img.shields.io/crates/l/fop-layout.svg)](LICENSE)
 
-Turns the formatting object tree of `fop-core` into areas with positions, which
+Turns the formatting object tree of `fop-core` into pages with positioned areas, which
 `fop-render` paints.
 
 Part of [COOLJAPAN FOP](https://github.com/cool-japan/fop), an independent XSL-FO
 processor in Rust. It is not a product of the Apache Software Foundation.
 
-**Version 0.2.0 is in development and not ready for real documents.** The
-programming interface will change. What does not work yet is in
-[LIMITATIONS.md](../../docs/LIMITATIONS.md).
-
-Stages 4 and 5 of the [plan](../../TODO.md) replace this engine. Do not build on
-its types.
+**Version 0.2.0 is in development.** The programming interface will change. What does not
+work yet is in [LIMITATIONS.md](../../docs/LIMITATIONS.md).
 
 ## Contents
 
-- `LayoutEngine` lays out a whole document and returns an `AreaTree`. It places
-  blocks and lists, breaks lines (Knuth-Plass) and pages (with keeps, breaks,
-  widows and orphans), and repeats static content.
-- `layout::StreamingLayoutEngine` is a prototype that returns page after page.
-  It ignores page masters and static content, and does not bound memory use.
-- The engines read the computed styles of `fop-core` and do not interpret property
-  values. `layout/properties/traits.rs` translates a style into the traits of
-  areas; percentages are resolved against the box that the property names.
-- `KnuthPlassBreaker`, `TableLayout`, `ListLayout` and `PageBreaker` are the
-  parts of the engine.
-
-The most serious gaps are inline elements that break the line, tables that do not
-break across pages, and vertical margins, padding and images without effect. Text is
-measured with the fonts of `LayoutEngine::with_services`; `LayoutEngine::new` knows
-the standard fonts only.
+- `DocumentLayout` lays out a document and hands each page to a `PageSink` as soon as it is
+  finished. Most programs do not call it, but the `convert` or `stream` functions of the
+  renderers in `fop-render`.
+- `area::page` has the model of a page: a list of areas with positions in millipoints, with
+  the glyphs of the text, the styles of boxes, pictures and links. A line that cites the
+  number of a later page is handed over when this is known.
+- `Services` are what a job has: limits and events, fonts and pictures.
+- `LayoutEngine`, `StreamingLayoutEngine`, `AreaTree` and the parts below `layout` are the
+  former engine. Nothing uses them any more, and they will be removed before the release.
 
 ```rust
+use fop_context::Context;
 use fop_core::FoTreeBuilder;
-use fop_layout::{AreaType, LayoutEngine};
+use fop_fonts::{FontPolicy, FontSession, FontSet, StandardFonts};
+use fop_layout::area::page::{PageArea, PageNode, PageSink};
+use fop_layout::{DocumentLayout, Services};
+use fop_resources::{DenyAll, ImageStore, ImageStoreOptions};
+use std::sync::Arc;
+
+struct Count(usize);
+
+impl PageSink for Count {
+    fn page(&mut self, _: PageArea) -> fop_layout::Result<()> {
+        self.0 += 1;
+        Ok(())
+    }
+
+    fn late(&mut self, _: u32, _: u32, _: Vec<PageNode>) -> fop_layout::Result<()> {
+        Ok(())
+    }
+}
 
 let tree = FoTreeBuilder::new().parse_str(
     r#"<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
@@ -49,9 +57,19 @@ let tree = FoTreeBuilder::new().parse_str(
          </fo:page-sequence>
        </fo:root>"#,
 )?;
-let areas = LayoutEngine::new().layout(&tree)?;
-let pages = areas.iter().filter(|(_, n)| n.area.area_type == AreaType::Page).count();
-assert_eq!(pages, 1);
+let policy = FontPolicy {
+    need_embedding: false,
+    standard_fonts: StandardFonts::ByName,
+};
+let services = Services {
+    ctx: &Context::default(),
+    fonts: &FontSession::new(FontSet::standard_only(), policy),
+    images: &ImageStore::new(Arc::new(DenyAll), ImageStoreOptions::default()),
+    base: None,
+};
+let mut pages = Count(0);
+DocumentLayout::new(&tree, services).run(&mut pages)?;
+assert_eq!(pages.0, 1);
 # Ok::<(), fop_layout::FopError>(())
 ```
 
