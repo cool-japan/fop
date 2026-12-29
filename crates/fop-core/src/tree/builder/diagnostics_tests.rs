@@ -481,6 +481,24 @@ fn ids() {
     assert_eq!(codes(&tree), [DiagnosticCode::DuplicateId]);
 }
 
+/// Sections 6.13.5 and 7.25.1: markers of the same object have different names.
+#[test]
+fn names_of_markers() {
+    let marker = |name: &str| {
+        format!(r#"<fo:marker marker-class-name="{name}"><fo:inline>x</fo:inline></fo:marker>"#)
+    };
+    let two = marker("a") + &marker("b");
+    let nested = format!("<fo:block>{two}<fo:block>{two}</fo:block></fo:block>");
+    assert_eq!(warnings(&parse(&(nested.clone() + &nested))), []);
+    let same = format!("<fo:block>{two}{}</fo:block>", marker("a"));
+    let expected = "fo:marker: invalid value \"a\" for marker-class-name: another fo:marker of \
+                    the same object has this name";
+    assert_eq!(
+        warnings(&parse(&same)),
+        [(DiagnosticCode::InvalidPropertyValue, expected.to_string())]
+    );
+}
+
 #[test]
 fn page_master_references() {
     let tree = parse(

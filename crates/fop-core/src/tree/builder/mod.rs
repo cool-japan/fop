@@ -14,7 +14,7 @@ mod report;
 mod xmlns;
 
 use super::validation::NestingValidator;
-use crate::style::{corner_radius, StyleResolver};
+use crate::style::{corner_radius, Problems, StyleResolver};
 use crate::tree::{FoNode, FoNodeData, FoTree, NodeId};
 use crate::xml::{Namespace, ParseLimits, XmlParser};
 use crate::{FopError, Result};
@@ -69,6 +69,8 @@ pub struct FoTreeBuilder {
     current_node: Option<NodeId>,
     /// The blocks around it that have had an `fo:initial-property-set`
     first_lines: Vec<NodeId>,
+    /// The last object with an `fo:marker`, and the class names of its markers
+    marked: (Option<NodeId>, HashSet<String>),
     mode: Mode,
     text: PendingText,
     /// Subjects of warnings that are given once in a document
@@ -85,6 +87,7 @@ impl FoTreeBuilder {
             limits: ParseLimits::default(),
             current_node: None,
             first_lines: Vec::new(),
+            marked: (None, HashSet::new()),
             mode: Mode::Build,
             text: PendingText::default(),
             reported: HashSet::new(),
@@ -365,6 +368,18 @@ impl FoTreeBuilder {
         }
         let style = self.styles.start(element, &attributes, &mut report);
         let node_data = node_factory::create_node_data(name, &attributes, &mut report)?;
+
+        if let FoNodeData::Marker { marker_class_name } = &node_data {
+            // Markers come before all other children, so that those of an object are together.
+            if self.marked.0 != self.current_node {
+                self.marked = (self.current_node, HashSet::new());
+            }
+            // Sections 6.13.5 and 7.25.1
+            if !self.marked.1.insert(marker_class_name.trim().to_string()) {
+                let reason = "another fo:marker of the same object has this name";
+                report.invalid("marker-class-name", marker_class_name, reason);
+            }
+        }
 
         let mut node = FoNode::new(node_data, style, location);
         // Stylesheets write id="" when they have no value.
