@@ -69,11 +69,11 @@ impl Paragraph {
         })
     }
 
-    /// Leaves the first line alone, and gives the byte of `other` with which the next one
-    /// begins if there is another. `other` is the same text in the styles of that.
-    pub fn end_after_first_line(&mut self, other: &ParagraphText) -> Option<u32> {
+    /// The byte of `other` with which the second line begins, if there is one. `other` is the
+    /// same text in the styles of that line.
+    #[must_use]
+    pub fn after_first_line(&self, other: &ParagraphText) -> Option<u32> {
         let next = self.line_offset(1);
-        self.lines.truncate(1);
         next.map(|next| self.text.offset_in(other, next))
     }
 

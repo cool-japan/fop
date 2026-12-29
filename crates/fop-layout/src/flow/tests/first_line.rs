@@ -410,4 +410,11 @@ fn an_empty_set_changes_nothing() {
     let without = job.pages(&tree(&block("", text)));
     let of = |pages: &[PageArea]| pages.iter().map(runs).collect::<Vec<_>>();
     assert_eq!(of(&with), of(&without));
+
+    // Beside a float: where the first line ends depends on how narrow the second one is.
+    let float = r#"<fo:float float="start"><fo:block-container inline-progression-dimension="40pt"><fo:block>F</fo:block><fo:block>F</fo:block></fo:block-container></fo:float>"#;
+    let text = float.to_string()
+        + "cdcgbaf bad\u{ad}cb badaec ceacfcagd dffadgfaf cgdefg eg fed aadfddgdb cf dagfg";
+    let page = |content: &str| on((150, 200), &block(r#"widows="4""#, content));
+    assert_eq!(of(&page(&(set("") + &text))), of(&page(&text)));
 }

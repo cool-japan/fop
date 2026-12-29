@@ -1231,7 +1231,9 @@ impl<'t> FlowSource<'t> {
         if let Some(first) = text.first_line() {
             let mut paragraph = Paragraph::new(first, cx.services, format.narrowest())?;
             paragraph.break_lines_beside(lines, &format, insets);
-            let next = paragraph.end_after_first_line(&text.collected.text);
+            let next = paragraph.after_first_line(&text.collected.text);
+            // The others stay, although only the first one is used: where it ends depends on
+            // how narrow they are.
             return Ok(Lines {
                 next,
                 ..made(paragraph, 1, next.is_none())

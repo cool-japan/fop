@@ -732,7 +732,8 @@ impl<'t> FlowSource<'t> {
         let paragraph = if let Some(first) = text.first_line().cloned() {
             let mut paragraph = Paragraph::new(&first, cx.services, format.narrowest())?;
             paragraph.break_lines(&lines, &format);
-            let offset = paragraph.end_after_first_line(&text.collected.text);
+            let offset = paragraph.after_first_line(&text.collected.text);
+            paragraph.lines.truncate(1);
             next = offset.map(|offset| Text {
                 from: Some((offset, 1)),
                 ..text.clone()
