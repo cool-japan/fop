@@ -302,6 +302,9 @@ pub(crate) fn units(glyphs: &[ShapedGlyph]) -> i64 {
     glyphs.iter().map(|glyph| i64::from(glyph.x_advance)).sum()
 }
 
+/// How many clusters next to a break are searched for one at which a run can be divided
+const NEAR: usize = 16;
+
 impl ShapedParagraph {
     pub(crate) fn new(
         session: &FontSession,
@@ -657,8 +660,9 @@ impl ShapedParagraph {
     ///
     /// Letter-spacing at the start and the end of a line is dropped. The position
     /// of a place without a space has a half of it on either side; next to a space
-    /// there is nothing to drop. Kerning at places that are not safe to break is not
-    /// in the result; see [`Self::width`].
+    /// there is nothing to drop. The kerning with what is on the other side of the break
+    /// is taken back. If a long row of characters depends on each other, as in very long
+    /// Arabic words, this is left out; [`Self::width`] is exact there, too.
     ///
     /// # Errors
     ///
@@ -676,6 +680,8 @@ impl ShapedParagraph {
         if let [Some(before), Some(after), Some(counted)] = place(at.offset) {
             edges.after = counted - before - after;
         }
+        edges.before += self.change_at_end(session, at.content_end)?;
+        edges.after += self.change_at_start(session, at.offset)?;
         if at.kind == BreakKind::Hyphen {
             if let Some(hyphen) = LineBuilder::new(self, session).hyphen(at.offset) {
                 edges.before += hyphen.width();
@@ -686,6 +692,92 @@ impl ShapedParagraph {
             }
         }
         Ok(edges)
+    }
+
+    /// How much wider the text before a place is if a line ends there, such as by kerning with
+    /// the next character. Spacing does not count.
+    fn change_at_end(&self, session: &FontSession, offset: u32) -> Result<Mpt, FontError> {
+        let last = self.runs_in(&(offset.saturating_sub(1)..offset)).last();
+        let Some((number, run)) = last.and_then(|n| Some((n, self.runs.get(n)?))) else {
+            return Ok(0);
+        };
+        if self.is_safe(run, offset) {
+            return Ok(0);
+        }
+        // Ligatures and kerning go across invisible characters. The second place counts, as
+        // the kerning at the first one can be with another ligature.
+        let near = self.cluster_at(offset).saturating_sub(NEAR)..self.cluster_at(offset);
+        let near = near.rev().filter(|&at| self.is_visible(at));
+        let starts = near.filter_map(|at| Some(self.clusters.get(at)?.range.start));
+        let mut starts = starts.filter(|&from| from < offset && self.is_safe(run, from));
+        let next = starts.next();
+        let from = starts.next().or(next).unwrap_or(run.range.start);
+        let from = from.max(run.range.start);
+        if self.cluster_at(offset) - self.cluster_at(from) > NEAR {
+            return Ok(0);
+        }
+        self.change(session, number, from..offset)
+    }
+
+    /// The same for the text after a place where a line begins
+    fn change_at_start(&self, session: &FontSession, offset: u32) -> Result<Mpt, FontError> {
+        let first = self.runs_in(&(offset..offset.saturating_add(1))).next();
+        let Some((number, run)) = first.and_then(|n| Some((n, self.runs.get(n)?))) else {
+            return Ok(0);
+        };
+        if self.is_safe(run, offset) {
+            return Ok(0);
+        }
+        let near = self.cluster_at(offset)..self.cluster_at(run.range.end);
+        let near = near.take(NEAR).filter(|&at| self.is_visible(at));
+        let ends = near.filter_map(|at| Some(self.clusters.get(at)?.range.start));
+        let mut ends = ends.filter(|&to| to > offset && self.is_safe(run, to));
+        let next = ends.next();
+        let to = ends.next().or(next).unwrap_or(run.range.end);
+        if self.cluster_at(to) - self.cluster_at(offset) > NEAR {
+            return Ok(0);
+        }
+        self.change(session, number, offset..to)
+    }
+
+    fn is_visible(&self, cluster: usize) -> bool {
+        self.kinds.get(cluster) != Some(&ClusterKind::Invisible)
+    }
+
+    /// How much wider a part of a run is if it is shaped without the text around it
+    fn change(
+        &self,
+        session: &FontSession,
+        number: usize,
+        range: Range<u32>,
+    ) -> Result<Mpt, FontError> {
+        let Some(run) = self.runs.get(number) else {
+            return Ok(0);
+        };
+        let whole = self.units_before(run, range.end) - self.units_before(run, range.start);
+        let (alone, _) = self.part(session, number, range)?;
+        Ok(scaled(alone - whole, run.size, run.units_per_em))
+    }
+
+    /// Font units from the start of a run to a place in it, as [`Self::position`] has them
+    fn units_before(&self, run: &ShapedRun, offset: u32) -> i64 {
+        if offset <= run.range.start {
+            return 0;
+        }
+        let Some(last) = self.cluster_at(offset).checked_sub(1) else {
+            return 0;
+        };
+        let end = self.advance_after(last);
+        let Some(cluster) = self.clusters.get(last) else {
+            return end;
+        };
+        let length = cluster.range.end - cluster.range.start;
+        let inside = offset.min(cluster.range.end) - cluster.range.start;
+        if inside >= length {
+            return end;
+        }
+        let start = self.sums_at(last).advance;
+        start + (end - start) * i64::from(inside) / i64::from(length)
     }
 
     fn check(&self, range: &Range<u32>) -> Result<(), FontError> {

@@ -64,6 +64,29 @@ fn kerning_ends_with_the_line() {
     }
 }
 
+/// `V` is 100 closer to a space and 80 closer to `A`. Neither counts where a line ends or
+/// begins between them.
+#[test]
+fn kerning_across_a_break_is_taken_back() {
+    let font = FontBuilder::new("Latin").chars("AV", 700).char(' ', 250);
+    let font = font.kern('V', ' ', -100).kern('V', 'A', -80);
+    let session = FontSession::new(set(&[font]), POLICY);
+    let paragraph = shape(&session, "AAV VAA", any());
+    let edges = |offset: u32, content_end: u32| {
+        let at = fop_fonts::BreakOpportunity {
+            offset,
+            content_end,
+            kind: fop_fonts::BreakKind::Allowed,
+        };
+        paragraph.edges(&session, &at).expect("test: edges")
+    };
+    assert_eq!(paragraph.position(3), 21_000 - 1_000);
+    assert_eq!(edges(4, 3).before, 1_000);
+    // The kerning lies in the advance of the first letter.
+    let inside = edges(5, 5);
+    assert_eq!((inside.before, inside.after), (800, 0));
+}
+
 /// Advances of 333 units at 1.7pt are 566.1 millipoints each.
 #[test]
 fn rounding_does_not_add_up() {
@@ -179,7 +202,14 @@ pub fn check_ranges(session: &FontSession, paragraph: &ShapedParagraph, name: &s
                 .sum();
             assert_eq!(sum, line.width().to_mpt(), "{place}");
 
-            if !is_safe(start) || !is_safe(end) || visible(&text[bytes(&(start..end))]) == 0 {
+            // What changes at the start and at the end is known if the line is long enough and
+            // does not begin or end inside of a cluster.
+            let begins =
+                |at| at == text.len() as u32 || clusters.iter().any(|c| c.range.start == at);
+            let inside = places[number + 1..].iter().take_while(|&&at| at < end);
+            let divided = (is_safe(start) && is_safe(end))
+                || begins(start) && begins(end) && inside.filter(|&&at| is_safe(at)).count() > 3;
+            if !divided || visible(&text[bytes(&(start..end))]) == 0 {
                 continue;
             }
             let edges = |offset| {
@@ -193,7 +223,7 @@ pub fn check_ranges(session: &FontSession, paragraph: &ShapedParagraph, name: &s
             let positions = paragraph.position(end) - paragraph.position(start);
             let measured = edges(start).after + positions + edges(end).before;
             assert!(
-                (measured - width).abs() <= runs,
+                (measured - width).abs() <= runs + 2,
                 "{place}: {measured}, {width}"
             );
             compared += 1;

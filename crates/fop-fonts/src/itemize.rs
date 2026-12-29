@@ -162,8 +162,14 @@ fn add_spaces(bidi: &BidiInfo<'_>, range: Range<usize>, add: &mut impl FnMut(usi
     let text = bidi.text.get(range.clone()).unwrap_or("");
     for (at, c) in text.char_indices() {
         let start = range.start + at;
-        let level = bidi.levels.get(start).copied();
-        add(start + c.len_utf8(), level.unwrap_or(Level::ltr()));
+        let end = start + c.len_utf8();
+        let mut level = bidi.levels.get(start).copied();
+        if matches!(c, '\u{200C}' | '\u{200D}') {
+            // A joiner has the level of what is before it (UAX #9, 5.2), but it can belong to
+            // a letter behind it, whose form it decides.
+            level = level.max(bidi.levels.get(end).copied());
+        }
+        add(end, level.unwrap_or(Level::ltr()));
     }
 }
 
