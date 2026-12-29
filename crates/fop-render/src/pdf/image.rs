@@ -96,7 +96,7 @@ impl ImageXObject {
     }
 
     pub(super) fn new(images: &DocumentImages, image: &LoadedImage) -> Result<Self> {
-        let mut object = match images.jpeg_stream(image) {
+        let mut object = match images.jpeg_stream(image)? {
             Some(stream) => Self::of_jpeg_stream(stream, image)?,
             None => Self::of_raster(&*images.decode(image)?)?,
         };
