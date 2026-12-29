@@ -8,13 +8,15 @@
 //! they retrieve markers, they are made for every page as well, when it is painted.
 
 use super::changing::Changing;
-use super::row::CellSpace;
+use super::row::{CellSpace, RowLayout};
 use super::{report_lines, Block, BlockSource, FlowSource, Inside, Made, Step, Surroundings};
 use crate::area::LinkTarget;
 use crate::events::HEADER_NOT_REPEATED;
 use crate::flow::axes::Axes;
+use crate::flow::block::side_by_side::{Cell, SideBySide};
 use crate::flow::block::table::rows::TiedRows;
 use crate::flow::block::table::{content_widths, SectionRows, Table};
+use crate::flow::block::viewport::Limits;
 use crate::flow::block::{BlockItem, Measure, Resume};
 use crate::flow::element::List;
 use crate::flow::frame::{FrameId, FrameKind, Repeat};
@@ -86,6 +88,11 @@ struct Begun<'t> {
     measure: Measure,
     /// The cells that have been made to measure them and are kept
     measured: HashMap<usize, Measured<'t>>,
+    /// How high its rows are to be together, if a height is given
+    asked: Mpt,
+    /// How high they have been so far, with a header and a footer that are repeated. `None`
+    /// if a row is higher than a page and its end has not been made.
+    height: Option<Mpt>,
     /// Header and footer
     repeats: [Option<Repeated<'t>>; 2],
 }
@@ -285,7 +292,7 @@ impl<'t> FlowSource<'t> {
             style: Arc::clone(&object.1),
         });
         let (containing, measure) = self.inside();
-        let space = super::RowLayout::space(&*layout, 0, measure, containing);
+        let space = RowLayout::space(&*layout, 0, measure, containing);
         let space = self.push_space(space);
         let len = self.room(len);
         let kind = FrameKind::Reference(Axes::default());
@@ -381,6 +388,8 @@ impl<'t> FlowSource<'t> {
             walk,
             measure: measured_for,
             measured,
+            asked: 0,
+            height: Some(0),
             repeats: [None, None],
         };
         let mut repeats = [None, None];
@@ -432,6 +441,14 @@ impl<'t> FlowSource<'t> {
             let content = &repeat.made.content;
             report_lines(content, 0..content.len(), cx.tree, cx.services)?;
         }
+        let height = Limits::new(&block.style.dimensions.block_progression, self.height());
+        begun.asked = height.given.unwrap_or(0).max(height.min);
+        if begun.asked > 0 && table.last_row().is_none() {
+            let message = "an fo:table without rows has no height";
+            table.report_height(message, cx)?;
+        }
+        let height = repeats.iter().flatten().map(|repeat| repeat.made.len);
+        begun.height = Some(height.sum());
         begun.repeats = repeats;
         self.tables.known.insert(block.id, begun);
 
@@ -554,6 +571,7 @@ impl<'t> FlowSource<'t> {
             cells.push(cell);
         }
         let rest = layout.end();
+        layout.more += self.missing_height((&table, block), &layout, &cells, room, cx)?;
         self.add_row(Arc::new(layout), sources, cells, room, out);
         if rest < end {
             self.again.push_front(Step::Make(Make::Rows {
@@ -565,6 +583,50 @@ impl<'t> FlowSource<'t> {
             }));
         }
         Ok(())
+    }
+
+    /// How much higher the last of these rows has to be, so that the table has the height that
+    /// it is to have. CSS 2.1, 17.5.3, does not say which rows get what is missing: it is the
+    /// last one that is not in the header or footer, because all others are made before it.
+    fn missing_height(
+        &mut self,
+        (table, block): (&Table, FrameId),
+        layout: &TiedRows,
+        cells: &[Cell],
+        room: Mpt,
+        cx: &LayoutContext<'_>,
+    ) -> Result<Mpt> {
+        let (containing, measure) = self.inside();
+        let begun = self.tables.known.get_mut(&block);
+        let Some(begun) = begun.filter(|begun| begun.asked > 0) else {
+            return Ok(0);
+        };
+        let is_complete = cells.iter().all(|cell| cell.list.is_closed());
+        let mut cells = cells.to_vec();
+        layout.arrange(&mut cells);
+        let rows = layout.rows(measure, containing).0;
+        let height = SideBySide::with_rows(cells, rows, (0, false), room).height();
+        begun.height = begun.height.filter(|_| is_complete);
+        let before = begun.height;
+        begun.height = before.map(|before| before + height);
+        if table.last_row() != Some(layout.end() - 1) {
+            return Ok(0);
+        }
+        let Some(before) = before else {
+            let message = "the height of an fo:table has no effect if one of its rows is higher \
+                           than a page";
+            table.report_height(message, cx)?;
+            return Ok(0);
+        };
+        let missing = (begun.asked - before - height).max(0);
+        // A row without content cannot be broken.
+        let possible = missing.min((room - height).max(0));
+        if possible < missing {
+            let message = "an fo:table is less high than it is to be: only its last row grows, \
+                           and that not beyond a page";
+            table.report_height(message, cx)?;
+        }
+        Ok(possible)
     }
 
     /// Makes a cell that has been measured and is not kept as it was then. It goes on from
@@ -680,6 +742,8 @@ impl<'t> FlowSource<'t> {
             walk,
             measure: measured_at,
             measured,
+            asked: 0,
+            height: Some(0),
             repeats: [None, None],
         };
         source.tables.known.insert(id, rows);
