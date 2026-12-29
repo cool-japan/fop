@@ -6,17 +6,14 @@
 
 use crate::support::content::{Painted, TextRun};
 use crate::support::object::Document;
-use crate::support::pipeline::{for_both, painted_pages, run, text_runs};
+use crate::support::pipeline::{painted_pages, pdf_of, run, text_runs};
 use crate::support::probe::{Probe, Target};
 use crate::support::std14;
 use fop_context::Context;
 use fop_core::FoTreeBuilder;
 use fop_fonts::{FontPolicy, FontSetBuilder, StandardFonts};
-use fop_layout::area::{TextDecoration, TraitSet};
-use fop_layout::{Area, AreaTree, AreaType, LayoutEngine};
 use fop_render::{Engine, PdfRenderer};
 use fop_types::font_metrics::{win_ansi_code, StandardFont};
-use fop_types::{Color, Length, Point, Rect, Size};
 use read_fonts::{FontRef, TableProvider};
 use std::io::Cursor;
 use std::path::Path;
@@ -54,11 +51,9 @@ fn render_with_dejavu(fo: &str) -> Vec<u8> {
     let arena = FoTreeBuilder::new()
         .parse(Cursor::new(fo.as_bytes()))
         .expect("test: parse");
-    let tree = LayoutEngine::with_services(conversion.services()).layout(&arena);
     PdfRenderer::for_conversion(&conversion)
-        .render_with_fo(&tree.expect("test: layout"), &arena)
-        .and_then(|doc| doc.to_bytes())
-        .expect("test: render")
+        .convert(&arena)
+        .expect("test: converted")
 }
 
 fn end(run: &TextRun) -> f64 {
@@ -109,26 +104,21 @@ fn text_is_painted_in_its_colour_and_face() {
                 <fo:block font-weight="700">item</fo:block></fo:list-item-body>
             </fo:list-item></fo:list-block>"##,
     );
-    for_both(&fo, |name, pdf| {
-        let runs = text_runs(pdf);
-        for (text, font, fill) in [
-            ("red", "Times-Bold", [1.0, 0.0, 0.0]),
-            ("blue", "Courier", [0.0, 0.0, 1.0]),
-            ("black", "Helvetica", [0.0; 3]),
-            // XSL-FO leaves the initial value of font-family to the processor; FOP
-            // has serif, and measures so.
-            ("default", "Times-Roman", [0.0; 3]),
-            ("1.", "Courier", [0.0, 1.0, 0.0]),
-            ("item", "Times-Bold", [0.0; 3]),
-        ] {
-            let run = run(&runs, text);
-            assert_eq!(
-                (run.font.as_str(), run.fill),
-                (font, fill),
-                "{name}: {text}"
-            );
-        }
-    });
+    let pdf = &pdf_of(&fo);
+    let runs = text_runs(pdf);
+    for (text, font, fill) in [
+        ("red", "Times-Bold", [1.0, 0.0, 0.0]),
+        ("blue", "Courier", [0.0, 0.0, 1.0]),
+        ("black", "Helvetica", [0.0; 3]),
+        // XSL-FO leaves the initial value of font-family to the processor; FOP
+        // has serif, and measures so.
+        ("default", "Times-Roman", [0.0; 3]),
+        ("1.", "Courier", [0.0, 1.0, 0.0]),
+        ("item", "Times-Bold", [0.0; 3]),
+    ] {
+        let run = run(&runs, text);
+        assert_eq!((run.font.as_str(), run.fill), (font, fill), "{text}");
+    }
 }
 
 /// The baseline is `(line-height + (ascender + descender) x size) / 2` below the
@@ -139,15 +129,13 @@ fn the_leading_is_split_above_and_below_the_text() {
         r#"<fo:block font-family="Helvetica" font-size="10pt" line-height="30pt">Hel</fo:block>
            <fo:block font-family="Times" font-size="20pt" line-height="20pt">Tim</fo:block>"#,
     );
-    for_both(&fo, |name, pdf| {
-        // The streaming engine ignores the page master and uses A4 with 1in.
-        let top = if name == "standard" { 180.0 } else { 769.89 };
-        let runs = text_runs(pdf);
-        // Helvetica.afm: 718, -207. Times-Roman.afm: 683, -217
-        let below = |y: f64, height: f64, extent: f64| y - (height + extent) / 2.0;
-        assert_near(run(&runs, "Hel").y, below(top, 30.0, 5.11), name);
-        assert_near(run(&runs, "Tim").y, below(top - 30.0, 20.0, 9.32), name);
-    });
+    let pdf = &pdf_of(&fo);
+    let top = 180.0;
+    let runs = text_runs(pdf);
+    // Helvetica.afm: 718, -207. Times-Roman.afm: 683, -217
+    let below = |y: f64, height: f64, extent: f64| y - (height + extent) / 2.0;
+    assert_near(run(&runs, "Hel").y, below(top, 30.0, 5.11), "Hel");
+    assert_near(run(&runs, "Tim").y, below(top - 30.0, 20.0, 9.32), "Tim");
 }
 
 /// ISO 32000-1, 9.3.1: spacing persists until it is changed.
@@ -158,19 +146,18 @@ fn spacing_ends_with_its_text() {
                      word-spacing="5pt">a b</fo:block>
            <fo:block font-family="Helvetica" font-size="10pt">c d</fo:block>"#,
     );
-    for_both(&fo, |name, pdf| {
-        let runs = text_runs(pdf);
-        let start = |c: &str| {
-            let glyphs = runs.iter().flat_map(|run| &run.glyphs);
-            let hit = glyphs.clone().find(|glyph| glyph.text == c);
-            hit.unwrap_or_else(|| panic!("{name}: no {c}")).start.0
-        };
-        // Helvetica.afm: a 556, c 500, space 278. Letters have half of their
-        // letter-spacing on either side (XSL-FO 1.1, 7.17.2), and a space has its
-        // word-spacing instead (7.17.8). Layout measures the same.
-        assert_near(start("b") - start("a"), 5.56 + 2.78 + 3.0 + 5.0, name);
-        assert_near(start("d") - start("c"), 5.0 + 2.78, name);
-    });
+    let pdf = &pdf_of(&fo);
+    let runs = text_runs(pdf);
+    let start = |c: &str| {
+        let glyphs = runs.iter().flat_map(|run| &run.glyphs);
+        let hit = glyphs.clone().find(|glyph| glyph.text == c);
+        hit.unwrap_or_else(|| panic!("no {c}")).start.0
+    };
+    // Helvetica.afm: a 556, c 500, space 278. Letters have half of their
+    // letter-spacing on either side (XSL-FO 1.1, 7.17.2), and a space has its
+    // word-spacing instead (7.17.8). Layout measures the same.
+    assert_near(start("b") - start("a"), 5.56 + 2.78 + 3.0 + 5.0, "b");
+    assert_near(start("d") - start("c"), 5.0 + 2.78, "d");
 }
 
 /// XSL-FO 1.1, 7.16.9: all lines but the last are as wide as the region.
@@ -181,37 +168,33 @@ fn justified_lines_end_at_the_right_edge() {
         let fo = document(&format!(
             r#"<fo:block font-family="{family}" font-size="11pt" text-align="justify">{words}</fo:block>"#
         ));
-        for_both(&fo, |name, pdf| {
-            // A4 with margins of 1in in the streaming engine
-            let edge = if name == "standard" { 280.0 } else { 523.276 };
-            let mut lines: Vec<(f64, f64)> = Vec::new();
-            for run in text_runs(pdf) {
-                match lines.last_mut() {
-                    Some((y, right)) if *y == run.y => *right = right.max(end(&run)),
-                    _ => lines.push((run.y, end(&run))),
-                }
+        let pdf = &pdf_of(&fo);
+        let edge = 280.0;
+        let mut lines: Vec<(f64, f64)> = Vec::new();
+        for run in text_runs(pdf) {
+            match lines.last_mut() {
+                Some((y, right)) if *y == run.y => *right = right.max(end(&run)),
+                _ => lines.push((run.y, end(&run))),
             }
-            assert!(lines.len() >= 3, "{name}: {lines:?}");
-            let (last, full) = lines.split_last().expect("test: lines");
-            for (_, right) in full {
-                assert_near(*right, edge, name);
-            }
-            assert!(
-                last.1 < edge - 5.0,
-                "{name}: the last line is not stretched"
-            );
-        });
+        }
+        assert!(lines.len() >= 3, "{lines:?}");
+        let (last, full) = lines.split_last().expect("test: lines");
+        for (_, right) in full {
+            assert_near(*right, edge, family);
+        }
+        assert!(last.1 < edge - 5.0, "the last line is not stretched");
     }
 }
 
-/// XSL-FO 1.1, 7.22.5: the dots repeat all over the leader, here the region.
+/// XSL-FO 1.1, 7.22.5: the dots repeat all over the leader, here the region. The length has
+/// to say so: its optimum is 12pt otherwise (7.22.4).
 #[test]
 fn dot_leaders_fill_their_area() {
     let fo = document(
         r#"<fo:block font-family="Helvetica" font-size="10pt">
-             <fo:leader leader-pattern="dots" leader-pattern-width="6.5pt"/></fo:block>"#,
+             <fo:leader leader-pattern="dots" leader-pattern-width="6.5pt" leader-length="100%"/></fo:block>"#,
     );
-    let pdf = crate::support::pipeline::standard_pdf(&fo);
+    let pdf = pdf_of(&fo);
     let dots: Vec<f64> = text_runs(&pdf)
         .iter()
         .flat_map(|run| run.glyphs.iter())
@@ -229,9 +212,9 @@ fn dot_leaders_fill_their_area() {
 fn dot_leaders_stay_inside_their_area() {
     let fo = document(
         r#"<fo:block font-family="Helvetica" font-size="40pt">
-             <fo:leader leader-pattern="dots" leader-pattern-width="1pt"/></fo:block>"#,
+             <fo:leader leader-pattern="dots" leader-pattern-width="1pt" leader-length="100%"/></fo:block>"#,
     );
-    let runs = text_runs(&crate::support::pipeline::standard_pdf(&fo));
+    let runs = text_runs(&pdf_of(&fo));
     let dots: Vec<_> = runs.iter().flat_map(|run| &run.glyphs).collect();
     // Helvetica.afm: the period is 278 wide, 11.12pt here; 23 of them fit in 260pt.
     assert_eq!(dots.len(), 23);
@@ -242,14 +225,13 @@ fn dot_leaders_stay_inside_their_area() {
 #[test]
 fn characters_of_the_symbolic_fonts_can_be_extracted() {
     let fo = document(r#"<fo:block font-family="Times" font-size="10pt">x ≤ α ✓</fo:block>"#);
-    for_both(&fo, |name, pdf| {
-        let runs = text_runs(pdf);
-        for (text, font) in [("≤", "Symbol"), ("α", "Symbol"), ("✓", "ZapfDingbats")] {
-            assert_eq!(run(&runs, text).font, font, "{name}");
-        }
-        let text: String = runs.iter().map(|run| run.text.as_str()).collect();
-        assert_eq!(text, "x ≤ α ✓", "{name}");
-    });
+    let pdf = &pdf_of(&fo);
+    let runs = text_runs(pdf);
+    for (text, font) in [("≤", "Symbol"), ("α", "Symbol"), ("✓", "ZapfDingbats")] {
+        assert_eq!(run(&runs, text).font, font);
+    }
+    let text: String = runs.iter().map(|run| run.text.as_str()).collect();
+    assert_eq!(text, "x ≤ α ✓");
 }
 
 /// An embedded font: text, widths and word spacing, which has to be made of
@@ -287,31 +269,27 @@ fn embedded_fonts_are_shown_with_their_own_glyphs_and_widths() {
     assert!(pdf.len() < 15_000, "{} bytes", pdf.len());
 }
 
-/// A page with one text area of 100pt by 20pt at (10, 10).
-fn render_text(text: &str, traits: TraitSet) -> Vec<Painted> {
-    let rect = |x, y, w, h| {
-        let (x, y) = (Length::from_pt(x), Length::from_pt(y));
-        let size = Size::new(Length::from_pt(w), Length::from_pt(h));
-        Rect::from_point_size(Point::new(x, y), size)
-    };
-    let mut tree = AreaTree::new();
-    let page = tree.add_area(Area::new(AreaType::Page, rect(0.0, 0.0, 200.0, 100.0)));
-    let area = Area::text(rect(10.0, 10.0, 100.0, 20.0), text.to_string()).with_traits(traits);
-    let area = tree.add_area(area);
-    tree.append_child(page, area).expect("test: area tree");
-    let pdf = PdfRenderer::new()
-        .render(&tree)
-        .and_then(|doc| doc.to_bytes())
-        .expect("test: render");
-    painted_pages(&pdf).concat()
+/// A page of 200pt by 100pt with a line of 20pt at (10, 10), in Helvetica of 10pt
+fn render_text(content: &str, attributes: &str) -> Vec<Painted> {
+    let page = document(&format!(
+        r#"<fo:block font-family="Helvetica" font-size="10pt" line-height="20pt" {attributes}
+             >{content}</fo:block>"#
+    ));
+    let page = page
+        .replace(
+            r#"page-width="300pt" page-height="200pt""#,
+            r#"page-width="200pt" page-height="100pt""#,
+        )
+        .replace(r#"margin="20pt""#, r#"margin="10pt""#);
+    painted_pages(&pdf_of(&page)).concat()
 }
 
-fn helvetica(size: f64) -> TraitSet {
-    TraitSet {
-        font_family: Some("Helvetica".to_string()),
-        font_size: Some(Length::from_pt(size)),
-        ..TraitSet::default()
-    }
+fn runs_of(painted: Vec<Painted>) -> Vec<TextRun> {
+    let runs = painted.into_iter().filter_map(|op| match op {
+        Painted::Text(run) => Some(run),
+        _ => None,
+    });
+    runs.collect()
 }
 
 /// XSL-FO 1.1, 7.17.4: lines in the colour of the text and as long as it.
@@ -319,15 +297,7 @@ fn helvetica(size: f64) -> TraitSet {
 fn text_decoration_is_painted() {
     let painted = render_text(
         "aa",
-        TraitSet {
-            color: Some(Color::RED),
-            text_decoration: Some(TextDecoration {
-                underline: true,
-                overline: true,
-                line_through: true,
-            }),
-            ..helvetica(10.0)
-        },
+        r#"color="red" text-decoration="underline overline line-through""#,
     );
     let lines: Vec<([f64; 3], [f64; 4])> = painted
         .iter()
@@ -350,38 +320,19 @@ fn text_decoration_is_painted() {
     }
 }
 
+/// XSL-FO 1.1, 7.14.3: lengths are above the baseline of the parent.
 #[test]
 fn baseline_shift_moves_the_text() {
-    let y = |shift| {
-        let traits = TraitSet {
-            baseline_shift: shift,
-            ..helvetica(10.0)
-        };
-        render_text("x", traits)
-            .into_iter()
-            .find_map(|op| match op {
-                Painted::Text(run) => Some(run.y),
-                _ => None,
-            })
-            .expect("test: text")
-    };
-    assert_near(y(Some(0.5)) - y(None), 5.0, "superscript");
-    assert_near(y(Some(-0.3)) - y(None), -3.0, "subscript");
+    for shift in [5.0, -3.0] {
+        let shifted = format!(r#"a<fo:inline baseline-shift="{shift}pt">x</fo:inline>"#);
+        let runs = runs_of(render_text(&shifted, ""));
+        assert_near(run(&runs, "x").y - run(&runs, "a").y, shift, "shift");
+    }
 }
 
 #[test]
 fn transparent_text_is_invisible_but_there() {
-    let traits = TraitSet {
-        color: Some(Color::TRANSPARENT),
-        ..helvetica(10.0)
-    };
-    let runs: Vec<TextRun> = render_text("ghost", traits)
-        .into_iter()
-        .filter_map(|op| match op {
-            Painted::Text(run) => Some(run),
-            _ => None,
-        })
-        .collect();
+    let runs = runs_of(render_text("ghost", r#"color="transparent""#));
     assert!(!run(&runs, "ghost").visible);
 }
 
@@ -402,8 +353,7 @@ fn external_links_lead_to_their_uri() {
             r#"<fo:block><fo:basic-link font-family="Courier" font-size="10pt"
                  external-destination="{value}">link</fo:basic-link></fo:block>"#
         ));
-        // The layout of the streaming engine has no links.
-        let pdf = crate::support::pipeline::standard_pdf(&fo);
+        let pdf = pdf_of(&fo);
         let probe = Probe::load(&pdf).expect("test: readable PDF");
         let [link] = probe.pages[0].links.as_slice() else {
             panic!("{value}: {:?}", probe.pages[0].links);
@@ -429,7 +379,7 @@ fn bookmarks_have_readable_titles_and_external_destinations() {
            </fo:bookmark-tree>
            <fo:page-sequence"#,
     );
-    let pdf = crate::support::pipeline::standard_pdf(&fo);
+    let pdf = pdf_of(&fo);
     assert!(Document::load(&pdf).is_ok());
     let outline = Probe::load(&pdf).expect("test: readable PDF").outline;
     assert_eq!(outline.len(), 1);
@@ -454,7 +404,7 @@ fn internal_links_and_bookmarks_lead_to_their_element() {
            </fo:bookmark></fo:bookmark-tree>
            <fo:page-sequence"#,
     );
-    let pdf = crate::support::pipeline::standard_pdf(&fo);
+    let pdf = pdf_of(&fo);
     let probe = Probe::load(&pdf).expect("test: readable PDF");
     // On the second page, below 20pt of margin and 30pt of the block before it
     let there = Target::Page(1, Some(50.0));
@@ -493,7 +443,7 @@ fn links_lead_to_every_kind_of_element() {
         "<fo:page-sequence",
         &format!("<fo:bookmark-tree>{bookmarks}</fo:bookmark-tree><fo:page-sequence"),
     );
-    let probe = Probe::load(&crate::support::pipeline::standard_pdf(&fo)).expect("test: PDF");
+    let probe = Probe::load(&pdf_of(&fo)).expect("test: PDF");
     // Below the margin of 20pt and the lines of 20pt before the element
     let expected = [
         (1, 20.0),
@@ -519,9 +469,9 @@ fn links_lead_to_every_kind_of_element() {
 fn dot_leaders_with_a_pattern_width_of_zero() {
     let fo = document(
         r#"<fo:block font-family="Helvetica" font-size="10pt">
-             <fo:leader leader-pattern="dots" leader-pattern-width="0pt"/></fo:block>"#,
+             <fo:leader leader-pattern="dots" leader-pattern-width="0pt" leader-length="100%"/></fo:block>"#,
     );
-    let runs = text_runs(&crate::support::pipeline::standard_pdf(&fo));
+    let runs = text_runs(&pdf_of(&fo));
     let dots = runs.iter().flat_map(|run| &run.glyphs).count();
     // Helvetica.afm: the period is 278 wide, 2.78pt here; 93 of them fit in 260pt.
     assert_eq!(dots, 93);

@@ -1,8 +1,4 @@
 summary = "Breaks and keeps in columns, and a table that goes on from a column to a page with one column (XSL-FO 1.1, 7.20.1 to 7.20.3)."
-new_engine = true
-
-[on-page]
-known_failure = ["table-03"]
 
 [[check]]
 kind = "page-count"
@@ -10,7 +6,6 @@ expect = 3
 derivation = """
 The body has room for five lines. Page 1: two lines, and after the break two lines, the header
 and two rows. Page 2, with one column: the header and four rows. Page 3: the rest."""
-known_failure = ["page-12", "table-03"]
 
 [[check]]
 kind = "anchor"
@@ -35,7 +30,6 @@ right = 270
 baseline = 82.36
 derivation = """
 The table is as wide as the column and ends where the body does: 170 + 100."""
-known_failure = ["page-12", "table-03"]
 
 [[check]]
 kind = "anchor"
@@ -44,7 +38,6 @@ right = 270
 baseline = 106.36
 derivation = """
 The fifth line of the second column."""
-known_failure = ["page-12", "table-03"]
 
 [[check]]
 kind = "anchor"
@@ -54,7 +47,6 @@ right = 270
 baseline = 58.36
 derivation = """
 The header is there again, over the whole width of the body."""
-known_failure = ["page-12", "table-03"]
 
 [[check]]
 kind = "anchor"
@@ -64,7 +56,6 @@ left = 252
 baseline = 70.36
 derivation = """
 Three characters of 6pt before the right end: 270 - 18."""
-known_failure = ["page-12", "table-03"]
 
 [[check]]
 kind = "anchor"
@@ -74,7 +65,6 @@ right = 270
 baseline = 106.36
 derivation = """
 The fifth line."""
-known_failure = ["page-12", "table-03"]
 
 [[check]]
 kind = "anchor"
@@ -84,7 +74,6 @@ left = 50
 baseline = 70.36
 derivation = """
 Two columns again."""
-known_failure = ["page-12", "table-03"]
 
 [[check]]
 kind = "anchor"
@@ -94,7 +83,6 @@ left = 170
 baseline = 58.36
 derivation = """
 Four lines that are kept in a column do not fit below b02."""
-known_failure = ["page-12", "table-03"]
 
 [[check]]
 kind = "anchor"
@@ -104,4 +92,3 @@ left = 170
 baseline = 106.36
 derivation = """
 Below them."""
-known_failure = ["page-12", "table-03"]

@@ -22,57 +22,13 @@ pub enum Outcome {
     Blocked,
 }
 
-/// The two layout engines, until the new one replaces the other
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Engine {
-    /// `fop_layout::layout`, which all front ends use
-    Shipped,
-    /// `fop_layout::flow`
-    New,
-}
-
-impl Engine {
-    /// The key for the marks of this engine
-    pub fn mark(self) -> &'static str {
-        match self {
-            Engine::Shipped => "known_failure",
-            Engine::New => "known_failure_new",
-        }
-    }
-}
-
-/// An expectation file
-#[derive(Debug, Clone)]
-pub struct Expectations {
-    /// The document is converted by the new engine, too.
-    pub new_engine: bool,
-    pub checks: Vec<Check>,
-}
-
 #[derive(Debug, Clone)]
 pub struct Check {
     /// Stable name for reports, such as `anchor#3 (line 42)`.
     pub name: String,
     pub kind: Kind,
-    pub known: KnownFailure,
-}
-
-/// Why a check fails today, for each engine
-#[derive(Debug, Clone, Default)]
-pub struct KnownFailure {
-    /// Finding ids
-    shipped: Vec<String>,
-    /// Finding ids, and the units of the design that are still to come
-    new: Vec<String>,
-}
-
-impl KnownFailure {
-    pub fn of(&self, engine: Engine) -> &[String] {
-        match engine {
-            Engine::Shipped => &self.shipped,
-            Engine::New => &self.new,
-        }
-    }
+    /// Why it fails today: ids of findings, or of units of work that are still to come
+    pub known: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -300,7 +256,8 @@ fn need<T>(value: Option<T>, key: &str) -> Result<T, String> {
 /// adjust them or mark them as a known failure.
 const IMPLICIT: [&str; 4] = ["output", "recall", "overprint", "on-page"];
 
-pub fn parse(text: &str) -> Result<Expectations, String> {
+/// The checks of an expectation file
+pub fn parse(text: &str) -> Result<Vec<Check>, String> {
     let mut sections = toml::parse(text)?;
     let mut head = Fields {
         values: sections.remove(0).values,
@@ -309,7 +266,6 @@ pub fn parse(text: &str) -> Result<Expectations, String> {
         Some(Value::Text(summary)) if !summary.trim().is_empty() => {}
         _ => return Err("the file must start with a summary".into()),
     }
-    let new_engine = head.flag("new_engine")?;
     if let Some(key) = head.values.keys().next() {
         return Err(format!("unknown top-level key {key:?}"));
     }
@@ -341,37 +297,22 @@ pub fn parse(text: &str) -> Result<Expectations, String> {
     if counts.is_empty() {
         return Err("no [[check]] sections".into());
     }
-    let marked = |check: &&Check| !check.known.new.is_empty();
-    if let Some(check) = checks.iter().find(marked).filter(|_| !new_engine) {
-        return Err(format!(
-            "{}: known_failure_new has no effect without new_engine = true",
-            check.name
-        ));
-    }
-    Ok(Expectations { new_engine, checks })
+    Ok(checks)
 }
 
-fn known_failure(fields: &mut Fields) -> Result<KnownFailure, String> {
-    let mut marks = |engine: Engine| {
-        let key = engine.mark();
-        let Some(ids) = fields.texts(key)? else {
-            return Ok(Vec::new());
-        };
-        let allowed =
-            |id: &&String| is_finding_id(id) || engine == Engine::New && is_unit_of_work(id);
-        match ids.iter().find(|id| !allowed(id)) {
-            Some(id) => Err(format!("{id:?} is not a finding id")),
-            None if ids.is_empty() => Err(format!("{key} needs at least one finding id")),
-            None => Ok(ids),
-        }
+fn known_failure(fields: &mut Fields) -> Result<Vec<String>, String> {
+    let Some(ids) = fields.texts("known_failure")? else {
+        return Ok(Vec::new());
     };
-    Ok(KnownFailure {
-        shipped: marks(Engine::Shipped)?,
-        new: marks(Engine::New)?,
-    })
+    let allowed = |id: &&String| is_finding_id(id) || is_unit_of_work(id);
+    match ids.iter().find(|id| !allowed(id)) {
+        Some(id) => Err(format!("{id:?} is not a finding id")),
+        None if ids.is_empty() => Err("known_failure needs at least one finding id".into()),
+        None => Ok(ids),
+    }
 }
 
-/// The units that the new engine is built in are called `S4-I2` or `S5-B`.
+/// Units of work are called `S4-I2` or `S5-B`.
 fn is_unit_of_work(id: &str) -> bool {
     id.strip_prefix('S')
         .and_then(|rest| rest.split_once('-'))
@@ -436,7 +377,7 @@ fn parse_implicit(name: &str, section: Option<Section>) -> Result<Check, String>
     })
 }
 
-fn parse_check(section: Section) -> Result<(String, Kind, KnownFailure), String> {
+fn parse_check(section: Section) -> Result<(String, Kind, Vec<String>), String> {
     let mut fields = Fields {
         values: section.values,
     };

@@ -199,12 +199,11 @@ fn conformance_svg_output_text() {
     let fo_tree = fop_core::FoTreeBuilder::new()
         .parse(Cursor::new(fo_xml))
         .expect("parse should succeed");
-    let engine = fop_layout::LayoutEngine::new();
-    let area_tree = engine.layout(&fo_tree).expect("layout should succeed");
     let renderer = fop_render::SvgRenderer::new();
     let svg = renderer
-        .render_to_svg(&area_tree)
-        .expect("SVG render should succeed");
+        .convert(&fo_tree)
+        .expect("SVG render should succeed")
+        .to_string();
 
     assert!(!svg.is_empty(), "SVG output should not be empty");
     assert!(svg.contains("<svg"), "SVG should contain svg element");

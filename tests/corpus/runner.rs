@@ -1,15 +1,12 @@
 //! Finds corpus documents, converts them and judges the results.
 
-use crate::expect::{self, evaluate, Check, Engine, Failure, Kind, Outcome};
+use crate::expect::{self, evaluate, Check, Failure, Kind, Outcome};
 use crate::support::probe::Probe;
 use crate::widths::build_font::FontBuilder;
 use fop_context::Context;
 use fop_core::{FoTree, FoTreeBuilder};
 use fop_fonts::{FontPolicy, FontSet, FontSetBuilder, StandardFonts};
 use fop_layout::area::page::PageSink;
-use fop_layout::flow::compat::AreaTreeSink;
-use fop_layout::flow::DocumentLayout;
-use fop_layout::{AreaTree, LayoutEngine, Services};
 use fop_render::{Conversion, PdfRenderer};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -21,8 +18,6 @@ const TIME_LIMIT: Duration = Duration::from_secs(120);
 
 const INPUT: &str = "FOP_CORPUS_INPUT";
 const OUTPUT: &str = "FOP_CORPUS_OUTPUT";
-/// `new` for the new engine
-const ENGINE: &str = "FOP_CORPUS_ENGINE";
 
 pub fn corpus_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus")
@@ -87,34 +82,25 @@ pub fn parse(fo: &str) -> Result<FoTree, String> {
     fo.map_err(|e| format!("parse: {e}"))
 }
 
-/// Convert a document to PDF.
-pub fn convert(fo: &str, engine: Engine) -> Result<Vec<u8>, String> {
-    let (conversion, tree) = (conversion_of(fo), parse(fo)?);
-    let services = conversion.services();
-    match engine {
-        Engine::Shipped => PdfRenderer::for_conversion(&conversion)
-            .render_with_fo(&shipped_with(fo, services)?, &tree)
-            .and_then(|document| document.to_bytes())
-            .map_err(|e| format!("render: {e}")),
-        Engine::New => write(&tree, &conversion, |sink| {
-            DocumentLayout::new(&tree, services).run(sink).map(|_| ())
-        }),
+/// The tree of the document `family/name`. There is none for the one document that is nested
+/// too deeply and that FOP is allowed to refuse, only for that reason.
+pub fn tree_of(name: &str) -> Option<FoTree> {
+    match parse(&source_of(name)) {
+        Ok(fo) => Some(fo),
+        Err(error) if name == "robust/deep-nesting" => {
+            assert!(error.contains("nesting depth"), "{error}");
+            None
+        }
+        Err(error) => panic!("test: {name}: {error}"),
     }
 }
 
-/// The areas of the new engine for a document
-pub fn convert_new_with(fo: &str, services: Services<'_>) -> Result<AreaTree, String> {
-    let fo = parse(fo)?;
-    let mut sink = AreaTreeSink::new(&fo, services);
-    let done = DocumentLayout::new(&fo, services).run(&mut sink);
-    done.and_then(|_| sink.finish())
-        .map_err(|e| format!("layout: {e}"))
-}
-
-/// The areas of the shipped engine for a document
-pub fn shipped_with(fo: &str, services: Services<'_>) -> Result<AreaTree, String> {
-    let tree = LayoutEngine::with_services(services).layout(&parse(fo)?);
-    tree.map_err(|e| format!("layout: {e}"))
+/// Convert a document to PDF.
+pub fn convert(fo: &str) -> Result<Vec<u8>, String> {
+    let (conversion, tree) = (conversion_of(fo), parse(fo)?);
+    write(&tree, &conversion, |sink| {
+        conversion.lay_out(&tree, sink).map(|_| ())
+    })
 }
 
 /// The text of the document `family/name`
@@ -134,12 +120,7 @@ fn convert_in_child_process() {
     };
     let fo = std::fs::read_to_string(input).expect("test: read document");
     let output = PathBuf::from(output);
-    let result = match std::env::var(ENGINE).as_deref() {
-        Ok("new") => convert(&fo, Engine::New),
-        Ok("shipped") => convert(&fo, Engine::Shipped),
-        other => panic!("test: no such engine: {other:?}"),
-    };
-    match result {
+    match convert(&fo) {
         Ok(pdf) => std::fs::write(output, pdf).expect("test: write PDF"),
         Err(message) => {
             std::fs::write(output.with_extension("error"), message).expect("test: write error");
@@ -147,8 +128,8 @@ fn convert_in_child_process() {
     }
 }
 
-/// Convert the file at `input` with one of the engines in a child process.
-pub fn convert_file(input: &Path, engine: Engine) -> Result<Vec<u8>, Failure> {
+/// Convert the file at `input` in a child process.
+pub fn convert_file(input: &Path) -> Result<Vec<u8>, Failure> {
     let directory = tempfile::tempdir().expect("test: temporary directory");
     let output = directory.path().join("out.pdf");
     let log = directory.path().join("log.txt");
@@ -159,13 +140,6 @@ pub fn convert_file(input: &Path, engine: Engine) -> Result<Vec<u8>, Failure> {
         .arg("runner::convert_in_child_process")
         .env(INPUT, input)
         .env(OUTPUT, &output)
-        .env(
-            ENGINE,
-            match engine {
-                Engine::Shipped => "shipped",
-                Engine::New => "new",
-            },
-        )
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(log_file)
@@ -202,7 +176,6 @@ pub struct Case {
     pub id: String,
     pub path: PathBuf,
     pub fo: String,
-    pub new_engine: bool,
     pub checks: Vec<Check>,
 }
 
@@ -218,39 +191,23 @@ impl Case {
         };
         let fo = read(&path)?;
         let expectations = read(&path.with_extension("expect.toml"))?;
-        let expectations =
-            expect::parse(&expectations).map_err(|e| format!("{id}.expect.toml: {e}"))?;
+        let checks = expect::parse(&expectations).map_err(|e| format!("{id}.expect.toml: {e}"))?;
         Ok(Self {
             id: id.into(),
             path,
             fo,
-            new_engine: expectations.new_engine,
-            checks: expectations.checks,
+            checks,
         })
     }
 
-    pub fn convert(&self, engine: Engine) -> Result<Probe, Failure> {
-        let pdf = convert_file(&self.path, engine)?;
+    pub fn convert(&self) -> Result<Probe, Failure> {
+        let pdf = convert_file(&self.path)?;
         Probe::load(&pdf).map_err(Failure::Unreadable)
     }
 
-    /// The engines that this document is for
-    pub fn engines(&self) -> impl Iterator<Item = Engine> {
-        let new = self.new_engine.then_some(Engine::New);
-        std::iter::once(Engine::Shipped).chain(new)
-    }
-
-    /// Convert the document and judge the results, with the new engine only if the
-    /// expectation file asks for it.
+    /// Convert the document and judge the result.
     pub fn run(&self) -> Report {
-        let mut whole = Report::default();
-        for engine in self.engines() {
-            let converted = self.convert(engine);
-            let report = judge(&self.id, &self.fo, &self.checks, &converted, engine);
-            whole.text.push_str(&report.text);
-            whole.problems += report.problems;
-        }
-        whole
+        judge(&self.id, &self.fo, &self.checks, &self.convert())
     }
 }
 
@@ -262,21 +219,15 @@ pub struct Report {
     pub problems: usize,
 }
 
-/// Judge every check for one engine. A failure without a finding id is a problem, and
+/// Judge every check. A failure without a finding id is a problem, and
 /// so is a known failure that passes: its mark has to be removed.
-pub fn judge(
-    id: &str,
-    fo: &str,
-    checks: &[Check],
-    converted: &Result<Probe, Failure>,
-    engine: Engine,
-) -> Report {
+pub fn judge(id: &str, fo: &str, checks: &[Check], converted: &Result<Probe, Failure>) -> Report {
     let mut report = Report::default();
     let mut lines = String::new();
     let mut tally = [0usize; 3];
     for check in checks {
         let outcome = evaluate(&check.kind, fo, converted);
-        let marks = check.known.of(engine);
+        let marks = &check.known;
         let ids = marks.join(", ");
         // A mark stands for a document FOP cannot convert, not for a file that
         // the harness or any other reader rejects.
@@ -293,9 +244,8 @@ pub fn judge(
             (Outcome::Pass, true) => {
                 report.problems += 1;
                 format!(
-                    "UNEXPECTED PASS {}: remove {} [{ids}]",
-                    check.name,
-                    engine.mark()
+                    "UNEXPECTED PASS {}: remove known_failure [{ids}]",
+                    check.name
                 )
             }
             (Outcome::Fail(message), false) => {
@@ -314,13 +264,9 @@ pub fn judge(
         let _ = writeln!(lines, "  {line}");
     }
     let [passed, known, blocked] = tally;
-    let by = match engine {
-        Engine::Shipped => "",
-        Engine::New => " (new engine)",
-    };
     let _ = write!(
         report.text,
-        "{id}{by}: {passed} passed, {known} known failures, {blocked} blocked, {} problems\n{lines}",
+        "{id}: {passed} passed, {known} known failures, {blocked} blocked, {} problems\n{lines}",
         report.problems
     );
     report

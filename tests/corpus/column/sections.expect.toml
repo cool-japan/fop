@@ -1,8 +1,4 @@
 summary = "Sections of equal span: columns of equal height before a heading over both of them (XSL-FO 1.1, 6.4.14 and 7.21.4)."
-new_engine = true
-
-[overprint]
-known_failure = ["page-12", "page-13"]
 
 [[check]]
 kind = "page-count"
@@ -25,7 +21,6 @@ expect = "a01 a02 a03"
 within = [50, 62, 150, 98]
 derivation = """
 The columns are (220 - 20) / 2 = 100pt wide. Five lines are three and two."""
-known_failure = ["page-12"]
 
 [[check]]
 kind = "words"
@@ -33,7 +28,6 @@ expect = "a04 a05"
 within = [170, 62, 270, 98]
 derivation = """
 The second column begins at 50 + 100 + 20."""
-known_failure = ["page-12"]
 
 [[check]]
 kind = "anchor"
@@ -42,7 +36,6 @@ left = 170
 baseline = 70.36
 derivation = """
 At the top of its section, below the heading: 50 + 12 + 8.36."""
-known_failure = ["page-12"]
 
 [[check]]
 kind = "anchor"
@@ -51,7 +44,6 @@ left = 50
 baseline = 106.36
 derivation = """
 Below the longer column: 50 + 12 + 36 + 8.36."""
-known_failure = ["page-12"]
 
 [[check]]
 kind = "words"
@@ -59,7 +51,6 @@ expect = "b01 b02 b03 b04 b05 b06"
 within = [50, 110, 150, 182]
 derivation = """
 What is left of the page is filled: 144 - 60 - 12 = 72 is room for six lines."""
-known_failure = ["page-12"]
 
 [[check]]
 kind = "words"
@@ -67,7 +58,6 @@ expect = "b07 b08 b09 b10 b11 b12"
 within = [170, 110, 270, 182]
 derivation = """
 The second column begins below the heading as well."""
-known_failure = ["page-12"]
 
 [[check]]
 kind = "anchor"
@@ -76,7 +66,6 @@ left = 170
 baseline = 118.36
 derivation = """
 50 + 12 + 36 + 12 + 8.36."""
-known_failure = ["page-12"]
 
 [[check]]
 kind = "anchor"
@@ -85,7 +74,6 @@ left = 50
 baseline = 190.36
 derivation = """
 The last line of the body, below both columns: 194 - 12 + 8.36."""
-known_failure = ["page-13"]
 
 [[check]]
 kind = "anchor"
@@ -95,7 +83,6 @@ left = 170
 baseline = 58.36
 derivation = """
 Four lines before the last heading are two and two."""
-known_failure = ["page-12"]
 
 [[check]]
 kind = "anchor"
@@ -105,4 +92,3 @@ left = 50
 baseline = 82.36
 derivation = """
 Below two lines: 50 + 24 + 8.36."""
-known_failure = ["page-12"]

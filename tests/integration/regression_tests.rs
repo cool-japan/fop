@@ -1,10 +1,10 @@
 //! Visual regression tests
 //!
 //! These tests verify that the rendered output stays consistent across code changes.
-//! They use AreaTree serialization as a structural snapshot and PDF byte-count bounds
-//! as a proxy for rendering consistency.
+//! They read the PDF files again, and use bounds for the size of the files.
 
-use super::{process_fo_document, validate_pdf_bytes};
+use super::{probe, process_fo_document, validate_pdf_bytes, words};
+use fop_core::FoTreeBuilder;
 
 /// A simple one-page document for regression baseline
 const BASELINE_FO: &str = r##"<?xml version="1.0" encoding="UTF-8"?>
@@ -37,48 +37,24 @@ const BASELINE_FO: &str = r##"<?xml version="1.0" encoding="UTF-8"?>
   </fo:page-sequence>
 </fo:root>"##;
 
+/// The baseline of the first line is at 20mm + (14.4 + 0.511 * 12) / 2, since the ascender
+/// and the descender of Helvetica are 0.718 and -0.207 em (XSL-FO 1.1, 4.5).
 #[test]
-fn regression_area_tree_structure() {
-    use fop_core::FoTreeBuilder;
-    use fop_layout::LayoutEngine;
-    use std::io::Cursor;
-
-    let fo_tree = FoTreeBuilder::new()
-        .parse(Cursor::new(BASELINE_FO.as_bytes()))
-        .expect("FO parsing should succeed");
-
-    let area_tree = LayoutEngine::new()
-        .layout(&fo_tree)
-        .expect("Layout should succeed");
-
-    let serialized = area_tree.serialize();
-
-    // Structural assertions: should have a Page area at root
-    assert!(
-        serialized.contains("Page"),
-        "Area tree must contain a Page area: {}",
-        serialized
-    );
-
-    // Should have at least one Block area
-    assert!(
-        serialized.contains("Block"),
-        "Area tree must contain Block areas: {}",
-        serialized
-    );
-
-    // Should have text content
-    assert!(
-        serialized.contains("Visual regression"),
-        "Area tree must contain the first text block"
-    );
-
-    // Page geometry: A4 = 595.28 x 841.89 pt (within 1pt tolerance)
-    assert!(
-        serialized.contains("595.") || serialized.contains("594."),
-        "A4 page width should be ~595pt: {}",
-        serialized
-    );
+fn regression_page_structure() {
+    let fo_tree = FoTreeBuilder::new().parse_str(BASELINE_FO);
+    let found = probe(&fo_tree.expect("FO parsing should succeed"));
+    assert_eq!(found.pages.len(), 1);
+    let page = &found.pages[0];
+    // A4
+    assert!((page.width - 595.276).abs() < 0.01, "{}", page.width);
+    assert!((page.height - 841.89).abs() < 0.01, "{}", page.height);
+    let text = "Visual regression test baseline document. This document is used";
+    assert!(words(&found).starts_with(text), "{}", words(&found));
+    let margin = 20.0 / 25.4 * 72.0;
+    let first = &page.words[0];
+    assert!((first.x0 - margin).abs() < 0.01, "{first:?}");
+    let baseline = margin + (14.4 + 0.511 * 12.0) / 2.0;
+    assert!((first.baseline - baseline).abs() < 0.02, "{first:?}");
 }
 
 #[test]
@@ -103,7 +79,6 @@ fn regression_pdf_output_size() {
 #[test]
 fn regression_page_count_stable() {
     // A document with two fo:page-sequence elements should produce exactly 2 pages.
-    // Each fo:page-sequence maps to one Page area in the area tree.
     let fo_input = r##"<?xml version="1.0" encoding="UTF-8"?>
 <fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
   <fo:layout-master-set>
@@ -126,26 +101,13 @@ fn regression_page_count_stable() {
   </fo:page-sequence>
 </fo:root>"##;
 
-    use fop_core::FoTreeBuilder;
-    use fop_layout::LayoutEngine;
-    use std::io::Cursor;
-
-    let fo_tree = FoTreeBuilder::new()
-        .parse(Cursor::new(fo_input.as_bytes()))
-        .expect("FO parsing should succeed");
-
-    let area_tree = LayoutEngine::new()
-        .layout(&fo_tree)
-        .expect("Layout should succeed");
-
-    let serialized = area_tree.serialize();
-
-    // Count occurrences of "Page (" in the serialized output
-    let page_count = serialized.matches("Page (").count();
+    let fo_tree = FoTreeBuilder::new().parse_str(fo_input);
+    let found = probe(&fo_tree.expect("FO parsing should succeed"));
+    let pages: Vec<usize> = found.pages.iter().map(|page| page.words.len()).collect();
     assert_eq!(
-        page_count, 2,
-        "Document with two page-sequences should have exactly 2 pages, got: {}",
-        page_count
+        pages,
+        [3, 3],
+        "a page with three words for each page-sequence"
     );
 }
 

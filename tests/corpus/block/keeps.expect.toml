@@ -1,20 +1,17 @@
 summary = """
 Keep conditions with strengths and components (XSL-FO 1.1, 4.8 and 7.20.3 to 7.20.5)."""
-new_engine = true
 
 [[check]]
 kind = "words"
 page = 1
 expect = "ALFA BRAVO CHARLIE"
 derivation = "The body is 60pt high, five lines of 12pt. Of the kept blocks only two would fit."
-known_failure = ["block-14"]
 
 [[check]]
 kind = "words"
 page = 2
 expect = "DELTA ECHO FOXTROT GOLF"
 derivation = "All three blocks are together on the next page, and the text goes on below them."
-known_failure = ["block-14"]
 
 [[check]]
 kind = "words"
@@ -45,28 +42,24 @@ kind = "words"
 page = 7
 expect = "TANGO UNIFORM VICTOR"
 derivation = "One of the five keeps between the six lines has to be broken: that of strength 2."
-known_failure = ["gap-page-breaking-04"]
 
 [[check]]
 kind = "words"
 page = 8
 expect = "WHISKEY XRAY YANKEE"
 derivation = "The rest after the weakest keep."
-known_failure = ["gap-page-breaking-04"]
 
 [[check]]
 kind = "words"
 page = 9
 expect = "ZULU ONE TWO"
 derivation = "As on page 1, with the within-column component."
-known_failure = ["block-14"]
 
 [[check]]
 kind = "words"
 page = 10
 expect = "THREE FOUR FIVE"
 derivation = "The kept blocks are together on the last page."
-known_failure = ["block-14"]
 
 [[check]]
 kind = "page-count"
@@ -80,4 +73,3 @@ word = "DELTA"
 left = 20
 baseline = 28.36
 derivation = "Top of the page: 20 + (12 + 0.472 x 10) / 2."
-known_failure = ["block-14"]

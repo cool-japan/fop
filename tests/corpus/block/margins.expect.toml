@@ -1,5 +1,4 @@
 summary = "Corresponding properties (XSL-FO 1.1, 5.3.2)."
-new_engine = true
 
 [[check]]
 kind = "offset"
@@ -17,7 +16,6 @@ dx = -30
 dy = 22
 derivation = """
 margin-bottom becomes space-after: 12 + 10. The margin does not apply to the next block."""
-known_failure = ["block-05"]
 
 [[check]]
 kind = "anchor"

@@ -1,6 +1,5 @@
 summary = """
 Labels and bodies of list items stand side by side (XSL-FO 1.1, 6.8, 7.14.6 and 7.30.11 to 7.30.14)."""
-new_engine = true
 
 [[check]]
 kind = "anchor"
@@ -93,7 +92,6 @@ word = "c."
 left = 20
 baseline = 132.72
 derivation = "relative-align is baseline: the baselines of both first lines are the same."
-known_failure = ["block-28"]
 
 [[check]]
 kind = "anchor"

@@ -1,7 +1,6 @@
 summary = """
 Font selection by family, weight and style (XSL-FO 1.1, 7.9). User-reported defect: bold
 and font family."""
-new_engine = true
 
 [[check]]
 kind = "style"

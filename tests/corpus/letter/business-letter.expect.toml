@@ -1,8 +1,4 @@
-new_engine = true
 summary = "Milestone M1 of finding sc-08: a letter as mail-merge systems produce it."
-
-[overprint]
-known_failure = ["table-02"]
 
 [[check]]
 kind = "page-count"
@@ -21,7 +17,6 @@ word = "Jane"
 left = 72
 baseline = 118.56
 derivation = "Body top 36 + 72 = 108. Times 11pt in a 16pt line: (16 + 0.466 x 11) / 2 = 10.56."
-known_failure = ["page-09"]
 
 [[check]]
 kind = "offset"
@@ -30,7 +25,6 @@ to = "Springfield"
 dx = 0
 dy = 32
 derivation = "linefeed-treatment=\"preserve\" keeps the two line ends of the address."
-known_failure = ["text-19"]
 
 [[check]]
 kind = "anchor"
@@ -38,7 +32,6 @@ word = "2025"
 right = 540
 baseline = 190.56
 derivation = "Right margin 612 - 72; three address lines of 16 and 24 of space above."
-known_failure = ["text-19", "page-09", "inline-04"]
 
 [[check]]
 kind = "offset"
@@ -70,7 +63,6 @@ begins = true
 derivation = """
 A no-break space separates the words like a blank, but the line may not end there. The
 paragraph is 636pt long, so it needs two lines of 468."""
-known_failure = ["inline-01"]
 
 [[check]]
 kind = "anchor"
@@ -79,7 +71,6 @@ right = 540
 derivation = """
 A justified line ends at the right margin; the first line holds " great pleasure and
 will" and is 440.2pt long before stretching."""
-known_failure = ["text-22"]
 
 [[check]]
 kind = "offset"
@@ -96,7 +87,6 @@ to = "Yours"
 dx = 0
 dy = 56
 derivation = "Two lines of 16 and 24 of space."
-known_failure = ["inline-01"]
 
 [[check]]
 kind = "offset"
@@ -113,7 +103,6 @@ derivation = """
 line-stacking-strategy is max-height (7.16.6), so the line is the rectangle around the
 logo and the type with half-leading before and after it (4.5): (16 - 0.9 x 11) / 2 =
 3.05 below the top of the header at 36. Page margin 72, size 72 by 36."""
-known_failure = ["graphics-01"]
 
 [[check]]
 kind = "anchor"
@@ -139,4 +128,3 @@ dy = 15.3
 derivation = """
 Both lines of the sender are 16pt high; the smaller type sits (0.466 x 3) / 2 = 0.70
 higher in its line."""
-known_failure = ["table-02"]

@@ -1,7 +1,6 @@
 summary = """
 Deep nesting must not exhaust the stack. FOP may refuse the document with an error, but
 it must not crash."""
-new_engine = true
 
 [output]
 or_error = true

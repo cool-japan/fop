@@ -1,5 +1,4 @@
 summary = "Inheritance through page-sequence, flow, block and inline (XSL-FO 1.1, 5.1.4)."
-new_engine = true
 
 [[check]]
 kind = "style"
@@ -93,4 +92,3 @@ from = "OUTER"
 to = "AFTER"
 dy = 80
 derivation = "Every line is 20pt high, also the one with 7pt text; OUTER to AFTER is four lines."
-known_failure = ["inline-01"]

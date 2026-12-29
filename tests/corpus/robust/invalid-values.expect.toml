@@ -1,7 +1,6 @@
 summary = """
 A property with an invalid value is treated as if it had not been given; the formatter
 should warn and continue."""
-new_engine = true
 
 [[check]]
 kind = "words"

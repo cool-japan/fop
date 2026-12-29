@@ -1,5 +1,4 @@
 summary = "SVG images in the document and in a data: URI are painted as shapes."
-new_engine = true
 
 # All lines are Courier: 0.629 above and 0.157 below the baseline. A line of 1pt with an
 # image has 0.107 of half-leading above it, and is 0.107 + 0.157 + 0.107 higher than it.
@@ -22,7 +21,6 @@ colour = "#3366cc"
 area = [100, 32.107, 200, 82.107]
 derivation = """
 100 wide in the middle of 260: 20 + 80. The line before ends at 32."""
-known_failure = ["graphics-02"]
 
 [[check]]
 kind = "fill"
@@ -32,7 +30,6 @@ derivation = """
 The view box is square, so the image is 20 x 20. It begins behind the letter of 6 at 26,
 and its right half is filled. The line begins at 32 + 50.371 = 82.371, and half of the
 leading of 12 - 7.86 is above the image."""
-known_failure = ["graphics-01"]
 
 [[check]]
 kind = "anchor"
@@ -40,7 +37,6 @@ word = "b"
 left = 46
 baseline = 104.441
 derivation = "Behind the image, whose lower edge is on the baseline."
-known_failure = ["graphics-01"]
 
 [[check]]
 kind = "fill"
@@ -49,7 +45,6 @@ area = [40, 108.188, 120, 148.188]
 derivation = """
 40 x 20 fits into 120 x 40 at twice its size, with 20 free on both sides. The line before
 is 2.07 + 20 + 1.57 + 2.07 = 25.71 high and ends at 108.081."""
-known_failure = ["graphics-02"]
 
 [[check]]
 kind = "rule"
@@ -62,7 +57,6 @@ colour = "#ff0000"
 derivation = """
 Without a view box the image is 60 x 10. The line begins at 108.081 + 40.371 = 148.452,
 and the stroke is 5 below the upper edge of the image."""
-known_failure = ["graphics-02"]
 
 [[check]]
 kind = "anchor"
@@ -70,4 +64,3 @@ word = "End"
 left = 20
 baseline = 167.183
 derivation = "148.452 + 10.371 + 8.36."
-known_failure = ["graphics-02"]

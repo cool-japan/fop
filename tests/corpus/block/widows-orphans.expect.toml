@@ -1,9 +1,5 @@
 summary = """
 orphans and widows, which are 2 by default (XSL-FO 1.1, 7.20.6 and 7.20.7)."""
-new_engine = true
-
-[on-page]
-known_failure = ["inline-v01"]
 
 [[check]]
 kind = "words"
@@ -22,62 +18,53 @@ kind = "words"
 page = 3
 expect = "ECHO FOXTROT GOLF"
 derivation = "Of three lines one or two would be alone."
-known_failure = ["inline-v01"]
 
 [[check]]
 kind = "words"
 page = 4
 expect = "ECCENTRIC FABRICATE GALLANTRY"
 derivation = "The whole block is on the next page."
-known_failure = ["inline-v01"]
 
 [[check]]
 kind = "words"
 page = 5
 expect = "HABITUATE IGNORANCE JUDICIARY KNOWLEDGE"
 derivation = "Five lines fit, but the sixth would be a single widow."
-known_failure = ["inline-v01"]
 
 [[check]]
 kind = "words"
 page = 6
 expect = "LABYRINTH MACHINERY"
 derivation = "Two widows."
-known_failure = ["inline-v01"]
 
 [[check]]
 kind = "words"
 page = 7
 expect = "HOTEL INDIA JULIET KILO NARRATIVE"
 derivation = "One orphan is allowed, and the page is full."
-known_failure = ["inline-v01"]
 
 [[check]]
 kind = "words"
 page = 8
 expect = "OBJECTIVE"
 derivation = "One widow is allowed."
-known_failure = ["inline-v01"]
 
 [[check]]
 kind = "words"
 page = 9
 expect = "LIMA MIKE NOVEMBER"
 derivation = "There is place for two lines, but not for three orphans."
-known_failure = ["inline-v01"]
 
 [[check]]
 kind = "words"
 page = 10
 expect = "PALATABLE QUADRUPLE RADIATION SABOTEURS TANGERINE"
 derivation = "All five lines fit the next page."
-known_failure = ["inline-v01"]
 
 [[check]]
 kind = "page-count"
 expect = 10
 derivation = "Five groups of two pages each."
-known_failure = ["inline-v01"]
 
 [[check]]
 kind = "offset"
@@ -87,4 +74,3 @@ to = "MACHINERY"
 dx = 0
 dy = 12
 derivation = "Lines after the page break are 12pt apart, too."
-known_failure = ["inline-v01"]

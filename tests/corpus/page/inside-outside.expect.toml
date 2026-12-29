@@ -1,7 +1,6 @@
 summary = """
 text-align inside and outside (XSL-FO 1.1, 7.16.9): the binding edge is the left one on
 odd pages of an lr-tb document."""
-new_engine = true
 
 [[check]]
 kind = "anchor"
@@ -23,7 +22,6 @@ page = 2
 word = "IN2"
 right = 280
 derivation = "Page 2 is even: inside is right."
-known_failure = ["inline-05"]
 
 [[check]]
 kind = "anchor"
@@ -31,4 +29,3 @@ page = 2
 word = "OUT2"
 left = 20
 derivation = "Page 2 is even: inside is right."
-known_failure = ["inline-05"]

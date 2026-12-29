@@ -1,27 +1,20 @@
 summary = """
 White space at inline boundaries (XSL-FO 1.1, 7.16.8: only space around line ends is
 removed)."""
-new_engine = true
-
-[recall]
-known_failure = ["inline-01"]
 
 [[check]]
 kind = "same-line"
 expect = "red green blue, unbroken, xy end"
 derivation = "Word boundaries are exactly the spaces in the source."
-known_failure = ["inline-01"]
 
 [[check]]
 kind = "anchor"
 word = "green"
 left = 37.23
 derivation = "After \"red \": 20 + 17.23."
-known_failure = ["inline-01"]
 
 [[check]]
 kind = "anchor"
 word = "blue,"
 left = 65.58
 derivation = "After \"red green \": 20 + 45.58."
-known_failure = ["inline-01"]

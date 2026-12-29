@@ -1,32 +1,27 @@
 summary = "Inline formatting inside one line. User-reported defect: colour and bold."
-new_engine = true
 
 [[check]]
 kind = "same-line"
 expect = "Normal bold then slanted and red end."
 derivation = "260pt are enough for the whole sentence."
-known_failure = ["inline-01"]
 
 [[check]]
 kind = "anchor"
 word = "bold"
 left = 55
 derivation = "20 + 35.00 for \"Normal \"."
-known_failure = ["inline-01"]
 
 [[check]]
 kind = "anchor"
 word = "slanted"
 left = 101.13
 derivation = "\"bold\" in Helvetica-Bold is 21.11 wide, \" then \" 25.02."
-known_failure = ["inline-01"]
 
 [[check]]
 kind = "anchor"
 word = "red"
 left = 155.61
 derivation = "Oblique has the upright widths: 32.24, then 22.24 for \" and \"."
-known_failure = ["inline-01"]
 
 [[check]]
 kind = "style"

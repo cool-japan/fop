@@ -1,14 +1,10 @@
 summary = "Containers in the cells of a table, also in a header that is repeated and in a row that is broken."
-new_engine = true
 
 [recall]
 minimum = 0.95
 derivation = """
 The n stands in front of a number without a space, so that it is no word of its own in the
 file: 20 of 21."""
-
-[overprint]
-known_failure = ["table-02", "table-03"]
 
 [[check]]
 kind = "page-count"
@@ -26,21 +22,18 @@ derivation = """
 The container is from (20, 20) to (68, 44). Its lines run up from the lower edge, the first one
 at the left edge: 20 + 8.36. The number is that of the page with the last row.
 With room for three digits, the line is just as long as the container is high."""
-known_failure = ["block-16", "table-03"]
 
 [[check]]
 kind = "link"
 word = "n2"
 to_page = 2
 derivation = "The id is that of a container in the last row."
-known_failure = ["block-16", "table-04"]
 
 [[check]]
 kind = "fill"
 colour = "#ffcc00"
 area = [20, 20, 68, 44]
 derivation = "48pt wide and 24pt high, whatever way its lines run."
-known_failure = ["block-16", "table-03"]
 
 [[check]]
 kind = "anchor"
@@ -48,14 +41,12 @@ word = "Page"
 left = 120
 baseline = 40.36
 derivation = "The line stands at the lower edge of a container of 24pt: 44 - 12 + 8.36."
-known_failure = ["block-16", "table-03"]
 
 [[check]]
 kind = "words"
 within = [120, 20, 220, 44]
 expect = "Page 1 of 2"
 derivation = "The number of this page and that of the page with the last row."
-known_failure = ["block-16", "table-03"]
 
 [[check]]
 kind = "anchor"
@@ -63,7 +54,6 @@ word = "r4"
 left = 20
 baseline = 160.36
 derivation = "Below the header and three rows: 20 + 24 + 3 x 36 + 8.36."
-known_failure = ["block-16", "table-03"]
 
 [[check]]
 kind = "anchor"
@@ -71,14 +61,12 @@ word = "b4"
 left = 120
 baseline = 172.36
 derivation = "The second line of that row, the last one with room above 180."
-known_failure = ["block-16", "table-03"]
 
 [[check]]
 kind = "fill"
 colour = "#99ccff"
 area = [120, 152, 220, 176]
 derivation = "Two lines of the container, as wide as the cell."
-known_failure = ["block-16", "table-03"]
 
 [[check]]
 kind = "anchor"
@@ -87,7 +75,6 @@ word = "n2"
 left = 28.36
 baseline = 44
 derivation = "The header again at the same place."
-known_failure = ["block-16", "table-04"]
 
 [[check]]
 kind = "link"
@@ -95,7 +82,6 @@ page = 2
 word = "n2"
 to_page = 2
 derivation = "So is its link."
-known_failure = ["block-16", "table-04"]
 
 [[check]]
 kind = "fill"
@@ -103,7 +89,6 @@ page = 2
 colour = "#ffcc00"
 area = [20, 20, 68, 44]
 derivation = "So is its background."
-known_failure = ["block-16", "table-04"]
 
 [[check]]
 kind = "anchor"
@@ -112,7 +97,6 @@ word = "Page"
 left = 120
 baseline = 40.36
 derivation = "The line stands at the lower edge of a container of 24pt: 44 - 12 + 8.36."
-known_failure = ["block-16", "table-04"]
 
 [[check]]
 kind = "words"
@@ -120,7 +104,6 @@ page = 2
 within = [120, 20, 220, 44]
 expect = "Page 2 of 2"
 derivation = "The number of this page and that of the page with the last row."
-known_failure = ["block-16", "table-04"]
 
 [[check]]
 kind = "anchor"
@@ -129,7 +112,6 @@ word = "c4"
 left = 120
 baseline = 52.36
 derivation = "The rest of the row below the header: 44 + 8.36."
-known_failure = ["block-16", "table-03"]
 
 [[check]]
 kind = "fill"
@@ -137,7 +119,6 @@ page = 2
 colour = "#99ccff"
 area = [120, 44, 220, 56]
 derivation = "One line of the container."
-known_failure = ["block-16", "table-03"]
 
 [[check]]
 kind = "anchor"
@@ -148,7 +129,6 @@ baseline = 83.64
 derivation = """
 The container is from (20, 56) to (80, 92), turned by a half: its line begins at the right edge,
 and the baseline is 8.36 above the lower one."""
-known_failure = ["block-16", "table-03"]
 
 [[check]]
 kind = "anchor"
@@ -157,4 +137,3 @@ word = "end"
 left = 120
 baseline = 64.36
 derivation = "The first line of the last row: 56 + 8.36."
-known_failure = ["block-16", "table-03"]

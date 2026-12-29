@@ -1,7 +1,6 @@
 summary = """
 Text colour in all common notations (XSL-FO 1.1, 5.9.11 and 5.10.2). User-reported
 defect: colour."""
-new_engine = true
 
 [[check]]
 kind = "style"

@@ -1,13 +1,33 @@
 //! What the renderers make of finished pages is what they make of the area tree of the same
 //! pages, apart from the errors of that way.
+//!
+//! This is all that is left of the area tree in the tests of the workspace. Work unit S4-X2
+//! deletes it, together with the area tree, the old layout engine and `flow::compat`.
 
 use crate::formats::{Files, POLICY};
-use crate::runner::{documents, parse, source_of};
+use crate::runner::{documents, tree_of};
 use crate::support::probe::{Page, Probe};
 use crate::widths::engine_with_fonts;
 use crate::written::{ps_pages, svg_letters, Letter};
 use fop_context::Context;
-use fop_render::Engine;
+use fop_core::FoTree;
+use fop_layout::flow::compat::AreaTreeSink;
+use fop_render::{Conversion, Engine, PdfRenderer, PsRenderer, SvgRenderer, TextRenderer};
+
+/// The files for the pages of a document, and those for the area tree of the same pages
+fn both_ways(conversion: &Conversion, fo: &FoTree) -> fop_types::Result<[Files; 2]> {
+    let mut tree = AreaTreeSink::new(fo, conversion.services());
+    let direct = Files::and_pages(conversion, fo, &mut tree)?;
+    let tree = tree.finish()?;
+    let pdf = PdfRenderer::for_conversion(conversion).render_with_fo(&tree, fo)?;
+    let through_tree = Files {
+        pdf: pdf.to_bytes()?,
+        svg: SvgRenderer::for_conversion(conversion).render_to_svg_pages(&tree)?,
+        ps: PsRenderer::for_conversion(conversion).render_to_ps(&tree)?,
+        text: TextRenderer::new().render_to_text(&tree)?,
+    };
+    Ok([direct, through_tree])
+}
 
 /// Places in an area tree are half a millipoint off at most, and each file rounds both to
 /// three decimals.
@@ -127,10 +147,8 @@ fn compare_corpus(engine: &Engine) {
     let (mut problems, mut pages, mut count) = (Vec::new(), 0, 0);
     for name in documents() {
         let conversion = engine.conversion(Context::default(), POLICY);
-        // Documents that the engine cannot lay out yet have a mark in the corpus.
-        let files = parse(&source_of(&name)).ok();
-        let files = files.and_then(|fo| Files::of_pages(&conversion, &fo).ok());
-        let Some(files) = files else { continue };
+        let Some(fo) = tree_of(&name) else { continue };
+        let files = both_ways(&conversion, &fo).expect("test: files");
         count += 1;
         match compare(&name, &files) {
             Ok(found) => pages += found,
@@ -149,21 +167,4 @@ fn pages_are_the_same_as_through_an_area_tree() {
 #[test]
 fn pages_with_embedded_fonts_are_the_same_as_through_an_area_tree() {
     compare_corpus(&engine_with_fonts());
-}
-
-/// The regions are in the order in which a page is read.
-#[test]
-fn text_has_the_regions_in_their_order() {
-    let conversion = Engine::default().conversion(Context::default(), POLICY);
-    let text = |name| {
-        let fo = parse(&source_of(name)).expect("test: parsed");
-        let files = Files::of_pages(&conversion, &fo).expect("test: files");
-        let words = files[0].text.split_whitespace().map(str::to_owned);
-        words.collect::<Vec<_>>().join(" ")
-    };
-    assert_eq!(text("page/region-geometry"), "HEADER S BODY FOOTER");
-    assert_eq!(
-        text("page/page-x-of-y"),
-        "FIRST Page 1 of 2 LAST Page 2 of 2"
-    );
 }

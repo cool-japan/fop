@@ -1,12 +1,12 @@
 //! Images are at the same place in every format.
 
 use crate::formats::Files;
-use crate::runner::{convert_new_with, parse, source_of};
+use crate::runner::{parse, source_of};
 use crate::support::probe::Probe;
 use crate::written::{ps_pages, svg_filled, svg_letters};
 use fop_context::{CollectSink, Context};
 use fop_fonts::{FontPolicy, StandardFonts};
-use fop_render::{Engine, PdfRenderer, PsRenderer, RasterFormat, RasterRenderer, SvgRenderer};
+use fop_render::{Engine, RasterFormat, RasterRenderer};
 use fop_resources::{AccessPolicy, PolicyResolver, Uri};
 use std::io::Cursor;
 use std::sync::Arc;
@@ -82,25 +82,23 @@ fn an_image_in_a_line_is_at_the_same_place_in_all_formats() {
     let resolver = resolver.expect("test: a policy without directories");
     let engine = Engine::default().with_resolver(Arc::new(resolver));
     let conversion = engine.conversion(Context::default(), POLICY);
-    let tree = convert_new_with(&fo, conversion.services()).expect("test: layout");
-
-    let pdf = PdfRenderer::for_conversion(&conversion).render(&tree);
-    let pdf = pdf.and_then(|document| document.to_bytes());
-    let probe = Probe::load(&pdf.expect("test: pdf")).expect("test: a readable file");
+    let tree = parse(&fo).expect("test: parsed");
+    let files = Files::of_pages(&conversion, &tree).expect("test: files");
+    let probe = Probe::load(&files.pdf).expect("test: a readable file");
     assert_eq!(probe.pages[0].images.len(), 1);
     near("PDF", probe.pages[0].images[0], 0.01);
 
-    let svg = SvgRenderer::for_conversion(&conversion).render_to_svg(&tree);
-    let svg = svg.expect("test: svg");
-    let found = numbers(&svg, "<use xlink:href=\"#image-1\" transform=\"", "\"");
+    let found = numbers(
+        &files.svg[0],
+        "<use xlink:href=\"#image-1\" transform=\"",
+        "\"",
+    );
     let [x, y, width, height] = found[..] else {
         panic!("test: {found:?}");
     };
     near("SVG", [x, y, x + width, y + height], 0.002);
 
-    let ps = PsRenderer::for_conversion(&conversion).render_to_ps(&tree);
-    let ps = ps.expect("test: ps");
-    let (_, page) = ps.split_once("%%EndPageSetup").expect("test: a page");
+    let (_, page) = files.ps.split_once("%%EndPageSetup").expect("test: a page");
     // `x y translate width height scale`, from the lower left corner of the page
     let found = numbers(page, "(a) SH\ngsave", "scale");
     let [x, y, width, height] = found[..] else {
@@ -113,10 +111,10 @@ fn an_image_in_a_line_is_at_the_same_place_in_all_formats() {
     );
 
     let empty = fo.replace(">a<", "><").replace(">b<", "><");
-    let empty = convert_new_with(&empty, conversion.services()).expect("test: layout");
+    let empty = parse(&empty).expect("test: parsed");
     // Ten pixels for a point, and no letters, for which there may be no font
     let raster = RasterRenderer::new(720).with_conversion(&conversion);
-    let pages = raster.render_to_raster(&empty, RasterFormat::Png);
+    let pages = raster.convert(&empty, RasterFormat::Png);
     let pixels = red_pixels(&pages.expect("test: png")[0]);
     let [left, top, right, bottom] = pixels.map(|pixel| f64::from(pixel) / 10.0);
     near("PNG", [left + 6.0, top, right + 6.0, bottom], 0.1);
@@ -152,7 +150,7 @@ fn the_policy_decides_what_a_figure_can_load() {
     let engine = Engine::default().with_resolver(Arc::new(resolver.expect("test: a policy")));
     let conversion = engine.conversion(context.expect("test: a context"), POLICY);
     let tree = parse(&fo).expect("test: parsed");
-    let [files, _] = Files::of_pages(&conversion, &tree).expect("test: files");
+    let files = Files::of_pages(&conversion, &tree).expect("test: files");
     let fills = &Probe::load(&files.pdf).expect("test: read").pages[0].fills;
     // At 4 times the size, below 2.07 of half-leading: the part of 20 x 10 fits into 10 x 5
     // at half of its size, and its square is 5 wide.
@@ -184,7 +182,7 @@ fn figures_are_shapes_and_text_at_the_same_place_in_all_formats() {
     let fo = fo.replace(shape, &format!("{shape}{text}"));
     let conversion = Engine::default().conversion(Context::default(), POLICY);
     let tree = parse(&fo).expect("test: parsed");
-    let [files, _] = Files::of_pages(&conversion, &tree).expect("test: files");
+    let files = Files::of_pages(&conversion, &tree).expect("test: files");
     let figures = [
         ([0x33, 0x66, 0xcc], [100.0, 32.107, 200.0, 82.107]),
         ([0, 128, 0], [36.0, 84.441, 46.0, 104.441]),

@@ -36,19 +36,19 @@ fn conformance_pdfa_output() {
     let fo_tree = fop_core::FoTreeBuilder::new()
         .parse(std::io::Cursor::new(fo_xml))
         .expect("parse should succeed");
-    let engine = fop_layout::LayoutEngine::new();
-    let area_tree = engine.layout(&fo_tree).expect("layout should succeed");
-
-    let renderer = PdfRenderer::new();
-    let mut pdf_doc = renderer.render(&area_tree).expect("render should succeed");
-    pdf_doc
-        .set_compliance(PdfCompliance::PdfA1b)
-        .expect("set PDF/A compliance should succeed");
-    pdf_doc.info.title = Some("PDF/A Test Document".to_string());
-    pdf_doc.info.author = Some("Test Suite".to_string());
+    let convert = |fo_tree: &fop_core::FoTree| {
+        let renderer = PdfRenderer::new();
+        let mut settings = renderer.document(fo_tree);
+        settings
+            .set_compliance(PdfCompliance::PdfA1b)
+            .expect("set PDF/A compliance should succeed");
+        settings.info.title = Some("PDF/A Test Document".to_string());
+        settings.info.author = Some("Test Suite".to_string());
+        renderer.convert_with(settings, fo_tree)
+    };
 
     // Text without a font-family is in Times, as the layout measures it.
-    let error = pdf_doc.to_bytes().expect_err("Times is not embedded");
+    let error = convert(&fo_tree).expect_err("Times is not embedded");
     let error = error.to_string();
     assert!(
         error.contains("Times-Roman is used on page 1 but not embedded"),
@@ -57,10 +57,9 @@ fn conformance_pdfa_output() {
 
     // Without the text the document conforms and says so, with the same metadata in
     // XMP and in the information dictionary (6.7.3).
-    for page in &mut pdf_doc.pages {
-        page.content.clear();
-    }
-    let bytes = pdf_doc.to_bytes().expect("to_bytes should succeed");
+    let empty = fo_xml.replace("PDF/A compliant document", "");
+    let empty = fop_core::FoTreeBuilder::new().parse_str(&empty);
+    let bytes = convert(&empty.expect("parse should succeed")).expect("should conform");
     let pdf = String::from_utf8_lossy(&bytes);
     assert!(pdf.starts_with("%PDF-1.4"));
     for entry in [

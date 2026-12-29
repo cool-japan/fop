@@ -1,4 +1,4 @@
-//! A document that a stylesheet makes from XML, laid out by the new engine: the tree goes from
+//! A document that a stylesheet makes from XML, laid out: the tree goes from
 //! the transformation to the layout without being written as XML.
 
 use crate::formats::{self, Files, POLICY};
@@ -49,7 +49,7 @@ const DOCUMENT: &str = "<article><title>Title</title><p>p0</p><p>p1<note>one</no
 
 fn files(tree: &FoTree) -> Files {
     let conversion = Engine::default().conversion(Context::default(), POLICY);
-    let [files, _] = Files::of_pages(&conversion, tree).expect("test: files");
+    let files = Files::of_pages(&conversion, tree).expect("test: files");
     files
 }
 

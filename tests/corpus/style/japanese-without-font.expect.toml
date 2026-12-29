@@ -1,4 +1,3 @@
-new_engine = true
 summary = """
 Japanese text is painted with a fallback font instead of question marks. User-reported
 defect: Japanese without a font. The corpus provides a font with the characters, which

@@ -1,13 +1,11 @@
 summary = """
 Milestone M5 of finding sc-08, reduced to one page: a topic as the DITA-OT PDF plug-in
 writes it."""
-new_engine = true
 
 [[check]]
 kind = "words"
 expect = "Installing 1 Installing Wrapped paragraph Computed Key Value Left Right"
 derivation = "Header, title, two paragraphs, two tables."
-known_failure = ["page-01"]
 
 [[check]]
 kind = "anchor"
@@ -16,7 +14,6 @@ nth = 1
 left = 50
 baseline = 28.55
 derivation = "Retained space of 20pt in the header; start-indent 50."
-known_failure = ["page-01", "page-14"]
 
 [[check]]
 kind = "anchor"
@@ -24,7 +21,6 @@ word = "1"
 right = 350
 baseline = 28.55
 derivation = "The space leader pushes the page number to the end-indent."
-known_failure = ["page-01", "page-08"]
 
 [[check]]
 kind = "anchor"
@@ -33,7 +29,6 @@ nth = 2
 left = 50
 baseline = 72.58
 derivation = "Body top 60; Helvetica 14pt in 18: (18 + 0.511 x 14) / 2 = 12.58."
-known_failure = ["page-01", "page-09"]
 
 [[check]]
 kind = "anchor"
@@ -41,7 +36,6 @@ word = "Wrapped"
 left = 50
 baseline = 92.56
 derivation = "Title 18 high, space of 0.6em = 6pt; the wrapper has no effect of its own."
-known_failure = ["page-09"]
 
 [[check]]
 kind = "offset"
@@ -58,7 +52,6 @@ to = "Key"
 dx = -13
 dy = 22
 derivation = "One line and 10pt of space; the cell has its own start-indent of 2pt."
-known_failure = ["block-v04"]
 
 [[check]]
 kind = "offset"

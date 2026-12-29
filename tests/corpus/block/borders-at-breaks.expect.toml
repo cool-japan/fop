@@ -1,66 +1,54 @@
 summary = """
 Borders and padding of a block at a page break (XSL-FO 1.1, 4.3.1, 7.8.5 and 7.8.31: the
 initial conditionality is discard)."""
-new_engine = true
-
-[on-page]
-known_failure = ["inline-v01"]
 
 [[check]]
 kind = "words"
 page = 1
 expect = "ABSURDITY BACTERIAL CACOPHONY DANGEROUS ECCENTRIC"
 derivation = "The body is 70pt high and 60pt wide, for one word of 54pt per line. 5pt of padding and five lines are 65pt."
-known_failure = ["inline-v01"]
 
 [[check]]
 kind = "words"
 page = 2
 expect = "FABRICATE GALLANTRY HABITUATE"
 derivation = "The other three lines."
-known_failure = ["inline-v01"]
 
 [[check]]
 kind = "words"
 page = 3
 expect = "IGNORANCE JUDICIARY KNOWLEDGE LABYRINTH MACHINERY"
 derivation = "With the padding after it that is retained, 70pt."
-known_failure = ["inline-v01"]
 
 [[check]]
 kind = "words"
 page = 4
 expect = "NARRATIVE OBJECTIVE PALATABLE"
 derivation = "The other three lines."
-known_failure = ["inline-v01"]
 
 [[check]]
 kind = "words"
 page = 5
 expect = "QUADRUPLE RADIATION SABOTEURS TANGERINE ULTIMATUM"
 derivation = "3pt of border and five lines are 63pt."
-known_failure = ["inline-v01"]
 
 [[check]]
 kind = "words"
 page = 6
 expect = "VEGETABLE WAREHOUSE XENOPHOBE NEXT"
 derivation = "The other three lines, and the next block."
-known_failure = ["inline-v01"]
 
 [[check]]
 kind = "words"
 page = 7
 expect = "YESTERDAY ZIRCONIUM ALLIGATOR BLUEBERRY CHAMELEON"
 derivation = "Two borders of 3pt and five lines are 66pt."
-known_failure = ["inline-v01"]
 
 [[check]]
 kind = "words"
 page = 8
 expect = "DECEPTION ELEVATION FRAGRANCE LAST"
 derivation = "The other three lines, and the next block."
-known_failure = ["inline-v01"]
 
 [[check]]
 kind = "fill"
@@ -68,7 +56,6 @@ page = 1
 colour = "#ffcc00"
 area = [20, 20, 80, 85]
 derivation = "The top padding and five lines: 20 + 5 + 60. The padding at the break is discarded."
-known_failure = ["inline-v01", "block-06"]
 
 [[check]]
 kind = "fill"
@@ -76,7 +63,6 @@ page = 2
 colour = "#ffcc00"
 area = [20, 20, 80, 61]
 derivation = "Three lines and the padding at the end: 20 + 36 + 5."
-known_failure = ["inline-v01", "block-06"]
 
 [[check]]
 kind = "fill"
@@ -84,7 +70,6 @@ page = 3
 colour = "#99ccff"
 area = [20, 20, 80, 90]
 derivation = "Padding on both sides of five lines: 20 + 5 + 60 + 5."
-known_failure = ["inline-v01", "block-06"]
 
 [[check]]
 kind = "fill"
@@ -92,7 +77,6 @@ page = 4
 colour = "#99ccff"
 area = [20, 20, 80, 66]
 derivation = "Padding on both sides of three lines: 20 + 5 + 36 + 5."
-known_failure = ["inline-v01", "block-06"]
 
 [[check]]
 kind = "anchor"
@@ -101,7 +85,6 @@ word = "ABSURDITY"
 left = 20
 baseline = 33.36
 derivation = "Courier 10pt in a line of 12pt has its baseline at (12 + 4.72) / 2 = 8.36. 20 + 5 + 8.36."
-known_failure = ["inline-v01", "block-06"]
 
 [[check]]
 kind = "anchor"
@@ -110,7 +93,6 @@ word = "FABRICATE"
 left = 20
 baseline = 28.36
 derivation = "No padding: 20 + 8.36."
-known_failure = ["inline-v01"]
 
 [[check]]
 kind = "anchor"
@@ -119,7 +101,6 @@ word = "NARRATIVE"
 left = 20
 baseline = 33.36
 derivation = "The padding is retained: 20 + 5 + 8.36."
-known_failure = ["inline-v01", "block-06"]
 
 [[check]]
 kind = "anchor"
@@ -128,7 +109,6 @@ word = "QUADRUPLE"
 left = 20
 baseline = 31.36
 derivation = "Below the border: 20 + 3 + 8.36."
-known_failure = ["inline-v01", "block-06"]
 
 [[check]]
 kind = "anchor"
@@ -137,7 +117,6 @@ word = "VEGETABLE"
 left = 20
 baseline = 28.36
 derivation = "No border: 20 + 8.36."
-known_failure = ["inline-v01"]
 
 [[check]]
 kind = "anchor"
@@ -146,7 +125,6 @@ word = "DECEPTION"
 left = 20
 baseline = 31.36
 derivation = "The border is retained: 20 + 3 + 8.36."
-known_failure = ["inline-v01", "block-06"]
 
 [[check]]
 kind = "offset"
@@ -156,7 +134,6 @@ to = "NEXT"
 dx = 0
 dy = 15
 derivation = "A line and the border at the end of the block: 12 + 3."
-known_failure = ["inline-v01", "block-06"]
 
 [[check]]
 kind = "offset"
@@ -166,10 +143,8 @@ to = "LAST"
 dx = 0
 dy = 15
 derivation = "A line and the border at the end of the block: 12 + 3."
-known_failure = ["inline-v01", "block-06"]
 
 [[check]]
 kind = "page-count"
 expect = 8
 derivation = "Four blocks of two pages each."
-known_failure = ["inline-v01"]

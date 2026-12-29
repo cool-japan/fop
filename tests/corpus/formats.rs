@@ -1,6 +1,6 @@
 //! The same text is at the same place in every format.
 
-use crate::runner::{convert_new_with, documents, parse, shipped_with, source_of};
+use crate::runner::{documents, parse, source_of, tree_of};
 use crate::support::object::Document;
 use crate::support::pipeline::{page_streams, text_runs};
 use crate::widths::build_font::FontBuilder;
@@ -10,9 +10,6 @@ use fop_context::{CollectSink, Context};
 use fop_core::FoTree;
 use fop_fonts::{FontPolicy, FontSetBuilder, StandardFonts};
 use fop_layout::area::page::{PageArea, PageNode, PageSink};
-use fop_layout::flow::compat::AreaTreeSink;
-use fop_layout::flow::DocumentLayout;
-use fop_layout::AreaTree;
 use fop_render::{Conversion, Engine, PdfRenderer, PsRenderer, SvgRenderer, TextRenderer};
 use std::sync::Arc;
 
@@ -37,24 +34,8 @@ pub struct Files {
 }
 
 impl Files {
-    /// Those for an area tree
-    pub fn of_tree(conversion: &Conversion, tree: &AreaTree, fo: &FoTree) -> Self {
-        let pdf = PdfRenderer::for_conversion(conversion).render_with_fo(tree, fo);
-        let pdf = pdf.and_then(|document| document.to_bytes());
-        let svg = SvgRenderer::for_conversion(conversion).render_to_svg_pages(tree);
-        let ps = PsRenderer::for_conversion(conversion).render_to_ps(tree);
-        let text = TextRenderer::new().render_to_text(tree);
-        Self {
-            pdf: pdf.expect("test: pdf"),
-            svg: svg.expect("test: svg"),
-            ps: ps.expect("test: ps"),
-            text: text.expect("test: text"),
-        }
-    }
-
-    /// Those that the renderers make of the pages of the new engine without an area tree,
-    /// and the ones for the area tree of the same pages
-    pub fn of_pages(conversion: &Conversion, fo: &FoTree) -> fop_types::Result<[Self; 2]> {
+    /// Those that the renderers make of the pages of a document
+    pub fn of_pages(conversion: &Conversion, fo: &FoTree) -> fop_types::Result<Self> {
         Self::and_pages(conversion, fo, &mut Forgets)
     }
 
@@ -63,7 +44,7 @@ impl Files {
         conversion: &Conversion,
         fo: &FoTree,
         other: &mut dyn PageSink,
-    ) -> fop_types::Result<[Self; 2]> {
+    ) -> fop_types::Result<Self> {
         let pdf = PdfRenderer::for_conversion(conversion);
         let mut pdf = pdf.stream(pdf.document(fo), fo, Vec::new())?;
         let mut svg = Vec::new();
@@ -74,7 +55,6 @@ impl Files {
         });
         let mut ps = PsRenderer::for_conversion(conversion).stream(fo, Vec::new())?;
         let mut text = TextRenderer::new().stream(fo, conversion, Vec::new());
-        let mut tree = AreaTreeSink::new(fo, conversion.services());
         let sinks = vec![
             &mut pdf as &mut dyn PageSink,
             &mut each,
@@ -82,18 +62,15 @@ impl Files {
             &mut text,
             other,
         ];
-        let mut all = All(sinks, &mut tree);
-        DocumentLayout::new(fo, conversion.services()).run(&mut all)?;
+        conversion.lay_out(fo, &mut All(sinks))?;
         each.finish()?;
         let utf8 = |bytes| String::from_utf8(bytes).expect("test: UTF-8");
-        let direct = Self {
+        Ok(Self {
             pdf: pdf.finish()?,
             svg,
             ps: utf8(ps.finish()?),
             text: utf8(text.finish()?),
-        };
-        let through_tree = Self::of_tree(conversion, &tree.finish()?, fo);
-        Ok([direct, through_tree])
+        })
     }
 }
 
@@ -110,19 +87,17 @@ impl PageSink for Forgets {
 }
 
 /// Gives every page to several sinks.
-struct All<'s>(Vec<&'s mut dyn PageSink>, &'s mut dyn PageSink);
+struct All<'s>(Vec<&'s mut dyn PageSink>);
 
 impl PageSink for All<'_> {
     fn page(&mut self, page: PageArea) -> fop_types::Result<()> {
-        let mut others = self.0.iter_mut();
-        others.try_for_each(|sink| sink.page(page.clone()))?;
-        self.1.page(page)
+        let mut sinks = self.0.iter_mut();
+        sinks.try_for_each(|sink| sink.page(page.clone()))
     }
 
     fn late(&mut self, page: u32, place: u32, nodes: Vec<PageNode>) -> fop_types::Result<()> {
-        let mut others = self.0.iter_mut();
-        others.try_for_each(|sink| sink.late(page, place, nodes.clone()))?;
-        self.1.late(page, place, nodes)
+        let mut sinks = self.0.iter_mut();
+        sinks.try_for_each(|sink| sink.late(page, place, nodes.clone()))
     }
 }
 
@@ -213,27 +188,15 @@ fn compare_corpus(engine: &Engine) {
     let (mut count, mut marks) = (0, 0);
     for name in documents() {
         let conversion = engine.conversion(Context::default(), POLICY);
-        let source = source_of(&name);
-        // Those that are no valid documents have a mark in the corpus.
-        let Ok(fo) = parse(&source) else { continue };
-        let shipped = shipped_with(&source, conversion.services());
-        let shipped = shipped.map(|tree| Files::of_tree(&conversion, &tree, &fo));
-        let mut all: Vec<(&str, Files)> = shipped
-            .map(|files| ("shipped", files))
-            .into_iter()
-            .collect();
-        // Documents that an engine cannot lay out yet have a mark in the corpus.
-        if let Ok([direct, through_tree]) = Files::of_pages(&conversion, &fo) {
-            all.extend([("new", direct), ("new through areas", through_tree)]);
-        }
-        for (engine, files) in &all {
-            match compare(files) {
-                Ok((glyphs, missing)) => {
-                    count += glyphs;
-                    marks += missing;
-                }
-                Err(problem) => problems.push(format!("{name} ({engine}): {problem}")),
+        let Some(fo) = tree_of(&name) else { continue };
+        let files = Files::of_pages(&conversion, &fo);
+        let files = files.unwrap_or_else(|error| panic!("{name}: {error}"));
+        match compare(&files) {
+            Ok((glyphs, missing)) => {
+                count += glyphs;
+                marks += missing;
             }
+            Err(problem) => problems.push(format!("{name}: {problem}")),
         }
     }
     assert!(problems.is_empty(), "{}", problems.join("\n"));
@@ -263,13 +226,9 @@ fn block(attributes: &str, text: &str) -> String {
     )
 }
 
-/// The files of both engines, those of the new one also through an area tree
-fn both(source: &str, conversion: &Conversion) -> [Files; 3] {
+fn files_of(source: &str, conversion: &Conversion) -> Files {
     let fo = parse(source).expect("test: parsed");
-    let shipped = shipped_with(source, conversion.services()).expect("test: layout");
-    let shipped = Files::of_tree(conversion, &shipped, &fo);
-    let [direct, through_tree] = Files::of_pages(conversion, &fo).expect("test: files");
-    [shipped, direct, through_tree]
+    Files::of_pages(conversion, &fo).expect("test: files")
 }
 
 fn engine_of(fonts: &[FontBuilder]) -> Engine {
@@ -288,12 +247,7 @@ fn hebrew_is_selected_in_the_order_of_reading() {
     let engine = engine_of(&[hebrew]);
     let conversion = engine.conversion(Context::default(), POLICY);
     let fo = block(r#"font-family="Hebrew""#, "ab \u{5D0}\u{5D1} (\u{5D2})");
-    for files in both(&fo, &conversion) {
-        hebrew_is_right(&files);
-    }
-}
-
-fn hebrew_is_right(files: &Files) {
+    let files = files_of(&fo, &conversion);
     let svg = &files.svg;
     let letters = svg_letters(&svg[0]);
     let text: String = letters.iter().map(|letter| letter.text.as_str()).collect();
@@ -320,18 +274,17 @@ fn plain_text_keeps_its_order() {
     let engine = Engine::default();
     let conversion = engine.conversion(Context::default(), POLICY);
     let text = "ab \u{5D0}\u{5D1} (\u{5D2}) office";
-    for Files { text: plain, .. } in both(&block("", text), &conversion) {
-        assert!(plain.contains(text), "{plain:?}");
-    }
+    let plain = files_of(&block("", text), &conversion).text;
+    assert!(plain.contains(text), "{plain:?}");
 }
 
-/// Lines of the new engine in finished files: 360pt wide, in type of 20pt
+/// Lines in finished files: 360pt wide, in type of 20pt
 ///
 /// Ideographs have 1 em, X, S and L half of it in the Japanese font. The first line takes
 /// 10 + 6 ideographs with the word, and the rest of 10pt goes into its gaps; the second one
 /// takes 18 and is full; the last one has 6 and is not justified.
 #[test]
-fn japanese_lines_of_the_new_engine_are_justified_in_the_file() {
+fn japanese_lines_are_justified_in_the_file() {
     let japanese = FontBuilder::new("Japanese").chars("日本語", 1000);
     let japanese = japanese.chars("XSL", 500).hhea_line([880, -120, 0]);
     let engine = engine_of(&[japanese]);
@@ -348,8 +301,7 @@ fn japanese_lines_of_the_new_engine_are_justified_in_the_file() {
             r#"font-family="{family}" line-height="30pt" text-align="justify" xml:lang="ja""#
         );
         let fo = block(&attributes, &text);
-        let fo = parse(&fo).expect("test: parsed");
-        let [files, _] = Files::of_pages(&conversion, &fo).expect("test: files");
+        let files = files_of(&fo, &conversion);
         compare(&files).expect("test: alike in all formats");
         let pages = pdf_pages(&files.pdf);
         let letters: Vec<&Letter> = pages[0].iter().map(|placed| &placed.letter).collect();
@@ -373,28 +325,21 @@ fn japanese_lines_of_the_new_engine_are_justified_in_the_file() {
 /// A character without a font is reported once by layout and all renderers together, and
 /// so is one that is typed although it stands for images.
 #[test]
-fn the_new_engine_loses_no_character_and_repeats_no_event() {
+fn no_character_is_lost_and_repeats_no_event() {
     let events = Arc::new(CollectSink::default());
     let context = Context::builder().sink(events.clone()).build();
     let engine = Engine::default();
     let conversion = engine.conversion(context.expect("test: context"), POLICY);
     let text = "a\u{FFFC}b 語 \u{FFFC}";
     let fo = block("", text);
-    let tree = convert_new_with(&fo, conversion.services()).expect("test: layout");
-    let pdf = PdfRenderer::for_conversion(&conversion).render(&tree);
-    let pdf = pdf.and_then(|document| document.to_bytes());
-    let content = page_streams(&pdf.expect("test: pdf")).concat();
+    // PDF, SVG and PostScript
+    let files = files_of(&fo, &conversion);
+    let content = page_streams(&files.pdf).concat();
     let content = String::from_utf8_lossy(&content);
     for (code, count) in [("FFFC", 2), ("8A9E", 1)] {
         let mark = format!("/ActualText <FEFF{code}>");
         assert_eq!(content.matches(&mark).count(), count, "{code} in {content}");
     }
-    SvgRenderer::for_conversion(&conversion)
-        .render_to_svg_pages(&tree)
-        .expect("test: svg");
-    PsRenderer::for_conversion(&conversion)
-        .render_to_ps(&tree)
-        .expect("test: ps");
     let events = events.take();
     let found: Vec<_> = events
         .iter()
@@ -405,5 +350,22 @@ fn the_new_engine_loses_no_character_and_repeats_no_event() {
         found,
         [(id, "U+8A9E in serif"), (id, "U+FFFC")],
         "{events:?}"
+    );
+}
+
+/// The regions are in the order in which a page is read.
+#[test]
+fn text_has_the_regions_in_their_order() {
+    let conversion = Engine::default().conversion(Context::default(), POLICY);
+    let text = |name| {
+        let fo = parse(&source_of(name)).expect("test: parsed");
+        let files = Files::of_pages(&conversion, &fo).expect("test: files");
+        let words = files.text.split_whitespace().map(str::to_owned);
+        words.collect::<Vec<_>>().join(" ")
+    };
+    assert_eq!(text("page/region-geometry"), "HEADER S BODY FOOTER");
+    assert_eq!(
+        text("page/page-x-of-y"),
+        "FIRST Page 1 of 2 LAST Page 2 of 2"
     );
 }

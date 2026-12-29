@@ -1,5 +1,4 @@
 summary = "text-align and text-align-last (XSL-FO 1.1, 7.16.9 and 7.16.10)."
-new_engine = true
 
 [[check]]
 kind = "anchor"
@@ -30,4 +29,3 @@ kind = "anchor"
 word = "edges"
 right = 280
 derivation = "A justified last line ends at the right edge."
-known_failure = ["inline-05"]

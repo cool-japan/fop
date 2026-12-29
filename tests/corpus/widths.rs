@@ -4,16 +4,17 @@
 #[path = "../../crates/fop-fonts/tests/support/build_font.rs"]
 pub mod build_font;
 
-use crate::runner::{convert_new_with, documents, shipped_with, source_of};
+use crate::geometry::Pages;
+use crate::runner::{documents, tree_of, write};
 use crate::support::content::Glyph;
 use crate::support::pipeline::text_runs;
 use build_font::FontBuilder;
 use fop_context::Context;
 use fop_fonts::{FontKey, FontPolicy, FontSetBuilder, StandardFonts};
-use fop_layout::{area_line, Area, AreaTree, AreaType};
-use fop_render::{Engine, PdfRenderer};
+use fop_layout::area::page::{self, PageArea, PageNode, PageNodeKind, TextRun};
+use fop_render::Engine;
 use fop_types::font_metrics::is_invisible;
-use fop_types::{Length, Point, Rect, Size};
+use fop_types::Length;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -62,8 +63,8 @@ pub fn engine_with_fonts() -> Engine {
     engine
 }
 
-/// Every line of the corpus from both engines, each on a page of its own at 10pt from
-/// the left edge. A glyph may be 1 mpt and 0.001 em away from its place in the line.
+/// The text of every line of the corpus, each on a page of its own at 10pt from the left
+/// edge, and one page for each style in it. A glyph may be 1 mpt and 0.001 em away from its place in the line.
 /// Returns the number of glyphs from embedded fonts.
 fn compare(engine: &Engine) -> usize {
     let policy = FontPolicy {
@@ -72,56 +73,61 @@ fn compare(engine: &Engine) -> usize {
     };
     let conversion = engine.conversion(Context::default(), policy);
     let services = conversion.services();
-    let size = Size::new(Length::from_pt(2000.0), Length::from_pt(400.0));
-    let origin = Point::new(Length::ZERO, Length::ZERO);
     let mut seen = HashSet::new();
     let mut lines = Vec::new();
-    let mut pages = AreaTree::new();
     let mut empty = Vec::new();
+    let mut last = None;
     for name in documents() {
-        let fo = source_of(&name);
-        // Documents that an engine cannot lay out yet have a mark in the corpus.
-        let trees = [
-            shipped_with(&fo, services).ok(),
-            convert_new_with(&fo, services).ok(),
-        ];
+        let Some(fo) = tree_of(&name) else { continue };
+        let mut pages = Pages::default();
+        conversion.lay_out(&fo, &mut pages).expect("test: laid out");
         let before = lines.len();
-        for area in trees.iter().flatten().flat_map(|tree| tree.iter()) {
-            let area = &area.1.area;
-            let Some(line) = area_line(area, services).expect("test: not stopped") else {
+        for node in pages.0.into_iter().flat_map(|page| page.nodes) {
+            let PageNodeKind::Text(run) = node.kind else {
                 continue;
             };
-            if !seen.insert(format!("{line:?} {:?}", area.text_content())) {
-                continue;
+            if seen.insert(format!("{:?}", run.line)) {
+                let mut runs = run.line.runs.iter();
+                let has_spacing = runs.any(|run| run.letter_spacing != Length::ZERO);
+                lines.push((name.clone(), run, has_spacing));
             }
-            let page = pages.add_area(Area::new(
-                AreaType::Page,
-                Rect::from_point_size(origin, size),
-            ));
-            let mut area: Area = area.clone();
-            area.geometry.x = Length::from_pt(10.0);
-            area.geometry.y = Length::from_pt(10.0);
-            // The areas of the new engine have it in their lines only.
-            let mut runs = line.runs.iter();
-            let has_spacing = runs.any(|run| run.letter_spacing != Length::ZERO);
-            let area = pages.add_area(area);
-            pages.append_child(page, area).expect("test: area tree");
-            lines.push((name.clone(), line, has_spacing));
         }
         if lines.len() == before {
             empty.push(name);
         }
+        last = Some(fo);
     }
-    let pdf = PdfRenderer::for_conversion(&conversion).render(&pages);
-    let pdf = pdf.and_then(|document| document.to_bytes());
+    let fo = last.expect("test: a document");
+    let pdf = write(&fo, &conversion, |sink| {
+        for ((_, run, _), index) in lines.iter().zip(0..) {
+            let mut page = PageArea {
+                index,
+                size: (2_000_000, 400_000),
+                ..PageArea::default()
+            };
+            let run = TextRun {
+                line: run.line.clone(),
+                baseline: 100_000,
+                style: Arc::clone(&run.style),
+            };
+            let rect = [10_000, 80_000, run.line.width().millipoints(), 30_000];
+            page::open(
+                &mut page.nodes,
+                PageNode::new(None, rect, PageNodeKind::Text(run)),
+            );
+            sink.page(page)?;
+        }
+        Ok(())
+    });
     let mut painted: Vec<Vec<Glyph>> = vec![Vec::new(); lines.len()];
-    for run in text_runs(&pdf.expect("test: render")) {
+    for run in text_runs(&pdf.expect("test: written")) {
         painted[run.page].extend(run.glyphs);
     }
 
     let mut problems = Vec::new();
     let (mut count, mut embedded) = (0, 0);
-    for ((name, line, has_spacing), painted) in lines.iter().zip(&painted) {
+    for ((name, run, has_spacing), painted) in lines.iter().zip(&painted) {
+        let line = &run.line;
         let places: Vec<_> = line
             .positions()
             .filter(|glyph| {
@@ -154,7 +160,7 @@ fn compare(engine: &Engine) -> usize {
             embedded += usize::from(matches!(place.font, FontKey::Face(_)));
         }
         // Without spacing, nothing comes after the last glyph, unless it is a space in the
-        // middle of a justified line: the new engine has an area for each style, and such a
+        // middle of a justified line: there is an area for each style, and such a
         // space takes its share of what is left.
         if let Some((place, glyph)) = places.last().zip(painted.last()) {
             let off = line.width().to_pt() - (glyph.end.0 - 10.0);

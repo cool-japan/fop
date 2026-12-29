@@ -1,8 +1,4 @@
 summary = "Row height follows the content (XSL-FO 1.1, 6.7.9). User-reported defect: table rows."
-new_engine = true
-
-[overprint]
-known_failure = ["table-02"]
 
 [[check]]
 kind = "offset"
@@ -11,7 +7,6 @@ to = "R2"
 dx = 0
 dy = 36
 derivation = "The second cell holds three 12pt lines."
-known_failure = ["table-01"]
 
 [[check]]
 kind = "offset"
@@ -20,7 +15,6 @@ to = "R3"
 dx = 0
 dy = 12
 derivation = "A row of one line is 12pt high; there is no border, padding or minimum height."
-known_failure = ["table-01"]
 
 [[check]]
 kind = "offset"
@@ -29,7 +23,6 @@ to = "B2"
 dx = 0
 dy = 12
 derivation = "Blocks in a cell follow each other."
-known_failure = ["table-02"]
 
 [[check]]
 kind = "offset"
@@ -38,13 +31,11 @@ to = "B3"
 dx = 0
 dy = 12
 derivation = "Blocks in a cell follow each other."
-known_failure = ["table-02"]
 
 [[check]]
 kind = "same-line"
 expect = "R1 B1"
 derivation = "Cells of a row start at the same height; the later blocks of a cell follow below."
-known_failure = ["table-02"]
 
 [[check]]
 kind = "anchor"

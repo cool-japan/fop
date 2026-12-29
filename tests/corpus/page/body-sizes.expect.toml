@@ -1,9 +1,5 @@
 summary = """
 A paragraph on pages with bodies of different sizes (XSL-FO 1.1, 6.4.7 to 6.4.12 and 7.20.7)."""
-new_engine = true
-
-[on-page]
-known_failure = ["page-03"]
 
 [[check]]
 kind = "page-count"
@@ -37,7 +33,6 @@ page = 4
 width = 98
 height = 76
 derivation = "The last page of its sequence."
-known_failure = ["page-03"]
 
 [[check]]
 kind = "words"
@@ -68,14 +63,12 @@ kind = "same-line"
 page = 2
 expect = "all and"
 derivation = "The body is 58pt wide: lines of 46pt, for two words of 42pt together."
-known_failure = ["page-03"]
 
 [[check]]
 kind = "same-line"
 page = 2
 expect = "ant any"
 derivation = "The next two words."
-known_failure = ["page-03"]
 
 [[check]]
 kind = "same-line"
@@ -104,7 +97,6 @@ page = 2
 colour = "#ffcc00"
 area = [32, 20, 78, 56]
 derivation = "The background of three lines on the narrow page."
-known_failure = ["page-03"]
 
 [[check]]
 kind = "words"
@@ -123,7 +115,6 @@ kind = "same-line"
 page = 4
 expect = "big bit"
 derivation = "46pt again: two words in a line."
-known_failure = ["page-03"]
 
 [[check]]
 kind = "same-line"

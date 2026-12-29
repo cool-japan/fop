@@ -1,8 +1,4 @@
 summary = "Before-floats stand above the text of their page, or of the next one if there is no room (block-18)."
-new_engine = true
-
-[recall]
-known_failure = ["block-18"]
 
 [[check]]
 kind = "page-count"
@@ -17,14 +13,12 @@ kind = "words"
 page = 1
 expect = "f1 f2 figures d01 d02 d03 Figure d04 d05 d06 d07"
 derivation = "The text after the anchor goes on on this page."
-known_failure = ["block-18"]
 
 [[check]]
 kind = "words"
 page = 2
 expect = "g1 g2 g3 g4 g5 figures d08 d09 (1) notes n1"
 derivation = "The float of page 1 is before the rest of the text: 68 + 24 + 20 = 112."
-known_failure = ["block-18"]
 
 [[check]]
 kind = "anchor"
@@ -32,7 +26,6 @@ word = "f1"
 left = 50
 baseline = 58.36
 derivation = "At the top of the body, 50. Courier 10pt in a 12pt line: +8.36."
-known_failure = ["block-18"]
 
 [[check]]
 kind = "anchor"
@@ -40,7 +33,6 @@ word = "figures"
 left = 50
 baseline = 79.416
 derivation = "Below the two lines, at 74. Courier 6pt in 8pt: (8 + 0.472 x 6) / 2 = 5.416."
-known_failure = ["block-18"]
 
 [[check]]
 kind = "anchor"
@@ -48,7 +40,6 @@ word = "d01"
 left = 50
 baseline = 90.36
 derivation = "Below the separator: 50 + 24 + 8 + 8.36."
-known_failure = ["block-18"]
 
 [[check]]
 kind = "anchor"
@@ -57,7 +48,6 @@ word = "d08"
 left = 50
 baseline = 126.36
 derivation = "Below five lines and the separator: 50 + 60 + 8 + 8.36."
-known_failure = ["block-18"]
 
 [[check]]
 kind = "anchor"
@@ -66,11 +56,9 @@ word = "n1"
 left = 50
 baseline = 166.36
 derivation = "The last line of the body, which ends at 170; the text ends at 142."
-known_failure = ["block-18"]
 
 [[check]]
 kind = "link"
 word = "Figure"
 to_page = 2
 derivation = "The id is in the float, so it is where the float is."
-known_failure = ["block-18"]

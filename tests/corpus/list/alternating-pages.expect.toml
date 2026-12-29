@@ -1,9 +1,5 @@
 summary = """
 An item goes on over pages of different widths, with both of its sides (XSL-FO 1.1, 6.4.10 and 6.8.3)."""
-new_engine = true
-
-[on-page]
-known_failure = ["page-03"]
 
 [[check]]
 kind = "words"
@@ -16,7 +12,6 @@ kind = "words"
 page = 2
 expect = "ten and ant odd any ape few arm art"
 derivation = "66 - 24 = 42pt: two words."
-known_failure = ["page-03"]
 
 [[check]]
 kind = "words"
@@ -39,7 +34,6 @@ word = "arm"
 left = 44
 baseline = 52.36
 derivation = "The third line."
-known_failure = ["page-03"]
 
 [[check]]
 kind = "anchor"
@@ -63,7 +57,6 @@ page = 1
 colour = "#ffcc00"
 area = [20, 20, 110, 56]
 derivation = "The background of the list has the width of the body of each page."
-known_failure = ["page-03"]
 
 [[check]]
 kind = "fill"
@@ -71,7 +64,6 @@ page = 2
 colour = "#ffcc00"
 area = [20, 20, 86, 56]
 derivation = "The background of the list has the width of the body of each page."
-known_failure = ["page-03"]
 
 [[check]]
 kind = "fill"

@@ -7,8 +7,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use fop_core::FoTreeBuilder;
-use fop_layout::LayoutEngine;
+use fop_core::{FoTree, FoTreeBuilder};
 use fop_render::pdf::security::EncryptionAlgorithm;
 use fop_render::{PdfDocument, PdfPermissions, PdfRenderer, PdfSecurity};
 use fop_render::{PdfValidator, ValidationResult};
@@ -43,18 +42,23 @@ const ALGORITHMS: [EncryptionAlgorithm; 3] = [
     EncryptionAlgorithm::Aes256,
 ];
 
+fn fo_tree() -> FoTree {
+    let tree = FoTreeBuilder::new().parse(DOCUMENT.as_bytes());
+    tree.expect("test: parse")
+}
+
+/// The settings of the file
 fn document() -> PdfDocument {
-    let arena = FoTreeBuilder::new()
-        .parse(DOCUMENT.as_bytes())
-        .expect("test: parse");
-    let area_tree = LayoutEngine::new().layout(&arena).expect("test: layout");
-    let mut document = PdfRenderer::new()
-        .render_with_fo(&area_tree, &arena)
-        .expect("test: render");
+    let mut document = PdfRenderer::new().document(&fo_tree());
     document.info.author = Some("Hidden Author 山田".to_string());
     // Compression would hide a stream that was not encrypted.
     document.compress = false;
     document
+}
+
+fn to_bytes(document: PdfDocument) -> Vec<u8> {
+    let pdf = PdfRenderer::new().convert_with(document, &fo_tree());
+    pdf.expect("test: written")
 }
 
 fn encrypted(
@@ -72,7 +76,7 @@ fn encrypted(
             algorithm,
         ))
         .expect("test: encryption is possible");
-    document.to_bytes().expect("test: write")
+    to_bytes(document)
 }
 
 fn contains(data: &[u8], text: &str) -> bool {
@@ -123,7 +127,7 @@ fn poppler(program: &str, options: &[&str], file: &Path) -> Option<Result<String
 
 #[test]
 fn no_plaintext_is_left() {
-    let plain = document().to_bytes().expect("test: write");
+    let plain = to_bytes(document());
     let known = [
         "Hidden Title",
         "Hidden Bookmark",

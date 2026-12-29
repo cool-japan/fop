@@ -1,7 +1,6 @@
 summary = """
 fo:single-page-master-reference and fo:repeatable-page-master-reference (XSL-FO 1.1,
 6.4.9 and 6.4.10)."""
-new_engine = true
 
 [[check]]
 kind = "page-count"

@@ -1,6 +1,5 @@
 summary = """
 Spaces of nested blocks (XSL-FO 1.1, 4.2.5 and 4.3.1)."""
-new_engine = true
 
 [[check]]
 kind = "offset"
@@ -9,7 +8,6 @@ to = "TWO"
 dx = 0
 dy = 27
 derivation = "The parent of TWO has neither border nor padding: 12 + max(10, 4, 15)."
-known_failure = ["block-01", "block-02"]
 
 [[check]]
 kind = "offset"
@@ -18,7 +16,6 @@ to = "THREE"
 dx = 0
 dy = 37
 derivation = "12 + max(25, 6, 12)."
-known_failure = ["block-01"]
 
 [[check]]
 kind = "fill"
@@ -27,7 +24,6 @@ area = [20, 47, 280, 59]
 derivation = """
 The parent begins and ends with its child, the spaces are outside: 20 + 12 + 15 = 47,
 one line."""
-known_failure = ["block-01", "block-02"]
 
 [[check]]
 kind = "offset"
@@ -37,7 +33,6 @@ dx = 0
 dy = 35
 derivation = """
 The padding separates 10 before the parent from 8 before the child: 12 + 10 + 5 + 8."""
-known_failure = ["block-02", "block-06"]
 
 [[check]]
 kind = "fill"
@@ -45,7 +40,6 @@ colour = "#ccddee"
 area = [20, 106, 280, 143]
 derivation = """
 THREE begins at 59 + 25 = 84. Padding box: 96 + 10 = 106 to 106 + 5 + 8 + 12 + 7 + 5."""
-known_failure = ["block-01", "block-02", "block-06"]
 
 [[check]]
 kind = "offset"
@@ -55,7 +49,6 @@ dx = 0
 dy = 26
 derivation = """
 12 + 7 + 5, then the space with the higher precedence although it is smaller: 2, not 3."""
-known_failure = ["block-01", "block-06"]
 
 [[check]]
 kind = "offset"
@@ -64,7 +57,6 @@ to = "SIX"
 dx = 0
 dy = 24
 derivation = "Forced spaces add up and suppress the 30 of the parent: 12 + 4 + 8."
-known_failure = ["block-01", "block-02"]
 
 [[check]]
 kind = "offset"
@@ -88,7 +80,6 @@ word = "EIGHT"
 baseline = 68.555
 derivation = """
 The 40 are retained, and with them all that follows: max(40, 10). 20 + 40 + 8.555."""
-known_failure = ["block-02"]
 
 [[check]]
 kind = "anchor"
@@ -97,7 +88,6 @@ word = "NINE"
 baseline = 38.555
 derivation = """
 The 40 at the top of the page are discarded, the 10 are retained: 20 + 10 + 8.555."""
-known_failure = ["block-02"]
 
 [[check]]
 kind = "page-count"

@@ -1,14 +1,10 @@
 summary = """
 Words that are wider than their line are broken instead of sticking out. XSL-FO 1.1 does not
 say where; no letter may be lost."""
-new_engine = true
 
 [recall]
 minimum = 0.71
 derivation = "Two of the seven words of the source are painted in two parts: 5 / 7 = 0.714."
-
-[on-page]
-known_failure = ["inline-06"]
 
 [[check]]
 kind = "words"
@@ -18,7 +14,6 @@ Courier 10pt is 6 wide, so a line of 120 holds 20 characters.
 A word of 40 letters needs one break inside of it, and then it fills two lines; with
 any other division there are more breaks. The word of 20 letters fits and stays whole.
 The last block has room for 10 letters."""
-known_failure = ["inline-06"]
 
 [[check]]
 kind = "anchor"
@@ -32,7 +27,6 @@ word = "abcdefghijklmnopqrst"
 left = 20
 baseline = 40.36
 derivation = "A line of its own: beside \"before \" only 13 letters have room."
-known_failure = ["inline-06"]
 
 [[check]]
 kind = "anchor"
@@ -40,14 +34,12 @@ word = "uvwxyz0123456789ABCD"
 left = 20
 baseline = 52.36
 derivation = "The rest fills the third line: 20 x 6 = 120."
-known_failure = ["inline-06"]
 
 [[check]]
 kind = "anchor"
 word = "after"
 baseline = 64.36
 derivation = "The fourth line."
-known_failure = ["inline-06"]
 
 [[check]]
 kind = "anchor"
@@ -55,7 +47,6 @@ word = "exactlytwentyletters"
 left = 20
 baseline = 88.36
 derivation = "The second line of the second block, 20 + 5 x 12 + 8.36."
-known_failure = ["inline-06"]
 
 [[check]]
 kind = "anchor"
@@ -63,7 +54,6 @@ word = "ABCDEFGHIJ"
 left = 80
 baseline = 112.36
 derivation = "The third block begins 60 from the edge."
-known_failure = ["inline-06"]
 
 [[check]]
 kind = "anchor"
@@ -71,11 +61,9 @@ word = "KLMNOPQRST"
 left = 80
 baseline = 124.36
 derivation = "The next line."
-known_failure = ["inline-06"]
 
 [[check]]
 kind = "inside"
 left = 20
 right = 140
 derivation = "Nothing sticks out."
-known_failure = ["inline-06"]

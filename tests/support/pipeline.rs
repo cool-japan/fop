@@ -3,48 +3,20 @@
 use super::content::{interpret_page, Painted, TextRun};
 use super::object::Document;
 use fop_core::FoTreeBuilder;
-use fop_layout::layout::StreamingLayoutEngine;
-use fop_layout::LayoutEngine;
-use fop_render::pdf::StreamingPdfRenderer;
 use fop_render::PdfRenderer;
-use std::io::Cursor;
 
-/// The standard pipeline; the error names the stage that failed.
+/// Without fonts of the system; the error names the stage that failed.
 pub fn convert(fo: &str) -> Result<Vec<u8>, String> {
-    let arena = FoTreeBuilder::new()
-        .parse(Cursor::new(fo.as_bytes()))
+    let tree = FoTreeBuilder::new()
+        .parse_str(fo)
         .map_err(|e| format!("parse: {e}"))?;
-    let tree = LayoutEngine::new()
-        .layout(&arena)
-        .map_err(|e| format!("layout: {e}"))?;
     PdfRenderer::new()
-        .render_with_fo(&tree, &arena)
-        .and_then(|document| document.to_bytes())
-        .map_err(|e| format!("render: {e}"))
+        .convert(&tree)
+        .map_err(|e| format!("convert: {e}"))
 }
 
-pub fn standard_pdf(fo: &str) -> Vec<u8> {
-    convert(fo).expect("test: standard pipeline")
-}
-
-pub fn streaming_pdf(fo: &str) -> Vec<u8> {
-    let arena = FoTreeBuilder::new()
-        .parse(Cursor::new(fo.as_bytes()))
-        .expect("test: parse");
-    let engine = StreamingLayoutEngine::new();
-    let mut renderer = StreamingPdfRenderer::new();
-    for page in engine.layout_streaming(&arena) {
-        renderer
-            .add_page(&page.expect("test: layout page"))
-            .expect("test: render page");
-    }
-    renderer.to_bytes().expect("test: serialize")
-}
-
-/// Run `check` against the output of both pipelines.
-pub fn for_both(fo: &str, mut check: impl FnMut(&str, &[u8])) {
-    check("standard", &standard_pdf(fo));
-    check("streaming", &streaming_pdf(fo));
+pub fn pdf_of(fo: &str) -> Vec<u8> {
+    convert(fo).expect("test: converted")
 }
 
 /// The decoded content stream of every page, in page order.

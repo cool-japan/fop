@@ -385,7 +385,7 @@ fn everything_together_is_painted_alike_in_every_format() {
         let conversion = engine.conversion(Context::default(), POLICY);
         let tree = parse(&fo).expect("test: parsed");
         let mut pages = Pages::default();
-        let [files, _] = Files::and_pages(&conversion, &tree, &mut pages).expect("test: files");
+        let files = Files::and_pages(&conversion, &tree, &mut pages).expect("test: files");
         let pages = pages.0;
 
         formats::compare(&files).expect("test: letters at the same places");

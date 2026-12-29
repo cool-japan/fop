@@ -649,7 +649,8 @@ fn conformance_ps_font_encoding() {
     assert!(!bytes.is_empty());
 
     let ps_str = String::from_utf8_lossy(&bytes);
-    // The fonts are re-encoded in the setup section. ISOLatin1Encoding, which
+    // The encoding is in the setup section, and each page re-encodes the fonts that it
+    // names in %%PageResources, as they are not known before. ISOLatin1Encoding, which
     // this test wanted before, has no euro sign, dashes or quotation marks
     // (PostScript Language Reference, appendix E.5).
     let (_, setup) = ps_str
@@ -662,9 +663,15 @@ fn conformance_ps_font_encoding() {
         setup.contains("/Euro") && setup.contains("/emdash"),
         "{setup}"
     );
+    let (_, page) = ps_str
+        .split_once("%%BeginPageSetup")
+        .expect("PS should have a %%BeginPageSetup section");
+    let (page, _) = page
+        .split_once("%%EndPageSetup")
+        .expect("PS should have an %%EndPageSetup section");
     for face in ["Times-Bold", "Times-Italic", "Times-BoldItalic"] {
         let encoded = format!("/{face}-FopWinAnsi /{face} FopWinAnsi RE");
-        assert!(setup.contains(&encoded), "{encoded} is missing: {setup}");
+        assert!(page.contains(&encoded), "{encoded} is missing: {page}");
     }
 }
 

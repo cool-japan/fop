@@ -1,5 +1,4 @@
 summary = "Padding of fo:table-cell (XSL-FO 1.1, 6.7.10). User-reported defect: table padding."
-new_engine = true
 
 [[check]]
 kind = "anchor"
@@ -7,7 +6,6 @@ word = "PAD"
 left = 26
 baseline = 34.55
 derivation = "6pt to the right of the column edge; 20 + 6 + 8.555 from the top."
-known_failure = ["table-09"]
 
 [[check]]
 kind = "anchor"
@@ -15,7 +13,6 @@ word = "SECOND"
 left = 130
 baseline = 28.55
 derivation = "Column edge 120 plus 10; no padding above."
-known_failure = ["table-09"]
 
 [[check]]
 kind = "anchor"
@@ -23,11 +20,9 @@ word = "NEXT"
 left = 20
 baseline = 52.55
 derivation = "The first row is 6 + 12 + 6 = 24 high: 20 + 24 + 8.555."
-known_failure = ["table-01"]
 
 [[check]]
 kind = "fill"
 colour = "#ffcc00"
 area = [20, 20, 120, 44]
 derivation = "The background covers the padding rectangle, which is the whole cell."
-known_failure = ["table-01"]

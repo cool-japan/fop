@@ -5,7 +5,6 @@
 //! What has to be where follows from the page model, whose places the tests of the layout
 //! engine compare with a model of the geometry.
 
-use crate::expect::Engine;
 use crate::formats::{self, Files, POLICY};
 use crate::geometry::{self, intersection, visit, Pages};
 use crate::runner::parse;
@@ -433,7 +432,7 @@ fn nested_containers_are_painted_alike_in_every_format() {
         let conversion = engine.conversion(Context::default(), POLICY);
         let tree = parse(&fo).expect("test: parsed");
         let mut pages = Pages::default();
-        let [files, _] = Files::and_pages(&conversion, &tree, &mut pages).expect("test: files");
+        let files = Files::and_pages(&conversion, &tree, &mut pages).expect("test: files");
         let pages = pages.0;
         println!("seed {seed}: {} pages\n{fo}", pages.len());
 
@@ -476,6 +475,6 @@ fn nested_containers_are_painted_alike_in_every_format() {
 #[test]
 fn the_harness_writes_such_documents() {
     let (fo, _) = Document::new(1).finish();
-    let pdf = crate::runner::convert(&fo, Engine::New).expect("test: converted");
+    let pdf = crate::runner::convert(&fo).expect("test: converted");
     assert!(!Probe::load(&pdf).expect("test: readable").pages.is_empty());
 }

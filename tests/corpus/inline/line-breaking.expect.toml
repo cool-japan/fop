@@ -1,5 +1,4 @@
 summary = "Line breaking measures the text with the font that is painted."
-new_engine = true
 
 [[check]]
 kind = "same-line"

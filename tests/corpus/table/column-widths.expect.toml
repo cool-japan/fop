@@ -1,5 +1,4 @@
 summary = "Column widths and spans (XSL-FO 1.1, 6.7.4 and 5.10.4)."
-new_engine = true
 
 [[check]]
 kind = "anchor"

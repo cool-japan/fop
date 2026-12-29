@@ -1,8 +1,8 @@
-//! The new layout engine in the harness: a page made by hand becomes a PDF file, and the
-//! marks for the new engine work like the others.
+//! The engine in the harness: a page made by hand becomes a PDF file, whole documents are
+//! judged, and no text of a document is lost.
 
-use crate::expect::{self, Engine};
-use crate::runner::{conversion_of, convert, convert_file, documents, judge, write, Case};
+use crate::expect;
+use crate::runner::{conversion_of, convert, convert_file, documents, tree_of, write, Case};
 use crate::source::painted_words;
 use crate::support::probe::{Probe, Target, Word};
 use fop_core::{ComputedStyle, FoTree, FoTreeBuilder};
@@ -202,7 +202,7 @@ fn a_page_made_by_hand_is_painted_where_it_says() {
 
 /// The letter of the corpus has its logo in a data: URI.
 #[test]
-fn the_new_engine_can_load_images_in_the_document_only() {
+fn only_images_in_the_document_can_be_loaded() {
     let gif = "data:image/gif;base64,R0lGODlhAgABAIAAAP///wAAACwAAAAAAgABAAACAoRRADs=";
     let conversion = conversion_of("");
     let services = conversion.services();
@@ -227,11 +227,10 @@ const FO: &str = r#"<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
   </fo:page-sequence>
 </fo:root>"#;
 
-/// `{count}` and `{words}` stand for marks.
+/// `{words}` stands for a mark.
 const EXPECTATIONS: &str = r#"summary = "s"
-new_engine = true
 [recall]
-known_failure_new = ["S4-I2"]
+known_failure = ["S4-I2"]
 [[check]]
 kind = "page-size"
 width = 300
@@ -240,7 +239,6 @@ derivation = "x"
 [[check]]
 kind = "page-count"
 expect = 1
-{count}
 derivation = "x"
 [[check]]
 kind = "words"
@@ -249,13 +247,7 @@ expect = "Hello"
 derivation = "x"
 "#;
 
-const MARK: &str = r#"known_failure_new = ["S4-I2"]"#;
-
-fn expectations(count: &str, words: &str) -> String {
-    EXPECTATIONS
-        .replace("{count}", count)
-        .replace("{words}", words)
-}
+const MARK: &str = r#"known_failure = ["S4-I2"]"#;
 
 /// Converts a document as the tests of the corpus do.
 fn run(expectations: &str) -> crate::runner::Report {
@@ -267,81 +259,36 @@ fn run(expectations: &str) -> crate::runner::Report {
     case.run()
 }
 
-/// The word is 30pt long and the body 20pt wide. The new engine breaks it, while the other one
-/// lets it stick out, still on the page.
+/// The word is 30pt long and the body 20pt wide, so that it is broken.
 #[test]
-fn a_document_is_judged_for_both_engines() {
-    let report = run(&expectations("", MARK));
-    let expected = "demo: 7 passed, 0 known failures, 0 blocked, 0 problems\n\
-                    demo (new engine): 5 passed, 2 known failures, 0 blocked, 0 problems\n  \
+fn a_document_is_converted_and_judged() {
+    let report = run(&EXPECTATIONS.replace("{words}", MARK));
+    let expected = "demo: 5 passed, 2 known failures, 0 blocked, 0 problems\n  \
                     known recall [S4-I2]: ";
     assert!(report.text.starts_with(expected), "{}", report.text);
     assert_eq!(report.problems, 0);
 
-    let shipped_only = expectations("", "")
-        .replace(MARK, "")
-        .replace("true", "false");
-    let report = run(&shipped_only);
-    let expected = "demo: 7 passed, 0 known failures, 0 blocked, 0 problems\n";
-    assert_eq!(report.text, expected);
-}
-
-#[test]
-fn known_failures_of_the_new_engine_must_keep_failing() {
-    let report = run(&expectations(MARK, MARK));
-    assert_eq!(report.problems, 1, "{}", report.text);
-    let expected = "UNEXPECTED PASS page-count#1 (line 10): remove known_failure_new [S4-I2]";
-    assert!(report.text.contains(expected), "{}", report.text);
-
     // A failure without a mark
-    let report = run(&expectations("", ""));
+    let report = run(&EXPECTATIONS.replace("{words}", ""));
     assert_eq!(report.problems, 1, "{}", report.text);
     assert!(report.text.contains("FAIL words#1"), "{}", report.text);
 }
 
 #[test]
-fn a_mark_is_for_one_engine_only() {
-    let problems = |key: &str, engine| {
-        let text = expectations("", &format!(r#"{key} = ["table-01"]"#));
-        let checks = expect::parse(&text).expect("test: expectations").checks;
-        let words: Vec<_> = checks
-            .into_iter()
-            .filter(|check| check.name.starts_with("words"))
-            .collect();
-        // An empty page
-        let pdf = crate::harness_tests::fixtures::page("");
-        let probe = Probe::load(&pdf).map_err(expect::Failure::Unreadable);
-        judge("demo", FO, &words, &probe, engine).problems
-    };
-    assert_eq!(problems("known_failure", Engine::Shipped), 0);
-    assert_eq!(problems("known_failure", Engine::New), 1);
-    assert_eq!(problems("known_failure_new", Engine::Shipped), 1);
-    assert_eq!(problems("known_failure_new", Engine::New), 0);
-}
-
-#[test]
-fn marks_of_the_new_engine_are_checked() {
-    let error = |text: &str| expect::parse(text).expect_err("test: must be rejected");
-    let good = expectations("", MARK);
-    assert!(expect::parse(&good).expect("test: valid").new_engine);
-    let without = good.replace("new_engine = true", "");
-    assert!(error(&without).contains("recall: known_failure_new"));
-    let without = without.replacen(MARK, "", 1);
-    assert!(error(&without).contains("words#1"));
-    assert!(error(&good.replace("= true", "= 1")).contains("true or false"));
+fn marks_name_findings_or_units_of_work() {
+    let good = EXPECTATIONS.replace("{words}", MARK);
+    assert!(expect::parse(&good).is_ok());
     for (mark, message) in [
-        ("[]", "known_failure_new needs at least one"),
+        ("[]", "known_failure needs at least one"),
         (r#"["later"]"#, "finding id"),
         (r#"["S4-"]"#, "finding id"),
         (r#"["S-I2"]"#, "finding id"),
         (r#"["S4-i2"]"#, "finding id"),
     ] {
         let text = good.replace(r#"["S4-I2"]"#, mark);
-        assert!(error(&text).contains(message), "{mark}");
+        let error = expect::parse(&text).expect_err("test: must be rejected");
+        assert!(error.contains(message), "{mark}");
     }
-    // The shipped engine has no units that are to come.
-    let shipped = good.replace(MARK, r#"known_failure = ["S4-I2"]"#);
-    assert!(error(&shipped).contains("finding id"));
     let finding = good.replace("S4-I2", "table-01");
     assert!(expect::parse(&finding).is_ok());
 }
@@ -432,7 +379,7 @@ fn corpus_documents_keep_their_text() {
     let mut count = 0;
     for name in documents() {
         let case = Case::load(&name).expect("test: a document");
-        if !case.new_engine {
+        if tree_of(&name).is_none() {
             continue;
         }
         let mut fo = notes_last(&case.fo);
@@ -453,10 +400,8 @@ fn corpus_documents_keep_their_text() {
         if changes.iter().any(|element| fo.contains(element)) {
             continue;
         }
-        let pdf = convert_file(&case.path, Engine::New);
-        let Ok(pdf) = pdf else {
-            continue;
-        };
+        let pdf = convert_file(&case.path);
+        let pdf = pdf.unwrap_or_else(|failure| panic!("{name}: {failure:?}"));
         // Leaders of 60pt repeat their content every 20pt (7.22.5).
         for content in ["ab", "cd"].iter().filter(|_| name == "inline/leaders") {
             let once = format!(">{content}</fo:leader>");
@@ -602,7 +547,7 @@ fn random_document(random: &mut Random) -> String {
 fn random_documents_keep_their_text() {
     for seed in 1..=60 {
         let fo = random_document(&mut Random(seed * 0x9e37_79b9));
-        let pdf = convert(&fo, Engine::New).expect("test: converted");
+        let pdf = convert(&fo).expect("test: converted");
         assert_eq!(painted(&pdf), asked_for(&fo), "seed {seed}: {fo}");
     }
 }

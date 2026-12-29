@@ -1,23 +1,17 @@
 summary = """
 Milestone M4 of finding sc-08, reduced to seven pages: a book with contents, running
 heads and page number formats."""
-new_engine = true
-
-[recall]
-known_failure = ["page-01"]
 
 [[check]]
 kind = "page-count"
 expect = 7
 derivation = "Two front pages, three pages of chapter 1, a blank page, one page of chapter 2."
-known_failure = ["page-04"]
 
 [[check]]
 kind = "words"
 page = 1
 expect = "Book i"
 derivation = "Title page; roman page number, no header on this master."
-known_failure = ["page-01"]
 
 [[check]]
 kind = "words"
@@ -25,21 +19,18 @@ page = 2
 expect = "Contents Chapter 1. Beginnings 1 1.1. Second page 2 Chapter 2. Endings 5 ii"
 derivation = """
 Leader dots are not counted as words. The entries cite the page numbers of the chapters."""
-known_failure = ["page-01", "page-04"]
 
 [[check]]
 kind = "words"
 page = 3
 expect = "Chapter 1. Beginnings Text one 1"
 derivation = "First page of the chapter: the master has no header content."
-known_failure = ["page-01"]
 
 [[check]]
 kind = "words"
 page = 4
 expect = "Even header 1.1. Second page 2"
 derivation = "Even page."
-known_failure = ["page-01"]
 
 [[check]]
 kind = "words"
@@ -47,7 +38,6 @@ page = 5
 expect = "Chapter 1. Beginnings Text three 3"
 derivation = """
 Odd page: the running head repeats the chapter title, which is carried over from page 1."""
-known_failure = ["page-01", "page-14"]
 
 [[check]]
 kind = "words"
@@ -56,14 +46,12 @@ expect = "Intentionally blank"
 derivation = """
 The next sequence starts on an odd page, so a blank page 4 is added; its master has a
 header but no footer content."""
-known_failure = ["page-01", "page-04"]
 
 [[check]]
 kind = "words"
 page = 7
 expect = "Chapter 2. Endings Text five 5"
 derivation = "auto-odd continues after 4 with 5."
-known_failure = ["page-04"]
 
 [[check]]
 kind = "anchor"
@@ -73,7 +61,6 @@ right = 270
 derivation = """
 text-align-last="justify" stretches the leader: the page number ends at the right
 margin."""
-known_failure = ["page-04", "inline-05"]
 
 [[check]]
 kind = "anchor"
@@ -102,13 +89,11 @@ page = 2
 word = "Endings"
 to_page = 7
 derivation = "First page of chapter 2."
-known_failure = ["page-04"]
 
 [[check]]
 kind = "bookmarks"
 expect = ["1 Chapter 1. Beginnings @3", "2 1.1. Second page @4", "1 Chapter 2. Endings @7"]
 derivation = "Pages of the three ids, counted from the start of the file."
-known_failure = ["page-04"]
 
 [[check]]
 kind = "anchor"
@@ -117,7 +102,6 @@ word = "Beginnings"
 right = 270
 baseline = 29.33
 derivation = "Running head: right margin, first line of region-before."
-known_failure = ["page-01", "page-14"]
 
 [[check]]
 kind = "anchor"
@@ -126,4 +110,3 @@ word = "Chapter"
 left = 30
 baseline = 63.73
 derivation = "Title: body top 50, Times 16pt in 20: 13.73."
-known_failure = ["page-09"]

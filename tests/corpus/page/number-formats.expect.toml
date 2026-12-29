@@ -1,6 +1,5 @@
 summary = """
 Page numbers and the number of pages (XSL-FO 1.1, 7.26, 7.27.6, 7.27.7 and 6.6.13)."""
-new_engine = true
 
 [recall]
 minimum = 0.9
@@ -16,14 +15,12 @@ Front matter: 3 pages and one that makes the number even. Main part: 3 pages and
 next number is odd. Then one page each with no-force and the numbers 7 and 1234567. The
 page with 7 is followed by a sequence that begins with an odd number, so one more is
 added; the last sequence has no successor. 4 + 4 + 1 + 2 + 1."""
-known_failure = ["page-04"]
 
 [[check]]
 kind = "words"
 page = 1
 expect = "Front i"
 derivation = "The first number is 1, in roman numerals."
-known_failure = ["page-04"]
 
 [[check]]
 kind = "page-size"
@@ -37,7 +34,6 @@ kind = "words"
 page = 2
 expect = "Front ii"
 derivation = "The second page."
-known_failure = ["page-04"]
 
 [[check]]
 kind = "page-size"
@@ -51,7 +47,6 @@ kind = "words"
 page = 3
 expect = "Front iii"
 derivation = "The third page is not the last one: the added page is (7.27.6)."
-known_failure = ["page-04"]
 
 [[check]]
 kind = "page-size"
@@ -66,14 +61,12 @@ page = 4
 width = 200
 height = 120
 derivation = "The added page is blank and the last one."
-known_failure = ["page-04"]
 
 [[check]]
 kind = "words"
 page = 5
 expect = "Main 1"
 derivation = "The number begins again with 1, in the format 1."
-known_failure = ["page-04"]
 
 [[check]]
 kind = "page-size"
@@ -87,7 +80,6 @@ kind = "words"
 page = 6
 expect = "Main 2"
 derivation = "The second page."
-known_failure = ["page-04"]
 
 [[check]]
 kind = "page-size"
@@ -101,7 +93,6 @@ kind = "words"
 page = 7
 expect = "Main 3"
 derivation = "The third page, before the added one."
-known_failure = ["page-04"]
 
 [[check]]
 kind = "page-size"
@@ -116,14 +107,12 @@ page = 8
 width = 200
 height = 120
 derivation = "auto-odd is an odd number, so that the last page before it has to be even."
-known_failure = ["page-04"]
 
 [[check]]
 kind = "words"
 page = 9
 expect = "Annex X-(E)/z"
 derivation = "5 is the fifth letter; the punctuation of the format and prefix and suffix stand around it."
-known_failure = ["page-04", "page-15"]
 
 [[check]]
 kind = "page-size"
@@ -131,14 +120,12 @@ page = 9
 width = 200
 height = 80
 derivation = "5 is the fifth letter; the punctuation of the format and prefix and suffix stand around it."
-known_failure = ["page-04"]
 
 [[check]]
 kind = "words"
 page = 10
 expect = "Padded 007"
 derivation = "The format 001 has three digits; the next number is odd, so that this is not the last page."
-known_failure = ["page-04"]
 
 [[check]]
 kind = "page-size"
@@ -146,7 +133,6 @@ page = 10
 width = 200
 height = 60
 derivation = "The format 001 has three digits; the next number is odd, so that this is not the last page."
-known_failure = ["page-04"]
 
 [[check]]
 kind = "page-size"
@@ -154,14 +140,12 @@ page = 11
 width = 200
 height = 120
 derivation = "The added page 008."
-known_failure = ["page-04"]
 
 [[check]]
 kind = "words"
 page = 12
 expect = "Large 1,234,567"
 derivation = "Groups of three digits; the last page of the document."
-known_failure = ["page-04"]
 
 [[check]]
 kind = "page-size"
@@ -169,4 +153,3 @@ page = 12
 width = 200
 height = 80
 derivation = "Groups of three digits; the last page of the document."
-known_failure = ["page-04"]

@@ -1,7 +1,6 @@
 summary = """
 Milestone M6 of finding sc-08, reduced to three pages: columns with spanning blocks, a
 figure and a rotated page."""
-new_engine = true
 
 [[check]]
 kind = "page-count"
@@ -19,7 +18,6 @@ baseline = 257.15
 derivation = """
 display-align="center": the 40pt line stands in the middle of 30..470, at 230. (40 +
 0.511 x 28) / 2 = 27.15."""
-known_failure = ["block-21", "inline-04"]
 
 [[check]]
 kind = "anchor"
@@ -28,7 +26,6 @@ word = "Summary"
 left = 20
 baseline = 66.6
 derivation = "The spanning title starts at the body top, 20 + 30. Helvetica 18pt in 24: 16.60."
-known_failure = ["page-09"]
 
 [[check]]
 kind = "anchor"
@@ -39,7 +36,6 @@ baseline = 132.84
 derivation = """
 First column, below the title (24) and the line of the figure (50.28): 50 + 74.28 +
 8.555."""
-known_failure = ["graphics-02", "page-09"]
 
 [[check]]
 kind = "anchor"
@@ -50,7 +46,6 @@ baseline = 132.84
 derivation = """
 The columns are (360 - 20) / 2 = 170 wide: 20 + 170 + 20. The column break returns to
 the top of the columns."""
-known_failure = ["page-12"]
 
 [[check]]
 kind = "offset"
@@ -70,14 +65,12 @@ derivation = """
 The blue rectangle of the SVG image: 100pt wide, centred, directly below the title. The
 1pt type of the line adds its descender (0.21) below the image and 0.04 of half-leading
 on both sides, so the line is 50.28 high."""
-known_failure = ["graphics-02"]
 
 [[check]]
 kind = "same-line"
 page = 2
 expect = "Report Overview"
 derivation = "A space leader separates the title and the marker of the section."
-known_failure = ["page-14"]
 
 [[check]]
 kind = "anchor"
@@ -85,7 +78,6 @@ page = 2
 word = "Overview"
 right = 380
 derivation = "The leader takes up the rest of the line."
-known_failure = ["page-14"]
 
 [[check]]
 kind = "rule"
@@ -99,7 +91,6 @@ width = 1
 derivation = """
 The border below the header line. The region is 20 high and aligned after: the border
 takes 39..40."""
-known_failure = ["page-10"]
 
 [[check]]
 kind = "anchor"
@@ -108,7 +99,6 @@ word = "1"
 right = 380
 baseline = 468.56
 derivation = "Page 1 is odd: outside is the right edge."
-known_failure = ["inline-05"]
 
 [[check]]
 kind = "anchor"
@@ -120,7 +110,6 @@ derivation = """
 The content is turned by 90 degrees counter-clockwise: lines start at the bottom edge
 and follow each other from left to right. The baseline is 30 + 8.555 from the left edge,
 the text starts 30 above the bottom edge."""
-known_failure = ["page-10"]
 
 [[check]]
 kind = "offset"
@@ -130,4 +119,3 @@ to = "Second"
 dx = 12
 dy = 0
 derivation = "One line of 12pt to the right."
-known_failure = ["page-10"]

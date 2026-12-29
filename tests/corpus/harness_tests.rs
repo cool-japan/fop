@@ -3,7 +3,7 @@
 //! The PDF files are written by hand; every expected number below is worked out
 //! from the operators and the AFM widths (in thousandths of the font size).
 
-use crate::expect::{self, evaluate, Engine, Failure, Outcome};
+use crate::expect::{self, evaluate, Failure, Outcome};
 use crate::runner::judge;
 use crate::source::painted_words;
 use crate::support::content::{interpret_page, Painted};
@@ -693,9 +693,7 @@ const GOOD_LINK: &str = "/A << /S /URI /URI (http://example.com/) >>";
 
 /// Kinds of the checks that fail for the given page.
 fn failing(content: &str, link: &str) -> Vec<String> {
-    let checks = expect::parse(EXPECTATIONS)
-        .expect("test: expectations")
-        .checks;
+    let checks = expect::parse(EXPECTATIONS).expect("test: expectations");
     let converted = Probe::load(&good_page(content, link)).map_err(Failure::Unreadable);
     checks
         .iter()
@@ -845,15 +843,12 @@ fn a_background_may_be_painted_in_pieces() {
 
 #[test]
 fn unreadable_output_blocks_every_other_check() {
-    let checks = expect::parse(EXPECTATIONS)
-        .expect("test: expectations")
-        .checks;
+    let checks = expect::parse(EXPECTATIONS).expect("test: expectations");
     let report = judge(
         "fixture",
         GOOD_FO,
         &checks,
         &Err(Failure::Rejected("bad colour".into())),
-        Engine::Shipped,
     );
     assert_eq!(report.problems, 1, "{}", report.text);
     assert!(report
@@ -869,9 +864,8 @@ fn a_mark_does_not_excuse_an_unreadable_file() {
         "[output]\nknown_failure = [\"table-01\"]\n[[check]]",
         1,
     );
-    let checks = expect::parse(&marked).expect("test: expectations").checks;
-    let problems =
-        |failure| judge("fixture", GOOD_FO, &checks, &Err(failure), Engine::Shipped).problems;
+    let checks = expect::parse(&marked).expect("test: expectations");
+    let problems = |failure| judge("fixture", GOOD_FO, &checks, &Err(failure)).problems;
     assert_eq!(problems(Failure::Rejected("e".into())), 0);
     assert_eq!(problems(Failure::Unreadable("e".into())), 1);
 }
@@ -883,7 +877,7 @@ fn a_line_may_be_checked_by_its_beginning_only_on_request() {
             "summary = \"s\"\n[[check]]\nkind = \"same-line\"\nexpect = \"{expect}\"\n{extra}\n\
              derivation = \"x\"\n"
         );
-        let checks = expect::parse(&text).expect("test: expectations").checks;
+        let checks = expect::parse(&text).expect("test: expectations");
         let pdf = fixtures::page("BT /F1 10 Tf 10 400 Td (a b c) Tj ET");
         evaluate(&checks[4].kind, "", &Ok(probe(&pdf))) == Outcome::Pass
     };
@@ -901,8 +895,8 @@ fn known_failures_must_keep_failing() {
     let judge_with = |old: &str, new: &str| {
         let text = EXPECTATIONS.replace(old, new);
         assert_ne!(text, EXPECTATIONS, "test: {old:?} is in the expectations");
-        let checks = expect::parse(&text).expect("test: expectations").checks;
-        judge("fixture", GOOD_FO, &checks, &good, Engine::Shipped)
+        let checks = expect::parse(&text).expect("test: expectations");
+        judge("fixture", GOOD_FO, &checks, &good)
     };
     let mark = "known_failure = [\"table-01\"]";
     // Marked as failing, but it passes.
@@ -963,7 +957,7 @@ fn malformed_expectation_files_are_rejected() {
     let error = |text: &str| expect::parse(text).expect_err("test: must be rejected");
     let head = "summary = \"s\"\n[[check]]\nkind = \"page-count\"\nexpect = 1\n";
     let whole = format!("{head}derivation = \"x\"\n");
-    let checks = expect::parse(&whole).expect("test: valid").checks;
+    let checks = expect::parse(&whole).expect("test: valid");
     assert_eq!(checks.len(), 5);
     assert!(error("[[check]]\nkind = \"page-count\"").contains("summary"));
     assert!(error("summary = \"s\"").contains("no [[check]]"));

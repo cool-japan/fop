@@ -1,5 +1,4 @@
 summary = "Position of the baseline in a line area (XSL-FO 1.1, 4.5 and 7.16.4)."
-new_engine = true
 
 [[check]]
 kind = "anchor"

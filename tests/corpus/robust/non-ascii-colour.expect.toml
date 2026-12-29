@@ -1,5 +1,4 @@
 summary = "A colour value with multi-byte characters is invalid, not a reason to crash."
-new_engine = true
 
 [[check]]
 kind = "words"

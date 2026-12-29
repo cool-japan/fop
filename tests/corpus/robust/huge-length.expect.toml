@@ -1,6 +1,5 @@
 summary = """
 A length that cannot be represented must not overflow. FOP may refuse it with an error."""
-new_engine = true
 
 [output]
 or_error = true

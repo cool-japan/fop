@@ -12,8 +12,7 @@ use build_font::FontBuilder;
 use fop_context::{CollectSink, Context, Event};
 use fop_core::FoTreeBuilder;
 use fop_fonts::{FontPolicy, FontSet, FontSetBuilder, StandardFonts};
-use fop_layout::LayoutEngine;
-use fop_render::pdf::{PdfCompliance, PdfDocument};
+use fop_render::pdf::PdfCompliance;
 use fop_render::{Engine, PdfRenderer, PdfValidator, ValidationResult};
 use std::sync::Arc;
 
@@ -42,15 +41,16 @@ fn fonts(files: impl IntoIterator<Item = Vec<u8>>) -> Arc<FontSet> {
     builder.build(&Context::default()).expect("test: fonts")
 }
 
-fn convert(engine: &Engine, flow: &str, standard: StandardFonts) -> (PdfDocument, Vec<Event>) {
-    try_convert(engine, flow, standard).expect("test: a document")
+fn convert(engine: &Engine, flow: &str, standard: StandardFonts) -> (Vec<u8>, Vec<Event>) {
+    try_convert(engine, flow, standard, PdfCompliance::Standard).expect("test: a document")
 }
 
 fn try_convert(
     engine: &Engine,
     flow: &str,
     standard: StandardFonts,
-) -> fop_types::Result<(PdfDocument, Vec<Event>)> {
+    compliance: PdfCompliance,
+) -> fop_types::Result<(Vec<u8>, Vec<Event>)> {
     let sink = Arc::new(CollectSink::default());
     let ctx = engine.context().sink(Arc::<CollectSink>::clone(&sink));
     let policy = FontPolicy {
@@ -61,16 +61,17 @@ fn try_convert(
     let fo = FoTreeBuilder::new()
         .parse_str(&document(flow))
         .expect("test: parse");
-    let areas = LayoutEngine::with_services(conversion.services()).layout(&fo)?;
-    let pdf = PdfRenderer::for_conversion(&conversion).render_with_fo(&areas, &fo)?;
+    let renderer = PdfRenderer::for_conversion(&conversion);
+    let mut settings = renderer.document(&fo);
+    settings.set_compliance(compliance)?;
+    let pdf = renderer.convert_with(settings, &fo)?;
     let mut events = sink.take();
     events.retain(|event| event.id.as_str().starts_with("fonts."));
     Ok((pdf, events))
 }
 
 fn by_name(files: impl IntoIterator<Item = Vec<u8>>, flow: &str) -> (Vec<u8>, Vec<Event>) {
-    let (pdf, events) = convert(&Engine::new(fonts(files)), flow, StandardFonts::ByName);
-    (pdf.to_bytes().expect("test: PDF"), events)
+    convert(&Engine::new(fonts(files)), flow, StandardFonts::ByName)
 }
 
 fn ids(events: &[Event]) -> Vec<&str> {
@@ -122,7 +123,7 @@ fn fonts_can_be_exchanged() {
     let engine = Engine::new(fonts([FontBuilder::new("Own").char('a', 400).build()]));
     let width = |engine: &Engine| {
         let (pdf, _) = convert(engine, "<fo:block>aa</fo:block>", StandardFonts::ByName);
-        let runs = text_runs(&pdf.to_bytes().expect("test: PDF"));
+        let runs = text_runs(&pdf);
         let glyphs = &runs[0].glyphs;
         glyphs[1].start.0 - glyphs[0].start.0
     };
@@ -342,7 +343,15 @@ fn problems_are_reported_once() {
 fn standard_fonts_in_pdfa() {
     let flow = r#"<fo:block font-family="serif">Times</fo:block>"#;
     let engine = Engine::default();
-    let error = try_convert(&engine, flow, StandardFonts::MustEmbed);
+    let pdfa = |engine, flow| {
+        try_convert(
+            engine,
+            flow,
+            StandardFonts::MustEmbed,
+            PdfCompliance::PdfA1b,
+        )
+    };
+    let error = pdfa(&engine, flow);
     let error = error.err().expect("test: no fonts").to_string();
     let reason = "the output must contain its fonts, but there is no font for \"serif\"";
     assert!(error.contains(reason), "{error}");
@@ -351,10 +360,7 @@ fn standard_fonts_in_pdfa() {
     let own = FontBuilder::new("Own").chars(&ascii, 600).build();
     let engine = Engine::new(fonts([own]));
     let flow = "<fo:block>Own</fo:block>";
-    let (mut pdf, _) = convert(&engine, flow, StandardFonts::MustEmbed);
-    let set = pdf.set_compliance(PdfCompliance::PdfA1b);
-    set.expect("test: supported");
-    let pdf = pdf.to_bytes().expect("test: PDF/A");
+    let (pdf, _) = pdfa(&engine, flow).expect("test: PDF/A");
     let result = PdfValidator::new_strict().validate_pdf(&pdf);
     assert_eq!(result, ValidationResult::Valid);
 }

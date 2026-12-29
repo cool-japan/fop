@@ -2,12 +2,13 @@
 //! PostScript.
 
 use crate::formats::{Files, POLICY};
-use crate::runner::{documents, parse, source_of};
+use crate::runner::{documents, parse, tree_of};
 use crate::support::content::{interpret_page, Painted};
 use crate::support::object::Document;
 use crate::written::{applied, corners, ps_pages, svg_filled, then, Filled, NONE};
 use fop_context::Context;
 use fop_core::style::{BorderStyle, Visibility};
+use fop_core::FoTree;
 use fop_layout::area::page::{Decoration, PageArea, PageNode, PageNodeKind, PageSink};
 use fop_render::{Conversion, Engine};
 use fop_resources::ImageId;
@@ -25,7 +26,7 @@ struct Expected {
     turned: usize,
 }
 
-/// The pages of the new engine without what comes later
+/// The pages of the engine without what comes later
 #[derive(Default)]
 pub struct Pages(pub Vec<PageArea>);
 
@@ -252,20 +253,20 @@ pub fn compare(conversion: &Conversion, files: &Files, pages: &[PageArea]) -> [u
     counts
 }
 
-fn check(source: &str) -> Option<[usize; 3]> {
+fn check(fo: &FoTree) -> [usize; 3] {
     let conversion = Engine::default().conversion(Context::default(), POLICY);
-    let fo = parse(source).ok()?;
     let mut pages = Pages::default();
-    // Documents that the engine cannot lay out yet have a mark in the corpus.
-    let [files, _] = Files::and_pages(&conversion, &fo, &mut pages).ok()?;
-    Some(compare(&conversion, &files, &pages.0))
+    let files = Files::and_pages(&conversion, fo, &mut pages);
+    let files = files.expect("test: files");
+    compare(&conversion, &files, &pages.0)
 }
 
 #[test]
 fn boxes_and_images_of_the_corpus_are_at_their_places() {
     let mut all = [0; 3];
     for name in documents() {
-        let counts = check(&source_of(&name)).unwrap_or_default();
+        let Some(fo) = tree_of(&name) else { continue };
+        let counts = check(&fo);
         all = std::array::from_fn(|index| all[index] + counts[index]);
     }
     assert!(all[0] > 30 && all[1] > 0 && all[2] > 0, "{all:?}");
@@ -297,7 +298,7 @@ fn boxes_of_turned_regions_are_at_their_places() {
   </fo:page-sequence>
 </fo:root>"##
             );
-            let [filled, _, turned] = check(&source).expect("test: a document");
+            let [filled, _, turned] = check(&parse(&source).expect("test: parsed"));
             // The region, two blocks, an inline area, and two rings
             assert_eq!(filled, 6);
             // The page model has one matrix for both turns.

@@ -1,17 +1,12 @@
 summary = """
 fo:page-number and fo:page-number-citation inside a sentence (XSL-FO 1.1, 6.6.10 and
 6.6.11)."""
-new_engine = true
-
-[on-page]
-known_failure = ["page-08"]
 
 [[check]]
 kind = "same-line"
 page = 1
 expect = "Page 1 of 2"
 derivation = "Number of this page and of the page with the cited block."
-known_failure = ["page-08"]
 
 [[check]]
 kind = "anchor"
@@ -20,14 +15,12 @@ word = "Page"
 left = 248.85
 baseline = 188.56
 derivation = "Right-aligned in region-after, which spans the page: 300 - 51.15, top at 180."
-known_failure = ["page-08"]
 
 [[check]]
 kind = "same-line"
 page = 2
 expect = "Page 2 of 2"
 derivation = "Number of this page and of the page with the cited block."
-known_failure = ["page-08"]
 
 [[check]]
 kind = "anchor"
@@ -36,4 +29,3 @@ word = "Page"
 left = 248.85
 baseline = 188.56
 derivation = "Right-aligned in region-after, which spans the page: 300 - 51.15, top at 180."
-known_failure = ["page-08"]

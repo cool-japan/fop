@@ -1,7 +1,6 @@
 summary = """
 Corners, backgrounds and display-align of regions (XSL-FO 1.1, 6.4.5, 6.4.14 to 6.4.18,
 7.14.4 and 7.27.16)."""
-new_engine = true
 
 [[check]]
 kind = "fill"
@@ -11,7 +10,6 @@ area = [40, 10, 280, 30]
 derivation = """
 The page without its margins is 40, 10, 280, 170. precedence is true, so that
 region-before has the whole width."""
-known_failure = ["page-10"]
 
 [[check]]
 kind = "fill"
@@ -20,7 +18,6 @@ colour = "#00ff00"
 area = [70, 150, 250, 170]
 derivation = """
 10% of the page height 200 is 20. precedence is false: both corners are left out."""
-known_failure = ["page-10"]
 
 [[check]]
 kind = "fill"
@@ -29,7 +26,6 @@ colour = "#0000ff"
 area = [40, 30, 70, 170]
 derivation = """
 From below region-before down to the end of the page, 30 wide, at the left."""
-known_failure = ["page-10"]
 
 [[check]]
 kind = "fill"
@@ -38,7 +34,6 @@ colour = "#00ffff"
 area = [250, 30, 280, 170]
 derivation = """
 10% of the page width 300 is 30, on the side opposite to region-start."""
-known_failure = ["page-10"]
 
 [[check]]
 kind = "fill"
@@ -47,7 +42,6 @@ colour = "#ffff00"
 area = [80, 50, 240, 130]
 derivation = """
 The page without its margins, less 40 on each side."""
-known_failure = ["page-10"]
 
 [[check]]
 kind = "fill"
@@ -57,7 +51,6 @@ area = [40, 10, 280, 30]
 derivation = """
 The page without its margins is 40, 10, 280, 170. precedence is true, so that
 region-before has the whole width."""
-known_failure = ["page-10"]
 
 [[check]]
 kind = "fill"
@@ -66,7 +59,6 @@ colour = "#00ff00"
 area = [70, 150, 250, 170]
 derivation = """
 10% of the page height 200 is 20. precedence is false: both corners are left out."""
-known_failure = ["page-10"]
 
 [[check]]
 kind = "fill"
@@ -76,7 +68,6 @@ area = [250, 30, 280, 170]
 derivation = """
 From below region-before down to the end of the page, 30 wide, at the right: the
 page-sequence is written from right to left (6.4.5)."""
-known_failure = ["page-10"]
 
 [[check]]
 kind = "fill"
@@ -85,7 +76,6 @@ colour = "#00ffff"
 area = [40, 30, 70, 170]
 derivation = """
 10% of the page width 300 is 30, on the side opposite to region-start."""
-known_failure = ["page-10"]
 
 [[check]]
 kind = "fill"
@@ -94,7 +84,6 @@ colour = "#ffff00"
 area = [80, 50, 240, 130]
 derivation = """
 The page without its margins, less 40 on each side."""
-known_failure = ["page-10"]
 
 [[check]]
 kind = "anchor"
@@ -103,7 +92,6 @@ word = "Centre"
 left = 80
 baseline = 92.56
 derivation = "Body from 50 to 130 with a line of 12: it begins at 50 + 68 / 2 = 84; + 8.555."
-known_failure = ["page-10"]
 
 [[check]]
 kind = "anchor"
@@ -112,4 +100,3 @@ word = "After"
 right = 240
 baseline = 126.56
 derivation = "The line is at the end, 130 - 12 = 118; + 8.555. Its start-edge is on the right."
-known_failure = ["page-10"]

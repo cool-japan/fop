@@ -45,36 +45,13 @@ or an endless loop fails that document only. A check has one of these results:
 - unexpected pass: passed although marked; fails the run
 - blocked: FOP produced no readable PDF file, so the check could not be judged
 
-The conversion uses the standard engine, not the streaming one.
-It has the 14 standard fonts. A document with ideographs or kana also gets a font
-that the test makes: it has just these characters, all 1 em wide.
+The conversion is that of the `fop` command: each page is written to the PDF file as soon
+as it is finished. It has the 14 standard fonts and none of the system. A document with
+ideographs or kana also gets a font that the test makes: it has just these characters, all
+1 em wide.
 
-## The new layout engine
-
-`fop_layout::flow` will replace the standard engine. Until then a document can be
-converted by both:
-
-```toml
-summary = "What the document shows."
-new_engine = true
-
-[[check]]
-kind = "page-count"
-expect = 2
-derivation = "Two sequences."
-known_failure_new = ["S4-P1"]
-```
-
-- `new_engine = true` stands below the summary. Without it only the standard engine
-  runs. A document gets it when the new engine can lay out most of it.
-- `known_failure` is about the standard engine, `known_failure_new` about the new one.
-  Neither excuses the other. The rules are the same: a marked check must fail, and
-  when it passes, the run fails until the mark is removed.
-- `known_failure_new` names findings, or the units of work that the check waits for,
-  such as `S4-P1`.
-- The results of the new engine are marked "(new engine)" in the output, and
-  `known_failures` lists them after the others. `docs/LIMITATIONS.md` counts the
-  standard engine only.
+A mark names findings, or units of work that the check waits for, such as `S6-C2`.
+`docs/LIMITATIONS.md` counts the checks with marks as failed.
 
 ## Implicit checks
 
@@ -158,7 +135,8 @@ of a word.
 
 `harness_tests.rs` reads PDF files written by hand with known answers, then
 changes one thing at a time, for example moves or drops a word, and expects the
-matching check to fail. `new_engine.rs` does the same for the marks of the new
-engine, and compares a page made by hand with the PDF file it becomes.
+matching check to fail. `engine.rs` compares a page made by hand with the PDF file it
+becomes. `formats.rs`, `geometry.rs`, `containers.rs` and `together.rs` compare what the
+formats show of the same pages.
 `poppler.rs` compares the position of every word with `pdftotext -bbox`; it prints
 `SKIPPED` if that program is not installed.

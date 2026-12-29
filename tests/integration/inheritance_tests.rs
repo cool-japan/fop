@@ -2,7 +2,7 @@
 //! (XSL-FO 1.1 section 5.1.4)
 
 use crate::process_fo_document_format;
-use crate::support::pipeline::{run, standard_pdf, text_runs};
+use crate::support::pipeline::{pdf_of, run, text_runs};
 use crate::support::probe::{Probe, Word};
 
 const SET: &str = r##"font-size="20pt" line-height="30pt" color="#336699" font-family="Courier" font-weight="bold" text-align="end""##;
@@ -53,7 +53,7 @@ const PLACES: [&str; 10] = [
 #[test]
 fn inherited_sizes_and_alignment_reach_the_pdf() {
     for place in PLACES {
-        let probe = Probe::load(&standard_pdf(&document(place, SET))).expect("test: a PDF file");
+        let probe = Probe::load(&pdf_of(&document(place, SET))).expect("test: a PDF file");
         assert_eq!(probe.pages.len(), 1);
         let word = |text: &str| -> &Word {
             let mut words = probe.pages[0].words.iter();
@@ -104,7 +104,7 @@ fn inherited_colours_and_faces_reach_the_pdf() {
     for place in PLACES {
         for (face, font) in cases {
             let set = format!(r##"color="#336699" font-family="Courier" {face}"##);
-            let runs = text_runs(&standard_pdf(&document(place, &set)));
+            let runs = text_runs(&pdf_of(&document(place, &set)));
             for text in ["nested", "inline"] {
                 let run = run(&runs, text);
                 assert_eq!(run.font, font, "{place} {face}: {text}");
@@ -133,7 +133,7 @@ fn nested_settings_are_combined_in_the_pdf() {
         "",
         r#"color="red""#,
     );
-    let runs = text_runs(&standard_pdf(&fo));
+    let runs = text_runs(&pdf_of(&fo));
     let (red, blue) = ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
     for (text, font, fill) in [
         ("blue", "Times-Bold", blue),
@@ -162,7 +162,7 @@ fn lines_are_measured_with_the_painted_face() {
     ] {
         let block = r#"<fo:block text-align="end">Wide millimetres</fo:block>"#;
         let root = format!(r#"font-family="{family}" font-size="20pt" {face}"#);
-        let runs = text_runs(&standard_pdf(&page(block, &root, "", "")));
+        let runs = text_runs(&pdf_of(&page(block, &root, "", "")));
         let run = run(&runs, "Wide");
         assert_eq!(run.font, font, "{family}");
         let end = run.glyphs.last().expect("test: glyphs").end.0;

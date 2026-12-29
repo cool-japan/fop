@@ -1,5 +1,4 @@
 summary = "Lines of Japanese and Latin text, justified (XSL-FO 1.1, 7.16.9 and 7.16.4)."
-new_engine = true
 
 [[check]]
 kind = "same-line"
@@ -18,14 +17,12 @@ kind = "anchor"
 word = "Format7"
 right = 220
 derivation = "A justified line ends at the edge."
-known_failure = ["inline-05"]
 
 [[check]]
 kind = "anchor"
 word = "Layout2"
 right = 220
 derivation = "A justified line ends at the edge."
-known_failure = ["inline-05"]
 
 [[check]]
 kind = "anchor"
