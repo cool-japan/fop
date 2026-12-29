@@ -15,6 +15,7 @@ cargo test --test corpus                                       # everything
 cargo test --test corpus table::                               # one family
 cargo test --test corpus known_failures -- --nocapture         # open findings and where they show
 FOP_REQUIRE_POPPLER=1 cargo test --test corpus poppler         # fail if pdftotext is missing
+FOP_CORPUS_PROGRAM="$PWD/target/release/fop" cargo test --test corpus   # with the real program
 ```
 
 ## Rules

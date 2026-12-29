@@ -301,3 +301,28 @@ fn standard_output_gets_the_same_as_a_file() {
         assert!(run.stdout == dir.read(&file), "{format}");
     }
 }
+
+/// The parser and the layout do not report the same object twice, and nothing is reported
+/// about page numbers with a prefix, which work.
+#[test]
+fn an_object_without_effect_is_reported_once() {
+    let dir = Dir::new();
+    let input = document(
+        "",
+        r#"<fo:block>a<fo:scaling-value-citation ref-id="x"/>b <fo:page-number/></fo:block>"#,
+    );
+    let sequence = r#"<fo:page-sequence master-reference="m">"#;
+    let prefix = format!("{sequence}<fo:folio-prefix>A-</fo:folio-prefix>");
+    dir.write("in.fo", input.replace(sequence, &prefix));
+    let run = dir.fop(&["in.fo", "out.pdf"]).expect_code(0);
+    let events: Vec<_> = run.stderr.lines().filter(|l| l.contains("WARN")).collect();
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert!(
+        events[0].contains("fo:scaling-value-citation"),
+        "{events:?}"
+    );
+    let probe = Probe::load(&dir.read("out.pdf")).expect("test: a readable PDF");
+    let page = &probe.pages[0];
+    assert_eq!(texts(page), ["ab", "A-1"]);
+    assert_eq!(word(page, "ab").baseline, word(page, "A-1").baseline);
+}

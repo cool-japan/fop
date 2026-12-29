@@ -506,7 +506,8 @@ fn every_formatting_object_is_kept() {
         let names: Vec<_> = tree.iter().map(|(_, n)| n.data.element_name()).collect();
         assert_eq!(names, ["root", name, "block"]);
         let codes = codes(&tree);
-        if name == "page-sequence-wrapper" {
+        // These have an effect.
+        if ["page-sequence-wrapper", "folio-prefix", "folio-suffix"].contains(&name) {
             assert!(codes.is_empty());
         } else {
             assert_eq!(codes, [DiagnosticCode::UnsupportedElement], "{name}");

@@ -8,6 +8,7 @@ use fop_core::{FoTree, FoTreeBuilder};
 use fop_fonts::{FontPolicy, FontSet, FontSetBuilder, StandardFonts};
 use fop_layout::area::page::PageSink;
 use fop_render::{Conversion, PdfRenderer};
+use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -18,6 +19,8 @@ const TIME_LIMIT: Duration = Duration::from_secs(120);
 
 const INPUT: &str = "FOP_CORPUS_INPUT";
 const OUTPUT: &str = "FOP_CORPUS_OUTPUT";
+/// The path of a `fop` program that converts the documents instead of the library
+const PROGRAM: &str = "FOP_CORPUS_PROGRAM";
 
 pub fn corpus_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus")
@@ -44,18 +47,24 @@ pub fn documents() -> Vec<String> {
     found
 }
 
+/// A font with the ideographs and kana of a document
+fn wide_font(fo: &str) -> Option<Vec<u8>> {
+    let is_wide = |c: &char| matches!(c, '\u{3000}'..='\u{9FFF}' | '\u{FF00}'..='\u{FF60}');
+    let wide: String = fo.chars().filter(is_wide).collect();
+    let font = || FontBuilder::new("Wide").chars(&wide, 1000).build();
+    (!wide.is_empty()).then(font)
+}
+
 /// The conversion of a document with the standard fonts and, if it has any ideographs or
 /// kana, a font with these characters, each 1 em wide. It stands for the one that a
 /// computer has for Japanese; the document does not name it.
 pub fn conversion_of(fo: &str) -> Conversion {
-    let is_wide = |c: &char| matches!(c, '\u{3000}'..='\u{9FFF}' | '\u{FF00}'..='\u{FF60}');
-    let wide: String = fo.chars().filter(is_wide).collect();
-    let fonts = if wide.is_empty() {
-        FontSet::standard_only()
-    } else {
-        let font = FontBuilder::new("Wide").chars(&wide, 1000).build();
-        let fonts = FontSetBuilder::new().add_bytes(font.into());
-        fonts.build(&Context::default()).expect("test: fonts")
+    let fonts = match wide_font(fo) {
+        None => FontSet::standard_only(),
+        Some(font) => {
+            let fonts = FontSetBuilder::new().add_bytes(font.into());
+            fonts.build(&Context::default()).expect("test: fonts")
+        }
     };
     let policy = FontPolicy {
         need_embedding: true,
@@ -128,18 +137,40 @@ fn convert_in_child_process() {
     }
 }
 
+/// Runs a `fop` program on `input` with the fonts of [`conversion_of`].
+fn program_command(program: &OsStr, input: &Path, directory: &Path) -> Command {
+    let mut command = Command::new(program);
+    command.arg(input).arg(directory.join("out.pdf"));
+    command.arg("--no-system-fonts");
+    let fo = std::fs::read_to_string(input).expect("test: read document");
+    if let Some(font) = wide_font(&fo) {
+        let fonts = directory.join("fonts");
+        std::fs::create_dir(&fonts).expect("test: directory");
+        std::fs::write(fonts.join("wide.ttf"), font).expect("test: write font");
+        command.arg("--font-dir").arg(fonts);
+    }
+    command
+}
+
 /// Convert the file at `input` in a child process.
 pub fn convert_file(input: &Path) -> Result<Vec<u8>, Failure> {
     let directory = tempfile::tempdir().expect("test: temporary directory");
     let output = directory.path().join("out.pdf");
     let log = directory.path().join("log.txt");
     let log_file = std::fs::File::create(&log).expect("test: log file");
-    let executable = std::env::current_exe().expect("test: own path");
-    let mut child = Command::new(executable)
-        .args(["--exact", "--ignored", "--nocapture", "--test-threads=1"])
-        .arg("runner::convert_in_child_process")
-        .env(INPUT, input)
-        .env(OUTPUT, &output)
+    let mut command = match std::env::var_os(PROGRAM) {
+        Some(program) => program_command(&program, input, directory.path()),
+        None => {
+            let mut command = Command::new(std::env::current_exe().expect("test: own path"));
+            command
+                .args(["--exact", "--ignored", "--nocapture", "--test-threads=1"])
+                .arg("runner::convert_in_child_process")
+                .env(INPUT, input)
+                .env(OUTPUT, &output);
+            command
+        }
+    };
+    let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(log_file)
@@ -164,6 +195,10 @@ pub fn convert_file(input: &Path) -> Result<Vec<u8>, Failure> {
         return Err(Failure::Rejected(message));
     }
     let log = std::fs::read_to_string(&log).unwrap_or_default();
+    // Exit code 1 of the program is a regular error.
+    if std::env::var_os(PROGRAM).is_some() && status.code() == Some(1) {
+        return Err(Failure::Rejected(log));
+    }
     let reason = log
         .lines()
         .find(|l| l.contains("panicked") || l.contains("overflow"))

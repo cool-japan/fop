@@ -458,7 +458,10 @@ impl Gather<'_> {
                 self.open(walk.tree(), id, &style, false);
             }
             FoNodeData::ScalingValueCitation { .. } | FoNodeData::InitialPropertySet => {
-                self.unsupported(node)?;
+                // The parser has reported the other one.
+                if matches!(node.data, FoNodeData::InitialPropertySet) {
+                    self.unsupported(node)?;
+                }
                 self.open_whole(walk.tree(), id, &style, false);
                 walk.skip_content();
             }

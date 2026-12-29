@@ -307,14 +307,8 @@ pub(super) fn create_node_data(
                 retrieve_class_name: required("retrieve-class-name")?,
             })
         }
-        "folio-prefix" => {
-            unsupported(name, report);
-            Ok(FoNodeData::FolioPrefix)
-        }
-        "folio-suffix" => {
-            unsupported(name, report);
-            Ok(FoNodeData::FolioSuffix)
-        }
+        "folio-prefix" => Ok(FoNodeData::FolioPrefix),
+        "folio-suffix" => Ok(FoNodeData::FolioSuffix),
         "scaling-value-citation" => {
             unsupported(name, report);
             Ok(FoNodeData::ScalingValueCitation {
