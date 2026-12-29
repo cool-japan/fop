@@ -5,8 +5,9 @@ tests and on conversions with the `fop` command. Versions 0.1.0 to 0.1.2 have
 the same limits and more: they were described as complete and ready for
 production, which was wrong.
 
-XSL-FO input that is not supported gives a warning, and so does content that does not fit
-where it should be. Read the warnings, and look at the output before you use it.
+XSL-FO input that is not supported gives a warning, except for a few properties named under
+[Styles](#styles), and so does content that does not fit where it should be. Read the
+warnings, and look at the output before you use it.
 
 ## Results of the acceptance corpus
 
@@ -112,9 +113,13 @@ still be unusable.
   and compound properties. These have no effect yet, and give a warning if they would have
   one: `hyphenate`, `font-size-adjust`, `score-spaces`, `text-shadow`, `relative-position`,
   `text-decoration="blink"`, `glyph-orientation-horizontal`, `scaling-method`,
-  `allowed-width-scale`, `allowed-height-scale`, `rendering-intent`, and `show-destination`,
-  `indicate-destination`, `destination-placement-offset` and the `target-` properties of
-  links.
+  `allowed-width-scale`, `allowed-height-scale`, `rendering-intent`, `media-usage`, `role`,
+  `source-document`, and `show-destination`, `indicate-destination`,
+  `destination-placement-offset` and the `target-` properties of links.
+- The aural properties, such as `speak` and `volume`, have no effect (warning).
+- Properties that only serve something without an effect have no warning of their own, such
+  as the others for hyphenation, and those for indexes and change bars. `content-type` has
+  none either: the type of a picture is seen from its content.
 - The fonts of the system (`font="caption"`, `system-font()`) are not known (warning).
 
 ## Text and inline content

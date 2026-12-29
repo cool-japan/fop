@@ -401,6 +401,47 @@ fn properties_that_do_not_apply_are_reported_once() {
     assert_eq!(codes(&tree), []);
 }
 
+/// The properties of XSL-FO 1.1 section 7.7
+#[test]
+fn aural_properties_are_reported_once() {
+    let names = [
+        "azimuth",
+        "cue",
+        "cue-after",
+        "cue-before",
+        "elevation",
+        "pause",
+        "pause-after",
+        "pause-before",
+        "pitch",
+        "pitch-range",
+        "play-during",
+        "richness",
+        "speak",
+        "speak-header",
+        "speak-numeral",
+        "speak-punctuation",
+        "speech-rate",
+        "stress",
+        "voice-family",
+        "volume",
+    ];
+    for name in names {
+        let block = format!("<fo:block {name}='inherit'>a</fo:block>");
+        let tree = parse(&block.repeat(2));
+        let messages: Vec<_> = tree
+            .diagnostics
+            .iter()
+            .filter(|d| d.code != DiagnosticCode::InvalidNesting)
+            .map(|d| (d.code, &*d.message))
+            .collect();
+        let expected =
+            format!("fo:block: {name} has no effect, because no output format has speech");
+        let code = DiagnosticCode::UnsupportedPropertyValue;
+        assert_eq!(messages, [(code, expected.as_str())]);
+    }
+}
+
 #[test]
 fn unknown_attributes_are_reported_once() {
     let tree = parse(

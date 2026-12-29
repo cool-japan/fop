@@ -34,6 +34,8 @@ pub(crate) trait Problems {
     fn unknown(&mut self, attribute: &str);
     /// The property has no meaning for the element.
     fn inapplicable(&mut self, attribute: &str);
+    /// The property is about speech, which no output format has.
+    fn aural(&mut self, attribute: &str);
 }
 
 /// Ignores all problems, for elements that are resolved a second time
@@ -44,6 +46,7 @@ impl Problems for () {
     fn approximated(&mut self, _: &str, _: &str) {}
     fn unknown(&mut self, _: &str) {}
     fn inapplicable(&mut self, _: &str) {}
+    fn aural(&mut self, _: &str) {}
 }
 
 /// What the children of an element inherit from
@@ -610,6 +613,33 @@ fn is_element_specific(id: P) -> bool {
     )
 }
 
+/// Whether a property is one of the aural ones (XSL-FO 1.1 section 7.7).
+fn is_aural(id: P) -> bool {
+    matches!(
+        id,
+        P::Azimuth
+            | P::Cue
+            | P::CueAfter
+            | P::CueBefore
+            | P::Elevation
+            | P::Pause
+            | P::PauseAfter
+            | P::PauseBefore
+            | P::Pitch
+            | P::PitchRange
+            | P::PlayDuring
+            | P::Richness
+            | P::Speak
+            | P::SpeakHeader
+            | P::SpeakNumeral
+            | P::SpeakPunctuation
+            | P::SpeechRate
+            | P::Stress
+            | P::VoiceFamily
+            | P::Volume
+    )
+}
+
 /// Whether an attribute is one of the extensions that [`StyleResolver`] evaluates.
 fn is_extension(name: &str) -> bool {
     matches!(
@@ -659,6 +689,10 @@ fn sort_attributes<'a>(
         // have a decoration.
         if !element.accepts_property(key.id) && key.id != P::TextDecoration {
             problems.inapplicable(name);
+            continue;
+        }
+        if is_aural(key.id) {
+            problems.aural(name);
             continue;
         }
         if is_element_specific(key.id) || specified.properties.iter().any(|(k, _)| *k == key) {

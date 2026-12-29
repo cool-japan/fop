@@ -2,7 +2,8 @@
 
 use fop_context::{Event, Severity};
 use fop_core::style::{
-    AutoLength, ContentSize, RelativePosition, RenderingIntent, ScalingMethod, ShowDestination,
+    AutoLength, ContentSize, MediaUsage, RelativePosition, RenderingIntent, ScalingMethod,
+    ShowDestination,
 };
 use fop_core::{ComputedStyle, FoNode, FoNodeData, FoTree};
 use fop_types::{DiagnosticCode, Length, Result};
@@ -12,7 +13,7 @@ use crate::Services;
 type Asks = fn(&FoNode) -> bool;
 
 /// A property, and whether an object would look different with it
-const PROPERTIES: [(&str, Asks); 17] = [
+const PROPERTIES: [(&str, Asks); 20] = [
     ("hyphenate", |node| {
         is_text(node) && node.style.language.hyphenate
     }),
@@ -65,6 +66,14 @@ const PROPERTIES: [(&str, Asks); 17] = [
     }),
     ("rendering-intent", |node| {
         node.style.semantics.rendering_intent != RenderingIntent::Auto
+    }),
+    ("media-usage", |node| {
+        let usage = node.style.page.media_usage;
+        !matches!(usage, MediaUsage::Auto | MediaUsage::Paginate)
+    }),
+    ("role", |node| node.style.semantics.role.is_some()),
+    ("source-document", |node| {
+        node.style.semantics.source_document.is_some()
     }),
 ];
 

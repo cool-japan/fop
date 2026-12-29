@@ -99,6 +99,14 @@ impl Problems for Report<'_> {
             &format!("the property {attribute} does not apply to this object and is ignored"),
         );
     }
+
+    fn aural(&mut self, attribute: &str) {
+        self.warn_once(
+            DiagnosticCode::UnsupportedPropertyValue,
+            attribute,
+            &format!("{attribute} has no effect, because no output format has speech"),
+        );
+    }
 }
 
 /// The beginning of a text that comes from the document, for use in a message.

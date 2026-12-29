@@ -27,6 +27,8 @@ impl Problems for NoProblems {
     fn inapplicable(&mut self, attribute: &str) {
         panic!("{attribute} does not apply");
     }
+    /// They are reported whatever their value is.
+    fn aural(&mut self, _: &str) {}
 }
 
 /// A row of the table

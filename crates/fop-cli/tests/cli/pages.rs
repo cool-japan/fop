@@ -327,6 +327,10 @@ fn properties_without_effect_are_reported() {
             r#"glyph-orientation-horizontal="90""#,
             Some("glyph-orientation-horizontal"),
         ),
+        (r#"role="H1""#, Some("role")),
+        (r#"role="none""#, None),
+        (r#"source-document="url(a.xml)""#, Some("source-document")),
+        (r#"source-document="none""#, None),
     ];
     for (properties, name) in blocks {
         let block = format!("<fo:block {properties}>some text</fo:block>");
@@ -339,6 +343,20 @@ fn properties_without_effect_are_reported() {
             let expected = format!("{name} has no effect yet [fo.unsupported-property-value]");
             assert!(events[0].ends_with(&expected), "{events:?}");
         }
+    }
+}
+
+#[test]
+fn a_medium_without_pages_is_reported() {
+    let dir = Dir::new();
+    let file = document("", "<fo:block>some text</fo:block>");
+    for (usage, warnings) in [("auto", 0), ("paginate", 0), ("unbounded", 1)] {
+        let root = format!(r#"<fo:root media-usage="{usage}" "#);
+        dir.write("in.fo", file.replacen("<fo:root ", &root, 1));
+        let run = dir.fop(&["in.fo", "out.pdf"]).expect_code(0);
+        let events = run.stderr.lines().filter(|line| line.contains("WARN"));
+        let found = events.filter(|line| line.contains("media-usage has no effect yet"));
+        assert_eq!(found.count(), warnings, "{usage}");
     }
 }
 

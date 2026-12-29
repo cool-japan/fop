@@ -14,7 +14,8 @@
 //! that a node of the tree costs little more than its content.
 //!
 //! The engine that evaluates properties is that of the `oxixml-fo` crate. The
-//! aural properties are not kept, because no output format here has speech.
+//! aural properties are not kept, because no output format here has speech; the
+//! parser warns about them.
 //!
 //! ```
 //! use fop_core::style::{LengthPercent, TextAlign};
