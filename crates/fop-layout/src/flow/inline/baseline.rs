@@ -8,6 +8,7 @@
 //! The fonts tell the ascender, the descender and the height of the letter x. The other
 //! baselines are derived from these, as 7.14.1 allows for fonts without a table.
 
+use super::metrics::Nominal;
 use crate::flow::frame::{Frame, FrameId};
 use crate::flow::style::TextStyles;
 use crate::flow::Mpt;
@@ -81,10 +82,8 @@ impl Table {
         }
     }
 
-    /// How far a baseline is above the alphabetic one
-    ///
-    /// The edges of the line are taken for those of the text of the parent, because they
-    /// would depend on what else is in the line.
+    /// How far a baseline is above the alphabetic one. The edges of a line are not here:
+    /// see [`LineEdge`].
     fn height(self, baseline: AlignmentBaseline) -> Mpt {
         use AlignmentBaseline as B;
         match self {
@@ -123,9 +122,32 @@ impl Table {
     }
 }
 
+/// An edge of a line: that of everything in it that is not aligned with an edge itself
+/// (7.14.1)
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LineEdge {
+    /// `before-edge`, at the top of a line of `lr-tb`
+    Before,
+    /// `after-edge`
+    After,
+}
+
+impl LineEdge {
+    fn of(baseline: AlignmentBaseline) -> Option<Self> {
+        match baseline {
+            AlignmentBaseline::BeforeEdge => Some(Self::Before),
+            AlignmentBaseline::AfterEdge => Some(Self::After),
+            _ => None,
+        }
+    }
+}
+
 /// Where an object is in its line
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Placed {
+    /// The edge of the line that it or an object around it is aligned with. Heights count
+    /// from there then, and else from the baseline of the line.
+    pub edge: Option<LineEdge>,
     /// How far its alphabetic baseline is above that of the line
     pub shift: Mpt,
     /// How much of that comes from `baseline-shift`, its own and that of the objects
@@ -144,6 +166,8 @@ pub(super) struct Baselines<'b> {
     styles: (&'b mut TextStyles, &'b FontSession),
     /// The heights of graphics, rules and containers, by their frames
     pub graphics: NumberMap<FrameId, Heights>,
+    /// Whether the half-leading of an object is a part of it
+    expanded: bool,
     /// By the address of the frame
     known: NumberMap<*const Frame, Placed>,
 }
@@ -153,11 +177,13 @@ impl<'b> Baselines<'b> {
         tree: &'b FoTree,
         styles: (&'b mut TextStyles, &'b FontSession),
         graphics: NumberMap<FrameId, Heights>,
+        expanded: bool,
     ) -> Self {
         Self {
             tree,
             styles,
             graphics,
+            expanded,
             known: NumberMap::default(),
         }
     }
@@ -201,6 +227,7 @@ impl<'b> Baselines<'b> {
 
     fn root(&mut self, style: &Arc<ComputedStyle>) -> Placed {
         Placed {
+            edge: None,
             shift: 0,
             raised: 0,
             table: Table::of(self.metrics(style)),
@@ -217,6 +244,7 @@ impl<'b> Baselines<'b> {
         let style = &frame.style;
         let given = &style.inline;
         let graphic = self.graphics.get(&frame.id).copied();
+        let edge = LineEdge::of(given.alignment_baseline);
         let table = match graphic {
             Some(heights) => heights.table(),
             None => Table::of(self.metrics(style)),
@@ -240,7 +268,10 @@ impl<'b> Baselines<'b> {
                 {
                     0
                 }
-                _ => table.height(of_parent),
+                _ => match (edge, graphic) {
+                    (Some(edge), None) => self.edge_of(style, edge),
+                    _ => table.height(of_parent),
+                },
             },
             AlignmentAdjust::Baseline(AlignmentBaseline::Baseline) => {
                 table.height(named(given.dominant_baseline).unwrap_or(parent.dominant))
@@ -256,7 +287,14 @@ impl<'b> Baselines<'b> {
                 .resolve(Length::from_mpt(line_height(around)))
                 .to_mpt(),
         };
-        let shift = parent.origin + parent.table.height(of_parent) - point + raise;
+        let (stands_on, raised) = match edge {
+            Some(_) => (0, raise),
+            None => (
+                parent.origin + parent.table.height(of_parent),
+                parent.raised + raise,
+            ),
+        };
+        let shift = stands_on - point + raise;
         // The table of the parent goes on as long as the object stands in it (7.14.5).
         let stays = given.baseline_shift == BaselineShift::Baseline
             && of_parent == parent.dominant
@@ -272,11 +310,22 @@ impl<'b> Baselines<'b> {
             (table, shift)
         };
         Placed {
+            edge: edge.or(parent.edge),
             shift,
-            raised: parent.raised + raise,
+            raised,
             table,
             origin,
             dominant,
+        }
+    }
+
+    /// How far an edge of text in a style is above its baseline
+    fn edge_of(&mut self, style: &Arc<ComputedStyle>, edge: LineEdge) -> Mpt {
+        let nominal = Nominal::new(self.metrics(style), style);
+        let reach = nominal.reach(self.expanded);
+        match edge {
+            LineEdge::Before => reach.above,
+            LineEdge::After => -reach.below,
         }
     }
 

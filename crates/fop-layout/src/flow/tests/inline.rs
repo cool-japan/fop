@@ -629,6 +629,67 @@ fn images_are_aligned_with_baselines() {
     assert_eq!(bottom(r#"baseline-shift="3pt""#), 3_000);
 }
 
+/// 7.14.1: the edges of a line are those of everything in it that is not aligned with an
+/// edge itself. Courier 20pt has an ascender of 12.58pt and a descender of 3.14pt.
+#[test]
+fn objects_are_aligned_with_the_edges_of_their_line() {
+    let content = r#"<fo:block><fo:inline font-size="20pt">T</fo:inline><fo:inline vertical-align="top">a</fo:inline><fo:inline vertical-align="bottom">b</fo:inline></fo:block><fo:block>c<fo:inline alignment-baseline="before-edge">d</fo:inline></fo:block>"#;
+    let height = 2_070 + 15_720 + 2_070;
+    assert_eq!(
+        painted(100, content),
+        [
+            area("T", [0, 2_070, 12_000, 15_720]),
+            area("a", [12_000, 2_070, 6_000, 7_860]),
+            // 2.07 + 15.72 - 7.86
+            area("b", [18_000, 9_930, 6_000, 7_860]),
+            // The large letter is not in this line.
+            text("c", 0, height),
+            text("d", 6_000, height),
+        ]
+    );
+    // What is inside of such an object goes with it: its background, what is raised in it,
+    // and a leader.
+    let content = r#"<fo:block><fo:inline font-size="20pt">T</fo:inline><fo:inline vertical-align="top" background-color="red">a<fo:inline baseline-shift="-2pt">b</fo:inline></fo:inline></fo:block>"#;
+    assert_eq!(
+        painted(100, content)[1..],
+        [
+            area("box right left", [12_000, 2_070, 12_000, 7_860]),
+            area("a", [12_000, 2_070, 6_000, 7_860]),
+            area("b", [18_000, 4_070, 6_000, 7_860]),
+        ]
+    );
+    // A picture that is higher than the line reaches below it, and the line has room for it.
+    let picture = png(30, 20, None);
+    let content = format!(
+        r#"<fo:block>a<fo:external-graphic src="{picture}" vertical-align="top"/></fo:block><fo:block>b</fo:block>"#
+    );
+    assert_eq!(
+        painted(100, &content),
+        [
+            text("a", 0, 0),
+            area("image", [6_000, 2_070, 30_000, 20_000]),
+            text("b", 0, 2_070 + 20_000 + 2_070),
+        ]
+    );
+}
+
+/// With this strategy the half-leading belongs to the objects (4.5): 10pt text in 12pt
+/// reaches from 8.36 above its baseline to 3.64 below it, and 20pt text from 10.72 to 1.28.
+#[test]
+fn edges_of_lines_can_have_the_half_leading() {
+    let content = r#"<fo:block line-stacking-strategy="line-height"><fo:inline font-size="20pt">T</fo:inline><fo:inline vertical-align="top">a</fo:inline><fo:inline vertical-align="bottom">b</fo:inline></fo:block><fo:block>c</fo:block>"#;
+    assert_eq!(
+        painted(100, content),
+        [
+            // The baseline is at 10.72.
+            area("T", [0, 10_720 - 12_580, 12_000, 15_720]),
+            text("a", 12_000, 0),
+            text("b", 18_000, 10_720 - 8_360),
+            text("c", 0, 10_720 + 3_640),
+        ]
+    );
+}
+
 /// What is outside of the viewport is not painted if `overflow` says so.
 #[test]
 fn large_images_are_clipped() {

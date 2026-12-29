@@ -4,7 +4,7 @@
 //! direction parts it within a line, it has several there.
 
 use super::items::ParagraphText;
-use super::metrics::is_decorated;
+use super::metrics::{is_decorated, Reach};
 use super::place::points;
 use crate::area::{close, open, Decoration, PageNode, PageNodeKind};
 use crate::flow::frame::{Frame, FrameId};
@@ -39,6 +39,8 @@ struct OpenBox {
 pub(super) struct BoxStack<'p> {
     text: &'p ParagraphText,
     baseline: i32,
+    /// How far the line reaches without what is aligned with its edges
+    reach: Reach,
     open: Vec<OpenBox>,
     /// Where each of them is in the stack
     places: NumberMap<FrameId, usize>,
@@ -49,10 +51,11 @@ pub(super) struct BoxStack<'p> {
 }
 
 impl<'p> BoxStack<'p> {
-    pub fn new(text: &'p ParagraphText, baseline: i32, x: Mpt) -> Self {
+    pub fn new(text: &'p ParagraphText, (baseline, reach): (i32, Reach), x: Mpt) -> Self {
         Self {
             text,
             baseline,
+            reach,
             open: Vec::new(),
             places: NumberMap::default(),
             marks: Vec::new(),
@@ -146,10 +149,10 @@ impl<'p> BoxStack<'p> {
             self.places.remove(&own.frame);
             let mark = marks.get(&own.frame);
             right = mark.map_or(right, |mark| mark.x);
-            let Some(&[above, below]) = self.text.boxes.get(&own.frame) else {
+            let Some(&(edge, Reach { above, below })) = self.text.boxes.get(&own.frame) else {
                 continue;
             };
-            let baseline = Mpt::from(self.baseline);
+            let baseline = Mpt::from(self.baseline) - self.reach.edge(edge);
             let rect = [
                 points(own.left),
                 points(baseline - above),

@@ -4,6 +4,7 @@ use super::boxes::BoxStack;
 use super::breaker::{Spaces, TOLERANCE};
 use super::items::{InlineKind, Line, Object, Paragraph, Piece, Slot};
 use super::leader::{self, Room};
+use super::metrics::Reach;
 use super::order::{self, joint_edges, Edge, Logical, Part, Visual};
 use super::slot::Numbers;
 use crate::area::{close, open, Origin, PageNode, PageNodeKind, TextRun};
@@ -148,6 +149,7 @@ pub fn place_line(
     let (from, to) = (line.items.start as usize, line.items.end as usize);
     let mut spot = Spot {
         baseline: 0,
+        reach: paragraph.edges(from, to),
         reference,
         numbers,
     };
@@ -201,7 +203,7 @@ pub fn place_line(
         area,
         bound: content.places(x, [area[1], area[3]]),
         continued: std::mem::take(&mut content.continued),
-        containers: content.containers(x, baseline),
+        containers: content.containers(x, baseline, spot.reach),
         missing,
     };
     if !placed.missing.is_empty() {
@@ -278,6 +280,8 @@ fn alignment(style: &ComputedStyle, last: bool, bound_at_end: bool) -> TextAlign
 pub(super) struct Spot<'s> {
     /// `y` of the baseline on the page
     pub baseline: i32,
+    /// How far the line reaches without what is aligned with its edges
+    pub reach: Reach,
     /// The column that the line is in
     pub reference: &'s Reference,
     /// The page numbers
@@ -673,7 +677,12 @@ impl<'p> LineContent<'p> {
     }
 
     /// Where the containers are. `x` is where the content begins on the page.
-    fn containers(&self, mut x: Mpt, baseline: i32) -> Vec<(Arc<Viewport>, [Mpt; 4])> {
+    fn containers(
+        &self,
+        mut x: Mpt,
+        baseline: i32,
+        reach: Reach,
+    ) -> Vec<(Arc<Viewport>, [Mpt; 4])> {
         let mut found = Vec::new();
         let pieces = self.paragraph.text.pieces.get(self.pieces.clone());
         let mut pieces = pieces.unwrap_or_default().iter();
@@ -689,7 +698,10 @@ impl<'p> LineContent<'p> {
                         continue;
                     };
                     if let Some(Object::Container(container)) = piece.object.as_deref() {
-                        let top = Mpt::from(baseline) - piece.shift - container.reach[0];
+                        let top = Mpt::from(baseline)
+                            - reach.edge(piece.edge)
+                            - piece.shift
+                            - container.reach[0];
                         let [width, height] = container.viewport.size;
                         let rect = [x, top + container.edge, width, height];
                         found.push((Arc::clone(&container.viewport), rect));
@@ -728,7 +740,7 @@ impl<'p> LineContent<'p> {
         mut x: Mpt,
         spot: &Spot<'_>,
     ) -> Result<()> {
-        let mut boxes = BoxStack::new(&self.paragraph.text, spot.baseline, x);
+        let mut boxes = BoxStack::new(&self.paragraph.text, (spot.baseline, spot.reach), x);
         for item in &self.items {
             match item {
                 &Item::Edge(edge) => {
@@ -767,7 +779,9 @@ impl<'p> LineContent<'p> {
         spot: &Spot<'_>,
     ) -> Result<Mpt> {
         let spot = Spot {
-            baseline: spot.baseline.saturating_sub(points(piece.shift)),
+            baseline: spot
+                .baseline
+                .saturating_sub(points(spot.reach.edge(piece.edge) + piece.shift)),
             ..*spot
         };
         let node = piece.frame.node;

@@ -5,7 +5,7 @@
 //! font are those of the first font of its style: a character that comes from
 //! another font does not make its line higher than the others.
 
-use super::baseline::{line_height, Baselines, Heights};
+use super::baseline::{line_height, Baselines, Heights, LineEdge, Placed};
 use super::items::{InlineKind, Object, Piece};
 use crate::flow::element::Elastic;
 use crate::flow::frame::{Frame, FrameId, SpaceSpec};
@@ -21,18 +21,34 @@ use fop_types::Length;
 use fop_types::NumberMap;
 use std::sync::Arc;
 
-/// How far something reaches above and below a baseline
+/// How far something reaches above and below a baseline, or an edge of its line
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Reach {
-    above: Mpt,
-    below: Mpt,
+pub struct Reach {
+    /// Upwards
+    pub above: Mpt,
+    /// Downwards
+    pub below: Mpt,
 }
 
 impl Reach {
-    fn enclose(self, other: Self) -> Self {
+    /// Both together
+    pub(super) fn enclose(self, other: Self) -> Self {
         Self {
             above: self.above.max(other.above),
             below: self.below.max(other.below),
+        }
+    }
+
+    fn enclose_some(self, other: Option<Self>) -> Self {
+        other.map_or(self, |other| self.enclose(other))
+    }
+
+    /// How far an edge is above the baseline
+    pub(super) fn edge(self, edge: Option<LineEdge>) -> Mpt {
+        match edge {
+            None => 0,
+            Some(LineEdge::Before) => self.above,
+            Some(LineEdge::After) => -self.below,
         }
     }
 
@@ -47,7 +63,7 @@ impl Reach {
 
 /// The font of an object, and the room that `line-height` adds to it
 #[derive(Clone, Copy, Debug)]
-struct Nominal {
+pub(super) struct Nominal {
     /// `text-altitude` and `text-depth`
     font: Reach,
     /// The half-leading before and after
@@ -55,7 +71,7 @@ struct Nominal {
 }
 
 impl Nominal {
-    fn new(metrics: LineMetrics, style: &ComputedStyle) -> Self {
+    pub fn new(metrics: LineMetrics, style: &ComputedStyle) -> Self {
         let given = &style.inline;
         let font = Reach {
             above: given.text_altitude.unwrap_or(metrics.ascent).to_mpt(),
@@ -78,6 +94,15 @@ impl Nominal {
         Self {
             font,
             leading: [before, leading - before],
+        }
+    }
+
+    /// The font, with the half-leading around it if that is a part of it
+    pub fn reach(self, expanded: bool) -> Reach {
+        if expanded {
+            self.expanded()
+        } else {
+            self.font
         }
     }
 
@@ -151,25 +176,22 @@ impl BlockLines {
         }
     }
 
+    /// How far a line with these pieces in it reaches: without those that are aligned
+    /// with its edges, and with them
+    pub(super) fn reach<'p>(&self, pieces: impl IntoIterator<Item = &'p Piece>) -> [Reach; 2] {
+        let by_line_height = self.strategy == LineStackingStrategy::LineHeight;
+        let nominal = self.nominal.reach(by_line_height);
+        if self.strategy == LineStackingStrategy::FontHeight {
+            return [nominal; 2];
+        }
+        enclosing(nominal, pieces)
+    }
+
     /// The size of a line with these pieces in it
     #[must_use]
     pub fn line<'p>(&self, pieces: impl IntoIterator<Item = &'p Piece>) -> LineSize {
         let by_line_height = self.strategy == LineStackingStrategy::LineHeight;
-        let nominal = if by_line_height {
-            self.nominal.expanded()
-        } else {
-            self.nominal.font
-        };
-        let reach = if self.strategy == LineStackingStrategy::FontHeight {
-            nominal
-        } else {
-            pieces.into_iter().fold(nominal, |reach, piece| {
-                reach.enclose(Reach {
-                    above: piece.above,
-                    below: piece.below,
-                })
-            })
-        };
+        let [_, reach] = self.reach(pieces);
         let inner = Elastic::rigid(reach.above + reach.below);
         let [before, after] = self.nominal.leading;
         let (height, baseline) = if by_line_height || self.spaces.is_some() {
@@ -190,16 +212,38 @@ impl BlockLines {
     }
 }
 
+/// What pieces make of the reach that a line has without them. The edges of the line are
+/// those of the first result, which does not have the pieces that are aligned with them.
+fn enclosing<'p>(own: Reach, pieces: impl IntoIterator<Item = &'p Piece>) -> [Reach; 2] {
+    let mut hung = [None::<Reach>; 2];
+    let inner = pieces.into_iter().fold(own, |reach, piece| {
+        for (all, own) in hung.iter_mut().zip(piece.hung) {
+            *all = all.map_or(own, |all| Some(all.enclose_some(own)));
+        }
+        reach.enclose(Reach {
+            above: piece.above,
+            below: piece.below,
+        })
+    });
+    let [before, after] = hung;
+    let hung = [(before, LineEdge::Before), (after, LineEdge::After)];
+    let all = hung.into_iter().fold(inner, |reach, (hung, edge)| {
+        reach.enclose_some(hung.map(|hung| hung.raised(inner.edge(Some(edge)))))
+    });
+    [inner, all]
+}
+
 /// The border rectangles of the inline objects of a paragraph that can be seen or
-/// clicked, as distances above and below the baseline of the line
-pub(super) type Boxes = NumberMap<FrameId, [Mpt; 2]>;
+/// clicked, as distances above and below the baseline of the line or one of its edges
+pub(super) type Boxes = NumberMap<FrameId, (Option<LineEdge>, Reach)>;
 
 /// Finds out where the baselines of the pieces of a paragraph are, and how far these
 /// reach with all inlines around them.
 ///
 /// `block` is the style of the block. If its strategy is `line-height`, the values
 /// include the half-leading of each object. A piece that has no height, such as an
-/// empty inline with an id, reaches as far as the text of the block. Percentages of
+/// empty inline with an id, reaches as far as the text of the block. So does one that is
+/// aligned with an edge of the line. Percentages of
 /// paddings refer to `base`.
 pub(super) fn set_reach(
     pieces: &mut [Piece],
@@ -222,10 +266,11 @@ pub(super) fn set_reach(
         };
         Some((piece.frame.id, heights))
     });
+    let expanded = block.text.line_stacking_strategy == LineStackingStrategy::LineHeight;
     let mut reaches = Reaches {
-        baselines: Baselines::new(tree, (styles, fonts), graphics.collect()),
+        baselines: Baselines::new(tree, (styles, fonts), graphics.collect(), expanded),
         base,
-        expanded: block.text.line_stacking_strategy == LineStackingStrategy::LineHeight,
+        expanded,
         unshifted: block.text.line_height_shift_adjustment
             == LineHeightShiftAdjustment::DisregardShifts,
         styles: NumberMap::default(),
@@ -235,29 +280,46 @@ pub(super) fn set_reach(
     let nominal = reaches.style(block);
     for piece in pieces {
         let empty = piece.kind == InlineKind::Nothing;
-        let around = reaches.around(&piece.frame, empty);
-        piece.shift = reaches.baselines.place(&piece.frame).shift;
-        let own = (!empty).then(|| reaches.frame(&piece.frame));
-        let reach = match (own, around) {
-            (Some(own), Some(around)) => own.enclose(around),
-            (own, around) => own.or(around).unwrap_or(nominal),
-        };
-        let reach = match piece.object.as_deref() {
-            // What it repeats has its own baseline as that of its line.
-            Some(Object::Content(content, _)) => {
-                let shift = reaches.counted_shift(&piece.frame);
-                let inner = content.text.pieces.iter().map(|inner| Reach {
-                    above: inner.above,
-                    below: inner.below,
-                });
-                inner.fold(reach, |reach, inner| reach.enclose(inner.raised(shift)))
+        let mut found = reaches.around(&piece.frame, empty);
+        let placed = reaches.baselines.place(&piece.frame);
+        (piece.edge, piece.shift) = (placed.edge, placed.shift);
+        if !empty {
+            let own = reaches.frame(&piece.frame);
+            found.add(placed.edge, own);
+        }
+        // What it repeats has its own baseline as that of its line.
+        if let Some(Object::Content(content, _)) = piece.object.as_deref() {
+            let shift = reaches.counted_shift(&piece.frame);
+            if let Some(reach) = content.text.reach(&content.text.pieces) {
+                found.add(placed.edge, reach[1].raised(shift));
             }
-            _ => reach,
-        };
+        }
+        let reach = found.line.unwrap_or(nominal);
         piece.above = reach.above;
         piece.below = reach.below;
+        piece.hung = found.hung;
     }
     reaches.boxes
+}
+
+/// How far some objects reach
+#[derive(Clone, Copy, Debug, Default)]
+struct Found {
+    /// From the baseline of the line
+    line: Option<Reach>,
+    /// From its before-edge and from its after-edge
+    hung: [Option<Reach>; 2],
+}
+
+impl Found {
+    fn add(&mut self, edge: Option<LineEdge>, reach: Reach) {
+        let all = match edge {
+            None => &mut self.line,
+            Some(LineEdge::Before) => &mut self.hung[0],
+            Some(LineEdge::After) => &mut self.hung[1],
+        };
+        *all = Some(reach.enclose_some(*all));
+    }
 }
 
 struct Reaches<'r> {
@@ -271,19 +333,14 @@ struct Reaches<'r> {
     /// By the address of the style
     styles: NumberMap<*const ComputedStyle, Reach>,
     /// By the address of the frame, and for pieces without content separately
-    frames: NumberMap<(*const Frame, bool), Option<Reach>>,
+    frames: NumberMap<(*const Frame, bool), Found>,
     boxes: Boxes,
 }
 
 impl Reaches<'_> {
     fn style(&mut self, style: &Arc<ComputedStyle>) -> Reach {
         *self.styles.entry(Arc::as_ptr(style)).or_insert_with(|| {
-            let nominal = Nominal::new(self.baselines.metrics(style), style);
-            if self.expanded {
-                nominal.expanded()
-            } else {
-                nominal.font
-            }
+            Nominal::new(self.baselines.metrics(style), style).reach(self.expanded)
         })
     }
 
@@ -328,7 +385,7 @@ impl Reaches<'_> {
             length(&border.before.width) + length(&padding.before),
             length(&border.after.width) + length(&padding.after),
         ];
-        let shift = self.baselines.place(frame).shift;
+        let Placed { edge, shift, .. } = self.baselines.place(frame);
         let content = match self.baselines.graphics.get(&frame.id) {
             // The height of a graphic is that of its border rectangle.
             Some(heights) if !matches!(data, Some(FoNodeData::Leader)) => Reach {
@@ -342,14 +399,17 @@ impl Reaches<'_> {
             None => Nominal::new(self.baselines.metrics(style), style).font,
         };
         let content = content.raised(shift);
-        let area = [content.above + edges[0], content.below + edges[1]];
-        self.boxes.insert(frame.id, area);
+        let area = Reach {
+            above: content.above + edges[0],
+            below: content.below + edges[1],
+        };
+        self.boxes.insert(frame.id, (edge, area));
     }
 
     /// How far the inline-areas around a piece reach. Each frame is looked at once.
-    fn around(&mut self, frame: &Arc<Frame>, empty: bool) -> Option<Reach> {
+    fn around(&mut self, frame: &Arc<Frame>, empty: bool) -> Found {
         let mut inner = Vec::new();
-        let mut reach = None;
+        let mut reach = Found::default();
         let mut next = Some(frame);
         while let Some(frame) = next {
             if let Some(known) = self.frames.get(&(Arc::as_ptr(frame), empty)) {
@@ -368,7 +428,7 @@ impl Reaches<'_> {
             let visible = !empty || frame.edge.iter().any(|edge| !edge.is_empty());
             if visible && self.has_area(frame) {
                 let own = self.frame(frame);
-                reach = Some(reach.map_or(own, |reach: Reach| reach.enclose(own)));
+                reach.add(self.baselines.place(frame).edge, own);
             }
             self.frames.insert((Arc::as_ptr(frame), empty), reach);
         }
