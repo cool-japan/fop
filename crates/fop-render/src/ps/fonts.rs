@@ -101,12 +101,12 @@ impl Glyphs {
                         // The shortest text is that of the plain character.
                         let text = match glyphs {
                             [_] => readable(text),
-                            _ => String::new(),
+                            _ => "".into(),
                         };
                         let known = wanted.entry(glyph.glyph).or_default();
                         let is_better = known.is_empty() || text.len() < known.len();
                         if !text.is_empty() && is_better {
-                            *known = text;
+                            *known = text.into_owned();
                         }
                     }
                 }

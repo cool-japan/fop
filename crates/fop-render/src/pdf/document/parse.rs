@@ -437,6 +437,53 @@ impl<'a> SyntaxReader<'a> {
             .map(|value| Some(ContentItem::Operand(value)))
     }
 
+    /// Takes a number of a content stream with at most 15 digits, for which this is exact.
+    /// Anything else is left for [`Self::content_item`].
+    fn short_number(&mut self) -> Option<f64> {
+        let rest = self.rest();
+        let start = usize::from(rest.first() == Some(&b'-'));
+        let (mut digits, mut value, mut decimals) = (0, 0_u64, None);
+        let mut length = start;
+        for &byte in &rest[start..] {
+            match byte {
+                b'0'..=b'9' => {
+                    value = value * 10 + u64::from(byte - b'0');
+                    digits += 1;
+                    decimals = decimals.map(|count| count + 1);
+                }
+                b'.' if decimals.is_none() => decimals = Some(0_usize),
+                _ if is_regular(byte) => return None,
+                _ => break,
+            }
+            if digits > 15 {
+                return None;
+            }
+            length += 1;
+        }
+        if digits == 0 {
+            return None;
+        }
+        self.position += length;
+        // Both are exact, so that the quotient is rounded once.
+        let number = value as f64 / 10_f64.powi(decimals.unwrap_or(0) as i32);
+        Some(if start == 1 { -number } else { number })
+    }
+
+    /// Takes an operator of a content stream that nothing else belongs to.
+    fn plain_operator(&mut self) -> Option<&'a [u8]> {
+        let first = self.peek()?;
+        if !first.is_ascii_alphabetic() && !matches!(first, b'\'' | b'"') {
+            return None;
+        }
+        let start = self.position;
+        let token = self.regular_token();
+        if matches!(token, b"ID" | b"true" | b"false" | b"null") {
+            self.position = start;
+            return None;
+        }
+        Some(token)
+    }
+
     fn is_constant(&self) -> bool {
         matches!(self.clone().regular_token(), b"true" | b"false" | b"null")
     }
@@ -502,22 +549,33 @@ impl ContentUse {
         let mut used = Self::default();
         let mut depth = open;
         let mut reader = SyntaxReader::new(content, 0);
-        while let Some(item) = reader.content_item().ok()? {
-            match item {
-                ContentItem::Operand(PdfValue::Name(name)) => {
-                    used.cmyk |= name == "DeviceCMYK";
-                    used.names.insert(name);
-                }
-                ContentItem::Operand(value) => used.measure(&value),
-                ContentItem::Operator(operator) => match operator.as_str() {
-                    "q" => {
+        loop {
+            reader.skip_white();
+            if let Some(number) = reader.short_number() {
+                used.largest_number = used.largest_number.max(number.abs());
+                continue;
+            }
+            if let Some(operator) = reader.plain_operator() {
+                match operator {
+                    b"q" => {
                         depth += 1;
                         used.depth = used.depth.max(depth);
                     }
-                    "Q" => depth = depth.saturating_sub(1),
-                    "k" | "K" => used.cmyk = true,
+                    b"Q" => depth = depth.saturating_sub(1),
+                    b"k" | b"K" => used.cmyk = true,
                     _ => {}
-                },
+                }
+                continue;
+            }
+            match reader.content_item().ok()? {
+                None => break,
+                Some(ContentItem::Operand(PdfValue::Name(name))) => {
+                    used.cmyk |= name == "DeviceCMYK";
+                    used.names.insert(name);
+                }
+                Some(ContentItem::Operand(value)) => used.measure(&value),
+                // The end of an image
+                Some(ContentItem::Operator(_)) => {}
             }
         }
         used.open = depth;
@@ -607,6 +665,52 @@ mod tests {
         assert!(!used.cmyk);
         assert!(ContentUse::of(b"0 0 0 1 k").expect("test: valid").cmyk);
         assert!(ContentUse::of(b"BT (open").is_none());
+    }
+
+    /// ISO 32000-1, 7.3.3
+    #[test]
+    fn short_numbers_are_those_of_the_standard_library() {
+        for text in [
+            "0",
+            "-0",
+            "12",
+            "-7.25",
+            ".5",
+            "4.",
+            "-.002",
+            "0.1",
+            "123456789012345",
+            "1234567.12345678",
+            "0.00000000000003",
+            "595.276",
+        ] {
+            let data = format!("{text} Tf");
+            let mut reader = SyntaxReader::new(data.as_bytes(), 0);
+            let number = reader.short_number().expect("test: a number");
+            let expected: f64 = text.parse().expect("test: a number");
+            assert_eq!(number.to_bits(), expected.to_bits(), "{text}");
+            assert_eq!(reader.position(), text.len());
+        }
+        for text in [
+            "",
+            "-",
+            ".",
+            "1.2.3",
+            "1-2",
+            "+1",
+            "1e3",
+            "1234567890123456",
+            "q",
+            "(1)",
+        ] {
+            let mut reader = SyntaxReader::new(text.as_bytes(), 0);
+            assert_eq!(reader.short_number(), None, "{text}");
+            assert_eq!(reader.position(), 0);
+        }
+        let used = ContentUse::of(b"1 0 0 1 -72.5 20 cm[(a)-300(b)]TJ").expect("test: valid");
+        assert_eq!(used.largest_number, 300.0);
+        assert!(ContentUse::of(b"1.2.3 w").is_none());
+        assert!(ContentUse::of(b"1 0 0 1 +900 20 cm").is_some_and(|u| u.largest_number == 900.0));
     }
 
     #[test]

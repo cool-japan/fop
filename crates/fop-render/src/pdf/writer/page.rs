@@ -30,8 +30,8 @@ use std::io::Write;
 /// Writes the pages of a document to a PDF file and forgets them; see
 /// [`PdfRenderer::stream`](super::PdfRenderer::stream)
 ///
-/// A page with places for later content waits with its dictionary only. Everything that is
-/// known of it is in the file.
+/// A page with places for later content waits with its dictionary and with what is too short
+/// for a stream of its own. Everything else that is known of it is in the file.
 pub struct PdfPageSink<'a, W: Write> {
     walker: PageWalker<'a>,
     resources: Resources<W>,
@@ -76,8 +76,15 @@ enum Inside {
 /// A part of the content of a page
 enum Piece {
     Written(ObjectRef),
+    /// One that is too short for a stream of its own
+    Short(String),
     Late(u32),
 }
+
+/// A piece with fewer bytes waits for those beside it. A table of contents has hundreds of
+/// places for page numbers and hardly anything between them, and as many streams would take
+/// more room and time than what is in them.
+const SHORT: usize = 1024;
 
 impl<'a, W: Write> PdfPageSink<'a, W> {
     pub(super) fn new(
@@ -167,15 +174,25 @@ impl<'a, W: Write> PdfPageSink<'a, W> {
 
     fn end_page(&mut self, pending: Pending) -> Result<()> {
         let mut parts = pending.parts;
-        parts.contents = pending
-            .pieces
-            .into_iter()
-            .filter_map(|piece| match piece {
-                Piece::Written(object) => Some(object),
-                Piece::Late(_) => None,
-            })
-            .collect();
-        self.resources.stream.end_page(parts)
+        let stream = &mut self.resources.stream;
+        let mut short = String::new();
+        for piece in pending.pieces {
+            match piece {
+                Piece::Short(content) => short.push_str(&content),
+                Piece::Late(_) => {}
+                Piece::Written(object) => {
+                    if !short.is_empty() {
+                        parts.contents.push(stream.content(short.as_bytes())?);
+                        short.clear();
+                    }
+                    parts.contents.push(object);
+                }
+            }
+        }
+        if !short.is_empty() {
+            parts.contents.push(stream.content(short.as_bytes())?);
+        }
+        stream.end_page(parts)
     }
 }
 
@@ -371,12 +388,19 @@ impl<W: Write> PagePainter<'_, W> {
     }
 
     fn end_piece(&mut self) {
-        let content = std::mem::take(&mut self.content);
-        let depth = self.depth;
-        let stream = &mut self.resources.stream;
-        let written = self.parts.content(stream, content.as_bytes(), depth);
-        if let Some(Some(object)) = self.check(written) {
-            self.pieces.push(Piece::Written(object));
+        let mut content = std::mem::take(&mut self.content);
+        self.parts.read(content.as_bytes(), self.depth);
+        if content.len() >= SHORT {
+            let written = self.resources.stream.content(content.as_bytes());
+            if let Some(object) = self.check(written) {
+                self.pieces.push(Piece::Written(object));
+            }
+        } else if !content.is_empty() {
+            // The next one can begin with a word.
+            if !content.ends_with('\n') {
+                content.push('\n');
+            }
+            self.pieces.push(Piece::Short(content));
         }
         let known = self.parts.content_use.as_ref();
         self.depth = known.map_or(0, |content| content.open);

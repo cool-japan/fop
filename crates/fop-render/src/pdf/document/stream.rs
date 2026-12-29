@@ -89,23 +89,12 @@ impl PageParts {
         }
     }
 
-    /// Writes a part of the content, and returns nothing if it is empty. `open` is the
-    /// number of `q` before it that have no `Q`.
-    pub fn content<W: Write>(
-        &mut self,
-        stream: &mut DocumentStream<W>,
-        content: &[u8],
-        open: usize,
-    ) -> Result<Option<ObjectRef>> {
-        if content.is_empty() {
-            return Ok(None);
+    /// Notes what the next part of the content uses. `open` is the number of `q` before it that
+    /// have no `Q`.
+    pub fn read(&mut self, content: &[u8], open: usize) {
+        if !content.is_empty() {
+            self.uses(ContentUse::part(content, open));
         }
-        self.uses(ContentUse::part(content, open));
-        let target = stream.writer.allocate();
-        let dict = PdfDict::new();
-        let kind = StreamData::Compressible;
-        (stream.writer).write_stream(target, dict, content, kind)?;
-        Ok(Some(target))
     }
 }
 
@@ -183,6 +172,14 @@ impl<W: Write> DocumentStream<W> {
             links: Vec::new(),
             own: Vec::new(),
         }
+    }
+
+    /// Writes a part of the content of a page, which has been [read](PageParts::read) before.
+    pub fn content(&mut self, content: &[u8]) -> Result<ObjectRef> {
+        let target = self.writer.allocate();
+        let kind = StreamData::Compressible;
+        (self.writer).write_stream(target, PdfDict::new(), content, kind)?;
+        Ok(target)
     }
 
     pub(super) fn share(&mut self, category: &'static str, name: String, object: ObjectRef) {

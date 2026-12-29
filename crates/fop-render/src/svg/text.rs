@@ -61,7 +61,7 @@ pub(super) fn text_element(run: &TextRun<'_>, set: &FontSet) -> String {
         Item::Cluster(glyphs, text) => {
             let text = match text {
                 "\u{AD}" => spans.hyphen.to_string(),
-                text => readable(text),
+                text => readable(text).into_owned(),
             };
             spans.clusters.push(Cluster {
                 x: run.x + left_edge(glyphs),

@@ -10,7 +10,8 @@ use fop_layout::area::Area;
 use fop_layout::{text_style, Services};
 use fop_types::font_metrics::{is_invisible, win_ansi_code};
 use fop_types::{Length, Result, StopReason};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 
 /// Stands for an image or the like in the text of a paragraph. In the text of a user
 /// it is a character without any appearance.
@@ -70,10 +71,16 @@ pub(crate) fn items(line: &ShapedLine, has_objects: bool, mut each: impl FnMut(I
             }
             continue;
         }
-        let part = line.part(number..number + 1);
-        let mut glyphs: Vec<PlacedGlyph<'_>> = part.positions().collect();
-        for glyph in &mut glyphs {
-            glyph.x += start;
+        let part;
+        let mut glyphs: Vec<PlacedGlyph<'_>> = Vec::with_capacity(run.glyphs.len());
+        if line.runs.len() == 1 {
+            glyphs.extend(line.positions());
+        } else {
+            part = line.part(number..number + 1);
+            glyphs.extend(part.positions());
+            for glyph in &mut glyphs {
+                glyph.x += start;
+            }
         }
         each(Item::Run {
             run,
@@ -102,24 +109,45 @@ pub(crate) fn items(line: &ShapedLine, has_objects: bool, mut each: impl FnMut(I
 /// leader, or of justified ideographs. Spaces have another one. It is zero if no value
 /// has the majority, as with kerning.
 fn usual_room(glyphs: &[PlacedGlyph<'_>]) -> Length {
-    let mut counts: BTreeMap<i64, usize> = BTreeMap::new();
     let is_space = |glyph: &PlacedGlyph<'_>| glyph.cluster_text.chars().all(char::is_whitespace);
-    for pair in glyphs.windows(2) {
-        if pair.iter().any(is_space) {
-            continue;
+    let rooms = || {
+        let pairs = glyphs.windows(2);
+        let pairs = pairs.filter(|pair| !pair.iter().any(is_space));
+        pairs.map(|pair| (pair[1].x - pair[0].x - pair[0].advance).to_mpt())
+    };
+    // If each value takes away one of another value, only one that has the majority is left.
+    let (mut most, mut left) = (0, 0_usize);
+    for room in rooms() {
+        if left == 0 {
+            most = room;
         }
-        let room = pair[1].x - pair[0].x - pair[0].advance;
-        *counts.entry(room.to_mpt()).or_default() += 1;
+        if room == most {
+            left += 1;
+        } else {
+            left -= 1;
+        }
     }
-    let all: usize = counts.values().sum();
-    let most = counts.into_iter().find(|&(_, count)| 2 * count > all);
-    most.map_or(Length::ZERO, |(room, _)| Length::from_mpt(room))
+    let (mut count, mut all) = (0_usize, 0);
+    for room in rooms() {
+        count += usize::from(room == most);
+        all += 1;
+    }
+    if 2 * count > all {
+        Length::from_mpt(most)
+    } else {
+        Length::ZERO
+    }
 }
 
 /// The text of a cluster as a reader should find it: what is left of line ends and
 /// tabs after the treatment of white space is a space.
-pub(crate) fn readable(text: &str) -> String {
-    text.replace(['\t', '\n', '\r'], " ")
+pub(crate) fn readable(text: &str) -> Cow<'_, str> {
+    let is_break = ['\t', '\n', '\r'];
+    if text.contains(is_break) {
+        text.replace(is_break, " ").into()
+    } else {
+        text.into()
+    }
 }
 
 /// The character of a code in WinAnsiEncoding

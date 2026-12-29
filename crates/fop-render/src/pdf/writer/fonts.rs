@@ -8,9 +8,11 @@ use crate::paint::{has_objects, items, other_fonts, readable, win_ansi_char, Fon
 use crate::pdf::document::PdfDocument;
 use crate::pdf::font::Glyph;
 use fop_fonts::{
-    postscript_name, EmbedError, FontKey, FontMetrics, FontSet, GlyphId, PlacedGlyph, ShapedLine,
+    postscript_name, EmbedError, FontKey, FontMetrics, FontSet, GlyphFlags, GlyphId, PlacedGlyph,
+    RunKind, ShapedLine, ShapedRun,
 };
 use fop_layout::area::Area;
+use fop_layout::flow::hash::NumberMap;
 use fop_layout::{area_line, AreaId, AreaTree};
 use fop_types::font_metrics::StandardFont;
 use fop_types::{Length, Result};
@@ -51,7 +53,7 @@ impl Code {
 #[derive(Debug, Default)]
 pub struct TextFonts {
     /// `None` for a glyph that cannot be in a document
-    codes: HashMap<(FontKey, GlyphId), Option<Code>>,
+    codes: NumberMap<(FontKey, GlyphId), Option<Code>>,
     /// Invisible glyphs that carry the text of a mark
     placeholders: HashMap<FontKey, Code>,
     /// Sizes of the fonts that set the baseline
@@ -80,12 +82,6 @@ struct Glyphs {
 }
 
 impl Wanted {
-    /// Forgets the glyphs that do not meet a condition. No more can be added then.
-    fn keep(&mut self, condition: impl Fn(GlyphId) -> bool) {
-        self.glyphs.retain(|(glyph, _)| condition(*glyph));
-        self.positions.clear();
-    }
-
     /// A code can stand for one text only. The shortest one is that of the plain
     /// character; others have a joiner or a variation selector in addition.
     fn add(&mut self, glyph: GlyphId, text: &str, shown: &str) {
@@ -130,7 +126,8 @@ impl TextFonts {
                 continue;
             };
             services.ctx.checkpoint()?;
-            let is_missing = self.want_line(conversion, &line, has_objects(area), &mut wanted);
+            let options = (has_objects(area), false);
+            let is_missing = self.want_line(conversion, &line, options, &mut wanted);
             self.problems.check_text(services, area, is_missing)?;
             if area.shaped_line().is_none() {
                 self.lines.insert(id, line);
@@ -153,22 +150,21 @@ impl TextFonts {
     ) -> Result<()> {
         let mut wanted = Glyphs::default();
         for line in lines {
-            self.want_line(conversion, line, true, &mut wanted);
+            self.want_line(conversion, line, (true, true), &mut wanted);
         }
         for (key, wanted) in &mut wanted.fonts {
-            let codes = &self.codes;
-            wanted.keep(|glyph| !codes.contains_key(&(*key, glyph)));
             wanted.needs_placeholder &= !self.placeholders.contains_key(key);
         }
         self.add(conversion, wanted, doc)
     }
 
-    /// Notes the glyphs of a line and returns whether a font lacks one of them.
+    /// Notes the glyphs of a line and returns whether a font lacks one of them. Those that have
+    /// a code are left out if only `new_ones` are asked for.
     fn want_line(
         &mut self,
         conversion: &Conversion,
         line: &ShapedLine,
-        has_objects: bool,
+        (has_objects, new_ones): (bool, bool),
         wanted: &mut Glyphs,
     ) -> bool {
         let set = conversion.services().fonts.fonts().set();
@@ -177,11 +173,27 @@ impl TextFonts {
             let primary = self.metrics.entry(run.primary);
             primary.or_insert_with(|| set.metrics(run.primary));
         }
+        let codes = &self.codes;
+        let is_known = |run: &ShapedRun| {
+            let mut glyphs = run.glyphs.iter();
+            run.kind == RunKind::Text
+                && glyphs.all(|glyph| {
+                    !glyph.flags.contains(GlyphFlags::MISSING)
+                        && codes.contains_key(&(run.font, glyph.glyph))
+                })
+        };
+        if new_ones && line.runs.iter().all(is_known) {
+            // Nearly all lines after those of the first page
+            return false;
+        }
+        let is_wanted = |glyph: &PlacedGlyph<'_>| {
+            glyph.missing || !new_ones || !codes.contains_key(&(glyph.font, glyph.glyph))
+        };
         items(line, has_objects, |item| match item {
             Item::Run { .. } => {}
             Item::Cluster(glyphs, text) => {
                 is_missing |= glyphs.iter().any(|glyph| glyph.missing);
-                want(&mut wanted.fonts, set, glyphs, text);
+                want(&mut wanted.fonts, (set, is_wanted), glyphs, text);
             }
             Item::Hint(..) => {}
             Item::Object { font, .. } => {
@@ -355,14 +367,14 @@ fn embedded(index: usize, glyph: Glyph, text: Option<String>) -> Code {
     }
 }
 
-/// Notes the glyphs of a cluster.
+/// Notes the glyphs of a cluster that meet a condition.
 fn want(
     wanted: &mut BTreeMap<FontKey, Wanted>,
-    set: &FontSet,
+    (set, is_wanted): (&FontSet, impl Fn(&PlacedGlyph<'_>) -> bool),
     glyphs: &[PlacedGlyph<'_>],
     text: &str,
 ) {
-    for glyph in glyphs {
+    for glyph in glyphs.iter().filter(|glyph| is_wanted(glyph)) {
         let fonts = wanted.entry(glyph.font).or_default();
         if glyph.missing {
             fonts.needs_placeholder = true;

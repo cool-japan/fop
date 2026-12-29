@@ -250,7 +250,7 @@ impl Glyphs {
                 };
                 clusters.push(Cluster {
                     glyphs: glyphs.iter().map(without_text).collect(),
-                    text: readable(text),
+                    text: readable(text).into_owned(),
                     is_missing: glyphs.iter().any(|glyph| glyph.missing),
                     run,
                     is_backwards,

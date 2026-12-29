@@ -6,7 +6,7 @@ use crate::pdf::{
     ValidationResult,
 };
 use crate::sheet::{all, background, clip, give, late, link, page, png, turn_left, with_id, Sheet};
-use fop_layout::area::page::{LinkTarget, PageArea, PageSink};
+use fop_layout::area::page::{LinkTarget, PageArea, PageNodeKind, PageSink};
 use fop_types::Result;
 
 fn sheet() -> Sheet {
@@ -94,8 +94,7 @@ fn position(content: &str, part: &str) -> usize {
     at.unwrap_or_else(|| panic!("test: no {part:?} in {content}"))
 }
 
-/// The content is in the file before the page is known to the end, and later parts come
-/// into their places, with the clip that is around them.
+/// Later parts of the content come into their places, with the clip that is around them.
 #[test]
 fn later_content_comes_into_its_place() {
     let sheet = sheet();
@@ -135,6 +134,41 @@ fn later_content_comes_into_its_place() {
     }
     let count = |operator: &str| content.lines().filter(|line| *line == operator).count();
     assert_eq!(count("q"), count("Q"));
+}
+
+/// Short parts between the places for page numbers are one stream together. A long one is in
+/// the file before the page is known to the end, and so a stream of its own.
+#[test]
+fn short_parts_of_a_page_are_one_stream() {
+    let sheet = sheet();
+    let long = all::<100>(std::array::from_fn(|line| {
+        sheet.text("t", "long", (0.0, line as f64))
+    }));
+    let line = |place: usize| all([sheet.text("t", "x", (0.0, 5.0)), late(place as u32)]);
+    let lines = all::<200>(std::array::from_fn(line));
+    for (nodes, streams) in [(lines.clone(), 1), (all([lines, long, line(200)]), 3)] {
+        let places = nodes
+            .iter()
+            .filter(|node| matches!(node.kind, PageNodeKind::Late(_)));
+        let places = places.count() as u32;
+        let file = written(&sheet, |sink| {
+            sink.page(page(0, nodes))?;
+            (0..places).rev().try_for_each(|place| {
+                sink.late(0, place, sheet.text("t", &format!("n{place}"), (9.0, 5.0)))
+            })
+        });
+        let page = pages(&file)[0];
+        let contents = page.split_once("/Contents").expect("test: /Contents").1;
+        let contents = contents.trim_start();
+        let count = match contents.strip_prefix('[') {
+            Some(list) => list.split(']').next().map_or(0, |l| l.matches('R').count()),
+            None => 1,
+        };
+        assert_eq!(count, streams);
+        let content = content(&file, page);
+        let numbers = (0..places).map(|place| position(&content, &format!("(n{place})")));
+        assert!(numbers.is_sorted(), "{content}");
+    }
 }
 
 #[test]

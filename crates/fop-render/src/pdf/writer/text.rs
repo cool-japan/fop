@@ -28,10 +28,54 @@ pub(super) struct Num(pub(super) f64);
 
 impl std::fmt::Display for Num {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(number) = in_ten_thousandths(self.0) {
+            return write_number(number, f);
+        }
         let text = format!("{:.4}", self.0);
         let text = text.trim_end_matches('0').trim_end_matches('.');
         f.write_str(if text == "-0" { "0" } else { text })
     }
+}
+
+/// A number in units of the fourth decimal, unless it is so near to the middle between two of
+/// them that only all of its digits tell which one it is
+///
+/// A page has thousands of numbers, and it takes long to find all digits of one.
+fn in_ten_thousandths(number: f64) -> Option<i64> {
+    let product = number * 10_000.0;
+    let rounded = product.round();
+    // The product is wrong by less than 0.0001 below this limit.
+    let is_sure = product.abs() < 1e11 && (product - rounded).abs() < 0.499;
+    is_sure.then_some(rounded as i64)
+}
+
+/// Writes a number of ten-thousandths without zeros at the end.
+fn write_number(number: i64, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    let (mut rest, mut decimals) = (number.unsigned_abs(), 4);
+    while decimals > 0 && rest % 10 == 0 {
+        rest /= 10;
+        decimals -= 1;
+    }
+    // From the last digit on: at most twelve digits, a sign and a point
+    let mut text = [0_u8; 20];
+    let mut at = text.len();
+    let mut put = |byte: u8| {
+        at -= 1;
+        text[at] = byte;
+    };
+    let mut place = 0;
+    while place <= decimals || rest > 0 {
+        if place == decimals && decimals > 0 {
+            put(b'.');
+        }
+        put(b'0' + (rest % 10) as u8);
+        rest /= 10;
+        place += 1;
+    }
+    if number < 0 {
+        put(b'-');
+    }
+    f.write_str(std::str::from_utf8(&text[at..]).unwrap_or_default())
 }
 
 /// Paint the line of the area `id` and return its width.
@@ -94,12 +138,13 @@ pub(in crate::pdf) struct LineAt<'a> {
 /// The operators that paint a line, none if there is nothing in it
 pub(in crate::pdf) fn line_operators(at: &LineAt<'_>, fonts: &TextFonts) -> String {
     let (left, baseline, color) = (at.left, at.baseline, at.color);
-    let mut ops = String::new();
     // Text in a transparent colour can still be searched.
     let shown = Shown::of(at.line, at.has_objects, fonts, color.a == 0);
     if shown.ops.is_empty() {
-        return ops;
+        return String::new();
     }
+    // Most lines have a colour and a place besides.
+    let mut ops = String::with_capacity(shown.ops.len() + 64);
     let bars: Vec<_> = if color.a == 0 {
         Vec::new()
     } else {
@@ -193,9 +238,9 @@ impl<'a> Shown<'a> {
     fn of(line: &ShapedLine, has_objects: bool, fonts: &'a TextFonts, all_hidden: bool) -> Self {
         let mut shown = Self {
             fonts,
-            ops: String::new(),
-            array: String::new(),
-            string: String::new(),
+            ops: String::with_capacity(64),
+            array: String::with_capacity(32),
+            string: String::with_capacity(32),
             composite: false,
             font: None,
             rise: Length::ZERO,
@@ -264,7 +309,7 @@ impl<'a> Shown<'a> {
         let is_found = match glyphs {
             [glyph] => {
                 let code = self.fonts.code(glyph);
-                code.is_some_and(|code| code.text.as_deref() == Some(text.as_str()))
+                code.is_some_and(|code| code.text.as_deref() == Some(&*text))
             }
             _ => false,
         };
@@ -437,4 +482,53 @@ fn missing_box(ops: &mut String, left: f64, baseline: f64, mark: &PlacedMark) {
         Num(mark.advance - 2.0 * margin),
         Num(0.7 * mark.size)
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// All digits of a number, cut to four decimals by the standard library
+    fn exact(number: f64) -> String {
+        let text = format!("{number:.4}");
+        let text = text.trim_end_matches('0').trim_end_matches('.');
+        if text == "-0" { "0" } else { text }.to_owned()
+    }
+
+    #[test]
+    fn numbers_have_no_needless_digits() {
+        for (number, expected) in [
+            (0.0, "0"),
+            (-0.0, "0"),
+            (-0.000_01, "0"),
+            (12.0, "12"),
+            (100.5, "100.5"),
+            (0.05, "0.05"),
+            (-0.000_1, "-0.0001"),
+            (-841.889_8, "-841.8898"),
+            (99_999.999_99, "100000"),
+            // A tie in binary as well goes to the even digit.
+            (0.031_25, "0.0312"),
+            (1e13, "10000000000000"),
+        ] {
+            assert_eq!(Num(number).to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn quick_numbers_are_those_of_the_standard_library() {
+        let mut seed = 1_u64;
+        for step in 0..200_000_u32 {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            let units = (seed >> 24) as i64 - (1 << 39);
+            // Thousandths of a point, ties, and numbers with many digits
+            let number = match step % 4 {
+                0 => (units >> 12) as f64 / 1000.0,
+                1 => ((units >> 16) as f64 + 0.5) / 10_000.0,
+                2 => (units >> (seed % 32)) as f64 / 7.0,
+                _ => units as f64 / 1e9,
+            };
+            assert_eq!(Num(number).to_string(), exact(number), "{number:e}");
+        }
+    }
 }
