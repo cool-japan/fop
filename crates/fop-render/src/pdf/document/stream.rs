@@ -138,8 +138,6 @@ impl<W: Write> DocumentStream<W> {
         if stream.document.compliance.requires_pdfa() {
             // What can be known now should not be found out after a thousand pages.
             stream.check_pdfa(false)?;
-        } else {
-            stream.helvetica()?;
         }
         Ok(stream)
     }

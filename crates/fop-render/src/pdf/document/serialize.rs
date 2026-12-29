@@ -253,7 +253,7 @@ pub(super) fn references(objects: &[ObjectRef]) -> Vec<PdfValue> {
     objects.iter().copied().map(PdfValue::from).collect()
 }
 
-/// The font that is `/F1` of every document
+/// The font that is `/F1` of every page that uses it
 pub(super) fn helvetica() -> PdfDict {
     PdfDict::of_type("Font")
         .with("Subtype", PdfValue::name("Type1"))
