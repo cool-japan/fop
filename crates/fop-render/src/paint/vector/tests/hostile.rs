@@ -182,10 +182,12 @@ fn the_work_of_filters_has_a_limit() {
         <rect width="150" height="100" filter="url(#f)"/>"##,
         part.repeat(100)
     );
-    is_refused(
-        &content,
-        "too much work; what they apply to is painted without them",
-    );
+    let events = painted(svg(r#"viewBox="0 0 200 100""#, &content));
+    let is_there = |reason: &str| events.iter().any(|(_, message)| message.contains(reason));
+    let refused = "too much work; what they apply to is painted without them";
+    assert!(is_there(refused), "{events:?}");
+    // The rectangle stays a shape: a picture for each such element would be work as well.
+    assert!(!is_there("made of pixels"), "{events:?}");
 }
 
 /// The policy of the job denies files and the network, for an image in an image, too.

@@ -1,13 +1,13 @@
 //! Parts of SVG images as pixels: filters, and what a format cannot show as shapes
 
-use super::replay::Replay;
+use super::replay::{Made, Replay};
 use super::{concat_all, Filtered, Note, Op};
 use crate::engine::Conversion;
 use crate::paint::{bounds, intersection, inverse, Frame, Matrix};
 use crate::raster::Sketchbook;
 use fop_resources::{ImageError, ImageId};
 use fop_types::{FopError, Resource, Result};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 use tiny_skia::Pixmap;
 use usvg::filtra_types::{Filter, Primitive, Rect};
@@ -32,6 +32,12 @@ const INPUT: f64 = 2.0;
 /// work: a quarter of its resolution
 const LEAST_PIXELS: f64 = 1.0 / 16.0;
 
+const LEFT_OUT: &str =
+    "too many parts of an SVG image have to become pixels; the last ones are left out";
+
+const WITHOUT_FILTERS: &str =
+    "the filters of an SVG image are too much work; what they apply to is painted without them";
+
 /// An operation, how it is scaled and turned, the resolution, and the area
 type Key = (u64, [i64; 9]);
 
@@ -41,6 +47,9 @@ pub(super) const ARE_POSSIBLE: bool = true;
 pub(super) struct Pixels {
     sketches: Sketchbook,
     known: HashMap<Key, Option<ImageId>>,
+    /// What was too much work. It is not tried again when the image is painted once more, on
+    /// the next page for example: it would look different there.
+    refused: HashSet<Key>,
     /// To tell the user about the image that is painted
     pub notes: Vec<Note>,
     /// What the filters and pictures of that image have cost
@@ -124,15 +133,17 @@ impl Pixels {
         if let Some(known) = self.known.get(&key) {
             return Ok(*known);
         }
+        if self.refused.contains(&key) {
+            self.note(Note::simplified(LEFT_OUT));
+            return Ok(None);
+        }
         let mut image = None;
         let wanted = (area.width * resolution, area.height * resolution);
         if let Some(size) = size(conversion, wanted) {
             self.work += PART * f64::from(size.0) * f64::from(size.1);
             if self.work > MAX_WORK {
-                self.note(Note::simplified(
-                    "too many parts of an SVG image have to become pixels; the last ones are \
-                     left out",
-                ));
+                self.note(Note::simplified(LEFT_OUT));
+                self.refused.insert(key);
                 return Ok(None);
             }
             let onto = to_pixels(area, size);
@@ -249,7 +260,7 @@ fn work(filter: &Filter<Group>) -> f64 {
 
 impl Replay<'_> {
     /// What the filters make of their content, and the matrix from the unit square to where
-    /// it is. `None` if nothing can be seen.
+    /// it is.
     ///
     /// `to_scene` leads from the coordinates of the filters to those of the operations, and
     /// `onto` from there to the page.
@@ -258,14 +269,14 @@ impl Replay<'_> {
         filtered: &Filtered,
         (to_scene, onto): (Matrix, Matrix),
         resolution: f64,
-    ) -> Result<Option<(ImageId, Matrix)>> {
+    ) -> Result<Made> {
         let to_page = concat_all([to_scene, onto]);
         let [a, b, c, d, ..] = to_page;
         let regions = filtered.filters.iter().map(|filter| frame(filter.region));
         let (Some(region), Some(from_page), Some(from_scene)) =
             (regions.reduce(union), inverse(to_page), inverse(to_scene))
         else {
-            return Ok(None);
+            return Ok(Made::Nothing);
         };
         // What is far outside has no effect on what can be seen.
         let seen = bounds(from_page, self.area);
@@ -276,7 +287,7 @@ impl Replay<'_> {
             seen.height * 3.0,
         );
         let Some(region) = intersection(region, seen) else {
-            return Ok(None);
+            return Ok(Made::Nothing);
         };
         let square = |region: Frame| {
             let corner = [region.width, 0.0, 0.0, region.height, region.x, region.y];
@@ -285,22 +296,26 @@ impl Replay<'_> {
         let region = on_grid(region, to_page, resolution);
         let key = key(filtered.number, to_page, resolution, region);
         if let Some(known) = self.pixels.known.get(&key) {
-            return Ok(known.map(|id| (id, square(region))));
+            return Ok(Made::of(*known, square(region)));
+        }
+        if self.pixels.refused.contains(&key) {
+            self.pixels.note(Note::simplified(WITHOUT_FILTERS));
+            return Ok(Made::Refused);
         }
         let wanted = (
             region.width * a.hypot(b) * resolution,
             region.height * c.hypot(d) * resolution,
         );
         let Some(size) = size(self.conversion, wanted) else {
-            return Ok(None);
+            return Ok(Made::Nothing);
         };
         let for_each: f64 = filtered.filters.iter().map(|filter| work(filter)).sum();
         let (size, is_too_much) = self.pixels.afford(size, for_each);
         if is_too_much {
-            self.pixels.note(Note::simplified(
-                "the filters of an SVG image are too much work; what they apply to is painted \
-                 without them",
-            ));
+            // Not even a picture without them is made: it would be work as well.
+            self.pixels.note(Note::simplified(WITHOUT_FILTERS));
+            self.pixels.refused.insert(key);
+            return Ok(Made::Refused);
         }
         let to_pixels = to_pixels(region, size);
         let matrix = concat_all([from_scene, to_pixels]);
@@ -310,8 +325,7 @@ impl Replay<'_> {
         let [across, _, _, down, left, top] = to_pixels.map(|part| part as f32);
         let mut images = filtered.images.iter();
         let mut pool = filtra::cpu::BufferPool::new(4);
-        let filters = filtered.filters.iter().filter(|_| !is_too_much);
-        for filter in filters {
+        for filter in &filtered.filters {
             // Nothing can stop it once it has begun.
             let pixels = f64::from(size.0) * f64::from(size.1);
             let time = Duration::from_nanos((work(filter) * pixels) as u64);
@@ -367,7 +381,7 @@ impl Replay<'_> {
         }
         let image = store(self.conversion, picture)?;
         self.pixels.known.insert(key, image);
-        Ok(image.map(|id| (id, square(region))))
+        Ok(Made::of(image, square(region)))
     }
 }
 

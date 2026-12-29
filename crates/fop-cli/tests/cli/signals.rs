@@ -149,3 +149,28 @@ fn ignored_signals_stay_ignored() {
     assert_eq!(status.code(), Some(0), "{messages}");
     assert!(dir.read("o.pdf").starts_with(b"%PDF-"));
 }
+
+/// The checks of the PDF have no checkpoints and can take longer than all pages. Nothing but
+/// the temporary file is there yet, so that the first signal ends the program.
+#[test]
+fn a_signal_ends_the_checks_of_the_file() {
+    let dir = Dir::new();
+    let page = r#"<fo:block break-before="page">x</fo:block>"#;
+    let long = ONE_PAGE.replace("</fo:flow>", &(page.repeat(3_000) + "</fo:flow>"));
+    dir.write("long.fo", long);
+    let before = dir.files();
+    let mut child = start(
+        &dir,
+        &["long.fo", "o.pdf", "--render-verify", "--dpi", "300"],
+    );
+    let messages = child.stderr.take().expect("test: stderr");
+    let mut messages = BufReader::new(messages).lines().map_while(Result::ok);
+    assert!(messages.any(|line| line.contains("PDF rendered")));
+    std::thread::sleep(20 * SOON);
+    send(&child, "-TERM");
+    let status = child.wait().expect("test: ended");
+    assert_eq!(status.code(), Some(143));
+    // Without waiting for the pages, there is no message that they are done.
+    assert!(!messages.any(|line| line.contains("Render-verify complete")));
+    assert_eq!(dir.files(), before);
+}

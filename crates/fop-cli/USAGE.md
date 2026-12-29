@@ -417,7 +417,9 @@ write images with one name for each page at the same time can mix their pages.)
 Ctrl-C, SIGTERM and, on Unix, a closed terminal stop the run in the same way as a failure: the
 temporary files are removed, and an older file with the name of the output is left as it was.
 The exit code is 128 and the number of the signal. A second signal ends the program at once,
-without waiting for the step that is being done, but also without temporary files. Signals that
+without waiting for the step that is being done, but also without temporary files. The first one
+does the same while the program reads its input, waits for a reader of a pipe, or checks the file
+(`--validate`, `--render-verify`). Signals that
 were ignored when the program started, as with `nohup`, stay ignored. **SIGKILL (`kill -9`) and
 a loss of power leave no time for that**: temporary files with names like `.fop-1234-0.tmp`, where
 the first number is that of the process, stay behind in the target directory and can be deleted

@@ -1,6 +1,6 @@
 //! Without the feature `raster` nothing can become pixels.
 
-use super::replay::Replay;
+use super::replay::{Made, Replay};
 use super::{Filtered, Note, Op};
 use crate::engine::Conversion;
 use crate::paint::{Frame, Matrix};
@@ -59,9 +59,9 @@ impl Replay<'_> {
         filtered: &Filtered,
         _: (Matrix, Matrix),
         _: f64,
-    ) -> Result<Option<(ImageId, Matrix)>> {
+    ) -> Result<Made> {
         let (number, images) = (filtered.number, filtered.images.len());
         log::debug!("no pixels for the filter {number} with {images} images");
-        Ok(None)
+        Ok(Made::Refused)
     }
 }

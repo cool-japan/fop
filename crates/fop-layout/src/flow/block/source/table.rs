@@ -90,6 +90,9 @@ struct Begun<'t> {
     measured: HashMap<usize, Measured<'t>>,
     /// How high its rows are to be together, if a height is given
     asked: Mpt,
+    /// How high they may be, if a maximum is given that is not the height itself. It is
+    /// nothing but reported if they are higher.
+    most: Mpt,
     /// How high they have been so far, with a header and a footer that are repeated. `None`
     /// if a row is higher than a page and its end has not been made.
     height: Option<Mpt>,
@@ -389,6 +392,7 @@ impl<'t> FlowSource<'t> {
             measure: measured_for,
             measured,
             asked: 0,
+            most: Mpt::MAX,
             height: Some(0),
             repeats: [None, None],
         };
@@ -441,8 +445,13 @@ impl<'t> FlowSource<'t> {
             let content = &repeat.made.content;
             report_lines(content, 0..content.len(), cx.tree, cx.services)?;
         }
-        let height = Limits::new(&block.style.dimensions.block_progression, self.height());
-        begun.asked = height.given.unwrap_or(0).max(height.min);
+        let range = &block.style.dimensions.block_progression;
+        let height = Limits::new(range, self.height());
+        begun.asked = height.clamp(height.given.unwrap_or(0));
+        // `height` sets both, and is a minimum for tables.
+        if range.maximum != range.optimum {
+            begun.most = height.max;
+        }
         if begun.asked > 0 && table.last_row().is_none() {
             let message = "an fo:table without rows has no height";
             table.report_height(message, cx)?;
@@ -598,7 +607,7 @@ impl<'t> FlowSource<'t> {
     ) -> Result<Mpt> {
         let (containing, measure) = self.inside();
         let begun = self.tables.known.get_mut(&block);
-        let Some(begun) = begun.filter(|begun| begun.asked > 0) else {
+        let Some(begun) = begun.filter(|begun| begun.asked > 0 || begun.most < Mpt::MAX) else {
             return Ok(0);
         };
         let is_complete = cells.iter().all(|cell| cell.list.is_closed());
@@ -612,7 +621,14 @@ impl<'t> FlowSource<'t> {
         if table.last_row() != Some(layout.end() - 1) {
             return Ok(0);
         }
-        let Some(before) = before else {
+        if before.is_none_or(|before| before + height > begun.most) {
+            let message = "an fo:table is higher than it may be: its rows need more";
+            table.report_height(message, cx)?;
+        }
+        let Some(before) = before.filter(|_| begun.asked > 0) else {
+            if begun.asked == 0 {
+                return Ok(0);
+            }
             let message = "the height of an fo:table has no effect if one of its rows is higher \
                            than a page";
             table.report_height(message, cx)?;
@@ -743,6 +759,7 @@ impl<'t> FlowSource<'t> {
             measure: measured_at,
             measured,
             asked: 0,
+            most: Mpt::MAX,
             height: Some(0),
             repeats: [None, None],
         };

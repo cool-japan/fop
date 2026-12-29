@@ -535,6 +535,7 @@ impl FoTreeBuilder {
         if name == "root" {
             self.tree.document_lang = find("xml:lang")
                 .or_else(|| find("xml-lang"))
+                .filter(|lang| !matches!(lang.trim(), "" | "none" | "inherit"))
                 .map(str::to_string);
         }
 

@@ -123,6 +123,9 @@ The output changes as well, and pages can break at other places. Besides what is
 - **Tagged PDF**: poppler lost the text after ligatures, Thai vowels and other places with a replacement text; these are not inside other marked content any more. A second header or footer of a table is a `TBody`. The whole `xml:lang` is written, also with variants.
 - **The prefix `fox:` of another namespace** no longer makes an attribute one of Apache FOP.
 - A region body that reaches beyond the paper is reported.
+- `xml:lang=""` takes back the language of the elements around it, as XML 1.0 says, and
+  `xml:lang="inherit"` is no language of its own.
+- `--timeout` holds for the pages of `--render-verify`, too.
 - The hyphen at a soft hyphen (U+00AD) where a line ends was missing in PDF, SVG, PostScript, PNG and JPEG, although there was room for it.
 - **Fonts in PDF files**: the default width of an embedded font is an integer. Some viewers spread out the letters of fonts such as Liberation Mono.
 - **Inheritance**: `font-size`, `line-height`, `color`, `font-family`, `font-weight`, `font-style`, `text-align` and all other inherited properties set on `fo:root`, `fo:page-sequence`, `fo:flow`, `fo:wrapper`, tables, lists or blocks reach the text of the blocks and inlines in them.

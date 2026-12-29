@@ -974,6 +974,12 @@ fn what_tables_cannot_do_is_reported() {
     let height = |height: u32| table(&format!(r#"height="{height}pt""#), &["50pt"], &one);
     assert_eq!(events(&height(400)), [""; 0]);
     assert_eq!(events(&height(401)), [value]);
+    // A maximum cannot make rows lower. One that is not reached is no reason for a message.
+    let most = |most: &str| table(most, &["50pt"], &one);
+    let part = "block-progression-dimension.maximum";
+    assert_eq!(events(&most(&format!(r#"{part}="11pt""#))), [value]);
+    assert_eq!(events(&most(&format!(r#"{part}="12pt""#))), [""; 0]);
+    assert_eq!(events(&most(r#"height="5pt""#)), [""; 0]);
     let mode = r#"writing-mode="rl-tb""#;
     assert!(events(&table(mode, &["50pt"], &one)).contains(&value.to_string()));
 }

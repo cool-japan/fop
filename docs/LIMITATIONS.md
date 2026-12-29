@@ -186,6 +186,8 @@ still be unusable.
 - The `height` of `fo:table` is the least one, as in CSS 2.1 (17.5.3): if the rows need less,
   the last one that is not in the header or footer grows, but not beyond a page. A table with a
   height but without rows, or with a row that is higher than a page, has no height (warnings).
+  A maximum (`max-height`, `block-progression-dimension.maximum`) cannot make rows lower; a table
+  that is higher has a warning.
 - A `writing-mode` of a table that is not that around it has no effect (warning).
 - Rows and columns with `visibility="collapse"` are left out. What the cells of such a row, or
   the cells that are only in such a column, contain does not count for widths and heights, and
@@ -219,7 +221,7 @@ still be unusable.
   round corners; backgrounds are, with their pictures.
 - The filters of an SVG picture have an allowance of work, about two seconds of a usual
   computer. Beyond it they are calculated with fewer pixels, and those that are still too much
-  are left out (warnings).
+  are left out (warnings): what they apply to is painted without them.
 
 ## Output formats
 
@@ -251,7 +253,8 @@ still be unusable.
   limit ends it. Run those of strangers in a process with a limit of its own.
 - The time limit and Ctrl-C work at any moment, except while the document is parsed and while
   one filter of an SVG picture is calculated. A filter does not begin if the time that is left
-  is not enough for it.
+  is not enough for it. While `--validate` checks the PDF, Ctrl-C works, but the time limit only
+  after it.
 - A run that is ended by force (SIGKILL, or a loss of power) leaves its temporary files; see
   [USAGE.md](../crates/fop-cli/USAGE.md#output-files-and-failures).
 - `--validate-only` calls a document valid if it can be read. Elements that are

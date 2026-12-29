@@ -13,7 +13,7 @@ static TOKEN: LazyLock<CancelToken> = LazyLock::new(CancelToken::default);
 /// The signal that has cancelled the job, or 0
 static RECEIVED: AtomicI32 = AtomicI32::new(0);
 
-/// How many steps wait for something outside of the program
+/// How many steps are being done that the token does not stop
 static WAITING: AtomicUsize = AtomicUsize::new(0);
 
 /// The temporary files up to now. Many of them have their final names already.
@@ -37,8 +37,8 @@ pub fn note_file(path: &Path) {
     files.push(path.to_path_buf());
 }
 
-/// Does something that waits for somebody else: for input, or for a reader. There are no
-/// checkpoints in it, so that the first signal ends the program.
+/// Does something that waits for somebody else, for input or for a reader, or that is long. There
+/// are no checkpoints in it, so that the first signal ends the program.
 pub fn while_waiting<T>(step: impl FnOnce() -> T) -> T {
     WAITING.fetch_add(1, Ordering::SeqCst);
     // The signal can have come just before that.
