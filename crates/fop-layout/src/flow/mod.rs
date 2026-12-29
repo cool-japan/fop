@@ -23,6 +23,7 @@ pub mod style;
 #[cfg(test)]
 mod tests;
 pub mod tree;
+mod unsupported;
 
 use crate::area::page::{append, close, PageArea, PageSink};
 use crate::Services;
@@ -87,8 +88,8 @@ impl LayoutContext<'_> {
 
 /// Lays out a document, one page sequence after the other
 ///
-/// So far blocks, lists, tables, containers, floats and footnotes are laid out, in columns, and
-/// static content around them. Other formatting objects are reported.
+/// Blocks, lists, tables, containers, floats and footnotes are laid out, in columns, with static
+/// content around them. What has no effect on the pages is reported.
 #[derive(Debug)]
 pub struct DocumentLayout<'d> {
     tree: &'d FoTree,
@@ -147,6 +148,7 @@ impl<'d> DocumentLayout<'d> {
                 format!("there is more than one page master \"{name}\"; the first one is used");
             self.warn(REPEATED_MASTER, message, ("master", name), *id)?;
         }
+        unsupported::report(self.tree, self.services)?;
         // Sequences are never inside of each other, so this is their order.
         let sequences = self.tree.iter().filter_map(|(id, node)| match &node.data {
             FoNodeData::PageSequence { master_reference } => {

@@ -302,6 +302,38 @@ fn standard_output_gets_the_same_as_a_file() {
     }
 }
 
+/// Properties without an effect are reported once, and only if they would have one.
+#[test]
+fn properties_without_effect_are_reported() {
+    let dir = Dir::new();
+    let blocks = [
+        (r#"hyphenate="true" language="en""#, Some("hyphenate")),
+        (
+            r#"score-spaces="false" text-decoration="underline""#,
+            Some("score-spaces"),
+        ),
+        (r#"font-size-adjust="0.5""#, Some("font-size-adjust")),
+        (
+            r#"relative-position="relative" top="3pt""#,
+            Some("relative-position"),
+        ),
+        (r#"relative-position="relative""#, None),
+        (r#"hyphenate="false""#, None),
+    ];
+    for (properties, name) in blocks {
+        let block = format!("<fo:block {properties}>some text</fo:block>");
+        dir.write("in.fo", document("", &block.repeat(3)));
+        let run = dir.fop(&["in.fo", "out.pdf"]).expect_code(0);
+        let events = run.stderr.lines().filter(|line| line.contains("WARN"));
+        let events: Vec<_> = events.collect();
+        assert_eq!(events.len(), usize::from(name.is_some()), "{events:?}");
+        if let Some(name) = name {
+            let expected = format!("{name} has no effect yet [fo.unsupported-property-value]");
+            assert!(events[0].ends_with(&expected), "{events:?}");
+        }
+    }
+}
+
 /// The parser and the layout do not report the same object twice, and nothing is reported
 /// about page numbers with a prefix, which work.
 #[test]

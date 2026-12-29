@@ -29,6 +29,7 @@ use crate::flow::inline::items::Paragraph;
 use crate::flow::inline::metrics::BlockLines;
 use crate::flow::page::inserts::Note;
 use crate::flow::tree::{anchors_of_all, Visit, Walk};
+use crate::flow::unsupported::is_reported;
 use crate::flow::{keeps_all, LayoutContext, Mpt};
 use again::Rest;
 use beside::{Floats, SideFloat, Waiting};
@@ -299,7 +300,9 @@ impl<'t> FlowSource<'t> {
             format!("fo:{name} is left out: {reason}"),
         );
         let event = event.with_param("element", name).at(node.location);
-        cx.services.ctx.report(event)?;
+        if !is_reported(&node.data) {
+            cx.services.ctx.report(event)?;
+        }
         let tree = self.walk.tree();
         self.leave_ids(anchors_of_all(tree, id));
         self.skip();

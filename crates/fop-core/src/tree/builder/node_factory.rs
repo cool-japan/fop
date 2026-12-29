@@ -278,6 +278,7 @@ pub(super) fn create_node_data(
         "multi-property-set" => Ok(FoNodeData::MultiPropertySet),
 
         "change-bar-begin" => {
+            unsupported(name, report);
             let change_bar_class =
                 optional("change-bar-class").unwrap_or_else(|| "default".to_string());
             Ok(FoNodeData::ChangeBarBegin { change_bar_class })

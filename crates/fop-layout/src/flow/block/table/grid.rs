@@ -7,6 +7,7 @@
 use super::TABLE_STRUCTURE;
 use crate::flow::block::Anchor;
 use crate::flow::tree::{anchors, anchors_of_all, Visit, Walk};
+use crate::flow::unsupported::is_reported;
 use crate::flow::LayoutContext;
 use fop_context::{Event, Severity};
 use fop_core::style::ColumnWidth;
@@ -188,7 +189,9 @@ impl Grid {
                     let event_id = DiagnosticCode::UnsupportedElement.event_id();
                     let event = Event::new(event_id, Severity::Warning, message);
                     let event = event.with_param("element", name).at(node.location);
-                    finder.cx.services.ctx.report(event)?;
+                    if !is_reported(data) {
+                        finder.cx.services.ctx.report(event)?;
+                    }
                     let anchors = anchors_of_all(walk.tree(), id);
                     finder.grid.anchors.extend(anchors);
                     skip(&mut walk);

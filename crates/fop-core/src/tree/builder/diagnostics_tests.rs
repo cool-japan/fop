@@ -572,8 +572,13 @@ fn nesting(content: &str) -> Vec<String> {
         <fo:page-sequence master-reference="p"><fo:static-content flow-name="xsl-region-before"><fo:block><fo:retrieve-marker retrieve-class-name="m"/></fo:block></fo:static-content>
         <fo:flow flow-name="xsl-region-body">{content}</fo:flow></fo:page-sequence>"#
     ));
-    assert_eq!(codes(&tree), [], "{content}");
-    tree.diagnostics.iter().map(|d| d.message.clone()).collect()
+    // Change bars have no effect yet, which has nothing to do with their place.
+    let unsupported = DiagnosticCode::UnsupportedElement;
+    let mut others = codes(&tree);
+    others.retain(|code| *code != unsupported);
+    assert_eq!(others, [], "{content}");
+    let nesting = tree.diagnostics.iter().filter(|d| d.code != unsupported);
+    nesting.map(|d| d.message.clone()).collect()
 }
 
 #[test]

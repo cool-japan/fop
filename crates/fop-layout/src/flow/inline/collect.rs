@@ -21,6 +21,7 @@ use crate::flow::style::{
 use crate::flow::tree::{
     anchors, anchors_within, is_block_level, page_sequence, FrameIds, Visit, Walk,
 };
+use crate::flow::unsupported::is_reported;
 use crate::flow::Mpt;
 use crate::Services;
 use fop_context::{Event, EventId, Severity};
@@ -458,8 +459,7 @@ impl Gather<'_> {
                 self.open(walk.tree(), id, &style, false);
             }
             FoNodeData::ScalingValueCitation { .. } | FoNodeData::InitialPropertySet => {
-                // The parser has reported the other one.
-                if matches!(node.data, FoNodeData::InitialPropertySet) {
+                if !is_reported(&node.data) {
                     self.unsupported(node)?;
                 }
                 self.open_whole(walk.tree(), id, &style, false);
