@@ -239,8 +239,12 @@ still be unusable.
 - The time limit works at any moment, except while the document is parsed.
 - `--validate-only` calls a document valid if it can be read. Elements that are
   not allowed where they are give a warning only.
-- Python and WebAssembly have no options for PNG, JPEG and PostScript output,
-  encryption, PDF/A, tagged PDF, or the title and other document information.
+- WebAssembly has no options for PNG, JPEG and PostScript output, encryption, PDF/A,
+  tagged PDF, or the title and other document information, and no XSLT.
+- No interface can select single pages of a document.
+- In Python, a conversion runs in a thread of its own, and Ctrl+C and a `CancelToken` end it
+  within a moment, except while a document is parsed. `cancel` and the time limit cannot
+  interrupt a function of the program, such as `resolver`.
 
 ## Memory and speed
 
@@ -251,7 +255,8 @@ still be unusable.
   formats keep the page until then: with such a footer on every page, the memory grows
   with the number of pages. 1000 pages of 6000 letters as PostScript or SVG needed 239 MB,
   which is about 220 KB for each page.
-- The Python and WebAssembly functions return the whole output, and SVG for standard output
+- `convert` and `convert_pages` in Python and the functions in WebAssembly return the whole
+  output, unlike `write` in Python, and SVG for standard output
   is made as a whole too.
 - No comparison with the speed or memory use of Apache FOP exists. The figures
   in earlier versions of the documentation had no basis.

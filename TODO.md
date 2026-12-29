@@ -50,5 +50,3 @@ properties and index elements. They are to give a warning or an error.
 - `NOTICE` has the licence texts that dependencies ask for; a new dependency can
   need an entry.
 - Both workflows publish when a tag `v*` is pushed.
-- The package `fop` has no library, so `cargo add fop` is of no use. It could
-  become the common entry point.

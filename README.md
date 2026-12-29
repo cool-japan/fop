@@ -75,22 +75,35 @@ Options that are not implemented are rejected with an error.
 
 ## Rust
 
-There is no single library crate yet; `fop-core`, `fop-layout` and `fop-render`
-are the three steps of a conversion. The renderer calls the layout:
+The library `fop` (this package) converts a document in one call:
 
 ```rust
-use fop_core::FoTreeBuilder;
-use fop_render::PdfRenderer;
+use fop::{process, Context, Format, Input, Output};
 
-fn convert(xsl_fo: &str) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
-    let fo_tree = FoTreeBuilder::new().parse_str(xsl_fo)?;
-    Ok(PdfRenderer::new().convert(&fo_tree)?)
+fn convert(xsl_fo: &str) -> fop::Result<Vec<u8>> {
+    let mut pdf = Vec::new();
+    let output = Output::to_writer(Format::Pdf, &mut pdf);
+    let report = process(Input::text(xsl_fo), output, &Context::new())?;
+    for event in &report.events {
+        eprintln!("{event}");
+    }
+    Ok(pdf)
 }
 ```
 
-`convert` uses the standard fonts only. With an `Engine`, a program has its own fonts,
-pictures, limits and events, and `PdfRenderer::stream` writes to a file page by page; the
-example `streaming` shows it. `fop_render::job::convert` does all steps in one call.
+- `Input` is a text, bytes, a file or a reader, and with a `Stylesheet` any XML document.
+- `Output` goes to a writer, to a file, or to a function that gets each page of SVG, PNG
+  and JPEG. `PdfOptions` has PDF/A, PDF/UA, tags, encryption and document information.
+- `Context` has fonts, a configuration file, the access to files, limits, a timeout, a token
+  for cancelling, and the receiver of events. Without settings it has the standard fonts,
+  and documents can read no files.
+- `Error` has a kind, a code, and the file, line and column.
+
+The features `xslt`, `config`, `raster` (PNG and JPEG), `system-fonts`, `fs`, `hyphenation`,
+`segment-icu`, `gif` and `tiff` are on by default; `woff` is not. The `fop` command, Python
+and WebAssembly use this library, and it uses the crates below: `fop-core` reads a document,
+`fop-layout` makes pages and `fop-render` writes them; the example `streaming` shows the
+last two.
 
 The programs in `examples/` run with `cargo run --example NAME`:
 
@@ -109,10 +122,11 @@ The programs in `examples/` run with `cargo run --example NAME`:
 
 ## Python and WebAssembly
 
-[fop-python](crates/fop-python/README.md) (package `fop2` on PyPI) and
-[fop-wasm](crates/fop-wasm/README.md) (package `@cooljapan/fop` on npm) convert
-XSL-FO to PDF, SVG and text, with fonts, limits and a function for warnings that the
-program supplies. They have the limits above.
+[fop-python](crates/fop-python/README.md) (package `fop2` on PyPI) has all formats and
+options of the library, XSLT included.
+[fop-wasm](crates/fop-wasm/README.md) (package `@cooljapan/fop` on npm) converts XSL-FO to
+PDF, SVG and text, with fonts, limits and a function for warnings that the program
+supplies. They have the limits above.
 
 ## Crates
 
@@ -129,7 +143,7 @@ program supplies. They have the limits above.
 | [`fop-pdf-renderer`](crates/fop-pdf-renderer/README.md) | PDF reader and rasterizer for checking the output; `fop-render-pdf` command |
 | [`fop-cli`](crates/fop-cli/README.md) | the `fop` command |
 | [`fop-python`](crates/fop-python/README.md), [`fop-wasm`](crates/fop-wasm/README.md) | bindings |
-| `fop` (this package) | examples, benchmarks and acceptance tests; no library |
+| `fop` (this package) | the library with a whole conversion in one call; examples, benchmarks and acceptance tests |
 
 ## Development
 

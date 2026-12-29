@@ -28,7 +28,7 @@ An audit after 0.1.2 compared the documentation with the output. The entries for
 - **Files that a document names**: `--base-uri` and `--allow`, which limits what may be read. `xml:base` is respected. A picture that is missing, damaged or not allowed is reported with its place in the document.
 - **Limits**: `--timeout`, `--limit NAME=NUMBER` and `--strict-limits`. A run that is stopped leaves no output file.
 - **Messages about the document** have names and severities: `--severity` and `--abort-on`. The JSON report lists them.
-- **Python**: `fop.Engine`, with fonts, access to files, limits, a time limit, and a function that receives the messages. **WebAssembly**: `FopProcessor`, with fonts and other files from the page, limits, a time limit and messages.
+- **Python**: `fop.Engine`, with fonts, access to files, limits, a time limit, and a function that receives the messages. It writes all formats, to `bytes`, files, streams, or page by page to a function, and has the options of the command: XSLT with parameters, a configuration file, PDF/A, PDF/UA, tags, encryption and document information. Ctrl+C and `CancelToken` end a conversion. Errors have classes of their own with `kind`, `line`, `column` and `code`, which derive from `RuntimeError` as before, and some also from `ValueError`, `OSError` or `TimeoutError`. The package has type stubs with `py.typed`. **WebAssembly**: `FopProcessor`, with fonts and other files from the page, limits, a time limit and messages.
 - **XSLT** is built in: `-xml` and `-xsl` need no other program such as `xsltproc` any more. Stylesheets are XSLT 1.0 with the essentials of 2.0 and 3.0. What they read is subject to `--allow` and the limits. `--foout` writes the XSL-FO document, `--param` sets parameters, and `--catalog` names XML catalogs. New messages: `xslt.message`, `xslt.dtd-not-read`, `xslt.secondary-result`, `xslt.catalog-not-read` and `xslt.unknown-parameter`. The limits hold for the trees that a stylesheet makes, and a parameter gets the type that the stylesheet declares for it, also with `static="yes"`.
 - **Configuration file** of Apache FOP: `--config` (`-c`) and `--relaxed`. Everything in it that has no effect is reported: `config.unknown`, `config.no-effect`, `config.other-format` and `config.not-read`.
 - The crate `fop-xslt`, which turns a stylesheet and a document into an `FoTree` without XML in between, and the feature `xslt` of `fop-cli`, which is on by default. For it, `FoTreeBuilder::events` takes a document as events, and there are `FoTree::set_default_page_size`, `ImageStoreOptions::with_default_dpi`, `Engine::with_image_options` and `Context::time_left`. `ImageStoreOptions` is no longer `Eq`.
@@ -49,7 +49,7 @@ An audit after 0.1.2 compared the documentation with the output. The entries for
 - **PDF files as a whole**: page labels with the format and prefix of the page numbers; `starting-state`, colour, weight and style of bookmarks; `fox:destination` for references from other documents; links to pages of other PDF files, and `show-destination="new"` for them; `pdf:embedded-file`, `pdf:catalog` and `pdf:info` of Apache FOP. New warnings: `render.pdf-entry-ignored`, `render.new-window-ignored`, `render.transparency-flattened` and `render.color-profile-left-out`.
 - Warnings for properties without an effect, such as `font-size-adjust`, `score-spaces`, `text-shadow`, `relative-position` and `indicate-destination`; [docs/LIMITATIONS.md](docs/LIMITATIONS.md#styles) has all of them. `clip` works for pictures.
 - Three new crates: `fop-context` (limits, cancellation, deadline and events of a job), `fop-resources` (URIs, access policy and images) and `fop-fonts` (search, fallback, shaping, metrics and subsets of fonts).
-- `fop_render::job`, a whole conversion in one call, with limits and events.
+- **The library `fop`**, the entry point for programs: `fop::process` converts XSL-FO, or XML with a stylesheet, to any format, with options for PDF, fonts, a configuration file, an access policy, limits, a timeout, cancelling and events, and one error type with kind, code and place. The command, Python and WebAssembly use it. Its parts, such as `xslt`, `raster` and `config`, are features.
 - `PdfDocument::encrypt`, and the complete metrics of the 14 standard fonts (`StandardFont` in `fop-types`).
 - Warnings with line and column for input that is unknown, invalid or not supported.
 - `Engine` and `Conversion` in `fop-render`: one set of fonts for layout and the PDF renderer. The `fop` command uses the fonts of the system.
@@ -83,6 +83,8 @@ An audit after 0.1.2 compared the documentation with the output. The entries for
 
 ### Moving from 0.1.x
 
+A program that converts whole documents needs only the library `fop`, see the [README](README.md#rust). The rest of this section is for those that use the crates below it.
+
 The libraries of 0.1.x laid out a tree into an `AreaTree` that was in memory as a whole, and gave it to a renderer. Now a renderer takes the tree of formatting objects and calls the layout itself, page by page:
 
 ```rust
@@ -109,7 +111,7 @@ let pdf = PdfRenderer::new().convert(&fo_tree)?;
 | `FontMetrics`, `FontRegistry` | `StandardFont` of `fop-types`, and `FontSession` of `fop-fonts` for all other fonts |
 | `Expression`, `EvalContext`, `Percentage`, `LengthUnit`, `FontContext`, `Size`, `Rect` of `fop-types`; `PropertyList`, `PropertyId`, `PropertyValue`, `PropertyValidator`, `ShorthandExpander`, `NestingValidator`, `EntityResolver`, `RelativeFontSize` of `fop-core` | gone; `ComputedStyle` has the finished values |
 | `fop_core::Namespace` | `fop_core::xml::Namespace` |
-| `FopError::XmlErrorWithLocation` | `FopError::XmlError`. Variants that nothing returned are gone |
+| `FopError::XmlErrorWithLocation` | `FopError::XmlError`. Variants that nothing returned are gone, and `FopError::Conformance` and `FontError::MustEmbed` say that a document cannot conform to PDF/A or PDF/UA |
 | the modules `image`, `parallel`, `ps`, `raster`, `svg`, `text` of `fop-render` | the names at the root of the crate |
 | the modules `error`, `glyph`, `graphics`, `image`, `rasterizer`, `text_extract` of `fop-pdf-renderer` | the names at the root of the crate, and in `content` those that a `DrawCommand` has; `PdfRenderer::extract_text` and `render_page` do the work |
 
