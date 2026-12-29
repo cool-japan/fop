@@ -59,6 +59,26 @@ fn lefts(content: &str) -> Vec<i32> {
         .collect()
 }
 
+/// A column with a container or a table of 50pt is 50pt wide, however long the text in them
+/// is: 200 are left over in the ratio of 50 to 24.
+#[test]
+fn columns_have_the_widths_of_containers_and_tables_in_them() {
+    let long = "aa bb cc dd ee ff gg hh";
+    let container = format!(
+        r#"<fo:block-container width="50pt"><fo:block>{long}</fo:block></fo:block-container>"#
+    );
+    let share = ["proportional-column-width(1)"];
+    let inner = |widths: &[&str]| table(r#"width="50pt""#, widths, &body(&[plain(&[long])]));
+    for content in [container, inner(&share), inner(&[])] {
+        let content = format!(
+            r#"<fo:table table-layout="auto"><fo:table-body><fo:table-row><fo:table-cell>{content}</fo:table-cell>{}</fo:table-row></fo:table-body></fo:table>"#,
+            cell("", "text")
+        );
+        let right = first(&content).into_iter().find(|line| line.0 == "text");
+        assert_eq!(right, Some(("text".into(), 50, 0)), "{content}");
+    }
+}
+
 /// 6.7.4, 7.28.9, 7.28.13 and 5.10.4 (proportional-column-width)
 #[test]
 fn columns_have_the_widths_that_are_asked_for() {

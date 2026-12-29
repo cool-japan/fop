@@ -11,6 +11,7 @@ pub(in crate::flow) mod paint;
 pub mod rows;
 
 use super::source::CellEdge;
+use super::viewport::Limits;
 use super::BlockItem;
 use super::Measure;
 use crate::events::TABLE_TOO_WIDE;
@@ -335,11 +336,12 @@ impl Table {
 
     /// Finishes the widths of the columns. `all` is the width that the table can have.
     pub(super) fn settle_widths(&mut self, all: Mpt) {
-        self.natural = columns::natural(&self.columns, all.max(0));
-        let width = self.object.style.dimensions.inline_progression.optimum;
-        if let Some(width) = width.given().and_then(LengthPercent::as_length) {
-            self.natural = self.natural.map(|natural| natural.max(width.to_mpt()));
-        }
+        // Percentages say nothing yet: they refer to what the width is wanted for.
+        let limits = Limits::new(&self.object.style.dimensions.inline_progression, None);
+        self.natural = match limits.given {
+            Some(width) => columns::natural_of(&self.columns, limits.clamp(width)),
+            None => columns::natural(&self.columns, all.max(0)).map(|width| limits.clamp(width)),
+        };
     }
 
     /// Whether its columns have room in a table of this width
