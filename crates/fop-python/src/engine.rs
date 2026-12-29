@@ -3,7 +3,9 @@
 use crate::caller::{self, Caller, Receiver};
 use crate::error::{no_file, to_python, wrong_value};
 use crate::event::Result as Report;
-use crate::options::{self, base_from, timeout_from, Options};
+use crate::options::{
+    self, base_from, entries, flag, list, paths, text, timeout_from, wrong_type, Options,
+};
 use crate::source::{format_from, page_receiver, Destination, Source, Stream};
 use fop::{AccessPolicy, Context, Format, Limits, Output, OutputOptions, Severity, Uri};
 use fop_fonts::{events::UNREADABLE, FontSetBuilder};
@@ -14,7 +16,7 @@ use fop_resources::{
 use pyo3::exceptions::{PyOverflowError, PyTypeError};
 use pyo3::prelude::*;
 use pyo3::pybacked::PyBackedBytes;
-use pyo3::types::{PyBytes, PyDict, PyMapping};
+use pyo3::types::{PyBool, PyBytes, PyDict, PyMapping};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -81,21 +83,21 @@ impl Engine {
     ///     strict_validation: whether to refuse documents with wrong nesting and
     ///         unknown elements and properties
     #[new]
-    #[pyo3(signature = (*, fonts=Vec::new(), font_dirs=Vec::new(), system_fonts=true,
-        config=None, base_url=None, allow=Vec::new(), resolver=None, catalogs=Vec::new(),
+    #[pyo3(signature = (*, fonts=None, font_dirs=None, system_fonts=true,
+        config=None, base_url=None, allow=None, resolver=None, catalogs=None,
         hyphenation=None, limits=None, timeout=None, on_event=None, severities=None,
         abort_on="fatal", strict_validation=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
-        fonts: Vec<Bound<'_, PyAny>>,
-        font_dirs: Vec<PathBuf>,
+        fonts: Option<&Bound<'_, PyAny>>,
+        font_dirs: Option<&Bound<'_, PyAny>>,
         system_fonts: bool,
         config: Option<PathBuf>,
         base_url: Option<&Bound<'_, PyAny>>,
-        allow: Vec<PathBuf>,
+        allow: Option<&Bound<'_, PyAny>>,
         resolver: Option<Py<PyAny>>,
-        catalogs: Vec<PathBuf>,
+        catalogs: Option<&Bound<'_, PyAny>>,
         hyphenation: Option<&Bound<'_, PyMapping>>,
         limits: Option<&Bound<'_, PyMapping>>,
         timeout: Option<&Bound<'_, PyAny>>,
@@ -112,21 +114,22 @@ impl Engine {
                 return Err(PyTypeError::new_err(format!("{name} is not callable")));
             }
         }
-        let files = PolicyResolver::new(&AccessPolicy::below(allow), [])
+        let files = PolicyResolver::new(&AccessPolicy::below(paths("allow", allow)?), [])
             .map_err(|error| no_file(py, format!("allow: {error}")))?;
 
         let mut context = Context::new()
             .with_limits(limits)
             .with_system_fonts(system_fonts)
             .with_abort_on(severity_from(py, "abort_on", abort_on)?);
-        let fonts: Vec<OwnFont> = fonts.iter().map(OwnFont::from).collect::<PyResult<_>>()?;
+        let fonts = list("fonts", fonts)?.into_iter().enumerate();
+        let fonts: Vec<OwnFont> = fonts.map(OwnFont::from).collect::<PyResult<_>>()?;
         for font in &fonts {
             context = match font {
                 OwnFont::Bytes(bytes) => context.with_font_bytes(Arc::clone(bytes)),
                 OwnFont::File(path) => context.with_font_file(path),
             };
         }
-        for directory in &font_dirs {
+        for directory in &paths("font_dirs", font_dirs)? {
             if !directory.is_dir() {
                 let directory = directory.display();
                 return Err(no_file(
@@ -136,7 +139,7 @@ impl Engine {
             }
             context = context.with_font_directory(directory);
         }
-        for file in catalogs {
+        for file in paths("catalogs", catalogs)? {
             context = context.with_catalog(file);
         }
         if let Some(file) = config {
@@ -145,14 +148,15 @@ impl Engine {
         if let Some(enabled) = strict_validation {
             context = context.with_strict_validation(enabled);
         }
-        for item in items(severities)? {
-            let (name, value): (String, String) = item.extract()?;
-            let severity = severity_from(py, &format!("severities[\"{name}\"]"), &value)?;
+        for (name, value) in items("severities", severities)? {
+            let about = format!("severities[\"{name}\"]");
+            let severity = severity_from(py, &about, &text(&about, &value)?)?;
             context = context.with_severity(name, severity);
         }
         let mut patterns = Vec::new();
-        for item in items(hyphenation)? {
-            let (language, file): (String, PathBuf) = item.extract()?;
+        for (language, file) in items("hyphenation", hyphenation)? {
+            let about = || wrong_type(&format!("hyphenation[\"{language}\"]"), "a path", &file);
+            let file: PathBuf = file.extract().map_err(|_| about())?;
             if !file.is_file() {
                 let file = file.display();
                 return Err(no_file(
@@ -468,8 +472,8 @@ impl Engine {
     pub(crate) fn convert_file_simply(
         &self,
         py: Python<'_>,
-        input: &str,
-        output: &str,
+        input: PathBuf,
+        output: PathBuf,
         format: Format,
     ) -> PyResult<()> {
         caller::run(py, None, |caller| {
@@ -486,11 +490,12 @@ enum OwnFont {
 }
 
 impl OwnFont {
-    fn from(font: &Bound<'_, PyAny>) -> PyResult<Self> {
-        Ok(match font.extract::<PyBackedBytes>() {
-            Ok(bytes) => Self::Bytes(Arc::from(&bytes[..])),
-            Err(_) => Self::File(font.extract()?),
-        })
+    fn from((index, font): (usize, Bound<'_, PyAny>)) -> PyResult<Self> {
+        if let Ok(bytes) = font.extract::<PyBackedBytes>() {
+            return Ok(Self::Bytes(Arc::from(&bytes[..])));
+        }
+        let wrong = |_| wrong_type(&format!("fonts[{index}]"), "a path or bytes", &font);
+        font.extract().map(Self::File).map_err(wrong)
     }
 }
 
@@ -569,9 +574,11 @@ impl ResourceResolver for PythonResolver {
     }
 }
 
-fn items<'py>(mapping: Option<&Bound<'py, PyMapping>>) -> PyResult<Vec<Bound<'py, PyAny>>> {
-    let items = mapping.map(|mapping| mapping.items()).transpose()?;
-    Ok(items.into_iter().flatten().collect())
+fn items<'py>(
+    about: &str,
+    mapping: Option<&Bound<'py, PyMapping>>,
+) -> PyResult<Vec<(String, Bound<'py, PyAny>)>> {
+    mapping.map_or_else(|| Ok(Vec::new()), |mapping| entries(about, mapping))
 }
 
 fn severity_from(py: Python<'_>, about: &str, name: &str) -> PyResult<Severity> {
@@ -593,22 +600,27 @@ fn severity_from(py: Python<'_>, about: &str, name: &str) -> PyResult<Severity> 
 /// Reads `{"strict": bool, "max_pages": int | None, ...}`.
 fn limits_from(options: &Bound<'_, PyMapping>) -> PyResult<Limits> {
     let py = options.py();
-    let strict = options.contains("strict")? && options.get_item("strict")?.extract()?;
+    let strict =
+        options.contains("strict")? && flag("limits[\"strict\"]", &options.get_item("strict")?)?;
     let mut limits = if strict {
         Limits::strict()
     } else {
         Limits::default()
     };
-    for item in options.items()? {
-        let (name, value): (String, Bound<'_, PyAny>) = item.extract()?;
+    for (name, value) in entries("limits", options)? {
         if name == "strict" {
             continue;
+        }
+        let wrong = || wrong_type(&format!("limits[\"{name}\"]"), "an int or None", &value);
+        // Python takes True for 1.
+        if value.is_instance_of::<PyBool>() {
+            return Err(wrong());
         }
         let maximum: Option<u64> = value.extract().map_err(|error: PyErr| {
             if error.is_instance_of::<PyOverflowError>(py) {
                 wrong_value(py, format!("{name}: {value} is not a number from 0 up"))
             } else {
-                error
+                wrong()
             }
         })?;
         limits = match name.as_str() {

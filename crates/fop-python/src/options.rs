@@ -8,7 +8,9 @@ use fop::{
 };
 use pyo3::exceptions::{PyOverflowError, PyTypeError};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyMapping, PyString};
+use pyo3::pybacked::PyBackedBytes;
+use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyMapping, PyString};
+use std::path::PathBuf;
 use std::time::Duration;
 
 /// All names, in the order of the documentation
@@ -166,19 +168,19 @@ pub(crate) fn read<'py>(
     Ok((options, output))
 }
 
-fn wrong_type(name: &str, expected: &str, value: &Bound<'_, PyAny>) -> PyErr {
+pub(crate) fn wrong_type(name: &str, expected: &str, value: &Bound<'_, PyAny>) -> PyErr {
     let kind = value.get_type();
     let kind = kind.name().map(|name| name.to_string()).unwrap_or_default();
     PyTypeError::new_err(format!("{name} must be {expected}, not {kind}"))
 }
 
-fn text(name: &str, value: &Bound<'_, PyAny>) -> PyResult<String> {
+pub(crate) fn text(name: &str, value: &Bound<'_, PyAny>) -> PyResult<String> {
     let text = value.cast::<PyString>();
     let text = text.map_err(|_| wrong_type(name, "a str", value))?;
     Ok(text.to_cow()?.into_owned())
 }
 
-fn flag(name: &str, value: &Bound<'_, PyAny>) -> PyResult<bool> {
+pub(crate) fn flag(name: &str, value: &Bound<'_, PyAny>) -> PyResult<bool> {
     value
         .extract()
         .map_err(|_| wrong_type(name, "True or False", value))
@@ -186,6 +188,10 @@ fn flag(name: &str, value: &Bound<'_, PyAny>) -> PyResult<bool> {
 
 fn number(name: &str, value: &Bound<'_, PyAny>, least: u32, greatest: u32) -> PyResult<u32> {
     let py = value.py();
+    // Python takes True for 1.
+    if value.is_instance_of::<PyBool>() {
+        return Err(wrong_type(name, "an int", value));
+    }
     let number = match value.extract::<u32>() {
         Ok(number) => Some(number),
         Err(error) if error.is_instance_of::<PyOverflowError>(py) => None,
@@ -239,19 +245,61 @@ fn permissions(value: &Bound<'_, PyAny>) -> PyResult<PdfPermissions> {
     Ok(permissions)
 }
 
+/// The values of an option that is a list; `None` is an empty one
+pub(crate) fn list<'py>(
+    name: &str,
+    value: Option<&Bound<'py, PyAny>>,
+) -> PyResult<Vec<Bound<'py, PyAny>>> {
+    let Some(value) = value else {
+        return Ok(Vec::new());
+    };
+    let wrong = || wrong_type(name, "a list", value);
+    // A single path or font, whose letters or bytes would be taken for the values
+    if value.is_instance_of::<PyString>() || value.extract::<PyBackedBytes>().is_ok() {
+        return Err(wrong());
+    }
+    value.try_iter().map_err(|_| wrong())?.collect()
+}
+
+pub(crate) fn paths(name: &str, value: Option<&Bound<'_, PyAny>>) -> PyResult<Vec<PathBuf>> {
+    let values = list(name, value)?.into_iter().enumerate();
+    let path = |(index, value): (usize, Bound<'_, PyAny>)| {
+        let path = value.extract();
+        path.map_err(|_| wrong_type(&format!("{name}[{index}]"), "a path", &value))
+    };
+    values.map(path).collect()
+}
+
+/// The entries of an option that is a dictionary
+pub(crate) fn entries<'py>(
+    about: &str,
+    mapping: &Bound<'py, PyMapping>,
+) -> PyResult<Vec<(String, Bound<'py, PyAny>)>> {
+    let mut entries = Vec::new();
+    for item in mapping.items()? {
+        let (name, value): (Bound<'py, PyAny>, Bound<'py, PyAny>) = item.extract()?;
+        entries.push((text(&format!("a name in {about}"), &name)?, value));
+    }
+    Ok(entries)
+}
+
 /// The values become text, as XSLT 1.0 sees them.
 fn parameters_from(value: &Bound<'_, PyAny>) -> PyResult<Vec<(String, String)>> {
     let mapping = value.cast::<PyMapping>();
     let mapping = mapping.map_err(|_| wrong_type("parameters", "a mapping", value))?;
     let mut parameters = Vec::new();
-    for item in mapping.items()? {
-        let (name, value): (String, Bound<'_, PyAny>) = item.extract()?;
+    for (name, value) in entries("parameters", mapping)? {
         let about = format!("parameters[\"{name}\"]");
-        let is_number = !value.is_instance_of::<pyo3::types::PyBool>()
-            && (value.is_instance_of::<pyo3::types::PyInt>()
-                || value.is_instance_of::<pyo3::types::PyFloat>());
-        let text = if is_number {
-            value.str()?.to_cow()?.into_owned()
+        let is_bool = value.is_instance_of::<PyBool>();
+        let text = if value.is_instance_of::<PyInt>() && !is_bool {
+            // An enumeration has another text, but this is its number.
+            value
+                .call_method0("__index__")?
+                .str()?
+                .to_cow()?
+                .into_owned()
+        } else if let Ok(number) = value.cast::<PyFloat>() {
+            number_text(&about, number)?
         } else {
             text(&about, &value).map_err(|_| wrong_type(&about, "a str or a number", &value))?
         };
@@ -260,14 +308,37 @@ fn parameters_from(value: &Bound<'_, PyAny>) -> PyResult<Vec<(String, String)>> 
     Ok(parameters)
 }
 
+/// A number as XPath 1.0 writes it (4.2): without an exponent, which it could not read
+fn number_text(about: &str, number: &Bound<'_, PyFloat>) -> PyResult<String> {
+    let value = number.value();
+    if value.is_infinite() {
+        let message = format!("{about}: a stylesheet cannot read the number {number}");
+        return Err(wrong_value(number.py(), message));
+    }
+    // There is no negative zero either.
+    Ok(if value == 0.0 {
+        "0".into()
+    } else {
+        value.to_string()
+    })
+}
+
 pub(crate) fn timeout_from(value: &Bound<'_, PyAny>) -> PyResult<Duration> {
-    let seconds: f64 = value
-        .extract()
-        .map_err(|_| wrong_type("timeout", "a number", value))?;
+    let seconds = match value.extract::<f64>() {
+        // An int that is greater than all floats
+        Err(error) if error.is_instance_of::<PyOverflowError>(value.py()) => Some(f64::INFINITY),
+        seconds => seconds.ok(),
+    };
+    // Python takes True for 1.
+    let seconds = seconds.filter(|_| !value.is_instance_of::<PyBool>());
+    let seconds = seconds.ok_or_else(|| wrong_type("timeout", "a number", value))?;
     Duration::try_from_secs_f64(seconds)
         .ok()
         .filter(|timeout| !timeout.is_zero())
-        .ok_or_else(|| wrong_value(value.py(), "timeout must be a number of seconds above 0"))
+        .ok_or_else(|| {
+            let message = "timeout must be a number of seconds above 0 and below 2**64";
+            wrong_value(value.py(), message)
+        })
 }
 
 /// A URI, or the path of a file or directory as `str` or `os.PathLike`
@@ -276,7 +347,7 @@ pub(crate) fn base_from(base: &Bound<'_, PyAny>) -> PyResult<Uri> {
     let uri = if let Ok(text) = base.extract::<String>() {
         fop::base_uri(&text)
     } else {
-        let path: std::path::PathBuf = base
+        let path: PathBuf = base
             .extract()
             .map_err(|_| wrong_type("base_url", "a str or a path", base))?;
         let is_directory = path.is_dir();

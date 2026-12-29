@@ -3,10 +3,10 @@
 use crate::caller::Caller;
 use crate::error::wrong_value;
 use fop::{Format, Input, Stylesheet};
-use pyo3::exceptions::PyTypeError;
+use pyo3::exceptions::{PyOSError, PyTypeError};
 use pyo3::prelude::*;
 use pyo3::pybacked::PyBackedBytes;
-use pyo3::types::PyString;
+use pyo3::types::{PyMemoryView, PyString};
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -19,7 +19,7 @@ pub(crate) enum Source {
 }
 
 impl Source {
-    /// Takes a `str` with the document, `bytes`, a path as `os.PathLike`, or an object with
+    /// Takes a `str` with the document, `bytes` or another buffer, a path as `os.PathLike`, or an object with
     /// `read()`. The second value is the name of that object, if it has one.
     pub fn new(source: &Bound<'_, PyAny>) -> PyResult<(Self, Option<String>)> {
         if let Some(source) = Self::data(source)? {
@@ -50,7 +50,15 @@ impl Source {
         if let Ok(text) = source.cast::<PyString>() {
             return Ok(Some(Self::Text(text.to_cow()?.into_owned())));
         }
-        Ok(source.extract::<PyBackedBytes>().ok().map(Self::Bytes))
+        if let Ok(bytes) = source.extract::<PyBackedBytes>() {
+            return Ok(Some(Self::Bytes(bytes)));
+        }
+        // Any other object with a buffer, such as a memoryview or a mapped file
+        let Ok(view) = PyMemoryView::from(source) else {
+            return Ok(None);
+        };
+        let bytes = view.call_method0("tobytes")?;
+        Ok(Some(Self::Bytes(bytes.extract::<PyBackedBytes>()?)))
     }
 
     pub fn input(&self) -> Input<'_> {
@@ -156,16 +164,31 @@ impl Stream {
             let mut rest = &data[..];
             while !rest.is_empty() {
                 let bytes = pyo3::types::PyBytes::new(py, rest);
-                let taken = object.bind(py).call_method1("write", (bytes,))?;
-                match taken.extract::<usize>() {
-                    Ok(taken @ 1..) if taken < rest.len() => rest = &rest[taken..],
-                    _ => break,
+                let object = object.bind(py);
+                let taken = object.call_method1("write", (bytes,))?;
+                match taken.extract::<i64>().map(usize::try_from) {
+                    Ok(Ok(taken @ 1..)) if taken < rest.len() => rest = &rest[taken..],
+                    Ok(Ok(1..)) => break,
+                    Ok(_) => return Err(takes_nothing()),
+                    // A raw stream says so that it is not ready. Others need not return
+                    // anything.
+                    Err(_) if taken.is_none() && is_raw(object)? => return Err(takes_nothing()),
+                    Err(_) => break,
                 }
             }
             Ok(())
         });
         written.ok_or_else(|| io::Error::other("the stream does not take the output"))
     }
+}
+
+fn takes_nothing() -> PyErr {
+    PyOSError::new_err("write() of the output has taken nothing")
+}
+
+fn is_raw(stream: &Bound<'_, PyAny>) -> PyResult<bool> {
+    let class = stream.py().import("io")?.getattr("RawIOBase")?;
+    stream.is_instance(&class)
 }
 
 impl Write for Stream {

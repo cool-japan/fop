@@ -1,5 +1,7 @@
 # Tests of the outputs, options, errors and threads of fop.Engine. engine.rs calls them.
 
+import array
+import enum
 import io
 import logging
 import pathlib
@@ -146,6 +148,24 @@ def test_outputs():
         own.write(TEXT, 5, "pdf")
 
 
+def test_no_input_file_is_overwritten():
+    own = engine(fonts=[FONT])
+    with directory() as path:
+        # The second page of out.svg would get the name of the document.
+        for name in ["out-page2.svg", "out.svg"]:
+            source = path / name
+            source.write_text(PAGES)
+            with raises(fop.OptionError, "overwrite", name):
+                own.convert_file(source, path / "out.svg")
+            assert source.read_text() == PAGES and list(path.iterdir()) == [source]
+            source.unlink()
+        config = path / "fop.svg"
+        config.write_text("<fop/>")
+        with raises(fop.OptionError, "overwrite", "fop.svg"):
+            engine(config=config).write(TEXT, config)
+        assert config.read_text() == "<fop/>"
+
+
 class Slow(io.RawIOBase):
     """Takes a few bytes at a time, as raw streams may"""
 
@@ -176,6 +196,17 @@ def test_a_stream_that_fails():
 
     with raises(Full, "page 1"):
         engine().write(PAGES, refuse, "png")
+    # A stream that takes nothing would lose the output, or never end.
+    class Nothing(io.RawIOBase):
+        def __init__(self, answer):
+            self.answer = answer
+
+        def write(self, data):
+            return self.answer
+
+    for answer in [0, None, -1]:
+        with raises(OSError, "has taken nothing"):
+            engine().write(TEXT, Nothing(answer), "pdf")
     slow = Slow()
     result = engine().write(PAGE % "<fo:block>A</fo:block>", slow, "svg")
     assert len(slow.data) == result.bytes and slow.data.rstrip().endswith(b"</svg>")
@@ -195,7 +226,9 @@ def test_sources():
         (path / "b.fo").write_text(picture("red.bmp"))
         assert b"<image" in engine(allow=[path]).convert(path / "b.fo", "svg")
     assert own.convert(io.BytesIO(TEXT.encode()), "svg") == expected
-    assert own.convert(memoryview(TEXT.encode()).tobytes(), "svg") == expected
+    data = TEXT.encode()
+    for source in [bytearray(data), memoryview(data), array.array("B", data)]:
+        assert own.convert(source, "svg") == expected
     # A str is a document, also if there could be such a file.
     with raises(fop.DocumentError):
         own.convert("a.fo")
@@ -235,8 +268,58 @@ def test_stylesheet():
         assert allowed.convert("<a>1</a>", "text", stylesheet=sheet).split() == [b"1"]
 
 
+def test_numbers_for_a_stylesheet():
+    own = engine()
+    add = SHEET.replace("concat(/a, $end)", "concat($end, ' ', $end + 1)")
+
+    class Size(int, enum.Enum):
+        LARGE = 7
+
+    # XPath 1.0, 3.7: a number has digits and a point, but no exponent.
+    for value, expected in [
+        (0.00001, "0.00001 1.00001"),
+        (1e20, "100000000000000000000 100000000000000000000"),
+        (4.0, "4 5"),
+        (-0.0, "0 1"),
+        (float("nan"), "NaN NaN"),
+        (Size.LARGE, "7 8"),
+    ]:
+        text = own.convert("<a/>", "text", stylesheet=add, parameters={"end": value})
+        assert text.decode().strip() == expected, (value, text)
+    with raises(fop.OptionError, 'parameters["end"]', "inf"):
+        own.convert("<a/>", stylesheet=add, parameters={"end": float("inf")})
+    with raises(TypeError, "a name in parameters must be a str, not int"):
+        own.convert("<a/>", stylesheet=add, parameters={1: "a"})
+
+
+def test_events_name_their_file():
+    # The block is on line 7 of the sheet, and its property is unknown.
+    sheet = SHEET.replace("<fo:block>", '<fo:block colour="red">')
+    line = sheet[: sheet.index("<fo:block ")].count("\n") + 1
+    with directory() as path:
+        (path / "a.xsl").write_text(sheet)
+        for stylesheet, name in [(sheet, "stylesheet"), (path / "a.xsl", str(path / "a.xsl"))]:
+            events = []
+            engine(events).convert("<a>1</a>", "svg", stylesheet=stylesheet)
+            [event] = events
+            assert (event.id, event.line, event.file) == ("fo.unknown-property", line, name)
+            assert str(event).endswith(f"(in {name})")
+        config = path / "fop.xconf"
+        config.write_text("<fop>\n<bogus/></fop>")
+        events = []
+        engine(events, config=config).convert(TEXT, "text")
+        [event] = events
+        assert (event.id, event.line, event.file) == ("config.unknown", 2, str(config))
+    events = []
+    engine(events).convert(UNKNOWN, "svg")
+    assert events[0].file is None
+
+
 def test_stylesheet_errors():
     own = engine()
+    # The file that is not well-formed decides about the class.
+    error = caught(fop.StylesheetError, lambda: own.convert("<a/>", stylesheet="<xsl:x"))
+    assert (error.kind, error.file) == ("stylesheet", "stylesheet")
     wrong = SHEET.replace("<xsl:template match=", "<xsl:template match='/a['/>\n<xsl:template match=")
     error = caught(fop.StylesheetError, lambda: own.convert("<a/>", stylesheet=wrong))
     assert error.kind == "stylesheet" and error.line == 3, (error, error.line)
@@ -334,6 +417,31 @@ def test_raster_options():
 
 def test_wrong_options():
     own = engine()
+    for option in ["fonts", "font_dirs", "allow", "catalogs"]:
+        with raises(TypeError, f"{option} must be a list, not str"):
+            engine(**{option: "a"})
+        with raises(TypeError, f"{option}[1] must be a path"):
+            engine(**{option: [pathlib.Path("."), 5]})
+        assert repr(engine(**{option: None})) == "Engine(0 fonts)"
+    with raises(TypeError, "fonts must be a list, not bytes"):
+        engine(fonts=FONT)
+    with raises(TypeError, 'severities["fonts"] must be a str, not int'):
+        engine(severities={"fonts": 5})
+    with raises(TypeError, 'limits["max_pages"] must be an int or None, not str'):
+        engine(limits={"max_pages": "5"})
+    with raises(TypeError, 'limits["strict"] must be True or False, not str'):
+        engine(limits={"strict": "no"})
+    for timeout in [0, -1, 1e30, 10**400, float("nan")]:
+        with raises(fop.OptionError, "above 0 and below 2**64"):
+            own.convert(TEXT, timeout=timeout)
+    # Python takes True for 1.
+    for call, name in [
+        (lambda: own.convert(TEXT, "png", resolution=True), "resolution"),
+        (lambda: own.convert(TEXT, timeout=True), "timeout"),
+        (lambda: engine(limits={"max_pages": True}), "max_pages"),
+    ]:
+        with raises(TypeError, name, "not bool"):
+            call()
     with raises(TypeError, "convert()", "'titel'", "title"):
         own.convert(TEXT, titel="A")
     with raises(TypeError, "convert_file()", "'x'"):
@@ -454,6 +562,10 @@ def test_cancel_from_another_thread():
     with raises(fop.CancelledError):
         engine().convert(TEXT, cancel=token)
     own.convert(TEXT, cancel=fop.CancelToken())
+    # Also from a callback, at the last event of a short document
+    token = fop.CancelToken()
+    with raises(fop.CancelledError):
+        engine(on_event=lambda event: token.cancel()).convert(UNKNOWN, "text", cancel=token)
 
 
 def test_keyboard_interrupt():

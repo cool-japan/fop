@@ -77,8 +77,9 @@ With `converter.verbose = True`, problems with the document are written to
 
 ### Engine: all formats and options
 
-`Engine` has options for fonts, pictures and limits, and its methods those of the output. It reads the fonts once, so use one engine for many documents;
-several threads can use it at once.
+`Engine` has options for fonts, pictures and limits, and its methods those of the output.
+It reads the fonts once, so use one engine for many documents; several threads can use it
+at once.
 
 ```python
 engine = fop.Engine(
@@ -96,7 +97,7 @@ svg = engine.convert(fo, "svg").decode()
 |---|---|
 | `fonts=[...]` | paths of TrueType or OpenType files and collections, or their `bytes`. One that cannot be used raises `OptionError` |
 | `font_dirs=[...]` | directories with fonts, searched recursively |
-| `system_fonts=True` | whether to use the installed fonts. Those of the two options above come first |
+| `system_fonts=True` | whether to use the installed fonts. Those of the two options above come first. If the configuration file has a section for fonts, that has to ask for them too, with `<auto-detect/>` |
 | `config=None` | a [configuration file](https://github.com/cool-japan/fop/blob/master/crates/fop-cli/USAGE.md) of Apache FOP. Options in Python are stronger |
 | `base_url=None` | what relative references in documents are relative to: a URI, a file or a directory |
 | `allow=[...]` | files, and directories below which documents and stylesheets may read files. Without it, they can use `data:` URIs only |
@@ -119,7 +120,7 @@ svg = engine.convert(fo, "svg").decode()
 | `font_families()` | the names of all fonts, except the standard ones |
 
 The formats are `"pdf"`, `"ps"`, `"svg"`, `"png"`, `"jpeg"` and `"text"`. A source is a
-`str` or `bytes` with the document itself, a `pathlib.Path`, or a file object; a `str`
+`str`, `bytes` or another buffer with the document itself, a `pathlib.Path`, or a file object; a `str`
 is never taken for a path, except by `convert_file`. A `Result` has `pages`, `bytes` (the
 size), `files` and `events`. SVG, PNG and JPEG have a file for each page: `out.png`,
 `out-page2.png` and so on. If the conversion fails, no file is written or changed.
@@ -144,7 +145,7 @@ pictures = engine.convert_pages(fo, "png", resolution=150)
 |---|---|
 | `base_url=None` | like that of `Engine`, for this document |
 | `stylesheet=None` | an XSLT stylesheet, given like a source; the source is then any XML document |
-| `parameters=None` | a dictionary with parameters of the stylesheet |
+| `parameters=None` | a dictionary with parameters of the stylesheet; values are `str`, `int` or `float` |
 | `timeout=None` | like that of `Engine`, for this document |
 | `cancel=None` | a `CancelToken` |
 | `name=None` | the name of the document in messages |
@@ -164,7 +165,7 @@ pictures = engine.convert_pages(fo, "png", resolution=150)
 | `encryption=None` | `"aes256"` (the default), `"aes128"` or `"rc4"` |
 | `forbid=None` | what a reader without the owner password may not do: `"print"`, `"print-high-quality"`, `"copy"`, `"modify"`, `"annotate"`, `"fill-forms"`, `"accessibility"`, `"assemble"` |
 | `compress=None` | `False` for PDF without compression |
-| `threads=None` | threads for compression; 0 for one per processor |
+| `threads=None` | 2 writes the pages in a second thread while the layout goes on, and more are the same; 0 does so if there are several processors |
 
 A name that does not exist and a value of a wrong type raise `TypeError`. A value that is
 not possible, or an option for another format, raises `OptionError`. `None` is the same as
@@ -183,7 +184,8 @@ A limit that is exceeded raises `LimitError`, except `max_image_pixels` and
 ### Events
 
 An `Event` has `id`, such as `"resources.not-found"`, `severity`, `message`, `params`,
-and `line` and `column`, which are `None` if the place is not known. If `on_event` returns
+and `line` and `column`, which are `None` if the place is not known. They are in the
+document, or in the stylesheet or configuration file that `file` names. If `on_event` returns
 `False`, the conversion stops with `StoppedError`. An exception in one of your functions
 stops it too, and reaches you.
 

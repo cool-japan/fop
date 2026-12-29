@@ -47,7 +47,14 @@ impl Event {
         &self.0.message
     }
 
-    /// The line in the document, or None
+    /// The file that the place is in, or None if that is the document
+    #[getter]
+    fn file(&self) -> Option<&str> {
+        let param = |name| self.0.param(name);
+        param("stylesheet").or(param("path"))
+    }
+
+    /// The line in the document or in `file`, or None
     #[getter]
     fn line(&self) -> Option<usize> {
         self.0.location.map(|place| place.line)
@@ -69,12 +76,21 @@ impl Event {
         Ok(params)
     }
 
+    /// The place and the message
     fn __str__(&self) -> String {
-        self.0.to_string()
+        match self.file().filter(|_| self.0.location.is_some()) {
+            Some(file) => format!("{} (in {file})", self.0),
+            None => self.0.to_string(),
+        }
     }
 
     fn __repr__(&self) -> String {
-        format!("<fop.Event {} {}: {}>", self.0.severity, self.0.id, self.0)
+        format!(
+            "<fop.Event {} {}: {}>",
+            self.0.severity,
+            self.0.id,
+            self.__str__()
+        )
     }
 }
 

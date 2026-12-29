@@ -8,7 +8,7 @@ use fop::Format;
 use fop_core::FoTreeBuilder;
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
-use std::path::Path;
+use std::path::PathBuf;
 
 /// FOP converter for Python
 ///
@@ -38,6 +38,11 @@ impl FopConverter {
         } else {
             Receiver::Nobody
         })
+    }
+
+    /// Convert a file to another file, as the method of this name in Python
+    pub fn convert_file(&self, input_path: &str, output_path: &str) -> PyResult<()> {
+        self.convert_paths(input_path.into(), output_path.into())
     }
 
     fn convert(&self, document: &str, format: Format) -> PyResult<Vec<u8>> {
@@ -96,8 +101,9 @@ impl FopConverter {
     /// Args:
     ///     input_path: Path to the input XSL-FO file
     ///     output_path: Path to the output file (format detected from extension)
-    pub fn convert_file(&self, input_path: &str, output_path: &str) -> PyResult<()> {
-        let extension = Path::new(output_path).extension();
+    #[pyo3(name = "convert_file", signature = (input_path, output_path))]
+    fn convert_paths(&self, input_path: PathBuf, output_path: PathBuf) -> PyResult<()> {
+        let extension = output_path.extension();
         let format = match extension.and_then(|extension| extension.to_str()) {
             Some("svg") => Format::Svg,
             Some("txt") => Format::Text,

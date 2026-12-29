@@ -3,7 +3,7 @@
 #
 # Type stubs for the fop native extension module.
 
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping
 from os import PathLike
 from pathlib import Path
 from typing import Any, Literal, Protocol, TypedDict
@@ -122,8 +122,14 @@ class Event:
         ...
 
     @property
+    def file(self) -> str | None:
+        """The file that the place is in, such as the stylesheet or the configuration
+        file; ``None`` if that is the document."""
+        ...
+
+    @property
     def line(self) -> int | None:
-        """The line in the document, if known."""
+        """The line in the document or in ``file``, if known."""
         ...
 
     @property
@@ -188,14 +194,14 @@ class Engine:
     def __init__(
         self,
         *,
-        fonts: Sequence[_Path | bytes] = ...,
-        font_dirs: Sequence[_Path] = ...,
+        fonts: Iterable[_Path | bytes] | None = None,
+        font_dirs: Iterable[_Path] | None = None,
         system_fonts: bool = True,
         config: _Path | None = None,
         base_url: _Path | None = None,
-        allow: Sequence[_Path] = ...,
+        allow: Iterable[_Path] | None = None,
         resolver: Callable[[str, str], bytes | None] | None = None,
-        catalogs: Sequence[_Path] = ...,
+        catalogs: Iterable[_Path] | None = None,
         hyphenation: Mapping[str, _Path] | None = None,
         limits: Mapping[str, int | bool | None] | None = None,
         timeout: float | None = None,
@@ -242,8 +248,8 @@ class Engine:
         """Convert a document.
 
         Args:
-            source: The document as a string, as bytes in the encoding that it
-                declares, as a ``pathlib.Path`` or as a file object.
+            source: The document as a string, as bytes or another buffer in the
+                encoding that it declares, as a ``pathlib.Path`` or as a file object.
             format: The output format.
 
         Returns:
@@ -378,7 +384,7 @@ class FopConverter:
         """
         ...
 
-    def convert_file(self, input_path: str, output_path: str) -> None:
+    def convert_file(self, input_path: _Path, output_path: _Path) -> None:
         """Convert a file to another file.
 
         The output format is detected from the output file extension:

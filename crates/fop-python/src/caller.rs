@@ -33,6 +33,8 @@ pub(crate) struct Caller {
     raised: Mutex<Option<PyErr>>,
     /// Ends this conversion only
     pub token: CancelToken,
+    /// That of the program
+    given: Option<CancelToken>,
 }
 
 impl Caller {
@@ -52,12 +54,21 @@ impl Caller {
             let _ = answer.send(work(py));
         });
         self.calls.send(Message::Call(task)).ok()?;
-        match answered.recv().ok()? {
+        let answer = answered.recv().ok()?;
+        // The function may have cancelled the conversion itself.
+        self.look_at_token();
+        match answer {
             Ok(value) => Some(value),
             Err(error) => {
                 self.raise(error);
                 None
             }
+        }
+    }
+
+    fn look_at_token(&self) {
+        if self.given.as_ref().is_some_and(CancelToken::is_cancelled) {
+            self.token.cancel();
         }
     }
 
@@ -86,11 +97,9 @@ pub(crate) fn run<T: Send>(
         calls: calls.clone(),
         raised: Mutex::default(),
         token: CancelToken::default(),
+        given: cancel.cloned(),
     });
-    let is_cancelled = || cancel.is_some_and(CancelToken::is_cancelled);
-    if is_cancelled() {
-        caller.token.cancel();
-    }
+    caller.look_at_token();
     let result = std::thread::scope(|scope| {
         let theirs = Arc::clone(&caller);
         let worker = std::thread::Builder::new()
@@ -117,9 +126,7 @@ pub(crate) fn run<T: Send>(
             if let Err(interrupt) = py.check_signals() {
                 caller.raise(interrupt);
             }
-            if is_cancelled() {
-                caller.token.cancel();
-            }
+            caller.look_at_token();
         }
         py.detach(|| worker.join())
             .map_or_else(|panic| std::panic::resume_unwind(panic), PyResult::Ok)
