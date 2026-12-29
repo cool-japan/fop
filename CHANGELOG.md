@@ -55,7 +55,9 @@ An audit after 0.1.2 compared the documentation with the output. The entries for
 - `PdfDocument::encrypt`, and the complete metrics of the 14 standard fonts (`StandardFont` in `fop-types`).
 - Warnings with line and column for input that is unknown, invalid or not supported.
 - `Engine` and `Conversion` in `fop-render`: one set of fonts for layout and the PDF renderer. The `fop` command uses the fonts of the system.
-- An acceptance corpus of whole documents, with expectations derived by hand from the XSL-FO Recommendation (`tests/corpus`), and fuzz targets for layout and the PDF reader.
+- An acceptance corpus of whole documents, with expectations derived by hand from the XSL-FO Recommendation (`tests/corpus`), and fuzz targets for layout and the PDF reader. Its latest documents are a bank statement, a contract, a manual, a catalogue, a report in two languages and a certificate.
+- **Guides** for [moving from Apache FOP](docs/README.md#moving-from-apache-fop) and for [FOP as a service](docs/README.md#fop-as-a-service), the example `embedding`, and [a table of all formatting objects and properties](docs/LIMITATIONS.md#all-objects-and-properties) with what each does, which a test makes from the output.
+- A warning for `fo:color-profile`, which has no effect. The option `-copies` and more elements of the configuration file of Apache FOP are known by name in messages.
 - `NOTICE`, with the parts derived from Apache FOP and the licences of libraries that ask for it, and the licence text in every crate.
 - `deny.toml`, the dependency policy, and `rust-version` 1.89.
 

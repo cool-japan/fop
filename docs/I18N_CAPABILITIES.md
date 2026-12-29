@@ -44,4 +44,3 @@ called multilingual output complete. It never worked in converted documents.
 A program that uses the libraries hands over its fonts with an `Engine`; see
 `examples/embed_font.rs`.
 
-Stage 8 of the [plan](../TODO.md) continues this work.

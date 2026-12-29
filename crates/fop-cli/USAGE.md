@@ -273,7 +273,9 @@ embedding are not used for PDF and PostScript.
 
 In a PDF, the standard fonts are not embedded (other than with `--pdfa`), and all others are, with only the glyphs
 in use. Without the fonts of the system, the result depends only on the document and
-the options.
+the options. PNG and JPEG are an exception: they draw a standard font with a similar one, such as
+Liberation, from the files and directories named or else from the system, also with
+`--no-system-fonts`.
 
 ```bash
 fop input.fo output.pdf --font-dir fonts
@@ -319,6 +321,9 @@ fop input.fo output.pdf --allow pictures --abort-on error
 ```
 
 ## Limits
+
+[FOP as a service](../../docs/README.md#fop-as-a-service) says what else is needed for documents and
+stylesheets of strangers.
 
 | Option | Meaning |
 |---|---|
@@ -438,6 +443,9 @@ lost without an error, because the system puts `/dev/null` in its place.
 
 ## Command lines of Apache FOP
 
+The guide [Moving from Apache FOP](../../docs/README.md#moving-from-apache-fop) is also about its
+configuration file, its interface for Java, its extensions, and differences of the output.
+
 Single-dash options are translated before anything else. Words that are not
 known are errors; they are never read as a group of one-letter options.
 
@@ -462,7 +470,7 @@ fop -version
 | `-fo`, `-xml`, `-xsl`, `-param`, `-catalog`, `-foout`, `-c`, `-r`, `-pdf`, `-ps`, `-svg`, `-png`, `-txt`, `-out`, `-dpi`, `-q`, `-d`, `-version`, `-o`, `-u`, `-noprint` and the other restrictions, `-pdfa1b`, `-pdfprofile` with the profiles of `--pdfa`, `-a` | supported |
 | `-v` | alone: prints the version; otherwise shows more messages |
 | `-at` | an error: in Apache FOP it writes the area tree as XML, which is not supported. Use `-out` to choose a format by MIME type |
-| `-if`, `-ifin`, `-atin`, `-imagein`, `-pcl`, `-tiff`, `-rtf`, `-afp`, `-mif`, `-awt`, `-print`, `-x`, `-s`, `-l`, `-nocs` | an error |
+| `-if`, `-ifin`, `-atin`, `-imagein`, `-pcl`, `-tiff`, `-rtf`, `-afp`, `-mif`, `-awt`, `-print`, `-copies`, `-x`, `-s`, `-l`, `-nocs` | an error |
 | `-cache`, `-flush`, `-conserve` | an error, see below |
 
 ## Not supported yet

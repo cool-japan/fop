@@ -7,6 +7,9 @@
 #[path = "support/toml.rs"]
 mod toml;
 
+#[path = "../examples/embedding.rs"]
+mod embedding;
+
 use std::collections::BTreeSet;
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
@@ -241,4 +244,10 @@ fn readme_lists_the_examples() {
         .map(|stem| stem.to_string_lossy().into_owned())
         .collect();
     assert_eq!(listed, present);
+}
+
+/// The program that docs/README.md refers to does what it says.
+#[test]
+fn the_example_for_embedding_runs() {
+    embedding::main().expect("test: the example");
 }

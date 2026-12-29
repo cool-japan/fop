@@ -129,7 +129,9 @@ still be unusable.
 - The aural properties, such as `speak` and `volume`, have no effect (warning).
 - Properties that only serve something without an effect have no warning of their own, such
   as those for indexes and change bars. `content-type` has
-  none either: the type of a picture is seen from its content.
+  none either: the type of a picture is seen from its content. The
+  [table at the end](#all-objects-and-properties) has every property.
+- `fo:color-profile` has no effect (warning): `rgb-icc()` shows the sRGB values in it.
 - The fonts of the system (`font="caption"`, `system-font()`) are not known (warning).
 
 ## Text and inline content
@@ -241,7 +243,7 @@ still be unusable.
 | Encryption | Passwords on the command line can be seen by other users of the computer; in a configuration file they are plain text. Encrypted files cannot be checked with `--render-verify` |
 | SVG | Fonts are named, not embedded. Without them, a viewer shows other letters, but in the right places; Arabic and Indian words have one place each. Links to other pages are left out (warning) |
 | PostScript | The standard fonts have to be in the printer. Other fonts are embedded as outlines (type 3), which printers do not hint. A character without a font is printed as a box. Transparent colours are mixed with white, not with what lies beneath. No EPS, duplex or tray options |
-| PNG, JPEG | The standard fonts are drawn with similar ones of the system, such as Liberation; without any, the conversion of such a text fails. Characters that only a coloured font of the system has, such as many emoji, are shown, but with the warning `fonts.glyph-missing`; glyphs of the font table `SVG ` have one colour |
+| PNG, JPEG | The standard fonts are drawn with similar ones of the system, such as Liberation, even with `--no-system-fonts`; without any, the conversion of such a text fails. Characters that only a coloured font of the system has, such as many emoji, are shown, but with the warning `fonts.glyph-missing`; glyphs of the font table `SVG ` have one colour |
 | Plain text | Borders are not drawn, and there are no options for the encoding or the pitch |
 
 ## Command line, XSLT and bindings
@@ -290,9 +292,10 @@ The command line is compatible for the options that are implemented, but the
 output is not. Do not replace Apache FOP with this version. Most extensions
 (`fox:`; those that work are the rounded corners, `fox:destination`, `fox:alt-text`,
 `fox:abbreviation` and `fox:header`), the intermediate format, the area tree as XML, and the
-formats PCL, AFP, RTF and TIFF are missing. A line is 1.2 times as high as the font size by default, as
-in Apache FOP. A page without a size is A4. A migration guide will follow when the output
-can be compared.
+formats PCL, AFP, RTF and TIFF are missing. The guide
+[Moving from Apache FOP](README.md#moving-from-apache-fop) goes through options, configuration,
+interfaces, extensions and differences of the output. The output was not compared with that of
+Apache FOP.
 
 ## All objects and properties
 
