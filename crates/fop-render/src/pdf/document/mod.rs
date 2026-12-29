@@ -1,30 +1,44 @@
 //! The structure of a PDF file
 
+mod attachment;
 #[cfg(test)]
 pub(super) mod by_hand;
 mod gradient;
 pub(crate) mod info;
+mod labels;
+mod links;
+mod names;
 pub(crate) mod object;
 mod outline;
 pub(crate) mod parse;
 mod pdfa;
+mod pdfua;
 mod serialize;
 mod stream;
+pub(super) mod structure;
 mod types;
 mod vector;
+mod viewer;
 pub(crate) mod xmp;
+pub(crate) mod xmp_schemas;
 
 pub(super) use object::ObjectRef;
 pub(super) use stream::{DocumentStream, FormKind, PageParts};
+pub(super) use structure::Mark;
 pub(super) use vector::ShadingUse;
 
+pub(crate) use attachment::{is_mime_type, mime_type};
+pub use attachment::{FileRelationship, PdfAttachment};
+pub(super) use links::{is_remote, percent_decoded};
 pub use types::{
     Destination, LinkAnnotation, LinkDestination, PdfDocument, PdfInfo, PdfOutline, PdfOutlineItem,
+    TransparentImages, WindowUse,
 };
+pub use viewer::ViewerSettings;
 
 use fop_types::{FopError, Result};
 
-use crate::pdf::compliance::PdfCompliance;
+use crate::pdf::compliance::{PdfALevel, PdfCompliance};
 use crate::pdf::security::{EncryptionDict, PdfSecurity};
 
 impl PdfDocument {
@@ -43,7 +57,13 @@ impl PdfDocument {
             file_id: None,
             compress: true,
             compliance: PdfCompliance::Standard,
+            accessible: false,
             xmp_metadata: None,
+            viewer: ViewerSettings::default(),
+            attachments: Vec::new(),
+            named_destinations: Vec::new(),
+            transparent_images: TransparentImages::default(),
+            problems: Vec::new(),
         }
     }
 
@@ -55,36 +75,29 @@ impl PdfDocument {
         self.xmp_metadata = Some(xmp);
     }
 
-    /// Set the PDF compliance mode
+    /// Set the PDF compliance mode, and with PDF/A the version of PDF that it is based on
     ///
     /// # Errors
     /// Returns an error if PDF/A compliance is requested together with encryption,
-    /// since PDF/A-1b (ISO 19005-1) forbids encryption.
-    ///
-    /// Returns an error if PDF/UA-1 compliance is requested, because ISO 14289-1
-    /// requires a complete tagged-PDF structure tree (StructTreeRoot with real `K`
-    /// kids, `BDC`/`EMC` marked-content operators in every page stream, etc.) that
-    /// this implementation does not yet produce.  Emitting `/Marked true` and an
-    /// empty StructTreeRoot would be a false conformance claim rejected by veraPDF
-    /// and PAC.  Full tagged-PDF support is planned for a future release.
+    /// since all parts of ISO 19005 forbid encryption.
     pub fn set_compliance(&mut self, compliance: PdfCompliance) -> Result<()> {
-        if compliance.requires_pdfua() {
-            return Err(FopError::Generic(
-                "PDF/UA-1 tagged-PDF output is not yet implemented: \
-                 ISO 14289-1 requires a complete structure tree with marked-content \
-                 operators; a future release will add this feature"
-                    .to_string(),
-            ));
-        }
         if compliance.requires_pdfa() && (self.encryption.is_some() || self.security.is_some()) {
-            return Err(encrypted_pdfa());
+            return Err(encrypted_pdfa(compliance));
         }
-        // PDF/A requires PDF 1.4
-        if compliance.requires_pdfa() {
-            self.version = "1.4".to_string();
+        if let Some(level) = compliance.pdfa() {
+            let (major, minor) = level.pdf_version();
+            self.version = format!("{major}.{minor}");
+        } else if compliance.requires_pdfua() {
+            // ISO 14289-1 is based on ISO 32000-1.
+            self.version = "1.7".to_string();
         }
         self.compliance = compliance;
         Ok(())
+    }
+
+    /// Whether the file has the structure of the document
+    pub(crate) fn is_tagged(&self) -> bool {
+        self.accessible || self.compliance.is_tagged()
     }
 
     /// The index of an opacity
@@ -111,7 +124,7 @@ impl PdfDocument {
     /// When PDF/A is active, which forbids encryption (ISO 19005-1, 6.1.3).
     pub fn encrypt(&mut self, security: PdfSecurity) -> Result<()> {
         if self.compliance.requires_pdfa() {
-            return Err(encrypted_pdfa());
+            return Err(encrypted_pdfa(self.compliance));
         }
         self.security = Some(security);
         self.encryption = None;
@@ -126,7 +139,7 @@ impl PdfDocument {
     /// When PDF/A is active, which forbids encryption (ISO 19005-1, 6.1.3).
     pub fn set_encryption(&mut self, encryption: EncryptionDict, file_id: Vec<u8>) -> Result<()> {
         if self.compliance.requires_pdfa() {
-            return Err(encrypted_pdfa());
+            return Err(encrypted_pdfa(self.compliance));
         }
         self.encryption = Some(encryption);
         self.security = None;
@@ -135,10 +148,13 @@ impl PdfDocument {
     }
 }
 
-fn encrypted_pdfa() -> FopError {
-    FopError::Generic(
-        "PDF/A-1b compliance is incompatible with encryption (ISO 19005-1, 6.1.3)".to_string(),
-    )
+fn encrypted_pdfa(compliance: PdfCompliance) -> FopError {
+    let level = compliance.pdfa().unwrap_or(PdfALevel::A1b);
+    FopError::Generic(format!(
+        "{} compliance is incompatible with encryption ({}, 6.1.3)",
+        level.name(),
+        level.standard()
+    ))
 }
 
 impl Default for PdfDocument {
@@ -320,16 +336,14 @@ mod tests_extended {
                 PdfOutlineItem {
                     title: "Chapter 1".to_string(),
                     page_index: Some(0),
-                    internal_destination: None,
-                    external_destination: None,
                     children: vec![],
+                    ..Default::default()
                 },
                 PdfOutlineItem {
                     title: "Chapter 2".to_string(),
                     page_index: Some(1),
-                    internal_destination: None,
-                    external_destination: None,
                     children: vec![],
+                    ..Default::default()
                 },
             ],
         };
@@ -645,58 +659,28 @@ mod tests_document_comprehensive {
 
     // ── PDF/UA-1 honest error tests ───────────────────────────────────────────
 
-    /// `set_compliance(PdfUA1)` must return an error rather than silently
-    /// producing a PDF that falsely claims UA-1 conformance with an empty
-    /// StructTreeRoot (which veraPDF/PAC would reject).
+    /// PDF/UA is based on ISO 32000-1, which is PDF 1.7, and PDF/A-1 on PDF 1.4. A document
+    /// without a title and a language cannot conform (ISO 14289-1, 7.1 and 7.2), and one made
+    /// by hand has no structure for its content.
     #[test]
-    fn test_set_compliance_pdfua1_returns_not_implemented_error() {
-        use crate::pdf::compliance::PdfCompliance;
-        let mut doc = ByHand::new();
-        let result = doc.set_compliance(PdfCompliance::PdfUA1);
-        assert!(
-            result.is_err(),
-            "PDF/UA-1 set_compliance must return Err (tagged-PDF not implemented)"
-        );
-        let msg = result.unwrap_err().to_string();
-        assert!(
-            msg.contains("PDF/UA-1"),
-            "Error message must mention PDF/UA-1; got: {msg}"
-        );
-    }
-
-    /// `set_compliance(PdfA1bUA1)` must also error because the UA-1 part
-    /// is not implemented regardless of the PDF/A-1b part.
-    #[test]
-    fn test_set_compliance_pdfa1bua1_returns_not_implemented_error() {
-        use crate::pdf::compliance::PdfCompliance;
-        let mut doc = ByHand::new();
-        let result = doc.set_compliance(PdfCompliance::PdfA1bUA1);
-        assert!(
-            result.is_err(),
-            "PDF/A-1b+UA-1 set_compliance must return Err (UA-1 tagged-PDF not implemented)"
-        );
-        let msg = result.unwrap_err().to_string();
-        assert!(
-            msg.contains("PDF/UA-1"),
-            "Error message must mention PDF/UA-1; got: {msg}"
-        );
-    }
-
-    /// Even if a caller bypasses `set_compliance` by writing to the `pub`
-    /// `compliance` field directly, `to_bytes()` must still return an error
-    /// rather than emit false `/Marked true` + empty StructTreeRoot markers.
-    #[test]
-    fn test_to_bytes_pdfua1_via_direct_field_returns_error() {
-        use crate::pdf::compliance::PdfCompliance;
-        let mut doc = ByHand::new();
-        // Bypass set_compliance by writing the field directly.
-        doc.compliance = PdfCompliance::PdfUA1;
-        let result = doc.to_bytes();
-        assert!(
-            result.is_err(),
-            "to_bytes() with PdfUA1 compliance must return Err, not a non-conformant PDF"
-        );
-        // Also verify the false markers are absent — to_bytes errored before writing them.
-        // (The error path means no bytes are returned, so there is nothing to scan.)
+    fn pdfua_needs_a_title_a_language_and_embedded_fonts() {
+        use crate::pdf::compliance::{PdfALevel, PdfCompliance};
+        for (mode, version) in [
+            (PdfCompliance::PdfUA1, "1.7"),
+            (PdfCompliance::PdfAUA1(PdfALevel::A1b), "1.4"),
+        ] {
+            let mut document = ByHand::new();
+            document.set_compliance(mode).expect("test: a mode");
+            assert_eq!(document.version, version);
+            assert!(document.is_tagged());
+            let error = document.to_bytes().expect_err("test: refused").to_string();
+            for part in [
+                "PDF/UA-1 (ISO 14289-1)",
+                "no title (7.1)",
+                "language is not known (7.2)",
+            ] {
+                assert!(error.contains(part), "{part}: {error}");
+            }
+        }
     }
 }

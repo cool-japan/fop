@@ -2,11 +2,8 @@
 
 use super::glyphs::{Drawn, Look};
 use super::*;
+use crate::build_font;
 use crate::paint::TextRun;
-
-#[allow(dead_code)]
-#[path = "../../../fop-fonts/tests/support/build_font.rs"]
-pub(super) mod build_font;
 
 mod files {
     use super::*;

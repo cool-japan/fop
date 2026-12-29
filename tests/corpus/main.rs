@@ -13,6 +13,7 @@ mod images;
 mod poppler;
 mod runner;
 mod source;
+mod structure;
 // The integration target uses the parts of the support module unused here.
 #[allow(dead_code)]
 #[path = "../support/mod.rs"]

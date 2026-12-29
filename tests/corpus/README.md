@@ -139,5 +139,6 @@ changes one thing at a time, for example moves or drops a word, and expects the
 matching check to fail. `engine.rs` compares a page made by hand with the PDF file it
 becomes. `formats.rs`, `geometry.rs`, `containers.rs` and `together.rs` compare what the
 formats show of the same pages.
-`poppler.rs` compares the position of every word with `pdftotext -bbox`; it prints
+`structure.rs` compares the text of tagged PDF files, in the order of their structure, with that of
+the documents. `poppler.rs` compares the position of every word with `pdftotext -bbox`; it prints
 `SKIPPED` if that program is not installed.

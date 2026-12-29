@@ -1,5 +1,6 @@
 //! The FO tree
 
+use super::extensions::Extensions;
 use super::id_registry::IdRegistry;
 use super::node::{FoNode, FoNodeData};
 use crate::style::{ComputedStyle, Context, PageSize, StyleResolver};
@@ -60,6 +61,8 @@ pub struct FoTree {
     pub document_lang: Option<String>,
     /// The `x:xmpmeta` elements in `fo:declarations`, each as XML
     pub xmp_packets: Vec<String>,
+    /// The elements of Apache FOP's extensions that say something about the whole document
+    pub extensions: Extensions,
     /// Problems in the document that did not keep the tree from being built
     pub diagnostics: Diagnostics,
 }
@@ -108,6 +111,18 @@ impl FoTree {
 
     pub(crate) fn get_mut(&mut self, id: NodeId) -> Option<&mut FoNode> {
         self.nodes.get_mut(id.index())
+    }
+
+    /// Whether a node is in an `fo:marker`, so that it is shown somewhere else
+    #[must_use]
+    pub fn is_in_marker(&self, id: NodeId) -> bool {
+        let is_inside = |node: &FoNode| {
+            node.specified.is_some() || matches!(node.data, FoNodeData::Marker { .. })
+        };
+        // Text has no attributes of its own.
+        let node = self.get(id);
+        let around = node.and_then(FoNode::parent).and_then(|id| self.get(id));
+        node.is_some_and(is_inside) || around.is_some_and(is_inside)
     }
 
     /// The number of nodes

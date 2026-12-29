@@ -28,13 +28,17 @@
 //! # Ok::<(), fop_core::FopError>(())
 //! ```
 
+mod accessibility;
 mod builder;
+mod extensions;
 mod fo_tree;
 mod id_registry;
 mod node;
 mod validation;
 
+pub use accessibility::Accessibility;
 pub use builder::{ElementStart, FoEvents, FoTreeBuilder};
+pub use extensions::{EmbeddedFile, Extensions, NamedDestination, PdfEntry, PdfEntryValue};
 pub use fo_tree::{FirstLineStyles, FoTree, NodeId};
 pub use id_registry::IdRegistry;
 pub use node::{

@@ -445,8 +445,8 @@ fn aural_properties_are_reported_once() {
 #[test]
 fn unknown_attributes_are_reported_once() {
     let tree = parse(
-        "<fo:block fnot-size='1pt' fox:alt-text='x' space-before.optimum='1pt' xml:space='default'/>
-         <fo:block fnot-size='1pt' fox:alt-text='x' space-before.optimum='1pt'/>",
+        "<fo:block fnot-size='1pt' fox:unknown='x' space-before.optimum='1pt' xml:space='default'/>
+         <fo:block fnot-size='1pt' fox:unknown='x' space-before.optimum='1pt'/>",
     );
     // XSL-FO 1.1 section 5.11: space-before.optimum is a property.
     assert_eq!(
@@ -746,4 +746,154 @@ fn illegal_nesting_is_reported() {
 #[test]
 fn a_kind_of_illegal_nesting_is_reported_once() {
     assert_eq!(nesting("<fo:inline/><fo:block/><fo:inline/>").len(), 1);
+}
+
+/// Extension elements of Apache FOP that are about the whole document
+fn extensions(content: &str) -> (crate::tree::Extensions, Vec<String>) {
+    let document = format!(
+        r#"<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format" xmlns:fox="http://xmlgraphics.apache.org/fop/extensions" xmlns:pdf="http://xmlgraphics.apache.org/fop/extensions/pdf"><fo:declarations>{content}</fo:declarations></fo:root>"#
+    );
+    let tree = FoTreeBuilder::new().parse(document.as_bytes());
+    let tree = tree.expect("test: document is not aborted");
+    let messages = warnings(&tree).into_iter().map(|(_, message)| message);
+    (tree.extensions.clone(), messages.collect())
+}
+
+#[test]
+fn embedded_files_and_destinations() {
+    let (found, messages) = extensions(
+        "<fox:destination internal-destination=' a '/><fox:destination/>\
+         <pdf:embedded-file filename='a.xml' src='url(b.xml)' description='' \
+         mime-type='text/xml' relationship='Data' colour='red'/>\
+         <pdf:embedded-file filename='a.xml'/>",
+    );
+    let ids: Vec<&str> = found.destinations.iter().map(|d| d.id.as_str()).collect();
+    assert_eq!(ids, ["a"]);
+    let [file] = &found.embedded_files[..] else {
+        panic!("test: {:?}", found.embedded_files);
+    };
+    assert_eq!(
+        (file.filename.as_str(), file.src.as_str()),
+        ("a.xml", "url(b.xml)")
+    );
+    assert_eq!(file.description, None);
+    assert_eq!(file.mime_type.as_deref(), Some("text/xml"));
+    assert_eq!(file.relationship.as_deref(), Some("Data"));
+    assert_eq!(
+        messages,
+        [
+            "fox:destination is ignored, because it has no internal-destination",
+            "the attribute colour of pdf:embedded-file has no effect",
+            "pdf:embedded-file is ignored, because it has no src",
+        ]
+    );
+}
+
+#[test]
+fn dictionaries_of_pdf() {
+    use crate::tree::PdfEntryValue::{Array, Boolean, Dictionary, Name, Number, String as Text};
+    let (found, messages) = extensions(
+        "<pdf:catalog><pdf:name key='PageMode'> UseNone </pdf:name>\
+         <pdf:dictionary key='V'><pdf:boolean key='A'>true</pdf:boolean>\
+         <pdf:number key='N'>2.5</pdf:number><pdf:number key='M'>two</pdf:number>\
+         <pdf:array key='L'><pdf:string>x &amp; y</pdf:string></pdf:array></pdf:dictionary>\
+         <pdf:boolean key='B'>yes</pdf:boolean><pdf:string>no key</pdf:string>\
+         <pdf:stream key='S'><pdf:name key='T'>t</pdf:name></pdf:stream>stray</pdf:catalog>\
+         <pdf:info><pdf:string key='Title'>t</pdf:string></pdf:info>",
+    );
+    let shown = |entries: &[crate::tree::PdfEntry]| -> Vec<(String, crate::tree::PdfEntryValue)> {
+        let entries = entries.iter();
+        entries
+            .map(|entry| (entry.key.clone(), entry.value.clone()))
+            .collect()
+    };
+    let catalog = shown(&found.catalog);
+    assert_eq!(catalog.len(), 2);
+    assert_eq!(
+        catalog[0],
+        ("PageMode".to_string(), Name("UseNone".to_string()))
+    );
+    let ("V", Dictionary(inner)) = (catalog[1].0.as_str(), &catalog[1].1) else {
+        panic!("test: {catalog:?}");
+    };
+    let inner = shown(inner);
+    assert_eq!(inner[0], ("A".to_string(), Boolean(true)));
+    assert_eq!(inner[1], ("N".to_string(), Number(2.5)));
+    let Array(items) = &inner[2].1 else {
+        panic!("test: {inner:?}");
+    };
+    assert_eq!(shown(items), [(String::new(), Text("x & y".to_string()))]);
+    assert_eq!(
+        shown(&found.info),
+        [("Title".to_string(), Text("t".to_string()))]
+    );
+    assert_eq!(
+        messages,
+        [
+            "the entry M is ignored: \"two\" is not a number",
+            "the entry B is ignored: \"yes\" is not true or false",
+            "pdf:string is ignored, because it has no key",
+            "the element pdf:stream is ignored here",
+            "the text \"stray\" is ignored here",
+        ]
+    );
+}
+
+/// XSL 1.1, 7.23.10
+#[test]
+fn states_of_bookmarks() {
+    let state = |value: &str| {
+        let content = format!(
+            "<fo:bookmark-tree><fo:bookmark internal-destination='a' {value}>\
+             <fo:bookmark-title>t</fo:bookmark-title></fo:bookmark></fo:bookmark-tree>"
+        );
+        let tree = parse(&content);
+        let closed = tree.iter().find_map(|(_, node)| match node.data {
+            FoNodeData::Bookmark { is_closed, .. } => Some(is_closed),
+            _ => None,
+        });
+        (closed.expect("test: a bookmark"), codes(&tree).len())
+    };
+    assert_eq!(state(""), (false, 0));
+    assert_eq!(state("starting-state='show'"), (false, 0));
+    assert_eq!(state("starting-state='hide'"), (true, 0));
+    assert_eq!(state("starting-state='open'"), (false, 1));
+}
+
+/// The attributes of Apache FOP for accessibility are found by the name of their namespace,
+/// whatever its prefix is.
+#[test]
+fn accessibility_attributes() {
+    let tree = parse(
+        "<fo:external-graphic src='a.png' xmlns:f='http://xmlgraphics.apache.org/fop/extensions'
+             f:alt-text=' A cat ' fox:abbreviation=''/>
+         <fo:inline fox:abbreviation='and so on'>etc.</fo:inline>
+         <fo:table-column fox:header='true'/><fo:table-cell fox:header='false'/>
+         <fo:table-cell fox:header='yes'/>
+         <fo:block fox:header='true' xmlns:fox='urn:other' fox:alt-text='x'/>",
+    );
+    let found: Vec<_> = tree
+        .iter()
+        .filter_map(|(_, node)| node.accessibility.as_deref().cloned())
+        .collect();
+    let expected = [
+        crate::tree::Accessibility {
+            alternative_text: Some("A cat".to_string()),
+            ..Default::default()
+        },
+        crate::tree::Accessibility {
+            expansion: Some("and so on".to_string()),
+            ..Default::default()
+        },
+        crate::tree::Accessibility {
+            is_header: true,
+            ..Default::default()
+        },
+    ];
+    assert_eq!(found, expected);
+    let found = codes(&tree);
+    let count = |code| found.iter().filter(|found| **found == code).count();
+    assert_eq!(count(DiagnosticCode::InvalidPropertyValue), 1);
+    // fox:header and fox:alt-text of the other namespace
+    assert_eq!(count(DiagnosticCode::UnsupportedExtensionAttribute), 2);
 }

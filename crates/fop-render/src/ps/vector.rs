@@ -18,6 +18,7 @@ const MAX_TOKENS: usize = 20_000;
 pub(super) const ABILITIES: Abilities = Abilities {
     vectors: true,
     masks: false,
+    transparency: true,
     blend: |mode| mode == usvg::BlendMode::Normal,
     tiles: TileUse::WithoutPictures,
     is_raster: false,

@@ -54,6 +54,11 @@ struct Document {
     cited: Vec<(String, String)>,
 }
 
+/// One of those documents
+pub fn random_document(seed: u64) -> String {
+    Document::new(seed).finish().0
+}
+
 impl Document {
     fn new(seed: u64) -> Self {
         Self {

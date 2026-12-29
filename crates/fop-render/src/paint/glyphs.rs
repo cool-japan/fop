@@ -42,12 +42,35 @@ pub(crate) enum Item<'a> {
     },
 }
 
+/// The order in which the parts of a line come
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LineOrder {
+    /// From left to right
+    Visual,
+    /// As the text is read
+    Reading,
+}
+
 /// Calls `each` for the visible parts of a line from left to right. The line has no images,
 /// so that runs for objects are characters of the text.
-pub(crate) fn items(line: &ShapedLine, mut each: impl FnMut(Item<'_>)) {
+pub(crate) fn items(line: &ShapedLine, each: impl FnMut(Item<'_>)) {
+    items_in(line, LineOrder::Visual, each);
+}
+
+/// The same in one of the orders
+pub(crate) fn items_in(line: &ShapedLine, order: LineOrder, mut each: impl FnMut(Item<'_>)) {
     let texts = line.runs.iter().find(|run| run.kind == RunKind::Text);
+    let is_reading = order == LineOrder::Reading && line.runs.iter().any(|run| run.level > 0);
     let mut start = Length::ZERO;
+    let mut runs = Vec::with_capacity(line.runs.len());
     for (number, run) in line.runs.iter().enumerate() {
+        runs.push((number, start, run));
+        start += line.run_width(number);
+    }
+    if is_reading {
+        runs.sort_by_key(|(_, _, run)| (run.range.start, run.range.end));
+    }
+    for (number, start, run) in runs {
         if run.kind == RunKind::Object {
             let font = texts.map_or(run.primary, |run| run.font);
             each(Item::Object {
@@ -74,7 +97,13 @@ pub(crate) fn items(line: &ShapedLine, mut each: impl FnMut(Item<'_>)) {
             room: usual_room(&glyphs),
             backwards: run.level % 2 == 1,
         });
-        for cluster in glyphs.chunk_by(|_, next| !next.first_of_cluster) {
+        let mut clusters = glyphs.chunk_by(|_, next| !next.first_of_cluster);
+        let is_reversed = is_reading && run.level % 2 == 1;
+        while let Some(cluster) = if is_reversed {
+            clusters.next_back()
+        } else {
+            clusters.next()
+        } {
             let Some(first) = cluster.first() else {
                 continue;
             };
@@ -88,7 +117,6 @@ pub(crate) fn items(line: &ShapedLine, mut each: impl FnMut(Item<'_>)) {
                 each(Item::Hint(first.x, text));
             }
         }
-        start += line.run_width(number);
     }
 }
 

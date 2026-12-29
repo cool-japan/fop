@@ -12,6 +12,9 @@ fn run_commands(source: &str, text: &str) -> usize {
     let mut path = dir.path("bin").into_os_string();
     path.push(":");
     path.push(std::env::var_os("PATH").unwrap_or_default());
+    // PDF/UA needs the language of the text.
+    let english = ONE_PAGE.replace("<fo:root ", r#"<fo:root xml:lang="en" "#);
+    dir.write("input.fo", english);
     dir.write("drawing.fo", drawing());
     dir.write("data.xml", "<data/>");
     dir.write("style.xsl", stylesheet("<xsl:value-of select='name(*)'/>"));

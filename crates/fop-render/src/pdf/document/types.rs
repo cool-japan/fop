@@ -4,11 +4,16 @@
 
 use std::collections::HashMap;
 
+use super::attachment::{PdfAttachment, WrittenFile};
 use super::object::{ObjectRef, PdfValue};
+use super::structure::Mark;
+use super::viewer::ViewerSettings;
 use crate::pdf::compliance::PdfCompliance;
 use crate::pdf::font::FontManager;
 use crate::pdf::image::ImageXObject;
 use crate::pdf::security::{EncryptionDict, PdfSecurity};
+use fop_context::Event;
+use fop_types::Color;
 
 /// PDF outline (bookmarks) structure
 #[derive(Debug, Clone)]
@@ -18,7 +23,7 @@ pub struct PdfOutline {
 }
 
 /// PDF outline item (bookmark)
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct PdfOutlineItem {
     /// Bookmark title
     pub title: String,
@@ -29,8 +34,20 @@ pub struct PdfOutlineItem {
     /// The `id` that the bookmark leads to
     pub internal_destination: Option<String>,
 
-    /// External destination URL
+    /// External destination URL; that of a PDF file on the same computer opens it there
     pub external_destination: Option<String>,
+
+    /// Whether the children are hidden until the reader opens the item
+    pub is_closed: bool,
+
+    /// The colour of the title; black without one. It is opaque.
+    pub color: Option<Color>,
+
+    /// Whether the title is bold
+    pub is_bold: bool,
+
+    /// Whether the title is italic
+    pub is_italic: bool,
 
     /// Nested child bookmarks
     pub children: Vec<PdfOutlineItem>,
@@ -50,31 +67,35 @@ pub struct Destination {
 /// Where links and bookmarks can lead to when the file is written
 pub(super) struct Targets<'a> {
     pub pages: &'a [ObjectRef],
+    pub files: &'a [WrittenFile],
     /// Places by the `id` of their element
     pub destinations: &'a HashMap<String, Destination>,
 }
 
 impl Targets<'_> {
+    /// The place of an `id`, if there is such an element
+    pub fn place(&self, id: &str) -> Option<PdfValue> {
+        let place = self.destinations.get(id)?;
+        let page = *self.pages.get(place.page_index)?;
+        Some(PdfValue::Array(vec![
+            page.into(),
+            PdfValue::name("XYZ"),
+            place.left.into(),
+            place.top.into(),
+            PdfValue::Null,
+        ]))
+    }
+
     /// The value of `/Dest` for an `id`: an explicit destination that keeps the zoom
     /// factor of the reader (ISO 32000-1, 12.3.2.2).
     ///
     /// For an unknown `id` it is a name that leads nowhere, which
     /// [`PdfValidator`](crate::pdf::PdfValidator) reports. `what` is the source.
     pub fn destination(&self, id: &str, what: &str) -> PdfValue {
-        let place = self.destinations.get(id);
-        match place.and_then(|place| Some((place, self.pages.get(place.page_index)?))) {
-            Some((place, &page)) => PdfValue::Array(vec![
-                page.into(),
-                PdfValue::name("XYZ"),
-                place.left.into(),
-                place.top.into(),
-                PdfValue::Null,
-            ]),
-            None => {
-                log::warn!("{what} leads to the unknown id \"{id}\"");
-                PdfValue::Bytes(id.as_bytes().to_vec())
-            }
-        }
+        self.place(id).unwrap_or_else(|| {
+            log::warn!("{what} leads to the unknown id \"{id}\"");
+            PdfValue::Bytes(id.as_bytes().to_vec())
+        })
     }
 }
 
@@ -86,13 +107,45 @@ pub struct LinkAnnotation {
 
     /// Link destination
     pub destination: LinkDestination,
+
+    /// What a reader says about it, in a tagged document
+    pub description: Option<String>,
+
+    /// The element that it belongs to, in a tagged document
+    pub(in crate::pdf) mark: Option<Mark>,
+}
+
+/// Where a reader opens another PDF file
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WindowUse {
+    /// As the reader likes, which is usually the same window
+    #[default]
+    AsUsual,
+    /// In a new window
+    New,
+}
+
+/// How a picture with transparent parts gets into a file of PDF/A-1, which must not have any
+/// transparency
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TransparentImages {
+    /// The conversion fails and says which images they are. That is the default, because the
+    /// document would look different otherwise wherever something is behind the picture.
+    #[default]
+    Refuse,
+    /// They are mixed with white. SVG images with transparent parts become pixels.
+    Flatten,
 }
 
 /// Link destination type
 #[derive(Debug, Clone)]
 pub enum LinkDestination {
-    /// External URL
-    External(String),
+    /// External URL. That of a PDF file on the same computer opens it there, in a new
+    /// window if that is asked for.
+    External(String, WindowUse),
+
+    /// A file of [`PdfDocument::attachments`] by its name
+    Attachment(String),
 
     /// Internal destination (element ID)
     Internal(String),
@@ -131,6 +184,13 @@ pub struct PdfInfo {
 
     /// Date of the last modification, in the same form; left out when it is not set
     pub modification_date: Option<String>,
+
+    /// Whether the document is prepared for printing on several plates: `True`, `False` or
+    /// `Unknown`
+    pub trapped: Option<String>,
+
+    /// Entries with names of the user. Those that the standard has are ignored here.
+    pub custom: Vec<(String, String)>,
 
     /// Document language (BCP 47 language tag, e.g. "en", "ja")
     /// Written as /Lang in the PDF catalog
@@ -179,12 +239,32 @@ pub struct PdfDocument {
     /// Whether streams are compressed (`FlateDecode`); on by default
     pub compress: bool,
 
-    /// PDF compliance mode (standard or PDF/A-1b; PDF/UA-1 is refused)
+    /// PDF compliance mode
     pub compliance: PdfCompliance,
+
+    /// Whether the file has the structure of the document (tagged PDF; ISO 32000-1, 14.8), so
+    /// that it can be read aloud or in another form. PDF/UA and the levels A of PDF/A have it
+    /// in any case.
+    pub accessible: bool,
 
     /// XMP packet of the user.
     ///
     /// The packet in the file is made from it, with the properties that `/Info` also
     /// has made equal to those of [`Self::info`]. Without it the packet has only them.
     pub xmp_metadata: Option<String>,
+
+    /// How a reader shows the document at first
+    pub viewer: ViewerSettings,
+
+    /// Files that become a part of this one
+    pub attachments: Vec<PdfAttachment>,
+
+    /// The ids of elements that other files can refer to by their name
+    pub named_destinations: Vec<String>,
+
+    /// What happens to transparent images in PDF/A-1; without effect otherwise
+    pub transparent_images: TransparentImages,
+
+    /// What was wrong in the document that these settings come from
+    pub(crate) problems: Vec<Event>,
 }

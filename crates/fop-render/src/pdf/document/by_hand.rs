@@ -90,8 +90,12 @@ impl PdfPage {
         destination: LinkDestination,
     ) {
         let rect = [x, y, x + width, y + height].map(Length::to_pt);
-        self.link_annotations
-            .push(LinkAnnotation { rect, destination });
+        self.link_annotations.push(LinkAnnotation {
+            rect,
+            destination,
+            description: None,
+            mark: None,
+        });
     }
 
     /// Adds text in Helvetica, which must not need an escape in a string.

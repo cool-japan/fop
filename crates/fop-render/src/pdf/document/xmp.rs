@@ -8,7 +8,8 @@ use quick_xml::events::{BytesStart, Event};
 use quick_xml::{Reader, XmlVersion};
 
 use super::info::Metadata;
-use crate::pdf::compliance::PdfCompliance;
+use super::xmp_schemas::Type;
+use crate::pdf::compliance::{PdfALevel, PdfCompliance};
 
 const X: &str = "adobe:ns:meta/";
 const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
@@ -17,6 +18,9 @@ const XMP: &str = "http://ns.adobe.com/xap/1.0/";
 const PDF: &str = "http://ns.adobe.com/pdf/1.3/";
 const PDFA_ID: &str = "http://www.aiim.org/pdfa/ns/id/";
 const PDFUA_ID: &str = "http://www.aiim.org/pdfua/ns/id/";
+const EXTENSION: &str = "http://www.aiim.org/pdfa/ns/extension/";
+const EXTENSION_SCHEMA: &str = "http://www.aiim.org/pdfa/ns/schema#";
+const EXTENSION_PROPERTY: &str = "http://www.aiim.org/pdfa/ns/property#";
 const XML: &str = "http://www.w3.org/XML/1998/namespace";
 const XMLNS: &str = "http://www.w3.org/2000/xmlns/";
 
@@ -29,62 +33,6 @@ const WELL_KNOWN: [(&str, &str); 7] = [
     ("pdf", PDF),
     ("pdfaid", PDFA_ID),
     ("pdfuaid", PDFUA_ID),
-];
-
-/// Predefined schemas that PDF/A-1 allows without an extension schema (ISO 19005-1,
-/// 6.7.8, which refers to the XMP specification of January 2004), with the names of their
-/// properties
-const PREDEFINED_PROPERTIES: [(&str, &[&str]); 4] = [
-    (
-        DC,
-        &[
-            "contributor",
-            "coverage",
-            "creator",
-            "date",
-            "description",
-            "format",
-            "identifier",
-            "language",
-            "publisher",
-            "relation",
-            "rights",
-            "source",
-            "subject",
-            "title",
-            "type",
-        ],
-    ),
-    (
-        XMP,
-        &[
-            "Advisory",
-            "BaseURL",
-            "CreateDate",
-            "CreatorTool",
-            "Identifier",
-            "MetadataDate",
-            "ModifyDate",
-            "Nickname",
-            "Thumbnails",
-        ],
-    ),
-    (PDF, &["Keywords", "PDFVersion", "Producer"]),
-    (PDFA_ID, &["part", "conformance", "amd"]),
-];
-
-/// More predefined schemas, whose properties are not checked one by one.
-///
-/// The schemas for camera raw data and for additional EXIF properties are not here,
-/// because they are not in the first edition of ISO 19005 for certain.
-const PREDEFINED_SCHEMAS: [&str; 7] = [
-    "http://ns.adobe.com/xap/1.0/rights/",
-    "http://ns.adobe.com/xap/1.0/mm/",
-    "http://ns.adobe.com/xap/1.0/bj/",
-    "http://ns.adobe.com/xap/1.0/t/pg/",
-    "http://ns.adobe.com/photoshop/1.0/",
-    "http://ns.adobe.com/tiff/1.0/",
-    "http://ns.adobe.com/exif/1.0/",
 ];
 
 /// Nesting of elements beyond which a packet is refused
@@ -139,6 +87,8 @@ pub(crate) struct PacketFields {
     pub creator_tool: Option<String>,
     pub created: Option<String>,
     pub modified: Option<String>,
+    pub trapped: Option<String>,
+    pub language: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -148,7 +98,7 @@ struct Attribute {
     value: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Default, Debug, Clone)]
 struct Element {
     name: String,
     namespace: String,
@@ -532,6 +482,20 @@ fn join_authors(values: &[String]) -> String {
     names.join("; ")
 }
 
+/// A property as others see it
+#[derive(Debug, Clone)]
+pub(crate) struct PropertyView {
+    pub namespace: String,
+    /// Without the prefix
+    pub name: String,
+    /// With the prefix that the packet has for it
+    pub qualified: String,
+    /// `Alt`, `Bag` or `Seq`
+    pub container: Option<&'static str>,
+    /// The values with their languages
+    pub values: Vec<(Option<String>, String)>,
+}
+
 /// A packet that was parsed
 #[derive(Debug, Clone)]
 pub(crate) struct Packet {
@@ -562,33 +526,145 @@ impl Packet {
             creator_tool: simple(XMP, "CreatorTool"),
             created: simple(XMP, "CreateDate"),
             modified: simple(XMP, "ModifyDate"),
+            trapped: simple(PDF, "Trapped"),
+            language: simple(DC, "language"),
         }
     }
 
-    /// Names of the properties that are in none of the schemas predefined for PDF/A-1
-    pub fn undefined_properties(&self) -> Vec<String> {
-        let mut names = Vec::new();
+    /// The properties of the document
+    pub fn properties(&self) -> Vec<PropertyView> {
+        let mut found = Vec::new();
         for description in descriptions(&self.root) {
-            let elements = description
-                .elements()
-                .map(|child| (&child.namespace, &child.name));
-            let attributes = description
-                .attributes
-                .iter()
-                .filter(|a| ![XMLNS, RDF, XML, ""].contains(&a.namespace.as_str()))
-                .map(|a| (&a.namespace, &a.name));
-            for (namespace, name) in elements.chain(attributes) {
-                let namespace = namespace.as_str();
-                let is_defined = PREDEFINED_SCHEMAS.contains(&namespace)
-                    || (PREDEFINED_PROPERTIES.iter())
-                        .any(|(uri, names)| *uri == namespace && names.contains(&local(name)));
-                if !is_defined && !names.contains(name) {
-                    names.push(name.clone());
+            for element in description.elements() {
+                let (form, values) = element.values();
+                let values = values.into_iter();
+                found.push(PropertyView {
+                    namespace: element.namespace.clone(),
+                    name: local(&element.name).to_string(),
+                    qualified: element.name.clone(),
+                    container: form.container(),
+                    values: values
+                        .map(|(language, text)| (language.map(str::to_string), text))
+                        .collect(),
+                });
+            }
+            for attribute in &description.attributes {
+                if ![XMLNS, RDF, XML, ""].contains(&attribute.namespace.as_str()) {
+                    found.push(PropertyView {
+                        namespace: attribute.namespace.clone(),
+                        name: local(&attribute.name).to_string(),
+                        qualified: attribute.name.clone(),
+                        container: None,
+                        values: vec![(None, attribute.value.clone())],
+                    });
                 }
+            }
+        }
+        found
+    }
+
+    /// Whether an extension schema of the packet describes a property
+    pub fn describes(&self, namespace: &str, name: &str) -> bool {
+        let schemas = extension_schemas(&self.root);
+        schemas.iter().any(|schema| schema.has(namespace, name))
+    }
+
+    /// Names of the properties that are in none of the schemas predefined for a level of PDF/A,
+    /// and in no extension schema of the packet
+    pub fn undefined_properties(&self, level: PdfALevel) -> Vec<String> {
+        let is_undefined = |property: &&PropertyView| {
+            let (namespace, name) = (&property.namespace, &property.name);
+            Type::of(namespace, name, level).is_none() && !self.describes(namespace, name)
+        };
+        self.names_of(is_undefined)
+    }
+
+    /// Names of the predefined properties whose values are not of the type of the property
+    pub fn wrong_properties(&self, level: PdfALevel) -> Vec<String> {
+        let is_wrong = |property: &&PropertyView| {
+            let kind = Type::of(&property.namespace, &property.name, level);
+            kind.is_some_and(|kind| !kind.fits(property))
+        };
+        self.names_of(is_wrong)
+    }
+
+    fn names_of(&self, is_wanted: impl Fn(&&PropertyView) -> bool) -> Vec<String> {
+        let mut names: Vec<String> = Vec::new();
+        for property in self.properties().iter().filter(is_wanted) {
+            if !names.contains(&property.qualified) {
+                names.push(property.qualified.clone());
             }
         }
         names
     }
+}
+
+/// The description of a schema in a packet (ISO 19005-1, 6.7.8; ISO 19005-2, 6.6.2.3)
+#[derive(Debug)]
+struct ExtensionSchema {
+    uri: String,
+    properties: Vec<String>,
+}
+
+impl ExtensionSchema {
+    fn has(&self, namespace: &str, name: &str) -> bool {
+        self.uri == namespace && self.properties.iter().any(|property| property == name)
+    }
+}
+
+impl Element {
+    /// A field of a structure, which can be an element or an attribute, and be in an
+    /// `rdf:Description` of its own (ISO 16684-1, 7.9.2)
+    fn field(&self, namespace: &str, name: &str) -> Option<String> {
+        let attribute = (self.attributes.iter())
+            .find(|a| a.namespace == namespace && local(&a.name) == name)
+            .map(|a| a.value.clone());
+        let element = || {
+            let field = self.elements().find(|child| child.is(namespace, name))?;
+            Some(field.text())
+        };
+        let inner = || {
+            let inner = self.elements().find(|child| child.is(RDF, "Description"))?;
+            inner.field(namespace, name)
+        };
+        non_empty(attribute.or_else(element).or_else(inner))
+    }
+
+    /// The structures in the array of a field
+    fn structures(&self, namespace: &str, name: &str) -> Vec<&Element> {
+        let field = self.elements().find(|child| child.is(namespace, name));
+        let Some(field) = field else {
+            let inner = self.elements().find(|child| child.is(RDF, "Description"));
+            return inner.map_or_else(Vec::new, |inner| inner.structures(namespace, name));
+        };
+        let arrays = field.elements().filter(|array| array.namespace == RDF);
+        let items = arrays.flat_map(Element::elements);
+        items.filter(|item| item.is(RDF, "li")).collect()
+    }
+}
+
+/// The extension schemas that say everything that they have to
+fn extension_schemas(root: &Element) -> Vec<ExtensionSchema> {
+    let descriptions = descriptions(root).into_iter();
+    let schemas = descriptions.flat_map(|of| of.structures(EXTENSION, "schemas"));
+    let complete = schemas.filter_map(|schema| {
+        schema.field(EXTENSION_SCHEMA, "schema")?;
+        schema.field(EXTENSION_SCHEMA, "prefix")?;
+        let properties = schema.structures(EXTENSION_SCHEMA, "property").into_iter();
+        let properties = properties.filter_map(|property| {
+            for field in ["valueType", "description"] {
+                property.field(EXTENSION_PROPERTY, field)?;
+            }
+            let category = property.field(EXTENSION_PROPERTY, "category")?;
+            matches!(category.as_str(), "internal" | "external")
+                .then(|| property.field(EXTENSION_PROPERTY, "name"))?
+        });
+        Some(ExtensionSchema {
+            uri: schema.field(EXTENSION_SCHEMA, "namespaceURI")?,
+            properties: properties.collect(),
+        })
+    });
+    complete.collect()
 }
 
 /// The packet of a document: what the user supplied, made to agree with `/Info`
@@ -596,7 +672,9 @@ pub(crate) fn build(
     packet: Option<&Packet>,
     metadata: &Metadata,
     compliance: PdfCompliance,
+    version: (u32, u32),
 ) -> Result<String> {
+    let level = compliance.pdfa();
     let mut root = match packet {
         Some(packet) => packet.root.clone(),
         None => Element::new("x:xmpmeta", X).declare("x", X),
@@ -620,7 +698,11 @@ pub(crate) fn build(
     }
 
     let date = |date: Option<super::info::PdfDate>| date.map(super::info::PdfDate::to_xmp);
-    let wanted: [(&str, &str, Form, Option<String>); 8] = [
+    // No predefined schema of PDF/A has `pdf:Trapped`, and `/Info` may say it alone.
+    let trapped = metadata.trapped.clone().filter(|_| level.is_none());
+    let version = format!("{}.{}", version.0, version.1);
+    let has_version = property(&root, PDF, "PDFVersion").is_some();
+    let wanted: [(&str, &str, Form, Option<String>); 10] = [
         (DC, "dc:title", Form::Alternatives, metadata.title.clone()),
         (DC, "dc:creator", Form::Sequence, metadata.author.clone()),
         (
@@ -639,12 +721,19 @@ pub(crate) fn build(
         ),
         (XMP, "xmp:CreateDate", Form::Simple, date(metadata.created)),
         (XMP, "xmp:ModifyDate", Form::Simple, date(metadata.modified)),
+        (PDF, "pdf:Trapped", Form::Simple, trapped),
+        (
+            PDF,
+            "pdf:PDFVersion",
+            Form::Simple,
+            has_version.then_some(version),
+        ),
     ];
     let mut properties = Vec::new();
     for (namespace, name, form, value) in wanted {
         let present = property(&root, namespace, local(name));
         if let (Some(value), Some((present, texts))) = (&value, &present) {
-            let same = if form == Form::Sequence && !compliance.requires_pdfa() {
+            let same = if form == Form::Sequence && level.is_none_or(|level| level.part() != 1) {
                 join_authors(texts) == *value
             } else if form == Form::Sequence {
                 // PDF/A-1 compares /Author with a sequence of one entry
@@ -675,17 +764,19 @@ pub(crate) fn build(
         (PDFA_ID, "part"),
         (PDFA_ID, "conformance"),
         (PDFA_ID, "amd"),
+        (PDFA_ID, "corr"),
         (PDFUA_ID, "part"),
     ] {
         remove(&mut root, namespace, name);
     }
-    if compliance.requires_pdfa() {
-        properties.push(make_property("pdfaid:part", PDFA_ID, Form::Simple, "1"));
+    if let Some(level) = level {
+        let part = level.part().to_string();
+        properties.push(make_property("pdfaid:part", PDFA_ID, Form::Simple, &part));
         properties.push(make_property(
             "pdfaid:conformance",
             PDFA_ID,
             Form::Simple,
-            "B",
+            level.conformance(),
         ));
     }
     if compliance.requires_pdfua() {
@@ -720,11 +811,52 @@ pub(crate) fn build(
         rdf.children.push(Node::Element(description));
         rdf.children.push(Node::Text("\n".to_string()));
     }
+    if level.is_some() && compliance.requires_pdfua() {
+        describe_pdfua(&mut root)?;
+    }
 
     let mut out = String::from("<?xpacket begin=\"\u{FEFF}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n");
     root.write(&mut out);
     out.push_str("\n<?xpacket end=\"w\"?>");
     Ok(out)
+}
+
+/// The description of `pdfuaid:part` that PDF/A wants, which does not know that schema
+const PDFUA_SCHEMA: &str = r##"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:pdfaExtension="http://www.aiim.org/pdfa/ns/extension/" xmlns:pdfaSchema="http://www.aiim.org/pdfa/ns/schema#" xmlns:pdfaProperty="http://www.aiim.org/pdfa/ns/property#">
+  <pdfaExtension:schemas><rdf:Bag xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:li xmlns:pdfaSchema="http://www.aiim.org/pdfa/ns/schema#" xmlns:pdfaProperty="http://www.aiim.org/pdfa/ns/property#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" rdf:parseType="Resource">
+    <pdfaSchema:schema>PDF/UA Universal Accessibility Schema</pdfaSchema:schema>
+    <pdfaSchema:namespaceURI>http://www.aiim.org/pdfua/ns/id/</pdfaSchema:namespaceURI>
+    <pdfaSchema:prefix>pdfuaid</pdfaSchema:prefix>
+    <pdfaSchema:property><rdf:Seq><rdf:li rdf:parseType="Resource">
+      <pdfaProperty:name>part</pdfaProperty:name>
+      <pdfaProperty:valueType>Integer</pdfaProperty:valueType>
+      <pdfaProperty:category>internal</pdfaProperty:category>
+      <pdfaProperty:description>Part of ISO 14289 that the document conforms to</pdfaProperty:description>
+    </rdf:li></rdf:Seq></pdfaSchema:property>
+  </rdf:li></rdf:Bag></pdfaExtension:schemas>
+</rdf:Description></rdf:RDF>"##;
+
+/// Adds that description, to the ones of the packet if it has any.
+fn describe_pdfua(root: &mut Element) -> Result<()> {
+    if (extension_schemas(root).iter()).any(|schema| schema.has(PDFUA_ID, "part")) {
+        return Ok(());
+    }
+    let mut ours = Packet::parse(PDFUA_SCHEMA)?.root;
+    if let Some(known) = root.find_mut(EXTENSION, "schemas") {
+        let array = ours.find_mut(RDF, "Bag").map(std::mem::take);
+        let known = known.elements_mut().find(|array| array.namespace == RDF);
+        if let (Some(array), Some(known)) = (array, known) {
+            known.children.extend(array.children);
+        }
+        return Ok(());
+    }
+    if let Some(rdf) = root.find_mut(RDF, "RDF") {
+        let ours = ours.children.into_iter();
+        rdf.children
+            .extend(ours.filter(|child| matches!(child, Node::Element(_))));
+        rdf.children.push(Node::Text("\n".to_string()));
+    }
+    Ok(())
 }
 
 /// Remove a property wherever it is given
@@ -819,8 +951,8 @@ mod tests {
     #[test]
     fn values_are_escaped() {
         let title = "A & B <c> \"d\" ]]> \u{1}";
-        let packet =
-            build(None, &metadata(title), PdfCompliance::Standard).expect("test: buildable");
+        let packet = build(None, &metadata(title), PdfCompliance::Standard, (1, 4))
+            .expect("test: buildable");
         assert!(packet.contains("A &amp; B &lt;c&gt;"), "{packet}");
         assert_eq!(
             value(&packet, DC, "title"),
@@ -850,7 +982,7 @@ mod tests {
         let fields = packet.fields();
         assert_eq!(fields.title.as_deref(), Some("Title"));
         assert_eq!(fields.author.as_deref(), Some("Ann; Bob & Co"));
-        assert_eq!(packet.undefined_properties(), ["acme:Order"]);
+        assert_eq!(packet.undefined_properties(PdfALevel::A1b), ["acme:Order"]);
     }
 
     #[test]
@@ -858,7 +990,7 @@ mod tests {
         let packet = Packet::parse(USER).expect("test: well-formed");
         let mut metadata = metadata("Title");
         metadata.author = packet.fields().author;
-        let out = build(Some(&packet), &metadata, PdfCompliance::Standard).expect("test");
+        let out = build(Some(&packet), &metadata, PdfCompliance::Standard, (1, 4)).expect("test");
         assert!(out.contains("Titel"), "the translation is kept: {out}");
         assert!(out.contains("<acme:Order>42</acme:Order>"));
         assert_eq!(
@@ -885,12 +1017,12 @@ mod tests {
         let packet = Packet::parse(
             "<x:xmpmeta><rdf:RDF><rdf:Description pdf:Trapped=\"False\" dc:rights=\"R\">\
              <dc:titel>T</dc:titel><dc:source>S</dc:source><xmp:Label>L</xmp:Label>\
-             <q:PageInfo xmlns:q=\"http://ns.adobe.com/xap/1.0/t/pg/\"/>\
+             <q:NPages xmlns:q=\"http://ns.adobe.com/xap/1.0/t/pg/\">3</q:NPages>\
              </rdf:Description></rdf:RDF></x:xmpmeta>",
         )
         .expect("test: well-formed");
         assert_eq!(
-            packet.undefined_properties(),
+            packet.undefined_properties(PdfALevel::A1b),
             ["dc:titel", "xmp:Label", "pdf:Trapped"]
         );
     }
@@ -903,7 +1035,8 @@ mod tests {
              </rdf:RDF></x:xmpmeta>",
         )
         .expect("test: well-formed");
-        let out = build(Some(&packet), &metadata("T"), PdfCompliance::PdfA1b).expect("test");
+        let out =
+            build(Some(&packet), &metadata("T"), PdfCompliance::PdfA1b, (1, 4)).expect("test");
         assert_eq!(
             value(&out, DC, "rights"),
             Some((Form::Alternatives, texts(&["A & B"])))
@@ -916,7 +1049,7 @@ mod tests {
         let packet = Packet::parse(USER).expect("test: well-formed");
         let mut metadata = metadata("New");
         metadata.author = Some("Ann; Bob & Co".to_string());
-        let out = build(Some(&packet), &metadata, PdfCompliance::PdfA1b).expect("test");
+        let out = build(Some(&packet), &metadata, PdfCompliance::PdfA1b, (1, 4)).expect("test");
         assert!(!out.contains("Titel"));
         assert_eq!(
             value(&out, DC, "title"),
@@ -940,7 +1073,13 @@ mod tests {
              </rdf:Description></rdf:RDF></x:xmpmeta>",
         )
         .expect("test: well-known prefixes");
-        let out = build(Some(&packet), &metadata("T"), PdfCompliance::Standard).expect("test");
+        let out = build(
+            Some(&packet),
+            &metadata("T"),
+            PdfCompliance::Standard,
+            (1, 4),
+        )
+        .expect("test");
         assert!(out.contains(r#"<x:xmpmeta xmlns:x="adobe:ns:meta/" xmlns:rdf="#));
     }
 
@@ -959,7 +1098,12 @@ mod tests {
             assert!(error.contains(message), "{packet}: {error}");
         }
         let other = Packet::parse("<html/>").expect("test: well-formed");
-        let error = build(Some(&other), &metadata("T"), PdfCompliance::Standard);
+        let error = build(
+            Some(&other),
+            &metadata("T"),
+            PdfCompliance::Standard,
+            (1, 4),
+        );
         assert!(error
             .expect_err("test: not XMP")
             .to_string()

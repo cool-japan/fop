@@ -106,7 +106,7 @@ impl<W: Write> DocumentStream<W> {
         content: &[u8],
     ) -> Result<String> {
         let form = self.writer.allocate();
-        self.write_form(page, form, bounds, content, FormKind::Mask)?;
+        self.write_form(page, form, bounds, content, FormKind::Mask, &[])?;
         let mask = PdfDict::of_type("Mask")
             .with("S", PdfValue::name("Luminosity"))
             .with("G", form);
@@ -138,7 +138,7 @@ impl<W: Write> DocumentStream<W> {
         content: &[u8],
     ) -> Result<String> {
         let target = self.writer.allocate();
-        self.write_form(page, target, bounds, content, FormKind::Plain)?;
+        self.write_form(page, target, bounds, content, FormKind::Plain, &[])?;
         let name = format!("Fs{}", self.shared.len());
         self.share("XObject", name.clone(), target);
         Ok(name)

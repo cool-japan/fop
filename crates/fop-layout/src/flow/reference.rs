@@ -23,7 +23,7 @@ use fop_context::{Context, Event, Severity};
 use fop_core::style::PageCitationStrategy;
 use fop_core::tree::{RetrieveBoundary, RetrievePosition};
 use fop_core::{ComputedStyle, FoNodeData, FoTree, NodeId, Result};
-use fop_types::{Length, Resource};
+use fop_types::{Length, Location, Resource};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
@@ -396,7 +396,8 @@ impl<'d> References<'d> {
         let mut waiting: Vec<_> = std::mem::take(&mut self.waiting).into_iter().collect();
         waiting.sort_unstable_by_key(|((_, cited), waiting)| (waiting.citation, *cited));
         for ((id, _), waiting) in waiting {
-            unresolved(services, self.tree, waiting.citation, &id)?;
+            let location = self.tree.get(waiting.citation).map(|node| node.location);
+            unresolved(services, self.tree, location, &id)?;
         }
         self.ready = self.late.keys().copied().collect();
         for (node, data) in self.tree.iter().map(|(id, node)| (id, &node.data)) {
@@ -408,6 +409,7 @@ impl<'d> References<'d> {
             | FoNodeData::Bookmark {
                 internal_destination: Some(id),
                 external_destination,
+                ..
             }) = data
             else {
                 continue;
@@ -415,7 +417,14 @@ impl<'d> References<'d> {
             let id = id.trim();
             let external = external_destination.as_deref().unwrap_or_default();
             if external.trim().is_empty() && !id.is_empty() && self.point(id).is_none() {
-                unresolved(services, self.tree, node, id)?;
+                let location = self.tree.get(node).map(|node| node.location);
+                unresolved(services, self.tree, location, id)?;
+            }
+        }
+        for destination in &self.tree.extensions.destinations {
+            if self.point(&destination.id).is_none() {
+                let location = Some(destination.location);
+                unresolved(services, self.tree, location, &destination.id)?;
             }
         }
         Ok(())
@@ -793,11 +802,17 @@ pub fn check_citation(services: Services<'_>, tree: &FoTree, citation: NodeId) -
     if tree.id_registry().has_id(id) {
         return Ok(());
     }
-    unresolved(services, tree, citation, id)
+    let location = tree.get(citation).map(|node| node.location);
+    unresolved(services, tree, location, id)
 }
 
 /// Reports a reference to an object that is not in the document or not on a page.
-fn unresolved(services: Services<'_>, tree: &FoTree, node: NodeId, id: &str) -> Result<()> {
+fn unresolved(
+    services: Services<'_>,
+    tree: &FoTree,
+    location: Option<Location>,
+    id: &str,
+) -> Result<()> {
     let message = if tree.id_registry().has_id(id) {
         format!("the object with the id \"{id}\" is not on any page, so nothing can refer to it")
     } else {
@@ -805,8 +820,8 @@ fn unresolved(services: Services<'_>, tree: &FoTree, node: NodeId, id: &str) -> 
     };
     let mut event = Event::new(UNRESOLVED_REFERENCE, Severity::Warning, message);
     event = event.with_param("ref-id", id);
-    if let Some(node) = tree.get(node) {
-        event = event.at(node.location);
+    if let Some(location) = location {
+        event = event.at(location);
     }
     Ok(services.ctx.report(event)?)
 }

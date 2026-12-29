@@ -565,7 +565,6 @@ pub(crate) fn encode_text_string(text: &str) -> Vec<u8> {
 }
 
 /// The text of a text string
-#[cfg(test)]
 pub(crate) fn decode_text_string(bytes: &[u8]) -> String {
     if let Some(utf16) = bytes.strip_prefix(&[0xFE, 0xFF]) {
         let units: Vec<u16> = utf16
@@ -595,7 +594,6 @@ pub(crate) fn encode_pdf_doc(text: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
-#[cfg(test)]
 fn pdf_doc_char(byte: u8) -> char {
     PDF_DOC_SPECIAL
         .iter()

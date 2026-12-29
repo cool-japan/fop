@@ -116,6 +116,122 @@ fn pdfa_fails_with_the_reasons() {
     }
 }
 
+/// ISO 19005-1 has no transparency (6.4), ISO 19005-2 has (6.2.10).
+#[test]
+fn levels_of_pdfa() {
+    let dir = Dir::new();
+    let glass = "data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 \
+                 width=%2210%22 height=%2210%22%3E%3Crect width=%2210%22 height=%2210%22 \
+                 opacity=%220.5%22/%3E%3C/svg%3E";
+    let picture = format!(r#"<fo:block><fo:external-graphic src="url('{glass}')"/></fo:block>"#);
+    let input = ONE_PAGE.replace("<fo:block>Hello from page one</fo:block>", &picture);
+    assert!(input.contains(glass));
+    dir.write("glass.fo", input);
+    for (level, part, conformance) in [
+        ("PDF/A-2b", 2, "B"),
+        ("2u", 2, "U"),
+        ("PDF/A-3b", 3, "B"),
+        ("3u", 3, "U"),
+    ] {
+        let option = format!("--pdfa={level}");
+        for threads in ["-j1", "-j2"] {
+            dir.fop(&[
+                "glass.fo",
+                "out.pdf",
+                &option,
+                threads,
+                "--validate",
+                "--strict",
+            ])
+            .expect_code(0);
+            let pdf = dir.read("out.pdf");
+            assert!(contains(&pdf, &format!("<pdfaid:part>{part}<")));
+            assert!(contains(
+                &pdf,
+                &format!("<pdfaid:conformance>{conformance}<")
+            ));
+        }
+    }
+    dir.fop(&["glass.fo", "refused.pdf", "--pdfa"])
+        .expect_code(1)
+        .expect_stderr("--pdfa-transparency flatten");
+    assert!(!dir.exists("refused.pdf"));
+    let flatten = [
+        "glass.fo",
+        "flat.pdf",
+        "--pdfa",
+        "--pdfa-transparency",
+        "flatten",
+        "--validate",
+    ];
+    dir.fop(&flatten)
+        .expect_code(0)
+        .expect_stderr("render.transparency-flattened");
+    assert!(contains(&dir.read("flat.pdf"), "<pdfaid:part>1<"));
+    dir.fop(&["glass.fo", "out.pdf", "--pdfa=PDF/A-1u"])
+        .expect_code(2)
+        .expect_stderr("the profiles are PDF/A-1a, 1b, 2a, 2b, 2u, 3a, 3b and 3u");
+}
+
+/// ISO 32000-1, 14.7 and ISO 14289-1. The document has no text, because that needs embedded
+/// fonts, and those of the system are not known here.
+#[test]
+fn tagged_files() {
+    let dir = Dir::new();
+    dir.write(
+        "in.fo",
+        ONE_PAGE.replace("<fo:block>", r#"<fo:block role="H1">"#),
+    );
+    dir.fop(&["in.fo", "plain.pdf", "--no-compress"])
+        .expect_code(0);
+    assert!(!contains(&dir.read("plain.pdf"), "/StructTreeRoot"));
+    dir.write(
+        "fop.xconf",
+        "<fop><accessibility>true</accessibility></fop>",
+    );
+    let common = ["in.fo", "a.pdf", "--no-compress", "--validate", "--strict"];
+    let mut files = Vec::new();
+    for more in [
+        &["-a"][..],
+        &["--accessibility", "-j2"],
+        &["-c", "fop.xconf"],
+    ] {
+        dir.fop(&[&common, more].concat()).expect_code(0);
+        files.push(dir.read("a.pdf"));
+    }
+    for entry in ["/Marked true", "/S /H1", "/H1 <</MCID 0>> BDC"] {
+        assert!(contains(&files[0], entry), "{entry}");
+    }
+    assert!(files.iter().all(|file| *file == files[0]));
+
+    let german = drawing().replace("<fo:root ", r#"<fo:root xml:lang="de" "#);
+    dir.write("de.fo", german);
+    dir.fop(&["de.fo", "ua.pdf", "--pdf-ua"])
+        .expect_code(1)
+        .expect_stderr("it has no title (7.1)");
+    assert!(!dir.exists("ua.pdf"));
+    for (options, entries) in [
+        (
+            &["--pdf-ua"][..],
+            &["<pdfuaid:part>1<", "/DisplayDocTitle true"][..],
+        ),
+        (
+            &["--pdfa=2a"],
+            &["<pdfaid:conformance>A<", "/StructTreeRoot"],
+        ),
+        (
+            &["--pdf-ua", "--pdfa=3a"],
+            &["<pdfuaid:part>1<", "<pdfaid:part>3<"],
+        ),
+    ] {
+        let common = ["de.fo", "ua.pdf", "--title", "T", "--validate", "--strict"];
+        dir.fop(&[&common, options].concat()).expect_code(0);
+        for entry in entries {
+            assert!(contains(&dir.read("ua.pdf"), entry), "{options:?}: {entry}");
+        }
+    }
+}
+
 /// The sequential and the parallel renderer have different entry points, and
 /// only one of them knows the FO tree.
 #[test]

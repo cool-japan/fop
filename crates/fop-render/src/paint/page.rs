@@ -5,7 +5,9 @@ use super::{is_vector, shape, Frame, LinkArea, Painter, Target, TextRun};
 use super::{Placed, Vectors};
 use crate::engine::Conversion;
 use fop_context::{Event, EventId, Severity};
-use fop_core::style::{self, BackgroundAttachment, BackgroundImage, BorderStyle, Visibility};
+use fop_core::style::{
+    self, BackgroundAttachment, BackgroundImage, BorderStyle, ShowDestination, Visibility,
+};
 use fop_core::{ComputedStyle, FoNodeData, FoTree, NodeId};
 use fop_layout::area::{Decoration, LinkTarget, PageNode, PageNodeKind};
 use fop_layout::flow::is_turned;
@@ -213,6 +215,7 @@ impl<'a> PageWalker<'a> {
             if is_page && open.is_empty() {
                 painter.begin_part(node);
             }
+            painter.enter(node, nodes.get(number + 1..end).unwrap_or_default());
             let place = frame(node.rect);
             match &node.kind {
                 PageNodeKind::Viewport { transform, clip } => {
@@ -288,6 +291,7 @@ impl<'a> PageWalker<'a> {
                         let on_page = bounds(now.matrix, place);
                         painter.begin_link(&LinkArea {
                             target,
+                            is_new: self.is_new_window(node.node),
                             frame: Some(place),
                             visible: now.visible.and_then(|seen| intersection(seen, on_page)),
                         });
@@ -304,6 +308,11 @@ impl<'a> PageWalker<'a> {
         }
         close(&mut open, usize::MAX, &mut now, painter);
         Ok(())
+    }
+
+    fn is_new_window(&self, link: Option<NodeId>) -> bool {
+        let link = link.and_then(|link| self.fo.get(link));
+        link.is_some_and(|link| link.style.semantics.show_destination == ShowDestination::New)
     }
 
     /// Whether the object is visible that made an area. `is_shown` tells it for the box
@@ -455,6 +464,7 @@ fn close(open: &mut Vec<Open>, number: usize, now: &mut Surroundings, painter: &
         if last.is_column {
             painter.end_column();
         }
+        painter.leave();
         *now = last.outside;
     }
 }

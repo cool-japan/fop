@@ -10,7 +10,7 @@ const MAX_PROBLEMS: usize = 20;
 /// Number of operands of an operator, or `None` when it varies.
 ///
 /// `Err` when there is no such operator.
-fn operand_count(operator: &str) -> Result<Option<usize>, ()> {
+pub(super) fn operand_count(operator: &str) -> Result<Option<usize>, ()> {
     Ok(Some(match operator {
         "q" | "Q" | "h" | "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" | "n" | "W"
         | "W*" | "BT" | "ET" | "T*" | "EMC" | "BX" | "EX" => 0,

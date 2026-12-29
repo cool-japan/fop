@@ -6,8 +6,8 @@
 
 use super::emoji::PictureFonts;
 use super::glyphs::Glyphs;
-use super::tests::build_font::FontBuilder;
 use super::*;
+use crate::build_font::FontBuilder;
 use crate::image_pixels::tests::png_file;
 use crate::paint::TextRun;
 use crate::sheet::{at, laid_out, placed, texts};

@@ -23,6 +23,7 @@ mod conformance_table_extended;
 mod error_tests;
 mod i18n_tests;
 mod inheritance_tests;
+mod pdf_document;
 mod pdf_fonts;
 mod pdf_output_regressions;
 mod pdf_text;
@@ -33,6 +34,7 @@ mod regression_tests;
 #[path = "../support/mod.rs"]
 mod support;
 mod table_tests;
+mod tagged_pdf;
 mod text_flow_tests;
 mod verify_tests;
 

@@ -311,11 +311,12 @@ pub fn conversion(job: &Job, format: OutputFormat, session: &Session) -> CliResu
         fonts(job, session)?
     };
     let is_pdf = format == OutputFormat::Pdf;
-    let is_pdfa = is_pdf && job.pdf.compliance.is_some_and(|mode| mode.requires_pdfa());
+    // PDF/A and PDF/UA need all fonts in the file.
+    let is_standard = is_pdf && job.pdf.compliance.is_some();
     let policy = FontPolicy {
         // SVG names its fonts, and an image shows only their shapes.
         need_embedding: is_pdf || format == OutputFormat::PostScript,
-        standard_fonts: if is_pdfa {
+        standard_fonts: if is_standard {
             StandardFonts::MustEmbed
         } else {
             StandardFonts::ByName
@@ -431,6 +432,8 @@ fn settings(options: &PdfOptions, mut document: PdfDocument) -> CliResult<PdfDoc
             })?;
         info!("PDF compliance mode: {compliance:?}");
     }
+    document.accessible = options.is_accessible;
+    document.transparent_images = options.transparent_images;
     if let Some(encryption) = &options.encryption {
         encryption.apply(&mut document)?;
     }

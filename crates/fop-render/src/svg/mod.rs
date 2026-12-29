@@ -223,7 +223,13 @@ impl Painter for PagePainter<'_> {
         };
         self.links.push(target.is_some());
         if let Some(target) = target {
-            self.graphics.push(format!(r#"<a xlink:href="{target}">"#));
+            let show = if link.is_new {
+                r#" xlink:show="new""#
+            } else {
+                ""
+            };
+            let start = format!(r#"<a xlink:href="{target}"{show}>"#);
+            self.graphics.push(start);
             // The rectangle can be clicked where nothing is painted, too.
             if let Some(frame) = link.frame {
                 let frame = frame_attributes(frame);

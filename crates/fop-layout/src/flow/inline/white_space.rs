@@ -15,6 +15,7 @@
 //! [`Unit::vanishes_at_end`] and [`Unit::vanishes_at_start`].
 
 use fop_core::style::{LinefeedTreatment, SuppressAtLineBreak, Text, WhiteSpaceTreatment};
+use fop_core::NodeId;
 
 /// Why a character of the document is not in the text of its paragraph
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -73,6 +74,8 @@ pub struct Unit {
     /// Whether it belongs to the same character of the document as the one before it, for
     /// example the second of the two capital letters of ß
     pub continues: bool,
+    /// The object or text of the document that it comes from
+    pub source: Option<NodeId>,
     treatment: WhiteSpaceTreatment,
     collapse: bool,
     suppress: SuppressAtLineBreak,
@@ -87,6 +90,7 @@ impl Unit {
             piece,
             kind: UnitKind::Character,
             continues: false,
+            source: None,
             treatment: text.white_space_treatment,
             collapse: text.white_space_collapse,
             suppress,
@@ -101,9 +105,19 @@ impl Unit {
             piece,
             kind,
             continues: false,
+            source: None,
             treatment: WhiteSpaceTreatment::Preserve,
             collapse: false,
             suppress: SuppressAtLineBreak::Retain,
+        }
+    }
+
+    /// The same character with its origin
+    #[must_use]
+    pub const fn of(self, source: NodeId) -> Self {
+        Self {
+            source: Some(source),
+            ..self
         }
     }
 

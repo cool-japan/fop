@@ -2,7 +2,8 @@
 
 use super::document::{PdfOutline, PdfOutlineItem};
 use super::writer::{encode_uri, uri_function};
-use fop_core::{FoNodeData, FoTree, NodeId};
+use fop_core::style::FontStyle;
+use fop_core::{ComputedStyle, FoNodeData, FoTree, NodeId};
 use fop_types::Result;
 
 /// Extract PDF outline from FO tree
@@ -39,6 +40,9 @@ fn find_bookmark_tree(fo_tree: &FoTree, node_id: NodeId) -> Option<NodeId> {
     None
 }
 
+/// Weights from here on are bold; a reader has only one that is.
+const BOLD: u16 = 600;
+
 /// Extract the `fo:bookmark` children of a bookmark tree or bookmark.
 fn extract_outline_items(fo_tree: &FoTree, parent_id: NodeId) -> Result<Vec<PdfOutlineItem>> {
     let mut items = Vec::new();
@@ -46,16 +50,22 @@ fn extract_outline_items(fo_tree: &FoTree, parent_id: NodeId) -> Result<Vec<PdfO
         let Some(FoNodeData::Bookmark {
             internal_destination,
             external_destination,
-            ..
+            is_closed,
         }) = fo_tree.get(child_id).map(|node| &node.data)
         else {
             continue;
         };
+        let (title, style) = extract_bookmark_title(fo_tree, child_id);
         items.push(PdfOutlineItem {
-            title: extract_bookmark_title(fo_tree, child_id),
+            title,
             page_index: None,
             internal_destination: internal_destination.clone(),
             external_destination: external_destination.as_deref().map(external_uri),
+            is_closed: *is_closed,
+            // Black is the colour without any.
+            color: style.map(|style| style.text.color),
+            is_bold: style.is_some_and(|style| style.font.weight >= BOLD),
+            is_italic: style.is_some_and(|style| style.font.style != FontStyle::Normal),
             children: extract_outline_items(fo_tree, child_id)?,
         });
     }
@@ -68,22 +78,19 @@ fn external_uri(value: &str) -> String {
     encode_uri(uri_function(value).unwrap_or(value).trim())
 }
 
-/// The text of the `fo:bookmark-title` of a bookmark.
-fn extract_bookmark_title(fo_tree: &FoTree, bookmark_id: NodeId) -> String {
-    let title = fo_tree
-        .children(bookmark_id)
-        .into_iter()
-        .find(|&id| {
-            let node = fo_tree.get(id);
-            node.is_some_and(|node| matches!(node.data, FoNodeData::BookmarkTitle))
-        })
-        .map(|id| extract_text_content(fo_tree, id))
-        .unwrap_or_default();
-    if title.is_empty() {
-        "Untitled".to_string()
-    } else {
-        title
-    }
+/// The text and the style of the `fo:bookmark-title` of a bookmark.
+fn extract_bookmark_title(
+    fo_tree: &FoTree,
+    bookmark_id: NodeId,
+) -> (String, Option<&ComputedStyle>) {
+    let node = fo_tree.children(bookmark_id).into_iter().find(|&id| {
+        let node = fo_tree.get(id);
+        node.is_some_and(|node| matches!(node.data, FoNodeData::BookmarkTitle))
+    });
+    let title = node.map(|id| extract_text_content(fo_tree, id));
+    let title = title.filter(|title| !title.is_empty());
+    let style = node.and_then(|id| fo_tree.get(id)).map(|node| &*node.style);
+    (title.unwrap_or_else(|| "Untitled".to_string()), style)
 }
 
 /// The text of a node and everything in it, white space collapsed.
@@ -218,9 +225,8 @@ mod tests_outline_comprehensive {
         let item = PdfOutlineItem {
             title: "Introduction".to_string(),
             page_index: Some(0),
-            internal_destination: None,
-            external_destination: None,
             children: vec![],
+            ..Default::default()
         };
         assert_eq!(item.title, "Introduction");
         assert_eq!(item.page_index, Some(0));
@@ -232,10 +238,9 @@ mod tests_outline_comprehensive {
     fn test_outline_item_external_destination() {
         let item = PdfOutlineItem {
             title: "External Link".to_string(),
-            page_index: None,
-            internal_destination: None,
             external_destination: Some("https://example.com".to_string()),
             children: vec![],
+            ..Default::default()
         };
         assert!(item.page_index.is_none());
         assert_eq!(
@@ -249,9 +254,8 @@ mod tests_outline_comprehensive {
         let item = PdfOutlineItem {
             title: "Chapter".to_string(),
             page_index: Some(2),
-            internal_destination: None,
-            external_destination: None,
             children: vec![],
+            ..Default::default()
         };
         let cloned = item.clone();
         assert_eq!(cloned.title, "Chapter");
@@ -337,9 +341,8 @@ mod tests_outline_comprehensive {
             items: vec![PdfOutlineItem {
                 title: "Only Chapter".to_string(),
                 page_index: Some(0),
-                internal_destination: None,
-                external_destination: None,
                 children: vec![],
+                ..Default::default()
             }],
         };
         doc.set_outline(outline);
@@ -356,9 +359,8 @@ mod tests_outline_comprehensive {
             items: vec![PdfOutlineItem {
                 title: "Intro".to_string(),
                 page_index: Some(0),
-                internal_destination: None,
-                external_destination: None,
                 children: vec![],
+                ..Default::default()
             }],
         };
         doc.set_outline(outline);
@@ -379,16 +381,14 @@ mod tests_outline_comprehensive {
                 PdfOutlineItem {
                     title: "Alpha Chapter".to_string(),
                     page_index: Some(0),
-                    internal_destination: None,
-                    external_destination: None,
                     children: vec![],
+                    ..Default::default()
                 },
                 PdfOutlineItem {
                     title: "Beta Chapter".to_string(),
                     page_index: Some(0),
-                    internal_destination: None,
-                    external_destination: None,
                     children: vec![],
+                    ..Default::default()
                 },
             ],
         };
@@ -411,16 +411,14 @@ mod tests_outline_comprehensive {
                 PdfOutlineItem {
                     title: "Item A".to_string(),
                     page_index: Some(0),
-                    internal_destination: None,
-                    external_destination: None,
                     children: vec![],
+                    ..Default::default()
                 },
                 PdfOutlineItem {
                     title: "Item B".to_string(),
                     page_index: Some(0),
-                    internal_destination: None,
-                    external_destination: None,
                     children: vec![],
+                    ..Default::default()
                 },
             ],
         };
@@ -451,23 +449,20 @@ mod tests_outline_comprehensive {
                 PdfOutlineItem {
                     title: "A".to_string(),
                     page_index: Some(0),
-                    internal_destination: None,
-                    external_destination: None,
                     children: vec![],
+                    ..Default::default()
                 },
                 PdfOutlineItem {
                     title: "B".to_string(),
                     page_index: Some(1),
-                    internal_destination: None,
-                    external_destination: None,
                     children: vec![],
+                    ..Default::default()
                 },
                 PdfOutlineItem {
                     title: "C".to_string(),
                     page_index: Some(2),
-                    internal_destination: None,
-                    external_destination: None,
                     children: vec![],
+                    ..Default::default()
                 },
             ],
         };

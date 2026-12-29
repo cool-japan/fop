@@ -10,7 +10,7 @@ use quick_xml::events::BytesStart;
 use std::io::BufRead;
 
 /// Names and values, in the order of the document
-pub(super) type Attributes = Vec<(String, String)>;
+pub(in crate::tree) type Attributes = Vec<(String, String)>;
 
 /// An event of a document
 pub(super) enum Event<'e> {
@@ -27,7 +27,7 @@ pub(super) enum Event<'e> {
 ///
 /// Nothing is computed until it is asked for, so a mistake in an element that is
 /// ignored does not matter.
-pub(super) trait StartTag {
+pub(in crate::tree) trait StartTag {
     fn location(&self) -> Location;
     /// The name as it is written, with its prefix
     fn qualified_name(&self) -> Result<String>;

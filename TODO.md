@@ -30,8 +30,8 @@ the finding; there is none at present.
   pages that cite later ones still wait, except in PDF
 - [x] **8. Languages**: hyphenation, the words of Thai, line breaking and
   bidirectional text
-- [ ] **9. Conformance and operation**: bookmarks, PDF/A, tagged PDF, limits,
-  bindings, migration guide. XSLT in Rust and the configuration file are done
+- [ ] **9. Conformance and operation**: limits, bindings, migration guide. XSLT in
+  Rust, the configuration file, bookmarks, PDF/A, tagged PDF and PDF/UA are done
 
 ## Not in 0.2.0
 
@@ -48,9 +48,7 @@ properties and index elements. They are to give a warning or an error.
 - How much of the code named in `NOTICE` is derived from Apache FOP in the legal
   sense needs the judgement of a lawyer.
 - `NOTICE` has the licence texts that dependencies ask for; a new dependency can
-  need an entry. The wheel contains it. The npm package does not: `wasm-pack` copies
-  `LICENSE` only, so the workflow has to add `NOTICE` to the package and to `files`
-  in its `package.json`.
+  need an entry.
 - Both workflows publish when a tag `v*` is pushed.
 - The package `fop` has no library, so `cargo add fop` is of no use. It could
   become the common entry point.

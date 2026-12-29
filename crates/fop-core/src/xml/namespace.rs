@@ -7,6 +7,8 @@ pub enum Namespace {
     Fo,
     /// FOP extensions namespace
     FoxExtensions,
+    /// Namespace of the FOP extensions for PDF
+    PdfExtensions,
     /// SVG namespace
     Svg,
     /// Other/unknown namespace
@@ -20,6 +22,9 @@ impl Namespace {
     /// FOP extensions namespace URI
     pub const FOX_URI: &'static str = "http://xmlgraphics.apache.org/fop/extensions";
 
+    /// URI of the namespace of the FOP extensions for PDF
+    pub const PDF_URI: &'static str = "http://xmlgraphics.apache.org/fop/extensions/pdf";
+
     /// SVG namespace URI
     pub const SVG_URI: &'static str = "http://www.w3.org/2000/svg";
 
@@ -28,6 +33,7 @@ impl Namespace {
         match uri {
             Self::FO_URI => Namespace::Fo,
             Self::FOX_URI => Namespace::FoxExtensions,
+            Self::PDF_URI => Namespace::PdfExtensions,
             Self::SVG_URI => Namespace::Svg,
             _ => Namespace::Other,
         }
@@ -38,6 +44,7 @@ impl Namespace {
         match self {
             Namespace::Fo => Self::FO_URI,
             Namespace::FoxExtensions => Self::FOX_URI,
+            Namespace::PdfExtensions => Self::PDF_URI,
             Namespace::Svg => Self::SVG_URI,
             Namespace::Other => "",
         }

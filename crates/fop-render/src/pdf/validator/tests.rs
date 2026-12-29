@@ -1,6 +1,6 @@
 use super::*;
 use crate::pdf::document::by_hand::{ByHand, PdfPage};
-use crate::pdf::document::{LinkDestination, PdfOutline, PdfOutlineItem};
+use crate::pdf::document::{LinkDestination, PdfOutline, PdfOutlineItem, WindowUse};
 use crate::pdf::security::{EncryptionAlgorithm, PdfPermissions, PdfSecurity};
 use fop_types::Length;
 
@@ -326,16 +326,15 @@ fn what_this_crate_writes_is_valid() {
         pt(1.0),
         pt(9.0),
         pt(9.0),
-        LinkDestination::External("https://example.com/ü".to_string()),
+        LinkDestination::External("https://example.com/ü".to_string(), WindowUse::AsUsual),
     );
     document.add_page(page);
     document.add_page(page_with_text("More"));
     let item = |title: &str, page, children| PdfOutlineItem {
         title: title.to_string(),
         page_index: Some(page),
-        internal_destination: None,
-        external_destination: None,
         children,
+        ..Default::default()
     };
     document.set_outline(PdfOutline {
         items: vec![

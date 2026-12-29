@@ -16,6 +16,7 @@ const RESOLUTION: f64 = 300.0 / 72.0;
 pub(super) const ABILITIES: Abilities = Abilities {
     vectors: true,
     masks: true,
+    transparency: true,
     blend: |mode| mode_name(mode).is_some(),
     tiles: TileUse::All,
     is_raster: false,
@@ -287,7 +288,7 @@ impl<W: Write> PagePainter<'_, W> {
         }
         let around = std::mem::replace(&mut self.content, content);
         let (target, name) = self.resources.stream.form(self.parts);
-        self.end_form(target, FormKind::Isolated);
+        self.end_form(target, FormKind::Isolated, &[]);
         self.content = around;
         self.content.push_str("q\n");
         if group.opacity < 1.0 {

@@ -9,9 +9,11 @@ use std::io::Write;
 pub(super) use links::{encode_uri, uri_function};
 pub use page::PdfPageSink;
 
+mod extensions;
 mod fonts;
 mod links;
 mod page;
+mod tagging;
 mod text;
 mod vector;
 
@@ -165,17 +167,22 @@ fn describe(doc: &mut PdfDocument, fo_tree: &fop_core::FoTree) {
         doc.info.lang = Some(lang.clone());
     }
     // Bridge XMP metadata from fo:declarations <x:xmpmeta> blocks.
-    // The first packet wins; additional packets are ignored for now.
+    // The first packet wins; `extensions` reports the others.
     if let Some(source) = fo_tree.xmp_packets.first() {
         // `/Info` says the same as the packet. A broken one makes the conversion fail later.
         if let Ok(packet) = Packet::parse(source) {
             doc.info.title = first_value(&packet, "title");
             doc.info.author = authors(&packet);
             doc.info.subject = first_value(&packet, "description");
-            doc.info.keywords = packet.fields().keywords;
+            let fields = packet.fields();
+            doc.info.keywords = fields.keywords;
+            if doc.info.lang.is_none() {
+                doc.info.lang = fields.language;
+            }
         }
         doc.set_xmp_metadata(source.clone());
     }
+    extensions::describe(doc, fo_tree);
 }
 
 #[cfg(test)]

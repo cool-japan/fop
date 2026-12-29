@@ -5,6 +5,7 @@ use crate::pdf::cidfont::{to_unicode_cmap, width_array, width_value};
 use crate::pdf::document::object::{ObjectRef, ObjectWriter, PdfDict, PdfValue, StreamData};
 use fop_types::font_metrics::{win_ansi_code, StandardFont};
 use fop_types::{FopError, Result};
+use std::collections::BTreeMap;
 use std::io::Write;
 
 /// Everything that is written about a font.
@@ -105,6 +106,28 @@ impl FontObjects {
                 })
             }
         }
+    }
+
+    /// Gives every code of an embedded font a text: where none is known, the character that
+    /// stands for those. PDF/A-2u wants one for all (ISO 19005-2, 6.2.11.7.2).
+    pub fn say_all_texts(&mut self) {
+        let ObjectKind::Embedded(program) = &self.kind else {
+            return;
+        };
+        let known: BTreeMap<u16, String> = std::mem::take(&mut self.characters)
+            .into_iter()
+            .filter(|(_, text)| !text.is_empty())
+            .collect();
+        let unknown = (program.widths.iter()).map(|&(code, _)| (code, "\u{FFFD}".to_string()));
+        let mut all: BTreeMap<u16, String> = unknown.collect();
+        all.extend(known);
+        self.characters = all.into_iter().collect();
+    }
+
+    /// Whether a code stands for one of the values that are no characters
+    pub fn has_text_without_meaning(&self) -> bool {
+        let mut texts = self.characters.iter().map(|(_, text)| text);
+        texts.any(|text| text.contains(['\0', '\u{FEFF}', '\u{FFFE}']))
     }
 
     /// The embedded font program, `None` for a standard font

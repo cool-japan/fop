@@ -11,7 +11,7 @@ use super::collect::Collected;
 use super::graphic::Graphic;
 use super::metrics;
 use super::white_space::RemovedCounts;
-use crate::area::LinkTarget;
+use crate::area::{LinkTarget, Origins};
 use crate::flow::block::viewport::Viewport;
 use crate::flow::block::Anchor;
 use crate::flow::element::{BreakTo, Elastic, Item, Joint, LineHyphen, List, Payload};
@@ -177,6 +177,8 @@ impl Paragraph {
 pub struct ParagraphText {
     /// The glyphs
     pub shaped: ShapedParagraph,
+    /// The objects that the text comes from
+    pub origins: Arc<Origins>,
     /// The pieces in the order of the text, without gaps. The number of a piece is
     /// that of its span in the text of the fonts.
     pub pieces: Vec<Piece>,

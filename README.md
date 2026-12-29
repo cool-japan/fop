@@ -23,23 +23,30 @@ it, see [Moving from 0.1.x](CHANGELOG.md#moving-from-01x). What works:
 - styles: inheritance, expressions, shorthands and relative units for all
   properties of XSL-FO 1.1
 - text in lines with fonts, colours, links, page numbers and pictures in them, in
-  Japanese as well as in Latin text, and from right to left
+  Japanese as well as in Latin text, and from right to left; words are divided in 34
+  languages
 - blocks, lists and tables with borders, padding and spaces, broken across pages with
   repeated headers, keeps, widows and orphans
 - block-containers with positions and turns, floats, footnotes, and columns
 - headers, footers, markers, page numbers and page masters
 - pictures, SVG included
-- links, bookmarks, document information and encryption with AES-256 in PDF
+- links, bookmarks, document information, embedded files and encryption with AES-256 in PDF
+- tagged PDF, with headings, lists, tables and the order of reading for screen readers, and
+  files written to the rules of PDF/UA-1
+- files for archives, written to the rules of PDF/A-1, PDF/A-2 and PDF/A-3. Neither these
+  nor those for PDF/UA were checked with an independent validator
 - the same pages as SVG, PostScript, PNG, JPEG and plain text
 - long documents: each page is written and forgotten when it is finished
 
 The most important limits:
 
-- There is no vertical text and no tagged PDF.
+- There is no vertical text.
 - **WebAssembly has no fonts of its own** beyond the 14 standard ones, which have no
   Japanese, Cyrillic or Arabic letters; the page has to hand others over. The `fop`
   command and Python use the fonts of the system.
-- Extensions of Apache FOP (`fox:`) have no effect, except for rounded corners.
+- Only some extensions of Apache FOP (`fox:`, `pdf:`) have an effect: rounded corners,
+  descriptions of pictures and what else tagged PDF needs, named destinations, and
+  embedded files.
 
 [docs/LIMITATIONS.md](docs/LIMITATIONS.md) has the details and a table of test
 results that is generated from the [acceptance corpus](tests/corpus/README.md).

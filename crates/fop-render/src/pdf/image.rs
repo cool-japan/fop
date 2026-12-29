@@ -4,6 +4,7 @@
 //! them. The samples of all other images are stored with FlateDecode, and their
 //! transparency as a soft mask.
 
+use super::compliance::PdfALevel;
 use super::document::object::{ObjectRef, ObjectWriter, PdfDict, PdfValue, StreamData};
 use crate::image_pixels::{big_endian, DocumentImages, LoadedImage, Pixels};
 use fop_resources::{ColorModel, JpegStream, Orientation, Raster};
@@ -74,6 +75,26 @@ impl ImageXObject {
         Self::new(&images, &images.load(file)?)
     }
 
+    /// The image with everything of it that is transparent on white
+    pub(super) fn on_paper(images: &DocumentImages, image: &LoadedImage) -> Result<Self> {
+        let raster = images.decode(image)?;
+        if raster.alpha.is_none() {
+            return Self::new(images, image);
+        }
+        let pixels = Pixels::on_paper(&raster)?;
+        Ok(Self {
+            width: raster.width,
+            height: raster.height,
+            color_space: device_space(&pixels).to_string(),
+            bits_per_component: 8,
+            filter: "FlateDecode".to_string(),
+            data: compress(&pixels.samples)?,
+            icc_profile: raster.icc.clone(),
+            orientation: image.info.orientation,
+            ..Self::default()
+        })
+    }
+
     pub(super) fn new(images: &DocumentImages, image: &LoadedImage) -> Result<Self> {
         let mut object = match images.jpeg_stream(image) {
             Some(stream) => Self::of_jpeg_stream(stream, image)?,
@@ -112,12 +133,7 @@ impl ImageXObject {
     fn of_raster(raster: &Raster) -> Result<Self> {
         let eight = |raster| -> Result<_> {
             let pixels = Pixels::colors(raster)?;
-            let color_space = match pixels.channels {
-                1 => "DeviceGray",
-                4 => "DeviceCMYK",
-                _ => "DeviceRGB",
-            };
-            Ok((color_space, 8, pixels.samples, None))
+            Ok((device_space(&pixels), 8, pixels.samples, None))
         };
         let (color_space, bits, samples, palette) = match (&raster.samples, &raster.color) {
             (Samples::Bits1(data) | Samples::U8(data), RasterColor::Indexed(palette))
@@ -176,9 +192,20 @@ impl ImageXObject {
 
     /// The ICC profile that a file of this kind gets. PDF 1.4, the base of PDF/A-1,
     /// has no profiles of version 4.
-    pub(super) fn profile_for(&self, pdf_a: bool) -> Option<&Arc<[u8]>> {
+    pub(super) fn profile_for(&self, pdf_a: Option<PdfALevel>) -> Option<&Arc<[u8]>> {
+        let last = pdf_a.map_or((1, 7), PdfALevel::pdf_version);
         self.usable_profile()
-            .filter(|profile| !pdf_a || profile_version(profile) <= (1, 4))
+            .filter(|profile| profile_version(profile) <= last)
+    }
+
+    /// Forgets a usable profile that a file of this kind cannot have, and tells whether there was
+    /// one.
+    pub(super) fn drop_profile(&mut self, pdf_a: Option<PdfALevel>) -> bool {
+        let is_lost = self.usable_profile().is_some() && self.profile_for(pdf_a).is_none();
+        if is_lost {
+            self.icc_profile = None;
+        }
+        is_lost
     }
 
     /// The entries of the dictionary that describe the samples
@@ -231,7 +258,7 @@ impl ImageXObject {
         &self,
         writer: &mut ObjectWriter<impl Write>,
         profiles: &mut HashMap<Arc<[u8]>, ObjectRef>,
-        pdf_a: bool,
+        pdf_a: Option<PdfALevel>,
     ) -> Result<ObjectRef> {
         let target = writer.allocate();
         let profile = match self.profile_for(pdf_a) {
@@ -266,6 +293,14 @@ impl ImageXObject {
         }
         writer.write_stream(target, dict, &self.data, StreamData::Verbatim)?;
         Ok(target)
+    }
+}
+
+fn device_space(pixels: &Pixels<'_>) -> &'static str {
+    match pixels.channels {
+        1 => "DeviceGray",
+        4 => "DeviceCMYK",
+        _ => "DeviceRGB",
     }
 }
 

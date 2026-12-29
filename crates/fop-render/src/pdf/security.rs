@@ -13,9 +13,9 @@ use fop_types::{FopError, Result};
 use sha2::{Digest as _, Sha256};
 
 use crate::pdf::document::object::{encode_pdf_doc, PdfDict, PdfValue};
+pub(super) use primitives::md5;
 use primitives::{
-    cbc_decrypt, cbc_encrypt, decrypt_padded, encrypt_padded, hash_revision_6, md5, random, rc4,
-    sha256,
+    cbc_decrypt, cbc_encrypt, decrypt_padded, encrypt_padded, hash_revision_6, random, rc4, sha256,
 };
 
 /// PDF encryption algorithm

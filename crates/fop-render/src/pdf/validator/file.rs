@@ -48,6 +48,10 @@ pub(super) struct PdfFile {
     generations: BTreeMap<u32, u16>,
     /// Whether strings and streams could not be decrypted
     pub locked: bool,
+    /// Where the objects begin that are not in object streams
+    pub offsets: BTreeMap<u32, usize>,
+    /// Where the cross-reference tables begin
+    pub tables: Vec<usize>,
 }
 
 impl PdfFile {
@@ -62,6 +66,7 @@ impl PdfFile {
             lengths: BTreeMap::new(),
             pending: Vec::new(),
             has_object_streams: false,
+            tables: Vec::new(),
         };
         let trailer = loader.read_sections(start)?;
         loader.check_size(&trailer);
@@ -88,7 +93,15 @@ impl PdfFile {
                 _ => None,
             })
             .collect();
+        let offsets = (loader.entries.iter())
+            .filter_map(|(number, entry)| match entry {
+                Entry::At { offset, .. } => Some((*number, *offset)),
+                _ => None,
+            })
+            .collect();
         Some(Self {
+            offsets,
+            tables: loader.tables,
             trailer,
             objects,
             generations,
@@ -413,6 +426,8 @@ struct Loader<'a, 'b> {
     /// object streams, which may have to be decrypted first.
     pending: Vec<u32>,
     has_object_streams: bool,
+    /// The offsets of the tables that were read
+    tables: Vec<usize>,
 }
 
 impl<'a> Loader<'a, '_> {
@@ -436,6 +451,13 @@ impl<'a> Loader<'a, '_> {
                     return newest;
                 }
             };
+            if self
+                .data
+                .get(offset..)
+                .is_some_and(|d| d.starts_with(b"xref"))
+            {
+                self.tables.push(offset);
+            }
             // In a file for old and new readers, objects of the stream are free in the
             // table (7.5.8.4), so the stream comes before the free entries.
             let (used, free): (Vec<_>, Vec<_>) =

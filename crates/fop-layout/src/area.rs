@@ -12,6 +12,7 @@ use fop_core::{ComputedStyle, NodeId};
 use fop_fonts::ShapedLine;
 use fop_resources::ImageId;
 use fop_types::Result;
+use std::ops::Range;
 use std::sync::Arc;
 
 /// A finished page
@@ -120,6 +121,51 @@ pub struct TextRun {
     pub baseline: i32,
     /// Colour and decoration. Fonts, sizes and spacing are those of `line`.
     pub style: Arc<ComputedStyle>,
+    /// Where the text comes from
+    pub origin: Origin,
+}
+
+/// The text of a paragraph, and the objects of the document that it comes from
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Origins {
+    /// The text of all lines, with the white space that vanishes at their ends. U+FFFC stands
+    /// for an image, a leader or a container, and page numbers can be other ones on the page.
+    pub text: Arc<str>,
+    /// For each part the byte at which it begins, and the text or object that it comes from
+    pub nodes: Vec<(u32, NodeId)>,
+}
+
+impl Origins {
+    /// The text or object that the character at a byte comes from
+    #[must_use]
+    pub fn node_at(&self, offset: u32) -> Option<NodeId> {
+        let after = self.nodes.partition_point(|(start, _)| *start <= offset);
+        let node = self.nodes.get(after.saturating_sub(1));
+        node.map(|(_, node)| *node)
+    }
+}
+
+/// The part of a paragraph that a [`TextRun`] shows
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Origin {
+    /// The paragraph
+    pub paragraph: Arc<Origins>,
+    /// Bytes of the text of the paragraph
+    pub range: Range<u32>,
+}
+
+impl Origin {
+    /// A text that is in no paragraph of the document
+    #[must_use]
+    pub fn of(node: NodeId, text: &str) -> Self {
+        Self {
+            range: 0..index(text.len()),
+            paragraph: Arc::new(Origins {
+                text: text.into(),
+                nodes: vec![(0, node)],
+            }),
+        }
+    }
 }
 
 /// The rule of a leader

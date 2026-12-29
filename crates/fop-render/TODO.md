@@ -2,8 +2,9 @@
 
 The plan is in [TODO.md](../../TODO.md) of the repository. Open here:
 
-- [ ] PDF: object streams; state, colour and style of bookmarks
-- [ ] PDF/A: check of the widths in CFF fonts, and of the output with veraPDF
-- [ ] Tagged PDF
+- [ ] PDF: object streams
+- [ ] PDF/A: check of the output with veraPDF; embedded files of PDF/A in PDF/A-2;
+  an output intent for CMYK; names and types of the TIFF and EXIF properties in XMP
+- [ ] Tagged PDF: check with an independent validator and with screen readers
 - [ ] SVG: fonts in the file; links to other pages
 - [ ] Gradients as background, and pictures behind rounded corners

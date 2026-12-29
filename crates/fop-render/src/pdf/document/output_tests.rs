@@ -73,7 +73,10 @@ fn secret_document() -> (ByHand, Vec<&'static [u8]>) {
     let mut first = page("SECRETTEXT");
     let pt = Length::from_pt;
     for destination in [
-        LinkDestination::External("https://example.com/SECRETURI".to_string()),
+        LinkDestination::External(
+            "https://example.com/SECRETURI".to_string(),
+            WindowUse::AsUsual,
+        ),
         LinkDestination::Internal("SECRETDEST".to_string()),
     ] {
         first.add_link_annotation(pt(1.0), pt(1.0), pt(9.0), pt(9.0), destination);
@@ -93,9 +96,8 @@ fn secret_document() -> (ByHand, Vec<&'static [u8]>) {
         items: vec![PdfOutlineItem {
             title: "SECRETBOOKMARK".to_string(),
             page_index: Some(0),
-            internal_destination: None,
-            external_destination: None,
             children: vec![],
+            ..Default::default()
         }],
     });
     document.set_xmp_metadata(
@@ -279,9 +281,8 @@ fn text_strings_are_encoded() {
         items: vec![PdfOutlineItem {
             title: "Übersicht (1) 日本".to_string(),
             page_index: Some(0),
-            internal_destination: None,
-            external_destination: None,
             children: vec![],
+            ..Default::default()
         }],
     });
     let data = bytes(&document);
@@ -372,7 +373,7 @@ fn addresses_are_ascii() {
     let mut first = page("a");
     let pt = Length::from_pt;
     let uri = "https://example.com/(é) x\\y";
-    let destination = LinkDestination::External(uri.to_string());
+    let destination = LinkDestination::External(uri.to_string(), WindowUse::AsUsual);
     first.add_link_annotation(pt(1.0), pt(1.0), pt(9.0), pt(9.0), destination);
     document.add_page(first);
     let data = bytes(&document);
@@ -449,7 +450,7 @@ fn pdfa_has_limits() {
     drawing.content = b"0 0 40000 1 re f".to_vec();
     let pt = Length::from_pt;
     let uri = format!("https://example.com/{}", "x".repeat(65_535));
-    let destination = LinkDestination::External(uri);
+    let destination = LinkDestination::External(uri, WindowUse::AsUsual);
     drawing.add_link_annotation(pt(1.0), pt(1.0), pt(9.0), pt(9.0), destination);
     document.add_page(drawing);
     let page = document.to_bytes().expect_err("test: beyond the limits");
@@ -464,6 +465,55 @@ fn pdfa_has_limits() {
     ] {
         assert!(error.contains(expected), "{expected:?} is not in {error}");
     }
+}
+
+/// PDF Reference 1.4, table C.1: an array has at most 8191 elements, and a dictionary at most
+/// 4095 entries. Nodes of the page tree get around the first one.
+#[test]
+fn pdfa_with_many_pages_and_images() {
+    let mut document = ByHand::new();
+    document
+        .set_compliance(PdfCompliance::PdfA1b)
+        .expect("test: supported");
+    let empty = || PdfPage::new(Length::from_pt(10.0), Length::from_pt(10.0));
+    (0..8193).for_each(|_| document.add_page(empty()));
+    let data = bytes(&document);
+    let validator = PdfValidator::new_strict().with_pdfa(PdfALevel::A1b);
+    assert_eq!(validator.validate_pdf(&data), ValidationResult::Valid);
+    let text = String::from_utf8_lossy(&data);
+    let nodes: Vec<&str> = text.split("/Type /Pages\n").skip(1).collect();
+    let count = |node: &str| {
+        let (_, rest) = node.split_once("/Count ").expect("test: a node");
+        let (count, _) = rest.split_once('\n').expect("test: a line");
+        count.parse::<usize>().expect("test: a number")
+    };
+    let counts: Vec<usize> = nodes.iter().map(|node| count(node)).collect();
+    assert_eq!(counts, [4000, 193, 8193]);
+    // The other levels have no such limit.
+    document
+        .set_compliance(PdfCompliance::PdfA2b)
+        .expect("test: supported");
+    let data = bytes(&document);
+    assert_eq!(
+        String::from_utf8_lossy(&data)
+            .matches("/Type /Pages\n")
+            .count(),
+        1
+    );
+
+    let mut crowded = empty();
+    for image in 0..4096 {
+        let paint = format!("/Im{image} Do\n");
+        crowded.content.extend_from_slice(paint.as_bytes());
+    }
+    let mut document = ByHand::new();
+    document
+        .set_compliance(PdfCompliance::PdfA1b)
+        .expect("test: supported");
+    document.add_page(crowded);
+    let error = document.to_bytes().expect_err("test: beyond the limit");
+    let expected = "page 1 has 4096 images; the limit is 4095 (6.1.12)";
+    assert!(error.to_string().contains(expected), "{error}");
 }
 
 #[test]

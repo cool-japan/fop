@@ -33,13 +33,16 @@
 //! ```
 
 use fop_context::{Context, ContextBuilder, Limits};
-use fop_core::FoTree;
+use fop_core::{FoTree, NodeId};
 use fop_fonts::{FontPolicy, FontSession, FontSet, StandardFonts};
 use fop_layout::area::PageSink;
 use fop_layout::hyphenation::{Hyphenator, PatternFiles};
 use fop_layout::{DocumentLayout, Services};
-use fop_resources::{ImageStore, ImageStoreOptions, PolicyResolver, ResourceResolver, Uri};
-use fop_types::Result;
+use fop_resources::{
+    uri_specification, ImageStore, ImageStoreOptions, PolicyResolver, ResourceData, ResourceError,
+    ResourceKind, ResourceRequest, ResourceResolver, Uri,
+};
+use fop_types::{FopError, Resource, Result};
 use std::fmt;
 use std::sync::{Arc, PoisonError, RwLock};
 
@@ -158,6 +161,7 @@ impl Engine {
             fonts: FontSession::new(fonts, policy),
             images: ImageStore::new(Arc::clone(&self.resolver), self.images),
             hyphenation: Hyphenator::new(Arc::clone(&self.resolver), Arc::clone(&self.patterns)),
+            resolver: Loader(Arc::clone(&self.resolver)),
             base,
         }))
     }
@@ -177,7 +181,17 @@ struct Inner {
     fonts: FontSession,
     images: ImageStore,
     hyphenation: Hyphenator,
+    resolver: Loader,
     base: Option<Uri>,
+}
+
+/// What loads files
+struct Loader(Arc<dyn ResourceResolver>);
+
+impl fmt::Debug for Loader {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Loader")
+    }
 }
 
 impl Conversion {
@@ -231,6 +245,35 @@ impl Conversion {
             base: self.0.base.as_ref(),
             hyphenation: &self.0.hyphenation,
         }
+    }
+
+    /// Loads a file that becomes a part of the output. `src` is a URI with or without
+    /// `url(...)`, relative to the `xml:base` around `node`.
+    pub(crate) fn load_embedded(
+        &self,
+        fo: &FoTree,
+        node: NodeId,
+        src: &str,
+    ) -> Result<ResourceData> {
+        let failed = |error: ResourceError| FopError::Generic(error.to_string());
+        let src = uri_specification(src);
+        let base = Uri::base_for(src, self.0.base.as_ref(), fo.base_uris(node));
+        let base = base.map_err(|error| failed(error.into()))?;
+        let uri = match &base {
+            Some(base) => base.join(src),
+            None => Uri::parse(src),
+        };
+        let uri = uri.map_err(|error| failed(error.into()))?;
+        let context = self.context();
+        context.charge(Resource::ResourceBytes, 0)?;
+        let request = ResourceRequest {
+            uri: &uri,
+            kind: ResourceKind::EmbeddedFile,
+            max_bytes: context.limits().max_resource_bytes.unwrap_or(u64::MAX),
+        };
+        let data = self.0.resolver.0.resolve(&request).map_err(failed)?;
+        context.charge(Resource::ResourceBytes, data.bytes.len() as u64)?;
+        Ok(data)
     }
 
     /// Limits, cancellation and events

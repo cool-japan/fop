@@ -5,8 +5,8 @@ use fop_context::{CollectSink, Context};
 use fop_core::{ComputedStyle, FoTree, FoTreeBuilder, NodeId};
 use fop_fonts::{FontPolicy, FontRequest, StandardFonts, TextStyle};
 use fop_layout::area::{
-    append, close, open, Decoration, LeaderRun, LinkTarget, PageArea, PageNode, PageNodeKind,
-    PagePoint, PageSink, TextRun,
+    append, close, open, Decoration, LeaderRun, LinkTarget, Origin, PageArea, PageNode,
+    PageNodeKind, PagePoint, PageSink, TextRun,
 };
 use fop_types::{Length, Result};
 use std::sync::Arc;
@@ -110,6 +110,7 @@ impl Sheet {
             line,
             baseline: exact(y),
             style,
+            origin: Origin::of(self.node(id), text),
         };
         vec![PageNode::new(
             Some(self.node(id)),

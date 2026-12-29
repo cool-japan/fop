@@ -1,5 +1,6 @@
 use super::*;
 use fop_fonts::{FontTriplet, Slant};
+use fop_render::PdfALevel;
 
 /// Read `content` as the file `fop.xconf` in a directory with the font `a.ttf`.
 fn read_for(content: &str, format: Option<OutputFormat>) -> (CliResult<Config>, String) {
@@ -59,15 +60,15 @@ fn nothing_is_passed_over() {
     let (config, _) = accepted(
         "<fop color='red'>
  <cache-file>fonts</cache-file>
- <accessibility>true</accessibility>
+ <accessibility keep-empty-tags='true'>true</accessibility>
  <colour/>
  <base href='x'>.<b/></base>
  <base>sub</base>
  <renderers>
   <renderer mime='application/pdf' name='x'>
-   <pdf-ua-mode>PDF/UA-1</pdf-ua-mode>
+   <pdf-ua-mode>PDF/UA-2</pdf-ua-mode>
    <pages/>
-   <pdf-a-mode>PDF/A-3b</pdf-a-mode>
+   <pdf-a-mode>PDF/A-1u</pdf-a-mode>
    <filterList><value>ascii-85</value></filterList>
    <fonts>
     <font kerning='no' metrics-url='a.xml' speed='1' embed-url='a.ttf'/>
@@ -87,7 +88,7 @@ fn nothing_is_passed_over() {
     let expected = [
         "line 1, column 1: the attribute color of <fop> is unknown",
         "line 2, column 2: <cache-file> has no effect: ",
-        "line 3, column 2: <accessibility> has no effect: tagged PDF cannot be written",
+        "line 3, column 2: the attribute keep-empty-tags of <accessibility> has no effect: ",
         "line 4, column 2: <colour> is unknown",
         "line 5, column 18: <b> is unknown",
         "line 5, column 2: the attribute href of <base> is unknown",
@@ -380,7 +381,8 @@ fn settings_for_pdf() {
         PdfConfig {
             compress: None,
             version: Some("1.7".into()),
-            pdfa: true,
+            pdfa: Some(PdfALevel::A1b),
+            is_ua: false,
             owner_password: Some("o".into()),
             user_password: Some("u".into()),
             encryption: Some("aes256"),

@@ -89,6 +89,7 @@ impl Painter for PagePainter<'_> {
         Abilities {
             vectors: true,
             masks: true,
+            transparency: true,
             blend: |_| true,
             tiles: TileUse::All,
             is_raster: true,

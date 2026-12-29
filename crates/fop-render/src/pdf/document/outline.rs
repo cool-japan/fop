@@ -2,16 +2,16 @@
 
 use std::io::Write;
 
+use super::links::external_action;
 use super::object::{ObjectRef, ObjectWriter, PdfDict, PdfValue};
-use super::serialize::ascii_uri;
-use super::types::{PdfOutline, PdfOutlineItem, Targets};
-use fop_types::Result;
+use super::types::{PdfOutline, PdfOutlineItem, Targets, WindowUse};
+use fop_types::{Color, Result};
 
-/// The number of items and all their descendants. All of them are open, so that is
-/// also what `/Count` has to be (table 153).
-fn count_items(items: &[PdfOutlineItem]) -> usize {
-    let below: usize = items.iter().map(|item| count_items(&item.children)).sum();
-    items.len() + below
+/// The number of items and of their descendants that can be seen when these are
+fn count_items(items: &[PdfOutlineItem]) -> i64 {
+    let open = items.iter().filter(|item| !item.is_closed);
+    let below: i64 = open.map(|item| count_items(&item.children)).sum();
+    items.len() as i64 + below
 }
 
 /// Write the outline, whose root is `root`
@@ -22,7 +22,7 @@ pub(super) fn write_outline(
     targets: &Targets,
 ) -> Result<()> {
     let mut dict = PdfDict::of_type("Outlines");
-    write_items(writer, &outline.items, root, &mut dict, targets)?;
+    write_items(writer, &outline.items, (root, false), &mut dict, targets)?;
     writer.write_dict(root, dict)
 }
 
@@ -30,7 +30,7 @@ pub(super) fn write_outline(
 fn write_items(
     writer: &mut ObjectWriter<impl Write>,
     items: &[PdfOutlineItem],
-    parent: ObjectRef,
+    (parent, is_closed): (ObjectRef, bool),
     parent_dict: &mut PdfDict,
     targets: &Targets,
 ) -> Result<()> {
@@ -40,7 +40,9 @@ fn write_items(
     };
     parent_dict.insert("First", first);
     parent_dict.insert("Last", last);
-    parent_dict.insert("Count", count_items(items) as i64);
+    // Table 153: a negative number tells how many appear when a closed item is opened.
+    let count = count_items(items);
+    parent_dict.insert("Count", if is_closed { -count } else { count });
     for (index, (item, &object)) in items.iter().zip(&objects).enumerate() {
         let mut dict = PdfDict::new()
             .with("Title", PdfValue::text(&item.title))
@@ -52,10 +54,7 @@ fn write_items(
             dict.insert("Next", next);
         }
         if let Some(uri) = &item.external_destination {
-            let action = PdfDict::new()
-                .with("S", PdfValue::name("URI"))
-                .with("URI", PdfValue::Bytes(ascii_uri(uri)));
-            dict.insert("A", action);
+            dict.insert("A", external_action(uri, WindowUse::AsUsual));
         } else if let Some(id) = &item.internal_destination {
             dict.insert("Dest", targets.destination(id, "a bookmark"));
         } else if let Some(&page) = item.page_index.and_then(|i| targets.pages.get(i)) {
@@ -65,7 +64,16 @@ fn write_items(
             destination.extend(fit);
             dict.insert("Dest", destination);
         }
-        write_items(writer, &item.children, object, &mut dict, targets)?;
+        if let Some(color) = item.color.filter(|color| *color != Color::BLACK) {
+            let parts = [color.r, color.g, color.b].map(|part| f64::from(part) / 255.0);
+            dict.insert("C", PdfValue::numbers(&parts));
+        }
+        let flags = i64::from(item.is_italic) + 2 * i64::from(item.is_bold);
+        if flags != 0 {
+            dict.insert("F", flags);
+        }
+        let above = (object, item.is_closed);
+        write_items(writer, &item.children, above, &mut dict, targets)?;
         writer.write_dict(object, dict)?;
     }
     Ok(())
@@ -81,9 +89,8 @@ mod tests {
         PdfOutlineItem {
             title: title.to_string(),
             page_index: Some(0),
-            internal_destination: None,
-            external_destination: None,
             children,
+            ..Default::default()
         }
     }
 
@@ -99,6 +106,7 @@ mod tests {
         };
         let targets = Targets {
             pages: &pages,
+            files: &[],
             destinations: &HashMap::from([("ch2".to_string(), chapter)]),
         };
         write_outline(&mut writer, &PdfOutline { items }, root, &targets).expect("test: writable");
@@ -123,6 +131,50 @@ mod tests {
         assert!(b.contains("/Count 1\n") && b.contains("/Next 6 0 R\n"));
         assert!(written(tree(), "/Title (d)").contains("/Prev 5 0 R\n"));
         assert!(!written(tree(), "/Title (c)").contains("/Count"));
+    }
+
+    /// Table 153: what is in a closed item is not visible, and a negative number tells how
+    /// many appear when it is opened.
+    #[test]
+    fn a_closed_item_hides_its_descendants() {
+        let tree = || {
+            let mut b = item("b", vec![item("c", vec![]), item("e", vec![])]);
+            b.is_closed = true;
+            let mut leaf = item("d", vec![]);
+            leaf.is_closed = true;
+            vec![item("a", vec![b, leaf])]
+        };
+        assert!(written(tree(), "/Type /Outlines").contains("/Count 3\n"));
+        assert!(written(tree(), "/Title (a)").contains("/Count 2\n"));
+        assert!(written(tree(), "/Title (b)").contains("/Count -2\n"));
+        assert!(!written(tree(), "/Title (d)").contains("/Count"));
+        let closed = || {
+            let mut items = tree();
+            items[0].is_closed = true;
+            items
+        };
+        assert!(written(closed(), "/Type /Outlines").contains("/Count 1\n"));
+        assert!(written(closed(), "/Title (a)").contains("/Count -2\n"));
+    }
+
+    /// Tables 153 and 154: `/C` is a colour in DeviceRGB, and in `/F` bit 1 is italic and bit 2
+    /// is bold.
+    #[test]
+    fn titles_have_a_colour_and_a_style() {
+        let styled = |is_bold, is_italic, color| PdfOutlineItem {
+            is_bold,
+            is_italic,
+            color,
+            ..item("x", vec![])
+        };
+        let of = |item| written(vec![item], "/Title (x)");
+        let red = Color::rgb(255, 0, 51);
+        let all = of(styled(true, true, Some(red)));
+        assert!(all.contains("/C [1 0 0.2]\n/F 3\n"), "{all}");
+        assert!(of(styled(true, false, None)).contains("/F 2\n"));
+        assert!(of(styled(false, true, None)).contains("/F 1\n"));
+        let plain = of(styled(false, false, Some(Color::BLACK)));
+        assert!(!plain.contains("/C ") && !plain.contains("/F "), "{plain}");
     }
 
     #[test]

@@ -5,9 +5,11 @@
 //! - `node_factory`: FO node creation from element names/attributes
 //! - `capture`: Recording of XMP packets and foreign objects
 //! - `report`: Warnings about the element being built
+//! - `entries`: The elements of `pdf:catalog` and `pdf:info`
 //! - `events`: Where the events come from: the XML parser, or a program
 
 mod capture;
+mod entries;
 mod events;
 mod node_factory;
 mod report;
@@ -15,12 +17,16 @@ mod xmlns;
 
 use super::validation::NestingValidator;
 use crate::style::{corner_radius, Problems, StyleResolver};
-use crate::tree::{FoNode, FoNodeData, FoTree, NodeId};
+use crate::tree::{
+    Accessibility, EmbeddedFile, FoNode, FoNodeData, FoTree, NamedDestination, NodeId,
+};
 use crate::xml::{Namespace, ParseLimits, XmlParser};
 use crate::{FopError, Result};
 use capture::FragmentRecorder;
+use entries::EntryReader;
+pub(super) use events::{Attributes, StartTag};
 pub use events::{ElementStart, FoEvents};
-use events::{Event, ParsedTag, StartTag};
+use events::{Event, ParsedTag};
 use fop_types::{DiagnosticCode, Location};
 use oxixml_fo::FoElement;
 use quick_xml::events::Event as XmlEvent;
@@ -37,6 +43,15 @@ enum Mode {
     Skip { open: usize },
     /// They are recorded as XML
     Capture(FragmentRecorder, CaptureTarget),
+    /// They are entries of a dictionary of PDF
+    Entries(EntryReader, Dictionary),
+}
+
+/// Whose entries are read
+#[derive(Clone, Copy)]
+enum Dictionary {
+    Catalog,
+    Info,
 }
 
 /// Where a recorded subtree goes
@@ -228,6 +243,21 @@ impl FoTreeBuilder {
                 }
                 return Ok(());
             }
+            Mode::Entries(reader, dictionary) => {
+                if let Some(entries) = reader.record(event)? {
+                    let extensions = &mut self.tree.extensions;
+                    match dictionary {
+                        Dictionary::Catalog => extensions.catalog.extend(entries),
+                        Dictionary::Info => extensions.info.extend(entries),
+                    }
+                    for (message, location) in std::mem::take(&mut reader.problems) {
+                        let code = DiagnosticCode::UnsupportedExtensionElement;
+                        self.tree.diagnostics.warn(code, message, location);
+                    }
+                    self.mode = Mode::Build;
+                }
+                return Ok(());
+            }
             Mode::Build => {}
         }
 
@@ -289,6 +319,9 @@ impl FoTreeBuilder {
             self.mode = Mode::Capture(FragmentRecorder::new(start)?, target);
             return Ok(());
         }
+        if self.start_extension(name, start)? {
+            return Ok(());
+        }
 
         let qualified = start.qualified_name()?;
         let subject = format!(
@@ -306,6 +339,103 @@ impl FoTreeBuilder {
         }
         self.mode = Mode::Skip { open: 1 };
         Ok(())
+    }
+
+    /// Handle an element of the extensions of Apache FOP that is about the whole document.
+    /// Returns false for all others.
+    fn start_extension(&mut self, name: &str, start: &dyn StartTag) -> Result<bool> {
+        let Some(parent) = self.current_node else {
+            return Ok(false);
+        };
+        let place = self.tree.get(parent).map(|node| &node.data);
+        let is_declared = matches!(place, Some(FoNodeData::Declarations));
+        let is_known_place = is_declared || matches!(place, Some(FoNodeData::Root));
+        let (_, namespace) = start.name()?;
+        let location = start.location();
+        match (namespace, name) {
+            (Namespace::FoxExtensions, "destination") if is_known_place => {
+                let id = self.extension_attribute(start, "internal-destination")?;
+                if let Some(id) = id {
+                    let destinations = &mut self.tree.extensions.destinations;
+                    destinations.push(NamedDestination { id, location });
+                }
+                self.mode = Mode::Skip { open: 1 };
+            }
+            (Namespace::PdfExtensions, "embedded-file") if is_declared => {
+                self.embedded_file(start, parent)?;
+                self.mode = Mode::Skip { open: 1 };
+            }
+            (Namespace::PdfExtensions, "catalog") if is_declared => {
+                self.mode = Mode::Entries(EntryReader::new(location), Dictionary::Catalog);
+            }
+            (Namespace::PdfExtensions, "info") if is_declared => {
+                self.mode = Mode::Entries(EntryReader::new(location), Dictionary::Info);
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    fn embedded_file(&mut self, start: &dyn StartTag, parent: NodeId) -> Result<()> {
+        let (filename, src) = (
+            self.extension_attribute(start, "filename")?,
+            self.extension_attribute(start, "src")?,
+        );
+        let (Some(filename), Some(src)) = (filename, src) else {
+            return Ok(());
+        };
+        let mut file = EmbeddedFile {
+            filename,
+            src,
+            description: None,
+            mime_type: None,
+            relationship: None,
+            parent,
+            location: start.location(),
+        };
+        for (name, value) in start.attributes()? {
+            let value = value.trim();
+            let value = (!value.is_empty()).then(|| value.to_string());
+            match name.as_str() {
+                "filename" | "src" => {}
+                "description" => file.description = value,
+                "mime-type" => file.mime_type = value,
+                "relationship" => file.relationship = value,
+                // Links to embedded files are always annotations of this kind.
+                "link-as-file-annotation" if value.as_deref() == Some("true") => {}
+                _ => self.tree.diagnostics.warn(
+                    DiagnosticCode::UnsupportedExtensionAttribute,
+                    format!("the attribute {name} of pdf:embedded-file has no effect"),
+                    file.location,
+                ),
+            }
+        }
+        self.tree.extensions.embedded_files.push(file);
+        Ok(())
+    }
+
+    /// An attribute that an extension element is useless without. If it is missing, that is
+    /// reported.
+    fn extension_attribute(
+        &mut self,
+        start: &dyn StartTag,
+        attribute: &str,
+    ) -> Result<Option<String>> {
+        let attributes = start.attributes()?;
+        let value = attributes.iter().find(|(name, _)| name == attribute);
+        let value = value.map(|(_, value)| value.trim().to_string());
+        let value = value.filter(|value| !value.is_empty());
+        if value.is_none() {
+            self.tree.diagnostics.warn(
+                DiagnosticCode::UnsupportedExtensionElement,
+                format!(
+                    "{} is ignored, because it has no {attribute}",
+                    start.qualified_name()?
+                ),
+                start.location(),
+            );
+        }
+        Ok(value)
     }
 
     /// Store the recorded subtree and return to building.
@@ -342,12 +472,6 @@ impl FoTreeBuilder {
             return Ok(());
         }
 
-        let mut attributes = start.attributes()?;
-        name_corners(&mut attributes, start);
-        let find = |name: &str| {
-            let (_, value) = attributes.iter().find(|(key, _)| key == name)?;
-            Some(value.as_str())
-        };
         // Whatever is in a marker gets another style where it is retrieved, and the text after
         // an fo:initial-property-set one in the first line.
         let is_restyled = parent.is_some_and(|p| {
@@ -356,13 +480,20 @@ impl FoTreeBuilder {
                 || self.current_node == self.first_lines.last().copied()
         });
 
+        let mut attributes = start.attributes()?;
+        let element = FoElement::parse(name);
         let mut report = Report {
             diagnostics: &mut self.tree.diagnostics,
             reported: &mut self.reported,
             element: name,
             location,
         };
-        let element = FoElement::parse(name);
+        let accessibility = Accessibility::take(&mut attributes, start, element, &mut report)?;
+        name_corners(&mut attributes, start);
+        let find = |name: &str| {
+            let (_, value) = attributes.iter().find(|(key, _)| key == name)?;
+            Some(value.as_str())
+        };
         for violation in self.nesting.enter(element) {
             report.nesting(&violation);
         }
@@ -382,6 +513,7 @@ impl FoTreeBuilder {
         }
 
         let mut node = FoNode::new(node_data, style, location);
+        node.accessibility = accessibility;
         // Stylesheets write id="" when they have no value.
         node.id = find("id")
             .map(str::trim)
