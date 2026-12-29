@@ -90,7 +90,7 @@ impl OutputFile {
             if let Some(permissions) = &self.permissions {
                 file.set_permissions(permissions.clone())?;
             }
-            Staged::Temporary(temporary, file)
+            Staged::Temporary(temporary, Some(file))
         };
         Ok(StagedFile {
             target: self.target,
@@ -114,7 +114,8 @@ pub struct StagedFile {
 
 #[derive(Debug)]
 enum Staged {
-    Temporary(TemporaryFile, File),
+    /// The file is closed when it is complete, because a document can have thousands.
+    Temporary(TemporaryFile, Option<File>),
     /// The data for a device or a pipe, which cannot take them back, stay in the buffer.
     Held,
 }
@@ -128,10 +129,13 @@ impl StagedFile {
     /// Those of the file
     pub fn complete(&mut self) -> io::Result<()> {
         self.flush()?;
-        match &self.to {
-            Staged::Temporary(_, file) => file.sync_all(),
-            Staged::Held => Ok(()),
+        if let Staged::Temporary(_, file) = &mut self.to {
+            if let Some(file) = file.take() {
+                file.sync_all()?;
+            }
+            self.buffer = Vec::new();
         }
+        Ok(())
     }
 
     /// Completes the file and gives it its name.
@@ -175,7 +179,14 @@ impl Write for StagedFile {
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        if let Staged::Temporary(_, file) = &mut self.to {
+        if let Staged::Temporary(TemporaryFile(Some(path)), file) = &mut self.to {
+            if self.buffer.is_empty() {
+                return Ok(());
+            }
+            let file = match file {
+                Some(file) => file,
+                None => file.insert(OpenOptions::new().append(true).open(path)?),
+            };
             file.write_all(&self.buffer)?;
             self.buffer.clear();
         }
@@ -353,6 +364,14 @@ mod tests {
             assert_eq!(names(dir.path()).len(), before.len() + 1);
             assert_eq!(fs::read_to_string(&path).ok().as_deref(), old);
             assert_eq!(file.read().expect("test: read").len(), 3 * BUFFER);
+            // More can follow after the file has been closed.
+            file.complete().expect("test: complete");
+            file.write_all(b"y").expect("test: write");
+            let content = file.read().expect("test: read");
+            assert_eq!(
+                (content.len(), content.last()),
+                (3 * BUFFER + 1, Some(&b'y'))
+            );
             drop(file);
             assert_eq!(names(dir.path()), before);
             assert_eq!(fs::read_to_string(&path).ok().as_deref(), old);
