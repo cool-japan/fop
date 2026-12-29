@@ -752,13 +752,7 @@ impl Refinement<'_> {
             .iter()
             .find(|(key, value)| key.id == P::BaselineShift && value.contains('%'))
             .map(|(_, value)| value.clone());
-        let margins = (element == FoElement::RegionBody)
-            .then(|| self.margins_of_body(&properties, &written))
-            .flatten();
         let mut computed = self.refine(element, properties, written);
-        for (margin, value) in margins.into_iter().flatten() {
-            computed.set(margin, value);
-        }
         if let Some(shift) = shift {
             self.complete_baseline_shift(shift, parent, &mut computed);
         }
@@ -780,41 +774,6 @@ impl Refinement<'_> {
             style: pool.share(parts, parent),
             properties: Arc::new(computed),
         }
-    }
-
-    /// The margins of an `fo:region-body` that has borders or padding.
-    ///
-    /// A margin that is not specified is the indent less the border and the
-    /// padding (XSL-FO 1.1 section 5.3.2). Those of this region have to be zero
-    /// (section 6.4.14), so they must not move it out of the page.
-    fn margins_of_body(
-        &self,
-        properties: &[(PropertyKey, String)],
-        written: &[&Attribute],
-    ) -> Option<[(P, Value); 4]> {
-        let is_zero = |(key, _): &(PropertyKey, String)| {
-            let is_border_or_padding = |id: &P| {
-                let name = id.name();
-                name.starts_with("border-") || name.starts_with("padding-")
-            };
-            targets(&key.id).iter().all(is_border_or_padding)
-        };
-        if !properties.iter().any(is_zero) {
-            return None;
-        }
-        let others = properties.iter().zip(written).filter(|(p, _)| !is_zero(p));
-        let (properties, written) = others.map(|(p, &w)| (p.clone(), w)).unzip();
-        // What is wrong with them is reported when all are evaluated.
-        let mut evaluation = Refinement {
-            options: self.options,
-            scope: self.scope,
-            problems: &mut (),
-            is_clean: true,
-            rejected: Vec::new(),
-        };
-        let computed = evaluation.refine(FoElement::RegionBody, properties, written);
-        let margins = [P::MarginTop, P::MarginRight, P::MarginBottom, P::MarginLeft];
-        Some(margins.map(|margin| (margin, computed.value(margin).clone())))
     }
 
     /// Percentages in `baseline-shift` refer to the line height of the parent
@@ -882,6 +841,18 @@ impl Refinement<'_> {
                                       which are taken to be the same";
                         self.problems.approximated(name, reason);
                         self.is_clean = false;
+                        return Ok(());
+                    }
+                    // Those of all regions have to be zero (sections 6.4.14 to 6.4.18).
+                    FoError::RegionBorderOrPadding { property, .. } => {
+                        let is_culprit =
+                            |(key, _): &(PropertyKey, String)| key.to_string() == *property;
+                        if let Some(index) = properties.iter().position(is_culprit) {
+                            let (name, value) = written[index];
+                            let reason = "it has to be 0 on a region";
+                            self.problems.invalid(name, value, reason);
+                            self.is_clean = false;
+                        }
                         return Ok(());
                     }
                     // Nothing else can go wrong with an attribute.

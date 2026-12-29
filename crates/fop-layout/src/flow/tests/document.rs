@@ -179,13 +179,6 @@ fn page_masters_without_effect_are_reported() {
         ),
         // Without a clip there is nothing that is missing.
         (r#"clip="rect(1pt 1pt 1pt 1pt)""#, "a", None),
-        // 6.4.14: the values must be 0.
-        (r#"padding="1pt""#, "a", Some(("property", "padding"))),
-        (
-            r#"border="1pt solid black""#,
-            "a",
-            Some(("property", "border-width")),
-        ),
         // 6.4.9: the page masters of the sequence are used.
         ("", "s", None),
         ("", "t", Some(("element", "page-sequence-master"))),

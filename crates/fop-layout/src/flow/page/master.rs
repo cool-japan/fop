@@ -934,23 +934,6 @@ impl Check<'_> {
     }
 
     fn region(&mut self, id: NodeId, kind: RegionKind, style: &ComputedStyle) {
-        let (sides, padding) = (&style.border.sides, &style.border.padding);
-        let borders = [sides.before, sides.after, sides.start, sides.end];
-        let paddings = [padding.before, padding.after, padding.start, padding.end];
-        for (property, lengths) in [
-            ("border-width", borders.map(|side| side.width)),
-            ("padding", paddings),
-        ] {
-            if lengths.iter().any(|l| l.length != LengthPercent::ZERO) {
-                let name = self.element(id);
-                self.problems.push(Problem {
-                    node: id,
-                    id: DiagnosticCode::InvalidPropertyValue.event_id(),
-                    param: ("property", property.into()),
-                    message: format!("{property} of fo:{name} has to be 0 and is taken as that"),
-                });
-            }
-        }
         if style.dimensions.clip.is_some() && clips(style) {
             self.unsupported(id, "clip", "a rectangle");
         }

@@ -5,6 +5,7 @@
 
 use super::property_table_tests::style;
 use super::*;
+use crate::style::resolver::StyleResolver;
 use fop_types::{Color, Length};
 use oxixml_fo::FoElement;
 
@@ -493,8 +494,21 @@ fn values_at_their_limits() {
 /// must not make it negative.
 #[test]
 fn borders_and_padding_do_not_move_the_body_region() {
+    let of_region = |attributes: &[(&str, &str)]| {
+        let owned = |&(name, value): &(&str, &str)| (name.to_string(), value.to_string());
+        let attributes: Vec<_> = attributes.iter().map(owned).collect();
+        let mut resolver = StyleResolver::new();
+        for element in [
+            FoElement::Root,
+            FoElement::LayoutMasterSet,
+            FoElement::SimplePageMaster,
+        ] {
+            resolver.start(Some(element), &[], &mut ());
+        }
+        resolver.start(Some(FoElement::RegionBody), &attributes, &mut ())
+    };
     let margins = |attributes: &[(&str, &str)]| {
-        let margin = *style_of_region(attributes).margin;
+        let margin = *of_region(attributes).margin;
         [margin.top, margin.right, margin.bottom, margin.left]
     };
     let lengths = |lengths: [f64; 4]| lengths.map(pt).map(AutoLength::Length);
@@ -512,7 +526,7 @@ fn borders_and_padding_do_not_move_the_body_region() {
     }
     let indented = [("start-indent", "20pt"), ("padding-left", "10%")];
     assert_eq!(margins(&indented), lengths([0.0, 0.0, 0.0, 20.0]));
-    // The padding itself is kept.
-    let padding = style_of_region(&thick).border.padding;
-    assert_eq!(padding.start.length, pt(10.0));
+    // The padding itself is zero.
+    let padding = of_region(&thick).border.padding;
+    assert_eq!(padding.start.length, pt(0.0));
 }
