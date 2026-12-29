@@ -16,7 +16,9 @@ mod verify;
 mod xslt;
 
 use clap::Parser;
+#[cfg(feature = "xslt")]
 use fop_context::Resource;
+#[cfg(feature = "xslt")]
 use fop_render::OutputFile;
 use std::ffi::OsString;
 use std::io;
