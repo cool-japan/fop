@@ -1,0 +1,610 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- A statement of account as banks print it: a different first page, a table over three pages, totals. -->
+<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format" font-family="Helvetica" font-size="9pt" line-height="12pt" xml:lang="en">
+  <fo:layout-master-set>
+    <fo:simple-page-master master-name="first" page-width="210mm" page-height="297mm" margin="36pt 48pt">
+      <fo:region-body margin-top="160pt" margin-bottom="40pt"/>
+      <fo:region-before region-name="first-header" extent="150pt"/>
+      <fo:region-after region-name="footer" extent="24pt" display-align="after"/>
+    </fo:simple-page-master>
+    <fo:simple-page-master master-name="rest" page-width="210mm" page-height="297mm" margin="36pt 48pt">
+      <fo:region-body margin-top="40pt" margin-bottom="40pt"/>
+      <fo:region-before region-name="rest-header" extent="30pt"/>
+      <fo:region-after region-name="footer" extent="24pt" display-align="after"/>
+    </fo:simple-page-master>
+    <fo:page-sequence-master master-name="statement">
+      <fo:single-page-master-reference master-reference="first"/>
+      <fo:repeatable-page-master-reference master-reference="rest"/>
+    </fo:page-sequence-master>
+  </fo:layout-master-set>
+  <fo:page-sequence master-reference="statement" initial-page-number="1">
+    <fo:static-content flow-name="first-header">
+      <fo:block font-size="14pt" line-height="18pt" font-weight="bold" color="#003366">Example Savings Bank</fo:block>
+      <fo:block border-top="2pt solid #003366" space-before="4pt" padding-before="2pt" font-size="7pt" line-height="9pt">12 Market Square, Exampletown</fo:block>
+      <fo:block-container absolute-position="absolute" top="56pt" left="0pt" width="220pt" height="60pt">
+        <fo:block>Ms Ada Example</fo:block>
+        <fo:block>7 Garden Lane</fo:block>
+        <fo:block>Exampletown</fo:block>
+      </fo:block-container>
+      <fo:block-container absolute-position="absolute" top="62.5pt" right="6.5pt" width="190pt" height="60pt" border="0.5pt solid black" padding="6pt">
+        <fo:block text-align-last="justify">Account <fo:leader leader-pattern="space"/> 123 456 789</fo:block>
+        <fo:block text-align-last="justify">Period <fo:leader leader-pattern="space"/> 1 to 30 April 2026</fo:block>
+        <fo:block text-align-last="justify">Opening balance <fo:leader leader-pattern="space"/> 1,234.56</fo:block>
+        <fo:block text-align-last="justify" font-weight="bold">Closing balance <fo:leader leader-pattern="space"/> 12,700.33</fo:block>
+      </fo:block-container>
+    </fo:static-content>
+    <fo:static-content flow-name="rest-header">
+      <fo:block text-align-last="justify" border-bottom="0.5pt solid black" padding-after="2pt">Example Savings Bank <fo:leader leader-pattern="space"/> Account 123 456 789, April 2026</fo:block>
+    </fo:static-content>
+    <fo:static-content flow-name="footer">
+      <fo:block text-align="right" font-size="8pt">Page <fo:page-number/> of <fo:page-number-citation ref-id="end"/></fo:block>
+    </fo:static-content>
+    <fo:flow flow-name="xsl-region-body">
+      <fo:block font-size="12pt" line-height="24pt" font-weight="bold">Statement of account 4/2026</fo:block>
+      <fo:table table-layout="fixed" width="100%" border-collapse="separate">
+        <fo:table-column column-width="60pt"/>
+        <fo:table-column column-width="proportional-column-width(1)"/>
+        <fo:table-column column-width="70pt"/>
+        <fo:table-column column-width="70pt"/>
+        <fo:table-column column-width="80pt"/>
+        <fo:table-header>
+          <fo:table-row background-color="#dddddd"><fo:table-cell padding="3pt 4pt" border-bottom="1pt solid black"><fo:block font-weight="bold" text-align="left">Date</fo:block></fo:table-cell><fo:table-cell padding="3pt 4pt" border-bottom="1pt solid black"><fo:block font-weight="bold" text-align="left">Entry</fo:block></fo:table-cell><fo:table-cell padding="3pt 4pt" border-bottom="1pt solid black"><fo:block font-weight="bold" text-align="right">Debit</fo:block></fo:table-cell><fo:table-cell padding="3pt 4pt" border-bottom="1pt solid black"><fo:block font-weight="bold" text-align="right">Credit</fo:block></fo:table-cell><fo:table-cell padding="3pt 4pt" border-bottom="1pt solid black"><fo:block font-weight="bold" text-align="right">Balance</fo:block></fo:table-cell></fo:table-row>
+        </fo:table-header>
+        <fo:table-body>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="2pt 4pt"><fo:block>01 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Card payment GREEN GROCER</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right" color="#b00000">−18.46</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">1,216.10</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always" background-color="#f2f2f2">
+            <fo:table-cell padding="2pt 4pt"><fo:block>01 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Direct debit CITY WATER WORKS</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right" color="#b00000">−42.12</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">1,173.98</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="2pt 4pt"><fo:block>01 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Transfer received M. EXAMPLE</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">125.03</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">1,299.01</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always" background-color="#f2f2f2">
+            <fo:table-cell padding="2pt 4pt"><fo:block>02 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Card payment NORTH STATION KIOSK</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right" color="#b00000">−6.94</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">1,292.07</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="2pt 4pt"><fo:block>02 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Cash withdrawal HIGH STREET 12</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right" color="#b00000">−80.05</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">1,212.02</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always" background-color="#f2f2f2">
+            <fo:table-cell padding="2pt 4pt"><fo:block>02 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Card payment BOOKS &amp; MAPS</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right" color="#b00000">−24.05</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">1,187.97</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="2pt 4pt"><fo:block>03 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Standing order RENT FLAT 7</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right" color="#b00000">−650.07</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">537.90</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always" background-color="#f2f2f2">
+            <fo:table-cell padding="2pt 4pt"><fo:block>03 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Transfer received SALARY EXAMPLE CO</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">2,150.48</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">2,688.38</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="2pt 4pt"><fo:block>04 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Card payment OLD MILL CAFE</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right" color="#b00000">−12.84</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">2,675.54</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always" background-color="#f2f2f2">
+            <fo:table-cell padding="2pt 4pt"><fo:block>04 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Card payment GREEN GROCER</fo:block><fo:block font-size="7pt">Reference 90010, see enclosed letter</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right" color="#b00000">−18.55</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">2,656.99</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="2pt 4pt"><fo:block>04 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Direct debit CITY WATER WORKS</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right" color="#b00000">−42.21</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">2,614.78</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always" background-color="#f2f2f2">
+            <fo:table-cell padding="2pt 4pt"><fo:block>05 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Transfer received M. EXAMPLE</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">125.12</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">2,739.90</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="2pt 4pt"><fo:block>05 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Card payment NORTH STATION KIOSK</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right" color="#b00000">−7.03</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">2,732.87</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always" background-color="#f2f2f2">
+            <fo:table-cell padding="2pt 4pt"><fo:block>06 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Cash withdrawal HIGH STREET 12</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right" color="#b00000">−80.14</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">2,652.73</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="2pt 4pt"><fo:block>06 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Card payment BOOKS &amp; MAPS</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right" color="#b00000">−24.14</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">2,628.59</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always" background-color="#f2f2f2">
+            <fo:table-cell padding="2pt 4pt"><fo:block>06 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Standing order RENT FLAT 7</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right" color="#b00000">−650.16</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">1,978.43</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="2pt 4pt"><fo:block>07 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Transfer received SALARY EXAMPLE CO</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">2,150.57</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">4,129.00</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always" background-color="#f2f2f2">
+            <fo:table-cell padding="2pt 4pt"><fo:block>07 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Card payment OLD MILL CAFE</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right" color="#b00000">−12.93</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">4,116.07</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="2pt 4pt"><fo:block>07 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Card payment GREEN GROCER</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right" color="#b00000">−18.64</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">4,097.43</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always" background-color="#f2f2f2">
+            <fo:table-cell padding="2pt 4pt"><fo:block>08 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Direct debit CITY WATER WORKS</fo:block><fo:block font-size="7pt">Reference 90020, see enclosed letter</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right" color="#b00000">−42.30</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">4,055.13</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="2pt 4pt"><fo:block>08 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Transfer received M. EXAMPLE</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">125.21</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">4,180.34</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always" background-color="#f2f2f2">
+            <fo:table-cell padding="2pt 4pt"><fo:block>09 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Card payment NORTH STATION KIOSK</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right" color="#b00000">−7.12</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">4,173.22</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="2pt 4pt"><fo:block>09 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Cash withdrawal HIGH STREET 12</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right" color="#b00000">−80.23</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">4,092.99</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always" background-color="#f2f2f2">
+            <fo:table-cell padding="2pt 4pt"><fo:block>09 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Card payment BOOKS &amp; MAPS</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right" color="#b00000">−24.23</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">4,068.76</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="2pt 4pt"><fo:block>10 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Standing order RENT FLAT 7</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right" color="#b00000">−650.25</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">3,418.51</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always" background-color="#f2f2f2">
+            <fo:table-cell padding="2pt 4pt"><fo:block>10 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Transfer received SALARY EXAMPLE CO</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">2,150.66</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">5,569.17</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="2pt 4pt"><fo:block>11 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Card payment OLD MILL CAFE</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right" color="#b00000">−13.02</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">5,556.15</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always" background-color="#f2f2f2">
+            <fo:table-cell padding="2pt 4pt"><fo:block>11 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Card payment GREEN GROCER</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right" color="#b00000">−18.73</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">5,537.42</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="2pt 4pt"><fo:block>11 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Direct debit CITY WATER WORKS</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right" color="#b00000">−42.39</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">5,495.03</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always" background-color="#f2f2f2">
+            <fo:table-cell padding="2pt 4pt"><fo:block>12 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Transfer received M. EXAMPLE</fo:block><fo:block font-size="7pt">Reference 90030, see enclosed letter</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">125.30</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">5,620.33</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="2pt 4pt"><fo:block>12 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Card payment NORTH STATION KIOSK</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right" color="#b00000">−7.21</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">5,613.12</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always" background-color="#f2f2f2">
+            <fo:table-cell padding="2pt 4pt"><fo:block>12 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Cash withdrawal HIGH STREET 12</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right" color="#b00000">−80.32</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">5,532.80</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="2pt 4pt"><fo:block>13 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Card payment BOOKS &amp; MAPS</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right" color="#b00000">−24.32</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">5,508.48</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always" background-color="#f2f2f2">
+            <fo:table-cell padding="2pt 4pt"><fo:block>13 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Standing order RENT FLAT 7</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right" color="#b00000">−650.34</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">4,858.14</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="2pt 4pt"><fo:block>14 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Transfer received SALARY EXAMPLE CO</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">2,150.75</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">7,008.89</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always" background-color="#f2f2f2">
+            <fo:table-cell padding="2pt 4pt"><fo:block>14 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Card payment OLD MILL CAFE</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right" color="#b00000">−13.11</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">6,995.78</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="2pt 4pt"><fo:block>14 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Card payment GREEN GROCER</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right" color="#b00000">−18.82</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">6,976.96</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always" background-color="#f2f2f2">
+            <fo:table-cell padding="2pt 4pt"><fo:block>15 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Direct debit CITY WATER WORKS</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right" color="#b00000">−42.48</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">6,934.48</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="2pt 4pt"><fo:block>15 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Transfer received M. EXAMPLE</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">125.39</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">7,059.87</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always" background-color="#f2f2f2">
+            <fo:table-cell padding="2pt 4pt"><fo:block>16 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Card payment NORTH STATION KIOSK</fo:block><fo:block font-size="7pt">Reference 90040, see enclosed letter</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right" color="#b00000">−7.30</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">7,052.57</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="2pt 4pt"><fo:block>16 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Cash withdrawal HIGH STREET 12</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right" color="#b00000">−80.41</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">6,972.16</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always" background-color="#f2f2f2">
+            <fo:table-cell padding="2pt 4pt"><fo:block>16 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Card payment BOOKS &amp; MAPS</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right" color="#b00000">−24.41</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">6,947.75</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="2pt 4pt"><fo:block>17 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Standing order RENT FLAT 7</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right" color="#b00000">−650.43</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">6,297.32</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always" background-color="#f2f2f2">
+            <fo:table-cell padding="2pt 4pt"><fo:block>17 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Transfer received SALARY EXAMPLE CO</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">2,150.84</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">8,448.16</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="2pt 4pt"><fo:block>17 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Card payment OLD MILL CAFE</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right" color="#b00000">−13.20</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">8,434.96</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always" background-color="#f2f2f2">
+            <fo:table-cell padding="2pt 4pt"><fo:block>18 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Card payment GREEN GROCER</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right" color="#b00000">−18.91</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">8,416.05</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="2pt 4pt"><fo:block>18 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Direct debit CITY WATER WORKS</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right" color="#b00000">−42.57</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">8,373.48</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always" background-color="#f2f2f2">
+            <fo:table-cell padding="2pt 4pt"><fo:block>19 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Transfer received M. EXAMPLE</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">125.48</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">8,498.96</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="2pt 4pt"><fo:block>19 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Card payment NORTH STATION KIOSK</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right" color="#b00000">−7.39</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">8,491.57</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always" background-color="#f2f2f2">
+            <fo:table-cell padding="2pt 4pt"><fo:block>19 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Cash withdrawal HIGH STREET 12</fo:block><fo:block font-size="7pt">Reference 90050, see enclosed letter</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right" color="#b00000">−80.50</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">8,411.07</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="2pt 4pt"><fo:block>20 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Card payment BOOKS &amp; MAPS</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right" color="#b00000">−24.50</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">8,386.57</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always" background-color="#f2f2f2">
+            <fo:table-cell padding="2pt 4pt"><fo:block>20 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Standing order RENT FLAT 7</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right" color="#b00000">−650.52</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">7,736.05</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="2pt 4pt"><fo:block>21 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Transfer received SALARY EXAMPLE CO</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">2,150.93</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">9,886.98</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always" background-color="#f2f2f2">
+            <fo:table-cell padding="2pt 4pt"><fo:block>21 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Card payment OLD MILL CAFE</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right" color="#b00000">−13.29</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">9,873.69</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="2pt 4pt"><fo:block>21 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Card payment GREEN GROCER</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right" color="#b00000">−19.00</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">9,854.69</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always" background-color="#f2f2f2">
+            <fo:table-cell padding="2pt 4pt"><fo:block>22 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Direct debit CITY WATER WORKS</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right" color="#b00000">−42.66</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">9,812.03</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="2pt 4pt"><fo:block>22 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Transfer received M. EXAMPLE</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">125.57</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">9,937.60</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always" background-color="#f2f2f2">
+            <fo:table-cell padding="2pt 4pt"><fo:block>22 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Card payment NORTH STATION KIOSK</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right" color="#b00000">−7.48</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">9,930.12</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="2pt 4pt"><fo:block>23 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Cash withdrawal HIGH STREET 12</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right" color="#b00000">−80.59</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">9,849.53</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always" background-color="#f2f2f2">
+            <fo:table-cell padding="2pt 4pt"><fo:block>23 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Card payment BOOKS &amp; MAPS</fo:block><fo:block font-size="7pt">Reference 90060, see enclosed letter</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right" color="#b00000">−24.59</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">9,824.94</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="2pt 4pt"><fo:block>24 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Standing order RENT FLAT 7</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right" color="#b00000">−650.61</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">9,174.33</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always" background-color="#f2f2f2">
+            <fo:table-cell padding="2pt 4pt"><fo:block>24 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Transfer received SALARY EXAMPLE CO</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">2,151.02</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">11,325.35</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="2pt 4pt"><fo:block>24 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Card payment OLD MILL CAFE</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right" color="#b00000">−13.38</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">11,311.97</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always" background-color="#f2f2f2">
+            <fo:table-cell padding="2pt 4pt"><fo:block>25 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Card payment GREEN GROCER</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right" color="#b00000">−19.09</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">11,292.88</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="2pt 4pt"><fo:block>25 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Direct debit CITY WATER WORKS</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right" color="#b00000">−42.75</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">11,250.13</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always" background-color="#f2f2f2">
+            <fo:table-cell padding="2pt 4pt"><fo:block>26 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Transfer received M. EXAMPLE</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">125.66</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">11,375.79</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="2pt 4pt"><fo:block>26 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Card payment NORTH STATION KIOSK</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right" color="#b00000">−7.57</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">11,368.22</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always" background-color="#f2f2f2">
+            <fo:table-cell padding="2pt 4pt"><fo:block>26 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Cash withdrawal HIGH STREET 12</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right" color="#b00000">−80.68</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">11,287.54</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="2pt 4pt"><fo:block>27 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Card payment BOOKS &amp; MAPS</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right" color="#b00000">−24.68</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">11,262.86</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always" background-color="#f2f2f2">
+            <fo:table-cell padding="2pt 4pt"><fo:block>27 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Standing order RENT FLAT 7</fo:block><fo:block font-size="7pt">Reference 90070, see enclosed letter</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right" color="#b00000">−650.70</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">10,612.16</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="2pt 4pt"><fo:block>27 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Transfer received SALARY EXAMPLE CO</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">2,151.11</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">12,763.27</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always" background-color="#f2f2f2">
+            <fo:table-cell padding="2pt 4pt"><fo:block>28 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Card payment OLD MILL CAFE</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right" color="#b00000">−13.47</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">12,749.80</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="2pt 4pt"><fo:block>28 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Card payment GREEN GROCER</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right" color="#b00000">−19.18</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">12,730.62</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always" background-color="#f2f2f2">
+            <fo:table-cell padding="2pt 4pt"><fo:block>29 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Direct debit CITY WATER WORKS</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right" color="#b00000">−42.84</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">12,687.78</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="2pt 4pt"><fo:block>29 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Transfer received M. EXAMPLE</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">125.75</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">12,813.53</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always" background-color="#f2f2f2">
+            <fo:table-cell padding="2pt 4pt"><fo:block>29 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Card payment NORTH STATION KIOSK</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right" color="#b00000">−7.66</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">12,805.87</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="2pt 4pt"><fo:block>30 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Cash withdrawal HIGH STREET 12</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right" color="#b00000">−80.77</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">12,725.10</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always" background-color="#f2f2f2">
+            <fo:table-cell padding="2pt 4pt"><fo:block>30 Apr</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block>Card payment BOOKS &amp; MAPS</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right" color="#b00000">−24.77</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right"></fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">12,700.33</fo:block></fo:table-cell>
+          </fo:table-row>
+        </fo:table-body>
+      </fo:table>
+      <fo:block-container space-before="12pt" keep-together.within-page="always">
+        <fo:block text-align-last="justify">Total of debits <fo:leader leader-pattern="space"/> −6,869.10</fo:block>
+        <fo:block text-align-last="justify">Total of credits <fo:leader leader-pattern="space"/> 18,334.87</fo:block>
+        <fo:block text-align-last="justify" font-weight="bold" border-top="1pt solid black" padding-before="3pt">Closing balance <fo:leader leader-pattern="space"/> 12,700.33</fo:block>
+      </fo:block-container>
+      <fo:block id="end" space-before="18pt" font-size="7pt" line-height="9pt">Please check this statement and tell us within six weeks if anything is wrong. Interest is calculated from day to day and credited at the end of the year. Cards that are lost can be blocked at any time of the day or night by telephone.</fo:block>
+    </fo:flow>
+  </fo:page-sequence>
+</fo:root>

@@ -1,0 +1,173 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The manual of a machine: contents, warnings in boxes with a sign, pictures, steps, a table of faults. -->
+<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format" font-family="Helvetica" font-size="9pt" line-height="12pt" xml:lang="en">
+  <fo:layout-master-set>
+    <fo:simple-page-master master-name="title" page-width="148mm" page-height="210mm" margin="24pt 36pt 24pt 54pt">
+      <fo:region-body margin="30pt 0pt"/>
+      <fo:region-before region-name="none" extent="24pt"/>
+    </fo:simple-page-master>
+    <fo:simple-page-master master-name="odd" page-width="148mm" page-height="210mm" margin="24pt 36pt 24pt 54pt">
+      <fo:region-body margin="30pt 0pt"/>
+      <fo:region-before region-name="odd-header" extent="24pt"/>
+    </fo:simple-page-master>
+    <fo:simple-page-master master-name="even" page-width="148mm" page-height="210mm" margin="24pt 54pt 24pt 36pt">
+      <fo:region-body margin="30pt 0pt"/>
+      <fo:region-before region-name="even-header" extent="24pt"/>
+    </fo:simple-page-master>
+    <fo:simple-page-master master-name="blank" page-width="148mm" page-height="210mm" margin="24pt 54pt 24pt 36pt">
+      <fo:region-body margin="30pt 0pt"/>
+      <fo:region-before region-name="blank-header" extent="24pt"/>
+    </fo:simple-page-master>
+    <fo:page-sequence-master master-name="part">
+      <fo:repeatable-page-master-alternatives>
+        <fo:conditional-page-master-reference master-reference="blank" blank-or-not-blank="blank"/>
+        <fo:conditional-page-master-reference master-reference="odd" odd-or-even="odd"/>
+        <fo:conditional-page-master-reference master-reference="even" odd-or-even="even"/>
+      </fo:repeatable-page-master-alternatives>
+    </fo:page-sequence-master>
+    <fo:page-sequence-master master-name="cover">
+      <fo:repeatable-page-master-alternatives>
+        <fo:conditional-page-master-reference master-reference="blank" blank-or-not-blank="blank"/>
+        <fo:conditional-page-master-reference master-reference="title"/>
+      </fo:repeatable-page-master-alternatives>
+    </fo:page-sequence-master>
+  </fo:layout-master-set>
+  <fo:bookmark-tree>
+    <fo:bookmark internal-destination="c1"><fo:bookmark-title>1 Safety</fo:bookmark-title>
+      <fo:bookmark internal-destination="s12"><fo:bookmark-title>1.2 Parts</fo:bookmark-title></fo:bookmark></fo:bookmark>
+    <fo:bookmark internal-destination="c2"><fo:bookmark-title>2 Use</fo:bookmark-title></fo:bookmark>
+  </fo:bookmark-tree>
+  <fo:page-sequence master-reference="cover" force-page-count="even">
+    <fo:static-content flow-name="blank-header">
+      <fo:block text-align="center" font-style="italic">This page is empty on purpose.</fo:block>
+    </fo:static-content>
+    <fo:flow flow-name="xsl-region-body">
+      <fo:block space-before="100pt" space-before.conditionality="retain" font-size="28pt" line-height="34pt" font-weight="bold">Pump P 20</fo:block>
+      <fo:block font-size="14pt" line-height="18pt">Manual for users</fo:block>
+      <fo:block space-before="40pt" text-align="center" font-size="1pt" line-height="1pt"><fo:external-graphic src="url('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAwAAAAICAIAAABChommAAAAEUlEQVR42mMIqFhAEDGMKgIA86uHASh7TlsAAAAASUVORK5CYII=')" content-width="180pt"/></fo:block>
+    </fo:flow>
+  </fo:page-sequence>
+  <fo:page-sequence master-reference="part" initial-page-number="auto-odd" force-page-count="even">
+    <fo:static-content flow-name="odd-header">
+      <fo:block text-align-last="justify" border-bottom="0.5pt solid black" padding-after="2pt"><fo:retrieve-marker retrieve-class-name="section" retrieve-position="first-including-carryover" retrieve-boundary="page-sequence"/><fo:leader leader-pattern="space"/><fo:page-number/></fo:block>
+    </fo:static-content>
+    <fo:static-content flow-name="blank-header">
+      <fo:block text-align="center" font-style="italic">This page is empty on purpose.</fo:block>
+    </fo:static-content>
+    <fo:flow flow-name="xsl-region-body">
+      <fo:block font-size="16pt" line-height="20pt" font-weight="bold" space-after="10pt"><fo:marker marker-class-name="section">Contents</fo:marker>Contents</fo:block>
+      <fo:block text-align-last="justify" start-indent="0pt" font-weight="bold" space-before="6pt"><fo:basic-link internal-destination="c1">1 Safety</fo:basic-link> <fo:leader leader-pattern="dots"/> <fo:page-number-citation ref-id="c1"/></fo:block>
+      <fo:block text-align-last="justify" start-indent="12pt"><fo:basic-link internal-destination="s11">1.1 Warnings</fo:basic-link> <fo:leader leader-pattern="dots"/> <fo:page-number-citation ref-id="s11"/></fo:block>
+      <fo:block text-align-last="justify" start-indent="12pt"><fo:basic-link internal-destination="s12">1.2 Parts</fo:basic-link> <fo:leader leader-pattern="dots"/> <fo:page-number-citation ref-id="s12"/></fo:block>
+      <fo:block text-align-last="justify" start-indent="0pt" font-weight="bold" space-before="6pt"><fo:basic-link internal-destination="c2">2 Use</fo:basic-link> <fo:leader leader-pattern="dots"/> <fo:page-number-citation ref-id="c2"/></fo:block>
+      <fo:block text-align-last="justify" start-indent="12pt"><fo:basic-link internal-destination="s21">2.1 Starting the pump</fo:basic-link> <fo:leader leader-pattern="dots"/> <fo:page-number-citation ref-id="s21"/></fo:block>
+      <fo:block text-align-last="justify" start-indent="12pt"><fo:basic-link internal-destination="s22">2.2 Faults</fo:basic-link> <fo:leader leader-pattern="dots"/> <fo:page-number-citation ref-id="s22"/></fo:block>
+    </fo:flow>
+  </fo:page-sequence>
+  <fo:page-sequence master-reference="part" initial-page-number="auto-odd">
+    <fo:static-content flow-name="odd-header">
+      <fo:block text-align-last="justify" border-bottom="0.5pt solid black" padding-after="2pt"><fo:retrieve-marker retrieve-class-name="section" retrieve-position="first-including-carryover" retrieve-boundary="page-sequence"/><fo:leader leader-pattern="space"/><fo:page-number/></fo:block>
+    </fo:static-content>
+    <fo:static-content flow-name="even-header">
+      <fo:block text-align-last="justify" border-bottom="0.5pt solid black" padding-after="2pt"><fo:page-number/><fo:leader leader-pattern="space"/>Pump P 20</fo:block>
+    </fo:static-content>
+    <fo:flow flow-name="xsl-region-body">
+      <fo:block id="c1" font-size="16pt" line-height="20pt" font-weight="bold" space-after="10pt" keep-with-next.within-page="always"><fo:marker marker-class-name="section">1 Safety</fo:marker>1 Safety</fo:block>
+      <fo:block>The pump P 20 moves clean water of up to 40 degrees. Every other use is dangerous and ends the guarantee.</fo:block>
+      <fo:block id="s11" font-size="12pt" line-height="16pt" font-weight="bold" space-before="12pt" space-after="4pt" keep-with-next.within-page="always"><fo:marker marker-class-name="section">1.1 Warnings</fo:marker>1.1 Warnings</fo:block>
+      <fo:block-container border="1.5pt solid #c00000" margin-left="0pt" margin-right="0pt" space-before="12pt" keep-together.within-page="always">
+        <fo:table table-layout="fixed" width="100%" start-indent="0pt" end-indent="0pt">
+          <fo:table-column column-width="40pt"/>
+          <fo:table-column column-width="proportional-column-width(1)"/>
+          <fo:table-body>
+            <fo:table-row>
+              <fo:table-cell padding="6pt">
+                <fo:block><fo:instream-foreign-object content-width="28pt" content-height="28pt"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28"><path d="M14 2 27 26H1z" fill="#e0a000"/><path d="M14 10v8M14 21v2" stroke="black" stroke-width="2.5"/></svg></fo:instream-foreign-object></fo:block>
+              </fo:table-cell>
+              <fo:table-cell>
+                <fo:block background-color="#b00020" color="white" font-weight="bold" padding="3pt 4pt" start-indent="4pt" end-indent="4pt">DANGER</fo:block>
+                <fo:block padding="2pt 4pt" start-indent="4pt" end-indent="4pt">High voltage. The connections of the motor can kill, even some time after the pump was switched off.</fo:block><fo:block padding="2pt 4pt" start-indent="4pt" end-indent="4pt">Pull the plug and wait for ten minutes before the cover is opened.</fo:block>
+              </fo:table-cell>
+            </fo:table-row>
+          </fo:table-body>
+        </fo:table>
+      </fo:block-container>
+      <fo:block-container border="1.5pt solid #c00000" margin-left="0pt" margin-right="0pt" space-before="12pt" keep-together.within-page="always">
+        <fo:table table-layout="fixed" width="100%" start-indent="0pt" end-indent="0pt">
+          <fo:table-column column-width="40pt"/>
+          <fo:table-column column-width="proportional-column-width(1)"/>
+          <fo:table-body>
+            <fo:table-row>
+              <fo:table-cell padding="6pt">
+                <fo:block><fo:instream-foreign-object content-width="28pt" content-height="28pt"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28"><path d="M14 2 27 26H1z" fill="#e0a000"/><path d="M14 10v8M14 21v2" stroke="black" stroke-width="2.5"/></svg></fo:instream-foreign-object></fo:block>
+              </fo:table-cell>
+              <fo:table-cell>
+                <fo:block background-color="#7a5c00" color="white" font-weight="bold" padding="3pt 4pt" start-indent="4pt" end-indent="4pt">CAUTION</fo:block>
+                <fo:block padding="2pt 4pt" start-indent="4pt" end-indent="4pt">The housing gets hot. Do not touch it while the pump runs.</fo:block>
+              </fo:table-cell>
+            </fo:table-row>
+          </fo:table-body>
+        </fo:table>
+      </fo:block-container>
+      <fo:block id="s12" font-size="12pt" line-height="16pt" font-weight="bold" space-before="12pt" space-after="4pt" keep-with-next.within-page="always" break-before="page"><fo:marker marker-class-name="section">1.2 Parts</fo:marker>1.2 Parts</fo:block>
+      <fo:block text-align="center" font-size="1pt" line-height="1pt" keep-with-next.within-page="always"><fo:external-graphic src="url('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABQAAAAKCAIAAAA7N+mxAAAAFUlEQVR42mNImJBANmIY1TyqmRACANMqBpB4Q7KEAAAAAElFTkSuQmCC')" content-width="200pt" content-height="100pt"/></fo:block>
+      <fo:block text-align="center" font-style="italic" space-before="4pt" space-after="8pt">Figure 1. The parts of the pump</fo:block>
+      <fo:block>The numbers are those on the housing. Keep the drawing where the people who use the pump can see it.</fo:block>
+      <fo:table table-layout="fixed" width="200pt" space-before="8pt">
+        <fo:table-column column-width="24pt"/>
+        <fo:table-column column-width="176pt"/>
+        <fo:table-body>
+            <fo:table-row><fo:table-cell><fo:block>1</fo:block></fo:table-cell><fo:table-cell><fo:block>Motor</fo:block></fo:table-cell></fo:table-row>
+            <fo:table-row><fo:table-cell><fo:block>2</fo:block></fo:table-cell><fo:table-cell><fo:block>Housing</fo:block></fo:table-cell></fo:table-row>
+            <fo:table-row><fo:table-cell><fo:block>3</fo:block></fo:table-cell><fo:table-cell><fo:block>Gauge</fo:block></fo:table-cell></fo:table-row>
+            <fo:table-row><fo:table-cell><fo:block>4</fo:block></fo:table-cell><fo:table-cell><fo:block>Valve on the pressure side</fo:block></fo:table-cell></fo:table-row>
+        </fo:table-body>
+      </fo:table>
+    </fo:flow>
+  </fo:page-sequence>
+  <fo:page-sequence master-reference="part" initial-page-number="auto-odd">
+    <fo:static-content flow-name="odd-header">
+      <fo:block text-align-last="justify" border-bottom="0.5pt solid black" padding-after="2pt"><fo:retrieve-marker retrieve-class-name="section" retrieve-position="first-including-carryover" retrieve-boundary="page-sequence"/><fo:leader leader-pattern="space"/><fo:page-number/></fo:block>
+    </fo:static-content>
+    <fo:static-content flow-name="even-header">
+      <fo:block text-align-last="justify" border-bottom="0.5pt solid black" padding-after="2pt"><fo:page-number/><fo:leader leader-pattern="space"/>Pump P 20</fo:block>
+    </fo:static-content>
+    <fo:flow flow-name="xsl-region-body">
+      <fo:block id="c2" font-size="16pt" line-height="20pt" font-weight="bold" space-after="10pt" keep-with-next.within-page="always"><fo:marker marker-class-name="section">2 Use</fo:marker>2 Use</fo:block>
+      <fo:block id="s21" font-size="12pt" line-height="16pt" font-weight="bold" space-before="12pt" space-after="4pt" keep-with-next.within-page="always"><fo:marker marker-class-name="section">2.1 Starting the pump</fo:marker>2.1 Starting the pump</fo:block>
+      <fo:list-block provisional-distance-between-starts="24pt" provisional-label-separation="6pt">
+        <fo:list-item space-before="6pt">
+          <fo:list-item-label end-indent="label-end()"><fo:block font-weight="bold">1.</fo:block></fo:list-item-label>
+          <fo:list-item-body start-indent="body-start()"><fo:block>Fill the housing with clean water until it runs out of the upper opening.</fo:block></fo:list-item-body>
+        </fo:list-item>
+        <fo:list-item space-before="6pt">
+          <fo:list-item-label end-indent="label-end()"><fo:block font-weight="bold">2.</fo:block></fo:list-item-label>
+          <fo:list-item-body start-indent="body-start()"><fo:block>Close the valve on the pressure side.</fo:block></fo:list-item-body>
+        </fo:list-item>
+        <fo:list-item space-before="6pt">
+          <fo:list-item-label end-indent="label-end()"><fo:block font-weight="bold">3.</fo:block></fo:list-item-label>
+          <fo:list-item-body start-indent="body-start()"><fo:block>Switch the motor on. Watch the arrow on the housing: the motor has to turn in its direction, or the pump gives no pressure.</fo:block></fo:list-item-body>
+        </fo:list-item>
+        <fo:list-item space-before="6pt">
+          <fo:list-item-label end-indent="label-end()"><fo:block font-weight="bold">4.</fo:block></fo:list-item-label>
+          <fo:list-item-body start-indent="body-start()"><fo:block>Open the valve slowly until the gauge shows 2.5 bar.</fo:block></fo:list-item-body>
+        </fo:list-item>
+      </fo:list-block>
+      <fo:block id="s22" font-size="12pt" line-height="16pt" font-weight="bold" space-before="12pt" space-after="4pt" keep-with-next.within-page="always" break-before="page"><fo:marker marker-class-name="section">2.2 Faults</fo:marker>2.2 Faults</fo:block>
+      <fo:table table-layout="fixed" width="100%" border-collapse="collapse">
+        <fo:table-column column-width="80pt"/>
+        <fo:table-column column-width="140pt"/>
+        <fo:table-column column-width="proportional-column-width(1)"/>
+        <fo:table-header font-weight="bold">
+          <fo:table-row><fo:table-cell border="0.5pt solid black" padding="3pt"><fo:block>Fault</fo:block></fo:table-cell><fo:table-cell border="0.5pt solid black" padding="3pt"><fo:block>Cause</fo:block></fo:table-cell><fo:table-cell border="0.5pt solid black" padding="3pt"><fo:block>What to do</fo:block></fo:table-cell></fo:table-row>
+        </fo:table-header>
+        <fo:table-body>
+            <fo:table-row><fo:table-cell border="0.5pt solid black" padding="3pt" number-rows-spanned="2" display-align="center"><fo:block>No pressure</fo:block></fo:table-cell><fo:table-cell border="0.5pt solid black" padding="3pt"><fo:block>The motor turns the wrong way</fo:block></fo:table-cell><fo:table-cell border="0.5pt solid black" padding="3pt"><fo:block>Exchange two phases</fo:block></fo:table-cell></fo:table-row>
+            <fo:table-row><fo:table-cell border="0.5pt solid black" padding="3pt"><fo:block>Air in the housing</fo:block></fo:table-cell><fo:table-cell border="0.5pt solid black" padding="3pt"><fo:block>Fill it with water</fo:block></fo:table-cell></fo:table-row>
+            <fo:table-row><fo:table-cell border="0.5pt solid black" padding="3pt"><fo:block>Loud noise</fo:block></fo:table-cell><fo:table-cell border="0.5pt solid black" padding="3pt"><fo:block>Worn bearing</fo:block></fo:table-cell><fo:table-cell border="0.5pt solid black" padding="3pt"><fo:block>Call the service</fo:block></fo:table-cell></fo:table-row>
+            <fo:table-row><fo:table-cell border="0.5pt solid black" padding="3pt"><fo:block>Water at the shaft</fo:block></fo:table-cell><fo:table-cell border="0.5pt solid black" padding="3pt"><fo:block>Seal damaged</fo:block></fo:table-cell><fo:table-cell border="0.5pt solid black" padding="3pt"><fo:block>Replace the seal</fo:block></fo:table-cell></fo:table-row>
+        </fo:table-body>
+      </fo:table>
+    </fo:flow>
+  </fo:page-sequence>
+</fo:root>

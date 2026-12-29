@@ -39,6 +39,9 @@ macro_rules! corpus {
 }
 
 corpus! {
+    bilingual {
+        annual_report => "annual-report",
+    }
     block {
         baseline => "baseline",
         borders_at_breaks => "borders-at-breaks",
@@ -52,6 +55,12 @@ corpus! {
         svg_figures => "svg-figures",
         widows_orphans => "widows-orphans",
     }
+    catalogue {
+        garden => "garden",
+    }
+    certificate {
+        sailing_course => "sailing-course",
+    }
     column {
         breaks_and_tables => "breaks-and-tables",
         notes_and_floats => "notes-and-floats",
@@ -62,6 +71,9 @@ corpus! {
         side_floats => "side-floats",
         turned => "turned",
         window_letter => "window-letter",
+    }
+    contract {
+        service_agreement => "service-agreement",
     }
     dita {
         topic => "topic",
@@ -105,6 +117,9 @@ corpus! {
         labels_and_bodies => "labels-and-bodies",
         page_breaks => "page-breaks",
     }
+    manual {
+        pump => "pump",
+    }
     notes {
         before_floats => "before-floats",
         footnotes => "footnotes",
@@ -129,6 +144,9 @@ corpus! {
         huge_length => "huge-length",
         invalid_values => "invalid-values",
         non_ascii_colour => "non-ascii-colour",
+    }
+    statement {
+        bank_account => "bank-account",
     }
     style {
         colour_notations => "colour-notations",

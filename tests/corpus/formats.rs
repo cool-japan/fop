@@ -146,7 +146,11 @@ fn differences(format: &str, pdf: &[&Placed], other: &[Letter]) -> Vec<String> {
             // PDF says that a hyphen has been added; the other formats have only its shape.
             let is_hyphen =
                 placed.letter.text == "\u{AD}" && matches!(&*letter.text, "-" | "‐" | "=");
-            let has_other_text = is_known && letter.text != placed.letter.text && !is_hyphen;
+            // These fonts have no ideographic space and show it as a space, which it then is in
+            // PDF.
+            let is_space = placed.letter.text == " " && letter.text == "\u{3000}";
+            let is_same = letter.text == placed.letter.text || is_hyphen || is_space;
+            let has_other_text = is_known && !is_same;
             dx.abs() > placed.limit || dy.abs() > placed.limit || has_other_text
         })
         .map(|(placed, letter)| format!("{format}: {letter:?} in place of {:?}", placed.letter))

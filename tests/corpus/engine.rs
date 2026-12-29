@@ -381,6 +381,8 @@ const REPEATED: &[(&str, &[&str])] = &[
         ],
     ),
     ("dita/topic", &["Installing 1"]),
+    // The text in the picture
+    ("certificate/sailing-course", &["2026"]),
     ("notes/footnotes", &["notes", "notes", "notes"]),
     ("notes/before-floats", &["figures", "figures", "notes"]),
 ];
@@ -457,6 +459,7 @@ fn corpus_documents_keep_their_text() {
             "labels/",
             "dita/",
             "notes/",
+            "certificate/",
         ];
         if is_beside.iter().any(|family| name.starts_with(family)) {
             // The cells of a row, or a label and its body, go on side by side on the next
@@ -485,6 +488,23 @@ fn corpus_documents_keep_their_text() {
             assert!(!expected.contains(is_hyphen), "{name}");
             assert_ne!(painted, expected, "{name}");
             assert_eq!(painted.replace(is_hyphen, ""), expected, "{name}");
+        } else if name == "catalogue/garden" {
+            // The header and the footer are there on both pages, each with its number.
+            let head = |number| format!("GardenCatalogue2026Allpricesincludetax{number}");
+            let expected = asked_for(&fo.replacen("<fo:page-number/>", "1", 1));
+            let painted = painted(&pdf);
+            assert_eq!(painted.matches(&head(2)).count(), 1, "{painted}");
+            assert_eq!(painted.replace(&head(2), ""), expected, "{name}");
+        } else if name == "bilingual/annual-report" {
+            // The note is at the end of the first of two pages, and each has its number.
+            // Lines end between ideographs, so that there are no words to compare. The
+            // structure tests compare the order.
+            fo = fo.replacen("<fo:page-number/>", "12--", 1);
+            let [mut found, mut expected] =
+                [painted(&pdf), asked_for(&fo)].map(|text| text.chars().collect::<Vec<_>>());
+            found.sort_unstable();
+            expected.sort_unstable();
+            assert_eq!(found, expected, "{name}");
         } else {
             assert_eq!(painted(&pdf), asked_for(&fo), "{name}");
         }

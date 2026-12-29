@@ -62,7 +62,7 @@ or, together with a `derivation`, changes the limit.
 | Section | Passes if | Key |
 |---|---|---|
 | `[output]` | FOP writes a PDF file that can be read | `or_error = true`: a regular error is also accepted |
-| `[recall]` | the words of the source are painted | `minimum`, 0.999 by default |
+| `[recall]` | the words of the source are painted; ideographs and kana count one by one, because lines end between them | `minimum`, 0.999 by default |
 | `[overprint]` | no word is painted over another | `maximum`, 0 by default |
 | `[on-page]` | every word lies within its page | |
 

@@ -88,7 +88,8 @@ fn parse_word(line: &str) -> Seen {
 }
 
 /// The text of the structure as poppler reads it: `pdfinfo -struct-text` puts each part of it in
-/// quotes on a line of its own.
+/// quotes on a line of its own. The letters in a picture are no text of the document, as in
+/// [`text_in_order`]; what an element contains is indented further than itself.
 fn structure_with_poppler(pdf: &[u8]) -> String {
     let directory = tempfile::tempdir().expect("test: temporary directory");
     let input = directory.path().join("in.pdf");
@@ -100,8 +101,15 @@ fn structure_with_poppler(pdf: &[u8]) -> String {
         .expect("test: run pdfinfo");
     assert!(output.status.success(), "pdfinfo failed: {output:?}");
     let text = String::from_utf8(output.stdout).expect("test: UTF-8 output");
+    let mut picture = None;
     let parts = text.lines().filter_map(|line| {
-        let part = line.trim_start().strip_prefix('"')?;
+        let content = line.trim_start();
+        let depth = line.len() - content.len();
+        if picture.is_some_and(|picture| depth > picture) {
+            return None;
+        }
+        picture = content.starts_with("Figure").then_some(depth);
+        let part = content.strip_prefix('"')?;
         Some(part.strip_suffix('"').unwrap_or(part))
     });
     parts.collect()

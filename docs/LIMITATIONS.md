@@ -30,6 +30,7 @@ fail, and all others must pass. `cargo test --test corpus known_failures --
 <!-- corpus results: generated, do not edit -->
 | Document | Content | Passed | Checks |
 |---|---|--:|--:|
+| [bilingual/annual-report](../tests/corpus/bilingual/annual-report.fo) | A report in Japanese and English side by side, with a table of figures and a footnote | 28 | 28 |
 | [block/baseline](../tests/corpus/block/baseline.fo) | Position of the baseline in a line area (XSL-FO 1.1, 4.5 and 7.16.4) | 7 | 7 |
 | [block/borders-at-breaks](../tests/corpus/block/borders-at-breaks.fo) | Borders and padding of a block at a page break (XSL-FO 1.1, 4.3.1, 7.8.5 and 7.8.31: the initial conditionality is discard) | 25 | 25 |
 | [block/empty](../tests/corpus/block/empty.fo) | Blocks without content (XSL-FO 1.1, 4.2.5, rule 3d, and 4.3.1) | 14 | 14 |
@@ -41,6 +42,8 @@ fail, and all others must pass. `cargo test --test corpus known_failures --
 | [block/space-conditionality](../tests/corpus/block/space-conditionality.fo) | Conditional space (XSL-FO 1.1, 4.3.1 and 7.11.5: the initial conditionality is discard) | 9 | 9 |
 | [block/svg-figures](../tests/corpus/block/svg-figures.fo) | SVG images in the document and in a data: URI are painted as shapes | 12 | 12 |
 | [block/widows-orphans](../tests/corpus/block/widows-orphans.fo) | orphans and widows, which are 2 by default (XSL-FO 1.1, 7.20.6 and 7.20.7) | 16 | 16 |
+| [catalogue/garden](../tests/corpus/catalogue/garden.fo) | A catalogue with a picture for each product in two columns, and headings over both of them | 22 | 22 |
+| [certificate/sailing-course](../tests/corpus/certificate/sailing-course.fo) | A certificate in landscape with frames, centred lines, a seal, and text that runs up at the edge | 23 | 23 |
 | [column/breaks-and-tables](../tests/corpus/column/breaks-and-tables.fo) | Breaks and keeps in columns, and a table that goes on from a column to a page with one column (XSL-FO 1.1, 7.20.1 to 7.20.3) | 15 | 15 |
 | [column/notes-and-floats](../tests/corpus/column/notes-and-floats.fo) | Before-floats are above all columns of a page and footnotes below them (XSL-FO 1.1, 6.4.14 and 6.12.3) | 15 | 15 |
 | [column/sections](../tests/corpus/column/sections.fo) | Sections of equal span: columns of equal height before a heading over both of them (XSL-FO 1.1, 6.4.14 and 7.21.4) | 16 | 16 |
@@ -48,6 +51,7 @@ fail, and all others must pass. `cargo test --test corpus known_failures --
 | [container/side-floats](../tests/corpus/container/side-floats.fo) | Text beside floats to the line where they end, with page breaks in between (block-18, inline-v10) | 18 | 18 |
 | [container/turned](../tests/corpus/container/turned.fo) | Block-containers with heights, turns, clipping and positions in each other (block-16) | 15 | 15 |
 | [container/window-letter](../tests/corpus/container/window-letter.fo) | The address window of an envelope by absolute and fixed position (block-16) | 13 | 13 |
+| [contract/service-agreement](../tests/corpus/contract/service-agreement.fo) | A contract with numbered clauses in nested lists, a footnote, and places for signatures | 31 | 31 |
 | [dita/topic](../tests/corpus/dita/topic.fo) | a topic as the DITA-OT PDF plug-in writes it | 13 | 13 |
 | [docbook/article](../tests/corpus/docbook/article.fo) | an article as the DocBook XSL 1.x stylesheets write it | 21 | 21 |
 | [docbook/book](../tests/corpus/docbook/book.fo) | a book with contents, running heads and page number formats | 20 | 20 |
@@ -72,6 +76,7 @@ fail, and all others must pass. `cargo test --test corpus known_failures --
 | [list/alternating-pages](../tests/corpus/list/alternating-pages.fo) | An item goes on over pages of different widths, with both of its sides (XSL-FO 1.1, 6.4.10 and 6.8.3) | 15 | 15 |
 | [list/labels-and-bodies](../tests/corpus/list/labels-and-bodies.fo) | Labels and bodies of list items stand side by side (XSL-FO 1.1, 6.8, 7.14.6 and 7.30.11 to 7.30.14) | 22 | 22 |
 | [list/page-breaks](../tests/corpus/list/page-breaks.fo) | List items are broken across pages, on both sides at the same time (XSL-FO 1.1, 4.8, 6.8.3 and 7.20) | 20 | 20 |
+| [manual/pump](../tests/corpus/manual/pump.fo) | The manual of a machine in A5: contents, warnings in boxes with a sign, pictures, steps and a table of faults | 42 | 42 |
 | [notes/before-floats](../tests/corpus/notes/before-floats.fo) | Before-floats stand above the text of their page, or of the next one if there is no room (block-18) | 13 | 13 |
 | [notes/footnotes](../tests/corpus/notes/footnotes.fo) | Footnotes stand at the end of the page of their citation, below the separator, and go on on the next page (page-13) | 16 | 16 |
 | [page/body-sizes](../tests/corpus/page/body-sizes.fo) | A paragraph on pages with bodies of different sizes (XSL-FO 1.1, 6.4.7 to 6.4.12 and 7.20.7) | 23 | 23 |
@@ -89,6 +94,7 @@ fail, and all others must pass. `cargo test --test corpus known_failures --
 | [robust/huge-length](../tests/corpus/robust/huge-length.fo) | A length that cannot be represented must not overflow | 5 | 5 |
 | [robust/invalid-values](../tests/corpus/robust/invalid-values.fo) | A property with an invalid value is treated as if it had not been given; the formatter should warn and continue | 8 | 8 |
 | [robust/non-ascii-colour](../tests/corpus/robust/non-ascii-colour.fo) | A colour value with multi-byte characters is invalid, not a reason to crash | 6 | 6 |
+| [statement/bank-account](../tests/corpus/statement/bank-account.fo) | A statement of account over three pages, with boxes in its header and totals at the end | 33 | 33 |
 | [style/colour-notations](../tests/corpus/style/colour-notations.fo) | Text colour in all common notations (XSL-FO 1.1, 5.9.11 and 5.10.2) | 14 | 14 |
 | [style/japanese-without-font](../tests/corpus/style/japanese-without-font.fo) | Japanese text is painted with a fallback font instead of question marks | 6 | 6 |
 | [style/letter-spacing](../tests/corpus/style/letter-spacing.fo) | letter-spacing is part of the PDF text state and must be reset (XSL-FO 1.1, 7.17.2) | 6 | 6 |
@@ -105,7 +111,7 @@ fail, and all others must pass. `cargo test --test corpus known_failures --
 | [text/hyphenation-limits](../tests/corpus/text/hyphenation-limits.fo) | hyphenation-ladder-count, hyphenation-push-character-count, hyphenation-character and hyphenate (XSL-FO 1.1, 7.10 and 7.16.1) | 9 | 9 |
 | [text/hyphenation](../tests/corpus/text/hyphenation.fo) | Words are divided where the dictionaries of their language divide them, and the hyphen counts for the width of justified lines (XSL-FO 1.1, 7.10 and 7.16.9) | 14 | 14 |
 | [text/spaces-at-inline-boundaries](../tests/corpus/text/spaces-at-inline-boundaries.fo) | White space at inline boundaries (XSL-FO 1.1, 7.16.8: only space around line ends is removed) | 7 | 7 |
-| **Total** | | **995** | **995** |
+| **Total** | | **1174** | **1174** |
 <!-- end of corpus results -->
 
 The numbers count checks, not features. A document that fails one check may

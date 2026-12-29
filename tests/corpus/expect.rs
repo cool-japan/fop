@@ -538,6 +538,33 @@ fn parse_bookmark(entry: &str) -> Result<(usize, String, usize), String> {
 // Evaluation
 // ---------------------------------------------------------------------------
 
+/// A word as the parts that are together on a line in any case. A line can end between two
+/// ideographs or kana, so each of them is one.
+fn parts(word: &str) -> Vec<&str> {
+    let is_wide = |c: char| matches!(c, '\u{3000}'..='\u{9FFF}' | '\u{FF00}'..='\u{FF60}');
+    let mut parts = Vec::new();
+    let mut start = 0;
+    for (at, c) in word.char_indices().filter(|(_, c)| is_wide(*c)) {
+        let end = at + c.len_utf8();
+        parts.extend(
+            [&word[start..at], &word[at..end]]
+                .into_iter()
+                .filter(|p| !p.is_empty()),
+        );
+        start = end;
+    }
+    if start < word.len() {
+        parts.push(&word[start..]);
+    }
+    parts
+}
+
+#[test]
+fn ideographs_are_parts_of_their_own() {
+    assert_eq!(parts("Format7"), ["Format7"]);
+    assert_eq!(parts("第2章の例x"), ["第", "2", "章", "の", "例", "x"]);
+}
+
 /// Evaluate one check. `converted` is the parsed PDF or the reason there is
 /// none; [`Kind::Output`] is the only check that can judge the latter.
 pub fn evaluate(kind: &Kind, fo: &str, converted: &Result<Probe, Failure>) -> Outcome {
@@ -665,17 +692,20 @@ fn check(kind: &Kind, fo: &str, probe: &Probe) -> Result<(), String> {
             if source.is_empty() {
                 return Ok(());
             }
+            let source: Vec<&str> = source.iter().flat_map(|word| parts(word)).collect();
             let mut painted: BTreeMap<&str, usize> = BTreeMap::new();
             for word in probe.pages.iter().flat_map(|p| &p.words) {
                 if word.visible {
-                    *painted.entry(&word.text).or_default() += 1;
+                    for part in parts(&word.text) {
+                        *painted.entry(part).or_default() += 1;
+                    }
                 }
             }
             let mut missing = Vec::new();
             for word in &source {
-                match painted.get_mut(word.as_str()) {
+                match painted.get_mut(word) {
                     Some(count) if *count > 0 => *count -= 1,
-                    _ => missing.push(word.as_str()),
+                    _ => missing.push(*word),
                 }
             }
             let recall = 1.0 - missing.len() as f64 / source.len() as f64;
