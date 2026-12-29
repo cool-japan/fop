@@ -41,6 +41,5 @@ called multilingual output complete. It never worked in converted documents.
 | Vertical text, `writing-mode="tb-rl"` | missing, with a warning; not planned for 0.2.0 |
 | Hyphenation (`hyphenate`) in languages whose patterns have an unsuitable licence, such as Dutch, Russian and Swedish | needs a file with patterns (`--hyphenation`), otherwise a warning |
 
-A program that uses the libraries hands over its fonts with an `Engine`; see
-`examples/embed_font.rs`.
-
+A program that uses the libraries hands over its fonts with a `Context` (`with_font_file`,
+`with_font_bytes`); `examples/embed_font.rs` shows the crates below that.

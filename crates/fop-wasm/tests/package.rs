@@ -94,6 +94,20 @@ fn options() -> Vec<(Value, PdfOptions)> {
     ]
 }
 
+/// The programs in docs/README.md, if it is there: it is not a part of the package
+fn examples() -> Vec<String> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/README.md");
+    let Ok(guide) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let blocks = guide.split("```javascript\n").skip(1);
+    let examples: Vec<_> = blocks
+        .filter_map(|block| block.split("```").next().map(str::to_owned))
+        .collect();
+    assert_eq!(examples.len(), 1);
+    examples
+}
+
 #[test]
 fn the_package_works_and_makes_the_files_of_the_library() {
     let Some(package) = package() else {
@@ -115,6 +129,7 @@ fn the_package_works_and_makes_the_files_of_the_library() {
     let documents = [("small", small), ("rich", rich())];
     let input = json!({
         "documents": documents.iter().cloned().collect::<std::collections::BTreeMap<_, _>>(),
+        "examples": examples(),
         "options": options().into_iter().map(|(value, _)| value).collect::<Vec<_>>(),
     });
     for (name, content) in [

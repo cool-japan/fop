@@ -14,6 +14,8 @@ mod documentation;
 mod failures;
 #[path = "cli/hyphenation.rs"]
 mod hyphenation;
+#[path = "cli/library.rs"]
+mod library;
 #[path = "cli/options.rs"]
 mod options;
 #[path = "cli/pages.rs"]

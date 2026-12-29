@@ -93,35 +93,68 @@ line, `config.no-effect` or `config.unknown`.
 
 ### Programs
 
-`fop -c`, Python and WebAssembly take the place of Java for programs that are not in Rust;
-Python and WebAssembly have fewer settings, as their guides say:
-[Python](../crates/fop-python/README.md), [WebAssembly](../crates/fop-wasm/README.md).
+The library `fop` is for programs in Rust, and there are packages for
+[Python](../crates/fop-python/README.md) and [WebAssembly](../crates/fop-wasm/README.md); all
+three have the options of the command for converting, except that WebAssembly has no XML catalogs.
+For Java there is nothing but the command.
 The example [embedding](../examples/embedding.rs) has the Rust side as one program.
 
 | Java | Rust | Python | WebAssembly |
 |---|---|---|---|
-| `FopFactory`, one for the program | `Engine` | `Engine` | `FopProcessor` |
-| `FopFactoryBuilder.setConfiguration`, `fop.xconf` | none: only the command reads the file | none | none |
-| fonts of the configuration | `FontSetBuilder`, `Engine::reload_fonts` | `fonts`, `font_dirs`, `system_fonts` | `addFont` |
-| `ResourceResolver` for `FopFactory` | `ResourceResolver`, with `MemoryResolver`, `DirectoryResolver` and `ChainResolver` ready for use | `allow`, `resolver` | `addResource` |
-| base URI | `Engine::conversion_of` | `base_url` | `setBaseUri` |
-| `FOUserAgent`, one for each document | `Context`, from `Engine::context` | arguments of `convert` | the processor |
-| `getEventBroadcaster().addEventListener` | `EventSink`; `CollectSink` keeps the events | `on_event` | `onEvent` |
-| a listener that changes the severity of an event | `EventPolicy` | `return False` stops the job | `return false` stops the job |
-| `setTitle`, `setAuthor`, `setSubject`, `setKeywords`, `setCreator`, `setProducer`, `setCreationDate` | `PdfDocument::info` | in the document (`pdf:info` or XMP) | in the document |
-| `setAccessibility`, `setPdfUAEnabled` | `PdfDocument::accessible`, `set_compliance` | none | none |
-| `getRendererOptions`: encryption, PDF/A | `PdfDocument::encrypt`, `set_compliance` | none | none |
-| `setTargetResolution` | `RasterRenderer` | none | none |
+| `FopFactory`, one for the program | `Context`, whose clones share its fonts | `Engine` | `FopProcessor` |
+| `FopFactoryBuilder.setConfiguration`, `fop.xconf` | `Context::with_configuration_file` | `config` | `setConfiguration` |
+| fonts of the configuration | the same, or `with_font_file`, `with_font_directory`, `with_system_fonts` | the same, or `fonts`, `font_dirs`, `system_fonts` | the same with `addResource`, or `addFont` |
+| `ResourceResolver` for `FopFactory` | `with_access`, or `with_resolver` with a `ResourceResolver`; `fop-resources` has some | `allow`, `resolver` | `addResource` |
+| base URI | `Context::with_base`, `Input::with_base` | `base_url` | `setBaseUri` |
+| `FOUserAgent`, one for each document | options of the `Output`, and a clone of the `Context` | arguments of `convert` | options of `convert` |
+| `getEventBroadcaster().addEventListener` | `with_event_receiver`, or `events` of the `Report` | `on_event`, or `events` of the `Result` | `onEvent`, or `events` of `process` |
+| a listener that changes the severity of an event | `with_severity`, `with_abort_on` | `severities`, `abort_on` | `setSeverities`, `setAbortOn` |
+| `setTitle`, `setAuthor`, `setSubject`, `setKeywords` | `PdfOptions::information` | `title`, `author`, `subject`, `keywords` | the same |
+| `setCreationDate` | `PdfOptions::produced_at` | `SOURCE_DATE_EPOCH` | `creationDate` |
+| `setCreator`, `setProducer` | in the document (`pdf:info` or XMP) | in the document | in the document |
+| `setAccessibility`, `setPdfUAEnabled` | `PdfOptions::is_tagged`, `is_ua` | `tagged`, `pdf_ua` | `tagged`, `pdfUa` |
+| `getRendererOptions`: encryption, PDF/A | `PdfOptions::encryption`, `pdfa` | `owner_password`, `user_password`, `encryption`, `forbid`, `pdfa` | `ownerPassword`, `userPassword`, `encryption`, `forbid`, `pdfa` |
+| `setTargetResolution` | `PngOptions`, `JpegOptions` | `resolution` | `resolution` |
 | `setConserveMemoryPolicy` | not needed | not needed | not needed |
-| `newFop(MIME, agent, stream)` and `getDefaultHandler` | `FoTreeBuilder::parse` or `events`, then `PdfRenderer::stream` and `Conversion::lay_out`; or `job::convert` | `convert` | `convert` |
-| `Transformer` with a `SAXResult` | `fop_xslt::Transformation` | none: transform before | none |
-| `Fop.getResults` with the number of pages | a `PageSink` around the renderer can count them | none | none |
-| limits and stopping a job (Java has none) | `Limits`, `CancelToken`, `ContextBuilder::deadline` | `limits`, `timeout` | `setLimits`, `setTimeout` |
+| `newFop(MIME, agent, stream)` and `getDefaultHandler` | `process`, or the steps of a `Job` | `convert`, `convert_pages`, `write` | `convert`, `process` |
+| `Transformer` with a `SAXResult` | `Input::with_stylesheet` | `stylesheet`, `parameters` | `stylesheet`, `parameters` |
+| `Fop.getResults` with the number of pages | `Report::pages` | `pages` of the `Result` of `write` | `pages` of `process` |
+| limits and stopping a job (Java has none) | `with_limits`, `with_timeout`, `with_cancel_token` | `limits`, `timeout`, `cancel` | `setLimits`, `setTimeout`; a function of `onEvent` that returns `false` |
 
-An `Engine` can be used by several threads at once, unlike the objects for one document.
-The names of the events are others; `fop_context::apache_key` gives the key of Apache FOP for
-those that have a counterpart. Extensions in Java (element mappings, renderers, image
-loaders, `FOEventHandler`) have none: in Rust, a `PageSink` gets the finished pages.
+A `Context`, or an `Engine` in Python, can be used by several threads at once, unlike the
+objects for one document. The names of the events are others; `fop_context::apache_key` gives
+the key of Apache FOP for those that have a counterpart. Extensions in Java (element mappings,
+renderers, image loaders, `FOEventHandler`) have none: in Rust, a `PageSink` of `fop-layout`
+gets the finished pages.
+
+What programs do most, XML with a stylesheet to a PDF file, is this in Python:
+
+```python
+from pathlib import Path
+
+import fop
+
+engine = fop.Engine(config="fop.xconf", allow=["."], timeout=30)  # one for the program
+try:
+    result = engine.write(
+        Path("data.xml"), Path("output.pdf"), stylesheet=Path("style.xsl"), title="Invoice"
+    )
+except fop.FopError as error:
+    print("not converted:", error.kind, error.file, error.line, error)
+else:
+    print(result.pages, "page(s)")
+```
+
+and in JavaScript, where the program loads the files:
+
+```javascript
+const processor = new FopProcessor();
+processor.addResource('style.xsl', styleXsl);
+const { files, pages, events } = processor.process(dataXml, {
+  stylesheet: 'style.xsl',
+  title: 'Invoice',
+});
+```
 
 ### Extensions
 
@@ -170,7 +203,8 @@ rest, with vertical text, several flows and change bars.
 
 ## FOP as a service
 
-A service starts the `fop` command for each document, or has an `Engine` in its own process.
+A service starts the `fop` command for each document, or has a `Context` of the library (an
+`Engine` in Python) in its own process.
 A process for each document costs little (see the [figures](#memory-and-time)), and limits of
 the operating system can hold it, which matters for stylesheets of strangers.
 
@@ -237,8 +271,8 @@ it, except in PDF. Many fonts cost little, because they are read only when they 
 Runs share nothing, so as many can go at the same time as there are processors: 8 runs of the
 long document above at once took 5 s in place of 20 s one after the other. Several runs may
 even write to the same directory. `--jobs 2` lets one run use a second thread for writing PDF.
-In one process, one `Engine` serves all threads, and each job has its own limits, time and
-events; a job that fails or is stopped does not touch the others.
+In one process, one `Context` or `Engine` serves all threads, and each job has its own limits,
+time and events; a job that fails or is stopped does not touch the others.
 
 ### Containers without fonts
 
@@ -282,6 +316,19 @@ The number of `--jobs` changes nothing. Files that are encrypted with AES always
 - SIGTERM, SIGINT and SIGHUP stop a run without leaving files, with the exit codes 143, 130 and 129.
   A manager of processes should wait some seconds before SIGKILL, which leaves a temporary file
   `.fop-NUMBER-0.tmp` in the directory of the output.
+- The libraries leave signals to the program, which can cancel its jobs with a token. In Python,
+  Ctrl+C works by itself, and this makes the same of SIGTERM; `convert` and `write` then raise
+  `CancelledError` after they have removed their files:
+
+  ```python
+  import signal
+
+  import fop
+
+  token = fop.CancelToken()  # for `cancel=token` of each conversion
+  signal.signal(signal.SIGTERM, lambda number, frame: token.cancel())
+  ```
+
 - The output file gets its name when it is complete. Who sees it can read it.
 
 ```bash

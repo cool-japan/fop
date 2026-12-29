@@ -155,6 +155,28 @@ impl StagedFile {
         Ok(Committed(self.is_new.then_some(self.target)))
     }
 
+    /// Gives all files of a document their names, or none of them. The paths are those that
+    /// the caller knows them by, and are returned.
+    ///
+    /// # Errors
+    ///
+    /// The first one, with the path of its file
+    pub fn commit_all(files: Vec<(PathBuf, Self)>) -> Result<Vec<PathBuf>, (PathBuf, io::Error)> {
+        let mut committed = Vec::new();
+        let mut names = Vec::new();
+        for (path, file) in files {
+            match file.commit() {
+                Ok(file) => committed.push(file),
+                Err(error) => {
+                    committed.into_iter().for_each(Committed::undo);
+                    return Err((path, error));
+                }
+            }
+            names.push(path);
+        }
+        Ok(names)
+    }
+
     /// The name that the file has until [`Self::commit`]. A device or a pipe has none.
     #[must_use]
     pub fn temporary_path(&self) -> Option<&Path> {
@@ -409,6 +431,30 @@ mod tests {
             done.undo();
         }
         assert_eq!(names(dir.path()), ["old"]);
+    }
+
+    #[test]
+    fn all_files_get_their_names_or_none() {
+        let dir = tempfile::tempdir().expect("test: temp dir");
+        let start = |name: &str| {
+            let path = dir.path().join(name);
+            let file = OutputFile::new(&path).and_then(OutputFile::create);
+            let mut file = file.expect("test: create");
+            file.write_all(name.as_bytes()).expect("test: write");
+            (path, file)
+        };
+        let files = vec![start("1"), start("2"), start("3")];
+        // Meanwhile somebody makes a directory with the name of the second file.
+        fs::create_dir(dir.path().join("2")).expect("test: mkdir");
+        let (path, _) = StagedFile::commit_all(files).expect_err("test: 2 is a directory");
+        assert_eq!(path, dir.path().join("2"));
+        assert_eq!(names(dir.path()), ["2"]);
+
+        let files = vec![start("1"), start("3")];
+        let paths = StagedFile::commit_all(files).expect("test: commit");
+        assert_eq!(paths, [dir.path().join("1"), dir.path().join("3")]);
+        assert_eq!(names(dir.path()), ["1", "2", "3"]);
+        assert_eq!(fs::read(&paths[1]).expect("test: read"), b"3");
     }
 
     #[test]

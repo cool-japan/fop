@@ -43,13 +43,23 @@ fn link(from: &Path, to: &Path) {
 /// Calls the function with a font of the family "Boxes", whose letters are boxes half
 /// an em wide.
 fn run(file: &str, name: &str) {
+    if has_python(file) {
+        call(file, &format!("{name}()"));
+    }
+}
+
+fn has_python(file: &str) -> bool {
     let version = Command::new(python())
         .args(["-c", "import sys; sys.exit(sys.version_info < (3, 9))"])
         .status();
     if !version.is_ok_and(|status| status.success()) {
         eprintln!("SKIPPED: there is no Python 3.9 or later to run {file} with");
-        return;
+        return false;
     }
+    true
+}
+
+fn call(file: &str, function: &str) {
     let directory = tempfile::tempdir().expect("test: directory");
     let package = directory.path().join("fop");
     std::fs::create_dir(&package).expect("test: directory");
@@ -63,13 +73,19 @@ fn run(file: &str, name: &str) {
     let extension = if cfg!(windows) { "pyd" } else { "abi3.so" };
     link(&module(), &package.join(format!("fop.{extension}")));
     std::fs::copy(crate_dir.join("README.md"), package.join("README.md")).expect("test: copy");
+    // This is not a part of the package of this crate.
+    let guide = crate_dir.join("../../docs/README.md");
+    if guide.is_file() {
+        std::fs::copy(guide, package.join("GUIDE.md")).expect("test: copy");
+    }
     let letters: String = (' '..='~').collect();
     let font = FontBuilder::new("Boxes").chars(&letters, 500).build();
     std::fs::write(package.join("boxes.ttf"), font).expect("test: font");
 
-    let program = format!("import {file}; {file}.{name}()");
+    let program = format!("import {file}; {file}.{function}");
     let output = Command::new(python())
         .args(["-W", "error", "-B", "-c", &program])
+        .env("SOURCE_DATE_EPOCH", DATE.to_string())
         .env(
             "PYTHONPATH",
             std::env::join_paths([directory.path(), &crate_dir.join("tests")])
@@ -84,6 +100,69 @@ fn run(file: &str, name: &str) {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+/// 2026-01-02 03:04:05 UTC
+const DATE: u64 = 1_767_323_045;
+
+/// Documents of many kinds; without the repository around this crate, only a short one
+fn documents() -> Vec<(String, String)> {
+    let short = r#"<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format"><fo:layout-master-set>
+        <fo:simple-page-master master-name="A"><fo:region-body/></fo:simple-page-master>
+        </fo:layout-master-set><fo:page-sequence master-reference="A">
+        <fo:flow flow-name="xsl-region-body"><fo:block>Hello</fo:block></fo:flow>
+        </fo:page-sequence></fo:root>"#;
+    let mut documents = vec![("short".to_string(), short.to_string())];
+    let corpus = Path::new(CRATE).join("../../tests/corpus");
+    if corpus.is_dir() {
+        for name in ["docbook/book", "statement/bank-account", "manual/pump"] {
+            let path = corpus.join(name).with_extension("fo");
+            let text = std::fs::read_to_string(&path);
+            let text = text.unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            documents.push((name.replace('/', "-"), text));
+        }
+    }
+    documents
+}
+
+/// Python writes what the library writes with the same settings.
+#[test]
+fn the_files_are_those_of_the_library() {
+    use fop::{Context, Format, Input, Output, OutputOptions, PdfOptions};
+    use std::time::{Duration, UNIX_EPOCH};
+    if !has_python("api.py") {
+        return;
+    }
+    let directory = tempfile::tempdir().expect("test: directory");
+    let documents = documents();
+    for (name, document) in &documents {
+        let path = directory.path().join(name).with_extension("fo");
+        std::fs::write(path, document).expect("test: document");
+    }
+    call("api", &format!("write_files({:?})", directory.path()));
+
+    let mut pdf = PdfOptions {
+        produced_at: Some(UNIX_EPOCH + Duration::from_secs(DATE)),
+        is_tagged: true,
+        ..PdfOptions::default()
+    };
+    pdf.information.title = Some("Title".into());
+    let formats: [(&str, OutputOptions); 3] = [
+        ("pdf", pdf.into()),
+        ("ps", Format::PostScript.into()),
+        ("text", Format::Text.into()),
+    ];
+    for (name, document) in &documents {
+        for (extension, options) in &formats {
+            let mut expected = Vec::new();
+            let output = Output::to_writer(options.clone(), &mut expected);
+            let result = fop::process(Input::text(document), output, &Context::new());
+            result.expect("test: library");
+            let made = directory.path().join(name).with_extension(extension);
+            let made = std::fs::read(made).expect("test: file of Python");
+            assert!(made == expected, "{name}.{extension}");
+        }
+    }
 }
 
 macro_rules! python_tests {
@@ -130,6 +209,7 @@ python_tests! {
     test_verbose,
     test_documentation,
     test_examples_of_the_readme,
+    test_examples_of_the_guide,
 }
 
 python_tests! {
@@ -158,6 +238,7 @@ python_tests! {
     test_events_go_to_the_logger,
     test_cancel_from_another_thread,
     test_keyboard_interrupt,
+    test_a_handler_for_sigterm,
     test_other_threads_run,
     test_callbacks_run_in_the_calling_thread,
     test_an_engine_in_a_callback,

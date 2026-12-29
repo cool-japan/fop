@@ -105,18 +105,7 @@ impl Files {
     /// Gives all files their names, which are returned, or none of them.
     pub fn commit(mut self) -> Result<Vec<PathBuf>> {
         self.complete()?;
-        let mut committed = Vec::new();
-        let mut names = Vec::new();
-        for (path, file) in self.done {
-            match file.commit() {
-                Ok(file) => committed.push(file),
-                Err(error) => {
-                    committed.into_iter().for_each(|file| file.undo());
-                    return Err(error).or_error(ErrorKind::Io, || failed(&path));
-                }
-            }
-            names.push(path);
-        }
-        Ok(names)
+        StagedFile::commit_all(self.done)
+            .map_err(|(path, error)| Error::new(ErrorKind::Io, failed(&path)).because(error))
     }
 }

@@ -2,7 +2,8 @@
 // something is wrong, and returns the files that have to be equal to those of the library.
 //
 // `input` has `font` (the family "Boxes") and `picture` as Uint8Array, `documents` (an object
-// with XSL-FO texts) and `options` (an object with an array of FopOptions for each of them).
+// with XSL-FO texts), `options` (an array of FopOptions for each of them) and `examples` (the
+// programs in docs/README.md, which is not a part of this crate's package).
 
 function equal(actual, expected, what) {
   const [a, b] = [JSON.stringify(actual), JSON.stringify(expected)];
@@ -176,6 +177,13 @@ export function check(fop, input) {
       equal([error.kind, error.file], ['stylesheet', 'stylesheet'], error.message);
     }
     works('after a stylesheet without end');
+    for (const example of input.examples) {
+      const names = ['FopProcessor', 'styleXsl', 'dataXml'];
+      const run = new Function(...names, `${example}; return { files, pages, events };`);
+      const made = run(fop.FopProcessor, new TextEncoder().encode(stylesheet('you')), '<a/>');
+      holds(latin1(made.files[0]).includes('/Title'), 'title of the example');
+      equal([made.files.length, made.pages], [1, 1], 'example');
+    }
   }
 
   const files = {};

@@ -7,11 +7,13 @@ import inspect
 import io
 import os
 import re
+import signal
+import textwrap
 import threading
 import types
 
 import fop
-from support import FILES, FONT, PAGE, TEXT, bmp, directory, engine, ids, picture, raises
+from support import FILES, FONT, PACKAGE, PAGE, TEXT, bmp, directory, engine, ids, picture, raises
 
 
 def test_font_bytes_are_in_the_pdf():
@@ -448,6 +450,35 @@ def test_examples_of_the_readme():
             assert "not converted" not in stdout.getvalue(), stdout.getvalue()
         finally:
             os.chdir(before)
+
+
+def test_examples_of_the_guide():
+    guide = PACKAGE / "GUIDE.md"
+    if not guide.exists():
+        return
+    text = guide.read_text(encoding="utf-8")
+    examples = re.findall(r"^ *```python\n(.*?)```", text, re.DOTALL | re.MULTILINE)
+    assert len(examples) == 2
+    before, handler = os.getcwd(), signal.getsignal(signal.SIGTERM)
+    with directory() as path:
+        os.chdir(path)
+        try:
+            write_readme_files(path)
+            (path / "invoice.xml").rename(path / "data.xml")
+            (path / "invoice.xsl").rename(path / "style.xsl")
+            (path / "fop.xconf").write_text("<fop/>")
+            names = {}
+            with contextlib.redirect_stdout(io.StringIO()) as stdout:
+                for example in examples:
+                    exec(textwrap.dedent(example), names)
+            assert stdout.getvalue() == "2 page(s)\n"
+            assert (path / "output.pdf").read_bytes().startswith(b"%PDF-")
+            signal.raise_signal(signal.SIGTERM)
+            with raises(fop.CancelledError):
+                names["engine"].convert(TEXT, cancel=names["token"])
+        finally:
+            os.chdir(before)
+            signal.signal(signal.SIGTERM, handler)
 
 
 def write_readme_files(path):

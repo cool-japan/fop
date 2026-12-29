@@ -38,6 +38,18 @@ def caught(kind, call):
     raise AssertionError(f"no {kind.__name__}")
 
 
+def write_files(path):
+    """engine.rs compares them with those of the library."""
+    path = pathlib.Path(path)
+    documents = list(path.glob("*.fo"))
+    assert documents
+    own = engine()
+    for document in documents:
+        own.write(document, document.with_suffix(".pdf"), title="Title", tagged=True)
+        for format in ["ps", "text"]:
+            own.write(document, document.with_suffix("." + format), format)
+
+
 def png_size(data):
     assert data[:8] == b"\x89PNG\r\n\x1a\n"
     return struct.unpack(">II", data[16:24])
@@ -582,6 +594,32 @@ def test_keyboard_interrupt():
         with raises(KeyboardInterrupt):
             own.write(LONG, path / "a.pdf")
         assert list(path.iterdir()) == []
+
+
+def test_a_handler_for_sigterm():
+    # What the guide for services tells: the program cancels with a token.
+    own = engine(fonts=[FONT])
+    token = fop.CancelToken()
+    before = signal.signal(signal.SIGTERM, lambda number, frame: token.cancel())
+    try:
+        with directory() as path:
+            (path / "a.pdf").write_bytes(b"old")
+
+            def terminate():
+                # When there is a temporary file, so that something has to be removed
+                while len(list(path.iterdir())) < 2:
+                    time.sleep(0.005)
+                signal.raise_signal(signal.SIGTERM)
+
+            timer = threading.Thread(target=terminate)
+            timer.start()
+            with raises(fop.CancelledError):
+                own.write(LONG, path / "a.pdf", cancel=token)
+            timer.join()
+            assert [file.name for file in path.iterdir()] == ["a.pdf"]
+            assert (path / "a.pdf").read_bytes() == b"old"
+    finally:
+        signal.signal(signal.SIGTERM, before)
 
 
 def test_other_threads_run():

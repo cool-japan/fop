@@ -211,21 +211,8 @@ impl Staging {
 
     /// Give all files their final names, which are returned.
     pub fn commit(self) -> CliResult<Vec<PathBuf>> {
-        let mut done = Vec::new();
-        let mut names = Vec::new();
-        for (path, file) in self.0 {
-            match file.commit() {
-                Ok(file) => done.push(file),
-                Err(e) => {
-                    for file in done {
-                        file.undo();
-                    }
-                    return Err(e).or_error(ErrorKind::Io, || failed("write", &path));
-                }
-            }
-            names.push(path);
-        }
-        Ok(names)
+        StagedFile::commit_all(self.0)
+            .or_else(|(path, error)| Err(error).or_error(ErrorKind::Io, || failed("write", &path)))
     }
 }
 
