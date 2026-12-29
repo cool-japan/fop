@@ -51,4 +51,19 @@ properties and index elements. They are to give a warning or an error.
   sense needs the judgement of a lawyer.
 - `NOTICE` has the licence texts that dependencies ask for; a new dependency can
   need an entry.
-- Both workflows publish when a tag `v*` is pushed.
+- Both workflows publish when a tag `v*` is pushed. Neither tests a wheel or package or
+  compares the tag with the version before.
+- `--validate-only` could look up page masters, regions and ids. Proposal: yes, as warnings,
+  and errors with `strict-validation`; none of it needs layout.
+- What a missing required property does (see `docs/LIMITATIONS.md`). Proposal: a message with
+  the place, and the document goes on without the object, as for a picture that is missing.
+- `xml:id` as a target of references. Proposal: a warning, because XSL-FO only defines `id`.
+- The kind, code, file, line and column of a fatal error as fields of the JSON report, as in
+  Python. Proposal: yes; it only adds fields.
+- Times of the steps in `Report` and in `Result` of Python. Proposal: yes, later.
+- `[workspace.lints]` with `unsafe_code = "forbid"` and `clippy::unwrap_used`. Proposal: yes.
+- An address for reports of weaknesses (`SECURITY.md`), and a README for `fop-xslt` before it
+  is published. Proposal: both before the release.
+- The PDF reader does not draw CFF fonts, form XObjects and soft masks, which the program
+  writes itself; `--render-verify` says so. Proposal: these three first, before what only files
+  of other programs have.

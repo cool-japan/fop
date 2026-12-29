@@ -172,7 +172,7 @@ const { files, pages, events } = processor.process(dataXml, {
 | `pdf:embedded-file`, `pdf:info`, `pdf:catalog` | the same, with the entries that [USAGE.md](../crates/fop-cli/USAGE.md#what-a-document-can-say-about-its-pdf-file) names |
 | `pdf:page`, `pdf:javascript`, actions, layers | not available |
 | `ps:` and `afp:` elements | not available |
-| `x:xmpmeta` in `fo:declarations` | the same |
+| `x:xmpmeta` or `rdf:RDF` in `fo:declarations` | the metadata of the PDF file; the title and the like are its document information too. Metadata with another root element are left out (warning `render.metadata-left-out`), except for the title, author, subject, keywords and language in them |
 
 What is not available gives a warning (`fo.unsupported-extension-attribute` or
 `fo.unsupported-extension-element`), and the rest of the document is converted.

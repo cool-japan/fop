@@ -132,7 +132,13 @@ still be unusable.
   none either: the type of a picture is seen from its content. The
   [table at the end](#all-objects-and-properties) has every property.
 - `fo:color-profile` has no effect (warning): `rgb-icc()` shows the sRGB values in it.
-- The fonts of the system (`font="caption"`, `system-font()`) are not known (warning).
+- The fonts and colours of the system (`font="caption"`, `system-font()`, `system-color()`) are
+  not known (warning).
+- `xml:id` has no effect and no warning. XSL-FO defines `id` for the targets of references.
+- If a property that XSL-FO requires is missing, such as `src`, `ref-id` or `master-name`, the
+  conversion ends with an error, which has no line. An `fo:character` without `character`,
+  printed as U+FFFD, and an `fo:basic-link` without a destination, which is no link, have no
+  warning.
 
 ## Text and inline content
 
@@ -221,6 +227,10 @@ still be unusable.
   package is built with the features of these names, as it is on npm. What an output format cannot show of an
   SVG picture is reported. WebP, WMF, EMF, EPS and PDF are not supported. A picture that cannot be
   shown is reported as an error and left out; the rest of the document is converted.
+- Mistakes in an SVG picture, such as a path that ends too early or a reference to something that
+  is not there, are reported (warning `render.svg-simplified`, at most 20 for each picture), and
+  the parts are left out. Those in style sheets of the picture are found only in part: a
+  reference that goes round in a circle there is not reported.
 - Nothing is loaded from the network.
 - A gradient as `background-image`, an extension, is not painted, and
   `background-attachment="fixed"` counts as `scroll` (warnings).
@@ -286,6 +296,9 @@ still be unusable.
 
 - The document is kept in memory, but its pages are written and forgotten one by one. A PDF
   file of 2000 pages full of text, from 14 MB of XSL-FO, needed 56 MB.
+- One paragraph is in the memory as a whole while its lines are broken, with about 170 times the
+  size of its text: a paragraph of 7.5 MB needed 1.3 GB. The same text in many paragraphs needed
+  33 MB. `--strict-limits` has no limit for one paragraph other than the size of the document.
 - A page that cites the number of a later page, as in "page 3 of 12", waits for it. A PDF
   file has room for the number, so that the page itself is written at once. All other
   formats keep the page until then: with such a footer on every page, the memory grows

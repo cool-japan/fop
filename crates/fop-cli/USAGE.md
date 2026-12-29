@@ -158,7 +158,7 @@ Values that say what the program does anyway are not reported.
 | `--pdf-ua` | writes PDF/UA-1, which is tagged PDF with more rules. If the document cannot conform, the conversion fails and lists the reasons. It can be used together with `--pdfa` |
 | `-j N`, `--jobs N` | with a number above 1, a second thread writes the pages while the next ones are laid out; more than two threads are never used. 0 means one per processor. The default is 1. The file is the same in any case |
 | `--validate` | check the PDF: objects, streams, page tree, page contents, fonts, links and bookmarks; `--strict` turns its warnings (such as a link to a missing target) into failures. With `--pdfa` it also checks the rules of ISO 19005 for what this program can write, with `--pdf-ua` those of ISO 14289-1, and in a tagged file whether structure and pages agree. That is not an independent validator |
-| `--render-verify` | read the PDF back and rasterize it |
+| `--render-verify` | read the PDF back and draw its pages, which finds files that are damaged. The reader of this program cannot draw all that the program writes: OpenType fonts with CFF outlines, such as those of Noto CJK, and transparent parts, for example, are not drawn. Each thing of this kind gives the warning `verify.not-checked` with the first page that has it, and the last line says that the check is incomplete. The exit code is 0 all the same, unless `--abort-on warning` is given |
 
 ```bash
 fop input.fo output.pdf --title "Technical Manual" --author "Jane Doe" --subject "Version 2"
@@ -200,7 +200,8 @@ are no part of the content. The document can say more:
 - `fox:alt-text` describes a picture. One without it gives the warning
   `render.missing-alternative-text`. `fox:abbreviation` writes out an abbreviation. The
   prefix `fox` stands for `http://xmlgraphics.apache.org/fop/extensions`.
-- `xml:lang` tells the language, on `fo:root` for the whole document. One that is not a
+- `xml:lang` tells the language, on `fo:root` for the whole document, and so do the properties
+  `language` and `country`. One that is not a
   language tag such as `en` or `pt-BR` gives the warning `render.language-ignored`.
 
 `--pdf-ua` needs embedded fonts, a title (`--title`, or in the metadata of the document), a
@@ -253,7 +254,8 @@ RC4 is no longer secure and gives a warning; it is there for software that knows
 nothing else. Passwords for `rc4` and `aes128` can have only the characters of
 PDFDocEncoding (roughly those of western European languages); `aes256` has no such
 limit. Only the first 32 characters count, or 127 bytes with `aes256`; a longer
-password gives a warning. Encrypted files cannot be checked with `--render-verify` yet.
+password gives the warning `options.password-shortened`. Restrictions hold for nobody if the
+password of the owner is that of the user (`options.useless-restrictions`). Encrypted files cannot be checked with `--render-verify` yet.
 
 ## Fonts
 
@@ -338,7 +340,7 @@ stylesheets of strangers.
 | `depth` | elements that are open at once; 200 at most | 200 | 200 |
 | `pages` | pages | none | 10000 |
 | `areas` | areas made by the layout | none | 10000000 |
-| `image-pixels` | width times height of one picture | 100000000 | 50000000 |
+| `image-pixels` | width times height of one picture, also of a JPEG that a PDF file takes as it is | 100000000 | 50000000 |
 | `resource-bytes` | size of one picture, font or file of a stylesheet | 268435456 | 33554432 |
 | `output-bytes` | size of all output files together | none | 536870912 |
 
@@ -397,7 +399,9 @@ stop the conversion, such as an invalid property value, are reported as warnings
 The exit code is 0 then, and the JSON `validation` has the status `warning`.
 
 The environment variable `RUST_LOG` selects log messages in detail, for example
-`RUST_LOG=fop_layout=debug`.
+`RUST_LOG=fop_layout=debug`. The messages of the SVG library are shown only with `-v` or with
+`RUST_LOG`; what is wrong with an SVG picture is a message about the document,
+`render.svg-simplified`.
 
 ## Exit codes
 
