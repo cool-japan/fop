@@ -177,7 +177,9 @@ still be unusable.
 
 - A page sequence has one `fo:flow`, and a page one `fo:region-body`. Further ones, and
   flow maps, are left out with a warning.
-- Vertical writing modes have no effect (warning). `reference-orientation` works.
+- With a vertical writing mode, lines stay horizontal (warning), but the properties that depend
+  on the writing mode are taken as in vertical text: the `width` of such a container is its
+  `block-progression-dimension`, which here is its height. `reference-orientation` works.
 - `overflow="repeat"` of a container, and `clip` of a region with a rectangle, have no
   effect (warning).
 - A page whose region body has no width or height ends the conversion with an error. One that
@@ -291,6 +293,382 @@ output is not. Do not replace Apache FOP with this version. Most extensions
 formats PCL, AFP, RTF and TIFF are missing. A line is 1.2 times as high as the font size by default, as
 in Apache FOP. A page without a size is A4. A migration guide will follow when the output
 can be compared.
+
+## All objects and properties
+
+What every formatting object and property of XSL-FO 1.1 does in this version. A test sets
+each property on the objects that it applies to and compares the PDF files, so "yes" says
+that the property changes the output, not that it does all that the Recommendation asks for;
+the sections above say what is missing. "Warning" means that the program says so when it reads
+a document. The tables are generated with
+
+```bash
+FOP_UPDATE_DOCS=1 cargo test --test properties
+```
+
+and that test fails if one of them is wrong, or if something has no effect without a warning
+or a reason here.
+
+<!-- objects and properties: generated, do not edit -->
+| Object | Effect |
+|---|---|
+| `fo:basic-link` | yes |
+| `fo:bidi-override` | yes |
+| `fo:block` | yes |
+| `fo:block-container` | yes |
+| `fo:bookmark` | yes |
+| `fo:bookmark-title` | yes |
+| `fo:bookmark-tree` | yes |
+| `fo:change-bar-begin` | none (warning) |
+| `fo:change-bar-end` | none, like `fo:change-bar-begin` |
+| `fo:character` | yes |
+| `fo:color-profile` | none (warning) |
+| `fo:conditional-page-master-reference` | yes |
+| `fo:declarations` | yes |
+| `fo:external-graphic` | yes |
+| `fo:float` | yes |
+| `fo:flow` | yes |
+| `fo:flow-assignment` | none (warning) |
+| `fo:flow-map` | none (warning) |
+| `fo:flow-name-specifier` | none (warning) |
+| `fo:flow-source-list` | none (warning) |
+| `fo:flow-target-list` | none (warning) |
+| `fo:folio-prefix` | yes |
+| `fo:folio-suffix` | yes |
+| `fo:footnote` | yes |
+| `fo:footnote-body` | yes |
+| `fo:index-key-reference` | none (warning) |
+| `fo:index-page-citation-list` | none (warning) |
+| `fo:index-page-citation-list-separator` | none (warning) |
+| `fo:index-page-citation-range-separator` | none (warning) |
+| `fo:index-page-number-prefix` | none (warning) |
+| `fo:index-page-number-suffix` | none (warning) |
+| `fo:index-range-begin` | none (warning) |
+| `fo:index-range-end` | none (warning) |
+| `fo:initial-property-set` | yes |
+| `fo:inline` | yes |
+| `fo:inline-container` | yes |
+| `fo:instream-foreign-object` | yes |
+| `fo:layout-master-set` | yes |
+| `fo:leader` | yes |
+| `fo:list-block` | yes |
+| `fo:list-item` | yes |
+| `fo:list-item-body` | yes |
+| `fo:list-item-label` | yes |
+| `fo:marker` | yes |
+| `fo:multi-case` | yes |
+| `fo:multi-properties` | yes |
+| `fo:multi-property-set` | none: a page has no interaction |
+| `fo:multi-switch` | yes |
+| `fo:multi-toggle` | yes |
+| `fo:page-number` | yes |
+| `fo:page-number-citation` | yes |
+| `fo:page-number-citation-last` | yes |
+| `fo:page-sequence` | yes |
+| `fo:page-sequence-master` | yes |
+| `fo:page-sequence-wrapper` | yes |
+| `fo:region-after` | yes |
+| `fo:region-before` | yes |
+| `fo:region-body` | yes |
+| `fo:region-end` | yes |
+| `fo:region-name-specifier` | none (warning) |
+| `fo:region-start` | yes |
+| `fo:repeatable-page-master-alternatives` | yes |
+| `fo:repeatable-page-master-reference` | yes |
+| `fo:retrieve-marker` | yes |
+| `fo:retrieve-table-marker` | yes |
+| `fo:root` | yes |
+| `fo:scaling-value-citation` | none (warning) |
+| `fo:simple-page-master` | yes |
+| `fo:single-page-master-reference` | yes |
+| `fo:static-content` | yes |
+| `fo:table` | yes |
+| `fo:table-and-caption` | yes |
+| `fo:table-body` | yes |
+| `fo:table-caption` | yes |
+| `fo:table-cell` | yes |
+| `fo:table-column` | yes |
+| `fo:table-footer` | yes |
+| `fo:table-header` | yes |
+| `fo:table-row` | yes |
+| `fo:title` | none (warning) |
+| `fo:wrapper` | yes |
+
+| Property | Effect | Values without an effect (warning) |
+|---|---|---|
+| `absolute-position` | yes |  |
+| `active-state` | none: a page has no interaction |  |
+| `alignment-adjust` | yes |  |
+| `alignment-baseline` | yes |  |
+| `allowed-height-scale` | none (warning) |  |
+| `allowed-width-scale` | none (warning) |  |
+| `auto-restore` | none: a page has no interaction |  |
+| `azimuth` | none (warning) |  |
+| `background` | yes |  |
+| `background-attachment` | none (warning) |  |
+| `background-color` | yes |  |
+| `background-image` | yes |  |
+| `background-position` | yes |  |
+| `background-position-horizontal` | yes |  |
+| `background-position-vertical` | yes |  |
+| `background-repeat` | yes |  |
+| `baseline-shift` | yes |  |
+| `blank-or-not-blank` | yes |  |
+| `block-progression-dimension` | yes |  |
+| `border` | yes |  |
+| `border-after-color` | yes |  |
+| `border-after-precedence` | yes |  |
+| `border-after-style` | yes |  |
+| `border-after-width` | yes |  |
+| `border-before-color` | yes |  |
+| `border-before-precedence` | yes |  |
+| `border-before-style` | yes |  |
+| `border-before-width` | yes |  |
+| `border-bottom` | yes |  |
+| `border-bottom-color` | yes |  |
+| `border-bottom-style` | yes |  |
+| `border-bottom-width` | yes |  |
+| `border-collapse` | yes |  |
+| `border-color` | yes |  |
+| `border-end-color` | yes |  |
+| `border-end-precedence` | yes |  |
+| `border-end-style` | yes |  |
+| `border-end-width` | yes |  |
+| `border-left` | yes |  |
+| `border-left-color` | yes |  |
+| `border-left-style` | yes |  |
+| `border-left-width` | yes |  |
+| `border-right` | yes |  |
+| `border-right-color` | yes |  |
+| `border-right-style` | yes |  |
+| `border-right-width` | yes |  |
+| `border-separation` | yes |  |
+| `border-spacing` | yes |  |
+| `border-start-color` | yes |  |
+| `border-start-precedence` | yes |  |
+| `border-start-style` | yes |  |
+| `border-start-width` | yes |  |
+| `border-style` | yes |  |
+| `border-top` | yes |  |
+| `border-top-color` | yes |  |
+| `border-top-style` | yes |  |
+| `border-top-width` | yes |  |
+| `border-width` | yes |  |
+| `bottom` | yes |  |
+| `break-after` | yes |  |
+| `break-before` | yes |  |
+| `caption-side` | yes |  |
+| `case-name` | none: a page has no interaction |  |
+| `case-title` | none: a page has no interaction |  |
+| `change-bar-class` | none, like `fo:change-bar-begin` |  |
+| `change-bar-color` | none, like the objects that it belongs to |  |
+| `change-bar-offset` | none, like the objects that it belongs to |  |
+| `change-bar-placement` | none, like the objects that it belongs to |  |
+| `change-bar-style` | none, like the objects that it belongs to |  |
+| `change-bar-width` | none, like the objects that it belongs to |  |
+| `character` | yes |  |
+| `clear` | yes |  |
+| `clip` | yes |  |
+| `color` | yes |  |
+| `color-profile-name` | none, like the objects that it belongs to |  |
+| `column-count` | yes |  |
+| `column-gap` | yes |  |
+| `column-number` | yes |  |
+| `column-width` | yes |  |
+| `content-height` | yes |  |
+| `content-type` | none: the type of a picture is seen from its content |  |
+| `content-width` | yes |  |
+| `country` | yes |  |
+| `cue` | none (warning) |  |
+| `cue-after` | none (warning) |  |
+| `cue-before` | none (warning) |  |
+| `destination-placement-offset` | none (warning) |  |
+| `direction` | yes |  |
+| `display-align` | yes |  |
+| `dominant-baseline` | yes |  |
+| `elevation` | none (warning) |  |
+| `empty-cells` | yes |  |
+| `end-indent` | yes |  |
+| `ends-row` | yes |  |
+| `extent` | yes |  |
+| `external-destination` | yes |  |
+| `float` | yes |  |
+| `flow-map-name` | none, like the objects that it belongs to |  |
+| `flow-map-reference` | none, like `fo:flow-map` |  |
+| `flow-name` | yes |  |
+| `flow-name-reference` | none, like the objects that it belongs to |  |
+| `font` | yes | `caption`, `icon`, `menu`, `message-box`, `small-caption`, `status-bar` |
+| `font-family` | yes |  |
+| `font-selection-strategy` | none: a font is always chosen for each character |  |
+| `font-size` | yes |  |
+| `font-size-adjust` | none (warning) |  |
+| `font-stretch` | yes |  |
+| `font-style` | yes |  |
+| `font-variant` | yes |  |
+| `font-weight` | yes |  |
+| `force-page-count` | yes |  |
+| `format` | yes |  |
+| `glyph-orientation-horizontal` | none (warning) |  |
+| `glyph-orientation-vertical` | none, because lines are always horizontal |  |
+| `grouping-separator` | yes |  |
+| `grouping-size` | yes |  |
+| `height` | yes |  |
+| `hyphenate` | yes |  |
+| `hyphenation-character` | yes |  |
+| `hyphenation-keep` | yes |  |
+| `hyphenation-ladder-count` | yes |  |
+| `hyphenation-push-character-count` | yes |  |
+| `hyphenation-remain-character-count` | yes |  |
+| `id` | yes |  |
+| `index-class` | none, like the objects for indexes |  |
+| `index-key` | none, like the objects for indexes |  |
+| `indicate-destination` | none (warning) |  |
+| `initial-page-number` | yes |  |
+| `inline-progression-dimension` | yes |  |
+| `internal-destination` | yes |  |
+| `intrinsic-scale-value` | none, like the objects that it belongs to |  |
+| `intrusion-displace` | yes |  |
+| `keep-together` | yes |  |
+| `keep-with-next` | yes |  |
+| `keep-with-previous` | yes |  |
+| `language` | yes |  |
+| `last-line-end-indent` | yes |  |
+| `leader-alignment` | yes |  |
+| `leader-length` | yes |  |
+| `leader-pattern` | yes |  |
+| `leader-pattern-width` | yes |  |
+| `left` | yes |  |
+| `letter-spacing` | yes |  |
+| `letter-value` | yes |  |
+| `line-height` | yes |  |
+| `line-height-shift-adjustment` | yes |  |
+| `line-stacking-strategy` | yes |  |
+| `linefeed-treatment` | yes |  |
+| `margin` | yes |  |
+| `margin-bottom` | yes |  |
+| `margin-left` | yes |  |
+| `margin-right` | yes |  |
+| `margin-top` | yes |  |
+| `marker-class-name` | yes |  |
+| `master-name` | yes |  |
+| `master-reference` | yes |  |
+| `max-height` | yes |  |
+| `max-width` | yes |  |
+| `maximum-repeats` | yes |  |
+| `media-usage` | none (warning) |  |
+| `merge-pages-across-index-key-references` | none, like the objects that it belongs to |  |
+| `merge-ranges-across-index-key-references` | none, like the objects that it belongs to |  |
+| `merge-sequential-page-numbers` | none, like the objects that it belongs to |  |
+| `min-height` | yes |  |
+| `min-width` | yes |  |
+| `number-columns-repeated` | yes |  |
+| `number-columns-spanned` | yes |  |
+| `number-rows-spanned` | yes |  |
+| `odd-or-even` | yes |  |
+| `orphans` | yes |  |
+| `overflow` | yes | `repeat` |
+| `padding` | yes |  |
+| `padding-after` | yes |  |
+| `padding-before` | yes |  |
+| `padding-bottom` | yes |  |
+| `padding-end` | yes |  |
+| `padding-left` | yes |  |
+| `padding-right` | yes |  |
+| `padding-start` | yes |  |
+| `padding-top` | yes |  |
+| `page-break-after` | yes |  |
+| `page-break-before` | yes |  |
+| `page-break-inside` | yes |  |
+| `page-citation-strategy` | yes |  |
+| `page-height` | yes |  |
+| `page-number-treatment` | none, like the objects that it belongs to |  |
+| `page-position` | yes |  |
+| `page-width` | yes |  |
+| `pause` | none (warning) |  |
+| `pause-after` | none (warning) |  |
+| `pause-before` | none (warning) |  |
+| `pitch` | none (warning) |  |
+| `pitch-range` | none (warning) |  |
+| `play-during` | none (warning) |  |
+| `position` | yes |  |
+| `precedence` | yes |  |
+| `provisional-distance-between-starts` | yes |  |
+| `provisional-label-separation` | yes |  |
+| `ref-id` | yes |  |
+| `ref-index-key` | none, like the objects that it belongs to |  |
+| `reference-orientation` | yes |  |
+| `region-name` | yes |  |
+| `region-name-reference` | none, like the objects that it belongs to |  |
+| `relative-align` | yes |  |
+| `relative-position` | none (warning) |  |
+| `rendering-intent` | none (warning) |  |
+| `retrieve-boundary` | yes |  |
+| `retrieve-boundary-within-table` | yes |  |
+| `retrieve-class-name` | yes |  |
+| `retrieve-position` | yes |  |
+| `retrieve-position-within-table` | yes |  |
+| `richness` | none (warning) |  |
+| `right` | yes |  |
+| `role` | yes |  |
+| `rule-style` | yes |  |
+| `rule-thickness` | yes |  |
+| `scale-option` | none, like the objects that it belongs to |  |
+| `scaling` | yes |  |
+| `scaling-method` | none (warning) |  |
+| `score-spaces` | none (warning) |  |
+| `script` | yes |  |
+| `show-destination` | none (warning) |  |
+| `size` | yes |  |
+| `source-document` | none (warning) |  |
+| `space-after` | yes |  |
+| `space-before` | yes |  |
+| `space-end` | yes |  |
+| `space-start` | yes |  |
+| `span` | yes |  |
+| `speak` | none (warning) |  |
+| `speak-header` | none (warning) |  |
+| `speak-numeral` | none (warning) |  |
+| `speak-punctuation` | none (warning) |  |
+| `speech-rate` | none (warning) |  |
+| `src` | yes |  |
+| `start-indent` | yes |  |
+| `starting-state` | yes |  |
+| `starts-row` | yes |  |
+| `stress` | none (warning) |  |
+| `suppress-at-line-break` | yes |  |
+| `switch-to` | none: a page has no interaction |  |
+| `table-layout` | yes |  |
+| `table-omit-footer-at-break` | yes |  |
+| `table-omit-header-at-break` | yes |  |
+| `target-presentation-context` | none (warning) |  |
+| `target-processing-context` | none (warning) |  |
+| `target-stylesheet` | none (warning) |  |
+| `text-align` | yes |  |
+| `text-align-last` | yes |  |
+| `text-altitude` | yes |  |
+| `text-decoration` | yes | `blink` |
+| `text-depth` | yes |  |
+| `text-indent` | yes |  |
+| `text-shadow` | none (warning) |  |
+| `text-transform` | yes |  |
+| `top` | yes |  |
+| `treat-as-word-space` | yes |  |
+| `unicode-bidi` | yes |  |
+| `vertical-align` | yes |  |
+| `visibility` | yes |  |
+| `voice-family` | none (warning) |  |
+| `volume` | none (warning) |  |
+| `white-space` | yes |  |
+| `white-space-collapse` | yes |  |
+| `white-space-treatment` | yes |  |
+| `widows` | yes |  |
+| `width` | yes |  |
+| `word-spacing` | yes |  |
+| `wrap-option` | yes |  |
+| `writing-mode` | yes | `tb-rl`, `tb-lr`, `bt-lr`, `bt-rl`, `tb-lr-in-lr-pairs`, `tb` |
+| `xml:lang` | yes |  |
+| `z-index` | yes |  |
+<!-- end of objects and properties -->
 
 ## Reporting problems
 

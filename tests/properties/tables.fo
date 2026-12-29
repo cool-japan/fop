@@ -1,0 +1,28 @@
+<!-- Tables, on several pages -->
+<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
+  <fo:layout-master-set>
+    <fo:simple-page-master master-name="p" page-width="200pt" page-height="120pt"><fo:region-body margin="6pt"/></fo:simple-page-master>
+  </fo:layout-master-set>
+  <fo:page-sequence master-reference="p">
+    <fo:flow flow-name="xsl-region-body">
+      <fo:table-and-caption caption-side="before"><fo:table-caption><fo:block>Caption</fo:block></fo:table-caption>
+        <fo:table table-layout="fixed" width="100%" border-collapse="collapse"><fo:table-column column-width="60pt"/><fo:table-column column-width="50pt"/><fo:table-column column-width="40pt" border="2pt solid blue"/>
+          <fo:table-header border="2pt solid black"><fo:table-row><fo:table-cell border="2pt solid green"><fo:block>Head</fo:block></fo:table-cell><fo:table-cell><fo:block>H2</fo:block></fo:table-cell></fo:table-row></fo:table-header>
+          <fo:table-footer border="2pt solid black"><fo:table-row border="2pt solid red"><fo:table-cell><fo:block>Foot</fo:block></fo:table-cell></fo:table-row></fo:table-footer>
+          <fo:table-body border="2pt solid yellow">
+            <fo:table-row border="2pt solid blue"><fo:table-cell border="2pt solid red"><fo:block>One</fo:block></fo:table-cell><fo:table-cell border="2pt solid green"><fo:block>Two and more than one line</fo:block></fo:table-cell><fo:table-cell><fo:block>Three</fo:block></fo:table-cell></fo:table-row>
+            <fo:table-row><fo:table-cell><fo:block>Four</fo:block></fo:table-cell></fo:table-row>
+            <fo:table-row><fo:table-cell><fo:block>1</fo:block><fo:block>2</fo:block><fo:block>3</fo:block><fo:block>4</fo:block></fo:table-cell><fo:table-cell><fo:block>x</fo:block></fo:table-cell></fo:table-row>
+          </fo:table-body>
+        </fo:table>
+      </fo:table-and-caption>
+      <fo:table border-collapse="separate" border="1pt solid black"><fo:table-body>
+        <fo:table-cell border="1pt solid black"><fo:block>a</fo:block></fo:table-cell><fo:table-cell border="1pt solid black"><fo:block/></fo:table-cell>
+        <fo:table-cell><fo:block>b</fo:block></fo:table-cell><fo:table-cell ends-row="true"><fo:block>c</fo:block></fo:table-cell>
+        <fo:table-cell><fo:block>d</fo:block></fo:table-cell></fo:table-body></fo:table>
+      <fo:table><fo:table-header><fo:table-cell><fo:block>K<fo:retrieve-table-marker retrieve-class-name="t" retrieve-position-within-table="first-including-carryover"/></fo:block></fo:table-cell></fo:table-header>
+        <fo:table-footer><fo:table-cell><fo:block>F<fo:retrieve-table-marker retrieve-class-name="t"/></fo:block></fo:table-cell></fo:table-footer>
+        <fo:table-body><fo:table-row><fo:marker marker-class-name="t">m1</fo:marker><fo:table-cell><fo:block>1</fo:block></fo:table-cell></fo:table-row><fo:table-row><fo:marker marker-class-name="t">m2</fo:marker><fo:table-cell><fo:block>2</fo:block></fo:table-cell></fo:table-row><fo:table-row><fo:marker marker-class-name="t">m3</fo:marker><fo:table-cell><fo:block>3</fo:block></fo:table-cell></fo:table-row><fo:table-row><fo:table-cell><fo:block>4</fo:block></fo:table-cell></fo:table-row><fo:table-row><fo:table-cell><fo:block>5</fo:block></fo:table-cell></fo:table-row><fo:table-row><fo:marker marker-class-name="t">m6</fo:marker><fo:table-cell><fo:block>6</fo:block></fo:table-cell></fo:table-row><fo:table-row><fo:table-cell><fo:block>7</fo:block></fo:table-cell></fo:table-row></fo:table-body></fo:table>
+    </fo:flow>
+  </fo:page-sequence>
+</fo:root>

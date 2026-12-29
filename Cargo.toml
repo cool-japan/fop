@@ -66,6 +66,7 @@ fop-render = { workspace = true, features = ["raster", "hyphenation"] }
 
 [dev-dependencies]
 fop-xslt = { workspace = true }
+oxixml-fo = { workspace = true }
 criterion = { workspace = true }
 oxiarc-deflate = { workspace = true }
 oxiarc-png = { workspace = true }

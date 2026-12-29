@@ -1,0 +1,36 @@
+<!-- Page masters, sequences of them, regions, markers, bookmarks and numbers -->
+<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
+  <fo:layout-master-set>
+    <fo:simple-page-master master-name="p" page-width="200pt" page-height="120pt"><fo:region-body margin="20pt"/><fo:region-before extent="20pt"/><fo:region-after extent="20pt"/><fo:region-start extent="20pt"/><fo:region-end extent="20pt"/></fo:simple-page-master>
+    <fo:simple-page-master master-name="q" page-width="220pt" page-height="120pt"><fo:region-body margin="20pt"/><fo:region-before extent="20pt"/></fo:simple-page-master>
+    <fo:simple-page-master master-name="r" page-width="240pt" page-height="120pt"><fo:region-body margin="20pt"/></fo:simple-page-master>
+    <fo:page-sequence-master master-name="s">
+      <fo:single-page-master-reference master-reference="q"/>
+      <fo:repeatable-page-master-reference master-reference="r" maximum-repeats="1"/>
+      <fo:repeatable-page-master-alternatives maximum-repeats="9"><fo:conditional-page-master-reference master-reference="q" odd-or-even="odd"/><fo:conditional-page-master-reference master-reference="p"/></fo:repeatable-page-master-alternatives>
+    </fo:page-sequence-master>
+  </fo:layout-master-set>
+  <fo:declarations><fo:color-profile src="url(none.icc)" color-profile-name="c"/>
+    <x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title><rdf:Alt><rdf:li xml:lang="x-default">Probe</rdf:li></rdf:Alt></dc:title></rdf:Description></rdf:RDF></x:xmpmeta>
+  </fo:declarations>
+  <fo:bookmark-tree><fo:bookmark internal-destination="one"><fo:bookmark-title>First</fo:bookmark-title><fo:bookmark external-destination="url(http://example.com/)"><fo:bookmark-title>Second</fo:bookmark-title></fo:bookmark></fo:bookmark></fo:bookmark-tree>
+  <fo:page-sequence master-reference="s" initial-page-number="1998" grouping-separator="." grouping-size="2">
+    <fo:title>Title</fo:title>
+    <fo:folio-prefix>A-</fo:folio-prefix><fo:folio-suffix>-Z</fo:folio-suffix>
+    <fo:static-content flow-name="xsl-region-before"><fo:block>H <fo:page-number/> <fo:retrieve-marker retrieve-class-name="m"/></fo:block></fo:static-content>
+    <fo:static-content flow-name="xsl-region-after"><fo:block>F</fo:block></fo:static-content>
+    <fo:static-content flow-name="xsl-region-start"><fo:block>S</fo:block></fo:static-content>
+    <fo:static-content flow-name="xsl-region-end"><fo:block>E</fo:block></fo:static-content>
+    <fo:flow flow-name="xsl-region-body">
+      <fo:block id="one"><fo:marker marker-class-name="m">m1</fo:marker>One two three four</fo:block>
+      <fo:block><fo:marker marker-class-name="m">m2</fo:marker>Two</fo:block>
+      <fo:block break-before="page">no marker on this page</fo:block>
+      <fo:block break-before="page"><fo:marker marker-class-name="m">m3</fo:marker>Three</fo:block>
+      <fo:block break-before="page" color="rgb-icc(255, 0, 0, c, 1, 0, 0)">Four</fo:block>
+      <fo:block break-before="page">Five</fo:block>
+    </fo:flow>
+  </fo:page-sequence>
+  <fo:page-sequence-wrapper>
+    <fo:page-sequence master-reference="p"><fo:flow flow-name="xsl-region-body"><fo:block>Six <fo:page-number/></fo:block></fo:flow></fo:page-sequence>
+  </fo:page-sequence-wrapper>
+</fo:root>
