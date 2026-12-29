@@ -17,6 +17,7 @@ const FAR: f64 = 100_000.0;
 pub(super) const ABILITIES: Abilities = Abilities {
     vectors: true,
     masks: true,
+    transparency: true,
     blend: |_| true,
     tiles: TileUse::All,
     is_raster: false,

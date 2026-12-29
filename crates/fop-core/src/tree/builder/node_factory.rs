@@ -155,16 +155,17 @@ pub(super) fn create_node_data(
 
             let external_destination = optional("external-destination");
 
-            if get("starting-state").is_some_and(|state| state.trim() == "hide") {
-                report.warn_once(
-                    DiagnosticCode::UnsupportedPropertyValue,
-                    "starting-state",
-                    "starting-state=\"hide\" has no effect yet; the bookmarks are open",
-                );
-            }
+            // 7.23.10
+            let is_closed = keyword(
+                "starting-state",
+                get("starting-state"),
+                &[("show", false), ("hide", true)],
+                report,
+            );
             Ok(FoNodeData::Bookmark {
                 internal_destination,
                 external_destination,
+                is_closed,
             })
         }
         "bookmark-title" => Ok(FoNodeData::BookmarkTitle),

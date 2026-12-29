@@ -379,7 +379,6 @@ fn properties_of_links_pictures_and_bookmarks_without_effect_are_reported() {
         (content, String::new(), vec![no_effect(property)])
     };
     let cases = [
-        link("show-destination", "new"),
         link("indicate-destination", "true"),
         link("destination-placement-offset", "3pt"),
         link("target-stylesheet", "a.xsl"),
@@ -407,11 +406,8 @@ fn properties_of_links_pictures_and_bookmarks_without_effect_are_reported() {
                 r#"starting-state="hide""#,
                 r#"color="red" font-weight="bold""#,
             ),
-            vec![
-                r#"fo:bookmark: starting-state="hide" has no effect yet; the bookmarks are open"#
-                    .to_string(),
-                no_effect("color of fo:bookmark-title"),
-            ],
+            // Both have an effect in PDF; see crates/fop-render/src/pdf/outline.rs.
+            vec![],
         ),
         (
             String::new(),

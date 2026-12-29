@@ -12,8 +12,11 @@ mod security;
 mod validator;
 mod writer;
 
-pub use compliance::PdfCompliance;
-pub use document::{PdfDocument, PdfInfo, PdfOutline, PdfOutlineItem};
+pub use compliance::{PdfALevel, PdfCompliance};
+pub use document::{
+    FileRelationship, PdfAttachment, PdfDocument, PdfInfo, PdfOutline, PdfOutlineItem,
+    TransparentImages, ViewerSettings,
+};
 pub use security::{EncryptionAlgorithm, EncryptionDict, PdfPermissions, PdfSecurity};
 pub use validator::{PdfValidator, ValidationResult};
 pub use writer::{PdfPageSink, PdfRenderer};

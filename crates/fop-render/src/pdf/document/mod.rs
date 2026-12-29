@@ -1,9 +1,13 @@
 //! The structure of a PDF file
 
+mod attachment;
 #[cfg(test)]
 pub(super) mod by_hand;
 mod gradient;
 pub(crate) mod info;
+mod labels;
+mod links;
+mod names;
 pub(crate) mod object;
 mod outline;
 pub(crate) mod parse;
@@ -12,19 +16,25 @@ mod serialize;
 mod stream;
 mod types;
 mod vector;
+mod viewer;
 pub(crate) mod xmp;
 
 pub(super) use object::ObjectRef;
 pub(super) use stream::{DocumentStream, FormKind, PageParts};
 pub(super) use vector::ShadingUse;
 
+pub(crate) use attachment::{is_mime_type, mime_type};
+pub use attachment::{FileRelationship, PdfAttachment};
+pub(super) use links::is_remote;
 pub use types::{
     Destination, LinkAnnotation, LinkDestination, PdfDocument, PdfInfo, PdfOutline, PdfOutlineItem,
+    TransparentImages, WindowUse,
 };
+pub use viewer::ViewerSettings;
 
 use fop_types::{FopError, Result};
 
-use crate::pdf::compliance::PdfCompliance;
+use crate::pdf::compliance::{PdfALevel, PdfCompliance};
 use crate::pdf::security::{EncryptionDict, PdfSecurity};
 
 impl PdfDocument {
@@ -44,6 +54,11 @@ impl PdfDocument {
             compress: true,
             compliance: PdfCompliance::Standard,
             xmp_metadata: None,
+            viewer: ViewerSettings::default(),
+            attachments: Vec::new(),
+            named_destinations: Vec::new(),
+            transparent_images: TransparentImages::default(),
+            problems: Vec::new(),
         }
     }
 
@@ -55,11 +70,11 @@ impl PdfDocument {
         self.xmp_metadata = Some(xmp);
     }
 
-    /// Set the PDF compliance mode
+    /// Set the PDF compliance mode, and with PDF/A the version of PDF that it is based on
     ///
     /// # Errors
     /// Returns an error if PDF/A compliance is requested together with encryption,
-    /// since PDF/A-1b (ISO 19005-1) forbids encryption.
+    /// since all parts of ISO 19005 forbid encryption.
     ///
     /// Returns an error if PDF/UA-1 compliance is requested, because ISO 14289-1
     /// requires a complete tagged-PDF structure tree (StructTreeRoot with real `K`
@@ -77,11 +92,11 @@ impl PdfDocument {
             ));
         }
         if compliance.requires_pdfa() && (self.encryption.is_some() || self.security.is_some()) {
-            return Err(encrypted_pdfa());
+            return Err(encrypted_pdfa(compliance));
         }
-        // PDF/A requires PDF 1.4
-        if compliance.requires_pdfa() {
-            self.version = "1.4".to_string();
+        if let Some(level) = compliance.pdfa() {
+            let (major, minor) = level.pdf_version();
+            self.version = format!("{major}.{minor}");
         }
         self.compliance = compliance;
         Ok(())
@@ -111,7 +126,7 @@ impl PdfDocument {
     /// When PDF/A is active, which forbids encryption (ISO 19005-1, 6.1.3).
     pub fn encrypt(&mut self, security: PdfSecurity) -> Result<()> {
         if self.compliance.requires_pdfa() {
-            return Err(encrypted_pdfa());
+            return Err(encrypted_pdfa(self.compliance));
         }
         self.security = Some(security);
         self.encryption = None;
@@ -126,7 +141,7 @@ impl PdfDocument {
     /// When PDF/A is active, which forbids encryption (ISO 19005-1, 6.1.3).
     pub fn set_encryption(&mut self, encryption: EncryptionDict, file_id: Vec<u8>) -> Result<()> {
         if self.compliance.requires_pdfa() {
-            return Err(encrypted_pdfa());
+            return Err(encrypted_pdfa(self.compliance));
         }
         self.encryption = Some(encryption);
         self.security = None;
@@ -135,10 +150,13 @@ impl PdfDocument {
     }
 }
 
-fn encrypted_pdfa() -> FopError {
-    FopError::Generic(
-        "PDF/A-1b compliance is incompatible with encryption (ISO 19005-1, 6.1.3)".to_string(),
-    )
+fn encrypted_pdfa(compliance: PdfCompliance) -> FopError {
+    let level = compliance.pdfa().unwrap_or(PdfALevel::A1b);
+    FopError::Generic(format!(
+        "{} compliance is incompatible with encryption ({}, 6.1.3)",
+        level.name(),
+        level.standard()
+    ))
 }
 
 impl Default for PdfDocument {
@@ -320,16 +338,14 @@ mod tests_extended {
                 PdfOutlineItem {
                     title: "Chapter 1".to_string(),
                     page_index: Some(0),
-                    internal_destination: None,
-                    external_destination: None,
                     children: vec![],
+                    ..Default::default()
                 },
                 PdfOutlineItem {
                     title: "Chapter 2".to_string(),
                     page_index: Some(1),
-                    internal_destination: None,
-                    external_destination: None,
                     children: vec![],
+                    ..Default::default()
                 },
             ],
         };

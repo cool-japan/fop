@@ -31,6 +31,8 @@ pub(crate) struct Abilities {
     /// Whether it shows SVG images at all
     pub vectors: bool,
     pub masks: bool,
+    /// Whether anything may be transparent. Otherwise images become pixels on white paper.
+    pub transparency: bool,
     /// Whether groups can have this mode
     pub blend: fn(usvg::BlendMode) -> bool,
     pub tiles: TileUse,
@@ -45,6 +47,7 @@ impl Abilities {
     pub const NONE: Self = Self {
         vectors: false,
         masks: false,
+        transparency: true,
         blend: |mode| mode == usvg::BlendMode::Normal,
         tiles: TileUse::WithoutPictures,
         is_raster: false,

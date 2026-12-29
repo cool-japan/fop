@@ -26,7 +26,7 @@ use fonts::Letters;
 use fop_context::{Event, EventId, Severity};
 use fop_resources::{ImageError, ImageFormat, ImageId};
 use fop_types::{Color, Location, Result};
-use pixels::Pixels;
+use pixels::{Pixels, Request};
 use replay::Replay;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -155,7 +155,35 @@ pub(crate) struct Scene {
     number: u64,
 }
 
+/// Whether something behind the operations can be seen through them, or whether they are put
+/// together before they are painted
+fn is_translucent(ops: &[Op], conversion: &Conversion) -> bool {
+    let of_ink = |ink: &Ink| match ink {
+        Ink::Color(color) => color.a < 255,
+        Ink::Gradient(gradient) => !gradient.is_opaque(),
+        Ink::Tile(tile) => is_translucent(&tile.ops, conversion),
+    };
+    ops.iter().any(|op| match op {
+        Op::Fill { ink, .. } => of_ink(ink),
+        Op::Stroke { stroke, .. } => of_ink(&stroke.ink),
+        Op::Text { color, .. } => color.a < 255,
+        Op::Image { id, .. } => {
+            let info = conversion.services().images.info(*id);
+            info.is_some_and(|info| info.alpha)
+        }
+        Op::Clip { ops, .. } => is_translucent(ops, conversion),
+        Op::Group { .. } | Op::Filter { .. } => true,
+    })
+}
+
 impl Scene {
+    /// Whether it has to become pixels as a whole for a format without transparency
+    fn is_flattened(&self, conversion: &Conversion, painter: &impl Painter) -> bool {
+        !painter.abilities().transparency
+            && pixels::ARE_POSSIBLE
+            && (self.has_blend || is_translucent(&self.ops, conversion))
+    }
+
     /// All lines in it, at the size of the image
     fn lines(&self, conversion: &Conversion) -> Vec<fop_fonts::ShapedLine> {
         fn collect(ops: &[Op], conversion: &Conversion, lines: &mut Vec<fop_fonts::ShapedLine>) {
@@ -294,6 +322,12 @@ impl Vectors {
             return Ok(());
         }
         self.report(conversion, image, scene.notes.clone())?;
+        if scene.is_flattened(conversion, painter) {
+            if let Some(pixels) = self.flattened(conversion, image, &scene, frame, painter)? {
+                painter.image(pixels, frame);
+            }
+            return Ok(());
+        }
         painter.fonts(conversion, image.0, &scene.lines(conversion));
         let is_written = painter.begin_picture(image.0, frame);
         if !is_written {
@@ -328,6 +362,35 @@ impl Vectors {
         self.report(conversion, image, notes)
     }
 
+    /// An image as pixels for this frame. The painter puts them on white paper.
+    fn flattened(
+        &mut self,
+        conversion: &Conversion,
+        image: &Placed,
+        scene: &Scene,
+        frame: Frame,
+        painter: &impl Painter,
+    ) -> Result<Option<ImageId>> {
+        let scale = (frame.width / scene.size.0, frame.height / scene.size.1);
+        let request = Request {
+            number: scene.number,
+            matrix: [scale.0, 0.0, 0.0, scale.1, frame.x, frame.y],
+            area: frame,
+            resolution: painter.abilities().resolution,
+        };
+        self.pixels.begin();
+        let pixels = self.pixels.of_ops(conversion, &scene.ops, &request)?;
+        let mut notes = std::mem::take(&mut self.pixels.notes);
+        notes.push(Note {
+            id: SVG_AS_PIXELS,
+            message: "an SVG image with transparent parts becomes pixels, because the output \
+                      must not have transparency"
+                .to_string(),
+        });
+        self.report(conversion, image, notes)?;
+        Ok(pixels)
+    }
+
     /// Paints the image of a background.
     ///
     /// # Errors
@@ -358,6 +421,13 @@ impl Vectors {
             return Ok(());
         }
         self.report(conversion, image, scene.notes.clone())?;
+        if scene.is_flattened(conversion, painter) {
+            let pixels = self.flattened(conversion, image, &scene, tiles.first, painter)?;
+            if let Some(pixels) = pixels {
+                painter.background(pixels, tiles);
+            }
+            return Ok(());
+        }
         painter.fonts(conversion, image.0, &scene.lines(conversion));
         let (first, area) = (tiles.first, tiles.area);
         let corner = (area.x as f32, area.y as f32);

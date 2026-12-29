@@ -1,4 +1,4 @@
-//! What keeps a document from conforming to PDF/A-1b (ISO 19005-1)
+//! What keeps a document from conforming to PDF/A (ISO 19005-1, -2 and -3)
 //!
 //! A file that claims a conformance it does not have is worse than none, so output in
 //! PDF/A mode fails with a list of everything that stands in the way.
@@ -6,27 +6,59 @@
 use fop_types::{FopError, Length, Result};
 use read_fonts::ps::cff::CffFontRef;
 
+use super::links::ascii_uri;
 use super::object::{encode_text_string, PdfValue};
 use super::parse::ContentUse;
-use super::serialize::{ascii_uri, managed_font_name, Prepared};
+use super::serialize::{managed_font_name, Prepared};
 use super::types::{LinkAnnotation, LinkDestination, PdfDocument, PdfOutlineItem};
 use super::vector::is_transparency;
-use crate::pdf::font::{FontObjects, TrueTypeProgram};
+use crate::pdf::compliance::PdfALevel;
+use crate::pdf::font::{CffWidths, FontObjects, TrueTypeProgram};
 
-/// Longest array (ISO 19005-1, 6.1.12, and PDF Reference 1.4, Appendix C)
-const MAX_ARRAY: usize = 8191;
+/// The limits of a part of ISO 19005 (part 1, 6.1.12, with PDF Reference 1.4, Appendix C;
+/// parts 2 and 3, 6.1.13)
+#[derive(Clone, Copy)]
+struct Limits {
+    /// Longest array
+    array: usize,
+    /// Longest string in bytes
+    string: usize,
+    /// Largest number that is not an integer
+    real: f64,
+    /// Smallest side of a page in points
+    least_side: f64,
+    clause: &'static str,
+}
 
-/// Deepest nesting of `q` (the same limits)
+/// Deepest nesting of `q`, in all parts
 const MAX_STATES: usize = 28;
 
-/// Longest string in bytes (the same limits)
-const MAX_STRING: usize = 65_535;
+/// Longest name in bytes, in all parts
+const MAX_NAME: usize = 127;
 
-/// Largest number that is not an integer (the same limits)
-const MAX_REAL: f64 = 32_767.0;
-
-/// Largest side of a page in points (the same limits)
+/// Largest side of a page in points, in all parts
 const MAX_PAGE: f64 = 14_400.0;
+
+impl Limits {
+    fn of(level: PdfALevel) -> Self {
+        level.of_part(
+            Self {
+                array: 8191,
+                string: 65_535,
+                real: 32_767.0,
+                least_side: 0.0,
+                clause: "6.1.12",
+            },
+            Self {
+                array: usize::MAX,
+                string: 32_767,
+                real: 3.403e38,
+                least_side: 3.0,
+                clause: "6.1.13",
+            },
+        )
+    }
+}
 
 /// What matters of a page that may be written already
 #[derive(Debug)]
@@ -35,9 +67,12 @@ pub(super) struct PageFacts {
     pub content: Option<ContentUse>,
     /// The larger side in points
     pub side: f64,
+    pub smaller_side: f64,
     pub links: usize,
     /// Length of the longest target of a link in bytes
     pub longest_link: usize,
+    /// Whether anything on it is put together before it is painted
+    pub has_groups: bool,
 }
 
 impl PageFacts {
@@ -45,24 +80,31 @@ impl PageFacts {
         content: Option<ContentUse>,
         (width, height): (Length, Length),
         links: &[LinkAnnotation],
+        has_groups: bool,
     ) -> Self {
         let lengths = links.iter().map(|link| match &link.destination {
-            LinkDestination::External(target) => ascii_uri(target).len(),
+            LinkDestination::External(target, _) => ascii_uri(target).len(),
+            LinkDestination::Attachment(target) => encode_text_string(target).len(),
             LinkDestination::Internal(target) => target.len(),
         });
         Self {
             content,
             side: width.to_pt().max(height.to_pt()),
+            smaller_side: width.to_pt().min(height.to_pt()),
             links: links.len(),
             longest_link: lengths.max().unwrap_or(0),
+            has_groups,
         }
     }
 }
 
-/// Fail when the document cannot conform to PDF/A-1b. `is_written` tells whether pages are
+/// Fail when the document cannot conform to the level that it has to. `is_written` tells whether pages are
 /// in the output already.
 pub(super) fn check(document: &PdfDocument, prepared: &Prepared, is_written: bool) -> Result<()> {
-    let obstacles = obstacles(document, prepared);
+    let Some(level) = document.compliance.pdfa() else {
+        return Ok(());
+    };
+    let obstacles = obstacles(level, document, prepared);
     if obstacles.is_empty() {
         return Ok(());
     }
@@ -71,8 +113,8 @@ pub(super) fn check(document: &PdfDocument, prepared: &Prepared, is_written: boo
     } else {
         "so nothing was written"
     };
-    let mut message =
-        format!("the document cannot conform to PDF/A-1b (ISO 19005-1), {consequence}:");
+    let (name, standard) = (level.name(), level.standard());
+    let mut message = format!("the document cannot conform to {name} ({standard}), {consequence}:");
     for obstacle in obstacles {
         message.push_str("\n  - ");
         message.push_str(&obstacle);
@@ -80,21 +122,38 @@ pub(super) fn check(document: &PdfDocument, prepared: &Prepared, is_written: boo
     Err(FopError::Generic(message))
 }
 
-fn obstacles(document: &PdfDocument, prepared: &Prepared) -> Vec<String> {
+fn obstacles(level: PdfALevel, document: &PdfDocument, prepared: &Prepared) -> Vec<String> {
+    let limits = Limits::of(level);
+    let limits_clause = limits.clause;
+    let is_part_1 = level.part() == 1;
     let mut found = Vec::new();
     if document.encryption.is_some() || document.security.is_some() {
         found.push("it is encrypted (6.1.3)".to_string());
     }
-    if document.version != "1.4" {
+    let (part, (major, minor)) = (level.part(), level.pdf_version());
+    if document.version != format!("{major}.{minor}") {
         found.push(format!(
-            "it is PDF {}; PDF/A-1 is based on PDF 1.4 (clause 5)",
+            "it is PDF {}; PDF/A-{part} is based on PDF {major}.{minor} (clause 5)",
             document.version
         ));
     }
-    if prepared.pages.len() > MAX_ARRAY {
+    if document.viewer.required_version() > level.pdf_version() {
         found.push(format!(
-            "it has {} pages in one node of the page tree; the limit is {MAX_ARRAY} (6.1.12)",
-            prepared.pages.len()
+            "it has viewer preferences or a page layout that PDF {major}.{minor} does not have \
+             (clause 5)"
+        ));
+    }
+    if !document.attachments.is_empty() && part < 3 {
+        let clause = level.of_part("6.1.11", "6.8");
+        found.push(format!(
+            "it has embedded files, which only PDF/A-3 allows for files of any kind ({clause})"
+        ));
+    }
+    if prepared.pages.len() > limits.array {
+        found.push(format!(
+            "it has {} pages in one node of the page tree; the limit is {} ({limits_clause})",
+            prepared.pages.len(),
+            limits.array
         ));
     }
 
@@ -110,7 +169,7 @@ fn obstacles(document: &PdfDocument, prepared: &Prepared) -> Vec<String> {
     };
     let pages = used_on("F1");
     if !pages.is_empty() {
-        found.push(not_embedded("Helvetica", &pages));
+        found.push(not_embedded(level, "Helvetica", &pages));
     }
     for (index, font) in prepared.fonts.iter().enumerate() {
         let pages = used_on(&managed_font_name(index));
@@ -118,54 +177,38 @@ fn obstacles(document: &PdfDocument, prepared: &Prepared) -> Vec<String> {
             continue;
         }
         if font.program().is_none() {
-            found.push(not_embedded(&font.base_font, &pages));
+            found.push(not_embedded(level, &font.base_font, &pages));
         }
-        for problem in font_problems(font) {
+        for problem in font_problems(level, font) {
             found.push(format!("font {}: {problem}", font.base_font));
         }
     }
 
-    for (index, opacity) in document.opacities.iter().enumerate() {
-        let pages = used_on(&format!("GS{index}"));
-        if *opacity < 1.0 && !pages.is_empty() {
-            found.push(format!(
-                "transparency is used on {} (6.4)",
-                list_pages(&pages)
-            ));
-        }
-    }
-    let is_mixed = |page: &PageFacts| {
-        let content = page.content.as_ref();
-        content.is_some_and(|content| content.names.iter().any(|name| is_transparency(name)))
-    };
-    let pages = prepared.pages.iter().enumerate();
-    let pages: Vec<usize> = pages
-        .filter(|(_, page)| is_mixed(page))
-        .map(|(index, _)| index + 1)
-        .collect();
-    if !pages.is_empty() {
-        found.push(format!(
-            "masks or modes of mixing are used on {} (6.4)",
-            list_pages(&pages)
-        ));
+    if is_part_1 {
+        transparency(document, prepared, used_on, &mut found);
     }
     for (index, image) in document.images.iter().enumerate() {
         if used_on(&format!("Im{index}")).is_empty() {
             continue;
         }
         // An ICC profile says itself what its colours are (6.2.3.2).
-        let is_device = image.profile_for(true).is_none();
+        let is_device = image.profile_for(Some(level)).is_none();
         if is_device && !matches!(image.color_space.as_str(), "DeviceRGB" | "DeviceGray") {
             found.push(format!(
-                "image {} is in {}, but the output intent is an RGB profile (6.2.3.3)",
+                "image {} is in {}, but the output intent is an RGB profile ({})",
                 index + 1,
-                image.color_space
+                image.color_space,
+                level.of_part("6.2.3.3", "6.2.4.3")
             ));
         }
-        if image.soft_mask.is_some() {
-            found.push(format!("image {} has transparent parts (6.4)", index + 1));
+        if image.soft_mask.is_some() && is_part_1 {
+            found.push(format!(
+                "image {} has transparent parts (6.4); they can be mixed with white \
+                 (--pdfa-transparency flatten), and PDF/A-2 allows them",
+                index + 1
+            ));
         }
-        if image.bits_per_component == 16 {
+        if image.bits_per_component == 16 && is_part_1 {
             found.push(format!(
                 "image {} has 16 bits per component, which PDF 1.4 does not have (clause 5)",
                 index + 1
@@ -173,10 +216,11 @@ fn obstacles(document: &PdfDocument, prepared: &Prepared) -> Vec<String> {
         }
         if !matches!(image.filter.as_str(), "DCTDecode" | "FlateDecode") {
             found.push(format!(
-                "image {} has the filter {}, which PDF 1.4 does not have or PDF/A-1 forbids \
-                 (6.1.10)",
+                "image {} has the filter {}, which PDF {major}.{minor} does not have or \
+                 PDF/A-{part} forbids ({})",
                 index + 1,
-                image.filter
+                image.filter,
+                level.of_part("6.1.10", "6.1.7.2")
             ));
         }
     }
@@ -190,86 +234,152 @@ fn obstacles(document: &PdfDocument, prepared: &Prepared) -> Vec<String> {
                 if content.cmyk {
                     found.push(format!(
                         "page {number} uses DeviceCMYK, but the output intent is an RGB \
-                         profile (6.2.3.3)"
+                         profile ({})",
+                        level.of_part("6.2.3.3", "6.2.4.3")
                     ));
                 }
                 if content.depth > MAX_STATES {
                     found.push(format!(
                         "page {number} nests {} graphics states; the limit is {MAX_STATES} \
-                         (6.1.12)",
+                         ({limits_clause})",
                         content.depth
                     ));
                 }
-                if content.longest_string > MAX_STRING {
+                if content.longest_string > limits.string {
                     found.push(format!(
-                        "page {number} has a string of {} bytes; the limit is {MAX_STRING} \
-                         (6.1.12)",
-                        content.longest_string
+                        "page {number} has a string of {} bytes; the limit is {} \
+                         ({limits_clause})",
+                        content.longest_string, limits.string
                     ));
                 }
-                if content.largest_number > MAX_REAL {
+                if content.largest_number > limits.real {
                     found.push(format!(
-                        "page {number} has the number {}; the limit is {MAX_REAL} (6.1.12)",
-                        content.largest_number
+                        "page {number} has the number {}; the limit is {} ({limits_clause})",
+                        content.largest_number, limits.real
                     ));
                 }
             }
         }
         if page.side > MAX_PAGE {
             found.push(format!(
-                "page {number} is larger than {MAX_PAGE} points (6.1.12)"
+                "page {number} is larger than {MAX_PAGE} points ({limits_clause})"
+            ));
+        }
+        if page.smaller_side < limits.least_side {
+            found.push(format!(
+                "page {number} is smaller than {} points ({limits_clause})",
+                limits.least_side
             ));
         }
     }
 
     for (index, page) in prepared.pages.iter().enumerate() {
         let number = index + 1;
-        if page.links > MAX_ARRAY {
+        if page.links > limits.array {
             found.push(format!(
-                "page {number} has {} links; the limit is {MAX_ARRAY} (6.1.12)",
-                page.links
+                "page {number} has {} links; the limit is {} ({limits_clause})",
+                page.links, limits.array
             ));
         }
-        if page.longest_link > MAX_STRING {
+        if page.longest_link > limits.string {
             found.push(format!(
-                "a link on page {number} is longer than {MAX_STRING} bytes (6.1.12)"
+                "a link on page {number} is longer than {} bytes ({limits_clause})",
+                limits.string
             ));
         }
     }
     let info = prepared.metadata.to_dict();
     for (key, value) in info.iter() {
-        if matches!(value, PdfValue::Text(text) if is_long_text(text)) {
+        if matches!(value, PdfValue::Text(text) if limits.are_beyond(text)) {
             found.push(format!(
-                "/{key} of the document information is longer than {MAX_STRING} bytes (6.1.12)"
+                "/{key} of the document information is longer than {} bytes ({limits_clause})",
+                limits.string
+            ));
+        }
+        if key.len() > MAX_NAME {
+            found.push(format!(
+                "the name {key} in the document information is longer than {MAX_NAME} bytes \
+                 ({limits_clause})"
             ));
         }
     }
     let bookmarks = document.outline.as_ref().map_or(&[][..], |o| &o.items);
-    if has_long_title(bookmarks) {
+    if has_long_title(&limits, bookmarks) {
         found.push(format!(
-            "the title of a bookmark is longer than {MAX_STRING} bytes (6.1.12)"
+            "the title of a bookmark is longer than {} bytes ({limits_clause})",
+            limits.string
         ));
     }
 
     if let Some(packet) = &prepared.packet {
-        let names = packet.undefined_properties();
+        let names = packet.undefined_properties(level);
         if !names.is_empty() {
             found.push(format!(
                 "the XMP packet has properties outside the predefined schemas, which would \
-                 need an extension schema: {} (6.7.8)",
-                names.join(", ")
+                 need an extension schema: {} ({})",
+                names.join(", "),
+                level.of_part("6.7.8", "6.6.2.3")
             ));
         }
     }
     found
 }
 
-fn is_long_text(text: &str) -> bool {
-    encode_text_string(text).len() > MAX_STRING
+/// What uses transparency, which PDF/A-1 does not allow
+fn transparency(
+    document: &PdfDocument,
+    prepared: &Prepared,
+    used_on: impl Fn(&str) -> Vec<usize>,
+    found: &mut Vec<String>,
+) {
+    let mut has_reason = false;
+    for (index, opacity) in document.opacities.iter().enumerate() {
+        let pages = used_on(&format!("GS{index}"));
+        if *opacity < 1.0 && !pages.is_empty() {
+            has_reason = true;
+            found.push(format!(
+                "transparency is used on {} (6.4); that of pictures can be mixed with white \
+                 (--pdfa-transparency flatten), and PDF/A-2 allows it",
+                list_pages(&pages)
+            ));
+        }
+    }
+    let pages_with = |condition: &dyn Fn(&PageFacts) -> bool| -> Vec<usize> {
+        let pages = prepared.pages.iter().enumerate();
+        let pages = pages.filter(|(_, page)| condition(page));
+        pages.map(|(index, _)| index + 1).collect()
+    };
+    let pages = pages_with(&|page| {
+        let content = page.content.as_ref();
+        content.is_some_and(|content| content.names.iter().any(|name| is_transparency(name)))
+    });
+    if !pages.is_empty() {
+        has_reason = true;
+        found.push(format!(
+            "masks or modes of mixing are used on {} (6.4)",
+            list_pages(&pages)
+        ));
+    }
+    // Every group of the others belongs to such a state.
+    let pages = pages_with(&|page| page.has_groups);
+    if !has_reason && !pages.is_empty() {
+        found.push(format!(
+            "transparency groups are used on {} (6.4)",
+            list_pages(&pages)
+        ));
+    }
 }
 
-fn has_long_title(items: &[PdfOutlineItem]) -> bool {
-    (items.iter()).any(|item| is_long_text(&item.title) || has_long_title(&item.children))
+impl Limits {
+    /// Whether a text string has too many bytes
+    fn are_beyond(&self, text: &str) -> bool {
+        encode_text_string(text).len() > self.string
+    }
+}
+
+fn has_long_title(limits: &Limits, items: &[PdfOutlineItem]) -> bool {
+    (items.iter())
+        .any(|item| limits.are_beyond(&item.title) || has_long_title(limits, &item.children))
 }
 
 fn list_pages(pages: &[usize]) -> String {
@@ -284,15 +394,16 @@ fn list_pages(pages: &[usize]) -> String {
     }
 }
 
-fn not_embedded(font: &str, pages: &[usize]) -> String {
+fn not_embedded(level: PdfALevel, font: &str, pages: &[usize]) -> String {
     format!(
-        "{font} is used on {} but not embedded; map its font family to a font file (6.3.4)",
-        list_pages(pages)
+        "{font} is used on {} but not embedded; map its font family to a font file ({})",
+        list_pages(pages),
+        level.of_part("6.3.4", "6.2.11.4.1")
     )
 }
 
 /// What is wrong with an embedded font that is used
-fn font_problems(font: &FontObjects) -> Vec<String> {
+fn font_problems(level: PdfALevel, font: &FontObjects) -> Vec<String> {
     let Some(program) = font.program() else {
         return Vec::new();
     };
@@ -302,36 +413,58 @@ fn font_problems(font: &FontObjects) -> Vec<String> {
         .iter()
         .filter_map(PdfValue::as_array)
         .map(<[_]>::len);
-    if lists.chain([entries.len()]).any(|len| len > MAX_ARRAY) {
+    let limits = Limits::of(level);
+    if lists.chain([entries.len()]).any(|len| len > limits.array) {
         problems.push(format!(
-            "an array of its widths has more than {MAX_ARRAY} elements (6.1.12)"
+            "an array of its widths has more than {} elements ({})",
+            limits.array, limits.clause
         ));
     }
-    if program.is_cff {
-        // The widths in the outlines of a CID-keyed CFF font are not read here.
+    let is_part_1 = level.part() == 1;
+    // Codes are CIDs, and there is no other way to the glyph 0 than its own code.
+    if !is_part_1 && program.widths.iter().any(|(cid, _)| *cid == 0) {
         problems.push(
-            "it has CFF outlines, whose widths cannot be checked against /W; use a font with \
-             TrueType outlines (6.3.6)"
+            "a text refers to the glyph .notdef, because the font lacks a character (6.2.11.8)"
                 .to_string(),
         );
-        return problems;
     }
-    let Ok(file) = TrueTypeProgram::parse(&program.data) else {
-        problems.push("the embedded font file cannot be read (6.3.2)".to_string());
-        return problems;
+    let of_program: Box<dyn Fn(u16) -> Option<f64>> = if program.is_cff {
+        let Some(widths) = CffWidths::new(&program.data) else {
+            problems.push(format!(
+                "the embedded font program cannot be read ({})",
+                level.of_part("6.3.2", "6.2.11.2")
+            ));
+            return problems;
+        };
+        Box::new(move |cid| widths.of(cid))
+    } else {
+        let Ok(file) = TrueTypeProgram::parse(&program.data) else {
+            problems.push(format!(
+                "the embedded font file cannot be read ({})",
+                level.of_part("6.3.2", "6.2.11.2")
+            ));
+            return problems;
+        };
+        let scale = 1000.0 / f64::from(file.units_per_em);
+        Box::new(move |cid| file.advance(cid).map(|advance| f64::from(advance) * scale))
     };
-    // Widths of the dictionary and of the font file have to agree (6.3.6); widths in
-    // PDF are in thousandths of the font size. CIDs are glyph numbers.
-    let scale = 1000.0 / f64::from(file.units_per_em);
+    // Widths of the dictionary and of the font file have to agree; widths in PDF are in
+    // thousandths of the font size.
     let is_wrong = |&&(cid, width): &&(u16, f64)| {
-        let advance = file.advance(cid);
-        advance.is_none_or(|a| (f64::from(a) * scale - width).abs() > 1.0)
+        of_program(cid).is_none_or(|of_program| (of_program - width).abs() > 1.0)
     };
     let wrong = program.widths.iter().filter(is_wrong).count();
     if wrong > 0 {
         problems.push(format!(
-            "/W does not give the widths of {wrong} of its glyphs (6.3.6)"
+            "/W does not give the widths of {wrong} of its glyphs ({})",
+            level.of_part("6.3.6", "6.2.11.5")
         ));
+    }
+    if level.conformance() == "U" && font.has_text_without_meaning() {
+        problems.push(
+            "a code stands for U+0000, U+FEFF or U+FFFE, which are no characters (6.2.11.7.2)"
+                .to_string(),
+        );
     }
     problems
 }

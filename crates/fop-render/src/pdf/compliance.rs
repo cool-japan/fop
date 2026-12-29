@@ -1,7 +1,8 @@
-//! PDF compliance modes (PDF/A-1b and PDF/UA-1)
+//! What a PDF file can be asked to conform to
 //!
-//! Implements ISO 19005-1 (PDF/A-1b). ISO 14289-1 (PDF/UA-1) is not implemented and
-//! refused.
+//! ISO 19005-1 (PDF/A-1), level B, and ISO 19005-2 and -3 (PDF/A-2 and PDF/A-3), levels B
+//! and U. ISO 14289-1 (PDF/UA-1) and the levels A need tagged content, which is not
+//! implemented and refused.
 
 use std::sync::LazyLock;
 
@@ -11,8 +12,16 @@ pub enum PdfCompliance {
     /// Standard PDF (no special compliance)
     #[default]
     Standard,
-    /// PDF/A-1b — archival format (ISO 19005-1)
+    /// PDF/A-1b, based on PDF 1.4 (ISO 19005-1)
     PdfA1b,
+    /// PDF/A-2b, based on PDF 1.7 (ISO 19005-2)
+    PdfA2b,
+    /// PDF/A-2u: PDF/A-2b whose whole text has Unicode values
+    PdfA2u,
+    /// PDF/A-3b: PDF/A-2b with embedded files of any kind (ISO 19005-3)
+    PdfA3b,
+    /// PDF/A-3u: PDF/A-3b whose whole text has Unicode values
+    PdfA3u,
     /// PDF/UA-1 — accessible format (ISO 14289-1)
     PdfUA1,
     /// Both PDF/A-1b and PDF/UA-1
@@ -20,14 +29,123 @@ pub enum PdfCompliance {
 }
 
 impl PdfCompliance {
-    /// Whether this mode requires PDF/A-1b compliance
+    /// Whether this mode requires PDF/A compliance
     pub fn requires_pdfa(&self) -> bool {
-        matches!(self, PdfCompliance::PdfA1b | PdfCompliance::PdfA1bUA1)
+        self.pdfa().is_some()
     }
 
     /// Whether this mode requires PDF/UA-1 compliance
     pub fn requires_pdfua(&self) -> bool {
         matches!(self, PdfCompliance::PdfUA1 | PdfCompliance::PdfA1bUA1)
+    }
+
+    /// The part and the level of PDF/A that this mode requires
+    pub fn pdfa(&self) -> Option<PdfALevel> {
+        Some(match self {
+            Self::Standard | Self::PdfUA1 => return None,
+            Self::PdfA1b | Self::PdfA1bUA1 => PdfALevel::A1b,
+            Self::PdfA2b => PdfALevel::A2b,
+            Self::PdfA2u => PdfALevel::A2u,
+            Self::PdfA3b => PdfALevel::A3b,
+            Self::PdfA3u => PdfALevel::A3u,
+        })
+    }
+}
+
+impl From<PdfALevel> for PdfCompliance {
+    fn from(level: PdfALevel) -> Self {
+        match level {
+            PdfALevel::A1b => Self::PdfA1b,
+            PdfALevel::A2b => Self::PdfA2b,
+            PdfALevel::A2u => Self::PdfA2u,
+            PdfALevel::A3b => Self::PdfA3b,
+            PdfALevel::A3u => Self::PdfA3u,
+        }
+    }
+}
+
+/// A part of ISO 19005 with a level of conformance
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PdfALevel {
+    /// PDF/A-1b
+    A1b,
+    /// PDF/A-2b
+    A2b,
+    /// PDF/A-2u
+    A2u,
+    /// PDF/A-3b
+    A3b,
+    /// PDF/A-3u
+    A3u,
+}
+
+impl PdfALevel {
+    /// All levels, in the order of their names
+    pub const ALL: [Self; 5] = [Self::A1b, Self::A2b, Self::A2u, Self::A3b, Self::A3u];
+
+    /// The name, such as `PDF/A-2b`
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::A1b => "PDF/A-1b",
+            Self::A2b => "PDF/A-2b",
+            Self::A2u => "PDF/A-2u",
+            Self::A3b => "PDF/A-3b",
+            Self::A3u => "PDF/A-3u",
+        }
+    }
+
+    /// The level with a name such as `PDF/A-2b`, or `2b` for short
+    pub fn from_name(name: &str) -> Option<Self> {
+        let short = |name: &str| name.rsplit('-').next().map(str::to_ascii_lowercase);
+        let is_whole = name
+            .get(..6)
+            .is_some_and(|s| s.eq_ignore_ascii_case("PDF/A-"));
+        let wanted = if is_whole { &name[6..] } else { name };
+        let wanted = wanted.to_ascii_lowercase();
+        (Self::ALL.into_iter()).find(|level| short(level.name()).is_some_and(|n| n == wanted))
+    }
+
+    /// The part of ISO 19005: 1, 2 or 3
+    pub const fn part(self) -> u8 {
+        match self {
+            Self::A1b => 1,
+            Self::A2b | Self::A2u => 2,
+            Self::A3b | Self::A3u => 3,
+        }
+    }
+
+    /// The letter of the level of conformance, `B` or `U`
+    pub const fn conformance(self) -> &'static str {
+        match self {
+            Self::A1b | Self::A2b | Self::A3b => "B",
+            Self::A2u | Self::A3u => "U",
+        }
+    }
+
+    /// The standard, such as `ISO 19005-2`
+    pub const fn standard(self) -> &'static str {
+        match self.part() {
+            1 => "ISO 19005-1",
+            2 => "ISO 19005-2",
+            _ => "ISO 19005-3",
+        }
+    }
+
+    /// The version of PDF that the part is based on
+    pub const fn pdf_version(self) -> (u32, u32) {
+        match self.part() {
+            1 => (1, 4),
+            _ => (1, 7),
+        }
+    }
+
+    /// The one of two values that counts for this part: the first is for PDF/A-1, the
+    /// second for PDF/A-2 and PDF/A-3, whose clauses have the same numbers.
+    pub(crate) const fn of_part<T: Copy>(self, first: T, later: T) -> T {
+        match self.part() {
+            1 => first,
+            _ => later,
+        }
     }
 }
 
@@ -205,7 +323,7 @@ mod tests {
             creator: Some(creator.to_string()),
             ..Default::default()
         };
-        xmp::build(None, &metadata, compliance)
+        xmp::build(None, &metadata, compliance, (1, 4))
     }
 
     #[test]
@@ -221,6 +339,25 @@ mod tests {
         assert!(PdfCompliance::PdfA1bUA1.requires_pdfa());
         assert!(PdfCompliance::PdfA1bUA1.requires_pdfua());
         assert!(!PdfCompliance::Standard.requires_pdfa());
+    }
+
+    #[test]
+    fn levels_have_names() {
+        for level in PdfALevel::ALL {
+            assert_eq!(PdfALevel::from_name(level.name()), Some(level));
+            assert_eq!(PdfCompliance::from(level).pdfa(), Some(level));
+            let name = format!(
+                "PDF/A-{}{}",
+                level.part(),
+                level.conformance().to_lowercase()
+            );
+            assert_eq!(level.name(), name);
+        }
+        assert_eq!(PdfALevel::from_name("2B"), Some(PdfALevel::A2b));
+        assert_eq!(PdfALevel::from_name("pdf/a-3u"), Some(PdfALevel::A3u));
+        for name in ["", "1a", "2", "PDF/A-", "PDF/X-1b", "4", "ä2b", "PDF/A-4"] {
+            assert_eq!(PdfALevel::from_name(name), None, "{name}");
+        }
     }
 
     #[test]
@@ -342,7 +479,7 @@ mod tests_extended {
     fn reconcile_xmp(source: &str, compliance: PdfCompliance) -> Result<String> {
         let packet = Packet::parse(source)?;
         let metadata = Metadata::new(&PdfInfo::default(), &packet.fields())?;
-        xmp::build(Some(&packet), &metadata, compliance)
+        xmp::build(Some(&packet), &metadata, compliance, (1, 4))
     }
 
     #[test]

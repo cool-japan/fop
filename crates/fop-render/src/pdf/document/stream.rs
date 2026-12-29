@@ -9,7 +9,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
 use std::sync::Arc;
 
+use super::attachment::{self, WrittenFile};
 use super::info::Metadata;
+use super::labels::PageLabels;
 use super::object::{ObjectRef, ObjectWriter, PdfDict, PdfValue, StreamData};
 use super::parse::ContentUse;
 use super::pdfa::{self, PageFacts};
@@ -17,8 +19,11 @@ use super::serialize::{
     graphics_state, helvetica, link_annotation, managed_font_name, page_dict, references,
     resources, Ending, Prepared, SharedObject,
 };
-use super::types::{LinkAnnotation, LinkDestination, PdfDocument, Targets};
+use super::types::{LinkAnnotation, LinkDestination, PdfDocument, Targets, TransparentImages};
+use super::vector::is_transparency;
 use super::xmp::Packet;
+use crate::pdf::compliance::PdfALevel;
+use crate::pdf::font::FontObjects;
 use crate::pdf::image::ImageXObject;
 use crate::pdf::security::EncryptionDict;
 
@@ -37,6 +42,8 @@ pub(in crate::pdf) struct DocumentStream<W> {
     catalog: ObjectRef,
     page_tree: ObjectRef,
     pages: Vec<ObjectRef>,
+    labels: PageLabels,
+    files: Vec<WrittenFile>,
     /// Fonts, images and graphics states
     pub(super) shared: Vec<SharedObject>,
     /// The names in `shared` with their places there
@@ -75,6 +82,8 @@ pub(in crate::pdf) struct PageParts {
     /// What the content uses; `None` if it cannot be read
     pub content_use: Option<ContentUse>,
     pub links: Vec<LinkAnnotation>,
+    /// Whether anything on it is put together before it is painted
+    pub(super) has_groups: bool,
     /// Patterns and forms, which only this page has
     pub own: Vec<SharedObject>,
 }
@@ -108,9 +117,10 @@ impl<W: Write> DocumentStream<W> {
         let (encryption, file_id) = document.encryption_and_id(content)?;
         let algorithm = encryption.as_ref().map(|encryption| encryption.algorithm);
         let of_encryption = algorithm.map(|algorithm| algorithm.required_version());
-        let version = document
-            .asked_version()?
-            .max(of_encryption.unwrap_or_default());
+        let asked = document.asked_version()?;
+        let version = asked.max(of_encryption.unwrap_or_default());
+        document.check_attachments()?;
+        let needed = version.max(document.viewer.required_version());
         let mut writer = ObjectWriter::new(
             output,
             &format!("{}.{}", version.0, version.1),
@@ -125,10 +135,12 @@ impl<W: Write> DocumentStream<W> {
             metadata,
             encryption,
             file_id,
-            versions: [version; 2],
+            versions: [version, needed],
             catalog,
             page_tree,
             pages: Vec::new(),
+            labels: PageLabels::default(),
+            files: Vec::new(),
             shared: Vec::new(),
             names: HashMap::new(),
             profiles: HashMap::new(),
@@ -141,7 +153,36 @@ impl<W: Write> DocumentStream<W> {
         } else {
             stream.helvetica()?;
         }
+        stream.write_attachments()?;
         Ok(stream)
+    }
+
+    /// Writes the embedded files, which are not needed any more then.
+    fn write_attachments(&mut self) -> Result<()> {
+        let level = self.document.compliance.pdfa();
+        let needs_relationship = level.is_some_and(|level| level.part() == 3);
+        for file in std::mem::take(&mut self.document.attachments) {
+            let writer = &mut self.writer;
+            let written = attachment::write(writer, &file, &self.metadata, needs_relationship)?;
+            self.files.push(written);
+        }
+        Ok(())
+    }
+
+    /// Whether there is an embedded file with this name
+    pub fn has_attachment(&self, name: &str) -> bool {
+        self.files.iter().any(|file| file.name == name)
+    }
+
+    /// Whether images must not have transparent parts
+    pub fn flattens_images(&self) -> bool {
+        self.document.compliance.pdfa() == Some(PdfALevel::A1b)
+            && self.document.transparent_images == TransparentImages::Flatten
+    }
+
+    /// Tells what the next page has as its number.
+    pub fn label(&mut self, label: &str) {
+        self.labels.add(label);
     }
 
     pub fn document_mut(&mut self) -> &mut PdfDocument {
@@ -164,6 +205,7 @@ impl<W: Write> DocumentStream<W> {
             contents: Vec::new(),
             content_use: Some(ContentUse::default()),
             links: Vec::new(),
+            has_groups: false,
             own: Vec::new(),
         }
     }
@@ -202,8 +244,8 @@ impl<W: Write> DocumentStream<W> {
 
     /// Writes an image and returns its index.
     pub fn image(&mut self, mut image: ImageXObject) -> Result<usize> {
-        let pdf_a = self.document.compliance.requires_pdfa();
-        if !pdf_a {
+        let pdf_a = self.document.compliance.pdfa();
+        if pdf_a.is_none() {
             self.versions[1] = self.versions[1].max(image.required_version());
         }
         let target = image.write(&mut self.writer, &mut self.profiles, pdf_a)?;
@@ -311,6 +353,7 @@ impl<W: Write> DocumentStream<W> {
             .with("Subtype", PdfValue::name("Form"))
             .with("BBox", PdfValue::numbers(&bounds))
             .with("Resources", resources);
+        page.has_groups |= kind != FormKind::Plain;
         let group = || PdfDict::of_type("Group").with("S", PdfValue::name("Transparency"));
         match kind {
             FormKind::Plain => {}
@@ -339,16 +382,26 @@ impl<W: Write> DocumentStream<W> {
             [content] => (*content).into(),
             contents => PdfValue::Array(references(contents)),
         };
-        let dict = page_dict(self.page_tree, page.size, dict, contents, &annotations);
+        let is_pdfa = self.document.compliance.requires_pdfa();
+        let is_transparent = is_pdfa && self.is_transparent(&page);
+        let size = page.size;
+        let dict = page_dict(
+            self.page_tree,
+            size,
+            dict,
+            contents,
+            &annotations,
+            is_transparent,
+        );
         self.writer.write_dict(page.target, dict)?;
-        if self.document.compliance.requires_pdfa() {
-            let facts = PageFacts::new(page.content_use, page.size, &page.links);
+        if is_pdfa {
+            let facts = PageFacts::new(page.content_use, size, &page.links, page.has_groups);
             self.facts.insert(page.index, facts);
         }
         for (annotation, link) in annotations.into_iter().zip(page.links) {
             let waits = match &link.destination {
                 LinkDestination::Internal(id) => !self.document.destinations.contains_key(id),
-                LinkDestination::External(_) => false,
+                LinkDestination::External(..) | LinkDestination::Attachment(_) => false,
             };
             if waits {
                 self.waiting.push((annotation, page.target, link));
@@ -359,17 +412,49 @@ impl<W: Write> DocumentStream<W> {
         Ok(())
     }
 
+    /// Whether colours are mixed on a page (ISO 32000-1, 11.6)
+    fn is_transparent(&self, page: &PageParts) -> bool {
+        let document = &self.document;
+        let is_mixed = |name: &String| {
+            let index = |prefix| name.strip_prefix(prefix)?.parse::<usize>().ok();
+            let opacity = index("GS").and_then(|index| document.opacities.get(index));
+            let image = index("Im").and_then(|index| document.images.get(index));
+            is_transparency(name)
+                || opacity.is_some_and(|opacity| *opacity < 1.0)
+                || image.is_some_and(|image| image.soft_mask.is_some())
+        };
+        let content = page.content_use.as_ref();
+        page.has_groups || content.is_some_and(|content| content.names.iter().any(is_mixed))
+    }
+
     fn write_link(
         &mut self,
         annotation: ObjectRef,
         page: ObjectRef,
         link: &LinkAnnotation,
     ) -> Result<()> {
+        // ISO 19005-3, 6.3.3: every other annotation than a link has an appearance.
+        let appearance = match &link.destination {
+            LinkDestination::Attachment(_) => {
+                let form = self.writer.allocate();
+                let [left, lower, right, upper] = link.rect;
+                let bounds = [0.0, 0.0, right - left, upper - lower];
+                let dict = PdfDict::of_type("XObject")
+                    .with("Subtype", PdfValue::name("Form"))
+                    .with("BBox", PdfValue::numbers(&bounds))
+                    .with("Resources", PdfDict::new());
+                let kind = StreamData::Verbatim;
+                self.writer.write_stream(form, dict, &[], kind)?;
+                Some(form)
+            }
+            _ => None,
+        };
         let targets = Targets {
             pages: &self.pages,
+            files: &self.files,
             destinations: &self.document.destinations,
         };
-        let dict = link_annotation(link, page, &targets);
+        let dict = link_annotation(link, page, &targets, appearance);
         self.writer.write_dict(annotation, dict)
     }
 
@@ -390,9 +475,13 @@ impl<W: Write> DocumentStream<W> {
         for (annotation, page, link) in std::mem::take(&mut self.waiting) {
             self.write_link(annotation, page, &link)?;
         }
-        let pdf_a = self.document.compliance.requires_pdfa();
-        let fonts = if pdf_a {
-            self.check_pdfa(true)?.fonts
+        let level = self.document.compliance.pdfa();
+        let fonts = if let Some(level) = level {
+            let mut fonts = self.check_pdfa(true)?.fonts;
+            if level.conformance() == "U" {
+                fonts.iter_mut().for_each(FontObjects::say_all_texts);
+            }
+            fonts
         } else {
             self.document.font_manager.font_objects()?
         };
@@ -403,7 +492,7 @@ impl<W: Write> DocumentStream<W> {
             let Some(&(_, _, target)) = known else {
                 continue;
             };
-            let cid_set = if pdf_a { pdfa::cid_set(font) } else { None };
+            let cid_set = level.and_then(|_| pdfa::cid_set(font));
             font.write(&mut self.writer, Some(target), cid_set.as_deref())?;
         }
         let outline = self.document.outline.as_ref();
@@ -413,6 +502,8 @@ impl<W: Write> DocumentStream<W> {
             page_tree: self.page_tree,
             outline,
             pages: &self.pages,
+            labels: self.labels,
+            files: &self.files,
             packet: self.packet.as_ref(),
             metadata: &self.metadata,
             encryption: self.encryption,

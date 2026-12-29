@@ -22,7 +22,7 @@ pub(super) fn random<const N: usize>() -> Result<[u8; N]> {
 }
 
 /// MD5 of the concatenation of some parts
-pub(super) fn md5(parts: &[&[u8]]) -> [u8; 16] {
+pub(in crate::pdf) fn md5(parts: &[&[u8]]) -> [u8; 16] {
     let mut hasher = Md5::new();
     for part in parts {
         hasher.update(part);

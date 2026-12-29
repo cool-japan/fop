@@ -29,7 +29,7 @@ use std::sync::Arc;
 mod objects;
 mod truetype;
 pub(super) use objects::FontObjects;
-pub(super) use truetype::TrueTypeProgram;
+pub(super) use truetype::{CffWidths, TrueTypeProgram};
 
 /// Bits of `/Flags` in a font descriptor (ISO 32000-1, table 123)
 mod flags {

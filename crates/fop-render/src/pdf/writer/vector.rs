@@ -16,6 +16,7 @@ const RESOLUTION: f64 = 300.0 / 72.0;
 pub(super) const ABILITIES: Abilities = Abilities {
     vectors: true,
     masks: true,
+    transparency: true,
     blend: |mode| mode_name(mode).is_some(),
     tiles: TileUse::All,
     is_raster: false,

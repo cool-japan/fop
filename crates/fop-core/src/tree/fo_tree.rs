@@ -1,5 +1,6 @@
 //! The FO tree
 
+use super::extensions::Extensions;
 use super::id_registry::IdRegistry;
 use super::node::{FoNode, FoNodeData};
 use crate::style::{ComputedStyle, Context, PageSize, StyleResolver};
@@ -60,6 +61,8 @@ pub struct FoTree {
     pub document_lang: Option<String>,
     /// The `x:xmpmeta` elements in `fo:declarations`, each as XML
     pub xmp_packets: Vec<String>,
+    /// The elements of Apache FOP's extensions that say something about the whole document
+    pub extensions: Extensions,
     /// Problems in the document that did not keep the tree from being built
     pub diagnostics: Diagnostics,
 }

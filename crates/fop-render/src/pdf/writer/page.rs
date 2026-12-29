@@ -1,5 +1,6 @@
 //! Writing finished pages to a PDF file
 
+use super::extensions;
 use super::fonts::TextFonts;
 use super::links::encode_uri;
 use super::text::{line_operators, LineAt, Num};
@@ -10,14 +11,16 @@ use crate::paint::{
     bounds, concat, end_of_dots, factor, inverse, is_visible, late_in_late, late_places, upwards,
     waits_for_none, without_content, Dash, Decoration, Frame, LateContent, LinkArea, Matrix,
     PageWalker, Painter, Segment, Shape, Surroundings, Target, TextRun, Tiles, IDENTITY,
+    LINK_LEFT_OUT,
 };
 use crate::paint::{Abilities, Brush, Group, Line};
 use crate::pdf::document::{
-    Destination, DocumentStream, FormKind, LinkAnnotation, LinkDestination, ObjectRef, PageParts,
-    PdfDocument,
+    is_remote, Destination, DocumentStream, FormKind, LinkAnnotation, LinkDestination, ObjectRef,
+    PageParts, PdfDocument, WindowUse,
 };
 use crate::pdf::image::{ImageUse, ImageXObject};
 use crate::pdf::security::ContentDigest;
+use fop_context::{Context, Event, EventId, Severity};
 use fop_core::FoTree;
 use fop_fonts::ShapedLine;
 use fop_layout::area::{PageArea, PageNode, PageNodeKind, PageSink};
@@ -26,6 +29,15 @@ use fop_types::{Color, FopError, Length, Result};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 use std::io::Write;
+
+/// Transparency becomes a colour that covers what is below.
+const TRANSPARENCY_FLATTENED: EventId = EventId::new("render.transparency-flattened");
+
+/// A link that should open a new window but cannot say so
+const NEW_WINDOW_IGNORED: EventId = EventId::new("render.new-window-ignored");
+
+/// The scheme of links to embedded files, as in Apache FOP
+const EMBEDDED_FILE: &str = "embedded-file:";
 
 /// Writes the pages of a document to a PDF file and forgets them; see
 /// [`PdfRenderer::stream`](super::PdfRenderer::stream)
@@ -44,6 +56,11 @@ pub(super) struct Resources<W> {
     pub(super) stream: DocumentStream<W>,
     fonts: TextFonts,
     images: DocumentImages,
+    context: Context,
+    /// Whether it was reported that images are mixed with white
+    is_flattened: bool,
+    /// Whether it was reported that a link cannot open a new window
+    has_new: bool,
     known: HashMap<ImageId, Option<ImageUse>>,
     pub(super) pictures: Pictures,
 }
@@ -88,17 +105,21 @@ const SHORT: usize = 1024;
 
 impl<'a, W: Write> PdfPageSink<'a, W> {
     pub(super) fn new(
-        settings: PdfDocument,
+        mut settings: PdfDocument,
         fo: &'a FoTree,
         conversion: &Conversion,
         output: W,
     ) -> Result<Self> {
+        extensions::complete(&mut settings, fo, conversion)?;
         Ok(Self {
             walker: PageWalker::new(fo, conversion),
             resources: Resources {
                 stream: DocumentStream::new(settings, output, || seed(fo))?,
                 fonts: TextFonts::default(),
                 images: DocumentImages::of(conversion),
+                context: conversion.context().clone(),
+                is_flattened: false,
+                has_new: false,
                 known: HashMap::new(),
                 pictures: Pictures::new(),
             },
@@ -208,14 +229,29 @@ impl<W: Write> Resources<W> {
 
     fn image(&mut self, id: ImageId) -> Result<Option<ImageUse>> {
         let stream = &mut self.stream;
-        self.images.converted(id, &mut self.known, |images, image| {
-            let object = ImageXObject::new(images, image)?;
+        let context = self.context.clone();
+        let mut is_flattened = self.is_flattened;
+        let used = self.images.converted(id, &mut self.known, |images, image| {
+            let object = if stream.flattens_images() && image.info.alpha {
+                if !is_flattened {
+                    is_flattened = true;
+                    let message = "transparent parts of images are mixed with white, because \
+                                   PDF/A-1 has no transparency";
+                    let event = Event::new(TRANSPARENCY_FLATTENED, Severity::Warning, message);
+                    context.report(event)?;
+                }
+                ImageXObject::on_paper(images, image)?
+            } else {
+                ImageXObject::new(images, image)?
+            };
             let orientation = object.orientation;
             Ok(ImageUse {
                 index: stream.image(object)?,
                 orientation,
             })
-        })
+        });
+        self.is_flattened = is_flattened;
+        used
     }
 }
 
@@ -235,6 +271,7 @@ impl<W: Write> PageSink for PdfPageSink<'_, W> {
             Length::from_millipoints(size.0),
             Length::from_millipoints(size.1),
         );
+        stream.label(&page.label);
         let destinations = &mut stream.document_mut().destinations;
         for (id, point) in &page.ids {
             let [left, top] = [point.at.0, point.at.1].map(Length::from_millipoints);
@@ -382,6 +419,36 @@ impl<W: Write> PagePainter<'_, W> {
         }
     }
 
+    /// Where a link leads to outside of the document; `None` if there is nothing
+    fn external(&mut self, uri: &str, is_new: bool) -> Option<LinkDestination> {
+        let report = |painter: &mut Self, id, message: String| {
+            let event = Event::new(id, Severity::Warning, message).with_param("uri", uri);
+            let reported = painter.resources.context.report(event);
+            painter.check(reported.map_err(FopError::from));
+        };
+        if let Some(name) = uri.strip_prefix(EMBEDDED_FILE) {
+            if self.resources.stream.has_attachment(name) {
+                return Some(LinkDestination::Attachment(name.to_string()));
+            }
+            let message = format!("a link leads to {name}, but no such file is embedded");
+            report(self, LINK_LEFT_OUT, message);
+            return None;
+        }
+        let uri = encode_uri(uri);
+        let window = if is_new {
+            WindowUse::New
+        } else {
+            WindowUse::AsUsual
+        };
+        if is_new && !is_remote(&uri) && !std::mem::replace(&mut self.resources.has_new, true) {
+            let message = "show-destination=\"new\" has an effect only for links to PDF files on \
+                           the same computer; for others the reader decides"
+                .to_string();
+            report(self, NEW_WINDOW_IGNORED, message);
+        }
+        Some(LinkDestination::External(uri, window))
+    }
+
     pub(super) fn write(&mut self, operators: std::fmt::Arguments<'_>) {
         // Writing to a string cannot fail.
         let _ = self.content.write_fmt(operators);
@@ -501,7 +568,10 @@ impl<W: Write> Painter for PagePainter<'_, W> {
         };
         let destination = match link.target {
             Target::Id(id) => LinkDestination::Internal(id.to_string()),
-            Target::Uri(uri) => LinkDestination::External(encode_uri(uri)),
+            Target::Uri(uri) => match self.external(uri, link.is_new) {
+                Some(destination) => destination,
+                None => return,
+            },
         };
         // The page and not the content decides where it is.
         let top = self.size.1 - place.y;
@@ -681,7 +751,10 @@ impl<W: Write> Painter for PagePainter<'_, W> {
     }
 
     fn abilities(&self) -> Abilities {
-        vector::ABILITIES
+        Abilities {
+            transparency: !self.resources.stream.flattens_images(),
+            ..vector::ABILITIES
+        }
     }
 
     fn fonts(&mut self, conversion: &Conversion, _image: ImageId, lines: &[ShapedLine]) {

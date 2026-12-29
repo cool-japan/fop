@@ -208,6 +208,8 @@ pub enum FoNodeData {
         internal_destination: Option<String>,
         /// `external-destination`
         external_destination: Option<String>,
+        /// Whether `starting-state` hides the bookmarks in it
+        is_closed: bool,
     },
     /// `fo:bookmark-title`
     BookmarkTitle,

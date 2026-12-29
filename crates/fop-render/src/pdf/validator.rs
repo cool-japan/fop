@@ -7,9 +7,11 @@
 
 mod content;
 mod file;
+mod pdfa;
 
 use std::collections::HashSet;
 
+use crate::pdf::compliance::PdfALevel;
 use crate::pdf::document::object::{ObjectRef, PdfDict, PdfValue};
 use crate::pdf::document::xmp::Packet;
 use crate::pdf::font::TrueTypeProgram;
@@ -27,6 +29,7 @@ pub struct PdfValidator {
     /// Strict mode (fail on warnings)
     strict: bool,
     password: Option<String>,
+    pdfa: Option<PdfALevel>,
 }
 
 /// Validation result
@@ -117,9 +120,20 @@ impl PdfValidator {
         self
     }
 
+    /// Check the rules of a level of PDF/A, too.
+    ///
+    /// They are those of ISO 19005 for everything that this crate can write. It is not a
+    /// replacement for an independent validator: forms, signatures, simple fonts with an
+    /// embedded program, CMaps in the file and optional content are not examined.
+    #[must_use]
+    pub fn with_pdfa(mut self, level: PdfALevel) -> Self {
+        self.pdfa = Some(level);
+        self
+    }
+
     /// Validate a PDF document
     ///
-    /// Errors violate ISO 32000. Warnings are about things that are allowed but
+    /// Errors violate ISO 32000, or ISO 19005 after [`Self::with_pdfa`]. Warnings are about things that are allowed but
     /// probably a mistake, such as a reference to an object that does not exist.
     /// Entries that ISO 32000 calls optional may be missing without either.
     pub fn validate_pdf(&self, pdf_bytes: &[u8]) -> ValidationResult {
@@ -132,6 +146,10 @@ impl PdfValidator {
                 names: HashSet::new(),
             }
             .check();
+            if let Some(level) = self.pdfa {
+                let violations = pdfa::check(&file, pdf_bytes, level);
+                issues.errors.extend(violations.messages());
+            }
         }
         let Issues { errors, warnings } = issues;
         if !errors.is_empty() {

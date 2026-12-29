@@ -53,6 +53,7 @@ fn is_regular(byte: u8) -> bool {
 pub(crate) struct SyntaxReader<'a> {
     data: &'a [u8],
     position: usize,
+    odd_strings: usize,
 }
 
 impl<'a> SyntaxReader<'a> {
@@ -61,7 +62,13 @@ impl<'a> SyntaxReader<'a> {
         Self {
             data,
             position: position.min(data.len()),
+            odd_strings: 0,
         }
+    }
+
+    /// Number of hexadecimal strings so far that lack their last digit
+    pub fn odd_strings(&self) -> usize {
+        self.odd_strings
     }
 
     /// The current offset
@@ -396,6 +403,7 @@ impl<'a> SyntaxReader<'a> {
         while let Some(byte) = self.peek() {
             self.position += 1;
             if byte == b'>' {
+                self.odd_strings += digits.len() % 2;
                 // A missing last digit is 0 (7.3.4.3).
                 return Ok(digits
                     .chunks(2)

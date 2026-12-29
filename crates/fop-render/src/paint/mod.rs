@@ -71,6 +71,8 @@ pub(crate) enum Target<'a> {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct LinkArea<'a> {
     pub target: Target<'a>,
+    /// Whether `show-destination` asks for a new window
+    pub is_new: bool,
     /// What can be clicked. `None` if that is what is painted.
     pub frame: Option<Frame>,
     /// The part of it that is visible, in the coordinates of the page

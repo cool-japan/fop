@@ -416,6 +416,7 @@ impl ResourceResolver for PythonResolver {
             ResourceKind::Entity => "entity",
             ResourceKind::Hyphenation => "hyphenation",
             ResourceKind::ColorProfile => "color-profile",
+            ResourceKind::EmbeddedFile => "embedded-file",
         };
         let answer = Python::attach(|py| -> PyResult<_> {
             let answer = self.resolver.bind(py).call1((request.uri.as_str(), kind))?;

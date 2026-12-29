@@ -28,6 +28,14 @@
 //! [`Engine`] has fonts, access to files and limits for many documents, and [`job`] goes
 //! from the bytes of a document to those of the output in one call.
 
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../../fop-fonts/tests/support/build_font.rs"]
+mod build_font;
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../../fop-fonts/tests/embedding/build_outlines.rs"]
+mod build_outlines;
 mod engine;
 mod image_pixels;
 pub mod job;
@@ -47,9 +55,9 @@ pub use engine::{Conversion, Engine};
 pub use fop_types::{FopError, Result};
 pub use output::{Committed, LimitedOutput, OutputFile, StagedFile};
 pub use pdf::{
-    EncryptionAlgorithm, EncryptionDict, PdfCompliance, PdfDocument, PdfInfo, PdfOutline,
-    PdfOutlineItem, PdfPageSink, PdfPermissions, PdfRenderer, PdfSecurity, PdfValidator,
-    ValidationResult,
+    EncryptionAlgorithm, EncryptionDict, FileRelationship, PdfALevel, PdfAttachment, PdfCompliance,
+    PdfDocument, PdfInfo, PdfOutline, PdfOutlineItem, PdfPageSink, PdfPermissions, PdfRenderer,
+    PdfSecurity, PdfValidator, TransparentImages, ValidationResult, ViewerSettings,
 };
 pub use ps::{PsPageSink, PsRenderer};
 #[cfg(feature = "raster")]

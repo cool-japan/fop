@@ -4,7 +4,7 @@
 
 #[allow(dead_code)]
 #[path = "../../crates/fop-fonts/tests/support/build_font.rs"]
-mod build_font;
+pub(super) mod build_font;
 
 use crate::support::content::Painted;
 use crate::support::pipeline::{page_streams, painted_pages, text_runs};

@@ -32,6 +32,8 @@ pub enum ResourceKind {
     Hyphenation,
     /// An ICC profile
     ColorProfile,
+    /// A file that becomes a part of the output, for example of `pdf:embedded-file`
+    EmbeddedFile,
 }
 
 /// A request for a resource

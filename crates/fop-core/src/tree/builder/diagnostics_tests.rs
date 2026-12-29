@@ -722,3 +722,115 @@ fn illegal_nesting_is_reported() {
 fn a_kind_of_illegal_nesting_is_reported_once() {
     assert_eq!(nesting("<fo:inline/><fo:block/><fo:inline/>").len(), 1);
 }
+
+/// Extension elements of Apache FOP that are about the whole document
+fn extensions(content: &str) -> (crate::tree::Extensions, Vec<String>) {
+    let document = format!(
+        r#"<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format" xmlns:fox="http://xmlgraphics.apache.org/fop/extensions" xmlns:pdf="http://xmlgraphics.apache.org/fop/extensions/pdf"><fo:declarations>{content}</fo:declarations></fo:root>"#
+    );
+    let tree = FoTreeBuilder::new().parse(document.as_bytes());
+    let tree = tree.expect("test: document is not aborted");
+    let messages = warnings(&tree).into_iter().map(|(_, message)| message);
+    (tree.extensions.clone(), messages.collect())
+}
+
+#[test]
+fn embedded_files_and_destinations() {
+    let (found, messages) = extensions(
+        "<fox:destination internal-destination=' a '/><fox:destination/>\
+         <pdf:embedded-file filename='a.xml' src='url(b.xml)' description='' \
+         mime-type='text/xml' relationship='Data' colour='red'/>\
+         <pdf:embedded-file filename='a.xml'/>",
+    );
+    let ids: Vec<&str> = found.destinations.iter().map(|d| d.id.as_str()).collect();
+    assert_eq!(ids, ["a"]);
+    let [file] = &found.embedded_files[..] else {
+        panic!("test: {:?}", found.embedded_files);
+    };
+    assert_eq!(
+        (file.filename.as_str(), file.src.as_str()),
+        ("a.xml", "url(b.xml)")
+    );
+    assert_eq!(file.description, None);
+    assert_eq!(file.mime_type.as_deref(), Some("text/xml"));
+    assert_eq!(file.relationship.as_deref(), Some("Data"));
+    assert_eq!(
+        messages,
+        [
+            "fox:destination is ignored, because it has no internal-destination",
+            "the attribute colour of pdf:embedded-file has no effect",
+            "pdf:embedded-file is ignored, because it has no src",
+        ]
+    );
+}
+
+#[test]
+fn dictionaries_of_pdf() {
+    use crate::tree::PdfEntryValue::{Array, Boolean, Dictionary, Name, Number, String as Text};
+    let (found, messages) = extensions(
+        "<pdf:catalog><pdf:name key='PageMode'> UseNone </pdf:name>\
+         <pdf:dictionary key='V'><pdf:boolean key='A'>true</pdf:boolean>\
+         <pdf:number key='N'>2.5</pdf:number><pdf:number key='M'>two</pdf:number>\
+         <pdf:array key='L'><pdf:string>x &amp; y</pdf:string></pdf:array></pdf:dictionary>\
+         <pdf:boolean key='B'>yes</pdf:boolean><pdf:string>no key</pdf:string>\
+         <pdf:stream key='S'><pdf:name key='T'>t</pdf:name></pdf:stream>stray</pdf:catalog>\
+         <pdf:info><pdf:string key='Title'>t</pdf:string></pdf:info>",
+    );
+    let shown = |entries: &[crate::tree::PdfEntry]| -> Vec<(String, crate::tree::PdfEntryValue)> {
+        let entries = entries.iter();
+        entries
+            .map(|entry| (entry.key.clone(), entry.value.clone()))
+            .collect()
+    };
+    let catalog = shown(&found.catalog);
+    assert_eq!(catalog.len(), 2);
+    assert_eq!(
+        catalog[0],
+        ("PageMode".to_string(), Name("UseNone".to_string()))
+    );
+    let ("V", Dictionary(inner)) = (catalog[1].0.as_str(), &catalog[1].1) else {
+        panic!("test: {catalog:?}");
+    };
+    let inner = shown(inner);
+    assert_eq!(inner[0], ("A".to_string(), Boolean(true)));
+    assert_eq!(inner[1], ("N".to_string(), Number(2.5)));
+    let Array(items) = &inner[2].1 else {
+        panic!("test: {inner:?}");
+    };
+    assert_eq!(shown(items), [(String::new(), Text("x & y".to_string()))]);
+    assert_eq!(
+        shown(&found.info),
+        [("Title".to_string(), Text("t".to_string()))]
+    );
+    assert_eq!(
+        messages,
+        [
+            "the entry M is ignored: \"two\" is not a number",
+            "the entry B is ignored: \"yes\" is not true or false",
+            "pdf:string is ignored, because it has no key",
+            "the element pdf:stream is ignored here",
+            "the text \"stray\" is ignored here",
+        ]
+    );
+}
+
+/// XSL 1.1, 7.23.10
+#[test]
+fn states_of_bookmarks() {
+    let state = |value: &str| {
+        let content = format!(
+            "<fo:bookmark-tree><fo:bookmark internal-destination='a' {value}>\
+             <fo:bookmark-title>t</fo:bookmark-title></fo:bookmark></fo:bookmark-tree>"
+        );
+        let tree = parse(&content);
+        let closed = tree.iter().find_map(|(_, node)| match node.data {
+            FoNodeData::Bookmark { is_closed, .. } => Some(is_closed),
+            _ => None,
+        });
+        (closed.expect("test: a bookmark"), codes(&tree).len())
+    };
+    assert_eq!(state(""), (false, 0));
+    assert_eq!(state("starting-state='show'"), (false, 0));
+    assert_eq!(state("starting-state='hide'"), (true, 0));
+    assert_eq!(state("starting-state='open'"), (false, 1));
+}

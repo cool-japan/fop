@@ -254,6 +254,26 @@ pub(crate) struct Metadata {
     pub producer: Option<String>,
     pub created: Option<PdfDate>,
     pub modified: Option<PdfDate>,
+    pub trapped: Option<String>,
+    pub custom: Vec<(String, String)>,
+}
+
+/// The entries of the document information that the standard has (table 317)
+pub(crate) const STANDARD_ENTRIES: [&str; 9] = [
+    "Title",
+    "Author",
+    "Subject",
+    "Keywords",
+    "Creator",
+    "Producer",
+    "CreationDate",
+    "ModDate",
+    "Trapped",
+];
+
+/// Whether this is a value of `/Trapped`
+pub(crate) fn is_trapped(value: &str) -> bool {
+    matches!(value, "True" | "False" | "Unknown")
 }
 
 impl Metadata {
@@ -302,6 +322,22 @@ impl Metadata {
                 &packet.modified,
                 "modification date",
             )?,
+            trapped: match &info.trapped {
+                Some(value) if !is_trapped(value) => {
+                    return Err(FopError::Generic(format!(
+                        "the entry Trapped can be True, False or Unknown, not \"{value}\" (ISO \
+                         32000-1, table 317)"
+                    )))
+                }
+                Some(value) => Some(value.clone()),
+                None => packet.trapped.clone().filter(|value| is_trapped(value)),
+            },
+            custom: {
+                let is_own = |(key, _): &&(String, String)| {
+                    !key.is_empty() && !STANDARD_ENTRIES.contains(&key.as_str())
+                };
+                info.custom.iter().filter(is_own).cloned().collect()
+            },
         })
     }
 
@@ -321,6 +357,12 @@ impl Metadata {
             if let Some(value) = value {
                 dict.insert(key, PdfValue::text(value));
             }
+        }
+        if let Some(value) = &self.trapped {
+            dict.insert("Trapped", PdfValue::name(value));
+        }
+        for (key, value) in &self.custom {
+            dict.insert(key, PdfValue::text(value));
         }
         dict
     }
@@ -437,6 +479,36 @@ mod tests {
         );
         assert_eq!(dict.get("Producer"), Some(&PdfValue::text(PRODUCER)));
         assert_eq!(dict.get("ModDate"), None);
+    }
+
+    #[test]
+    fn trapped_is_a_name_and_other_entries_are_texts() {
+        let mut info = PdfInfo {
+            trapped: Some("False".to_string()),
+            custom: vec![
+                ("Order".to_string(), "4711".to_string()),
+                ("Title".to_string(), "Not this way".to_string()),
+            ],
+            ..Default::default()
+        };
+        let packet = PacketFields {
+            trapped: Some("True".to_string()),
+            ..Default::default()
+        };
+        let dict = Metadata::new(&info, &packet)
+            .expect("test: valid")
+            .to_dict();
+        assert_eq!(dict.get("Trapped"), Some(&PdfValue::name("False")));
+        assert_eq!(dict.get("Order"), Some(&PdfValue::text("4711")));
+        assert_eq!(dict.get("Title"), None);
+        info.trapped = None;
+        let dict = Metadata::new(&info, &packet)
+            .expect("test: valid")
+            .to_dict();
+        assert_eq!(dict.get("Trapped"), Some(&PdfValue::name("True")));
+        info.trapped = Some("yes".to_string());
+        let error = Metadata::new(&info, &packet).expect_err("test: no such value");
+        assert!(error.to_string().contains("not \"yes\""), "{error}");
     }
 
     #[test]
