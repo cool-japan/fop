@@ -571,6 +571,47 @@ fn only_masters_with_text_need_a_body_for_the_flow() {
     assert_eq!(found, [expected]);
 }
 
+/// A region body can have static content like the other regions (6.4.1.4 and 6.4.1.5), as
+/// that of the blank pages of the DocBook stylesheets. The body with the text has none.
+#[test]
+fn a_blank_page_has_the_static_content_of_its_body() {
+    let set = r#"<fo:simple-page-master master-name="text" page-width="200pt" page-height="100pt"><fo:region-body/></fo:simple-page-master><fo:simple-page-master master-name="blank" page-width="200pt" page-height="100pt"><fo:region-body region-name="blank-body" margin-left="50pt" margin-top="30pt"/></fo:simple-page-master><fo:page-sequence-master master-name="m"><fo:repeatable-page-master-alternatives><fo:conditional-page-master-reference master-reference="blank" blank-or-not-blank="blank"/><fo:conditional-page-master-reference master-reference="text"/></fo:repeatable-page-master-alternatives></fo:page-sequence-master>"#;
+    let content = |name: &str, text: &str| {
+        format!(
+            r#"<fo:static-content flow-name="{name}"><fo:block font="10pt Courier" line-height="12pt">{text}</fo:block></fo:static-content>"#
+        )
+    };
+    let statics = content("blank-body", "left blank <fo:page-number/>")
+        + &content("xsl-region-body", "never")
+        + &content("nowhere", "never");
+    let text = r#"<fo:block>a</fo:block><fo:block break-before="odd-page">b</fo:block><fo:block break-before="odd-page">c</fo:block>"#;
+    let sequence = flow("", text).replacen("<fo:flow", &format!("{statics}<fo:flow"), 1);
+    let job = Job::new();
+    let pages = job.pages(&document(set, &sequence));
+    let found = pages.iter().map(|page| {
+        let line = &lines(page)[0];
+        (line.text.clone(), line.left, line.top)
+    });
+    // The body of a blank page begins at 50 and 30, and `lines` counts from 10 and 10.
+    let expected = [
+        ("a", -10_000, -10_000),
+        ("left blank 2", 40_000, 20_000),
+        ("b", -10_000, -10_000),
+        ("left blank 4", 40_000, 20_000),
+        ("c", -10_000, -10_000),
+    ]
+    .map(|(text, left, top)| (text.to_owned(), left, top));
+    assert_eq!(found.collect::<Vec<_>>(), expected);
+    let events = job.events.take();
+    let found: Vec<_> = events.iter().map(|event| event.message.as_str()).collect();
+    let expected = [
+        "the region \"xsl-region-body\" has the flow; the static content for it is left out",
+        "no page master has a region with the name \"nowhere\"; the static content for it is \
+         left out",
+    ];
+    assert_eq!(found, expected);
+}
+
 /// A page sequence without a flow has one page, and as many more as are asked for.
 #[test]
 fn a_sequence_without_a_flow_is_counted() {

@@ -20,7 +20,7 @@ use crate::flow::frame::{between, Frame, SpaceSpec};
 use crate::flow::page::inserts::Note;
 use crate::flow::Mpt;
 use crate::Services;
-use fop_core::style::HyphenationKeep;
+use fop_core::style::{HyphenationKeep, KeepStrength};
 use fop_core::{NodeId, Result};
 use fop_fonts::{BreakKind, BreakOpportunity, JustifyRule, LineEnd, ShapedParagraph};
 use fop_resources::ImageId;
@@ -327,9 +327,26 @@ impl ParagraphText {
 
     /// Whether a line may end at a place between two characters: not in a number,
     /// and not where `wrap-option` is `no-wrap`
+    fn wraps(&self, offset: u32) -> bool {
+        self.lets_break(offset, |frame| frame.style.text.wrap)
+    }
+
+    /// Whether a word that is too long may be broken at a place that [wraps](Self::wraps).
+    /// `keep-together.within-line="always"` forbids it (7.20.3). `keep-together="always"`
+    /// does not: it sets that component too, but is meant for pages.
+    fn breaks_words(&self, offset: u32) -> bool {
+        self.lets_break(offset, |frame| {
+            let keep = frame.style.stacking.keep_together;
+            let is_for_pages = keep.within_column == KeepStrength::Always
+                && keep.within_page == KeepStrength::Always;
+            frame.style.text.wrap && (keep.within_line != KeepStrength::Always || is_for_pages)
+        })
+    }
+
+    /// Whether the object that a break at a place would divide allows it.
     ///
     /// Between two inline objects the one around both decides.
-    fn wraps(&self, offset: u32) -> bool {
+    fn lets_break(&self, offset: u32, allows: impl Fn(&Frame) -> bool) -> bool {
         if self.continues.binary_search(&offset).is_ok() {
             return false;
         }
@@ -338,10 +355,10 @@ impl ParagraphText {
             return true;
         };
         if std::ptr::eq(before, after) {
-            return !matches!(before.kind, InlineKind::Slot(_)) && before.frame.style.text.wrap;
+            return !matches!(before.kind, InlineKind::Slot(_)) && allows(&before.frame);
         }
         let common = between(Some(&before.frame), &[], Some(&after.frame)).common();
-        common.is_none_or(|frame| frame.style.text.wrap)
+        common.is_none_or(|frame| allows(frame))
     }
 }
 
@@ -588,7 +605,7 @@ impl Boxes<'_> {
                 let start = text.start_after(before.start);
                 let content = start..text.end_before(at.offset).max(start);
                 let inside = text.shaped.emergency_breaks(content);
-                let mut inside = inside.filter(|&at| text.wraps(at)).peekable();
+                let mut inside = inside.filter(|&at| text.breaks_words(at)).peekable();
                 if inside.peek().is_some() {
                     self.list.truncate(self.list.len() - 1);
                     self.state = before;

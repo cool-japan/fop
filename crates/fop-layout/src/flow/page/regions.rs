@@ -1,4 +1,5 @@
-//! Static content: what the regions around the body show on every page (6.4.20)
+//! Static content: what the regions around the body show on every page, and the bodies of
+//! pages without text (6.4.20)
 
 use super::breaker::{Chosen, Part, Place};
 use super::inserts::{InsertKind, InsertRange, Inserts};
@@ -60,7 +61,7 @@ pub struct Statics<'d> {
 
 impl<'d> Statics<'d> {
     /// Looks for the static content of a page sequence with these page masters. Reports
-    /// what no page can show.
+    /// what no page can show. `flow` is the region that has the text.
     ///
     /// # Errors
     ///
@@ -68,6 +69,7 @@ impl<'d> Statics<'d> {
     pub fn new(
         tree: &'d FoTree,
         sequence: NodeId,
+        flow: Option<&str>,
         masters: &Choices<'_>,
         services: Services<'_>,
     ) -> Result<Self> {
@@ -86,12 +88,19 @@ impl<'d> Statics<'d> {
                 );
                 Some((REPEATED_FLOW_NAME, message))
             } else if ![FOOTNOTE_SEPARATOR, FLOAT_SEPARATOR].contains(&flow_name.as_str())
-                && !masters.has_side(flow_name)
+                && (flow == Some(flow_name) || !masters.has_region(flow_name))
             {
-                let message = format!(
-                    "no page master has a region around the body with the name \
-                     \"{flow_name}\"; the static content for it is left out"
-                );
+                let message = if flow == Some(flow_name) {
+                    format!(
+                        "the region \"{flow_name}\" has the flow; the static content for it is \
+                         left out"
+                    )
+                } else {
+                    format!(
+                        "no page master has a region with the name \"{flow_name}\"; the static \
+                         content for it is left out"
+                    )
+                };
                 Some((UNKNOWN_FLOW_NAME, message))
             } else {
                 None

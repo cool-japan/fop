@@ -301,13 +301,14 @@ impl<'d> Choices<'d> {
         }
     }
 
-    /// Whether a page master has an outer region with this name
+    /// Whether a page master has a region with this name
     #[must_use]
-    pub fn has_side(&self, name: &str) -> bool {
+    pub fn has_region(&self, name: &str) -> bool {
         let mut masters = self.runs.iter().flat_map(|(_, choices)| choices);
         masters.any(|(_, master)| {
-            let mut sides = master.plan.sides.iter();
-            sides.any(|side| &*side.region.name == name)
+            let sides = master.plan.sides.iter().map(|side| &side.region);
+            let mut regions = sides.chain([&master.plan.body]);
+            regions.any(|region| &*region.name == name)
         })
     }
 
