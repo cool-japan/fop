@@ -1,12 +1,9 @@
 # fop-render
 
-The plan is in [TODO.md](../../TODO.md) of the repository; the output formats get
-a common layer in its stage 6. Open until then:
+The plan is in [TODO.md](../../TODO.md) of the repository. Open here:
 
-- [ ] PDF: object streams; state, colour and style of bookmarks; Helvetica is
-  written even when no page uses it
+- [ ] PDF: object streams; state, colour and style of bookmarks
 - [ ] PDF/A: check of the widths in CFF fonts, and of the output with veraPDF
 - [ ] Tagged PDF
-- [ ] Fonts in PostScript and SVG, and configured fonts for PNG and JPEG
-- [ ] Images: GIF, TIFF, BMP, WebP and SVG files
-- [ ] `StreamingPdfRenderer` has a page walker of its own
+- [ ] SVG: fonts in the file; links to other pages
+- [ ] Gradients as background, and pictures behind rounded corners

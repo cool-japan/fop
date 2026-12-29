@@ -22,8 +22,11 @@ work yet is in [LIMITATIONS.md](../../docs/LIMITATIONS.md).
   the glyphs of the text, the styles of boxes, pictures and links. A line that cites the
   number of a later page is handed over when this is known.
 - `Services` are what a job has: limits and events, fonts and pictures.
-- `LayoutEngine`, `StreamingLayoutEngine`, `AreaTree` and the parts below `layout` are the
-  former engine. Nothing uses them any more, and they will be removed before the release.
+- `events` names the messages about what does not fit or cannot be done as asked.
+- `flow` has the functions that turn a style into a request for a font, for renderers.
+
+The engine of 0.1.x (`LayoutEngine`, `StreamingLayoutEngine`, `AreaTree`) does not exist any
+more; the [changelog](../../CHANGELOG.md) says what takes its place.
 
 ```rust
 use fop_context::Context;

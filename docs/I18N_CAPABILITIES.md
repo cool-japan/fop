@@ -37,7 +37,7 @@ called multilingual output complete. It never worked in converted documents.
 | Vertical text, `writing-mode="tb-rl"` | missing, with a warning; not planned for 0.2.0 |
 | Hyphenation (`hyphenate`) | missing, with a warning; soft hyphens in the text work |
 
-The library `fop-render` can also write text in an embedded font at a given
-position, see `examples/embed_font.rs`.
+A program that uses the libraries hands over its fonts with an `Engine`; see
+`examples/embed_font.rs`.
 
 Stage 8 of the [plan](../TODO.md) continues this work.

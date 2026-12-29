@@ -9,7 +9,8 @@ Writes the pages of `fop-layout` as PDF, SVG, PostScript, PNG, JPEG or text.
 Part of [COOLJAPAN FOP](https://github.com/cool-japan/fop), an independent XSL-FO
 processor in Rust. It is not a product of the Apache Software Foundation.
 
-**Version 0.2.0 is in development.** The programming interface will change. What does not work yet is in
+**Version 0.2.0 is in development; check the output before you use it.** The programming
+interface can still change. What does not work yet is in
 [LIMITATIONS.md](../../docs/LIMITATIONS.md).
 
 ## Backends
@@ -27,20 +28,23 @@ Each of them has `convert`, which lays out a document and returns the whole outp
 it is finished; `finish` ends the output. `OutputFile` gives a file its name when it is
 complete.
 
-The functions `render...` for an `AreaTree`, `ParallelRenderer` and
-`pdf::StreamingPdfRenderer` belong to the former layout engine and will be removed before
-the release.
+`job::convert` goes from the bytes of a document to those of a PDF, SVG or text file in one
+call, with limits and events. The bindings for Python and WebAssembly use it.
 
 An `Engine` holds the fonts of a program, and makes a `Conversion` for each document.
 The layout engine and the renderer (`PdfRenderer::for_conversion`,
 `SvgRenderer::for_conversion`, `PsRenderer::for_conversion` or
 `RasterRenderer::with_conversion`) get the same one. Text is then measured with the fonts
 that are painted, and every glyph has the same place in each format. Renderers made with
-`new` have the standard fonts only. `PdfDocument::encrypt` encrypts the whole document with
-AES-256, AES-128 or RC4. With `PdfCompliance::PdfA1b`, `to_bytes` fails and lists
-the reasons if the document does not conform; the result was not checked with an
-independent validator. `PdfValidator` checks the structure of a file, not its
-conformance to PDF/A.
+`new` have the standard fonts only.
+
+`PdfRenderer::document` returns a `PdfDocument`, the settings of a file with what the
+document says about itself; `convert_with` and `stream` take it. It has the title and other
+information, the bookmarks, the version and the compression. `PdfDocument::encrypt` encrypts
+the whole file with AES-256, AES-128 or RC4. With `PdfCompliance::PdfA1b`, the conversion
+fails and lists the reasons if the document does not conform; the result was not checked with
+an independent validator. `PdfValidator` checks the structure of a file, not its conformance
+to PDF/A.
 
 ## Example
 
@@ -55,7 +59,7 @@ fn convert(xsl_fo: &str) -> Result<Vec<u8>, fop_render::FopError> {
 ```
 
 The [examples](https://github.com/cool-japan/fop/tree/master/examples) show the
-other formats, output page by page, encryption and an embedded font.
+other formats, output page by page, encryption, and a font from a file.
 
 ## License
 

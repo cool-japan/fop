@@ -9,10 +9,9 @@ URIs, the access policy for external resources, resolvers, and images.
 Part of [COOLJAPAN FOP](https://github.com/cool-japan/fop), an independent XSL-FO
 processor in Rust. It is not a product of the Apache Software Foundation.
 
-**Version 0.2.0 is in development and not ready for real documents.** The
-programming interface will change. All output formats load pictures through this
-crate, but the layout does not place them on the page yet. SVG images are not
-supported. What does not work yet is in
+**Version 0.2.0 is in development; check the output before you use it.** The
+programming interface can still change. The layout measures pictures with this crate, and all
+output formats load them through it. What does not work yet is in
 [LIMITATIONS.md](../../docs/LIMITATIONS.md).
 
 ## Contents
@@ -22,7 +21,7 @@ supported. What does not work yet is in
 | `uri`, `data_uri` | URIs as in RFC 3986, and `data:` |
 | `policy` | what a document may load |
 | `resolver` | loading from memory, from directories, or by the host |
-| `image` | recognising, measuring and decoding PNG, JPEG, TIFF, GIF and BMP |
+| `image` | recognising and measuring pictures, and decoding PNG, JPEG, TIFF, GIF and BMP; `fop-render` paints SVG |
 | `events` | names of the events that this crate reports |
 
 ## Features

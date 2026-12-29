@@ -9,8 +9,7 @@ correct. Tests of the content are in
 
 - [`tests/corpus`](../corpus/README.md): whole documents, with positions, fonts,
   colours and links that are derived from the XSL-FO Recommendation
-- `pdf_output_regressions.rs`: painted text, lines and fills in small documents,
-  for the standard and the streaming engine
+- `pdf_output_regressions.rs`: painted text, lines and fills in small documents
 - `regression_tests.rs` and `verify_tests.rs`: text that `fop-pdf-renderer` reads
   back from the PDF file
 

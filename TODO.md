@@ -5,9 +5,9 @@ Version 0.2.0 makes COOLJAPAN FOP typeset real business documents correctly
 do. Earlier lists here marked features as done because code for them existed.
 From now on, an item is done when a test of the final output proves it.
 
-What does not work today is in [docs/LIMITATIONS.md](docs/LIMITATIONS.md). The
-open findings behind it, with their ids, are the `known_failure` marks in
-`tests/corpus`.
+What does not work today is in [docs/LIMITATIONS.md](docs/LIMITATIONS.md). If a check of
+`tests/corpus` fails because of a known defect, it has the mark `known_failure` with the id of
+the finding; there is none at present.
 
 ## Stages of 0.2.0
 
@@ -21,8 +21,8 @@ open findings behind it, with their ids, are the `known_failure` marks in
 - [x] **3. Fonts and resources**: font search, real metrics, fallback per
   character, embedding; loading and decoding of images, with `oxiarc-png` and
   `oxiarc-jpeg`; limits, deadlines and events of a job
-- [ ] **4. Layout core**: inline content in lines, spaces, page breaks. Everything
-  uses the new engine; the former one is still to be removed
+- [x] **4. Layout core**: inline content in lines, spaces, page breaks. The engine of
+  0.1.x and its area tree are removed
 - [x] **5. Compound layout**: tables that break, lists, footnotes, floats,
   columns
 - [x] **6. Painting**: one common layer below all output formats; SVG images

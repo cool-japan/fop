@@ -26,3 +26,8 @@ pub use fop_types::{EventId, Location, Resource, StopReason};
 pub use limits::Limits;
 pub use policy::EventPolicy;
 pub use sink::{Action, CollectSink, EventSink, LogSink, TeeSink};
+
+/// The examples of the README are tests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;

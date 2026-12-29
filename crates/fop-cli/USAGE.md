@@ -147,7 +147,7 @@ Values that say what the program does anyway are not reported.
 | `--title`, `--author`, `--subject`, `--keywords` | metadata; a value in the XMP metadata of the document (`fo:declarations`) takes precedence, with a warning |
 | `--pdf-version V` | version: 1.4 (default), 1.5, 1.6 or 1.7. Encryption with AES raises a lower version |
 | `--no-compress` | leaves page contents and fonts uncompressed, for example to look at them; `--compress` is the default |
-| `--pdfa` | writes PDF/A-1b. If the document cannot conform, the conversion fails and lists all reasons. All text has to be in embedded TrueType fonts, see [Fonts](#fonts); the standard fonts are not embedded |
+| `--pdfa` | writes PDF/A-1b. If the document cannot conform, the conversion fails and lists all reasons. All text has to be in embedded TrueType fonts, see [Fonts](#fonts); a similar font, such as Liberation Sans for Helvetica, takes the place of a standard one |
 | `-j N`, `--jobs N` | with a number above 1, a second thread writes the pages while the next ones are laid out; more than two threads are never used. 0 means one per processor. The default is 1. The file is the same in any case |
 | `--validate` | check the PDF: objects, streams, page tree, page contents, fonts, links and bookmarks; `--strict` turns its warnings (such as a link to a missing target) into failures. This is not a check of PDF/A |
 | `--render-verify` | read the PDF back and rasterize it |
@@ -205,7 +205,7 @@ them, so Japanese text needs no option where a Japanese font is installed. A cha
 that no font has is printed as a box, with a warning. Fonts whose licence forbids
 embedding are not used for PDF and PostScript.
 
-In a PDF, the standard fonts are not embedded, and all others are, with only the glyphs
+In a PDF, the standard fonts are not embedded (other than with `--pdfa`), and all others are, with only the glyphs
 in use. Without the fonts of the system, the result depends only on the document and
 the options.
 
@@ -364,7 +364,8 @@ fop -version
 ## Not supported yet
 
 These options end the program with exit code 2: `--noconfig` (without `--config`, no
-file is read), `-a`/`--accessibility`, `--pdfua`, `--cache`, `--flush`, `--conserve`, `--max-memory`, `--fail-fast` (use `--abort-on error`),
+file is read), `-a`/`--accessibility`, `--pdfua`, `--cache`, `--flush`, `--conserve`,
+`--max-memory`, `--fail-fast` (use `--abort-on error`),
 `--images-dir` (use `--base-uri`), `--pcl` and `--pdf-version 2.0`.
 
 An option that has no effect on the chosen format, such as `--dpi` for PDF,

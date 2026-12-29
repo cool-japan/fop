@@ -16,8 +16,8 @@ Apache Software Foundation and does not produce the same output as Apache FOP.
 **Check the output before you use it for real documents.** An audit after version 0.1.2
 found that it could not typeset an ordinary business document correctly, although its
 documentation said otherwise. Version 0.2.0 replaces the style system, the layout engine
-and the output backends; the programming interface changes with it. All of them are in use
-now, but not yet in a release. What works:
+and the output backends, and those of 0.1.x are gone; the programming interface changes with
+it, see [Moving from 0.1.x](CHANGELOG.md#moving-from-01x). What works:
 
 - parsing of XSL-FO, with warnings for input that is ignored or invalid
 - styles: inheritance, expressions, shorthands and relative units for all
@@ -83,7 +83,7 @@ fn convert(xsl_fo: &str) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
 
 `convert` uses the standard fonts only. With an `Engine`, a program has its own fonts,
 pictures, limits and events, and `PdfRenderer::stream` writes to a file page by page; the
-example `streaming` shows it.
+example `streaming` shows it. `fop_render::job::convert` does all steps in one call.
 
 The programs in `examples/` run with `cargo run --example NAME`:
 
@@ -95,8 +95,8 @@ The programs in `examples/` run with `cargo run --example NAME`:
 | `layout_demo` | the areas of every page of a document |
 | `properties`, `shorthand` | computed values and what shorthands set |
 | `validation` | which element may contain which |
-| `basic_types` | lengths, colours and geometry |
-| `embed_font` | text in an embedded font, with the PDF writer alone |
+| `basic_types` | lengths, colours, points and standard fonts |
+| `embed_font` | text in the font of a file: `cargo run --example embed_font FONT` |
 | `pdf_encryption` | passwords and permissions |
 | `streaming` | a PDF file that is written page by page |
 
@@ -111,7 +111,10 @@ program supplies. They have the limits above.
 
 | Crate | Purpose |
 |---|---|
-| [`fop-types`](crates/fop-types/README.md) | lengths, colours, geometry, font metrics, errors, diagnostics |
+| [`fop-types`](crates/fop-types/README.md) | lengths, colours, metrics of the standard fonts, errors, diagnostics |
+| [`fop-context`](crates/fop-context/README.md) | limits, cancellation, deadline and events of a job |
+| [`fop-resources`](crates/fop-resources/README.md) | URIs, access to files, pictures |
+| [`fop-fonts`](crates/fop-fonts/README.md) | search, choice, shaping and subsets of fonts |
 | [`fop-core`](crates/fop-core/README.md) | XML and property parsing, formatting object tree |
 | `fop-xslt` | XSLT transformation of XML to a formatting object tree |
 | [`fop-layout`](crates/fop-layout/README.md) | layout: formatting objects to pages with positioned areas |

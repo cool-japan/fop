@@ -31,14 +31,14 @@ An audit after 0.1.2 compared the documentation with the output. The entries for
 - **Configuration file** of Apache FOP: `--config` (`-c`) and `--relaxed`. Everything in it that has no effect is reported: `config.unknown`, `config.no-effect`, `config.other-format` and `config.not-read`.
 - The crate `fop-xslt`, which turns a stylesheet and a document into an `FoTree` without XML in between, and the feature `xslt` of `fop-cli`, which is on by default. For it, `FoTreeBuilder::events` takes a document as events, and there are `FoTree::set_default_page_size`, `ImageStoreOptions::with_default_dpi`, `Engine::with_image_options` and `Context::time_left`. `ImageStoreOptions` is no longer `Eq`.
 - **SVG images** in the renderers: as shapes and text in PDF, SVG, PostScript, PNG and JPEG, also `.svgz`, with limits against hostile files. What a format cannot show is reported: `render.svg-simplified`, `render.svg-as-pixels` and `render.svg-text-left-out`.
-- **A new layout engine**, `fop_layout::DocumentLayout`, which the `fop` command, the bindings and all functions of the libraries use. It gives one page after the other to a renderer and has inline content in lines, tables and lists that break, block-containers with places and turns, side floats, footnotes and before-floats with their separators, columns with blocks over all of them, and pictures. Its work grows with the length of the text, also for words of hundreds of thousands of letters. A page with many columns, or with a few that are very narrow, can have more ways to divide its text than can be compared; only some of them are tried then, and `layout.many-columns` reports each such page.
+- **A new layout engine**, `fop_layout::DocumentLayout`. That of 0.1.x is gone. It gives one page after the other to a renderer and has inline content in lines, tables and lists that break, block-containers with places and turns, side floats, footnotes and before-floats with their separators, columns with blocks over all of them, and pictures. Its work grows with the length of the text, also for words of hundreds of thousands of letters. A page with many columns, or with a few that are very narrow, can have more ways to divide its text than can be compared; only some of them are tried then, and `layout.many-columns` reports each such page.
 - **Pages are written one by one** in all formats and forgotten, so that long documents need little memory. Only a page that waits for the number of a later one stays, except in PDF. `--jobs` writes PDF pages in a second thread while the next ones are laid out; the file is the same.
 - `convert` and `stream` of `PdfRenderer`, `SvgRenderer`, `PsRenderer`, `RasterRenderer` and `TextRenderer` turn an `FoTree` into the output, whole or page by page; `Conversion::standard`, `Conversion::lay_out` and `Engine::conversion_with`; `OutputFile` for files that get their names when they are complete.
 - **Pictures** of `fo:external-graphic`, `fo:instream-foreign-object` and `background-image` are in the output of the `fop` command, Python and WebAssembly. `source-resolution` in the configuration file has an effect.
 - Warnings for properties without an effect, such as `hyphenate`, `font-size-adjust`, `score-spaces`, `text-shadow`, `relative-position` and `show-destination`; [docs/LIMITATIONS.md](docs/LIMITATIONS.md#styles) has all of them. `clip` works for pictures.
 - Three new crates: `fop-context` (limits, cancellation, deadline and events of a job), `fop-resources` (URIs, access policy and images) and `fop-fonts` (search, fallback, shaping, metrics and subsets of fonts).
-- `RasterRenderer::render_pages`, which hands over one page of PNG or JPEG at a time.
-- `PdfDocument::encrypt`, `PdfDocument::destinations`, `FontManager::standard_font`, and the complete metrics of the 14 standard fonts (`StandardFont` in `fop-types`).
+- `fop_render::job`, a whole conversion in one call, with limits and events.
+- `PdfDocument::encrypt`, and the complete metrics of the 14 standard fonts (`StandardFont` in `fop-types`).
 - Warnings with line and column for input that is unknown, invalid or not supported.
 - `Engine` and `Conversion` in `fop-render`: one set of fonts for layout and the PDF renderer. The `fop` command uses the fonts of the system.
 - An acceptance corpus of whole documents, with expectations derived by hand from the XSL-FO Recommendation (`tests/corpus`), and fuzz targets for layout and the PDF reader.
@@ -53,13 +53,12 @@ An audit after 0.1.2 compared the documentation with the output. The entries for
 - **Command line**: options that had no effect are errors now, among them `--images-dir`. Only the document is written to stdout; messages go to stderr. The output appears under its name when it is complete. A failed run writes no output file and leaves an older one as it was.
 - **PDF files** are compressed and contain the time of the conversion; `SOURCE_DATE_EPOCH` sets it. Encryption uses AES-256 by default.
 - **PDF/A**: `--pdfa` fails with a list of reasons if the document cannot conform, instead of writing a file that claims conformance.
-- **SVG** has one file per page (`out.svg`, `out-page2.svg`); on stdout and with `render_to_svg` the pages are below each other. PNG files have a white background unless `with_transparent_background` is used.
-- **Library**: `SimpleDocumentBuilder::save`, `PdfSecurity::compute_encryption_dict`, `EncryptionDict::encrypt_data` and `generate_xmp_metadata` return a `Result`. `PdfObject`, `FontSubsetter`, `PdfPage::add_text_with_font`, `generate_cidtogidmap_stream` and the functions that wrote font objects as text are gone; `add_text_with_font_tracked` adds text in an embedded font. `SvgDocument::add_page` takes an `SvgGraphics`.
-- **Fonts in PDF files** are chosen before the lines are broken, and measured and painted alike, with kerning, ligatures and joined letters. A damaged glyph is printed as a box and does not affect the rest of its font. Each problem with a font is reported once. `FontConfig`, `with_font_config` and `with_system_fonts` are replaced by `PdfRenderer::for_conversion`, `StreamingPdfRenderer::for_conversion` and `ParallelRenderer::with_conversion`; `PdfFont::char_width` returns fractions.
+- **SVG** has one file per page (`out.svg`, `out-page2.svg`); on stdout, in the bindings and with `SvgRenderer::convert` the pages are below each other. PNG files have a white background unless `RasterRenderer::with_transparent_background` is used.
+- **Library**: the functions of 0.1.x for layout and output are replaced; see [Moving from 0.1.x](#moving-from-01x). `PdfSecurity::compute_encryption_dict` and `EncryptionDict::encrypt_data` return a `Result`.
+- **Fonts in PDF files** are chosen before the lines are broken, and measured and painted alike, with kerning, ligatures and joined letters. A damaged glyph is printed as a box and does not affect the rest of its font. Each problem with a font is reported once.
 - **SVG, PostScript, PNG and JPEG** have every letter at the same place as PDF, in the fonts that were measured: `SvgRenderer::for_conversion`, `PsRenderer::for_conversion` and `RasterRenderer::with_conversion`. PostScript embeds the outlines of fonts that are not standard ones, and prints a box in place of `?` for a character without a font. The feature `raster` turns on `system-fonts`.
 - **PNG and JPEG** pages are painted directly, without a detour through SVG and without `resvg`. Fonts with coloured glyphs are shown in colour, among them the emoji of the system. Pictures that are reduced to half their size or less are averaged instead of sampled.
-- **Pictures in area trees** are decoded by `fop-resources` for all output formats: PNG, JPEG, BMP, TIFF and GIF, with transparency, CMYK, palettes, 16 bits, colour profiles and the orientation in EXIF data. A picture is stored once in a PDF file, and one that is damaged is left out instead of ending the conversion. The version of the PDF rises to what the pictures need, and PDF/A-1b refuses transparency and 16 bits. `ImageFormat` is `non_exhaustive`, `ImageXObject` has new fields, the image maps of `PdfRenderer` hold an `ImageUse`, and `PsRenderer::render` returns a `Result`.
-- **Layout interface**: `LayoutEngine`, `StreamingLayoutEngine` and `KnuthPlassBreaker` have a lifetime parameter and take fonts, limits and pictures with `with_services`. A finished area tree has `AreaContent::Line` in place of `AreaContent::Text`; `Area::text_content` works for both. `fop_types::FontRegistry` is replaced by `StandardFont`.
+- **Pictures** are decoded by `fop-resources` for all output formats: PNG, JPEG, BMP, TIFF and GIF, with transparency, CMYK, palettes, 16 bits, colour profiles and the orientation in EXIF data. A picture is stored once in a PDF file, and one that is damaged is left out instead of ending the conversion. The version of the PDF rises to what the pictures need, and PDF/A-1b refuses transparency and 16 bits.
 - **`letter-spacing` and `word-spacing`**: a space gets `word-spacing` and no longer `letter-spacing` too.
 - **Python** 3.9 or later is required. `FopConverter` uses the fonts of the system and writes the title and other metadata, and `verbose` has an effect. So has `setVerbose` in WebAssembly.
 - **Values that are reported as invalid** and ignored are also functions that give a value of the wrong type, such as `color="from-parent(font-size)"`, divisions by zero, lengths beyond the range of numbers, a `font-weight` outside 100 to 900, and `line-height="auto"`.
@@ -69,6 +68,35 @@ An audit after 0.1.2 compared the documentation with the output. The entries for
 - The READMEs, the package descriptions and the `fop` command no longer present the product as Apache FOP.
 - `LICENSE` contained a text that differed from the Apache License, Version 2.0 in several clauses. It is replaced by the official text, which is the licence that the packages have always declared.
 - The examples are registered and build again. Those that showed features which do not work are removed.
+
+### Moving from 0.1.x
+
+The libraries of 0.1.x laid out a tree into an `AreaTree` that was in memory as a whole, and gave it to a renderer. Now a renderer takes the tree of formatting objects and calls the layout itself, page by page:
+
+```rust
+let fo_tree = FoTreeBuilder::new().parse_str(xsl_fo)?;
+let pdf = PdfRenderer::new().convert(&fo_tree)?;
+```
+
+| 0.1.x | 0.2.0 |
+|---|---|
+| `FoTreeBuilder::parse(Cursor::new(text))`, `FoArena` | `FoTreeBuilder::parse_str(text)`, `FoTree`; a node has a computed `style` instead of a property list |
+| `LayoutEngine::layout`, `PdfRenderer::render` and `render_with_fo` | `PdfRenderer::convert`, or `convert_with` for settings from `PdfRenderer::document` |
+| `SvgRenderer::render_to_svg` and `render_to_svg_pages`, `PsRenderer::render_to_ps`, `TextRenderer::render_to_text`, `RasterRenderer::render_to_raster` | `convert` of the same renderer |
+| `StreamingLayoutEngine`, `StreamingPdfRenderer` | `stream` of a renderer, with `Conversion::lay_out`; see the example `streaming` |
+| `ParallelRenderer` | `Conversion::lay_out_in_two_threads` |
+| `FontConfig`, `with_font_config`, `with_system_fonts` | `FontSetBuilder` of `fop-fonts` and an `Engine`; its `Conversion` goes to `for_conversion` or `with_conversion` |
+| `AreaTree`, `Area`, `AreaType` for looking at a layout | a `PageSink` for `DocumentLayout`, which gets each `PageArea`; see the example `layout_demo` |
+| `SimpleDocumentBuilder`, `PdfPage`, `PdfGraphics`, `PsDocument`, `SvgGraphics` and other builders of pages by hand | an XSL-FO document; there is no writer for single drawing commands. A finished page of SVG is an `SvgPage` |
+| `PdfDocument::to_bytes`, `add_page`, `embed_font` and so on | `PdfDocument` has only the settings of a file: information, bookmarks, version, compression, PDF/A and encryption |
+| `ImageInfo`, `ImagePlacement`, `ImageFormat` of `fop-render` | `ImageStore` and `ImageFormat` of `fop-resources` |
+| `extract_dc_fields`, `generate_xmp_metadata` | `PdfDocument::info` has the entries of the document; the XMP packet is made from it |
+| `FontMetrics`, `FontRegistry` | `StandardFont` of `fop-types`, and `FontSession` of `fop-fonts` for all other fonts |
+| `Expression`, `EvalContext`, `Percentage`, `LengthUnit`, `FontContext`, `Size`, `Rect` of `fop-types`; `PropertyList`, `PropertyId`, `PropertyValue`, `PropertyValidator`, `ShorthandExpander`, `NestingValidator`, `EntityResolver` of `fop-core` | gone; `ComputedStyle` has the finished values |
+| `FopError::XmlErrorWithLocation` | `FopError::XmlError`. Variants that nothing returned are gone |
+| the modules `image`, `parallel`, `ps`, `raster`, `svg`, `text` of `fop-render` | the names at the root of the crate |
+
+The output changes as well, and pages can break at other places. Besides what is under "Changed" and "Fixed": the height of a line is 1.2 times the font size if the document does not say, words that are too long for a line are broken with a warning, a page without a size is A4, and the text is set in the font that the document asks for, or a similar one, instead of always in Helvetica. A document can give warnings that were not there before: they name what 0.1.x left out silently.
 
 ### Fixed
 

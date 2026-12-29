@@ -28,3 +28,8 @@ pub use geometry::Point;
 pub use gradient::{ColorStop, Gradient};
 pub use length::{Length, Mpt};
 pub use number_map::{NumberMap, NumberSet};
+
+/// The examples of the README are tests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;

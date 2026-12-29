@@ -256,7 +256,7 @@ This crate currently has no optional Cargo feature flags. All capabilities are e
 
 ## Architecture
 
-The `fop-pdf-renderer` crate is a standalone component within the FOP workspace, with no internal dependencies on `fop-types`, `fop-core`, or `fop-layout`. It can be used without them.
+The `fop-pdf-renderer` crate can be used without the rest of FOP. Of its crates, it needs only `fop-types`, for the metrics of the standard fonts.
 
 Key internal modules:
 

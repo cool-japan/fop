@@ -111,8 +111,8 @@ still be unusable.
 - Styles are computed as the Recommendation says, with inheritance, expressions
   and compound properties. These have no effect yet, and give a warning if they would have
   one: `hyphenate`, `font-size-adjust`, `score-spaces`, `text-shadow`, `relative-position`,
-  `glyph-orientation-horizontal`, `scaling-method`, `allowed-width-scale`,
-  `allowed-height-scale`, `rendering-intent`, and `show-destination`,
+  `text-decoration="blink"`, `glyph-orientation-horizontal`, `scaling-method`,
+  `allowed-width-scale`, `allowed-height-scale`, `rendering-intent`, and `show-destination`,
   `indicate-destination`, `destination-placement-offset` and the `target-` properties of
   links.
 - The fonts of the system (`font="caption"`, `system-font()`) are not known (warning).
@@ -121,10 +121,11 @@ still be unusable.
 
 - Words are not hyphenated, except at soft hyphens (U+00AD) in the text. A word that is
   wider than its line is broken at any letter, with a warning.
-- `fo:initial-property-set`, `fo:scaling-value-citation` and the elements for indexes and
-  change bars have no effect (warning).
+- `fo:initial-property-set`, `fo:scaling-value-citation`, `fo:title` and the elements for
+  indexes and change bars have no effect (warning).
 - A string for `text-align` counts as an invalid value (warning).
-- Thai, Lao, Khmer and Burmese text is not divided into words, but broken at any letter.
+- Thai, Lao, Khmer and Burmese text is not divided into words, but broken at any letter,
+  with a warning.
 - Languages and fonts: see [I18N_CAPABILITIES.md](I18N_CAPABILITIES.md).
 
 ## Blocks and pages
@@ -137,30 +138,38 @@ still be unusable.
 - A page whose region body has no width or height ends the conversion with an error.
 - `page-width="indefinite"` has no effect if the height is not `indefinite` too (warning).
 - On a page with very many columns, or with columns that are very narrow, not every way to
-  divide the text is tried (warning `layout.many-columns`).
+  divide the text is tried (warning `layout.many-columns`, once for each such page).
+- `span="all"` counts for the children of `fo:flow` only (warning).
 
 ## Tables
 
 - The `height` of `fo:table`, a `writing-mode` of a table that is not that around it, and
   `visibility="collapse"` of a row have no effect (warning).
+- A caption beside its table (`caption-side="start"` or `"end"` and the like) is put before or
+  after it (warning).
 - `fo:retrieve-table-marker` has no effect (warning).
 
 ## Graphics
 
 - Pictures are PNG, JPEG, BMP, GIF, TIFF and SVG; in WebAssembly, GIF and TIFF only if the
   package is built with the features of these names. What an output format cannot show of an
-  SVG picture is reported. WMF, EMF, EPS and PDF are not supported (warning).
+  SVG picture is reported. WebP, WMF, EMF, EPS and PDF are not supported. A picture that cannot be
+  shown is reported as an error and left out; the rest of the document is converted.
 - Nothing is loaded from the network.
-- Rounded corners are extensions of Apache FOP and are missing.
+- A gradient as `background-image`, an extension, is not painted, and
+  `background-attachment="fixed"` counts as `scroll` (warnings).
+- Rounded corners have names of their own: `x-border-radius` and
+  `x-border-before-start-radius` and so on. Those of Apache FOP (`fox:border-radius`) have no
+  effect (warning).
 
 ## Output formats
 
 | Format | Limits |
 |---|---|
-| PDF | The standard fonts are not embedded, except for PDF/A; all others are, but no WOFF, Type 1 or CFF2 fonts. A character without a font is printed as a box. The starting state, colour and style of bookmarks have no effect (warning). Tagged PDF, PDF/UA, PDF/X, forms and PDF 2.0 are missing |
-| PDF/A | `--pdfa` writes PDF/A-1b, or fails with a list of what stands in the way. All text has to be in embedded TrueType fonts. The files were **not checked with an independent validator** such as veraPDF |
+| PDF | The standard fonts are not embedded; all others are, but no WOFF, Type 1 or CFF2 fonts. A character without a font is printed as a box. The starting state, colour and style of bookmarks have no effect (warning). Tagged PDF, PDF/UA, PDF/X, forms and PDF 2.0 are missing |
+| PDF/A | `--pdfa` writes PDF/A-1b, or fails with a list of what stands in the way. All text has to be in embedded TrueType fonts; similar ones of the system, such as Liberation, take the place of the standard fonts. The files were **not checked with an independent validator** such as veraPDF |
 | Encryption | Passwords on the command line can be seen by other users of the computer; in a configuration file they are plain text. Encrypted files cannot be checked with `--render-verify` |
-| SVG | Fonts are named, not embedded. Without them, a viewer shows other letters, but in the right places; Arabic and Indian words have one place each. Links inside the document are missing |
+| SVG | Fonts are named, not embedded. Without them, a viewer shows other letters, but in the right places; Arabic and Indian words have one place each. Links to other pages are left out (warning) |
 | PostScript | The standard fonts have to be in the printer. Other fonts are embedded as outlines (type 3), which printers do not hint. A character without a font is printed as a box. Transparent colours are mixed with white, not with what lies beneath. No EPS, duplex or tray options |
 | PNG, JPEG | The standard fonts are drawn with similar ones of the system, such as Liberation; without any, the conversion of such a text fails. Characters that only a coloured font of the system has, such as many emoji, are shown, but with the warning `fonts.glyph-missing`; glyphs of the font table `SVG ` have one colour |
 | Plain text | Borders are not drawn, and there are no options for the encoding or the pitch |
@@ -179,8 +188,9 @@ still be unusable.
   `xsl:merge`, `xsl:evaluate` and schemas. `xsl:result-document` with an address writes nothing.
   Parameters are strings. A transformation needs about 3 KB of memory for each element of
   its result, and there is no limit for that, only for its time and its steps. A
-  stylesheet can build a tree with ten thousands of levels step by step, or with `parse-xml()`; copying it ends the program, because the library
-  calls itself for every level.
+  stylesheet can build a tree with ten thousands of levels step by step, or with
+  `parse-xml()`; copying it ends the program, because the library calls itself for every
+  level.
 - The time limit works at any moment, except while the document is parsed.
 - `--validate-only` calls a document valid if it can be read. Elements that are
   not allowed where they are give a warning only.
@@ -189,12 +199,13 @@ still be unusable.
 
 ## Memory and speed
 
-- The document is kept in memory, but its pages are written and forgotten one by one. A
-  report of 2000 pages, with 13 MB of XSL-FO, needs about 70 MB.
+- The document is kept in memory, but its pages are written and forgotten one by one. A PDF
+  file of 2000 pages full of text, from 14 MB of XSL-FO, needed 56 MB.
 - A page that cites the number of a later page, as in "page 3 of 12", waits for it. A PDF
   file has room for the number, so that the page itself is written at once. All other
   formats keep the page until then: with such a footer on every page, the memory grows
-  with the number of pages, by about 200 to 400 KB for each.
+  with the number of pages. 1000 pages of 6000 letters as PostScript or SVG needed 239 MB,
+  which is about 220 KB for each page.
 - The Python and WebAssembly functions return the whole output, and SVG for standard output
   is made as a whole too.
 - No comparison with the speed or memory use of Apache FOP exists. The figures
@@ -205,8 +216,9 @@ still be unusable.
 The command line is compatible for the options that are implemented, but the
 output is not. Do not replace Apache FOP with this version. Extensions
 (`fox:`), the intermediate format, the area tree as XML, and the formats PCL,
-AFP, RTF and TIFF are missing. A line is 1.2 times as high as the font size by default, as in Apache FOP. A page without a
-size is A4. A migration guide will follow when the output can be compared.
+AFP, RTF and TIFF are missing. A line is 1.2 times as high as the font size by default, as
+in Apache FOP. A page without a size is A4. A migration guide will follow when the output
+can be compared.
 
 ## Reporting problems
 

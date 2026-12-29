@@ -57,6 +57,11 @@ pub use raster::{RasterFormat, RasterPageSink, RasterRenderer};
 pub use svg::{SvgDocument, SvgPage, SvgPageSink, SvgRenderer};
 pub use text::{TextPageSink, TextRenderer};
 
+/// The examples of the README are tests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;
+
 #[cfg(test)]
 mod tests {
     use fop_core::FoTree;

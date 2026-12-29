@@ -65,3 +65,8 @@ pub use area::{PageArea, PageNode, PageNodeKind, PageSink};
 pub use flow::DocumentLayout;
 pub use fop_types::{FopError, Result};
 pub use services::Services;
+
+/// The examples of the README are tests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;
