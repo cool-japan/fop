@@ -142,6 +142,18 @@ impl<'t> Walk<'t> {
         self.retrieved.clone().map(Origin)
     }
 
+    /// Whether the place is in a marker that an `fo:retrieve-table-marker` retrieves
+    #[must_use]
+    pub fn is_in_table_marker(&self) -> bool {
+        let retriever = self.retrieved.as_ref().map(|r| r.retriever);
+        retriever.is_some_and(|id| {
+            matches!(
+                data(self.tree, id),
+                Some(FoNodeData::RetrieveTableMarker { .. })
+            )
+        })
+    }
+
     /// The same walk once more, from the place where it is
     #[must_use]
     pub fn again(&self) -> Self {

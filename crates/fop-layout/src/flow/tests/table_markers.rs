@@ -411,6 +411,49 @@ fn ids_and_references_in_what_is_retrieved() {
     assert!(found.iter().all(|text| text.contains("is not on any page")));
 }
 
+/// 6.13.5 allows footnotes and before-floats in a marker. Which one is retrieved is known when
+/// the breaks are chosen, so that they cannot go to an end of the page. Each stands in the
+/// header of its own page, and an event tells so.
+#[test]
+fn footnotes_and_floats_in_what_is_retrieved() {
+    let note = |n: usize| {
+        format!(
+            r#"<fo:footnote><fo:inline>*</fo:inline><fo:footnote-body><fo:block>N{n}</fo:block></fo:footnote-body></fo:footnote>"#
+        )
+    };
+    let float =
+        |n: usize| format!(r#"*<fo:float float="before"><fo:block>N{n}</fo:block></fo:float>"#);
+    for (name, away) in [
+        ("footnote", &note as &dyn Fn(usize) -> String),
+        ("before-float", &float),
+    ] {
+        let rows: Vec<_> = (1..=4)
+            .map(|n| marked(&format!("{n}{}", away(n)), "x"))
+            .collect();
+        let head = header(&row("", &[cell("", &format!("H{}", retrieve("m", "")))]));
+        let content = table("", &["60pt"], &(head + &body(&rows)));
+        let job = Job::new();
+        // Two lines of the header and two rows
+        let pages = on_pages(&job, (60, 48), &content);
+        assert_eq!(texts(&pages), ["H1*|N1|x|x", "H3*|N3|x|x"], "{name}");
+        let found = messages(&job);
+        let expected = format!("a {name} is not allowed there");
+        assert!(!found.is_empty());
+        assert!(
+            found.iter().all(|text| text.ends_with(&expected)),
+            "{found:?}"
+        );
+    }
+    // One of the header itself is a footnote of the page where the table begins.
+    let head = header(&row(
+        "",
+        &[cell("", &format!("H{}{}", note(0), retrieve("m", "")))],
+    ));
+    let rows: Vec<_> = (1..=4).map(|n| marked(&n.to_string(), "x")).collect();
+    let content = table("", &["60pt"], &(head + &body(&rows)));
+    assert_eq!(on((60, 48), &content), ["H*1|x|x|N0", "H*3|x|x"]);
+}
+
 /// Collapsed borders beside retrieved rows are those of the rows that are on the page.
 #[test]
 fn collapsed_borders_of_retrieved_rows() {

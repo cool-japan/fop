@@ -310,7 +310,7 @@ impl Gather<'_> {
                 Visit::Enter(_, node)
                     if node.data == FoNodeData::FootnoteBody
                         && !self.all.in_leader
-                        && !self.all.surroundings.has_notes =>
+                        && !self.has_notes(walk) =>
                 {
                     break;
                 }
@@ -371,6 +371,13 @@ impl Gather<'_> {
             }
             open.frame = Arc::new(frame);
         }
+    }
+
+    /// Whether footnotes and before-floats can go to the ends of the page. What the header or
+    /// footer of a table retrieves is known when the breaks of the page have been chosen, and
+    /// then it is too late.
+    fn has_notes(&self, walk: &Walk<'_>) -> bool {
+        self.all.surroundings.has_notes && !walk.is_in_table_marker()
     }
 
     fn style(&mut self, style: &Arc<ComputedStyle>) -> FontStyles {
@@ -448,7 +455,7 @@ impl Gather<'_> {
                 self.open(walk.tree(), id, &style, false);
             }
             FoNodeData::Footnote => {
-                if !self.all.surroundings.has_notes {
+                if !self.has_notes(walk) {
                     self.report_misplaced(node, "footnote")?;
                 }
                 self.open(walk.tree(), id, &style, false);
@@ -456,7 +463,7 @@ impl Gather<'_> {
             // The body is no part of the line. One that has no other place is laid out like
             // a block (6.12.3).
             FoNodeData::FootnoteBody => {
-                if self.all.surroundings.has_notes && !self.all.in_leader {
+                if self.has_notes(walk) && !self.all.in_leader {
                     let link = self.all.link(walk.tree());
                     self.away(Away::Note(Arc::new(Note {
                         kind: InsertKind::Footnote,
@@ -498,7 +505,7 @@ impl Gather<'_> {
                 self.unbind();
                 walk.skip_content();
             }
-            FoNodeData::Float if self.all.surroundings.has_notes => {
+            FoNodeData::Float if self.has_notes(walk) => {
                 let link = self.all.link(walk.tree());
                 self.away(Away::Note(Arc::new(Note {
                     kind: InsertKind::BeforeFloat,

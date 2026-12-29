@@ -162,6 +162,9 @@ still be unusable.
   its table goes on: that for the marker with the most rows or the most text. On a page where
   it needs less, its last row is higher. One that needs more reaches over the rows beside it
   (warning `layout.content-overflow`).
+- Footnotes and before-floats that a header or footer retrieves in this way stand where they
+  are retrieved (warning `layout.misplaced-note`). A header or footer that is as high as a page
+  is not repeated and retrieves nothing (warning `layout.header-not-repeated`).
 
 ## Graphics
 
@@ -202,9 +205,9 @@ still be unusable.
   completely, and the essentials of 2.0 and 3.0, but no streaming, packages,
   `xsl:merge`, `xsl:evaluate` and schemas. `xsl:result-document` with an address writes nothing.
   Parameters are given as text. The result and the variables of a stylesheet are limited, but
-  not the length of a single string, or the memory for many of them at once: a hostile
-  stylesheet that makes them longer and longer uses up the memory. Run those of strangers
-  in a process with a limit of its own.
+  not the length of a string or of a sequence, or the memory for many of them at once: a
+  hostile stylesheet that makes them longer and longer uses up the memory before the time
+  limit ends it. Run those of strangers in a process with a limit of its own.
 - The time limit works at any moment, except while the document is parsed.
 - `--validate-only` calls a document valid if it can be read. Elements that are
   not allowed where they are give a warning only.
