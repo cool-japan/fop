@@ -105,6 +105,13 @@ impl<'a, 'input> Finder<'a, 'input> {
     }
 
     fn element(&mut self, node: Node<'a, 'input>) {
+        // Animations are not shown, and their `fill` is no colour (SVG 1.1, 19.2.8).
+        if matches!(
+            node.tag_name().name(),
+            "animate" | "animateColor" | "animateMotion" | "animateTransform" | "set"
+        ) {
+            return;
+        }
         let subject = || label(node);
         for attribute in node.attributes() {
             let (name, value) = (attribute.name(), attribute.value());
@@ -711,6 +718,8 @@ mod tests {
             r#"<rect width="0" height="5"/><rect width="1e1px" height="+.5E1%"/>"#,
             r#"<circle r="0"/><circle r="1em"/><ellipse rx="3"/><ellipse rx="auto" ry="3mm"/>"#,
             r#"<polyline points=""/><polygon points="1,2 3-4.5.5 6 , 7 8"/>"#,
+            r#"<g><set fill="freeze"/><animate fill="freeze"/><animateMotion fill="remove"/></g>"#,
+            r#"<g><animateColor fill="freeze"/><animateTransform fill="freeze"/></g>"#,
             r#"<path/><path d=""/><path d=" M0 0 10-5.5z m1,1l.5.5L1 2 3 4H5V6h.1.2"/>"#,
             r#"<path d="M0,0C1 2 3 4 5 6 1 2 3 4 5 6S1 2 3 4Q1 2 3 4T5 6a1 1 0 0110 10 1,1,0,1,0,5,5"/>"#,
             r#"<g transform="translate(1) scale(2,3),rotate(45 1 2)skewX(1) matrix(1 0 0 1 0 0)"/>"#,

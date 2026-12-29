@@ -410,6 +410,22 @@ pub(super) fn check(
     Ok(sum.height)
 }
 
+/// Rules of a style sheet that the reader leaves out
+const AT_RULES: [(&str, &str); 3] = [
+    (
+        "@font-face",
+        "the fonts of @font-face in an SVG image are not loaded; those of the job are used",
+    ),
+    (
+        "@import",
+        "a style sheet that an SVG image imports is not loaded",
+    ),
+    (
+        "@media",
+        "the rules in @media in an SVG image are left out, whatever medium they are for",
+    ),
+];
+
 /// What the reader ignores although a browser would show it. It loads nothing for an image
 /// that is in another one.
 pub(super) fn ignored(document: &Document<'_>, is_nested: bool) -> Vec<&'static str> {
@@ -438,14 +454,13 @@ pub(super) fn ignored(document: &Document<'_>, is_nested: bool) -> Vec<&'static 
                     let mut texts = node.children().filter_map(|child| child.text());
                     texts.any(|text| text.contains(rule))
                 };
-                if has("@font-face") {
-                    "the fonts of @font-face in an SVG image are not loaded; those of the job \
-                     are used"
-                } else if has("@import") {
-                    "a style sheet that an SVG image imports is not loaded"
-                } else {
-                    continue;
+                let rules = AT_RULES.iter().filter(|(rule, _)| has(rule));
+                for (_, what) in rules {
+                    if !found.contains(what) {
+                        found.push(*what);
+                    }
                 }
+                continue;
             }
             _ => continue,
         };

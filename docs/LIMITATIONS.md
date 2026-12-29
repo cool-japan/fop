@@ -257,7 +257,8 @@ still be unusable.
 - Mistakes in an SVG picture, such as a path that ends too early or a reference to something that
   is not there, are reported (warning `render.svg-simplified`, at most 20 for each picture), and
   the parts are left out. Those in style sheets of the picture are found only in part: a
-  reference that goes round in a circle there is not reported.
+  reference that goes round in a circle there is not reported. Rules in `@media` are left out
+  (the same warning), also those for print.
 - Nothing is loaded from the network.
 - A gradient as `background-image`, an extension, is not painted, and
   `background-attachment="fixed"` counts as `scroll` (warnings).

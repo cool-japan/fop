@@ -202,3 +202,24 @@ fn long_texts_and_styles_are_refused() {
     assert!(cost(&on_path(100)).is_ok());
     is_too_large(&on_path(50_000));
 }
+
+/// Each kind of rule that is left out is said once, whatever else is in the style sheets.
+#[test]
+fn rules_that_are_left_out_are_said() {
+    let found = |styles: &str| {
+        let source = format!("<svg>{styles}<rect width=\"1\" height=\"1\"/></svg>");
+        super::ignored(&Document::parse(&source).expect("test: XML"), false)
+    };
+    let media = "the rules in @media in an SVG image are left out, whatever medium they are for";
+    let fonts = "the fonts of @font-face in an SVG image are not loaded; those of the job are used";
+    let print = "@media print{rect{fill:red}}";
+    assert_eq!(found("<style>rect{fill:red}</style>"), [""; 0]);
+    assert_eq!(
+        found(&format!("<style>{print}</style><style>{print}</style>")),
+        [media]
+    );
+    assert_eq!(
+        found(&format!("<style>{print}@font-face{{}}</style>")),
+        [fonts, media]
+    );
+}
