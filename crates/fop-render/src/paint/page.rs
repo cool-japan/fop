@@ -147,6 +147,7 @@ struct Open {
     transforms: bool,
     is_link: bool,
     is_group: bool,
+    is_column: bool,
     outside: Surroundings,
 }
 
@@ -209,6 +210,7 @@ impl<'a> PageWalker<'a> {
                 transforms: false,
                 is_link: false,
                 is_group: false,
+                is_column: false,
                 outside: now,
             };
             if is_page && open.is_empty() {
@@ -231,6 +233,10 @@ impl<'a> PageWalker<'a> {
                         now.matrix = concat(matrix, now.matrix);
                         inside.transforms = true;
                     }
+                }
+                PageNodeKind::Column => {
+                    painter.begin_column();
+                    inside.is_column = true;
                 }
                 PageNodeKind::Block(decoration) | PageNodeKind::InlineBox(decoration) => {
                     let opacity = f64::from(decoration.style.background.opacity);
@@ -445,6 +451,9 @@ fn close(open: &mut Vec<Open>, number: usize, now: &mut Surroundings, painter: &
         }
         if last.clips {
             painter.end_clip();
+        }
+        if last.is_column {
+            painter.end_column();
         }
         *now = last.outside;
     }

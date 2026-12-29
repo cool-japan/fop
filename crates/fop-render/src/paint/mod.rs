@@ -136,6 +136,9 @@ pub(crate) trait Painter {
     fn late(&mut self, _place: u32, _around: &Surroundings) {}
     /// The next area on a finished page that is in no other one
     fn begin_part(&mut self, _node: &PageNode) {}
+    /// Everything up to `end_column` is read before what follows.
+    fn begin_column(&mut self) {}
+    fn end_column(&mut self) {}
 
     // The rest is for SVG images. A format without them shows nothing of it.
 

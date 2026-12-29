@@ -6,11 +6,12 @@ use super::inserts::{InsertKind, Inserts};
 use super::master::Region;
 use super::regions::whole;
 use super::stack::Stack;
-use crate::area::page::PageNode;
+use crate::area::page::{close, open, PageNode, PageNodeKind};
 use crate::flow::block::source::report_lines;
 use crate::flow::block::BlockItem;
 use crate::flow::build::build_part;
 use crate::flow::element::List;
+use crate::flow::inline::place::points;
 use crate::flow::reference::References;
 use crate::flow::Mpt;
 use crate::Services;
@@ -121,11 +122,18 @@ impl<'c> Content<'c> {
                 continue;
             }
             let mut reference = body.reference(text + part.place.used, bound_at_end);
+            let mut column = None;
             if part.columns > 1 {
                 let start = columns.start(part.place.column);
                 reference = reference.cell(start, columns.width);
+                let place = reference.area_of(0..columns.width, 0..part.height);
+                let node = PageNode::new(body.node, place.map(points), PageNodeKind::Column);
+                column = Some(open(nodes, node));
             }
             build_part(nodes, self.list, part, &reference, references, services)?;
+            if let Some(column) = column {
+                close(nodes, column);
+            }
         }
         build(InsertKind::Footnote, below, nodes, references)
     }

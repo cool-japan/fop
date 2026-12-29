@@ -154,6 +154,7 @@ impl<'a> AreaTreeSink<'a> {
                 self.report_background(node.node, decoration)?;
                 new(AreaType::Block).with_traits(decorated(decoration, false))
             }
+            PageNodeKind::Column => new(AreaType::Column),
             PageNodeKind::InlineBox(decoration) => {
                 self.report_background(node.node, decoration)?;
                 let is_turned = is_turned(&decoration.style);

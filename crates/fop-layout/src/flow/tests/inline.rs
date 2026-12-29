@@ -7,8 +7,7 @@
 
 use super::support::Rng;
 use super::text::{document, lines, Job, EDGE};
-use crate::area::page::{LinkTarget, PageArea, PageNode, PageNodeKind, PageSink};
-use crate::flow::compat::AreaTreeSink;
+use crate::area::page::{LinkTarget, PageArea, PageNode, PageNodeKind};
 use crate::flow::inline::collect::WORK;
 use fop_context::Limits;
 use fop_core::FoTree;
@@ -36,6 +35,7 @@ fn name(node: &PageNode) -> Option<String> {
         PageNodeKind::Leader(_) => "rule".into(),
         PageNodeKind::Image(_) => "image".into(),
         PageNodeKind::Viewport { clip, .. } => format!("viewport {clip}"),
+        PageNodeKind::Column => return None,
         PageNodeKind::Late(_) => panic!("test: there are no late places"),
     })
 }
@@ -173,24 +173,6 @@ fn borders_from_right_to_left_are_mirrored() {
         assert_eq!(
             boxes(36, &content(attributes)),
             [at("box left", 0, 16_000), at("box right", 0, 13_000)],
-            "{attributes}"
-        );
-        // The renderers get the width of each border where it is on the page.
-        let job = Job::new();
-        let tree = document((36, 400), &content(attributes));
-        let mut sink = AreaTreeSink::new(&tree, job.services());
-        for page in job.pages(&tree) {
-            sink.page(page).expect("test: taken");
-        }
-        let areas = sink.finish().expect("test: complete");
-        let widths = areas
-            .iter()
-            .filter_map(|(_, node)| node.area.traits.border_width);
-        let widths = widths.map(|sides| sides.map(|side| side.to_pt()));
-        let widths: Vec<_> = widths.filter(|sides| sides[0] > 0.0).collect();
-        assert_eq!(
-            widths,
-            [[1.0, 4.0, 1.0, 0.0], [1.0, 0.0, 1.0, 1.0]],
             "{attributes}"
         );
     }

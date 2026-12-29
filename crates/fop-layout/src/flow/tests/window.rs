@@ -408,6 +408,7 @@ fn write_nodes(nodes: &[PageNode], out: &mut String) {
                 let text: String = glyphs.map(|glyph| glyph.cluster_text).collect();
                 writeln!(out, "text {} {text}", run.baseline)
             }
+            PageNodeKind::Column => writeln!(out, "column"),
             PageNodeKind::Leader(_) => writeln!(out, "leader"),
             PageNodeKind::Image(id) => writeln!(out, "image {id:?}"),
             PageNodeKind::Link(target) => writeln!(out, "link {target:?}"),

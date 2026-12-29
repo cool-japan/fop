@@ -533,7 +533,7 @@ fn objects_that_are_left_out_are_reported_with_their_place() {
         [
             ("layout.misplaced-note", Some("footnote"), Some(1)),
             // The store of the images reports what it cannot get.
-            ("resources.not-found", None, None)
+            ("resources.not-found", None, Some(2))
         ]
     );
 }

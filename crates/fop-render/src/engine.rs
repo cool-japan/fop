@@ -169,7 +169,8 @@ struct Inner {
 impl Conversion {
     /// For a renderer that is used without an engine: the standard fonts, with
     /// problems in the log
-    pub(crate) fn standard() -> Self {
+    #[must_use]
+    pub fn standard() -> Self {
         let policy = FontPolicy {
             need_embedding: true,
             standard_fonts: StandardFonts::ByName,

@@ -2,7 +2,7 @@
 
 use super::glyphs::{Drawn, Look};
 use super::*;
-use crate::paint::Lines;
+use crate::paint::TextRun;
 
 #[allow(dead_code)]
 #[path = "../../../fop-fonts/tests/support/build_font.rs"]
@@ -10,37 +10,13 @@ pub(super) mod build_font;
 
 mod files {
     use super::*;
-    use fop_layout::area::{Area, TraitSet};
-    use fop_layout::AreaType;
-    use fop_types::{Color, Length, Rect};
+    use crate::sheet::{at, laid_out, placed, texts};
 
-    fn create_test_area_tree() -> AreaTree {
-        let mut tree = AreaTree::new();
+    const A4: (f64, f64) = (595.276, 841.89);
 
-        // Create a simple page with some content
-        let page_area = Area {
-            area_type: AreaType::Page,
-            geometry: Rect {
-                x: Length::ZERO,
-                y: Length::ZERO,
-                width: Length::from_mm(210.0),  // A4 width
-                height: Length::from_mm(297.0), // A4 height
-            },
-            traits: TraitSet {
-                background_color: Some(Color::WHITE),
-                ..Default::default()
-            },
-            content: None,
-            keep_constraint: None,
-            break_before: None,
-            break_after: None,
-            widows: 2,
-            orphans: 2,
-            child_flow: Default::default(),
-        };
-
-        tree.add_area(page_area);
-        tree
+    /// An empty page
+    fn document() -> FoTree {
+        placed(A4, "")
     }
 
     #[test]
@@ -58,9 +34,9 @@ mod files {
     #[test]
     fn test_render_to_png() {
         let renderer = RasterRenderer::new(72);
-        let area_tree = create_test_area_tree();
+        let document = document();
 
-        let result = renderer.render_to_raster(&area_tree, RasterFormat::Png);
+        let result = renderer.convert(&document, RasterFormat::Png);
         assert!(result.is_ok());
 
         let pages = result.expect("test: should succeed");
@@ -74,9 +50,9 @@ mod files {
     #[test]
     fn test_render_to_jpeg() {
         let renderer = RasterRenderer::new(72);
-        let area_tree = create_test_area_tree();
+        let document = document();
 
-        let result = renderer.render_to_raster(&area_tree, RasterFormat::Jpeg { quality: 90 });
+        let result = renderer.convert(&document, RasterFormat::Jpeg { quality: 90 });
         assert!(result.is_ok());
 
         let pages = result.expect("test: should succeed");
@@ -90,36 +66,36 @@ mod files {
     #[test]
     fn test_different_dpi_values() {
         let dpis = [72, 96, 150, 300];
-        let area_tree = create_test_area_tree();
+        let document = document();
 
         for dpi in dpis {
             let renderer = RasterRenderer::new(dpi);
-            let result = renderer.render_to_raster(&area_tree, RasterFormat::Png);
+            let result = renderer.convert(&document, RasterFormat::Png);
             assert!(result.is_ok(), "Failed at {} DPI", dpi);
         }
     }
 
     #[test]
     fn test_jpeg_quality_range() {
-        let area_tree = create_test_area_tree();
+        let document = document();
         let renderer = RasterRenderer::new(72);
 
         for quality in [10, 50, 75, 90, 100] {
-            let result = renderer.render_to_raster(&area_tree, RasterFormat::Jpeg { quality });
+            let result = renderer.convert(&document, RasterFormat::Jpeg { quality });
             assert!(result.is_ok(), "Failed at quality {}", quality);
         }
     }
 
     #[test]
     fn test_png_larger_than_jpeg() {
-        let area_tree = create_test_area_tree();
+        let document = document();
         let renderer = RasterRenderer::new(72);
 
         let png = renderer
-            .render_to_raster(&area_tree, RasterFormat::Png)
+            .convert(&document, RasterFormat::Png)
             .expect("test: should succeed");
         let jpeg = renderer
-            .render_to_raster(&area_tree, RasterFormat::Jpeg { quality: 75 })
+            .convert(&document, RasterFormat::Jpeg { quality: 75 })
             .expect("test: should succeed");
 
         // PNG should typically be larger for simple graphics
@@ -130,16 +106,16 @@ mod files {
 
     #[test]
     fn test_high_dpi_produces_larger_output() {
-        let area_tree = create_test_area_tree();
+        let document = document();
 
         let low_dpi = RasterRenderer::new(72);
         let high_dpi = RasterRenderer::new(300);
 
         let low_result = low_dpi
-            .render_to_raster(&area_tree, RasterFormat::Png)
+            .convert(&document, RasterFormat::Png)
             .expect("test: should succeed");
         let high_result = high_dpi
-            .render_to_raster(&area_tree, RasterFormat::Png)
+            .convert(&document, RasterFormat::Png)
             .expect("test: should succeed");
 
         // Higher DPI should produce larger files
@@ -174,18 +150,15 @@ mod files {
         let context = Context::default();
         let fonts = FontSetBuilder::new().add_bytes(font.into()).build(&context);
         let system = Engine::new(fonts.expect("test: fonts")).conversion(context, POLICY);
-        let mut tree = AreaTree::new();
-        let side = Length::from_pt(20.0);
-        let text = "\u{65E5}\u{416}".to_string();
-        let area = Area::text(Rect::new(side, side, side, side), text).with_traits(TraitSet {
-            font_size: Some(side),
-            ..TraitSet::default()
-        });
-        let id = tree.add_area(area.clone());
-        let lines = Lines::collect(&Conversion::standard(), &tree).expect("test: lines");
-        let mut glyphs = Glyphs::new(lines.conversion(), Some(&system), None);
-        let frame = crate::paint::Frame::new(0.0, 0.0, 20.0, 20.0);
-        let run = lines.run(id, &area, frame).expect("test: run");
+        let text = r#"<fo:block font-size="20pt">日Ж</fo:block>"#;
+        let document = placed((40.0, 40.0), &at([0.0, 0.0, 40.0, 20.0], "", text));
+        let standard = Conversion::standard();
+        let pages = laid_out(&standard, &document);
+        let [(run, x)] = texts(&pages[0])[..] else {
+            panic!("test: one text");
+        };
+        let run = TextRun::of_page(&standard, run, x).expect("test: visible");
+        let mut glyphs = Glyphs::new(&standard, Some(&system), None);
         let drawn = glyphs.drawn(&run).expect("test: glyphs");
         let mut across = Vec::new();
         for drawn in &drawn {
@@ -205,76 +178,14 @@ mod files {
         // The letter is made narrower by 10 / 16: 20 + 1 x 0.625, 20 + 15 x 0.625
         assert_eq!(across, [1.0, 19.0, 20.625, 29.375], "{drawn:?}");
     }
-}
-
-mod more_files {
-    use super::*;
-    use fop_layout::area::{Area, TraitSet};
-    use fop_layout::AreaType;
-    use fop_types::{Color, Length, Rect};
-
-    #[allow(dead_code)]
-    fn two_page_area_tree() -> AreaTree {
-        let mut tree = AreaTree::new();
-        for _ in 0..2 {
-            let area = Area {
-                area_type: AreaType::Page,
-                geometry: Rect {
-                    x: Length::ZERO,
-                    y: Length::ZERO,
-                    width: Length::from_mm(210.0),
-                    height: Length::from_mm(297.0),
-                },
-                traits: TraitSet {
-                    background_color: Some(Color::WHITE),
-                    ..Default::default()
-                },
-                content: None,
-                keep_constraint: None,
-                break_before: None,
-                break_after: None,
-                widows: 2,
-                orphans: 2,
-                child_flow: Default::default(),
-            };
-            tree.add_area(area);
-        }
-        tree
-    }
-
-    fn single_page_tree() -> AreaTree {
-        let mut tree = AreaTree::new();
-        let area = Area {
-            area_type: AreaType::Page,
-            geometry: Rect {
-                x: Length::ZERO,
-                y: Length::ZERO,
-                width: Length::from_mm(210.0),
-                height: Length::from_mm(297.0),
-            },
-            traits: TraitSet {
-                background_color: Some(Color::WHITE),
-                ..Default::default()
-            },
-            content: None,
-            keep_constraint: None,
-            break_before: None,
-            break_after: None,
-            widows: 2,
-            orphans: 2,
-            child_flow: Default::default(),
-        };
-        tree.add_area(area);
-        tree
-    }
 
     #[test]
     fn test_png_magic_bytes() {
         // PNG starts with: 0x89 'P' 'N' 'G' 0x0D 0x0A 0x1A 0x0A
         let renderer = RasterRenderer::new(72);
-        let tree = single_page_tree();
+        let document = document();
         let pages = renderer
-            .render_to_raster(&tree, RasterFormat::Png)
+            .convert(&document, RasterFormat::Png)
             .expect("test: should succeed");
         assert_eq!(
             &pages[0][..8],
@@ -285,9 +196,9 @@ mod more_files {
     #[test]
     fn test_jpeg_magic_bytes() {
         let renderer = RasterRenderer::new(72);
-        let tree = single_page_tree();
+        let document = document();
         let pages = renderer
-            .render_to_raster(&tree, RasterFormat::Jpeg { quality: 80 })
+            .convert(&document, RasterFormat::Jpeg { quality: 80 })
             .expect("test: should succeed");
         // JPEG SOI marker: FF D8
         assert_eq!(pages[0][0], 0xFF);
@@ -316,14 +227,14 @@ mod more_files {
 
     #[test]
     fn test_higher_jpeg_quality_produces_different_bytes() {
-        let tree = single_page_tree();
+        let document = document();
         let renderer = RasterRenderer::new(72);
 
         let low = renderer
-            .render_to_raster(&tree, RasterFormat::Jpeg { quality: 10 })
+            .convert(&document, RasterFormat::Jpeg { quality: 10 })
             .expect("test: should succeed");
         let high = renderer
-            .render_to_raster(&tree, RasterFormat::Jpeg { quality: 95 })
+            .convert(&document, RasterFormat::Jpeg { quality: 95 })
             .expect("test: should succeed");
 
         // Different quality → different output bytes (for non-trivial images)
@@ -333,44 +244,26 @@ mod more_files {
     }
 
     #[test]
-    fn test_empty_tree_produces_no_pages() {
-        let renderer = RasterRenderer::new(96);
-        let tree = AreaTree::new();
-        let result = renderer
-            .render_to_raster(&tree, RasterFormat::Png)
-            .expect("test: should succeed");
-        assert!(result.is_empty());
+    fn no_pages_make_no_files() {
+        let conversion = Conversion::standard();
+        let document = document();
+        let renderer = RasterRenderer::new(96).with_conversion(&conversion);
+        let sink = renderer.stream(&document, RasterFormat::Png, |_, _| panic!("test: no page"));
+        sink.finish().expect("test: should succeed");
     }
 }
 
 /// What the images show.
 mod pages {
     use super::*;
-    use fop_layout::area::TraitSet;
-    use fop_layout::{Area, AreaType};
-    use fop_types::{Length, Rect};
+    use crate::sheet::{at, give, page, pages, picture, placed};
 
-    fn rect(x: f64, y: f64, width: f64, height: f64) -> Rect {
-        Rect::new(
-            Length::from_pt(x),
-            Length::from_pt(y),
-            Length::from_pt(width),
-            Length::from_pt(height),
-        )
+    fn document(size: (f64, f64), objects: &[String]) -> FoTree {
+        placed(size, &objects.concat())
     }
 
-    fn document(size: (f64, f64), areas: Vec<Area>) -> AreaTree {
-        let mut tree = AreaTree::new();
-        let page = tree.add_area(Area::new(AreaType::Page, rect(0.0, 0.0, size.0, size.1)));
-        for area in areas {
-            let id = tree.add_area(area);
-            tree.append_child(page, id).expect("test: append");
-        }
-        tree
-    }
-
-    fn first(renderer: RasterRenderer, tree: &AreaTree, format: RasterFormat) -> Vec<u8> {
-        let mut pages = renderer.render_to_raster(tree, format).expect("test");
+    fn first(renderer: RasterRenderer, document: &FoTree, format: RasterFormat) -> Vec<u8> {
+        let mut pages = renderer.convert(document, format).expect("test");
         pages.remove(0)
     }
 
@@ -402,22 +295,18 @@ mod pages {
         }
     }
 
-    fn text(families: &str, frame: Rect, size: f64) -> Area {
-        Area::text(frame, "HHHH".to_string()).with_traits(TraitSet {
-            font_family: Some(families.to_string()),
-            font_size: Some(Length::from_pt(size)),
-            color: Some(fop_types::Color::RED),
-            ..TraitSet::default()
-        })
+    /// Letters of 20pt in a line of 24pt from (20, 40) on
+    fn text(families: &str) -> String {
+        let block = format!(
+            r##"<fo:block font-family="{families}" font-size="20pt" line-height="24pt" color="#ff0000">HHHH</fo:block>"##
+        );
+        at([20.0, 40.0, 100.0, 24.0], "", &block)
     }
 
     #[test]
     fn text_is_visible_where_it_belongs() {
         for families in ["Helvetica", "serif", "Courier", "No Such Font"] {
-            let tree = document(
-                (200.0, 100.0),
-                vec![text(families, rect(20.0, 40.0, 100.0, 24.0), 20.0)],
-            );
+            let tree = document((200.0, 100.0), &[text(families)]);
             let image = decoded(&first(RasterRenderer::new(144), &tree, RasterFormat::Png));
             assert_eq!(image.width, 400);
             let red: Vec<(usize, usize)> = (0..200)
@@ -447,8 +336,8 @@ mod pages {
             None,
             &[255, 0, 0, 0, 0, 255],
         );
-        let image = |x| Area::viewport_with_image(rect(x, 20.0, 30.0, 40.0), file.clone());
-        let tree = document((100.0, 100.0), vec![image(10.0), image(60.0)]);
+        let image = |x| picture([x, 20.0, 30.0, 40.0], "", &file);
+        let tree = document((100.0, 100.0), &[image(10.0), image(60.0)]);
         let png = decoded(&first(RasterRenderer::new(72), &tree, RasterFormat::Png));
         for left in [10, 60] {
             // The first row is at the top. The middle is smoothed.
@@ -491,11 +380,11 @@ mod pages {
             (gray.clone(), black, white),
             (with_orientation(&gray, 2), white, black),
         ];
-        let areas = cases.iter().enumerate().map(|(index, (file, ..))| {
-            let frame = rect(20.0 * index as f64, 0.0, 20.0, 20.0);
-            Area::viewport_with_image(frame, file.clone())
-        });
-        let tree = document((120.0, 20.0), areas.collect());
+        let areas = cases
+            .iter()
+            .enumerate()
+            .map(|(index, (file, ..))| picture([20.0 * index as f64, 0.0, 20.0, 20.0], "", file));
+        let tree = document((120.0, 20.0), &areas.collect::<Vec<_>>());
         let png = decoded(&first(RasterRenderer::new(72), &tree, RasterFormat::Png));
         for (index, (_, left, right)) in cases.iter().enumerate() {
             for (x, color) in [(2, left), (17, right)] {
@@ -593,8 +482,8 @@ mod pages {
         let files = files.into_iter().map(|file| (file, colored));
         let grays = grays.into_iter().map(|file| (file, [[76; 3], [29; 3]]));
         for ((name, file), [left, right]) in files.chain(grays) {
-            let area = Area::viewport_with_image(rect(0.0, 0.0, 80.0, 40.0), file);
-            let tree = document((80.0, 40.0), vec![area]);
+            let area = picture([0.0, 0.0, 80.0, 40.0], "", &file);
+            let tree = document((80.0, 40.0), &[area]);
             let png = decoded(&first(RasterRenderer::new(72), &tree, RasterFormat::Png));
             // Far from the middle, where reduced colours mix
             for (x, color) in [(3, left), (76, right)] {
@@ -609,9 +498,9 @@ mod pages {
     /// quality, but not where they meet.
     #[test]
     fn jpeg_files_have_the_colours_of_the_page() {
-        let mut block = Area::new(AreaType::Block, rect(0.0, 0.0, 32.0, 32.0));
-        block.traits.background_color = Some(fop_types::Color::rgb(200, 30, 60));
-        let tree = document((64.0, 32.0), vec![block]);
+        let color = r##"background-color="#c81e3c""##;
+        let block = at([0.0, 0.0, 32.0, 32.0], color, "<fo:block/>");
+        let tree = document((64.0, 32.0), &[block]);
         for (quality, tolerance) in [(100, 2), (90, 4), (75, 6), (30, 16)] {
             let format = RasterFormat::Jpeg { quality };
             let file = first(RasterRenderer::new(72), &tree, format);
@@ -633,10 +522,9 @@ mod pages {
 
     #[test]
     fn paper_is_white_unless_transparent() {
-        let mut area = Area::new(AreaType::Block, rect(0.0, 0.0, 50.0, 100.0));
-        area.traits.background_color = Some(fop_types::Color::RED);
-        area.traits.opacity = Some(0.5);
-        let tree = document((100.0, 100.0), vec![area]);
+        let color = r##"background-color="#ff0000" opacity="0.5""##;
+        let area = at([0.0, 0.0, 50.0, 100.0], color, "<fo:block/>");
+        let tree = document((100.0, 100.0), &[area]);
 
         let image = decoded(&first(RasterRenderer::new(72), &tree, RasterFormat::Png));
         assert_eq!(image.pixel(75, 50), [255, 255, 255]);
@@ -654,7 +542,7 @@ mod pages {
 
     #[test]
     fn images_know_their_resolution() {
-        let tree = document((72.0, 72.0), Vec::new());
+        let tree = document((72.0, 72.0), &[]);
         let image = decoded(&first(RasterRenderer::new(300), &tree, RasterFormat::Png));
         let dimensions = image.dimensions.expect("test: pHYs");
         // 300 / 0.0254 = 11811.02
@@ -676,7 +564,7 @@ mod pages {
     fn too_large_images_are_errors_and_not_attempted() {
         let error = |size, dpi, format| {
             RasterRenderer::new(dpi)
-                .render_to_raster(&document(size, Vec::new()), format)
+                .convert(&document(size, &[]), format)
                 .expect_err("test: must fail")
                 .to_string()
         };
@@ -687,18 +575,29 @@ mod pages {
         let jpeg = RasterFormat::Jpeg { quality: 80 };
         let message = error((66_000.0, 72.0), 72, jpeg);
         assert!(message.contains("65535"), "{message}");
-        assert!(error((0.0, 72.0), 72, RasterFormat::Png).contains("no image"));
+        // A document has no such page, but another program can make one.
+        let sheet = crate::sheet::Sheet::new(&[]);
+        let renderer = RasterRenderer::new(72).with_conversion(&sheet.conversion);
+        let mut sink = renderer.stream(&sheet.fo, RasterFormat::Png, |_, _| Ok(()));
+        let mut flat = page(0, Vec::new());
+        flat.size = (0, 72_000);
+        let error = give(&mut sink, vec![flat]).expect_err("test: must fail");
+        assert!(error.to_string().contains("no image"), "{error}");
     }
 
     #[test]
     fn pages_are_passed_on_one_by_one() {
-        let mut tree = AreaTree::new();
-        for width in [10.0, 20.0, 30.0] {
-            tree.add_area(Area::new(AreaType::Page, rect(0.0, 0.0, width, 10.0)));
-        }
-        let renderer = RasterRenderer::new(72);
+        let sizes = [10.0, 20.0, 30.0].map(|width| ((width, 10.0), ""));
+        let conversion = Conversion::standard();
+        let renderer = RasterRenderer::new(72).with_conversion(&conversion);
+        let run = |document: &FoTree, each: &mut dyn FnMut(usize, Vec<u8>) -> Result<()>| {
+            let mut sink = renderer.stream(document, RasterFormat::Png, each);
+            conversion.lay_out(document, &mut sink)?;
+            sink.finish()
+        };
+        let document = pages(&sizes);
         let mut seen = Vec::new();
-        let result = renderer.render_pages(&tree, RasterFormat::Png, |number, file| {
+        let result = run(&document, &mut |number, file| {
             seen.push((number, decoded(&file).width));
             Ok(())
         });
@@ -706,7 +605,7 @@ mod pages {
         assert_eq!(seen, [(0, 10), (1, 20), (2, 30)]);
 
         let mut count = 0;
-        let result = renderer.render_pages(&tree, RasterFormat::Png, |number, _| {
+        let result = run(&document, &mut |number, _| {
             count += 1;
             match number {
                 1 => Err(FopError::Generic("the disk is full".to_string())),
@@ -717,13 +616,18 @@ mod pages {
         assert!(error.contains("the disk is full"), "{error}");
         assert_eq!(count, 2);
 
-        // The size of the last page is looked at before the first one is drawn.
-        tree.add_area(Area::new(AreaType::Page, rect(0.0, 0.0, 1e6, 1e6)));
-        let result = renderer.render_pages(&tree, RasterFormat::Png, |number, _| {
-            panic!("test: page {number} was drawn")
+        // The sizes of later pages are not known when the first one is drawn. The page that is
+        // too large ends the job, and says which one it is.
+        let [a, b, c] = sizes;
+        let document = pages(&[a, b, c, ((1e6, 1e6), "")]);
+        let mut count = 0;
+        let result = run(&document, &mut |_, _| {
+            count += 1;
+            Ok(())
         });
         let error = result.expect_err("test: must fail").to_string();
         assert!(error.contains("Page 4"), "{error}");
+        assert_eq!(count, 3);
     }
 
     #[test]

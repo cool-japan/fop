@@ -62,12 +62,9 @@ fn without_boxes(page: &Page) -> Page {
 /// where they are. It has these pages in the order of painting: header, footer, sides, body.
 /// In the letter it has the places of the containers on the page, and in the rows those of the
 /// turned lines. Floats are painted over the blocks beside them, and so after these, but read
-/// before them; separators after the footnotes and before-floats, and these before columns. Columns
-/// are read line by line.
-const OTHER_ORDER: [&str; 16] = [
-    "column/breaks-and-tables",
+/// before them; separators after the footnotes and before-floats, and these before columns.
+const OTHER_ORDER: &[&str] = &[
     "column/notes-and-floats",
-    "column/sections",
     "container/in-rows",
     "container/side-floats",
     "container/window-letter",

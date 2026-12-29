@@ -99,7 +99,7 @@ impl Reference {
 }
 
 /// Places on a page are far smaller than `i32`; others stop at its ends.
-pub(super) fn points(length: Mpt) -> i32 {
+pub(in crate::flow) fn points(length: Mpt) -> i32 {
     Length::from_mpt(length).millipoints()
 }
 

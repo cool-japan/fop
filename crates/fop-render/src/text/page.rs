@@ -59,6 +59,7 @@ impl<'a, W: Write> TextPageSink<'a, W> {
                 height: page.size.1,
                 flows: Vec::new(),
                 region: Region::Body,
+                column: 0,
                 around: vec![(around, None)],
             };
             self.walker
@@ -144,6 +145,8 @@ impl<'a> Regions<'a> {
 /// Texts that are read from top to bottom
 struct Flow {
     region: Region,
+    /// [`Collector::column`]
+    column: usize,
     /// From the coordinates of the texts to the page. Turned text cannot be shown so, and
     /// is upright below the text around it.
     turn: Option<Matrix>,
@@ -157,6 +160,9 @@ struct Collector<'p, 'a> {
     height: i32,
     flows: Vec<Flow>,
     region: Region,
+    /// How many columns have begun and ended. What is beside or between them is read for
+    /// itself.
+    column: usize,
     /// The open clips and transformations. The matrix is that of the last transformation, if
     /// it does not only move its content.
     around: Vec<(Surroundings, Option<Matrix>)>,
@@ -186,13 +192,15 @@ impl Collector<'_, '_> {
             middle: place.y + place.height / 2.0,
             font_size: font_size.max(1.0),
         };
-        let region = self.region;
+        let (region, column) = (self.region, self.column);
+        let place = (region, column, turn);
         let known = self.flows.iter_mut();
-        let mut known = known.filter(|flow| (flow.region, flow.turn) == (region, turn));
+        let mut known = known.filter(|flow| (flow.region, flow.column, flow.turn) == place);
         match known.next() {
             Some(flow) => flow.runs.push(run),
             None => self.flows.push(Flow {
                 region,
+                column,
                 turn,
                 runs: vec![run],
             }),
@@ -211,6 +219,14 @@ impl Painter for Collector<'_, '_> {
                 Region::After
             }
         });
+    }
+
+    fn begin_column(&mut self) {
+        self.column += 1;
+    }
+
+    fn end_column(&mut self) {
+        self.column += 1;
     }
 
     fn begin_clip(&mut self, frame: Frame) {

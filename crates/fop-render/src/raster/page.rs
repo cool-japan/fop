@@ -164,17 +164,16 @@ pub struct RasterPageSink<'a, F> {
 impl<'a, F: FnMut(usize, Vec<u8>) -> Result<()>> RasterPageSink<'a, F> {
     pub(super) fn new(
         fo_tree: &'a FoTree,
+        conversion: &Conversion,
         renderer: RasterRenderer,
         format: RasterFormat,
         each: F,
     ) -> Self {
-        let conversion = renderer.conversion.clone();
-        let conversion = conversion.unwrap_or_else(Conversion::standard);
         Self {
-            walker: PageWalker::new(fo_tree, &conversion),
+            walker: PageWalker::new(fo_tree, conversion),
             held: HeldPages::default(),
-            glyphs: renderer.glyphs(&conversion),
-            pictures: Pictures::of(&conversion),
+            glyphs: renderer.glyphs(conversion),
+            pictures: Pictures::of(conversion),
             renderer,
             format,
             count: 0,

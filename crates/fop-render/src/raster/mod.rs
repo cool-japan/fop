@@ -118,10 +118,11 @@ impl RasterRenderer {
         let conversion = self.conversion.clone();
         let conversion = conversion.unwrap_or_else(Conversion::standard);
         let mut files = Vec::new();
-        let mut sink = self.stream(fo_tree, format, |_, file| {
+        let each = |_, file| {
             files.push(file);
             Ok(())
-        });
+        };
+        let mut sink = RasterPageSink::new(fo_tree, &conversion, self.clone(), format, each);
         conversion.lay_out(fo_tree, &mut sink)?;
         sink.finish()?;
         Ok(files)
@@ -207,7 +208,9 @@ impl RasterRenderer {
         format: RasterFormat,
         each: F,
     ) -> RasterPageSink<'a, F> {
-        RasterPageSink::new(fo_tree, self.clone(), format, each)
+        let conversion = self.conversion.clone();
+        let conversion = conversion.unwrap_or_else(Conversion::standard);
+        RasterPageSink::new(fo_tree, &conversion, self.clone(), format, each)
     }
 
     /// Finds the glyphs for the texts of a document.

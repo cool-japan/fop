@@ -9,9 +9,8 @@ use super::glyphs::Glyphs;
 use super::tests::build_font::FontBuilder;
 use super::*;
 use crate::image_pixels::tests::png_file;
-use crate::paint::Frame;
-use fop_layout::area::{Area, TraitSet};
-use fop_types::{Length, Rect};
+use crate::paint::TextRun;
+use crate::sheet::{at, laid_out, placed, texts};
 use tiny_skia::Pixmap;
 
 const RED: [u8; 3] = [255, 0, 0];
@@ -117,24 +116,21 @@ fn paint(
     text: &str,
     pictures: Option<PictureFonts>,
 ) -> Pixmap {
-    let point = Length::from_pt;
-    let frame = Rect::new(point(10.0), point(10.0), point(120.0), point(100.0));
-    let area = Area::text(frame, text.to_string()).with_traits(TraitSet {
-        font_family: Some(family.to_string()),
-        font_size: Some(point(100.0)),
-        color: Some(fop_types::Color::rgb(0, 128, 0)),
-        ..TraitSet::default()
-    });
-    let mut tree = AreaTree::new();
-    let id = tree.add_area(area.clone());
-    let lines = Lines::collect(conversion, &tree).expect("test: lines");
-    let frame = Frame::new(10.0, 10.0, 120.0, 100.0);
-    let run = lines.run(id, &area, frame).expect("test: run");
+    // A line of 100pt from y = 10 on
+    let block = format!(
+        r##"<fo:block font-family="{family}" font-size="100pt" line-height="100pt" color="#008000">{text}</fo:block>"##
+    );
+    let content = at([10.0, 10.0, 120.0, 100.0], "", &block);
+    let pages = laid_out(conversion, &placed(PAGE, &content));
+    let runs = texts(&pages[0]);
     let pixels = (PAGE.0 as u32, PAGE.1 as u32);
     let mut canvas = Canvas::new(pixels, PAGE).expect("test: canvas");
     canvas.fill_with(Color::WHITE);
-    let mut glyphs = Glyphs::new(lines.conversion(), None, pictures);
-    glyphs.paint(&run, &mut canvas).expect("test: paint");
+    let mut glyphs = Glyphs::new(conversion, None, pictures);
+    for (run, x) in runs {
+        let run = TextRun::of_page(conversion, run, x).expect("test: visible");
+        glyphs.paint(&run, &mut canvas).expect("test: paint");
+    }
     canvas.finish().expect("test: page")
 }
 

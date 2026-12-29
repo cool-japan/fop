@@ -46,6 +46,11 @@ impl Sheet {
         Self::of(&source)
     }
 
+    /// A document of one page of this size; see [`placed`]
+    pub fn of_objects(size: (f64, f64), objects: &str) -> Self {
+        Self::of(&source(&[(size, objects)]))
+    }
+
     pub fn of(source: &str) -> Self {
         let events = Arc::new(CollectSink::default());
         let context = Context::builder().sink(Arc::clone(&events) as _).build();
@@ -232,4 +237,85 @@ pub(crate) fn png(width: u32, pixels: &[[u8; 3]]) -> Vec<u8> {
 pub(crate) fn background(file: &[u8]) -> String {
     let data = crate::svg::base64_encode(file);
     format!("background-image=\"url(data:image/png;base64,{data})\"")
+}
+
+/// A document of one page with these objects in the region-body, which covers the page
+pub(crate) fn placed((width, height): (f64, f64), content: &str) -> FoTree {
+    pages(&[((width, height), content)])
+}
+
+/// A document whose pages have these sizes and objects
+pub(crate) fn pages(pages: &[((f64, f64), &str)]) -> FoTree {
+    let document = FoTreeBuilder::new().parse_str(&source(pages));
+    document.expect("test: a document")
+}
+
+fn source(pages: &[((f64, f64), &str)]) -> String {
+    let mut masters = String::new();
+    let mut sequences = String::new();
+    for (index, ((width, height), content)) in pages.iter().enumerate() {
+        masters += &format!(
+            r#"<fo:simple-page-master master-name="p{index}" page-width="{width}pt" page-height="{height}pt"><fo:region-body/></fo:simple-page-master>"#
+        );
+        sequences += &format!(
+            r#"<fo:page-sequence master-reference="p{index}"><fo:flow flow-name="xsl-region-body"><fo:block>{content}</fo:block></fo:flow></fo:page-sequence>"#
+        );
+    }
+    format!(
+        r#"<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format"><fo:layout-master-set>{masters}</fo:layout-master-set>{sequences}</fo:root>"#
+    )
+}
+
+/// An absolutely positioned area with this content rectangle in points
+pub(crate) fn at([x, y, width, height]: [f64; 4], properties: &str, content: &str) -> String {
+    format!(
+        r#"<fo:block-container position="absolute" left="{x}pt" top="{y}pt" width="{width}pt" height="{height}pt" {properties}>{content}</fo:block-container>"#
+    )
+}
+
+/// A text in lines of 12pt and Helvetica 10pt, unless `properties` say something else
+pub(crate) fn words([x, y]: [f64; 2], properties: &str, text: &str) -> String {
+    let block = format!(
+        r#"<fo:block font="10pt Helvetica" line-height="12pt"><fo:block {properties}>{text}</fo:block></fo:block>"#
+    );
+    at([x, y, 200.0, 12.0], "", &block)
+}
+
+/// An image that is stretched to this rectangle
+pub(crate) fn picture(place: [f64; 4], properties: &str, file: &[u8]) -> String {
+    let [_, _, width, height] = place;
+    let data = crate::svg::base64_encode(file);
+    let block = format!(
+        r#"<fo:block font-size="0pt" line-height="0pt"><fo:external-graphic src="url(data:;base64,{data})" content-width="{width}pt" content-height="{height}pt" scaling="non-uniform" alignment-baseline="before-edge"/></fo:block>"#
+    );
+    at(place, properties, &block)
+}
+
+/// The finished pages of a document. It must have no places for later content.
+pub(crate) fn laid_out(conversion: &Conversion, document: &FoTree) -> Vec<PageArea> {
+    struct Pages(Vec<PageArea>);
+    impl PageSink for Pages {
+        fn page(&mut self, page: PageArea) -> Result<()> {
+            self.0.push(page);
+            Ok(())
+        }
+
+        fn late(&mut self, _: u32, place: u32, _: Vec<PageNode>) -> Result<()> {
+            panic!("test: a late place {place}")
+        }
+    }
+    let mut pages = Pages(Vec::new());
+    let result = conversion.lay_out(document, &mut pages);
+    result.expect("test: laid out");
+    pages.0
+}
+
+/// The texts of a page with their left ends in points
+#[cfg(feature = "raster")]
+pub(crate) fn texts(page: &PageArea) -> Vec<(&TextRun, f64)> {
+    let texts = page.nodes.iter().filter_map(|node| match &node.kind {
+        PageNodeKind::Text(run) => Some((run, Length::from_millipoints(node.rect[0]).to_pt())),
+        _ => None,
+    });
+    texts.collect()
 }

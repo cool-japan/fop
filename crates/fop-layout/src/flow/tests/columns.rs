@@ -882,3 +882,29 @@ fn many_columns_take_linear_work() {
 fn alternating_columns(text: &str) -> FoTree {
     parsed(&["odd", "even"], "even", &block(text))
 }
+
+/// Text from left to right is read column by column, so a page tells where its columns are: as
+/// high as what is in them, in every part of the page that a heading over all of them divides.
+#[test]
+fn pages_tell_where_their_columns_are() {
+    let content = [blocks(1..=3), with(r#"span="all""#, "-"), blocks(4..=4)].concat();
+    let pages = quiet(&columns(120, &content));
+    let nodes = pages.pages[0].nodes.iter();
+    let areas = nodes.filter(|node| matches!(node.kind, PageNodeKind::Column));
+    let areas: Vec<[i32; 4]> = areas.map(|node| node.rect).collect();
+    // Two lines and one of 12pt, a heading, and one line
+    let expected = [
+        [10_000, 10_000, 60_000, 24_000],
+        [82_000, 10_000, 60_000, 12_000],
+        [10_000, 46_000, 60_000, 12_000],
+    ];
+    assert_eq!(areas, expected);
+    // Without columns there is nothing to tell.
+    let pages = quiet(&document(
+        (132, 120),
+        "<fo:region-body/>",
+        &sequence("", "", &blocks(1..=2)),
+    ));
+    let mut nodes = pages.pages[0].nodes.iter();
+    assert!(!nodes.any(|node| matches!(node.kind, PageNodeKind::Column)));
+}

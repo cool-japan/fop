@@ -72,6 +72,10 @@ pub enum PageNodeKind {
         /// Nothing is painted outside of the rectangle.
         clip: bool,
     },
+    /// One of several columns side by side, or a part of it above or below a block with
+    /// `span="all"`. It has no picture of its own, but what is in it is read before the next
+    /// column.
+    Column,
     /// A box of a block-level object, with its background and borders
     Block(Decoration),
     /// A line
