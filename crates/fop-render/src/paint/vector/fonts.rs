@@ -102,7 +102,7 @@ impl<'a> Fonts<'a> {
     }
 }
 
-fn request(font: &usvg::Font) -> FontUse {
+pub(super) fn request(font: &usvg::Font) -> FontUse {
     let families: Vec<String> = font
         .families()
         .iter()

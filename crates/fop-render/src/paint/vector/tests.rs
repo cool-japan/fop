@@ -47,7 +47,10 @@ fn svg_page(sheet: &Sheet, nodes: Nodes) -> String {
     });
     sink.page(page(0, nodes)).expect("test: a page");
     sink.finish().expect("test: all pages");
-    pages.remove(0)
+    let page = pages.remove(0);
+    let is_read = usvg::roxmltree::Document::parse(&page).map(drop);
+    is_read.expect("test: well-formed");
+    page
 }
 
 #[cfg(feature = "raster")]

@@ -19,6 +19,17 @@ fn page_with(objects: &[String]) -> String {
     page.to_document()
 }
 
+/// An element has each attribute once (XML 1.0, 3.1), also if its text is one group.
+#[test]
+fn a_group_alone_is_well_formed() {
+    let page = page_with(&[text("e\u{301}", r#"font="10pt Helvetica""#)]);
+    let is_read = usvg::roxmltree::Document::parse(&page).map(drop);
+    is_read.expect("test: well-formed");
+    assert_eq!(attribute(&page, "style"), Some("font-kerning:auto"));
+    let page = page_with(&[text("e", r#"font="10pt Helvetica""#)]);
+    assert_eq!(attribute(&page, "style"), Some("font-kerning:none"));
+}
+
 fn text(content: &str, properties: &str) -> String {
     words([20.0, 40.0], properties, content)
 }

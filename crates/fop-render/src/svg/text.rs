@@ -106,12 +106,12 @@ fn element(run: &TextRun<'_>, spans: &[Span]) -> String {
         return out;
     }
     let color = fill(&run.color);
-    // Kerning is in the places. That of the viewer would come in addition.
-    let _ = write!(
-        out,
-        r#"<text y="{}"{color} style="font-kerning:none""#,
-        number(run.baseline)
-    );
+    let _ = write!(out, r#"<text y="{}"{color}"#, number(run.baseline));
+    // Kerning is in the places. That of the viewer would come in addition. A group alone has
+    // its own `style`, and an element can have only one.
+    if !matches!(spans, [span] if is_kerned(span)) {
+        out.push_str(r#" style="font-kerning:none""#);
+    }
     if whole.starts_with(' ') || whole.ends_with(' ') || whole.contains("  ") {
         // Otherwise the viewer drops these spaces.
         out.push_str(r#" xml:space="preserve""#);
@@ -138,10 +138,15 @@ fn element(run: &TextRun<'_>, spans: &[Span]) -> String {
     out
 }
 
+/// Whether the viewer finds the places of the letters itself
+fn is_kerned(span: &Span) -> bool {
+    span.is_group && span.text.chars().nth(1).is_some()
+}
+
 fn attributes(span: &Span) -> String {
     let places: Vec<String> = span.places.iter().map(|&x| number(x)).collect();
     let mut out = format!(r#" x="{}"{}{}"#, places.join(" "), span.font, span.more);
-    if span.is_group && span.text.chars().nth(1).is_some() {
+    if is_kerned(span) {
         out.push_str(r#" style="font-kerning:auto""#);
         if span.letter_spacing != Length::ZERO {
             let spacing = number(span.letter_spacing.to_pt());

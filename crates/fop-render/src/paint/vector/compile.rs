@@ -426,20 +426,32 @@ impl Compiler<'_> {
     }
 
     pub(super) fn path(&mut self, path: &usvg::Path, to_scene: Matrix, ops: &mut Vec<Op>) {
-        if !path.is_visible() {
-            return;
+        if path.is_visible() {
+            let look = (path.fill(), path.stroke(), path.paint_order());
+            self.shape(path.data(), look, to_scene, ops);
         }
+    }
+
+    /// An outline with its colours, in the order in which they are painted
+    pub(super) fn shape(
+        &mut self,
+        data: &Path,
+        (fill, stroke, order): (Option<&usvg::Fill>, Option<&usvg::Stroke>, usvg::PaintOrder),
+        to_scene: Matrix,
+        ops: &mut Vec<Op>,
+    ) {
         let fill = |compiler: &mut Self, ops: &mut Vec<Op>| {
-            if let Some(fill) = path.fill() {
-                compiler.fill(path.data(), fill, to_scene, ops);
+            if let Some(fill) = fill {
+                let is_even_odd = fill.rule() == usvg::FillRule::EvenOdd;
+                compiler.fill(data, (fill, is_even_odd), to_scene, ops);
             }
         };
         let stroke = |compiler: &mut Self, ops: &mut Vec<Op>| {
-            if let Some(stroke) = path.stroke() {
-                compiler.stroke(path.data(), stroke, to_scene, ops);
+            if let Some(stroke) = stroke {
+                compiler.stroke(data, stroke, to_scene, ops);
             }
         };
-        if path.paint_order() == usvg::PaintOrder::FillAndStroke {
+        if order == usvg::PaintOrder::FillAndStroke {
             fill(self, ops);
             stroke(self, ops);
         } else {
@@ -451,7 +463,7 @@ impl Compiler<'_> {
     pub(super) fn fill(
         &mut self,
         path: &Path,
-        fill: &usvg::Fill,
+        (fill, is_even_odd): (&usvg::Fill, bool),
         to_scene: Matrix,
         ops: &mut Vec<Op>,
     ) {
@@ -459,7 +471,6 @@ impl Compiler<'_> {
         if bounds.width() <= 0.0 || bounds.height() <= 0.0 {
             return;
         }
-        let is_even_odd = fill.rule() == usvg::FillRule::EvenOdd;
         self.inked(fill.paint(), fill.opacity().get(), ops, |ink| Op::Fill {
             path: Arc::new(path.clone()),
             is_even_odd,
