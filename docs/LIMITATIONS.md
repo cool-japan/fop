@@ -191,11 +191,10 @@ still be unusable.
 - XSLT (`-xml` and `-xsl`) is that of the library `oxixml-xslt`: 1.0
   completely, and the essentials of 2.0 and 3.0, but no streaming, packages,
   `xsl:merge`, `xsl:evaluate` and schemas. `xsl:result-document` with an address writes nothing.
-  Parameters are strings. A transformation needs about 3 KB of memory for each element of
-  its result, and there is no limit for that, only for its time and its steps. A
-  stylesheet can build a tree with ten thousands of levels step by step, or with
-  `parse-xml()`; copying it ends the program, because the library calls itself for every
-  level.
+  Parameters are given as text. The result and the variables of a stylesheet are limited, but
+  not the length of a single string, or the memory for many of them at once: a hostile
+  stylesheet that makes them longer and longer uses up the memory. Run those of strangers
+  in a process with a limit of its own.
 - The time limit works at any moment, except while the document is parsed.
 - `--validate-only` calls a document valid if it can be read. Elements that are
   not allowed where they are give a warning only.
