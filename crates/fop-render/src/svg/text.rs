@@ -279,7 +279,7 @@ fn hyphen(run: &ShapedRun, set: &FontSet) -> char {
             glyph.is_some() && glyph == run.glyphs.first().map(|glyph| glyph.glyph)
         }
     };
-    if run.range.is_empty() && has_hyphen('\u{2010}') {
+    if has_hyphen('\u{2010}') {
         '\u{2010}'
     } else {
         '-'

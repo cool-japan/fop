@@ -79,8 +79,10 @@ pub(crate) fn items(line: &ShapedLine, mut each: impl FnMut(Item<'_>)) {
                 continue;
             };
             let text = first.cluster_text;
-            // A soft hyphen stands here for the hyphen at the end of the line.
-            let is_hyphen = run.range.is_empty();
+            // A soft hyphen stands here for the hyphen at the end of the line. That one has a
+            // width, but a soft hyphen of the text inside of a line has none.
+            let has_width = || cluster.iter().any(|glyph| glyph.advance != Length::ZERO);
+            let is_hyphen = run.range.is_empty() || text == "\u{AD}" && has_width();
             let is_hint = !is_hyphen && text.chars().all(is_invisible);
             if !is_hint || cluster.iter().any(|glyph| glyph.missing) {
                 each(Item::Cluster(cluster, text));

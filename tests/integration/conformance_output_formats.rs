@@ -470,3 +470,36 @@ fn conformance_output_format_ps_has_adobe_header() {
     let ps_str = String::from_utf8_lossy(&bytes);
     assert!(ps_str.starts_with("%!"), "PostScript should start with %!");
 }
+
+/// A soft hyphen where a line ends is a visible one there (Unicode
+/// Standard Annex 14, class BA) and nothing elsewhere. "Kinder" is 27.77pt wide in Times of 10pt,
+/// so that "Kindergarten" does not fit into 40pt.
+#[test]
+fn soft_hyphens_show_at_the_end_of_lines() {
+    let fo = r#"<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format" font-size="10pt">
+      <fo:layout-master-set>
+        <fo:simple-page-master master-name="p" page-width="40pt" page-height="99pt">
+          <fo:region-body/>
+        </fo:simple-page-master>
+      </fo:layout-master-set>
+      <fo:page-sequence master-reference="p"><fo:flow flow-name="xsl-region-body">
+        <fo:block>Kinder&#xAD;garten</fo:block><fo:block>a&#xAD;b</fo:block>
+      </fo:flow></fo:page-sequence></fo:root>"#;
+    let fo = fop_core::FoTreeBuilder::new()
+        .parse_str(fo)
+        .expect("test: a tree");
+    let ps = fop_render::PsRenderer::new()
+        .convert(&fo)
+        .expect("test: PostScript");
+    assert!(ps.contains("(Kinder-)") && ps.contains("(garten)") && ps.contains("(ab)"));
+    let svg = fop_render::SvgRenderer::new()
+        .convert(&fo)
+        .expect("test: SVG");
+    assert_eq!(svg.to_string().matches(">-</tspan>").count(), 1);
+    let mut settings = fop_render::PdfRenderer::new().document(&fo);
+    settings.compress = false;
+    let pdf = fop_render::PdfRenderer::new().convert_with(settings, &fo);
+    let pdf = pdf.expect("test: PDF");
+    let pdf: String = pdf.into_iter().map(char::from).collect();
+    assert_eq!(pdf.matches("-) Tj").count(), 1, "{pdf}");
+}
