@@ -103,7 +103,7 @@ impl Table {
         if style.stacking.border_collapse == BorderCollapse::Separate {
             grid.leave_out_hidden_rows(cx.tree);
         }
-        let table = Self {
+        let mut table = Self {
             object: Object { node, style },
             grid,
             columns: Vec::new(),
@@ -116,7 +116,10 @@ impl Table {
             offsets: Mutex::new(None),
         };
         table.report_unsupported(cx)?;
-        Ok(table.with_columns().with_borders(cx.tree))
+        table = table.with_columns();
+        // Their widths in the first row count for those of the columns.
+        table.grid.leave_out_collapsed_rows(cx.tree);
+        Ok(table.with_borders(cx.tree))
     }
 
     /// The table on one page: header and footer are what `walk`, which is over the content of
@@ -134,6 +137,7 @@ impl Table {
         if style.stacking.border_collapse == BorderCollapse::Separate {
             ends.leave_out_hidden_rows(cx.tree);
         }
+        ends.leave_out_collapsed_rows(cx.tree);
         let table = Self {
             object: self.object.clone(),
             grid: self.grid.on_page(&ends, rows.clone()),
@@ -203,12 +207,18 @@ impl Table {
                            rows";
             unsupported(cx, node, "height", message)?;
         }
-        let rows = self.grid.rows.iter().filter_map(|row| row.object.as_ref());
-        let is_collapsed = |row: &&Object| row.style.stacking.visibility == Visibility::Collapse;
-        for row in rows.filter(is_collapsed) {
-            let message = "visibility=\"collapse\" of an fo:table-row has no effect yet; the \
-                           row is shown";
-            unsupported(cx, row.node, "visibility", message)?;
+        let columns = self.grid.columns.iter();
+        let columns = columns.filter_map(|column| column.object.as_ref());
+        // The property is inherited. Of a table that has it all rows are left out.
+        let is_collapsed = |column: &&Object| {
+            let collapses =
+                |style: &ComputedStyle| style.stacking.visibility == Visibility::Collapse;
+            collapses(&column.style) && !collapses(style)
+        };
+        for column in columns.filter(is_collapsed) {
+            let message = "visibility=\"collapse\" of an fo:table-column has no effect yet; the \
+                           column is shown";
+            unsupported(cx, column.node, "visibility", message)?;
         }
         Ok(())
     }

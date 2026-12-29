@@ -614,6 +614,49 @@ fn rows_of_hidden_cells_are_left_out() {
         || item.payload.frame.anchors.contains(&Anchor::Id(gone))));
 }
 
+/// 7.30.17 and CSS2, 17.5.5: a row that collapses is taken away with its space. Cells that span
+/// it are lower, and the columns have the same widths.
+#[test]
+fn rows_can_collapse() {
+    let collapse = r#"visibility="collapse""#;
+    let high = r#"number-rows-spanned="3""#;
+    for model in ["", r#"border-collapse="separate""#] {
+        let rows = body(&[
+            row(
+                collapse,
+                &[cell(r#"width="30pt""#, "a"), cell(r#"width="40pt""#, "b")],
+            ),
+            row("", &[cell(high, "c"), cell("", "d")]),
+            row(collapse, &[cell("", "e")]),
+            row("", &[cell("", "f")]),
+            row("", &[cell("", "g"), cell("", "h")]),
+        ]);
+        let content = table(&format!(r#"width="70pt" {model}"#), &[], &rows);
+        let expected = [
+            place("c", 0, 0),
+            place("d", 30, 0),
+            place("f", 30, 12),
+            place("g", 0, 24),
+            place("h", 30, 24),
+        ];
+        assert_eq!(first(&content), expected, "{model}");
+    }
+    // The line around the table is where its last row ends now.
+    let line = r#"border-collapse="collapse" border-after-style="solid" border-after-width="2pt""#;
+    let rows = body(&[plain(&["a"]), row(collapse, &[cell("", "b")])]);
+    let tree = document((200, 400), &table(line, &["50pt"], &rows));
+    let pages = Job::new().pages(&tree);
+    let found: Vec<_> = grid_lines(&tree, &pages[0])
+        .into_iter()
+        .map(|line| line.2)
+        .collect();
+    assert_eq!(found, [[0, 12_000, 50_000, 14_000]]);
+    // The property is inherited, so that a table can lose all rows.
+    let content = table(collapse, &["50pt"], &body(&[plain(&["a"])]));
+    let content = content + "<fo:block>after</fo:block>";
+    assert_eq!(first(&content), [place("after", 0, 0)]);
+}
+
 /// 6.7.2 and 6.7.4
 #[test]
 fn tables_can_have_a_caption() {
@@ -814,8 +857,12 @@ fn what_tables_cannot_do_is_reported() {
     let one = body(&[plain(&["a"])]);
     let value = "fo.unsupported-property-value";
     assert_eq!(events(&table(r#"height="50pt""#, &["50pt"], &one)), [value]);
-    let hidden = body(&[row(r#"visibility="collapse""#, &[cell("", "a")])]);
-    assert_eq!(events(&table("", &["50pt"], &hidden)), [value]);
+    // Rows can be left out (7.30.17), but not yet columns.
+    let column = r#"<fo:table-column column-width="50pt" visibility="collapse"/>"#;
+    assert_eq!(
+        events(&table("", &[], &(column.to_string() + &one))),
+        [value]
+    );
     let mode = r#"writing-mode="rl-tb""#;
     assert!(events(&table(mode, &["50pt"], &one)).contains(&value.to_string()));
 }

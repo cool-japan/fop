@@ -10,7 +10,7 @@ use crate::flow::tree::{anchors, anchors_of_all, Origin, Visit, Walk};
 use crate::flow::unsupported::is_reported;
 use crate::flow::LayoutContext;
 use fop_context::{Event, Severity};
-use fop_core::style::ColumnWidth;
+use fop_core::style::{ColumnWidth, Visibility};
 use fop_core::{ComputedStyle, FoNode, FoNodeData, FoTree, NodeId, Result};
 use fop_types::DiagnosticCode;
 use std::collections::BTreeMap;
@@ -342,7 +342,23 @@ impl Grid {
     pub fn leave_out_hidden_rows(&mut self, tree: &FoTree) {
         let hidden: Vec<bool> = self.cells.iter().map(|cell| cell.is_hidden(tree)).collect();
         let is_shown = |row: &Row| row.cells.is_empty() || row.cells.iter().any(|&c| !hidden[c]);
-        let shown: Vec<bool> = self.rows.iter().map(is_shown).collect();
+        let shown = self.rows.iter().map(is_shown).collect();
+        self.leave_out(shown, tree);
+    }
+
+    /// Leaves out the rows with `visibility="collapse"` (7.30.17). Cells that go on into
+    /// such a row have one row less, and those that go on after it are hidden.
+    pub fn leave_out_collapsed_rows(&mut self, tree: &FoTree) {
+        let is_shown = |row: &Row| {
+            let object = row.object.as_ref();
+            object.is_none_or(|row| row.style.stacking.visibility != Visibility::Collapse)
+        };
+        let shown = self.rows.iter().map(is_shown).collect();
+        self.leave_out(shown, tree);
+    }
+
+    /// Keeps only the rows for which `shown` is true.
+    fn leave_out(&mut self, shown: Vec<bool>, tree: &FoTree) {
         if shown.iter().all(|&is| is) {
             return;
         }
@@ -383,6 +399,7 @@ impl Grid {
         let mut shown = shown.into_iter();
         self.rows.retain(|_| shown.next().unwrap_or(true));
         for row in &mut self.rows {
+            // A cell that is in a row that is left has a row left itself.
             row.cells.iter_mut().for_each(|cell| *cell = kept[*cell]);
         }
         for section in &mut self.sections {
