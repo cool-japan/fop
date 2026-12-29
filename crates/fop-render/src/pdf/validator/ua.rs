@@ -98,6 +98,58 @@ fn check_ids(file: &PdfFile, found: &mut Vec<String>) {
     }
 }
 
+/// The elements of these types that are directly in another one
+fn inside<'e>(
+    element: &'e TaggedElement,
+    kinds: &'static [&str],
+) -> impl Iterator<Item = &'e TaggedElement> {
+    element.content.iter().filter_map(|content| match content {
+        TaggedContent::Element(element) if kinds.contains(&element.kind.as_str()) => Some(element),
+        _ => None,
+    })
+}
+
+/// Whether every place of the grid of a table has one cell, so that a reader can count them
+fn is_regular(table: &TaggedElement) -> bool {
+    let mut rows = Vec::new();
+    for part in inside(table, &["TR", "THead", "TBody", "TFoot"]) {
+        if part.kind == "TR" {
+            rows.push(part);
+        } else {
+            rows.extend(inside(part, &["TR"]));
+        }
+    }
+    let span = |cell: &TaggedElement, name: &str| {
+        let value = cell.attributes.iter().find(|(key, _)| key == name);
+        value.map_or(1, |(_, value)| value.parse::<usize>().unwrap_or(1).max(1))
+    };
+    // For every column the first row in which it is free
+    let mut free: Vec<usize> = Vec::new();
+    let mut width = None;
+    for (at, row) in rows.iter().enumerate() {
+        let mut column = 0;
+        for cell in inside(row, &["TH", "TD"]) {
+            while free.get(column).is_some_and(|free| *free > at) {
+                column += 1;
+            }
+            // Not even a file with mistakes can ask for all memory.
+            let end = column + span(cell, "ColSpan").min(100_000);
+            if free.len() < end {
+                free.resize(end, 0);
+            }
+            if free[column..end].iter().any(|free| *free > at) {
+                return false;
+            }
+            free[column..end].fill(at.saturating_add(span(cell, "RowSpan")));
+            column = end;
+        }
+        if free.iter().any(|free| *free <= at) || *width.get_or_insert(free.len()) != free.len() {
+            return false;
+        }
+    }
+    free.iter().all(|free| *free <= rows.len())
+}
+
 fn check_elements(elements: &[TaggedElement], found: &mut Vec<String>) {
     let mut add = |message: String, clause: &str| {
         found.push(format!("{message} (ISO 14289-1, {clause})"));
@@ -115,6 +167,11 @@ fn check_elements(elements: &[TaggedElement], found: &mut Vec<String>) {
             }
             "TH" if !element.attributes.iter().any(|(key, _)| key == "Scope") => {
                 add("a header cell has no /Scope".to_string(), "7.5");
+            }
+            "Table" if !is_regular(element) => {
+                let message = "the rows of a table do not have the same columns, or its cells \
+                               overlap";
+                add(message.to_string(), "7.5");
             }
             _ => {}
         }

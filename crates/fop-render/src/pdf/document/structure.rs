@@ -8,7 +8,7 @@ use super::names;
 use super::object::{encode_text_string, ObjectRef, ObjectWriter, PdfDict, PdfValue};
 use super::serialize::references;
 use fop_types::Result;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
 use std::sync::Arc;
 
@@ -77,6 +77,34 @@ pub(in crate::pdf) const STANDARD_TYPES: [&str; 49] = [
 pub(in crate::pdf) const LATER_TYPES: [&str; 11] = [
     "THead", "TBody", "TFoot", "Annot", "Ruby", "RB", "RT", "RP", "Warichu", "WT", "WP",
 ];
+
+/// Which types can be directly in which (14.8.4.3)
+pub(in crate::pdf) fn fits(outer: &str, inner: &str) -> bool {
+    match inner {
+        "TR" => matches!(outer, "Table" | "THead" | "TBody" | "TFoot"),
+        "THead" | "TBody" | "TFoot" => outer == "Table",
+        "TH" | "TD" => outer == "TR",
+        "LI" => outer == "L",
+        "Lbl" => matches!(outer, "LI" | "TOCI" | "Note" | "Reference" | "BibEntry"),
+        "LBody" => outer == "LI",
+        "TOCI" => outer == "TOC",
+        _ => match outer {
+            "Table" => inner == "Caption",
+            "L" | "TOC" => inner == "Caption" || inner == outer,
+            "TR" | "THead" | "TBody" | "TFoot" | "LI" => false,
+            _ => true,
+        },
+    }
+}
+
+/// Whether text and the like can be directly in an element. Tables and lists have it in their
+/// cells and items.
+pub(in crate::pdf) fn holds_content(kind: &str) -> bool {
+    !matches!(
+        kind,
+        "Table" | "THead" | "TBody" | "TFoot" | "TR" | "L" | "LI" | "TOC"
+    )
+}
 
 /// The headers for which a header cell is one
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -200,6 +228,44 @@ impl Structure {
     /// The language of its text, unless that is the one of the document
     pub fn language(&self, id: ElementId) -> Option<Arc<str>> {
         self.get(id)?.language.clone()
+    }
+
+    pub fn parent(&self, id: ElementId) -> Option<ElementId> {
+        self.get(id)?.parent
+    }
+
+    /// Puts the cells of a row at the places of their columns.
+    pub fn order_cells(&mut self, row: ElementId, columns: &HashMap<ElementId, u32>) {
+        let Some(element) = self.elements.get_mut(row.0 as usize) else {
+            return;
+        };
+        for (order, child) in &mut element.children {
+            if let Child::Element(cell) = child {
+                if let Some(column) = columns.get(cell) {
+                    *order = (0, *column, 0);
+                }
+            }
+        }
+    }
+
+    /// What of an element is where it must not be: the type around it, or what in it has no
+    /// place there
+    pub fn misplaced(&self, id: ElementId) -> Option<String> {
+        let element = self.get(id)?;
+        let kind = element.kind;
+        let around = element.parent.map(|parent| self.kind(parent));
+        if let Some(around) = around.filter(|around| !fits(around, kind)) {
+            return Some(format!("{kind} is directly in {around}"));
+        }
+        let has = |wanted: fn(&Child) -> bool| element.children.iter().any(|(_, c)| wanted(c));
+        if !holds_content(kind) && has(|child| matches!(child, Child::Content { .. })) {
+            return Some(format!("text or an image is directly in {kind}"));
+        }
+        // A file has an annotation of its own kind.
+        if !matches!(kind, "Link" | "Annot") && has(|c| matches!(c, Child::Annotation { .. })) {
+            return Some(format!("a link has the role {kind} instead of Link"));
+        }
+        None
     }
 
     pub fn details(&self, id: ElementId) -> Option<&Details> {

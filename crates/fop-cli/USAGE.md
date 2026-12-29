@@ -182,6 +182,8 @@ elements come from the formatting objects, as in Apache FOP:
 | `fo:footnote` | `Reference` for what is in the text, `Note` for the footnote |
 | `fo:external-graphic`, `fo:instream-foreign-object` | `Figure` |
 
+The cells of a row are in the order of their columns, and a place of a table for which the
+document has no cell gets an empty `TD`, because readers count the cells to find their headers.
 Headers and footers of pages, repeated headers of tables, leaders, borders and backgrounds
 are no part of the content. The document can say more:
 
@@ -195,8 +197,10 @@ are no part of the content. The document can say more:
 - `xml:lang` tells the language, on `fo:root` for the whole document.
 
 `--pdf-ua` needs embedded fonts, a title (`--title`, or in the metadata of the document), a
-language on `fo:root`, a text for each picture, and headings that leave out no level. Links in
-headers and footers are left out, with a warning.
+language on `fo:root`, a text for each picture, headings that leave out no level, and roles
+that fit into each other: directly in a block with `role="L"`, for example, there can only be
+objects with `role="LI"`, and a link cannot have the role of another element. Links in headers and footers are
+left out, with a warning.
 
 ### What a document can say about its PDF file
 

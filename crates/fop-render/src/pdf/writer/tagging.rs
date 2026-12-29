@@ -4,6 +4,8 @@
 //! something of it is painted for the first time. What goes on in the next column or on the
 //! next page comes from the same object, and so it is in the same element.
 
+mod tables;
+
 use super::extensions::EMBEDDED_FILE;
 use crate::paint::is_visible;
 use crate::pdf::document::info::is_language_tag;
@@ -772,9 +774,11 @@ impl Tagger {
         }
         match (&node.data, kind) {
             (FoNodeData::TableCell, "TD") => {
-                let is_in_header = ancestors(fo, node.parent())
-                    .take(2)
-                    .any(|(_, around)| matches!(around.data, FoNodeData::TableHeader));
+                let mut around = ancestors(fo, node.parent());
+                // Wrappers can be between the parts of a table.
+                let section = around.find(|(_, around)| is_section(&around.data));
+                let is_in_header = section
+                    .is_some_and(|(_, around)| matches!(around.data, FoNodeData::TableHeader));
                 if is_in_header {
                     kind = "TH";
                     details.scope = Some(Scope::Column);
@@ -870,132 +874,6 @@ impl Tagger {
             }
         }
     }
-
-    /// Completes the tables: every row gets all of its cells, also those without content, and
-    /// each cell says how many rows and columns it has (ISO 14289-1, 7.5).
-    pub fn finish<W: Write>(&mut self, stream: &mut DocumentStream<W>, fo: &FoTree) -> Result<()> {
-        // A cell without content can have another table in it, which has none either.
-        let mut next = 0;
-        while let Some(table) = self.tables.get(next).copied() {
-            next += 1;
-            if !fo.is_in_marker(table) {
-                self.complete(stream, fo, table)?;
-            }
-        }
-        Ok(())
-    }
-
-    fn complete<W: Write>(
-        &mut self,
-        stream: &mut DocumentStream<W>,
-        fo: &FoTree,
-        table: NodeId,
-    ) -> Result<()> {
-        // The columns whose cells are headers of their rows
-        let mut headers = Vec::new();
-        let mut rows: Vec<Vec<NodeId>> = Vec::new();
-        let mut sections = Vec::new();
-        for id in fo.children(table) {
-            let Some(node) = fo.get(id) else {
-                continue;
-            };
-            match node.data {
-                FoNodeData::TableColumn => {
-                    let is_header = node.accessibility.as_ref().is_some_and(|a| a.is_header);
-                    let of = &node.style.table;
-                    let count =
-                        of.number_columns_repeated.max(1) * of.number_columns_spanned.max(1);
-                    if is_header {
-                        headers.push(of.column_number..of.column_number.saturating_add(count));
-                    }
-                }
-                FoNodeData::TableHeader | FoNodeData::TableBody | FoNodeData::TableFooter => {
-                    let before = rows.len();
-                    self.rows_of(fo, id, &mut rows);
-                    sections.push(before..rows.len());
-                }
-                _ => {}
-            }
-        }
-        for section in sections {
-            let rows = rows.get(section).unwrap_or_default();
-            for (number, row) in rows.iter().enumerate() {
-                let rest = u32::try_from(rows.len() - number).unwrap_or(u32::MAX);
-                for cell in row {
-                    self.complete_cell(stream, fo, *cell, rest, &headers)?;
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// The cells of a section, row by row
-    fn rows_of(&mut self, fo: &FoTree, section: NodeId, rows: &mut Vec<Vec<NodeId>>) {
-        let is_cell = |id: &NodeId| {
-            let node = fo.get(*id);
-            node.is_some_and(|node| matches!(node.data, FoNodeData::TableCell))
-        };
-        let mut last = None;
-        for id in fo.children(section) {
-            let Some(node) = fo.get(id) else {
-                continue;
-            };
-            match node.data {
-                FoNodeData::TableRow => {
-                    rows.push(fo.children(id).filter(is_cell).collect());
-                    last = None;
-                }
-                FoNodeData::TableCell => {
-                    let first = self.first_cell(fo, id, node);
-                    match rows.last_mut() {
-                        Some(row) if last == Some(first) => row.push(id),
-                        _ => rows.push(vec![id]),
-                    }
-                    last = Some(first);
-                }
-                _ => {}
-            }
-        }
-    }
-
-    fn complete_cell<W: Write>(
-        &mut self,
-        stream: &mut DocumentStream<W>,
-        fo: &FoTree,
-        cell: NodeId,
-        rest: u32,
-        headers: &[std::ops::Range<u32>],
-    ) -> Result<()> {
-        let place = self.place(stream, fo, cell, Around::default())?;
-        let (Place::Element(element), Some(node)) = (place, fo.get(cell)) else {
-            return Ok(());
-        };
-        let Some(structure) = &mut stream.structure else {
-            return Ok(());
-        };
-        let kind = structure.kind(element);
-        if !matches!(kind, "TD" | "TH") {
-            return Ok(());
-        }
-        let of = &node.style.table;
-        if kind == "TD"
-            && headers
-                .iter()
-                .any(|columns| columns.contains(&of.column_number))
-        {
-            structure.set_kind(element, "TH");
-            if let Some(details) = structure.details_mut(element) {
-                details.scope = Some(Scope::Row);
-            }
-        }
-        let spans = [of.number_rows_spanned.min(rest), of.number_columns_spanned];
-        if spans.iter().any(|count| *count > 1) {
-            if let Some(details) = structure.details_mut(element) {
-                details.spans = Some(spans);
-            }
-        }
-        Ok(())
-    }
 }
 
 /// The parts of a paragraph that a text has, in the order of reading
@@ -1068,10 +946,27 @@ fn is_citation(fo: &FoTree, node: &FoNode) -> bool {
     around.is_some_and(|around| matches!(around.data, FoNodeData::Footnote))
 }
 
+/// Whether an object is a table or a group of rows
+fn is_section(data: &FoNodeData) -> bool {
+    matches!(
+        data,
+        FoNodeData::Table
+            | FoNodeData::TableHeader
+            | FoNodeData::TableBody
+            | FoNodeData::TableFooter
+    )
+}
+
 /// Whether an object without an area of its own has blocks in it
+///
+/// It is asked for every object in it, so it must not look at all of them each time.
 fn has_blocks(fo: &FoTree, id: NodeId) -> bool {
-    let mut open: Vec<NodeId> = fo.children(id).collect();
-    while let Some(id) = open.pop() {
+    let mut open = vec![fo.children(id)];
+    while let Some(children) = open.last_mut() {
+        let Some(id) = children.next() else {
+            open.pop();
+            continue;
+        };
         match fo.get(id).map(|node| &node.data) {
             Some(
                 FoNodeData::Block
@@ -1081,7 +976,7 @@ fn has_blocks(fo: &FoTree, id: NodeId) -> bool {
                 | FoNodeData::ListBlock,
             ) => return true,
             Some(FoNodeData::Wrapper | FoNodeData::MultiSwitch | FoNodeData::MultiCase { .. }) => {
-                open.extend(fo.children(id));
+                open.push(fo.children(id));
             }
             _ => {}
         }

@@ -215,6 +215,11 @@ fn compare(name: &str, fo: &str, tree: &FoTree) {
         result.issues()
     );
     let elements = PdfValidator::new().structure(&pdf);
+    // Among them is that every row of a table has the same columns.
+    let accessible = PdfValidator::new().with_pdfua().validate_pdf(&pdf);
+    let irregular = accessible.issues().into_iter();
+    let irregular: Vec<String> = irregular.filter(|i| i.contains("7.5)")).collect();
+    assert_eq!(irregular, [""; 0], "{name}");
     let mut found = String::new();
     read(&elements, &mut found);
     let (found, expected) = (words(&found), words(&text_of(tree)));
@@ -420,6 +425,9 @@ impl Mixed {
         let is_wide = self.random.one_in(4);
         let widths: &[&str] = if is_wide {
             &[r#" number-columns-spanned="2""#]
+        } else if self.random.one_in(4) {
+            // Only one of the two columns has a cell.
+            &[r#" column-number="2""#]
         } else {
             &["", ""]
         };

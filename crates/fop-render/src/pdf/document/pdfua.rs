@@ -8,6 +8,7 @@ use super::pdfa::{not_embedded, uses};
 use super::serialize::{managed_font_name, Prepared};
 use super::structure::Structure;
 use super::types::PdfDocument;
+use std::collections::BTreeSet;
 
 /// `structure` is `None` as long as it is not complete.
 pub(super) fn obstacles(
@@ -83,6 +84,8 @@ fn of_structure(structure: &Structure, found: &mut Vec<String>) {
     let mut without_text = 0_usize;
     let (mut level, mut skipped) = (0, None);
     let (mut has_plain, mut has_numbered) = (false, false);
+    let mut misplaced = BTreeSet::new();
+    let mut has_unclear_header = false;
     for id in structure.in_order() {
         let kind = structure.kind(id);
         let is_illustration = matches!(kind, "Figure" | "Formula");
@@ -90,6 +93,8 @@ fn of_structure(structure: &Structure, found: &mut Vec<String>) {
         if is_illustration && details.is_none_or(|details| details.alternative_text.is_none()) {
             without_text += 1;
         }
+        misplaced.extend(structure.misplaced(id));
+        has_unclear_header |= kind == "TH" && details.is_none_or(|d| d.scope.is_none());
         has_plain |= kind == "H";
         let number = kind.strip_prefix('H').and_then(|n| n.parse::<u32>().ok());
         if let Some(number) = number {
@@ -110,6 +115,21 @@ fn of_structure(structure: &Structure, found: &mut Vec<String>) {
             "{images} no alternative text (7.3); give it with fox:alt-text, or mark an image \
              that is only a decoration with role=\"artifact\""
         ));
+    }
+    if !misplaced.is_empty() {
+        let list: Vec<String> = misplaced.into_iter().collect();
+        found.push(format!(
+            "the roles that the document gives do not fit into each other (7.1, 7.18.5; ISO \
+             32000-1, 14.8.4): {}",
+            list.join("; ")
+        ));
+    }
+    if has_unclear_header {
+        found.push(
+            "the role TH of something else than a cell of a table does not tell what it is the \
+             header of (7.5)"
+                .to_string(),
+        );
     }
     match skipped {
         Some((0, number)) => found.push(format!(

@@ -335,6 +335,124 @@ fn cells_have_their_headers_and_spans() {
     assert_eq!(attributes(&written.pdf, "TD"), ["ColSpan 2", "", ""]);
 }
 
+/// A reader counts the cells of a row to find the header of one (ISO 14289-1, 7.5). So they are
+/// in the order of the columns, and there is one for every place that the document leaves out.
+#[test]
+fn every_row_has_a_cell_for_every_column() {
+    let cell = |text: &str, attributes: &str| {
+        format!("<fo:table-cell {attributes}><fo:block>{text}</fo:block></fo:table-cell>")
+    };
+    let row = |cells: &[String]| format!("<fo:table-row>{}</fo:table-row>", cells.concat());
+    let header = row(&[cell("p", ""), cell("q", ""), cell("r", "")]);
+    let head = "TR(TH(P('p')) TH(P('q')) TH(P('r')))";
+    for (body, expected, spans) in [
+        // Another order in the document than on the page
+        (
+            row(&[
+                cell("3", "column-number=\"3\""),
+                cell("1", "column-number=\"1\""),
+                cell("2", "column-number=\"2\""),
+            ]),
+            "TR(TD(P('1')) TD(P('2')) TD(P('3')))",
+            vec!["", "", ""],
+        ),
+        // Missing at the end, at the beginning and in between
+        (
+            row(&[cell("1", "")]),
+            "TR(TD(P('1')) TD())",
+            vec!["", "ColSpan 2"],
+        ),
+        (
+            row(&[cell("3", "column-number=\"3\"")]),
+            "TR(TD() TD(P('3')))",
+            vec!["ColSpan 2", ""],
+        ),
+        (
+            row(&[cell("1", ""), cell("3", "column-number=\"3\"")]),
+            "TR(TD(P('1')) TD() TD(P('3')))",
+            vec!["", "", ""],
+        ),
+        // The second row has the place that the cell of the first one leaves.
+        (
+            row(&[
+                cell("1", "number-rows-spanned=\"2\""),
+                cell("2", "number-columns-spanned=\"2\""),
+            ]) + &row(&[cell("4", "column-number=\"3\"")]),
+            "TR(TD(P('1')) TD(P('2'))) TR(TD() TD(P('4')))",
+            vec!["RowSpan 2", "ColSpan 2", "", ""],
+        ),
+        // A row without cells is one all the same, or the cells above would span too many.
+        (
+            row(&[cell(
+                "1",
+                "number-rows-spanned=\"2\" number-columns-spanned=\"3\"",
+            )]) + "<fo:table-row/>",
+            "TR(TD(P('1'))) TR()",
+            vec!["RowSpan 2, ColSpan 3"],
+        ),
+        // A cell whose place is taken moves on, as on the page.
+        (
+            row(&[
+                cell("1", "number-columns-spanned=\"2\""),
+                cell("3", "column-number=\"2\""),
+            ]),
+            "TR(TD(P('1')) TD(P('3')))",
+            vec!["ColSpan 2", ""],
+        ),
+    ] {
+        // Wrappers are no part of a table.
+        for (before, after) in [("", ""), ("<fo:wrapper color=\"red\">", "</fo:wrapper>")] {
+            let flow = format!(
+                "<fo:table table-layout=\"fixed\" width=\"100%\">\
+                 <fo:table-header>{before}{header}{after}</fo:table-header>\
+                 <fo:table-body>{before}{body}{after}</fo:table-body></fo:table>"
+            );
+            let written = write(&document("xml:lang=\"en\"", &flow), PdfCompliance::PdfUA1);
+            let pdf = written.expect("test: written").pdf;
+            let expected = format!("Table(THead({head}) TBody({expected}))");
+            assert_eq!(flow_of(&pdf), expected, "{body}");
+            assert_eq!(attributes(&pdf, "TD"), spans, "{body}");
+            assert_eq!(attributes(&pdf, "TH"), ["Scope Column"; 3], "{body}");
+            assert_eq!(
+                PdfValidator::new_strict().with_pdfua().validate_pdf(&pdf),
+                ValidationResult::Valid,
+                "{body}"
+            );
+        }
+    }
+}
+
+/// The validator counts the cells itself.
+#[test]
+fn irregular_tables_are_found() {
+    let table = r#"<fo:table table-layout="fixed" width="100%"><fo:table-body>
+        <fo:table-row><fo:table-cell number-columns-spanned="2"><fo:block>a</fo:block></fo:table-cell></fo:table-row>
+        <fo:table-row><fo:table-cell number-rows-spanned="2"><fo:block>b</fo:block></fo:table-cell><fo:table-cell><fo:block>c</fo:block></fo:table-cell></fo:table-row>
+        <fo:table-row><fo:table-cell><fo:block>d</fo:block></fo:table-cell></fo:table-row>
+        </fo:table-body></fo:table>"#;
+    let written = write(&document("xml:lang=\"en\"", table), PdfCompliance::PdfUA1);
+    let pdf = written.expect("test: written").pdf;
+    let text: String = pdf.iter().map(|byte| char::from(*byte)).collect();
+    let issues = |text: &str| {
+        let pdf: Vec<u8> = text.chars().map(|c| c as u8).collect();
+        PdfValidator::new().with_pdfua().validate_pdf(&pdf).issues()
+    };
+    assert_eq!(issues(&text), [""; 0]);
+    for (from, to) in [
+        ("/ColSpan 2", "/ColSpan 1"),
+        ("/ColSpan 2", "/ColSpan 3"),
+        ("/RowSpan 2", "/RowSpan 1"),
+        ("/RowSpan 2", "/RowSpan 3"),
+    ] {
+        assert_eq!(text.matches(from).count(), 1, "{from}");
+        let issues = issues(&text.replace(from, to));
+        assert!(
+            issues.iter().any(|i| i.contains("(ISO 14289-1, 7.5)")),
+            "{to}: {issues:?}"
+        );
+    }
+}
+
 #[test]
 fn lists_have_labels_and_bodies() {
     let list = |labels: [&str; 2], inner: &str| {
@@ -453,6 +571,27 @@ fn pdfua_is_refused_with_the_reasons() {
             "xml:lang=\"en\"",
             r#"<fo:block role="H">a</fo:block><fo:block role="H1">a</fo:block>"#,
             "headings with the role H and others with H1 to H6 (7.4.4)",
+        ),
+        // Roles that do not fit into each other (ISO 32000-1, 14.8.4)
+        (
+            "xml:lang=\"en\"",
+            r#"<fo:block role="L"><fo:block>a</fo:block></fo:block>"#,
+            "P is directly in L",
+        ),
+        (
+            "xml:lang=\"en\"",
+            r#"<fo:block role="Table">a</fo:block>"#,
+            "text or an image is directly in Table",
+        ),
+        (
+            "xml:lang=\"en\"",
+            r#"<fo:block><fo:basic-link role="Quote" external-destination="url(http://a.b/)">a</fo:basic-link></fo:block>"#,
+            "a link has the role Quote instead of Link",
+        ),
+        (
+            "xml:lang=\"en\"",
+            r#"<fo:list-block role="Table"><fo:list-item role="TR"><fo:list-item-label role="TH"><fo:block>a</fo:block></fo:list-item-label><fo:list-item-body role="TD"><fo:block>b</fo:block></fo:list-item-body></fo:list-item></fo:list-block>"#,
+            "the role TH of something else than a cell",
         ),
     ] {
         let error = write(&document(attributes, flow), PdfCompliance::PdfUA1);

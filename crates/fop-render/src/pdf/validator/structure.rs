@@ -11,7 +11,7 @@ use super::{reference, type_of};
 use crate::paint::win_ansi_char;
 use crate::pdf::document::object::{decode_text_string, ObjectRef, PdfDict, PdfValue};
 use crate::pdf::document::parse::{ContentItem, SyntaxReader};
-use crate::pdf::document::structure::STANDARD_TYPES;
+use crate::pdf::document::structure::{fits, holds_content, STANDARD_TYPES};
 
 /// Depth of elements and of forms beyond which nothing is read
 const MAX_DEPTH: usize = 500;
@@ -458,25 +458,6 @@ struct Tree<'a, 'b> {
     findings: &'b mut Findings,
 }
 
-/// Which types can be directly in which (14.8.4.3)
-fn fits(outer: &str, inner: &str) -> bool {
-    match inner {
-        "TR" => matches!(outer, "Table" | "THead" | "TBody" | "TFoot"),
-        "THead" | "TBody" | "TFoot" => outer == "Table",
-        "TH" | "TD" => outer == "TR",
-        "LI" => outer == "L",
-        "Lbl" => matches!(outer, "LI" | "TOCI" | "Note" | "Reference" | "BibEntry"),
-        "LBody" => outer == "LI",
-        "TOCI" => outer == "TOC",
-        _ => match outer {
-            "Table" => inner == "Caption",
-            "L" | "TOC" => inner == "Caption" || inner == outer,
-            "TR" | "THead" | "TBody" | "TFoot" => false,
-            _ => true,
-        },
-    }
-}
-
 impl<'a> Tree<'a, '_> {
     /// What is in an element or in the root of the structure
     fn kids(
@@ -601,6 +582,12 @@ impl<'a> Tree<'a, '_> {
         }
         let page = dict.get("Pg").and_then(reference);
         let content = self.kids(dict, target, page, kind, depth + 1);
+        let is_text = |content: &TaggedContent| matches!(content, TaggedContent::Text(_));
+        if !holds_content(kind) && content.iter().any(is_text) {
+            self.findings.unclear.push(format!(
+                "{name} of the type {kind} has content that is in no element of its own (14.8.4.3)"
+            ));
+        }
         let string = |key: &str| self.file.get(dict, key).and_then(text_of);
         Some(TaggedContent::Element(TaggedElement {
             kind: kind.to_string(),
