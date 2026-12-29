@@ -498,6 +498,11 @@ impl FoTreeBuilder {
             report.nesting(&violation);
         }
         let style = self.styles.start(element, &attributes, &mut report);
+        if self.tree.first_cmyk.is_none() {
+            let mut values = attributes.iter().map(|(_, value)| value);
+            let cmyk = values.find(|value| is_cmyk(value));
+            self.tree.first_cmyk = cmyk.map(|value| (excerpt(value), location));
+        }
         let node_data = node_factory::create_node_data(name, &attributes, &mut report)?;
 
         if let FoNodeData::Marker { marker_class_name } = &node_data {
@@ -687,6 +692,15 @@ impl Default for FoTreeBuilder {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Whether the value of a property has a colour in CMYK
+fn is_cmyk(value: &str) -> bool {
+    let has = |name: &str| {
+        let mut parts = value.as_bytes().windows(name.len());
+        parts.any(|part| part.eq_ignore_ascii_case(name.as_bytes()))
+    };
+    has("cmyk(") || (has("rgb-icc(") && has("#CMYK"))
 }
 
 /// Gives the prefix `fox` to the attributes for rounded corners that are in the namespace of

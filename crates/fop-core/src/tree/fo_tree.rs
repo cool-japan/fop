@@ -5,7 +5,7 @@ use super::id_registry::IdRegistry;
 use super::node::{FoNode, FoNodeData};
 use crate::style::{ComputedStyle, Context, PageSize, StyleResolver};
 use crate::{FopError, Result};
-use fop_types::{Diagnostics, Length};
+use fop_types::{Diagnostics, Length, Location};
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
@@ -63,6 +63,9 @@ pub struct FoTree {
     pub xmp_packets: Vec<String>,
     /// The elements of Apache FOP's extensions that say something about the whole document
     pub extensions: Extensions,
+    /// The first colour that is given in CMYK, as `cmyk()` or `rgb-icc()` with `#CMYK`, and
+    /// its place. Styles have it as RGB.
+    pub first_cmyk: Option<(String, Location)>,
     /// Problems in the document that did not keep the tree from being built
     pub diagnostics: Diagnostics,
 }

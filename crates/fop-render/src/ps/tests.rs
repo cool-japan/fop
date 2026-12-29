@@ -42,6 +42,36 @@ fn with_operator<'a>(commands: &'a [String], operator: &str) -> Vec<&'a str> {
         .collect()
 }
 
+/// PDF and PostScript could have such colours, so the document gets a warning, once.
+#[test]
+fn colours_in_cmyk_are_reported() {
+    let red = r#"color="cmyk(0, 1, 1, 0)""#;
+    let sheet = Sheet::of_objects(
+        (300.0, 400.0),
+        &(text("a", 20.0, red) + &text("b", 40.0, red)),
+    );
+    let output = PsRenderer::for_conversion(&sheet.conversion).convert(&sheet.fo);
+    output.expect("test: ps");
+    let check = |sheet: &Sheet| {
+        let reported = sheet.reported();
+        assert_eq!(reported.len(), 1, "{reported:?}");
+        assert_eq!(reported[0].0, "render.cmyk-as-rgb");
+        assert!(
+            reported[0].1.contains("\"cmyk(0, 1, 1, 0)\""),
+            "{reported:?}"
+        );
+    };
+    check(&sheet);
+    let sheet = Sheet::of_objects((300.0, 400.0), &text("a", 20.0, red));
+    let output = crate::pdf::PdfRenderer::for_conversion(&sheet.conversion).convert(&sheet.fo);
+    output.expect("test: pdf");
+    check(&sheet);
+    let sheet = Sheet::of_objects((300.0, 400.0), &text("a", 20.0, red));
+    let output = crate::svg::SvgRenderer::for_conversion(&sheet.conversion).convert(&sheet.fo);
+    output.expect("test: svg");
+    assert_eq!(sheet.reported(), Vec::new());
+}
+
 // ── Positions ────────────────────────────────────────────────────────────────
 
 #[test]

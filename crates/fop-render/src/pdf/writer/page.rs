@@ -9,10 +9,10 @@ use super::vector::{self, Aside, Cell, Pictures};
 use crate::engine::Conversion;
 use crate::image_pixels::{turn_upwards, DocumentImages};
 use crate::paint::{
-    bounds, concat, end_of_dots, factor, inverse, is_visible, late_in_late, late_places, upwards,
-    waits_for_none, without_content, Dash, Decoration, Frame, LateContent, LinkArea, Matrix,
-    PageWalker, Painter, Segment, Shape, Surroundings, Target, TextRun, Tiles, IDENTITY,
-    LINK_LEFT_OUT,
+    bounds, concat, end_of_dots, factor, inverse, is_visible, late_in_late, late_places,
+    report_cmyk, upwards, waits_for_none, without_content, Dash, Decoration, Frame, LateContent,
+    LinkArea, Matrix, PageWalker, Painter, Segment, Shape, Surroundings, Target, TextRun, Tiles,
+    IDENTITY, LINK_LEFT_OUT,
 };
 use crate::paint::{Abilities, Brush, Group, Line};
 use crate::pdf::document::{
@@ -119,6 +119,7 @@ impl<'a, W: Write> PdfPageSink<'a, W> {
         output: W,
     ) -> Result<Self> {
         extensions::complete(&mut settings, fo, conversion)?;
+        report_cmyk(fo, conversion.context())?;
         let is_old = settings
             .compliance
             .pdfa()

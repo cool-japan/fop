@@ -34,10 +34,12 @@ pub(crate) use vector::{
 };
 
 use crate::engine::Conversion;
-use fop_context::EventId;
+use fop_context::{Context, Event, EventId, Severity};
+use fop_core::FoTree;
 use fop_fonts::ShapedLine;
 use fop_layout::area::PageNode;
 use fop_resources::ImageId;
+use fop_types::Result;
 
 /// A rectangle in points; `x` and `y` are its top left corner.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -81,6 +83,26 @@ pub(crate) struct LinkArea<'a> {
 
 /// A link that is not in the output, because the format has no such links
 pub(crate) const LINK_LEFT_OUT: EventId = EventId::new("render.link-left-out");
+
+/// A colour in CMYK that is not written as such
+const CMYK_AS_RGB: EventId = EventId::new("render.cmyk-as-rgb");
+
+/// Reports the first colour in CMYK, for a format that could have such colours.
+///
+/// # Errors
+///
+/// If the event stops the job
+pub(crate) fn report_cmyk(fo: &FoTree, context: &Context) -> Result<()> {
+    if let Some((value, place)) = &fo.first_cmyk {
+        let message = format!(
+            "the colour \"{value}\" is written as RGB, like all colours in CMYK; the output has \
+             no CMYK separations of them"
+        );
+        let event = Event::new(CMYK_AS_RGB, Severity::Warning, message);
+        context.report(event.at(*place).with_param("value", value.as_str()))?;
+    }
+    Ok(())
+}
 
 /// The operations an output format has to offer. `begin_*` and `end_*` calls
 /// are always properly nested.
