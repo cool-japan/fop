@@ -29,7 +29,9 @@ it, see [Moving from 0.1.x](CHANGELOG.md#moving-from-01x). What works:
 - block-containers with positions and turns, floats, footnotes, and columns
 - headers, footers, markers, page numbers and page masters
 - pictures, SVG included
-- links, bookmarks, document information and encryption with AES-256 in PDF
+- links, bookmarks, document information, embedded files and encryption with AES-256 in PDF
+- files for archives, written to the rules of PDF/A-1b, 2b, 2u, 3b and 3u; they were not
+  checked with an independent validator
 - the same pages as SVG, PostScript, PNG, JPEG and plain text
 - long documents: each page is written and forgotten when it is finished
 
