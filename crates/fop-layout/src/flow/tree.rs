@@ -3,8 +3,9 @@
 use super::block::Anchor;
 use super::frame::FrameId;
 use super::style::TextStyles;
-use fop_core::{ComputedStyle, FoNode, FoNodeData, FoTree, NodeId};
+use fop_core::{ComputedStyle, FirstLineStyles, FoNode, FoNodeData, FoTree, NodeId};
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// What the flow and the static content of a page sequence share: it gives out the numbers of
@@ -83,6 +84,8 @@ pub struct Walk<'t> {
     open: Vec<NodeId>,
     next: Option<Visit<'t>>,
     retrieved: Option<Arc<Retrieved>>,
+    /// The styles in the first line of a block
+    first_line: Option<Rc<FirstLineStyles>>,
 }
 
 impl<'t> Walk<'t> {
@@ -95,6 +98,7 @@ impl<'t> Walk<'t> {
             open: Vec::new(),
             next: enter(tree, first),
             retrieved: None,
+            first_line: None,
         }
     }
 
@@ -106,6 +110,7 @@ impl<'t> Walk<'t> {
             open: Vec::new(),
             next: None,
             retrieved: None,
+            first_line: None,
         }
     }
 
@@ -145,7 +150,25 @@ impl<'t> Walk<'t> {
             open: self.open.clone(),
             next: self.next,
             retrieved: self.retrieved.clone(),
+            first_line: self.first_line.clone(),
         }
+    }
+
+    /// The same walk once more, with the styles of a first line for which `set` is the
+    /// `fo:initial-property-set`
+    #[must_use]
+    pub fn in_first_line(&self, set: NodeId) -> Self {
+        let retriever = self.retrieved.as_ref().map(|r| r.retriever);
+        Self {
+            first_line: Some(Rc::new(self.tree.first_line_styles(set, retriever))),
+            ..self.again()
+        }
+    }
+
+    /// The style that surrounds the first line, if this walk has its styles
+    #[must_use]
+    pub fn first_line_style(&self, set: NodeId) -> Option<&Arc<ComputedStyle>> {
+        self.first_line.as_ref()?.get(set)
     }
 
     /// The document
@@ -178,7 +201,10 @@ impl<'t> Walk<'t> {
         if first.is_some() {
             self.retrieved = Some(Arc::new(Retrieved {
                 retriever,
-                styles: self.tree.retrieved_styles(marker, retriever),
+                styles: match &self.first_line {
+                    Some(line) => line.retrieved_styles(self.tree, marker, retriever),
+                    None => self.tree.retrieved_styles(marker, retriever),
+                },
             }));
             self.next = enter(self.tree, first);
         }
@@ -188,8 +214,10 @@ impl<'t> Walk<'t> {
     #[must_use]
     pub fn style(&self, id: NodeId, node: &'t FoNode) -> &Arc<ComputedStyle> {
         let retrieved = self.retrieved.as_ref();
-        retrieved
-            .and_then(|retrieved| retrieved.styles.get(&id))
+        self.first_line
+            .as_ref()
+            .and_then(|line| line.get(id))
+            .or_else(|| retrieved.and_then(|retrieved| retrieved.styles.get(&id)))
             .unwrap_or(&node.style)
     }
 
@@ -275,6 +303,24 @@ pub fn is_block_level(data: &FoNodeData) -> bool {
             | FoNodeData::ListItemLabel
             | FoNodeData::ListItemBody
     )
+}
+
+/// The `fo:initial-property-set` of a block, which comes before everything but markers
+/// (6.5.2)
+#[must_use]
+pub fn initial_property_set(tree: &FoTree, block: NodeId) -> Option<NodeId> {
+    if data(tree, block) != Some(&FoNodeData::Block) {
+        return None;
+    }
+    let mut children = tree
+        .children(block)
+        .filter(|child| match data(tree, *child) {
+            Some(FoNodeData::Marker { .. }) => false,
+            Some(FoNodeData::Text(text)) => !text.trim_ascii().is_empty(),
+            _ => true,
+        });
+    let first = children.next();
+    first.filter(|first| data(tree, *first) == Some(&FoNodeData::InitialPropertySet))
 }
 
 /// What is bound to the areas of an object: its id and its markers

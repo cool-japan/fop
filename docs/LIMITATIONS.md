@@ -55,6 +55,7 @@ fail, and all others must pass. `cargo test --test corpus known_failures --
 | [inherit/root-properties](../tests/corpus/inherit/root-properties.fo) | Inheritance from fo:root (XSL-FO 1.1, 5.1.4) | 8 | 8 |
 | [inline/alignment](../tests/corpus/inline/alignment.fo) | text-align and text-align-last (XSL-FO 1.1, 7.16.9 and 7.16.10) | 9 | 9 |
 | [inline/baseline-shift](../tests/corpus/inline/baseline-shift.fo) | Baselines of inlines and the height of their lines (XSL-FO 1.1, 7.14.2, 7.14.3 and 7.16.5) | 17 | 17 |
+| [inline/first-line](../tests/corpus/inline/first-line.fo) | First lines with properties of their own, and the lines after them (XSL-FO 1.1, 6.6.4) | 15 | 15 |
 | [inline/japanese-latin](../tests/corpus/inline/japanese-latin.fo) | Lines of Japanese and Latin text, justified (XSL-FO 1.1, 7.16.9 and 7.16.4) | 12 | 12 |
 | [inline/leaders](../tests/corpus/inline/leaders.fo) | Leaders: patterns, lengths and alignment (XSL-FO 1.1, 6.6.9 and 7.22) | 18 | 18 |
 | [inline/line-breaking](../tests/corpus/inline/line-breaking.fo) | Line breaking measures the text with the font that is painted | 11 | 11 |
@@ -102,7 +103,7 @@ fail, and all others must pass. `cargo test --test corpus known_failures --
 | [text/cdata-and-comments](../tests/corpus/text/cdata-and-comments.fo) | Text split over several XML events is one run of characters | 6 | 6 |
 | [text/character-references](../tests/corpus/text/character-references.fo) | References in text (XML 1.0, 4.4): no character is lost and no line is broken at a reference | 10 | 10 |
 | [text/spaces-at-inline-boundaries](../tests/corpus/text/spaces-at-inline-boundaries.fo) | White space at inline boundaries (XSL-FO 1.1, 7.16.8: only space around line ends is removed) | 7 | 7 |
-| **Total** | | **957** | **957** |
+| **Total** | | **972** | **972** |
 <!-- end of corpus results -->
 
 The numbers count checks, not features. A document that fails one check may
@@ -127,8 +128,10 @@ still be unusable.
 
 - Words are not hyphenated, except at soft hyphens (U+00AD) in the text. A word that is
   wider than its line is broken at any letter, with a warning.
-- `fo:initial-property-set`, `fo:scaling-value-citation`, `fo:title` and the elements for
-  indexes and change bars have no effect (warning).
+- `fo:scaling-value-citation`, `fo:title` and the elements for indexes and change bars have
+  no effect (warning).
+- `fo:initial-property-set` has no effect if its block begins with another block (warning).
+  Where the first line ends is chosen as if all lines of the block had its properties.
 - A string for `text-align` counts as an invalid value (warning).
 - Thai, Lao, Khmer and Burmese text is not divided into words, but broken at any letter,
   with a warning.

@@ -376,11 +376,15 @@ impl Reaches<'_> {
     }
 
     /// Whether the object of a frame has an inline-area around others. An
-    /// `fo:wrapper` has none, and the frame of the paragraph stands for the block.
+    /// `fo:wrapper` has none, and the frame of the paragraph stands for the block. An
+    /// `fo:initial-property-set` stands for an `fo:inline`.
     fn has_area(&self, frame: &Frame) -> bool {
         let node = self.baselines.tree.get(frame.node);
         node.is_some_and(|node| {
-            matches!(node.data, FoNodeData::Inline | FoNodeData::BasicLink { .. })
+            matches!(
+                node.data,
+                FoNodeData::Inline | FoNodeData::BasicLink { .. } | FoNodeData::InitialPropertySet
+            )
         })
     }
 }

@@ -70,6 +70,9 @@ pub struct Unit {
     pub piece: u32,
     /// What it stands for
     pub kind: UnitKind,
+    /// Whether it belongs to the same character of the document as the one before it, for
+    /// example the second of the two capital letters of ß
+    pub continues: bool,
     treatment: WhiteSpaceTreatment,
     collapse: bool,
     suppress: SuppressAtLineBreak,
@@ -83,6 +86,7 @@ impl Unit {
             c,
             piece,
             kind: UnitKind::Character,
+            continues: false,
             treatment: text.white_space_treatment,
             collapse: text.white_space_collapse,
             suppress,
@@ -96,6 +100,7 @@ impl Unit {
             c,
             piece,
             kind,
+            continues: false,
             treatment: WhiteSpaceTreatment::Preserve,
             collapse: false,
             suppress: SuppressAtLineBreak::Retain,

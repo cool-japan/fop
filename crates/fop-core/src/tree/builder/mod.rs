@@ -67,6 +67,8 @@ pub struct FoTreeBuilder {
     nesting: NestingValidator,
     limits: ParseLimits,
     current_node: Option<NodeId>,
+    /// The blocks around it that have had an `fo:initial-property-set`
+    first_lines: Vec<NodeId>,
     mode: Mode,
     text: PendingText,
     /// Subjects of warnings that are given once in a document
@@ -82,6 +84,7 @@ impl FoTreeBuilder {
             nesting: NestingValidator::default(),
             limits: ParseLimits::default(),
             current_node: None,
+            first_lines: Vec::new(),
             mode: Mode::Build,
             text: PendingText::default(),
             reported: HashSet::new(),
@@ -341,9 +344,13 @@ impl FoTreeBuilder {
             let (_, value) = attributes.iter().find(|(key, _)| key == name)?;
             Some(value.as_str())
         };
-        // Whatever is in a marker gets another style where it is retrieved.
-        let is_in_marker = parent
-            .is_some_and(|p| p.specified.is_some() || matches!(p.data, FoNodeData::Marker { .. }));
+        // Whatever is in a marker gets another style where it is retrieved, and the text after
+        // an fo:initial-property-set one in the first line.
+        let is_restyled = parent.is_some_and(|p| {
+            p.specified.is_some()
+                || matches!(p.data, FoNodeData::Marker { .. })
+                || self.current_node == self.first_lines.last().copied()
+        });
 
         let mut report = Report {
             diagnostics: &mut self.tree.diagnostics,
@@ -385,11 +392,16 @@ impl FoTreeBuilder {
 
         let base_uri = find("xml:base").map(Box::from);
         let id = node.id.clone();
-        let retrieves = matches!(
+        let keeps_context = matches!(
             node.data,
-            FoNodeData::RetrieveMarker { .. } | FoNodeData::RetrieveTableMarker { .. }
+            FoNodeData::RetrieveMarker { .. }
+                | FoNodeData::RetrieveTableMarker { .. }
+                | FoNodeData::InitialPropertySet
         );
-        if is_in_marker {
+        let is_set = node.data == FoNodeData::InitialPropertySet;
+        self.first_lines
+            .extend(self.current_node.filter(|_| is_set));
+        if is_restyled {
             node.specified = Some(attributes.into_boxed_slice());
         }
         let node_id = self.tree.append(self.current_node, node)?;
@@ -399,7 +411,7 @@ impl FoTreeBuilder {
         if let Some(uri) = base_uri {
             self.tree.set_base_uri(node_id, uri);
         }
-        if let Some(context) = self.styles.context().filter(|_| retrieves) {
+        if let Some(context) = self.styles.context().filter(|_| keeps_context) {
             self.tree.set_retrieval(node_id, context);
         }
         self.current_node = Some(node_id);
@@ -424,6 +436,8 @@ impl FoTreeBuilder {
                 report.nesting(&violation);
             }
         }
+        let is_ended = |block: &mut NodeId| Some(*block) == self.current_node;
+        while self.first_lines.pop_if(is_ended).is_some() {}
         self.current_node = self
             .current_node
             .and_then(|current| self.tree.get(current))

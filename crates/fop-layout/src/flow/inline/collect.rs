@@ -67,7 +67,7 @@ pub struct FloatAt {
 }
 
 /// An inline object that has begun
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Open {
     node: NodeId,
     frame: Arc<Frame>,
@@ -106,7 +106,7 @@ enum Away {
 ///
 /// A collector borrows nothing, so that a generator can keep one for each open
 /// block while it lays out what is inside of them.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Collector {
     /// What percentages refer to
     base: Length,
@@ -121,6 +121,8 @@ pub struct Collector {
     /// What is known of the areas around
     surroundings: Surroundings,
     open: Vec<Open>,
+    /// The `fo:initial-property-set` for the first line of the paragraph that comes next
+    first_line: Option<NodeId>,
 }
 
 /// What a [`Collector`] needs from the page sequence
@@ -181,6 +183,7 @@ impl Collector {
             in_leader: false,
             surroundings: Surroundings::default(),
             open: Vec::new(),
+            first_line: None,
         }
     }
 
@@ -220,6 +223,36 @@ impl Collector {
     pub fn frame(&self) -> Option<&Arc<Frame>> {
         let inline = self.open.last().map(|open| &open.frame);
         inline.or(self.block_frame.as_ref())
+    }
+
+    /// The same as [`Self::paragraph`] for the first paragraph of a block with an
+    /// `fo:initial-property-set`. The second result is that paragraph as its first line shows
+    /// it: all of it is in an inline object with the properties of `set` (6.6.4).
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::paragraph`]
+    pub fn paragraph_with_first_line(
+        &mut self,
+        set: NodeId,
+        walk: &mut Walk<'_>,
+        sources: &mut Sources<'_>,
+    ) -> Result<Option<(Collected, Option<Collected>)>> {
+        let mut again = walk.in_first_line(set);
+        let mut other = self.clone();
+        self.first_line = Some(set);
+        let collected = self.paragraph(walk, sources);
+        self.first_line = None;
+        let Some(collected) = collected? else {
+            return Ok(None);
+        };
+        let first = if collected.text.is_empty() {
+            None
+        } else {
+            other.first_line = Some(set);
+            other.paragraph(&mut again, sources)?
+        };
+        Ok(Some((collected, first)))
     }
 
     /// Collects the text up to the next block or to the end of this one.
@@ -268,6 +301,7 @@ impl Collector {
 impl Gather<'_> {
     fn run(mut self, walk: &mut Walk<'_>) -> Result<Option<Collected>> {
         self.begin(walk.tree());
+        self.begin_first_line(walk);
         while let Some(step) = walk.peek() {
             self.services.ctx.checkpoint()?;
             work(1);
@@ -285,6 +319,10 @@ impl Gather<'_> {
                     self.enter(walk, id, node)?;
                 }
                 Visit::Leave(id, _) if id == self.all.block => break,
+                // What it stands for has begun before it and goes on.
+                Visit::Leave(id, _) if Some(id) == self.all.first_line => {
+                    walk.next();
+                }
                 Visit::Leave(id, _) => {
                     walk.next();
                     if self.all.open.last().is_some_and(|open| open.node == id) {
@@ -314,6 +352,25 @@ impl Gather<'_> {
             }
         }
         self.reopen_bidi();
+    }
+
+    /// Puts all of the paragraph into the object that an `fo:initial-property-set` stands for,
+    /// if this is the first line. The object has both ends in that line (6.6.4).
+    fn begin_first_line(&mut self, walk: &Walk<'_>) {
+        let Some(set) = self.all.first_line else {
+            return;
+        };
+        let Some(style) = walk.first_line_style(set).cloned() else {
+            return;
+        };
+        self.open(walk.tree(), set, &style, true);
+        if let Some(open) = self.all.open.last_mut() {
+            let mut frame = Frame::clone(&open.frame);
+            for edge in &mut frame.edge {
+                (edge.retain_border, edge.retain_padding) = (true, true);
+            }
+            open.frame = Arc::new(frame);
+        }
     }
 
     fn style(&mut self, style: &Arc<ComputedStyle>) -> FontStyles {
@@ -456,6 +513,10 @@ impl Gather<'_> {
             FoNodeData::Float => {
                 self.report_misplaced(node, "before-float")?;
                 self.open(walk.tree(), id, &style, false);
+            }
+            // It is in the styles of the first line.
+            FoNodeData::InitialPropertySet if self.all.first_line == Some(id) => {
+                walk.skip_content();
             }
             FoNodeData::ScalingValueCitation { .. } | FoNodeData::InitialPropertySet => {
                 if !is_reported(&node.data) {
@@ -647,7 +708,9 @@ impl Gather<'_> {
         let mut changed: NumberMap<FrameId, Arc<Frame>> = NumberMap::default();
         let mut parent = Arc::clone(&self.root);
         for open in self.all.open.iter().take_while(|open| open.used) {
-            parent = cut(&open.frame, Some(1), &parent);
+            // That of a first line ends with it.
+            let side = (Some(open.node) != self.all.first_line).then_some(1);
+            parent = cut(&open.frame, side, &parent);
             changed.insert(open.frame.id, Arc::clone(&parent));
         }
         for draft in &mut self.drafts {
@@ -792,12 +855,19 @@ impl Gather<'_> {
             self.removed[Removed::Linefeed as usize] += ignored;
             text = text.replace('\n', "").into();
         }
+        let is_paired = self.all.first_line.is_some();
+        let continues = if is_paired {
+            continuations(&text, style.text.transform, turkish, self.in_word)
+        } else {
+            Vec::new()
+        };
         let text = transformed(&text, style.text.transform, turkish, &mut self.in_word);
         let embedded = self.all.open.iter().any(|open| open.bidi.is_some());
         // An accent has the size of its letter.
         let mut small_letter = false;
-        for c in text.chars() {
+        for (number, c) in text.chars().enumerate() {
             work(1);
+            let continues = continues.get(number).copied().unwrap_or_default();
             let Some(c) = linefeed(c, style.text.linefeed_treatment) else {
                 continue;
             };
@@ -805,13 +875,17 @@ impl Gather<'_> {
             match &fonts.small {
                 Some(small) if small_letter => {
                     let piece = self.text_piece(&frame, small);
-                    for c in uppercase(c, turkish) {
-                        self.units.push(Unit::new(c, piece, &style.text, suppress));
+                    for (number, c) in uppercase(c, turkish).enumerate() {
+                        let mut unit = Unit::new(c, piece, &style.text, suppress);
+                        unit.continues = continues || is_paired && number > 0;
+                        self.units.push(unit);
                     }
                 }
                 _ => {
                     let piece = self.text_piece(&frame, &fonts.normal);
-                    self.units.push(Unit::new(c, piece, &style.text, suppress));
+                    let mut unit = Unit::new(c, piece, &style.text, suppress);
+                    unit.continues = continues;
+                    self.units.push(unit);
                 }
             }
             // The bidi algorithm ends all embeddings there (UAX #9, X8).
@@ -1069,6 +1143,7 @@ impl Gather<'_> {
 
         let mut text = String::with_capacity(units.len());
         let mut vanishing = [Vec::new(), Vec::new()];
+        let mut continues = Vec::new();
         let mut pieces = Vec::with_capacity(drafts.len());
         let mut spans = Vec::with_capacity(drafts.len());
         // An object is where its content is, not at white space that has been removed.
@@ -1103,6 +1178,9 @@ impl Gather<'_> {
                 let at = text.len() as u32;
                 text.push(unit.c);
                 let end = text.len() as u32;
+                if unit.continues {
+                    continues.push(at);
+                }
                 let vanishes = if self.all.in_leader {
                     [unit.is_empty(); 2]
                 } else {
@@ -1185,6 +1263,7 @@ impl Gather<'_> {
             ended,
             begun,
             notes,
+            continues,
         });
         Ok(Some(Collected {
             text,
@@ -1423,6 +1502,23 @@ fn transformed<'t>(
             out.into()
         }
     }
+}
+
+/// Which characters of a [`transformed`] text belong to the same character of the document
+/// as the one before them
+fn continuations(
+    text: &str,
+    transform: TextTransform,
+    turkish: bool,
+    mut in_word: bool,
+) -> Vec<bool> {
+    let mut continues = Vec::with_capacity(text.len());
+    for c in text.chars() {
+        let letter = c.to_string();
+        let letters = transformed(&letter, transform, turkish, &mut in_word);
+        continues.extend(letters.chars().enumerate().map(|(number, _)| number > 0));
+    }
+    continues
 }
 
 /// Whether a character neither begins nor ends a word: an apostrophe, which can also

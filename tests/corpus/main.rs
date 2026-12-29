@@ -76,6 +76,7 @@ corpus! {
     inline {
         alignment => "alignment",
         baseline_shift => "baseline-shift",
+        first_line => "first-line",
         japanese_latin => "japanese-latin",
         leaders => "leaders",
         line_breaking => "line-breaking",

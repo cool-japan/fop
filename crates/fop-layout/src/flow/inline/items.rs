@@ -69,6 +69,14 @@ impl Paragraph {
         })
     }
 
+    /// Leaves the first line alone, and gives the byte of `other` with which the next one
+    /// begins if there is another. `other` is the same text in the styles of that.
+    pub fn end_after_first_line(&mut self, other: &ParagraphText) -> Option<u32> {
+        let next = self.line_offset(1);
+        self.lines.truncate(1);
+        next.map(|next| self.text.offset_in(other, next))
+    }
+
     /// The boxes from the byte `from` on, where a line begins after a page break
     ///
     /// `from` is not 0, and `lines_before` is the number of lines before it. The boxes
@@ -189,6 +197,10 @@ pub struct ParagraphText {
     /// The footnotes that are cited in the text and the before-floats in it, with the byte
     /// that follows each of them
     pub(super) notes: Vec<(u32, Arc<Note>)>,
+    /// The bytes with characters that belong to the same character of the document as those
+    /// before them. No line begins there. They are only known in a paragraph whose first line
+    /// has a style of its own.
+    pub(super) continues: Vec<u32>,
 }
 
 impl ParagraphText {
@@ -216,6 +228,24 @@ impl ParagraphText {
             .pieces
             .partition_point(|piece| piece.range.end <= offset);
         self.pieces.get(at)
+    }
+
+    /// The byte of `other`, the same text in other styles, with the character that is at
+    /// `offset` in this one
+    fn offset_in(&self, other: &Self, offset: u32) -> u32 {
+        let starts = |text: &'_ Self, at: u32| text.continues.binary_search(&at).is_err();
+        let before = self
+            .shaped
+            .text()
+            .get(..offset as usize)
+            .unwrap_or_default();
+        let before = before
+            .char_indices()
+            .filter(|(at, _)| starts(self, *at as u32));
+        let text = other.shaped.text();
+        let mut others = text.char_indices().map(|(at, _)| at as u32);
+        let mut others = others.by_ref().filter(|&at| starts(other, at));
+        others.nth(before.count()).unwrap_or(text.len() as u32)
     }
 
     /// Where the text of a line begins that starts at `offset`
@@ -253,6 +283,9 @@ impl ParagraphText {
     ///
     /// Between two inline objects the one around both decides.
     fn wraps(&self, offset: u32) -> bool {
+        if self.continues.binary_search(&offset).is_ok() {
+            return false;
+        }
         let before = offset.checked_sub(1).and_then(|last| self.piece_at(last));
         let (Some(before), Some(after)) = (before, self.piece_at(offset)) else {
             return true;

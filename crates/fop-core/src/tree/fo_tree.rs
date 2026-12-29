@@ -52,7 +52,7 @@ pub struct FoTree {
     nodes: Vec<FoNode>,
     id_registry: IdRegistry,
     /// What the content of a marker inherits from, for each node that retrieves
-    /// one
+    /// one, and what a first line inherits, for each `fo:initial-property-set`
     retrieval: HashMap<NodeId, Context>,
     /// The attribute `xml:base` of the few nodes that have one
     base_uris: HashMap<NodeId, Box<str>>,
@@ -222,14 +222,69 @@ impl FoTree {
         marker: NodeId,
         retriever: NodeId,
     ) -> HashMap<NodeId, Arc<ComputedStyle>> {
-        let mut styles = HashMap::new();
         let Some(context) = self.retrieval.get(&retriever) else {
+            return HashMap::new();
+        };
+        let first = self.get(marker).and_then(|marker| marker.first_child);
+        self.styles_from(first, context, None)
+    }
+
+    /// The styles that the content of an `fo:block` has in its first line because of
+    /// its `fo:initial-property-set`
+    ///
+    /// They are those of objects in an `fo:inline` with the properties of `set`, as a child
+    /// of the block (XSL-FO 1.1 section 6.6.4). `retriever` is the `fo:retrieve-marker` or
+    /// `fo:retrieve-table-marker` if the block is in an `fo:marker`. The result is empty
+    /// if `set` is no `fo:initial-property-set`.
+    #[must_use]
+    pub fn first_line_styles(&self, set: NodeId, retriever: Option<NodeId>) -> FirstLineStyles {
+        let mut styles = FirstLineStyles::default();
+        let Some(node) = self.get(set) else {
             return styles;
         };
+        let context = match retriever.and_then(|id| self.retrieval.get(&id)) {
+            Some(context) => self.context_within(set, context),
+            None => self.retrieval.get(&set).cloned(),
+        };
+        if let Some(context) = context.filter(|_| node.data == FoNodeData::InitialPropertySet) {
+            let contexts = Some(&mut styles.contexts);
+            styles.styles = self.styles_from(node.next_sibling, &context, contexts);
+            styles.styles.insert(set, Arc::clone(context.style()));
+        }
+        styles
+    }
+
+    /// The context of a node in a marker whose content inherits from `context`
+    fn context_within(&self, node: NodeId, context: &Context) -> Option<Context> {
+        let ancestors = std::iter::successors(Some(node), |id| self.get(*id)?.parent);
+        let in_marker = |id: &NodeId| {
+            let node = self.get(*id);
+            node.is_some_and(|node| !matches!(node.data, FoNodeData::Marker { .. }))
+        };
+        let path: Vec<NodeId> = ancestors.take_while(in_marker).collect();
+        let mut resolver = StyleResolver::within(context.clone());
+        for node in path.into_iter().rev().filter_map(|id| self.get(id)) {
+            let attributes = node.specified.as_deref()?;
+            resolver.start(node.data.element(), attributes, &mut ());
+        }
+        resolver.context()
+    }
+
+    /// The styles of nodes from `first` on, with their siblings after them and all in them,
+    /// if they inherit from `context`. `contexts` gets what markers inherit that are
+    /// retrieved there.
+    fn styles_from(
+        &self,
+        first: Option<NodeId>,
+        context: &Context,
+        mut contexts: Option<&mut HashMap<NodeId, Context>>,
+    ) -> HashMap<NodeId, Arc<ComputedStyle>> {
+        let mut styles = HashMap::new();
+        let around = first.and_then(|id| self.get(id)?.parent);
         let root_style = Arc::clone(context.style());
         let mut resolver = StyleResolver::within(context.clone());
-        let mut current = self.get(marker).and_then(|marker| marker.first_child);
-        // Walks the subtree without recursion, so that its depth does not matter
+        let mut current = first;
+        // Walks the subtrees without recursion, so that their depth does not matter
         while let Some((id, node)) = current.and_then(|id| Some((id, self.get(id)?))) {
             let parent_style = || node.parent.and_then(|parent| styles.get(&parent));
             let style = match &node.specified {
@@ -237,6 +292,11 @@ impl FoTree {
                 None => Arc::clone(parent_style().unwrap_or(&root_style)),
             };
             styles.insert(id, style);
+            if self.retrieval.contains_key(&id) {
+                if let Some((contexts, context)) = contexts.as_mut().zip(resolver.context()) {
+                    contexts.insert(id, context);
+                }
+            }
             if node.first_child.is_some() {
                 current = node.first_child;
                 continue;
@@ -246,7 +306,7 @@ impl FoTree {
             }
             current = node.next_sibling;
             let mut parent = node.parent;
-            while let (None, Some(id)) = (current, parent.filter(|id| *id != marker)) {
+            while let (None, Some(id)) = (current, parent.filter(|id| Some(*id) != around)) {
                 resolver.end();
                 let ancestor = self.get(id);
                 current = ancestor.and_then(|node| node.next_sibling);
@@ -254,6 +314,39 @@ impl FoTree {
             }
         }
         styles
+    }
+}
+
+/// The styles of the content of an `fo:block` in its first line, from
+/// [`FoTree::first_line_styles`]
+#[derive(Debug, Default)]
+pub struct FirstLineStyles {
+    styles: HashMap<NodeId, Arc<ComputedStyle>>,
+    /// What markers inherit that are retrieved in it
+    contexts: HashMap<NodeId, Context>,
+}
+
+impl FirstLineStyles {
+    /// The style of a node of the block there. The `fo:initial-property-set` itself has
+    /// that of the `fo:inline` around all the others.
+    #[must_use]
+    pub fn get(&self, node: NodeId) -> Option<&Arc<ComputedStyle>> {
+        self.styles.get(&node)
+    }
+
+    /// [`FoTree::retrieved_styles`] for a `retriever` in this line
+    #[must_use]
+    pub fn retrieved_styles(
+        &self,
+        tree: &FoTree,
+        marker: NodeId,
+        retriever: NodeId,
+    ) -> HashMap<NodeId, Arc<ComputedStyle>> {
+        let Some(context) = self.contexts.get(&retriever) else {
+            return tree.retrieved_styles(marker, retriever);
+        };
+        let first = tree.get(marker).and_then(|marker| marker.first_child);
+        tree.styles_from(first, context, None)
     }
 }
 

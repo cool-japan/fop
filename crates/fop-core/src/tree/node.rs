@@ -23,7 +23,8 @@ pub struct FoNode {
     pub location: Location,
 
     /// The attributes as they are written, on formatting objects in an
-    /// `fo:marker`. Their style depends on where they are retrieved.
+    /// `fo:marker` and after an `fo:initial-property-set`. Their style depends on where they
+    /// are retrieved or on their line.
     pub(crate) specified: Option<Box<[(String, String)]>>,
 
     pub(crate) parent: Option<NodeId>,
