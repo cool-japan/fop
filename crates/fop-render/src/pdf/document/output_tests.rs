@@ -81,12 +81,9 @@ fn secret_document() -> (ByHand, Vec<&'static [u8]>) {
     document.named_destinations.push(name);
     let mut first = page("SECRETTEXT");
     let pt = Length::from_pt;
-    for destination in [LinkDestination::External(
-        "https://example.com/SECRETURI".to_string(),
-        WindowUse::AsUsual,
-    )] {
-        first.add_link_annotation(pt(1.0), pt(1.0), pt(9.0), pt(9.0), destination);
-    }
+    let uri = "https://example.com/SECRETURI".to_string();
+    let destination = LinkDestination::External(uri, WindowUse::AsUsual);
+    first.add_link_annotation(pt(1.0), pt(1.0), pt(9.0), pt(9.0), destination);
     document.images.push(ImageXObject {
         width: 4,
         height: 3,

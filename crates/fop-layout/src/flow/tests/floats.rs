@@ -713,9 +713,7 @@ fn floats_are_as_wide_as_the_containers_and_tables_in_them() {
         // One is beside the other in the container.
         (
             "float in a container",
-            format!(
-                r#"<fo:block-container width="30pt"><fo:block>FFFF FFFF FFFF<fo:float float="end"><fo:block>FFFF</fo:block></fo:float></fo:block></fo:block-container>"#
-            ),
+            r#"<fo:block-container width="30pt"><fo:block>FFFF FFFF FFFF<fo:float float="end"><fo:block>FFFF</fo:block></fo:float></fo:block></fo:block-container>"#.to_string(),
         ),
     ] {
         for (side, text_at) in [("start", 40.0), ("end", 10.0)] {

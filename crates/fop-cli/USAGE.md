@@ -196,11 +196,13 @@ are no part of the content. The document can say more:
 - `role` gives an object another element. A heading is
   `<fo:block role="H1">`; other blocks are paragraphs, whatever they look like. A name that
   PDF does not have is kept as a name of your own for the usual element. `role="artifact"`
-  marks something as a decoration.
+  marks something as a decoration. A cell with `role="TH"` is the head of its row, or of its
+  column in an `fo:table-header`; there `role="TD"` is for an empty corner.
 - `fox:alt-text` describes a picture. One without it gives the warning
-  `render.missing-alternative-text`. `fox:abbreviation` writes out an abbreviation. The
+  `render.missing-alternative-text`, unless it is an `fo:instream-foreign-object` with an SVG
+  picture that has a `<title>` or `<desc>`. `fox:abbreviation` writes out an abbreviation. The
   prefix `fox` stands for `http://xmlgraphics.apache.org/fop/extensions`.
-- `xml:lang` tells the language, on `fo:root` for the whole document. One that is not a
+- `xml:lang`, or `language` and `country`, tell the language, on `fo:root` for the whole document. One that is not a
   language tag such as `en` or `pt-BR` gives the warning `render.language-ignored`.
 
 `--pdf-ua` needs embedded fonts, a title (`--title`, or in the metadata of the document), a
