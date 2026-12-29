@@ -155,6 +155,13 @@ pub(super) fn create_node_data(
 
             let external_destination = optional("external-destination");
 
+            if get("starting-state").is_some_and(|state| state.trim() == "hide") {
+                report.warn_once(
+                    DiagnosticCode::UnsupportedPropertyValue,
+                    "starting-state",
+                    "starting-state=\"hide\" has no effect yet; the bookmarks are open",
+                );
+            }
             Ok(FoNodeData::Bookmark {
                 internal_destination,
                 external_destination,

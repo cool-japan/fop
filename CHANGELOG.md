@@ -35,7 +35,7 @@ An audit after 0.1.2 compared the documentation with the output. The entries for
 - **Pages are written one by one** in all formats and forgotten, so that long documents need little memory. Only a page that waits for the number of a later one stays, except in PDF. `--jobs` writes PDF pages in a second thread while the next ones are laid out; the file is the same.
 - `convert` and `stream` of `PdfRenderer`, `SvgRenderer`, `PsRenderer`, `RasterRenderer` and `TextRenderer` turn an `FoTree` into the output, whole or page by page; `Conversion::standard`, `Conversion::lay_out` and `Engine::conversion_with`; `OutputFile` for files that get their names when they are complete.
 - **Pictures** of `fo:external-graphic`, `fo:instream-foreign-object` and `background-image` are in the output of the `fop` command, Python and WebAssembly. `source-resolution` in the configuration file has an effect.
-- Warnings for properties without an effect: `hyphenate`, `font-size-adjust`, `score-spaces`, `text-shadow` and `relative-position`.
+- Warnings for properties without an effect, such as `hyphenate`, `font-size-adjust`, `score-spaces`, `text-shadow`, `relative-position` and `show-destination`; [docs/LIMITATIONS.md](docs/LIMITATIONS.md#styles) has all of them. `clip` works for pictures.
 - Three new crates: `fop-context` (limits, cancellation, deadline and events of a job), `fop-resources` (URIs, access policy and images) and `fop-fonts` (search, fallback, shaping, metrics and subsets of fonts).
 - `RasterRenderer::render_pages`, which hands over one page of PNG or JPEG at a time.
 - `PdfDocument::encrypt`, `PdfDocument::destinations`, `FontManager::standard_font`, and the complete metrics of the 14 standard fonts (`StandardFont` in `fop-types`).

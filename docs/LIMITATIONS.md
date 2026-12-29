@@ -109,8 +109,12 @@ still be unusable.
 ## Styles
 
 - Styles are computed as the Recommendation says, with inheritance, expressions
-  and compound properties. A few have no effect yet. `hyphenate`, `font-size-adjust`,
-  `score-spaces`, `text-shadow` and `relative-position` give a warning then.
+  and compound properties. These have no effect yet, and give a warning if they would have
+  one: `hyphenate`, `font-size-adjust`, `score-spaces`, `text-shadow`, `relative-position`,
+  `glyph-orientation-horizontal`, `scaling-method`, `allowed-width-scale`,
+  `allowed-height-scale`, `rendering-intent`, and `show-destination`,
+  `indicate-destination`, `destination-placement-offset` and the `target-` properties of
+  links.
 - The fonts of the system (`font="caption"`, `system-font()`) are not known (warning).
 
 ## Text and inline content
@@ -153,7 +157,7 @@ still be unusable.
 
 | Format | Limits |
 |---|---|
-| PDF | The standard fonts are not embedded, except for PDF/A; all others are, but no WOFF, Type 1 or CFF2 fonts. A character without a font is printed as a box. The starting state, colour and style of bookmarks are ignored. Tagged PDF, PDF/UA, PDF/X, forms and PDF 2.0 are missing |
+| PDF | The standard fonts are not embedded, except for PDF/A; all others are, but no WOFF, Type 1 or CFF2 fonts. A character without a font is printed as a box. The starting state, colour and style of bookmarks have no effect (warning). Tagged PDF, PDF/UA, PDF/X, forms and PDF 2.0 are missing |
 | PDF/A | `--pdfa` writes PDF/A-1b, or fails with a list of what stands in the way. All text has to be in embedded TrueType fonts. The files were **not checked with an independent validator** such as veraPDF |
 | Encryption | Passwords on the command line can be seen by other users of the computer; in a configuration file they are plain text. Encrypted files cannot be checked with `--render-verify` |
 | SVG | Fonts are named, not embedded. Without them, a viewer shows other letters, but in the right places; Arabic and Indian words have one place each. Links inside the document are missing |

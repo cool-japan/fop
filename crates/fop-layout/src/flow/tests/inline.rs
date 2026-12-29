@@ -653,6 +653,29 @@ fn large_images_are_clipped() {
     assert_eq!(graphic("error-if-overflow"), (clipped, event));
 }
 
+/// 7.21.1: `clip` moves the sides of the window inwards, unless `overflow` is `visible`.
+#[test]
+fn images_have_a_window() {
+    let graphic = |properties: &str| {
+        let content = format!(
+            r#"<fo:block><fo:external-graphic src="{}" clip="rect(1pt 2pt 3pt 4pt)" {properties}/></fo:block>"#,
+            png(30, 20, None)
+        );
+        let job = Job::new();
+        let pages = job.pages(&document((100, 400), &content));
+        assert!(job.events.take().is_empty());
+        areas(&pages[0])
+    };
+    let visible = graphic("");
+    let [(_, [x, top, width, height])] = visible[..] else {
+        panic!("test: only an image in {visible:?}");
+    };
+    assert_eq!([x, width, height], [0, 30_000, 20_000]);
+    let window = [4_000, top + 1_000, 24_000, 16_000];
+    let expected = vec![area("viewport true", window), visible[0].clone()];
+    assert_eq!(graphic(r#"overflow="hidden""#), expected);
+}
+
 /// A graphic that cannot be shown is reported and keeps the room that is given for it.
 #[test]
 fn graphics_that_cannot_be_shown_keep_their_room() {

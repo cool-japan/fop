@@ -323,7 +323,8 @@ The environment variable `RUST_LOG` selects log messages in detail, for example
 
 The document is written to a temporary file in the target directory and renamed
 when it is complete, so the output file is never incomplete. This needs write
-permission for the directory.
+permission for the directory. If the program is killed or interrupted with Ctrl-C, it cannot
+clean up: temporary files with names like `.fop-1234-0.tmp` stay behind and can be deleted.
 
 If the run fails, for whatever reason, there is no new output file, and **an older file with
 the same name is left as it was**. A script has to look at the exit code. (Apache FOP

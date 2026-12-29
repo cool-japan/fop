@@ -5,10 +5,11 @@
 //! content size and stands in the viewport as `text-align` and `display-align` say.
 
 use crate::area::page::{close, open, PageNode, PageNodeKind};
+use crate::flow::block::viewport::{clip, clips};
 use crate::flow::Mpt;
 use fop_core::style::{
-    AutoLength, ContentSize, DisplayAlign, LengthConditional, LengthRange, Overflow, Scaling,
-    TextAlign, WritingMode,
+    AutoLength, ContentSize, DisplayAlign, LengthConditional, LengthRange, Scaling, TextAlign,
+    WritingMode,
 };
 use fop_core::{ComputedStyle, NodeId};
 use fop_resources::ImageId;
@@ -30,8 +31,8 @@ pub struct Graphic {
     /// Where the image is in the viewport: x and y from its upper left corner, width
     /// and height
     pub content: [Mpt; 4],
-    /// Whether nothing is painted outside of the viewport
-    pub clip: bool,
+    /// Nothing is painted outside of this part of the viewport (7.21.1, 7.21.2).
+    pub window: Option<[Mpt; 4]>,
 }
 
 impl Graphic {
@@ -90,10 +91,7 @@ impl Graphic {
             below,
             inner,
             content: [x, y, content[0], content[1]],
-            clip: matches!(
-                style.dimensions.overflow,
-                Overflow::Hidden | Overflow::Scroll | Overflow::ErrorIfOverflow
-            ),
+            window: clips(style).then(|| clip(style, [0, 0, width, inner])),
         }
     }
 
@@ -118,15 +116,22 @@ impl Graphic {
             return;
         };
         let top = bottom - self.below - self.inner;
-        let viewport = (self.clip && self.overflow() > 0).then(|| {
-            let rect = [x, top, self.width, self.inner].map(&points);
+        let [left, down, width, height] = self.content;
+        // An image that is inside of the window as a whole needs none.
+        let window = self.window.filter(|[from, above, across, high]| {
+            left < *from
+                || down < *above
+                || left + width > from + across
+                || down + height > above + high
+        });
+        let viewport = window.map(|[from, above, across, high]| {
+            let rect = [x + from, top + above, across, high].map(&points);
             let kind = PageNodeKind::Viewport {
                 transform: None,
                 clip: true,
             };
             open(nodes, PageNode::new(Some(node), rect, kind))
         });
-        let [left, down, width, height] = self.content;
         if width > 0 && height > 0 {
             let rect = [x + left, top + down, width, height].map(&points);
             open(

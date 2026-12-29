@@ -318,10 +318,11 @@ impl Paragraph {
         let range = self.line_text(from, to);
         let text = self.text.shaped.text();
         let text = text.get(range.start as usize..range.end as usize);
-        let text = text.unwrap_or_default();
+        // An object is one character that says nothing to the reader.
+        let text = text.unwrap_or_default().replace('\u{FFFC}', "[object]");
         match text.char_indices().nth(LONGEST) {
             Some((end, _)) => format!("{}…", &text[..end]),
-            None => text.into(),
+            None => text,
         }
     }
 

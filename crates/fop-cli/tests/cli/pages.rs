@@ -319,6 +319,14 @@ fn properties_without_effect_are_reported() {
         ),
         (r#"relative-position="relative""#, None),
         (r#"hyphenate="false""#, None),
+        (
+            r#"text-decoration="blink""#,
+            Some(r#"text-decoration="blink""#),
+        ),
+        (
+            r#"glyph-orientation-horizontal="90""#,
+            Some("glyph-orientation-horizontal"),
+        ),
     ];
     for (properties, name) in blocks {
         let block = format!("<fo:block {properties}>some text</fo:block>");
@@ -330,6 +338,85 @@ fn properties_without_effect_are_reported() {
         if let Some(name) = name {
             let expected = format!("{name} has no effect yet [fo.unsupported-property-value]");
             assert!(events[0].ends_with(&expected), "{events:?}");
+        }
+    }
+}
+
+#[test]
+fn properties_of_links_pictures_and_bookmarks_without_effect_are_reported() {
+    let dir = Dir::new();
+    dir.write("p.bmp", bmp(8, 8, [255, 0, 0]));
+    let link = |properties: &str| {
+        format!(r#"<fo:basic-link internal-destination="a" {properties}>link</fo:basic-link>"#)
+    };
+    let picture = |properties: &str| format!(r#"<fo:external-graphic src="p.bmp" {properties}/>"#);
+    let bookmark = |bookmark: &str, title: &str| {
+        format!(
+            r#"<fo:bookmark-tree><fo:bookmark internal-destination="a" {bookmark}><fo:bookmark-title {title}>t</fo:bookmark-title></fo:bookmark></fo:bookmark-tree>"#
+        )
+    };
+    let no_effect = |name: &str| format!("{name} has no effect yet");
+    let link = |property: &str, value: &str| {
+        let content = link(&format!(r#"{property}="{value}""#)).repeat(2);
+        (content, String::new(), vec![no_effect(property)])
+    };
+    let cases = [
+        link("show-destination", "new"),
+        link("indicate-destination", "true"),
+        link("destination-placement-offset", "3pt"),
+        link("target-stylesheet", "a.xsl"),
+        link("target-processing-context", "a.xml"),
+        link("target-presentation-context", "a.xml"),
+        (
+            picture(r#"scaling-method="resample-any-method""#),
+            String::new(),
+            vec![no_effect("scaling-method")],
+        ),
+        (
+            picture(r#"content-width="scale-to-fit" allowed-width-scale="50%""#),
+            String::new(),
+            vec![no_effect("allowed-width-scale")],
+        ),
+        // It has no meaning for this size.
+        (
+            picture(r#"content-width="8pt" allowed-width-scale="50%""#),
+            String::new(),
+            vec![],
+        ),
+        (
+            String::new(),
+            bookmark(
+                r#"starting-state="hide""#,
+                r#"color="red" font-weight="bold""#,
+            ),
+            vec![
+                r#"fo:bookmark: starting-state="hide" has no effect yet; the bookmarks are open"#
+                    .to_string(),
+                no_effect("color of fo:bookmark-title"),
+            ],
+        ),
+        (
+            String::new(),
+            bookmark(r#"starting-state="show""#, ""),
+            vec![],
+        ),
+    ];
+    for (content, bookmarks, expected) in cases {
+        let flow = format!(r#"<fo:block id="a">text {content}</fo:block>"#);
+        let input = document("", &flow).replace(
+            "</fo:layout-master-set>",
+            &format!("</fo:layout-master-set>{bookmarks}"),
+        );
+        dir.write(
+            "in.fo",
+            input.replace("<fo:root ", r#"<fo:root color="blue" "#),
+        );
+        let run = dir.fop(&["in.fo", "out.pdf"]).expect_code(0);
+        let events: Vec<_> = run.stderr.lines().filter(|l| l.contains("WARN")).collect();
+        assert_eq!(events.len(), expected.len(), "{events:?}");
+        for (event, expected) in events.iter().zip(&expected) {
+            let end = format!("{expected} [fo.unsupported-property-value]");
+            assert!(event.ends_with(&end), "{event}, expected {expected}");
         }
     }
 }
