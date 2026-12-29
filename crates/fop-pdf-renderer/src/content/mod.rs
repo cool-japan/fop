@@ -6,17 +6,15 @@
 mod color;
 mod tokenizer;
 
+pub use crate::graphics::{ClipPath, ClipState, Color, LineCap, LineJoin, Matrix};
+pub use crate::image::DecodedImage;
 pub use color::ColorSpace;
 pub(crate) use tokenizer::{Operation, Token, Tokenizer};
 
 use crate::diagnostics::{printable, Diagnostics};
 use crate::error::{PdfRenderError, Result};
 use crate::font::FontCache;
-use crate::graphics::{
-    ClipPath, ClipState, Color, CurrentPath, GraphicsStateStack, LineCap, LineJoin, Matrix,
-    PathSegment,
-};
-use crate::image::DecodedImage;
+use crate::graphics::{CurrentPath, GraphicsStateStack, PathSegment};
 use crate::parser::{PdfDictionary, PdfDocument, PdfObject};
 use crate::text::{decode_string_to_cids, PositionedGlyph};
 use std::collections::HashMap;
@@ -595,11 +593,6 @@ impl<'a> ContentInterpreter<'a> {
                     pb.cubic_to(x1, y1, x2, y2, x3, y3);
                 }
                 PathSegment::Close => pb.close(),
-                PathSegment::Rect(x, y, w, h) => {
-                    if let Some(rect) = tiny_skia::Rect::from_xywh(x, y, w, h) {
-                        pb.push_rect(rect);
-                    }
-                }
             }
         }
         pb.finish()

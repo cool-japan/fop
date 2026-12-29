@@ -568,17 +568,6 @@ impl PdfDocument {
         Ok((decoded.data, decoded.codec))
     }
 
-    /// Decode (decompress) a stream object
-    pub fn decode_stream(&self, obj_num: u32) -> Result<Vec<u8>> {
-        match self.resolve(&PdfObject::Reference(obj_num, 0)) {
-            Some(PdfObject::Stream(dict, raw)) => self.decode_stream_data(dict, raw),
-            _ => Err(PdfRenderError::Parse(format!(
-                "Object {} is not a stream",
-                obj_num
-            ))),
-        }
-    }
-
     /// Decode the stream in a dictionary entry; `None` if there is no stream.
     /// The effort is added to `work`.
     pub(crate) fn decode_stream_entry(
@@ -664,23 +653,13 @@ impl PdfDocument {
         Ok(None)
     }
 
-    /// Resolve a descendant font dictionary (for Type0 / composite fonts)
-    pub fn get_descendant_font(&self, font_dict: &PdfDictionary) -> Option<PdfDictionary> {
-        self.descendant_font_dict(font_dict).cloned()
-    }
-
-    /// Like [`Self::get_descendant_font`], without copying
+    /// The descendant font dictionary of a Type0 (composite) font
     pub(crate) fn descendant_font_dict<'a>(
         &'a self,
         font_dict: &'a PdfDictionary,
     ) -> Option<&'a PdfDictionary> {
         let first = self.objects.array(font_dict, "DescendantFonts")?.first()?;
         self.resolve(first)?.as_dict()
-    }
-
-    /// Get FontDescriptor from a font dict
-    pub fn get_font_descriptor(&self, font_dict: &PdfDictionary) -> Option<PdfDictionary> {
-        self.objects.dict(font_dict, "FontDescriptor").cloned()
     }
 }
 

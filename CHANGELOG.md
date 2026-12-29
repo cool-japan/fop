@@ -95,6 +95,7 @@ let pdf = PdfRenderer::new().convert(&fo_tree)?;
 | `Expression`, `EvalContext`, `Percentage`, `LengthUnit`, `FontContext`, `Size`, `Rect` of `fop-types`; `PropertyList`, `PropertyId`, `PropertyValue`, `PropertyValidator`, `ShorthandExpander`, `NestingValidator`, `EntityResolver` of `fop-core` | gone; `ComputedStyle` has the finished values |
 | `FopError::XmlErrorWithLocation` | `FopError::XmlError`. Variants that nothing returned are gone |
 | the modules `image`, `parallel`, `ps`, `raster`, `svg`, `text` of `fop-render` | the names at the root of the crate |
+| the modules `error`, `glyph`, `graphics`, `image`, `rasterizer`, `text_extract` of `fop-pdf-renderer` | the names at the root of the crate, and in `content` those that a `DrawCommand` has; `PdfRenderer::extract_text` and `render_page` do the work |
 
 The output changes as well, and pages can break at other places. Besides what is under "Changed" and "Fixed": the height of a line is 1.2 times the font size if the document does not say, words that are too long for a line are broken with a warning, a page without a size is A4, and the text is set in the font that the document asks for, or a similar one, instead of always in Helvetica. A document can give warnings that were not there before: they name what 0.1.x left out silently.
 

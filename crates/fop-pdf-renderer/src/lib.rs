@@ -38,22 +38,22 @@
 //! [`Limits`].
 
 pub mod content;
-pub mod diagnostics;
-pub mod error;
+mod diagnostics;
+mod error;
 mod face;
 mod filters;
 pub mod font;
 mod geometry;
-pub mod glyph;
-pub mod graphics;
-pub mod image;
-pub mod limits;
+mod glyph;
+mod graphics;
+mod image;
+mod limits;
 pub mod parser;
-pub mod rasterizer;
+mod rasterizer;
 pub mod text;
-pub mod text_extract;
+mod text_extract;
 
-pub use diagnostics::{Diagnostic, DiagnosticKind};
+pub use diagnostics::{Diagnostic, DiagnosticKind, Diagnostics};
 pub use error::{PdfRenderError, Result};
 pub use limits::{Limits, RenderOptions};
 pub use rasterizer::RasterPage;

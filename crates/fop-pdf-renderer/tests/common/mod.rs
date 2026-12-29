@@ -3,10 +3,9 @@
 #![allow(dead_code)]
 
 use fop_pdf_renderer::content::{ContentInterpreter, DrawCommand};
-use fop_pdf_renderer::diagnostics::Diagnostics;
 use fop_pdf_renderer::parser::PdfDocument;
 use fop_pdf_renderer::text::PositionedGlyph;
-use fop_pdf_renderer::{Diagnostic, PdfRenderer, RasterPage};
+use fop_pdf_renderer::{Diagnostic, Diagnostics, PdfRenderer, RasterPage};
 use std::collections::HashMap;
 
 /// A PDF made of numbered objects. Object 1 is the document catalog.

@@ -342,7 +342,6 @@ pub enum PathSegment {
     LineTo(f32, f32),
     CurveTo(f32, f32, f32, f32, f32, f32),
     Close,
-    Rect(f32, f32, f32, f32),
 }
 
 /// Current path under construction
@@ -381,62 +380,12 @@ impl CurrentPath {
         (self.current_x, self.current_y) = self.start;
     }
 
-    pub fn rect(&mut self, x: f32, y: f32, w: f32, h: f32) {
-        self.segments.push(PathSegment::Rect(x, y, w, h));
-    }
-
     pub fn clear(&mut self) {
         self.segments.clear();
     }
 
     pub fn is_empty(&self) -> bool {
         self.segments.is_empty()
-    }
-
-    /// Convert to tiny_skia PathBuilder, applying a transform matrix
-    pub fn to_skia_path(&self, transform: &Matrix) -> Option<tiny_skia::Path> {
-        let mut pb = tiny_skia::PathBuilder::new();
-        let mut has_content = false;
-
-        for seg in &self.segments {
-            match *seg {
-                PathSegment::MoveTo(x, y) => {
-                    let (tx, ty) = transform.transform_point(x, y);
-                    pb.move_to(tx, ty);
-                    has_content = true;
-                }
-                PathSegment::LineTo(x, y) => {
-                    let (tx, ty) = transform.transform_point(x, y);
-                    pb.line_to(tx, ty);
-                    has_content = true;
-                }
-                PathSegment::CurveTo(x1, y1, x2, y2, x3, y3) => {
-                    let (tx1, ty1) = transform.transform_point(x1, y1);
-                    let (tx2, ty2) = transform.transform_point(x2, y2);
-                    let (tx3, ty3) = transform.transform_point(x3, y3);
-                    pb.cubic_to(tx1, ty1, tx2, ty2, tx3, ty3);
-                    has_content = true;
-                }
-                PathSegment::Close => {
-                    pb.close();
-                }
-                PathSegment::Rect(x, y, w, h) => {
-                    let (tx, ty) = transform.transform_point(x, y);
-                    let (tx2, ty2) = transform.transform_point(x + w, y + h);
-                    // Build rect from transformed corners
-                    let (rx, ry) = (tx.min(tx2), ty.min(ty2));
-                    let (rw, rh) = ((tx - tx2).abs(), (ty - ty2).abs());
-                    pb.push_rect(tiny_skia::Rect::from_xywh(rx, ry, rw, rh)?);
-                    has_content = true;
-                }
-            }
-        }
-
-        if has_content {
-            pb.finish()
-        } else {
-            None
-        }
     }
 }
 
@@ -741,17 +690,6 @@ mod tests {
         p.close();
         assert_eq!(p.segments.len(), 2);
         assert!(matches!(p.segments.last(), Some(PathSegment::Close)));
-    }
-
-    #[test]
-    fn test_current_path_rect_appends_segment() {
-        let mut p = CurrentPath::default();
-        p.rect(10.0, 20.0, 100.0, 50.0);
-        assert_eq!(p.segments.len(), 1);
-        assert!(matches!(
-            p.segments[0],
-            PathSegment::Rect(10.0, 20.0, 100.0, 50.0)
-        ));
     }
 
     #[test]

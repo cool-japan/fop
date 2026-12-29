@@ -45,16 +45,11 @@ impl<'a> TextExtractor<'a> {
         Self { doc }
     }
 
-    /// Extract the text of `page`.
+    /// Extract the text of `page` and report what could not be read.
     ///
     /// `Td`/`TD`/`T*` operators that represent a significant vertical
     /// movement insert a `\n` into the output heuristically. A wide gap within
     /// a `TJ` array inserts a space.
-    pub fn extract_page(&mut self, page: &PdfPage) -> Result<String> {
-        self.extract_with_diagnostics(page).map(|(text, _)| text)
-    }
-
-    /// Extract the text of `page` and report what could not be read.
     pub fn extract_with_diagnostics(
         &mut self,
         page: &PdfPage,
@@ -332,7 +327,10 @@ mod tests {
         let doc = PdfDocument::from_bytes(&pdf).expect("parse PDF");
         let page = doc.get_page(0).expect("get page 0");
         let mut extractor = TextExtractor::new(&doc);
-        extractor.extract_page(&page).expect("extract_page")
+        extractor
+            .extract_with_diagnostics(&page)
+            .expect("test: text")
+            .0
     }
 
     // -----------------------------------------------------------------------
@@ -430,7 +428,7 @@ mod tests {
             let doc = PdfDocument::from_bytes(&pdf).expect("parse");
             let page = doc.get_page(0).expect("page");
             let mut ex = TextExtractor::new(&doc);
-            ex.extract_page(&page)
+            ex.extract_with_diagnostics(&page).map(|(text, _)| text)
         };
         assert!(result.is_ok(), "should not error on missing ToUnicode");
         let text = result.expect("extract_page");
