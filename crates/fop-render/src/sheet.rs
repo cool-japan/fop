@@ -292,6 +292,7 @@ pub(crate) fn picture(place: [f64; 4], properties: &str, file: &[u8]) -> String 
 }
 
 /// The finished pages of a document. It must have no places for later content.
+#[cfg(feature = "raster")]
 pub(crate) fn laid_out(conversion: &Conversion, document: &FoTree) -> Vec<PageArea> {
     struct Pages(Vec<PageArea>);
     impl PageSink for Pages {
