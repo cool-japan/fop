@@ -475,6 +475,13 @@ fn corpus_documents_keep_their_text() {
             found.sort();
             expected.sort();
             assert_eq!(found, expected, "{name}");
+        } else if name.starts_with("text/hyphenation") {
+            // The documents have none of these, so all have been added.
+            let is_hyphen = |c: char| matches!(c, '-' | '=');
+            let (painted, expected) = (painted(&pdf), asked_for(&fo));
+            assert!(!expected.contains(is_hyphen), "{name}");
+            assert_ne!(painted, expected, "{name}");
+            assert_eq!(painted.replace(is_hyphen, ""), expected, "{name}");
         } else {
             assert_eq!(painted(&pdf), asked_for(&fo), "{name}");
         }

@@ -102,8 +102,10 @@ fail, and all others must pass. `cargo test --test corpus known_failures --
 | [table/spans](../tests/corpus/table/spans.fo) | Column and row spans, and a row span at a page break (XSL-FO 1.1, 6.7.10, 7.28.12 and 7.28.13) | 14 | 14 |
 | [text/cdata-and-comments](../tests/corpus/text/cdata-and-comments.fo) | Text split over several XML events is one run of characters | 6 | 6 |
 | [text/character-references](../tests/corpus/text/character-references.fo) | References in text (XML 1.0, 4.4): no character is lost and no line is broken at a reference | 10 | 10 |
+| [text/hyphenation-limits](../tests/corpus/text/hyphenation-limits.fo) | hyphenation-ladder-count, hyphenation-push-character-count, hyphenation-character and hyphenate (XSL-FO 1.1, 7.10 and 7.16.1) | 9 | 9 |
+| [text/hyphenation](../tests/corpus/text/hyphenation.fo) | Words are divided where the dictionaries of their language divide them, and the hyphen counts for the width of justified lines (XSL-FO 1.1, 7.10 and 7.16.9) | 14 | 14 |
 | [text/spaces-at-inline-boundaries](../tests/corpus/text/spaces-at-inline-boundaries.fo) | White space at inline boundaries (XSL-FO 1.1, 7.16.8: only space around line ends is removed) | 7 | 7 |
-| **Total** | | **972** | **972** |
+| **Total** | | **995** | **995** |
 <!-- end of corpus results -->
 
 The numbers count checks, not features. A document that fails one check may
@@ -113,28 +115,51 @@ still be unusable.
 
 - Styles are computed as the Recommendation says, with inheritance, expressions
   and compound properties. These have no effect yet, and give a warning if they would have
-  one: `hyphenate`, `font-size-adjust`, `score-spaces`, `text-shadow`, `relative-position`,
+  one: `font-size-adjust`, `score-spaces`, `text-shadow`, `relative-position`,
   `text-decoration="blink"`, `glyph-orientation-horizontal`, `scaling-method`,
   `allowed-width-scale`, `allowed-height-scale`, `rendering-intent`, `media-usage`, `role`,
   `source-document`, and `show-destination`, `indicate-destination`,
   `destination-placement-offset` and the `target-` properties of links.
 - The aural properties, such as `speak` and `volume`, have no effect (warning).
 - Properties that only serve something without an effect have no warning of their own, such
-  as the others for hyphenation, and those for indexes and change bars. `content-type` has
+  as those for indexes and change bars. `content-type` has
   none either: the type of a picture is seen from its content.
 - The fonts of the system (`font="caption"`, `system-font()`) are not known (warning).
 
 ## Text and inline content
 
-- Words are not hyphenated, except at soft hyphens (U+00AD) in the text. A word that is
-  wider than its line is broken at any letter, with a warning.
+- With `hyphenate="true"`, words are divided in these languages: Albanian, Assamese,
+  Belarusian, Bengali, Bulgarian, Croatian, Czech, Danish, English, Estonian, Finnish,
+  French, Galician, German (reformed spelling), Gujarati, Hindi, Italian, Kannada, Latin,
+  Lithuanian, Malayalam, Marathi, Mongolian, Norwegian, Oriya, Panjabi, Polish, Portuguese,
+  Sanskrit, Slovenian, Spanish, Tamil, Telugu and Turkmen. English is always divided as in
+  America (reported for other countries).
+- The licences of the patterns for these languages do not allow them to be part of the
+  program: Afrikaans, Catalan, Dutch, Georgian, Greek, Hungarian, Icelandic, Kurdish,
+  Russian, Serbian, Slovak, Swedish, Turkish and Ukrainian. Give a file with them with
+  `--hyphenation` or in `fop.xconf`. Without one, text in a language that has no patterns is
+  not hyphenated (one warning for each language). The WebAssembly package can be built with
+  patterns, but has none by default.
+- Patterns do not know every word. The lists of exceptions that belong to the patterns for
+  Norwegian, Polish and Portuguese are not used, and that for English is. Divisions that
+  change the spelling (`Zuk-ker`) are not made; those in a file of the user are left out
+  with a warning.
+- Words with digits, addresses and the like are not hyphenated, and a word with a soft hyphen
+  (U+00AD) is divided only there. Soft hyphens work without `hyphenate="true"`, too.
+- An added hyphen is shown in every script, also in those of India. In a PDF file its text is
+  a soft hyphen. Some readers nevertheless copy a hyphen or the end of the line.
+- `hyphenation-keep` and `hyphenation-ladder-count` give way, with a warning, if there is no
+  other way to set the text.
+- A word that is wider than its line, and cannot be hyphenated so that it fits, is broken at
+  any letter, with a warning.
 - `fo:scaling-value-citation`, `fo:title` and the elements for indexes and change bars have
   no effect (warning).
 - `fo:initial-property-set` has no effect if its block begins with another block (warning).
   Where the first line ends is chosen as if all lines of the block had its properties.
 - A string for `text-align` counts as an invalid value (warning).
-- Thai, Lao, Khmer and Burmese text is not divided into words, but broken at any letter,
-  with a warning.
+- Thai, Lao, Khmer and Burmese text is divided into words by statistical models, which are
+  wrong now and then. The WebAssembly package does not have them, unless it is built with the
+  feature `segment-icu`: there such text is broken at any letter, with a warning.
 - Languages and fonts: see [I18N_CAPABILITIES.md](I18N_CAPABILITIES.md).
 
 ## Blocks and pages

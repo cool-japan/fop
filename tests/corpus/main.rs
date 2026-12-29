@@ -147,6 +147,8 @@ corpus! {
     text {
         cdata_and_comments => "cdata-and-comments",
         character_references => "character-references",
+        hyphenation => "hyphenation",
+        hyphenation_limits => "hyphenation-limits",
         spaces_at_inline_boundaries => "spaces-at-inline-boundaries",
     }
 }

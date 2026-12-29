@@ -143,7 +143,10 @@ fn differences(format: &str, pdf: &[&Placed], other: &[Letter]) -> Vec<String> {
             let (dx, dy) = (letter.x - placed.letter.x, letter.y - placed.letter.y);
             // Symbols have no text in PostScript. PDF states that of a row of marks as one.
             let is_known = !letter.text.is_empty() && !placed.is_mark;
-            let has_other_text = is_known && letter.text != placed.letter.text;
+            // PDF says that a hyphen has been added; the other formats have only its shape.
+            let is_hyphen =
+                placed.letter.text == "\u{AD}" && matches!(&*letter.text, "-" | "‐" | "=");
+            let has_other_text = is_known && letter.text != placed.letter.text && !is_hyphen;
             dx.abs() > placed.limit || dy.abs() > placed.limit || has_other_text
         })
         .map(|(placed, letter)| format!("{format}: {letter:?} in place of {:?}", placed.letter))

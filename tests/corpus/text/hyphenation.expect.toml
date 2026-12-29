@@ -1,0 +1,77 @@
+summary = "Words are divided where the dictionaries of their language divide them, and the hyphen counts for the width of justified lines (XSL-FO 1.1, 7.10 and 7.16.9)."
+
+[recall]
+minimum = 0.78
+derivation = "Two words of each paragraph are painted in two parts: 22 of the 28 words of the source are whole, 0.786."
+
+[[check]]
+kind = "words"
+expect = "Die alte Silbentren- nung zum Wörterbuch, erläutert die Eisen- bahn. Their splendid algo- rithm finds each new place in the hyphen- ation. Le meilleur dévelop- pement de cette page montre que l’ordina- teur lit."
+derivation = """
+Courier 10pt is 6 wide, so a line of 120 holds 20 characters. Duden has Sil|ben|tren|nung and
+Ei|sen|bahn, Webster al-go-rithm and hy-phen-ation; French divides by syllables and between
+double consonants, dé-ve-lop-pe-ment and or-di-na-teur. With these places all lines but the
+last of each paragraph are filled exactly, the hyphen included. Any other division leaves a
+line with few spaces to stretch by many characters."""
+
+[[check]]
+kind = "anchor"
+word = "Silbentren-"
+right = 140
+baseline = 28.36
+derivation = "The hyphen is the 20th character. Baseline: (12 + 0.472 x 10) / 2 = 8.36 below the top."
+
+[[check]]
+kind = "anchor"
+word = "nung"
+left = 20
+baseline = 40.36
+derivation = "The second line."
+
+[[check]]
+kind = "anchor"
+word = "Wörterbuch,"
+right = 140
+baseline = 40.36
+derivation = "The end of the second line."
+
+[[check]]
+kind = "anchor"
+word = "Eisen-"
+right = 140
+baseline = 52.36
+derivation = "The third line."
+
+[[check]]
+kind = "anchor"
+word = "algo-"
+right = 140
+baseline = 76.36
+derivation = "The fifth line."
+
+[[check]]
+kind = "anchor"
+word = "hyphen-"
+right = 140
+baseline = 100.36
+derivation = "The seventh line."
+
+[[check]]
+kind = "anchor"
+word = "dévelop-"
+right = 140
+baseline = 124.36
+derivation = "The ninth line."
+
+[[check]]
+kind = "anchor"
+word = "teur"
+left = 20
+baseline = 160.36
+derivation = "The last line."
+
+[[check]]
+kind = "inside"
+left = 20
+right = 140
+derivation = "Nothing sticks out."
