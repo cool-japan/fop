@@ -141,7 +141,7 @@ fn failure(error: XsltError, job: &Job, message: impl FnOnce() -> String) -> Err
         XsltError::TooManySteps { .. } | XsltError::TooLarge { .. } => {
             (ErrorKind::Limit, None, None, None)
         }
-        XsltError::NoThread(_) => (ErrorKind::Conversion, None, None, None),
+        XsltError::NoThread(_) | XsltError::NoClock => (ErrorKind::Conversion, None, None, None),
         _ => (ErrorKind::Stylesheet, None, None, None),
     };
     let error = Error::new(kind, message()).because(cause);

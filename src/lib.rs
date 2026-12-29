@@ -92,7 +92,9 @@ mod render;
 #[cfg(feature = "xslt")]
 mod xslt;
 
-pub use configuration::{Configuration, FontFile, FontsConfiguration, PdfConfiguration};
+pub use configuration::{
+    Configuration, ConfigurationText, FontFile, FontsConfiguration, PdfConfiguration,
+};
 pub use context::Context;
 pub use error::{Error, ErrorKind, Result};
 pub use fop_context::{
@@ -105,7 +107,7 @@ pub use fop_render::{
 };
 pub use fop_resources::{AccessPolicy, ResourceResolver, Uri};
 #[cfg(feature = "xslt")]
-pub use fop_xslt::Origins;
+pub use fop_xslt::{set_time_source, Origins, TimeSourceIsSet};
 pub use format::{page_file_name, Format};
 pub use input::Input;
 #[cfg(feature = "xslt")]

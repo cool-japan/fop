@@ -123,6 +123,7 @@ oxixml-infoset = "0.2.0"
 oxixml-encoding = "0.2.0"
 oxixml-fn = "0.2.0"
 oxixml-catalog = "0.2.0"
+oxixml-xsd = "0.2.0"
 criterion = "0.8"
 oxiarc-deflate = "0.4.2"
 oxiarc-jpeg = "0.4.2"
@@ -186,6 +187,7 @@ oxixml-catalog = { git = "https://github.com/cool-japan/oxixml", branch = "0.2.0
 oxixml-encoding = { git = "https://github.com/cool-japan/oxixml", branch = "0.2.0" }
 oxixml-fn = { git = "https://github.com/cool-japan/oxixml", branch = "0.2.0" }
 oxixml-infoset = { git = "https://github.com/cool-japan/oxixml", branch = "0.2.0" }
+oxixml-xsd = { git = "https://github.com/cool-japan/oxixml", branch = "0.2.0" }
 oxixml-xslt = { git = "https://github.com/cool-japan/oxixml", branch = "0.2.0" }
 
 [[bench]]

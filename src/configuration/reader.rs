@@ -1,12 +1,13 @@
 //! From the elements of the file to a [`Configuration`]
 
 use super::element::Element;
-use super::{Configuration, NO_EFFECT};
+use super::{Configuration, ConfigurationText, NO_EFFECT};
 use crate::error::{place_of, Error, ErrorContext, ErrorKind, Result};
 use crate::{uri_of_file, Format};
 use fop_context::{Event, EventId, Location, Severity};
+use fop_fonts::FontSource;
 use fop_fonts::LanguageTag;
-use fop_resources::Uri;
+use fop_resources::{ResourceKind, ResourceRequest, Uri};
 use fop_types::Length;
 use std::path::Path;
 
@@ -68,8 +69,29 @@ impl Configuration {
         let document = std::fs::read(path).or_error(ErrorKind::Io, || {
             format!("Failed to read the configuration file {name}")
         });
-        let document = document.map_err(|error| error.in_file(Some(name.to_string())))?;
-        let (root, warnings) = Element::parse(&document).map_err(|error| {
+        let name = name.to_string();
+        let document = document.map_err(|error| error.in_file(Some(name.clone())))?;
+        Self::interpret(&document, &name, uri_of_file(path)?, None, format)
+    }
+
+    /// The same for a file whose content is in memory
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::read`], except [`ErrorKind::Io`]
+    pub fn from_text(text: ConfigurationText<'_>, format: Option<Format>) -> Result<Self> {
+        let uri = text.uri.clone();
+        Self::interpret(text.document, text.name, uri, Some(text), format)
+    }
+
+    fn interpret(
+        document: &[u8],
+        name: &str,
+        uri: Uri,
+        text: Option<ConfigurationText<'_>>,
+        format: Option<Format>,
+    ) -> Result<Self> {
+        let (root, warnings) = Element::parse(document).map_err(|error| {
             Error::options(format!("The configuration file {name} is not XML"))
                 .at(place_of(&error))
                 .in_file(Some(name.to_string()))
@@ -84,8 +106,9 @@ impl Configuration {
             return Err(error.in_file(Some(name.to_string())));
         }
         let mut reader = Reader {
-            file: path,
-            directory: uri_of_file(path)?,
+            file: name,
+            directory: uri,
+            text,
             findings: Vec::new(),
         };
         for (message, location) in warnings {
@@ -98,9 +121,11 @@ impl Configuration {
 
 /// Goes through the elements.
 pub(super) struct Reader<'a> {
-    pub(super) file: &'a Path,
+    pub(super) file: &'a str,
     /// The URI of the file, to which references are relative
     directory: Uri,
+    /// Where fonts without a path come from, if they can
+    text: Option<ConfigurationText<'a>>,
     findings: Vec<Event>,
 }
 
@@ -273,7 +298,7 @@ impl Reader<'_> {
         let event = Event::new(id, severity, message)
             .at(location)
             .with_param("entry", format!("{line}:{column} {about}"))
-            .with_param("path", self.file.display().to_string());
+            .with_param("path", self.file);
         self.findings.push(event);
     }
 
@@ -369,14 +394,14 @@ impl Reader<'_> {
         value: &str,
         expected: &str,
     ) -> Error {
-        let file = self.file.display().to_string();
+        let file = self.file;
         let Location { line, column } = element.location;
         let about = describe(element, attribute);
         Error::options(format!(
             "{file}:{line}:{column}: '{value}' in {about} is not {expected}"
         ))
         .at(Some(element.location))
-        .in_file(Some(file))
+        .in_file(Some(file.to_string()))
     }
 
     fn boolean(&self, element: &Element) -> Result<bool> {
@@ -415,6 +440,22 @@ impl Reader<'_> {
         Ok(uri)
     }
 
+    /// The name and the content of a font, `None` if there is no such file
+    pub(super) fn font_at(&self, uri: &Uri) -> Option<(String, FontSource)> {
+        if let Ok(path) = uri.to_file_path() {
+            let name = path.display().to_string();
+            return path.is_file().then_some((name, FontSource::File(path)));
+        }
+        let text = self.text?;
+        let request = ResourceRequest {
+            uri,
+            kind: ResourceKind::Font,
+            max_bytes: text.max_font_bytes,
+        };
+        let data = text.resolver.resolve(&request).ok()?;
+        Some((uri.to_string(), FontSource::Memory(data.bytes)))
+    }
+
     pub(super) fn reference(
         &self,
         element: &Element,
@@ -439,7 +480,7 @@ pub(super) fn describe(element: &Element, attribute: Option<&str>) -> String {
 }
 
 /// With `<strict-configuration>`, only the settings of other formats are allowed.
-fn refuse_findings(file: &Path, findings: &[Event]) -> Result<()> {
+fn refuse_findings(file: &str, findings: &[Event]) -> Result<()> {
     let refused: Vec<String> = findings
         .iter()
         .filter(|event| event.severity >= Severity::Warning)
@@ -448,11 +489,10 @@ fn refuse_findings(file: &Path, findings: &[Event]) -> Result<()> {
     if refused.is_empty() {
         return Ok(());
     }
-    let file = file.display().to_string();
     let refused = refused.join("\n       ");
     let message =
         format!("{file} has <strict-configuration>, and entries without effect:\n       {refused}");
-    Err(Error::options(message).in_file(Some(file)))
+    Err(Error::options(message).in_file(Some(file.to_string())))
 }
 
 /// A length with one of the absolute units, or without a unit in points as in Apache FOP

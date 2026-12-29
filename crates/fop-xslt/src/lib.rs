@@ -35,10 +35,12 @@
 //! # Ok::<(), fop_xslt::XsltError>(())
 //! ```
 //!
-//! On `wasm32-unknown-unknown` the transformation runs on the thread of the caller,
-//! which has no clock there: the number of steps is limited, but not the time.
+//! On `wasm32-unknown-unknown` the transformation runs on the thread of the caller. That
+//! target has no clock: [`set_time_source`] has to give one, and the job needs one of its own
+//! for a deadline.
 
 mod catalog;
+mod clock;
 mod error;
 pub mod events;
 mod loader;
@@ -49,6 +51,7 @@ mod text;
 mod transform;
 
 pub use catalog::{CatalogError, Catalogs};
+pub use clock::{set_time_source, TimeSourceIsSet};
 pub use error::XsltError;
 pub use result::{FoResult, Origins};
 pub use transform::{Source, Transformation};

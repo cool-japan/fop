@@ -17,7 +17,7 @@ const MAX_NAME_TABLE: u32 = 4 << 20;
 const MAX_SMALL_TABLE: u32 = 1 << 16;
 
 /// Where the bytes of a font are
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum FontSource {
     /// A file, which must stay unchanged while the font is in use
     File(PathBuf),

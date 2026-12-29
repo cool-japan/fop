@@ -81,6 +81,9 @@ pub enum XsltError {
     /// The system does not give a thread to the transformation.
     #[error("no thread can be started for the transformation: {0}")]
     NoThread(std::io::Error),
+    /// The system has no clock, which every transformation reads for `current-dateTime()`.
+    #[error("this platform has no clock for stylesheets; set one with set_time_source")]
+    NoClock,
 }
 
 fn at(file: &str, location: &Location) -> String {

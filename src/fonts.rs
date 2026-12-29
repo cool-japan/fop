@@ -1,12 +1,12 @@
 //! The fonts of the options and of the configuration file, as one set
 
-use crate::configuration::{Configuration, FontsConfiguration, NO_EFFECT};
+use crate::configuration::{Configuration, FontFile, FontsConfiguration, NO_EFFECT};
 use crate::error::{Error, ErrorKind, Result};
 use crate::{events, Job};
 use fop_context::{Event, Severity};
 use fop_fonts::{FontSet, FontSetBuilder, FontSource, Origin};
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 /// Where fonts come from, besides the standard ones
@@ -54,16 +54,15 @@ pub(crate) fn load(
     }
     for font in &configured.files {
         if font.triplets.is_empty() {
-            fonts = fonts.add_file(&font.path);
+            fonts = with_source(fonts, &font.source);
             continue;
         }
         let index = match &font.sub_font {
-            Some(name) => index_in_collection(&font.path, name, configuration.is_strict, job)?,
+            Some(name) => index_in_collection(font, name, configuration.is_strict, job)?,
             None => 0,
         };
         for triplet in &font.triplets {
-            let source = FontSource::File(font.path.clone());
-            fonts = fonts.map_face(triplet.clone(), source, index);
+            fonts = fonts.map_face(triplet.clone(), font.source.clone(), index);
         }
     }
     #[cfg(feature = "system-fonts")]
@@ -101,10 +100,17 @@ fn build(
     fonts.build(services).map_err(|reason| job.stopped(reason))
 }
 
+fn with_source(fonts: FontSetBuilder, source: &FontSource) -> FontSetBuilder {
+    match source {
+        FontSource::File(path) => fonts.add_file(path),
+        FontSource::Memory(bytes) => fonts.add_bytes(Arc::clone(bytes)),
+    }
+}
+
 /// The position of the font with this name in a collection
-fn index_in_collection(path: &Path, name: &str, is_strict: bool, job: &Job) -> Result<u32> {
+fn index_in_collection(file: &FontFile, name: &str, is_strict: bool, job: &Job) -> Result<u32> {
     // Problems with the file are reported when it is added.
-    let fonts = FontSetBuilder::new().add_file(path);
+    let fonts = with_source(FontSetBuilder::new(), &file.source);
     let fonts = build(fonts, job, &job.services().without_events())?;
     let is_name = |given: &str| given.eq_ignore_ascii_case(name);
     let found = fonts.faces().map(|(_, face)| face).find(|face| {
@@ -116,14 +122,14 @@ fn index_in_collection(path: &Path, name: &str, is_strict: bool, job: &Job) -> R
     }
     let message = format!("configuration: there is no font '{name}' in the file");
     if is_strict {
-        let message = format!("{message} {}", path.display());
+        let message = format!("{message} {}", file.name);
         return Err(Error::new(ErrorKind::Options, message));
     }
     let message = format!("{message}; the first one is used");
     job.report(
         Event::new(NO_EFFECT, Severity::Warning, message)
             .with_param("sub-font", name)
-            .with_param("path", path.display().to_string()),
+            .with_param("path", &file.name),
     )?;
     Ok(0)
 }

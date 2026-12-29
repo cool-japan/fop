@@ -10,6 +10,7 @@ use fop_render::{
     EncryptionAlgorithm, PdfALevel, PdfCompliance, PdfPermissions, PdfSecurity, TransparentImages,
 };
 use std::fmt;
+use std::time::SystemTime;
 
 /// The resolution of PNG and JPEG output in dots per inch, unless another one is given
 pub const DEFAULT_RESOLUTION: u32 = 96;
@@ -201,6 +202,11 @@ pub struct PdfOptions {
     pub version: Option<PdfVersion>,
     /// Title, author and so on
     pub information: DocumentInformation,
+    /// The time that the file is made at, which is its creation date unless the document
+    /// has one. `None` is that of the environment variable `SOURCE_DATE_EPOCH`, or else the
+    /// current time; `wasm32-unknown-unknown` has neither. With the same time, document and
+    /// fonts, a file that is not encrypted is the same.
+    pub produced_at: Option<SystemTime>,
     /// The profile of PDF/A that the file has to conform to
     pub pdfa: Option<PdfALevel>,
     /// Whether the file has to conform to PDF/UA-1
@@ -292,6 +298,8 @@ pub struct PdfSettings {
     pub version: Option<PdfVersion>,
     /// Title, author and so on
     pub information: DocumentInformation,
+    /// The time that the file is made at
+    pub produced_at: Option<SystemTime>,
     /// What the file has to conform to
     pub compliance: Option<PdfCompliance>,
     /// Whether the file is tagged in any case
@@ -359,6 +367,7 @@ impl PdfSettings {
         Ok(Self {
             version,
             information: options.information.clone(),
+            produced_at: options.produced_at,
             compliance: Some(PdfCompliance::new(pdfa, is_ua))
                 .filter(|mode| *mode != PdfCompliance::Standard),
             is_tagged: options.is_tagged || configuration.is_accessible,

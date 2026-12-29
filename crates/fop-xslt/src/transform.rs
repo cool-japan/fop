@@ -1,4 +1,5 @@
 use crate::catalog::Catalogs;
+use crate::clock;
 use crate::error::{place, XsltError};
 use crate::events;
 use crate::loader::Loader;
@@ -160,6 +161,9 @@ impl<'a> Transformation<'a> {
     /// See [`XsltError`].
     pub fn run(&self, ctx: &Context, document: Source<'_>) -> Result<FoResult, XsltError> {
         check(ctx)?;
+        if !clock::has_time() {
+            return Err(XsltError::NoClock);
+        }
         ctx.charge(Resource::InputBytes, document.bytes.len() as u64)?;
         let names = Names::new(
             (self.stylesheet.name, self.stylesheet.uri()),

@@ -1,6 +1,7 @@
 //! Document information: what `/Info` and the XMP packet say, from one source
 
 use fop_types::{FopError, Result};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::object::{PdfDict, PdfValue};
 use super::types::PdfInfo;
@@ -210,6 +211,11 @@ impl PdfDate {
         }
     }
 
+    fn from_time(time: SystemTime) -> Option<Self> {
+        let elapsed = time.duration_since(UNIX_EPOCH).ok()?;
+        Self::from_unix(elapsed.as_secs())
+    }
+
     fn from_epoch_variable(value: &str) -> Result<Self> {
         Some(value)
             .filter(|value| value.bytes().all(|b| b.is_ascii_digit()))
@@ -225,10 +231,7 @@ impl PdfDate {
 
     #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     fn from_clock() -> Option<Self> {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()
-            .and_then(|elapsed| Self::from_unix(elapsed.as_secs()))
+        Self::from_time(SystemTime::now())
     }
 
     /// `SystemTime::now` panics on this target.
@@ -302,7 +305,14 @@ impl Metadata {
         };
         let created = match date(&info.creation_date, &packet.created, "creation date")? {
             Some(created) => Some(created),
-            None => PdfDate::now()?,
+            None => match info.produced_at {
+                Some(time) => Some(PdfDate::from_time(time).ok_or_else(|| {
+                    FopError::Generic(
+                        "the time of the conversion is not between the years 1970 and 9999".into(),
+                    )
+                })?),
+                None => PdfDate::now()?,
+            },
         };
         Ok(Self {
             title: pick(&info.title, &packet.title),
@@ -479,6 +489,35 @@ mod tests {
         );
         assert_eq!(dict.get("Producer"), Some(&PdfValue::text(PRODUCER)));
         assert_eq!(dict.get("ModDate"), None);
+    }
+
+    /// The time of the conversion is the last choice.
+    #[test]
+    fn the_time_of_the_conversion_is_the_date_of_a_file_without_one() {
+        // 20454 days and 3:04:05 after 1970-01-01, which is 2026-01-01
+        let seconds = 20_454 * 86_400 + 3 * 3600 + 4 * 60 + 5;
+        let mut info = PdfInfo {
+            produced_at: Some(UNIX_EPOCH + std::time::Duration::from_millis(seconds * 1000 + 999)),
+            ..Default::default()
+        };
+        let mut packet = PacketFields::default();
+        let date = |info: &PdfInfo, packet: &PacketFields| {
+            let dict = Metadata::new(info, packet).expect("test: valid").to_dict();
+            dict.get("CreationDate").cloned()
+        };
+        let text = |text| Some(PdfValue::text(text));
+        assert_eq!(date(&info, &packet), text("D:20260101030405Z"));
+        packet.created = Some("2020-01-01".to_string());
+        assert_eq!(date(&info, &packet), text("D:20200101"));
+        info.creation_date = Some("D:2019".to_string());
+        assert_eq!(date(&info, &packet), text("D:2019"));
+
+        info.produced_at = Some(UNIX_EPOCH - std::time::Duration::from_secs(1));
+        assert_eq!(date(&info, &packet), text("D:2019"));
+        info.creation_date = None;
+        packet.created = None;
+        let error = Metadata::new(&info, &packet).expect_err("test: too early");
+        assert!(error.to_string().contains("1970"), "{error}");
     }
 
     #[test]

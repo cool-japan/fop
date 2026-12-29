@@ -156,3 +156,59 @@ fn a_configuration_file() {
     let (pdf, _) = convert(Input::text(&fo), options, &context).expect("test: PDF");
     assert!(pdf.starts_with(b"%PDF-1.7"));
 }
+
+/// Everything that a configuration in memory names comes from the resolver.
+#[test]
+fn a_configuration_in_memory() {
+    let uri = |text: &str| fop_resources::Uri::parse(text).expect("test: URI");
+    let configuration = "<fop><renderers><renderer mime=\"application/pdf\"><fonts>\
+         <font embed-url=\"../fonts/none.ttf\"/><font embed-url=\"../fonts/bad.ttf\"/></fonts>\
+         <version>1.5</version></renderer></renderers></fop>";
+    let mut resolver = fop_resources::MemoryResolver::new();
+    resolver.insert(&uri("app:/fonts/bad.ttf"), &b"no font"[..]);
+    let context = Context::new()
+        .with_configuration_text("mine", configuration.as_bytes(), uri("app:/conf/fop.xconf"))
+        .with_resolver(Arc::new(resolver));
+    let (pdf, report) =
+        convert(Input::text(two_pages()), Format::Pdf, &context).expect("test: PDF");
+    assert!(pdf.starts_with(b"%PDF-1.5"));
+    let messages: Vec<_> = report.events.iter().map(|event| &event.message).collect();
+    assert_eq!(messages.len(), 2, "{messages:?}");
+    assert!(messages.iter().any(|text| text.contains("none.ttf")));
+    assert!(
+        messages
+            .iter()
+            .any(|text| text.contains("cannot use the font")),
+        "{messages:?}"
+    );
+
+    let wrong = Context::new().with_configuration_text(
+        "mine",
+        &b"<fop>\n<target-resolution>x</target-resolution></fop>"[..],
+        uri("app:/conf/fop.xconf"),
+    );
+    let error = convert(Input::text(two_pages()), Format::Pdf, &wrong).expect_err("test: wrong");
+    assert_eq!(error.kind(), ErrorKind::Options);
+    assert!(error.to_string().contains("mine:2:1"), "{error}");
+}
+
+/// The file has the time of the conversion, unless the document has a date of its own.
+#[test]
+fn the_time_of_the_conversion() {
+    let options = fop::PdfOptions {
+        // 2001-09-09T01:46:40Z
+        produced_at: Some(std::time::UNIX_EPOCH + Duration::from_secs(1_000_000_000)),
+        compress: Some(false),
+        ..fop::PdfOptions::default()
+    };
+    let make = || {
+        let input = Input::text(two_pages());
+        convert(input, options.clone(), &Context::new())
+            .expect("test: PDF")
+            .0
+    };
+    let pdf = make();
+    let date = b"/CreationDate (D:20010909014640Z)";
+    assert!(pdf.windows(date.len()).any(|part| part == date));
+    assert_eq!(pdf, make());
+}

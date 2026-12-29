@@ -1,6 +1,8 @@
 //! What conversions have in common
 
 use crate::configuration::Configuration;
+#[cfg(feature = "config")]
+use crate::configuration::ConfigurationText;
 use crate::error::{Error, Result};
 use crate::events::JobSink;
 use crate::fonts::{self, FontOptions};
@@ -47,7 +49,7 @@ const STRICT_VALIDATION: [&str; 5] = [
 #[derive(Clone, Default)]
 pub struct Context {
     pub(crate) fonts: FontOptions,
-    configuration: Option<PathBuf>,
+    configuration: Option<ConfigurationFile>,
     /// Belongs to the fields above, so it is replaced when one of them changes
     cache: Arc<Cache>,
     pub(crate) resolver: Option<Arc<dyn ResourceResolver>>,
@@ -63,6 +65,26 @@ pub struct Context {
     severities: Vec<(String, Severity)>,
     abort_on: Option<Severity>,
     strict_validation: Option<bool>,
+}
+
+#[derive(Clone)]
+#[cfg_attr(not(feature = "config"), allow(dead_code))]
+enum ConfigurationFile {
+    Path(PathBuf),
+    Memory {
+        name: String,
+        document: Arc<[u8]>,
+        uri: Uri,
+    },
+}
+
+impl fmt::Debug for ConfigurationFile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Path(path) => path.fmt(f),
+            Self::Memory { name, .. } => name.fmt(f),
+        }
+    }
 }
 
 /// What was read already. A configuration can name other fonts for each format.
@@ -140,7 +162,27 @@ impl Context {
     #[cfg(feature = "config")]
     #[must_use]
     pub fn with_configuration_file(mut self, path: impl Into<PathBuf>) -> Self {
-        self.configuration = Some(path.into());
+        self.configuration = Some(ConfigurationFile::Path(path.into()));
+        self.cache = Arc::default();
+        self
+    }
+
+    /// Uses a configuration file whose content is in memory. `name` is for messages, and
+    /// references in the file are relative to `uri`. Fonts that do not have a `file:` URI
+    /// come from the [resolver](Self::with_resolver).
+    #[cfg(feature = "config")]
+    #[must_use]
+    pub fn with_configuration_text(
+        mut self,
+        name: impl Into<String>,
+        document: impl Into<Arc<[u8]>>,
+        uri: Uri,
+    ) -> Self {
+        self.configuration = Some(ConfigurationFile::Memory {
+            name: name.into(),
+            document: document.into(),
+            uri,
+        });
         self.cache = Arc::default();
         self
     }
@@ -153,13 +195,12 @@ impl Context {
     ///
     /// [`ErrorKind::Io`](crate::ErrorKind::Io) if a directory of the policy does not exist
     #[cfg(feature = "fs")]
-    pub fn with_access(mut self, policy: &AccessPolicy) -> Result<Self> {
+    pub fn with_access(self, policy: &AccessPolicy) -> Result<Self> {
         use crate::error::{ErrorContext, ErrorKind};
         let resolver = PolicyResolver::new(policy, []).or_error(ErrorKind::Io, || {
             "The files that documents may load cannot be determined".into()
         })?;
-        self.resolver = Some(Arc::new(resolver));
-        Ok(self)
+        Ok(self.with_resolver(Arc::new(resolver)))
     }
 
     /// Sets what loads everything that documents, stylesheets and patterns name, in place of
@@ -167,6 +208,10 @@ impl Context {
     #[must_use]
     pub fn with_resolver(mut self, resolver: Arc<dyn ResourceResolver>) -> Self {
         self.resolver = Some(resolver);
+        // Such a configuration takes its fonts from there.
+        if matches!(self.configuration, Some(ConfigurationFile::Memory { .. })) {
+            self.cache = Arc::default();
+        }
         self
     }
 
@@ -198,7 +243,17 @@ impl Context {
     ///
     /// [`ErrorKind::Options`](crate::ErrorKind::Options) if the language is not a tag such
     /// as `de` or `de-CH`
-    pub fn with_hyphenation(mut self, language: &str, path: &Path) -> Result<Self> {
+    pub fn with_hyphenation(self, language: &str, path: &Path) -> Result<Self> {
+        let uri = uri_of_file(path)?;
+        self.with_hyphenation_uri(language, uri)
+    }
+
+    /// The same for a file with this URI, which the [resolver](Self::with_resolver) loads
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::with_hyphenation`]
+    pub fn with_hyphenation_uri(mut self, language: &str, uri: Uri) -> Result<Self> {
         let tag = LanguageTag::parse(language)
             .filter(|tag| tag.language().bytes().all(|b| b.is_ascii_alphabetic()))
             .ok_or_else(|| {
@@ -206,7 +261,7 @@ impl Context {
                     "'{language}' is not a language such as de or de-CH"
                 ))
             })?;
-        self.patterns.add(tag, uri_of_file(path)?);
+        self.patterns.add(tag, uri);
         Ok(self)
     }
 
@@ -278,11 +333,27 @@ impl Context {
     /// Those of reading the configuration file: it does not exist, or a value is wrong
     pub fn configuration(&self, format: Option<Format>) -> Result<Arc<Configuration>> {
         #[cfg(feature = "config")]
-        if let Some(path) = &self.configuration {
+        if let Some(file) = &self.configuration {
             if let Some(known) = lock(&self.cache.configurations).get(&format) {
                 return Ok(Arc::clone(known));
             }
-            let read = Arc::new(Configuration::read(path, format)?);
+            let read = Arc::new(match file {
+                ConfigurationFile::Path(path) => Configuration::read(path, format)?,
+                ConfigurationFile::Memory {
+                    name,
+                    document,
+                    uri,
+                } => {
+                    let text = ConfigurationText {
+                        document,
+                        name,
+                        uri,
+                        resolver: &*self.resolver(),
+                        max_font_bytes: self.limits.max_resource_bytes.unwrap_or(u64::MAX),
+                    };
+                    Configuration::from_text(text, format)?
+                }
+            });
             let mut known = lock(&self.cache.configurations);
             return Ok(Arc::clone(known.entry(format).or_insert(read)));
         }
@@ -414,7 +485,11 @@ impl Context {
         let catalogs = self.catalogs.iter();
         #[cfg(not(feature = "xslt"))]
         let catalogs = [].iter();
-        let files = self.configuration.iter().chain(catalogs);
+        let configuration = match &self.configuration {
+            Some(ConfigurationFile::Path(path)) => Some(path),
+            _ => None,
+        };
+        let files = configuration.into_iter().chain(catalogs);
         files.map(PathBuf::as_path)
     }
 

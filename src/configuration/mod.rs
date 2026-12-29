@@ -16,15 +16,40 @@ mod tests;
 
 use crate::{EncryptionOptions, PdfVersion};
 use fop_context::{Event, EventId};
-use fop_fonts::FontTriplet;
+use fop_fonts::{FontSource, FontTriplet};
 use fop_layout::hyphenation::PatternFiles;
 use fop_render::PdfALevel;
-use fop_resources::Uri;
+use fop_resources::{ResourceResolver, Uri};
 use fop_types::Length;
+use std::fmt;
 use std::path::PathBuf;
 
 /// A setting that this program does not have, or cannot use
 pub(crate) const NO_EFFECT: EventId = EventId::new("config.no-effect");
+
+/// A configuration file whose content the caller has already
+#[derive(Clone, Copy)]
+pub struct ConfigurationText<'a> {
+    /// The content, in the encoding that it declares
+    pub document: &'a [u8],
+    /// The name for messages
+    pub name: &'a str,
+    /// What references in it are relative to
+    pub uri: &'a Uri,
+    /// What loads the fonts that it names, except those with `file:` URIs
+    pub resolver: &'a dyn ResourceResolver,
+    /// The greatest size of a font
+    pub max_font_bytes: u64,
+}
+
+impl fmt::Debug for ConfigurationText<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ConfigurationText")
+            .field("name", &self.name)
+            .field("uri", &self.uri)
+            .finish_non_exhaustive()
+    }
+}
 
 /// What a configuration file says about one format. The default is that of a file without
 /// content.
@@ -70,8 +95,10 @@ pub struct FontsConfiguration {
 /// A font file and the names that it gets. Without any, it keeps its own.
 #[derive(Debug, PartialEq)]
 pub struct FontFile {
-    /// The file
-    pub path: PathBuf,
+    /// The path or the URI, for messages
+    pub name: String,
+    /// The file, or its content if the resolver of a [`ConfigurationText`] has it
+    pub source: FontSource,
     /// The name of the font to take from a collection, instead of the first one
     pub sub_font: Option<String>,
     /// Family, weight and style, for each name

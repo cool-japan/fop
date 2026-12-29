@@ -463,13 +463,10 @@ impl Reader<'_> {
             return Ok(None);
         };
         let uri = self.reference(element, Some(attribute), url, base)?;
-        let path = match uri.to_file_path() {
-            Ok(path) if path.is_file() => path,
-            _ => {
-                let about = describe(element, Some(attribute));
-                self.no_effect(element, None, &format!("{about} names no file: {url}"));
-                return Ok(None);
-            }
+        let Some((name, source)) = self.font_at(&uri) else {
+            let about = describe(element, Some(attribute));
+            self.no_effect(element, None, &format!("{about} names no file: {url}"));
+            return Ok(None);
         };
         let sub_font = element.attribute("sub-font").map(str::to_string);
         if sub_font.is_some() && triplets.is_empty() {
@@ -477,7 +474,8 @@ impl Reader<'_> {
             self.no_effect(element, Some("sub-font"), reason);
         }
         Ok(Some(FontFile {
-            path,
+            name,
+            source,
             sub_font,
             triplets,
         }))

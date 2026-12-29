@@ -492,6 +492,7 @@ fn settings_of(options: &PdfSettings, mut document: PdfDocument, job: &Job) -> R
         }
     }
     add_information(options, &mut document, job)?;
+    document.info.produced_at = options.produced_at;
     if let Some(compliance) = options.compliance {
         document.set_compliance(compliance).map_err(|error| {
             let message = || "Failed to apply the PDF compliance mode".to_string();

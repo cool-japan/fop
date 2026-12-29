@@ -323,7 +323,7 @@ fn fonts_of_the_renderer() {
         panic!("one font: {fonts:?}");
     };
     // The base of fonts counts, not that of the document.
-    assert_eq!(font.path, path("a.ttf"));
+    assert_eq!(font.source, FontSource::File(path("a.ttf")));
     assert_eq!(font.sub_font.as_deref(), Some("A B"));
     assert_eq!(
         font.triplets,

@@ -394,6 +394,7 @@ impl Job {
                 subject,
                 keywords,
             },
+            produced_at: None,
             pdfa,
             is_ua: pdf_ua,
             is_tagged: accessibility,
