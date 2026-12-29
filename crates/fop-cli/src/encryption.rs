@@ -75,6 +75,12 @@ impl Encryption {
             })
     }
 
+    /// The first PDF version that has the algorithm
+    pub fn required_version(&self) -> String {
+        let (major, minor) = self.0.algorithm.required_version();
+        format!("{major}.{minor}")
+    }
+
     /// The password that opens the document, which may be empty.
     pub fn user_password(&self) -> &str {
         &self.0.user_password

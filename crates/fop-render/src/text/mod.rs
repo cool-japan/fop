@@ -13,7 +13,7 @@ use crate::engine::Conversion;
 use fop_core::FoTree;
 use fop_layout::area::{Area, AreaTree, AreaType};
 use fop_layout::AreaId;
-use fop_types::Result;
+use fop_types::{FopError, Result};
 use std::io::Write;
 
 mod page;
@@ -38,6 +38,38 @@ impl TextRenderer {
     /// output that is only looked at, with a line `--- Page 2 ---`.
     pub fn with_page_separator(use_form_feed: bool) -> Self {
         Self { use_form_feed }
+    }
+
+    /// Lays out a document with the standard fonts and writes its text, keeping the
+    /// arrangement of the page.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Conversion::lay_out`]
+    pub fn convert(&self, fo_tree: &FoTree) -> Result<String> {
+        self.text_of(fo_tree, Separated::new(self.use_form_feed))
+    }
+
+    /// The text of a document in reading order without any arrangement: every line of the
+    /// document is a line of the result, words have one space between them.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Conversion::lay_out`]
+    pub fn extract(&self, fo_tree: &FoTree) -> Result<String> {
+        let separated = Separated {
+            is_arranged: false,
+            ..Separated::new(false)
+        };
+        self.text_of(fo_tree, separated)
+    }
+
+    fn text_of(&self, fo_tree: &FoTree, separated: Separated) -> Result<String> {
+        let conversion = Conversion::standard();
+        let mut sink = TextPageSink::new(fo_tree, &conversion, separated, Vec::new());
+        conversion.lay_out(fo_tree, &mut sink)?;
+        let text = String::from_utf8(sink.finish()?);
+        text.map_err(|error| FopError::Generic(error.to_string()))
     }
 
     /// Render an area tree to plain text, keeping the arrangement of the page
@@ -72,18 +104,7 @@ impl TextRenderer {
     pub fn extract_text(&self, area_tree: &AreaTree) -> Result<String> {
         let mut output = String::new();
         for flows in pages(area_tree) {
-            for line in flows.iter().flat_map(|flow| lines(flow)) {
-                let mut text = String::new();
-                for (index, run) in line.iter().enumerate() {
-                    if index > 0 && line[index - 1].distance_to(run) != Distance::None {
-                        text.push(' ');
-                    }
-                    text.push_str(&run.text);
-                }
-                output.extend(text.split_whitespace().map(|word| format!("{word} ")));
-                output.pop();
-                output.push('\n');
-            }
+            output.push_str(&unarranged(&flows));
         }
         Ok(output)
     }
@@ -98,6 +119,8 @@ impl Default for TextRenderer {
 /// The texts of pages with separators between them. Without any text, there are none.
 #[derive(Debug)]
 struct Separated {
+    /// Otherwise there are only lines of words, and no separators.
+    is_arranged: bool,
     use_form_feed: bool,
     pages: usize,
     /// The separators before the first page with a text
@@ -108,6 +131,7 @@ struct Separated {
 impl Separated {
     fn new(use_form_feed: bool) -> Self {
         Self {
+            is_arranged: true,
             use_form_feed,
             pages: 0,
             waiting: String::new(),
@@ -117,6 +141,9 @@ impl Separated {
 
     /// What has to be written for the next page
     fn page(&mut self, flows: &[Vec<Run>]) -> String {
+        if !self.is_arranged {
+            return unarranged(flows);
+        }
         self.pages += 1;
         if self.pages > 1 && self.use_form_feed {
             self.waiting.push('\x0C');
@@ -133,6 +160,24 @@ impl Separated {
             String::new()
         }
     }
+}
+
+/// The lines of a page with one space between words
+fn unarranged(flows: &[Vec<Run>]) -> String {
+    let mut output = String::new();
+    for line in flows.iter().flat_map(|flow| lines(flow)) {
+        let mut text = String::new();
+        for (index, run) in line.iter().enumerate() {
+            if index > 0 && line[index - 1].distance_to(run) != Distance::None {
+                text.push(' ');
+            }
+            text.push_str(&run.text);
+        }
+        output.extend(text.split_whitespace().map(|word| format!("{word} ")));
+        output.pop();
+        output.push('\n');
+    }
+    output
 }
 
 /// A piece of text with its position on the page in points.

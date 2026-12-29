@@ -3,7 +3,7 @@
 use super::{decode, svg, ColorModel, ImageError, ImageFormat, ImageInfo, Raster};
 use crate::resolver::{ResourceError, ResourceKind, ResourceRequest, ResourceResolver};
 use crate::uri::{uri_specification, Uri};
-use fop_context::{Context, Event, Resource, Severity, StopReason};
+use fop_context::{Context, Event, Location, Resource, Severity, StopReason};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -130,9 +130,22 @@ struct Entry {
     /// What the references in an SVG image are relative to
     base: Option<Uri>,
     subject: Subject,
+    /// Where the document uses it first
+    place: Option<Location>,
     /// Why the image cannot be decoded, once that is known. It stays locked while
     /// the image is decoded.
     failure: Mutex<Option<ImageError>>,
+}
+
+impl Entry {
+    /// Reports a problem that is found after loading, with the place where the document uses
+    /// the image first.
+    fn report<T>(&self, ctx: &Context, error: ImageError) -> Result<T, ImageError> {
+        match self.place {
+            Some(place) => report(&ctx.at(place), &self.subject, error),
+            None => report(ctx, &self.subject, error),
+        }
+    }
 }
 
 impl ImageStore {
@@ -273,6 +286,7 @@ impl ImageStore {
             source,
             base: base.cloned(),
             subject: subject.clone(),
+            place: ctx.place(),
             failure: Mutex::default(),
         };
         let mut images = lock(&self.images);
@@ -309,6 +323,13 @@ impl ImageStore {
         self.entry(id)?.base.clone()
     }
 
+    /// Where the document uses the image first, if that is known: the place of the
+    /// context that it was loaded with, see [`Context::at`]
+    #[must_use]
+    pub fn place(&self, id: ImageId) -> Option<Location> {
+        self.entry(id)?.place
+    }
+
     /// Reports that an image cannot be shown for a reason that its renderer has found,
     /// and returns the error. All problems of one image look alike so.
     ///
@@ -322,7 +343,7 @@ impl ImageStore {
         error: ImageError,
     ) -> Result<T, ImageError> {
         let entry = self.entry(id).ok_or(ImageError::UnknownId)?;
-        report(ctx, &entry.subject, error)
+        entry.report(ctx, error)
     }
 
     /// The image as a PDF can contain it without decoding
@@ -365,7 +386,7 @@ impl ImageStore {
             Err(error) => {
                 *failure = Some(error.clone());
                 drop(failure);
-                report(ctx, &entry.subject, error)
+                entry.report(ctx, error)
             }
         }
     }

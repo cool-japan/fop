@@ -4,7 +4,6 @@
 //! use fop_context::Context;
 //! use fop_core::FoTreeBuilder;
 //! use fop_fonts::{FontPolicy, FontSetBuilder, StandardFonts};
-//! use fop_layout::LayoutEngine;
 //! use fop_render::{Engine, PdfRenderer};
 //!
 //! # fn main() -> fop_types::Result<()> {
@@ -27,17 +26,19 @@
 //! };
 //! let conversion = engine.conversion(Context::default(), policy);
 //! let fo = FoTreeBuilder::new().parse_str(document)?;
-//! let areas = LayoutEngine::with_services(conversion.services()).layout(&fo)?;
-//! let pdf = PdfRenderer::for_conversion(&conversion).render_with_fo(&areas, &fo)?;
-//! assert!(pdf.to_bytes()?.starts_with(b"%PDF-"));
+//! let pdf = PdfRenderer::for_conversion(&conversion).convert(&fo)?;
+//! assert!(pdf.starts_with(b"%PDF-"));
 //! # Ok(())
 //! # }
 //! ```
 
 use fop_context::{Context, ContextBuilder, Limits};
+use fop_core::FoTree;
 use fop_fonts::{FontPolicy, FontSession, FontSet, StandardFonts};
-use fop_layout::Services;
+use fop_layout::area::page::PageSink;
+use fop_layout::{DocumentLayout, Services};
 use fop_resources::{ImageStore, ImageStoreOptions, PolicyResolver, ResourceResolver, Uri};
+use fop_types::Result;
 use std::fmt;
 use std::sync::{Arc, PoisonError, RwLock};
 
@@ -129,9 +130,21 @@ impl Engine {
     /// references are relative
     #[must_use = "the result should be used"]
     pub fn conversion_of(&self, ctx: Context, policy: FontPolicy, base: Option<Uri>) -> Conversion {
+        self.conversion_with(self.fonts(), ctx, policy, base)
+    }
+
+    /// Like [`Self::conversion_of`], with other fonts than those of the engine
+    #[must_use = "the result should be used"]
+    pub fn conversion_with(
+        &self,
+        fonts: Arc<FontSet>,
+        ctx: Context,
+        policy: FontPolicy,
+        base: Option<Uri>,
+    ) -> Conversion {
         Conversion(Arc::new(Inner {
             ctx,
-            fonts: FontSession::new(self.fonts(), policy),
+            fonts: FontSession::new(fonts, policy),
             images: ImageStore::new(Arc::clone(&self.resolver), self.images),
             base,
         }))
@@ -140,9 +153,8 @@ impl Engine {
 
 /// The conversion of one document: its limits and events, fonts and images
 ///
-/// The layout engine and the renderer of a document have to get the same one: the
-/// lines of the area tree name their fonts by numbers that only this set of fonts
-/// knows. Copies share everything, so that each problem is reported once.
+/// Layout and renderer of a document have to get the same one: the lines of its pages
+/// name their fonts by numbers that only this set of fonts knows. Copies share everything, so that each problem is reported once.
 #[derive(Clone, Debug)]
 pub struct Conversion(Arc<Inner>);
 
@@ -165,8 +177,36 @@ impl Conversion {
         Engine::default().conversion(Context::default(), policy)
     }
 
-    /// What [`LayoutEngine::with_services`](fop_layout::LayoutEngine::with_services)
-    /// takes
+    /// Lays out a document and gives each page to `sink` as soon as it is finished.
+    ///
+    /// The sinks are what the renderers return from `stream`, such as
+    /// [`PdfRenderer::stream`](crate::PdfRenderer::stream). They have to be finished
+    /// afterwards: until then, the output is not complete.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the job is stopped or beyond its limits, if a page has no room for its
+    /// content, and with the errors of `sink`.
+    pub fn lay_out(&self, fo: &FoTree, sink: &mut dyn PageSink) -> Result<()> {
+        DocumentLayout::new(fo, self.services()).run(sink)
+    }
+
+    /// Like [`Self::lay_out`], with `sink` in a thread of its own: the first pages are
+    /// written while the next ones are made. The output is the same, but events of the two
+    /// can come in another order.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::lay_out`]
+    pub fn lay_out_in_two_threads(
+        &self,
+        fo: &FoTree,
+        sink: &mut (dyn PageSink + Send),
+    ) -> Result<()> {
+        crate::parallel::with_writer(sink, |queue| self.lay_out(fo, queue))
+    }
+
+    /// What [`DocumentLayout::new`] takes
     #[must_use = "the result should be used"]
     pub fn services(&self) -> Services<'_> {
         Services {

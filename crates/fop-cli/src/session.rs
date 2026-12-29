@@ -1,22 +1,17 @@
 //! What accompanies a run from the first byte to the last: limits and events.
 
 use fop_context::{
-    Action, CollectSink, Context, Event, EventId, EventSink, Location, LogSink, Resource, Severity,
+    Action, CollectSink, Context, Event, EventSink, Location, LogSink, Resource, Severity,
     StopReason,
 };
 use fop_core::xml::ParseLimits;
-use fop_core::{FoNodeData, FoTree, FoTreeBuilder, NodeId};
-use fop_layout::Services;
-use fop_resources::ImageError;
+use fop_core::{FoTree, FoTreeBuilder};
 use std::io::{Cursor, Read};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::error::{CliError, CliResult, ErrorContext, ErrorKind};
 use crate::job::{Job, OutputFormat};
 use crate::report;
-
-/// The parser and the layout use the same name.
-const UNSUPPORTED_ELEMENT: EventId = EventId::new("fo.unsupported-element");
 
 pub struct Session {
     pub context: Context,
@@ -142,60 +137,6 @@ impl Session {
         self.check()?;
         Ok(tree)
     }
-
-    /// Load the pictures that the document names, so that those that are missing or
-    /// not allowed are reported with their places.
-    ///
-    /// The layout does not show pictures yet. That is reported too; when it does, it
-    /// gets them from the same store, and the second half of this can go.
-    pub fn load_images(&self, tree: &FoTree, services: Services<'_>) -> CliResult<()> {
-        for (id, node) in tree.iter() {
-            let element = match &node.data {
-                FoNodeData::ExternalGraphic { src } => {
-                    self.events.set_place(Some(node.location));
-                    let loaded = load_image(tree, id, src, services);
-                    self.events.set_place(None);
-                    match loaded {
-                        Ok(_) => "external-graphic",
-                        Err(ImageError::Stopped(reason)) => return Err(self.stopped(reason)),
-                        // This is reported already.
-                        Err(_) => continue,
-                    }
-                }
-                FoNodeData::InstreamForeignObject { .. } => "instream-foreign-object",
-                _ => continue,
-            };
-            let message = format!("fo:{element}: pictures are not shown yet");
-            let event = Event::new(UNSUPPORTED_ELEMENT, Severity::Warning, message)
-                .with_param("element", element)
-                .at(node.location);
-            self.context
-                .report(event)
-                .map_err(|reason| self.stopped(reason))?;
-        }
-        Ok(())
-    }
-}
-
-/// Loads the picture of a node. One with too many pixels is refused, as it will be when
-/// it is drawn.
-fn load_image(
-    tree: &FoTree,
-    node: NodeId,
-    src: &str,
-    services: Services<'_>,
-) -> Result<(), ImageError> {
-    let image = services.load_image(tree, node, src)?;
-    let maximum = services.ctx.limits().max_image_pixels.unwrap_or(u64::MAX);
-    if services
-        .images
-        .info(image)
-        .is_some_and(|info| info.pixels() > maximum)
-    {
-        // This looks at the limit first, and reports the problem.
-        services.images.decode(services.ctx, image)?;
-    }
-    Ok(())
 }
 
 /// Receives the events of a run: writes them to the log, and keeps them for the
@@ -205,8 +146,6 @@ pub struct EventLog {
     abort_on: Severity,
     /// The event that stops the run, if the log does not show it
     hidden: Mutex<Option<Event>>,
-    /// Where the object is that is being worked on
-    place: Mutex<Option<Location>>,
     /// Plain text is laid out with the standard fonts only, whose gaps do not matter
     /// there.
     without_fonts: bool,
@@ -226,7 +165,6 @@ impl EventLog {
             collected: CollectSink::default(),
             abort_on,
             hidden: Mutex::default(),
-            place: Mutex::default(),
             without_fonts: format == Some(OutputFormat::Text),
             shows_messages: !is_quiet,
             #[cfg(feature = "xslt")]
@@ -239,10 +177,6 @@ impl EventLog {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take()
-    }
-
-    fn set_place(&self, place: Option<Location>) {
-        *self.place.lock().unwrap_or_else(PoisonError::into_inner) = place;
     }
 
     #[cfg(feature = "xslt")]
@@ -283,8 +217,7 @@ impl EventSink for EventLog {
         }
         let mut event = event.clone();
         if event.location.is_none() {
-            let place = *self.place.lock().unwrap_or_else(PoisonError::into_inner);
-            event = event.at(place.unwrap_or_else(Location::unknown));
+            event = event.at(Location::unknown());
         }
         let mut shown = event.clone();
         if let Some(name) = self.stylesheet(&event) {

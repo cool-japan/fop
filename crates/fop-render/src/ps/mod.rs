@@ -43,8 +43,7 @@ pub struct PsRenderer {
 }
 
 impl PsRenderer {
-    /// Create a new PostScript renderer for documents that were laid out with the
-    /// standard fonts, as by `LayoutEngine::new`
+    /// Create a new PostScript renderer for text in the standard 14 fonts
     pub fn new() -> Self {
         Self::default()
     }
@@ -55,6 +54,21 @@ impl PsRenderer {
         Self {
             conversion: Some(conversion.clone()),
         }
+    }
+
+    /// Lays out a document and writes all of it.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Conversion::lay_out`], and if a page has no width or no height, because
+    /// printers refuse the whole document then
+    pub fn convert(&self, fo_tree: &FoTree) -> Result<String> {
+        let conversion = self.conversion.clone();
+        let conversion = conversion.unwrap_or_else(Conversion::standard);
+        let mut sink = PsPageSink::new(fo_tree, &conversion, Vec::new())?;
+        conversion.lay_out(fo_tree, &mut sink)?;
+        let document = String::from_utf8(sink.finish()?);
+        document.map_err(|error| FopError::Generic(error.to_string()))
     }
 
     /// Render an area tree to a PostScript document (returns PS as String)

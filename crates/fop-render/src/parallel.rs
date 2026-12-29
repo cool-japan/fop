@@ -5,10 +5,12 @@
 //! the time of a conversion, most of which is layout, so the gain is small.
 
 use crate::{Conversion, PdfDocument, PdfRenderer, Result};
+use fop_layout::area::page::{PageArea, PageNode, PageSink};
 use fop_layout::AreaTree;
 use fop_types::FopError;
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{sync_channel, SyncSender};
 
 /// More threads than this are never started.
 const MAX_THREADS: usize = 256;
@@ -69,6 +71,65 @@ fn in_parallel<T: Sync, R: Send>(
     })?;
     results.sort_by_key(|(index, _)| *index);
     results.into_iter().map(|(_, result)| result).collect()
+}
+
+/// Pages that wait for the thread that writes them. More would only take memory.
+const QUEUE: usize = 4;
+
+/// What the layout engine hands over
+enum Finished {
+    Page(PageArea),
+    Late(u32, u32, Vec<PageNode>),
+}
+
+/// Runs `make` in this thread, and `sink` with what it hands over in another one.
+pub(crate) fn with_writer(
+    sink: &mut (dyn PageSink + Send),
+    make: impl FnOnce(&mut dyn PageSink) -> Result<()>,
+) -> Result<()> {
+    std::thread::scope(|scope| {
+        let (sender, receiver) = sync_channel(QUEUE);
+        let write = move || {
+            // The end of this closes the queue, and with it the layout.
+            receiver
+                .into_iter()
+                .try_for_each(|finished| match finished {
+                    Finished::Page(page) => sink.page(page),
+                    Finished::Late(page, place, nodes) => sink.late(page, place, nodes),
+                })
+        };
+        let writer = std::thread::Builder::new()
+            .name("writer".into())
+            .spawn_scoped(scope, write)?;
+        let mut queue = Queue(sender);
+        let made = make(&mut queue);
+        drop(queue);
+        match writer.join() {
+            // The reason why the other one could not go on
+            Ok(Err(error)) => Err(error),
+            Ok(Ok(())) => made,
+            Err(panic) => resume_unwind(panic),
+        }
+    })
+}
+
+struct Queue(SyncSender<Finished>);
+
+impl Queue {
+    fn send(&self, finished: Finished) -> Result<()> {
+        let sent = self.0.send(finished);
+        sent.map_err(|_| FopError::Generic("the pages cannot be written".to_string()))
+    }
+}
+
+impl PageSink for Queue {
+    fn page(&mut self, page: PageArea) -> Result<()> {
+        self.send(Finished::Page(page))
+    }
+
+    fn late(&mut self, page: u32, place: u32, nodes: Vec<PageNode>) -> Result<()> {
+        self.send(Finished::Late(page, place, nodes))
+    }
 }
 
 /// Parallel PDF renderer

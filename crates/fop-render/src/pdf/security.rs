@@ -35,7 +35,7 @@ pub enum EncryptionAlgorithm {
 
 impl EncryptionAlgorithm {
     /// The first PDF version that has the algorithm, as major and minor number
-    pub(crate) fn required_version(self) -> (u32, u32) {
+    pub fn required_version(self) -> (u32, u32) {
         match self {
             Self::Rc4128 => (1, 4),
             Self::Aes128 => (1, 6),

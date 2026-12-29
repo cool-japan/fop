@@ -71,8 +71,9 @@ impl Services<'_> {
         src: &str,
     ) -> Result<ImageId, ImageError> {
         let src = uri_specification(src);
+        let ctx = &self.context_at(tree, node);
         match Uri::base_for(src, self.base, tree.base_uris(node)) {
-            Ok(base) => self.images.load(self.ctx, base.as_ref(), src),
+            Ok(base) => self.images.load(ctx, base.as_ref(), src),
             Err(error) => {
                 let error = ResourceError::from(error);
                 let source: String = src.chars().take(MAX_SOURCE).collect();
@@ -86,12 +87,9 @@ impl Services<'_> {
                     ("uri", source.as_str())
                 };
                 let message = format!("the image {name} cannot be shown: {error}");
-                let mut event = Event::new(error.event_id(), Severity::Error, message)
+                let event = Event::new(error.event_id(), Severity::Error, message)
                     .with_param(parameter, source.as_str());
-                if let Some(node) = tree.get(node) {
-                    event = event.at(node.location);
-                }
-                self.ctx.report(event)?;
+                ctx.report(event)?;
                 Err(error.into())
             }
         }
@@ -115,10 +113,19 @@ impl Services<'_> {
         // Without a base that can be used, relative references in it find nothing.
         let base = Uri::base_in_scope(self.base, tree.base_uris(node));
         let base = base.ok().flatten();
+        let ctx = &self.context_at(tree, node);
         Some(
             self.images
-                .insert_at(self.ctx, xml.as_bytes().into(), base.as_ref()),
+                .insert_at(ctx, xml.as_bytes().into(), base.as_ref()),
         )
+    }
+
+    /// The context for work on a node, whose place its events get
+    fn context_at(&self, tree: &FoTree, node: NodeId) -> Context {
+        match tree.get(node) {
+            Some(node) => self.ctx.at(node.location),
+            None => self.ctx.clone(),
+        }
     }
 }
 

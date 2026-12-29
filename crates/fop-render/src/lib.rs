@@ -1,10 +1,13 @@
 //! Rendering backends for FOP
 //!
-//! Transforms area trees into output formats (PDF, SVG, PostScript, images, text, etc.)
+//! Each renderer turns the pages of `fop-layout` into one format: PDF, SVG, PostScript, PNG,
+//! JPEG or text. `convert` makes the whole output of a document, and `stream` takes the pages
+//! one by one and writes them as they are finished; see [`Conversion::lay_out`].
 
 pub mod engine;
 pub mod image;
 mod image_pixels;
+pub mod output;
 mod paint;
 pub mod parallel;
 pub mod pdf;
@@ -19,6 +22,7 @@ pub mod text;
 pub use engine::{Conversion, Engine};
 pub use fop_types::{FopError, Result};
 pub use image::{ImageFormat, ImageInfo, ImagePlacement};
+pub use output::{LimitedOutput, OutputFile, StagedFile};
 pub use parallel::ParallelRenderer;
 pub use pdf::{
     EncryptionAlgorithm, EncryptionDict, PdfBuiltinFont, PdfCompliance, PdfDocument, PdfGraphics,

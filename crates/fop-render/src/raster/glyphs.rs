@@ -15,7 +15,6 @@ use fop_layout::text_style;
 use fop_types::font_metrics::{StandardFont, StandardGlyph};
 use fop_types::{FopError, Result};
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
 use std::sync::Arc;
 use tiny_skia::{FillRule, Path, PathBuilder};
 
@@ -50,7 +49,7 @@ pub(super) enum Drawn {
 #[derive(Debug, Clone)]
 pub(super) enum Look {
     /// In the colour of the text. `None` for a space
-    Outline(Option<Rc<Path>>),
+    Outline(Option<Arc<Path>>),
     Colored(Colored),
 }
 
@@ -82,7 +81,7 @@ pub(super) struct Glyphs {
     /// These have been reported.
     damaged: HashSet<(Source, u32)>,
     /// `None` for a font without colours
-    colors: HashMap<Source, Option<Rc<ColorFont>>>,
+    colors: HashMap<Source, Option<Arc<ColorFont>>>,
     /// The font that stands in for a standard one
     standard: HashMap<StandardFont, Arc<LoadedFace>>,
     problems: FontProblems,
@@ -200,7 +199,7 @@ impl Glyphs {
     }
 
     /// The font, if it has coloured glyphs
-    fn color_font(&mut self, source: Source) -> Option<Rc<ColorFont>> {
+    fn color_font(&mut self, source: Source) -> Option<Arc<ColorFont>> {
         let (tier, id) = match source {
             Source::Pictures(number) => return self.pictures.as_ref()?.get(number).cloned(),
             Source::Font(_, FontKey::Standard(_)) => return None,
@@ -221,7 +220,7 @@ impl Glyphs {
                 postscript_name(&face),
             )
         });
-        let font = font.map(Rc::new);
+        let font = font.map(Arc::new);
         self.colors.insert(source, font.clone());
         font
     }
@@ -508,7 +507,7 @@ impl Glyphs {
         let outline = path(&drawing.segments);
         // A command and at most three points of 8 bytes each
         let bytes = 25 * drawing.segments.len();
-        let look = Look::Outline(outline.map(Rc::new));
+        let look = Look::Outline(outline.map(Arc::new));
         Ok(Some(self.keep(key, look, bytes)))
     }
 

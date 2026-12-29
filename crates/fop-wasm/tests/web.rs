@@ -740,13 +740,17 @@ fn processor_uses_font_and_resource() {
     assert!(contains(&pdf, "+Boxes") && contains(&pdf, "/FontFile"));
     assert_eq!(recorded("fontEvents"), "[]");
 
-    processor
+    let pdf = processor
         .convert(&picture("logo.bmp"), Some("pdf".to_owned()))
         .expect("test: convert");
+    assert!(contains(&pdf, "/Subtype /Image"));
+    assert_eq!(recorded("fontEvents"), "[]");
+    processor
+        .convert(&picture("none.bmp"), Some("pdf".to_owned()))
+        .expect("test: convert");
     assert_eq!(js("fontEvents.length"), 1);
-    assert_eq!(js("fontEvents[0].id"), "fo.unsupported-element");
+    assert_eq!(js("fontEvents[0].id"), "resources.not-found");
     assert_eq!(js("fontEvents[0].line"), 7);
-    assert_eq!(js("fontEvents[0].params.element"), "external-graphic");
 }
 
 #[wasm_bindgen_test]

@@ -184,11 +184,12 @@ fn files_outside_the_allowed_directories_are_refused() {
         // This shows that the name is right.
         run("in/data.xml", name, &[]).expect_code(0);
         assert!(contains(&dir.read("o.fo"), "TOPSECRET"), "{name}");
+        dir.write("o.fo", "old");
         let refused = run("in/data.xml", name, &allow)
             .expect_code(1)
             .expect_stderr("access");
         assert!(!refused.stderr.contains("TOPSECRET"));
-        assert!(!dir.exists("o.fo"), "{name}");
+        assert_eq!(dir.read("o.fo"), b"old", "{name}");
     }
     let refused = run("in/entity.xml", "plain", &allow);
     assert!(!refused.stderr.contains("TOPSECRET"));

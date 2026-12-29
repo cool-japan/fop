@@ -64,7 +64,6 @@ python_tests! {
     test_unusable_fonts,
     test_system_fonts,
     test_pictures_reach_the_engine,
-    #[ignore = "the layout engine in use places no pictures; work unit S4-X replaces it"]
     test_a_picture_is_in_the_pdf,
     test_nothing_is_allowed_without_options,
     test_allow_and_base_url,

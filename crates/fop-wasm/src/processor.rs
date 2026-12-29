@@ -242,7 +242,7 @@ impl FopProcessor {
             sink,
             Document::Text(fo_xml),
             Some(base),
-            format,
+            (format, Vec::new()),
         )
         .map_err(|error| error.to_string())
     }

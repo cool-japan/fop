@@ -1,4 +1,5 @@
-//! Exit codes, and what is left behind when a run fails.
+//! Exit codes, and what is left behind when a run fails: no part of the new document, and an
+//! older file as it was.
 
 use crate::common::*;
 
@@ -56,22 +57,52 @@ fn exit_codes() {
 }
 
 #[test]
-fn a_failed_run_removes_the_output_of_an_earlier_one() {
+fn a_failed_run_does_not_touch_the_output_of_an_earlier_one() {
     let dir = Dir::new();
-    for input in ["bad.fo", "missing.fo"] {
-        dir.write("out.pdf", "yesterday's document");
+    dir.write("late.fo", late_failure());
+    dir.write("out.pdf", "yesterday's document");
+    let before = dir.files();
+    for input in ["bad.fo", "missing.fo", "late.fo"] {
         assert_ne!(dir.fop(&[input, "out.pdf"]).code, Some(0));
-        assert!(!dir.exists("out.pdf"), "{input}");
+        assert_eq!(dir.read("out.pdf"), b"yesterday's document", "{input}");
+        assert_eq!(dir.files(), before, "{input}");
     }
 }
 
-/// Deeply nested documents, a lack of memory or a signal end the program without
-/// a chance to clean up, so the old file must be gone before the work starts.
+/// A document whose first pages can be written, and whose last page master has no room for
+/// the text
+fn late_failure() -> String {
+    let small = r#"<fo:simple-page-master master-name="B" page-width="300pt" page-height="400pt">
+      <fo:region-body margin="300pt"/></fo:simple-page-master></fo:layout-master-set>"#;
+    let sequence = r#"<fo:page-sequence master-reference="B">
+      <fo:flow flow-name="xsl-region-body"><fo:block>x</fo:block></fo:flow>
+      </fo:page-sequence></fo:root>"#;
+    two_pages()
+        .replace("</fo:layout-master-set>", small)
+        .replace("</fo:root>", sequence)
+}
+
+/// The pages before the failure are finished, but nobody sees them.
+#[test]
+fn a_failure_after_the_first_pages_leaves_no_file() {
+    let dir = Dir::new();
+    dir.write("late.fo", late_failure());
+    let before = dir.files();
+    for (format, _) in FORMATS {
+        dir.fop(&["-q", "late.fo", &format!("out.{format}")])
+            .expect_code(1)
+            .expect_stderr("Error: Failed to process layout");
+        assert_eq!(dir.files(), before, "{format}");
+    }
+}
+
+/// A lack of memory or a signal ends the program without a chance to clean up. The file
+/// must not be touched before the new one is complete.
 #[cfg(unix)]
 #[test]
-fn a_killed_run_leaves_no_old_output() {
+fn a_killed_run_leaves_the_old_output() {
+    use std::io::Read;
     use std::process::{Command, Stdio};
-    use std::time::{Duration, Instant};
     let dir = Dir::new();
     dir.write("out.pdf", "yesterday's document");
     // It waits for the document on stdin, which never comes.
@@ -79,17 +110,17 @@ fn a_killed_run_leaves_no_old_output() {
         .arg("-")
         .arg(dir.path("out.pdf"))
         .stdin(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .expect("test: run fop");
-    let start = Instant::now();
-    while dir.exists("out.pdf") && start.elapsed() < Duration::from_secs(20) {
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    // The banner comes when the work has begun.
+    let mut messages = child.stderr.take().expect("test: stderr");
+    messages.read_exact(&mut [0]).expect("test: banner");
     child.kill().expect("test: kill");
     let status = child.wait().expect("test: wait");
     assert!(!status.success());
-    assert_eq!(dir.files(), ["bad.fo", "input.fo", "two.fo"]);
+    assert_eq!(dir.read("out.pdf"), b"yesterday's document");
+    assert_eq!(dir.files(), ["bad.fo", "input.fo", "out.pdf", "two.fo"]);
 }
 
 #[test]
@@ -171,7 +202,7 @@ fn an_interrupted_write_leaves_no_partial_output() {
     assert_eq!(dir.files(), before);
 }
 
-/// A second run after a failed one must find its way through the link again.
+/// The link stays, and so does the file behind it if the run fails.
 #[cfg(unix)]
 #[test]
 fn a_symbolic_link_survives_a_failed_run() {
@@ -179,13 +210,13 @@ fn a_symbolic_link_survives_a_failed_run() {
     dir.write("real.pdf", "yesterday's document");
     std::os::unix::fs::symlink("real.pdf", dir.path("out.pdf")).expect("test: symlink");
     dir.fop(&["bad.fo", "out.pdf"]).expect_code(1);
-    assert!(!dir.exists("real.pdf"));
+    assert_eq!(dir.read("real.pdf"), b"yesterday's document");
     dir.fop(&["input.fo", "out.pdf"]).expect_code(0);
     assert!(dir.path("out.pdf").is_symlink());
     assert_eq!(pdf_text(&dir.read("real.pdf")), ["Hello from page one"]);
 }
 
-/// Page 2 cannot be written here, so page 1 must not appear either.
+/// Page 2 cannot be written here, so page 1 stays as it was.
 #[test]
 fn images_are_written_all_or_none() {
     let dir = Dir::new();
@@ -196,6 +227,7 @@ fn images_are_written_all_or_none() {
         .expect_stderr("out-page2.png");
     assert_eq!(
         dir.files(),
-        ["bad.fo", "input.fo", "out-page2.png", "two.fo"]
+        ["bad.fo", "input.fo", "out-page2.png", "out.png", "two.fo"]
     );
+    assert_eq!(dir.read("out.png"), b"old");
 }

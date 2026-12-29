@@ -6,7 +6,7 @@ use super::limits::{self, MAX_DEPTH};
 use super::{concat_all, matrix, number, Filtered, Ink, Line, Note, Op, Scene, Stroke, Tile};
 use crate::engine::Conversion;
 use crate::paint::{Matrix, IDENTITY};
-use fop_context::StopReason;
+use fop_context::{Context, StopReason};
 use fop_fonts::{FontKey, LoadedFace};
 use fop_resources::{ImageError, ImageFormat, ImageId, ImageInfo, Uri};
 use fop_types::{Color, Resource, Result};
@@ -46,6 +46,8 @@ pub(super) struct Compiler<'a> {
 /// The images in an image
 struct Images<'a> {
     conversion: &'a Conversion,
+    /// At the place of the image that they are in
+    ctx: Context,
     base: Option<Uri>,
     max_depth: u64,
     found: Mutex<Found>,
@@ -141,8 +143,7 @@ impl Images<'_> {
             }
             Err(reason) => refused(reason),
         };
-        if let Err(ImageError::Stopped(reason)) =
-            services.images.refuse::<()>(services.ctx, id, error)
+        if let Err(ImageError::Stopped(reason)) = services.images.refuse::<()>(&self.ctx, id, error)
         {
             self.stop(reason);
         }
@@ -214,8 +215,10 @@ pub(super) fn scene(
         Ok(height) => height + 1,
         Err(reason) => return Ok(Err(refused(reason))),
     };
+    let place = services.images.place(id);
     let images = Images {
         conversion,
+        ctx: place.map_or_else(|| services.ctx.clone(), |place| services.ctx.at(place)),
         base: services.images.base(id),
         max_depth,
         found: Mutex::new(Found {
@@ -301,12 +304,12 @@ fn read(
             resolve_data: Box::new(|_, data, options, resolvers| {
                 let image = services
                     .images
-                    .insert_at(services.ctx, data[..].into(), None);
+                    .insert_at(&images.ctx, data[..].into(), None);
                 images.keep(image, options, resolvers)
             }),
             resolve_string: Box::new(|href, options, resolvers| {
                 let base = images.base.as_ref();
-                let image = services.images.load(services.ctx, base, href);
+                let image = services.images.load(&images.ctx, base, href);
                 images.keep(image, options, resolvers)
             }),
         },

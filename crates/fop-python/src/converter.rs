@@ -10,6 +10,7 @@ use fop_core::FoTreeBuilder;
 use fop_resources::Uri;
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
+use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -35,12 +36,12 @@ pub struct FopConverter {
 }
 
 impl FopConverter {
-    fn convert(
+    fn convert<W: Write + Send>(
         &self,
         document: Document<'_>,
         base: Option<Uri>,
-        format: Format,
-    ) -> PyResult<Vec<u8>> {
+        output: (Format, W),
+    ) -> PyResult<W> {
         let sink: Arc<dyn EventSink> = if self.verbose {
             Arc::new(StderrSink)
         } else {
@@ -49,14 +50,14 @@ impl FopConverter {
         Python::attach(|py| {
             py.detach(|| {
                 let engine = default_engine()?;
-                job::convert(engine, engine.context(), sink, document, base, format)
+                job::convert(engine, engine.context(), sink, document, base, output)
                     .map_err(fop_error_to_py)
             })
         })
     }
 
     fn convert_to_string(&self, document: &str, format: Format) -> PyResult<String> {
-        let output = self.convert(Document::Text(document), None, format)?;
+        let output = self.convert(Document::Text(document), None, (format, Vec::new()))?;
         String::from_utf8(output).map_err(|error| PyRuntimeError::new_err(error.to_string()))
     }
 }
@@ -77,7 +78,7 @@ impl FopConverter {
     /// Returns:
     ///     PDF content as bytes
     pub fn convert_to_pdf(&self, fo_xml: &str) -> PyResult<Vec<u8>> {
-        self.convert(Document::Text(fo_xml), None, Format::Pdf)
+        self.convert(Document::Text(fo_xml), None, (Format::Pdf, Vec::new()))
     }
 
     /// Convert XSL-FO string to SVG string
@@ -111,7 +112,7 @@ impl FopConverter {
         convert_file(
             Path::new(input_path),
             Path::new(output_path),
-            |document, file, format| self.convert(document, Some(uri_of_file(file)?), format),
+            |document, file, output| self.convert(document, Some(uri_of_file(file)?), output),
         )
     }
 

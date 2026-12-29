@@ -546,8 +546,10 @@ impl Job {
 
         // --- Options without effect on the chosen format ---
         let is_pdf = format == Some(OutputFormat::Pdf);
-        // Plain text has neither fonts nor pictures.
+        // Plain text has no fonts.
         let is_painted = format.is_some_and(|format| format != OutputFormat::Text);
+        // The size of a picture counts even where it is not painted.
+        let loads = format.is_some() || input.is_xslt();
         let is_raster = format.is_some_and(OutputFormat::is_raster);
         if encryption.is_some() && !is_pdf {
             return Err(CliError::usage(
@@ -568,8 +570,8 @@ impl Job {
             (!fonts.files.is_empty() && !is_painted, "--font-file"),
             (!fonts.directories.is_empty() && !is_painted, "--font-dir"),
             (no_system_fonts && !is_painted, "--no-system-fonts"),
-            (has_base && !is_painted && !input.is_xslt(), "--base-uri"),
-            (is_restricted && !is_painted && !input.is_xslt(), "--allow"),
+            (has_base && !loads, "--base-uri"),
+            (is_restricted && !loads, "--allow"),
             (version.is_some() && !is_pdf, "--pdf-version"),
             (pdfa_option && !is_pdf, "--pdfa"),
             (jobs.is_some() && !is_pdf, "--jobs"),

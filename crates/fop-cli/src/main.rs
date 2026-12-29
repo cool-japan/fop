@@ -17,10 +17,11 @@ mod xslt;
 
 use clap::Parser;
 use fop_context::Resource;
-use fop_layout::LayoutEngine;
+use fop_render::OutputFile;
 use std::ffi::OsString;
 use std::io;
 use std::panic::{self, AssertUnwindSafe};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -30,7 +31,7 @@ use error::{CliError, CliResult, ErrorContext, ErrorKind};
 #[cfg(feature = "xslt")]
 use job::Input;
 use job::{Job, Location};
-use output::{OutputFile, Staging};
+use output::Finished;
 use report::{Reporter, Stats, ValidationReport, Verbosity};
 use session::{Document, EventLog, Session};
 
@@ -139,13 +140,10 @@ fn run(
             return Ok(None);
         };
         job::check_output_directory(path)?;
-        OutputFile::new(path).map(Some)
+        output::output_file(path).map(Some)
     };
     let output_file = prepare(job.output.as_ref().map(|output| &output.target))?;
     let fo_file = prepare(job.fo_output.as_ref())?;
-    for file in output_file.iter().chain(&fo_file) {
-        file.remove_old()?;
-    }
     session.report_findings(&job.findings)?;
     job.input.check_files()?;
 
@@ -215,96 +213,48 @@ fn run(
         return Ok(stats);
     };
 
-    reporter.start_phase("Processing layout...");
+    let format = output.format;
+    reporter.start_phase(&format!("Laying out and writing {}...", format.name()));
     let phase = Instant::now();
-    let conversion = session.finish(render::conversion(job, output.format, &session))?;
-    // Plain text has no place for pictures.
-    if output.format != job::OutputFormat::Text {
-        session.load_images(&fo_tree, conversion.services())?;
-    }
-    let area_tree = LayoutEngine::with_services(conversion.services())
-        .layout(&fo_tree)
-        .or_error(ErrorKind::Conversion, || "Failed to process layout".into());
-    let area_tree = session.finish(area_tree)?;
-    // The layout engine does not count while it works.
-    session.charge(Resource::Pages, render::page_count(&area_tree))?;
-    session.charge(Resource::Areas, area_tree.len())?;
-    stats.areas = area_tree.len();
-    stats.layout = phase.elapsed();
+    let conversion = session.finish(render::conversion(job, format, &session))?;
+    let made = render::convert(job, output, &fo_tree, &conversion, output_file, &session)?;
+    stats.output_size = made.bytes;
+    stats.pages = made.pages;
+    stats.areas = made.areas;
+    stats.render = made.render;
+    // With several threads they overlap.
+    stats.layout = phase.elapsed().saturating_sub(made.render);
     reporter.finish_phase(
         &format!("Layout complete ({} areas)", stats.areas),
         stats.layout,
     );
-
-    let format = output.format;
-    reporter.start_phase(&format!("Rendering {}...", format.name()));
-    let phase = Instant::now();
-    // Images are written at once, under temporary names. The other formats are complete
-    // in memory in any case.
-    let is_image = matches!(format, job::OutputFormat::Png | job::OutputFormat::Jpeg);
-    let path = output_file.as_ref().map(|file| file.path().to_path_buf());
-    let mut first = output_file;
-    let mut staging = Staging::default();
-    let mut stage = |data| {
-        let file = match (first.take(), &path) {
-            (Some(first), _) => first,
-            (None, Some(path)) => {
-                OutputFile::new(&output::page_file_name(path, staging.len() + 1))?
-            }
-            (None, None) => return Err(CliError::internal("There is no output file")),
-        };
-        staging.add(file, data)
-    };
-    let mut documents = Vec::new();
-    let rendered = render::render(
-        job,
-        format,
-        &fo_tree,
-        &area_tree,
-        &conversion,
-        &mut |data| {
-            stats.output_size += data.len() as u64;
-            session.charge(Resource::OutputBytes, data.len())?;
-            if is_image && path.is_some() {
-                return stage(data);
-            }
-            documents.push(data);
-            Ok(())
-        },
-    );
-    session.finish(rendered)?;
-    stats.pages = render::page_count(&area_tree);
-    stats.render = phase.elapsed();
     reporter.finish_phase(
         &format!("{} rendered ({} pages)", format.name(), stats.pages),
         stats.render,
     );
 
-    // All checks come before writing: a document that fails them must not
-    // appear under the name of the output file.
-    if format == job::OutputFormat::Pdf {
-        check_pdf(job, &documents, &mut reporter, validation)?;
-    }
-    session.check()?;
-
+    // The checks come before the file gets its name: a document that fails them must not
+    // appear under it.
     let phase = Instant::now();
-    match &path {
-        None => {
-            let [document] = documents.as_slice() else {
-                return Err(CliError::conversion(format!(
-                    "The document has {} pages, but {} output on stdout can hold only one; \
-                     write to a file instead",
-                    documents.len(),
-                    format.name()
-                )));
-            };
-            output::write_stdout(document)?;
+    match made.finished {
+        Finished::Written => reporter.finish_phase("Written to stdout", phase.elapsed()),
+        Finished::Held(document) => {
+            check_pdf(job, &document, &mut reporter, validation)?;
+            session.check()?;
+            output::write_stdout(&document)?;
             reporter.finish_phase("Written to stdout", phase.elapsed());
         }
-        Some(path) => {
-            documents.into_iter().try_for_each(stage)?;
+        Finished::Files(mut staging) => {
+            let is_checked = job.pdf.validate.is_some() || job.pdf.render_verify;
+            if is_checked && format == job::OutputFormat::Pdf {
+                for document in staging.read() {
+                    check_pdf(job, &document?, &mut reporter, validation)?;
+                }
+            }
+            session.check()?;
             let files = staging.commit()?;
-            let next = output::page_file_name(path, files.len() + 1);
+            let requested = output.target.file().unwrap_or(Path::new(""));
+            let next = output::page_file_name(requested, files.len() + 1);
             if format.has_a_file_per_page() && next.exists() {
                 log::warn!(
                     "{} is left over from another run; this document has only {} page(s)",
@@ -341,24 +291,23 @@ fn save_fo(
     reporter: &mut Reporter,
     stats: &mut Stats,
 ) -> CliResult<()> {
-    if job.fo_output.is_none() {
+    let Some(target) = &job.fo_output else {
         return Ok(());
-    }
+    };
     let phase = Instant::now();
     let data = document.to_xml();
     if job.output.is_none() {
         stats.output_size = data.len() as u64;
     }
     session.charge(Resource::OutputBytes, data.len())?;
-    let target = match file {
-        Some(file) => {
-            let name = file.path().display().to_string();
-            let mut staging = Staging::default();
-            staging.add(file, data)?;
+    let target = match (target.file(), file) {
+        (Some(path), Some(file)) => {
+            let mut staging = output::Staging::default();
+            staging.write(path, file, &data)?;
             staging.commit()?;
-            name
+            path.display().to_string()
         }
-        None => {
+        _ => {
             output::write_stdout(&data)?;
             "stdout".to_string()
         }
@@ -424,37 +373,35 @@ fn read_input(
 
 fn check_pdf(
     job: &Job,
-    documents: &[Vec<u8>],
+    pdf: &[u8],
     reporter: &mut Reporter,
     validation: &mut Option<ValidationReport>,
 ) -> CliResult<()> {
-    for pdf in documents {
-        if let Some(strict) = job.pdf.validate {
-            reporter.start_phase("Validating PDF...");
-            let phase = Instant::now();
-            let password = (job.pdf.encryption.as_ref()).map_or("", Encryption::user_password);
-            let (report, outcome) = verify::validate(pdf, strict, password);
-            if outcome.is_ok() {
-                reporter.finish_phase("PDF validation passed", phase.elapsed());
-                // The JSON report contains them anyway.
-                if !job.json {
-                    for issue in &report.issues {
-                        log::warn!("PDF validation: {issue}");
-                    }
+    if let Some(strict) = job.pdf.validate {
+        reporter.start_phase("Validating PDF...");
+        let phase = Instant::now();
+        let password = (job.pdf.encryption.as_ref()).map_or("", Encryption::user_password);
+        let (report, outcome) = verify::validate(pdf, strict, password);
+        if outcome.is_ok() {
+            reporter.finish_phase("PDF validation passed", phase.elapsed());
+            // The JSON report contains them anyway.
+            if !job.json {
+                for issue in &report.issues {
+                    log::warn!("PDF validation: {issue}");
                 }
             }
-            *validation = Some(report);
-            outcome?;
         }
-        if job.pdf.render_verify {
-            reporter.start_phase("Render-verifying PDF...");
-            let phase = Instant::now();
-            let pages = verify::render(pdf, job.dpi)?;
-            reporter.finish_phase(
-                &format!("Render-verify complete ({pages} pages)"),
-                phase.elapsed(),
-            );
-        }
+        *validation = Some(report);
+        outcome?;
+    }
+    if job.pdf.render_verify {
+        reporter.start_phase("Render-verifying PDF...");
+        let phase = Instant::now();
+        let pages = verify::render(pdf, job.dpi)?;
+        reporter.finish_phase(
+            &format!("Render-verify complete ({pages} pages)"),
+            phase.elapsed(),
+        );
     }
     Ok(())
 }

@@ -8,7 +8,7 @@ use fop_context::Context;
 use fop_resources::{ImageId, Orientation, Raster};
 use fop_types::{FopError, Result};
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::sync::Arc;
 use tiny_skia::{IntSize, Pixmap, Transform};
 
 /// Pictures stay for the next page as long as they need no more bytes than this
@@ -53,12 +53,12 @@ type Reduction = (u32, u32);
 
 #[derive(Debug)]
 struct Ready {
-    pixmap: Rc<Pixmap>,
+    pixmap: Arc<Pixmap>,
     last_use: u64,
 }
 
 /// A picture, the way from the unit square to the page, and the pixels for it
-type Prepared = (Picture, Transform, Reduction, Rc<Pixmap>);
+type Prepared = (Picture, Transform, Reduction, Arc<Pixmap>);
 
 impl<'a> Pictures<'a> {
     /// Problems become events of this context, whose limits hold for the files.
@@ -180,18 +180,18 @@ impl<'a> Pictures<'a> {
         file: File<'a>,
         picture: Picture,
         reduction: Reduction,
-    ) -> Result<Option<Rc<Pixmap>>> {
+    ) -> Result<Option<Arc<Pixmap>>> {
         self.clock += 1;
         let key = (picture.number, reduction);
         if let Some(ready) = self.ready.get_mut(&key) {
             ready.last_use = self.clock;
-            return Ok(Some(Rc::clone(&ready.pixmap)));
+            return Ok(Some(Arc::clone(&ready.pixmap)));
         }
         let Some(raster) = shown(self.load(file, |images, image| images.decode(image)))? else {
             self.known.insert(file, None);
             return Ok(None);
         };
-        let pixmap = Rc::new(reduced(pixmap(&raster)?, reduction)?);
+        let pixmap = Arc::new(reduced(pixmap(&raster)?, reduction)?);
         while self.bytes > self.maximum.saturating_sub(pixmap.data().len()) {
             let oldest = self.ready.iter().min_by_key(|(_, ready)| ready.last_use);
             let Some(key) = oldest.map(|(key, _)| *key) else {
@@ -204,7 +204,7 @@ impl<'a> Pictures<'a> {
         if pixmap.data().len() <= self.maximum {
             self.bytes += pixmap.data().len();
             let ready = Ready {
-                pixmap: Rc::clone(&pixmap),
+                pixmap: Arc::clone(&pixmap),
                 last_use: self.clock,
             };
             self.ready.insert(key, ready);

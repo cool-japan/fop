@@ -150,8 +150,15 @@ impl FopConverter {
         };
         let engine = processor::engine(FontSet::standard_only(), MemoryResolver::new())?;
         let context = processor::context(&engine);
-        job::convert(&engine, context, sink, Document::Text(fo_xml), None, format)
-            .map_err(|error| error.to_string())
+        job::convert(
+            &engine,
+            context,
+            sink,
+            Document::Text(fo_xml),
+            None,
+            (format, Vec::new()),
+        )
+        .map_err(|error| error.to_string())
     }
 
     fn convert_to_string(

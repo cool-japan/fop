@@ -10,8 +10,6 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use support::{bmp, contains, document, font, picture};
 
-const NOT_SHOWN: &str = "fo.unsupported-element";
-
 /// The output, and the events as JavaScript gets them
 fn convert(processor: &mut FopProcessor, fo: &str, format: &str) -> (Vec<u8>, Vec<Value>) {
     let (result, events) = try_convert(processor, fo, format);
@@ -81,30 +79,22 @@ fn a_resource_is_found_by_its_reference() {
     processor
         .add_resource_bytes("logo.bmp", &bmp(2, 2))
         .expect("test: add");
-    // It is loaded, and the only problem is that the layout does not show it.
-    let not_shown = json!([{
-        "id": NOT_SHOWN,
-        "severity": "warning",
-        "message": "fo:external-graphic: pictures are not shown yet",
-        "params": {"element": "external-graphic"},
-        "line": 7,
-        "column": 11,
-    }]);
     for base in [None, Some("https://example.org/a/b.fo")] {
         processor.set_base(base).expect("test: base");
-        let (_, events) = convert(&mut processor, &picture("logo.bmp"), "pdf");
-        assert_eq!(Value::from(events), not_shown);
+        let (pdf, events) = convert(&mut processor, &picture("logo.bmp"), "pdf");
+        assert!(contains(&pdf, "/Subtype /Image"));
+        assert_eq!(events, [] as [Value; 0]);
     }
     let absolute = picture("https://example.org/a/logo.bmp");
-    let (_, events) = convert(&mut processor, &absolute, "pdf");
-    assert_eq!(Value::from(events), not_shown);
+    let (pdf, events) = convert(&mut processor, &absolute, "pdf");
+    assert!(contains(&pdf, "/Subtype /Image"));
+    assert_eq!(events, [] as [Value; 0]);
     processor.set_base(None).expect("test: base");
     let (_, events) = convert(&mut processor, &absolute, "pdf");
     assert_eq!(ids(&events), ["resources.not-found"]);
 }
 
 #[test]
-#[ignore = "the layout engine in use places no pictures; work unit S4-X replaces it"]
 fn a_picture_is_in_the_pdf() {
     let mut processor = FopProcessor::new();
     processor
@@ -153,7 +143,9 @@ fn every_limit_works() {
         json!({"maxImagePixels": 400, "maxPages": null}),
     ] {
         set_limits(&mut processor, limits).expect("test: limits");
-        assert_eq!(ids(&convert(&mut processor, &fo, "pdf").1), [NOT_SHOWN]);
+        let (pdf, events) = convert(&mut processor, &fo, "pdf");
+        assert!(contains(&pdf, "/Subtype /Image"));
+        assert_eq!(events, [] as [Value; 0]);
     }
     for (wrong, message) in [
         (json!({"maxPage": 1}), "there is no limit maxPage"),

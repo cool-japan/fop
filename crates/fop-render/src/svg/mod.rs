@@ -38,8 +38,7 @@ pub struct SvgRenderer {
 }
 
 impl SvgRenderer {
-    /// Create a new SVG renderer for documents that were laid out with the standard
-    /// fonts, as by `LayoutEngine::new`
+    /// Create a new SVG renderer for text in the standard 14 fonts
     pub fn new() -> Self {
         Self::default()
     }
@@ -57,6 +56,25 @@ impl SvgRenderer {
             Some(conversion) => Lines::collect(conversion, area_tree),
             None => Lines::collect(&Conversion::standard(), area_tree),
         }
+    }
+
+    /// Lays out a document. The result can be written as one SVG document with the pages below
+    /// each other, and has the [pages](SvgDocument::pages) to be written alone.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Conversion::lay_out`]
+    pub fn convert(&self, fo_tree: &FoTree) -> Result<SvgDocument> {
+        let conversion = self.conversion.clone();
+        let conversion = conversion.unwrap_or_else(Conversion::standard);
+        let mut document = SvgDocument::new();
+        let mut sink = SvgPageSink::new(fo_tree, &conversion, |_, page| {
+            document.add_page(page);
+            Ok(())
+        });
+        conversion.lay_out(fo_tree, &mut sink)?;
+        sink.finish()?;
+        Ok(document)
     }
 
     /// Render all pages to one SVG document, one below the other.
@@ -500,6 +518,11 @@ impl SvgDocument {
     /// Add a page below the present ones
     pub fn add_page(&mut self, page: SvgGraphics) {
         self.pages.push(page);
+    }
+
+    /// The pages; [`SvgGraphics::to_document`] makes a document of one of them
+    pub fn pages(&self) -> &[SvgGraphics] {
+        &self.pages
     }
 }
 

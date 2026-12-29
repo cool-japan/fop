@@ -127,13 +127,14 @@ fn a_resource_outside_the_allowed_directories_is_refused() {
         assert_eq!(count(&run.stderr, "[resources.denied]"), 1);
         assert_eq!(pdf_text(&dir.read("o.pdf")), ["Hello from page one"]);
 
+        dir.write("o.pdf", "old");
         let strict: Vec<_> = args.into_iter().chain(["--abort-on", "error"]).collect();
         let run = dir.fop(&strict).expect_code(1);
         assert_eq!(count(&run.stderr, refused), 1, "{input}: {}", run.stderr);
         assert!(run
             .stderr
             .ends_with("Error: Stopped by the event resources.denied\n"));
-        assert!(!dir.exists("o.pdf"));
+        assert_eq!(dir.read("o.pdf"), b"old");
     }
     let run = dir
         .fop(&["-q", "public.fo", "o.pdf", "--allow", "public"])
@@ -173,17 +174,18 @@ fn references_are_relative_to_the_input_or_the_option() {
     assert!(messages.contains("there is no base URI"), "{messages}");
 }
 
-/// The run ends with the documented code, and there is no file: not that of an earlier
-/// run, no temporary one, and no first pages.
+/// The run ends with the documented code, and there is no new file: no temporary one, and
+/// no first pages. That of an earlier run stays as it was.
 #[test]
 fn a_run_that_is_stopped_leaves_no_file() {
     let dir = Dir::new();
-    let before = dir.files();
     let long: String = (0..20_000)
         .map(|i| format!("<fo:block>Paragraph number {i}</fo:block>"))
         .collect();
     let long = ONE_PAGE.replace("<fo:block>Hello from page one</fo:block>", &long);
     for format in ["pdf", "ps", "svg", "png", "txt"] {
+        dir.write(&format!("o.{format}"), "old");
+        let before = dir.files();
         for (input, option, message) in [
             ("two.fo", ["--limit", "pages=1"], "pages (maximum 1)"),
             (
@@ -210,22 +212,18 @@ fn a_run_that_is_stopped_leaves_no_file() {
             ),
         ] {
             let name = format!("o.{format}");
-            dir.write(&name, "old");
             let run = dir
                 .fop_with_stdin(&["-q", input, &name, option[0], option[1]], &long)
                 .expect_code(1)
                 .expect_stderr(message);
             assert_eq!(count(&run.stderr, "Error: "), 1);
             assert_eq!(dir.files(), before, "{format} {option:?}");
+            assert_eq!(dir.read(&name), b"old", "{format} {option:?}");
         }
         // One more is enough.
         dir.fop(&["-q", "two.fo", &format!("o.{format}"), "--limit", "pages=2"])
             .expect_code(0);
-        for name in dir.files() {
-            if !before.contains(&name) {
-                std::fs::remove_file(dir.path(&name)).expect("test: remove");
-            }
-        }
+        assert_ne!(dir.read(&format!("o.{format}")), b"old");
     }
     dir.fop(&["two.fo", "--validate-only", "--limit", "nodes=3"])
         .expect_code(3);

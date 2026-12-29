@@ -38,6 +38,8 @@ pub struct Context {
     inner: Arc<Inner>,
     /// Whether events are left out
     is_quiet: bool,
+    /// Where the object is that is being worked on
+    place: Option<Location>,
 }
 
 struct Inner {
@@ -269,6 +271,7 @@ impl Context {
             return inner.stopped.get().map_or(Ok(()), |&reason| Err(reason));
         }
         event.severity = inner.policy.effective(event.id, event.severity);
+        event.location = event.location.or(self.place);
         let mut abort = inner.policy.aborts(event.severity);
 
         // The receiver may report events itself, so the lock ends before the call.
@@ -304,9 +307,41 @@ impl Context {
     #[must_use = "this returns a new value without modifying anything"]
     pub fn without_events(&self) -> Self {
         Self {
-            inner: Arc::clone(&self.inner),
             is_quiet: true,
+            ..self.clone()
         }
+    }
+
+    /// The same job at a place in the document. Events that have no place get this one.
+    ///
+    /// ```
+    /// use fop_context::{CollectSink, Context, Event, EventId, Location, Severity};
+    /// use std::sync::Arc;
+    ///
+    /// let sink = Arc::new(CollectSink::default());
+    /// let context = Context::builder().sink(sink.clone()).build()?;
+    /// let event = |text: &str| Event::new(EventId::new("example.event"), Severity::Error, text);
+    /// let here = context.at(Location::new(7, 3));
+    /// here.report(event("one"))?;
+    /// here.report(event("two").at(Location::new(8, 1)))?;
+    /// context.report(event("three"))?;
+    /// let places = sink.take().into_iter().map(|event| event.location);
+    /// let expected = [Some(Location::new(7, 3)), Some(Location::new(8, 1)), None];
+    /// assert_eq!(places.collect::<Vec<_>>(), expected);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use = "this returns a new value without modifying anything"]
+    pub fn at(&self, place: Location) -> Self {
+        Self {
+            place: Some(place),
+            ..self.clone()
+        }
+    }
+
+    /// The place of [`Context::at`]
+    #[must_use = "the result should be used"]
+    pub fn place(&self) -> Option<Location> {
+        self.place
     }
 
     /// How many events there were until now
@@ -471,6 +506,7 @@ impl ContextBuilder {
         Context {
             inner,
             is_quiet: false,
+            place: None,
         }
     }
 }

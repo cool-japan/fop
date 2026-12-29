@@ -94,8 +94,8 @@ impl RasterRenderer {
     }
 
     /// Draw the document of this conversion, which must also be the one of the layout.
-    /// Without it, the document must be laid out with the standard fonts, as by
-    /// `LayoutEngine::new`; fonts of the system then show the characters that these lack.
+    /// Without it, the document must be laid out with the standard fonts, as
+    /// [`Self::convert`] does; fonts of the system then show the characters that these lack.
     pub fn with_conversion(mut self, conversion: &Conversion) -> Self {
         self.conversion = Some(conversion.clone());
         self
@@ -105,6 +105,26 @@ impl RasterRenderer {
     pub fn with_transparent_background(mut self) -> Self {
         self.transparent = true;
         self
+    }
+
+    /// Lays out a document and draws all of it, one image for each page.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Conversion::lay_out`], and if a page would become too large for the format
+    /// or for memory, or if there is text in a standard font and neither the conversion nor
+    /// the system has a font to draw it with
+    pub fn convert(&self, fo_tree: &FoTree, format: RasterFormat) -> Result<Vec<Vec<u8>>> {
+        let conversion = self.conversion.clone();
+        let conversion = conversion.unwrap_or_else(Conversion::standard);
+        let mut files = Vec::new();
+        let mut sink = self.stream(fo_tree, format, |_, file| {
+            files.push(file);
+            Ok(())
+        });
+        conversion.lay_out(fo_tree, &mut sink)?;
+        sink.finish()?;
+        Ok(files)
     }
 
     /// Render an area tree to raster images (one per page)

@@ -36,8 +36,8 @@ pub struct PdfRenderer {
 }
 
 impl PdfRenderer {
-    /// Create a new PDF renderer for what [`fop_layout::LayoutEngine::new`] lays out:
-    /// text in the standard 14 fonts.
+    /// Create a new PDF renderer for text in the standard 14
+    /// fonts.
     ///
     /// Problems with fonts and images go to the log. For other fonts, see
     /// [`PdfRenderer::for_conversion`].
@@ -64,6 +64,53 @@ impl PdfRenderer {
     fn conversion(&self) -> Conversion {
         let given = self.conversion.clone();
         given.unwrap_or_else(Conversion::standard)
+    }
+
+    /// Lays out a document and writes all of it.
+    ///
+    /// [`Self::stream`] needs less memory for a long one.
+    ///
+    /// ```
+    /// use fop_core::FoTreeBuilder;
+    /// use fop_render::PdfRenderer;
+    ///
+    /// # fn main() -> fop_types::Result<()> {
+    /// # let document = r#"<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
+    /// #   <fo:layout-master-set>
+    /// #     <fo:simple-page-master master-name="page"><fo:region-body/></fo:simple-page-master>
+    /// #   </fo:layout-master-set>
+    /// #   <fo:page-sequence master-reference="page">
+    /// #     <fo:flow flow-name="xsl-region-body"><fo:block>Hello</fo:block></fo:flow>
+    /// #   </fo:page-sequence>
+    /// # </fo:root>"#;
+    /// let fo = FoTreeBuilder::new().parse_str(document)?;
+    /// let pdf = PdfRenderer::new().convert(&fo)?;
+    /// assert!(pdf.starts_with(b"%PDF-"));
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Conversion::lay_out`] and of [`PdfPageSink::finish`]
+    pub fn convert(&self, fo_tree: &fop_core::FoTree) -> Result<Vec<u8>> {
+        self.convert_with(self.document(fo_tree), fo_tree)
+    }
+
+    /// Like [`Self::convert`], with the settings of [`Self::stream`]
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::convert`], and if the settings are not possible
+    pub fn convert_with(
+        &self,
+        settings: PdfDocument,
+        fo_tree: &fop_core::FoTree,
+    ) -> Result<Vec<u8>> {
+        let conversion = self.conversion();
+        let mut sink = PdfPageSink::new(settings, fo_tree, &conversion, Vec::new())?;
+        conversion.lay_out(fo_tree, &mut sink)?;
+        sink.finish()
     }
 
     /// Render an area tree and FO tree to a PDF document (with bookmark support)
@@ -96,7 +143,6 @@ impl PdfRenderer {
     /// ```
     /// use fop_core::FoTreeBuilder;
     /// use fop_fonts::{FontPolicy, StandardFonts};
-    /// use fop_layout::flow::DocumentLayout;
     /// use fop_render::{Engine, PdfRenderer};
     ///
     /// # fn main() -> fop_types::Result<()> {
@@ -117,7 +163,7 @@ impl PdfRenderer {
     /// let renderer = PdfRenderer::for_conversion(&conversion);
     /// // Any `std::io::Write`, such as a file
     /// let mut sink = renderer.stream(renderer.document(&fo), &fo, Vec::new())?;
-    /// DocumentLayout::new(&fo, conversion.services()).run(&mut sink)?;
+    /// conversion.lay_out(&fo, &mut sink)?;
     /// let file = sink.finish()?;
     /// assert!(file.starts_with(b"%PDF-"));
     /// # Ok(())

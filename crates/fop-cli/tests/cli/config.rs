@@ -236,10 +236,9 @@ fn what_has_no_effect_is_reported() {
         ]
     );
     run.expect_stderr("<colour> is unknown (odd.xconf) [config.unknown]");
-    with("odd.xconf", &["--abort-on", "warning"]).expect_code(1);
-    assert!(!dir.exists("o.txt"));
-
     dir.write("o.txt", "old");
+    with("odd.xconf", &["--abort-on", "warning"]).expect_code(1);
+    assert_eq!(dir.read("o.txt"), b"old");
     for (config, code, message) in [
         (
             "strict.xconf",

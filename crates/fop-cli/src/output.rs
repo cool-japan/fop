@@ -1,18 +1,38 @@
-//! Writing the result: all or nothing.
-//!
-//! Files are written under a temporary name in the target directory and renamed
-//! when they are complete, so nobody ever sees a half-written document. The file
-//! of an earlier run is removed first, so that a script that only looks at the
-//! output file cannot take it for the result of a run that failed.
+//! Writing the result: files appear when all of them are complete.
 
-use log::warn;
+use fop_context::Resource;
+use fop_render::{OutputFile, StagedFile};
 use std::ffi::OsString;
-use std::fs::{self, File, OpenOptions, Permissions};
+use std::fmt;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::error::{CliError, CliResult, ErrorContext, ErrorKind};
+use crate::session::Session;
+
+/// So many bytes are collected before they go to stdout.
+const BUFFER: usize = 1 << 16;
+
+fn failed(verb: &str, path: &Path) -> String {
+    format!("Failed to {verb} output file: {}", path.display())
+}
+
+/// Looks at the target of an output without changing it.
+pub fn output_file(path: &Path) -> CliResult<OutputFile> {
+    OutputFile::new(path).map_err(|error| {
+        let what = match error.kind() {
+            io::ErrorKind::IsADirectory => "Output path is a directory",
+            // Renaming would get around the write protection.
+            io::ErrorKind::ReadOnlyFilesystem => "Output file is write-protected",
+            _ => {
+                let error = anyhow::Error::new(error).context(failed("resolve", path));
+                return CliError::new(ErrorKind::Io, error);
+            }
+        };
+        CliError::io(format!("{what}: {}", path.display()))
+    })
+}
 
 /// Write the document to stdout.
 pub fn write_stdout(data: &[u8]) -> CliResult<()> {
@@ -23,210 +43,204 @@ pub fn write_stdout(data: &[u8]) -> CliResult<()> {
     }
 }
 
-/// Several files that are written one after the other. Either all of them appear under
-/// their final names or none does.
+/// What the writers of a document share: how much they have written, and why one of them
+/// could not go on. A renderer passes on only the message of such an error.
+#[derive(Clone)]
+pub struct Tally<'s> {
+    session: &'s Session,
+    state: Arc<Mutex<(u64, Option<CliError>)>>,
+}
+
+impl<'s> Tally<'s> {
+    pub fn new(session: &'s Session) -> Self {
+        Self {
+            session,
+            state: Arc::default(),
+        }
+    }
+
+    fn with<T>(&self, change: impl FnOnce(&mut (u64, Option<CliError>)) -> T) -> T {
+        change(&mut self.state.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Number of bytes
+    pub fn bytes(&self) -> u64 {
+        self.with(|(bytes, _)| *bytes)
+    }
+
+    /// The first error, once
+    pub fn take_error(&self) -> Option<CliError> {
+        self.with(|(_, error)| error.take())
+    }
+
+    /// Counts bytes against the limit.
+    pub fn count(&self, bytes: usize) -> CliResult<()> {
+        self.session.charge(Resource::OutputBytes, bytes)?;
+        self.with(|(total, _)| *total += bytes as u64);
+        Ok(())
+    }
+
+    /// Keeps an error for the end, and makes one of another kind that says the same.
+    pub fn keep<T, E>(&self, result: CliResult<T>, other: fn(String) -> E) -> Result<T, E> {
+        result.map_err(|error| {
+            let message = error.message();
+            self.with(|(_, first)| {
+                first.get_or_insert(error);
+            });
+            other(message)
+        })
+    }
+}
+
+/// Where the bytes of a document go
+pub enum Destination {
+    Stdout,
+    /// They stay in memory, because it is not certain that they may go to stdout.
+    Memory,
+    File(PathBuf, StagedFile),
+}
+
+/// Takes the bytes of one document.
+pub struct Writer<'s> {
+    tally: Tally<'s>,
+    to: Destination,
+    /// Without the bytes that are on their way to stdout. If the run fails before there are
+    /// enough of them, stdout stays empty.
+    buffer: Vec<u8>,
+}
+
+impl<'s> Writer<'s> {
+    pub fn new(tally: &Tally<'s>, to: Destination) -> Self {
+        Self {
+            tally: tally.clone(),
+            to,
+            buffer: Vec::new(),
+        }
+    }
+
+    fn take(&mut self, data: &[u8]) -> CliResult<()> {
+        self.tally.count(data.len())?;
+        match &mut self.to {
+            Destination::Memory => self.buffer.extend_from_slice(data),
+            Destination::File(path, file) => file
+                .write_all(data)
+                .or_error(ErrorKind::Io, || failed("write", path))?,
+            Destination::Stdout => {
+                self.buffer.extend_from_slice(data);
+                if self.buffer.len() >= BUFFER {
+                    write_stdout(&self.buffer)?;
+                    self.buffer.clear();
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Ends a document that is complete.
+    pub fn finish(self) -> CliResult<Finished> {
+        match self.to {
+            Destination::Memory => return Ok(Finished::Held(self.buffer)),
+            Destination::Stdout => write_stdout(&self.buffer)?,
+            Destination::File(path, file) => {
+                let mut staging = Staging::default();
+                staging.add(path, file)?;
+                return Ok(Finished::Files(staging));
+            }
+        }
+        Ok(Finished::Written)
+    }
+}
+
+impl Write for Writer<'_> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        self.write_all(data).map(|()| data.len())
+    }
+
+    fn write_all(&mut self, data: &[u8]) -> io::Result<()> {
+        let result = self.take(data);
+        self.tally.keep(result, io::Error::other)
+    }
+
+    /// The end is [`Writer::finish`].
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl fmt::Debug for Writer<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Writer").finish_non_exhaustive()
+    }
+}
+
+/// A document that is complete
+pub enum Finished {
+    /// It is on stdout.
+    Written,
+    /// It may go to stdout after the last checks.
+    Held(Vec<u8>),
+    /// Its files wait for their names.
+    Files(Staging),
+}
+
+/// Files that are complete, but have temporary names. Either all of them get their final
+/// names or none does.
 #[derive(Default)]
-pub struct Staging(Vec<(OutputFile, Staged)>);
+pub struct Staging(Vec<(PathBuf, StagedFile)>);
 
 impl Staging {
-    /// Write a file under a temporary name. It is removed again if there is no
-    /// [`Self::commit`].
-    pub fn add(&mut self, file: OutputFile, data: Vec<u8>) -> CliResult<()> {
-        let staged = file
-            .stage(data)
-            .or_error(ErrorKind::Io, || file.failed("write"))?;
-        self.0.push((file, staged));
+    fn add(&mut self, path: PathBuf, mut file: StagedFile) -> CliResult<()> {
+        file.complete()
+            .or_error(ErrorKind::Io, || failed("write", &path))?;
+        self.0.push((path, file));
         Ok(())
+    }
+
+    /// Writes a file under a temporary name. It is removed again if there is no
+    /// [`Self::commit`].
+    pub fn write(&mut self, path: &Path, file: OutputFile, data: &[u8]) -> CliResult<()> {
+        let mut file = create(path, file)?;
+        file.write_all(data)
+            .or_error(ErrorKind::Io, || failed("write", path))?;
+        self.add(path.to_path_buf(), file)
     }
 
     pub fn len(&self) -> usize {
         self.0.len()
     }
 
+    /// The content of the files, one after the other
+    pub fn read(&mut self) -> impl Iterator<Item = CliResult<Vec<u8>>> + '_ {
+        self.0.iter_mut().map(|(path, file)| {
+            file.read()
+                .or_error(ErrorKind::Io, || failed("read back", path))
+        })
+    }
+
     /// Give all files their final names, which are returned.
     pub fn commit(self) -> CliResult<Vec<PathBuf>> {
-        let mut done: Vec<OutputFile> = Vec::new();
-        for (file, staged) in self.0 {
-            if let Err(e) = file.commit(staged) {
-                let written = done.iter().filter(|file| !file.special);
-                written.for_each(|file| remove_quietly(&file.target));
-                return Err(e).or_error(ErrorKind::Io, || file.failed("write"));
+        let mut done = Vec::new();
+        let mut names = Vec::new();
+        for (path, file) in self.0 {
+            match file.commit() {
+                Ok(file) => done.push(file),
+                Err(e) => {
+                    for file in done {
+                        file.undo();
+                    }
+                    return Err(e).or_error(ErrorKind::Io, || failed("write", &path));
+                }
             }
-            done.push(file);
+            names.push(path);
         }
-        Ok(done.into_iter().map(|file| file.path).collect())
+        Ok(names)
     }
 }
 
-/// What a file has before it gets its final name
-enum Staged {
-    Temporary(TemporaryFile),
-    /// The data for a device or a pipe, which cannot take them back
-    Held(Vec<u8>),
-}
-
-fn remove_quietly(path: &Path) {
-    if let Err(e) = fs::remove_file(path) {
-        warn!("Could not remove {}: {e}", path.display());
-    }
-}
-
-/// A file to be written, with everything that is kept from an existing one.
-#[derive(Debug)]
-pub struct OutputFile {
-    /// The name from the command line, for messages.
-    path: PathBuf,
-    /// The real file, if `path` is a symbolic link.
-    target: PathBuf,
-    /// Permissions of the existing file.
-    permissions: Option<Permissions>,
-    /// A device or a pipe, which must not be replaced by a rename.
-    special: bool,
-}
-
-impl OutputFile {
-    /// Look at the target without changing it.
-    pub fn new(path: &Path) -> CliResult<Self> {
-        let mut file = Self {
-            path: path.to_path_buf(),
-            target: path.to_path_buf(),
-            permissions: None,
-            special: false,
-        };
-        let Ok(metadata) = fs::metadata(path) else {
-            // A failed run removes the file behind a symbolic link; the next one
-            // must create that file again and not replace the link.
-            file.target = follow_links(path).or_error(ErrorKind::Io, || file.failed("resolve"))?;
-            return Ok(file);
-        };
-        if metadata.is_dir() {
-            return Err(CliError::io(format!(
-                "Output path is a directory: {}",
-                path.display()
-            )));
-        }
-        file.special = !metadata.is_file();
-        if !file.special {
-            // Removing or renaming would get around the write protection.
-            if metadata.permissions().readonly() {
-                return Err(CliError::io(format!(
-                    "Output file is write-protected: {}",
-                    path.display()
-                )));
-            }
-            file.permissions = Some(metadata.permissions());
-            file.target =
-                fs::canonicalize(path).or_error(ErrorKind::Io, || file.failed("resolve"))?;
-        }
-        Ok(file)
-    }
-
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
-    /// Remove the result of an earlier run.
-    ///
-    /// This happens before the conversion and not when it has failed, so that
-    /// it also works for a run that is killed or overflows its stack.
-    pub fn remove_old(&self) -> CliResult<()> {
-        if self.permissions.is_some() {
-            fs::remove_file(&self.target).or_error(ErrorKind::Io, || self.failed("replace"))?;
-        }
-        Ok(())
-    }
-
-    fn failed(&self, verb: &str) -> String {
-        format!("Failed to {verb} output file: {}", self.path.display())
-    }
-
-    /// Write the data under a temporary name.
-    fn stage(&self, data: Vec<u8>) -> io::Result<Staged> {
-        if self.special {
-            return Ok(Staged::Held(data));
-        }
-        let (temporary, mut file) = create_temporary(&self.target)?;
-        // First the permissions: a private document must not be readable by
-        // others while it is being written.
-        if let Some(permissions) = &self.permissions {
-            file.set_permissions(permissions.clone())?;
-        }
-        file.write_all(&data)?;
-        file.sync_all()?;
-        Ok(Staged::Temporary(temporary))
-    }
-
-    /// Give the file its final name.
-    fn commit(&self, staged: Staged) -> io::Result<()> {
-        match staged {
-            Staged::Temporary(temporary) => temporary.rename(&self.target),
-            Staged::Held(data) => OpenOptions::new()
-                .write(true)
-                .open(&self.target)?
-                .write_all(&data),
-        }
-    }
-}
-
-/// The path that a symbolic link finally names, whether it exists or not.
-fn follow_links(path: &Path) -> io::Result<PathBuf> {
-    let mut path = path.to_path_buf();
-    // The same limit as in the Linux kernel
-    for _ in 0..40 {
-        match fs::symlink_metadata(&path) {
-            Ok(metadata) if metadata.is_symlink() => {
-                let target = fs::read_link(&path)?;
-                // An absolute target replaces the whole path.
-                path = path
-                    .parent()
-                    .map_or_else(|| target.clone(), |parent| parent.join(&target));
-            }
-            _ => return Ok(path),
-        }
-    }
-    Err(io::Error::other("too many levels of symbolic links"))
-}
-
-/// Removes the file unless it has been renamed.
-struct TemporaryFile(Option<PathBuf>);
-
-impl TemporaryFile {
-    fn rename(mut self, target: &Path) -> io::Result<()> {
-        if let Some(path) = &self.0 {
-            fs::rename(path, target)?;
-        }
-        self.0 = None;
-        Ok(())
-    }
-}
-
-impl Drop for TemporaryFile {
-    fn drop(&mut self) {
-        if let Some(path) = &self.0 {
-            remove_quietly(path);
-        }
-    }
-}
-
-fn create_temporary(target: &Path) -> io::Result<(TemporaryFile, File)> {
-    if target.file_name().is_none() {
-        return Err(io::Error::other("the path has no file name"));
-    }
-    // All pages of a document have their temporary files at the same time, so
-    // every file gets a number of its own. The attempts are only for files that
-    // another process with the same number has left behind.
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    for _ in 0..100 {
-        let number = NEXT.fetch_add(1, Ordering::Relaxed);
-        // Not derived from the target, whose name may have the maximum length.
-        let path = target.with_file_name(format!(".fop-{}-{number}.tmp", std::process::id()));
-        match OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(file) => return Ok((TemporaryFile(Some(path)), file)),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e),
-        }
-    }
-    Err(io::Error::other("no free name for a temporary file"))
+/// Starts to write a file under a temporary name.
+pub fn create(path: &Path, file: OutputFile) -> CliResult<StagedFile> {
+    file.create()
+        .or_error(ErrorKind::Io, || failed("write", path))
 }
 
 /// Names of the files of a document with one image per page: the first page
@@ -250,6 +264,7 @@ pub fn page_file_name(requested: &Path, page: usize) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     fn names(dir: &Path) -> Vec<String> {
         let mut names: Vec<String> = fs::read_dir(dir)
@@ -274,18 +289,12 @@ mod tests {
         assert_eq!(name("out", 2), Path::new("out-page2"));
     }
 
-    fn write_files(files: impl IntoIterator<Item = (OutputFile, Vec<u8>)>) -> CliResult<()> {
+    fn write_files(files: impl IntoIterator<Item = (PathBuf, Vec<u8>)>) -> CliResult<()> {
         let mut staging = Staging::default();
-        for (file, data) in files {
-            staging.add(file, data)?;
+        for (path, data) in files {
+            staging.write(&path, output_file(&path)?, &data)?;
         }
         staging.commit().map(|_| ())
-    }
-
-    fn write(path: &Path, data: &[u8]) -> CliResult<()> {
-        let file = OutputFile::new(path)?;
-        file.remove_old()?;
-        write_files([(file, data.to_vec())])
     }
 
     /// Nobody sees a page before all are complete, and nothing is left of a run that
@@ -295,29 +304,21 @@ mod tests {
         let dir = tempfile::tempdir().expect("test: temp dir");
         let path = dir.path().join("1.png");
         let mut staging = Staging::default();
-        let file = OutputFile::new(&path).expect("test: new");
-        staging.add(file, b"x".to_vec()).expect("must write");
+        let file = output_file(&path).expect("test: new");
+        staging.write(&path, file, b"x").expect("must write");
         assert!(!path.exists());
         assert_eq!((staging.len(), names(dir.path()).len()), (1, 1));
+        let content: Vec<_> = staging.read().map(|data| data.ok()).collect();
+        assert_eq!(content, [Some(b"x".to_vec())]);
         drop(staging);
         assert!(names(dir.path()).is_empty());
-    }
-
-    #[test]
-    fn replaces_the_content_and_leaves_no_temporary_file() {
-        let dir = tempfile::tempdir().expect("test: temp dir");
-        let path = dir.path().join("a.pdf");
-        fs::write(&path, "a much longer old content").expect("test: write");
-        write(&path, b"new").expect("must write");
-        assert_eq!(fs::read(&path).expect("test: read"), b"new");
-        assert_eq!(names(dir.path()), ["a.pdf"]);
     }
 
     #[test]
     fn one_impossible_file_prevents_all_of_them() {
         let dir = tempfile::tempdir().expect("test: temp dir");
         let files = [dir.path().join("1.png"), dir.path().join("missing/2.png")]
-            .map(|path| (OutputFile::new(&path).expect("test: new"), b"x".to_vec()));
+            .map(|path| (path, b"x".to_vec()));
         let error = write_files(files).expect_err("the directory does not exist");
         assert_eq!(error.kind, ErrorKind::Io);
         assert!(names(dir.path()).is_empty());
@@ -329,8 +330,7 @@ mod tests {
         let files: Vec<_> = (1..=250)
             .map(|page| {
                 let path = page_file_name(&dir.path().join("out.svg"), page);
-                let file = OutputFile::new(&path).expect("test: new");
-                (file, page.to_string().into_bytes())
+                (path, page.to_string().into_bytes())
             })
             .collect();
         write_files(files).expect("must write");
@@ -347,56 +347,9 @@ mod tests {
         let mut permissions = fs::metadata(&path).expect("test: metadata").permissions();
         permissions.set_readonly(true);
         fs::set_permissions(&path, permissions).expect("test: chmod");
-        let error = write(&path, b"new").expect_err("must not be replaced");
+        let error = write_files([(path.clone(), b"new".to_vec())]);
+        let error = error.expect_err("must not be replaced");
         assert!(error.message().contains("write-protected"));
         assert_eq!(fs::read(&path).expect("test: read"), b"old");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn symbolic_links_and_permissions_are_kept() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().expect("test: temp dir");
-        let real = dir.path().join("real.pdf");
-        let link = dir.path().join("link.pdf");
-        fs::write(&real, "old").expect("test: write");
-        fs::set_permissions(&real, Permissions::from_mode(0o600)).expect("test: chmod");
-        std::os::unix::fs::symlink(&real, &link).expect("test: symlink");
-        write(&link, b"new").expect("must write");
-        assert!(link.is_symlink());
-        assert_eq!(fs::read(&real).expect("test: read"), b"new");
-        let mode = fs::metadata(&real).expect("test: metadata").permissions();
-        assert_eq!(mode.mode() & 0o777, 0o600);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_link_without_a_file_is_followed() {
-        use std::os::unix::fs::symlink;
-        let dir = tempfile::tempdir().expect("test: temp dir");
-        fs::create_dir(dir.path().join("sub")).expect("test: mkdir");
-        let link = dir.path().join("link.pdf");
-        // link.pdf -> sub/second.pdf -> real.pdf (relative to sub)
-        symlink("sub/second.pdf", &link).expect("test: symlink");
-        symlink("real.pdf", dir.path().join("sub/second.pdf")).expect("test: symlink");
-        write(&link, b"new").expect("must write");
-        assert!(link.is_symlink());
-        let real = dir.path().join("sub/real.pdf");
-        assert!(!real.is_symlink());
-        assert_eq!(fs::read(real).expect("test: read"), b"new");
-
-        let circle = dir.path().join("circle.pdf");
-        symlink("circle.pdf", &circle).expect("test: symlink");
-        let error = write(&circle, b"new").expect_err("there is no target");
-        assert_eq!(error.kind, ErrorKind::Io);
-        assert!(circle.is_symlink());
-    }
-
-    #[test]
-    fn a_name_of_the_maximum_length_is_possible() {
-        let dir = tempfile::tempdir().expect("test: temp dir");
-        let path = dir.path().join(format!("{}.pdf", "n".repeat(251)));
-        write(&path, b"new").expect("must write");
-        assert_eq!(fs::read(&path).expect("test: read"), b"new");
     }
 }

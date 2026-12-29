@@ -125,10 +125,7 @@ def test_pictures_reach_the_engine():
     events = []
     engine(events, resolver=resolver).convert(picture("app:/red.bmp"))
     assert asked == [("app:/red.bmp", "image")]
-    # It is loaded, and the only problem is that the layout does not show it.
-    assert [(e["id"], e["message"]) for e in events] == [
-        ("fo.unsupported-element", "fo:external-graphic: pictures are not shown yet")
-    ]
+    assert events == []
 
 
 def test_a_picture_is_in_the_pdf():
@@ -151,21 +148,21 @@ def test_allow_and_base_url():
         (path / "in").mkdir()
         (path / "in" / "red.bmp").write_bytes(bmp(2, 2))
         (path / "out.bmp").write_bytes(bmp(2, 2))
-        loaded = ["fo.unsupported-element"]
         for base in [path / "in", str(path / "in"), (path / "in" / "x.fo").as_uri()]:
             events = []
             allowed = engine(events, allow=[path / "in"], base_url=base)
-            allowed.convert(picture("red.bmp"))
-            assert ids(events) == loaded, events
+            assert b"/Subtype /Image" in allowed.convert(picture("red.bmp"))
+            assert events == []
             events.clear()
-            allowed.convert(picture("../out.bmp"))
+            assert b"/Subtype /Image" not in allowed.convert(picture("../out.bmp"))
             assert ids(events) == ["resources.denied"], events
             events.clear()
             allowed.convert(picture("red.bmp"), base_url=path)
             assert ids(events) == ["resources.denied"], events
         events = []
-        engine(events, allow=[path / "in"]).convert(picture("red.bmp"), base_url=path / "in")
-        assert ids(events) == loaded, events
+        allowed = engine(events, allow=[path / "in"])
+        assert b"/Subtype /Image" in allowed.convert(picture("red.bmp"), base_url=path / "in")
+        assert events == []
         with raises(OSError):
             engine(allow=[path / "nowhere"])
 
@@ -179,8 +176,9 @@ def test_resolver():
     asked = []
     events.clear()
     data = "data:image/bmp;base64," + base64.b64encode(bmp(2, 2)).decode()
-    engine(events, resolver=lambda uri, kind: asked.append(uri)).convert(picture(data))
-    assert asked == [] and ids(events) == ["fo.unsupported-element"], events
+    pdf = engine(events, resolver=lambda uri, kind: asked.append(uri)).convert(picture(data))
+    assert b"/Subtype /Image" in pdf
+    assert asked == [] and events == []
 
 
 def test_events():
@@ -260,8 +258,8 @@ def test_every_limit():
                 limited.convert(fo)
     for limits in [{"strict": True}, {"max_image_pixels": 400, "max_pages": 1}]:
         events = []
-        engine(events, limits=limits, **options).convert(fo)
-        assert ids(events) == ["fo.unsupported-element"], events
+        assert b"/Subtype /Image" in engine(events, limits=limits, **options).convert(fo)
+        assert events == []
     # An explicit limit counts more than the strict one.
     with raises(RuntimeError, "page"):
         engine(limits={"max_pages": 0, "strict": True}).convert(TEXT)
@@ -337,9 +335,9 @@ def test_convert_file():
         events = []
         own = engine(events, allow=[path])
         own.convert_file(path / "in.fo", path / "out.pdf")
-        assert (path / "out.pdf").read_bytes().startswith(b"%PDF-")
         # The picture is found next to the document.
-        assert ids(events) == ["fo.unsupported-element"], events
+        assert b"/Subtype /Image" in (path / "out.pdf").read_bytes()
+        assert events == []
         own.convert_file(str(path / "in.fo"), str(path / "out.svg"))
         assert "<svg" in (path / "out.svg").read_text()
         own.convert_file(path / "in.fo", path / "out.txt")
@@ -348,6 +346,16 @@ def test_convert_file():
         with raises(RuntimeError):
             engine(limits={"max_pages": 0}).convert_file(path / "in.fo", path / "no.pdf")
         assert not (path / "no.pdf").exists()
+        # A conversion that fails does not touch an older file, and leaves no other one.
+        before = sorted(path.iterdir())
+        with raises(RuntimeError):
+            small = engine(allow=[path], limits={"max_output_bytes": 900})
+            small.convert_file(path / "in.fo", path / "out.txt.pdf")
+        (path / "out.txt").write_text("old")
+        with raises(RuntimeError):
+            engine(limits={"max_pages": 0}).convert_file(path / "in.fo", path / "out.txt")
+        assert (path / "out.txt").read_text() == "old"
+        assert sorted(path.iterdir()) == before
         with raises(OSError, "none.fo"):
             own.convert_file(path / "none.fo", path / "no.pdf")
 

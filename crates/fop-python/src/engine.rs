@@ -4,6 +4,7 @@ use crate::error::fop_error_to_py;
 use crate::job::{self, Document, Format};
 use fop_context::{Action, CancelToken, CollectSink, Context, Event, EventSink, Limits, Severity};
 use fop_fonts::{events::UNREADABLE, FontSetBuilder};
+use fop_render::{OutputFile, StagedFile};
 use fop_resources::{
     AccessPolicy, ChainResolver, PolicyResolver, ResourceData, ResourceError, ResourceKind,
     ResourceRequest, ResourceResolver, Uri, UriError,
@@ -12,6 +13,7 @@ use pyo3::exceptions::{PyOSError, PyOverflowError, PyRuntimeError, PyTypeError, 
 use pyo3::prelude::*;
 use pyo3::pybacked::PyBackedBytes;
 use pyo3::types::{PyBytes, PyDict, PyMapping, PyString};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
@@ -147,10 +149,15 @@ impl Engine {
         let base = base_url.map(base_from).transpose()?;
         let base = base.or_else(|| self.base.clone());
         let output = if let Ok(text) = fo.cast::<PyString>() {
-            self.run(py, Document::Text(&text.to_cow()?), base, format)
+            self.run(
+                py,
+                Document::Text(&text.to_cow()?),
+                base,
+                (format, Vec::new()),
+            )
         } else {
             let bytes: PyBackedBytes = fo.extract()?;
-            self.run(py, Document::Bytes(&bytes), base, format)
+            self.run(py, Document::Bytes(&bytes), base, (format, Vec::new()))
         }?;
         Ok(PyBytes::new(py, &output))
     }
@@ -170,9 +177,9 @@ impl Engine {
         input_path: PathBuf,
         output_path: PathBuf,
     ) -> PyResult<()> {
-        convert_file(&input_path, &output_path, |document, file, format| {
+        convert_file(&input_path, &output_path, |document, file, output| {
             let base = self.base.clone().map_or_else(|| uri_of_file(file), Ok)?;
-            self.run(py, document, Some(base), format)
+            self.run(py, document, Some(base), output)
         })
     }
 
@@ -188,13 +195,13 @@ impl Engine {
 
 impl Engine {
     /// Converts without the GIL. An exception in a callback ends the conversion.
-    fn run(
+    fn run<W: Write + Send>(
         &self,
         py: Python<'_>,
         document: Document<'_>,
         base: Option<Uri>,
-        format: Format,
-    ) -> PyResult<Vec<u8>> {
+        output: (Format, W),
+    ) -> PyResult<W> {
         let job = Callbacks::new(py, self.on_event.as_ref());
         let mut resolvers: Vec<Arc<dyn ResourceResolver>> = Vec::new();
         if let Some(resolver) = &self.resolver {
@@ -212,7 +219,7 @@ impl Engine {
             context = context.deadline(timeout);
         }
         let sink = Arc::clone(&job) as _;
-        let result = py.detach(|| job::convert(&engine, context, sink, document, base, format));
+        let result = py.detach(|| job::convert(&engine, context, sink, document, base, output));
         job.finish(result.map_err(fop_error_to_py))
     }
 }
@@ -235,11 +242,12 @@ pub(crate) fn default_engine() -> PyResult<&'static fop_render::Engine> {
 }
 
 /// Reads and writes the files of a conversion. The second argument of `convert` is the
-/// path of the input.
+/// path of the input. The output gets its name only if it is complete; until then an older
+/// file stays as it is.
 pub(crate) fn convert_file(
     input: &Path,
     output: &Path,
-    convert: impl FnOnce(Document<'_>, &Path, Format) -> PyResult<Vec<u8>>,
+    convert: impl FnOnce(Document<'_>, &Path, (Format, StagedFile)) -> PyResult<StagedFile>,
 ) -> PyResult<()> {
     let failed = |verb: &str, path: &Path, error: std::io::Error| {
         PyOSError::new_err(format!("Failed to {verb} {}: {error}", path.display()))
@@ -250,8 +258,13 @@ pub(crate) fn convert_file(
         Some("txt") => Format::Text,
         _ => Format::Pdf,
     };
-    let data = convert(Document::Bytes(&document), input, format)?;
-    std::fs::write(output, data).map_err(|error| failed("write", output, error))
+    let file = OutputFile::new(output).and_then(OutputFile::create);
+    let file = file.map_err(|error| failed("write", output, error))?;
+    let file = convert(Document::Bytes(&document), input, (format, file))?;
+    let written = file.commit();
+    written
+        .map(|_| ())
+        .map_err(|error| failed("write", output, error))
 }
 
 /// A font that was handed over by itself

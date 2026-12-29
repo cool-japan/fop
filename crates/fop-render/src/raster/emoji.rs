@@ -14,11 +14,10 @@ use read_fonts::model::glyph::bitmap::{BitmapGlyph, Origin, Pixels};
 use read_fonts::model::glyph::GlyphSourceOrder;
 use read_fonts::model::{Blob, Font};
 use read_fonts::types::GlyphId;
-use std::cell::{OnceCell, RefCell};
+use std::cell::OnceCell;
 use std::collections::HashSet;
 use std::ops::Range;
-use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use tiny_skia::{IntSize, Pixmap, Rect, Shader, Transform};
 
 /// Largest file of a font of the system that is looked at
@@ -38,14 +37,14 @@ pub(super) struct ColorFont {
     font: Font,
     name: String,
     /// Glyphs whose colours cannot be used, as far as they have been reported
-    damaged: RefCell<HashSet<u32>>,
+    damaged: Mutex<HashSet<u32>>,
 }
 
 /// How a glyph is shown in its own colours
 #[derive(Debug, Clone)]
 pub(super) enum Colored {
     Layers,
-    Picture(Rc<Picture>),
+    Picture(Arc<Picture>),
 }
 
 /// The picture of a glyph with its place in font units, y upwards from the baseline
@@ -85,7 +84,7 @@ impl ColorFont {
         (has_pictures || !font.color_glyphs().is_empty()).then(|| Self {
             font,
             name,
-            damaged: RefCell::default(),
+            damaged: Mutex::default(),
         })
     }
 
@@ -97,7 +96,7 @@ impl ColorFont {
         context: &Context,
     ) -> std::result::Result<(), StopReason> {
         let name = &self.name;
-        let mut damaged = self.damaged.borrow_mut();
+        let mut damaged = self.damaged.lock().unwrap_or_else(PoisonError::into_inner);
         if damaged.len() > MAX_REPORTED || !damaged.insert(glyph) {
             return Ok(());
         }
@@ -193,7 +192,7 @@ impl ColorFont {
         let height = f64::from(pixmap.height()) * down;
         let y = f64::from(picture.y_bearing()) + f64::from(picture.inner_y_bearing()) * down;
         let left = f64::from(picture.x_bearing()) + f64::from(picture.inner_x_bearing()) * across;
-        Ok(Some(Colored::Picture(Rc::new(Picture {
+        Ok(Some(Colored::Picture(Arc::new(Picture {
             left,
             top: match picture.origin() {
                 Origin::TopLeft => y,
@@ -351,24 +350,24 @@ fn tinted(mask: &Pixmap, color: Color) -> Pixmap {
 /// so they are not in a [`fop_fonts::FontSet`].
 #[derive(Default)]
 pub(super) struct PictureFonts {
-    fonts: OnceCell<Vec<Rc<ColorFont>>>,
+    fonts: OnceCell<Vec<Arc<ColorFont>>>,
 }
 
 impl PictureFonts {
-    fn fonts(&self) -> &[Rc<ColorFont>] {
+    fn fonts(&self) -> &[Arc<ColorFont>] {
         self.fonts.get_or_init(|| {
             let files = system_fonts().unusable.iter();
             let fonts = files.filter_map(|path| {
                 let size = std::fs::metadata(path).ok()?.len();
                 let file = (size <= MAX_FILE).then(|| std::fs::read(path).ok())??;
                 let name = path.file_stem().unwrap_or_default().to_string_lossy();
-                ColorFont::new(file.into(), 0, name.into_owned()).map(Rc::new)
+                ColorFont::new(file.into(), 0, name.into_owned()).map(Arc::new)
             });
             fonts.collect()
         })
     }
 
-    pub fn get(&self, number: usize) -> Option<&Rc<ColorFont>> {
+    pub fn get(&self, number: usize) -> Option<&Arc<ColorFont>> {
         self.fonts().get(number)
     }
 
@@ -382,8 +381,9 @@ impl PictureFonts {
     #[cfg(test)]
     pub fn of(files: Vec<Vec<u8>>) -> Self {
         let fonts = files.into_iter();
-        let fonts = fonts
-            .filter_map(|file| ColorFont::new(file.into(), 0, "Pictures".to_string()).map(Rc::new));
+        let fonts = fonts.filter_map(|file| {
+            ColorFont::new(file.into(), 0, "Pictures".to_string()).map(Arc::new)
+        });
         Self {
             fonts: OnceCell::from(fonts.collect::<Vec<_>>()),
         }
