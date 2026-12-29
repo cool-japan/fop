@@ -7,7 +7,7 @@ use crate::{uri_of_file, Format};
 use fop_context::{Event, EventId, Location, Severity};
 use fop_fonts::FontSource;
 use fop_fonts::LanguageTag;
-use fop_resources::{ResourceKind, ResourceRequest, Uri};
+use fop_resources::{ResourceError, ResourceKind, ResourceRequest, Uri};
 use fop_types::Length;
 use std::path::Path;
 
@@ -440,20 +440,24 @@ impl Reader<'_> {
         Ok(uri)
     }
 
-    /// The name and the content of a font, `None` if there is no such file
-    pub(super) fn font_at(&self, uri: &Uri) -> Option<(String, FontSource)> {
+    /// The name and the content of a font
+    pub(super) fn font_at(
+        &self,
+        uri: &Uri,
+    ) -> std::result::Result<(String, FontSource), ResourceError> {
         if let Ok(path) = uri.to_file_path() {
             let name = path.display().to_string();
-            return path.is_file().then_some((name, FontSource::File(path)));
+            let source = path.is_file().then_some(FontSource::File(path));
+            return Ok((name, source.ok_or(ResourceError::NotFound)?));
         }
-        let text = self.text?;
+        let text = self.text.ok_or(ResourceError::NotFound)?;
         let request = ResourceRequest {
             uri,
             kind: ResourceKind::Font,
             max_bytes: text.max_font_bytes,
         };
-        let data = text.resolver.resolve(&request).ok()?;
-        Some((uri.to_string(), FontSource::Memory(data.bytes)))
+        let data = text.resolver.resolve(&request)?;
+        Ok((uri.to_string(), FontSource::Memory(data.bytes)))
     }
 
     pub(super) fn reference(

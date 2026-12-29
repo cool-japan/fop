@@ -20,6 +20,7 @@ use std::sync::Arc;
 #[derive(Debug, Default)]
 pub struct FontSetBuilder {
     explicit: Vec<Added>,
+    names: Vec<(Arc<[u8]>, String)>,
     #[cfg(feature = "system-fonts")]
     directories: Vec<(PathBuf, bool)>,
     #[cfg(feature = "system-fonts")]
@@ -60,6 +61,14 @@ impl FontSetBuilder {
     #[must_use = "this returns a new value without modifying anything"]
     pub fn add_bytes(self, bytes: Arc<[u8]>) -> Self {
         self.add(FontSource::Memory(bytes), None)
+    }
+
+    /// Sets the name of a file in memory for events, such as its URI. Without one, it is
+    /// known by its position among all fonts.
+    #[must_use = "this returns a new value without modifying anything"]
+    pub fn name_bytes(mut self, bytes: Arc<[u8]>, name: impl Into<String>) -> Self {
+        self.names.push((bytes, name.into()));
+        self
     }
 
     /// Adds one face under a name of the caller's choice, and only under that.
@@ -130,6 +139,7 @@ impl FontSetBuilder {
             records: Vec::new(),
             seen: HashSet::new(),
             files: HashMap::new(),
+            names: self.names,
         };
         #[cfg(feature = "system-fonts")]
         let mut scanner = Scanner::default();
@@ -178,10 +188,12 @@ struct Faces<'a> {
     seen: HashSet<(Box<str>, u16, u16, crate::Slant)>,
     /// Files that the caller added; several mapped faces can be in one of them.
     files: HashMap<PathBuf, Arc<FontData>>,
+    /// Those of fonts in memory
+    names: Vec<(Arc<[u8]>, String)>,
 }
 
 impl Faces<'_> {
-    /// `number` counts the fonts in memory, which have no other name.
+    /// `number` is for fonts in memory without a name.
     fn add(&mut self, added: Added, origin: Origin, number: usize) -> Result<(), StopReason> {
         self.ctx.checkpoint()?;
         let Added { source, mapped } = added;
@@ -256,8 +268,11 @@ impl Faces<'_> {
                 Event::new(UNREADABLE, severity, message)
                     .with_param("path", path.display().to_string())
             }
-            FontSource::Memory(_) => {
-                let name = format!("number {number}");
+            FontSource::Memory(bytes) => {
+                let mut names = self.names.iter();
+                let name = names.find(|(named, _)| Arc::ptr_eq(named, bytes));
+                let name =
+                    name.map_or_else(|| format!("number {number}"), |(_, name)| name.clone());
                 let message = format!("cannot use the font {name}: {reason}");
                 Event::new(UNREADABLE, severity, message).with_param("font", name)
             }

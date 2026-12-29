@@ -162,25 +162,29 @@ fn a_configuration_file() {
 fn a_configuration_in_memory() {
     let uri = |text: &str| fop_resources::Uri::parse(text).expect("test: URI");
     let configuration = "<fop><renderers><renderer mime=\"application/pdf\"><fonts>\
-         <font embed-url=\"../fonts/none.ttf\"/><font embed-url=\"../fonts/bad.ttf\"/></fonts>\
+         <font embed-url=\"../fonts/none.ttf\"/><font embed-url=\"../fonts/bad.ttf\"/>\
+         <font embed-url=\"../fonts/long.ttf\"/></fonts>\
          <version>1.5</version></renderer></renderers></fop>";
     let mut resolver = fop_resources::MemoryResolver::new();
     resolver.insert(&uri("app:/fonts/bad.ttf"), &b"no font"[..]);
+    resolver.insert(&uri("app:/fonts/long.ttf"), &[0; 1001][..]);
+    let limits = fop::Limits::default().with_max_resource_bytes(Some(1000));
     let context = Context::new()
+        .with_limits(limits)
         .with_configuration_text("mine", configuration.as_bytes(), uri("app:/conf/fop.xconf"))
         .with_resolver(Arc::new(resolver));
     let (pdf, report) =
         convert(Input::text(two_pages()), Format::Pdf, &context).expect("test: PDF");
     assert!(pdf.starts_with(b"%PDF-1.5"));
     let messages: Vec<_> = report.events.iter().map(|event| &event.message).collect();
-    assert_eq!(messages.len(), 2, "{messages:?}");
-    assert!(messages.iter().any(|text| text.contains("none.ttf")));
-    assert!(
-        messages
-            .iter()
-            .any(|text| text.contains("cannot use the font")),
-        "{messages:?}"
-    );
+    assert_eq!(messages.len(), 3, "{messages:?}");
+    for (message, part) in messages.into_iter().zip([
+        "names no file: ../fonts/none.ttf",
+        "names ../fonts/long.ttf, which cannot be used: the resource has more than 1000 bytes",
+        "cannot use the font app:/fonts/bad.ttf: ",
+    ]) {
+        assert!(message.contains(part), "{message}");
+    }
 
     let wrong = Context::new().with_configuration_text(
         "mine",

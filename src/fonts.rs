@@ -53,6 +53,9 @@ pub(crate) fn load(
         fonts = fonts.add_bytes(Arc::clone(bytes));
     }
     for font in &configured.files {
+        if let FontSource::Memory(bytes) = &font.source {
+            fonts = fonts.name_bytes(Arc::clone(bytes), &font.name);
+        }
         if font.triplets.is_empty() {
             fonts = with_source(fonts, &font.source);
             continue;

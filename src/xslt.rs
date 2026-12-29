@@ -1,6 +1,6 @@
 //! From an XML document and a stylesheet to XSL-FO
 
-use crate::error::{place_of, Cause, Error, ErrorContext, ErrorKind, Result};
+use crate::error::{code_of_limit, place_of, Cause, Error, ErrorContext, ErrorKind, Result};
 use crate::input::{Input, Stylesheet};
 use crate::{uri_of_file, Job};
 use fop_context::Resource;
@@ -132,11 +132,11 @@ fn failure(error: XsltError, job: &Job, message: impl FnOnce() -> String) -> Err
             (ErrorKind::Stylesheet, Some(file), Some(location), None)
         }
         XsltError::NotFo { source, file } => {
-            let kind = match source {
-                FopError::LimitExceeded { .. } => ErrorKind::Limit,
-                _ => ErrorKind::Stylesheet,
+            let (kind, code) = match source {
+                FopError::LimitExceeded { limit, .. } => (ErrorKind::Limit, code_of_limit(limit)),
+                _ => (ErrorKind::Stylesheet, None),
             };
-            (kind, file, place_of(&source), None)
+            (kind, file, place_of(&source), code.map(str::to_string))
         }
         XsltError::TooManySteps { .. } | XsltError::TooLarge { .. } => {
             (ErrorKind::Limit, None, None, None)

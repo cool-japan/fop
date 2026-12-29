@@ -21,7 +21,7 @@ pub(super) fn obstacles(
     if title.trim().is_empty() {
         found.push(
             "it has no title (7.1); give it one with dc:title in the XMP metadata of \
-             fo:declarations, or with --title"
+             fo:declarations, or with the option title (--title)"
                 .to_string(),
         );
     }

@@ -148,7 +148,11 @@ impl Error {
             FopError::Stopped(reason) => {
                 return Self::stopped(*reason, format!("Stopped: {reason}"))
             }
-            FopError::LimitExceeded { .. } => ErrorKind::Limit,
+            FopError::LimitExceeded { limit, .. } => {
+                let mut error = Self::new(ErrorKind::Limit, message()).at(place_of(&source));
+                error.details.code = code_of_limit(limit).map(str::to_string);
+                return error.because(source);
+            }
             FopError::Conformance(_) => ErrorKind::Conformance,
             _ => kind,
         };
@@ -254,6 +258,12 @@ fn code_of(reason: StopReason) -> Option<String> {
     Some(name.to_string())
 }
 
+/// The same name for a limit of [`FopError::LimitExceeded`], unless it is one of the parser
+/// that nobody can set
+pub(crate) fn code_of_limit(limit: &str) -> Option<&'static str> {
+    (limit == "element nesting depth").then_some("depth")
+}
+
 pub(crate) fn place_of(error: &FopError) -> Option<Location> {
     match error {
         FopError::XmlError { location, .. }
@@ -332,6 +342,16 @@ mod tests {
                 },
                 ErrorKind::Limit,
                 None,
+                Some("depth"),
+            ),
+            (
+                FopError::LimitExceeded {
+                    limit: "entity nesting depth",
+                    maximum,
+                    location,
+                },
+                ErrorKind::Limit,
+                Some(location),
                 None,
             ),
             (reason.into(), ErrorKind::Limit, None, Some("pages")),

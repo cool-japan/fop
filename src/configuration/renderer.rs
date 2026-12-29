@@ -2,7 +2,7 @@
 
 use fop_fonts::{FontTriplet, Slant};
 use fop_render::{EncryptionAlgorithm, PdfALevel, PdfPermissions};
-use fop_resources::Uri;
+use fop_resources::{ResourceError, Uri};
 
 use super::element::Element;
 use super::reader::{describe, Reader};
@@ -463,10 +463,17 @@ impl Reader<'_> {
             return Ok(None);
         };
         let uri = self.reference(element, Some(attribute), url, base)?;
-        let Some((name, source)) = self.font_at(&uri) else {
-            let about = describe(element, Some(attribute));
-            self.no_effect(element, None, &format!("{about} names no file: {url}"));
-            return Ok(None);
+        let (name, source) = match self.font_at(&uri) {
+            Ok(font) => font,
+            Err(error) => {
+                let about = describe(element, Some(attribute));
+                let reason = match error {
+                    ResourceError::NotFound => format!("{about} names no file: {url}"),
+                    error => format!("{about} names {url}, which cannot be used: {error}"),
+                };
+                self.no_effect(element, None, &reason);
+                return Ok(None);
+            }
         };
         let sub_font = element.attribute("sub-font").map(str::to_string);
         if sub_font.is_some() && triplets.is_empty() {
