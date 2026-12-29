@@ -14,7 +14,7 @@ use fop_wasm::{
 };
 use js_sys::{Function, JSON};
 use support::{bmp, contains, document, font, picture};
-use wasm_bindgen::JsValue;
+use wasm_bindgen::{JsCast, JsValue};
 
 /// Simple valid XSL-FO document for testing
 const SIMPLE_FO: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -723,6 +723,19 @@ fn recorder(list: &str, then: &str) -> Function {
     .into()
 }
 
+/// What takes the place of an argument that is left out
+const NOTHING: JsValue = JsValue::UNDEFINED;
+
+fn property(object: &JsValue, name: &str) -> JsValue {
+    js_sys::Reflect::get(object, &name.into()).expect("test: property")
+}
+
+/// The message of something that is an `Error`
+fn message(error: &JsValue) -> String {
+    let error = error.dyn_ref::<js_sys::Error>().expect("test: Error");
+    error.message().into()
+}
+
 fn recorded(list: &str) -> String {
     JSON::stringify(&js(list)).expect("test: JSON").into()
 }
@@ -736,17 +749,19 @@ fn processor_uses_font_and_resource() {
         .expect("test: resource");
     processor.on_event(Some(recorder("fontEvents", "")));
     let text = document(r#"<fo:block font-family="Boxes">Hello</fo:block>"#);
-    let pdf = processor.convert(&text, None).expect("test: convert");
+    let pdf = processor
+        .convert(&text.into(), &NOTHING)
+        .expect("test: convert");
     assert!(contains(&pdf, "+Boxes") && contains(&pdf, "/FontFile"));
     assert_eq!(recorded("fontEvents"), "[]");
 
     let pdf = processor
-        .convert(&picture("logo.bmp"), Some("pdf".to_owned()))
+        .convert(&picture("logo.bmp").into(), &"pdf".into())
         .expect("test: convert");
     assert!(contains(&pdf, "/Subtype /Image"));
     assert_eq!(recorded("fontEvents"), "[]");
     processor
-        .convert(&picture("none.bmp"), Some("pdf".to_owned()))
+        .convert(&picture("none.bmp").into(), &"pdf".into())
         .expect("test: convert");
     assert_eq!(js("fontEvents.length"), 1);
     assert_eq!(js("fontEvents[0].id"), "resources.not-found");
@@ -754,59 +769,89 @@ fn processor_uses_font_and_resource() {
 }
 
 #[wasm_bindgen_test]
-fn processor_reports_wrong_input_as_text() {
+fn processor_reports_wrong_input_as_errors() {
     let mut processor = FopProcessor::new();
-    assert!(processor
-        .add_font(b"no font")
-        .expect_err("test: font")
-        .is_string());
-    let error = processor.set_limits(js("{ maxPage: 1 }"));
-    assert_eq!(
-        error.expect_err("test: limits"),
-        "there is no limit maxPage"
-    );
+    let error = processor.add_font(b"no font").expect_err("test: font");
+    assert_eq!(property(&error, "name"), "FopError");
+    let error = processor.set_limits(&js("{ maxPage: 1 }"));
+    let error = error.expect_err("test: limits");
+    assert_eq!(message(&error), "there is no limit maxPage");
+    assert_eq!(property(&error, "kind"), "options");
+    assert!(property(&error, "line").is_null());
     assert!(processor.set_base_uri(Some("a/b".to_owned())).is_err());
-    assert!(processor.convert("", None).expect_err("test").is_string());
+    let wrong = document("<fo:block>").into();
+    let error = processor.convert(&wrong, &NOTHING).expect_err("test: XML");
+    assert_eq!(property(&error, "kind"), "document");
+    // The end tag of the flow is where that of the block is missing.
+    assert_eq!(property(&error, "line"), 8);
+    assert_eq!(property(&error, "column"), 1);
+}
+
+/// 1000 of these would use up any stack if they left something of theirs on it.
+#[wasm_bindgen_test]
+fn the_module_works_after_a_panic() {
+    use fop_wasm::guard::guarded;
+    let big = |size: usize| {
+        let on_the_stack = std::hint::black_box([1_u8; 100_000]);
+        assert!(
+            size > 100_000,
+            "{size} is wrong {}",
+            on_the_stack[size % 100_000]
+        );
+    };
+    for _ in 0..1000 {
+        let failure = guarded(|| big(5)).expect_err("test: panic");
+        assert_eq!(failure.kind, "internal");
+        assert!(failure.message.contains("5 is wrong 1"), "{failure}");
+    }
+    let processor = FopProcessor::new();
+    let pdf = processor.convert(&SIMPLE_FO.into(), &NOTHING);
+    assert!(pdf.expect("test: convert").starts_with(b"%PDF-"));
 }
 
 #[wasm_bindgen_test]
 fn processor_stops_at_limits() {
     let mut processor = FopProcessor::new();
     processor
-        .set_limits(js("{ strict: true, maxPages: 0, maxNodes: null }"))
+        .set_limits(&js("{ strict: true, maxPages: 0, maxNodes: null }"))
         .expect("test: limits");
-    let error = processor.convert(SIMPLE_FO, None).expect_err("test: pages");
-    let message = error.as_string().expect("test: text");
+    let fo = SIMPLE_FO.into();
+    let error = processor.convert(&fo, &NOTHING).expect_err("test: pages");
+    let message = self::message(&error);
     assert!(message.contains("pages (maximum 0)"), "{message}");
-    processor.set_limits(js("{}")).expect("test: limits");
+    assert_eq!(property(&error, "kind"), "limit");
+    assert_eq!(property(&error, "code"), "pages");
+    processor.set_limits(&js("{}")).expect("test: limits");
 
     // The clock is that of the browser.
     let long = document(&"<fo:block>Some words that fill a line</fo:block>".repeat(20_000));
     processor.set_timeout(Some(50.0)).expect("test: timeout");
-    let error = processor.convert(&long, None).expect_err("test: time");
-    let message = error.as_string().expect("test: text");
+    let error = processor.convert(&long.into(), &NOTHING);
+    let error = error.expect_err("test: time");
+    let message = self::message(&error);
     assert!(message.contains("time limit"), "{message}");
+    assert_eq!(property(&error, "kind"), "timeout");
     processor.set_timeout(None).expect("test: timeout");
-    processor.convert(SIMPLE_FO, None).expect("test: convert");
+    processor.convert(&fo, &NOTHING).expect("test: convert");
 }
 
 #[wasm_bindgen_test]
 fn processor_callback_stops() {
-    let fo = document("<fo:block colour='red'>A</fo:block>");
+    let fo = document("<fo:block colour='red'>A</fo:block>").into();
     let mut processor = FopProcessor::new();
     for (then, stops) in [("", false), ("return 0", false), ("return false", true)] {
         processor.on_event(Some(recorder("stopEvents", then)));
-        let result = processor.convert(&fo, Some("svg".to_owned()));
+        let result = processor.convert(&fo, &"svg".into());
         assert_eq!(result.is_err(), stops, "{then}");
         assert_eq!(js("stopEvents.length"), 1);
     }
     processor.on_event(Some(recorder("stopEvents", "throw new RangeError('mine')")));
-    let thrown = processor.convert(&fo, None).expect_err("test: throws");
+    let thrown = processor.convert(&fo, &NOTHING).expect_err("test: throws");
     let thrown: js_sys::Error = thrown.into();
     assert_eq!(thrown.name(), "RangeError");
     assert_eq!(thrown.message(), "mine");
     processor.on_event(None);
-    processor.convert(&fo, None).expect("test: convert");
+    processor.convert(&fo, &NOTHING).expect("test: convert");
 }
 
 #[wasm_bindgen_test]
@@ -838,14 +883,14 @@ fn the_deepest_document_is_converted() {
         let start = format!("<fo:{name}>").repeat(depth - 1);
         let end = format!("</fo:{name}>").repeat(depth - 1);
         let fo = document(&format!("{start}<fo:block>deep</fo:block>{end}"));
-        let mut processor = FopProcessor::new();
+        let processor = FopProcessor::new();
         for format in ["pdf", "svg", "text"] {
-            let output = processor.convert(&fo, Some(format.to_owned()));
+            let output = processor.convert(&fo.as_str().into(), &format.into());
             assert!(output.is_ok(), "{name}, {format}: {output:?}");
         }
         let deeper = fo.replace("deep", "<fo:inline>deep</fo:inline>");
-        let error = processor.convert(&deeper, None).expect_err("test: depth");
-        let message = error.as_string().expect("test: text");
+        let error = processor.convert(&deeper.into(), &NOTHING);
+        let message = message(&error.expect_err("test: depth"));
         assert!(message.contains("200"), "{message}");
     }
 }

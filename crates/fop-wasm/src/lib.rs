@@ -1,6 +1,6 @@
 //! WebAssembly bindings for the fop XSL-FO processor
 //!
-//! Provides XSL-FO to PDF/SVG conversion in the browser via wasm-bindgen.
+//! Converts XSL-FO, or XML with an XSLT stylesheet, in browsers and in Node.js.
 //!
 //! # JavaScript Usage
 //!
@@ -17,11 +17,14 @@
 //! const pdfBytes = convertFoToPdf(foXmlString);
 //! ```
 //!
-//! [`FopProcessor`] takes fonts, pictures, limits and a function for events.
+//! [`FopProcessor`] takes fonts, pictures, stylesheets, limits and a function for events, and
+//! has options for each conversion. What it throws is an `Error`, see [`error::Failure`].
 
 pub mod converter;
 pub mod error;
+pub mod guard;
 mod js;
+pub mod options;
 pub mod processor;
 
 pub use converter::{convert_fo_to_pdf, convert_fo_to_svg, supported_formats, FopConverter};
@@ -31,9 +34,8 @@ pub use processor::FopProcessor;
 // Unit tests for lib.rs (module-level re-exports and public surface)
 // ============================================================================
 //
-// Note: `JsValue::from_str` panics on non-wasm32 native targets, so we avoid
-// calling `error_to_js` at test runtime. Those helpers are
-// exercised indirectly through Display output checks.
+// Note: `JsValue::from_str` panics on non-wasm32 native targets, so errors for
+// JavaScript are tested in `tests/web.rs` and `tests/package`.
 
 #[cfg(test)]
 #[cfg(not(target_arch = "wasm32"))]
@@ -85,8 +87,14 @@ mod tests {
     }
 
     #[test]
-    fn test_supported_formats_has_three_entries() {
-        assert_eq!(supported_formats().len(), 3);
+    fn test_supported_formats_are_those_of_the_library() {
+        let raster: &[&str] = if cfg!(feature = "raster") {
+            &["png", "jpeg"]
+        } else {
+            &[]
+        };
+        let formats = [&["pdf", "ps", "svg"], raster, &["text"]].concat();
+        assert_eq!(supported_formats(), formats);
     }
 
     // ------------------------------------------------------------------
