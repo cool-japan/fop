@@ -9,9 +9,6 @@
 //! The numbers come from Adobe's AFM files; see the head of `standard14.rs` for
 //! source and terms.
 
-use crate::Length;
-use std::fmt;
-
 mod standard14;
 
 /// One of the 14 fonts every PDF reader has to supply (ISO 32000-1, 9.6.2.2).
@@ -508,68 +505,13 @@ fn is_wide(c: char) -> bool {
 /// Width of the mark for a missing character in a proportional font.
 const DEFAULT_WIDTH: u16 = 500;
 
-/// Metrics of a standard font for measuring text.
-#[derive(Debug, Clone)]
-pub struct FontMetrics {
-    /// The font that is measured
-    pub font: StandardFont,
-
-    /// Font name (e.g., "Helvetica", "Times-Roman")
-    pub name: &'static str,
-
-    /// Cap height (height of capital letters)
-    pub cap_height: u16,
-
-    /// X-height (height of lowercase 'x')
-    pub x_height: u16,
-
-    /// Ascender (height above baseline)
-    pub ascender: i16,
-
-    /// Descender (depth below baseline, typically negative)
-    pub descender: i16,
-}
-
-impl FontMetrics {
-    /// The metrics of `font`.
-    pub fn of(font: StandardFont) -> Self {
-        let face = font.data();
-        Self {
-            font,
-            name: face.name,
-            cap_height: face.cap_height,
-            x_height: face.x_height,
-            ascender: face.ascender,
-            descender: face.descender,
-        }
-    }
-
-    /// The advance width of `c` in thousandths of the font size, including
-    /// characters that are painted from another font.
-    pub fn char_width(&self, c: char) -> u16 {
-        self.font.glyph(c).width()
-    }
-
-    /// Measure the width of text at a given font size
-    pub fn measure_text(&self, text: &str, font_size: Length) -> Length {
-        let units: u64 = text.chars().map(|c| u64::from(self.char_width(c))).sum();
-        Length::from_pt(units as f64 / 1000.0 * font_size.to_pt())
-    }
-}
-
-impl fmt::Display for FontMetrics {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{} (ascender: {}, descender: {}, cap-height: {}, x-height: {})",
-            self.name, self.ascender, self.descender, self.cap_height, self.x_height
-        )
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn width(font: StandardFont, c: char) -> u16 {
+        font.glyph(c).width()
+    }
 
     /// `DerivedCoreProperties.txt`, `Default_Ignorable_Code_Point`, with the
     /// controls of category Cc
@@ -603,35 +545,22 @@ mod tests {
 
     #[test]
     fn test_helvetica_char_width() {
-        let metrics = FontMetrics::of(StandardFont::Helvetica);
+        let metrics = StandardFont::Helvetica;
 
-        assert_eq!(metrics.char_width('A'), 667);
-        assert_eq!(metrics.char_width('a'), 556);
-        assert_eq!(metrics.char_width(' '), 278);
-    }
-
-    #[test]
-    fn test_measure_text() {
-        let metrics = FontMetrics::of(StandardFont::Helvetica);
-        let font_size = Length::from_pt(12.0);
-
-        // "Hello" = H(722) + e(556) + l(222) + l(222) + o(556) = 2278 units
-        // At 12pt: 2278 / 1000 * 12 = 27.336pt
-        let width = metrics.measure_text("Hello", font_size);
-
-        // Allow small floating point tolerance
-        assert!((width.to_pt() - 27.336).abs() < 0.01);
+        assert_eq!(width(metrics, 'A'), 667);
+        assert_eq!(width(metrics, 'a'), 556);
+        assert_eq!(width(metrics, ' '), 278);
     }
 
     #[test]
     fn test_unknown_character() {
-        let metrics = FontMetrics::of(StandardFont::Helvetica);
+        let metrics = StandardFont::Helvetica;
 
         // In no standard font, so the mark for a missing character is measured
-        assert_eq!(metrics.char_width('\u{0416}'), 500);
-        assert_eq!(metrics.char_width('日'), 1000);
+        assert_eq!(width(metrics, '\u{0416}'), 500);
+        assert_eq!(width(metrics, '日'), 1000);
         // Euro has a width of its own (Adobe AFM: 556)
-        assert_eq!(metrics.char_width('€'), 556);
+        assert_eq!(width(metrics, '€'), 556);
     }
 
     /// Names that are unknown have no face of their own and are set in Helvetica.
@@ -642,59 +571,59 @@ mod tests {
         }
         assert_eq!(StandardFont::named("NonExistent", false, false), None);
         let default = StandardFont::resolve(Some("NonExistent"), None, false);
-        assert_eq!(FontMetrics::of(default).name, "Helvetica");
+        assert_eq!(default.name(), "Helvetica");
     }
 
     #[test]
     fn test_times_roman() {
-        let metrics = FontMetrics::of(StandardFont::TimesRoman);
+        let metrics = StandardFont::TimesRoman;
 
-        assert_eq!(metrics.char_width('A'), 722);
-        assert_eq!(metrics.char_width('a'), 444);
-        assert_eq!(metrics.name, "Times-Roman");
+        assert_eq!(width(metrics, 'A'), 722);
+        assert_eq!(width(metrics, 'a'), 444);
+        assert_eq!(metrics.name(), "Times-Roman");
     }
 
     #[test]
     fn test_courier() {
-        let metrics = FontMetrics::of(StandardFont::Courier);
+        let metrics = StandardFont::Courier;
 
         // Courier is monospace - all characters should have width 600
-        assert_eq!(metrics.char_width('A'), 600);
-        assert_eq!(metrics.char_width('a'), 600);
-        assert_eq!(metrics.char_width('i'), 600);
-        assert_eq!(metrics.char_width('W'), 600);
-        assert_eq!(metrics.char_width(' '), 600);
-        assert_eq!(metrics.name, "Courier");
-        assert_eq!(metrics.char_width('\u{0416}'), 600);
+        assert_eq!(width(metrics, 'A'), 600);
+        assert_eq!(width(metrics, 'a'), 600);
+        assert_eq!(width(metrics, 'i'), 600);
+        assert_eq!(width(metrics, 'W'), 600);
+        assert_eq!(width(metrics, ' '), 600);
+        assert_eq!(metrics.name(), "Courier");
+        assert_eq!(width(metrics, '\u{0416}'), 600);
     }
 
     #[test]
     fn test_symbol() {
-        let metrics = FontMetrics::of(StandardFont::Symbol);
+        let metrics = StandardFont::Symbol;
 
         // Test Greek letters
-        assert_eq!(metrics.char_width('α'), 631); // alpha
-        assert_eq!(metrics.char_width('Ω'), 768); // Omega
+        assert_eq!(width(metrics, 'α'), 631); // alpha
+        assert_eq!(width(metrics, 'Ω'), 768); // Omega
 
         // Test math symbols
-        assert_eq!(metrics.char_width('∑'), 713); // summation
-        assert_eq!(metrics.char_width('∫'), 274); // integral
-        assert_eq!(metrics.char_width('∞'), 713); // infinity
+        assert_eq!(width(metrics, '∑'), 713); // summation
+        assert_eq!(width(metrics, '∫'), 274); // integral
+        assert_eq!(width(metrics, '∞'), 713); // infinity
 
-        assert_eq!(metrics.name, "Symbol");
+        assert_eq!(metrics.name(), "Symbol");
     }
 
     #[test]
     fn test_zapf_dingbats() {
-        let metrics = FontMetrics::of(StandardFont::ZapfDingbats);
+        let metrics = StandardFont::ZapfDingbats;
 
         // WX of a19, a35, a117 and a120 in ZapfDingbats.afm
-        assert_eq!(metrics.char_width('✓'), 755); // check mark
-        assert_eq!(metrics.char_width('★'), 816); // black star
-        assert_eq!(metrics.char_width('✉'), 690); // envelope
-        assert_eq!(metrics.char_width('①'), 788); // circled digit one
+        assert_eq!(width(metrics, '✓'), 755); // check mark
+        assert_eq!(width(metrics, '★'), 816); // black star
+        assert_eq!(width(metrics, '✉'), 690); // envelope
+        assert_eq!(width(metrics, '①'), 788); // circled digit one
 
-        assert_eq!(metrics.name, "ZapfDingbats");
+        assert_eq!(metrics.name(), "ZapfDingbats");
     }
 
     #[test]
@@ -719,171 +648,138 @@ mod tests {
         assert_eq!(names, expected);
     }
 
-    #[test]
-    fn test_courier_measure_text() {
-        let metrics = FontMetrics::of(StandardFont::Courier);
-        let font_size = Length::from_pt(12.0);
-
-        // "Code" = 4 chars * 600 = 2400 units
-        // At 12pt: 2400 / 1000 * 12 = 28.8pt
-        let width = metrics.measure_text("Code", font_size);
-
-        assert!((width.to_pt() - 28.8).abs() < 0.01);
-    }
-
-    #[test]
-    fn test_font_metrics_display() {
-        let helvetica = FontMetrics::of(StandardFont::Helvetica);
-        let display = format!("{}", helvetica);
-        assert!(display.contains("Helvetica"));
-        assert!(display.contains("ascender: 718"));
-        assert!(display.contains("descender: -207"));
-        assert!(display.contains("cap-height: 718"));
-        assert!(display.contains("x-height: 523"));
-
-        let times = FontMetrics::of(StandardFont::TimesRoman);
-        let display = format!("{}", times);
-        assert!(display.contains("Times-Roman"));
-        assert!(display.contains("ascender: 683"));
-
-        let courier = FontMetrics::of(StandardFont::Courier);
-        let display = format!("{}", courier);
-        assert!(display.contains("Courier"));
-        assert!(display.contains("descender: -157"));
-    }
-
     // ---- variant-metrics tests (bug-fix coverage) ----
 
     #[test]
     fn test_helvetica_bold_differs_from_regular() {
-        let regular = FontMetrics::of(StandardFont::Helvetica);
-        let bold = FontMetrics::of(StandardFont::HelveticaBold);
+        let regular = StandardFont::Helvetica;
+        let bold = StandardFont::HelveticaBold;
 
         // Core bug: Helvetica-Bold 'A' must be 722, not 667 (regular)
-        assert_eq!(bold.char_width('A'), 722);
-        assert_ne!(bold.char_width('A'), regular.char_width('A'));
+        assert_eq!(width(bold, 'A'), 722);
+        assert_ne!(width(bold, 'A'), width(regular, 'A'));
 
         // Lowercase letters widen in the bold face
-        assert_eq!(bold.char_width('b'), 611);
-        assert_ne!(bold.char_width('b'), regular.char_width('b')); // 556
+        assert_eq!(width(bold, 'b'), 611);
+        assert_ne!(width(bold, 'b'), width(regular, 'b')); // 556
 
-        assert_eq!(bold.char_width('m'), 889);
-        assert_ne!(bold.char_width('m'), regular.char_width('m')); // 833
+        assert_eq!(width(bold, 'm'), 889);
+        assert_ne!(width(bold, 'm'), width(regular, 'm')); // 833
 
-        assert_eq!(bold.name, "Helvetica-Bold");
-        assert_eq!(bold.x_height, 532);
-        assert_eq!(bold.cap_height, 718);
+        assert_eq!(bold.name(), "Helvetica-Bold");
+        assert_eq!(bold.x_height(), 532);
+        assert_eq!(bold.cap_height(), 718);
     }
 
     #[test]
     fn test_helvetica_oblique_same_widths_as_regular() {
-        let regular = FontMetrics::of(StandardFont::Helvetica);
-        let oblique = FontMetrics::of(StandardFont::HelveticaOblique);
+        let regular = StandardFont::Helvetica;
+        let oblique = StandardFont::HelveticaOblique;
 
         // Oblique is a pure slant; advance widths must match the upright form
-        assert_eq!(oblique.char_width('A'), regular.char_width('A'));
-        assert_eq!(oblique.char_width('m'), regular.char_width('m'));
-        assert_eq!(oblique.char_width(' '), regular.char_width(' '));
-        assert_eq!(oblique.name, "Helvetica-Oblique");
-        assert_eq!(oblique.cap_height, regular.cap_height);
+        assert_eq!(width(oblique, 'A'), width(regular, 'A'));
+        assert_eq!(width(oblique, 'm'), width(regular, 'm'));
+        assert_eq!(width(oblique, ' '), width(regular, ' '));
+        assert_eq!(oblique.name(), "Helvetica-Oblique");
+        assert_eq!(oblique.cap_height(), regular.cap_height());
     }
 
     #[test]
     fn test_helvetica_bold_oblique_same_widths_as_bold() {
-        let bold = FontMetrics::of(StandardFont::HelveticaBold);
-        let bold_oblique = FontMetrics::of(StandardFont::HelveticaBoldOblique);
+        let bold = StandardFont::HelveticaBold;
+        let bold_oblique = StandardFont::HelveticaBoldOblique;
 
-        assert_eq!(bold_oblique.char_width('A'), bold.char_width('A'));
-        assert_eq!(bold_oblique.char_width('A'), 722);
-        assert_eq!(bold_oblique.char_width('m'), bold.char_width('m'));
-        assert_eq!(bold_oblique.name, "Helvetica-BoldOblique");
-        assert_eq!(bold_oblique.x_height, 532);
+        assert_eq!(width(bold_oblique, 'A'), width(bold, 'A'));
+        assert_eq!(width(bold_oblique, 'A'), 722);
+        assert_eq!(width(bold_oblique, 'm'), width(bold, 'm'));
+        assert_eq!(bold_oblique.name(), "Helvetica-BoldOblique");
+        assert_eq!(bold_oblique.x_height(), 532);
     }
 
     #[test]
     fn test_times_bold_widths() {
-        let regular = FontMetrics::of(StandardFont::TimesRoman);
-        let bold = FontMetrics::of(StandardFont::TimesBold);
+        let regular = StandardFont::TimesRoman;
+        let bold = StandardFont::TimesBold;
 
         // Times-Bold 'b' widens vs. regular
-        assert_eq!(bold.char_width('b'), 556);
-        assert_ne!(bold.char_width('b'), regular.char_width('b')); // 500
+        assert_eq!(width(bold, 'b'), 556);
+        assert_ne!(width(bold, 'b'), width(regular, 'b')); // 500
 
-        assert_eq!(bold.char_width('A'), 722); // same as regular
-        assert_eq!(bold.name, "Times-Bold");
-        assert_eq!(bold.cap_height, 676);
-        assert_eq!(bold.x_height, 461);
+        assert_eq!(width(bold, 'A'), 722); // same as regular
+        assert_eq!(bold.name(), "Times-Bold");
+        assert_eq!(bold.cap_height(), 676);
+        assert_eq!(bold.x_height(), 461);
     }
 
     #[test]
     fn test_times_italic_widths() {
-        let regular = FontMetrics::of(StandardFont::TimesRoman);
-        let italic = FontMetrics::of(StandardFont::TimesItalic);
+        let regular = StandardFont::TimesRoman;
+        let italic = StandardFont::TimesItalic;
 
         // Times-Italic 'A' narrows significantly vs. regular
-        assert_eq!(italic.char_width('A'), 611);
-        assert_ne!(italic.char_width('A'), regular.char_width('A')); // 722
+        assert_eq!(width(italic, 'A'), 611);
+        assert_ne!(width(italic, 'A'), width(regular, 'A')); // 722
 
-        assert_eq!(italic.char_width('m'), 722);
-        assert_ne!(italic.char_width('m'), regular.char_width('m')); // 778
+        assert_eq!(width(italic, 'm'), 722);
+        assert_ne!(width(italic, 'm'), width(regular, 'm')); // 778
 
-        assert_eq!(italic.name, "Times-Italic");
-        assert_eq!(italic.cap_height, 653);
-        assert_eq!(italic.x_height, 441);
+        assert_eq!(italic.name(), "Times-Italic");
+        assert_eq!(italic.cap_height(), 653);
+        assert_eq!(italic.x_height(), 441);
     }
 
     #[test]
     fn test_times_bold_italic_widths() {
-        let regular = FontMetrics::of(StandardFont::TimesRoman);
-        let bold_italic = FontMetrics::of(StandardFont::TimesBoldItalic);
+        let regular = StandardFont::TimesRoman;
+        let bold_italic = StandardFont::TimesBoldItalic;
 
-        assert_eq!(bold_italic.char_width('A'), 667);
-        assert_ne!(bold_italic.char_width('A'), regular.char_width('A')); // 722
+        assert_eq!(width(bold_italic, 'A'), 667);
+        assert_ne!(width(bold_italic, 'A'), width(regular, 'A')); // 722
 
-        assert_eq!(bold_italic.char_width('H'), 778);
-        assert_eq!(bold_italic.name, "Times-BoldItalic");
-        assert_eq!(bold_italic.cap_height, 669);
-        assert_eq!(bold_italic.x_height, 462);
+        assert_eq!(width(bold_italic, 'H'), 778);
+        assert_eq!(bold_italic.name(), "Times-BoldItalic");
+        assert_eq!(bold_italic.cap_height(), 669);
+        assert_eq!(bold_italic.x_height(), 462);
     }
 
     #[test]
     fn test_courier_bold_widths() {
-        let regular = FontMetrics::of(StandardFont::Courier);
-        let bold = FontMetrics::of(StandardFont::CourierBold);
+        let regular = StandardFont::Courier;
+        let bold = StandardFont::CourierBold;
 
         // Courier-Bold is still monospaced at 600
-        assert_eq!(bold.char_width('A'), 600);
-        assert_eq!(bold.char_width('m'), 600);
-        assert_eq!(bold.char_width(' '), 600);
+        assert_eq!(width(bold, 'A'), 600);
+        assert_eq!(width(bold, 'm'), 600);
+        assert_eq!(width(bold, ' '), 600);
 
         // CapHeight and XHeight in Courier-Bold.afm
-        assert_eq!(bold.cap_height, 562);
-        assert_eq!(bold.x_height, 439);
-        assert_ne!(bold.x_height, regular.x_height); // 426
+        assert_eq!(bold.cap_height(), 562);
+        assert_eq!(bold.x_height(), 439);
+        assert_ne!(bold.x_height(), regular.x_height()); // 426
 
-        assert_eq!(bold.name, "Courier-Bold");
+        assert_eq!(bold.name(), "Courier-Bold");
     }
 
     #[test]
     fn test_courier_oblique_widths() {
-        let regular = FontMetrics::of(StandardFont::Courier);
-        let oblique = FontMetrics::of(StandardFont::CourierOblique);
+        let regular = StandardFont::Courier;
+        let oblique = StandardFont::CourierOblique;
 
-        assert_eq!(oblique.char_width('A'), 600);
-        assert_eq!(oblique.cap_height, regular.cap_height);
-        assert_eq!(oblique.x_height, regular.x_height);
-        assert_eq!(oblique.name, "Courier-Oblique");
+        assert_eq!(width(oblique, 'A'), 600);
+        assert_eq!(oblique.cap_height(), regular.cap_height());
+        assert_eq!(oblique.x_height(), regular.x_height());
+        assert_eq!(oblique.name(), "Courier-Oblique");
     }
 
     #[test]
     fn test_courier_bold_oblique_widths() {
-        let bold = FontMetrics::of(StandardFont::CourierBold);
-        let bold_oblique = FontMetrics::of(StandardFont::CourierBoldOblique);
+        let bold = StandardFont::CourierBold;
+        let bold_oblique = StandardFont::CourierBoldOblique;
 
-        assert_eq!(bold_oblique.char_width('A'), 600);
-        assert_eq!(bold_oblique.cap_height, bold.cap_height);
-        assert_eq!(bold_oblique.x_height, bold.x_height);
-        assert_eq!(bold_oblique.name, "Courier-BoldOblique");
+        assert_eq!(width(bold_oblique, 'A'), 600);
+        assert_eq!(bold_oblique.cap_height(), bold.cap_height());
+        assert_eq!(bold_oblique.x_height(), bold.x_height());
+        assert_eq!(bold_oblique.name(), "Courier-BoldOblique");
     }
 
     /// WX of A in the AFM files
@@ -899,8 +795,7 @@ mod tests {
             ("Times-BoldItalic", 667),
         ] {
             let font = StandardFont::named(name, false, false).expect("test: a standard font");
-            let metrics = FontMetrics::of(font);
-            assert_eq!((metrics.name, metrics.char_width('A')), (name, expected));
+            assert_eq!((font.name(), width(font, 'A')), (name, expected));
         }
     }
 
@@ -916,16 +811,12 @@ mod tests {
             (StandardFont::TimesItalic, [333, 889, 611, 500]),
             (StandardFont::TimesBoldItalic, [333, 1000, 667, 500]),
         ] {
-            let metrics = FontMetrics::of(font);
-            assert_eq!(
-                ['’', '—', 'Á', 'ß'].map(|c| metrics.char_width(c)),
-                expected
-            );
+            assert_eq!(['’', '—', 'Á', 'ß'].map(|c| width(font, c)), expected);
         }
         // Capitals that were 55 units too narrow
-        let bold = FontMetrics::of(StandardFont::TimesBold);
+        let bold = StandardFont::TimesBold;
         assert_eq!(
-            ['C', 'H', 'I', 'M', 'W'].map(|c| bold.char_width(c)),
+            ['C', 'H', 'I', 'M', 'W'].map(|c| width(bold, c)),
             [722, 778, 389, 944, 1000]
         );
     }
@@ -1014,5 +905,17 @@ mod tests {
             };
             assert!(table.windows(2).all(|pair| pair[0].0 < pair[1].0));
         }
+    }
+
+    /// `Ascender`, `Descender`, `CapHeight` and `XHeight` in the AFM files
+    #[test]
+    fn heights_are_those_of_the_afm_files() {
+        let heights = |font: StandardFont| {
+            let vertical = (font.ascender(), font.descender());
+            (vertical, font.cap_height(), font.x_height())
+        };
+        assert_eq!(heights(StandardFont::Helvetica), ((718, -207), 718, 523));
+        assert_eq!(heights(StandardFont::TimesRoman), ((683, -217), 662, 450));
+        assert_eq!(heights(StandardFont::Courier), ((629, -157), 562, 426));
     }
 }

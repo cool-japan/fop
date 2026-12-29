@@ -28,9 +28,7 @@ pub mod style;
 pub mod tree;
 pub mod xml;
 
-pub use fop_types::{
-    Color, ColorStop, FopError, Gradient, Length, Percentage, Point, Rect, Result, Size,
-};
+pub use fop_types::{Color, ColorStop, FopError, Gradient, Length, Point, Result};
 pub use style::ComputedStyle;
 pub use tree::{FoNode, FoNodeData, FoTree, FoTreeBuilder, IdRegistry, NodeId};
-pub use xml::{Namespace, XmlParser};
+pub use xml::XmlParser;

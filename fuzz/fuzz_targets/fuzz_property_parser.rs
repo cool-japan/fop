@@ -2,7 +2,7 @@
 //! Property values. The input has lines of the form `name=value`.
 
 use fop_core::FoTreeBuilder;
-use fop_types::{Color, Expression};
+use fop_types::Color;
 use libfuzzer_sys::fuzz_target;
 use std::fmt::Write;
 use std::io::Cursor;
@@ -14,7 +14,6 @@ fuzz_target!(|data: &str| {
         let (name, value) = line.split_once('=').unwrap_or(("width", line));
         let _ = Color::parse(value);
         let _ = Color::from_hex(value);
-        let _ = Expression::parse(value);
         // An attribute may occur only once. The dot separates the components of
         // compound properties.
         let is_name = name.starts_with(|c: char| c.is_ascii_lowercase())

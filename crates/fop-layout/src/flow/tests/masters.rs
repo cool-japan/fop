@@ -122,6 +122,41 @@ fn regions_are_where_extents_and_precedence_put_them() {
     assert_eq!(find(orientation, "", (false, false)), turned);
 }
 
+/// Percentages of margins refer to the width of the page (7.11.1), those of extents to its
+/// width or height (7.27.4), and an em is the font size of the master.
+#[test]
+fn margins_and_extents_can_be_relative() {
+    let master = r#"<fo:simple-page-master master-name="m" page-width="200pt" page-height="500pt" font-size="8pt" margin-left="10%" margin-top="1em"><fo:region-body column-count="2" column-gap="1.5em"/><fo:region-before extent="10%"/><fo:region-start extent="10%"/></fo:simple-page-master>"#;
+    let word = "aaaaaaaaaaaaaa ".repeat(60);
+    let tree = document(master, &flow("", &format!("<fo:block>{word}</fo:block>")));
+    let found = rects(&geometry(&tree, 0));
+    assert_eq!(found[0], [20, 8, 180, 492]);
+    assert_eq!(found[1], [40, 8, 160, 50]);
+    assert_eq!(found[2], [20, 8, 20, 492]);
+    // Two columns of (180 - 12) / 2 = 84 points, which are 14 letters
+    let page = Job::new().pages(&tree).remove(0);
+    let mut starts: Vec<i32> = Vec::new();
+    for node in &page.nodes {
+        if let PageNodeKind::Line { .. } = node.kind {
+            assert_eq!(node.rect[2], 84_000);
+            starts.push(node.rect[0]);
+        }
+    }
+    starts.dedup();
+    assert_eq!(starts, [20_000, 116_000]);
+}
+
+/// 6.4.14: borders and padding of a region are 0, and what says something else is reported.
+#[test]
+fn borders_of_the_body_do_not_move_it() {
+    let master = master(
+        "",
+        r#"<fo:region-body border="2pt solid black" padding="5pt" margin="20pt"/>"#,
+    );
+    let tree = document(&master, &flow("", ""));
+    assert_eq!(rects(&geometry(&tree, 0))[0], [20, 20, 260, 160]);
+}
+
 /// Extents that take more than there is leave regions without a size, not negative ones.
 #[test]
 fn regions_are_never_smaller_than_nothing() {

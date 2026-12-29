@@ -154,7 +154,8 @@ impl Engine {
 /// The conversion of one document: its limits and events, fonts and images
 ///
 /// Layout and renderer of a document have to get the same one: the lines of its pages
-/// name their fonts by numbers that only this set of fonts knows. Copies share everything, so that each problem is reported once.
+/// name their fonts by numbers that only this set of fonts knows. Copies share everything,
+/// so that each problem is reported once.
 #[derive(Clone, Debug)]
 pub struct Conversion(Arc<Inner>);
 

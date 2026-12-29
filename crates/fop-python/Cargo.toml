@@ -27,7 +27,6 @@ fop-context = { workspace = true }
 fop-resources = { workspace = true }
 fop-fonts = { workspace = true }
 fop-core = { workspace = true }
-fop-layout = { workspace = true }
 fop-render = { workspace = true, features = ["fs", "gif", "segment-icu", "system-fonts", "tiff"] }
 pyo3 = { workspace = true }
 

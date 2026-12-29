@@ -4,9 +4,9 @@
 
 use crate::engine::{convert_file, default_engine, uri_of_file, StderrSink};
 use crate::error::fop_error_to_py;
-use crate::job::{self, Document, Format};
 use fop_context::{CollectSink, EventSink};
 use fop_core::FoTreeBuilder;
+use fop_render::job::{self, Document, Format};
 use fop_resources::Uri;
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;

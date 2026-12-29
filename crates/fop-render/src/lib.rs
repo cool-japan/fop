@@ -3,9 +3,34 @@
 //! Each renderer turns the pages of `fop-layout` into one format: PDF, SVG, PostScript, PNG,
 //! JPEG or text. `convert` makes the whole output of a document, and `stream` takes the pages
 //! one by one and writes them as they are finished; see [`Conversion::lay_out`].
+//!
+//! With the standard fonts and the default settings, a renderer needs nothing else:
+//!
+//! ```
+//! use fop_core::FoTreeBuilder;
+//! use fop_render::PdfRenderer;
+//!
+//! let fo = FoTreeBuilder::new().parse_str(
+//!     r#"<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
+//!       <fo:layout-master-set>
+//!         <fo:simple-page-master master-name="page"><fo:region-body/></fo:simple-page-master>
+//!       </fo:layout-master-set>
+//!       <fo:page-sequence master-reference="page">
+//!         <fo:flow flow-name="xsl-region-body"><fo:block>Hello</fo:block></fo:flow>
+//!       </fo:page-sequence>
+//!     </fo:root>"#,
+//! )?;
+//! let pdf = PdfRenderer::new().convert(&fo)?;
+//! assert!(pdf.starts_with(b"%PDF-"));
+//! # Ok::<(), fop_render::FopError>(())
+//! ```
+//!
+//! [`Engine`] has fonts, access to files and limits for many documents, and [`job`] goes
+//! from the bytes of a document to those of the output in one call.
 
 mod engine;
 mod image_pixels;
+pub mod job;
 mod output;
 mod paint;
 mod parallel;

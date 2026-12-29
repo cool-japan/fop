@@ -34,34 +34,14 @@ fn predefined_entity(name: &str) -> Option<&'static str> {
     })
 }
 
-/// Entity resolver for handling XML entities
-#[derive(Debug, Clone)]
-pub struct EntityResolver {
-    entities: HashMap<String, String>,
-}
+/// Resolves references to characters and to predefined entities
+///
+/// Entities of the document type declaration are expanded before.
+struct EntityResolver;
 
 impl EntityResolver {
-    /// Create a new entity resolver with built-in entities
-    pub fn new() -> Self {
-        let mut entities = HashMap::new();
-
-        // Built-in XML entities
-        entities.insert("amp".to_string(), "&".to_string());
-        entities.insert("lt".to_string(), "<".to_string());
-        entities.insert("gt".to_string(), ">".to_string());
-        entities.insert("quot".to_string(), "\"".to_string());
-        entities.insert("apos".to_string(), "'".to_string());
-
-        Self { entities }
-    }
-
-    /// Add a custom entity
-    pub fn add_entity(&mut self, name: String, value: String) {
-        self.entities.insert(name, value);
-    }
-
     /// Resolve an entity reference
-    pub fn resolve(&self, entity: &str, location: Location) -> Result<String> {
+    fn resolve(&self, entity: &str, location: Location) -> Result<String> {
         // Handle numeric character references
         if let Some(hex_str) = entity
             .strip_prefix("#x")
@@ -91,9 +71,8 @@ impl EntityResolver {
         }
 
         // Named entity
-        self.entities
-            .get(entity)
-            .cloned()
+        predefined_entity(entity)
+            .map(str::to_string)
             .ok_or_else(|| FopError::EntityError {
                 message: format!("Unknown entity: &{};", entity),
                 location,
@@ -101,7 +80,7 @@ impl EntityResolver {
     }
 
     /// Resolve all entities in a string
-    pub fn resolve_entities(&self, text: &str, location: Location) -> Result<String> {
+    fn resolve_entities(&self, text: &str, location: Location) -> Result<String> {
         let mut result = String::new();
         let mut chars = text.chars().peekable();
 
@@ -136,25 +115,6 @@ impl EntityResolver {
         }
 
         Ok(result)
-    }
-}
-
-impl Default for EntityResolver {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-/// Processing instruction data
-#[derive(Debug, Clone, PartialEq)]
-pub struct ProcessingInstruction {
-    pub target: String,
-    pub data: Option<String>,
-}
-
-impl ProcessingInstruction {
-    pub fn new(target: String, data: Option<String>) -> Self {
-        Self { target, data }
     }
 }
 
@@ -195,10 +155,6 @@ pub struct XmlParser<R: BufRead> {
     warnings: Vec<(DiagnosticCode, String, Location)>,
     /// Namespace scope stack — push on Start/Empty, pop on End/Empty
     namespace_stack: Vec<NamespaceScope>,
-    /// Entity resolver
-    entity_resolver: EntityResolver,
-    /// Processing instructions encountered
-    processing_instructions: Vec<ProcessingInstruction>,
 }
 
 impl<R: BufRead> XmlParser<R> {
@@ -241,24 +197,7 @@ impl<R: BufRead> XmlParser<R> {
             defaulted_bytes: Cell::new(0),
             warnings: Vec::new(),
             namespace_stack: Vec::new(),
-            entity_resolver: EntityResolver::new(),
-            processing_instructions: Vec::new(),
         }
-    }
-
-    /// Get the entity resolver
-    pub fn entity_resolver(&self) -> &EntityResolver {
-        &self.entity_resolver
-    }
-
-    /// Get a mutable reference to the entity resolver
-    pub fn entity_resolver_mut(&mut self) -> &mut EntityResolver {
-        &mut self.entity_resolver
-    }
-
-    /// Get processing instructions
-    pub fn processing_instructions(&self) -> &[ProcessingInstruction] {
-        &self.processing_instructions
     }
 
     /// Get the location (line and column, both from 1) where the last event starts
@@ -319,14 +258,7 @@ impl<R: BufRead> XmlParser<R> {
                     return Ok(event);
                 }
                 Event::PI(pi) => {
-                    let target = self.decode(pi.target(), "processing instruction")?;
-                    let data = self.decode(pi.content(), "processing instruction")?;
-                    let data = data.trim_start();
-                    self.processing_instructions
-                        .push(ProcessingInstruction::new(
-                            target,
-                            (!data.is_empty()).then(|| data.to_string()),
-                        ));
+                    self.decode(pi.as_ref(), "processing instruction")?;
                     return Ok(event);
                 }
                 _ => return Ok(event),
@@ -386,7 +318,6 @@ impl<R: BufRead> XmlParser<R> {
                     .push((DiagnosticCode::ExternalEntity, message, location));
                 Ok(true)
             }
-            None if self.entity_resolver.entities.contains_key(&name) => Ok(false),
             // Reached only where the reader cannot know, because declarations
             // may be in an external subset
             None => Err(FopError::EntityError {
@@ -399,7 +330,7 @@ impl<R: BufRead> XmlParser<R> {
     /// The text of a character reference or a reference to a predefined entity
     pub fn resolve_reference(&self, reference: &BytesRef<'_>) -> Result<String> {
         let name = self.decode(reference.as_ref(), "entity reference")?;
-        self.entity_resolver.resolve(&name, self.location())
+        EntityResolver.resolve(&name, self.location())
     }
 
     /// Convert an error of the reader.
@@ -420,21 +351,16 @@ impl<R: BufRead> XmlParser<R> {
             quick_xml::Error::Io(error) => error.to_string(),
             error => error.to_string(),
         };
-        FopError::XmlErrorWithLocation {
-            message,
-            location,
-            suggestion: None,
-        }
+        FopError::XmlError { message, location }
     }
 
     /// Get a slice of the input, which the source has decoded, as a string.
     fn decode(&self, bytes: &[u8], what: &str) -> Result<String> {
         match std::str::from_utf8(bytes) {
             Ok(text) => Ok(text.to_string()),
-            Err(error) => Err(FopError::XmlErrorWithLocation {
+            Err(error) => Err(FopError::XmlError {
                 message: format!("Invalid UTF-8 in {what}: {error}"),
                 location: self.location(),
-                suggestion: None,
             }),
         }
     }
@@ -525,10 +451,9 @@ impl<R: BufRead> XmlParser<R> {
             None if prefix.is_empty() => Namespace::from_uri(""),
             // The reader checks this too, but not in entities.
             None => {
-                return Err(FopError::XmlErrorWithLocation {
+                return Err(FopError::XmlError {
                     message: format!("undeclared namespace prefix `{prefix}`"),
                     location: self.location(),
-                    suggestion: None,
                 })
             }
         };
@@ -551,10 +476,9 @@ impl<R: BufRead> XmlParser<R> {
         &self,
         start: &BytesStart,
     ) -> Result<Vec<(String, String)>> {
-        let failed = |error: &dyn std::fmt::Display| FopError::XmlErrorWithLocation {
+        let failed = |error: &dyn std::fmt::Display| FopError::XmlError {
             message: format!("Attribute parsing error: {error}"),
             location: self.location(),
-            suggestion: None,
         };
         let mut attributes = Vec::new();
         for attribute in start.attributes() {
@@ -600,8 +524,7 @@ impl<R: BufRead> XmlParser<R> {
     pub fn extract_text(&self, text: &[u8]) -> Result<String> {
         let text = self.decode(text, "text")?;
         if text.contains('&') {
-            self.entity_resolver
-                .resolve_entities(&text, self.location())
+            EntityResolver.resolve_entities(&text, self.location())
         } else {
             Ok(text)
         }

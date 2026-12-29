@@ -18,7 +18,6 @@
 pub mod converter;
 pub mod engine;
 pub mod error;
-pub mod job;
 
 use converter::FopConverter;
 use engine::Engine;

@@ -72,12 +72,6 @@ impl FoNode {
     pub fn has_children(&self) -> bool {
         self.first_child.is_some()
     }
-
-    /// Whether the node has no parent
-    #[must_use]
-    pub fn is_root(&self) -> bool {
-        self.parent.is_none()
-    }
 }
 
 /// What a node is
@@ -504,34 +498,6 @@ impl FoNodeData {
                 .is_some_and(|element| element.content_model().text),
         }
     }
-
-    /// Whether this defines page masters
-    #[must_use]
-    pub fn is_layout_master(&self) -> bool {
-        matches!(
-            self,
-            Self::LayoutMasterSet
-                | Self::SimplePageMaster { .. }
-                | Self::PageSequenceMaster { .. }
-                | Self::RepeatablePageMasterAlternatives { .. }
-                | Self::ConditionalPageMasterReference { .. }
-                | Self::SinglePageMasterReference { .. }
-                | Self::RepeatablePageMasterReference { .. }
-        )
-    }
-
-    /// Whether this is a region of a page master
-    #[must_use]
-    pub fn is_region(&self) -> bool {
-        matches!(
-            self,
-            Self::RegionBody { .. }
-                | Self::RegionBefore { .. }
-                | Self::RegionAfter { .. }
-                | Self::RegionStart { .. }
-                | Self::RegionEnd { .. }
-        )
-    }
 }
 
 #[cfg(test)]
@@ -544,7 +510,6 @@ mod tests {
             region_name: "xsl-region-body".to_string(),
         };
         assert_eq!(region.element_name(), "region-body");
-        assert!(region.is_region());
         assert_eq!(FoNodeData::Text(String::new()).element_name(), "#text");
         let unknown = FoNodeData::UnsupportedElement {
             element_name: "blok".to_string(),

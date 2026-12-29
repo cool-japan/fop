@@ -2,9 +2,6 @@
 //!
 //! All lengths are stored internally as millipoints (1/1000 of a point).
 //! This provides sufficient precision while using integer arithmetic.
-//!
-//! Font-relative units (em, ex) are stored as enum variants and require
-//! a FontContext to resolve to absolute lengths.
 
 use std::fmt;
 
@@ -13,55 +10,6 @@ use std::fmt;
 /// [`Length`] ends at 2.1 million points. One paragraph with 50 000 inlines of 40
 /// characters is longer when it is measured as a single line.
 pub type Mpt = i64;
-
-/// Unit type for length measurements
-///
-/// Supports both absolute units (stored as millipoints) and font-relative
-/// units (em, ex) that require a FontContext for resolution.
-#[derive(Debug, Copy, Clone, PartialEq)]
-pub enum LengthUnit {
-    /// Absolute length in millipoints
-    Absolute(i32),
-    /// Font-size relative unit (1em = font-size)
-    Em(f64),
-    /// X-height relative unit (1ex ≈ 0.5em for Latin fonts)
-    Ex(f64),
-}
-
-/// Context for resolving font-relative units
-///
-/// Contains the current font size and x-height needed to resolve
-/// em and ex units to absolute lengths.
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
-pub struct FontContext {
-    /// Current font size
-    pub font_size: Length,
-    /// X-height of the current font (typically ~0.5em)
-    pub x_height: Length,
-}
-
-impl FontContext {
-    /// Create a new font context
-    ///
-    /// The x_height will be calculated as 0.5 times the font_size
-    /// if not explicitly provided.
-    #[must_use = "this returns a new value without modifying anything"]
-    pub fn new(font_size: Length) -> Self {
-        Self {
-            font_size,
-            x_height: font_size / 2,
-        }
-    }
-
-    /// Create a new font context with explicit x-height
-    #[must_use = "this returns a new value without modifying anything"]
-    pub fn with_x_height(font_size: Length, x_height: Length) -> Self {
-        Self {
-            font_size,
-            x_height,
-        }
-    }
-}
 
 /// Length measurement stored as millipoints (1/1000 point)
 ///
@@ -75,10 +23,6 @@ impl FontContext {
 /// profile, so an extreme value in a document can neither panic nor wrap round
 /// to the opposite sign. Use the `checked_*` methods where the caller has to
 /// know that a result did not fit.
-///
-/// Font-relative units:
-/// - 1em = current font-size
-/// - 1ex = x-height of current font (typically ~0.5em)
 #[derive(Copy, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Length {
     millipoints: i32,
@@ -171,90 +115,6 @@ impl Length {
     #[must_use = "this returns a new value without modifying anything"]
     pub const fn from_millipoints(millipoints: i32) -> Self {
         Self { millipoints }
-    }
-
-    /// Create a font-relative length in em units
-    ///
-    /// 1em equals the current font-size. The returned LengthUnit
-    /// must be resolved with a FontContext to get an absolute length.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use fop_types::{Length, FontContext, LengthUnit};
-    ///
-    /// let em_unit = LengthUnit::Em(1.5);
-    /// let context = FontContext::new(Length::from_pt(12.0));
-    /// let resolved = Length::resolve_unit(&em_unit, &context);
-    /// assert_eq!(resolved, Length::from_pt(18.0)); // 1.5 * 12pt
-    /// ```
-    #[inline]
-    #[must_use = "this returns a new value without modifying anything"]
-    pub fn from_em(em: f64) -> LengthUnit {
-        LengthUnit::Em(em)
-    }
-
-    /// Create a font-relative length in ex units
-    ///
-    /// 1ex equals the x-height of the current font (typically ~0.5em).
-    /// The returned LengthUnit must be resolved with a FontContext
-    /// to get an absolute length.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use fop_types::{Length, FontContext, LengthUnit};
-    ///
-    /// let ex_unit = LengthUnit::Ex(2.0);
-    /// let context = FontContext::new(Length::from_pt(12.0));
-    /// let resolved = Length::resolve_unit(&ex_unit, &context);
-    /// // 2.0 * 6pt (x-height is 0.5 * font-size)
-    /// assert_eq!(resolved, Length::from_pt(12.0));
-    /// ```
-    #[inline]
-    #[must_use = "this returns a new value without modifying anything"]
-    pub fn from_ex(ex: f64) -> LengthUnit {
-        LengthUnit::Ex(ex)
-    }
-
-    /// Resolve a LengthUnit to an absolute Length using a FontContext
-    ///
-    /// For absolute units, returns the length directly.
-    /// For em units, multiplies by the font size.
-    /// For ex units, multiplies by the x-height.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use fop_types::{Length, FontContext, LengthUnit};
-    ///
-    /// let context = FontContext::new(Length::from_pt(12.0));
-    ///
-    /// // Absolute unit
-    /// let abs = LengthUnit::Absolute(12000);
-    /// assert_eq!(Length::resolve_unit(&abs, &context), Length::from_pt(12.0));
-    ///
-    /// // Em unit
-    /// let em = LengthUnit::Em(1.5);
-    /// assert_eq!(Length::resolve_unit(&em, &context), Length::from_pt(18.0));
-    ///
-    /// // Ex unit
-    /// let ex = LengthUnit::Ex(2.0);
-    /// assert_eq!(Length::resolve_unit(&ex, &context), Length::from_pt(12.0));
-    /// ```
-    #[must_use = "computed value is not stored automatically"]
-    pub fn resolve_unit(unit: &LengthUnit, context: &FontContext) -> Self {
-        match unit {
-            LengthUnit::Absolute(millipoints) => Self::from_millipoints(*millipoints),
-            LengthUnit::Em(em) => {
-                let font_size_milli = context.font_size.millipoints() as f64;
-                Self::from_millipoints((em * font_size_milli).round() as i32)
-            }
-            LengthUnit::Ex(ex) => {
-                let x_height_milli = context.x_height.millipoints() as f64;
-                Self::from_millipoints((ex * x_height_milli).round() as i32)
-            }
-        }
     }
 
     /// Get the value in points
@@ -571,171 +431,6 @@ mod tests {
         // 2.54cm ≈ 72pt (1 inch)
         assert!(format!("{}", from_cm).contains("pt"));
     }
-
-    // Font-relative unit tests
-    #[test]
-    fn test_font_context_new() {
-        let context = FontContext::new(Length::from_pt(12.0));
-        assert_eq!(context.font_size, Length::from_pt(12.0));
-        // x-height should be 0.5 * font-size = 6pt
-        assert_eq!(context.x_height, Length::from_pt(6.0));
-    }
-
-    #[test]
-    fn test_font_context_with_x_height() {
-        let context = FontContext::with_x_height(Length::from_pt(12.0), Length::from_pt(5.0));
-        assert_eq!(context.font_size, Length::from_pt(12.0));
-        assert_eq!(context.x_height, Length::from_pt(5.0));
-    }
-
-    #[test]
-    fn test_em_unit_creation() {
-        let em = Length::from_em(1.5);
-        assert_eq!(em, LengthUnit::Em(1.5));
-    }
-
-    #[test]
-    fn test_ex_unit_creation() {
-        let ex = Length::from_ex(2.0);
-        assert_eq!(ex, LengthUnit::Ex(2.0));
-    }
-
-    #[test]
-    fn test_resolve_absolute_unit() {
-        let context = FontContext::new(Length::from_pt(12.0));
-        let unit = LengthUnit::Absolute(12000);
-        let resolved = Length::resolve_unit(&unit, &context);
-        assert_eq!(resolved, Length::from_pt(12.0));
-    }
-
-    #[test]
-    fn test_resolve_em_unit_one_em() {
-        let context = FontContext::new(Length::from_pt(12.0));
-        let unit = Length::from_em(1.0);
-        let resolved = Length::resolve_unit(&unit, &context);
-        assert_eq!(resolved, Length::from_pt(12.0));
-    }
-
-    #[test]
-    fn test_resolve_em_unit_one_and_half_em() {
-        let context = FontContext::new(Length::from_pt(12.0));
-        let unit = Length::from_em(1.5);
-        let resolved = Length::resolve_unit(&unit, &context);
-        assert_eq!(resolved, Length::from_pt(18.0));
-    }
-
-    #[test]
-    fn test_resolve_em_unit_fractional() {
-        let context = FontContext::new(Length::from_pt(10.0));
-        let unit = Length::from_em(0.8);
-        let resolved = Length::resolve_unit(&unit, &context);
-        assert_eq!(resolved, Length::from_pt(8.0));
-    }
-
-    #[test]
-    fn test_resolve_ex_unit_one_ex() {
-        let context = FontContext::new(Length::from_pt(12.0));
-        let unit = Length::from_ex(1.0);
-        let resolved = Length::resolve_unit(&unit, &context);
-        // x-height is 6pt (0.5 * 12pt)
-        assert_eq!(resolved, Length::from_pt(6.0));
-    }
-
-    #[test]
-    fn test_resolve_ex_unit_two_ex() {
-        let context = FontContext::new(Length::from_pt(12.0));
-        let unit = Length::from_ex(2.0);
-        let resolved = Length::resolve_unit(&unit, &context);
-        // 2 * 6pt = 12pt
-        assert_eq!(resolved, Length::from_pt(12.0));
-    }
-
-    #[test]
-    fn test_resolve_ex_unit_with_custom_x_height() {
-        let context = FontContext::with_x_height(Length::from_pt(12.0), Length::from_pt(5.0));
-        let unit = Length::from_ex(2.0);
-        let resolved = Length::resolve_unit(&unit, &context);
-        assert_eq!(resolved, Length::from_pt(10.0));
-    }
-
-    #[test]
-    fn test_em_with_different_font_sizes() {
-        // Test with 16pt font
-        let context16 = FontContext::new(Length::from_pt(16.0));
-        let unit = Length::from_em(1.0);
-        assert_eq!(
-            Length::resolve_unit(&unit, &context16),
-            Length::from_pt(16.0)
-        );
-
-        // Test with 24pt font
-        let context24 = FontContext::new(Length::from_pt(24.0));
-        assert_eq!(
-            Length::resolve_unit(&unit, &context24),
-            Length::from_pt(24.0)
-        );
-    }
-
-    #[test]
-    fn test_ex_with_different_font_sizes() {
-        // Test with 16pt font (x-height = 8pt)
-        let context16 = FontContext::new(Length::from_pt(16.0));
-        let unit = Length::from_ex(1.0);
-        assert_eq!(
-            Length::resolve_unit(&unit, &context16),
-            Length::from_pt(8.0)
-        );
-
-        // Test with 20pt font (x-height = 10pt)
-        let context20 = FontContext::new(Length::from_pt(20.0));
-        assert_eq!(
-            Length::resolve_unit(&unit, &context20),
-            Length::from_pt(10.0)
-        );
-    }
-
-    #[test]
-    fn test_em_negative_values() {
-        let context = FontContext::new(Length::from_pt(12.0));
-        let unit = Length::from_em(-1.0);
-        let resolved = Length::resolve_unit(&unit, &context);
-        assert_eq!(resolved, Length::from_pt(-12.0));
-    }
-
-    #[test]
-    fn test_ex_negative_values() {
-        let context = FontContext::new(Length::from_pt(12.0));
-        let unit = Length::from_ex(-2.0);
-        let resolved = Length::resolve_unit(&unit, &context);
-        assert_eq!(resolved, Length::from_pt(-12.0));
-    }
-
-    #[test]
-    fn test_em_zero() {
-        let context = FontContext::new(Length::from_pt(12.0));
-        let unit = Length::from_em(0.0);
-        let resolved = Length::resolve_unit(&unit, &context);
-        assert_eq!(resolved, Length::ZERO);
-    }
-
-    #[test]
-    fn test_ex_zero() {
-        let context = FontContext::new(Length::from_pt(12.0));
-        let unit = Length::from_ex(0.0);
-        let resolved = Length::resolve_unit(&unit, &context);
-        assert_eq!(resolved, Length::ZERO);
-    }
-
-    #[test]
-    fn test_length_unit_equality() {
-        assert_eq!(LengthUnit::Em(1.5), LengthUnit::Em(1.5));
-        assert_eq!(LengthUnit::Ex(2.0), LengthUnit::Ex(2.0));
-        assert_eq!(LengthUnit::Absolute(12000), LengthUnit::Absolute(12000));
-
-        assert_ne!(LengthUnit::Em(1.5), LengthUnit::Em(2.0));
-        assert_ne!(LengthUnit::Ex(1.0), LengthUnit::Ex(2.0));
-        assert_ne!(LengthUnit::Em(1.0), LengthUnit::Ex(1.0));
-    }
 }
 
 #[cfg(test)]
@@ -932,45 +627,6 @@ mod length_extra_tests {
 
     // --- FontContext ---
 
-    #[test]
-    fn test_font_context_x_height_is_half_font_size() {
-        let ctx = FontContext::new(Length::from_pt(20.0));
-        assert!(approx(ctx.x_height.to_pt(), 10.0));
-    }
-
-    #[test]
-    fn test_font_context_with_x_height_explicit() {
-        let ctx = FontContext::with_x_height(Length::from_pt(16.0), Length::from_pt(7.0));
-        assert!(approx(ctx.x_height.to_pt(), 7.0));
-        assert!(approx(ctx.font_size.to_pt(), 16.0));
-    }
-
-    #[test]
-    fn test_em_resolution_large_font() {
-        // 2.5em with 24pt font = 60pt
-        let ctx = FontContext::new(Length::from_pt(24.0));
-        let unit = Length::from_em(2.5);
-        let resolved = Length::resolve_unit(&unit, &ctx);
-        assert!(approx(resolved.to_pt(), 60.0));
-    }
-
-    #[test]
-    fn test_ex_resolution_custom_x_height() {
-        // 3ex with x-height=4pt = 12pt
-        let ctx = FontContext::with_x_height(Length::from_pt(12.0), Length::from_pt(4.0));
-        let unit = Length::from_ex(3.0);
-        let resolved = Length::resolve_unit(&unit, &ctx);
-        assert!(approx(resolved.to_pt(), 12.0));
-    }
-
-    #[test]
-    fn test_resolve_absolute_unit_large() {
-        let ctx = FontContext::new(Length::from_pt(12.0));
-        let unit = LengthUnit::Absolute(595276); // A4 width in millipoints approx
-        let resolved = Length::resolve_unit(&unit, &ctx);
-        assert_eq!(resolved.millipoints(), 595276);
-    }
-
     // --- Display/Debug ---
 
     #[test]
@@ -1005,28 +661,6 @@ mod length_extra_tests {
     }
 
     // --- LengthUnit Debug ---
-
-    #[test]
-    fn test_length_unit_debug_em() {
-        let unit = LengthUnit::Em(1.5);
-        let s = format!("{:?}", unit);
-        assert!(s.contains("Em"));
-        assert!(s.contains("1.5"));
-    }
-
-    #[test]
-    fn test_length_unit_debug_ex() {
-        let unit = LengthUnit::Ex(2.0);
-        let s = format!("{:?}", unit);
-        assert!(s.contains("Ex"));
-    }
-
-    #[test]
-    fn test_length_unit_debug_absolute() {
-        let unit = LengthUnit::Absolute(12000);
-        let s = format!("{:?}", unit);
-        assert!(s.contains("Absolute"));
-    }
 }
 
 #[cfg(test)]

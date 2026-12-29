@@ -367,7 +367,8 @@ fn wasm_conformance_idempotent_pdf_conversion() {
     // The WASM JS wrapper calls the Rust function each time a user triggers
     // a "Download PDF" action.  Two calls with identical input must produce
     // byte-for-byte identical output so that browser caching / comparison
-    // logic is reliable.
+    // logic is reliable. The document has a creation time of its own in its XMP
+    // packet; without one, the file has the time of the conversion.
     let fo = r#"<?xml version="1.0" encoding="UTF-8"?>
 <fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
   <fo:layout-master-set>
@@ -378,6 +379,15 @@ fn wasm_conformance_idempotent_pdf_conversion() {
       <fo:region-body/>
     </fo:simple-page-master>
   </fo:layout-master-set>
+  <fo:declarations>
+    <x:xmpmeta xmlns:x="adobe:ns:meta/">
+      <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+        <rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/">
+          <xmp:CreateDate>2026-01-02T03:04:05Z</xmp:CreateDate>
+        </rdf:Description>
+      </rdf:RDF>
+    </x:xmpmeta>
+  </fo:declarations>
   <fo:page-sequence master-reference="A4">
     <fo:flow flow-name="xsl-region-body">
       <fo:block font-size="14pt" font-weight="bold">Idempotency Report</fo:block>
@@ -390,20 +400,14 @@ fn wasm_conformance_idempotent_pdf_conversion() {
 </fo:root>"#;
 
     let render = || FopConverter::fo_to_pdf(fo).expect("test: the render must succeed");
-    // The files have the time in seconds. If one ends between the two, they are made again.
-    let mut pairs = (0..5).map(|_| (render(), render()));
-    let last = (render(), render());
-    let (first, second) = pairs.find(|(a, b)| a == b).unwrap_or(last);
+    let (first, second) = (render(), render());
 
     assert!(
         first.starts_with(b"%PDF-"),
         "first render must be a valid PDF"
     );
-    assert_eq!(
-        first.len(),
-        second.len(),
-        "idempotent renders must produce identical byte counts"
-    );
+    let created = b"/CreationDate (D:20260102030405Z)";
+    assert!(first.windows(created.len()).any(|part| part == created));
     assert_eq!(
         first, second,
         "idempotent renders must be byte-for-byte equal"

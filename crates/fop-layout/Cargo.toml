@@ -28,7 +28,6 @@ fop-context = { workspace = true }
 fop-resources = { workspace = true }
 fop-fonts = { workspace = true }
 fop-core = { workspace = true }
-log = { workspace = true }
 
 [dev-dependencies]
 oxiarc-png = { workspace = true }

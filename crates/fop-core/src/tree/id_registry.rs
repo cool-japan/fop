@@ -37,13 +37,6 @@ impl IdRegistry {
     /// # Returns
     /// * `Ok(())` if the ID was registered successfully
     /// * `Err(FopError::DuplicateId)` if the ID is already registered
-    ///
-    /// # Example
-    /// ```ignore
-    /// let mut registry = IdRegistry::new();
-    /// let node_id = NodeId::from_index(5);
-    /// registry.register_id("chapter1".to_string(), node_id)?;
-    /// ```
     pub fn register_id(&mut self, id: String, node_id: NodeId) -> Result<()> {
         if let Some(existing_node) = self.id_to_node.get(&id) {
             return Err(FopError::Generic(format!(
@@ -66,26 +59,8 @@ impl IdRegistry {
     /// # Returns
     /// * `Some(NodeId)` if the ID is registered
     /// * `None` if the ID is not found
-    ///
-    /// # Example
-    /// ```ignore
-    /// if let Some(node_id) = registry.lookup_id("chapter1") {
-    ///     println!("Found node: {}", node_id);
-    /// }
-    /// ```
     pub fn lookup_id(&self, id: &str) -> Option<NodeId> {
         self.id_to_node.get(id).copied()
-    }
-
-    /// Validate that all IDs are unique
-    ///
-    /// This method always returns `Ok(())` because uniqueness
-    /// is enforced during registration. It exists for API completeness
-    /// and future validation needs.
-    pub fn validate_unique_ids(&self) -> Result<()> {
-        // Uniqueness is enforced during register_id()
-        // This method exists for API completeness
-        Ok(())
     }
 
     /// Check if an ID is registered
@@ -221,19 +196,6 @@ mod tests {
         registry.clear();
         assert!(registry.is_empty());
         assert_eq!(registry.lookup_id("chapter1"), None);
-    }
-
-    #[test]
-    fn test_validate_unique_ids() {
-        let mut registry = IdRegistry::new();
-        let node1 = NodeId::from_index(10);
-
-        registry
-            .register_id("chapter1".to_string(), node1)
-            .expect("test: should succeed");
-
-        // Validation should always succeed since uniqueness is enforced
-        assert!(registry.validate_unique_ids().is_ok());
     }
 
     #[test]

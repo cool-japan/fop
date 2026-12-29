@@ -1,12 +1,39 @@
 //! One conversion, from the document to the bytes of the output
 //!
-//! The same steps as in the `fop` command, for output that is one document.
+//! [`convert`] takes the same steps as the `fop` command: it counts what the job uses,
+//! reports problems of the document, and sets plain text without a look at its fonts.
+//!
+//! ```
+//! use fop_context::CollectSink;
+//! use fop_render::job::{convert, Document, Format};
+//! use fop_render::Engine;
+//! use std::sync::Arc;
+//!
+//! # fn main() -> fop_types::Result<()> {
+//! let document = r#"<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
+//!   <fo:layout-master-set>
+//!     <fo:simple-page-master master-name="page"><fo:region-body/></fo:simple-page-master>
+//!   </fo:layout-master-set>
+//!   <fo:page-sequence master-reference="page">
+//!     <fo:flow flow-name="xsl-region-body"><fo:block>Hello</fo:block></fo:flow>
+//!   </fo:page-sequence>
+//! </fo:root>"#;
+//! let engine = Engine::default();
+//! let events = Arc::new(CollectSink::default());
+//! let document = Document::Text(document);
+//! let output = (Format::Text, Vec::new());
+//! let text = convert(&engine, engine.context(), events.clone(), document, None, output)?;
+//! assert_eq!(String::from_utf8_lossy(&text).trim(), "Hello");
+//! assert!(events.take().is_empty());
+//! # Ok(())
+//! # }
+//! ```
 
+use crate::{Engine, LimitedOutput, PdfRenderer, SvgRenderer, TextRenderer};
 use fop_context::{Action, Context, ContextBuilder, Event, EventSink, Limits, Resource};
 use fop_core::xml::ParseLimits;
 use fop_core::{FoTree, FoTreeBuilder};
 use fop_fonts::{FontPolicy, FontSet, StandardFonts};
-use fop_render::{Engine, LimitedOutput, PdfRenderer, SvgRenderer, TextRenderer};
 use fop_resources::Uri;
 use fop_types::{FopError, Result};
 use std::io::Write;

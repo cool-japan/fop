@@ -647,6 +647,19 @@ fn markers_go_on_in_inlines_wrappers_and_blocks() {
     }
 }
 
+/// 6.13.6: a marker has no `fo:retrieve-marker` in it. One that is there finds nothing
+/// instead of itself.
+#[test]
+fn a_marker_does_not_retrieve_itself() {
+    let retrieve = r#"<fo:retrieve-marker retrieve-class-name="m"/>"#;
+    let head = before(&format!("<fo:block>[{retrieve}]</fo:block>"));
+    let marker = format!(r#"<fo:marker marker-class-name="m">A{retrieve}</fo:marker>"#);
+    let content = format!("<fo:block>{marker}x</fo:block>");
+    let tree = document((100, 72), REGIONS, &sequence("", &head, &content));
+    let (pages, _) = events(&tree);
+    assert_eq!(pages.texts(0), ["[A]", "x"]);
+}
+
 /// `retrieve-boundary`, and the last marker of a class is carried over blank pages.
 #[test]
 fn markers_are_carried_as_far_as_their_boundary() {

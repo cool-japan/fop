@@ -301,7 +301,7 @@ fn error_location(error: &FopError) -> Option<Location> {
     match error {
         FopError::NotAnFoDocument { location, .. }
         | FopError::LimitExceeded { location, .. }
-        | FopError::XmlErrorWithLocation { location, .. } => Some(*location),
+        | FopError::XmlError { location, .. } => Some(*location),
         _ => None,
     }
 }

@@ -17,8 +17,6 @@ pub const IMAGE_UNSUPPORTED_FORMAT: EventId = EventId::new("images.unsupported-f
 pub const IMAGE_DAMAGED: EventId = EventId::new("images.damaged");
 /// The image has more pixels than allowed
 pub const IMAGE_TOO_LARGE: EventId = EventId::new("images.too-large");
-/// The output cannot show transparency; the image is painted on white
-pub const IMAGE_ALPHA_FLATTENED: EventId = EventId::new("images.alpha-flattened");
 
 #[cfg(test)]
 mod tests {
@@ -37,7 +35,6 @@ mod tests {
             IMAGE_UNSUPPORTED_FORMAT,
             IMAGE_DAMAGED,
             IMAGE_TOO_LARGE,
-            IMAGE_ALPHA_FLATTENED,
         ]
         .map(|id| (id.as_str(), apache_key(id)));
         assert_eq!(
@@ -50,7 +47,6 @@ mod tests {
                 ("images.unsupported-format", Some("imageError")),
                 ("images.damaged", Some("imageError")),
                 ("images.too-large", None),
-                ("images.alpha-flattened", None),
             ]
         );
     }

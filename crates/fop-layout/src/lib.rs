@@ -2,7 +2,8 @@
 //!
 //! [`DocumentLayout`] turns the formatting object tree of `fop-core` into pages with
 //! positioned areas, and hands each page to a [`PageSink`](area::PageSink) as soon as it
-//! is finished. The renderers of `fop-render` are such sinks. What it cannot do or has to do in another way it reports; see [`events`].
+//! is finished. The renderers of `fop-render` are such sinks. What it cannot do or has to
+//! do in another way it reports; see [`events`].
 //!
 //! # Example
 //!

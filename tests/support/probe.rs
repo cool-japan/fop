@@ -317,8 +317,7 @@ fn build_word(glyphs: &[(&TextRun, &Glyph)], left: f64, top: f64) -> Word {
 }
 
 /// Differences between two PDF files as a reader sees them, empty if there are
-/// none. This is the oracle for comparing two pipelines: it covers every page,
-/// every position and every style, unlike `AreaTree::diff` (finding stream-v04).
+/// none: every page, every position and every style is compared.
 pub fn differences(a: &Probe, b: &Probe, tolerance: f64) -> Vec<String> {
     let mut found = Vec::new();
     if a.pages.len() != b.pages.len() {

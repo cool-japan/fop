@@ -119,7 +119,7 @@ fn test_cdata_section() {
 
 #[test]
 fn test_entity_resolution_builtin() {
-    let resolver = EntityResolver::new();
+    let resolver = EntityResolver;
     let location = Location::new(1, 1);
 
     assert_eq!(
@@ -156,7 +156,7 @@ fn test_entity_resolution_builtin() {
 
 #[test]
 fn test_entity_resolution_numeric_decimal() {
-    let resolver = EntityResolver::new();
+    let resolver = EntityResolver;
     let location = Location::new(1, 1);
 
     // &#65; = 'A'
@@ -177,7 +177,7 @@ fn test_entity_resolution_numeric_decimal() {
 
 #[test]
 fn test_entity_resolution_numeric_hex() {
-    let resolver = EntityResolver::new();
+    let resolver = EntityResolver;
     let location = Location::new(1, 1);
 
     // &#x41; = 'A'
@@ -203,22 +203,8 @@ fn test_entity_resolution_numeric_hex() {
 }
 
 #[test]
-fn test_entity_resolution_custom() {
-    let mut resolver = EntityResolver::new();
-    resolver.add_entity("copy".to_string(), "©".to_string());
-
-    let location = Location::new(1, 1);
-    assert_eq!(
-        resolver
-            .resolve("copy", location)
-            .expect("test: should succeed"),
-        "©"
-    );
-}
-
-#[test]
 fn test_entity_resolution_in_text() {
-    let resolver = EntityResolver::new();
+    let resolver = EntityResolver;
     let location = Location::new(1, 1);
 
     let text = "Price: &#36;100 &amp; up";
@@ -230,40 +216,35 @@ fn test_entity_resolution_in_text() {
 
 #[test]
 fn test_entity_resolution_unknown() {
-    let resolver = EntityResolver::new();
+    let resolver = EntityResolver;
     let location = Location::new(1, 1);
 
     let result = resolver.resolve("unknown", location);
     assert!(result.is_err());
 }
 
+/// They arrive as they are written, before the root element as in it.
 #[test]
 fn test_processing_instruction() {
     let xml = r#"<?xml version="1.0"?>
 <?xml-stylesheet type="text/xsl" href="style.xsl"?>
-<?fop-renderer backend="pdf"?>
-<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
-</fo:root>"#;
-
-    let cursor = Cursor::new(xml);
-    let mut parser = XmlParser::new(cursor);
-
+<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format"><?fop-renderer?></fo:root>"#;
+    let mut parser = XmlParser::new(Cursor::new(xml));
+    let mut found = Vec::new();
     loop {
-        match parser.read_event() {
-            Ok(Event::Eof) => break,
-            Ok(_) => {}
-            Err(e) => panic!("Parse error: {}", e),
+        match parser.read_event().expect("test: well-formed") {
+            Event::Eof => break,
+            Event::PI(pi) => found.push(String::from_utf8_lossy(&pi).into_owned()),
+            _ => {}
         }
     }
-
-    let pis = parser.processing_instructions();
-    assert_eq!(pis.len(), 2);
-
-    assert_eq!(pis[0].target, "xml-stylesheet");
-    assert!(pis[0].data.is_some());
-
-    assert_eq!(pis[1].target, "fop-renderer");
-    assert!(pis[1].data.is_some());
+    assert_eq!(
+        found,
+        [
+            r#"xml-stylesheet type="text/xsl" href="style.xsl""#,
+            "fop-renderer"
+        ]
+    );
 }
 
 #[test]
@@ -327,7 +308,7 @@ fn test_cdata_preserves_content() {
 
 #[test]
 fn test_multiple_entities() {
-    let resolver = EntityResolver::new();
+    let resolver = EntityResolver;
     let location = Location::new(1, 1);
 
     let text = "&lt;tag&gt; &amp; &quot;text&quot;";
@@ -339,7 +320,7 @@ fn test_multiple_entities() {
 
 #[test]
 fn test_unterminated_entity() {
-    let resolver = EntityResolver::new();
+    let resolver = EntityResolver;
     let location = Location::new(1, 1);
 
     let text = "&amp no semicolon";

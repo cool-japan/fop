@@ -7,12 +7,12 @@
 //! calls. The options are in [`FopProcessor`](crate::FopProcessor).
 
 use crate::error::error_to_js;
-use crate::job::{self, Document, Format};
 use crate::js::ConsoleSink;
 use crate::processor;
 use fop_context::{CollectSink, EventSink};
 use fop_core::FoTreeBuilder;
 use fop_fonts::FontSet;
+use fop_render::job::{self, Document, Format};
 use fop_resources::MemoryResolver;
 use std::sync::Arc;
 use wasm_bindgen::prelude::*;
@@ -195,34 +195,6 @@ impl FopConverter {
 }
 
 // ============================================================================
-// Internal implementation functions (testable without WASM runtime)
-// ============================================================================
-
-/// Internal implementation of FO-to-PDF conversion.
-/// Returns PDF bytes or an error string.
-pub fn convert_fo_to_pdf_internal(fo_xml: &str) -> Result<Vec<u8>, String> {
-    FopConverter::fo_to_pdf(fo_xml)
-}
-
-/// Internal implementation of FO-to-SVG conversion.
-/// Returns SVG string or an error string.
-pub fn convert_fo_to_svg_internal(fo_xml: &str) -> Result<String, String> {
-    FopConverter::fo_to_svg(fo_xml)
-}
-
-/// Internal implementation of FO-to-text conversion.
-/// Returns plain-text string or an error string.
-pub fn convert_fo_to_text_internal(fo_xml: &str) -> Result<String, String> {
-    FopConverter::fo_to_text(fo_xml)
-}
-
-/// Internal implementation of FO document validation.
-/// Returns node count on success, error string on failure.
-pub fn validate_fo_internal(fo_xml: &str) -> Result<usize, String> {
-    FopConverter::fo_validate(fo_xml)
-}
-
-// ============================================================================
 // Unit tests
 // ============================================================================
 
@@ -356,12 +328,12 @@ mod tests {
     }
 
     // ------------------------------------------------------------------
-    // convert_fo_to_pdf_internal — happy paths
+    // fo_to_pdf — happy paths
     // ------------------------------------------------------------------
 
     #[test]
     fn test_convert_fo_to_pdf_basic() {
-        let result = convert_fo_to_pdf_internal(SIMPLE_FO);
+        let result = FopConverter::fo_to_pdf(SIMPLE_FO);
         assert!(result.is_ok(), "expected Ok, got {:?}", result.err());
         let bytes = result.expect("test: should succeed");
         assert!(!bytes.is_empty());
@@ -370,21 +342,21 @@ mod tests {
 
     #[test]
     fn test_pdf_contains_eof_marker() {
-        let bytes = convert_fo_to_pdf_internal(SIMPLE_FO).expect("test: should succeed");
+        let bytes = FopConverter::fo_to_pdf(SIMPLE_FO).expect("test: should succeed");
         let s = String::from_utf8_lossy(&bytes);
         assert!(s.contains("%%EOF"), "PDF must end with %%EOF marker");
     }
 
     #[test]
     fn test_pdf_minimum_size() {
-        let bytes = convert_fo_to_pdf_internal(SIMPLE_FO).expect("test: should succeed");
+        let bytes = FopConverter::fo_to_pdf(SIMPLE_FO).expect("test: should succeed");
         // A minimal PDF is several hundred bytes at least
         assert!(bytes.len() > 200, "PDF too small: {} bytes", bytes.len());
     }
 
     #[test]
     fn test_pdf_styled_document() {
-        let result = convert_fo_to_pdf_internal(STYLED_FO);
+        let result = FopConverter::fo_to_pdf(STYLED_FO);
         assert!(result.is_ok(), "styled PDF conversion should succeed");
         let bytes = result.expect("test: should succeed");
         assert!(bytes.starts_with(b"%PDF-"));
@@ -392,7 +364,7 @@ mod tests {
 
     #[test]
     fn test_pdf_table_document() {
-        let result = convert_fo_to_pdf_internal(TABLE_FO);
+        let result = FopConverter::fo_to_pdf(TABLE_FO);
         assert!(result.is_ok(), "table PDF conversion should succeed");
         let bytes = result.expect("test: should succeed");
         assert!(bytes.starts_with(b"%PDF-"));
@@ -418,7 +390,7 @@ mod tests {
     </fo:flow>
   </fo:page-sequence>
 </fo:root>"#;
-        let result = convert_fo_to_pdf_internal(fo);
+        let result = FopConverter::fo_to_pdf(fo);
         assert!(result.is_ok(), "multi-page PDF should succeed");
         let bytes = result.expect("test: should succeed");
         assert!(bytes.starts_with(b"%PDF-"));
@@ -440,7 +412,7 @@ mod tests {
     </fo:flow>
   </fo:page-sequence>
 </fo:root>"#;
-        let result = convert_fo_to_pdf_internal(fo);
+        let result = FopConverter::fo_to_pdf(fo);
         assert!(result.is_ok(), "Unicode content should convert to PDF");
     }
 
@@ -460,17 +432,17 @@ mod tests {
     </fo:flow>
   </fo:page-sequence>
 </fo:root>"#;
-        let result = convert_fo_to_pdf_internal(fo);
+        let result = FopConverter::fo_to_pdf(fo);
         assert!(result.is_ok(), "XML entities should be handled");
     }
 
     // ------------------------------------------------------------------
-    // convert_fo_to_pdf_internal — error paths
+    // fo_to_pdf — error paths
     // ------------------------------------------------------------------
 
     #[test]
     fn test_pdf_invalid_xml_errors() {
-        let result = convert_fo_to_pdf_internal("<bad");
+        let result = FopConverter::fo_to_pdf("<bad");
         assert!(result.is_err(), "malformed XML must produce an error");
     }
 
@@ -478,7 +450,7 @@ mod tests {
     fn test_pdf_empty_string_does_not_panic() {
         // Empty input is handled gracefully: may succeed with an empty document
         // or fail with a parse error — either is acceptable, but it must not panic.
-        let result = convert_fo_to_pdf_internal("");
+        let result = FopConverter::fo_to_pdf("");
         let _ = result; // Ok or Err is fine; no panic is the invariant
     }
 
@@ -489,18 +461,18 @@ mod tests {
 <root xmlns="http://example.com/wrong">
   <block>text</block>
 </root>"#;
-        let result = convert_fo_to_pdf_internal(fo);
+        let result = FopConverter::fo_to_pdf(fo);
         // Either error or empty-document fallback — must not panic
         let _ = result;
     }
 
     // ------------------------------------------------------------------
-    // convert_fo_to_svg_internal — happy paths
+    // fo_to_svg — happy paths
     // ------------------------------------------------------------------
 
     #[test]
     fn test_convert_fo_to_svg_basic() {
-        let result = convert_fo_to_svg_internal(SIMPLE_FO);
+        let result = FopConverter::fo_to_svg(SIMPLE_FO);
         assert!(result.is_ok(), "SVG conversion should succeed");
         let s = result.expect("test: should succeed");
         assert!(!s.is_empty());
@@ -509,31 +481,31 @@ mod tests {
 
     #[test]
     fn test_svg_contains_xmlns() {
-        let s = convert_fo_to_svg_internal(SIMPLE_FO).expect("test: should succeed");
+        let s = FopConverter::fo_to_svg(SIMPLE_FO).expect("test: should succeed");
         assert!(s.contains("xmlns"), "SVG must declare its namespace");
     }
 
     #[test]
     fn test_svg_styled_document() {
-        let result = convert_fo_to_svg_internal(STYLED_FO);
+        let result = FopConverter::fo_to_svg(STYLED_FO);
         assert!(result.is_ok(), "styled SVG conversion should succeed");
         assert!(result.expect("test: should succeed").contains("<svg"));
     }
 
     #[test]
     fn test_svg_table_document() {
-        let result = convert_fo_to_svg_internal(TABLE_FO);
+        let result = FopConverter::fo_to_svg(TABLE_FO);
         assert!(result.is_ok(), "table SVG conversion should succeed");
         assert!(result.expect("test: should succeed").contains("<svg"));
     }
 
     // ------------------------------------------------------------------
-    // convert_fo_to_svg_internal — error paths
+    // fo_to_svg — error paths
     // ------------------------------------------------------------------
 
     #[test]
     fn test_svg_invalid_xml_errors() {
-        let result = convert_fo_to_svg_internal("<<<invalid");
+        let result = FopConverter::fo_to_svg("<<<invalid");
         assert!(result.is_err(), "malformed XML must produce an SVG error");
     }
 
@@ -541,17 +513,17 @@ mod tests {
     fn test_svg_empty_string_does_not_panic() {
         // Empty input is handled gracefully: may succeed with an empty document
         // or fail with a parse error — either is acceptable, but it must not panic.
-        let result = convert_fo_to_svg_internal("");
+        let result = FopConverter::fo_to_svg("");
         let _ = result;
     }
 
     // ------------------------------------------------------------------
-    // convert_fo_to_text_internal — happy paths
+    // fo_to_text — happy paths
     // ------------------------------------------------------------------
 
     #[test]
     fn test_convert_fo_to_text_basic() {
-        let result = convert_fo_to_text_internal(SIMPLE_FO);
+        let result = FopConverter::fo_to_text(SIMPLE_FO);
         assert!(result.is_ok(), "text conversion should succeed");
         let text = result.expect("test: should succeed");
         assert!(!text.is_empty(), "converted text must not be empty");
@@ -559,7 +531,7 @@ mod tests {
 
     #[test]
     fn test_text_contains_block_content() {
-        let text = convert_fo_to_text_internal(SIMPLE_FO).expect("test: should succeed");
+        let text = FopConverter::fo_to_text(SIMPLE_FO).expect("test: should succeed");
         // The block "Hello from WASM!" must appear in plain-text output
         assert!(
             text.contains("Hello from WASM!"),
@@ -569,17 +541,17 @@ mod tests {
 
     #[test]
     fn test_text_invalid_xml_errors() {
-        let result = convert_fo_to_text_internal("<bad<bad");
+        let result = FopConverter::fo_to_text("<bad<bad");
         assert!(result.is_err(), "malformed XML must produce a text error");
     }
 
     // ------------------------------------------------------------------
-    // validate_fo_internal
+    // fo_validate
     // ------------------------------------------------------------------
 
     #[test]
     fn test_validate_valid_fo_returns_positive_count() {
-        let result = validate_fo_internal(SIMPLE_FO);
+        let result = FopConverter::fo_validate(SIMPLE_FO);
         assert!(result.is_ok(), "validation of valid FO should succeed");
         let count = result.expect("test: should succeed");
         assert!(count > 0, "valid FO must have at least one node");
@@ -587,7 +559,7 @@ mod tests {
 
     #[test]
     fn test_validate_invalid_xml_errors() {
-        let result = validate_fo_internal("<bad");
+        let result = FopConverter::fo_validate("<bad");
         assert!(result.is_err(), "invalid XML must fail validation");
     }
 
@@ -625,16 +597,16 @@ mod tests {
 
     #[test]
     fn test_pdf_and_svg_both_succeed_for_same_input() {
-        let pdf = convert_fo_to_pdf_internal(SIMPLE_FO);
-        let svg = convert_fo_to_svg_internal(SIMPLE_FO);
+        let pdf = FopConverter::fo_to_pdf(SIMPLE_FO);
+        let svg = FopConverter::fo_to_svg(SIMPLE_FO);
         assert!(pdf.is_ok(), "PDF must succeed");
         assert!(svg.is_ok(), "SVG must succeed");
     }
 
     #[test]
     fn test_repeated_pdf_conversions_are_consistent() {
-        let r1 = convert_fo_to_pdf_internal(SIMPLE_FO).expect("test: should succeed");
-        let r2 = convert_fo_to_pdf_internal(SIMPLE_FO).expect("test: should succeed");
+        let r1 = FopConverter::fo_to_pdf(SIMPLE_FO).expect("test: should succeed");
+        let r2 = FopConverter::fo_to_pdf(SIMPLE_FO).expect("test: should succeed");
         // Both should be valid PDFs of the same length (deterministic render)
         assert_eq!(
             r1.len(),
@@ -684,9 +656,9 @@ mod tests {
         let fo = SIMPLE_FO
             .replace("UTF-8", "ISO-8859-1")
             .replace("Hello from WASM!", "Grüße café");
-        let text = convert_fo_to_text_internal(&fo).expect("test: should succeed");
+        let text = FopConverter::fo_to_text(&fo).expect("test: should succeed");
         assert!(text.contains("Grüße café"), "text was {text:?}");
-        let svg = convert_fo_to_svg_internal(&fo).expect("test: should succeed");
+        let svg = FopConverter::fo_to_svg(&fo).expect("test: should succeed");
         assert!(svg.contains("Grüße"), "svg was {svg}");
     }
 }

@@ -64,10 +64,9 @@ impl Element {
         }
         match root {
             Some(root) => Ok((root, warnings)),
-            None => Err(FopError::XmlErrorWithLocation {
+            None => Err(FopError::XmlError {
                 message: "there is no element".into(),
                 location: parser.location(),
-                suggestion: None,
             }),
         }
     }

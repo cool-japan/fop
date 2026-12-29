@@ -543,8 +543,6 @@ fn a_font_without_an_encoding_uses_curly_quotes() {
     assert_eq!(texts(&page.words), ["\u{2018}a\u{2019}"]);
 }
 
-/// `AreaTree::diff` looks at the first page only and ignores geometry and style
-/// (finding stream-v04); this comparison must not.
 #[test]
 fn differences_cover_every_page_position_and_style() {
     let two_pages = |second: &str| {

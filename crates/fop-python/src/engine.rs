@@ -1,9 +1,9 @@
 //! `fop.Engine`: conversions with fonts, resources, limits and events
 
 use crate::error::fop_error_to_py;
-use crate::job::{self, Document, Format};
 use fop_context::{Action, CancelToken, CollectSink, Context, Event, EventSink, Limits, Severity};
 use fop_fonts::{events::UNREADABLE, FontSetBuilder};
+use fop_render::job::{self, Document, Format};
 use fop_render::{OutputFile, StagedFile};
 use fop_resources::{
     AccessPolicy, ChainResolver, PolicyResolver, ResourceData, ResourceError, ResourceKind,

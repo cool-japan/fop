@@ -202,10 +202,9 @@ impl FoEvents {
     /// more elements are open than [`ParseLimits`](crate::xml::ParseLimits) allows.
     pub fn start_element(&mut self, element: &ElementStart<'_>) -> Result<()> {
         if self.is_complete {
-            return Err(FopError::XmlErrorWithLocation {
+            return Err(FopError::XmlError {
                 message: format!("the document has a second root element, {}", element.name),
                 location: element.location,
-                suggestion: None,
             });
         }
         let maximum = self.builder.limits.max_element_depth;
@@ -247,13 +246,12 @@ impl FoEvents {
             if text.chars().all(super::is_xml_space) {
                 return Ok(());
             }
-            return Err(FopError::XmlErrorWithLocation {
+            return Err(FopError::XmlError {
                 message: format!(
                     "there is text outside of the root element: \"{}\"",
                     super::excerpt(text)
                 ),
                 location,
-                suggestion: None,
             });
         }
         self.builder.event(&Event::Text(text), location)

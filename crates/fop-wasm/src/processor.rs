@@ -3,10 +3,10 @@
 //! What JavaScript calls is a thin layer. The rest has no JavaScript types, so that
 //! native tests can use it.
 
-use crate::job::{self, Document, Format};
 use crate::js;
 use fop_context::{CollectSink, Context, ContextBuilder, Event, EventSink, Limits};
 use fop_fonts::{events::UNREADABLE, FontSet, FontSetBuilder};
+use fop_render::job::{self, Document, Format};
 use fop_render::Engine;
 use fop_resources::{
     AccessPolicy, MemoryResolver, PolicyResolver, ResourceData, ResourceError, ResourceRequest,

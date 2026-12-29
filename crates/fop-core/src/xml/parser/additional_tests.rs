@@ -7,7 +7,7 @@ use std::io::Cursor;
 
 #[test]
 fn test_entity_resolver_apos() {
-    let resolver = EntityResolver::new();
+    let resolver = EntityResolver;
     let location = Location::new(1, 1);
     assert_eq!(
         resolver
@@ -19,7 +19,7 @@ fn test_entity_resolver_apos() {
 
 #[test]
 fn test_entity_resolver_quot() {
-    let resolver = EntityResolver::new();
+    let resolver = EntityResolver;
     let location = Location::new(1, 1);
     assert_eq!(
         resolver
@@ -31,7 +31,7 @@ fn test_entity_resolver_quot() {
 
 #[test]
 fn test_entity_resolver_gt() {
-    let resolver = EntityResolver::new();
+    let resolver = EntityResolver;
     let location = Location::new(1, 1);
     assert_eq!(
         resolver
@@ -43,7 +43,7 @@ fn test_entity_resolver_gt() {
 
 #[test]
 fn test_entity_resolver_empty_text() {
-    let resolver = EntityResolver::new();
+    let resolver = EntityResolver;
     let location = Location::new(1, 1);
     let result = resolver
         .resolve_entities("", location)
@@ -53,7 +53,7 @@ fn test_entity_resolver_empty_text() {
 
 #[test]
 fn test_entity_resolver_text_without_entities() {
-    let resolver = EntityResolver::new();
+    let resolver = EntityResolver;
     let location = Location::new(1, 1);
     let result = resolver
         .resolve_entities("hello world", location)
@@ -63,7 +63,7 @@ fn test_entity_resolver_text_without_entities() {
 
 #[test]
 fn test_entity_resolver_only_entity() {
-    let resolver = EntityResolver::new();
+    let resolver = EntityResolver;
     let location = Location::new(1, 1);
     let result = resolver
         .resolve_entities("&amp;", location)
@@ -74,7 +74,7 @@ fn test_entity_resolver_only_entity() {
 #[test]
 fn test_entity_resolver_hex_zero() {
     // &#x0041; = 'A'
-    let resolver = EntityResolver::new();
+    let resolver = EntityResolver;
     let location = Location::new(1, 1);
     let result = resolver
         .resolve("#x0041", location)
@@ -85,7 +85,7 @@ fn test_entity_resolver_hex_zero() {
 #[test]
 fn test_entity_resolver_decimal_newline() {
     // &#10; = newline
-    let resolver = EntityResolver::new();
+    let resolver = EntityResolver;
     let location = Location::new(1, 1);
     let result = resolver
         .resolve("#10", location)
@@ -96,7 +96,7 @@ fn test_entity_resolver_decimal_newline() {
 #[test]
 fn test_entity_resolver_decimal_tab() {
     // &#9; = tab
-    let resolver = EntityResolver::new();
+    let resolver = EntityResolver;
     let location = Location::new(1, 1);
     let result = resolver
         .resolve("#9", location)
@@ -107,7 +107,7 @@ fn test_entity_resolver_decimal_tab() {
 #[test]
 fn test_entity_resolver_unicode_multibyte() {
     // &#x4e2d; = '中' (U+4E2D, Chinese character)
-    let resolver = EntityResolver::new();
+    let resolver = EntityResolver;
     let location = Location::new(1, 1);
     let result = resolver
         .resolve("#x4e2d", location)
@@ -116,51 +116,8 @@ fn test_entity_resolver_unicode_multibyte() {
 }
 
 #[test]
-fn test_entity_resolver_add_multiple_custom() {
-    let mut resolver = EntityResolver::new();
-    resolver.add_entity("euro".to_string(), "€".to_string());
-    resolver.add_entity("yen".to_string(), "¥".to_string());
-    resolver.add_entity("pound".to_string(), "£".to_string());
-
-    let location = Location::new(1, 1);
-    assert_eq!(
-        resolver
-            .resolve("euro", location)
-            .expect("test: should succeed"),
-        "€"
-    );
-    assert_eq!(
-        resolver
-            .resolve("yen", location)
-            .expect("test: should succeed"),
-        "¥"
-    );
-    assert_eq!(
-        resolver
-            .resolve("pound", location)
-            .expect("test: should succeed"),
-        "£"
-    );
-}
-
-#[test]
-fn test_entity_resolver_override_custom() {
-    let mut resolver = EntityResolver::new();
-    // Override the built-in amp entity
-    resolver.add_entity("amp".to_string(), "AMPERSAND".to_string());
-
-    let location = Location::new(1, 1);
-    assert_eq!(
-        resolver
-            .resolve("amp", location)
-            .expect("test: should succeed"),
-        "AMPERSAND"
-    );
-}
-
-#[test]
 fn test_entity_resolver_resolve_entities_multiple() {
-    let resolver = EntityResolver::new();
+    let resolver = EntityResolver;
     let location = Location::new(1, 1);
     let text = "&lt;&gt;&amp;&quot;&apos;";
     let result = resolver
@@ -171,7 +128,7 @@ fn test_entity_resolver_resolve_entities_multiple() {
 
 #[test]
 fn test_entity_resolver_numeric_in_text() {
-    let resolver = EntityResolver::new();
+    let resolver = EntityResolver;
     let location = Location::new(1, 1);
     let text = "A&#65;B&#66;C";
     let result = resolver
@@ -183,7 +140,7 @@ fn test_entity_resolver_numeric_in_text() {
 #[test]
 fn test_entity_resolver_hex_uppercase() {
     // &#X41; (uppercase X) should also resolve
-    let resolver = EntityResolver::new();
+    let resolver = EntityResolver;
     let location = Location::new(1, 1);
     let result = resolver
         .resolve("#X41", location)
@@ -192,34 +149,6 @@ fn test_entity_resolver_hex_uppercase() {
 }
 
 // ===== PROCESSING INSTRUCTION TESTS =====
-
-#[test]
-fn test_processing_instruction_new() {
-    let pi = ProcessingInstruction::new("target".to_string(), Some("data".to_string()));
-    assert_eq!(pi.target, "target");
-    assert_eq!(pi.data, Some("data".to_string()));
-}
-
-#[test]
-fn test_processing_instruction_no_data() {
-    let pi = ProcessingInstruction::new("target".to_string(), None);
-    assert_eq!(pi.target, "target");
-    assert!(pi.data.is_none());
-}
-
-#[test]
-fn test_processing_instruction_equality() {
-    let pi1 = ProcessingInstruction::new("foo".to_string(), Some("bar".to_string()));
-    let pi2 = ProcessingInstruction::new("foo".to_string(), Some("bar".to_string()));
-    assert_eq!(pi1, pi2);
-}
-
-#[test]
-fn test_processing_instruction_inequality() {
-    let pi1 = ProcessingInstruction::new("foo".to_string(), Some("bar".to_string()));
-    let pi2 = ProcessingInstruction::new("baz".to_string(), Some("bar".to_string()));
-    assert_ne!(pi1, pi2);
-}
 
 // ===== NAMESPACE TESTS =====
 
@@ -418,52 +347,6 @@ fn test_comment_does_not_produce_text_event() {
 }
 
 #[test]
-fn test_multiple_processing_instructions() {
-    let xml = r#"<?xml version="1.0"?>
-<?stylesheet type="text/css"?>
-<?renderer backend="pdf"?>
-<?custom-pi data="value"?>
-<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format"></fo:root>"#;
-
-    let cursor = Cursor::new(xml);
-    let mut parser = XmlParser::new(cursor);
-
-    loop {
-        match parser.read_event() {
-            Ok(Event::Eof) => break,
-            Ok(_) => {}
-            Err(e) => panic!("Parse error: {}", e),
-        }
-    }
-
-    let pis = parser.processing_instructions();
-    assert_eq!(pis.len(), 3);
-    assert_eq!(pis[0].target, "stylesheet");
-    assert_eq!(pis[1].target, "renderer");
-    assert_eq!(pis[2].target, "custom-pi");
-}
-
-#[test]
-fn test_no_processing_instructions_when_none_present() {
-    let xml = r#"<?xml version="1.0"?>
-<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format"></fo:root>"#;
-
-    let cursor = Cursor::new(xml);
-    let mut parser = XmlParser::new(cursor);
-
-    loop {
-        match parser.read_event() {
-            Ok(Event::Eof) => break,
-            Ok(_) => {}
-            Err(e) => panic!("Parse error: {}", e),
-        }
-    }
-
-    let pis = parser.processing_instructions();
-    assert_eq!(pis.len(), 0);
-}
-
-#[test]
 fn test_attributes_with_apos_entity() {
     let xml = r#"<?xml version="1.0"?>
 <fo:block xmlns:fo="http://www.w3.org/1999/XSL/Format" title="it&apos;s">text</fo:block>"#;
@@ -572,64 +455,6 @@ fn test_xml_with_utf8_text() {
 }
 
 #[test]
-fn test_entity_resolver_clone() {
-    let mut resolver = EntityResolver::new();
-    resolver.add_entity("test".to_string(), "TEST_VALUE".to_string());
-    let cloned = resolver.clone();
-
-    let location = Location::new(1, 1);
-    assert_eq!(
-        cloned
-            .resolve("test", location)
-            .expect("test: should succeed"),
-        "TEST_VALUE"
-    );
-    assert_eq!(
-        cloned
-            .resolve("amp", location)
-            .expect("test: should succeed"),
-        "&"
-    );
-}
-
-#[test]
-fn test_entity_resolver_default() {
-    let resolver = EntityResolver::default();
-    let location = Location::new(1, 1);
-    // Default should have all 5 built-in entities
-    assert_eq!(
-        resolver
-            .resolve("amp", location)
-            .expect("test: should succeed"),
-        "&"
-    );
-    assert_eq!(
-        resolver
-            .resolve("lt", location)
-            .expect("test: should succeed"),
-        "<"
-    );
-    assert_eq!(
-        resolver
-            .resolve("gt", location)
-            .expect("test: should succeed"),
-        ">"
-    );
-    assert_eq!(
-        resolver
-            .resolve("quot", location)
-            .expect("test: should succeed"),
-        "\""
-    );
-    assert_eq!(
-        resolver
-            .resolve("apos", location)
-            .expect("test: should succeed"),
-        "'"
-    );
-}
-
-#[test]
 fn test_xml_deeply_nested_elements() {
     // Test parsing with many levels of nesting
     let xml = r#"<?xml version="1.0"?>
@@ -692,33 +517,8 @@ fn test_xml_white_space_is_passed_on() {
 }
 
 #[test]
-fn test_xml_pi_target_with_data() {
-    let xml = r#"<?xml version="1.0"?>
-<?fop-config key="value" other="data"?>
-<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format"></fo:root>"#;
-
-    let cursor = Cursor::new(xml);
-    let mut parser = XmlParser::new(cursor);
-
-    loop {
-        match parser.read_event() {
-            Ok(Event::Eof) => break,
-            Ok(_) => {}
-            Err(e) => panic!("Parse error: {}", e),
-        }
-    }
-
-    let pis = parser.processing_instructions();
-    assert_eq!(pis.len(), 1);
-    assert_eq!(pis[0].target, "fop-config");
-    assert!(pis[0].data.is_some());
-    let data = pis[0].data.as_ref().expect("test: should succeed");
-    assert!(data.contains("key"));
-}
-
-#[test]
 fn test_entity_resolver_unknown_entity_has_name_in_error() {
-    let resolver = EntityResolver::new();
+    let resolver = EntityResolver;
     let location = Location::new(5, 10);
     let result = resolver.resolve("nonexistent", location);
     assert!(result.is_err());
@@ -729,7 +529,7 @@ fn test_entity_resolver_unknown_entity_has_name_in_error() {
 
 #[test]
 fn test_entity_resolver_invalid_hex_ref() {
-    let resolver = EntityResolver::new();
+    let resolver = EntityResolver;
     let location = Location::new(1, 1);
     // Non-hex characters after #x
     let result = resolver.resolve("#xZZZZ", location);
@@ -738,7 +538,7 @@ fn test_entity_resolver_invalid_hex_ref() {
 
 #[test]
 fn test_entity_resolver_invalid_decimal_ref() {
-    let resolver = EntityResolver::new();
+    let resolver = EntityResolver;
     let location = Location::new(1, 1);
     // Non-decimal characters after #
     let result = resolver.resolve("#abc", location);

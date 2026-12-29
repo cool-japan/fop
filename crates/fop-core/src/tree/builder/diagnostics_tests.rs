@@ -515,6 +515,32 @@ fn every_formatting_object_is_kept() {
     }
 }
 
+/// Whether this defines page masters
+fn is_layout_master(data: &FoNodeData) -> bool {
+    matches!(
+        data,
+        FoNodeData::LayoutMasterSet
+            | FoNodeData::SimplePageMaster { .. }
+            | FoNodeData::PageSequenceMaster { .. }
+            | FoNodeData::RepeatablePageMasterAlternatives { .. }
+            | FoNodeData::ConditionalPageMasterReference { .. }
+            | FoNodeData::SinglePageMasterReference { .. }
+            | FoNodeData::RepeatablePageMasterReference { .. }
+    )
+}
+
+/// Whether this is a region of a page master
+fn is_region(data: &FoNodeData) -> bool {
+    matches!(
+        data,
+        FoNodeData::RegionBody { .. }
+            | FoNodeData::RegionBefore { .. }
+            | FoNodeData::RegionAfter { .. }
+            | FoNodeData::RegionStart { .. }
+            | FoNodeData::RegionEnd { .. }
+    )
+}
+
 /// The node of every formatting object of XSL-FO 1.1 has its name.
 #[test]
 fn every_formatting_object_has_its_name() {
@@ -530,10 +556,10 @@ fn every_formatting_object_has_its_name() {
         let tree = parse(&format!("<fo:{name} {attributes}/>"));
         let (_, node) = tree.iter().next_back().expect("test: an element");
         assert_eq!(node.data.element_name(), name);
-        if node.data.is_region() {
+        if is_region(&node.data) {
             regions.push(name);
         }
-        if node.data.is_layout_master() {
+        if is_layout_master(&node.data) {
             masters.push(name);
         }
     }
