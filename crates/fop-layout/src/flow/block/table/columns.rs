@@ -180,6 +180,20 @@ pub(super) fn widths(columns: &[Width], table: Mpt) -> Vec<Mpt> {
     widths
 }
 
+/// By how much the first column is narrower that has a width of its own and has to give room to
+/// columns that would have none, and its number
+pub(super) fn narrowed(columns: &[Width], table: Mpt) -> Option<(usize, Mpt)> {
+    let widths = widths(columns, table);
+    let less = columns.iter().zip(widths).map(|(column, width)| {
+        if column.share() > 0.0 {
+            return 0;
+        }
+        column.fixed(table.max(0)) - width
+    });
+    // Rounding can take something.
+    less.enumerate().find(|(_, less)| *less > 1)
+}
+
 /// Gives every column as much as it needs, up to a width that is the same for all, so
 /// that nothing is left of `room`.
 fn fill(needed: &[Mpt], room: Mpt) -> Vec<Mpt> {
@@ -408,6 +422,10 @@ mod tests {
         let columns = [given(60, 0.0, 0.0), given(40, 0.0, 0.0), Width::Extra];
         // Widths of 60, 40 and 50 in a table of 100
         assert_eq!(widths(&columns, 100), [40, 27, 33]);
+        assert_eq!(narrowed(&columns, 100), Some((0, 20)));
+        assert_eq!(narrowed(&columns, 200), None);
+        // Without such a column, the table is too wide instead.
+        assert_eq!(narrowed(&columns[..2], 50), None);
         // With more room they stay as they are.
         assert_eq!(widths(&columns, 200), [60, 40, 50]);
     }

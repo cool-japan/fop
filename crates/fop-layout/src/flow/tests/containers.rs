@@ -70,6 +70,53 @@ fn a_container_without_a_height_breaks_over_pages() {
     assert_eq!(pages.id("b"), (1, 26.0, 26.0));
 }
 
+/// Without a margin, the border is outside of the area, for a container as for a block (5.3.2).
+/// Only a content-rectangle that is wider than the area is reported.
+#[test]
+fn a_border_outside_of_the_area_is_no_overflow() {
+    let container = |properties: &str| {
+        let border = r#"border="1pt solid red""#;
+        let content = format!(
+            r#"<fo:block-container id="x" {border} {properties}><fo:block>a</fo:block></fo:block-container>"#
+        );
+        let tree = flow((120, 60), &content);
+        let (pages, events) = events(&tree);
+        (boxes(&tree, &pages, 0, "x"), events)
+    };
+    // The body is 120pt wide from 10pt on.
+    let around = vec![[9.0, 10.0, 122.0, 14.0]];
+    assert_eq!(container(""), (around.clone(), Vec::new()));
+    assert_eq!(container(r#"width="100%""#), (around, Vec::new()));
+    let (_, found) = container(r#"width="121pt""#);
+    assert_eq!(found, [event("layout.content-overflow", "block-container")]);
+    // With a margin, the border is inside of the area, and the content does not fit.
+    let (_, found) = container(r#"width="100%" margin="0pt""#);
+    assert_eq!(found, [event("layout.content-overflow", "block-container")]);
+}
+
+/// Columns of 80pt and 80pt leave nothing of 120pt for one that has only a share. All get a third
+/// then, which the document has not said.
+#[test]
+fn columns_that_lose_width_are_reported() {
+    let table = |last: &str| {
+        let column = r#"<fo:table-column column-width="80pt"/>"#;
+        let cell = "<fo:table-cell><fo:block>a</fo:block></fo:table-cell>";
+        flow(
+            (200, 60),
+            &format!(
+                r#"<fo:table table-layout="fixed" width="{last}">{column}{column}<fo:table-column column-width="proportional-column-width(1)"/><fo:table-body><fo:table-row>{cell}{cell}{cell}</fo:table-row></fo:table-body></fo:table>"#
+            ),
+        )
+    };
+    let found = |width| {
+        let (pages, events) = events(&table(width));
+        let starts = starts(&pages, 0).into_iter().map(|(_, x, _)| x);
+        (starts.collect::<Vec<_>>(), events.len())
+    };
+    assert_eq!(found("120pt"), (vec![10.0, 50.0, 90.0], 1));
+    assert_eq!(found("170pt"), (vec![10.0, 90.0, 170.0], 0));
+}
+
 /// `margin="auto"` shares the room beside a box with a width (CSS2, 10.3.3): 120pt less 40pt
 /// and 10pt of padding leave 35pt on both sides, or 70pt on one.
 #[test]

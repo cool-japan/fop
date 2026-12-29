@@ -364,13 +364,21 @@ impl Table {
     ) -> Result<()> {
         let over = self.excess(measure, width);
         // Rounding can add something.
-        if over <= 1 {
+        let message = if over > 1 {
+            format!(
+                "the columns of a table are {} wider than the area that it is in",
+                Length::from_mpt(over)
+            )
+        } else if let Some((column, less)) = columns::narrowed(&self.columns, width) {
+            format!(
+                "the columns of a table leave no room for those without a width of their own, so \
+                 all are narrower; column {} has {} less than it should",
+                column + 1,
+                Length::from_mpt(less)
+            )
+        } else {
             return Ok(());
-        }
-        let message = format!(
-            "the columns of a table are {} wider than the area that it is in",
-            Length::from_mpt(over)
-        );
+        };
         let mut event = Event::new(TABLE_TOO_WIDE, Severity::Warning, message);
         if let Some(node) = cx.tree.get(self.object.node) {
             event = event.at(node.location);
