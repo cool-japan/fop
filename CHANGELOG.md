@@ -140,7 +140,7 @@ The output changes as well, and pages can break at other places. Besides what is
 - **`fo:retrieve-marker`** takes the marker of its page. The content of a marker has the styles of the place that retrieves it.
 - **`table-layout="auto"`** measures the cells. Tables directly in `fo:flow` appear.
 - **Text in PDF files** is painted in its `color` and in the standard font that `font-family`, `font-weight` and `font-style` select. Latin text outside ASCII, Greek letters and many signs display and extract correctly. A character that no font has is printed as a box, with a warning. `letter-spacing` and `word-spacing` end with their text, `text-align="justify"` reaches the right edge, baselines are where the Recommendation puts them, and dots of leaders are visible.
-- **Embedded fonts** show the right glyphs with the right widths, as compressed subsets. OpenType fonts with CFF outlines and faces of collections are supported, and embedding permissions are respected.
+- **Embedded fonts** show the right glyphs with the right widths, as compressed subsets. OpenType fonts with CFF outlines and faces of collections are supported, and embedding permissions are respected. A file has only the fonts that its pages use.
 - **Links and bookmarks** lead to the page and position of their element, accept `url(...)`, and have readable titles outside ASCII.
 - **PDF documents** have no made-up title.
 - **SVG, PostScript, PNG, JPEG and plain text**: PostScript pages are no longer upside down, PNG and JPEG have text, SVG pages are no longer drawn over each other, and words in plain text are separated and in reading order.
