@@ -8,7 +8,8 @@ use crate::support::probe::{Probe, Target, Word};
 use fop_core::{ComputedStyle, FoTree, FoTreeBuilder};
 use fop_fonts::{FontRequest, TextStyle};
 use fop_layout::area::{
-    self, Decoration, LeaderRun, LinkTarget, PageArea, PageNode, PageNodeKind, PagePoint, TextRun,
+    self, Decoration, LeaderRun, LinkTarget, Origin, PageArea, PageNode, PageNodeKind, PagePoint,
+    TextRun,
 };
 use fop_resources::{ImageError, ResourceError};
 use fop_types::Length;
@@ -67,6 +68,7 @@ fn a_page_made_by_hand_is_painted_where_it_says() {
                 line,
                 baseline,
                 style,
+                origin: Origin::default(),
             };
             PageNode::new(None, rect, PageNodeKind::Text(run))
         };

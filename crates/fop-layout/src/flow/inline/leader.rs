@@ -6,7 +6,7 @@
 
 use super::items::{InlineKind, Object, Paragraph, Piece};
 use super::place::{LineContent, Spot};
-use crate::area::{append, open, LeaderRun, PageNode, PageNodeKind, TextRun};
+use crate::area::{append, open, LeaderRun, Origin, PageNode, PageNodeKind, TextRun};
 use crate::flow::element::Elastic;
 use crate::flow::style::text_style;
 use crate::flow::Mpt;
@@ -137,6 +137,7 @@ pub(super) fn paint(
                         line: Arc::new(line),
                         baseline: spot.baseline,
                         style: Arc::clone(style),
+                        origin: Origin::of(node, "."),
                     },
                     super::place::points(x),
                 );

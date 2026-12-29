@@ -83,6 +83,7 @@ fn write<W: Write>(pages: u32, output: W) -> (W, [Option<usize>; 2]) {
             line,
             baseline,
             style: Arc::clone(&style),
+            origin: Default::default(),
         };
         PageNode::new(None, rect, PageNodeKind::Text(run))
     };

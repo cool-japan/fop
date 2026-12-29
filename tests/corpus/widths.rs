@@ -109,6 +109,7 @@ fn compare(engine: &Engine) -> usize {
                 line: run.line.clone(),
                 baseline: 100_000,
                 style: Arc::clone(&run.style),
+                origin: run.origin.clone(),
             };
             let rect = [10_000, 80_000, run.line.width().millipoints(), 30_000];
             area::open(

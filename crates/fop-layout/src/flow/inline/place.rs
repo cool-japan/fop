@@ -6,7 +6,7 @@ use super::items::{InlineKind, Line, Object, Paragraph, Piece, Slot};
 use super::leader::{self, Room};
 use super::order::{self, joint_edges, Edge, Logical, Part, Visual};
 use super::slot::Numbers;
-use crate::area::{close, open, PageNode, PageNodeKind, TextRun};
+use crate::area::{close, open, Origin, PageNode, PageNodeKind, TextRun};
 use crate::events::CONTENT_OVERFLOW;
 use crate::flow::axes::{Axes, LogicalPoint, LogicalRect, LogicalSize, PhysicalRect};
 use crate::flow::block::viewport::Viewport;
@@ -709,6 +709,17 @@ impl<'p> LineContent<'p> {
         }
     }
 
+    /// Which part of the paragraph some runs show
+    fn origin(&self, runs: &Range<usize>) -> Origin {
+        let ranges = self.shaped.runs.get(runs.clone()).unwrap_or_default();
+        let ranges = ranges.iter().map(|run| run.range.clone());
+        let range = ranges.reduce(|a, b| a.start.min(b.start)..a.end.max(b.end));
+        Origin {
+            paragraph: Arc::clone(&self.paragraph.text.origins),
+            range: range.unwrap_or_default(),
+        }
+    }
+
     /// Adds the areas of the content. `x` is where it begins on the page.
     pub fn paint(
         &self,
@@ -771,6 +782,7 @@ impl<'p> LineContent<'p> {
                     line,
                     baseline,
                     style,
+                    origin: self.origin(runs),
                 };
                 add_glyphs(nodes, node, run, points(x));
             }
@@ -782,6 +794,7 @@ impl<'p> LineContent<'p> {
                         line: Arc::new(part),
                         baseline: spot.baseline,
                         style,
+                        origin: self.origin(runs),
                     };
                     add_glyphs(nodes, node, run, points(x));
                 }

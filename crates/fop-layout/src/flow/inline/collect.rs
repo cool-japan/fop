@@ -6,7 +6,7 @@ use super::leader;
 use super::metrics::set_reach;
 use super::slot::Numbers;
 use super::white_space::{is_line_end, linefeed, treat, Removed, RemovedCounts, Unit, UnitKind};
-use crate::area::LinkTarget;
+use crate::area::{LinkTarget, Origins};
 use crate::events::{CONTENT_OVERFLOW, MISPLACED_NOTE};
 use crate::flow::block::source::window::{inline_container, Around, Surroundings};
 use crate::flow::block::Anchor;
@@ -323,10 +323,10 @@ impl Gather<'_> {
     fn enter<'t>(&mut self, walk: &mut Walk<'t>, id: NodeId, node: &'t FoNode) -> Result<()> {
         let style = Arc::clone(walk.style(id, node));
         match &node.data {
-            FoNodeData::Text(text) => self.text(text, &style, SuppressAtLineBreak::Auto),
+            FoNodeData::Text(text) => self.text(id, text, &style),
             FoNodeData::Character { character } => {
                 self.open(walk.tree(), id, &style, true);
-                self.character(*character, &style);
+                self.character(id, *character, &style);
             }
             FoNodeData::PageNumber => {
                 let sequence = walk.page_sequence(id);
@@ -762,23 +762,24 @@ impl Gather<'_> {
         Arc::clone(self.all.open.last().map_or(&self.root, |open| &open.frame))
     }
 
-    fn text(&mut self, text: &str, style: &Arc<ComputedStyle>, suppress: SuppressAtLineBreak) {
+    fn text(&mut self, id: NodeId, text: &str, style: &Arc<ComputedStyle>) {
         let fonts = self.style(style);
-        self.styled(text, style, &fonts, suppress);
+        self.styled(id, text, style, &fonts, SuppressAtLineBreak::Auto);
     }
 
-    fn character(&mut self, character: char, style: &Arc<ComputedStyle>) {
+    fn character(&mut self, id: NodeId, character: char, style: &Arc<ComputedStyle>) {
         let inline = &style.inline;
         let treat = inline.treat_as_word_space;
         let mut fonts = self.style(style);
         fonts.normal = self.ids.styles.word_space(&fonts.normal, treat);
         fonts.small = fonts.small.map(|s| self.ids.styles.word_space(&s, treat));
         let text = character.encode_utf8(&mut [0; 4]).to_owned();
-        self.styled(&text, style, &fonts, inline.suppress_at_line_break);
+        self.styled(id, &text, style, &fonts, inline.suppress_at_line_break);
     }
 
     fn styled(
         &mut self,
+        id: NodeId,
         text: &str,
         style: &Arc<ComputedStyle>,
         fonts: &FontStyles,
@@ -807,12 +808,14 @@ impl Gather<'_> {
                 Some(small) if small_letter => {
                     let piece = self.text_piece(&frame, small);
                     for c in uppercase(c, turkish) {
-                        self.units.push(Unit::new(c, piece, &style.text, suppress));
+                        let unit = Unit::new(c, piece, &style.text, suppress);
+                        self.units.push(unit.of(id));
                     }
                 }
                 _ => {
                     let piece = self.text_piece(&frame, &fonts.normal);
-                    self.units.push(Unit::new(c, piece, &style.text, suppress));
+                    let unit = Unit::new(c, piece, &style.text, suppress);
+                    self.units.push(unit.of(id));
                 }
             }
             // The bidi algorithm ends all embeddings there (UAX #9, X8).
@@ -1011,7 +1014,8 @@ impl Gather<'_> {
     fn fixed(&mut self, text: &str, kind: InlineKind, style: &Arc<TextStyle>, len: Elastic) {
         let frame = self.inner();
         let piece = self.draft(&frame, kind, style, len);
-        let units = text.chars().map(|c| Unit::kept(c, piece, UnitKind::Fixed));
+        let units = text.chars();
+        let units = units.map(|c| Unit::kept(c, piece, UnitKind::Fixed).of(frame.node));
         self.units.extend(units);
     }
 
@@ -1070,6 +1074,7 @@ impl Gather<'_> {
 
         let mut text = String::with_capacity(units.len());
         let mut vanishing = [Vec::new(), Vec::new()];
+        let mut origins: Vec<(u32, NodeId)> = Vec::new();
         let mut pieces = Vec::with_capacity(drafts.len());
         let mut spans = Vec::with_capacity(drafts.len());
         // An object is where its content is, not at white space that has been removed.
@@ -1102,6 +1107,11 @@ impl Gather<'_> {
             }
             while let Some(unit) = units.next_if(|unit| unit.piece as usize == number) {
                 let at = text.len() as u32;
+                if let Some(source) = unit.source {
+                    if origins.last().is_none_or(|(_, last)| *last != source) {
+                        origins.push((at, source));
+                    }
+                }
                 text.push(unit.c);
                 let end = text.len() as u32;
                 let vanishes = if self.all.in_leader {
@@ -1172,8 +1182,13 @@ impl Gather<'_> {
         };
         let shaped = services.fonts.shape_paragraph(services.ctx, &input)?;
         let [at_start, at_end] = vanishing;
+        let origins = Arc::new(Origins {
+            text: Arc::clone(shaped.text()),
+            nodes: origins,
+        });
         let text = Arc::new(ParagraphText {
             shaped,
+            origins,
             pieces,
             rule: self.rule()?,
             removed,
