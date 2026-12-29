@@ -1,24 +1,25 @@
 //! `fop.Engine`: conversions with fonts, resources, limits and events
 
-use crate::error::fop_error_to_py;
-use fop_context::{Action, CancelToken, CollectSink, Context, Event, EventSink, Limits, Severity};
+use crate::caller::{self, Caller, Receiver};
+use crate::error::{no_file, to_python, wrong_value};
+use crate::event::Result as Report;
+use crate::options::{self, base_from, timeout_from, Options};
+use crate::source::{format_from, page_receiver, Destination, Source, Stream};
+use fop::{AccessPolicy, Context, Format, Limits, Output, OutputOptions, Severity, Uri};
 use fop_fonts::{events::UNREADABLE, FontSetBuilder};
-use fop_render::job::{self, Document, Format};
-use fop_render::{OutputFile, StagedFile};
 use fop_resources::{
-    AccessPolicy, ChainResolver, PolicyResolver, ResourceData, ResourceError, ResourceKind,
-    ResourceRequest, ResourceResolver, Uri, UriError,
+    ChainResolver, PolicyResolver, ResourceData, ResourceError, ResourceKind, ResourceRequest,
+    ResourceResolver,
 };
-use pyo3::exceptions::{PyOSError, PyOverflowError, PyRuntimeError, PyTypeError, PyValueError};
+use pyo3::exceptions::{PyOverflowError, PyTypeError};
 use pyo3::prelude::*;
 use pyo3::pybacked::PyBackedBytes;
-use pyo3::types::{PyBytes, PyDict, PyMapping, PyString};
-use std::io::Write;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use pyo3::types::{PyBytes, PyDict, PyMapping};
+use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
-/// Converts XSL-FO documents with fonts, resources and limits of its own
+/// Converts documents with fonts, resources and limits of its own
 ///
 /// ```python
 /// import fop
@@ -28,23 +29,33 @@ use std::time::Duration;
 ///     allow=["pictures"],
 ///     limits={"max_pages": 100},
 ///     timeout=30,
-///     on_event=lambda event: print(event["message"]),
+///     on_event=lambda event: print(event.line, event.message),
 /// )
-/// pdf = engine.convert(fo, base_url="pictures/")
+/// pdf = engine.convert(fo, base_url="pictures/", title="Report")
 /// ```
 ///
 /// Reading the fonts takes some time, so use one engine for many documents. Several
 /// threads can use it at once.
 #[pyclass(frozen, module = "fop")]
 pub struct Engine {
-    /// The fonts and the limits
-    engine: fop_render::Engine,
+    context: Context,
     /// `data:` and the files that are allowed
     files: Arc<PolicyResolver>,
+    /// The files with patterns that the caller has named
+    patterns: Arc<PatternFiles>,
     resolver: Option<Py<PyAny>>,
-    on_event: Option<Py<PyAny>>,
+    receiver: Receiver,
     base: Option<Uri>,
     timeout: Option<Duration>,
+}
+
+/// One conversion
+struct Job<'py> {
+    source: Source,
+    name: Option<String>,
+    stylesheet: Option<(Source, Option<String>)>,
+    options: Options<'py>,
+    output: OutputOptions,
 }
 
 #[pymethods]
@@ -53,31 +64,45 @@ impl Engine {
     ///     fonts: paths of TrueType or OpenType files and collections, or their bytes
     ///     font_dirs: directories with fonts, searched recursively
     ///     system_fonts: whether to use the fonts that are installed
+    ///     config: a configuration file of Apache FOP
     ///     base_url: what relative references are relative to: a URI, a file or a
     ///         directory
     ///     allow: files, and directories below which documents may read files
-    ///     resolver: called with a URI and "image"; returns bytes, or None if it does
-    ///         not have the resource
+    ///     resolver: called with a URI and a kind such as "image"; returns bytes, or
+    ///         None if it does not have the resource
+    ///     catalogs: XML catalogs for stylesheets and XML documents
+    ///     hyphenation: a dictionary of languages and files with patterns
     ///     limits: a dictionary such as {"strict": True, "max_pages": 100}
     ///     timeout: seconds for one conversion
-    ///     on_event: called with a dictionary for each problem; False stops the
-    ///         conversion
+    ///     on_event: called with an Event for each problem; False stops the
+    ///         conversion. Without it, events go to logging.getLogger("fop")
+    ///     severities: a dictionary such as {"fonts": "error"}
+    ///     abort_on: the severity of events that stop the conversion
+    ///     strict_validation: whether to refuse documents with wrong nesting and
+    ///         unknown elements and properties
     #[new]
     #[pyo3(signature = (*, fonts=Vec::new(), font_dirs=Vec::new(), system_fonts=true,
-        base_url=None, allow=Vec::new(), resolver=None, limits=None, timeout=None,
-        on_event=None))]
+        config=None, base_url=None, allow=Vec::new(), resolver=None, catalogs=Vec::new(),
+        hyphenation=None, limits=None, timeout=None, on_event=None, severities=None,
+        abort_on="fatal", strict_validation=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
         fonts: Vec<Bound<'_, PyAny>>,
         font_dirs: Vec<PathBuf>,
         system_fonts: bool,
+        config: Option<PathBuf>,
         base_url: Option<&Bound<'_, PyAny>>,
         allow: Vec<PathBuf>,
         resolver: Option<Py<PyAny>>,
+        catalogs: Vec<PathBuf>,
+        hyphenation: Option<&Bound<'_, PyMapping>>,
         limits: Option<&Bound<'_, PyMapping>>,
-        timeout: Option<f64>,
+        timeout: Option<&Bound<'_, PyAny>>,
         on_event: Option<Py<PyAny>>,
+        severities: Option<&Bound<'_, PyMapping>>,
+        abort_on: &str,
+        strict_validation: Option<bool>,
     ) -> PyResult<Self> {
         let limits = limits.map_or_else(|| Ok(Limits::default()), limits_from)?;
         let timeout = timeout.map(timeout_from).transpose()?;
@@ -88,183 +113,370 @@ impl Engine {
             }
         }
         let files = PolicyResolver::new(&AccessPolicy::below(allow), [])
-            .map_err(|error| PyOSError::new_err(error.to_string()))?;
+            .map_err(|error| no_file(py, format!("allow: {error}")))?;
 
+        let mut context = Context::new()
+            .with_limits(limits)
+            .with_system_fonts(system_fonts)
+            .with_abort_on(severity_from(py, "abort_on", abort_on)?);
         let fonts: Vec<OwnFont> = fonts.iter().map(OwnFont::from).collect::<PyResult<_>>()?;
-        if let Some(directory) = font_dirs.iter().find(|directory| !directory.is_dir()) {
-            return Err(PyOSError::new_err(format!(
-                "there is no font directory {}",
-                directory.display()
-            )));
+        for font in &fonts {
+            context = match font {
+                OwnFont::Bytes(bytes) => context.with_font_bytes(Arc::clone(bytes)),
+                OwnFont::File(path) => context.with_font_file(path),
+            };
+        }
+        for directory in &font_dirs {
+            if !directory.is_dir() {
+                let directory = directory.display();
+                return Err(no_file(
+                    py,
+                    format!("there is no font directory {directory}"),
+                ));
+            }
+            context = context.with_font_directory(directory);
+        }
+        for file in catalogs {
+            context = context.with_catalog(file);
+        }
+        if let Some(file) = config {
+            context = context.with_configuration_file(file);
+        }
+        if let Some(enabled) = strict_validation {
+            context = context.with_strict_validation(enabled);
+        }
+        for item in items(severities)? {
+            let (name, value): (String, String) = item.extract()?;
+            let severity = severity_from(py, &format!("severities[\"{name}\"]"), &value)?;
+            context = context.with_severity(name, severity);
+        }
+        let mut patterns = Vec::new();
+        for item in items(hyphenation)? {
+            let (language, file): (String, PathBuf) = item.extract()?;
+            if !file.is_file() {
+                let file = file.display();
+                return Err(no_file(
+                    py,
+                    format!("there is no file with patterns {file}"),
+                ));
+            }
+            let added = context.with_hyphenation(&language, &file);
+            context = added.map_err(|error| to_python(py, &error))?;
+            patterns.push(file);
         }
 
-        let job = Callbacks::new(py, on_event.as_ref());
-        let fonts = py.detach(|| {
-            check_fonts(OwnFont::builder(&fonts), &limits)?;
-            let mut own = OwnFont::builder(&fonts);
-            for directory in &font_dirs {
-                own = own.add_directory(directory, true);
-            }
-            let context = Context::builder()
-                .limits(limits.clone())
-                .sink(Arc::clone(&job) as _)
-                .build()
-                .map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
-            own.system_fonts(system_fonts)
-                .build(&context)
-                .map_err(|reason| fop_error_to_py(reason.into()))
-        });
-        Ok(Self {
-            engine: fop_render::Engine::new(job.finish(fonts)?).with_limits(limits),
+        let patterns = PolicyResolver::new(&AccessPolicy::below(patterns), [])
+            .map_err(|error| no_file(py, format!("hyphenation: {error}")))?;
+
+        let engine = Self {
+            context,
             files: Arc::new(files),
+            patterns: Arc::new(PatternFiles(patterns)),
             resolver,
-            on_event,
+            receiver: on_event.map_or(Receiver::Logger, Receiver::Function),
             base,
             timeout,
-        })
+        };
+        py.detach(|| check_fonts(&fonts))
+            .map_err(|message| wrong_value(py, message))?;
+        engine.load_fonts(py)?;
+        Ok(engine)
     }
 
     /// Convert a document
     ///
     /// Args:
-    ///     fo: the XSL-FO document as str, or as bytes in the encoding that it declares
-    ///     format: "pdf", "svg" or "text"
-    ///     base_url: replaces the one of the engine for this document
+    ///     source: the document as str, as bytes in the encoding that it declares, as a
+    ///         pathlib.Path, or a file object
+    ///     format: "pdf", "ps", "svg", "png", "jpeg" or "text"
+    ///     options: see the documentation of the package
     ///
     /// Returns:
-    ///     the output as bytes; SVG and text are UTF-8
-    #[pyo3(signature = (fo, format="pdf", *, base_url=None))]
+    ///     the output as bytes; SVG and text are UTF-8. PNG and JPEG are possible for a
+    ///     document of one page; for others there is convert_pages().
+    #[pyo3(signature = (source, format="pdf", **options))]
     fn convert<'py>(
         &self,
-        fo: &Bound<'py, PyAny>,
+        source: &Bound<'py, PyAny>,
         format: &str,
-        base_url: Option<&Bound<'py, PyAny>>,
+        options: Option<&Bound<'py, PyDict>>,
     ) -> PyResult<Bound<'py, PyBytes>> {
-        let py = fo.py();
-        let format = Format::from_name(format).ok_or_else(|| {
-            PyValueError::new_err(format!(
-                "unknown format \"{format}\"; there are \"pdf\", \"svg\" and \"text\""
-            ))
+        let py = source.py();
+        let format = format_from(py, format)?;
+        let job = Job::new("convert", source, format, options)?;
+        let output = self.run(py, job, |options, _, convert| {
+            let mut data = Vec::new();
+            convert(Output::to_writer(options, &mut data))?;
+            Ok(data)
         })?;
-        let base = base_url.map(base_from).transpose()?;
-        let base = base.or_else(|| self.base.clone());
-        let output = if let Ok(text) = fo.cast::<PyString>() {
-            self.run(
-                py,
-                Document::Text(&text.to_cow()?),
-                base,
-                (format, Vec::new()),
-            )
-        } else {
-            let bytes: PyBackedBytes = fo.extract()?;
-            self.run(py, Document::Bytes(&bytes), base, (format, Vec::new()))
-        }?;
         Ok(PyBytes::new(py, &output))
+    }
+
+    /// Convert a document to one picture for each page
+    ///
+    /// Args:
+    ///     source: see convert()
+    ///     format: "svg", "png" or "jpeg"
+    ///     options: see the documentation of the package
+    ///
+    /// Returns:
+    ///     a list with the bytes of each page
+    #[pyo3(signature = (source, format="png", **options))]
+    fn convert_pages<'py>(
+        &self,
+        source: &Bound<'py, PyAny>,
+        format: &str,
+        options: Option<&Bound<'py, PyDict>>,
+    ) -> PyResult<Vec<Bound<'py, PyBytes>>> {
+        let py = source.py();
+        let format = format_from(py, format)?;
+        let job = Job::new("convert_pages", source, format, options)?;
+        let pages = self.run(py, job, |options, _, convert| {
+            let mut pages = Vec::new();
+            let mut add = |_, page| {
+                pages.push(page);
+                Ok(())
+            };
+            convert(Output::to_pages(options, &mut add))?;
+            Ok(pages)
+        })?;
+        Ok(pages.iter().map(|page| PyBytes::new(py, page)).collect())
+    }
+
+    /// Convert a document to a file or a stream
+    ///
+    /// Args:
+    ///     source: see convert()
+    ///     output: a path, an object with write(), or a function that gets the number
+    ///         and the bytes of each page of SVG, PNG and JPEG
+    ///     format: see convert(). Without it, the extension of the file selects it.
+    ///     options: see the documentation of the package
+    ///
+    /// Returns:
+    ///     a Result with the number of pages, the files and the events. SVG, PNG and
+    ///     JPEG have a file for each page: out.png, out-page2.png and so on. Files are
+    ///     written only if the conversion succeeds.
+    #[pyo3(signature = (source, output, format=None, **options))]
+    fn write<'py>(
+        &self,
+        source: &Bound<'py, PyAny>,
+        output: &Bound<'py, PyAny>,
+        format: Option<&str>,
+        options: Option<&Bound<'py, PyDict>>,
+    ) -> PyResult<Report> {
+        let destination = Destination::new(output)?;
+        let format = destination.format(source.py(), format)?;
+        let job = Job::new("write", source, format, options)?;
+        self.write_to(source.py(), job, destination)
     }
 
     /// Convert a file to another file
     ///
-    /// References in the document are relative to the input file, unless the engine has
-    /// a base_url. The document can read only the files that the engine allows.
-    ///
-    /// Args:
-    ///     input_path: the XSL-FO file
-    ///     output_path: the extension .svg or .txt selects the format; anything else
-    ///         is PDF. The file is written only if the conversion succeeds.
-    fn convert_file(
+    /// The same as write() with two paths, which can be str here. References in the
+    /// document are relative to the input file, unless there is a base_url. The document
+    /// can read only the files that the engine allows.
+    #[pyo3(signature = (input_path, output_path, format=None, **options))]
+    fn convert_file<'py>(
         &self,
-        py: Python<'_>,
+        py: Python<'py>,
         input_path: PathBuf,
         output_path: PathBuf,
-    ) -> PyResult<()> {
-        convert_file(&input_path, &output_path, |document, file, output| {
-            let base = self.base.clone().map_or_else(|| uri_of_file(file), Ok)?;
-            self.run(py, document, Some(base), output)
-        })
+        format: Option<&str>,
+        options: Option<&Bound<'py, PyDict>>,
+    ) -> PyResult<Report> {
+        let destination = Destination::File(output_path);
+        let format = destination.format(py, format)?;
+        let source = Source::File(input_path);
+        let job = Job::of(py, "convert_file", (source, None), format, options)?;
+        self.write_to(py, job, destination)
     }
 
     /// The families of the fonts of this engine, without the standard ones
-    fn font_families(&self) -> Vec<String> {
-        self.engine.fonts().families().map(str::to_owned).collect()
+    ///
+    /// If the configuration file has fonts, these are those for PDF.
+    fn font_families(&self, py: Python<'_>) -> PyResult<Vec<String>> {
+        let fonts = self.load_fonts(py)?;
+        Ok(fonts.families().map(str::to_owned).collect())
     }
 
-    fn __repr__(&self) -> String {
-        format!("Engine({} fonts)", self.engine.fonts().faces().len())
+    fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
+        let fonts = self.load_fonts(py)?;
+        Ok(format!("Engine({} fonts)", fonts.faces().len()))
     }
 }
+
+impl<'py> Job<'py> {
+    fn new(
+        function: &str,
+        source: &Bound<'py, PyAny>,
+        format: Format,
+        given: Option<&Bound<'py, PyDict>>,
+    ) -> PyResult<Self> {
+        Self::of(source.py(), function, Source::new(source)?, format, given)
+    }
+
+    fn of(
+        py: Python<'py>,
+        function: &str,
+        (source, name): (Source, Option<String>),
+        format: Format,
+        given: Option<&Bound<'py, PyDict>>,
+    ) -> PyResult<Self> {
+        let (options, output) = options::read(py, function, format, given)?;
+        if options.stylesheet.is_none() && !options.parameters.is_empty() {
+            return Err(wrong_value(py, "parameters are for a stylesheet"));
+        }
+        let stylesheet = options.stylesheet.as_ref().map(Source::new).transpose()?;
+        Ok(Self {
+            source,
+            name: options.name.clone().or(name),
+            stylesheet,
+            options,
+            output,
+        })
+    }
+}
+
+type Convert<'c> = &'c mut dyn FnMut(Output<'_>) -> fop::Result<fop::Report>;
 
 impl Engine {
+    /// The engine of the functions that take no options: the fonts of the system, and no
+    /// files that documents name
+    pub(crate) fn simple(receiver: Receiver) -> Self {
+        static CONTEXT: std::sync::OnceLock<Context> = std::sync::OnceLock::new();
+        let context = CONTEXT.get_or_init(|| Context::new().with_system_fonts(true));
+        Self {
+            context: context.clone(),
+            files: Arc::default(),
+            patterns: Arc::default(),
+            resolver: None,
+            receiver,
+            base: None,
+            timeout: None,
+        }
+    }
+
+    /// The fonts for PDF. Only the first call reads them, and reports their problems.
+    fn load_fonts(&self, py: Python<'_>) -> PyResult<Arc<fop_fonts::FontSet>> {
+        caller::run(py, None, |caller| {
+            self.context_for(caller).load_fonts(Format::Pdf)
+        })
+    }
+
+    fn context_for(&self, caller: &Arc<Caller>) -> Context {
+        let sink = Python::attach(|py| self.receiver.sink(py, caller));
+        self.context
+            .clone()
+            .with_cancel_token(caller.token.clone())
+            .with_event_receiver(sink)
+    }
+
     /// Converts without the GIL. An exception in a callback ends the conversion.
-    fn run<W: Write + Send>(
+    fn run<T: Send>(
         &self,
         py: Python<'_>,
-        document: Document<'_>,
-        base: Option<Uri>,
-        output: (Format, W),
-    ) -> PyResult<W> {
-        let job = Callbacks::new(py, self.on_event.as_ref());
-        let mut resolvers: Vec<Arc<dyn ResourceResolver>> = Vec::new();
-        if let Some(resolver) = &self.resolver {
-            resolvers.push(Arc::new(PythonResolver {
-                resolver: resolver.clone_ref(py),
-                job: Arc::clone(&job),
-            }));
-        }
-        resolvers.push(Arc::clone(&self.files) as _);
-        // An engine is cheap, and this resolver knows to which job an exception belongs.
-        let engine = fop_render::Engine::new(self.engine.fonts())
-            .with_resolver(Arc::new(ChainResolver::new(resolvers)));
-        let mut context = self.engine.context().cancel_token(job.token.clone());
-        if let Some(timeout) = self.timeout {
-            context = context.deadline(timeout);
-        }
-        let sink = Arc::clone(&job) as _;
-        let result = py.detach(|| job::convert(&engine, context, sink, document, base, output));
-        job.finish(result.map_err(fop_error_to_py))
+        job: Job<'_>,
+        work: impl FnOnce(OutputOptions, &Arc<Caller>, Convert<'_>) -> fop::Result<T> + Send,
+    ) -> PyResult<T> {
+        let Job {
+            source,
+            name,
+            stylesheet,
+            options,
+            output,
+        } = job;
+        let Options {
+            base,
+            parameters,
+            timeout,
+            cancel,
+            ..
+        } = options;
+        let base = base.or_else(|| self.base.clone());
+        caller::run(py, cancel.as_ref(), |caller| {
+            let mut resolvers: Vec<Arc<dyn ResourceResolver>> =
+                vec![Arc::clone(&self.patterns) as _];
+            if let Some(resolver) = &self.resolver {
+                resolvers.push(Arc::new(PythonResolver {
+                    resolver: Python::attach(|py| Arc::new(resolver.clone_ref(py))),
+                    caller: Arc::clone(caller),
+                }));
+            }
+            resolvers.push(Arc::clone(&self.files) as _);
+            let context = self
+                .context_for(caller)
+                .with_resolver(Arc::new(ChainResolver::new(resolvers)))
+                .with_timeout(timeout.or(self.timeout));
+            let mut input = source.input();
+            if let Some(name) = name {
+                input = input.with_name(name);
+            }
+            if let Some(base) = base {
+                input = input.with_base(base);
+            }
+            if let Some((source, name)) = &stylesheet {
+                let mut stylesheet = source.stylesheet();
+                if let Some(name) = name {
+                    stylesheet = stylesheet.with_name(name);
+                }
+                for (name, value) in parameters {
+                    stylesheet = stylesheet.with_parameter(name, value);
+                }
+                input = input.with_stylesheet(stylesheet);
+            }
+            let mut input = Some(input);
+            work(output, caller, &mut |output| match input.take() {
+                Some(input) => fop::process(input, output, &context),
+                None => Ok(fop::Report::default()),
+            })
+        })
     }
-}
 
-/// The engine of the functions that take no options: the fonts of the system, and no
-/// files that documents name
-pub(crate) fn default_engine() -> PyResult<&'static fop_render::Engine> {
-    static ENGINE: OnceLock<fop_render::Engine> = OnceLock::new();
-    if let Some(engine) = ENGINE.get() {
-        return Ok(engine);
+    fn write_to(&self, py: Python<'_>, job: Job<'_>, destination: Destination) -> PyResult<Report> {
+        let report = self.run(py, job, |options, caller, convert| match destination {
+            Destination::File(path) => convert(Output::to_file(options, path)),
+            Destination::Stream(object) => {
+                convert(Output::to_writer(options, &mut Stream::new(object, caller)))
+            }
+            Destination::Function(function) => convert(Output::to_pages(
+                options,
+                &mut page_receiver(function, caller),
+            )),
+        })?;
+        Report::new(py, report)
     }
-    let sink = Arc::new(CollectSink::default());
-    let context = Context::builder().sink(sink).build().unwrap_or_default();
-    let fonts = FontSetBuilder::new().system_fonts(true).build(&context);
-    let fonts = fonts.map_err(|reason| fop_error_to_py(reason.into()))?;
-    let resolver = PolicyResolver::new(&AccessPolicy::deny_all(), [])
-        .map_err(|error| PyOSError::new_err(error.to_string()))?;
-    let engine = fop_render::Engine::new(fonts).with_resolver(Arc::new(resolver));
-    Ok(ENGINE.get_or_init(|| engine))
-}
 
-/// Reads and writes the files of a conversion. The second argument of `convert` is the
-/// path of the input. The output gets its name only if it is complete; until then an older
-/// file stays as it is.
-pub(crate) fn convert_file(
-    input: &Path,
-    output: &Path,
-    convert: impl FnOnce(Document<'_>, &Path, (Format, StagedFile)) -> PyResult<StagedFile>,
-) -> PyResult<()> {
-    let failed = |verb: &str, path: &Path, error: std::io::Error| {
-        PyOSError::new_err(format!("Failed to {verb} {}: {error}", path.display()))
-    };
-    let document = std::fs::read(input).map_err(|error| failed("read", input, error))?;
-    let format = match output.extension().and_then(|extension| extension.to_str()) {
-        Some("svg") => Format::Svg,
-        Some("txt") => Format::Text,
-        _ => Format::Pdf,
-    };
-    let file = OutputFile::new(output).and_then(OutputFile::create);
-    let file = file.map_err(|error| failed("write", output, error))?;
-    let file = convert(Document::Bytes(&document), input, (format, file))?;
-    let written = file.commit();
-    written
-        .map(|_| ())
-        .map_err(|error| failed("write", output, error))
+    /// For the functions with fewer options
+    pub(crate) fn convert_simply(
+        &self,
+        py: Python<'_>,
+        document: &str,
+        format: Format,
+    ) -> PyResult<Vec<u8>> {
+        caller::run(py, None, |caller| {
+            let mut data = Vec::new();
+            let output = Output::to_writer(format, &mut data);
+            fop::process(
+                fop::Input::text(document),
+                output,
+                &self.context_for(caller),
+            )?;
+            Ok(data)
+        })
+    }
+
+    pub(crate) fn convert_file_simply(
+        &self,
+        py: Python<'_>,
+        input: &str,
+        output: &str,
+        format: Format,
+    ) -> PyResult<()> {
+        caller::run(py, None, |caller| {
+            let output = Output::to_file(format, output);
+            fop::process(fop::Input::file(input), output, &self.context_for(caller)).map(|_| ())
+        })
+    }
 }
 
 /// A font that was handed over by itself
@@ -280,128 +492,49 @@ impl OwnFont {
             Err(_) => Self::File(font.extract()?),
         })
     }
-
-    fn builder(fonts: &[Self]) -> FontSetBuilder {
-        fonts
-            .iter()
-            .fold(FontSetBuilder::new(), |builder, font| match font {
-                Self::Bytes(bytes) => builder.add_bytes(Arc::clone(bytes)),
-                Self::File(path) => builder.add_file(path),
-            })
-    }
 }
 
 /// A font that was handed over is there for a reason, so it is an error if it cannot be
 /// used. Those in directories give an event.
-fn check_fonts(fonts: FontSetBuilder, limits: &Limits) -> PyResult<()> {
-    let sink = Arc::new(CollectSink::default());
-    let context = Context::builder()
-        .limits(limits.clone())
+fn check_fonts(fonts: &[OwnFont]) -> Result<(), String> {
+    let sink = Arc::new(fop::CollectSink::default());
+    let context = fop_context::Context::builder()
         .sink(Arc::clone(&sink) as _)
         .build()
-        .map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
-    fonts
+        .map_err(|error| error.to_string())?;
+    let builder = FontSetBuilder::new();
+    let builder = fonts.iter().fold(builder, |builder, font| match font {
+        OwnFont::Bytes(bytes) => builder.add_bytes(Arc::clone(bytes)),
+        OwnFont::File(path) => builder.add_file(path),
+    });
+    builder
         .build(&context)
-        .map_err(|reason| fop_error_to_py(reason.into()))?;
-    match sink.take().iter().find(|event| event.id == UNREADABLE) {
-        Some(event) => Err(PyValueError::new_err(event.message.clone())),
+        .map_err(|reason| reason.to_string())?;
+    match sink.take().into_iter().find(|event| event.id == UNREADABLE) {
+        Some(event) => Err(event.message),
         None => Ok(()),
     }
 }
 
-/// The callbacks of one job, and the exception that one of them has raised
-struct Callbacks {
-    on_event: Option<Py<PyAny>>,
-    raised: Mutex<Option<PyErr>>,
-    token: CancelToken,
-}
+/// The files of the option `hyphenation`. Nothing else can read them because of that.
+#[derive(Default)]
+struct PatternFiles(PolicyResolver);
 
-impl Callbacks {
-    fn new(py: Python<'_>, on_event: Option<&Py<PyAny>>) -> Arc<Self> {
-        Arc::new(Self {
-            on_event: on_event.map(|callback| callback.clone_ref(py)),
-            raised: Mutex::default(),
-            token: CancelToken::default(),
+impl ResourceResolver for PatternFiles {
+    fn resolve(&self, request: &ResourceRequest<'_>) -> Result<ResourceData, ResourceError> {
+        if request.kind != ResourceKind::Hyphenation || request.uri.scheme() == "data" {
+            return Err(ResourceError::NotFound);
+        }
+        self.0.resolve(request).map_err(|error| match error {
+            ResourceError::Denied => ResourceError::NotFound,
+            other => other,
         })
-    }
-
-    /// Stops the job because of an exception.
-    fn raise(&self, error: PyErr) {
-        self.token.cancel();
-        let mut raised = self.raised.lock().unwrap_or_else(PoisonError::into_inner);
-        raised.get_or_insert(error);
-    }
-
-    fn finish<T>(&self, result: PyResult<T>) -> PyResult<T> {
-        let raised = self
-            .raised
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        raised.map_or(result, Err)
-    }
-}
-
-impl EventSink for Callbacks {
-    fn on_event(&self, event: &Event) -> Action {
-        // What follows from an exception is not a problem of the document.
-        if self.token.is_cancelled() {
-            return Action::Abort;
-        }
-        let Some(on_event) = &self.on_event else {
-            return Action::Continue;
-        };
-        let answer = Python::attach(|py| {
-            let answer = on_event.bind(py).call1((event_dict(py, event)?,))?;
-            // Everything but False goes on, so that a function need not return anything.
-            Ok(answer.extract::<bool>().unwrap_or(true))
-        });
-        match answer {
-            Ok(true) => Action::Continue,
-            Ok(false) => Action::Abort,
-            Err(error) => {
-                self.raise(error);
-                Action::Abort
-            }
-        }
-    }
-}
-
-fn event_dict<'py>(py: Python<'py>, event: &Event) -> PyResult<Bound<'py, PyDict>> {
-    let params = PyDict::new(py);
-    for (name, value) in &event.params {
-        params.set_item(name, value)?;
-    }
-    let dict = PyDict::new(py);
-    dict.set_item("id", event.id.as_str())?;
-    dict.set_item("severity", event.severity.to_string())?;
-    dict.set_item("message", &event.message)?;
-    dict.set_item("line", event.location.map(|place| place.line))?;
-    dict.set_item("column", event.location.map(|place| place.column))?;
-    dict.set_item("params", params)?;
-    Ok(dict)
-}
-
-/// Writes events to `sys.stderr`
-pub(crate) struct StderrSink;
-
-impl EventSink for StderrSink {
-    fn on_event(&self, event: &Event) -> Action {
-        if event.severity > Severity::Info {
-            let line = format!("{}: {event} [{}]\n", event.severity, event.id);
-            // There is nobody to tell if this fails.
-            let _ = Python::attach(|py| {
-                let stderr = py.import("sys")?.getattr("stderr")?;
-                stderr.call_method1("write", (line,)).map(|_| ())
-            });
-        }
-        Action::Continue
     }
 }
 
 struct PythonResolver {
-    resolver: Py<PyAny>,
-    job: Arc<Callbacks>,
+    resolver: Arc<Py<PyAny>>,
+    caller: Arc<Caller>,
 }
 
 impl ResourceResolver for PythonResolver {
@@ -418,27 +551,48 @@ impl ResourceResolver for PythonResolver {
             ResourceKind::ColorProfile => "color-profile",
             ResourceKind::EmbeddedFile => "embedded-file",
         };
-        let answer = Python::attach(|py| -> PyResult<_> {
-            let answer = self.resolver.bind(py).call1((request.uri.as_str(), kind))?;
+        let uri = request.uri.as_str().to_string();
+        let resolver = Arc::clone(&self.resolver);
+        let answer = self.caller.call(move |py| {
+            let answer = resolver.bind(py).call1((uri, kind))?;
             let bytes = answer.extract::<Option<PyBackedBytes>>()?;
             Ok(bytes.map(|bytes| Arc::from(&bytes[..])))
         });
         match answer {
-            Ok(Some(bytes)) => Ok(ResourceData {
+            Some(Some(bytes)) => Ok(ResourceData {
                 bytes,
                 media_type: None,
             }),
-            Ok(None) => Err(ResourceError::NotFound),
-            Err(error) => {
-                self.job.raise(error);
-                Err(ResourceError::Io(std::io::ErrorKind::Other))
-            }
+            Some(None) => Err(ResourceError::NotFound),
+            None => Err(ResourceError::Io(std::io::ErrorKind::Other)),
         }
     }
 }
 
+fn items<'py>(mapping: Option<&Bound<'py, PyMapping>>) -> PyResult<Vec<Bound<'py, PyAny>>> {
+    let items = mapping.map(|mapping| mapping.items()).transpose()?;
+    Ok(items.into_iter().flatten().collect())
+}
+
+fn severity_from(py: Python<'_>, about: &str, name: &str) -> PyResult<Severity> {
+    Ok(match name {
+        "info" => Severity::Info,
+        "warning" => Severity::Warning,
+        "error" => Severity::Error,
+        "fatal" => Severity::Fatal,
+        _ => {
+            let message = format!(
+                "{about}: there is no \"{name}\", only \"info\", \"warning\", \"error\" and \
+                 \"fatal\""
+            );
+            return Err(wrong_value(py, message));
+        }
+    })
+}
+
 /// Reads `{"strict": bool, "max_pages": int | None, ...}`.
 fn limits_from(options: &Bound<'_, PyMapping>) -> PyResult<Limits> {
+    let py = options.py();
     let strict = options.contains("strict")? && options.get_item("strict")?.extract()?;
     let mut limits = if strict {
         Limits::strict()
@@ -451,8 +605,8 @@ fn limits_from(options: &Bound<'_, PyMapping>) -> PyResult<Limits> {
             continue;
         }
         let maximum: Option<u64> = value.extract().map_err(|error: PyErr| {
-            if error.is_instance_of::<PyOverflowError>(options.py()) {
-                PyValueError::new_err(format!("{name}: {value} is not a number from 0 up"))
+            if error.is_instance_of::<PyOverflowError>(py) {
+                wrong_value(py, format!("{name}: {value} is not a number from 0 up"))
             } else {
                 error
             }
@@ -466,7 +620,7 @@ fn limits_from(options: &Bound<'_, PyMapping>) -> PyResult<Limits> {
                 let greatest = Limits::default().max_depth.unwrap_or(u64::MAX);
                 if maximum.is_none_or(|depth| depth > greatest) {
                     let message = format!("max_depth can be {greatest} at most");
-                    return Err(PyValueError::new_err(message));
+                    return Err(wrong_value(py, message));
                 }
                 limits.with_max_depth(maximum)
             }
@@ -475,40 +629,8 @@ fn limits_from(options: &Bound<'_, PyMapping>) -> PyResult<Limits> {
             "max_image_pixels" => limits.with_max_image_pixels(maximum),
             "max_resource_bytes" => limits.with_max_resource_bytes(maximum),
             "max_output_bytes" => limits.with_max_output_bytes(maximum),
-            _ => return Err(PyValueError::new_err(format!("unknown limit \"{name}\""))),
+            _ => return Err(wrong_value(py, format!("unknown limit \"{name}\""))),
         };
     }
     Ok(limits)
-}
-
-fn timeout_from(seconds: f64) -> PyResult<Duration> {
-    Duration::try_from_secs_f64(seconds)
-        .ok()
-        .filter(|timeout| !timeout.is_zero())
-        .ok_or_else(|| PyValueError::new_err("timeout must be a number of seconds above 0"))
-}
-
-/// A URI, or the path of a file or directory as `str` or `os.PathLike`
-fn base_from(base: &Bound<'_, PyAny>) -> PyResult<Uri> {
-    if let Ok(text) = base.extract::<String>() {
-        match Uri::parse(&text) {
-            Err(UriError::Relative) if text.trim().is_empty() => {
-                return Err(PyValueError::new_err("base_url is empty"));
-            }
-            Err(UriError::Relative) => {}
-            result => {
-                return result.map_err(|error| PyValueError::new_err(format!("base_url: {error}")))
-            }
-        }
-    }
-    let path: PathBuf = base.extract()?;
-    // Without the separator at the end, the name of the directory would be replaced, as
-    // that of a file is.
-    uri_of_file(&if path.is_dir() { path.join("") } else { path })
-}
-
-pub(crate) fn uri_of_file(path: &Path) -> PyResult<Uri> {
-    let path = std::path::absolute(path)?;
-    Uri::from_file_path(&path)
-        .map_err(|error| PyValueError::new_err(format!("{} has no URI: {error}", path.display())))
 }

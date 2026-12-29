@@ -1,18 +1,14 @@
 //! `fop.FopConverter`: conversions without options
 //!
-//! The options are in [`Engine`](crate::engine::Engine).
+//! The options are in [`Engine`].
 
-use crate::engine::{convert_file, default_engine, uri_of_file, StderrSink};
-use crate::error::fop_error_to_py;
-use fop_context::{CollectSink, EventSink};
+use crate::caller::Receiver;
+use crate::engine::Engine;
+use fop::Format;
 use fop_core::FoTreeBuilder;
-use fop_render::job::{self, Document, Format};
-use fop_resources::Uri;
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
-use std::io::Write;
 use std::path::Path;
-use std::sync::Arc;
 
 /// FOP converter for Python
 ///
@@ -28,7 +24,7 @@ use std::sync::Arc;
 /// svg_string = converter.convert_to_svg(fo_xml_string)
 /// converter.convert_file("input.fo", "output.pdf")
 /// ```
-#[pyclass]
+#[pyclass(module = "fop")]
 pub struct FopConverter {
     /// Whether problems with the document are written to `sys.stderr`
     #[pyo3(get, set)]
@@ -36,28 +32,20 @@ pub struct FopConverter {
 }
 
 impl FopConverter {
-    fn convert<W: Write + Send>(
-        &self,
-        document: Document<'_>,
-        base: Option<Uri>,
-        output: (Format, W),
-    ) -> PyResult<W> {
-        let sink: Arc<dyn EventSink> = if self.verbose {
-            Arc::new(StderrSink)
+    fn engine(&self) -> Engine {
+        Engine::simple(if self.verbose {
+            Receiver::Stderr
         } else {
-            Arc::new(CollectSink::default())
-        };
-        Python::attach(|py| {
-            py.detach(|| {
-                let engine = default_engine()?;
-                job::convert(engine, engine.context(), sink, document, base, output)
-                    .map_err(fop_error_to_py)
-            })
+            Receiver::Nobody
         })
     }
 
+    fn convert(&self, document: &str, format: Format) -> PyResult<Vec<u8>> {
+        Python::attach(|py| self.engine().convert_simply(py, document, format))
+    }
+
     fn convert_to_string(&self, document: &str, format: Format) -> PyResult<String> {
-        let output = self.convert(Document::Text(document), None, (format, Vec::new()))?;
+        let output = self.convert(document, format)?;
         String::from_utf8(output).map_err(|error| PyRuntimeError::new_err(error.to_string()))
     }
 }
@@ -78,7 +66,7 @@ impl FopConverter {
     /// Returns:
     ///     PDF content as bytes
     pub fn convert_to_pdf(&self, fo_xml: &str) -> PyResult<Vec<u8>> {
-        self.convert(Document::Text(fo_xml), None, (Format::Pdf, Vec::new()))
+        self.convert(fo_xml, Format::Pdf)
     }
 
     /// Convert XSL-FO string to SVG string
@@ -109,11 +97,16 @@ impl FopConverter {
     ///     input_path: Path to the input XSL-FO file
     ///     output_path: Path to the output file (format detected from extension)
     pub fn convert_file(&self, input_path: &str, output_path: &str) -> PyResult<()> {
-        convert_file(
-            Path::new(input_path),
-            Path::new(output_path),
-            |document, file, output| self.convert(document, Some(uri_of_file(file)?), output),
-        )
+        let extension = Path::new(output_path).extension();
+        let format = match extension.and_then(|extension| extension.to_str()) {
+            Some("svg") => Format::Svg,
+            Some("txt") => Format::Text,
+            _ => Format::Pdf,
+        };
+        Python::attach(|py| {
+            let engine = self.engine();
+            engine.convert_file_simply(py, input_path, output_path, format)
+        })
     }
 
     /// Validate an XSL-FO document
