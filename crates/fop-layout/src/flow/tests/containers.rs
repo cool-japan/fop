@@ -76,7 +76,7 @@ fn a_container_without_a_height_breaks_over_pages() {
 fn auto_margins_share_the_room() {
     let table = |margins: &str| {
         format!(
-            r#"<fo:table id="x" table-layout="fixed" width="40pt" padding="5pt" {margins}><fo:table-column column-width="40pt"/><fo:table-body><fo:table-row><fo:table-cell><fo:block>x</fo:block></fo:table-cell></fo:table-row></fo:table-body></fo:table>"#
+            r#"<fo:table id="x" table-layout="fixed" width="40pt" border-collapse="separate" padding="5pt" {margins}><fo:table-column column-width="40pt"/><fo:table-body><fo:table-row><fo:table-cell><fo:block>x</fo:block></fo:table-cell></fo:table-row></fo:table-body></fo:table>"#
         )
     };
     let container = |margins: &str| {
@@ -87,17 +87,19 @@ fn auto_margins_share_the_room() {
     let rl = |content: &str| {
         format!(r#"<fo:block-container writing-mode="rl-tb">{content}</fo:block-container>"#)
     };
-    let (left, right) = (r#"margin-left="auto""#, r#"margin-right="auto""#);
-    let both = format!("{left} {right}");
+    // A margin of nothing at the other side; without one the padding would stick out (5.3.2).
+    let left = r#"margin-left="auto" margin-right="0pt""#;
+    let right = r#"margin-left="0pt" margin-right="auto""#;
+    let both = r#"margin-left="auto" margin-right="auto""#;
     for (content, x) in [
-        (container(&both), 35.0),
+        (container(both), 35.0),
         (container(r#"margin="0 auto""#), 35.0),
         (container(left), 70.0),
         (container(right), 0.0),
-        (table(&both), 35.0),
+        (table(both), 35.0),
         (table(left), 70.0),
         (table(right), 0.0),
-        (rl(&container(&both)), 35.0),
+        (rl(&container(both)), 35.0),
         (rl(&container(right)), 0.0),
         (rl(&container(left)), 70.0),
         (rl(&table(right)), 0.0),
