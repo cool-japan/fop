@@ -8,7 +8,7 @@
 //! Indian syllable together, only if there are no such places between them. There each
 //! word has one place.
 
-use super::{color_attribute, escape_xml, fill};
+use super::{color_attribute, escape_xml, fill, language_attribute};
 use crate::paint::{compatible_families, number, readable, Item, TextRun};
 use fop_fonts::{FaceRecord, FontKey, FontSet, PlacedGlyph, ShapedRun, Slant, Stretch};
 use fop_types::font_metrics::StandardFont;
@@ -36,8 +36,9 @@ const FORWARDS: &str = r#" direction="ltr" unicode-bidi="bidi-override""#;
 /// The character for objects in a text has no appearance.
 const INVISIBLE: &str = r#" fill="none""#;
 
-/// The element for a line of text
-pub(super) fn text_element(run: &TextRun<'_>, set: &FontSet) -> String {
+/// The element for a line of text. `language` is that of the text if it is another one than that
+/// of the document. Viewers choose among the forms of Chinese and Japanese characters by it.
+pub(super) fn text_element(run: &TextRun<'_>, set: &FontSet, language: Option<&str>) -> String {
     // The spans of each run with the place of the run in the text
     let mut runs: Vec<(u32, Vec<Span>)> = Vec::new();
     let mut spans = Spans::default();
@@ -96,22 +97,25 @@ pub(super) fn text_element(run: &TextRun<'_>, set: &FontSet) -> String {
     // In the order of reading, so that a copy of the text is right
     runs.sort_by_key(|(start, _)| *start);
     let spans: Vec<Span> = runs.into_iter().flat_map(|(_, spans)| spans).collect();
-    element(run, &spans)
+    element(run, &spans, language)
 }
 
-fn element(run: &TextRun<'_>, spans: &[Span]) -> String {
+fn element(run: &TextRun<'_>, spans: &[Span], language: Option<&str>) -> String {
     let mut out = String::new();
     let whole: String = spans.iter().map(|span| span.text.as_str()).collect();
     if whole.is_empty() {
         return out;
     }
     let color = fill(&run.color);
-    // Kerning is in the places. That of the viewer would come in addition.
-    let _ = write!(
-        out,
-        r#"<text y="{}"{color} style="font-kerning:none""#,
-        number(run.baseline)
-    );
+    let _ = write!(out, r#"<text y="{}"{color}"#, number(run.baseline));
+    if let Some(language) = language {
+        out.push_str(&language_attribute(language));
+    }
+    // Kerning is in the places. That of the viewer would come in addition. A group alone has
+    // its own `style`, and an element can have only one.
+    if !matches!(spans, [span] if is_kerned(span)) {
+        out.push_str(r#" style="font-kerning:none""#);
+    }
     if whole.starts_with(' ') || whole.ends_with(' ') || whole.contains("  ") {
         // Otherwise the viewer drops these spaces.
         out.push_str(r#" xml:space="preserve""#);
@@ -138,10 +142,15 @@ fn element(run: &TextRun<'_>, spans: &[Span]) -> String {
     out
 }
 
+/// Whether the viewer finds the places of the letters itself
+fn is_kerned(span: &Span) -> bool {
+    span.is_group && span.text.chars().nth(1).is_some()
+}
+
 fn attributes(span: &Span) -> String {
     let places: Vec<String> = span.places.iter().map(|&x| number(x)).collect();
     let mut out = format!(r#" x="{}"{}{}"#, places.join(" "), span.font, span.more);
-    if span.is_group && span.text.chars().nth(1).is_some() {
+    if is_kerned(span) {
         out.push_str(r#" style="font-kerning:auto""#);
         if span.letter_spacing != Length::ZERO {
             let spacing = number(span.letter_spacing.to_pt());

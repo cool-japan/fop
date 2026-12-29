@@ -147,6 +147,10 @@ pub(super) fn paint(
             let count = content.items.len();
             let line = LineContent::new(services, content, 0..count, spot)?;
             let own = line.width();
+            let spot = &Spot {
+                reach: content.edges(0, count),
+                ..*spot
+            };
             if own <= 0 {
                 return Ok(());
             }

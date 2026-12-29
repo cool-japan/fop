@@ -3,12 +3,11 @@
 use super::{Run, Separated};
 use crate::engine::Conversion;
 use crate::paint::{
-    bounds, intersection, CompletePage, Frame, HeldPages, LinkArea, Matrix, PageWalker, Painter,
-    Shape, Surroundings, TextRun, Tiles,
+    alternative_text, bounds, intersection, CompletePage, Frame, HeldPages, LinkArea, Matrix,
+    PageWalker, Painter, Shape, Surroundings, TextRun, Tiles,
 };
 use fop_core::{FoNodeData, FoTree, NodeId};
-use fop_layout::area::line_text;
-use fop_layout::area::{PageArea, PageNode, PageSink};
+use fop_layout::area::{line_text, Origin, PageArea, PageNode, PageSink};
 use fop_resources::ImageId;
 use fop_types::Result;
 use std::collections::HashMap;
@@ -61,6 +60,7 @@ impl<'a, W: Write> TextPageSink<'a, W> {
                 region: Region::Body,
                 column: 0,
                 around: vec![(around, None)],
+                alternative: None,
             };
             self.walker
                 .paint(&page.nodes, &late, around, &mut painter)?;
@@ -166,6 +166,8 @@ struct Collector<'p, 'a> {
     /// The open clips and transformations. The matrix is that of the last transformation, if
     /// it does not only move its content.
     around: Vec<(Surroundings, Option<Matrix>)>,
+    /// What there is to read instead of the next image
+    alternative: Option<&'a str>,
 }
 
 impl Collector<'_, '_> {
@@ -176,7 +178,7 @@ impl Collector<'_, '_> {
     }
 
     /// Adds a text that fills this rectangle, unless it is cut off.
-    fn add(&mut self, text: String, place: Frame, font_size: f64) {
+    fn add(&mut self, text: String, place: Frame, font_size: f64, origin: Option<&Origin>) {
         let (now, turn) = self.now();
         let on_page = bounds(now.matrix, place);
         let is_seen = |seen| intersection(seen, on_page).is_some();
@@ -191,6 +193,7 @@ impl Collector<'_, '_> {
             height: place.height.max(font_size),
             middle: place.y + place.height / 2.0,
             font_size: font_size.max(1.0),
+            origin: origin.cloned(),
         };
         let (region, column) = (self.region, self.column);
         let place = (region, column, turn);
@@ -219,6 +222,10 @@ impl Painter for Collector<'_, '_> {
                 Region::After
             }
         });
+    }
+
+    fn enter(&mut self, node: &PageNode, _inside: &[PageNode]) {
+        self.alternative = alternative_text(self.regions.fo, node);
     }
 
     fn begin_column(&mut self) {
@@ -269,11 +276,18 @@ impl Painter for Collector<'_, '_> {
         let below = -f64::from(metrics.descent) * unit;
         let width = run.line.width().to_pt();
         let place = Frame::new(run.x, run.baseline - above, width, above + below);
-        self.add(line_text(run.line), place, run.size);
+        self.add(line_text(run.line), place, run.size, run.origin);
     }
 
     fn image(&mut self, _image: ImageId, frame: Frame) {
-        self.add("[IMAGE]".to_string(), frame, 12.0);
+        let text = match self.alternative {
+            Some(text) => format!(
+                "[{}]",
+                text.split_whitespace().collect::<Vec<_>>().join(" ")
+            ),
+            None => "[IMAGE]".to_string(),
+        };
+        self.add(text, frame, 12.0, None);
     }
 
     /// The image of a background says nothing.

@@ -672,3 +672,60 @@ fn a_row_with_a_float_fills_the_page() {
     assert_eq!(beside(&pages, 0), first);
     assert_eq!(beside(&pages, 1), [at("d", 10.0, 10.0)]);
 }
+
+/// 6.12.2: a float is as wide as its content. That of a container or a table with a width is
+/// not that of the text in it on one line.
+#[test]
+fn floats_are_as_wide_as_the_containers_and_tables_in_them() {
+    let text = "<fo:block>FFFF FFFF FFFF FFFF</fo:block>";
+    let body = format!(
+        "<fo:table-body><fo:table-row><fo:table-cell>{text}</fo:table-cell></fo:table-row></fo:table-body>"
+    );
+    let share = r#"<fo:table-column column-width="proportional-column-width(1)"/>"#;
+    let share = format!("{share}{share}");
+    for (name, content) in [
+        (
+            "width",
+            format!(r#"<fo:block-container width="30pt">{text}</fo:block-container>"#),
+        ),
+        (
+            "inline-progression-dimension",
+            format!(
+                r#"<fo:block-container inline-progression-dimension="30pt">{text}</fo:block-container>"#
+            ),
+        ),
+        (
+            "fixed",
+            format!(r#"<fo:table table-layout="fixed" width="30pt">{body}</fo:table>"#),
+        ),
+        (
+            "auto",
+            format!(r#"<fo:table table-layout="auto" width="30pt">{body}</fo:table>"#),
+        ),
+        (
+            "shares",
+            format!(r#"<fo:table table-layout="fixed" width="30pt">{share}{body}</fo:table>"#)
+                .replace(
+                    "<fo:table-cell>",
+                    r#"<fo:table-cell number-columns-spanned="2">"#,
+                ),
+        ),
+        // One is beside the other in the container.
+        (
+            "float in a container",
+            r#"<fo:block-container width="30pt"><fo:block>FFFF FFFF FFFF<fo:float float="end"><fo:block>FFFF</fo:block></fo:float></fo:block></fo:block-container>"#.to_string(),
+        ),
+    ] {
+        for (side, text_at) in [("start", 40.0), ("end", 10.0)] {
+            let float = format!(r#"<fo:float float="{side}">{content}</fo:float>"#);
+            let tree = flow((120, 200), &format!("<fo:block>{float}{WORDS}</fo:block>"));
+            let lines = beside(&quiet(&tree), 0);
+            // 90pt are left for 15 characters.
+            assert_eq!(
+                lines[0],
+                at("aaaa bbbb cccc", text_at, 10.0),
+                "{name} {side}"
+            );
+        }
+    }
+}

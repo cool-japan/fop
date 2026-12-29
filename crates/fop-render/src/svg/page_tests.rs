@@ -19,6 +19,17 @@ fn page_with(objects: &[String]) -> String {
     page.to_document()
 }
 
+/// An element has each attribute once (XML 1.0, 3.1), also if its text is one group.
+#[test]
+fn a_group_alone_is_well_formed() {
+    let page = page_with(&[text("e\u{301}", r#"font="10pt Helvetica""#)]);
+    let is_read = usvg::roxmltree::Document::parse(&page).map(drop);
+    is_read.expect("test: well-formed");
+    assert_eq!(attribute(&page, "style"), Some("font-kerning:auto"));
+    let page = page_with(&[text("e", r#"font="10pt Helvetica""#)]);
+    assert_eq!(attribute(&page, "style"), Some("font-kerning:none"));
+}
+
 fn text(content: &str, properties: &str) -> String {
     words([20.0, 40.0], properties, content)
 }
@@ -194,6 +205,31 @@ fn an_image_is_stored_once_and_stretched_to_its_area() {
         let page = page.to_document();
         assert_eq!(page.matches("data:image/png;base64,").count(), 1);
     }
+}
+
+/// The language of the document is that of the root (SVG 1.1, 5.10.1); a text in another one
+/// has its own, by which viewers choose the forms of characters. The first child of an element
+/// can be its title (5.4).
+#[test]
+fn languages_and_titles_are_written() {
+    let source = format!(
+        r#"<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format" xmlns:fox="http://xmlgraphics.apache.org/fop/extensions" xml:lang="en"><fo:layout-master-set><fo:simple-page-master master-name="p" page-width="200pt" page-height="100pt"><fo:region-body/></fo:simple-page-master></fo:layout-master-set><fo:page-sequence master-reference="p"><fo:flow flow-name="xsl-region-body"><fo:block font-family="Courier">one</fo:block><fo:block font-family="Courier" xml:lang="fr-CA">deux</fo:block><fo:block><fo:external-graphic src="data:image/png;base64,{}" fox:alt-text="A &amp; B"/></fo:block></fo:flow></fo:page-sequence></fo:root>"#,
+        base64_encode(&crate::sheet::png(1, &[[0; 3]]))
+    );
+    let tree = fop_core::FoTreeBuilder::new().parse_str(&source);
+    let written = SvgRenderer::new().convert(&tree.expect("test: a document"));
+    let written = written.expect("test: SVG").to_string();
+    let element = |text: &str| {
+        let lines = written.lines().filter(|line| line.contains(text));
+        lines.collect::<String>()
+    };
+    assert!(element("<svg").contains(r#" xml:lang="en""#));
+    assert!(!element(">one<").contains("xml:lang"));
+    assert!(element(">deux<").contains(r#" xml:lang="fr-CA""#));
+    let (_, image) = written
+        .split_once(r#"<g role="img"><title>A &amp; B</title>"#)
+        .expect("test: a title");
+    assert!(image.trim_start().starts_with("<use "), "{image}");
 }
 
 #[test]

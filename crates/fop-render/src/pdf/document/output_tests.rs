@@ -70,17 +70,20 @@ fn secret_document() -> (ByHand, Vec<&'static [u8]>) {
     document.info.subject = Some("SECRETSUBJECT".to_string());
     document.info.keywords = Some("SECRETKEYWORDS".to_string());
     document.info.lang = Some("en".to_string());
+    // The name of a place is in the file only if a program outside of it can ask for it.
+    let name = "SECRETDEST".to_string();
+    let place = Destination {
+        page_index: 0,
+        left: 1.0,
+        top: 1.0,
+    };
+    document.destinations.insert(name.clone(), place);
+    document.named_destinations.push(name);
     let mut first = page("SECRETTEXT");
     let pt = Length::from_pt;
-    for destination in [
-        LinkDestination::External(
-            "https://example.com/SECRETURI".to_string(),
-            WindowUse::AsUsual,
-        ),
-        LinkDestination::Internal("SECRETDEST".to_string()),
-    ] {
-        first.add_link_annotation(pt(1.0), pt(1.0), pt(9.0), pt(9.0), destination);
-    }
+    let uri = "https://example.com/SECRETURI".to_string();
+    let destination = LinkDestination::External(uri, WindowUse::AsUsual);
+    first.add_link_annotation(pt(1.0), pt(1.0), pt(9.0), pt(9.0), destination);
     document.images.push(ImageXObject {
         width: 4,
         height: 3,

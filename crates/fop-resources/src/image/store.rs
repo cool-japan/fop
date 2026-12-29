@@ -358,6 +358,33 @@ impl ImageStore {
         decode::jpeg_stream(&entry.source)
     }
 
+    /// Whether an image can be shown as far as its header tells: one that has to be decoded
+    /// must not have more pixels than the limit. JPEG files can be in a PDF file as they are,
+    /// and SVG images have no pixels.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::decode`] about the size, which are reported once
+    pub fn admit(&self, ctx: &Context, id: ImageId) -> Result<(), ImageError> {
+        let entry = self.entry(id).ok_or(ImageError::UnknownId)?;
+        if matches!(entry.info.format, ImageFormat::Jpeg | ImageFormat::Svg) {
+            return Ok(());
+        }
+        let mut failure = lock(&entry.failure);
+        if let Some(error) = &*failure {
+            return Err(error.clone());
+        }
+        match check_pixels(ctx, &entry.info) {
+            Ok(()) => Ok(()),
+            Err(error @ ImageError::Stopped(_)) => Err(error),
+            Err(error) => {
+                *failure = Some(error.clone());
+                drop(failure);
+                entry.report(ctx, error)
+            }
+        }
+    }
+
     /// Decodes the pixels, or returns those of an earlier call
     ///
     /// # Errors

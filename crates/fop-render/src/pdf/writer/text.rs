@@ -13,6 +13,10 @@ use std::fmt::Write;
 /// the font size
 const TOLERANCE: f64 = 0.0005;
 
+/// Largest number in an array of `TJ`; a longer way is divided. No number in a file of
+/// PDF 1.4 may be larger than 32767 (PDF Reference 1.4, appendix C; ISO 19005-1, 6.1.12).
+const LARGEST: f64 = 32_000.0;
+
 /// A number for a content stream: at most four decimals and no exponent.
 pub(super) struct Num(pub(super) f64);
 
@@ -493,9 +497,13 @@ impl<'a> Shown<'a> {
         if distance.abs() > TOLERANCE * size {
             self.end_string();
             // As it is written, so that rounding does not add up
-            let number = (-distance * 1000.0 / size * 1e4).round() / 1e4;
-            let _ = write!(self.array, " {} ", Num(number));
-            self.pen -= number / 1000.0 * size;
+            let mut rest = (-distance * 1000.0 / size * 1e4).round() / 1e4;
+            while rest != 0.0 {
+                let number = rest.clamp(-LARGEST, LARGEST);
+                let _ = write!(self.array, " {} ", Num(number));
+                self.pen -= number / 1000.0 * size;
+                rest = ((rest - number) * 1e4).round() / 1e4;
+            }
         }
     }
 

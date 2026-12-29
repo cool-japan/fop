@@ -181,11 +181,14 @@ What is not available gives a warning (`fo.unsupported-extension-attribute` or
 
 | Difference | Reason | Coming closer |
 |---|---|---|
-| Other letters, or letters in place of `#` | Characters that a font does not have come from any other font. The fonts of the system are used without `auto-detect` | `--no-system-fonts`, or a `fonts` element in `fop.xconf` |
+| Other letters, or letters in place of `#` | A word with characters that its font does not have is set in another one, of the same kind (with or without serifs, or typewriter) if there is one. The fonts of the system are used without `auto-detect` | `--no-system-fonts`, or a `fonts` element in `fop.xconf` |
 | Lines end at other words | Both programs choose the breaks for a whole paragraph, but may weigh them differently | the same font files; a fixed break where it matters |
 | Words are divided, or in other places | Patterns for 34 languages are a part of this program; Apache FOP needs a file with patterns | `hyphenate="false"`, or the same patterns with `hyphenation-pattern` |
 | A long word goes on in the next line | It is broken with the warning `layout.word-broken` and not set beyond the margin | `hyphenate="true"`, a soft hyphen (U+00AD) or a zero-width space (U+200B) |
 | Columns of tables have other widths | `table-layout="auto"`, the initial value, is implemented here and depends on the content; Apache FOP does not support it | `table-layout="fixed"` and `column-width` |
+| A table with `width="100%"` in a list sticks out | The percentage is one of the reference-area (XSL-FO 1.1, 7.15.7), and not of the body of the list item | no `width`, or the table with `start-indent="0pt"` in an `fo:block-container` |
+| The columns of the last page are not balanced | Only those before a block with `span="all"` are | an empty block with `span="all"` at the end |
+| `text-align="left"` is at the right in `rl-tb` | `left` is `start`, and `right` is `end` (XSL-FO 1.1, 7.16.9) | `end` |
 | Pages break in other places | It follows from the lines. Spaces, keeps, widows and orphans follow the Recommendation | `break-before`, stronger keeps |
 | Warnings where there was an error | `strict-validation` is off | turn it on in `fop.xconf` |
 | A page without a size is a little different | 210 mm by 297 mm, not 8.26 in by 11 in | `default-page-settings` |

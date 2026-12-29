@@ -11,6 +11,7 @@ pub(in crate::flow) mod paint;
 pub mod rows;
 
 use super::source::CellEdge;
+use super::viewport::{share_of_auto_margins, Limits};
 use super::BlockItem;
 use super::Measure;
 use crate::events::TABLE_TOO_WIDE;
@@ -105,6 +106,7 @@ impl Table {
         if style.stacking.border_collapse == BorderCollapse::Separate {
             grid.leave_out_hidden_rows(cx.tree);
         }
+        let align = share_of_auto_margins(&style, false).unwrap_or(align);
         let mut table = Self {
             object: Object { node, style },
             grid,
@@ -335,11 +337,12 @@ impl Table {
 
     /// Finishes the widths of the columns. `all` is the width that the table can have.
     pub(super) fn settle_widths(&mut self, all: Mpt) {
-        self.natural = columns::natural(&self.columns, all.max(0));
-        let width = self.object.style.dimensions.inline_progression.optimum;
-        if let Some(width) = width.given().and_then(LengthPercent::as_length) {
-            self.natural = self.natural.map(|natural| natural.max(width.to_mpt()));
-        }
+        // Percentages say nothing yet: they refer to what the width is wanted for.
+        let limits = Limits::new(&self.object.style.dimensions.inline_progression, None);
+        self.natural = match limits.given {
+            Some(width) => columns::natural_of(&self.columns, limits.clamp(width)),
+            None => columns::natural(&self.columns, all.max(0)).map(|width| limits.clamp(width)),
+        };
     }
 
     /// Whether its columns have room in a table of this width
@@ -361,13 +364,21 @@ impl Table {
     ) -> Result<()> {
         let over = self.excess(measure, width);
         // Rounding can add something.
-        if over <= 1 {
+        let message = if over > 1 {
+            format!(
+                "the columns of a table are {} wider than the area that it is in",
+                Length::from_mpt(over)
+            )
+        } else if let Some((column, less)) = columns::narrowed(&self.columns, width) {
+            format!(
+                "the columns of a table leave no room for those without a width of their own, so \
+                 all are narrower; column {} has {} less than it should",
+                column + 1,
+                Length::from_mpt(less)
+            )
+        } else {
             return Ok(());
-        }
-        let message = format!(
-            "the columns of a table are {} wider than the area that it is in",
-            Length::from_mpt(over)
-        );
+        };
         let mut event = Event::new(TABLE_TOO_WIDE, Severity::Warning, message);
         if let Some(node) = cx.tree.get(self.object.node) {
             event = event.at(node.location);

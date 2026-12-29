@@ -11,8 +11,10 @@
 
 use crate::engine::Conversion;
 use fop_core::FoTree;
+use fop_layout::area::Origin;
 use fop_types::{FopError, Result};
 use std::io::Write;
+use std::sync::Arc;
 
 mod page;
 
@@ -168,6 +170,8 @@ struct Run {
     /// Middle of the line, which is the same for all font sizes
     middle: f64,
     font_size: f64,
+    /// The part of a paragraph that it shows
+    origin: Option<Origin>,
 }
 
 /// The space between two texts of a line.
@@ -193,10 +197,77 @@ impl Run {
             Distance::None
         }
     }
+
+    /// Whether both are parts of one paragraph, and this one comes later in it
+    fn is_after(&self, next: &Self) -> Option<bool> {
+        let (own, other) = (self.origin.as_ref()?, next.origin.as_ref()?);
+        let is_same = Arc::ptr_eq(&own.paragraph, &other.paragraph);
+        is_same.then_some(own.range.start > other.range.start)
+    }
+
+    /// What the paragraph has between this part and one after it
+    fn text_before(&self, next: &Self) -> Option<&str> {
+        let (own, next) = (self.origin.as_ref()?, next.origin.as_ref()?);
+        let between = own.range.end as usize..next.range.start as usize;
+        own.paragraph.text.get(between)
+    }
+
+    /// The space between two texts, whichever is on the left
+    fn distance_beside(&self, other: &Self) -> Distance {
+        if other.x < self.x {
+            other.distance_to(self)
+        } else {
+            self.distance_to(other)
+        }
+    }
+
+    /// Puts the parts of a paragraph on a line into one text, in the order of reading.
+    fn joined(parts: &[Self]) -> Self {
+        let mut order: Vec<&Self> = parts.iter().collect();
+        order.sort_by_key(|part| part.origin.as_ref().map(|origin| origin.range.start));
+        let mut all = order[0].clone();
+        for pair in order.windows(2) {
+            let (before, next) = (pair[0], pair[1]);
+            let has_space = all.text.ends_with(' ') || next.text.starts_with(' ');
+            all.text.push_str(match before.text_before(next) {
+                Some("") => "",
+                Some(between) if between.trim().is_empty() && has_space => "",
+                Some(between) if between.trim().is_empty() => " ",
+                // A leader or an image, or a page number instead of another one
+                _ => match before.distance_beside(next) {
+                    Distance::Column => "  ",
+                    Distance::Word if !has_space => " ",
+                    _ => "",
+                },
+            });
+            all.text.push_str(&next.text);
+        }
+        let right = parts.iter().map(|part| part.x + part.width);
+        all.x = parts.iter().map(|part| part.x).fold(all.x, f64::min);
+        all.width = right.fold(all.x, f64::max) - all.x;
+        all
+    }
+}
+
+/// Joins the parts of paragraphs that are not in the order of reading from the left, because
+/// some of the text is written from right to left. `line` is sorted by the places.
+fn in_reading_order(line: Vec<Run>) -> Vec<Run> {
+    let parts = line.chunk_by(|a, b| a.is_after(b).is_some());
+    let ordered = parts.flat_map(|parts| {
+        if parts
+            .windows(2)
+            .any(|pair| pair[0].is_after(&pair[1]) == Some(true))
+        {
+            vec![Run::joined(parts)]
+        } else {
+            parts.to_vec()
+        }
+    });
+    ordered.collect()
 }
 
 /// Sort the texts of a flow into lines from top to bottom and from left to
-/// right.
+/// right. The text of one paragraph is in the order of reading.
 fn lines(flow: &[Run]) -> Vec<Vec<Run>> {
     let mut runs = flow.to_vec();
     runs.sort_by(|a, b| a.middle.total_cmp(&b.middle));
@@ -212,10 +283,11 @@ fn lines(flow: &[Run]) -> Vec<Vec<Run>> {
             _ => lines.push(vec![run]),
         }
     }
-    for line in &mut lines {
+    let sorted = lines.into_iter().map(|mut line| {
         line.sort_by(|a, b| a.x.total_cmp(&b.x));
-    }
-    lines
+        in_reading_order(line)
+    });
+    sorted.collect()
 }
 
 /// Write a flow as lines of text that resemble the page.

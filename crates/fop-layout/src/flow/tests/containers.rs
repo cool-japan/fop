@@ -70,6 +70,110 @@ fn a_container_without_a_height_breaks_over_pages() {
     assert_eq!(pages.id("b"), (1, 26.0, 26.0));
 }
 
+/// Without a margin, the border is outside of the area, for a container as for a block (5.3.2).
+/// Only a content-rectangle that is wider than the area is reported.
+#[test]
+fn a_border_outside_of_the_area_is_no_overflow() {
+    let container = |properties: &str| {
+        let border = r#"border="1pt solid red""#;
+        let content = format!(
+            r#"<fo:block-container id="x" {border} {properties}><fo:block>a</fo:block></fo:block-container>"#
+        );
+        let tree = flow((120, 60), &content);
+        let (pages, events) = events(&tree);
+        (boxes(&tree, &pages, 0, "x"), events)
+    };
+    // The body is 120pt wide from 10pt on.
+    let around = vec![[9.0, 10.0, 122.0, 14.0]];
+    assert_eq!(container(""), (around.clone(), Vec::new()));
+    assert_eq!(container(r#"width="100%""#), (around, Vec::new()));
+    let (_, found) = container(r#"width="121pt""#);
+    assert_eq!(found, [event("layout.content-overflow", "block-container")]);
+    // With a margin, the border is inside of the area, and the content does not fit.
+    let (_, found) = container(r#"width="100%" margin="0pt""#);
+    assert_eq!(found, [event("layout.content-overflow", "block-container")]);
+}
+
+/// Columns of 80pt and 80pt leave nothing of 120pt for one that has only a share. All get a third
+/// then, which the document has not said.
+#[test]
+fn columns_that_lose_width_are_reported() {
+    let table = |last: &str| {
+        let column = r#"<fo:table-column column-width="80pt"/>"#;
+        let cell = "<fo:table-cell><fo:block>a</fo:block></fo:table-cell>";
+        flow(
+            (200, 60),
+            &format!(
+                r#"<fo:table table-layout="fixed" width="{last}">{column}{column}<fo:table-column column-width="proportional-column-width(1)"/><fo:table-body><fo:table-row>{cell}{cell}{cell}</fo:table-row></fo:table-body></fo:table>"#
+            ),
+        )
+    };
+    let found = |width| {
+        let (pages, events) = events(&table(width));
+        let starts = starts(&pages, 0).into_iter().map(|(_, x, _)| x);
+        (starts.collect::<Vec<_>>(), events.len())
+    };
+    assert_eq!(found("120pt"), (vec![10.0, 50.0, 90.0], 1));
+    assert_eq!(found("170pt"), (vec![10.0, 90.0, 170.0], 0));
+}
+
+/// `margin="auto"` shares the room beside a box with a width (CSS2, 10.3.3): 120pt less 40pt
+/// and 10pt of padding leave 35pt on both sides, or 70pt on one.
+#[test]
+fn auto_margins_share_the_room() {
+    let table = |margins: &str| {
+        format!(
+            r#"<fo:table id="x" table-layout="fixed" width="40pt" border-collapse="separate" padding="5pt" {margins}><fo:table-column column-width="40pt"/><fo:table-body><fo:table-row><fo:table-cell><fo:block>x</fo:block></fo:table-cell></fo:table-row></fo:table-body></fo:table>"#
+        )
+    };
+    let container = |margins: &str| {
+        format!(
+            r#"<fo:block-container id="x" width="40pt" padding="5pt" {margins}><fo:block>x</fo:block></fo:block-container>"#
+        )
+    };
+    let rl = |content: &str| {
+        format!(r#"<fo:block-container writing-mode="rl-tb">{content}</fo:block-container>"#)
+    };
+    // A margin of nothing at the other side; without one the padding would stick out (5.3.2).
+    let left = r#"margin-left="auto" margin-right="0pt""#;
+    let right = r#"margin-left="0pt" margin-right="auto""#;
+    let both = r#"margin-left="auto" margin-right="auto""#;
+    for (content, x) in [
+        (container(both), 35.0),
+        (container(r#"margin="0 auto""#), 35.0),
+        (container(left), 70.0),
+        (container(right), 0.0),
+        (table(both), 35.0),
+        (table(left), 70.0),
+        (table(right), 0.0),
+        (rl(&container(both)), 35.0),
+        (rl(&container(right)), 0.0),
+        (rl(&container(left)), 70.0),
+        (rl(&table(right)), 0.0),
+    ] {
+        let tree = flow((120, 60), &content);
+        let found = boxes(&tree, &quiet(&tree), 0, "x");
+        assert_eq!(found, [[10.0 + x, 10.0, 50.0, 22.0]], "{content}");
+    }
+}
+
+/// Lines whose direction changes from one to the next (7.29.7) are set in one direction,
+/// with a warning.
+#[test]
+fn alternating_writing_modes_are_reported() {
+    for mode in ["lr-alternating-rl-tb", "lr-inverting-rl-tb"] {
+        let content = format!(
+            r#"<fo:block-container writing-mode="{mode}"><fo:block>a</fo:block></fo:block-container>"#
+        );
+        let (pages, events) = events(&flow((120, 60), &content));
+        assert_eq!(starts(&pages, 0), [at("a", 10.0, 10.0)]);
+        assert_eq!(
+            events,
+            [event("fo.unsupported-property-value", "writing-mode")]
+        );
+    }
+}
+
 /// Percentages of the width refer to the block around the container, and indents in it
 /// count from its own edges: 50% of 100pt from 20pt on, and 25% of 50pt in that.
 #[test]

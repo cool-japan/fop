@@ -48,6 +48,9 @@ impl Log for CountingLogger {
                 return;
             }
         }
+        if record.target() == SVG_FONTS {
+            return;
+        }
         if record.level() == log::Level::Warn {
             WARNINGS.fetch_add(1, Ordering::Relaxed);
         }
@@ -62,6 +65,10 @@ impl Log for CountingLogger {
 /// The parser writes its warnings to the log under this name, and returns them with
 /// the document if there is one.
 const PARSER: &str = "fop_types::diagnostics";
+
+/// The reader of SVG images writes under this name which characters its first font for a
+/// text does not have. Events tell those that no font has.
+const SVG_FONTS: &str = "usvg::text::layout";
 
 /// Warnings of the parser that are not shown yet, while it is running.
 static HELD: Mutex<Option<Vec<String>>> = Mutex::new(None);

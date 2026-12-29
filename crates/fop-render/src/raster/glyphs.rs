@@ -721,5 +721,29 @@ fn character(font: StandardFont, code: u8) -> Option<char> {
         let glyph = font.own_glyph(*c);
         matches!(glyph, Some(StandardGlyph::Painted { code: own, .. }) if own == code)
     };
-    (' '..='\u{FFFF}').find(is_it)
+    // The code of the Greek mu is also that of the micro sign, and some fonts like Symbol
+    // have the glyph of the code U+00B5 at that character.
+    let mut others = '\u{100}'..='\u{FFFF}';
+    others.find(is_it).or_else(|| (' '..='\u{FF}').find(is_it))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Symbol encoding (ISO 32000-1, D.5): 0x6D is mu, 0xB5 proportional and 0x44 Delta.
+    #[test]
+    fn codes_of_symbol_are_looked_for_as_the_letters_that_they_are() {
+        for (code, expected) in [
+            (0x6D, '\u{3BC}'),
+            (0xB5, '\u{221D}'),
+            (0x44, '\u{394}'),
+            (0x57, '\u{3A9}'),
+            (0x31, '1'),
+            (0xB4, '\u{D7}'),
+        ] {
+            assert_eq!(character(StandardFont::Symbol, code), Some(expected));
+        }
+        assert_eq!(character(StandardFont::Helvetica, 0xB5), Some('\u{B5}'));
+    }
 }

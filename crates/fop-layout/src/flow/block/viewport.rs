@@ -26,7 +26,7 @@ use crate::flow::{LayoutContext, Mpt};
 use crate::Services;
 use fop_context::{Event, Severity};
 use fop_core::style::{
-    AbsolutePosition, AutoLength, DisplayAlign, LengthRange, Overflow, WritingMode,
+    AbsolutePosition, AutoLength, DisplayAlign, Keyword, LengthRange, Overflow, WritingMode,
 };
 use fop_core::{ComputedStyle, FoNode, FoTree, NodeId, Result};
 use fop_types::{DiagnosticCode, Length};
@@ -173,7 +173,26 @@ pub(super) fn content(
         None => limits.clamp(room.max(0)),
     };
     // 5.3.4: with a given width, the end-indent follows from the other values.
+    let share = share_of_auto_margins(style, is_flipped).unwrap_or(0.0);
+    let start = start + ((room - width).max(0) as f64 * share) as Mpt;
     start..start + width
+}
+
+/// How much of the room beside a box with a width of its own `margin="auto"` puts at its
+/// start-side: half of it between two such margins, or all of it. Without such margins there is
+/// no answer. The margins come from CSS2 (7.11), where this is 10.3.3; 5.3.2 does not say what
+/// `auto` is as an indent. `is_flipped` is that of [`indents`].
+pub(super) fn share_of_auto_margins(style: &ComputedStyle, is_flipped: bool) -> Option<f64> {
+    let mut sides = [style.margin.left, style.margin.right].map(|side| side == AutoLength::Auto);
+    if is_from_right(style.language.writing_mode) != is_flipped {
+        sides.reverse();
+    }
+    match sides {
+        [true, true] => Some(0.5),
+        [true, false] => Some(1.0),
+        [false, true] => Some(0.0),
+        [false, false] => None,
+    }
 }
 
 /// Border and padding of a container at its left and its right side, and at the before-
@@ -705,6 +724,8 @@ pub(in crate::flow) fn axes(
     if !mode.is_horizontal() {
         unsupported(node, "writing-mode", "a vertical one", cx)?;
         mode = around;
+    } else if mode.is_alternating() {
+        unsupported(node, "writing-mode", mode.as_str(), cx)?;
     }
     Ok(Axes {
         mode,

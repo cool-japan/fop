@@ -10,6 +10,7 @@ mod fonts;
 mod gradient;
 mod letters;
 mod limits;
+mod lines;
 #[cfg_attr(feature = "raster", path = "pixels.rs")]
 #[cfg_attr(not(feature = "raster"), path = "no_pixels.rs")]
 mod pixels;

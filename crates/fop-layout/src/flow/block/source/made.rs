@@ -359,7 +359,12 @@ impl Block {
         if is_container {
             frame.inner = edges;
             frame.is_clipped = clips(style);
-            frame.over = frame.inline.end - around.measure.column;
+            // Without a margin, border and padding are outside of the area as those of a block
+            // are (5.3.2).
+            frame.over = match content.end - around.measure.column {
+                ..=1 => 0,
+                _ => frame.inline.end - around.measure.column,
+            };
         }
         let mut made = made(frame.seal(style.stacking.keep_together), content);
         if let (true, FrameKind::Reference(axes)) = (is_container, self.kind) {

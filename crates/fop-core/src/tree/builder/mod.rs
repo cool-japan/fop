@@ -17,6 +17,7 @@ mod xmlns;
 
 use super::validation::NestingValidator;
 use crate::style::{corner_radius, Problems, StyleResolver};
+use crate::tree::accessibility::description_of_svg;
 use crate::tree::{
     Accessibility, EmbeddedFile, FoNode, FoNodeData, FoTree, NamedDestination, NodeId,
 };
@@ -447,9 +448,17 @@ impl FoTreeBuilder {
         match target {
             CaptureTarget::XmpPacket => self.tree.xmp_packets.push(xml),
             CaptureTarget::ForeignObject(id) => {
-                if let Some(FoNodeData::InstreamForeignObject { foreign_xml, .. }) =
-                    self.tree.get_mut(id).map(|node| &mut node.data)
-                {
+                let Some(node) = self.tree.get_mut(id) else {
+                    return;
+                };
+                if let FoNodeData::InstreamForeignObject { foreign_xml, .. } = &mut node.data {
+                    let access = node.accessibility.get_or_insert_default();
+                    if access.alternative_text.is_none() {
+                        access.alternative_text = description_of_svg(&xml);
+                    }
+                    if **access == Accessibility::default() {
+                        node.accessibility = None;
+                    }
                     *foreign_xml = xml;
                 }
             }
@@ -498,6 +507,11 @@ impl FoTreeBuilder {
             report.nesting(&violation);
         }
         let style = self.styles.start(element, &attributes, &mut report);
+        if self.tree.first_cmyk.is_none() {
+            let mut values = attributes.iter().map(|(_, value)| value);
+            let cmyk = values.find(|value| is_cmyk(value));
+            self.tree.first_cmyk = cmyk.map(|value| (excerpt(value), location));
+        }
         let node_data = node_factory::create_node_data(name, &attributes, &mut report)?;
 
         if let FoNodeData::Marker { marker_class_name } = &node_data {
@@ -536,7 +550,15 @@ impl FoTreeBuilder {
             self.tree.document_lang = find("xml:lang")
                 .or_else(|| find("xml-lang"))
                 .filter(|lang| !matches!(lang.trim(), "" | "none" | "inherit"))
-                .map(str::to_string);
+                .map(str::to_string)
+                .or_else(|| {
+                    // `xml:lang` is a shorthand for these (7.31.24).
+                    let language = node.style.language.language.as_deref()?;
+                    let country = node.style.language.country.as_deref();
+                    let script = node.style.language.script.as_deref();
+                    let parts = [Some(language), script, country].into_iter().flatten();
+                    Some(parts.collect::<Vec<_>>().join("-"))
+                });
         }
 
         let base_uri = find("xml:base").map(Box::from);
@@ -687,6 +709,15 @@ impl Default for FoTreeBuilder {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Whether the value of a property has a colour in CMYK
+fn is_cmyk(value: &str) -> bool {
+    let has = |name: &str| {
+        let mut parts = value.as_bytes().windows(name.len());
+        parts.any(|part| part.eq_ignore_ascii_case(name.as_bytes()))
+    };
+    has("cmyk(") || (has("rgb-icc(") && has("#CMYK"))
 }
 
 /// Gives the prefix `fox` to the attributes for rounded corners that are in the namespace of

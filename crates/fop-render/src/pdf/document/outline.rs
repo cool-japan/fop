@@ -56,7 +56,9 @@ fn write_items(
         if let Some(uri) = &item.external_destination {
             dict.insert("A", external_action(uri, WindowUse::AsUsual));
         } else if let Some(id) = &item.internal_destination {
-            dict.insert("Dest", targets.destination(id, "a bookmark"));
+            if let Some(destination) = targets.destination(id, "a bookmark") {
+                dict.insert("Dest", destination);
+            }
         } else if let Some(&page) = item.page_index.and_then(|i| targets.pages.get(i)) {
             // The page as the reader shows it
             let fit = [PdfValue::Null, PdfValue::Null, PdfValue::Null];
@@ -199,6 +201,7 @@ mod tests {
             "{known}"
         );
         let unknown = written(vec![to("ch2"), to("nowhere")], "/Title (nowhere)");
-        assert!(unknown.contains("/Dest (nowhere)\n"), "{unknown}");
+        // A name would have to be in the name tree of the catalog (12.3.2.3).
+        assert!(!unknown.contains("/Dest"), "{unknown}");
     }
 }

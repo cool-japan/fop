@@ -1,7 +1,9 @@
 //! Tests of elements and property values: legal ones are kept, others reported
 
 use super::*;
-use crate::style::{BorderStyle, ComputedStyle, FontFamily, LengthPercent, Overflow, TextAlign};
+use crate::style::{
+    BorderStyle, ComputedStyle, FontFamily, LengthPercent, Overflow, TextAlign, TextAlignLast,
+};
 use crate::tree::PagePosition;
 use fop_types::{Color, Diagnostic, Length};
 
@@ -292,6 +294,46 @@ fn legal_keywords_do_not_abort() {
         assert!(warnings.is_empty(), "{warnings:?}");
     }
     assert_eq!(accepted("font-size='0pt'").font.size, Length::ZERO);
+}
+
+/// Sections 7.16.9 and 7.16.10: `left` is taken as `start` and `right` as `end`, also where
+/// lines begin at the right.
+#[test]
+fn left_is_start_and_right_is_end() {
+    let rl = "writing-mode='rl-tb'";
+    let (style, warnings) = element("block-container", &format!("{rl} text-align='left'"));
+    assert_eq!(style.text.align, TextAlign::Start, "{warnings:?}");
+    let (style, _) = element("block-container", &format!("{rl} text-align='right'"));
+    assert_eq!(style.text.align, TextAlign::End);
+    let (style, _) = element("block-container", &format!("{rl} text-align-last='left'"));
+    assert_eq!(style.text.align_last, TextAlignLast::Start);
+    let (style, _) = element("block-container", &format!("{rl} text-align-last='right'"));
+    assert_eq!(style.text.align_last, TextAlignLast::End);
+}
+
+/// Section 7.21.3 has seven angles.
+#[test]
+fn other_angles_than_quarter_turns_are_rejected() {
+    for (value, expected) in [
+        ("0", 0),
+        ("90", 90),
+        ("-90", 270),
+        ("-270", 90),
+        ("180", 180),
+    ] {
+        let (style, warnings) = element(
+            "block-container",
+            &format!("reference-orientation='{value}'"),
+        );
+        assert_eq!(style.dimensions.reference_orientation, expected, "{value}");
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+    for value in ["45", "1.5", "100", "-450", "360"] {
+        let attributes = format!("reference-orientation='{value}'");
+        let code = DiagnosticCode::InvalidPropertyValue;
+        let message = rejected_on("block-container", &attributes, code);
+        assert!(message.contains("use one of: 0, 90"), "{message}");
+    }
 }
 
 #[test]
@@ -896,6 +938,54 @@ fn accessibility_attributes() {
     assert_eq!(count(DiagnosticCode::InvalidPropertyValue), 1);
     // fox:header and fox:alt-text of the other namespace
     assert_eq!(count(DiagnosticCode::UnsupportedExtensionAttribute), 2);
+}
+
+/// SVG 1.1, 5.4: `<title>` and `<desc>` describe the element that they are in. The author of
+/// the document has the last word.
+#[test]
+fn svg_pictures_describe_themselves() {
+    for (attributes, content, expected) in [
+        (
+            "",
+            "<s:title>A &amp;\n <![CDATA[<b>]]></s:title><s:rect/>",
+            Some("A & <b>"),
+        ),
+        (
+            "",
+            "<s:desc>long</s:desc><s:title>short</s:title>",
+            Some("short"),
+        ),
+        (
+            "",
+            "<s:title> </s:title><s:desc>long</s:desc>",
+            Some("long"),
+        ),
+        (
+            "fox:alt-text='mine'",
+            "<s:title>short</s:title>",
+            Some("mine"),
+        ),
+        ("", "<s:g><s:title>a part</s:title></s:g>", None),
+        ("", "", None),
+    ] {
+        let tree = parse(&format!(
+            "<fo:instream-foreign-object {attributes}>\
+             <s:svg xmlns:s='http://www.w3.org/2000/svg'>{content}</s:svg>\
+             </fo:instream-foreign-object>"
+        ));
+        let mut found = tree
+            .iter()
+            .filter_map(|(_, node)| node.accessibility.as_deref());
+        let found = found
+            .next()
+            .and_then(|access| access.alternative_text.as_deref());
+        assert_eq!(found, expected, "{content}");
+    }
+    let tree = parse(
+        "<fo:instream-foreign-object><m:math xmlns:m='urn:math'><m:title>x</m:title></m:math>\
+         </fo:instream-foreign-object>",
+    );
+    assert!(tree.iter().all(|(_, node)| node.accessibility.is_none()));
 }
 
 /// Namespaces in XML 1.0, 3: a prefix has no meaning of its own.

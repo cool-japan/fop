@@ -763,7 +763,7 @@ fn the_footnote_separator_has_the_height_of_its_content() {
         let choices = masters.select(&node.style, "m", Some("xsl-region-body"));
         let job = Job::new();
         let services = job.services();
-        let statics = Statics::new(&tree, id, &choices, services).expect("test: compiled");
+        let statics = Statics::new(&tree, id, None, &choices, services).expect("test: compiled");
         let (mut ids, references) = (FrameIds::default(), References::new(&tree));
         let mut cx = LayoutContext {
             tree: &tree,

@@ -179,7 +179,7 @@ impl Paragraph {
 
     /// The pieces that a line has something of. White space that vanishes at its
     /// ends does not count.
-    fn line_pieces(&self, from: usize, to: usize) -> impl Iterator<Item = &Piece> + '_ {
+    pub(super) fn line_pieces(&self, from: usize, to: usize) -> impl Iterator<Item = &Piece> + '_ {
         let text = self.line_text(from, to);
         let pieces = self.pieces_of(from, to);
         let pieces = pieces.filter_map(|number| self.text.pieces.get(number));

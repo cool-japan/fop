@@ -456,8 +456,7 @@ keywords! {
         Fixed = "fixed",
     }
 
-    /// `text-align`, with `left` and `right` replaced by what they mean in the
-    /// writing mode
+    /// `text-align`; `left` is `start`, and `right` is `end` (7.16.9)
     TextAlign {
         #[default]
         Start = "start",
@@ -543,6 +542,19 @@ keywords! {
 }
 
 impl WritingMode {
+    /// Whether the direction changes from line to line, as in
+    /// `lr-alternating-rl-tb` and `lr-inverting-rl-tb` (7.29.7)
+    #[must_use]
+    pub fn is_alternating(self) -> bool {
+        matches!(
+            self,
+            Self::LrAlternatingRlBt
+                | Self::LrAlternatingRlTb
+                | Self::LrInvertingRlBt
+                | Self::LrInvertingRlTb
+        )
+    }
+
     /// Whether lines follow each other from top to bottom, so that the
     /// inline-progression-dimension is a width
     #[must_use]

@@ -3,7 +3,7 @@
 use super::graphic::Graphic;
 use super::items::{InlineKind, Object, Paragraph, ParagraphText, Piece, Slot};
 use super::leader;
-use super::metrics::set_reach;
+use super::metrics::{set_reach, BlockLines};
 use super::slot::Numbers;
 use super::white_space::{is_line_end, linefeed, treat, Removed, RemovedCounts, Unit, UnitKind};
 use crate::area::{LinkTarget, Origins};
@@ -1023,7 +1023,14 @@ impl Gather<'_> {
             return Ok(());
         }
         let over = graphic.overflow();
-        if over > 0 && style.dimensions.overflow == Overflow::ErrorIfOverflow {
+        // `visible` asks for it, and `hidden` and `scroll` cut it off.
+        let is_unexpected = match style.dimensions.overflow {
+            Overflow::ErrorIfOverflow => over > 0,
+            // Rounding can add something.
+            Overflow::Auto => over > 1,
+            _ => false,
+        };
+        if is_unexpected {
             let over = Length::from_mpt(over);
             let name = node.data.element_name();
             let message = format!("the image is {over} larger than the viewport of its fo:{name}");
@@ -1226,6 +1233,8 @@ impl Gather<'_> {
                 len: draft.len,
                 above: 0,
                 below: 0,
+                hung: [None; 2],
+                edge: None,
                 shift: 0,
                 object: draft.object,
             });
@@ -1253,6 +1262,11 @@ impl Gather<'_> {
             let styles = (&mut self.ids.styles, services.fonts);
             set_reach(&mut pieces, block, self.all.base, tree, styles)
         };
+        let edged = pieces.iter().any(|piece| piece.hung != [None; 2]);
+        let edged = edged.then(|| {
+            let metrics = self.ids.styles.metrics(services.fonts, block);
+            BlockLines::new(metrics, block)
+        });
         let has_elastic_leader = pieces.iter().any(|piece| {
             matches!(piece.kind, InlineKind::Leader(_)) && piece.len.min < piece.len.opt
         });
@@ -1279,6 +1293,7 @@ impl Gather<'_> {
             at_start,
             at_end,
             boxes,
+            edged,
             links: std::mem::take(&mut self.links),
             has_elastic_leader,
             link: self.all.link.clone(),

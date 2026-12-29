@@ -7,9 +7,10 @@
 //! spaces of inline objects come from the frames of the pieces, inside of a box as
 //! between two of them.
 
+use super::baseline::LineEdge;
 use super::collect::Collected;
 use super::graphic::Graphic;
-use super::metrics;
+use super::metrics::{self, BlockLines, Reach};
 use super::white_space::RemovedCounts;
 use crate::area::{LinkTarget, Origins};
 use crate::flow::block::viewport::Viewport;
@@ -19,7 +20,7 @@ use crate::flow::frame::{between, Frame, SpaceSpec};
 use crate::flow::page::inserts::Note;
 use crate::flow::Mpt;
 use crate::Services;
-use fop_core::style::HyphenationKeep;
+use fop_core::style::{HyphenationKeep, KeepStrength};
 use fop_core::{NodeId, Result};
 use fop_fonts::{BreakKind, BreakOpportunity, JustifyRule, LineEnd, ShapedParagraph};
 use fop_resources::ImageId;
@@ -142,6 +143,15 @@ impl Paragraph {
         notes.iter().map(|(_, note)| note)
     }
 
+    /// The edges of a line from joint `from` to joint `to`, as far as something in it is
+    /// aligned with them
+    pub(super) fn edges(&self, from: usize, to: usize) -> Reach {
+        let lines = self.text.edged.as_ref();
+        lines.map_or_else(Reach::default, |lines| {
+            lines.reach(self.line_pieces(from, to))[0]
+        })
+    }
+
     /// The text of a line from joint `from` to joint `to`, without what vanishes at
     /// its ends
     #[must_use]
@@ -197,6 +207,8 @@ pub struct ParagraphText {
     pub(super) at_end: Vec<Range<u32>>,
     /// Where the borders and links of inline objects are around the baseline
     pub(super) boxes: metrics::Boxes,
+    /// What its lines have in common, if something in them is aligned with their edges
+    pub(super) edged: Option<BlockLines>,
     /// The links among these objects
     pub(super) links: NumberMap<NodeId, LinkTarget>,
     /// Whether a leader in it can be shorter than its best length
@@ -229,6 +241,22 @@ impl ParagraphText {
             frames.all(|frame| frame.edge.iter().all(|edge| edge.is_empty()))
         };
         self.shaped.text().is_empty() && self.pieces.iter().all(empty)
+    }
+
+    /// How far a line with these pieces reaches: without those that are aligned with its
+    /// edges, and with them. `None` if there are no pieces.
+    pub(super) fn reach<'p>(
+        &self,
+        pieces: impl IntoIterator<Item = &'p Piece>,
+    ) -> Option<[Reach; 2]> {
+        if let Some(lines) = &self.edged {
+            return Some(lines.reach(pieces));
+        }
+        let reaches = pieces.into_iter().map(|piece| Reach {
+            above: piece.above,
+            below: piece.below,
+        });
+        reaches.reduce(Reach::enclose).map(|reach| [reach; 2])
     }
 
     /// The footnotes that are cited in the text and the before-floats in it
@@ -299,9 +327,26 @@ impl ParagraphText {
 
     /// Whether a line may end at a place between two characters: not in a number,
     /// and not where `wrap-option` is `no-wrap`
+    fn wraps(&self, offset: u32) -> bool {
+        self.lets_break(offset, |frame| frame.style.text.wrap)
+    }
+
+    /// Whether a word that is too long may be broken at a place that [wraps](Self::wraps).
+    /// `keep-together.within-line="always"` forbids it (7.20.3). `keep-together="always"`
+    /// does not: it sets that component too, but is meant for pages.
+    fn breaks_words(&self, offset: u32) -> bool {
+        self.lets_break(offset, |frame| {
+            let keep = frame.style.stacking.keep_together;
+            let is_for_pages = keep.within_column == KeepStrength::Always
+                && keep.within_page == KeepStrength::Always;
+            frame.style.text.wrap && (keep.within_line != KeepStrength::Always || is_for_pages)
+        })
+    }
+
+    /// Whether the object that a break at a place would divide allows it.
     ///
     /// Between two inline objects the one around both decides.
-    fn wraps(&self, offset: u32) -> bool {
+    fn lets_break(&self, offset: u32, allows: impl Fn(&Frame) -> bool) -> bool {
         if self.continues.binary_search(&offset).is_ok() {
             return false;
         }
@@ -310,10 +355,10 @@ impl ParagraphText {
             return true;
         };
         if std::ptr::eq(before, after) {
-            return !matches!(before.kind, InlineKind::Slot(_)) && before.frame.style.text.wrap;
+            return !matches!(before.kind, InlineKind::Slot(_)) && allows(&before.frame);
         }
         let common = between(Some(&before.frame), &[], Some(&after.frame)).common();
-        common.is_none_or(|frame| frame.style.text.wrap)
+        common.is_none_or(allows)
     }
 }
 
@@ -347,7 +392,12 @@ pub struct Piece {
     pub above: Mpt,
     /// How far it reaches below the baseline of the line
     pub below: Mpt,
-    /// How far its own baseline is above that of the line
+    /// How far it and the inlines around it reach from the before-edge and from the
+    /// after-edge of the line, as far as they are aligned with these
+    pub hung: [Option<Reach>; 2],
+    /// The edge of the line that its own place counts from, unless it is the baseline
+    pub edge: Option<LineEdge>,
+    /// How far its own baseline is above that of the line, or above `edge`
     pub shift: Mpt,
     /// What an object looks like, unless its style says all of it
     pub object: Option<Arc<Object>>,
@@ -555,7 +605,7 @@ impl Boxes<'_> {
                 let start = text.start_after(before.start);
                 let content = start..text.end_before(at.offset).max(start);
                 let inside = text.shaped.emergency_breaks(content);
-                let mut inside = inside.filter(|&at| text.wraps(at)).peekable();
+                let mut inside = inside.filter(|&at| text.breaks_words(at)).peekable();
                 if inside.peek().is_some() {
                     self.list.truncate(self.list.len() - 1);
                     self.state = before;

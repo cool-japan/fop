@@ -71,6 +71,8 @@ pub struct FaceRecord {
     pub embeddable: bool,
     /// Whether the letters have serifs, if the font or its name says so
     pub serif: Option<bool>,
+    /// Whether all letters have the same width, if the font or its name says so
+    pub fixed_pitch: Option<bool>,
     data: Arc<FontData>,
     offset: u32,
     coverage: OnceLock<Coverage>,
@@ -156,6 +158,7 @@ impl FaceRecord {
         }
         Ok(Self {
             serif: style.serif.or_else(|| serif_by_name(&families)),
+            fixed_pitch: style.fixed_pitch.or_else(|| pitch_by_name(&families)),
             families,
             full_names: names.full_names,
             weight: style.weight,
@@ -215,6 +218,7 @@ struct Style {
     slant: Slant,
     embeddable: bool,
     serif: Option<bool>,
+    fixed_pitch: Option<bool>,
 }
 
 impl Style {
@@ -237,6 +241,7 @@ impl Style {
             },
             embeddable: true,
             serif: None,
+            fixed_pitch: None,
         })
     }
 
@@ -263,6 +268,7 @@ impl Style {
             },
             embeddable: !(restricted || bitmaps_only),
             serif: serif_by_class(os2),
+            fixed_pitch: pitch_by_class(os2),
         }
     }
 }
@@ -280,6 +286,21 @@ fn serif_by_class(os2: &[u8]) -> Option<bool> {
         8 => Some(false),
         _ => None,
     }
+}
+
+/// The proportion of PANOSE for Latin text: 9 is monospaced, and 0 and 1 say nothing
+fn pitch_by_class(os2: &[u8]) -> Option<bool> {
+    let byte = |at: usize| os2.get(at).copied().unwrap_or(0);
+    (byte(32) == 2 && byte(35) > 1).then(|| byte(35) == 9)
+}
+
+fn pitch_by_name(families: &[Box<str>]) -> Option<bool> {
+    let is_fixed = |name: &str| {
+        let name = normalise(name);
+        let has = |word: &str| name.contains(word);
+        has("mono") && !has("monotype") || has("courier") || has("typewriter")
+    };
+    families.iter().any(|name| is_fixed(name)).then_some(true)
 }
 
 fn serif_by_name(families: &[Box<str>]) -> Option<bool> {
@@ -341,6 +362,25 @@ mod tests {
             let style = Style::of_os2(&os2(&[(0, version), (62, selection)]));
             assert_eq!(style.slant, slant, "{version} {selection:#x}");
         }
+    }
+
+    /// OpenType, OS/2: the fourth digit of PANOSE is the proportion.
+    #[test]
+    fn pitch_by_class_and_by_name() {
+        assert_eq!(
+            pitch_by_class(&os2(&[(32, 0x020B), (34, 0x0609)])),
+            Some(true)
+        );
+        assert_eq!(
+            pitch_by_class(&os2(&[(32, 0x020B), (34, 0x0604)])),
+            Some(false)
+        );
+        assert_eq!(pitch_by_class(&os2(&[(32, 0x020B)])), None);
+        // Another meaning in other kinds of fonts
+        assert_eq!(pitch_by_class(&os2(&[(32, 0x0300), (34, 0x0609)])), None);
+        assert_eq!(pitch_by_name(&["Nimbus Mono PS".into()]), Some(true));
+        assert_eq!(pitch_by_name(&["Monotype Corsiva".into()]), None);
+        assert_eq!(pitch_by_name(&["Lato".into()]), None);
     }
 
     #[test]

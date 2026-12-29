@@ -5,7 +5,7 @@ use super::fonts::Fonts;
 use super::page::PagePainter;
 use super::{check_size, Images, PsPage};
 use crate::engine::Conversion;
-use crate::paint::{is_visible, CompletePage, HeldPages, PageWalker, Surroundings};
+use crate::paint::{is_visible, report_cmyk, CompletePage, HeldPages, PageWalker, Surroundings};
 use fop_context::{Event, EventId, Severity};
 use fop_core::FoTree;
 use fop_fonts::ShapedLine;
@@ -31,6 +31,7 @@ pub struct PsPageSink<'a, W: Write> {
 impl<'a, W: Write> PsPageSink<'a, W> {
     pub(super) fn new(fo_tree: &'a FoTree, conversion: &Conversion, mut output: W) -> Result<Self> {
         write!(output, "{StreamHeader}")?;
+        report_cmyk(fo_tree, conversion.context())?;
         Ok(Self {
             walker: PageWalker::new(fo_tree, conversion),
             held: HeldPages::default(),

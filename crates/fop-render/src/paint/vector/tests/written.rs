@@ -306,6 +306,59 @@ fn letters_without_a_font_are_reported() {
     );
 }
 
+/// The reader has another number of glyphs for `e` with its accent in the font Symbol, and
+/// then it does not look for the alpha there.
+#[test]
+fn a_line_can_need_several_fonts() {
+    let accent = "e\u{301}";
+    let content = format!(
+        "<g font-family='Helvetica' font-size='10'>
+         <text x='5' y='20'>{accent} \u{3B1}{accent}</text>
+         <text x='100' y='40' text-anchor='end'>{accent}<tspan dx='3' dy='2'>\u{3B1}</tspan></text>
+         <text x='50' y='60' text-anchor='middle' text-decoration='underline'>{accent}\u{3B1}</text>
+         </g>"
+    );
+    let image = svg(r#"width="100" height="70""#, &content);
+    let (sheet, nodes) = sheet_with(image, [0.0, 0.0, 100.0, 70.0]);
+    let file = svg_page(&sheet, nodes);
+    // Widths in the AFM files: eacute 556, space 278, alpha 631
+    let places = [
+        ("5", "20", "Helvetica"),
+        ("13.34", "20", "Symbol"),
+        ("19.65", "20", "Helvetica"),
+        ("85.13", "40", "Helvetica"),
+        ("93.69", "42", "Symbol"),
+        ("44.065", "60", "Helvetica"),
+        ("49.625", "60", "Symbol"),
+    ];
+    let tags: Vec<&str> = file.split("<text").skip(1).collect();
+    assert_eq!(tags.len(), places.len(), "{file}");
+    for (tag, (x, y, font)) in tags.iter().zip(places) {
+        assert!(tag.contains(&format!(" y=\"{y}\"")), "{y}: {tag}");
+        // The first place is that of the text or of its first part.
+        let first = tag.split(" x=\"").nth(1).unwrap_or_default();
+        assert!(first.starts_with(&format!("{x}\"")), "{x}: {tag}");
+        assert_eq!(tag.contains(" Symbol,"), font == "Symbol", "{tag}");
+    }
+    // 11.87 wide; the middle is 100 below the baseline, and it is 50 thick.
+    assert!(
+        file.contains("M44.065 60.75L55.935 60.75L55.935 61.25"),
+        "{file}"
+    );
+    assert_eq!(sheet.reported(), Vec::new());
+
+    let on_path = format!(
+        "<path id='p' d='M0 20H90'/><text font-family='Helvetica'><textPath
+         xlink:href='#p'>{accent} \u{3B1}</textPath></text>"
+    );
+    let image = svg(r#"width="100" height="50""#, &on_path);
+    let (sheet, nodes) = sheet_with(image, [0.0, 0.0, 100.0, 50.0]);
+    svg_page(&sheet, nodes);
+    let reported = sheet.reported();
+    let is_told = |(_, message): &(String, String)| message.contains("several fonts or scripts");
+    assert!(reported.iter().any(is_told), "{reported:?}");
+}
+
 #[test]
 fn links_in_images_are_reported() {
     let content = r#"<a href="https://example.org/"><rect width="9" height="9"/></a>"#;

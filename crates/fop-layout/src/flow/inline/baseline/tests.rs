@@ -10,7 +10,10 @@ fn shift(inlines: &[&str]) -> Mpt {
         r#"<fo:block id="b" font-family="Helvetica" font-size="20pt" line-height="24pt">{content}</fo:block>"#
     );
     let (found, _) = collect(&Job::new(), &block);
-    found[0].text.pieces[0].shift
+    let text = &found[0].text;
+    let edges = text.reach(&text.pieces).map(|[inner, _]| inner);
+    // An edge of the line is that of the text of the block here.
+    edges.map_or(0, |line| line.edge(text.pieces[0].edge)) + text.pieces[0].shift
 }
 
 /// Points of the smaller text stand on baselines of the larger one: the value for 20pt

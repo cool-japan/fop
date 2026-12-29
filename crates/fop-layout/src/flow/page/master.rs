@@ -11,7 +11,8 @@ use crate::flow::page::columns::Columns;
 use crate::flow::Mpt;
 use fop_context::EventId;
 use fop_core::style::{
-    AutoLength, BackgroundImage, DisplayAlign, LengthPercent, Overflow, PageSize, WritingMode,
+    AutoLength, BackgroundImage, DisplayAlign, Keyword, LengthPercent, Overflow, PageSize,
+    WritingMode,
 };
 use fop_core::tree::{BlankOrNotBlank, OddOrEven, PagePosition};
 use fop_core::{ComputedStyle, FoNode, FoNodeData, FoTree, NodeId};
@@ -301,13 +302,14 @@ impl<'d> Choices<'d> {
         }
     }
 
-    /// Whether a page master has an outer region with this name
+    /// Whether a page master has a region with this name
     #[must_use]
-    pub fn has_side(&self, name: &str) -> bool {
+    pub fn has_region(&self, name: &str) -> bool {
         let mut masters = self.runs.iter().flat_map(|(_, choices)| choices);
         masters.any(|(_, master)| {
-            let mut sides = master.plan.sides.iter();
-            sides.any(|side| &*side.region.name == name)
+            let sides = master.plan.sides.iter().map(|side| &side.region);
+            let mut regions = sides.chain([&master.plan.body]);
+            regions.any(|region| &*region.name == name)
         })
     }
 
@@ -918,6 +920,9 @@ impl Check<'_> {
             given
         };
         if mode.is_horizontal() {
+            if mode.is_alternating() {
+                self.unsupported(id, "writing-mode", mode.as_str());
+            }
             mode
         } else {
             self.unsupported(id, "writing-mode", "a vertical one");
@@ -989,7 +994,7 @@ impl Check<'_> {
     }
 
     /// The objects in the flow know only the writing mode of the page sequence, which
-    /// decides where `margin-left` and `text-align="left"` are for them.
+    /// decides where `margin-left` and `border-left` are for them.
     fn flow_sides(&mut self, id: NodeId, style: &ComputedStyle) {
         let initial = WritingMode::default();
         let [around, own] = [self.sequence, style].map(|style| style.language.writing_mode);

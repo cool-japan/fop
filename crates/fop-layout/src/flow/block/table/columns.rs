@@ -107,6 +107,12 @@ fn divide(len: Mpt, weights: impl Iterator<Item = f64> + Clone) -> Vec<Mpt> {
     parts.collect()
 }
 
+/// The same for a table with a width of its own, if its columns leave it at that
+pub(super) fn natural_of(columns: &[Width], width: Mpt) -> [Mpt; 2] {
+    let columns: Mpt = widths(columns, width).into_iter().sum();
+    [columns.max(width); 2]
+}
+
 /// The width of every column in a table that is `table` wide. If the given widths do not
 /// fit, they are kept, and the table is wider.
 pub(super) fn widths(columns: &[Width], table: Mpt) -> Vec<Mpt> {
@@ -172,6 +178,20 @@ pub(super) fn widths(columns: &[Width], table: Mpt) -> Vec<Mpt> {
         }
     }
     widths
+}
+
+/// By how much the first column is narrower that has a width of its own and has to give room to
+/// columns that would have none, and its number
+pub(super) fn narrowed(columns: &[Width], table: Mpt) -> Option<(usize, Mpt)> {
+    let widths = widths(columns, table);
+    let less = columns.iter().zip(widths).map(|(column, width)| {
+        if column.share() > 0.0 {
+            return 0;
+        }
+        column.fixed(table.max(0)) - width
+    });
+    // Rounding can take something.
+    less.enumerate().find(|(_, less)| *less > 1)
 }
 
 /// Gives every column as much as it needs, up to a width that is the same for all, so
@@ -264,8 +284,14 @@ pub(super) fn content(list: &List<BlockItem>) -> [Mpt; 2] {
             BoxContent::Line { paragraph, .. } => {
                 let known = Arc::as_ptr(paragraph);
                 if paragraph_before.replace(known) == Some(known) {
-                    widths[0] = widths[0].max(widest);
-                    widths[1] = widths[1].max(paragraph_width + beside);
+                    // It is the same for all lines, and only floats can add something.
+                    if widest > 0 || beside > 0 {
+                        let found = [widest, paragraph_width + beside];
+                        let found = in_containers(&item.payload.frame, found);
+                        for (width, found) in widths.iter_mut().zip(found) {
+                            *width = (*width).max(found);
+                        }
+                    }
                     continue;
                 }
                 let text = &item.payload.frame.style.text;
@@ -396,6 +422,10 @@ mod tests {
         let columns = [given(60, 0.0, 0.0), given(40, 0.0, 0.0), Width::Extra];
         // Widths of 60, 40 and 50 in a table of 100
         assert_eq!(widths(&columns, 100), [40, 27, 33]);
+        assert_eq!(narrowed(&columns, 100), Some((0, 20)));
+        assert_eq!(narrowed(&columns, 200), None);
+        // Without such a column, the table is too wide instead.
+        assert_eq!(narrowed(&columns[..2], 50), None);
         // With more room they stay as they are.
         assert_eq!(widths(&columns, 200), [60, 40, 50]);
     }

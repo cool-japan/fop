@@ -544,6 +544,43 @@ fn long_words_are_broken_and_reported_once() {
     assert_eq!(events[0].location, block);
 }
 
+/// `keep-together.within-line="always"` must hold (7.20.3), so the item number of a narrow
+/// label stands out. `keep-together="always"` is meant for pages and leaves words breakable.
+#[test]
+fn a_word_with_a_keep_is_not_broken() {
+    let keep = r#"keep-together.within-line="always""#;
+    let within = |label: &str, block: &str| {
+        document(
+            (60, 200),
+            &format!(
+                r#"<fo:list-block provisional-distance-between-starts="15pt"
+                 provisional-label-separation="3pt"><fo:list-item><fo:list-item-label
+                 end-indent="label-end()" {label}><fo:block {block}>10.</fo:block>
+                 </fo:list-item-label><fo:list-item-body start-indent="body-start()">
+                 <fo:block>x</fo:block></fo:list-item-body></fo:list-item></fo:list-block>"#
+            ),
+        )
+    };
+    // The label is 12 wide, and three letters are 18.
+    for (label, block) in [(keep, ""), ("", keep)] {
+        let job = Job::new();
+        let pages = job.pages(&within(label, block));
+        let found = lines(&pages[0]);
+        let texts: Vec<_> = found.iter().map(|line| line.text.trim()).collect();
+        assert_eq!(texts, ["10.", "x"], "{label} {block}");
+        assert_eq!((found[0].left, found[0].right), (0, 18_000));
+        let events = events(&job);
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0].id, CONTENT_OVERFLOW);
+        assert!(events[0].message.contains("6pt"), "{}", events[0].message);
+    }
+    for label in ["", r#"keep-together="always""#] {
+        let job = Job::new();
+        job.pages(&within(label, ""));
+        assert_eq!(events(&job)[0].id, WORD_BROKEN, "{label}");
+    }
+}
+
 #[test]
 fn a_line_that_cannot_be_broken_is_reported() {
     let tree = document(

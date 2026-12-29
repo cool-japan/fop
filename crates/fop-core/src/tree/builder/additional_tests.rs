@@ -412,6 +412,43 @@ fn test_parse_missing_master_name_is_error() {
 }
 
 #[test]
+fn the_first_colour_in_cmyk_is_known() {
+    let found = |properties: &str| {
+        let source = format!(
+            "<fo:root xmlns:fo=\"http://www.w3.org/1999/XSL/Format\" color=\"#123456\">\n\
+             <fo:page-sequence master-reference=\"m\"><fo:flow flow-name=\"f\">\n\
+             <fo:block {properties}/></fo:flow></fo:page-sequence></fo:root>"
+        );
+        let tree = FoTreeBuilder::new().parse_str(&source);
+        let first = tree.expect("test: a document").first_cmyk;
+        first.map(|(value, place)| (value, place.line))
+    };
+    for value in ["cmyk(0, 1, 1, 0)", "rgb-icc(1, 2, 3, #CMYK, 0, 0, 0, 1)"] {
+        let expected = Some((value.to_string(), 3));
+        assert_eq!(found(&format!("background-color='{value}'")), expected);
+    }
+    assert_eq!(found("color='rgb-icc(1, 2, 3, p, 1)' id='#CMYK'"), None);
+}
+
+/// `xml:lang` is a shorthand for `language` and `country` (XSL-FO 1.1, 7.31.24).
+#[test]
+fn language_and_country_of_the_root_are_that_of_the_document() {
+    for (attributes, expected) in [
+        (r#"language="en" country="GB""#, Some("en-GB")),
+        (r#"language="ja""#, Some("ja")),
+        (r#"xml:lang="de-CH" language="en""#, Some("de-CH")),
+        (r#"country="GB""#, None),
+    ] {
+        let source = format!(
+            r#"<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format" {attributes}><fo:layout-master-set/></fo:root>"#
+        );
+        let tree = FoTreeBuilder::new().parse_str(&source);
+        let language = tree.expect("test: a document").document_lang;
+        assert_eq!(language.as_deref(), expected, "{attributes}");
+    }
+}
+
+#[test]
 fn test_parse_xml_lang_sets_document_lang() {
     let xml = r#"<?xml version="1.0"?>
 <fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format" xml:lang="en">

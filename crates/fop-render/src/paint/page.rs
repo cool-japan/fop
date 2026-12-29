@@ -162,6 +162,10 @@ impl<'a> PageWalker<'a> {
         }
     }
 
+    pub fn fo(&self) -> &'a FoTree {
+        self.fo
+    }
+
     pub fn conversion(&self) -> &Conversion {
         &self.conversion
     }
@@ -282,8 +286,15 @@ impl<'a> PageWalker<'a> {
                     }
                 }
                 PageNodeKind::Link(target) => {
-                    // What cannot be seen cannot be clicked.
-                    if self.is_visible(node.node, now.is_shown) {
+                    // What cannot be seen cannot be clicked, and a link to an object that the
+                    // document does not have leads nowhere, which layout has reported.
+                    let is_lost = match target {
+                        LinkTarget::Id(id) => {
+                            node.node.is_some() && !self.fo.id_registry().has_id(id.trim())
+                        }
+                        LinkTarget::Uri(_) => false,
+                    };
+                    if !is_lost && self.is_visible(node.node, now.is_shown) {
                         let target = match target {
                             LinkTarget::Id(id) => Target::Id(id),
                             LinkTarget::Uri(uri) => Target::Uri(uri),

@@ -157,7 +157,7 @@ Values that say what the program does anyway are not reported.
 | `-a`, `--accessibility` | writes tagged PDF: the headings, paragraphs, lists, tables, links and notes of the document in the order in which they are read. See [Files that can be read aloud](#files-that-can-be-read-aloud) |
 | `--pdf-ua` | writes PDF/UA-1, which is tagged PDF with more rules. If the document cannot conform, the conversion fails and lists the reasons. It can be used together with `--pdfa` |
 | `-j N`, `--jobs N` | with a number above 1, a second thread writes the pages while the next ones are laid out; more than two threads are never used. 0 means one per processor. The default is 1. The file is the same in any case |
-| `--validate` | check the PDF: objects, streams, page tree, page contents, fonts, links and bookmarks; `--strict` turns its warnings (such as a link to a missing target) into failures. With `--pdfa` it also checks the rules of ISO 19005 for what this program can write, with `--pdf-ua` those of ISO 14289-1, and in a tagged file whether structure and pages agree. That is not an independent validator |
+| `--validate` | check the PDF: objects, streams, page tree, page contents, fonts, links and bookmarks; `--strict` turns its warnings (such as a link to an object that is on no page) into failures. With `--pdfa` it also checks the rules of ISO 19005 for what this program can write, with `--pdf-ua` those of ISO 14289-1, and in a tagged file whether structure and pages agree. That is not an independent validator |
 | `--render-verify` | read the PDF back and rasterize it |
 
 ```bash
@@ -196,11 +196,13 @@ are no part of the content. The document can say more:
 - `role` gives an object another element. A heading is
   `<fo:block role="H1">`; other blocks are paragraphs, whatever they look like. A name that
   PDF does not have is kept as a name of your own for the usual element. `role="artifact"`
-  marks something as a decoration.
+  marks something as a decoration. A cell with `role="TH"` is the head of its row, or of its
+  column in an `fo:table-header`; there `role="TD"` is for an empty corner.
 - `fox:alt-text` describes a picture. One without it gives the warning
-  `render.missing-alternative-text`. `fox:abbreviation` writes out an abbreviation. The
+  `render.missing-alternative-text`, unless it is an `fo:instream-foreign-object` with an SVG
+  picture that has a `<title>` or `<desc>`. `fox:abbreviation` writes out an abbreviation. The
   prefix `fox` stands for `http://xmlgraphics.apache.org/fop/extensions`.
-- `xml:lang` tells the language, on `fo:root` for the whole document. One that is not a
+- `xml:lang`, or `language` and `country`, tell the language, on `fo:root` for the whole document. One that is not a
   language tag such as `en` or `pt-BR` gives the warning `render.language-ignored`.
 
 `--pdf-ua` needs embedded fonts, a title (`--title`, or in the metadata of the document), a

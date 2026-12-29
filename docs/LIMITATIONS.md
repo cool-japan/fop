@@ -132,6 +132,8 @@ still be unusable.
   none either: the type of a picture is seen from its content. The
   [table at the end](#all-objects-and-properties) has every property.
 - `fo:color-profile` has no effect (warning): `rgb-icc()` shows the sRGB values in it.
+- Colours in CMYK (`cmyk()`, `rgb-icc(…, #CMYK, …)`) are written as RGB in all formats. For PDF
+  and PostScript, whose printers could use them, there is a warning (`render.cmyk-as-rgb`).
 - The fonts of the system (`font="caption"`, `system-font()`) are not known (warning).
 
 ## Text and inline content
@@ -164,7 +166,13 @@ still be unusable.
 - `hyphenation-keep` and `hyphenation-ladder-count` give way, with a warning, if there is no
   other way to set the text.
 - A word that is wider than its line, and cannot be hyphenated so that it fits, is broken at
-  any letter, with a warning.
+  any letter, with a warning. With `keep-together.within-line="always"` it sticks out instead
+  (warning `layout.content-overflow`), unless the keep also counts for columns and pages, as that
+  of the shorthand `keep-together="always"` does, which is meant for these.
+- A tab is a space like any other, also in text whose white space is preserved: XSL-FO has no tab
+  stops. Listings need spaces for their indentation.
+- The lines of `text-decoration` follow the baseline and the size of each piece of text, so
+  that there is a step where the text is raised or smaller.
 - `fo:scaling-value-citation`, `fo:title` and the elements for indexes and change bars have
   no effect (warning).
 - `fo:initial-property-set` has no effect if its block begins with another block (warning).
@@ -179,11 +187,18 @@ still be unusable.
 
 - A page sequence has one `fo:flow`, and a page one `fo:region-body`. Further ones, and
   flow maps, are left out with a warning.
+- A `writing-mode` whose direction changes from line to line (`lr-alternating-rl-tb`,
+  `lr-inverting-rl-tb` and those with `bt`) is set as `lr` in all lines (warning).
 - With a vertical writing mode, lines stay horizontal (warning), but the properties that depend
   on the writing mode are taken as in vertical text: the `width` of such a container is its
   `block-progression-dimension`, which here is its height. `reference-orientation` works.
 - `overflow="repeat"` of a container, and `clip` of a region with a rectangle, have no
   effect (warning).
+- The columns before a block with `span="all"` are balanced, and those at the end of a flow
+  are not: the first ones are filled. The Recommendation asks for neither.
+- A flow is on every page of its sequence. If the `fo:region-body` of a page has another name
+  than the `flow-name`, it is nevertheless laid out there, with a warning. The page is not left empty;
+  static content with the name of such a region is shown on pages without a part of the flow.
 - A page whose region body has no width or height ends the conversion with an error. One that
   reaches beyond the paper gives a warning (`layout.content-overflow`).
 - `page-width="indefinite"` has no effect if the height is not `indefinite` too (warning).
@@ -198,6 +213,16 @@ still be unusable.
   height but without rows, or with a row that is higher than a page, has no height (warnings).
   A maximum (`max-height`, `block-progression-dimension.maximum`) cannot make rows lower; a table
   that is higher has a warning.
+- A percentage as the width of a table refers to the reference-area, as 7.15.7 and 5.3.4
+  have it, and not to the block around it. So a table with `width="100%"` in an
+  `fo:list-item-body` is as wide as the list and sticks out by its indent (warning
+  `layout.table-too-wide`). Without a `width` it fits, and so it does
+  with `start-indent="0pt"` in an `fo:block-container`.
+- In a table with a width, columns with `proportional-column-width()` or without a width get
+  nothing if the others fill the table. To be seen at all, they are as wide as the others on average,
+  and all columns are narrower (warning `layout.table-too-wide`).
+- Where a cell has a page or column break in it, the row ends there: what the other cells have
+  below that place goes on on the next page, too, even if there was room for it.
 - A `writing-mode` of a table that is not that around it has no effect (warning).
 - Rows and columns with `visibility="collapse"` are left out. What the cells of such a row, or
   the cells that are only in such a column, contain does not count for widths and heights, and
@@ -219,8 +244,11 @@ still be unusable.
 
 - Pictures are PNG, JPEG, BMP, GIF, TIFF and SVG; in WebAssembly, GIF and TIFF only if the
   package is built with the features of these names, as it is on npm. What an output format cannot show of an
-  SVG picture is reported. WebP, WMF, EMF, EPS and PDF are not supported. A picture that cannot be
-  shown is reported as an error and left out; the rest of the document is converted.
+  SVG picture is reported. Text on a path, vertical text and text with a `textLength` in it is
+  shown in one font (warning if letters are missing in it). WebP, WMF, EMF, EPS and PDF are not supported. A picture that cannot be
+  shown is reported as an error and left out; the rest of the document is converted. It has no
+  room then, unless the document gives it a size, or it is a JPEG file with too many pixels: a PDF
+  file can have that as it is.
 - Nothing is loaded from the network.
 - A gradient as `background-image`, an extension, is not painted, and
   `background-attachment="fixed"` counts as `scroll` (warnings).
@@ -237,12 +265,12 @@ still be unusable.
 
 | Format | Limits |
 |---|---|
-| PDF | The standard fonts are not embedded; all others are, but no Type 1 or CFF2 fonts, and WOFF only in WebAssembly. A character without a font is printed as a box. `show-destination="new"` opens a new window only for PDF files on the same computer (warning otherwise). Of `pdf:catalog`, only the entries in [USAGE.md](../crates/fop-cli/USAGE.md#what-a-document-can-say-about-its-pdf-file) have an effect. Links can lead to embedded files, bookmarks cannot (warning). PDF/X, forms and PDF 2.0 are missing |
-| Tagged PDF, PDF/UA | `-a` writes the structure of the document, and `--pdf-ua` writes PDF/UA-1 or fails with a list of what stands in the way. The structure was compared with the documents by the validator of this program for the whole acceptance corpus and for random documents, and looked at with `pdfinfo` of poppler for some of them. **No independent validator** such as veraPDF or PAC was run, and no screen reader was tried. What only people can judge is not checked: whether a text describes its picture, whether headings are marked with `role` (an `fo:block` is a paragraph otherwise), whether tables are used for tables, and contrast. PDF/UA leaves out links in headers and footers (warning). A `role` with a URI has no effect (warning). `keep-empty-tags` of the configuration file has none either: of the objects without content only cells of tables get a tag. An `xml:lang` that is not a language tag is left out (warning `render.language-ignored`). With `-a` alone, roles that do not fit into each other are written as they are; `--validate --strict` finds them, and `--pdf-ua` refuses them. The tree is in memory until the end of the file, unlike the pages |
+| PDF | The standard fonts are not embedded; all others are, but no Type 1 or CFF2 fonts, and WOFF only in WebAssembly. A character without a font is printed as a box. `show-destination="new"` opens a new window only for PDF files on the same computer (warning otherwise). Of `pdf:catalog`, only the entries in [USAGE.md](../crates/fop-cli/USAGE.md#what-a-document-can-say-about-its-pdf-file) have an effect. Links can lead to embedded files, bookmarks cannot (warning). A page of more than 14400pt gets a warning (`render.page-too-large`), because usual viewers do not show it. PDF/X, forms and PDF 2.0 are missing |
+| Tagged PDF, PDF/UA | `-a` writes the structure of the document, and `--pdf-ua` writes PDF/UA-1 or fails with a list of what stands in the way. The structure was compared with the documents by the validator of this program for the whole acceptance corpus and for random documents, and looked at with `pdfinfo` of poppler for some of them. **No independent validator** such as veraPDF or PAC was run, and no screen reader was tried. An SVG picture in the document is described by its `<title>` or `<desc>`, one in a file of its own only by `fox:alt-text`. What only people can judge is not checked: whether a text describes its picture, whether headings are marked with `role` (an `fo:block` is a paragraph otherwise), whether tables are used for tables, and contrast. PDF/UA leaves out links in headers and footers (warning). A `role` with a URI has no effect (warning). `keep-empty-tags` of the configuration file has none either: of the objects without content only cells of tables get a tag. An `xml:lang` that is not a language tag is left out (warning `render.language-ignored`). With `-a` alone, roles that do not fit into each other are written as they are; `--validate --strict` finds them, and `--pdf-ua` refuses them. The tree is in memory until the end of the file, unlike the pages |
 | PDF/A | `--pdfa` writes PDF/A-1a, 1b, 2a, 2b, 2u, 3a, 3b and 3u, or fails with a list of what stands in the way. The files are written to the rules of ISO 19005-1, -2 and -3, and checked by the validator of this program only, **not with an independent validator** such as veraPDF. All text has to be in embedded fonts; similar ones of the system, such as Liberation, take the place of the standard fonts. Level A has the structure of tagged PDF, with the limits above; in PDF/A-1a, the groups of rows of a table have no elements, because PDF 1.4 has none. Colours in CMYK are refused, because the output intent is sRGB. PDF/A-1 refuses transparency; that of pictures can be mixed with white. It also refuses pictures with 16 bits per component and leaves out ICC profiles of version 4 (warning). In a packet of XMP metadata, unknown properties without an extension schema and values of the wrong type are refused; the properties for TIFF and EXIF are not checked. PDF/A-2 refuses embedded files, even those that are PDF/A |
 | Encryption | Passwords on the command line can be seen by other users of the computer; in a configuration file they are plain text. Encrypted files cannot be checked with `--render-verify` |
-| SVG | Fonts are named, not embedded. Without them, a viewer shows other letters, but in the right places; Arabic and Indian words have one place each. Links to other pages are left out (warning) |
-| PostScript | The standard fonts have to be in the printer. Other fonts are embedded as outlines (type 3), which printers do not hint. A character without a font is printed as a box. Transparent colours are mixed with white, not with what lies beneath. No EPS, duplex or tray options |
+| SVG | Fonts are named, not embedded. Without them, a viewer shows other letters, but in the right places; Arabic and Indian words have one place each. Links to other pages are left out (warning). There is no `<title>` for the document |
+| PostScript | The standard fonts have to be in the printer. Other fonts are embedded as outlines (type 3), which printers do not hint. A character without a font is printed as a box. Transparent colours are mixed with white, not with what lies beneath. No EPS, duplex or tray options, and no title or date in the comments of the file |
 | PNG, JPEG | The standard fonts are drawn with similar ones of the system, such as Liberation, even with `--no-system-fonts` (warning `fonts.system-font-used`); without any, the conversion of such a text fails. Characters that only a coloured font of the system has, such as many emoji, are shown, but with the warning `fonts.glyph-missing`; glyphs of the font table `SVG ` have one colour |
 | Plain text | Borders are not drawn, and there are no options for the encoding or the pitch |
 
@@ -679,7 +707,7 @@ or a reason here.
 | `width` | yes |  |
 | `word-spacing` | yes |  |
 | `wrap-option` | yes |  |
-| `writing-mode` | yes | `tb-rl`, `tb-lr`, `bt-lr`, `bt-rl`, `tb-lr-in-lr-pairs`, `tb` |
+| `writing-mode` | yes | `tb-rl`, `tb-lr`, `bt-lr`, `bt-rl`, `lr-alternating-rl-bt`, `lr-alternating-rl-tb`, `lr-inverting-rl-bt`, `lr-inverting-rl-tb`, `tb-lr-in-lr-pairs`, `tb` |
 | `xml:lang` | yes |  |
 | `z-index` | yes |  |
 <!-- end of objects and properties -->

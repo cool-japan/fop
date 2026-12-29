@@ -397,7 +397,10 @@ pub(super) fn link_annotation(
             }
             dict
         }
-        LinkDestination::Internal(id) => dict.with("Dest", targets.destination(id, "a link")),
+        LinkDestination::Internal(id) => match targets.destination(id, "a link") {
+            Some(destination) => dict.with("Dest", destination),
+            None => dict,
+        },
     };
     if let Some(description) = &link.description {
         dict.insert("Contents", PdfValue::text(description));

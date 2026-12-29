@@ -126,6 +126,26 @@ The output changes as well, and pages can break at other places. Besides what is
 
 ### Fixed
 
+- **Substitute fonts** are of the same kind as the font that lacks a character: with or without serifs, or for typewriters. A word is in one font and not in two: "Łódź" in Helvetica is in Liberation Sans or a similar font as a whole. Letters in `Symbol` or `ZapfDingbats` keep their weight and style.
+- **`vertical-align="top"` and `"bottom"`**, `before-edge` and `after-edge` align with the edges of the line and not with the text around.
+- **Side floats and automatic columns** are as wide as the `fo:block-container` or the table in them says, and not as the text in it would be without breaks.
+- **`text-align` and `text-align-last`**: `left` is `start` and `right` is `end` in every writing mode (7.16.9).
+- **`margin="auto"`** beside a table or container with a width puts it in the middle, or at the other side.
+- **`reference-orientation`** takes only the seven angles of 7.21.3. Others were rounded in silence, and are invalid values now.
+- **`language` and `country` on `fo:root`** are the language of the document, as `xml:lang` is.
+- **`keep-together.within-line="always"`** holds inside of words, such as the number in the label of a list item.
+- **Static content for a region body** is shown on pages without a part of the flow, such as "This page intentionally left blank".
+- **Arabic text as PDF/A-1a**: long lines of raised and lowered letters no longer lead to numbers that PDF/A-1 forbids. A Thai tone mark over SARA AM is part of the text of tagged files.
+- **PNG and JPEG**: the Greek mu (U+03BC) was drawn as a proportional sign.
+- **Texts in SVG pictures** can need several fonts, and mix scripts and directions.
+- **SVG output** of a line that is one Arabic or Indian word was not well-formed. The output has `xml:lang`, and `fox:alt-text` as the `<title>` of a picture.
+- **Plain text** has the parts of a line from right to left in the order of reading, and `fox:alt-text` instead of `[IMAGE]`.
+- **Tagged PDF**: `role="TD"` holds for a cell of a header, `role="TH"` in a body is the head of a row, and an SVG picture in the document is described by its `<title>`.
+- **Links to an object that does not exist** are text without an annotation, instead of a destination that no reader finds. The problem is reported once.
+- A picture that is refused for its number of pixels takes no room any more (`ImageStore::admit`).
+- An `fo:block-container` with a border and without margins is not reported as too wide.
+- New warnings: colours in CMYK that become RGB (`render.cmyk-as-rgb`, from `FoTree::first_cmyk`), pages that viewers do not show (`render.page-too-large`), pictures that cover what is beside their area, columns of tables that lose width, and alternating writing modes.
+- PostScript files name the sizes of their paper (`%%DocumentMedia`).
 - **The hyphen** of a divided word is `-` in fonts whose U+2010 is as wide as a letter, such as those for Chinese and Japanese. A `hyphenation-character` of the document is used as it is. `TextStyle::hyphen` and `Language::hyphenation_character` are `None` without one.
 - **Tagged PDF**: poppler lost the text after ligatures, Thai vowels and other places with a replacement text; these are not inside other marked content any more. A second header or footer of a table is a `TBody`. The whole `xml:lang` is written, also with variants.
 - **The prefix `fox:` of another namespace** no longer makes an attribute one of Apache FOP.

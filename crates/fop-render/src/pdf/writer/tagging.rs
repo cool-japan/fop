@@ -7,14 +7,14 @@
 mod tables;
 
 use super::extensions::EMBEDDED_FILE;
-use crate::paint::is_visible;
+use crate::paint::{is_visible, language};
 use crate::pdf::document::info::is_language_tag;
 use crate::pdf::document::structure::{
     Details, ElementId, Mark, Order, Scope, LATER_TYPES, STANDARD_TYPES,
 };
 use crate::pdf::document::DocumentStream;
 use fop_context::{Context, Event, EventId, Severity};
-use fop_core::{ComputedStyle, FoNode, FoNodeData, FoTree, NodeId};
+use fop_core::{FoNode, FoNodeData, FoTree, NodeId};
 use fop_fonts::ShapedLine;
 use fop_layout::area::{Origin, PageNode, PageNodeKind};
 use fop_types::{Result, StopReason};
@@ -816,11 +816,19 @@ impl Tagger {
             FoNodeData::ListItemBody => Some("LBody"),
             FoNodeData::BasicLink {
                 external_destination,
-                ..
+                internal_destination,
             } => {
                 let target = external_destination.as_deref().unwrap_or_default();
                 let is_file = target.contains(EMBEDDED_FILE) && !self.is_old;
-                Some(if is_file { "Annot" } else { "Link" })
+                let leads = |id: &String| fo.id_registry().has_id(id.trim());
+                let is_lost =
+                    target.is_empty() && !internal_destination.as_ref().is_some_and(leads);
+                match (is_file, is_lost) {
+                    (true, _) => Some("Annot"),
+                    // There is no annotation for a link to nowhere.
+                    (_, true) => Some("Span"),
+                    _ => Some("Link"),
+                }
             }
             FoNodeData::ExternalGraphic { .. } | FoNodeData::InstreamForeignObject { .. } => {
                 Some("Figure")
@@ -886,12 +894,11 @@ impl Tagger {
         }
         match (&node.data, kind) {
             (FoNodeData::TableCell, "TD") => {
-                let mut around = ancestors(fo, node.parent());
-                // Wrappers can be between the parts of a table.
-                let section = around.find(|(_, around)| is_section(&around.data));
-                let is_in_header = section
-                    .is_some_and(|(_, around)| matches!(around.data, FoNodeData::TableHeader));
-                if is_in_header {
+                let is_in_header = section(fo, node)
+                    .is_some_and(|around| matches!(around.data, FoNodeData::TableHeader));
+                if role == Some("TD") {
+                    // The author says so, for example of the empty corner of a header.
+                } else if is_in_header {
                     kind = "TH";
                     details.scope = Some(Scope::Column);
                 } else if access.is_some_and(|access| access.is_header) {
@@ -899,7 +906,16 @@ impl Tagger {
                     details.scope = Some(Scope::Row);
                 }
             }
-            (FoNodeData::TableCell, "TH") => details.scope = Some(Scope::Column),
+            (FoNodeData::TableCell, "TH") => {
+                // Outside of the header, such a cell is the head of its row.
+                let is_in_header = section(fo, node)
+                    .is_some_and(|around| matches!(around.data, FoNodeData::TableHeader));
+                details.scope = Some(if is_in_header {
+                    Scope::Column
+                } else {
+                    Scope::Row
+                });
+            }
             (FoNodeData::ListBlock, "L") => details.list_numbering = numbering(fo, id),
             (_, "Note") => details.has_id = true,
             (_, "Figure" | "Formula") if details.alternative_text.is_none() => {
@@ -1140,18 +1156,11 @@ fn has_blocks(fo: &FoTree, id: NodeId) -> bool {
 }
 
 /// The language of a style, which should be a tag (BCP 47)
-fn language(style: &ComputedStyle) -> Option<String> {
-    let language = &style.language;
-    if let Some(tag) = &language.tag {
-        return Some(tag.to_string());
-    }
-    let parts = [&language.script, &language.country];
-    let mut tag = language.language.as_deref()?.to_string();
-    for part in parts.into_iter().flatten() {
-        tag.push('-');
-        tag.push_str(part);
-    }
-    Some(tag)
+/// The header, body or footer that a cell is in. Wrappers can be between the parts of a table.
+fn section<'t>(fo: &'t FoTree, cell: &FoNode) -> Option<&'t FoNode> {
+    let mut around = ancestors(fo, cell.parent());
+    let found = around.find(|(_, around)| is_section(&around.data));
+    found.map(|(_, section)| section)
 }
 
 /// The kind of the labels of a list, if the first one shows it (ISO 32000-1, table 347)

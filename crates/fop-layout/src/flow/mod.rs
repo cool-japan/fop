@@ -239,7 +239,7 @@ impl<'d> DocumentLayout<'d> {
         };
         self.report_sequence(&sequence)?;
         let masters = &sequence.pages.masters;
-        sequence.statics = Statics::new(self.tree, id, masters, self.services)?;
+        sequence.statics = Statics::new(self.tree, id, flow_name, masters, self.services)?;
         match flow {
             Some((flow, _)) => self.flow(&mut sequence, flow, sink)?,
             None => {
@@ -546,6 +546,16 @@ impl<'d> DocumentLayout<'d> {
                 close(nodes, viewport);
             }
             build::paint_fixed(nodes, references, bound_at_end, self.services)?;
+        } else {
+            // "This page intentionally left blank"
+            sequence.statics.add(
+                &mut body_nodes,
+                body,
+                bound_at_end,
+                &mut sequence.ids,
+                references,
+                self.services,
+            )?;
         }
         let mut nodes = Vec::new();
         for region in &geometry.sides {

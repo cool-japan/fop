@@ -231,6 +231,25 @@ fn too_many_pixels_are_refused_before_decoding() {
     assert_eq!([Some(11), Some(12), None].map(decode), [false, true, true]);
 }
 
+/// Layout asks before it gives an image its room. A JPEG file may go into a PDF file as it is.
+#[test]
+fn too_many_pixels_are_known_before_decoding() {
+    for (name, file) in claiming_60000() {
+        let is_jpeg = ImageFormat::detect(&file) == ImageFormat::Jpeg;
+        let job = job(&[("a", file)]);
+        let id = job.load("a").expect(name);
+        for _ in 0..2 {
+            assert_eq!(job.images.admit(&job.ctx, id).is_ok(), is_jpeg, "{name}");
+        }
+        assert!(job.images.decode(&job.ctx, id).is_err());
+        // It is said once.
+        assert_eq!(job.only_event().0, events::IMAGE_TOO_LARGE.as_str());
+    }
+    let job = job(&[("a", sample("RGBA PNG"))]);
+    let id = job.load("a").expect("test: load");
+    assert_eq!(job.images.admit(&job.ctx, id), Ok(()));
+}
+
 /// Ignores the limit in the request
 struct Careless(Vec<u8>);
 

@@ -48,6 +48,41 @@ fn test_multiple_lines() {
     assert_eq!(result, "First line\nSecond line\n");
 }
 
+/// Inlines do not change the order of a text or take spaces out of it (XSL-FO 1.1, 6.6.7;
+/// UAX #9 orders the display only).
+#[test]
+fn lines_from_right_to_left_are_in_reading_order() {
+    // The standard fonts have no such letters, but the boxes for them have places too.
+    let renderer = TextRenderer::new();
+    for mode in ["rl-tb", "lr-tb"] {
+        let content = format!(
+            "<fo:block-container writing-mode='{mode}'>
+             <fo:block>\u{5D0}\u{5D7} \u{5E9}\u{5DD} 12 \u{5E8}\u{5D1} \u{5E1}\u{5E3}.</fo:block>
+             <fo:block>\u{5D0}\u{5D7} <fo:inline>\u{5E9}\u{5DD}</fo:inline> 12
+             <fo:basic-link internal-destination='x'>\u{5E8}\u{5D1}</fo:basic-link>
+             <fo:inline font-size='8pt'>\u{5E1}\u{5E3}</fo:inline>.</fo:block>
+             <fo:block id='x'>a <fo:inline>b\u{5D0}<fo:inline>\u{5D1} \u{5D2}</fo:inline></fo:inline> c</fo:block>
+             </fo:block-container>"
+        );
+        let document = document(&content);
+        let expected = "\u{5D0}\u{5D7} \u{5E9}\u{5DD} 12 \u{5E8}\u{5D1} \u{5E1}\u{5E3}.";
+        let text = converted(&renderer, &document);
+        let lines: Vec<&str> = text.lines().map(str::trim).collect();
+        assert_eq!(
+            lines,
+            [expected, expected, "a b\u{5D0}\u{5D1} \u{5D2} c"],
+            "{mode}"
+        );
+        let text = renderer.extract(&document).expect("test: text");
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            lines,
+            [expected, expected, "a b\u{5D0}\u{5D1} \u{5D2} c"],
+            "{mode}"
+        );
+    }
+}
+
 #[test]
 fn test_multipage_form_feed() {
     let size = (210.0, 297.0);
@@ -88,6 +123,23 @@ fn test_viewport_image_placeholder() {
     let file = crate::sheet::png(1, &[[0; 3]]);
     let document = document(&picture([10.0, 10.0, 50.0, 50.0], "", &file));
     assert_eq!(converted(&TextRenderer::new(), &document), "[IMAGE]\n");
+}
+
+/// `fox:alt-text` is what readers get who do not see the image. An SVG picture in the document
+/// has a title of its own (SVG 1.1, 5.4).
+#[test]
+fn images_have_their_alternative_text() {
+    let file = crate::sheet::png(1, &[[0; 3]]);
+    let fox = r#"xmlns:fox="http://xmlgraphics.apache.org/fop/extensions" fox:alt-text="A  cat""#;
+    let picture = picture([10.0, 10.0, 50.0, 50.0], "", &file);
+    let image = document(&picture.replace(
+        "<fo:external-graphic",
+        &format!("<fo:external-graphic {fox}"),
+    ));
+    assert_eq!(converted(&TextRenderer::new(), &image), "[A cat]\n");
+    let svg = r#"<fo:instream-foreign-object><svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"><title>A dog</title><rect width="5" height="5"/></svg></fo:instream-foreign-object>"#;
+    let drawing = document(&block(svg));
+    assert_eq!(converted(&TextRenderer::new(), &drawing), "[A dog]\n");
 }
 
 /// XSL-FO 1.1, 4.9: rendering shows the areas that there are. Lines of dashes next to the
