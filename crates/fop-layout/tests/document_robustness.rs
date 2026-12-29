@@ -1,48 +1,46 @@
-//! Documents that used to abort, panic or lose content, from XML to areas
+//! Documents that used to abort, panic or lose content, from XML to pages
 
-use fop_core::FoTreeBuilder;
-use fop_layout::layout::StreamingLayoutEngine;
-use fop_layout::{Area, AreaTree, AreaType, LayoutEngine};
+mod support;
+
+use fop_core::{FoTree, FoTreeBuilder};
+use support::{Job, Pages};
 
 const PLAIN: &str = r#"<fo:simple-page-master master-name="m" page-width="300pt" page-height="200pt"><fo:region-body/></fo:simple-page-master>"#;
 
-/// Lay out `flow` in a page sequence that refers to the master `m`.
-fn layout(masters: &str, flow: &str) -> AreaTree {
+/// `flow` in a page sequence that refers to the master `m`
+fn parsed(masters: &str, flow: &str) -> FoTree {
     let sequence = format!(
         r#"<fo:page-sequence master-reference="m"><fo:flow flow-name="xsl-region-body">{flow}</fo:flow></fo:page-sequence>"#
     );
-    layout_root(masters, &sequence)
+    parsed_root(masters, &sequence)
 }
 
-fn layout_root(masters: &str, content: &str) -> AreaTree {
+fn parsed_root(masters: &str, content: &str) -> FoTree {
     let document = format!(
         r#"<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format"><fo:layout-master-set>{masters}</fo:layout-master-set>{content}</fo:root>"#
     );
-    let fo_tree = FoTreeBuilder::new()
+    FoTreeBuilder::new()
         .parse(document.as_bytes())
-        .expect("test: document is not aborted");
-    LayoutEngine::new().layout(&fo_tree).expect("test: layout")
+        .expect("test: document is not aborted")
 }
 
-fn areas(tree: &AreaTree) -> impl Iterator<Item = &Area> {
-    tree.iter().map(|(_, node)| &node.area)
+fn layout(masters: &str, flow: &str) -> Pages {
+    Job::standard().layout(&parsed(masters, flow))
 }
 
-/// Text and vertical position, relative to the parent area, of each text area.
-fn texts(tree: &AreaTree) -> Vec<(String, f64)> {
-    areas(tree)
-        .filter_map(|area| {
-            let text = area.text_content()?;
-            Some((text.to_string(), area.geometry.y.to_pt()))
-        })
-        .collect()
+fn layout_root(masters: &str, content: &str) -> Pages {
+    Job::standard().layout(&parsed_root(masters, content))
 }
 
-fn page_widths(tree: &AreaTree) -> Vec<f64> {
-    areas(tree)
-        .filter(|area| area.area_type == AreaType::Page)
-        .map(|area| area.geometry.width.to_pt())
-        .collect()
+/// Text and upper edge of the line of each text
+fn texts(pages: &Pages) -> Vec<(String, f64)> {
+    let texts = pages.texts().into_iter();
+    texts.map(|text| (text.text.clone(), text.top())).collect()
+}
+
+fn page_widths(pages: &Pages) -> Vec<f64> {
+    let pages = pages.pages.iter();
+    pages.map(|page| f64::from(page.size.0) / 1000.0).collect()
 }
 
 /// Page masters of the given widths, named `w<width>`, and a sequence master.
@@ -50,7 +48,7 @@ fn sequence_master(widths: &[u32], specifiers: &str) -> String {
     let masters: String = widths
         .iter()
         .map(|w| {
-            // The body box is the same on all of them, as layout requires.
+            // The body is the same on all of them.
             let margin = w - 100;
             format!(
                 r#"<fo:simple-page-master master-name="w{w}" page-width="{w}pt" page-height="200pt" margin-right="{margin}pt"><fo:region-body/></fo:simple-page-master>"#
@@ -89,8 +87,9 @@ fn white_space_in_inlines_takes_no_line() {
              a
            </fo:inline> <fo:inline> b </fo:inline> </fo:block>"#,
     );
-    assert_eq!(spaced, compact);
-    assert_eq!(spaced, [("a".to_string(), 0.0), ("b".to_string(), 12.0)]);
+    // Everything is in one line, and one space is left between the letters (4.7.2 and 7.17.3).
+    assert_eq!(compact, [("a".to_string(), 0.0), ("b".to_string(), 0.0)]);
+    assert_eq!(spaced, [("a ".to_string(), 0.0), ("b".to_string(), 0.0)]);
 }
 
 #[test]
@@ -158,28 +157,23 @@ fn page_sequences_in_a_wrapper_are_laid_out() {
 }
 
 #[test]
-fn page_sequences_in_a_wrapper_are_streamed() {
+fn page_sequences_in_nested_wrappers_keep_their_order() {
     let sequence = |text: &str| {
         format!(
             r#"<fo:page-sequence master-reference="m"><fo:flow flow-name="xsl-region-body"><fo:block>{text}</fo:block></fo:flow></fo:page-sequence>"#
         )
     };
-    let document = format!(
-        r#"<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format"><fo:layout-master-set>{PLAIN}</fo:layout-master-set>{}<fo:page-sequence-wrapper>{}<fo:page-sequence-wrapper>{}</fo:page-sequence-wrapper></fo:page-sequence-wrapper>{}</fo:root>"#,
+    let content = format!(
+        "{}<fo:page-sequence-wrapper>{}<fo:page-sequence-wrapper>{}</fo:page-sequence-wrapper></fo:page-sequence-wrapper>{}",
         sequence("1"),
         sequence("2"),
         sequence("3"),
         sequence("4")
     );
-    let fo_tree = FoTreeBuilder::new()
-        .parse(document.as_bytes())
-        .expect("test: document is not aborted");
-    let streamed: Vec<String> = StreamingLayoutEngine::new()
-        .layout_streaming(&fo_tree)
-        .flat_map(|page| texts(&page.expect("test: page")))
-        .map(|(text, _)| text)
-        .collect();
-    assert_eq!(streamed, ["1", "2", "3", "4"]);
+    let texts = layout_root(PLAIN, &content).texts().into_iter();
+    let found: Vec<(u32, String)> = texts.map(|text| (text.page, text.text)).collect();
+    let expected = [(0, "1"), (1, "2"), (2, "3"), (3, "4")];
+    assert_eq!(found, expected.map(|(page, text)| (page, text.to_string())));
 }
 
 #[test]
@@ -191,20 +185,9 @@ fn source_indentation_does_not_widen_table_columns() {
                 r#"<fo:table table-layout="auto"><fo:table-body><fo:table-row><fo:table-cell><fo:block>{first_cell}</fo:block></fo:table-cell><fo:table-cell><fo:block>second cell</fo:block></fo:table-cell></fo:table-row></fo:table-body></fo:table>"#
             ),
         );
-        // The cell is the area around the block that holds the text.
-        let (_, text) = tree
-            .iter()
-            .find(|(_, node)| node.area.text_content() == Some("second cell"))
-            .expect("test: text of the second cell");
-        let mut x = 0.0;
-        let mut ancestor = text.parent;
-        while let Some(node) = ancestor.and_then(|id| tree.get(id)) {
-            x += node.area.geometry.x.to_pt();
-            ancestor = node.parent;
-        }
-        x
+        tree.text("second cell").x
     };
-    assert!(second_column("first cell") > 20.0);
+    assert!(second_column("first cell") > 20_000);
     assert_eq!(
         second_column("\n          first\n          cell\n        "),
         second_column("first cell")
@@ -226,10 +209,8 @@ fn page_margins_without_a_unit() {
             r#"<fo:simple-page-master master-name="m" page-width="300pt" page-height="200pt" margin="{margin}"><fo:region-body/></fo:simple-page-master>"#
         );
         let tree = layout(&masters, "<fo:block>x</fo:block>");
-        let body = areas(&tree)
-            .find(|area| area.area_type == AreaType::Region)
-            .expect("test: region body");
-        let origin = (body.geometry.x.to_pt(), body.geometry.y.to_pt());
+        let text = tree.text("x");
+        let origin = (f64::from(text.x) / 1000.0, text.top());
         assert_eq!(origin, (expected, expected), "{margin}");
     }
 }
@@ -241,8 +222,7 @@ fn text_align_outside_is_on_the_right() {
             PLAIN,
             &format!(r#"<fo:block text-align="{align}">x</fo:block>"#),
         );
-        let area = areas(&tree).find(|area| area.text_content().is_some());
-        area.expect("test: text").geometry.x
+        tree.text("x").x
     };
     assert_eq!(x("inside"), x("left"));
     assert_eq!(x("outside"), x("right"));
@@ -338,7 +318,7 @@ fn leaders_with_a_pattern_width_of_zero() {
         let tree = layout(
             PLAIN,
             &format!(
-                r#"<fo:block font-family="Helvetica" font-size="12pt"><fo:leader leader-pattern="dots" leader-pattern-width="{width}"/></fo:block>"#
+                r#"<fo:block font-family="Helvetica" font-size="12pt"><fo:leader leader-length="100%" leader-pattern="dots" leader-pattern-width="{width}"/></fo:block>"#
             ),
         );
         // A dot is 0.278em, 3.336pt, wide and the line 300pt.
@@ -352,20 +332,8 @@ fn leaders_with_a_pattern_width_of_zero() {
 #[test]
 fn indents_of_nested_objects_are_applied_once() {
     let edges = |flow: &str, text: &str| -> (f64, f64) {
-        let tree = layout(PLAIN, flow);
-        let (id, _) = tree
-            .iter()
-            .find(|(_, node)| node.area.text_content() == Some(text))
-            .expect("test: the text");
-        let mut next = tree.get(id).and_then(|node| node.parent);
-        let block = next.and_then(|id| tree.get(id)).expect("test: a block");
-        let width = block.area.geometry.width.to_pt();
-        let mut left = 0.0;
-        while let Some(node) = next.and_then(|id| tree.get(id)) {
-            left += node.area.geometry.x.to_pt();
-            next = node.parent;
-        }
-        (left, left + width)
+        let tree = parsed(PLAIN, flow);
+        Job::standard().layout(&tree).edges(&tree, text)
     };
     let nested = r#"<fo:block start-indent="10pt" end-indent="5pt"><fo:block><fo:block margin-left="5pt">a</fo:block></fo:block></fo:block>"#;
     // `margin-left` is added to the inherited indent and resets nothing on the right.
@@ -378,7 +346,8 @@ fn indents_of_nested_objects_are_applied_once() {
     let cell = format!(
         r#"<fo:table table-layout="fixed" width="100%" start-indent="20pt"><fo:table-body start-indent="0pt"><fo:table-row><fo:table-cell>{nested}</fo:table-cell></fo:table-row></fo:table-body></fo:table>"#
     );
-    assert_eq!(edges(&cell, "a"), (35.0, 295.0));
+    // The table is as wide as the page and begins 20pt from its edge (7.15.14).
+    assert_eq!(edges(&cell, "a"), (35.0, 315.0));
     let container = format!(
         r#"<fo:block start-indent="50pt"><fo:block-container start-indent="10%">{nested}</fo:block-container></fo:block>"#
     );
@@ -396,12 +365,9 @@ fn marker_content_is_styled_where_it_is_retrieved() {
         r#"<fo:page-sequence master-reference="m"><fo:static-content flow-name="xsl-region-before"><fo:block font-size="8pt">{retrieve}</fo:block></fo:static-content><fo:static-content flow-name="xsl-region-after"><fo:block font-size="16pt">{retrieve}</fo:block></fo:static-content><fo:flow flow-name="xsl-region-body"><fo:block font-size="30pt"><fo:marker marker-class-name="c"><fo:inline font-size="50%">title</fo:inline></fo:marker>text</fo:block></fo:flow></fo:page-sequence>"#
     );
     let tree = layout_root(masters, &sequence);
-    let mut sizes: Vec<(String, f64)> = areas(&tree)
-        .filter_map(|area| {
-            let size = area.traits.font_size?.to_pt();
-            Some((area.text_content()?.to_string(), size))
-        })
-        .collect();
+    let sizes = tree.texts().into_iter();
+    let sizes = sizes.map(|text| (text.text.clone(), text.style.font.size.to_pt()));
+    let mut sizes: Vec<(String, f64)> = sizes.collect();
     sizes.sort_by(|a, b| a.1.total_cmp(&b.1));
     let expected = [("title", 4.0), ("title", 8.0), ("text", 30.0)];
     assert_eq!(sizes, expected.map(|(text, size)| (text.to_string(), size)));

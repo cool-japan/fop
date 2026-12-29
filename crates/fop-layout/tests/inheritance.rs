@@ -1,10 +1,11 @@
 //! Properties set on any ancestor reach the text of nested blocks and inlines
 //! (XSL-FO 1.1 section 5.1.4), from XML to areas
 
-use fop_core::FoTreeBuilder;
-use fop_layout::layout::{StreamingLayoutEngine, TextAlign};
-use fop_layout::{AreaTree, AreaType, LayoutEngine};
+mod support;
+
+use fop_core::{FoTree, FoTreeBuilder};
 use fop_types::{Color, Length};
+use support::{Job, Pages};
 
 /// What the ancestor sets
 const SET: &str = r#"font-size="20pt" line-height="30pt" color="red" font-family="Courier" font-weight="bold" font-style="italic" text-align="end""#;
@@ -61,48 +62,23 @@ const PLACES: [&str; 13] = [
     "list-item-body",
 ];
 
-/// Check the areas of a text: its font and colour, the height of its line, and
-/// its alignment.
-fn check(tree: &AreaTree, text: &str, place: &str) {
-    let mut found = 0;
-    for (_, node) in tree.iter() {
-        if node.area.text_content() != Some(text) {
-            continue;
-        }
-        found += 1;
-        let area = &node.area;
-        let traits = &area.traits;
-        assert_eq!(area.area_type, AreaType::Text);
-        assert_eq!(traits.font_size, Some(Length::from_pt(20.0)), "{place}");
-        assert_eq!(traits.line_height, Some(Length::from_pt(30.0)), "{place}");
-        assert_eq!(traits.color, Some(Color::RED), "{place}");
-        assert_eq!(traits.font_family.as_deref(), Some("Courier"), "{place}");
-        assert_eq!(traits.font_weight, Some(700), "{place}");
-        let italic = fop_layout::area::FontStyle::Italic;
-        assert_eq!(traits.font_style, Some(italic), "{place}");
-        assert_eq!(traits.text_align, Some(TextAlign::Right), "{place}");
-        // Six letters of Courier are 72pt wide. The engine does not align lines
-        // of inlines yet, only text in the block itself.
-        if text == "nested" {
-            assert_eq!(area.geometry.width, Length::from_pt(72.0), "{place}");
-            assert_eq!(right_edge(tree, node), Length::from_pt(400.0), "{place}");
-        }
-        let block = node.parent.and_then(|id| tree.get(id));
-        let line = block.expect("test: a parent").area.geometry.height;
-        assert_eq!(line, Length::from_pt(30.0), "{place}");
-    }
-    assert_eq!(found, 1, "{place}: {text}");
+fn parsed(document: &str) -> FoTree {
+    let tree = FoTreeBuilder::new().parse_str(document);
+    tree.expect("test: a document")
 }
 
-/// The distance of the right edge of an area from the left of the page
-fn right_edge(tree: &AreaTree, node: &fop_layout::area::AreaNode) -> Length {
-    let mut edge = node.area.geometry.x + node.area.geometry.width;
-    let mut parent = node.parent;
-    while let Some(node) = parent.and_then(|id| tree.get(id)) {
-        edge += node.area.geometry.x;
-        parent = node.parent;
-    }
-    edge
+/// Check a text: its font and colour, the height of its line, and its alignment.
+fn check(pages: &Pages, text: &str, place: &str) {
+    let text = pages.text(text);
+    let font = &text.style.font;
+    assert_eq!(font.size, Length::from_pt(20.0), "{place}");
+    assert_eq!(font.family[0].as_str(), "Courier", "{place}");
+    let italic = fop_core::style::FontStyle::Italic;
+    assert_eq!((font.weight, font.style), (700, italic), "{place}");
+    assert_eq!(text.style.text.color, Color::RED, "{place}");
+    assert_eq!(text.line[1], 30_000, "{place}");
+    // Six letters of Courier are 72pt wide, and end at the right edge of the page.
+    assert_eq!((text.x, text.width()), (328_000, 72_000), "{place}");
 }
 
 #[test]
@@ -110,41 +86,13 @@ fn properties_of_every_ancestor_reach_the_text() {
     for place in PLACES {
         for set in [SET, RELATIVE] {
             // `bolder` than normal is bold, and the initial font size is 12pt.
-            let fo_tree = FoTreeBuilder::new()
-                .parse_str(&document(place, set))
-                .expect("test: a document");
+            let fo_tree = parsed(&document(place, set));
             assert!(fo_tree.diagnostics.is_empty(), "{:?}", fo_tree.diagnostics);
-            let tree = LayoutEngine::new().layout(&fo_tree).expect("test: layout");
-            check(&tree, "nested", place);
-            check(&tree, "inline", place);
+            let pages = Job::standard().layout(&fo_tree);
+            assert_eq!(pages.pages.len(), 1);
+            check(&pages, "nested", place);
+            check(&pages, "inline", place);
         }
-    }
-}
-
-/// The streaming engine has the same inputs. Text in inlines, tables and most
-/// containers is not laid out by it.
-#[test]
-fn properties_reach_the_text_of_the_streaming_engine() {
-    for place in ["root", "page-sequence", "flow", "block", "wrapper"] {
-        let fo_tree = FoTreeBuilder::new()
-            .parse_str(&document(place, SET))
-            .expect("test: a document");
-        let pages: Vec<AreaTree> = StreamingLayoutEngine::new()
-            .layout_streaming(&fo_tree)
-            .collect::<fop_types::Result<_>>()
-            .expect("test: layout");
-        assert_eq!(pages.len(), 1);
-        let nested = pages[0]
-            .iter()
-            .find(|(_, node)| node.area.text_content() == Some("nested"));
-        let (_, nested) = nested.unwrap_or_else(|| panic!("{place}: no text"));
-        let traits = &nested.area.traits;
-        assert_eq!(traits.font_size, Some(Length::from_pt(20.0)), "{place}");
-        assert_eq!(traits.color, Some(Color::RED), "{place}");
-        assert_eq!(traits.font_family.as_deref(), Some("Courier"), "{place}");
-        assert_eq!(traits.font_weight, Some(700), "{place}");
-        assert_eq!(traits.text_align, Some(TextAlign::Right), "{place}");
-        assert_eq!(traits.line_height, Some(Length::from_pt(30.0)), "{place}");
     }
 }
 
@@ -160,28 +108,20 @@ fn the_nearest_ancestor_counts() {
             "<fo:inline><fo:inline>",
             r#"<fo:inline color="green" font-size="150%" font-weight="normal"><fo:inline>"#,
         );
-    let fo_tree = FoTreeBuilder::new()
-        .parse_str(&document)
-        .expect("test: a document");
-    let tree = LayoutEngine::new().layout(&fo_tree).expect("test: layout");
-    let traits = |text: &str| {
-        let area = tree
-            .iter()
-            .map(|(_, node)| &node.area)
-            .find(|area| area.text_content() == Some(text))
-            .expect("test: the text");
-        let traits = &area.traits;
+    let pages = Job::standard().layout(&parsed(&document));
+    let found = |text: &str| {
+        let style = pages.text(text).style;
+        let family = style.font.family[0].as_str().to_string();
         (
-            traits.color,
-            traits.font_size.map(Length::to_pt),
-            traits.font_weight,
-            traits.font_family.clone(),
+            style.text.color,
+            style.font.size.to_pt(),
+            style.font.weight,
+            family,
         )
     };
-    let courier = Some("Courier".to_string());
-    let nested = (Some(Color::BLUE), Some(10.0), Some(700), courier.clone());
-    assert_eq!(traits("nested"), nested);
+    let courier = || "Courier".to_string();
+    assert_eq!(found("nested"), (Color::BLUE, 10.0, 700, courier()));
     // `green` is #008000, and 150% refer to the size of the flow.
-    let green = Some(Color::rgb(0, 128, 0));
-    assert_eq!(traits("inline"), (green, Some(15.0), Some(400), courier));
+    let green = Color::rgb(0, 128, 0);
+    assert_eq!(found("inline"), (green, 15.0, 400, courier()));
 }
