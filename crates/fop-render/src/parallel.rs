@@ -307,223 +307,71 @@ mod tests {
         let renderer = ParallelRenderer::new(2).with_conversion(&Conversion::standard());
         assert_eq!(renderer.num_threads, 2);
     }
-}
 
-#[cfg(test)]
-mod tests_extended {
-    use super::*;
-    use fop_core::FoTreeBuilder;
-    use fop_layout::LayoutEngine;
-    use std::io::Cursor;
+    /// Notes the numbers of the pages, and fails at one of them.
+    struct Numbers(Vec<u32>, Option<u32>);
 
-    fn single_page_area_tree() -> fop_layout::AreaTree {
-        let fo_xml = r##"<?xml version="1.0"?>
-<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
-  <fo:layout-master-set>
-    <fo:simple-page-master master-name="A4"
-      page-width="210mm" page-height="297mm"
-      margin-top="20mm" margin-bottom="20mm"
-      margin-left="20mm" margin-right="20mm">
-      <fo:region-body/>
-    </fo:simple-page-master>
-  </fo:layout-master-set>
-  <fo:page-sequence master-reference="A4">
-    <fo:flow flow-name="xsl-region-body">
-      <fo:block>Parallel test page</fo:block>
-    </fo:flow>
-  </fo:page-sequence>
-</fo:root>"##;
-        let builder = FoTreeBuilder::new();
-        let fo_tree = builder
-            .parse(Cursor::new(fo_xml))
-            .expect("test: should succeed");
-        LayoutEngine::new()
-            .layout(&fo_tree)
-            .expect("test: should succeed")
+    impl PageSink for Numbers {
+        fn page(&mut self, page: PageArea) -> Result<()> {
+            if self.1 == Some(page.index) {
+                return Err(FopError::Generic("the disk is full".to_string()));
+            }
+            self.0.push(page.index);
+            Ok(())
+        }
+
+        fn late(&mut self, page: u32, place: u32, _: Vec<PageNode>) -> Result<()> {
+            self.0.extend([page, place]);
+            Ok(())
+        }
     }
 
-    #[test]
-    fn test_parallel_render_produces_pdf() {
-        let renderer = ParallelRenderer::new(2);
-        let area_tree = single_page_area_tree();
-        let doc = renderer.render(&area_tree).expect("test: should succeed");
-        assert_eq!(doc.pages.len(), 1);
-    }
-
-    #[test]
-    fn test_parallel_render_empty_tree() {
-        let renderer = ParallelRenderer::new(2);
-        let area_tree = fop_layout::AreaTree::new();
-        let doc = renderer.render(&area_tree).expect("test: should succeed");
-        assert_eq!(doc.pages.len(), 0);
-    }
-
-    #[test]
-    fn test_parallel_render_single_thread() {
-        let renderer = ParallelRenderer::new(1);
-        let area_tree = single_page_area_tree();
-        let doc = renderer.render(&area_tree).expect("test: should succeed");
-        assert_eq!(doc.pages.len(), 1);
-    }
-
-    #[test]
-    fn test_parallel_render_auto_thread_count() {
-        let renderer = ParallelRenderer::new(0);
-        let area_tree = single_page_area_tree();
-        let doc = renderer.render(&area_tree).expect("test: should succeed");
-        assert_eq!(doc.pages.len(), 1);
-    }
-
-    #[test]
-    fn test_parallel_render_page_count_matches_sequential() {
-        let area_tree = single_page_area_tree();
-
-        let sequential = ParallelRenderer::new(1);
-        let parallel = ParallelRenderer::new(4);
-
-        let seq_doc = sequential.render(&area_tree).expect("test: should succeed");
-        let par_doc = parallel.render(&area_tree).expect("test: should succeed");
-
-        assert_eq!(seq_doc.pages.len(), par_doc.pages.len());
-    }
-
-    #[test]
-    fn test_effective_threads_returns_at_least_one() {
-        for n in [0, 1, 2, 4, 8] {
-            let r = ParallelRenderer::new(n);
-            assert!(
-                r.effective_threads() >= 1,
-                "effective_threads should be >= 1 for num_threads={}",
-                n
-            );
+    fn numbered(index: u32) -> PageArea {
+        PageArea {
+            index,
+            ..PageArea::default()
         }
     }
 
     #[test]
-    fn test_parallel_renderer_new_various_counts() {
-        for n in [0, 1, 4, 16] {
-            let r = ParallelRenderer::new(n);
-            assert_eq!(r.num_threads, n);
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests_parallel_font_embedding {
-    use super::*;
-    use crate::pdf::PdfRenderer;
-    use fop_layout::area::TraitSet;
-    use fop_layout::{Area, AreaTree, AreaType};
-    use fop_types::{Length, Point, Rect, Size};
-
-    /// Build a one-page area tree containing a single text area whose
-    /// `font_family` trait is set to `family`.  Constructed directly (no FO
-    /// parser) so the test is self-contained and fast.
-    fn area_tree_with_font_family(family: &str) -> AreaTree {
-        let page_rect = Rect::from_point_size(
-            Point::ZERO,
-            Size::new(Length::from_mm(210.0), Length::from_mm(297.0)),
-        );
-        let mut tree = AreaTree::new();
-        let page_id = tree.add_area(Area::new(AreaType::Page, page_rect));
-
-        let text_rect = Rect::from_point_size(
-            Point::new(Length::from_mm(20.0), Length::from_mm(20.0)),
-            Size::new(Length::from_mm(170.0), Length::from_pt(14.0)),
-        );
-        let traits = TraitSet {
-            font_family: Some(family.to_string()),
-            font_size: Some(Length::from_pt(12.0)),
-            ..TraitSet::default()
-        };
-        let text_area = Area::text(text_rect, format!("Custom font rendering test: {family}"))
-            .with_traits(traits);
-        let text_id = tree.add_area(text_area);
-        tree.append_child(page_id, text_id)
-            .expect("test: append_child should succeed");
-
-        tree
+    fn everything_is_written_in_order_in_the_other_thread() {
+        let mut sink = Numbers(Vec::new(), None);
+        let made = with_writer(&mut sink, |queue| {
+            (0..20).try_for_each(|index| queue.page(numbered(index)))?;
+            queue.late(100, 101, Vec::new())
+        });
+        made.expect("test: no errors");
+        let expected: Vec<u32> = (0..20).chain([100, 101]).collect();
+        assert_eq!(sink.0, expected);
     }
 
-    /// Asserts that `ParallelRenderer` with a conversion embeds the same
-    /// fonts as `PdfRenderer` with the same one – and that at least one
-    /// font is embedded (i.e. not silently falling back to built-in Helvetica).
-    ///
-    /// Uses DejaVu Sans, which is available on any standard Debian / Ubuntu /
-    /// CI Linux installation (`fonts-dejavu-core` package).
+    /// The reason counts, and not that the queue is closed. Layout does not go on for long.
     #[test]
-    fn test_parallel_renderer_embeds_fonts_matching_sequential() {
-        let font_path = std::path::PathBuf::from("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf");
-        assert!(
-            font_path.exists(),
-            "DejaVu Sans not found at {:?}; install fonts-dejavu-core",
-            font_path,
-        );
+    fn an_error_of_the_output_ends_the_layout() {
+        let mut sink = Numbers(Vec::new(), Some(3));
+        let mut made = 0;
+        let result = with_writer(&mut sink, |queue| {
+            (0..1000).try_for_each(|index| {
+                queue.page(numbered(index))?;
+                made += 1;
+                Ok(())
+            })
+        });
+        let error = result.expect_err("test: must fail").to_string();
+        assert!(error.contains("the disk is full"), "{error}");
+        assert_eq!(sink.0, [0, 1, 2]);
+        assert!(made <= 4 + QUEUE, "{made}");
+    }
 
-        let family = "DejaVu Sans";
-        let context = fop_context::Context::default();
-        let fonts = fop_fonts::FontSetBuilder::new().add_file(&font_path);
-        let engine = crate::Engine::new(fonts.build(&context).expect("test: fonts"));
-        let policy = fop_fonts::FontPolicy {
-            need_embedding: true,
-            standard_fonts: fop_fonts::StandardFonts::ByName,
-        };
-        let conversion = engine.conversion(context, policy);
-
-        let area_tree = area_tree_with_font_family(family);
-
-        // Sequential reference path
-        let seq_renderer = PdfRenderer::for_conversion(&conversion);
-        let seq_doc = seq_renderer
-            .render(&area_tree)
-            .expect("test: sequential render should succeed");
-
-        // Parallel path under test (2 threads; single page falls back to sequential
-        // code path inside render(), but font cache must still be built correctly)
-        let par_renderer = ParallelRenderer::new(2).with_conversion(&conversion);
-        let par_doc = par_renderer
-            .render(&area_tree)
-            .expect("test: parallel render should succeed");
-
-        let seq_count = seq_doc.font_manager.font_count();
-        let par_count = par_doc.font_manager.font_count();
-
-        assert_eq!(
-            seq_count, par_count,
-            "parallel renderer must embed the same number of fonts as sequential \
-             (seq={seq_count}, par={par_count})",
-        );
-
-        assert!(
-            seq_count > 0,
-            "expected at least one font to be embedded; got zero – \
-             the conversion was not forwarded to the parallel renderer",
-        );
-
-        // Verify the embedded font names agree between both paths.
-        let seq_names: Vec<String> = (0..seq_count)
-            .filter_map(|i| seq_doc.font_manager.get_font(i))
-            .map(|f| f.font_name.clone())
-            .collect();
-        let par_names: Vec<String> = (0..par_count)
-            .filter_map(|i| par_doc.font_manager.get_font(i))
-            .map(|f| f.font_name.clone())
-            .collect();
-
-        assert_eq!(
-            seq_names, par_names,
-            "embedded font names must be identical between sequential and parallel rendering",
-        );
-
-        // Guard against the Helvetica fallback: none of the embedded fonts
-        // should be the built-in Type1 placeholder.
-        for name in &par_names {
-            assert_ne!(
-                name.to_lowercase(),
-                "helvetica",
-                "parallel renderer fell back to built-in Helvetica; \
-                 custom font '{family}' was not embedded",
-            );
-        }
+    #[test]
+    fn an_error_of_the_layout_is_reported() {
+        let mut sink = Numbers(Vec::new(), None);
+        let result = with_writer(&mut sink, |queue| {
+            queue.page(numbered(0))?;
+            Err(FopError::Layout("no room".to_string()))
+        });
+        let error = result.expect_err("test: must fail").to_string();
+        assert!(error.contains("no room"), "{error}");
+        assert_eq!(sink.0, [0]);
     }
 }

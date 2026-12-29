@@ -46,12 +46,11 @@ pub(crate) fn visible_background(traits: &fop_layout::area::TraitSet) -> Option<
 
 #[cfg(test)]
 mod tests {
+    use fop_core::FoTree;
     use fop_core::FoTreeBuilder;
-    use fop_layout::{AreaTree, LayoutEngine};
-    use std::io::Cursor;
 
-    /// Build a minimal area tree from a simple XSL-FO document.
-    fn minimal_area_tree() -> AreaTree {
+    /// A document of one page
+    fn minimal_document() -> FoTree {
         let fo_xml = r##"<?xml version="1.0"?>
 <fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
   <fo:layout-master-set>
@@ -68,22 +67,18 @@ mod tests {
     </fo:flow>
   </fo:page-sequence>
 </fo:root>"##;
-        let builder = FoTreeBuilder::new();
-        let fo_tree = builder
-            .parse(Cursor::new(fo_xml))
-            .expect("test: should succeed");
-        let engine = LayoutEngine::new();
-        engine.layout(&fo_tree).expect("test: should succeed")
+        FoTreeBuilder::new()
+            .parse_str(fo_xml)
+            .expect("test: should succeed")
     }
 
     // ── PDF rendering ─────────────────────────────────────────────────────────
 
     #[test]
     fn test_pdf_render_produces_bytes() {
-        let area_tree = minimal_area_tree();
+        let fo_tree = minimal_document();
         let renderer = crate::PdfRenderer::new();
-        let doc = renderer.render(&area_tree).expect("test: should succeed");
-        let bytes = doc.to_bytes().expect("test: should succeed");
+        let bytes = renderer.convert(&fo_tree).expect("test: should succeed");
         assert!(!bytes.is_empty(), "PDF output must not be empty");
         assert!(
             bytes.starts_with(b"%PDF-"),
@@ -93,36 +88,34 @@ mod tests {
 
     #[test]
     fn test_pdf_render_has_one_page() {
-        let area_tree = minimal_area_tree();
+        let fo_tree = minimal_document();
         let renderer = crate::PdfRenderer::new();
-        let doc = renderer.render(&area_tree).expect("test: should succeed");
-        assert_eq!(
-            doc.pages.len(),
-            1,
+        let bytes = renderer.convert(&fo_tree).expect("test: should succeed");
+        let content = String::from_utf8_lossy(&bytes);
+        assert!(
+            content.contains("/Count 1"),
             "single page-sequence must produce 1 PDF page"
         );
     }
 
     #[test]
     fn test_pdf_render_has_eof() {
-        let area_tree = minimal_area_tree();
+        let fo_tree = minimal_document();
         let renderer = crate::PdfRenderer::new();
-        let bytes = renderer
-            .render(&area_tree)
-            .expect("test: should succeed")
-            .to_bytes()
-            .expect("test: should succeed");
+        let bytes = renderer.convert(&fo_tree).expect("test: should succeed");
         let content = String::from_utf8_lossy(&bytes);
         assert!(content.contains("%%EOF"), "PDF must end with %%EOF");
     }
 
     #[test]
     fn test_pdf_render_contains_text() {
-        let area_tree = minimal_area_tree();
+        let fo_tree = minimal_document();
         let renderer = crate::PdfRenderer::new();
-        let mut document = renderer.render(&area_tree).expect("test: should succeed");
-        document.compress = false;
-        let bytes = document.to_bytes().expect("test: should succeed");
+        let mut settings = renderer.document(&fo_tree);
+        settings.compress = false;
+        let bytes = renderer
+            .convert_with(settings, &fo_tree)
+            .expect("test: should succeed");
         let content = String::from_utf8_lossy(&bytes);
         assert!(
             content.contains("Hello, world!"),
@@ -134,21 +127,23 @@ mod tests {
 
     #[test]
     fn test_svg_render_produces_string() {
-        let area_tree = minimal_area_tree();
+        let fo_tree = minimal_document();
         let renderer = crate::SvgRenderer::new();
         let result = renderer
-            .render_to_svg(&area_tree)
-            .expect("test: should succeed");
+            .convert(&fo_tree)
+            .expect("test: should succeed")
+            .to_string();
         assert!(!result.is_empty(), "SVG output must not be empty");
     }
 
     #[test]
     fn test_svg_render_has_xml_declaration() {
-        let area_tree = minimal_area_tree();
+        let fo_tree = minimal_document();
         let renderer = crate::SvgRenderer::new();
         let result = renderer
-            .render_to_svg(&area_tree)
-            .expect("test: should succeed");
+            .convert(&fo_tree)
+            .expect("test: should succeed")
+            .to_string();
         assert!(
             result.starts_with("<?xml"),
             "SVG output must start with XML declaration"
@@ -157,11 +152,12 @@ mod tests {
 
     #[test]
     fn test_svg_render_has_svg_element() {
-        let area_tree = minimal_area_tree();
+        let fo_tree = minimal_document();
         let renderer = crate::SvgRenderer::new();
         let result = renderer
-            .render_to_svg(&area_tree)
-            .expect("test: should succeed");
+            .convert(&fo_tree)
+            .expect("test: should succeed")
+            .to_string();
         assert!(
             result.contains("<svg"),
             "SVG output must contain <svg element"
@@ -170,11 +166,12 @@ mod tests {
 
     #[test]
     fn test_svg_render_contains_text() {
-        let area_tree = minimal_area_tree();
+        let fo_tree = minimal_document();
         let renderer = crate::SvgRenderer::new();
         let result = renderer
-            .render_to_svg(&area_tree)
-            .expect("test: should succeed");
+            .convert(&fo_tree)
+            .expect("test: should succeed")
+            .to_string();
         assert!(
             result.contains("Hello, world!"),
             "SVG output must contain the rendered text"
@@ -183,11 +180,10 @@ mod tests {
 
     #[test]
     fn test_svg_render_pages_produces_one_page() {
-        let area_tree = minimal_area_tree();
+        let fo_tree = minimal_document();
         let renderer = crate::SvgRenderer::new();
-        let pages = renderer
-            .render_to_svg_pages(&area_tree)
-            .expect("test: should succeed");
+        let document = renderer.convert(&fo_tree).expect("test: should succeed");
+        let pages = document.pages();
         assert_eq!(
             pages.len(),
             1,
@@ -197,12 +193,12 @@ mod tests {
 
     #[test]
     fn test_svg_render_each_page_is_valid_svg() {
-        let area_tree = minimal_area_tree();
+        let fo_tree = minimal_document();
         let renderer = crate::SvgRenderer::new();
-        let pages = renderer
-            .render_to_svg_pages(&area_tree)
-            .expect("test: should succeed");
+        let document = renderer.convert(&fo_tree).expect("test: should succeed");
+        let pages = document.pages();
         for (i, page) in pages.iter().enumerate() {
+            let page = page.to_document();
             assert!(
                 page.contains("<svg"),
                 "SVG page {i} must contain <svg element"
@@ -215,21 +211,17 @@ mod tests {
 
     #[test]
     fn test_ps_render_produces_string() {
-        let area_tree = minimal_area_tree();
+        let fo_tree = minimal_document();
         let renderer = crate::PsRenderer::new();
-        let result = renderer
-            .render_to_ps(&area_tree)
-            .expect("test: should succeed");
+        let result = renderer.convert(&fo_tree).expect("test: should succeed");
         assert!(!result.is_empty(), "PostScript output must not be empty");
     }
 
     #[test]
     fn test_ps_render_has_ps_header() {
-        let area_tree = minimal_area_tree();
+        let fo_tree = minimal_document();
         let renderer = crate::PsRenderer::new();
-        let result = renderer
-            .render_to_ps(&area_tree)
-            .expect("test: should succeed");
+        let result = renderer.convert(&fo_tree).expect("test: should succeed");
         assert!(
             result.starts_with("%!PS-Adobe-3.0"),
             "PostScript output must start with %!PS-Adobe-3.0"
@@ -238,11 +230,9 @@ mod tests {
 
     #[test]
     fn test_ps_render_has_eof() {
-        let area_tree = minimal_area_tree();
+        let fo_tree = minimal_document();
         let renderer = crate::PsRenderer::new();
-        let result = renderer
-            .render_to_ps(&area_tree)
-            .expect("test: should succeed");
+        let result = renderer.convert(&fo_tree).expect("test: should succeed");
         assert!(
             result.contains("%%EOF"),
             "PostScript output must contain %%EOF"
@@ -251,11 +241,9 @@ mod tests {
 
     #[test]
     fn test_ps_render_has_one_page() {
-        let area_tree = minimal_area_tree();
+        let fo_tree = minimal_document();
         let renderer = crate::PsRenderer::new();
-        let result = renderer
-            .render_to_ps(&area_tree)
-            .expect("test: should succeed");
+        let result = renderer.convert(&fo_tree).expect("test: should succeed");
         assert!(
             result.contains("%%Pages: 1"),
             "single page-sequence must produce 1 PostScript page"
@@ -266,21 +254,17 @@ mod tests {
 
     #[test]
     fn test_text_render_produces_string() {
-        let area_tree = minimal_area_tree();
+        let fo_tree = minimal_document();
         let renderer = crate::TextRenderer::new();
-        let result = renderer
-            .render_to_text(&area_tree)
-            .expect("test: should succeed");
+        let result = renderer.convert(&fo_tree).expect("test: should succeed");
         assert!(!result.is_empty(), "text output must not be empty");
     }
 
     #[test]
     fn test_text_render_contains_content() {
-        let area_tree = minimal_area_tree();
+        let fo_tree = minimal_document();
         let renderer = crate::TextRenderer::new();
-        let result = renderer
-            .render_to_text(&area_tree)
-            .expect("test: should succeed");
+        let result = renderer.convert(&fo_tree).expect("test: should succeed");
         assert!(
             result.contains("Hello, world!"),
             "text output must contain the rendered text"

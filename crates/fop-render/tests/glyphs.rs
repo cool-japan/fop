@@ -9,17 +9,10 @@ mod build_font;
 
 use build_font::FontBuilder;
 use fop_context::{CollectSink, Context};
+use fop_core::{FoTree, FoTreeBuilder};
 use fop_fonts::{FontPolicy, FontSetBuilder, StandardFonts};
-use fop_layout::area::{TextDecoration, TraitSet};
-use fop_layout::{Area, AreaTree, AreaType};
 use fop_render::{Conversion, Engine, PsRenderer, SvgRenderer};
-use fop_types::{Length, Rect};
 use std::sync::Arc;
-
-fn rect(x: f64, y: f64, width: f64, height: f64) -> Rect {
-    let [x, y, width, height] = [x, y, width, height].map(Length::from_pt);
-    Rect::new(x, y, width, height)
-}
 
 /// A conversion with these fonts and nothing else, and what it reports
 fn conversion(fonts: Vec<Vec<u8>>) -> (Conversion, Arc<CollectSink>) {
@@ -42,20 +35,30 @@ fn events(sink: &CollectSink) -> Vec<String> {
     events.map(|event| event.id.as_str().to_string()).collect()
 }
 
-/// A page of 300 x 40 points with a text of 20pt. The fonts are 1000 units high above
-/// and 200 below the baseline or like those of `hhea`; the area is as high as the text,
-/// so its baseline is the ascent below y = 10.
-fn page(family: &str, text: &str) -> AreaTree {
-    let mut tree = AreaTree::new();
-    let page = tree.add_area(Area::new(AreaType::Page, rect(0.0, 0.0, 300.0, 40.0)));
-    let area = Area::text(rect(10.0, 5.0, 280.0, 30.0), text.to_string());
-    let area = tree.add_area(area.with_traits(TraitSet {
-        font_family: Some(family.to_string()),
-        font_size: Some(Length::from_pt(20.0)),
-        ..TraitSet::default()
-    }));
-    tree.append_child(page, area).expect("test: append");
-    tree
+/// A page of 300 x 40 points with a text of 20pt in a line of 30pt
+fn page(family: &str, text: &str) -> FoTree {
+    page_with(&place(5, &format!(r#"font-family="{family}""#), text))
+}
+
+/// A text from x = 10 on, in a line that begins at this height
+fn place(top: u32, properties: &str, text: &str) -> String {
+    format!(
+        r#"<fo:block-container position="absolute" left="10pt" top="{top}pt" width="280pt"
+        ><fo:block font-size="20pt" line-height="30pt" {properties}>{text}</fo:block
+        ></fo:block-container>"#
+    )
+}
+
+fn page_with(objects: &str) -> FoTree {
+    let document = format!(
+        r#"<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format"><fo:layout-master-set>
+        <fo:simple-page-master master-name="p" page-width="300pt" page-height="40pt">
+        <fo:region-body/></fo:simple-page-master></fo:layout-master-set>
+        <fo:page-sequence master-reference="p"><fo:flow flow-name="xsl-region-body">
+        <fo:block>{objects}</fo:block></fo:flow></fo:page-sequence></fo:root>"#
+    );
+    let document = FoTreeBuilder::new().parse_str(&document);
+    document.expect("test: a document")
 }
 
 fn ideographs() -> FontBuilder {
@@ -117,10 +120,10 @@ fn ghostscript(name: &str, program: &str) -> Option<Ink> {
 }
 
 #[cfg(feature = "raster")]
-fn raster(conversion: &Conversion, tree: &AreaTree) -> Ink {
+fn raster(conversion: &Conversion, tree: &FoTree) -> Ink {
     use fop_render::{RasterFormat, RasterRenderer};
     let renderer = RasterRenderer::new(72).with_conversion(conversion);
-    let pages = renderer.render_to_raster(tree, RasterFormat::Png);
+    let pages = renderer.convert(tree, RasterFormat::Png);
     let file = pages.expect("test: raster").remove(0);
     let decoder = oxiarc_png::Decoder::new(std::io::Cursor::new(file));
     let mut reader = decoder.read_info().expect("test: png");
@@ -159,11 +162,11 @@ fn an_image_shows_every_japanese_character_in_its_cell() {
 #[test]
 fn postscript_contains_what_the_standard_fonts_lack() {
     let (conversion, sink) = conversion(vec![ideographs().build()]);
-    let program = PsRenderer::for_conversion(&conversion).render_to_ps(&page("Nihon", TEXT));
+    let program = PsRenderer::for_conversion(&conversion).convert(&page("Nihon", TEXT));
     let program = program.expect("test: ps");
     assert!(!program.contains(" eofill\n"), "a box");
     assert!(program.is_ascii());
-    assert!(program.contains("%%+ font Nihon-Fop1\n"), "supplied");
+    assert!(program.contains("%%+ font Nihon-Page1-Fop1\n"), "supplied");
     assert!(!program.contains("%%IncludeResource: font"), "needed");
     // The outline of the box in font units
     assert!(program.contains("/uni65E5 { 1000 50 0 950 700 CD\n"));
@@ -181,19 +184,15 @@ fn postscript_divides_large_fonts() {
     let font = FontBuilder::new("Nihon").chars(&text, 1000);
     let (conversion, _) = conversion(vec![font.build()]);
     let shown = format!("{}{}", characters[299], characters[0]);
-    let mut tree = page("Nihon", &shown);
-    let hidden = Area::text(rect(0.0, 100.0, 10.0, 10.0), text).with_traits(TraitSet {
-        font_family: Some("Nihon".to_string()),
-        font_size: Some(Length::from_pt(20.0)),
-        ..TraitSet::default()
-    });
-    let page = tree.iter().next().map(|(id, _)| id).expect("test: page");
-    let hidden = tree.add_area(hidden);
-    tree.append_child(page, hidden).expect("test: append");
-    let program = PsRenderer::for_conversion(&conversion).render_to_ps(&tree);
+    // The second text is below the page.
+    let font = r#"font-family="Nihon""#;
+    let tree = page_with(&(place(5, font, &shown) + &place(100, font, &text)));
+    let program = PsRenderer::for_conversion(&conversion).convert(&tree);
     let program = program.expect("test: ps");
     assert_eq!(
-        program.matches("%%BeginResource: font Nihon-Fop").count(),
+        program
+            .matches("%%BeginResource: font Nihon-Page1-Fop")
+            .count(),
         2
     );
     if let Some(ink) = ghostscript("large", &program) {
@@ -219,7 +218,7 @@ fn damaged_glyphs_become_boxes_and_are_reported_once() {
     let tree = page("Broken", "abab");
     let new = || conversion(vec![with_damage(&font)]);
     let (conversion, sink) = new();
-    let program = PsRenderer::for_conversion(&conversion).render_to_ps(&tree);
+    let program = PsRenderer::for_conversion(&conversion).convert(&tree);
     let program = program.expect("test: ps");
     assert_eq!(program.matches(" eofill\n").count(), 2);
     assert_eq!(events(&sink), ["fonts.glyph-damaged"]);
@@ -241,7 +240,7 @@ fn postscript_has_boxes_for_a_font_that_may_not_be_embedded() {
     let font = FontBuilder::new("Closed").chars("ab", 1000).fs_type(2);
     let (conversion, sink) = conversion(vec![font.build()]);
     let tree = page("Closed", "ab");
-    let program = PsRenderer::for_conversion(&conversion).render_to_ps(&tree);
+    let program = PsRenderer::for_conversion(&conversion).convert(&tree);
     let program = program.expect("test: ps");
     assert!(!program.contains("%%BeginResource: font"));
     assert_eq!(program.matches(" eofill\n").count(), 2);
@@ -254,9 +253,9 @@ fn postscript_has_boxes_for_a_font_that_may_not_be_embedded() {
     }
 }
 
-fn svg(conversion: &Conversion, tree: &AreaTree) -> String {
-    let pages = SvgRenderer::for_conversion(conversion).render_to_svg_pages(tree);
-    let page = pages.expect("test: svg").remove(0);
+fn svg(conversion: &Conversion, tree: &FoTree) -> String {
+    let document = SvgRenderer::for_conversion(conversion).convert(tree);
+    let page = document.expect("test: svg").pages()[0].to_document();
     let line = page.lines().find(|line| line.contains("<text"));
     line.expect("test: text").trim().to_string()
 }
@@ -324,7 +323,7 @@ fn the_character_for_objects_is_invisible() {
     let text = svg(&conversion, &tree);
     let object = text.split("<tspan").find(|span| span.contains('\u{FFFC}'));
     assert!(object.expect("test: object").contains(r#"fill="none""#));
-    let program = PsRenderer::for_conversion(&conversion).render_to_ps(&tree);
+    let program = PsRenderer::for_conversion(&conversion).convert(&tree);
     assert!(!program.expect("test: ps").contains(" eofill\n"));
     assert_eq!(events(&sink), ["fonts.glyph-missing"]);
 }
@@ -332,15 +331,10 @@ fn the_character_for_objects_is_invisible() {
 #[test]
 fn lines_of_text_are_as_long_as_the_text() {
     let (conversion, _) = conversion(vec![ideographs().build()]);
-    let mut tree = page("Nihon", "abab");
-    let ids: Vec<_> = tree.iter().map(|(id, _)| id).collect();
-    let area = tree.get_mut(ids[1]).expect("test: area");
-    area.area.traits.text_decoration = Some(TextDecoration {
-        underline: true,
-        ..TextDecoration::NONE
-    });
-    let pages = SvgRenderer::for_conversion(&conversion).render_to_svg_pages(&tree);
-    let page = pages.expect("test: svg").remove(0);
+    let properties = r#"font-family="Nihon" text-decoration="underline""#;
+    let tree = page_with(&place(5, properties, "abab"));
+    let document = SvgRenderer::for_conversion(&conversion).convert(&tree);
+    let page = document.expect("test: svg").pages()[0].to_document();
     let line = page.lines().find(|line| line.contains("<rect"));
     let line = line.expect("test: line");
     assert!(
@@ -359,7 +353,7 @@ fn postscript_contains_the_whole_font_if_a_part_is_not_allowed() {
     let program = |bits| {
         let (conversion, sink) = conversion(vec![font.clone().fs_type(bits).build()]);
         let tree = page("Whole", "\u{4E00}");
-        let program = PsRenderer::for_conversion(&conversion).render_to_ps(&tree);
+        let program = PsRenderer::for_conversion(&conversion).convert(&tree);
         assert_eq!(events(&sink), [""; 0]);
         program.expect("test: ps")
     };
@@ -378,7 +372,7 @@ fn postscript_contains_the_whole_font_if_a_part_is_not_allowed() {
 fn damaged_glyphs_that_are_not_used_are_not_reported() {
     let font = FontBuilder::new("Broken").chars("ab", 1000).fs_type(0x0100);
     let (conversion, sink) = conversion(vec![with_damage(&font)]);
-    let program = PsRenderer::for_conversion(&conversion).render_to_ps(&page("Broken", "b"));
+    let program = PsRenderer::for_conversion(&conversion).convert(&page("Broken", "b"));
     assert!(!program.expect("test: ps").contains(" eofill\n"));
     assert_eq!(events(&sink), [""; 0]);
 }
@@ -389,7 +383,7 @@ fn damaged_glyphs_are_found_whatever_the_licence_says() {
     let font = FontBuilder::new("Broken").chars("ab", 1000);
     let whole = with_damage(&font.clone().fs_type(0x0100));
     let (whole, sink) = conversion(vec![whole]);
-    let program = PsRenderer::for_conversion(&whole).render_to_ps(&page("Broken", "ab"));
+    let program = PsRenderer::for_conversion(&whole).convert(&page("Broken", "ab"));
     let program = program.expect("test: ps");
     assert_eq!(program.matches(" eofill\n").count(), 1);
     assert_eq!(events(&sink), ["fonts.glyph-damaged"]);

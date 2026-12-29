@@ -1,48 +1,26 @@
+use super::page::PsPage;
 use super::*;
 use crate::image_pixels::tests::png_file;
 use crate::paint::{Frame, Shape};
-use fop_layout::area::{BorderStyle, FontStyle, TextDecoration, TraitSet};
-use fop_layout::{Area, AreaType};
-use fop_types::{Color, Length, Rect};
+use crate::sheet::{at, give, page, pages, picture, words, Sheet};
+use fop_types::{Color, Length};
 
-fn rect(x: f64, y: f64, width: f64, height: f64) -> Rect {
-    Rect::new(
-        Length::from_pt(x),
-        Length::from_pt(y),
-        Length::from_pt(width),
-        Length::from_pt(height),
-    )
+/// A page of 300 x 400 points with these objects, and the events
+fn page_with(objects: &[String]) -> (String, Vec<String>) {
+    let sheet = Sheet::of_objects((300.0, 400.0), &objects.concat());
+    let renderer = PsRenderer::for_conversion(&sheet.conversion);
+    let output = renderer.convert(&sheet.fo).expect("test: ps");
+    let events = sheet.reported().into_iter();
+    (output, events.map(|(id, _)| id).collect())
 }
 
-/// A page of 300 x 400 points with these areas.
-fn page_with(areas: Vec<Area>) -> AreaTree {
-    let mut tree = AreaTree::new();
-    let page = tree.add_area(Area::new(AreaType::Page, rect(0.0, 0.0, 300.0, 400.0)));
-    for area in areas {
-        let id = tree.add_area(area);
-        tree.append_child(page, id).expect("test: append");
-    }
-    tree
-}
-
-fn helvetica(size: f64) -> TraitSet {
-    TraitSet {
-        font_family: Some("Helvetica".to_string()),
-        font_size: Some(Length::from_pt(size)),
-        ..TraitSet::default()
-    }
-}
-
-fn text(content: &str, y: f64, traits: TraitSet) -> Area {
-    Area::text(rect(20.0, y, 200.0, 12.0), content.to_string()).with_traits(traits)
+fn text(content: &str, y: f64, properties: &str) -> String {
+    words([20.0, y], properties, content)
 }
 
 /// The commands of the only page.
-fn commands(areas: Vec<Area>) -> Vec<String> {
-    let document = PsRenderer::new()
-        .render(&page_with(areas))
-        .expect("test: ps");
-    let output = document.to_string();
+fn commands(objects: &[String]) -> Vec<String> {
+    let (output, _) = page_with(objects);
     let start = output.find("%%EndPageSetup\n").expect("test: page") + 15;
     let end = output.find("%%PageTrailer").expect("test: page end");
     output[start..end].lines().map(str::to_string).collect()
@@ -68,10 +46,7 @@ fn with_operator<'a>(commands: &'a [String], operator: &str) -> Vec<&'a str> {
 
 #[test]
 fn text_is_measured_from_the_bottom_of_the_page() {
-    let commands = commands(vec![
-        text("first", 20.0, helvetica(10.0)),
-        text("second", 32.0, helvetica(10.0)),
-    ]);
+    let commands = commands(&[text("first", 20.0, ""), text("second", 32.0, "")]);
     let positions = with_operator(&commands, "M");
     // Helvetica 10pt in a line of 12pt has its baseline at 8.555.
     assert_eq!(numbers(positions[0]), [20.0, 371.445]);
@@ -80,54 +55,58 @@ fn text_is_measured_from_the_bottom_of_the_page() {
 
 #[test]
 fn boxes_borders_and_clips_are_measured_from_the_bottom() {
-    let mut area = Area::new(AreaType::Block, rect(10.0, 30.0, 100.0, 50.0));
-    area.traits = TraitSet {
-        background_color: Some(Color::RED),
-        overflow: Some(fop_layout::layout::OverflowBehavior::Hidden),
-        border_width: Some([4.0, 0.0, 2.0, 0.0].map(Length::from_pt)),
-        border_color: Some([Color::BLUE; 4]),
-        border_style: Some([BorderStyle::Solid; 4]),
-        ..TraitSet::default()
-    };
-    let commands = commands(vec![area]);
+    let properties = r##"background-color="#ff0000" overflow="hidden"
+        border-top="4pt solid #0000ff" border-bottom="2pt solid #0000ff""##;
+    let words = r#"<fo:block font="10pt Helvetica" line-height="60pt">x</fo:block>"#;
+    // 100 x 50 with the borders, from (10, 30) on (XSL-FO 1.1, 7.6.2)
+    let commands = commands(&[at([10.0, 34.0, 100.0, 44.0], properties, words)]);
+    // XSL-FO 1.1, 7.21.2: what does not fit into the content rectangle is cut off.
     assert_eq!(
         with_operator(&commands, "rectclip"),
-        ["gsave 10 320 100 50 rectclip"]
+        ["gsave 10 322 100 44 rectclip"]
     );
     assert_eq!(
         with_operator(&commands, "frect"),
         [
-            "10 320 100 50 frect",
+            // The background fills the padding rectangle (XSL-FO 1.1, 4.2.3).
+            "10 322 100 44 frect",
             // The thick border is at the top.
             "10 366 100 4 frect",
             "10 320 100 2 frect"
         ]
     );
-    assert_eq!(
-        with_operator(&commands, "RGB"),
-        ["1 0 0 RGB", "0 0 1 RGB", "0 0 1 RGB"]
-    );
+    let colors = with_operator(&commands, "RGB");
+    assert_eq!(colors[0], "1 0 0 RGB");
+    assert!(colors[1..].contains(&"0 0 1 RGB"), "{colors:?}");
     let count = |command: &str| commands.iter().filter(|c| c.starts_with(command)).count();
-    assert_eq!(count("gsave"), 2);
-    assert_eq!(count("grestore"), 2);
+    assert_eq!(count("gsave"), count("grestore"));
 }
 
 #[test]
 fn a_rule_is_drawn_in_the_middle_of_its_area() {
-    let mut area = Area::new(AreaType::Inline, rect(0.0, 100.0, 200.0, 12.0));
-    area.traits = TraitSet {
-        is_leader: Some("rule".to_string()),
-        rule_thickness: Some(Length::from_pt(2.0)),
-        ..TraitSet::default()
+    let sheet = Sheet::new(&[
+        ("s", r#"rule-thickness="2pt" color="black""#),
+        (
+            "d",
+            r#"rule-thickness="2pt" rule-style="dotted" color="black""#,
+        ),
+    ]);
+    let commands = |id| {
+        let renderer = PsRenderer::for_conversion(&sheet.conversion);
+        let mut sink = renderer.stream(&sheet.fo, Vec::new()).expect("test: ps");
+        let mut page = page(0, sheet.rule(id, [0.0, 105.0, 200.0, 2.0]));
+        page.size = (300_000, 400_000);
+        give(&mut sink, vec![page]).expect("test: ps");
+        let output = sink.finish().expect("test: ps");
+        let output = String::from_utf8(output).expect("test: ps");
+        output.lines().map(str::to_string).collect::<Vec<String>>()
     };
     // From 105 to 107 below the top
-    assert_eq!(
-        with_operator(&commands(vec![area.clone()]), "frect"),
-        ["0 293 200 2 frect"]
-    );
-    area.traits.rule_style = Some("dotted".to_string());
-    let commands = commands(vec![area]);
-    let line = with_operator(&commands, "stroke")[0];
+    let solid = commands("s");
+    assert_eq!(with_operator(&solid, "frect"), ["0 293 200 2 frect"]);
+    let dotted = commands("d");
+    let line = with_operator(&dotted, "stroke");
+    let line = line.last().expect("test: a line");
     assert!(
         line.starts_with("2 setlinewidth 1 setlinecap [0 "),
         "{line}"
@@ -142,20 +121,18 @@ fn a_rule_is_drawn_in_the_middle_of_its_area() {
 
 #[test]
 fn text_is_encoded_and_shown_in_the_font_of_the_document() {
-    let styled = |family: &str, weight, style| TraitSet {
-        font_family: Some(family.to_string()),
-        font_weight: Some(weight),
-        font_style: Some(style),
-        ..helvetica(10.0)
-    };
-    let commands = commands(vec![
+    let commands = commands(&[
         text(
             "caf\u{e9} (1) \u{2014} \u{20ac}",
             0.0,
-            styled("Times", 700, FontStyle::Normal),
+            r#"font-family="Times" font-weight="700""#,
         ),
-        text("x", 12.0, styled("monospace", 400, FontStyle::Italic)),
-        text("\u{141}", 24.0, styled("Arial", 700, FontStyle::Oblique)),
+        text("x", 12.0, r#"font-family="monospace" font-style="italic""#),
+        text(
+            "\u{141}",
+            24.0,
+            r#"font-family="Arial" font-weight="700" font-style="oblique""#,
+        ),
     ]);
     assert_eq!(
         with_operator(&commands, "FN"),
@@ -174,19 +151,9 @@ fn text_is_encoded_and_shown_in_the_font_of_the_document() {
 
 #[test]
 fn spacing_and_decoration_are_applied() {
-    let traits = TraitSet {
-        font_family: Some("Courier".to_string()),
-        letter_spacing: Some(Length::from_pt(1.0)),
-        word_spacing: Some(Length::from_pt(3.0)),
-        text_decoration: Some(TextDecoration {
-            underline: true,
-            overline: false,
-            line_through: false,
-        }),
-        color: Some(Color::RED),
-        ..helvetica(10.0)
-    };
-    let commands = commands(vec![text("a b", 0.0, traits)]);
+    let properties = r##"font-family="Courier" letter-spacing="1pt" word-spacing="3pt"
+        text-decoration="underline" color="#ff0000""##;
+    let commands = commands(&[text("a b", 0.0, properties)]);
     // XSL-FO 1.1, 7.17.2: half of the space is on either side of a letter, and none at
     // the ends of the line. The space has the word spacing in place of it (7.17.8):
     // 6 + 0.5 + 1.5, 6 + 1.5 + 0.5, 6
@@ -199,25 +166,21 @@ fn spacing_and_decoration_are_applied() {
 
 #[test]
 fn dots_of_a_leader_are_shown() {
-    let traits = TraitSet {
-        is_leader: Some("dots".to_string()),
-        ..helvetica(10.0)
-    };
-    let commands = commands(vec![text("....", 0.0, traits)]);
-    // The dots share the 200pt of the area equally (XSL-FO 1.1, 7.22.5). The line
-    // ends with the last one, which is 278/1000 wide.
-    assert_eq!(
-        with_operator(&commands, "xshow"),
-        ["(....) [50 50 50 2.78] xshow"]
-    );
+    // A block of 40pt that ends with the dots. Their distance is 2.78, the width of a dot, and
+    // they are on a grid that begins at the block (XSL-FO 1.1, 7.22.1 and 7.22.6).
+    let dots = r#"<fo:leader leader-pattern="dots" leader-length="100%"/>"#;
+    let block = format!(r#"<fo:block font="10pt Helvetica" line-height="12pt">{dots}</fo:block>"#);
+    let commands = commands(&[at([0.0, 0.0, 12.0, 12.0], "", &block)]);
+    assert_eq!(with_operator(&commands, "SH"), ["(....) SH"]);
+    let start = numbers(with_operator(&commands, "M")[0])[0];
+    assert!((0.0..2.78).contains(&start), "{start}");
 }
 
 #[test]
 fn characters_without_a_glyph_are_reported() {
-    let tree = page_with(vec![text("日本 a 日", 0.0, helvetica(10.0))]);
-    let document = PsRenderer::new().render(&tree).expect("test: ps");
-    assert_eq!(document.missing_characters(), "日本");
-    let page = document.to_string();
+    let (page, events) = page_with(&[text("日本 a 日", 0.0, "")]);
+    let expected = ["fonts.glyph-missing", "fonts.glyph-missing"];
+    assert_eq!(events, expected);
     assert!(page.contains("( a ) SH"));
     // The box is a frame: two rectangles that are filled by the rule "even-odd".
     assert_eq!(page.matches(" eofill\n").count(), 3);
@@ -225,41 +188,29 @@ fn characters_without_a_glyph_are_reported() {
 
 #[test]
 fn opacity_is_mixed_with_white() {
-    let mut area = Area::new(AreaType::Block, rect(0.0, 0.0, 10.0, 10.0));
-    area.traits.background_color = Some(Color::BLACK);
-    area.traits.opacity = Some(0.25);
-    let after = text("x", 20.0, helvetica(10.0));
-    let tree = page_with(vec![area, after]);
-    let document = PsRenderer::new().render(&tree).expect("test: ps");
-    assert!(document.has_transparency());
-    let output = document.to_string();
+    let (output, events) = page_with(&[
+        at(
+            [0.0, 0.0, 10.0, 10.0],
+            r#"background-color="black" opacity="0.25""#,
+            "<fo:block/>",
+        ),
+        text("x", 20.0, ""),
+    ]);
+    assert_eq!(events, ["render.transparency-flattened"]);
     assert!(output.contains("0.75 0.75 0.75 RGB\n0 390 10 10 frect"));
     assert!(output.contains("0 0 0 RGB\n20 "), "not after the area");
 }
 
 #[test]
 fn invisible_areas_do_not_cover_others() {
-    let block = |opacity, color| {
-        let mut area = Area::new(AreaType::Block, rect(0.0, 0.0, 10.0, 10.0));
-        area.traits.background_color = Some(color);
-        area.traits.opacity = opacity;
-        area
-    };
-    let transparent = TraitSet {
-        color: Some(Color::rgba(0, 0, 0, 0)),
-        ..helvetica(10.0)
-    };
-    let mut image = Area::viewport_with_image(rect(0.0, 0.0, 9.0, 9.0), four_pixels());
-    image.traits.opacity = Some(0.0);
-    let tree = page_with(vec![
-        block(None, Color::RED),
-        block(Some(0.0), Color::BLACK),
-        text("x", 0.0, transparent),
-        image,
+    let block = |properties| at([0.0, 0.0, 10.0, 10.0], properties, "<fo:block/>");
+    let (page, events) = page_with(&[
+        block(r##"background-color="#ff0000""##),
+        block(r#"background-color="black" opacity="0""#),
+        text("x", 0.0, r#"color="transparent""#),
+        picture([0.0, 0.0, 9.0, 9.0], r#"opacity="0""#, &four_pixels()),
     ]);
-    let document = PsRenderer::new().render(&tree).expect("test: ps");
-    assert!(!document.has_transparency());
-    let page = document.to_string();
+    assert!(events.is_empty(), "{events:?}");
     // Only the red area is painted. White would hide it.
     assert_eq!(page.matches(" RGB\n").count(), 1);
     assert!(page.contains("1 0 0 RGB\n0 390 10 10 frect"));
@@ -269,11 +220,10 @@ fn invisible_areas_do_not_cover_others() {
 /// PostScript stops with "undefinedresult" when text of no size is shown.
 #[test]
 fn text_and_images_without_size_are_left_out() {
-    let flat = Area::viewport_with_image(rect(0.0, 0.0, 9.0, 0.0), four_pixels());
-    let commands = commands(vec![
-        text("nothing", 0.0, helvetica(0.0)),
-        flat,
-        text("something", 20.0, helvetica(10.0)),
+    let commands = commands(&[
+        text("nothing", 0.0, r#"font-size="0pt""#),
+        picture([0.0, 0.0, 9.0, 0.0], "", &four_pixels()),
+        text("something", 20.0, ""),
     ]);
     assert_eq!(with_operator(&commands, "SH"), ["(something) SH"]);
     assert_eq!(with_operator(&commands, "FN").len(), 1);
@@ -283,12 +233,14 @@ fn text_and_images_without_size_are_left_out() {
 /// `setpagedevice` stops with "configurationerror" for such a size.
 #[test]
 fn a_page_without_size_is_an_error() {
-    let mut tree = page_with(Vec::new());
-    tree.add_area(Area::new(AreaType::Page, rect(0.0, 0.0, 300.0, 0.0)));
-    let error = PsRenderer::new()
-        .render_to_ps(&tree)
-        .expect_err("test: must fail")
-        .to_string();
+    let sheet = Sheet::new(&[]);
+    let renderer = PsRenderer::for_conversion(&sheet.conversion);
+    let mut sink = renderer.stream(&sheet.fo, Vec::new()).expect("test: ps");
+    let mut flat = page(1, Vec::new());
+    flat.size = (300_000, 0);
+    let pages = vec![page(0, Vec::new()), flat];
+    let error = give(&mut sink, pages).expect_err("test: must fail");
+    let error = error.to_string();
     assert!(
         error.contains("Page 2: a page of 300 x 0 points"),
         "{error}"
@@ -318,33 +270,33 @@ fn an_empty_document_has_a_complete_frame() {
 
 #[test]
 fn structuring_comments_describe_the_pages() {
-    let mut document = PsDocument::new();
-    let a4 = (Length::from_mm(210.0), Length::from_mm(297.0));
-    document.add_page(PsPage::new(a4.0, a4.1));
-    document.add_page(PsPage::new(a4.1, a4.0));
-    let output = document.to_string();
+    let (long, short) = (841.89, 595.276);
+    let document = pages(&[((short, long), ""), ((long, short), "")]);
+    let output = PsRenderer::new().convert(&document).expect("test: ps");
+    let (header, rest) = output.split_once("%%EndComments").expect("test: ps");
+    let (pages, trailer) = rest.split_once("%%Trailer").expect("test: ps");
+    // What is known only at the end is said there (DSC 3.0, "(atend)").
+    for keyword in ["BoundingBox:", "HiResBoundingBox:", "Pages:"] {
+        assert_eq!(comments(header, keyword), ["(atend)"]);
+    }
     // DSC 3.0: no page may be cut off, so whole numbers are rounded up.
-    assert_eq!(comments(&output, "BoundingBox:"), ["0 0 842 842"]);
+    assert_eq!(comments(trailer, "BoundingBox:"), ["0 0 842 842"]);
     assert_eq!(
-        comments(&output, "HiResBoundingBox:"),
+        comments(trailer, "HiResBoundingBox:"),
         ["0 0 841.89 841.89"]
     );
     assert_eq!(
-        comments(&output, "PageBoundingBox:"),
+        comments(pages, "PageBoundingBox:"),
         ["0 0 596 842", "0 0 842 596"]
     );
     // Label and ordinal number
-    assert_eq!(comments(&output, "Page:"), ["1 1", "2 2"]);
-    assert_eq!(comments(&output, "Pages:"), ["2"]);
+    assert_eq!(comments(pages, "Page:"), ["1 1", "2 2"]);
+    assert_eq!(comments(trailer, "Pages:"), ["2"]);
     assert_eq!(
-        comments(&output, "PageOrientation:"),
+        comments(pages, "PageOrientation:"),
         ["Portrait", "Landscape"]
     );
-    assert_eq!(
-        comments(&output, "DocumentMedia:"),
-        ["595.276x841.89 595.276 841.89 0 () ()"]
-    );
-    assert_eq!(comments(&output, "DocumentData:"), ["Clean7Bit"]);
+    assert_eq!(comments(header, "DocumentData:"), ["Clean7Bit"]);
     assert!(output.contains("<< /PageSize [595.276 841.89] >> setpagedevice"));
     assert!(output.contains("<< /PageSize [841.89 595.276] >> setpagedevice"));
     assert_eq!(output.matches("\nshowpage\n").count(), 2);
@@ -352,20 +304,14 @@ fn structuring_comments_describe_the_pages() {
 
 #[test]
 fn only_fonts_that_are_used_are_requested() {
-    let times = TraitSet {
-        font_family: Some("Times".to_string()),
-        ..helvetica(10.0)
-    };
-    let tree = page_with(vec![
-        text("x", 0.0, helvetica(10.0)),
-        text("y", 12.0, times),
-    ]);
-    let output = PsRenderer::new().render_to_ps(&tree).expect("test: ps");
+    let times = r#"font-family="Times""#;
+    let (output, _) = page_with(&[text("x", 0.0, ""), text("y", 12.0, times)]);
     assert!(output.is_ascii());
     assert!(output.lines().all(|line| line.len() <= 255));
-    assert!(output.contains(
-        "%%DocumentNeededResources: font Helvetica\n%%+ font Times-Roman\n\
-         %%DocumentSuppliedResources: procset FopProcs 1.0 0\n%%+ encoding FopWinAnsi\n"
+    let (_, trailer) = output.split_once("%%Trailer").expect("test: ps");
+    assert!(trailer.contains("%%DocumentNeededResources: font Helvetica\n%%+ font Times-Roman\n"));
+    assert!(trailer.contains(
+        "%%DocumentSuppliedResources: procset FopProcs 1.0 0\n%%+ encoding FopWinAnsi\n"
     ));
     assert_eq!(
         comments(&output, "IncludeResource:"),
@@ -394,34 +340,26 @@ fn four_pixels() -> Vec<u8> {
 
 #[test]
 fn an_image_fills_its_area() {
-    let image = Area::viewport_with_image(rect(10.0, 20.0, 72.0, 36.0), four_pixels());
-    let output = PsRenderer::new()
-        .render_to_ps(&page_with(vec![image]))
-        .expect("test: ps");
+    let (output, _) = page_with(&[picture([10.0, 20.0, 72.0, 36.0], "", &four_pixels())]);
     // 400 - 20 - 36 = 344
     assert!(output.contains("gsave 10 344 translate 72 36 scale\n/DeviceRGB setcolorspace"));
     assert!(output.contains("/ImageMatrix [2 0 0 -2 0 2]"));
-    assert_eq!(comments(&output, "LanguageLevel:"), ["3"]);
+    assert_eq!(comments(&output, "LanguageLevel:").last(), Some(&"3"));
 }
 
 #[test]
 fn a_translucent_image_is_mixed_with_white() {
-    let mut image = Area::viewport_with_image(rect(0.0, 0.0, 9.0, 9.0), four_pixels());
-    image.traits.opacity = Some(0.25);
-    let document = PsRenderer::new()
-        .render(&page_with(vec![image]))
-        .expect("test: ps");
-    assert!(document.has_transparency());
+    let image = picture([0.0, 0.0, 9.0, 9.0], r#"opacity="0.25""#, &four_pixels());
+    let (output, events) = page_with(&[image]);
+    assert_eq!(events, ["render.transparency-flattened"]);
     // The smallest sample, black, becomes 1 - 0.25.
-    assert!(document
-        .to_string()
-        .contains("/Decode [0.75 1 0.75 1 0.75 1]"));
+    assert!(output.contains("/Decode [0.75 1 0.75 1 0.75 1]"));
 }
 
 #[test]
 fn a_broken_image_does_not_stop_the_document() {
-    let broken = Area::viewport_with_image(rect(0.0, 0.0, 9.0, 9.0), b"GIF89a".to_vec());
-    let commands = commands(vec![broken, text("after", 20.0, helvetica(10.0))]);
+    let broken = picture([0.0, 0.0, 9.0, 9.0], "", b"GIF89a");
+    let commands = commands(&[broken, text("after", 20.0, "")]);
     assert_eq!(with_operator(&commands, "SH"), ["(after) SH"]);
     assert!(with_operator(&commands, "scale").is_empty());
 }
@@ -435,7 +373,7 @@ fn a_page_saves_and_restores_the_graphics_state() {
 }
 
 #[test]
-fn a_page_paints_shapes_without_an_area_tree() {
+fn a_page_paints_shapes() {
     let mut page = PsPage::new(Length::from_pt(100.0), Length::from_pt(100.0));
     let frame = Frame::new(10.0, 20.0, 30.0, 40.0);
     page.add_shape(&Shape::Rectangle {
@@ -479,30 +417,27 @@ pub(super) fn ghostscript(name: &str, program: &str) -> Option<(usize, usize, Ve
 
 #[test]
 fn ghostscript_shows_everything_in_its_place() {
-    let mut block = Area::new(AreaType::Block, rect(100.0, 50.0, 60.0, 30.0));
-    block.traits.background_color = Some(Color::rgb(255, 255, 0));
-    let bold = TraitSet {
-        font_family: Some("Times".to_string()),
-        font_weight: Some(700),
-        color: Some(Color::rgb(0, 0, 255)),
-        ..helvetica(20.0)
-    };
-    // Letters from both encoding vectors
-    let words = Area::text(rect(20.0, 200.0, 200.0, 24.0), "ÉŁÓŹ".to_string()).with_traits(bold);
-    let jpeg_like = Area::viewport_with_image(rect(20.0, 300.0, 40.0, 60.0), four_pixels());
-    let mut dotted = Area::new(AreaType::Block, rect(100.0, 300.0, 90.0, 60.0));
-    dotted.traits.border_width = Some([Length::from_pt(6.0); 4]);
-    dotted.traits.border_color = Some([Color::BLACK; 4]);
-    dotted.traits.border_style = Some([
-        BorderStyle::Dotted,
-        BorderStyle::Dashed,
-        BorderStyle::Double,
-        BorderStyle::Solid,
-    ]);
+    let block = at(
+        [100.0, 50.0, 60.0, 30.0],
+        r##"background-color="#ffff00""##,
+        "<fo:block/>",
+    );
+    // Letters from both encoding vectors, in a line of 24pt
+    let words = text(
+        "ÉŁÓŹ",
+        200.0,
+        r##"font="bold 20pt Times" line-height="24pt" color="#0000ff""##,
+    );
+    let image = picture([20.0, 300.0, 40.0, 60.0], "", &four_pixels());
+    // 90 x 60 with its borders, from (100, 300) on
+    let dotted = at(
+        [106.0, 306.0, 78.0, 48.0],
+        r#"border="6pt black" border-top-style="dotted" border-right-style="dashed"
+            border-bottom-style="double" border-left-style="solid""#,
+        "<fo:block/>",
+    );
     // The commands after the image prove that its data was skipped.
-    let program = PsRenderer::new()
-        .render_to_ps(&page_with(vec![block, words, jpeg_like, dotted]))
-        .expect("test: ps");
+    let (program, _) = page_with(&[block, words, image, dotted]);
     let Some((width, height, samples)) = ghostscript("positions", &program) else {
         return;
     };
@@ -564,17 +499,13 @@ fn ghostscript_shows_inks_and_turned_pictures() {
     // Two rows: opaque, and with an opacity of a half
     let mut areas = Vec::new();
     for (index, file) in files.into_iter().enumerate() {
-        for (y, opacity) in [(10.0, None), (110.0, Some(0.5))] {
+        for (y, opacity) in [(10.0, ""), (110.0, r#"opacity="0.5""#)] {
             let (column, row) = ((index % 3) as f64, (index / 3) as f64);
-            let frame = rect(10.0 + 90.0 * column, y + 200.0 * row, 80.0, 80.0);
-            let mut area = Area::viewport_with_image(frame, file.clone());
-            area.traits.opacity = opacity;
-            areas.push(area);
+            let place = [10.0 + 90.0 * column, y + 200.0 * row, 80.0, 80.0];
+            areas.push(picture(place, opacity, &file));
         }
     }
-    let program = PsRenderer::new()
-        .render_to_ps(&page_with(areas))
-        .expect("test: ps");
+    let (program, _) = page_with(&areas);
     // Nothing is decoded and stored again.
     assert_eq!(program.matches("/DCTDecode filter").count(), 8);
     let Some((width, _, samples)) = ghostscript("inks", &program) else {

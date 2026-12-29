@@ -1,52 +1,26 @@
-//! Whole pages, from the area tree to SVG.
+//! Whole pages, from the document to SVG.
 
 use super::*;
 #[cfg(feature = "raster")]
 use crate::image_pixels::tests::bmp_file;
 use crate::image_pixels::tests::png_file;
-use fop_layout::area::{BorderStyle, TextDecoration, TraitSet};
-use fop_layout::layout::OverflowBehavior;
-use fop_layout::AreaType;
-use fop_types::Rect;
+use crate::sheet::{at, pages, picture, placed, words};
 
-fn rect(x: f64, y: f64, width: f64, height: f64) -> Rect {
-    Rect::new(
-        Length::from_pt(x),
-        Length::from_pt(y),
-        Length::from_pt(width),
-        Length::from_pt(height),
-    )
+fn converted(document: &FoTree) -> SvgDocument {
+    SvgRenderer::new().convert(document).expect("test: svg")
 }
 
-fn add_page(tree: &mut AreaTree, size: (f64, f64), areas: Vec<Area>) {
-    let page = tree.add_area(Area::new(AreaType::Page, rect(0.0, 0.0, size.0, size.1)));
-    for area in areas {
-        let id = tree.add_area(area);
-        tree.append_child(page, id).expect("test: append");
-    }
+/// The only page of a document with these objects
+fn page_with(objects: &[String]) -> String {
+    let document = converted(&placed((300.0, 400.0), &objects.concat()));
+    let [page] = document.pages() else {
+        panic!("test: {} pages", document.pages().len());
+    };
+    page.to_document()
 }
 
-/// The only page of a document with these areas.
-fn page_with(areas: Vec<Area>) -> String {
-    let mut tree = AreaTree::new();
-    add_page(&mut tree, (300.0, 400.0), areas);
-    let mut pages = SvgRenderer::new()
-        .render_to_svg_pages(&tree)
-        .expect("test: svg");
-    assert_eq!(pages.len(), 1);
-    pages.remove(0)
-}
-
-fn text(content: &str, traits: TraitSet) -> Area {
-    Area::text(rect(20.0, 40.0, 200.0, 12.0), content.to_string()).with_traits(traits)
-}
-
-fn font(families: &str) -> TraitSet {
-    TraitSet {
-        font_family: Some(families.to_string()),
-        font_size: Some(Length::from_pt(10.0)),
-        ..TraitSet::default()
-    }
+fn text(content: &str, properties: &str) -> String {
+    words([20.0, 40.0], properties, content)
 }
 
 /// The value of an attribute in the first element that has it.
@@ -67,13 +41,11 @@ fn small_png() -> Vec<u8> {
 
 #[test]
 fn pages_are_stacked_in_one_document() {
-    let mut tree = AreaTree::new();
-    for size in [(100.0, 200.0), (150.0, 100.0), (100.0, 50.0)] {
-        let mut clipped = Area::new(AreaType::Block, rect(0.0, 0.0, 10.0, 10.0));
-        clipped.traits.overflow = Some(OverflowBehavior::Hidden);
-        add_page(&mut tree, size, vec![clipped]);
-    }
-    let svg = SvgRenderer::new().render_to_svg(&tree).expect("test: svg");
+    let content = r#"<fo:block font="10pt Helvetica" line-height="12pt">x</fo:block>"#;
+    let clipped = at([0.0, 0.0, 10.0, 10.0], r#"overflow="hidden""#, content);
+    let sizes = [(100.0, 200.0), (150.0, 100.0), (100.0, 50.0)];
+    let document = converted(&pages(&sizes.map(|size| (size, clipped.as_str()))));
+    let svg = document.to_string();
     let elements: Vec<&str> = svg.lines().filter(|l| l.starts_with("<svg")).collect();
     // 200 + 100 + 50 and two gaps of 10
     assert!(
@@ -100,9 +72,9 @@ fn pages_are_stacked_in_one_document() {
     ids.dedup();
     assert_eq!((ids.len(), count), (6, 6), "{ids:?}");
 
-    let pages = SvgRenderer::new()
-        .render_to_svg_pages(&tree)
-        .expect("test: svg");
+    let pages: Vec<String> = (document.pages().iter())
+        .map(SvgGraphics::to_document)
+        .collect();
     let sizes: Vec<_> = pages.iter().map(|p| attribute(p, "viewBox")).collect();
     assert_eq!(
         sizes,
@@ -112,18 +84,10 @@ fn pages_are_stacked_in_one_document() {
 
 #[test]
 fn text_has_baseline_fonts_and_spacing() {
-    let traits = TraitSet {
-        letter_spacing: Some(Length::from_pt(2.0)),
-        word_spacing: Some(Length::from_pt(3.0)),
-        font_weight: Some(700),
-        text_decoration: Some(TextDecoration {
-            underline: true,
-            overline: false,
-            line_through: false,
-        }),
-        ..font("Georgia, 'Times New Roman', serif")
-    };
-    let svg = page_with(vec![text("a  <b>", traits)]);
+    // Two spaces only stay two if the document wants it (XSL-FO 1.1, 7.17.3).
+    let properties = r#"font="bold 10pt Georgia, 'Times New Roman', serif" letter-spacing="2pt"
+        word-spacing="3pt" text-decoration="underline" white-space-collapse="false""#;
+    let svg = page_with(&[text("a  &lt;b&gt;", properties)]);
     assert_eq!(attribute(&svg, "font-weight"), Some("700"));
     assert_eq!(attribute(&svg, "xml:space"), Some("preserve"));
     assert_eq!(
@@ -150,13 +114,10 @@ fn text_has_baseline_fonts_and_spacing() {
 #[test]
 fn only_harmless_external_links_become_links() {
     let link = |to: &str| {
-        let traits = TraitSet {
-            link_destination: Some(to.to_string()),
-            ..font("Helvetica")
-        };
-        page_with(vec![text("x", traits)])
+        let link = format!(r#"<fo:basic-link external-destination="{to}">x</fo:basic-link>"#);
+        page_with(&[text(&link, "")])
     };
-    let svg = link("https://example.com/?a=1&b=2");
+    let svg = link("https://example.com/?a=1&amp;b=2");
     assert_eq!(
         attribute(&svg, "xlink:href"),
         Some("https://example.com/?a=1&amp;b=2")
@@ -169,17 +130,9 @@ fn only_harmless_external_links_become_links() {
 
 #[test]
 fn opacity_covers_the_whole_area() {
-    let mut tree = AreaTree::new();
-    let page = tree.add_area(Area::new(AreaType::Page, rect(0.0, 0.0, 100.0, 100.0)));
-    let mut block = Area::new(AreaType::Block, rect(10.0, 10.0, 50.0, 50.0));
-    block.traits.opacity = Some(0.5);
-    block.traits.background_color = Some(Color::RED);
-    let block = tree.add_area(block);
-    tree.append_child(page, block).expect("test: append");
-    let child = tree.add_area(text("inside", font("Helvetica")));
-    tree.append_child(block, child).expect("test: append");
-
-    let svg = SvgRenderer::new().render_to_svg(&tree).expect("test: svg");
+    let properties = r##"opacity="0.5" background-color="#ff0000""##;
+    let words = r#"<fo:block font="10pt Helvetica">inside</fo:block>"#;
+    let svg = page_with(&[at([10.0, 10.0, 50.0, 50.0], properties, words)]);
     let (start, rest) = svg.split_once(r#"<g opacity="0.5">"#).expect("test: group");
     let (group, _) = rest.split_once("</g>").expect("test: end of the group");
     assert!(!start.contains("<rect"));
@@ -189,35 +142,26 @@ fn opacity_covers_the_whole_area() {
 
 #[test]
 fn borders_have_their_style() {
-    let block = |style| {
-        let mut block = Area::new(AreaType::Block, rect(10.0, 20.0, 100.0, 50.0));
-        block.traits.border_width = Some([
-            Length::from_pt(2.0),
-            Length::ZERO,
-            Length::ZERO,
-            Length::ZERO,
-        ]);
-        block.traits.border_color = Some([Color::BLUE; 4]);
-        block.traits.border_style = Some([style; 4]);
-        page_with(vec![block])
+    let block = |style: &str| {
+        let border = format!(r##"border-top="2pt {style} #0000ff""##);
+        page_with(&[at([10.0, 22.0, 100.0, 48.0], &border, "<fo:block/>")])
     };
-    assert!(block(BorderStyle::Solid)
+    assert!(block("solid")
         .contains(r##"<rect x="10" y="20" width="100" height="2" fill="#0000ff" />"##));
-    let dashed = block(BorderStyle::Dashed);
+    let dashed = block("dashed");
     assert!(dashed.contains(r#"<line x1="10" y1="21" x2="110" y2="21" stroke-width="2""#));
     assert!(attribute(&dashed, "stroke-dasharray").is_some_and(|d| d.starts_with("6 ")));
-    let dotted = block(BorderStyle::Dotted);
+    let dotted = block("dotted");
     assert_eq!(attribute(&dotted, "stroke-linecap"), Some("round"));
-    assert_eq!(block(BorderStyle::Double).matches("<rect").count(), 2);
-    assert_eq!(block(BorderStyle::Hidden).matches("<rect").count(), 0);
+    assert_eq!(block("double").matches("<rect").count(), 2);
+    assert_eq!(block("hidden").matches("<rect").count(), 0);
 }
 
 #[test]
 fn a_background_can_have_different_corners() {
-    let mut block = Area::new(AreaType::Block, rect(0.0, 0.0, 100.0, 50.0));
-    block.traits.background_color = Some(Color::rgba(255, 0, 0, 51));
-    block.traits.border_radius = Some([10.0, 0.0, 0.0, 0.0].map(Length::from_pt));
-    let svg = page_with(vec![block]);
+    let properties = r#"background-color="rgba(255, 0, 0, 0.2)"
+        x-border-before-start-radius="10pt""#;
+    let svg = page_with(&[at([0.0, 0.0, 100.0, 50.0], properties, "<fo:block/>")]);
     let path = attribute(&svg, "d").expect("test: path");
     assert!(
         path.starts_with("M0 10C0 4.477 4.477 0 10 0L100 0L100 50L0 50Z"),
@@ -228,16 +172,12 @@ fn a_background_can_have_different_corners() {
 
 #[test]
 fn an_image_is_stored_once_and_stretched_to_its_area() {
-    let image = |y| Area::viewport_with_image(rect(10.0, y, 60.0, 30.0), small_png());
-    let broken = Area::viewport_with_image(rect(0.0, 0.0, 9.0, 9.0), b"GIF89a".to_vec());
-    let mut tree = AreaTree::new();
-    add_page(
-        &mut tree,
-        (100.0, 100.0),
-        vec![broken, image(0.0), image(40.0)],
-    );
-    add_page(&mut tree, (100.0, 100.0), vec![image(5.0)]);
-    let svg = SvgRenderer::new().render_to_svg(&tree).expect("test: svg");
+    let image = |y| picture([10.0, y, 60.0, 30.0], "", &small_png());
+    let broken = picture([0.0, 0.0, 9.0, 9.0], "", b"GIF89a");
+    let size = (100.0, 100.0);
+    let first = [broken, image(0.0), image(40.0)].concat();
+    let document = converted(&pages(&[(size, &first), (size, &image(5.0))]));
+    let svg = document.to_string();
     assert_eq!(svg.matches("data:image/png;base64,").count(), 1);
     assert_eq!(attribute(&svg, "preserveAspectRatio"), Some("none"));
     let uses: Vec<&str> = svg
@@ -250,10 +190,8 @@ fn an_image_is_stored_once_and_stretched_to_its_area() {
         r##"xlink:href="#image-1" transform="translate(10 40) scale(60 30)" />"##
     );
     // Every file of its own needs the image.
-    for page in SvgRenderer::new()
-        .render_to_svg_pages(&tree)
-        .expect("test: svg")
-    {
+    for page in document.pages() {
+        let page = page.to_document();
         assert_eq!(page.matches("data:image/png;base64,").count(), 1);
     }
 }
@@ -279,10 +217,7 @@ fn readers_of_svg_get_only_files_that_they_know() {
     use oxiarc_jpeg::InputColor;
 
     let gray = jpeg_file(&two_blocks(&[0], &[255]), InputColor::Luma, |_| {});
-    let page = |file: &[u8]| {
-        let area = Area::viewport_with_image(rect(10.0, 20.0, 60.0, 30.0), file.to_vec());
-        page_with(vec![area])
-    };
+    let page = |file: &[u8]| page_with(&[picture([10.0, 20.0, 60.0, 30.0], "", file)]);
     let is_png = |svg: &str| svg.contains(r#"xlink:href="data:image/png;base64,iVBORw0KGgo"#);
     assert!(is_png(&page(&bmp_file(1, &[&[[1, 2, 3]]]))));
     assert!(is_png(&page(&cmyk_file([9; 4], [0; 4], true))));

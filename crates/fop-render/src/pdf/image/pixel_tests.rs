@@ -4,38 +4,42 @@ use super::*;
 use crate::image_pixels::tests::{bmp_file, png_file};
 use crate::pdf::compliance::srgb_icc_profile;
 use crate::pdf::document::parse::SyntaxReader;
+use crate::sheet::{pages as sheets, picture};
 use crate::{PdfCompliance, PdfRenderer};
-use fop_layout::{Area, AreaType};
-use fop_types::{Length, Rect};
+use fop_core::FoTree;
+use fop_types::Length;
 use oxiarc_deflate::zlib_decompress;
 use oxiarc_png::{BitDepth, ColorType};
 
-fn rect(x: f64, y: f64, width: f64, height: f64) -> Rect {
-    Rect::new(
-        Length::from_pt(x),
-        Length::from_pt(y),
-        Length::from_pt(width),
-        Length::from_pt(height),
-    )
-}
-
 /// Pages of 100 x 100 points with these images, each 40 points wide and 20 high
-fn document(pages: &[&[&[u8]]]) -> AreaTree {
-    let mut tree = AreaTree::new();
-    for files in pages {
-        let page = tree.add_area(Area::new(AreaType::Page, rect(0.0, 0.0, 100.0, 100.0)));
-        for (index, file) in files.iter().enumerate() {
-            let frame = rect(10.0, 10.0 + 30.0 * index as f64, 40.0, 20.0);
-            let area = tree.add_area(Area::viewport_with_image(frame, file.to_vec()));
-            tree.append_child(page, area).expect("test: append");
-        }
-    }
-    tree
+fn document(pages: &[&[&[u8]]]) -> FoTree {
+    let pages: Vec<String> = (pages.iter())
+        .map(|files| {
+            let files = files.iter().enumerate();
+            let place = |index| [10.0, 10.0 + 30.0 * index as f64, 40.0, 20.0];
+            files
+                .map(|(index, file)| picture(place(index), "", file))
+                .collect()
+        })
+        .collect();
+    let pages: Vec<_> = pages
+        .iter()
+        .map(|page| ((100.0, 100.0), page.as_str()))
+        .collect();
+    sheets(&pages)
 }
 
-fn render(files: &[&[u8]]) -> PdfDocument {
-    let tree = document(&[files]);
-    PdfRenderer::new().render(&tree).expect("test: render")
+/// The file with these settings
+fn render_with(files: &[&[u8]], change: impl FnOnce(&mut PdfDocument)) -> Result<Vec<u8>> {
+    let document = document(&[files]);
+    let renderer = PdfRenderer::new();
+    let mut settings = renderer.document(&document);
+    change(&mut settings);
+    renderer.convert_with(settings, &document)
+}
+
+fn render(files: &[&[u8]]) -> Vec<u8> {
+    render_with(files, |_| {}).expect("test: render")
 }
 
 /// The objects of a file: their dictionaries and the bytes of their streams
@@ -69,8 +73,20 @@ impl Objects {
         Self(objects.collect())
     }
 
-    fn of(document: &PdfDocument) -> Self {
-        Self::read(&document.to_bytes().expect("test: bytes"))
+    /// That of the header or a later one in the catalog (ISO 32000-1, 7.5.2 and table 28).
+    /// The header is written before the images are known.
+    fn version(&self, file: &[u8]) -> String {
+        let is_catalog = |dict: &PdfDict| dict.get("Type") == Some(&PdfValue::name("Catalog"));
+        let mut dicts = self.0.iter().map(|(dict, _)| dict);
+        let catalog = dicts.find(|dict| is_catalog(dict)).expect("test: catalog");
+        let header = String::from_utf8_lossy(&file[5..8]).into_owned();
+        let later = ["1.5", "1.6", "1.7"];
+        let later = later.map(|version| (version, PdfValue::name(version)));
+        let mut later = later.iter();
+        let later = later.find(|(_, name)| catalog.get("Version") == Some(name));
+        later.map_or(header.clone(), |(version, _)| {
+            header.max(version.to_string())
+        })
     }
 
     fn follow(&self, value: Option<&PdfValue>) -> &(PdfDict, Vec<u8>) {
@@ -167,7 +183,7 @@ fn samples_of_png_files_are_equal() {
     for (color, depth, rows, space, bits, expected) in cases {
         let file = png_file((2, 1), color, depth, None, rows);
         let document = render(&[&file]);
-        let objects = Objects::of(&document);
+        let objects = Objects::read(&document);
         let images = objects.images();
         let [image] = images[..] else {
             panic!("test: {} images", images.len());
@@ -188,11 +204,8 @@ fn samples_of_png_files_are_equal() {
         assert_eq!(image.0.get("SMask"), None, "{name}");
         assert_eq!(samples(image), expected, "{name}");
         // 16 bits came with PDF 1.5 (ISO 32000-1, table 89).
-        let version: &[u8] = if bits == 16 { b"%PDF-1.5" } else { b"%PDF-1.4" };
-        assert!(document
-            .to_bytes()
-            .expect("test: bytes")
-            .starts_with(version));
+        let version = if bits == 16 { "1.5" } else { "1.4" };
+        assert_eq!(objects.version(&document), version, "{name}");
     }
 }
 
@@ -206,7 +219,7 @@ fn a_palette_stays_a_palette() {
         Some((&palette, &[255, 128])),
         &[0b0001_1000],
     );
-    let objects = Objects::of(&render(&[&file]));
+    let objects = Objects::read(&render(&[&file]));
     let image = objects.images()[0];
     let space = image.0.get("ColorSpace").and_then(PdfValue::as_array);
     let [indexed, base, last, table] = space.expect("test: array") else {
@@ -241,7 +254,7 @@ fn transparency_becomes_a_soft_mask_and_colours_stay() {
     ];
     for ((color, depth, rows), colors, opacity) in cases {
         let file = png_file((2, 1), color, depth, None, &rows);
-        let objects = Objects::of(&render(&[&file]));
+        let objects = Objects::read(&render(&[&file]));
         let image = objects.images()[0];
         assert_eq!(samples(image), colors);
         let mask = objects.follow(image.0.get("SMask"));
@@ -259,7 +272,7 @@ fn transparency_becomes_a_soft_mask_and_colours_stay() {
 #[test]
 fn other_formats_are_shown_too() {
     let file = bmp_file(2, &[&[[1, 2, 3], [4, 5, 6]], &[[7, 8, 9], [10, 11, 12]]]);
-    let objects = Objects::of(&render(&[&file]));
+    let objects = Objects::read(&render(&[&file]));
     let expected: Vec<u8> = (1..=12).collect();
     assert_eq!(samples(objects.images()[0]), expected);
 }
@@ -277,28 +290,24 @@ fn a_picture_is_stored_once_and_a_broken_one_is_left_out() {
     };
     let (dark, light) = (gray(10), gray(240));
     let pages: [&[&[u8]]; 2] = [&[&dark, b"broken", &dark], &[&light, &dark]];
-    let tree = document(&pages);
-    let content = |document: &PdfDocument, page: usize| {
-        String::from_utf8_lossy(&document.pages[page].content).into_owned()
-    };
-    let check = |document: &PdfDocument| {
-        assert_eq!(document.image_xobjects.len(), 2);
-        assert_eq!(content(document, 0).matches("/Im0 Do").count(), 2);
-        assert_eq!(content(document, 1).matches("/Im1 Do").count(), 1);
-        assert_eq!(content(document, 1).matches("/Im0 Do").count(), 1);
-        assert_eq!(Objects::of(document).images().len(), 2);
-    };
-    check(&PdfRenderer::new().render(&tree).expect("test: render"));
-    let parallel = crate::ParallelRenderer::new(2).render(&tree);
-    check(&parallel.expect("test: parallel"));
-
-    // The streaming renderer gets the pages one by one.
-    let mut renderer = crate::pdf::StreamingPdfRenderer::new();
-    for page in pages {
-        renderer.add_page(&document(&[page])).expect("test: page");
-    }
-    let objects = Objects::read(&renderer.to_bytes().expect("test: bytes"));
+    let mut settings = PdfDocument::new();
+    settings.compress = false;
+    let file = PdfRenderer::new().convert_with(settings, &document(&pages));
+    let file = file.expect("test: render");
+    let objects = Objects::read(&file);
     assert_eq!(objects.images().len(), 2);
+    let is_page = |dict: &PdfDict| dict.get("Type") == Some(&PdfValue::name("Page"));
+    let pages = objects.0.iter().filter(|(dict, _)| is_page(dict));
+    // How often each page shows the images that it names
+    let shown: Vec<Vec<usize>> = pages
+        .map(|(page, _)| {
+            let content =
+                String::from_utf8_lossy(&objects.follow(page.get("Contents")).1).into_owned();
+            let count = |image: &str| content.matches(image).count();
+            vec![count("/Im0 Do"), count("/Im1 Do")]
+        })
+        .collect();
+    assert_eq!(shown, [[2, 0], [1, 1]]);
 }
 
 /// An ICC profile of version `major`.`minor` with nothing but a header
@@ -327,10 +336,12 @@ fn png_with_profile(value: u8, profile: &[u8]) -> Vec<u8> {
 fn a_profile_is_embedded_once_for_all_images() {
     let srgb = srgb_icc_profile();
     let (one, two) = (png_with_profile(1, srgb), png_with_profile(2, srgb));
-    let mut document = render(&[&one, &two]);
     for compliance in [PdfCompliance::Standard, PdfCompliance::PdfA1b] {
-        document.set_compliance(compliance).expect("test: PDF/A");
-        let objects = Objects::of(&document);
+        let document = render_with(&[&one, &two], |settings| {
+            settings.set_compliance(compliance).expect("test: PDF/A");
+        });
+        let document = document.expect("test: render");
+        let objects = Objects::read(&document);
         let images = objects.images();
         assert_eq!(images.len(), 2);
         let spaces: Vec<_> = images.iter().map(|i| i.0.get("ColorSpace")).collect();
@@ -348,15 +359,11 @@ fn a_profile_is_embedded_once_for_all_images() {
 #[test]
 fn the_version_of_the_file_has_the_profile() {
     let version_of = |profile: &[u8]| {
-        let document = render(&[&png_with_profile(1, profile)]);
-        let bytes = document.to_bytes().expect("test: bytes");
+        let bytes = render(&[&png_with_profile(1, profile)]);
         let objects = Objects::read(&bytes);
         let space = objects.images()[0].0.get("ColorSpace").cloned();
         let has_profile = matches!(space, Some(PdfValue::Array(_)));
-        (
-            String::from_utf8_lossy(&bytes[5..8]).into_owned(),
-            has_profile,
-        )
+        (objects.version(&bytes), has_profile)
     };
     // ISO 32000-1, table 67
     let cases = [
@@ -378,10 +385,11 @@ fn the_version_of_the_file_has_the_profile() {
 #[test]
 fn pdf_a_refuses_what_it_does_not_have() {
     let obstacle = |file: &[u8]| {
-        let mut document = render(&[file]);
-        let compliance = document.set_compliance(PdfCompliance::PdfA1b);
-        compliance.expect("test: PDF/A");
-        document.to_bytes().map_err(|error| error.to_string())
+        let file = render_with(&[file], |settings| {
+            let compliance = settings.set_compliance(PdfCompliance::PdfA1b);
+            compliance.expect("test: PDF/A");
+        });
+        file.map_err(|error| error.to_string())
     };
     let png = |color, depth, row: &[u8]| png_file((1, 1), color, depth, None, row);
     let error = obstacle(&png(ColorType::Rgba, BitDepth::Eight, &[1, 2, 3, 4]));
@@ -408,13 +416,14 @@ fn encrypted_images_have_encrypted_palettes_and_masks() {
         Some((palette, &[7])),
         &[2],
     );
-    let mut document = render(&[&file]);
-    let plain = document.to_bytes().expect("test: bytes");
+    let plain = render(&[&file]);
     let contains = |file: &[u8], text: &[u8]| file.windows(text.len()).any(|w| w == text);
     assert!(contains(&plain, palette));
-    let security = crate::PdfSecurity::new("owner", "user", Default::default());
-    document.encrypt(security).expect("test: encryption");
-    let encrypted = document.to_bytes().expect("test: bytes");
+    let encrypted = render_with(&[&file], |settings| {
+        let security = crate::PdfSecurity::new("owner", "user", Default::default());
+        settings.encrypt(security).expect("test: encryption");
+    });
+    let encrypted = encrypted.expect("test: render");
     assert!(!contains(&encrypted, palette));
     assert!(!contains(&encrypted, b"534543524554"));
 }
@@ -495,7 +504,7 @@ mod jpeg {
             ("plain CMYK", &plain, "DeviceCMYK", None),
         ];
         for (name, file, space, decode) in cases {
-            let objects = Objects::of(&render(&[file]));
+            let objects = Objects::read(&render(&[file]));
             let (dict, data) = objects.images()[0];
             assert_eq!(data, file, "{name}");
             assert_eq!(
@@ -527,7 +536,7 @@ mod jpeg {
                 options.write_jfif = MarkerPolicy::Never;
             },
         );
-        let objects = Objects::of(&render(&[&file]));
+        let objects = Objects::read(&render(&[&file]));
         let (dict, data) = objects.images()[0];
         assert_eq!(data, &file);
         let parameters = PdfDict::new().with("ColorTransform", 0);
@@ -548,7 +557,7 @@ mod jpeg {
                     false => MarkerPolicy::Never,
                 };
             });
-            let objects = Objects::of(&render(&[&file]));
+            let objects = Objects::read(&render(&[&file]));
             let image = objects.images()[0];
             assert_eq!(
                 image.0.get("ColorSpace"),
@@ -589,7 +598,6 @@ mod jpeg {
         let plain = cmyk_file(cyan, black, false);
         let ycck = ycck_file(cyan, black);
         let pdf = render(&[&adobe, &plain, &ycck]);
-        let pdf = pdf.to_bytes().expect("test: bytes");
         let Some(samples) = poppler("cmyk", &pdf) else {
             return;
         };
@@ -620,7 +628,7 @@ mod jpeg {
         let row = [255, 0, 0, 0, 0, 0, 255, 51];
         let alpha = png_file((2, 1), ColorType::Rgba, BitDepth::Eight, None, &row);
         let files: [&[u8]; 3] = [&palette, &sixteen, &alpha];
-        let pdf = render(&files).to_bytes().expect("test: bytes");
+        let pdf = render(&files);
         let Some(samples) = poppler("kinds", &pdf) else {
             return;
         };
@@ -644,9 +652,7 @@ mod jpeg {
     fn poppler_shows_a_turned_picture() {
         let upright = jpeg_file(&two_blocks(&[0], &[255]), InputColor::Luma, |_| {});
         let turned = with_orientation(&upright, 6);
-        let pdf = render(&[&upright, &turned])
-            .to_bytes()
-            .expect("test: bytes");
+        let pdf = render(&[&upright, &turned]);
         let Some(samples) = poppler("turned", &pdf) else {
             return;
         };

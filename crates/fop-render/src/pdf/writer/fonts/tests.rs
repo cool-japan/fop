@@ -1,17 +1,6 @@
 use super::*;
 use fop_context::{CollectSink, Context};
-use fop_fonts::{FontPolicy, FontSetBuilder, StandardFonts};
-use fop_layout::area::TraitSet;
-use fop_types::Rect;
-
-fn area(text: &str, family: &str, weight: Option<u16>) -> Area {
-    let rect = Rect::new(Length::ZERO, Length::ZERO, Length::ZERO, Length::ZERO);
-    Area::text(rect, text.to_string()).with_traits(TraitSet {
-        font_family: Some(family.to_string()),
-        font_weight: weight,
-        ..TraitSet::default()
-    })
-}
+use fop_fonts::{FontPolicy, FontRequest, FontSetBuilder, StandardFonts, TextStyle};
 
 struct Collected {
     fonts: TextFonts,
@@ -31,20 +20,23 @@ fn collect(fonts: FontSetBuilder, texts: &[(&str, &str, Option<u16>)]) -> Collec
         standard_fonts: StandardFonts::ByName,
     };
     let conversion = engine.conversion(context, policy);
-    let mut tree = AreaTree::new();
-    let ids: Vec<_> = texts
-        .iter()
-        .map(|&(text, family, weight)| tree.add_area(area(text, family, weight)))
-        .collect();
+    let services = conversion.services();
+    let lines = texts.iter().map(|&(text, family, weight)| {
+        let mut font = FontRequest::new(family);
+        font.weight = weight.unwrap_or(400);
+        let style = TextStyle::new(font, Length::from_pt(12.0));
+        let line = services.fonts.shape_line(services.ctx, text, &style);
+        line.expect("test: shaped")
+    });
+    let lines: Vec<Arc<ShapedLine>> = lines.collect();
     let mut doc = PdfDocument::new();
     let mut fonts = TextFonts::default();
     // Twice, as for two pages: nothing is added or reported again.
     for _ in 0..2 {
         fonts
-            .collect(&conversion, &tree, &mut doc)
+            .collect_lines(&conversion, lines.iter().map(|line| &**line), &mut doc)
             .expect("test: collect");
     }
-    let lines = ids.iter().map(|id| Arc::clone(&fonts.lines[id])).collect();
     let events = sink.take().into_iter().map(|event| {
         let (_, value) = event.params.first().cloned().unwrap_or_default();
         (event.id.as_str(), value.to_string())
@@ -129,10 +121,8 @@ fn unavailable_families_are_noted() {
 #[test]
 fn characters_without_a_glyph_are_marked_and_invisible_ones_are_not() {
     let found = standard(&[("字\u{200B}Ж", "serif", None)]);
-    let rect = Rect::new(Length::ZERO, Length::ZERO, Length::ZERO, Length::ZERO);
-    let area = Area::text(rect, String::new());
     let mut seen = Vec::new();
-    items(&found.lines[0], has_objects(&area), |item| {
+    items(&found.lines[0], true, |item| {
         if let Item::Cluster(glyphs, text) = item {
             assert_eq!(found.fonts.code(&glyphs[0]), None);
             // 12pt: a full em for an ideograph, half of it for others
@@ -168,11 +158,9 @@ fn the_shortest_text_of_a_glyph_counts() {
 #[test]
 fn a_line_of_many_objects_does_not_take_long() {
     let found = standard(&[(&"\u{FFFC}".repeat(100_000), "serif", None)]);
-    let rect = Rect::new(Length::ZERO, Length::ZERO, Length::ZERO, Length::ZERO);
-    let area = Area::text(rect, "\u{FFFC}".to_string());
     let start = std::time::Instant::now();
     let mut count = 0;
-    items(&found.lines[0], has_objects(&area), |_| count += 1);
+    items(&found.lines[0], true, |_| count += 1);
     assert_eq!(count, 100_000);
     assert!(start.elapsed() < std::time::Duration::from_secs(5));
 }

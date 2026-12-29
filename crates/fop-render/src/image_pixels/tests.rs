@@ -133,38 +133,24 @@ pub(crate) fn bmp_file(width: u32, rows_from_top: &[&[[u8; 3]]]) -> Vec<u8> {
 
 #[test]
 fn equal_files_are_converted_once_and_broken_ones_are_left_out() {
-    use fop_layout::Area;
-    use fop_types::{Length, Rect};
-
-    let pt = Length::from_pt;
-    let mut tree = AreaTree::new();
     let red = bmp_file(1, &[&[[255, 0, 0]]]);
     let blue = bmp_file(1, &[&[[0, 0, 255]]]);
-    let areas: Vec<AreaId> = [
-        red.clone(),
-        b"broken".to_vec(),
-        blue,
-        red,
-        b"broken".to_vec(),
-    ]
-    .into_iter()
-    .map(|file| {
-        let rect = Rect::new(pt(0.0), pt(0.0), pt(1.0), pt(1.0));
-        tree.add_area(Area::viewport_with_image(rect, file))
-    })
-    .collect();
+    let broken = b"broken".to_vec();
+    let files = [red.clone(), broken.clone(), blue, red, broken];
 
     let sink = Arc::new(CollectSink::default());
     let context = Context::builder().sink(sink.clone()).build();
     let images = DocumentImages::new(context.expect("test: context"));
     let mut calls = 0;
-    let found = images
-        .convert(&tree, &mut HashMap::new(), |_, _| {
+    let mut known = HashMap::new();
+    let found = files.map(|file| {
+        let image = shown(images.load(&file)).expect("test: images")?;
+        let converted = images.converted(image.id, &mut known, |_, _| {
             calls += 1;
             Ok(calls)
-        })
-        .expect("test: images");
-    let found: Vec<Option<i32>> = areas.iter().map(|id| found.get(id).copied()).collect();
+        });
+        converted.expect("test: images")
+    });
     assert_eq!(found, [Some(1), None, Some(2), Some(1), None]);
     let events = sink.take();
     let ids: Vec<&str> = events.iter().map(|event| event.id.as_str()).collect();
@@ -174,18 +160,16 @@ fn equal_files_are_converted_once_and_broken_ones_are_left_out() {
 #[test]
 fn a_cancelled_job_ends_instead_of_leaving_images_out() {
     use fop_context::CancelToken;
-    use fop_layout::Area;
-    use fop_types::{Length, Rect};
 
-    let mut tree = AreaTree::new();
-    let side = Length::from_pt(1.0);
-    let rect = Rect::new(Length::ZERO, Length::ZERO, side, side);
-    tree.add_area(Area::viewport_with_image(rect, bmp_file(1, &[&[[0; 3]]])));
     let token = CancelToken::default();
-    token.cancel();
-    let context = Context::builder().cancel_token(token).build();
+    let context = Context::builder().cancel_token(token.clone()).build();
     let images = DocumentImages::new(context.expect("test: context"));
-    let result = images.convert(&tree, &mut HashMap::new(), |_, _| Ok(()));
+    let image = images.load(&bmp_file(1, &[&[[0; 3]]]));
+    let image = image.expect("test: an image");
+    token.cancel();
+    let result = images.converted(image.id, &mut HashMap::new(), |images, image| {
+        images.decode(image)
+    });
     assert!(matches!(result, Err(FopError::Stopped(_))), "{result:?}");
 }
 
