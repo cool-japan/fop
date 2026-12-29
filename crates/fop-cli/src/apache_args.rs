@@ -79,6 +79,7 @@ const APACHE_OPTIONS: &[(&str, Rule)] = &[
     ("-mif", Rule::Unsupported(NO_FORMAT)),
     ("-awt", Rule::Unsupported(NO_VIEWER)),
     ("-print", Rule::Unsupported(NO_VIEWER)),
+    ("-copies", Rule::Unsupported(NO_VIEWER)),
     // General
     ("-c", Rule::Value("--config")),
     ("-d", Rule::Flag("--debug")),
@@ -102,7 +103,7 @@ const APACHE_OPTIONS: &[(&str, Rule)] = &[
     ("-s", Rule::Unsupported(NO_AREA_TREE)),
     (
         "-nocs",
-        Rule::Unsupported("complex-script processing does not exist yet, so it cannot be disabled"),
+        Rule::Unsupported("the processing of complex scripts cannot be switched off"),
     ),
     ("-cache", Rule::Value("--cache")),
     ("-flush", Rule::Flag("--flush")),
@@ -435,7 +436,7 @@ mod tests {
     fn unsupported_java_options_say_so() {
         for word in [
             "-at", "-atin", "-if", "-ifin", "-imagein", "-tiff", "-rtf", "-afp", "-mif", "-awt",
-            "-print", "-x", "-l", "-s", "-nocs",
+            "-print", "-copies", "-x", "-l", "-s", "-nocs",
         ] {
             let error = run(&["-fo", "a.fo", word, "x"]).expect_err(word);
             assert!(

@@ -88,7 +88,11 @@ const WITHOUT_SETTING: &[(&str, Option<&str>, &str)] = &[
         Some("false"),
         "pages of other documents cannot be included",
     ),
-    ("object-streams", Some("false"), "there are none"),
+    (
+        "use-object-streams",
+        Some("false"),
+        "objects are not written in streams",
+    ),
     ("version", None, "the version is a setting for PDF only"),
     // PostScript
     (
@@ -112,7 +116,7 @@ const WITHOUT_SETTING: &[(&str, Option<&str>, &str)] = &[
         Some("true"),
         "the comments of the document structure are always written",
     ),
-    ("rendering", None, "there is one way of writing PostScript"),
+    ("rendering", None, "there is one quality"),
     // Images
     (
         "transparent-page-background",

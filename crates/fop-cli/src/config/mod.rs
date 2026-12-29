@@ -87,6 +87,32 @@ const WITHOUT_SETTING: &[(&str, Option<&str>, &str)] = &[
         "pages are never skipped",
     ),
     (
+        "legacy-skip-page-position-only",
+        None,
+        "pages are never skipped",
+    ),
+    (
+        "legacy-last-page-change-ipd",
+        Some("false"),
+        "a last page of another width is laid out again",
+    ),
+    (
+        "legacy-fo-wrapper",
+        Some("false"),
+        "fo:wrapper is set as the specification says",
+    ),
+    (
+        "legacy-invalid-break-position",
+        Some("false"),
+        "there is one way of breaking pages",
+    ),
+    (
+        "use-parent-ipd-image-scaling",
+        None,
+        "percentages of pictures refer to what the specification says",
+    ),
+    ("image-cache", None, "each picture is read once for a run"),
+    (
         "simple-line-breaking",
         Some("false"),
         "there is one way of breaking lines",
