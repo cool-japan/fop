@@ -1,9 +1,10 @@
 //! Lines of text
 
 use super::fonts::{is_filler, Code, TextFonts};
-use super::tagging::{Artifact, Reading};
+use super::tagging::{Artifact, Part, Reading, Tag};
 use crate::paint::{decoration_bars, items_in, readable, Decoration, Item, LineOrder};
 use crate::pdf::cidfont::utf16_hex;
+use crate::pdf::document::structure::Mark;
 use fop_fonts::{FontMetrics, PlacedGlyph, ShapedLine};
 use fop_types::{Color, Length};
 use std::fmt::Write;
@@ -81,13 +82,31 @@ pub(in crate::pdf) struct LineAt<'a> {
     pub reading: Option<&'a Reading>,
 }
 
-/// The operators that paint a line, none if there is nothing in it
-pub(in crate::pdf) fn line_operators(at: &LineAt<'_>, fonts: &TextFonts) -> String {
+/// The operators that paint a line, none if there is nothing in it. If they contain the marked
+/// content of a tagged document, what that is of comes too.
+pub(in crate::pdf) fn line_operators(
+    at: &LineAt<'_>,
+    fonts: &TextFonts,
+) -> (String, Option<Vec<Mark>>) {
     let (left, baseline, color) = (at.left, at.baseline, at.color);
+    let none = Reading::default();
+    let reading = at.reading.unwrap_or(&none);
+    let only;
+    let mut parts = reading.parts.as_slice();
     // Text in a transparent colour can still be searched.
-    let shown = Shown::of(at.line, fonts, color.a == 0, at.reading);
+    let all_hidden = color.a == 0;
+    let mut shown = Shown::of(at.line, fonts, all_hidden, at.reading, parts);
+    if let Some(whole) = reading.whole.filter(|_| shown.states_text) {
+        // Such texts are marked content with a number of their own, and not nested in another
+        // one. The structure means the same, but poppler 26.01 takes the end of a nested one
+        // for that of the other and does not find the text after it.
+        only = [(0, whole)];
+        parts = &only;
+        shown = Shown::of(at.line, fonts, all_hidden, at.reading, parts);
+    }
+    let has_marks = !parts.is_empty();
     if shown.ops.is_empty() {
-        return String::new();
+        return (String::new(), None);
     }
     // Most lines have a colour and a place besides.
     let mut ops = String::with_capacity(shown.ops.len() + 64);
@@ -113,9 +132,7 @@ pub(in crate::pdf) fn line_operators(at: &LineAt<'_>, fonts: &TextFonts) -> Stri
     ops.push_str(&shown.ops);
     ops.push_str("ET\n");
     // The text is in marked content of its own if it is of several elements.
-    let is_apart = at.reading.is_some_and(|reading| !reading.parts.is_empty())
-        && color.a != 0
-        && !(shown.marks.is_empty() && bars.is_empty());
+    let is_apart = has_marks && color.a != 0 && !(shown.marks.is_empty() && bars.is_empty());
     if is_apart {
         ops.push_str(Artifact::Layout.operator());
     }
@@ -145,7 +162,7 @@ pub(in crate::pdf) fn line_operators(at: &LineAt<'_>, fonts: &TextFonts) -> Stri
     if changes_state {
         ops.push_str("Q\n");
     }
-    ops
+    (ops, has_marks.then_some(shown.made))
 }
 
 /// Writes the operators that show a line.
@@ -181,9 +198,18 @@ struct Shown<'a> {
     /// Where the operators of a row of marks begin, and its text
     row: Option<(usize, String)>,
     /// In a tagged document, the elements whose text has not begun
-    parts: &'a [(u32, String)],
-    /// Whether the text of one of several elements has begun
-    is_in_part: bool,
+    parts: &'a [(u32, Part)],
+    /// The one whose text has begun last
+    part: Option<Part>,
+    /// Whether it has marked content yet, and whether that is open
+    is_marked: bool,
+    is_open: bool,
+    /// The number of the first marked content, and what those so far are of
+    first: usize,
+    made: Vec<Mark>,
+    /// Whether the text of the glyphs that come now is stated, and whether some was
+    is_stated: bool,
+    states_text: bool,
     /// Whether the text is that of a tagged document
     is_tagged: bool,
 }
@@ -201,7 +227,8 @@ impl<'a> Shown<'a> {
         line: &ShapedLine,
         fonts: &'a TextFonts,
         all_hidden: bool,
-        reading: Option<&'a Reading>,
+        reading: Option<&Reading>,
+        parts: &'a [(u32, Part)],
     ) -> Self {
         let order = match reading {
             Some(_) => LineOrder::Reading,
@@ -231,8 +258,14 @@ impl<'a> Shown<'a> {
             marks: Vec::new(),
             backwards: false,
             row: None,
-            parts: reading.map_or(&[], |reading| &reading.parts),
-            is_in_part: false,
+            parts,
+            part: None,
+            is_marked: false,
+            is_open: false,
+            first: reading.map_or(0, |reading| reading.next),
+            made: Vec::new(),
+            is_stated: false,
+            states_text: false,
             is_tagged: reading.is_some(),
         };
         items_in(line, order, |item| match item {
@@ -276,11 +309,7 @@ impl<'a> Shown<'a> {
             }
         });
         shown.go_to(u32::MAX);
-        shown.end_row();
-        shown.flush();
-        if shown.is_in_part {
-            shown.ops.push_str("EMC\n");
-        }
+        shown.end_part();
         // These outlive the text object as well.
         shown.set_rise(Length::ZERO);
         shown.set_spacing(Length::ZERO);
@@ -291,18 +320,63 @@ impl<'a> Shown<'a> {
     /// Begins the text of the elements up to this byte. One without any glyph gets marked
     /// content as well, because its number is known already.
     fn go_to(&mut self, at: u32) {
-        while let Some(((start, operator), rest)) = self.parts.split_first() {
+        while let Some(((start, part), rest)) = self.parts.split_first() {
             if *start > at {
                 break;
             }
-            self.end_row();
-            self.flush();
-            if std::mem::replace(&mut self.is_in_part, true) {
-                self.ops.push_str("EMC\n");
-            }
-            self.ops.push_str(operator);
+            self.end_part();
+            self.part = Some(*part);
+            self.is_marked = false;
             self.parts = rest;
         }
+    }
+
+    fn end_part(&mut self) {
+        self.end_row();
+        self.flush();
+        if !self.is_marked {
+            self.open();
+        }
+        self.close();
+    }
+
+    /// Sees to it that glyphs are in the marked content of their element.
+    fn open(&mut self) {
+        let Some(part) = self.part.filter(|_| !self.is_open) else {
+            return;
+        };
+        let operator = part.operator(self.first + self.made.len());
+        self.ops.push_str(&operator);
+        self.made.extend(part.tag.mark());
+        self.is_open = true;
+        self.is_marked = true;
+    }
+
+    fn close(&mut self) {
+        if std::mem::take(&mut self.is_open) {
+            self.ops.push_str("EMC\n");
+        }
+    }
+
+    /// Comes before the operator of [`Self::span`].
+    fn prepare_span(&mut self) {
+        match self.part {
+            Some(part) if matches!(part.tag, Tag::Content(..)) => self.close(),
+            _ => self.open(),
+        }
+    }
+
+    /// The operator for the text of what follows (ISO 32000-1, 14.9.4)
+    fn span(&mut self, text: &str) -> String {
+        self.states_text = true;
+        let text = utf16_hex(text);
+        let Some(mark) = self.part.and_then(|part| part.tag.mark()) else {
+            return format!("/Span <</ActualText <FEFF{text}>>> BDC\n");
+        };
+        let number = self.first + self.made.len();
+        self.made.push(mark);
+        self.is_marked = true;
+        format!("/Span <</MCID {number} /ActualText <FEFF{text}>>> BDC\n")
     }
 
     /// Shows glyphs that belong together, and states their text unless the reader
@@ -326,6 +400,7 @@ impl<'a> Shown<'a> {
         if !self.backwards && glyphs.iter().all(|glyph| self.fonts.code(glyph).is_none()) {
             if self.row.is_none() {
                 self.flush();
+                self.prepare_span();
             }
             let start = self.ops.len();
             let (_, row) = self.row.get_or_insert_with(|| (start, String::new()));
@@ -375,9 +450,12 @@ impl<'a> Shown<'a> {
     }
 
     fn end_row(&mut self) {
-        if let Some((start, text)) = self.row.take() {
+        if self.row.is_some() {
             self.flush();
-            self.ops.insert_str(start, &span(&text));
+        }
+        if let Some((start, text)) = self.row.take() {
+            let operator = self.span(&text);
+            self.ops.insert_str(start, &operator);
             self.ops.push_str("EMC\n");
         }
     }
@@ -385,12 +463,16 @@ impl<'a> Shown<'a> {
     fn begin_text(&mut self, text: &str) {
         self.end_row();
         self.flush();
-        self.ops.push_str(&span(text));
+        self.prepare_span();
+        let operator = self.span(text);
+        self.ops.push_str(&operator);
+        self.is_stated = true;
     }
 
     fn end_text(&mut self) {
         self.flush();
         self.ops.push_str("EMC\n");
+        self.is_stated = false;
     }
 
     /// Set what a glyph needs.
@@ -488,6 +570,9 @@ impl<'a> Shown<'a> {
         if self.array.is_empty() {
             return;
         }
+        if !self.is_stated && self.row.is_none() {
+            self.open();
+        }
         if is_plain {
             let _ = writeln!(self.ops, "{} Tj", self.array);
         } else {
@@ -504,11 +589,6 @@ fn length(text: &str) -> u32 {
 /// Whether a character has a meaning only for some people
 fn is_private(c: char) -> bool {
     matches!(c, '\u{E000}'..='\u{F8FF}' | '\u{F0000}'..='\u{10FFFF}')
-}
-
-/// The operator for the text of what follows (ISO 32000-1, 14.9.4)
-fn span(text: &str) -> String {
-    format!("/Span <</ActualText <FEFF{}>>> BDC\n", utf16_hex(text))
 }
 
 /// A box like the `.notdef` glyph of most fonts.

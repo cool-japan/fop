@@ -29,6 +29,9 @@ const MISSING_ALTERNATIVE_TEXT: EventId = EventId::new("render.missing-alternati
 /// A `role` that has no effect
 const ROLE_IGNORED: EventId = EventId::new("render.role-ignored");
 
+/// A language that is not in the structure
+const LANGUAGE_IGNORED: EventId = EventId::new("render.language-ignored");
+
 /// The role with which a document says that an object is no part of its content
 const ARTIFACT: &str = "artifact";
 
@@ -64,6 +67,14 @@ pub(super) enum Tag {
 }
 
 impl Tag {
+    /// What the structure has to know about marked content with this tag
+    pub fn mark(self) -> Option<Mark> {
+        match self {
+            Self::Artifact(_) => None,
+            Self::Content(element, order) => Some((element, order)),
+        }
+    }
+
     /// Whether something with this tag can be in the marked content of another one, which it
     /// follows
     fn continues(self, before: Self) -> bool {
@@ -101,13 +112,36 @@ enum Current {
 
 type IsContent = bool;
 
+/// What some text belongs to
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Part {
+    pub tag: Tag,
+    /// The type of the element
+    kind: &'static str,
+}
+
+impl Part {
+    /// The operator that begins the marked content, which has this number if it is of an
+    /// element
+    pub fn operator(self, number: usize) -> String {
+        match self.tag {
+            Tag::Artifact(artifact) => artifact.operator().to_string(),
+            Tag::Content(..) => format!("/{} <</MCID {number}>> BDC\n", self.kind),
+        }
+    }
+}
+
 /// How a text is written in a tagged document: in the order in which it is read, and so that a
 /// reader finds the words
 #[derive(Debug, Default)]
 pub(super) struct Reading {
     /// If the text is of several elements, the byte of the text of the line at which each
-    /// begins, and the operator that begins its marked content
-    pub parts: Vec<(u32, String)>,
+    /// begins
+    pub parts: Vec<(u32, Part)>,
+    /// What all of it belongs to otherwise, if that is an element
+    pub whole: Option<Part>,
+    /// The number of the next marked content of the page or form
+    pub next: usize,
     /// Whether a space follows that is not on the page
     pub space_after: bool,
 }
@@ -210,17 +244,18 @@ impl Marking {
         goes_on
     }
 
-    /// Notes what the next marked content is, and returns the operator for it.
-    fn begin(&mut self, tag: Tag, kind: &str, of_page: &mut Vec<Mark>) -> String {
-        match tag {
-            Tag::Artifact(artifact) => artifact.operator().to_string(),
-            Tag::Content(element, order) => {
-                let marks = self.forms.last_mut().unwrap_or(of_page);
-                marks.push((element, order));
-                format!("/{kind} <</MCID {}>> BDC\n", marks.len() - 1)
-            }
-        }
+    /// Notes what the next marked contents are of.
+    pub fn note(&mut self, made: impl IntoIterator<Item = Mark>, of_page: &mut Vec<Mark>) {
+        self.forms.last_mut().unwrap_or(of_page).extend(made);
     }
+}
+
+fn part<W: Write>(stream: &DocumentStream<W>, tag: Tag) -> Part {
+    let kind = match (tag, &stream.structure) {
+        (Tag::Content(element, _), Some(all)) => all.kind(element),
+        _ => "Span",
+    };
+    Part { tag, kind }
 }
 
 /// What an object is in the structure
@@ -256,6 +291,8 @@ pub(super) struct Tagger {
     /// `flow-name` and what a static content with it is
     regions: HashMap<String, Artifact>,
     reported: HashSet<NodeId>,
+    /// The languages that have been reported
+    languages: HashSet<String>,
     /// Whether the elements are only those of PDF 1.4
     is_old: bool,
     /// Counts the parts that come from markers.
@@ -299,6 +336,7 @@ impl Tagger {
             tables: Vec::new(),
             regions,
             reported: HashSet::new(),
+            languages: HashSet::new(),
             is_old,
             shown: 0,
             context: context.clone(),
@@ -483,7 +521,7 @@ impl Tagger {
         stream: &mut DocumentStream<W>,
         fo: &FoTree,
         (line, origin): (&ShapedLine, &Origin),
-        of_page: &mut Vec<Mark>,
+        of_page: &[Mark],
     ) -> Result<(Tag, Reading)> {
         let mut around = marking.around();
         let mut reading = Reading {
@@ -515,29 +553,15 @@ impl Tagger {
         let known = tags.first().map(|(_, tag)| *tag);
         let tag = known.unwrap_or(Tag::Artifact(self.artifact(fo, None, around)));
         marking.current = Current::Known(tag);
+        reading.next = marking.forms.last().map_or(of_page.len(), Vec::len);
         if tags.len() > 1 {
-            for (start, tag) in tags {
-                let operator = self.begin(marking, stream, tag, of_page);
-                reading.parts.push((start, operator));
-            }
+            let part = |(start, tag)| (start, part(stream, tag));
+            reading.parts = tags.into_iter().map(part).collect();
             marking.current = Current::Known(Tag::Artifact(Artifact::Layout));
+        } else if let Tag::Content(..) = tag {
+            reading.whole = Some(part(stream, tag));
         }
         Ok((tag, reading))
-    }
-
-    /// The operator that begins a marked content
-    pub fn begin<W: Write>(
-        &self,
-        marking: &mut Marking,
-        stream: &DocumentStream<W>,
-        tag: Tag,
-        of_page: &mut Vec<Mark>,
-    ) -> String {
-        let kind = match tag {
-            Tag::Content(element, _) => stream.structure.as_ref().map(|all| all.kind(element)),
-            Tag::Artifact(_) => None,
-        };
-        marking.begin(tag, kind.unwrap_or("Span"), of_page)
     }
 
     /// Opens the marked content for what follows.
@@ -553,7 +577,9 @@ impl Tagger {
             return;
         }
         marking.close(content);
-        content.push_str(&self.begin(marking, stream, tag, of_page));
+        let number = marking.forms.last().unwrap_or(of_page).len();
+        content.push_str(&part(stream, tag).operator(number));
+        marking.note(tag.mark(), of_page);
         marking.open = Some(tag);
         marking.is_final = marking.has_directions;
     }
@@ -620,7 +646,7 @@ impl Tagger {
             let Place::Element(parent) = place else {
                 break;
             };
-            let made = self.element(stream, fo, (id, object), (kind, details), parent, around);
+            let made = self.element(stream, fo, (id, object), (kind, details), parent, around)?;
             if let Some(element) = made {
                 place = Place::Element(element);
                 self.known.insert((retriever, id), place);
@@ -654,8 +680,10 @@ impl Tagger {
         (kind, mut details): (&'static str, Option<Box<Details>>),
         mut parent: ElementId,
         around: Around,
-    ) -> Option<ElementId> {
-        let structure = stream.structure.as_ref()?;
+    ) -> Result<Option<ElementId>> {
+        let Some(structure) = stream.structure.as_ref() else {
+            return Ok(None);
+        };
         let kind_around = structure.kind(parent);
         let is_in_table = matches!(kind_around, "Table" | "THead" | "TBody" | "TFoot");
         let mut order = match self.retriever(fo, id, around) {
@@ -667,9 +695,9 @@ impl Tagger {
         // An author can give the objects around another role, such as that of a list to a block.
         match (&object.data, kind) {
             _ if has_role => {}
-            (_, "THead" | "TBody" | "TFoot") if kind_around != "Table" => return None,
-            (_, "TR") if !is_in_table => return None,
-            (_, "LI") if kind_around != "L" => return None,
+            (_, "THead" | "TBody" | "TFoot") if kind_around != "Table" => return Ok(None),
+            (_, "TR") if !is_in_table => return Ok(None),
+            (_, "LI") if kind_around != "L" => return Ok(None),
             (_, "Lbl" | "LBody") if kind_around != "LI" => kind = "Div",
             _ => {}
         }
@@ -680,7 +708,10 @@ impl Tagger {
                 Some(row) => *row,
                 None => {
                     let of_row = (order.0, index(first), 0);
-                    let row = stream.element(Some((parent, of_row)), "TR", None)?;
+                    let row = stream.element(Some((parent, of_row)), "TR", None);
+                    let Some(row) = row else {
+                        return Ok(None);
+                    };
                     self.rows.insert(first, row);
                     row
                 }
@@ -694,18 +725,25 @@ impl Tagger {
                 details.spans = None;
             }
         }
-        let structure = stream.structure.as_ref()?;
         // What is written has to be a tag, and only what is another one than around it.
         let language = language(&object.style);
-        let known = structure.language(parent);
+        if let Some(tag) = language.as_ref().filter(|tag| !is_language_tag(tag)) {
+            // That of the document is reported by itself.
+            if fo.document_lang.as_ref().map(|lang| lang.trim()) != Some(tag) {
+                self.report_language(object, tag)?;
+            }
+        }
+        let known = stream.structure.as_ref();
+        let known = known.and_then(|structure| structure.language(parent));
         let known = known.as_deref().or(stream.language());
+        let language = language.filter(|tag| is_language_tag(tag));
         if let Some(language) = language.filter(|language| Some(&**language) != known) {
-            details.get_or_insert_with(Box::default).language = Some(language);
+            details.get_or_insert_with(Box::default).language = Some(language.into());
         }
         if kind == "Table" {
             self.tables.push(id);
         }
-        stream.element(Some((parent, order)), kind, details)
+        Ok(stream.element(Some((parent, order)), kind, details))
     }
 
     /// The first cell of the row that a cell is in which is directly in a section (XSL-FO 1.1,
@@ -760,9 +798,16 @@ impl Tagger {
             | FoNodeData::TableAndCaption => Some("Div"),
             FoNodeData::TableCaption => Some("Caption"),
             FoNodeData::Table => Some("Table"),
-            FoNodeData::TableHeader => (!self.is_old).then_some("THead"),
-            FoNodeData::TableBody => (!self.is_old).then_some("TBody"),
-            FoNodeData::TableFooter => (!self.is_old).then_some("TFoot"),
+            FoNodeData::TableHeader | FoNodeData::TableBody | FoNodeData::TableFooter => {
+                let kind = match node.data {
+                    // A table has one of them at most (ISO 32000-1, 14.8.4.3.4).
+                    _ if tables::is_second(fo, id) => "TBody",
+                    FoNodeData::TableHeader => "THead",
+                    FoNodeData::TableFooter => "TFoot",
+                    _ => "TBody",
+                };
+                (!self.is_old).then_some(kind)
+            }
             FoNodeData::TableRow => Some("TR"),
             FoNodeData::TableCell => Some("TD"),
             FoNodeData::ListBlock => Some("L"),
@@ -882,6 +927,19 @@ impl Tagger {
         let event = Event::new(MISSING_ALTERNATIVE_TEXT, Severity::Warning, message);
         let event = event.with_param("element", name).at(node.location);
         self.context.report(event)
+    }
+
+    fn report_language(&mut self, node: &FoNode, tag: &str) -> std::result::Result<(), StopReason> {
+        if !self.languages.insert(tag.to_string()) {
+            return Ok(());
+        }
+        let message = format!(
+            "the language of this object is not in the PDF file, and a reader takes it for that \
+             around it: \"{tag}\" is not a language tag such as en or pt-BR"
+        );
+        let event = Event::new(LANGUAGE_IGNORED, Severity::Warning, message);
+        self.context
+            .report(event.with_param("language", tag).at(node.location))
     }
 
     fn report_role(
@@ -1017,6 +1075,7 @@ fn rank(fo: &FoTree, id: NodeId, object: &FoNode, is_old: bool) -> u8 {
     let is_footer = |id: Option<NodeId>| {
         let node = id.and_then(|id| fo.get(id));
         node.is_some_and(|node| matches!(node.data, FoNodeData::TableFooter))
+            && !id.is_some_and(|id| tables::is_second(fo, id))
     };
     // PDF 1.4 has no element for it.
     u8::from(is_footer(Some(id)) || is_old && is_footer(object.parent()))
@@ -1080,16 +1139,19 @@ fn has_blocks(fo: &FoTree, id: NodeId) -> bool {
     false
 }
 
-/// The language of a style as a tag (BCP 47)
-fn language(style: &ComputedStyle) -> Option<Arc<str>> {
+/// The language of a style, which should be a tag (BCP 47)
+fn language(style: &ComputedStyle) -> Option<String> {
     let language = &style.language;
+    if let Some(tag) = &language.tag {
+        return Some(tag.to_string());
+    }
     let parts = [&language.script, &language.country];
     let mut tag = language.language.as_deref()?.to_string();
     for part in parts.into_iter().flatten() {
         tag.push('-');
         tag.push_str(part);
     }
-    is_language_tag(&tag).then(|| tag.into())
+    Some(tag)
 }
 
 /// The kind of the labels of a list, if the first one shows it (ISO 32000-1, table 347)

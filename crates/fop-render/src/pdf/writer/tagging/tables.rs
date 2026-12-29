@@ -3,13 +3,14 @@
 //! A reader finds the headers of a cell by counting the cells before it. So every row gets all
 //! of its cells, also those without content and those that the document leaves out, in the order
 //! of the columns, and each cell says how many rows and columns it has. Rows with
-//! `visibility="collapse"` are not on the pages and have no element.
+//! `visibility="collapse"` are not on the pages and have no element, and columns with it do not
+//! count.
 
-use super::{Around, Place, Tagger};
+use super::{ancestors, Around, Place, Tagger};
 use crate::pdf::document::structure::{Details, ElementId, Scope};
 use crate::pdf::document::DocumentStream;
 use fop_core::style::Visibility;
-use fop_core::{FoNodeData, FoTree, NodeId};
+use fop_core::{FoNode, FoNodeData, FoTree, NodeId};
 use fop_types::Result;
 use std::collections::HashMap;
 use std::io::Write;
@@ -44,6 +45,58 @@ struct Places {
     is_left_out: bool,
 }
 
+/// The columns that are left if some collapse (XSL-FO 1.1, 7.30.17)
+struct Shown {
+    /// For every column up to the last one that is gone, and for the one behind it, the
+    /// number that it gets
+    numbers: Vec<usize>,
+}
+
+impl Shown {
+    fn without(gone: &[Range<usize>]) -> Self {
+        let end = gone.iter().map(|gone| gone.end).max().unwrap_or(0);
+        let mut is_shown = vec![true; end.min(MOST_COLUMNS)];
+        for gone in gone {
+            let end = gone.end.min(is_shown.len());
+            is_shown[gone.start.min(end)..end].fill(false);
+        }
+        let mut count = 0;
+        let mut numbers = vec![0];
+        numbers.extend(is_shown.into_iter().map(|is| {
+            count += usize::from(is);
+            count
+        }));
+        Self { numbers }
+    }
+
+    fn number(&self, column: usize) -> usize {
+        let last = self.numbers.len() - 1;
+        self.numbers[column.min(last)] + column.saturating_sub(last)
+    }
+
+    fn renumber(&self, columns: &Range<usize>) -> Range<usize> {
+        self.number(columns.start)..self.number(columns.end)
+    }
+}
+
+impl Places {
+    fn leave_out_columns(&mut self, shown: &Shown) {
+        self.cells.retain_mut(|cell| {
+            cell.columns = shown.renumber(&cell.columns);
+            !cell.columns.is_empty()
+        });
+        let gaps = std::mem::take(&mut self.gaps);
+        for gap in gaps.iter().map(|gap| shown.renumber(gap)) {
+            match self.gaps.last_mut() {
+                Some(before) if before.end == gap.start => before.end = gap.end,
+                _ if gap.start < gap.end => self.gaps.push(gap),
+                _ => {}
+            }
+        }
+        self.width = shown.number(self.width);
+    }
+}
+
 impl Tagger {
     /// Completes the tables that have an element.
     pub fn finish<W: Write>(&mut self, stream: &mut DocumentStream<W>, fo: &FoTree) -> Result<()> {
@@ -66,6 +119,7 @@ impl Tagger {
     ) -> Result<()> {
         // The columns whose cells are headers of their rows
         let mut headers = Vec::new();
+        let mut gone = Vec::new();
         let mut sections = Vec::new();
         for id in parts(fo, table) {
             let Some(node) = fo.get(id) else {
@@ -77,9 +131,12 @@ impl Tagger {
                     let of = &node.style.table;
                     let spanned = of.number_columns_spanned.max(1);
                     let count = of.number_columns_repeated.max(1).saturating_mul(spanned);
-                    if is_header {
-                        let first = of.column_number.max(1) as usize - 1;
-                        headers.push(first..first.saturating_add(count as usize));
+                    let first = of.column_number.max(1) as usize - 1;
+                    let columns = first..first.saturating_add(count as usize);
+                    if collapses(fo, id) && !collapses(fo, table) {
+                        gone.push(columns);
+                    } else if is_header {
+                        headers.push(columns);
                     }
                 }
                 FoNodeData::TableHeader | FoNodeData::TableBody | FoNodeData::TableFooter => {
@@ -92,8 +149,15 @@ impl Tagger {
         sections.push(self.rows_of(fo, table));
         let mut width = 0;
         let mut grid = Vec::new();
+        let shown = Shown::without(&gone);
+        for header in &mut headers {
+            *header = shown.renumber(header);
+        }
         for rows in sections {
-            for (row, places) in rows.iter().zip(places(fo, &rows)) {
+            for (row, mut places) in rows.iter().zip(places(fo, &rows)) {
+                if !gone.is_empty() {
+                    places.leave_out_columns(&shown);
+                }
                 width = width.max(places.width);
                 if places.is_left_out {
                     continue;
@@ -214,6 +278,33 @@ fn number(count: usize) -> u32 {
     u32::try_from(count).unwrap_or(u32::MAX)
 }
 
+fn collapses(fo: &FoTree, id: NodeId) -> bool {
+    let node = fo.get(id);
+    node.is_some_and(|node| node.style.stacking.visibility == Visibility::Collapse)
+}
+
+/// Whether this is a header or footer of a table that has one before it. The layout takes
+/// its rows for those of a body.
+pub(super) fn is_second(fo: &FoTree, id: NodeId) -> bool {
+    let kind = |id: NodeId| {
+        let kind = fo.get(id).map(|node| std::mem::discriminant(&node.data));
+        kind.filter(|kind| {
+            let ends = [FoNodeData::TableHeader, FoNodeData::TableFooter];
+            ends.iter().any(|end| std::mem::discriminant(end) == *kind)
+        })
+    };
+    let Some(own) = kind(id) else { return false };
+    let mut around = ancestors(fo, fo.get(id).and_then(FoNode::parent));
+    let table = around.find(|(_, node)| matches!(node.data, FoNodeData::Table));
+    let Some((table, _)) = table else {
+        return false;
+    };
+    let first = parts(fo, table)
+        .into_iter()
+        .find(|part| kind(*part) == Some(own));
+    first.is_some_and(|first| first != id)
+}
+
 /// The children of a part of a table, also those in wrappers, which are no part of it
 fn parts(fo: &FoTree, id: NodeId) -> Vec<NodeId> {
     let mut found = Vec::new();
@@ -290,8 +381,8 @@ fn places(fo: &FoTree, rows: &[Row]) -> Vec<Places> {
 /// the element of that cell is in it.
 fn leave_out(fo: &FoTree, rows: &[Row], places: &mut [Places]) {
     let is_collapsed = |row: &Row| {
-        let object = row.object.and_then(|row| fo.get(row));
-        object.is_some_and(|row| row.style.stacking.visibility == Visibility::Collapse)
+        let object = row.object;
+        object.is_some_and(|row| collapses(fo, row))
     };
     if !rows.iter().any(is_collapsed) {
         return;
