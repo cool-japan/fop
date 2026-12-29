@@ -7,7 +7,6 @@
 //! file.
 
 use fop_core::FoTreeBuilder;
-use fop_layout::LayoutEngine;
 use fop_render::{PdfPermissions, PdfRenderer, PdfSecurity};
 use std::io::Cursor;
 use std::path::PathBuf;
@@ -34,8 +33,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     let fo_tree = FoTreeBuilder::new().parse(Cursor::new(DOCUMENT))?;
-    let area_tree = LayoutEngine::new().layout(&fo_tree)?;
-    let mut pdf = PdfRenderer::new().render(&area_tree)?;
+    let renderer = PdfRenderer::new();
+    // The settings of the file, still without pages
+    let mut settings = renderer.document(&fo_tree);
 
     let permissions = PdfPermissions {
         allow_print: true,
@@ -47,13 +47,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         allow_fill_forms: false,
         allow_assemble: false,
     };
-    pdf.encrypt(PdfSecurity::new_aes256(
+    settings.encrypt(PdfSecurity::new_aes256(
         "owner-secret",
         "user-secret",
         permissions,
     ))?;
 
-    std::fs::write(&output, pdf.to_bytes()?)?;
+    std::fs::write(&output, renderer.convert_with(settings, &fo_tree)?)?;
     println!("Written to {}", output.display());
     println!("Password for opening: user-secret, for full access: owner-secret");
     Ok(())

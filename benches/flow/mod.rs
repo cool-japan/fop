@@ -1,30 +1,8 @@
-//! The new layout engine: how the time grows with the length of a page sequence
+//! The layout engine: how the time grows with the length of a page sequence
 
+use crate::pages::laid_out;
 use criterion::{BenchmarkId, Criterion, Throughput};
-use fop_context::Context;
 use fop_core::{FoTree, FoTreeBuilder};
-use fop_fonts::{FontPolicy, FontSession, FontSet, StandardFonts};
-use fop_layout::area::page::{PageArea, PageNode, PageSink};
-use fop_layout::flow::DocumentLayout;
-use fop_layout::Services;
-use fop_resources::{DenyAll, ImageStore, ImageStoreOptions};
-use fop_types::Result;
-use std::sync::Arc;
-
-/// Counts the pages and forgets them, so that only the layout is measured.
-#[derive(Default)]
-struct Count(usize);
-
-impl PageSink for Count {
-    fn page(&mut self, _: PageArea) -> Result<()> {
-        self.0 += 1;
-        Ok(())
-    }
-
-    fn late(&mut self, _: u32, _: u32, _: Vec<PageNode>) -> Result<()> {
-        Ok(())
-    }
-}
 
 /// A page sequence whose odd and even pages are so many points wide
 fn document(widths: [u32; 2], content: &str) -> FoTree {
@@ -34,24 +12,6 @@ fn document(widths: [u32; 2], content: &str) -> FoTree {
     );
     let tree = FoTreeBuilder::new().parse_str(&xml);
     tree.expect("bench: a valid document")
-}
-
-fn layout(tree: &FoTree) -> usize {
-    let ctx = Context::default();
-    let policy = FontPolicy {
-        need_embedding: false,
-        standard_fonts: StandardFonts::ByName,
-    };
-    let services = Services {
-        ctx: &ctx,
-        fonts: &FontSession::new(FontSet::standard_only(), policy),
-        images: &ImageStore::new(Arc::new(DenyAll), ImageStoreOptions::default()),
-        base: None,
-    };
-    let mut pages = Count::default();
-    let done = DocumentLayout::new(tree, services).run(&mut pages);
-    done.expect("bench: laid out");
-    pages.0
 }
 
 const TEXT: &str = "The quick brown fox jumps over the lazy dog and looks for another one. ";
@@ -117,7 +77,7 @@ pub fn bench_flow(criterion: &mut Criterion) {
         group.throughput(Throughput::Elements(count as u64));
         for (name, tree) in documents(count) {
             group.bench_with_input(BenchmarkId::new(name, count), &tree, |bencher, tree| {
-                bencher.iter(|| layout(tree));
+                bencher.iter(|| laid_out(tree));
             });
         }
     }

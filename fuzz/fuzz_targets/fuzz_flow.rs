@@ -1,5 +1,5 @@
 #![no_main]
-//! The new layout engine, with limits that every document can reach
+//! The layout engine, with limits that every document can reach
 //!
 //! An input that begins with `<` is an FO document. The bytes of any other one choose the
 //! objects and properties of a document that is always valid, so that the fuzzer gets behind

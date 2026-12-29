@@ -4,7 +4,6 @@
 //! `hello_fop.pdf` in the directory for temporary files.
 
 use fop_core::FoTreeBuilder;
-use fop_layout::LayoutEngine;
 use fop_render::PdfRenderer;
 use std::io::Cursor;
 use std::path::PathBuf;
@@ -32,16 +31,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .nth(1)
         .map_or_else(|| std::env::temp_dir().join("hello_fop.pdf"), PathBuf::from);
 
-    // XML -> FO tree -> positioned areas -> PDF
+    // XML -> FO tree -> pages -> PDF
     let fo_tree = FoTreeBuilder::new().parse(Cursor::new(DOCUMENT))?;
-    let area_tree = LayoutEngine::new().layout(&fo_tree)?;
-    let pdf = PdfRenderer::new().render_with_fo(&area_tree, &fo_tree)?;
+    let pdf = PdfRenderer::new().convert(&fo_tree)?;
 
-    std::fs::write(&output, pdf.to_bytes()?)?;
-    println!(
-        "{} page(s) written to {}",
-        pdf.pages.len(),
-        output.display()
-    );
+    std::fs::write(&output, &pdf)?;
+    println!("{} bytes written to {}", pdf.len(), output.display());
     Ok(())
 }

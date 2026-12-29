@@ -1,14 +1,13 @@
-//! Example demonstrating the layout engine
+//! Lists the areas of every page of a document.
+//!
+//! `cargo run --example layout_demo`
 
 use fop_core::FoTreeBuilder;
-use fop_layout::LayoutEngine;
-use std::io::Cursor;
+use fop_layout::area::page::{PageArea, PageNode, PageNodeKind, PageSink};
+use fop_layout::area::page_text;
+use fop_render::Conversion;
 
-fn main() {
-    println!("=== FOP Layout Engine Demo ===\n");
-
-    // Create a simple FO document
-    let xml = r##"<?xml version="1.0"?>
+const DOCUMENT: &str = r##"<?xml version="1.0"?>
 <fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
     <fo:layout-master-set>
         <fo:simple-page-master master-name="A4" page-width="210mm" page-height="297mm">
@@ -30,103 +29,50 @@ fn main() {
     </fo:page-sequence>
 </fo:root>"##;
 
-    // Parse FO document
-    println!("Step 1: Parsing XSL-FO document...");
-    let cursor = Cursor::new(xml);
-    let builder = FoTreeBuilder::new();
-    let fo_tree = match builder.parse(cursor) {
-        Ok(tree) => {
-            println!("  ✓ Parsed {} FO nodes", tree.len());
-            tree
-        }
-        Err(e) => {
-            eprintln!("  ✗ Parse error: {}", e);
-            return;
-        }
-    };
+/// Gets each page as soon as it is finished.
+struct Listing;
 
-    // Perform layout
-    println!("\nStep 2: Performing layout...");
-    let engine = LayoutEngine::new();
-    let area_tree = match engine.layout(&fo_tree) {
-        Ok(tree) => {
-            println!("  ✓ Created {} areas", tree.len());
-            tree
+impl PageSink for Listing {
+    fn page(&mut self, page: PageArea) -> fop_types::Result<()> {
+        let (width, height) = page.size;
+        println!("Page {}: {} x {} pt", page.index + 1, pt(width), pt(height));
+        for node in &page.nodes {
+            show(node);
         }
-        Err(e) => {
-            eprintln!("  ✗ Layout error: {}", e);
-            return;
-        }
-    };
-
-    // Display area tree structure
-    println!("\nStep 3: Area Tree Structure:");
-    println!(
-        "  {:<15} {:<20} {:<20} {:<15}",
-        "Type", "Position", "Size", "Content"
-    );
-    println!("  {}", "-".repeat(70));
-
-    for (_id, node) in area_tree.iter() {
-        let area = &node.area;
-        let area_type = format!("{:?}", area.area_type);
-        let position = format!(
-            "({}, {})",
-            area.geometry.x.to_pt() as i32,
-            area.geometry.y.to_pt() as i32
-        );
-        let size = format!(
-            "{}x{} pt",
-            area.geometry.width.to_pt() as i32,
-            area.geometry.height.to_pt() as i32
-        );
-        let content = if let Some(text) = area.text_content() {
-            let truncated = if text.len() > 30 {
-                format!("{}...", &text[..27])
-            } else {
-                text.to_string()
-            };
-            truncated.trim().to_string()
-        } else if area.has_image_data() {
-            "[IMAGE]".to_string()
-        } else {
-            "-".to_string()
-        };
-
-        println!(
-            "  {:<15} {:<20} {:<20} {}",
-            area_type, position, size, content
-        );
-
-        // Show traits if present
-        if let Some(color) = area.traits.color {
-            println!("    └─ color: {}", color);
-        }
-        if let Some(font_size) = area.traits.font_size {
-            println!("    └─ font-size: {}", font_size);
-        }
+        Ok(())
     }
 
-    println!("\n✓ Layout complete!");
-    println!("\nSummary:");
-    println!("  FO nodes: {}", fo_tree.len());
-    println!("  Areas created: {}", area_tree.len());
-
-    // Count area types
-    let mut page_count = 0;
-    let mut block_count = 0;
-    let mut text_count = 0;
-
-    for (_, node) in area_tree.iter() {
-        match node.area.area_type {
-            fop_layout::AreaType::Page => page_count += 1,
-            fop_layout::AreaType::Block => block_count += 1,
-            fop_layout::AreaType::Text => text_count += 1,
-            _ => {}
-        }
+    /// Lines with references to later pages come when these are known.
+    fn late(&mut self, page: u32, _: u32, nodes: Vec<PageNode>) -> fop_types::Result<()> {
+        println!("Later for page {}:", page + 1);
+        nodes.iter().for_each(show);
+        Ok(())
     }
+}
 
-    println!("  Pages: {}", page_count);
-    println!("  Blocks: {}", block_count);
-    println!("  Text areas: {}", text_count);
+fn pt(millipoints: i32) -> f64 {
+    f64::from(millipoints) / 1000.0
+}
+
+fn show(node: &PageNode) {
+    let [x, y, width, height] = node.rect.map(pt);
+    let what = match &node.kind {
+        PageNodeKind::Viewport { .. } => "Region".to_string(),
+        PageNodeKind::Block(_) => "Block".to_string(),
+        PageNodeKind::Line { .. } => "Line".to_string(),
+        PageNodeKind::Text(run) => {
+            let style = &run.style;
+            let (size, color) = (style.font.size, style.text.color);
+            format!("Text {:?}, {size}, {color}", page_text(&run.line))
+        }
+        other => format!("{other:?}"),
+    };
+    println!("  x {x:8.2}  y {y:8.2}  {width:7.2} x {height:6.2}  {what}");
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let fo_tree = FoTreeBuilder::new().parse_str(DOCUMENT)?;
+    println!("{} nodes in the FO tree", fo_tree.len());
+    Conversion::standard().lay_out(&fo_tree, &mut Listing)?;
+    Ok(())
 }

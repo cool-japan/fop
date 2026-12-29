@@ -1,15 +1,12 @@
-//! Lays out a document page by page with the streaming engine.
+//! Writes a PDF file page by page while the document is laid out.
 //!
 //! `cargo run --example streaming [PARAGRAPHS] [OUTPUT]`
 //!
-//! The streaming engine is a prototype and not used by the `fop` command. It
-//! ignores the page masters (every page is A4 with margins of one inch) and
-//! static content. Memory use is not bounded: the FO tree and the finished PDF
-//! pages stay in memory until the file is written.
+//! A page is written and forgotten as soon as it is finished, so only the FO tree, the
+//! fonts and a few numbers per page stay in memory.
 
 use fop_core::FoTreeBuilder;
-use fop_layout::layout::StreamingLayoutEngine;
-use fop_render::pdf::streaming::StreamingPdfRenderer;
+use fop_render::{Conversion, PdfRenderer};
 use std::fs::File;
 use std::io::{BufWriter, Cursor, Write};
 use std::path::PathBuf;
@@ -46,16 +43,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let xml = document(paragraphs);
     let fo_tree = FoTreeBuilder::new().parse(Cursor::new(&xml))?;
-    let engine = StreamingLayoutEngine::new();
-    let mut renderer = StreamingPdfRenderer::new();
-    for page in engine.layout_streaming(&fo_tree) {
-        renderer.add_page(&page?)?;
-    }
-
-    let pages = renderer.page_count();
-    let mut file = BufWriter::new(File::create(&output)?);
-    renderer.write_to(&mut file)?;
-    file.flush()?;
-    println!("{pages} page(s) written to {}", output.display());
+    let conversion = Conversion::standard();
+    let renderer = PdfRenderer::for_conversion(&conversion);
+    let file = BufWriter::new(File::create(&output)?);
+    let mut sink = renderer.stream(renderer.document(&fo_tree), &fo_tree, file)?;
+    conversion.lay_out(&fo_tree, &mut sink)?;
+    sink.finish()?.flush()?;
+    println!("{paragraphs} paragraph(s) written to {}", output.display());
     Ok(())
 }

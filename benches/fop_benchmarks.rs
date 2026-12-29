@@ -12,10 +12,12 @@
 //! - Rendering: <2ms per page
 //! - Total: <10ms per page for simple documents
 
+mod pages;
+
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion};
 use fop_core::{FoTreeBuilder, Length};
-use fop_layout::LayoutEngine;
 use fop_render::PdfRenderer;
+use pages::laid_out;
 use std::hint::black_box;
 use std::io::Cursor;
 
@@ -251,12 +253,7 @@ fn bench_layout_blocks(c: &mut Criterion) {
         .expect("bench/example: should succeed");
 
     c.bench_function("layout/blocks_100", |b| {
-        b.iter(|| {
-            let engine = LayoutEngine::new();
-            engine
-                .layout(black_box(&arena))
-                .expect("bench/example: should succeed")
-        });
+        b.iter(|| laid_out(black_box(&arena)));
     });
 }
 
@@ -269,12 +266,7 @@ fn bench_layout_inline(c: &mut Criterion) {
         .expect("bench/example: should succeed");
 
     c.bench_function("layout/inline_with_breaking", |b| {
-        b.iter(|| {
-            let engine = LayoutEngine::new();
-            engine
-                .layout(black_box(&arena))
-                .expect("bench/example: should succeed")
-        });
+        b.iter(|| laid_out(black_box(&arena)));
     });
 }
 
@@ -293,12 +285,7 @@ fn bench_layout_tables(c: &mut Criterion) {
             BenchmarkId::from_parameter(format!("{}x{}", rows, cols)),
             &arena,
             |b, arena| {
-                b.iter(|| {
-                    let engine = LayoutEngine::new();
-                    engine
-                        .layout(black_box(arena))
-                        .expect("bench/example: should succeed")
-                });
+                b.iter(|| laid_out(black_box(arena)));
             },
         );
     }
@@ -321,12 +308,7 @@ fn bench_layout_lists(c: &mut Criterion) {
             BenchmarkId::from_parameter(format!("{}_items", num_items)),
             &arena,
             |b, arena| {
-                b.iter(|| {
-                    let engine = LayoutEngine::new();
-                    engine
-                        .layout(black_box(arena))
-                        .expect("bench/example: should succeed")
-                });
+                b.iter(|| laid_out(black_box(arena)));
             },
         );
     }
@@ -349,12 +331,7 @@ fn bench_layout_multipage(c: &mut Criterion) {
             BenchmarkId::from_parameter(format!("{}_pages", num_pages)),
             &arena,
             |b, arena| {
-                b.iter(|| {
-                    let engine = LayoutEngine::new();
-                    engine
-                        .layout(black_box(arena))
-                        .expect("bench/example: should succeed")
-                });
+                b.iter(|| laid_out(black_box(arena)));
             },
         );
     }
@@ -373,16 +350,11 @@ fn bench_render_text(c: &mut Criterion) {
     let arena = builder
         .parse(cursor)
         .expect("bench/example: should succeed");
-    let engine = LayoutEngine::new();
-    let area_tree = engine
-        .layout(&arena)
-        .expect("bench/example: should succeed");
-
     c.bench_function("render/text_100blocks", |b| {
         b.iter(|| {
             let renderer = PdfRenderer::new();
             renderer
-                .render(black_box(&area_tree))
+                .convert(black_box(&arena))
                 .expect("bench/example: should succeed")
         });
     });
@@ -395,16 +367,11 @@ fn bench_render_styled(c: &mut Criterion) {
     let arena = builder
         .parse(cursor)
         .expect("bench/example: should succeed");
-    let engine = LayoutEngine::new();
-    let area_tree = engine
-        .layout(&arena)
-        .expect("bench/example: should succeed");
-
     c.bench_function("render/styled_text_graphics", |b| {
         b.iter(|| {
             let renderer = PdfRenderer::new();
             renderer
-                .render(black_box(&area_tree))
+                .convert(black_box(&arena))
                 .expect("bench/example: should succeed")
         });
     });
@@ -428,20 +395,11 @@ fn bench_render_complete_pipeline(c: &mut Criterion) {
                         .parse(cursor)
                         .expect("bench/example: should succeed");
 
-                    // Layout
-                    let engine = LayoutEngine::new();
-                    let area_tree = engine
-                        .layout(&arena)
-                        .expect("bench/example: should succeed");
-
                     // Render
                     let renderer = PdfRenderer::new();
-                    let pdf_doc = renderer
-                        .render(&area_tree)
-                        .expect("bench/example: should succeed");
-
-                    // Serialize
-                    pdf_doc.to_bytes().expect("bench/example: should succeed")
+                    renderer
+                        .convert(&arena)
+                        .expect("bench/example: should succeed")
                 });
             },
         );

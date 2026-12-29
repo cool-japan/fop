@@ -1,4 +1,4 @@
-//! Renders one area tree as PDF, SVG, PostScript and plain text.
+//! Converts one document to PDF, SVG, PostScript and plain text.
 //!
 //! `cargo run --example output_formats [DIRECTORY]`; the default is the
 //! directory for temporary files.
@@ -7,7 +7,6 @@
 //! lists the differences.
 
 use fop_core::FoTreeBuilder;
-use fop_layout::LayoutEngine;
 use fop_render::{PdfRenderer, PsRenderer, SvgRenderer, TextRenderer};
 use std::io::Cursor;
 use std::path::PathBuf;
@@ -37,21 +36,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map_or_else(std::env::temp_dir, PathBuf::from);
 
     let fo_tree = FoTreeBuilder::new().parse(Cursor::new(DOCUMENT))?;
-    let area_tree = LayoutEngine::new().layout(&fo_tree)?;
 
-    // An SVG file has one page; `render_to_svg_pages` returns one per page.
-    let svg = SvgRenderer::new().render_to_svg_pages(&area_tree)?;
+    let svg = SvgRenderer::new().convert(&fo_tree)?;
     let outputs = [
-        ("pdf", PdfRenderer::new().render(&area_tree)?.to_bytes()?),
-        ("svg", svg.concat().into_bytes()),
-        (
-            "ps",
-            PsRenderer::new().render_to_ps(&area_tree)?.into_bytes(),
-        ),
-        (
-            "txt",
-            TextRenderer::new().render_to_text(&area_tree)?.into_bytes(),
-        ),
+        ("pdf", PdfRenderer::new().convert(&fo_tree)?),
+        ("svg", svg.to_string().into_bytes()),
+        ("ps", PsRenderer::new().convert(&fo_tree)?.into_bytes()),
+        ("txt", TextRenderer::new().convert(&fo_tree)?.into_bytes()),
     ];
     for (extension, bytes) in outputs {
         let path = directory.join(format!("fop_formats.{extension}"));
