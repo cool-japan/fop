@@ -24,7 +24,7 @@
 //! # }
 //! ```
 //!
-//! - [`Input`] is a text, bytes, a file or a reader, with or without a [`Stylesheet`].
+//! - [`Input`] is a text, bytes, a file or a reader, with or without a `Stylesheet`.
 //! - [`Output`] is a format with its [options](OutputOptions), such as [`PdfOptions`] for
 //!   PDF/A, PDF/UA, tagged and encrypted files, and a [target](Target).
 //! - [`Context`] has the fonts, the configuration file, the access to files, limits, a
@@ -216,7 +216,8 @@ pub struct Report {
     /// The files that were written: one for all pages, or one for each
     pub files: Vec<PathBuf>,
     /// Everything that the author of the document or the user should know, in the order in
-    /// which it happened
+    /// which it happened. The place of an event is in the document, unless the event has
+    /// the parameter `stylesheet` or `path`, which names another file.
     pub events: Vec<Event>,
 }
 
@@ -236,16 +237,11 @@ pub fn process(input: Input<'_>, output: Output<'_>, context: &Context) -> Resul
         Settings::Pdf(settings) => settings.notes.clone(),
         _ => Vec::new(),
     };
-    let job = Job::new(context, configuration, Some(settings))?;
+    let mut job = Job::new(context, configuration, Some(settings))?;
+    job.keep_files(input.files());
     if let Target::File(path) = &target {
         files::look_at(path)?;
-        if let Some(file) = input.files().find(|file| is_same_file(file, path)) {
-            let message = format!(
-                "The output file would overwrite the input file: {}",
-                file.display()
-            );
-            return Err(Error::options(message));
-        }
+        job.refuse_source(path)?;
     }
     job.report_findings()?;
     notes.into_iter().try_for_each(|note| job.report(note))?;
@@ -288,13 +284,6 @@ fn parse(job: &Job, input: Input<'_>) -> Result<fop_core::FoTree> {
     let name = input.document.name();
     let document = input.document.read(job, "input file:")?;
     job.parse_content(&document, name.as_deref())
-}
-
-fn is_same_file(a: &Path, b: &Path) -> bool {
-    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => false,
-    }
 }
 
 /// The `file:` URI of a path, which can be relative to the working directory

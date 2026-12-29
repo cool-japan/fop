@@ -1,4 +1,5 @@
 use super::*;
+use std::sync::Arc;
 
 fn encrypt(options: EncryptionOptions) -> Result<Option<PdfSecurity>, PdfOptionError> {
     let options = PdfOptions {
@@ -176,5 +177,31 @@ fn options_and_configuration() {
         };
         let error = Settings::new(&options.into(), &configuration).expect_err("test: refused");
         assert_eq!(error.kind(), crate::ErrorKind::Options);
+    }
+}
+
+/// `Settings` are public, and a `Job` takes them as they are.
+#[test]
+fn settings_made_by_hand_are_checked() {
+    let job = |settings| {
+        let configuration = Arc::new(Configuration::default());
+        crate::Job::new(&crate::Context::new(), configuration, Some(settings)).map(|_| ())
+    };
+    let jpeg = |resolution, quality| Settings::Jpeg {
+        resolution,
+        quality,
+    };
+    for settings in [
+        Settings::Png { resolution: 0 },
+        Settings::Png { resolution: 10_001 },
+        jpeg(0, 85),
+        jpeg(96, 0),
+        jpeg(96, 101),
+    ] {
+        let error = job(settings.clone()).expect_err("test: refused");
+        assert_eq!(error.kind(), crate::ErrorKind::Options, "{settings:?}");
+    }
+    for settings in [Settings::Png { resolution: 10_000 }, jpeg(1, 100)] {
+        assert!(job(settings).is_ok());
     }
 }

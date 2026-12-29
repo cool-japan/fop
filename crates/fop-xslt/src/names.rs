@@ -6,16 +6,28 @@
 pub(crate) struct Names {
     /// Name and URI of the documents that the caller has named
     given: Vec<(String, String)>,
+    /// The name of the main stylesheet if it has no URI
+    without_uri: Option<String>,
 }
 
 impl Names {
-    pub(crate) fn new<'a>(sources: impl IntoIterator<Item = (&'a str, Option<&'a str>)>) -> Self {
+    pub(crate) fn new<'a>(
+        stylesheet: (&'a str, Option<&'a str>),
+        document: (&'a str, Option<&'a str>),
+    ) -> Self {
+        let (name, uri) = stylesheet;
         Self {
-            given: sources
+            without_uri: uri.is_none().then(|| name.to_string()),
+            given: [stylesheet, document]
                 .into_iter()
                 .filter_map(|(name, uri)| Some((name.to_string(), uri?.to_string())))
                 .collect(),
         }
+    }
+
+    /// The name of the main stylesheet if its instructions have no URI
+    pub(crate) fn without_uri(&self) -> Option<String> {
+        self.without_uri.clone()
     }
 
     /// The name for messages: that which the caller uses, the path below the directory
@@ -64,10 +76,16 @@ mod tests {
 
     #[test]
     fn names_are_short() {
-        let names = Names::new([
+        let names = Names::new(
             ("styles/main.xsl", Some("file:///home/x/styles/main.xsl")),
             ("standard input", None),
-        ]);
+        );
+        assert_eq!(names.without_uri(), None);
+        let names_of_text = Names::new(("standard input", None), ("a.xml", None));
+        assert_eq!(
+            names_of_text.without_uri().as_deref(),
+            Some("standard input")
+        );
         assert_eq!(
             names.of("file:///home/x/styles/main.xsl"),
             "styles/main.xsl"

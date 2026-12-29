@@ -33,6 +33,22 @@ fn a_stylesheet_that_is_wrong() {
     assert_eq!(error.code(), Some("XPST0003"));
 }
 
+/// Which of the two files is not well-formed decides about the kind.
+#[test]
+fn a_stylesheet_or_a_document_that_is_not_well_formed() {
+    let sheet = "<xsl:stylesheet version=\"1.0\" \
+                 xmlns:xsl=\"http://www.w3.org/1999/XSL/Transform\"/>";
+    for (document, sheet, kind) in [
+        ("<a/>", "<b></c>", ErrorKind::Stylesheet),
+        ("<b></c>", sheet, ErrorKind::Document),
+    ] {
+        let input = Input::text(document).with_stylesheet(Stylesheet::text(sheet));
+        let error = failure(input, &Context::new());
+        assert_eq!(error.kind(), kind, "{}", error.explain());
+        assert_eq!(error.location().map(|place| place.line), Some(1));
+    }
+}
+
 #[test]
 fn a_file_that_does_not_exist() {
     let directory = directory();

@@ -16,6 +16,7 @@ use fop_render::{Conversion, Engine};
 use fop_resources::{ImageStoreOptions, Uri};
 use std::fmt;
 use std::io::{self, Read};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// One conversion, for programs that show its progress or do something between its steps
@@ -55,6 +56,8 @@ pub struct Job {
     settings: Option<Settings>,
     services: fop_context::Context,
     sink: Arc<JobSink>,
+    /// The files that are read, and must not be written
+    sources: Vec<PathBuf>,
 }
 
 impl fmt::Debug for Job {
@@ -73,12 +76,13 @@ impl Job {
     ///
     /// # Errors
     ///
-    /// If there is a timeout, but no clock
+    /// If there is a timeout, but no clock, or a resolution or quality out of its range
     pub fn new(
         context: &Context,
         configuration: Arc<Configuration>,
         settings: Option<Settings>,
     ) -> Result<Self> {
+        settings.as_ref().map_or(Ok(()), Settings::check)?;
         let format = settings.as_ref().map(Settings::format);
         let sink = Arc::new(context.job_sink(format));
         let policy = context.event_policy(format, &configuration);
@@ -88,7 +92,30 @@ impl Job {
             configuration,
             settings,
             sink,
+            sources: context.files().map(Path::to_path_buf).collect(),
         })
+    }
+
+    /// Adds files that must not be written.
+    pub(crate) fn keep_files<'f>(&mut self, files: impl Iterator<Item = &'f Path>) {
+        self.sources.extend(files.map(Path::to_path_buf));
+    }
+
+    /// Fails if an output file is one of the files that are read.
+    pub(crate) fn refuse_source(&self, output: &Path) -> Result<()> {
+        // What does not exist yet is none of them.
+        let Ok(output) = std::fs::canonicalize(output) else {
+            return Ok(());
+        };
+        let mut sources = self.sources.iter();
+        let is_output = |file: &&PathBuf| std::fs::canonicalize(file).is_ok_and(|it| it == output);
+        match sources.find(is_output) {
+            Some(file) => Err(Error::options(format!(
+                "The output file would overwrite the input file: {}",
+                file.display()
+            ))),
+            None => Ok(()),
+        }
     }
 
     #[cfg(feature = "xslt")]

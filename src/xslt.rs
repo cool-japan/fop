@@ -104,8 +104,18 @@ fn failure(error: XsltError, job: &Job, message: impl FnOnce() -> String) -> Err
     let cause = Cause(error.to_string());
     let (kind, file, location, code) = match error {
         XsltError::Stopped(reason) => return job.stopped(reason),
-        XsltError::NotXml { file, location, .. } => {
-            (ErrorKind::Document, Some(file), Some(location), None)
+        XsltError::NotXml {
+            file,
+            is_stylesheet,
+            location,
+            ..
+        } => {
+            let kind = if is_stylesheet {
+                ErrorKind::Stylesheet
+            } else {
+                ErrorKind::Document
+            };
+            (kind, Some(file), Some(location), None)
         }
         XsltError::Stylesheet {
             file,

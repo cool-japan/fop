@@ -163,7 +163,7 @@ impl Context {
     }
 
     /// Sets what loads everything that documents, stylesheets and patterns name, in place of
-    /// [`Self::with_access`].
+    /// `with_access`.
     #[must_use]
     pub fn with_resolver(mut self, resolver: Arc<dyn ResourceResolver>) -> Self {
         self.resolver = Some(resolver);
@@ -275,7 +275,7 @@ impl Context {
     ///
     /// # Errors
     ///
-    /// See [`Configuration::read`]
+    /// Those of reading the configuration file: it does not exist, or a value is wrong
     pub fn configuration(&self, format: Option<Format>) -> Result<Arc<Configuration>> {
         #[cfg(feature = "config")]
         if let Some(path) = &self.configuration {
@@ -406,6 +406,16 @@ impl Context {
     #[cfg(feature = "xslt")]
     pub(crate) fn catalogs(&self) -> &[PathBuf] {
         &self.catalogs
+    }
+
+    /// The configuration file and the catalogs
+    pub(crate) fn files(&self) -> impl Iterator<Item = &Path> {
+        #[cfg(feature = "xslt")]
+        let catalogs = self.catalogs.iter();
+        #[cfg(not(feature = "xslt"))]
+        let catalogs = [].iter();
+        let files = self.configuration.iter().chain(catalogs);
+        files.map(PathBuf::as_path)
     }
 
     /// What references are relative to, if the input does not say it

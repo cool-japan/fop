@@ -363,7 +363,10 @@ impl<'t, 'c> Pages<'t, 'c> {
         self.tally.count(page.len())?;
         self.count += 1;
         match &mut self.to {
-            PagesTo::Files(files) => files.write(&page),
+            PagesTo::Files(files) => {
+                self.tally.job.refuse_source(&files.next_path())?;
+                files.write(&page)
+            }
             PagesTo::Receiver(receiver) => {
                 let number = self.count;
                 let failed = || format!("Failed to write page {number}");

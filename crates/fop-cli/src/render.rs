@@ -7,7 +7,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::error::{CliError, CliResult};
-use crate::job::{Job, Output};
+use crate::job::{Input, Job, Output};
 use crate::output::{self, Destination, Finished, Staging, Tally, Writer};
 use crate::session::Session;
 
@@ -37,7 +37,7 @@ pub fn convert(
     };
     match output.target.file().zip(file) {
         Some((path, file)) if format.has_a_file_per_page() => {
-            let mut pages = PageFiles::new(path, file, &tally);
+            let mut pages = PageFiles::new(path, file, &job.input, &tally);
             let written = make(Target::Pages(&mut |_, page| pages.add(&page)))?;
             Ok((Finished::Files(pages.staging), written))
         }
@@ -83,15 +83,17 @@ struct PageFiles<'t, 's> {
     path: PathBuf,
     /// The one that was looked at before the conversion
     first: Option<OutputFile>,
+    input: &'t Input,
     staging: Staging,
     tally: &'t Tally<'s>,
 }
 
 impl<'t, 's> PageFiles<'t, 's> {
-    fn new(path: &Path, first: OutputFile, tally: &'t Tally<'s>) -> Self {
+    fn new(path: &Path, first: OutputFile, input: &'t Input, tally: &'t Tally<'s>) -> Self {
         Self {
             path: path.to_path_buf(),
             first: Some(first),
+            input,
             staging: Staging::default(),
             tally,
         }
@@ -107,7 +109,11 @@ impl<'t, 's> PageFiles<'t, 's> {
         let path = output::page_file_name(&self.path, self.staging.len() + 1);
         let file = match self.first.take() {
             Some(file) => file,
-            None => output::output_file(&path)?,
+            None => {
+                // Only the name of the first page was known before the conversion.
+                self.input.refuse_as_output(&path)?;
+                output::output_file(&path)?
+            }
         };
         self.staging.write(&path, file, page)
     }

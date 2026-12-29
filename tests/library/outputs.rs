@@ -187,7 +187,26 @@ fn a_conversion_that_fails_leaves_files_alone() {
         assert_eq!(names(&directory), ["out.pdf"]);
         assert_eq!(std::fs::read(&old).expect("test: file"), b"old");
     }
-    // Also not the document itself
+    // Also not the document itself, whichever page would get its name
+    let input = write(&directory, "out-page2.svg", two_pages());
+    let output = Output::to_file(Format::Svg, directory.path().join("out.svg"));
+    let error = process(Input::file(&input), output, &Context::new()).expect_err("test: same");
+    assert_eq!(error.kind(), ErrorKind::Options);
+    assert!(error.to_string().contains("out-page2.svg"), "{error}");
+    assert_eq!(names(&directory), ["out-page2.svg", "out.pdf"]);
+
+    // nor the configuration file or a catalog
+    let configuration = write(&directory, "fop.xconf", "<fop/>");
+    let catalog = write(&directory, "catalog.xml", "<catalog/>");
+    let context = Context::new()
+        .with_configuration_file(&configuration)
+        .with_catalog(&catalog);
+    for file in [configuration, catalog] {
+        let output = Output::to_file(Format::Pdf, &file);
+        let error = process(Input::text(two_pages()), output, &context).expect_err("test: same");
+        assert_eq!(error.kind(), ErrorKind::Options);
+    }
+
     let input = write(&directory, "in.fo", two_pages());
     let output = Output::to_file(Format::Pdf, &input);
     let error = process(Input::file(&input), output, &Context::new()).expect_err("test: same");

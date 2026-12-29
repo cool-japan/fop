@@ -62,8 +62,13 @@ impl Files {
         Ok(files)
     }
 
+    /// The name of the next file
+    pub fn next_path(&self) -> PathBuf {
+        page_file_name(&self.requested, self.done.len() + 1)
+    }
+
     fn start(&mut self) -> Result<()> {
-        let path = page_file_name(&self.requested, self.done.len() + 1);
+        let path = self.next_path();
         let file = match self.first.take() {
             Some(file) => file,
             None => look_at(&path)?,

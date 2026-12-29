@@ -132,6 +132,7 @@ The output changes as well, and pages can break at other places. Besides what is
 - **`fo:leader`** with a `leader-pattern-width` of zero no longer ends the program.
 - **`fo:basic-link` in an inline** or link is laid out.
 - **Long expressions** with more than 500 operators in a property value are reported as invalid; they could exhaust the stack.
+- **SVG, PNG and JPEG with several pages**: a file such as `out-page2.svg` no longer overwrites the document or stylesheet that it was made from; the conversion ends with an error, like that for `out.svg`.
 - **Python**: wheels are not linked to `libpython` any more; with a current `maturin` they could not be built on Linux.
 - **WebAssembly**: `validate()` returns valid JSON whatever the error message contains.
 - **Text**: `&amp;`, `&#160;` and other references, text after comments and CDATA sections are no longer lost. Entities of the DTD and other encodings than UTF-8 are read.

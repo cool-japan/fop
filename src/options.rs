@@ -463,36 +463,46 @@ impl Settings {
     /// [`ErrorKind::Options`](crate::ErrorKind::Options)
     pub fn new(options: &OutputOptions, configuration: &Configuration) -> crate::Result<Self> {
         let resolution = |given: Option<u32>| {
-            let configured = || configuration.target_resolution;
-            let resolution = given.or_else(configured).unwrap_or(DEFAULT_RESOLUTION);
-            if (1..=MAX_RESOLUTION).contains(&resolution) {
-                return Ok(resolution);
-            }
-            Err(Error::options(format!(
-                "the resolution {resolution} is not from 1 to {MAX_RESOLUTION}"
-            )))
+            let configured = given.or(configuration.target_resolution);
+            configured.unwrap_or(DEFAULT_RESOLUTION)
         };
-        Ok(match options {
+        let settings = match options {
             OutputOptions::Pdf(options) => {
                 Self::Pdf(Box::new(PdfSettings::new(options, configuration)?))
             }
             OutputOptions::PostScript => Self::PostScript,
             OutputOptions::Svg => Self::Svg,
             OutputOptions::Png(options) => Self::Png {
-                resolution: resolution(options.resolution)?,
+                resolution: resolution(options.resolution),
             },
             OutputOptions::Jpeg(options) => Self::Jpeg {
-                resolution: resolution(options.resolution)?,
-                quality: match options.quality.unwrap_or(DEFAULT_JPEG_QUALITY) {
-                    quality @ 1..=100 => quality,
-                    other => {
-                        let message = format!("the JPEG quality {other} is not from 1 to 100");
-                        return Err(Error::options(message));
-                    }
-                },
+                resolution: resolution(options.resolution),
+                quality: options.quality.unwrap_or(DEFAULT_JPEG_QUALITY),
             },
             OutputOptions::Text => Self::Text,
-        })
+        };
+        settings.check()?;
+        Ok(settings)
+    }
+
+    /// Settings can also be made by hand.
+    pub(crate) fn check(&self) -> crate::Result<()> {
+        let (resolution, quality) = match *self {
+            Self::Png { resolution } => (resolution, DEFAULT_JPEG_QUALITY),
+            Self::Jpeg {
+                resolution,
+                quality,
+            } => (resolution, quality),
+            _ => return Ok(()),
+        };
+        let message = if !(1..=MAX_RESOLUTION).contains(&resolution) {
+            format!("the resolution {resolution} is not from 1 to {MAX_RESOLUTION}")
+        } else if !(1..=100).contains(&quality) {
+            format!("the JPEG quality {quality} is not from 1 to 100")
+        } else {
+            return Ok(());
+        };
+        Err(Error::options(message))
     }
 
     /// The format

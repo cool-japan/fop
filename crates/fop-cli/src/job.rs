@@ -118,6 +118,11 @@ impl Input {
         files.chain(catalogs.iter().map(PathBuf::as_path))
     }
 
+    /// Fails if a file of the output is one of the input files.
+    pub fn refuse_as_output(&self, target: &Path) -> CliResult<()> {
+        refuse_source(self.files(), target)
+    }
+
     fn is_xslt(&self) -> bool {
         matches!(self, Self::Xslt { .. })
     }
@@ -367,13 +372,7 @@ impl Job {
             }
         }
         for target in targets.into_iter().flatten().filter_map(Location::file) {
-            let mut sources = input.files().chain(config.as_deref());
-            if let Some(source) = sources.find(|source| same_file(source, target)) {
-                return Err(CliError::usage(format!(
-                    "The output file would overwrite the input file: {}",
-                    source.display()
-                )));
-            }
+            refuse_source(input.files().chain(config.as_deref()), target)?;
         }
 
         // --- Configuration file ---
@@ -691,6 +690,16 @@ fn pdf_error(error: &PdfOptionError) -> CliError {
         PdfOptionError::Password(reason) => format!("Encryption: {reason}"),
         other => other.to_string(),
     })
+}
+
+fn refuse_source<'f>(mut sources: impl Iterator<Item = &'f Path>, target: &Path) -> CliResult<()> {
+    match sources.find(|source| same_file(source, target)) {
+        Some(source) => Err(CliError::usage(format!(
+            "The output file would overwrite the input file: {}",
+            source.display()
+        ))),
+        None => Ok(()),
+    }
 }
 
 fn same_file(a: &Path, b: &Path) -> bool {
