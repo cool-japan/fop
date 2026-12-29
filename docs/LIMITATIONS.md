@@ -150,7 +150,9 @@ still be unusable.
 - Words with digits, addresses and the like are not hyphenated, and a word with a soft hyphen
   (U+00AD) is divided only there. Soft hyphens work without `hyphenate="true"`, too.
 - An added hyphen is shown in every script, also in those of India. In a PDF file its text is
-  a soft hyphen. Some readers nevertheless copy a hyphen or the end of the line.
+  a soft hyphen. Some readers nevertheless copy a hyphen or the end of the line. It is the
+  character U+2010, or `-` in fonts that have no U+2010 or a much wider one, as fonts for
+  Chinese and Japanese do. A `hyphenation-character` in the document is used as it is.
 - `hyphenation-keep` and `hyphenation-ladder-count` give way, with a warning, if there is no
   other way to set the text.
 - A word that is wider than its line, and cannot be hyphenated so that it fits, is broken at
@@ -172,7 +174,8 @@ still be unusable.
 - Vertical writing modes have no effect (warning). `reference-orientation` works.
 - `overflow="repeat"` of a container, and `clip` of a region with a rectangle, have no
   effect (warning).
-- A page whose region body has no width or height ends the conversion with an error.
+- A page whose region body has no width or height ends the conversion with an error. One that
+  reaches beyond the paper gives a warning (`layout.content-overflow`).
 - `page-width="indefinite"` has no effect if the height is not `indefinite` too (warning).
 - On a page with very many columns, or with columns that are very narrow, not every way to
   divide the text is tried (warning `layout.many-columns`, once for each such page).
@@ -180,10 +183,16 @@ still be unusable.
 
 ## Tables
 
-- The `height` of `fo:table`, a `writing-mode` of a table that is not that around it, and
-  `visibility="collapse"` of a column have no effect (warning). A row with it is left out, but
-  what its cells contain does not count for the widths of columns either, and cells that span
-  it are not clipped.
+- The `height` of `fo:table` is the least one, as in CSS 2.1 (17.5.3): if the rows need less,
+  the last one that is not in the header or footer grows, but not beyond a page. A table with a
+  height but without rows, or with a row that is higher than a page, has no height (warnings).
+- A `writing-mode` of a table that is not that around it has no effect (warning).
+- Rows and columns with `visibility="collapse"` are left out. What the cells of such a row, or
+  the cells that are only in such a column, contain does not count for widths and heights, and
+  cells that span it are not clipped. A column without a fixed width leaves its share to the
+  others.
+- A second `fo:table-header` or `fo:table-footer` is an error in the document (warning). It is
+  set as a part of the body where it stands, and is one in tagged PDF.
 - A caption beside its table (`caption-side="start"` or `"end"` and the like) is put before or
   after it (warning).
 - A header or footer with an `fo:retrieve-table-marker` has the same height on all pages where
@@ -204,16 +213,20 @@ still be unusable.
 - A gradient as `background-image`, an extension, is not painted, and
   `background-attachment="fixed"` counts as `scroll` (warnings).
 - Rounded corners (`fox:border-radius`, `fox:border-before-start-radius` and so on, with one
-  or two lengths, as in Apache FOP) need borders that are solid or double and alike on all
-  sides, or none. The picture of a background and the content are not cut off by them (warning
-  for the picture).
+  or two lengths, as in Apache FOP) need borders that are solid or double. Each corner is
+  judged by itself: the two borders that meet there have to be alike in style and colour, or
+  one or both are missing; it is square otherwise (warning). The content is not cut off by
+  round corners; backgrounds are, with their pictures.
+- The filters of an SVG picture have an allowance of work, about two seconds of a usual
+  computer. Beyond it they are calculated with fewer pixels, and those that are still too much
+  are left out (warnings).
 
 ## Output formats
 
 | Format | Limits |
 |---|---|
 | PDF | The standard fonts are not embedded; all others are, but no WOFF, Type 1 or CFF2 fonts. A character without a font is printed as a box. `show-destination="new"` opens a new window only for PDF files on the same computer (warning otherwise). Of `pdf:catalog`, only the entries in [USAGE.md](../crates/fop-cli/USAGE.md#what-a-document-can-say-about-its-pdf-file) have an effect. Links can lead to embedded files, bookmarks cannot (warning). PDF/X, forms and PDF 2.0 are missing |
-| Tagged PDF, PDF/UA | `-a` writes the structure of the document, and `--pdf-ua` writes PDF/UA-1 or fails with a list of what stands in the way. The structure was compared with the documents by the validator of this program for the whole acceptance corpus and for random documents, and looked at with `pdfinfo` of poppler for some of them. **No independent validator** such as veraPDF or PAC was run, and no screen reader was tried. What only people can judge is not checked: whether a text describes its picture, whether headings are marked with `role` (an `fo:block` is a paragraph otherwise), whether tables are used for tables, and contrast. PDF/UA leaves out links in headers and footers (warning). A `role` with a URI has no effect (warning). `keep-empty-tags` of the configuration file has none either: of the objects without content only cells of tables get a tag. Below `fo:root`, only language, script and country of `xml:lang` are written, not variants such as in `de-1996` or private languages. With `-a` alone, roles that do not fit into each other are written as they are; `--validate --strict` finds them, and `--pdf-ua` refuses them. The tree is in memory until the end of the file, unlike the pages |
+| Tagged PDF, PDF/UA | `-a` writes the structure of the document, and `--pdf-ua` writes PDF/UA-1 or fails with a list of what stands in the way. The structure was compared with the documents by the validator of this program for the whole acceptance corpus and for random documents, and looked at with `pdfinfo` of poppler for some of them. **No independent validator** such as veraPDF or PAC was run, and no screen reader was tried. What only people can judge is not checked: whether a text describes its picture, whether headings are marked with `role` (an `fo:block` is a paragraph otherwise), whether tables are used for tables, and contrast. PDF/UA leaves out links in headers and footers (warning). A `role` with a URI has no effect (warning). `keep-empty-tags` of the configuration file has none either: of the objects without content only cells of tables get a tag. An `xml:lang` that is not a language tag is left out (warning `render.language-ignored`). With `-a` alone, roles that do not fit into each other are written as they are; `--validate --strict` finds them, and `--pdf-ua` refuses them. The tree is in memory until the end of the file, unlike the pages |
 | PDF/A | `--pdfa` writes PDF/A-1a, 1b, 2a, 2b, 2u, 3a, 3b and 3u, or fails with a list of what stands in the way. The files are written to the rules of ISO 19005-1, -2 and -3, and checked by the validator of this program only, **not with an independent validator** such as veraPDF. All text has to be in embedded fonts; similar ones of the system, such as Liberation, take the place of the standard fonts. Level A has the structure of tagged PDF, with the limits above; in PDF/A-1a, the groups of rows of a table have no elements, because PDF 1.4 has none. Colours in CMYK are refused, because the output intent is sRGB. PDF/A-1 refuses transparency; that of pictures can be mixed with white. It also refuses pictures with 16 bits per component and leaves out ICC profiles of version 4 (warning). In a packet of XMP metadata, unknown properties without an extension schema and values of the wrong type are refused; the properties for TIFF and EXIF are not checked. PDF/A-2 refuses embedded files, even those that are PDF/A |
 | Encryption | Passwords on the command line can be seen by other users of the computer; in a configuration file they are plain text. Encrypted files cannot be checked with `--render-verify` |
 | SVG | Fonts are named, not embedded. Without them, a viewer shows other letters, but in the right places; Arabic and Indian words have one place each. Links to other pages are left out (warning) |
@@ -236,7 +249,11 @@ still be unusable.
   not the length of a string or of a sequence, or the memory for many of them at once: a
   hostile stylesheet that makes them longer and longer uses up the memory before the time
   limit ends it. Run those of strangers in a process with a limit of its own.
-- The time limit works at any moment, except while the document is parsed.
+- The time limit and Ctrl-C work at any moment, except while the document is parsed and while
+  one filter of an SVG picture is calculated. A filter does not begin if the time that is left
+  is not enough for it.
+- A run that is ended by force (SIGKILL, or a loss of power) leaves its temporary files; see
+  [USAGE.md](../crates/fop-cli/USAGE.md#output-files-and-failures).
 - `--validate-only` calls a document valid if it can be read. Elements that are
   not allowed where they are give a warning only.
 - Python and WebAssembly have no options for PNG, JPEG and PostScript output,

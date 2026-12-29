@@ -200,7 +200,8 @@ are no part of the content. The document can say more:
 - `fox:alt-text` describes a picture. One without it gives the warning
   `render.missing-alternative-text`. `fox:abbreviation` writes out an abbreviation. The
   prefix `fox` stands for `http://xmlgraphics.apache.org/fop/extensions`.
-- `xml:lang` tells the language, on `fo:root` for the whole document.
+- `xml:lang` tells the language, on `fo:root` for the whole document. One that is not a
+  language tag such as `en` or `pt-BR` gives the warning `render.language-ignored`.
 
 `--pdf-ua` needs embedded fonts, a title (`--title`, or in the metadata of the document), a
 language on `fo:root`, a text for each picture, headings that leave out no level, and roles
@@ -339,7 +340,9 @@ fop input.fo output.pdf --allow pictures --abort-on error
 A run that is stopped has the exit code 1 (3 with `--validate-only`), and leaves no
 output file. A picture or a font beyond its limit does not stop the run; it is left
 out, with a message. Pages, areas and the output are counted while they are made, so that a
-run stops at the first one that is too much.
+run stops at the first one that is too much. The filters of SVG pictures have a limit of their
+own, which cannot be changed: beyond about two seconds of work they get fewer pixels, or are
+left out, with a warning.
 
 ```bash
 fop input.fo output.pdf --strict-limits --limit pages=500 --timeout 60
@@ -401,19 +404,35 @@ The environment variable `RUST_LOG` selects log messages in detail, for example
 | 3 | the document or the PDF is not valid (`--validate-only`, `--validate`, `--render-verify`) |
 | 4 | a file, stdin or stdout could not be read or written, or the reader of stdout stopped reading |
 | 70 | internal error |
+| 129, 130, 143 | the run was stopped by SIGHUP, by SIGINT (Ctrl-C) or by SIGTERM |
 
 ## Output files and failures
 
 The document is written to a temporary file in the target directory and renamed
 when it is complete, so the output file is never incomplete. This needs write
-permission for the directory. If the program is killed or interrupted with Ctrl-C, it cannot
-clean up: temporary files with names like `.fop-1234-0.tmp` stay behind and can be deleted.
+permission for the directory. Several runs may write the same file at the same time: each has a
+temporary file of its own, and the last one that ends gives the file its content. (Runs that
+write images with one name for each page at the same time can mix their pages.)
+
+Ctrl-C, SIGTERM and, on Unix, a closed terminal stop the run in the same way as a failure: the
+temporary files are removed, and an older file with the name of the output is left as it was.
+The exit code is 128 and the number of the signal. A second signal ends the program at once,
+without waiting for the step that is being done, but also without temporary files. Signals that
+were ignored when the program started, as with `nohup`, stay ignored. **SIGKILL (`kill -9`) and
+a loss of power leave no time for that**: temporary files with names like `.fop-1234-0.tmp`, where
+the first number is that of the process, stay behind in the target directory and can be deleted
+when that process is gone.
 
 If the run fails, for whatever reason, there is no new output file, and **an older file with
 the same name is left as it was**. A script has to look at the exit code. (Apache FOP
 deletes the older file.) Of several images, either all files appear or none does; files of
 an earlier run for pages that the document no longer has are not removed. A device or a
 pipe that is named as the output file gets the document at the end.
+
+An output file that is also an input file is refused, with exit code 2, also if a symbolic link
+hides it. A full disk, a directory without permission and a pipe that nobody reads any more end
+the run with exit code 4. If stdout is closed when the program starts (`>&-`), the document is
+lost without an error, because the system puts `/dev/null` in its place.
 
 ## Command lines of Apache FOP
 

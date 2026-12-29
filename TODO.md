@@ -13,7 +13,7 @@ the finding; there is none at present.
 
 - [x] **0. Tests and foundation**: acceptance corpus, fuzz targets, corrected
   documentation, licences, dependency policy
-- [ ] **1. Severe defects outside the layout engine**: lost text, rejected
+- [x] **1. Severe defects outside the layout engine**: lost text, rejected
   documents, PDF colours and standard fonts, encryption, PostScript, SVG and
   raster output, crashes
 - [x] **2. Styles**: one computed style per element, with inheritance,

@@ -63,6 +63,7 @@ EXIT CODES:
         (--validate-only, --validate, --render-verify)
     4   a file, stdin or stdout could not be read or written
     70  internal error
+    129, 130, 143   the run was stopped by SIGHUP, by SIGINT (Ctrl-C) or by SIGTERM
 
 The output file appears when it is complete. After a failure there is no new one, and an
 older file with its name is as it was.";
