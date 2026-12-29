@@ -87,12 +87,15 @@ let pdf = PdfRenderer::new().convert(&fo_tree)?;
 | `ParallelRenderer` | `Conversion::lay_out_in_two_threads` |
 | `FontConfig`, `with_font_config`, `with_system_fonts` | `FontSetBuilder` of `fop-fonts` and an `Engine`; its `Conversion` goes to `for_conversion` or `with_conversion` |
 | `AreaTree`, `Area`, `AreaType` for looking at a layout | a `PageSink` for `DocumentLayout`, which gets each `PageArea`; see the example `layout_demo` |
+| `KnuthPlassBreaker`, `PageBreaker`, `TableLayout`, `ColumnWidth`, `ListLayout`, `ListMarkerStyle`, `measure_text_width` and the module `layout` | gone; `DocumentLayout` does the work of all of them |
 | `SimpleDocumentBuilder`, `PdfPage`, `PdfGraphics`, `PsDocument`, `SvgGraphics` and other builders of pages by hand | an XSL-FO document; there is no writer for single drawing commands. A finished page of SVG is an `SvgPage` |
 | `PdfDocument::to_bytes`, `add_page`, `embed_font` and so on | `PdfDocument` has only the settings of a file: information, bookmarks, version, compression, PDF/A and encryption |
 | `ImageInfo`, `ImagePlacement`, `ImageFormat` of `fop-render` | `ImageStore` and `ImageFormat` of `fop-resources` |
 | `extract_dc_fields`, `generate_xmp_metadata` | `PdfDocument::info` has the entries of the document; the XMP packet is made from it |
+| the modules in `fop_render::pdf`, such as `compliance`, `document`, `security` and `validator` | the names in `fop_render::pdf` |
+| `PdfFont`, `FontManager`, `ImageXObject`, `PdfBuiltinFont`, `extract_outline_from_fo_tree` | gone; the renderer writes fonts, pictures and bookmarks by itself |
 | `FontMetrics`, `FontRegistry` | `StandardFont` of `fop-types`, and `FontSession` of `fop-fonts` for all other fonts |
-| `Expression`, `EvalContext`, `Percentage`, `LengthUnit`, `FontContext`, `Size`, `Rect` of `fop-types`; `PropertyList`, `PropertyId`, `PropertyValue`, `PropertyValidator`, `ShorthandExpander`, `NestingValidator`, `EntityResolver` of `fop-core` | gone; `ComputedStyle` has the finished values |
+| `Expression`, `EvalContext`, `Percentage`, `LengthUnit`, `FontContext`, `Size`, `Rect` of `fop-types`; `PropertyList`, `PropertyId`, `PropertyValue`, `PropertyValidator`, `ShorthandExpander`, `NestingValidator`, `EntityResolver`, `Namespace`, `RelativeFontSize` of `fop-core` | gone; `ComputedStyle` has the finished values |
 | `FopError::XmlErrorWithLocation` | `FopError::XmlError`. Variants that nothing returned are gone |
 | the modules `image`, `parallel`, `ps`, `raster`, `svg`, `text` of `fop-render` | the names at the root of the crate |
 | the modules `error`, `glyph`, `graphics`, `image`, `rasterizer`, `text_extract` of `fop-pdf-renderer` | the names at the root of the crate, and in `content` those that a `DrawCommand` has; `PdfRenderer::extract_text` and `render_page` do the work |

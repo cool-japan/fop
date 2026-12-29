@@ -155,6 +155,21 @@ fn borders_of_the_body_do_not_move_it() {
     );
     let tree = document(&master, &flow("", ""));
     assert_eq!(rects(&geometry(&tree, 0))[0], [20, 20, 260, 160]);
+    let job = Job::new();
+    job.pages(&tree);
+    let messages: Vec<_> = job
+        .events
+        .take()
+        .iter()
+        .map(|e| e.message.clone())
+        .collect();
+    assert_eq!(
+        messages,
+        [
+            "border-width of fo:region-body has to be 0 and is taken as that",
+            "padding of fo:region-body has to be 0 and is taken as that",
+        ]
+    );
 }
 
 /// Extents that take more than there is leave regions without a size, not negative ones.

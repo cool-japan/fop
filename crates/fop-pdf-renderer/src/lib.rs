@@ -58,6 +58,11 @@ pub use error::{PdfRenderError, Result};
 pub use limits::{Limits, RenderOptions};
 pub use rasterizer::RasterPage;
 
+/// The examples of the README are tests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;
+
 /// High-level PDF renderer
 ///
 /// Parses a PDF document and provides page rendering capabilities.

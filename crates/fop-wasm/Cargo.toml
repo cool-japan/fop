@@ -26,7 +26,6 @@ tiff = ["fop-render/tiff"]
 gif = ["fop-render/gif"]
 
 [dependencies]
-fop-types = { workspace = true }
 fop-context = { workspace = true }
 fop-resources = { workspace = true }
 fop-fonts = { workspace = true }

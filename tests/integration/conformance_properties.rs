@@ -405,7 +405,7 @@ fn conformance_relative_font_size() {
 }
 
 // ---------------------------------------------------------------------------
-// Area tree serialization
+// Places on the page
 // ---------------------------------------------------------------------------
 
 /// XSL-FO 1.1, 4.5: Times of 12pt in a line of 14.4pt has its baseline

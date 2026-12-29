@@ -43,7 +43,7 @@ fop-pdf-renderer = "0.2"
 
 ### Render a single page to a PNG file
 
-```rust
+```rust,no_run
 use fop_pdf_renderer::PdfRenderer;
 
 fn main() -> fop_pdf_renderer::Result<()> {
@@ -61,7 +61,7 @@ fn main() -> fop_pdf_renderer::Result<()> {
 
 ### Render a page to in-memory RGBA pixels
 
-```rust
+```rust,no_run
 use fop_pdf_renderer::PdfRenderer;
 
 fn main() -> fop_pdf_renderer::Result<()> {
@@ -93,7 +93,7 @@ fn main() -> fop_pdf_renderer::Result<()> {
 
 ### Render all pages
 
-```rust
+```rust,no_run
 use fop_pdf_renderer::PdfRenderer;
 
 fn main() -> fop_pdf_renderer::Result<()> {
@@ -115,7 +115,7 @@ fn main() -> fop_pdf_renderer::Result<()> {
 
 ### Working with RasterPage directly
 
-```rust
+```rust,no_run
 use fop_pdf_renderer::{PdfRenderer, RasterPage};
 
 fn main() -> fop_pdf_renderer::Result<()> {
@@ -141,7 +141,7 @@ fn main() -> fop_pdf_renderer::Result<()> {
 
 By default a page with unsupported content is rendered as far as possible. To verify a PDF, use strict mode: `Ok` then means that everything was interpreted.
 
-```rust
+```rust,no_run
 use fop_pdf_renderer::{Limits, PdfRenderer, RenderOptions};
 
 fn verify(pdf: &[u8]) -> fop_pdf_renderer::Result<()> {
@@ -162,7 +162,7 @@ fn verify(pdf: &[u8]) -> fop_pdf_renderer::Result<()> {
 
 ### Error handling
 
-```rust
+```rust,no_run
 use fop_pdf_renderer::{PdfRenderer, PdfRenderError};
 
 fn render(path: &str) -> fop_pdf_renderer::Result<()> {
@@ -274,7 +274,7 @@ Key internal modules:
 
 `fop-pdf-renderer` was written to check the output of `fop-render`, the PDF backend of [COOLJAPAN FOP](https://github.com/cool-japan/fop). With the option `--render-verify`, the `fop` command reads and rasterizes its own PDF file. A program can do the same and keep the image:
 
-```rust
+```rust,no_run
 fn verify_pdf(pdf_bytes: &[u8]) -> fop_pdf_renderer::Result<()> {
     let renderer = fop_pdf_renderer::PdfRenderer::from_bytes(pdf_bytes)?;
     let image = renderer.render_page(0, 150.0)?;
