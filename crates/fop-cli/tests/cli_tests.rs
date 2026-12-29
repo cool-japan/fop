@@ -14,6 +14,10 @@ mod documentation;
 mod failures;
 #[path = "cli/options.rs"]
 mod options;
+#[path = "cli/pages.rs"]
+mod pages;
+#[path = "cli/pdf.rs"]
+mod pdf;
 #[path = "cli/pdf_options.rs"]
 mod pdf_options;
 #[path = "cli/resources.rs"]

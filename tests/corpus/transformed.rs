@@ -49,8 +49,7 @@ const DOCUMENT: &str = "<article><title>Title</title><p>p0</p><p>p1<note>one</no
 
 fn files(tree: &FoTree) -> Files {
     let conversion = Engine::default().conversion(Context::default(), POLICY);
-    let files = Files::of_pages(&conversion, tree).expect("test: files");
-    files
+    Files::of_pages(&conversion, tree).expect("test: files")
 }
 
 /// The body is 220 x 100 at (10, 10), and its columns are 100 wide. The heading and the two

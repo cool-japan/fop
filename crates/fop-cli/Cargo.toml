@@ -56,3 +56,5 @@ serde_json = { workspace = true }
 [dev-dependencies]
 tempfile = { workspace = true }
 assert_cmd = { workspace = true }
+# The PDF reader of the tests
+oxiarc-deflate = { workspace = true }

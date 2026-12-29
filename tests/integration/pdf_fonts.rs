@@ -352,7 +352,7 @@ fn standard_fonts_in_pdfa() {
         )
     };
     let error = pdfa(&engine, flow);
-    let error = error.err().expect("test: no fonts").to_string();
+    let error = error.expect_err("test: no fonts").to_string();
     let reason = "the output must contain its fonts, but there is no font for \"serif\"";
     assert!(error.contains(reason), "{error}");
 
