@@ -8,13 +8,16 @@
 
 use crate::error::Failure;
 use crate::guard::guarded;
-use crate::js::ConsoleSink;
+use crate::js::{self, ConsoleSink};
 use crate::options::{self, Options};
 use crate::processor::FopProcessor;
 use fop::{CollectSink, EventSink, Format};
 use fop_core::FoTreeBuilder;
 use std::sync::Arc;
 use wasm_bindgen::prelude::*;
+
+/// The name of the argument in errors
+const DOCUMENT: &str = "the document";
 
 /// FOP converter for JavaScript
 ///
@@ -54,7 +57,11 @@ impl FopConverter {
     /// # Returns
     /// PDF bytes as Uint8Array
     #[wasm_bindgen(js_name = convertToPdf)]
-    pub fn convert_to_pdf(&self, fo_xml: &str) -> Result<Vec<u8>, JsValue> {
+    pub fn convert_to_pdf(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "string")] fo_xml: &JsValue,
+    ) -> Result<Vec<u8>, JsValue> {
+        let fo_xml = &js::text(DOCUMENT, fo_xml)?;
         Ok(self.convert(fo_xml, Format::Pdf)?)
     }
 
@@ -66,7 +73,11 @@ impl FopConverter {
     /// # Returns
     /// SVG content as a string
     #[wasm_bindgen(js_name = convertToSvg)]
-    pub fn convert_to_svg(&self, fo_xml: &str) -> Result<String, JsValue> {
+    pub fn convert_to_svg(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "string")] fo_xml: &JsValue,
+    ) -> Result<String, JsValue> {
+        let fo_xml = &js::text(DOCUMENT, fo_xml)?;
         Ok(self.convert_to_string(fo_xml, Format::Svg)?)
     }
 
@@ -78,7 +89,11 @@ impl FopConverter {
     /// # Returns
     /// Plain text content
     #[wasm_bindgen(js_name = convertToText)]
-    pub fn convert_to_text(&self, fo_xml: &str) -> Result<String, JsValue> {
+    pub fn convert_to_text(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "string")] fo_xml: &JsValue,
+    ) -> Result<String, JsValue> {
+        let fo_xml = &js::text(DOCUMENT, fo_xml)?;
         Ok(self.convert_to_string(fo_xml, Format::Text)?)
     }
 
@@ -89,14 +104,12 @@ impl FopConverter {
     ///
     /// # Returns
     /// Validation result as a JSON string
-    pub fn validate(&self, fo_xml: &str) -> Result<String, JsValue> {
-        Ok(match guarded(|| Self::fo_validate(fo_xml))? {
-            Ok(nodes) => format!(r#"{{"valid": true, "nodes": {nodes}}}"#),
-            Err(error) => {
-                let error = serde_json::Value::from(error);
-                format!(r#"{{"valid": false, "error": {error}}}"#)
-            }
-        })
+    pub fn validate(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "string")] fo_xml: &JsValue,
+    ) -> Result<String, JsValue> {
+        let fo_xml = &js::text(DOCUMENT, fo_xml)?;
+        Ok(Self::validation(fo_xml)?)
     }
 
     /// Get version information
@@ -115,14 +128,18 @@ impl Default for FopConverter {
 ///
 /// Convenience function for simple one-off conversions.
 #[wasm_bindgen(js_name = convertFoToPdf)]
-pub fn convert_fo_to_pdf(fo_xml: &str) -> Result<Vec<u8>, JsValue> {
+pub fn convert_fo_to_pdf(
+    #[wasm_bindgen(unchecked_param_type = "string")] fo_xml: &JsValue,
+) -> Result<Vec<u8>, JsValue> {
     let converter = FopConverter::new();
     converter.convert_to_pdf(fo_xml)
 }
 
 /// One-shot SVG conversion function
 #[wasm_bindgen(js_name = convertFoToSvg)]
-pub fn convert_fo_to_svg(fo_xml: &str) -> Result<String, JsValue> {
+pub fn convert_fo_to_svg(
+    #[wasm_bindgen(unchecked_param_type = "string")] fo_xml: &JsValue,
+) -> Result<String, JsValue> {
     let converter = FopConverter::new();
     converter.convert_to_svg(fo_xml)
 }
@@ -147,8 +164,18 @@ impl FopConverter {
         };
         let options = Options::from(format);
         #[cfg(target_arch = "wasm32")]
-        let options = crate::js::with_date(options);
+        let options = js::with_date(options);
         guarded(|| FopProcessor::new().convert_with(fo_xml.into(), options, sink)).flatten()
+    }
+
+    pub(crate) fn validation(fo_xml: &str) -> Result<String, Failure> {
+        Ok(match guarded(|| Self::fo_validate(fo_xml))? {
+            Ok(nodes) => format!(r#"{{"valid": true, "nodes": {nodes}}}"#),
+            Err(error) => {
+                let error = serde_json::Value::from(error);
+                format!(r#"{{"valid": false, "error": {error}}}"#)
+            }
+        })
     }
 
     fn convert_to_string(&self, fo_xml: &str, format: Format) -> Result<String, Failure> {

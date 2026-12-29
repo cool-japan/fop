@@ -72,23 +72,50 @@ pub fn guarded<T>(work: impl FnOnce() -> T) -> Result<T, Failure> {
     match (result, ended) {
         (Some(result), Ok(_)) => Ok(result),
         (_, ended) => {
-            let thrown = ended.err().and_then(|thrown| {
-                let error = thrown.dyn_into::<js_sys::Error>().ok()?;
-                Some(String::from(error.message()))
-            });
-            // A panic and a lack of memory end in the instruction `unreachable`, at places
-            // where the memory is in order.
-            let is_orderly = |message: &String| message.to_lowercase().contains("unreachable");
+            let thrown = ended.err();
             if panic.is_none() && !thrown.as_ref().is_some_and(is_orderly) {
                 IS_UNRELIABLE.set(true);
             }
-            let reason = panic.or(thrown);
+            let reason = panic.or_else(|| {
+                let error = thrown?.dyn_into::<js_sys::Error>().ok()?;
+                Some(String::from(error.message()))
+            });
             let reason = reason.unwrap_or_else(|| "it has no result".into());
             Err(Failure::internal(format!(
                 "The call has ended abnormally: {reason}"
             )))
         }
     }
+}
+
+/// Whether the memory is in order after this ended a call. A panic and a lack of memory end
+/// in the instruction `unreachable`, and what a function of JavaScript throws ends the call
+/// at the place that has called it. Everything else can happen anywhere.
+#[cfg(target_arch = "wasm32")]
+fn is_orderly(thrown: &wasm_bindgen::JsValue) -> bool {
+    use wasm_bindgen::JsCast;
+
+    let Some(error) = thrown.dyn_ref::<js_sys::Error>() else {
+        return true;
+    };
+    let message = String::from(error.message()).to_lowercase();
+    if error.is_instance_of::<js_sys::WebAssembly::RuntimeError>() {
+        return message.contains("unreachable");
+    }
+    // The engines of Chrome and Safari, and that of Firefox
+    !(message.contains("call stack") || message.contains("recursion"))
+}
+
+/// Whether the memory is in order, as far as this is known
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn is_reliable() -> bool {
+    !state::IS_UNRELIABLE.get()
+}
+
+/// Whether the memory is in order, as far as this is known
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn is_reliable() -> bool {
+    true
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -103,7 +130,7 @@ mod state {
     }
 }
 
-/// Calls a function of the program, which can use the converter in turn.
+/// Runs code of the program, which can use the converter in turn.
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn outside<T>(call: impl FnOnce() -> T) -> T {
     state::IS_OPEN.set(true);
@@ -112,7 +139,7 @@ pub(crate) fn outside<T>(call: impl FnOnce() -> T) -> T {
     result
 }
 
-/// Calls a function of the program, which can use the converter in turn.
+/// Runs code of the program, which can use the converter in turn.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn outside<T>(call: impl FnOnce() -> T) -> T {
     call()

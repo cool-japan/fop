@@ -4,7 +4,7 @@
 //! native tests can use it.
 
 use crate::error::Failure;
-use crate::guard::guarded;
+use crate::guard::{self, guarded};
 use crate::js;
 use crate::options::{self, Options, XmlFile};
 use fop::{Context, Event, EventSink, Input, Limits, Output, Report, Severity};
@@ -16,7 +16,7 @@ use fop_resources::{
 };
 use serde_json::Value;
 use std::borrow::Cow;
-use std::cell::OnceCell;
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -56,7 +56,7 @@ pub struct FopProcessor {
     on_event: Option<js_sys::Function>,
     /// Made of all others, and with the fonts that are read already. Every method that
     /// changes one of them removes it.
-    context: OnceCell<Context>,
+    context: RefCell<Option<Context>>,
 }
 
 /// What is converted
@@ -86,8 +86,11 @@ impl FopProcessor {
     /// families for `font-family`. Throws a `FopError` if it cannot be used, as all methods
     /// do.
     #[wasm_bindgen(js_name = addFont)]
-    pub fn add_font(&mut self, bytes: &[u8]) -> Result<Vec<String>, JsValue> {
-        guarded(|| self.add_font_bytes(bytes))
+    pub fn add_font(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "Uint8Array | ArrayBuffer")] bytes: &JsValue,
+    ) -> Result<Vec<String>, JsValue> {
+        guarded(|| self.add_font_bytes(&js::file("the font", bytes)?))
             .flatten()
             .map_err(JsValue::from)
     }
@@ -95,16 +98,28 @@ impl FopProcessor {
     /// Adds a file that documents can name, such as a picture or a stylesheet. `uri` can be
     /// relative to the base URI. The processor never loads anything by itself.
     #[wasm_bindgen(js_name = addResource)]
-    pub fn add_resource(&mut self, uri: &str, bytes: &[u8]) -> Result<(), JsValue> {
-        guarded(|| self.add_resource_bytes(uri, bytes))
-            .flatten()
-            .map_err(JsValue::from)
+    pub fn add_resource(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "string")] uri: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "Uint8Array | ArrayBuffer")] bytes: &JsValue,
+    ) -> Result<(), JsValue> {
+        guarded(|| {
+            let uri = js::text("the URI", uri)?;
+            let bytes = js::file(&uri, bytes)?;
+            self.add_resource_bytes(&uri, &bytes)
+        })
+        .flatten()
+        .map_err(JsValue::from)
     }
 
     /// Sets the absolute URI that references are relative to: that of the document, or a
     /// directory with a slash at the end. `undefined` removes it.
     #[wasm_bindgen(js_name = setBaseUri)]
-    pub fn set_base_uri(&mut self, uri: Option<String>) -> Result<(), JsValue> {
+    pub fn set_base_uri(
+        &mut self,
+        #[wasm_bindgen(unchecked_optional_param_type = "string | null")] uri: &JsValue,
+    ) -> Result<(), JsValue> {
+        let uri = js::optional_text("the base URI", uri)?;
         self.set_base(uri.as_deref()).map_err(JsValue::from)
     }
 
@@ -114,7 +129,8 @@ impl FopProcessor {
     #[wasm_bindgen(js_name = setConfiguration)]
     pub fn set_configuration(
         &mut self,
-        #[wasm_bindgen(unchecked_param_type = "string | Uint8Array | undefined")] file: &JsValue,
+        #[wasm_bindgen(unchecked_optional_param_type = "string | Uint8Array | ArrayBuffer | null")]
+        file: &JsValue,
     ) -> Result<(), JsValue> {
         let file = if file.is_undefined() || file.is_null() {
             None
@@ -126,7 +142,7 @@ impl FopProcessor {
         let result = guarded(|| self.set_configuration_file(file));
         if result.is_err() {
             self.configuration = before;
-            self.context.take();
+            self.forget_context();
         }
         result.flatten().map_err(JsValue::from)
     }
@@ -134,8 +150,14 @@ impl FopProcessor {
     /// Uses a resource with patterns for hyphenation, in the format of Apache FOP or of TeX,
     /// for a language such as `de` or `de-CH`.
     #[wasm_bindgen(js_name = addHyphenation)]
-    pub fn add_hyphenation(&mut self, language: &str, uri: &str) -> Result<(), JsValue> {
-        self.add_patterns(language, uri).map_err(JsValue::from)
+    pub fn add_hyphenation(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "string")] language: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "string")] uri: &JsValue,
+    ) -> Result<(), JsValue> {
+        let language = js::text("the language", language)?;
+        let uri = js::text("the URI", uri)?;
+        self.add_patterns(&language, &uri).map_err(JsValue::from)
     }
 
     /// Replaces the limits. `strict` starts from low ones, for documents of strangers;
@@ -152,7 +174,11 @@ impl FopProcessor {
     /// Sets the greatest number of milliseconds for one conversion. `undefined` removes
     /// it.
     #[wasm_bindgen(js_name = setTimeout)]
-    pub fn set_timeout(&mut self, milliseconds: Option<f64>) -> Result<(), JsValue> {
+    pub fn set_timeout(
+        &mut self,
+        #[wasm_bindgen(unchecked_optional_param_type = "number | null")] milliseconds: &JsValue,
+    ) -> Result<(), JsValue> {
+        let milliseconds = js::optional_number("the timeout", milliseconds)?;
         self.set_timeout_milliseconds(milliseconds)
             .map_err(JsValue::from)
     }
@@ -163,10 +189,11 @@ impl FopProcessor {
     #[wasm_bindgen(js_name = onEvent)]
     pub fn on_event(
         &mut self,
-        #[wasm_bindgen(unchecked_param_type = "((event: FopEvent) => unknown) | undefined")]
-        callback: Option<js_sys::Function>,
-    ) {
-        self.on_event = callback;
+        #[wasm_bindgen(unchecked_optional_param_type = "((event: FopEvent) => unknown) | null")]
+        callback: &JsValue,
+    ) -> Result<(), JsValue> {
+        self.on_event = js::optional_function("what gets the events", callback)?;
+        Ok(())
     }
 
     /// Replaces the severities of events: the keys are their names, or the beginning of
@@ -184,8 +211,9 @@ impl FopProcessor {
     #[wasm_bindgen(js_name = setAbortOn)]
     pub fn set_abort_on(
         &mut self,
-        #[wasm_bindgen(unchecked_param_type = "FopSeverity | undefined")] severity: Option<String>,
+        #[wasm_bindgen(unchecked_optional_param_type = "FopSeverity | null")] severity: &JsValue,
     ) -> Result<(), JsValue> {
+        let severity = js::optional_text("the severity", severity)?;
         self.set_abort_severity(severity.as_deref())
             .map_err(JsValue::from)
     }
@@ -193,9 +221,13 @@ impl FopProcessor {
     /// Sets whether documents with wrong nesting, unknown elements and properties, or
     /// repeated ids are refused. `undefined` leaves that to the configuration file.
     #[wasm_bindgen(js_name = setStrictValidation)]
-    pub fn set_strict_validation(&mut self, enabled: Option<bool>) {
-        self.strict_validation = enabled;
-        self.context.take();
+    pub fn set_strict_validation(
+        &mut self,
+        #[wasm_bindgen(unchecked_optional_param_type = "boolean | null")] enabled: &JsValue,
+    ) -> Result<(), JsValue> {
+        let enabled = js::optional_flag("strict validation", enabled)?;
+        self.set_strictness(enabled);
+        Ok(())
     }
 
     /// Converts a document and returns one file. The options are the name of a format,
@@ -203,7 +235,8 @@ impl FopProcessor {
     /// JPEG are possible for a document of one page; `process` has all pages.
     pub fn convert(
         &self,
-        #[wasm_bindgen(unchecked_param_type = "string | Uint8Array")] document: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "string | Uint8Array | ArrayBuffer")]
+        document: &JsValue,
         #[wasm_bindgen(unchecked_optional_param_type = "FopFormat | FopOptions")] options: &JsValue,
     ) -> Result<Vec<u8>, JsValue> {
         self.call(document, options, |document, options, sink| {
@@ -216,7 +249,8 @@ impl FopProcessor {
     #[wasm_bindgen(unchecked_return_type = "FopResult")]
     pub fn process(
         &self,
-        #[wasm_bindgen(unchecked_param_type = "string | Uint8Array")] document: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "string | Uint8Array | ArrayBuffer")]
+        document: &JsValue,
         #[wasm_bindgen(unchecked_optional_param_type = "FopFormat | FopOptions")] options: &JsValue,
     ) -> Result<js_sys::Object, JsValue> {
         self.call(document, options, |document, options, sink| {
@@ -231,7 +265,8 @@ impl FopProcessor {
     #[wasm_bindgen(unchecked_return_type = "FopEvent[]")]
     pub fn check(
         &self,
-        #[wasm_bindgen(unchecked_param_type = "string | Uint8Array")] document: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "string | Uint8Array | ArrayBuffer")]
+        document: &JsValue,
         #[wasm_bindgen(unchecked_optional_param_type = "FopFormat | FopOptions")] options: &JsValue,
     ) -> Result<js_sys::Array, JsValue> {
         self.call(document, options, |document, options, sink| {
@@ -247,15 +282,23 @@ impl FopProcessor {
         work: impl FnOnce(Document<'_>, Options, Arc<dyn EventSink>) -> Result<T, Failure>,
     ) -> Result<T, JsValue> {
         let work = |sink| {
-            let options = js::options(options)?;
+            // An object can have getters, which are functions of the program.
+            let options = guard::outside(|| js::options(options))?;
             work(js::document(document)?, options, sink)
         };
+        let run = |sink| {
+            let result = guarded(|| work(sink)).flatten();
+            if guard::is_reliable() && result.as_ref().is_err_and(Failure::is_internal) {
+                // Something in it may be locked for ever.
+                self.forget_context();
+            }
+            result
+        };
         let Some(callback) = &self.on_event else {
-            let sink = Arc::new(CollectSink::default());
-            return Ok(guarded(|| work(sink)).flatten()?);
+            return Ok(run(Arc::new(CollectSink::default()))?);
         };
         let sink = Arc::new(js::CallbackSink::new(callback.clone()));
-        let result = guarded(|| work(Arc::clone(&sink) as _)).flatten();
+        let result = run(Arc::clone(&sink) as _);
         match sink.take_thrown() {
             Some(thrown) => Err(thrown),
             None => Ok(result?),
@@ -271,7 +314,7 @@ impl FopProcessor {
         // By itself first, so that it is clear which font is not usable.
         let families = families(&bytes, &self.limits)?;
         self.fonts.push(bytes);
-        self.context.take();
+        self.forget_context();
         Ok(families)
     }
 
@@ -280,7 +323,7 @@ impl FopProcessor {
         // Another base can come later, but a reference is right or wrong with any.
         self.uri_of(uri)?;
         self.resources.insert(uri.to_owned(), bytes.into());
-        self.context.take();
+        self.forget_context();
         Ok(())
     }
 
@@ -288,21 +331,21 @@ impl FopProcessor {
     pub fn set_base(&mut self, uri: Option<&str>) -> Result<(), Failure> {
         let uri = uri.map(Uri::parse).transpose();
         self.base = uri.map_err(|error| Failure::options(error.to_string()))?;
-        self.context.take();
+        self.forget_context();
         Ok(())
     }
 
     /// [`set_configuration`](Self::set_configuration). A file with an error changes nothing.
     pub fn set_configuration_file(&mut self, file: Option<XmlFile>) -> Result<(), Failure> {
         let before = std::mem::replace(&mut self.configuration, file);
-        self.context.take();
+        self.forget_context();
         let read = self.context().and_then(|context| {
             context.configuration(None)?;
             Ok(())
         });
         if read.is_err() {
             self.configuration = before;
-            self.context.take();
+            self.forget_context();
         }
         read
     }
@@ -312,7 +355,7 @@ impl FopProcessor {
         // What is wrong is an error here, not in the first conversion.
         Context::new().with_hyphenation_uri(language, self.uri_of(uri)?)?;
         self.hyphenation.insert(language.into(), uri.into());
-        self.context.take();
+        self.forget_context();
         Ok(())
     }
 
@@ -357,7 +400,7 @@ impl FopProcessor {
             };
         }
         self.limits = limits;
-        self.context.take();
+        self.forget_context();
         Ok(())
     }
 
@@ -374,7 +417,7 @@ impl FopProcessor {
                     })?,
             ),
         };
-        self.context.take();
+        self.forget_context();
         Ok(())
     }
 
@@ -388,7 +431,7 @@ impl FopProcessor {
             .iter()
             .map(severity)
             .collect::<Result<_, Failure>>()?;
-        self.context.take();
+        self.forget_context();
         Ok(())
     }
 
@@ -396,8 +439,14 @@ impl FopProcessor {
     pub fn set_abort_severity(&mut self, severity: Option<&str>) -> Result<(), Failure> {
         let severity = severity.map(|name| options::severity("abortOn", &name.into()));
         self.abort_on = severity.transpose()?;
-        self.context.take();
+        self.forget_context();
         Ok(())
+    }
+
+    /// [`set_strict_validation`](Self::set_strict_validation)
+    pub fn set_strictness(&mut self, enabled: Option<bool>) {
+        self.strict_validation = enabled;
+        self.forget_context();
     }
 
     /// [`convert`](Self::convert), with the events for `sink`
@@ -410,7 +459,7 @@ impl FopProcessor {
         let mut output = Vec::new();
         let target = Output::to_writer(options.output.clone(), &mut output);
         let input = self.input(document, options)?;
-        let context = self.context()?.clone().with_event_receiver(sink);
+        let context = self.context()?.with_event_receiver(sink);
         fop::process(input, target, &context)?;
         Ok(output)
     }
@@ -424,7 +473,7 @@ impl FopProcessor {
     ) -> Result<(Report, Vec<Vec<u8>>), Failure> {
         let output = options.output.clone();
         let input = self.input(document, options)?;
-        let context = self.context()?.clone().with_event_receiver(sink);
+        let context = self.context()?.with_event_receiver(sink);
         if !output.format().has_a_file_per_page() {
             let mut file = Vec::new();
             let report = fop::process(input, Output::to_writer(output, &mut file), &context)?;
@@ -447,7 +496,7 @@ impl FopProcessor {
         sink: Arc<dyn EventSink>,
     ) -> Result<Report, Failure> {
         let input = self.input(document, options)?;
-        let context = self.context()?.clone().with_event_receiver(sink);
+        let context = self.context()?.with_event_receiver(sink);
         Ok(fop::check(input, &context)?)
     }
 
@@ -567,9 +616,14 @@ impl FopProcessor {
         )))
     }
 
-    fn context(&self) -> Result<&Context, Failure> {
-        if let Some(context) = self.context.get() {
-            return Ok(context);
+    fn forget_context(&self) {
+        let context = self.context.replace(None);
+        drop(context);
+    }
+
+    fn context(&self) -> Result<Context, Failure> {
+        if let Some(context) = &*self.context.borrow() {
+            return Ok(context.clone());
         }
         let mut memory = MemoryResolver::new();
         for (reference, bytes) in &self.resources {
@@ -594,7 +648,8 @@ impl FopProcessor {
         if let Some(is_strict) = self.strict_validation {
             context = context.with_strict_validation(is_strict);
         }
-        Ok(self.context.get_or_init(|| context))
+        self.context.replace(Some(context.clone()));
+        Ok(context)
     }
 }
 

@@ -105,6 +105,9 @@ export function check(fop, input) {
   }
   equal(failure(() => processor.convert(null)).kind, 'options', 'no document');
 
+  wrongUse(fop, input, processor);
+  works('after wrong use');
+
   // The function for events: it stops, throws, and calls the processor without end.
   const received = [];
   processor.onEvent((event) => {
@@ -184,6 +187,84 @@ export function check(fop, input) {
   processor.free();
   checkSmallStacks(fop);
   return files;
+}
+
+// Values that JavaScript allows, but that are not what is expected, are errors with a reason,
+// and none of them is taken for an empty value.
+function wrongUse(fop, input, processor) {
+  const refused = (call, message) => {
+    const error = failure(call);
+    equal([error.name, error.kind], ['FopError', 'options'], `${call}: ${error}`);
+    holds(error.message.includes(message), `${call}: ${error.message}`);
+  };
+  // A buffer that is longer than the file, as that of a Buffer of Node.js can be
+  const padded = new Uint8Array(input.picture.length + 20);
+  padded.set(input.picture, 10);
+  const view = new DataView(padded.buffer, 10, input.picture.length);
+  const shown = document('<fo:block><fo:external-graphic src="given.bmp"/></fo:block>');
+  for (const given of [input.picture, input.picture.slice().buffer, view]) {
+    const other = new fop.FopProcessor();
+    other.addResource('given.bmp', given);
+    equal(other.process(shown).events, [], `picture as ${given.constructor.name}`);
+  }
+  equal(new fop.FopProcessor().addFont(input.font.slice().buffer), ['Boxes'], 'ArrayBuffer');
+  for (const given of ['text', undefined, null, 5, [1, 2], {}]) {
+    refused(() => processor.addResource('a', given), 'a must be a Uint8Array');
+    refused(() => processor.addFont(given), 'the font must be a Uint8Array');
+  }
+  const detached = new Uint8Array(10);
+  structuredClone(detached.buffer, { transfer: [detached.buffer] });
+  refused(() => processor.addResource('a', detached), 'a cannot be read');
+  refused(() => processor.convert(detached), 'the document cannot be read');
+
+  for (const given of [5, undefined, {}]) {
+    refused(() => processor.addResource(given, input.picture), 'the URI must be a string');
+    refused(() => processor.addHyphenation(given, 'a'), 'the language must be a string');
+    refused(() => fop.convertFoToPdf(given), 'the document must be a string');
+    refused(() => new fop.FopConverter().validate(given), 'the document must be a string');
+  }
+  refused(() => processor.setBaseUri(5), 'must be a string');
+  refused(() => processor.setAbortOn(5), 'must be a string');
+  refused(() => processor.setTimeout('1'), 'must be a number');
+  refused(() => processor.setStrictValidation('false'), 'must be true or false');
+  refused(() => processor.onEvent('text'), 'must be a function');
+
+  class Options {
+    get format() {
+      return 'text';
+    }
+  }
+  const strange = [[], new Date(), new Map([['format', 'text']]), new Options(), () => 1, 5n];
+  for (const given of strange) {
+    refused(() => processor.convert(HELLO, given), 'the options must be a plain object');
+    refused(() => processor.setLimits(given), 'the limits must be a plain object');
+    refused(() => processor.setSeverities(given), 'the severities must be a plain object');
+  }
+  refused(
+    () => processor.convert(HELLO, { parameters: new Map([['a', 'b']]) }),
+    'parameters cannot be of the type Map',
+  );
+  const nothing = Object.assign(Object.create(null), { format: 'text' });
+  equal(processor.convert(HELLO, nothing).length, 6, 'object without a prototype');
+
+  // What getters and proxies throw is the reason, and they can use the converter.
+  const throwing = {
+    get title() {
+      throw new RangeError('mine');
+    },
+  };
+  const proxy = new Proxy({}, { ownKeys: () => { throw new Error('mine'); } });
+  refused(() => processor.convert(HELLO, throwing), 'the options cannot be read: mine');
+  refused(() => processor.convert(HELLO, proxy), 'the options cannot be read: mine');
+  refused(() => processor.setLimits(proxy), 'the limits cannot be read: mine');
+  let inner;
+  const working = {
+    get format() {
+      inner = processor.convert(HELLO, 'text').length;
+      return 'text';
+    },
+  };
+  equal([processor.convert(HELLO, working).length, inner], [6, 6], 'conversion in a getter');
 }
 
 // Conversions when nearly nothing is left of the stack give the right file or an error. The

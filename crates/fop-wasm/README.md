@@ -87,11 +87,17 @@ example, and they are not in the module: PDF/A, PDF/UA, PNG and JPEG need a font
 | `setAbortOn(severity)` | the severity of events that stop the conversion; `"fatal"` by default |
 | `setStrictValidation(on)` | refuses wrong nesting, unknown elements and properties, and repeated ids |
 
-The document is a string, or a `Uint8Array` in the encoding that it declares.
+The document is a string, or a `Uint8Array` in the encoding that it declares. Wherever bytes
+are possible, an `ArrayBuffer` and other views of one are too. A resource cannot be a string;
+`new TextEncoder().encode(text)` makes bytes of it.
+
+`convert` returns only the file. Its events are lost without a function of `onEvent`, so use
+`process` to see them. `check` looks at the options for the output, but not whether the
+document can become PDF/A, for example.
 
 ### Options
 
-The options are the name of a format, or an object. An option that does not exist, or that
+The options are the name of a format, or a plain object (no `Map` and no instance of a class). An option that does not exist, or that
 is not for the format, is an error.
 
 | Option | Meaning |
@@ -137,7 +143,7 @@ caller of `convert`.
 
 ### Errors
 
-Everything else that is thrown is an `Error` with the `name` `"FopError"` and these
+Every other failure of a call is an `Error` with the `name` `"FopError"` and these
 properties:
 
 | Property | Meaning |
@@ -148,9 +154,12 @@ properties:
 
 `"internal"` is a defect of FOP, or a lack of memory or of stack. The module and the
 processor work after a defect, but the memory of the call is lost; after a lack of memory,
-load the module again. After a lack of stack, all work is refused until you do so. A method
-that changes the processor cannot be called in the function of `onEvent`, and conversions in
-it have a limit of four inside of each other.
+load the module again. After a lack of stack, all work is refused until you do so.
+Conversions in the function of `onEvent` have a limit of four inside of each other.
+
+What wasm-bindgen refuses is an `Error` without these properties: a method that changes the
+processor, or `free`, in the function of `onEvent` during a conversion of that processor, and
+the use of a processor after `free`.
 
 wasm-pack adds type declarations for TypeScript: `FopOptions`, `FopResult`, `FopEvent`,
 `FopError`, `FopLimits`, `FopFormat` and `FopSeverity`.

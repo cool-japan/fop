@@ -18,26 +18,136 @@ const MAX_DEPTH: usize = 3;
 /// The greatest whole number up to which all others are numbers of JavaScript too
 const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
 
-/// The bytes of an `ArrayBuffer` or a view of one, also from another window
-fn bytes(value: &JsValue) -> Option<Vec<u8>> {
-    if js_sys::ArrayBuffer::is_view(value) {
-        let property = |name: &str| Reflect::get(value, &name.into()).ok();
-        let number = |name: &str| property(name).and_then(|number| number.as_f64());
-        // These are never negative and fit into the memory.
-        let (offset, length) = (number("byteOffset")? as u32, number("byteLength")? as u32);
-        let buffer = property("buffer")?;
-        return Some(Uint8Array::new_with_byte_offset_and_length(&buffer, offset, length).to_vec());
+/// Operations that can run code of the program, or fail, and throw then. An exception that
+/// is not caught here would end the whole call.
+mod checked {
+    use wasm_bindgen::prelude::*;
+
+    #[wasm_bindgen]
+    extern "C" {
+        /// `[object Date]`, for example, also for objects of another window
+        #[wasm_bindgen(catch, js_namespace = ["Object", "prototype", "toString"], js_name = call)]
+        pub(super) fn tag(value: &JsValue) -> Result<String, JsValue>;
+        #[wasm_bindgen(catch, js_namespace = Object, js_name = entries)]
+        pub(super) fn entries(value: &JsValue) -> Result<js_sys::Array, JsValue>;
+        #[wasm_bindgen(catch, js_namespace = Object, js_name = getPrototypeOf)]
+        pub(super) fn prototype(value: &JsValue) -> Result<JsValue, JsValue>;
+        #[wasm_bindgen(catch, js_namespace = ["Date", "prototype", "getTime"], js_name = call)]
+        pub(super) fn time(value: &JsValue) -> Result<f64, JsValue>;
+
+        #[wasm_bindgen(extends = js_sys::Uint8Array)]
+        pub(super) type Uint8Array;
+        /// Fails if the buffer was transferred to a worker.
+        #[wasm_bindgen(catch, constructor)]
+        pub(super) fn new(buffer: &JsValue, from: f64, len: f64) -> Result<Uint8Array, JsValue>;
+        #[wasm_bindgen(catch, constructor, js_name = Uint8Array)]
+        pub(super) fn new_whole(buffer: &JsValue) -> Result<Uint8Array, JsValue>;
     }
-    let buffer = value.dyn_ref::<js_sys::ArrayBuffer>()?;
-    Some(Uint8Array::new(buffer).to_vec())
 }
 
-fn failure(name: &str, what: &str) -> Failure {
+/// An error because of something that was thrown while `name` was read
+fn unreadable(name: &str, thrown: &JsValue) -> Failure {
+    let error = thrown.dyn_ref::<js_sys::Error>();
+    let text = error.map(|error| String::from(error.message()));
+    let text = text.or_else(|| thrown.as_string());
+    let text = text.unwrap_or_else(|| "it has thrown something".into());
+    Failure::options(format!("{name} cannot be read: {text}"))
+}
+
+/// The class of a value, such as `Date`
+fn class(name: &str, value: &JsValue) -> Result<String, Failure> {
+    let tag = checked::tag(value).map_err(|thrown| unreadable(name, &thrown))?;
+    let class = tag.strip_prefix("[object ");
+    let class = class.and_then(|class| class.strip_suffix(']'));
+    Ok(class.unwrap_or(&tag).to_string())
+}
+
+/// The bytes of an `ArrayBuffer` or a view of one, also from another window
+fn bytes(name: &str, value: &JsValue) -> Result<Option<Vec<u8>>, Failure> {
+    let buffer = if js_sys::ArrayBuffer::is_view(value) {
+        let property =
+            |of: &str| Reflect::get(value, &of.into()).map_err(|thrown| unreadable(name, &thrown));
+        // They are numbers in every view.
+        let number = |of| property(of).map(|number| number.as_f64().unwrap_or_default());
+        checked::Uint8Array::new(
+            &property("buffer")?,
+            number("byteOffset")?,
+            number("byteLength")?,
+        )
+    } else if value.is_object()
+        && ["ArrayBuffer", "SharedArrayBuffer"].contains(&class(name, value)?.as_str())
+    {
+        checked::Uint8Array::new_whole(value)
+    } else {
+        return Ok(None);
+    };
+    let buffer = buffer.map_err(|thrown| unreadable(name, &thrown))?;
+    Ok(Some(buffer.to_vec()))
+}
+
+/// The content of a file
+pub(crate) fn file(name: &str, value: &JsValue) -> Result<Vec<u8>, Failure> {
+    bytes(name, value)?.ok_or_else(|| {
+        let text = if value.is_string() {
+            "; TextEncoder makes one of a string"
+        } else {
+            ""
+        };
+        failure(name, &format!("a Uint8Array or an ArrayBuffer{text}"))
+    })
+}
+
+fn is_nothing(value: &JsValue) -> bool {
+    value.is_null() || value.is_undefined()
+}
+
+/// An argument that can be left out
+fn optional<T>(
+    value: &JsValue,
+    read: impl FnOnce(&JsValue) -> Option<T>,
+    error: impl FnOnce() -> Failure,
+) -> Result<Option<T>, Failure> {
+    if is_nothing(value) {
+        return Ok(None);
+    }
+    read(value).map(Some).ok_or_else(error)
+}
+
+pub(crate) fn optional_text(name: &str, value: &JsValue) -> Result<Option<String>, Failure> {
+    optional(value, JsValue::as_string, || failure(name, "a string"))
+}
+
+pub(crate) fn optional_flag(name: &str, value: &JsValue) -> Result<Option<bool>, Failure> {
+    optional(value, JsValue::as_bool, || failure(name, "true or false"))
+}
+
+pub(crate) fn optional_number(name: &str, value: &JsValue) -> Result<Option<f64>, Failure> {
+    optional(value, JsValue::as_f64, || failure(name, "a number"))
+}
+
+pub(crate) fn optional_function(
+    name: &str,
+    value: &JsValue,
+) -> Result<Option<js_sys::Function>, Failure> {
+    let function = |value: &JsValue| value.is_function().then(|| value.clone().unchecked_into());
+    optional(value, function, || failure(name, "a function"))
+}
+
+pub(crate) fn text(name: &str, value: &JsValue) -> Result<String, Failure> {
+    let text = value.as_string();
+    text.ok_or_else(|| failure(name, "a string"))
+}
+
+fn failure(name: &str, expected: &str) -> Failure {
+    Failure::options(format!("{name} must be {expected}"))
+}
+
+fn impossible(name: &str, what: &str) -> Failure {
     Failure::options(format!("{name} cannot be {what}"))
 }
 
 fn value_of(name: &str, value: &JsValue, depth: usize) -> Result<Value, Failure> {
-    if value.is_null() || value.is_undefined() {
+    if is_nothing(value) {
         return Ok(Value::Null);
     }
     if let Some(flag) = value.as_bool() {
@@ -46,39 +156,55 @@ fn value_of(name: &str, value: &JsValue, depth: usize) -> Result<Value, Failure>
     if let Some(text) = value.as_string() {
         return Ok(text.into());
     }
-    let date = value.dyn_ref::<js_sys::Date>().map(js_sys::Date::get_time);
-    if let Some(number) = value.as_f64().or(date) {
+    let class = class(name, value)?;
+    let number = match class.as_str() {
+        // The class can be a pretence.
+        "Date" => Some(checked::time(value).map_err(|thrown| unreadable(name, &thrown))?),
+        _ => value.as_f64(),
+    };
+    if let Some(number) = number {
         if number.fract() == 0.0 && number.abs() <= MAX_SAFE_INTEGER {
             return Ok((number as i64).into());
         }
         let number = serde_json::Number::from_f64(number).map(Value::Number);
-        return number.ok_or_else(|| failure(name, "NaN, infinite or an invalid Date"));
+        return number.ok_or_else(|| impossible(name, "NaN, infinite or an invalid Date"));
     }
     if depth == MAX_DEPTH {
-        return Err(failure(name, "an object inside of so many others"));
+        return Err(impossible(name, "an object inside of so many others"));
     }
-    if let Some(array) = value.dyn_ref::<Array>() {
-        let values = array.iter();
-        let values: Result<_, _> = values
-            .map(|item| value_of(name, &item, depth + 1))
-            .collect();
-        return Ok(Value::Array(values?));
+    let is_plain = is_plain(name, value)?;
+    if !(is_plain || Array::is_array(value)) {
+        return Err(impossible(name, &format!("of the type {class}")));
     }
-    if bytes(value).is_some() {
-        return Err(failure(name, "a Uint8Array"));
+    let entries = entries(name, value)?.into_iter();
+    if !is_plain {
+        let values = entries.map(|(_, item)| value_of(name, &item, depth + 1));
+        return Ok(Value::Array(values.collect::<Result<_, _>>()?));
     }
-    let mut map = serde_json::Map::new();
-    for (key, item) in entries(name, value)? {
+    let entry = |(key, item): (String, JsValue)| {
         let about = format!("{name}.{key}");
-        map.insert(key, value_of(&about, &item, depth + 1)?);
+        value_of(&about, &item, depth + 1).map(|value| (key, value))
+    };
+    Ok(Value::Object(entries.map(entry).collect::<Result<_, _>>()?))
+}
+
+/// Whether this is an object without a class of its own. What a `Map` or an object with
+/// getters in its class holds would be lost.
+fn is_plain(name: &str, value: &JsValue) -> Result<bool, Failure> {
+    if !value.is_object() {
+        return Ok(false);
     }
-    Ok(Value::Object(map))
+    let prototype = |of: &JsValue| {
+        let prototype = checked::prototype(of);
+        prototype.map_err(|thrown| unreadable(name, &thrown))
+    };
+    let parent = prototype(value)?;
+    // `Object.prototype` of this or another window, or nothing
+    Ok(parent.is_null() || prototype(&parent)?.is_null())
 }
 
 fn entries(name: &str, value: &JsValue) -> Result<Vec<(String, JsValue)>, Failure> {
-    let object = value.dyn_ref::<Object>().filter(|_| !value.is_function());
-    let object = object.ok_or_else(|| failure(name, "a value of this kind"))?;
-    let entries = Object::entries(object);
+    let entries = checked::entries(value).map_err(|thrown| unreadable(name, &thrown))?;
     let entries = entries.iter().map(|entry| {
         let entry: Array = entry.unchecked_into();
         (entry.get(0).as_string().unwrap_or_default(), entry.get(1))
@@ -86,9 +212,16 @@ fn entries(name: &str, value: &JsValue) -> Result<Vec<(String, JsValue)>, Failur
     Ok(entries.collect())
 }
 
+fn plain_entries(name: &str, value: &JsValue) -> Result<Vec<(String, JsValue)>, Failure> {
+    if !is_plain(name, value)? {
+        return Err(failure(name, "a plain object"));
+    }
+    entries(name, value)
+}
+
 /// An object with values that JSON has
 pub(crate) fn values(name: &str, object: &JsValue) -> Result<Vec<(String, Value)>, Failure> {
-    let entries = entries(name, object)?.into_iter();
+    let entries = plain_entries(name, object)?.into_iter();
     let value = |(key, item): (String, JsValue)| {
         let value = value_of(&key, &item, 0)?;
         Ok((key, value))
@@ -98,7 +231,7 @@ pub(crate) fn values(name: &str, object: &JsValue) -> Result<Vec<(String, Value)
 
 /// A text or bytes
 pub(crate) fn item(name: &str, value: &JsValue) -> Result<Item, Failure> {
-    match bytes(value) {
+    match bytes(name, value)? {
         Some(bytes) => Ok(Item::Bytes(bytes)),
         None => value_of(name, value, 0).map(Item::Value),
     }
@@ -106,7 +239,7 @@ pub(crate) fn item(name: &str, value: &JsValue) -> Result<Item, Failure> {
 
 /// The name of a format, an object with options, or nothing
 pub(crate) fn options(given: &JsValue) -> Result<Options, Failure> {
-    let items = if given.is_null() || given.is_undefined() {
+    let items = if is_nothing(given) {
         Vec::new()
     } else if let Some(format) = given.as_string() {
         vec![("format".to_string(), Value::from(format).into())]
@@ -115,7 +248,7 @@ pub(crate) fn options(given: &JsValue) -> Result<Options, Failure> {
             let item = item(&name, &value)?;
             Ok((name, item))
         };
-        let entries = entries("the options", given)?.into_iter();
+        let entries = plain_entries("the options", given)?.into_iter();
         entries.map(read).collect::<Result<_, Failure>>()?
     };
     Ok(with_date(Options::from_items(items)?))
@@ -134,9 +267,7 @@ pub(crate) fn document(given: &JsValue) -> Result<Document<'static>, Failure> {
     match item("the document", given)? {
         Item::Bytes(bytes) => Ok(Document::Bytes(bytes.into())),
         Item::Value(Value::String(text)) => Ok(Document::Text(text.into())),
-        Item::Value(_) => Err(Failure::options(
-            "the document must be a string or a Uint8Array",
-        )),
+        Item::Value(_) => Err(failure("the document", "a string or a Uint8Array")),
     }
 }
 

@@ -199,6 +199,27 @@ fn every_limit_works() {
     }
 }
 
+/// The codes are those that the documentation of `fop::Error::code` promises.
+#[test]
+fn the_error_names_the_limit() {
+    let mut processor = FopProcessor::new();
+    let fo = document("<fo:block>A</fo:block>");
+    for (name, code) in [
+        ("maxInputBytes", "input-bytes"),
+        ("maxNodes", "nodes"),
+        ("maxDepth", "depth"),
+        ("maxPages", "pages"),
+        ("maxAreas", "areas"),
+        ("maxOutputBytes", "output-bytes"),
+    ] {
+        set_limits(&mut processor, json!({name: 0})).expect("test: limit");
+        let sink = Arc::new(CollectSink::default());
+        let result = processor.convert_with(fo.as_str().into(), Options::from(Format::Pdf), sink);
+        let error = result.expect_err("test: limit");
+        assert_eq!((error.kind, error.code.as_deref()), ("limit", Some(code)));
+    }
+}
+
 #[test]
 fn a_timeout_stops_the_conversion() {
     let mut processor = FopProcessor::new();
@@ -675,9 +696,9 @@ fn severities_and_validation() {
     assert_eq!(error.place, Some((7, 1)));
 
     let mut processor = FopProcessor::new();
-    processor.set_strict_validation(Some(true));
+    processor.set_strictness(Some(true));
     assert!(try_convert(&mut processor, &fo, "pdf").0.is_err());
-    processor.set_strict_validation(None);
+    processor.set_strictness(None);
     assert!(try_convert(&mut processor, &fo, "pdf").0.is_ok());
 }
 

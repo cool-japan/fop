@@ -225,10 +225,9 @@ mod tests {
     /// The message quotes the document, so it can hold any character.
     #[test]
     fn validate_returns_json_whatever_the_message_contains() {
-        let converter = FopConverter::new();
         // A backslash, a line break, and a quotation mark
         for document in ["<a\\x/>", "<a b=\"&c\nd;\"/>", "<a xmlns='\"\\x'/>"] {
-            let json = converter.validate(document).expect("test: JSON");
+            let json = FopConverter::validation(document).expect("test: JSON");
             let value: serde_json::Value = serde_json::from_str(&json)
                 .unwrap_or_else(|error| panic!("{document:?}: {error} in {json}"));
             assert_eq!(value["valid"], false);

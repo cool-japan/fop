@@ -57,7 +57,10 @@ export interface FopResult {
     events: FopEvent[];
 }
 
-/** Options of a conversion. Those that are not for the format are errors. */
+/**
+ * Options of a conversion: a plain object, without a class. Those that are not for the format
+ * are errors.
+ */
 export interface FopOptions {
     /** "pdf" by default */
     format?: FopFormat | null;
@@ -65,7 +68,7 @@ export interface FopOptions {
      * An XSLT stylesheet, which makes the XSL-FO document from the XML document: the name
      * of a resource, or the content, which begins with "<" if it is a string
      */
-    stylesheet?: string | Uint8Array | null;
+    stylesheet?: string | Uint8Array | ArrayBuffer | null;
     /** Parameters of the stylesheet. The name can be "{namespace}name". */
     parameters?: Record<string, string | number | null> | null;
     /** The name of the document for messages */

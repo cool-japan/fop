@@ -18,6 +18,8 @@ pub struct Failure {
     pub place: Option<(usize, usize)>,
 }
 
+const INTERNAL: &str = "internal";
+
 impl Failure {
     fn new(kind: &'static str, message: impl Into<String>) -> Self {
         Self {
@@ -43,7 +45,11 @@ impl Failure {
     /// The call has not come to its end
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn internal(message: impl Into<String>) -> Self {
-        Self::new("internal", message)
+        Self::new(INTERNAL, message)
+    }
+
+    pub(crate) fn is_internal(&self) -> bool {
+        self.kind == INTERNAL
     }
 }
 
