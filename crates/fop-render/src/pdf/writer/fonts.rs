@@ -330,7 +330,13 @@ fn want(
     glyphs: &[PlacedGlyph<'_>],
     text: &str,
 ) {
-    for glyph in glyphs.iter().filter(|glyph| is_wanted(glyph)) {
+    // The text of the group is stated with it. For readers that do not know that, the glyph of a
+    // single character says so itself.
+    let mut own_texts = None;
+    for (number, glyph) in glyphs.iter().enumerate() {
+        if !is_wanted(glyph) {
+            continue;
+        }
         let fonts = wanted.entry(glyph.font).or_default();
         if glyph.missing {
             fonts.needs_placeholder = true;
@@ -341,22 +347,60 @@ fn want(
             fonts.add(glyph.glyph, &shown, &shown);
             continue;
         }
-        // The text of the group is stated with it. For readers that do not know that,
-        // the glyph of a single character says so itself.
-        let face = match glyph.font {
-            FontKey::Face(id) => set.face(id),
-            FontKey::Standard(_) => None,
-        };
-        let is_own = |c: &char| {
-            face.as_ref()
-                .is_some_and(|f| f.glyph(*c) == Some(glyph.glyph))
-        };
-        // Such a character can also have two glyphs of its parts, as in Thai: U+0E33 has those
-        // of U+0E4D and U+0E32.
-        let parts = || shown.nfkd().find(is_own);
-        let own = shown.chars().find(is_own).or_else(parts).map(String::from);
-        fonts.add(glyph.glyph, &own.unwrap_or_default(), &shown);
+        let own_texts = own_texts.get_or_insert_with(|| texts_of(set, glyphs, &shown));
+        let own = own_texts.get(number).map_or("", String::as_str);
+        fonts.add(glyph.glyph, own, &shown);
     }
+}
+
+/// What each glyph of a group shows, as far as the font tells. If it does not tell that of one
+/// of them, that is what the others leave of the text.
+fn texts_of(set: &FontSet, glyphs: &[PlacedGlyph<'_>], text: &str) -> Vec<String> {
+    let own = glyphs.iter().map(|glyph| {
+        let FontKey::Face(id) = glyph.font else {
+            return None;
+        };
+        let face = set.face(id).filter(|_| !glyph.missing)?;
+        let is_own = |c: &char| face.glyph(*c) == Some(glyph.glyph);
+        // A character can also have two glyphs of its parts, as in Thai: U+0E33 has those of
+        // U+0E4D and U+0E32.
+        text.chars()
+            .find(is_own)
+            .or_else(|| text.nfkd().find(is_own))
+    });
+    let own: Vec<Option<char>> = own.collect();
+    let is_open = |own: &&Option<char>| own.is_none();
+    let rest = if own.iter().filter(is_open).count() == 1 {
+        without(text, own.iter().flatten())
+    } else {
+        String::new()
+    };
+    let texts = own.into_iter();
+    texts
+        .map(|own| own.map_or_else(|| rest.clone(), String::from))
+        .collect()
+}
+
+/// What is left of a text without these characters, each of which can also be a part of one
+fn without<'c>(text: &str, characters: impl Iterator<Item = &'c char>) -> String {
+    let mut rest: Vec<char> = text.chars().collect();
+    for c in characters {
+        if let Some(at) = rest.iter().position(|other| other == c) {
+            rest.remove(at);
+            continue;
+        }
+        let whole = rest
+            .iter()
+            .position(|other| other.nfkd().any(|part| part == *c));
+        if let Some(at) = whole {
+            let mut parts: Vec<char> = rest[at].nfkd().collect();
+            if let Some(part) = parts.iter().position(|part| part == c) {
+                parts.remove(part);
+            }
+            rest.splice(at..=at, parts);
+        }
+    }
+    rest.into_iter().collect()
 }
 
 #[cfg(test)]

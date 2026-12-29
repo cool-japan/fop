@@ -982,3 +982,21 @@ fn damaged_structures_are_found() {
         );
     }
 }
+
+/// No number in a file of PDF 1.4 is larger than 32767 (ISO 19005-1, 6.1.12). The first letter of
+/// a full line from right to left is 158pt from its left end: 39.5 times the size of 4pt.
+#[test]
+fn long_ways_in_a_line_are_divided() {
+    let line = "אבגב".repeat(20);
+    let flow = format!(r#"<fo:block font-size="4pt" xml:lang="he">{line}</fo:block>"#);
+    let mode = PdfCompliance::new(Some(PdfALevel::A1a), false);
+    let written = write(&document("xml:lang=\"en\"", &flow), mode);
+    let written = written.unwrap_or_else(|error| panic!("test: {error}"));
+    let text = String::from_utf8_lossy(&written.pdf);
+    assert!(text.contains("[-32000  -7500 <"), "{text}");
+    let validator = PdfValidator::new_strict().with_pdfa(PdfALevel::A1a);
+    assert_eq!(
+        validator.validate_pdf(&written.pdf),
+        ValidationResult::Valid
+    );
+}

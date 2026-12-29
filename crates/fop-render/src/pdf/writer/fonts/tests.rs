@@ -181,3 +181,18 @@ fn codes_agree_with_the_table_of_the_reader() {
         }
     }
 }
+
+/// Thai: the vowel U+0E33 is drawn with U+0E4D and U+0E32, and the tone mark U+0E49 with a glyph
+/// that no character has by itself. What the others leave is its text.
+#[test]
+fn a_glyph_has_the_text_that_the_others_leave() {
+    let left = |text: &str, others: &[char]| without(text, others.iter());
+    assert_eq!(left("\u{E49}\u{E33}", &['\u{E4D}', '\u{E32}']), "\u{E49}");
+    // Devanagari: the conjunct in front of a vowel sign
+    assert_eq!(
+        left("\u{915}\u{94D}\u{937}\u{93F}", &['\u{93F}']),
+        "\u{915}\u{94D}\u{937}"
+    );
+    // Nothing is taken twice.
+    assert_eq!(left("aba", &['a', 'c']), "ba");
+}
