@@ -3,7 +3,7 @@
 use crate::itemize::{itemize, BidiParagraph, Item, Itemized};
 use crate::line::LineBuilder;
 use crate::segment::opportunities;
-use crate::shape::{analyse, ClusterInfo, ClusterKind, Script};
+use crate::shape::{analyse, grapheme_starts, ClusterInfo, ClusterKind, Script};
 use crate::{
     BreakKind, BreakOpportunity, FontError, FontFeature, FontKey, FontRequest, FontSession,
     GlyphFlags, LineBreakRule, LineMetrics, ShapedGlyph, ShapedLine,
@@ -13,7 +13,6 @@ use fop_types::{Length, Mpt};
 use std::iter::Peekable;
 use std::ops::Range;
 use std::sync::Arc;
-use unicode_segmentation::UnicodeSegmentation;
 
 /// The direction in which a paragraph begins: `writing-mode` or `direction`
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -330,8 +329,7 @@ impl ShapedParagraph {
             paragraphs,
             total: 0,
         };
-        let graphemes = input.text.grapheme_indices(true);
-        let mut graphemes = graphemes.map(|(at, _)| at as u32).peekable();
+        let mut graphemes = grapheme_starts(input.text, 0).peekable();
         for item in items {
             ctx.checkpoint()?;
             let Some(span) = input.spans.get(item.span) else {
@@ -432,6 +430,11 @@ impl ShapedParagraph {
     fn add_clusters(&mut self, clusters: &[ClusterInfo], range: &Range<u32>, style: &TextStyle) {
         let number = self.runs.len() as u32;
         let mut sums = self.sums.pop().unwrap_or_default();
+        self.sums.reserve(clusters.len() + 1);
+        self.visible.reserve(clusters.len());
+        self.clusters.reserve(clusters.len());
+        self.kinds.reserve(clusters.len());
+        self.continues.reserve(clusters.len());
         sums.advance = 0;
         let ends = clusters.iter().skip(1).map(|next| next.start);
         let ends = ends.chain([range.end]);
@@ -506,8 +509,15 @@ impl ShapedParagraph {
 
     /// Number of the first cluster that begins at `offset` or after it
     fn cluster_at(&self, offset: u32) -> usize {
-        self.clusters
-            .partition_point(|cluster| cluster.range.start < offset)
+        // No cluster is empty, so as many begin before a place as there are bytes, less one
+        // for every byte that does not begin a cluster. In most texts there are few of these.
+        let more = self.text.len().saturating_sub(self.clusters.len());
+        let end = (offset as usize).min(self.clusters.len());
+        let start = (offset as usize).saturating_sub(more).min(end);
+        let is_before = |cluster: &Cluster| cluster.range.start < offset;
+        let found = start + self.clusters[start..end].partition_point(is_before);
+        debug_assert_eq!(found, self.clusters.partition_point(is_before));
+        found
     }
 
     /// The sums before the cluster `number`
@@ -859,8 +869,7 @@ impl ShapedParagraph {
         out: &mut Vec<ClusterInfo>,
     ) {
         let part = self.text.get(range.start as usize..range.end as usize);
-        let graphemes = part.unwrap_or("").grapheme_indices(true);
-        let mut graphemes = graphemes.map(|(at, _)| range.start + at as u32).peekable();
+        let mut graphemes = grapheme_starts(part.unwrap_or(""), range.start).peekable();
         analyse(
             &self.text,
             range.clone(),

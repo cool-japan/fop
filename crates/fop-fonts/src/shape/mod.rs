@@ -10,7 +10,9 @@ use std::fmt;
 use std::ops::{BitOr, Range};
 
 pub use self::harfrust::*;
-pub(crate) use clusters::{analyse, is_ideographic, is_word_space, ClusterInfo, ClusterKind};
+pub(crate) use clusters::{
+    analyse, grapheme_starts, is_ideographic, is_word_space, ClusterInfo, ClusterKind,
+};
 pub(crate) use standard::shape_standard;
 
 /// Turns characters into glyphs

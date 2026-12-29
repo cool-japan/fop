@@ -28,6 +28,16 @@ pub(crate) fn shape_standard(
     let start = range.start;
     let part = text.get(range).unwrap_or("");
     let glyph = |c, at| glyph(font, if right_to_left { mirrored(c) } else { c }, at);
+    out.reserve(part.len());
+    if part.is_ascii() {
+        // Every character is a glyph.
+        let chars = part.char_indices();
+        out.extend(chars.map(|(at, c)| glyph(c, (start + at) as u32)));
+        if right_to_left {
+            out[first..].reverse();
+        }
+        return;
+    }
     for (at, cluster) in part.grapheme_indices(true) {
         let at = (start + at) as u32;
         let several = cluster.chars().nth(1).is_some();

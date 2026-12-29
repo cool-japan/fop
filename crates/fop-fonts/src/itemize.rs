@@ -54,17 +54,7 @@ pub(crate) fn itemize(
         BaseDirection::RightToLeft => Some(Level::rtl()),
         BaseDirection::Auto => None,
     };
-    let bidi = BidiInfo::new(text, base);
-    let levels = level_runs(&bidi);
-    let paragraphs = bidi
-        .paragraphs
-        .iter()
-        .map(|paragraph| BidiParagraph {
-            end: paragraph.range.end as u32,
-            level: paragraph.level.number(),
-        })
-        .collect();
-    drop(bidi);
+    let (levels, paragraphs) = levels(text, base);
     let scripts = script_runs(text);
     let fonts = font_runs(session, ctx, input)?;
 
@@ -99,6 +89,31 @@ pub(crate) fn itemize(
         }
     }
     Ok(Itemized { items, paragraphs })
+}
+
+/// The parts of a text with the same level, and its paragraphs, of which each ends after a
+/// line feed. `base` is the level of these if it is given.
+fn levels(text: &str, base: Option<Level>) -> (Vec<(usize, u8)>, Vec<BidiParagraph>) {
+    if base != Some(Level::rtl()) && !text.is_empty() && text.chars().all(is_plain) {
+        let end = text.len();
+        let paragraph = BidiParagraph {
+            end: end as u32,
+            level: 0,
+        };
+        return (vec![(end, 0)], vec![paragraph]);
+    }
+    let bidi = BidiInfo::new(text, base);
+    let paragraphs = bidi.paragraphs.iter().map(|paragraph| BidiParagraph {
+        end: paragraph.range.end as u32,
+        level: paragraph.level.number(),
+    });
+    (level_runs(&bidi), paragraphs.collect())
+}
+
+/// Whether a character does not change the direction or end a paragraph (UAX #9). Before
+/// Hebrew there are only letters from left to right, and characters without a direction.
+fn is_plain(c: char) -> bool {
+    c < '\u{590}' && !c.is_control()
 }
 
 const COMMON: Script = Script(*b"Zyyy");
@@ -174,6 +189,12 @@ fn script_runs(text: &str) -> Vec<(usize, Script)> {
     let mut runs: Vec<(usize, Script)> = Vec::new();
     let mut current: Option<UnicodeScript> = None;
     for (at, c) in text.char_indices() {
+        if c.is_ascii() {
+            // The most usual letters need no search in the table.
+            if !c.is_ascii_alphabetic() || current == Some(UnicodeScript::Latin) {
+                continue;
+            }
+        }
         let script = match c.script() {
             _ if is_ideographic(c) => match c.script() {
                 script @ (UnicodeScript::Han | UnicodeScript::Bopomofo) => script,
@@ -316,6 +337,10 @@ impl<'a> Prepared<'a> {
     fn new(original: &'a str) -> Self {
         let mut text = Cow::Borrowed(original);
         let mut changed = Vec::new();
+        if original.bytes().all(|byte| (b' '..=b'~').contains(&byte)) {
+            // Nothing to replace, and nothing to put together
+            return Self { text, changed };
+        }
         if original.contains(is_separator) {
             // Of the same length as what they replace
             let invisible = |c: char| match c {
@@ -353,5 +378,57 @@ impl<'a> Prepared<'a> {
             Some(&(here, original)) => original + (at - here),
             None => at,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Texts without a letter from right to left have the levels of the whole algorithm.
+    #[test]
+    fn plain_texts_have_the_levels_of_the_algorithm() {
+        let mut seed = 7_u64;
+        let mut next = |most: usize| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 33) as usize % most
+        };
+        let chars: Vec<char> = (' '..'\u{590}').filter(|&c| is_plain(c)).collect();
+        for _ in 0..5_000 {
+            // Digits and signs have the most rules.
+            let text: String = (0..=next(12))
+                .map(|_| {
+                    let most = if next(3) == 0 { chars.len() } else { 40 };
+                    chars[next(most)]
+                })
+                .collect();
+            for base in [None, Some(Level::ltr())] {
+                let bidi = BidiInfo::new(&text, base);
+                let (runs, paragraphs) = levels(&text, base);
+                assert_eq!(runs, level_runs(&bidi), "{text:?}");
+                let ends: Vec<(u32, u8)> = paragraphs.iter().map(|p| (p.end, p.level)).collect();
+                let expected = bidi.paragraphs.iter();
+                let expected: Vec<(u32, u8)> = expected
+                    .map(|p| (p.range.end as u32, p.level.number()))
+                    .collect();
+                assert_eq!(ends, expected, "{text:?}");
+            }
+        }
+    }
+
+    /// Scripts.txt of Unicode: the letters of ASCII are Latin, all else in it is of all scripts.
+    #[test]
+    fn scripts_of_ascii() {
+        for c in (0..128_u8).map(char::from) {
+            let expected = if c.is_ascii_alphabetic() {
+                UnicodeScript::Latin
+            } else {
+                UnicodeScript::Common
+            };
+            assert_eq!(c.script(), expected, "{c:?}");
+        }
+        let runs = script_runs("1 a b\u{3B1}1 c");
+        let (latin, greek) = (Script(*b"Latn"), Script(*b"Grek"));
+        assert_eq!(runs, [(5, latin), (9, greek), (10, latin)]);
     }
 }
