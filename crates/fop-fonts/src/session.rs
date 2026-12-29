@@ -354,12 +354,12 @@ impl FontSession {
         };
         // Both are the same sign, and many fonts have only one of them.
         let characters: &[char] = match style.hyphen {
-            '\u{2010}' => &['\u{2010}', '-'],
-            '-' => &['-', '\u{2010}'],
-            ref other => std::slice::from_ref(other),
+            None | Some('\u{2010}') => &['\u{2010}', '-'],
+            Some('-') => &['-', '\u{2010}'],
+            Some(ref other) => std::slice::from_ref(other),
         };
         for font in [font].into_iter().chain(own).chain(last) {
-            let glyph = characters.iter().find_map(|&c| match font {
+            let mut glyphs = characters.iter().filter_map(|&c| match font {
                 FontKey::Standard(font) => match font.own_glyph(c)? {
                     StandardGlyph::Painted { code, width, .. } => {
                         Some((GlyphId(code.into()), i32::from(width)))
@@ -372,6 +372,13 @@ impl FontSession {
                     Some((glyph, face.advance(glyph)))
                 }
             });
+            let mut glyph = glyphs.next();
+            if let (None, Some((_, wide))) = (style.hyphen, glyph) {
+                // The U+2010 of Chinese, Japanese and Korean fonts is often as wide as an
+                // ideograph, with room on both sides, and their "-" goes with the letters.
+                let narrow = glyphs.next().filter(|(_, width)| wide > width + width / 2);
+                glyph = narrow.or(glyph);
+            }
             if let Some((glyph, advance)) = glyph {
                 return found(font, glyph, advance, GlyphFlags::default());
             }

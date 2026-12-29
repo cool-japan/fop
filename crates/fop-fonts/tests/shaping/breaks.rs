@@ -122,7 +122,10 @@ fn places_that_are_known_already() {
 fn another_character_for_the_hyphen() {
     let session = session();
     let end = |hyphen: char| {
-        let style = TextStyle { hyphen, ..any() };
+        let style = TextStyle {
+            hyphen: Some(hyphen),
+            ..any()
+        };
         let paragraph = with_breaks(&session, "abcd", style, &[2]);
         let line = paragraph.line(&session, 0..2, LineEnd::Hyphen);
         let line = line.expect("test: a line");
@@ -133,6 +136,39 @@ fn another_character_for_the_hyphen() {
     assert_eq!(end('-').0, Some('-'));
     assert_ne!(end('-').1, 0);
     assert_eq!(end('✂'), (Some('✂'), 0));
+}
+
+/// The U+2010 of fonts such as Noto Sans CJK is 1000 wide, with a short line in the middle, and
+/// their "-" 347. A word needs the latter. One that is asked for is what it is.
+#[test]
+fn the_hyphen_suits_the_letters() {
+    let width = |wide: u16, hyphen: Option<char>| {
+        let font = FontBuilder::new("Both")
+            .chars("ab", 500)
+            .char('-', 340)
+            .char('\u{2010}', wide);
+        let session = FontSession::new(set(&[font]), POLICY);
+        let style = TextStyle {
+            hyphen,
+            ..style("Both")
+        };
+        let paragraph = with_breaks(&session, "ab", style, &[1]);
+        let line = paragraph.line(&session, 0..1, LineEnd::Hyphen);
+        let line = line.expect("test: a line");
+        let measured = paragraph.width(&session, 0..1, LineEnd::Hyphen);
+        assert_eq!(measured.expect("test: a width"), line.width().to_mpt());
+        let last = line.runs.last().expect("test: a run");
+        assert_eq!(last.hyphen, Some(hyphen.unwrap_or('\u{2010}')));
+        // Without the 500 of `a`, in 10 millipoints for each unit
+        line.width().to_mpt() / 10 - 500
+    };
+    assert_eq!(width(1000, None), 340);
+    assert_eq!(width(1000, Some('\u{2010}')), 1000);
+    assert_eq!(width(1000, Some('-')), 340);
+    // A typeface can have one that is somewhat longer or shorter than "-".
+    assert_eq!(width(510, None), 510);
+    assert_eq!(width(511, None), 340);
+    assert_eq!(width(300, None), 300);
 }
 
 /// Vowels that are written in front of their consonant and signs after it: `เ|ท` and `ก|ำ` are

@@ -361,7 +361,7 @@ mod tests {
             letter_spacing: Length::from_pt(1.0),
             word_spacing: Length::from_pt(2.0),
             features: Vec::new(),
-            hyphen: '=',
+            hyphen: Some('='),
         };
         assert_eq!(text_style(&style), expected);
     }

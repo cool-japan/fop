@@ -208,8 +208,13 @@ fn initial_values_are_those_of_the_specification() {
 /// other words.
 fn is_equivalent(name: &str) -> bool {
     // Without a minimum, that of the dimension is `auto`. Section 7.31.22 sets
-    // `alignment-baseline` to `baseline`, the parent's, which `auto` amounts to.
-    matches!(name, "min-height" | "min-width" | "vertical-align")
+    // `alignment-baseline` to `baseline`, the parent's, which `auto` amounts to. A U+2010 that
+    // is specified for `hyphenation-character` is told from the initial one, which can be shown
+    // by "-" (section 7.10.5 leaves the glyph open).
+    matches!(
+        name,
+        "hyphenation-character" | "min-height" | "min-width" | "vertical-align"
+    )
 }
 
 /// Without attributes, an element has the values that `Default` documents.
