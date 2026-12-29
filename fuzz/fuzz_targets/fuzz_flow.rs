@@ -97,7 +97,7 @@ struct Choices<'a> {
 }
 
 /// Properties of blocks. Most of them are not set, so that the first ones are empty.
-const BLOCK: [&str; 32] = [
+const BLOCK: [&str; 34] = [
     "",
     "",
     "",
@@ -130,6 +130,8 @@ const BLOCK: [&str; 32] = [
     r#"margin-left="200pt""#,
     r#"keep-together.within-line="always""#,
     r#"line-height="0pt""#,
+    r#"hyphenate="true" language="en""#,
+    r#"hyphenate="true" language="de" hyphenation-ladder-count="1" hyphenation-keep="page""#,
 ];
 
 const TABLE: [&str; 8] = [
@@ -143,7 +145,7 @@ const TABLE: [&str; 8] = [
     r#"keep-together.within-page="always""#,
 ];
 
-const ROW: [&str; 8] = [
+const ROW: [&str; 9] = [
     "",
     "",
     r#"height="30pt""#,
@@ -152,6 +154,7 @@ const ROW: [&str; 8] = [
     r#"keep-together.within-page="always""#,
     r#"break-before="page""#,
     r#"keep-with-previous.within-page="1""#,
+    r#"visibility="collapse""#,
 ];
 
 const COLUMN: [&str; 4] = [
@@ -180,7 +183,7 @@ impl Choices<'_> {
     }
 
     fn text(&mut self) {
-        match self.below(12) {
+        match self.below(13) {
             0..=3 => self.fo.push_str("word "),
             4 => self.fo.push_str("some words more than one "),
             5 => self.fo.push_str(&"many words ".repeat(20)),
@@ -204,6 +207,9 @@ impl Choices<'_> {
                 );
                 self.id();
             }
+            11 => self
+                .fo
+                .push_str("documentation of Donaudampfschiffe in hyphen\u{AD}ation "),
             10 => self.fo.push_str(r#"<fo:leader leader-pattern="dots"/>"#),
             _ => self
                 .fo
@@ -227,6 +233,10 @@ impl Choices<'_> {
                 r#"<fo:marker marker-class-name="m">m{id}</fo:marker>"#
             );
         }
+        if self.below(8) == 7 {
+            self.fo
+                .push_str(r#"<fo:initial-property-set font-size="17pt" font-weight="bold"/>"#);
+        }
         for _ in 0..self.below(4) {
             self.text();
         }
@@ -249,7 +259,7 @@ impl Choices<'_> {
     fn list(&mut self, depth: usize) {
         self.fo.push_str("<fo:list-block>");
         for _ in 0..=self.below(5) {
-            let keep = self.one(&ROW[4..]);
+            let keep = self.one(&ROW[4..8]);
             let _ = write!(
                 self.fo,
                 r#"<fo:list-item {keep}><fo:list-item-label end-indent="label-end()">"#
@@ -273,6 +283,13 @@ impl Choices<'_> {
             }
             let attributes = self.one(&ROW);
             let _ = write!(self.fo, "<fo:table-row {attributes}>");
+            if self.below(3) == 1 {
+                let id = self.id();
+                let _ = write!(
+                    self.fo,
+                    r#"<fo:marker marker-class-name="t">sum {id}</fo:marker>"#
+                );
+            }
             for _ in 0..=self.below(columns) {
                 let spans = [1, 1, 1, 2, 3, count - number];
                 let rows = spans[self.below(spans.len())];
@@ -301,6 +318,18 @@ impl Choices<'_> {
             if self.below(3) == 1 {
                 let _ = write!(self.fo, "<fo:table-{part}><fo:table-row><fo:table-cell>");
                 self.block(0);
+                if self.below(2) == 1 {
+                    let position = self.one(&[
+                        "first-starting",
+                        "first-including-carryover",
+                        "last-starting",
+                        "last-ending",
+                    ]);
+                    let _ = write!(
+                        self.fo,
+                        r#"<fo:block>so far <fo:retrieve-table-marker retrieve-class-name="t" retrieve-position-within-table="{position}"/></fo:block>"#
+                    );
+                }
                 let _ = write!(self.fo, "</fo:table-cell></fo:table-row></fo:table-{part}>");
             }
         }
