@@ -35,7 +35,7 @@ it, see [Moving from 0.1.x](CHANGELOG.md#moving-from-01x). What works:
 
 The most important limits:
 
-- There is no hyphenation, no vertical text and no tagged PDF.
+- There is no vertical text and no tagged PDF.
 - **WebAssembly has no fonts of its own** beyond the 14 standard ones, which have no
   Japanese, Cyrillic or Arabic letters; the page has to hand others over. The `fop`
   command and Python use the fonts of the system.

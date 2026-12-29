@@ -20,6 +20,10 @@ called multilingual output complete. It never worked in converted documents.
 - Kerning, ligatures, combining marks and joined Arabic letters.
 - Lines of Japanese and Chinese text, which end where the rules of the Unicode Standard
   (UAX #14) allow it: not before a closing bracket or a full stop, for example.
+- Lines of Thai, Lao, Khmer and Burmese text, which end between words. The words are found
+  with the models of ICU4X.
+- Hyphenation in 34 languages, which [LIMITATIONS.md](LIMITATIONS.md#text-and-inline-content)
+  lists, and in others with files of patterns from TeX or Apache FOP.
 - Right-to-left and mixed text in one paragraph, also across several inline elements
   (UAX #9), `fo:bidi-override`, and `writing-mode="rl-tb"`.
 - SVG, PostScript, PNG and JPEG output of the same characters from the same
@@ -32,10 +36,10 @@ called multilingual output complete. It never worked in converted documents.
 |---|---|
 | Characters that neither the system nor the options have a font for | printed as boxes, with a warning; the text can still be searched and copied |
 | Fonts of the system in WebAssembly | a web page cannot read them; Japanese, Cyrillic, Arabic and so on are printed as boxes there until the page adds a font |
-| Words of Thai, Lao, Khmer and Burmese text, which has no spaces between them | not known; a line can end at any letter, with a warning |
+| Words of Thai, Lao, Khmer and Burmese text in WebAssembly | not known there; a line can end at any letter, except between a vowel or sign and its consonant in Thai and Lao, with a warning |
 | Copied Arabic text | the characters are in the file in reading order, but some readers, such as `pdftotext`, swap the letters of a ligature and put vowel signs on lines of their own |
 | Vertical text, `writing-mode="tb-rl"` | missing, with a warning; not planned for 0.2.0 |
-| Hyphenation (`hyphenate`) | missing, with a warning; soft hyphens in the text work |
+| Hyphenation (`hyphenate`) in languages whose patterns have an unsuitable licence, such as Dutch, Russian and Swedish | needs a file with patterns (`--hyphenation`), otherwise a warning |
 
 A program that uses the libraries hands over its fonts with an `Engine`; see
 `examples/embed_font.rs`.
