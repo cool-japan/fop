@@ -28,8 +28,8 @@ Each of them has `convert`, which lays out a document and returns the whole outp
 it is finished; `finish` ends the output. `OutputFile` gives a file its name when it is
 complete.
 
-`job::convert` goes from the bytes of a document to those of a PDF, SVG or text file in one
-call, with limits and events. The bindings for Python and WebAssembly use it.
+The library [`fop`](https://github.com/cool-japan/fop) goes from a document to the output in
+one call, with stylesheets, limits and events. The command and the bindings use it.
 
 An `Engine` holds the fonts of a program, and makes a `Conversion` for each document.
 The layout engine and the renderer (`PdfRenderer::for_conversion`,
