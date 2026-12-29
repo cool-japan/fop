@@ -76,8 +76,9 @@ fn bounds(comments: &[&str]) -> Option<[u32; 2]> {
     lines.find(|line| *line == "hyphenmins:")?;
     let mut lines = lines.skip_while(|line| *line != "typesetting:").skip(1);
     let mut number = |name: &str| {
-        let value = lines.next()?.strip_prefix(name)?.trim();
-        value.parse::<u32>().ok()
+        let value = lines.next()?.strip_prefix(name)?;
+        // A remark can follow.
+        value.split_whitespace().next()?.parse::<u32>().ok()
     };
     Some([number("left:")?, number("right:")?])
 }

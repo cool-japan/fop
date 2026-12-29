@@ -144,6 +144,9 @@ still be unusable.
   Norwegian, Polish and Portuguese are not used, and that for English is. Divisions that
   change the spelling (`Zuk-ker`) are not made; those in a file of the user are left out
   with a warning.
+- The patterns of a language say how many letters stay together at the ends of a word, such as
+  3 at the end in English. Smaller values of `hyphenation-push-character-count` and
+  `hyphenation-remain-character-count` have no effect.
 - Words with digits, addresses and the like are not hyphenated, and a word with a soft hyphen
   (U+00AD) is divided only there. Soft hyphens work without `hyphenate="true"`, too.
 - An added hyphen is shown in every script, also in those of India. In a PDF file its text is

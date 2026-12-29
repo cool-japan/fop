@@ -196,6 +196,7 @@ impl Words<'_> {
         );
         let is_apostrophe = |c: char| matches!(c, '\'' | '\u{2019}');
         let mut start = word.start;
+        let mut number = self.next;
         let parts = text.split(|c| !patterns.has_apostrophe() && is_apostrophe(c));
         for part in parts {
             // Those at the ends of a word are quotation marks.
@@ -206,7 +207,7 @@ impl Words<'_> {
             let found = found.iter().map(|&at| begin + at as usize);
             points.extend(
                 found
-                    .filter(|&at| self.is_divided_at(at))
+                    .filter(|&at| self.is_divided_at(at, &mut number))
                     .map(|at| at as u32),
             );
             start += part.len();
@@ -216,15 +217,19 @@ impl Words<'_> {
         Ok(())
     }
 
-    /// Whether the letters on both sides of a place are in text that is divided
-    fn is_divided_at(&self, at: usize) -> bool {
-        let has = |letter: usize| {
-            let mut pieces = self.pieces[self.next..].iter();
-            pieces
-                .find(|piece| piece.range.end as usize > letter)
-                .is_some_and(is_divided)
+    /// Whether the letters on both sides of a place are in text that is divided. `number` is
+    /// that of a piece that does not begin after the place, and goes on with the places: a word
+    /// can be in very many pieces.
+    fn is_divided_at(&self, at: usize, number: &mut usize) -> bool {
+        let from = |number: usize| {
+            let pieces = self.pieces.get(number..).unwrap_or_default().iter();
+            pieces.inspect(|_| super::collect::work(1))
         };
-        has(at - 1) && has(at)
+        let before = |letter: usize| move |piece: &&Piece| piece.range.end as usize <= letter;
+        *number += from(*number).take_while(before(at - 1)).count();
+        let after = *number + from(*number).take_while(before(at)).count();
+        let has = |number: usize| self.pieces.get(number).is_some_and(is_divided);
+        has(*number) && has(after)
     }
 
     /// The patterns for the language of a piece. That there are none is reported.

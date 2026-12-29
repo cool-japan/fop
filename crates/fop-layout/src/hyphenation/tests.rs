@@ -60,7 +60,7 @@ fn how_patterns_work_together() {
 
 #[test]
 fn files_of_tex() {
-    let file = "\u{FEFF}% title: a test\n% hyphenmins:\n%     typesetting:\n%         left: 3\n%         right: 4\n\
+    let file = "\u{FEFF}% title: a test\n% hyphenmins:\n%     typesetting:\n%         left: 3 # 2 is possible\n%         right: 4\n\
         \\message{Patterns}\n\\begingroup\n\\patterns{ % \\patterns{x1y}\na1b\né1É 1l\u{2019}2\n}\n\
         \\hyphenation{\nOca-bu-lary\nabab\n}\n\\endgroup\n";
     let patterns = own(file);
@@ -72,6 +72,28 @@ fn files_of_tex() {
     assert_eq!(divided(&patterns, "abab"), "abab");
     assert_eq!(divided(&patterns, "ababa"), "a-ba-ba");
     assert_eq!(divided(&patterns, "xy"), "xy");
+}
+
+/// The patterns for Greek have a pattern with U+1FBF, which Unicode counts as a sign and not as
+/// a letter. The others in the file count nevertheless.
+#[test]
+fn patterns_with_signs() {
+    let patterns = own("\\patterns{α1 4\u{1FBF} 4'}");
+    assert_eq!(divided(&patterns, "καλα"), "κα-λα");
+    assert_eq!(divided(&patterns, "κα\u{1FBF}λ"), "κα\u{1FBF}λ");
+    assert_eq!(divided(&patterns, "κα'λ"), "κα'λ");
+}
+
+/// As many files of Apache FOP are: with the name of a DTD, which is not read, and in another
+/// encoding. A capital can stand first in a class.
+#[test]
+fn files_of_apache_fop_in_latin_1() {
+    let file = b"<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?>\n\
+        <!DOCTYPE hyphenation-info SYSTEM \"hyphenation.dtd\">\n\
+        <hyphenation-info><classes>Aa \xC9\xE9 &#x6E;N</classes>\
+        <patterns>\xE91n a1a</patterns></hyphenation-info>";
+    let found = parse(file).expect("test: patterns");
+    assert_eq!(divided(&found.patterns, "a\u{E9}naa"), "a\u{E9}-na-a");
 }
 
 /// Two groups of letters, a word with a sign of its own for the hyphen, and one whose

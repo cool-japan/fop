@@ -8,6 +8,7 @@ use super::support::Rng;
 use super::text::{document, lines, Job};
 use crate::area::{PageArea, PageNodeKind, PageSink};
 use crate::events::{HYPHENATION_LADDER, HYPHENATION_LANGUAGE, HYPHENATION_VARIANT, KEEP_BROKEN};
+use crate::flow::inline::collect::WORK;
 use crate::flow::DocumentLayout;
 use crate::hyphenation::{Hyphenator, PatternFiles};
 use crate::Services;
@@ -233,6 +234,37 @@ fn words_with_several_styles() {
         plain(r#"Eisen<fo:inline language="fr">bahn</fo:inline>"#),
         ["in", "Eisenbahn"]
     );
+}
+
+/// Every letter is in an object of its own. The places are the same, but for one beside a letter
+/// that is not hyphenated, and the work grows no faster than the word.
+#[test]
+fn words_in_many_pieces() {
+    let split = |word: &str, plain: usize| -> String {
+        let letters = word.chars().enumerate();
+        letters
+            .map(|(at, c)| format!(r#"<fo:inline hyphenate="{}">{c}</fo:inline>"#, at != plain))
+            .collect()
+    };
+    let with = |plain| {
+        let word = split("Eisenbahn", plain);
+        block(10, r#"language="de""#, &format!("in {word}"))
+    };
+    assert_eq!(with(9), ["in Eisen\u{AD}", "bahn"]);
+    assert_eq!(with(8), ["in Eisen\u{AD}", "bahn"]);
+    // The n of Eisen, and the b after it
+    assert_eq!(with(4), ["in Ei\u{AD}", "senbahn"]);
+    assert_eq!(with(5), ["in Ei\u{AD}", "senbahn"]);
+    let work = |count: usize| {
+        let word = split(&"eisenbahn".repeat(count), usize::MAX);
+        let content = format!(r#"<fo:block hyphenate="true" language="de">{word}</fo:block>"#);
+        let tree = document((300, 700), &content);
+        WORK.with(|work| work.set(0));
+        Job::new().pages(&tree);
+        WORK.with(std::cell::Cell::get)
+    };
+    let (small, large) = (work(50), work(400));
+    assert!(large < 10 * small, "{small} and {large}");
 }
 
 #[derive(Default)]

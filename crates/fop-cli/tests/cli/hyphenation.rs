@@ -124,3 +124,31 @@ fn copied_words_have_no_hard_hyphen() {
     let whole: String = text.replace('\u{AD}', "").split_whitespace().collect();
     assert_eq!(whole, "abcdefghijklmnEisenbahn");
 }
+
+/// A soft hyphen of the author is painted where a line ends at it, and only there. That needs
+/// neither `hyphenate` nor a language.
+#[test]
+fn a_soft_hyphen_is_painted_at_the_end_of_a_line() {
+    let dir = Dir::new();
+    dir.write("boxes.ttf", latin_font("Boxes"));
+    // The letters of the second font are narrower. In both the line has room for `Eisen-` only.
+    for (font, text) in [
+        ("Courier", "abc\u{AD}def ghijk Eisen\u{AD}bahn"),
+        ("Boxes", "abc\u{AD}def ghijkl mn Eisen\u{AD}bahn"),
+    ] {
+        let plain = document("de", text).replace(r#"hyphenate="true" xml:lang="de""#, "");
+        assert!(!plain.contains("hyphenate"), "{plain}");
+        dir.write("in.fo", plain.replace("Courier", font));
+        for output in ["o.pdf", "o.svg"] {
+            dir.fop(&["-q", "in.fo", output, "--font-file", "boxes.ttf"])
+                .expect_code(0);
+        }
+        let pdf = pdf_text(&dir.read("o.pdf")).concat();
+        let count = pdf.matches(['\u{AD}', '-', '\u{2010}']).count();
+        assert_eq!(count, 1, "{font}: {pdf:?}");
+        let svg = String::from_utf8(dir.read("o.svg")).expect("test: UTF-8");
+        let shown = [">-</tspan>", ">\u{2010}</tspan>"];
+        let count: usize = shown.iter().map(|text| svg.matches(text).count()).sum();
+        assert_eq!(count, 1, "{font}: {svg}");
+    }
+}

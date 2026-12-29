@@ -156,7 +156,7 @@ impl Patterns {
                     *last = level as u8;
                 }
                 was_digit = true;
-            } else if is_part_of_word(c) || c == '.' || c == '-' {
+            } else if is_part_of_pattern(c) {
                 self.has_apostrophe |= c == '\'';
                 letters.push(c);
                 levels.push(0);
@@ -195,7 +195,8 @@ impl Patterns {
 
     /// Adds characters that are one letter for the patterns, which have the first of them.
     pub(super) fn add_class(&mut self, class: &str) {
-        let Some(first) = class.chars().next() else {
+        // Patterns are in small letters.
+        let Some(first) = class.chars().flat_map(char::to_lowercase).next() else {
             return;
         };
         self.has_apostrophe |= class.contains('\'');
@@ -206,7 +207,17 @@ impl Patterns {
     }
 }
 
-/// Whether a character can be in a word of an exception or a pattern
+/// Whether a character other than a digit can be in a pattern. Files have more than letters,
+/// such as U+1FBF in Greek; the signs with a meaning in TeX show that a file is another one.
+fn is_part_of_pattern(c: char) -> bool {
+    !c.is_control()
+        && !matches!(
+            c,
+            '\\' | '{' | '}' | '^' | '~' | '#' | '$' | '&' | '_' | '%' | '<' | '>'
+        )
+}
+
+/// Whether a character can be in a word of an exception
 pub(super) fn is_part_of_word(c: char) -> bool {
     c.is_alphabetic()
         || matches!(c, '\'' | '\u{B7}' | '\u{200C}' | '\u{200D}')
