@@ -548,7 +548,14 @@ fn every_formatting_object_is_kept() {
         assert_eq!(names, ["root", name, "block"]);
         let codes = codes(&tree);
         // These have an effect.
-        if ["page-sequence-wrapper", "folio-prefix", "folio-suffix"].contains(&name) {
+        if [
+            "page-sequence-wrapper",
+            "folio-prefix",
+            "folio-suffix",
+            "retrieve-table-marker",
+        ]
+        .contains(&name)
+        {
             assert!(codes.is_empty());
         } else {
             assert_eq!(codes, [DiagnosticCode::UnsupportedElement], "{name}");

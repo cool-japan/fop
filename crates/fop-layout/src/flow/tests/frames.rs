@@ -243,6 +243,7 @@ pub fn table(parent: Option<&Arc<Frame>>, id: u32, lens: [Mpt; 2], at_breaks: bo
         f.repeat = lens.map(|len| {
             (len > 0).then(|| {
                 Arc::new(Repeat {
+                    changes: None,
                     content: rows(1, len),
                     len,
                     at_breaks,
@@ -400,6 +401,7 @@ fn chain(rng: &mut Rng, depth: u32, width: Mpt) -> Vec<Arc<Frame>> {
             let is_table = kind == FrameKind::Table && rng.one_in(2);
             is_table.then(|| {
                 Arc::new(Repeat {
+                    changes: None,
                     content: List::new(),
                     len: 1 + rng.below(9) as Mpt,
                     at_breaks: rng.one_in(2),

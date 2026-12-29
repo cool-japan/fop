@@ -63,6 +63,11 @@ pub trait RowLayout: Debug {
     fn rows(&self, _measure: Measure, _containing: Mpt) -> (Vec<GroupRow>, Option<TableRows>) {
         (vec![GroupRow::default()], None)
     }
+
+    /// How much higher the last row is made than it has to be
+    fn more(&self) -> Mpt {
+        0
+    }
 }
 
 /// One cell as wide as the content of the object around it: a caption
@@ -215,7 +220,11 @@ impl<'t> FlowSource<'t> {
         let (containing, measure) = self.inside();
         layout.arrange(&mut cells);
         let (rows, table) = layout.rows(measure, containing);
-        let mut group = SideBySide::with_rows(cells, rows, (0, false), len);
+        let mut group = match layout.more() {
+            0 => SideBySide::with_rows(cells, rows, (0, false), len),
+            more => SideBySide::with_rows(cells.clone(), rows.clone(), (0, false), len)
+                .with_last_row(cells, rows, more, len),
+        };
         group.table = table;
         self.push_table(&mut group);
         let end = group.last_cut();

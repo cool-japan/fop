@@ -19,6 +19,7 @@ mod inline;
 mod page;
 mod reference;
 mod style;
+mod table_markers;
 #[cfg(test)]
 mod tests;
 mod tree;
@@ -75,6 +76,19 @@ pub(crate) struct LayoutContext<'d> {
 }
 
 impl LayoutContext<'_> {
+    /// The same with other markers
+    pub fn with_markers<'a>(
+        &'a mut self,
+        markers: &'a HashMap<NodeId, NodeId>,
+    ) -> LayoutContext<'a> {
+        LayoutContext {
+            inserts: &mut *self.inserts,
+            ids: &mut *self.ids,
+            markers,
+            ..*self
+        }
+    }
+
     /// What a [`Collector`](inline::collect::Collector) needs
     pub fn sources(&mut self) -> Sources<'_> {
         Sources {

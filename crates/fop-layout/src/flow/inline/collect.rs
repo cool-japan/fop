@@ -380,7 +380,7 @@ impl Gather<'_> {
                 self.open(walk.tree(), id, &style, false);
                 self.open_bidi(&style);
             }
-            FoNodeData::RetrieveMarker { .. } => {
+            FoNodeData::RetrieveMarker { .. } | FoNodeData::RetrieveTableMarker { .. } => {
                 self.open(walk.tree(), id, &style, false);
                 if let Some(&marker) = self.markers.get(&id) {
                     walk.retrieve(marker);
@@ -467,7 +467,6 @@ impl Gather<'_> {
             // Those without any effect are reported by the parser.
             FoNodeData::Marker { .. }
             | FoNodeData::MultiPropertySet
-            | FoNodeData::RetrieveTableMarker { .. }
             | FoNodeData::ChangeBarBegin { .. }
             | FoNodeData::ChangeBarEnd { .. }
             | FoNodeData::UnsupportedElement { .. } => walk.skip_content(),

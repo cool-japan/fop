@@ -275,6 +275,10 @@ pub enum FoNodeData {
     RetrieveTableMarker {
         /// `retrieve-class-name`
         retrieve_class_name: String,
+        /// `retrieve-position-within-table`
+        retrieve_position: RetrievePositionWithinTable,
+        /// `retrieve-boundary-within-table`
+        retrieve_boundary: RetrieveBoundaryWithinTable,
     },
     /// `fo:folio-prefix`
     FolioPrefix,
@@ -353,6 +357,33 @@ pub enum RetrievePosition {
     LastStartingWithinPage,
     /// Last marker ending on the current page
     LastEndingWithinPage,
+}
+
+/// `retrieve-boundary-within-table`: in which of the areas of a table markers are looked for.
+/// A table has one area on every page, or in every column of a page, that it is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RetrieveBoundaryWithinTable {
+    /// In the area with the header or footer, and in all before it
+    #[default]
+    Table,
+    /// Only in the area with the header or footer
+    TableFragment,
+    /// In that area, and in those before it on the same page
+    Page,
+}
+
+/// `retrieve-position-within-table`: which of the markers in a table is retrieved
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RetrievePositionWithinTable {
+    /// The first one that starts beside the header or footer
+    #[default]
+    FirstStarting,
+    /// The first one beside it, also if it goes on from the area before
+    FirstIncludingCarryover,
+    /// The last one that has started
+    LastStarting,
+    /// The last one that has ended
+    LastEnding,
 }
 
 /// Page position for conditional page master selection

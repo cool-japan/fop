@@ -62,6 +62,7 @@ fail, and all others must pass. `cargo test --test corpus known_failures --
 | [inline/long-words](../tests/corpus/inline/long-words.fo) | Words that are wider than their line are broken instead of sticking out | 13 | 13 |
 | [inline/mixed-sizes](../tests/corpus/inline/mixed-sizes.fo) | Height and baseline of lines with type of several sizes (XSL-FO 1.1, 4.5 and 7.16.6) | 17 | 17 |
 | [inline/mixed-styles](../tests/corpus/inline/mixed-styles.fo) | Inline formatting inside one line | 12 | 12 |
+| [invoice/carried-forward](../tests/corpus/invoice/carried-forward.fo) | An invoice of three pages with the sum carried forward in the header and in the footer of its table (XSL-FO 1.1, 6.13.7) | 21 | 21 |
 | [invoice/sixty-rows](../tests/corpus/invoice/sixty-rows.fo) | an invoice of four pages | 27 | 27 |
 | [labels/three-by-eight](../tests/corpus/labels/three-by-eight.fo) | thirty address labels on two sheets | 16 | 16 |
 | [letter/business-letter](../tests/corpus/letter/business-letter.fo) | a letter as mail-merge systems produce it | 21 | 21 |
@@ -101,7 +102,7 @@ fail, and all others must pass. `cargo test --test corpus known_failures --
 | [text/cdata-and-comments](../tests/corpus/text/cdata-and-comments.fo) | Text split over several XML events is one run of characters | 6 | 6 |
 | [text/character-references](../tests/corpus/text/character-references.fo) | References in text (XML 1.0, 4.4): no character is lost and no line is broken at a reference | 10 | 10 |
 | [text/spaces-at-inline-boundaries](../tests/corpus/text/spaces-at-inline-boundaries.fo) | White space at inline boundaries (XSL-FO 1.1, 7.16.8: only space around line ends is removed) | 7 | 7 |
-| **Total** | | **936** | **936** |
+| **Total** | | **957** | **957** |
 <!-- end of corpus results -->
 
 The numbers count checks, not features. A document that fails one check may
@@ -152,7 +153,10 @@ still be unusable.
   `visibility="collapse"` of a row have no effect (warning).
 - A caption beside its table (`caption-side="start"` or `"end"` and the like) is put before or
   after it (warning).
-- `fo:retrieve-table-marker` has no effect (warning).
+- A header or footer with an `fo:retrieve-table-marker` has the same height on all pages where
+  its table goes on: that for the marker with the most rows or the most text. On a page where
+  it needs less, its last row is higher. One that needs more reaches over the rows beside it
+  (warning `layout.content-overflow`).
 
 ## Graphics
 

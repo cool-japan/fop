@@ -6,7 +6,7 @@
 
 use crate::events::TABLE_STRUCTURE;
 use crate::flow::block::Anchor;
-use crate::flow::tree::{anchors, anchors_of_all, Visit, Walk};
+use crate::flow::tree::{anchors, anchors_of_all, Origin, Visit, Walk};
 use crate::flow::unsupported::is_reported;
 use crate::flow::LayoutContext;
 use fop_context::{Event, Severity};
@@ -56,6 +56,8 @@ pub(super) struct Cell {
     pub object: Object,
     pub rows: Range<usize>,
     pub columns: Range<usize>,
+    /// The marker that it comes from, if it is retrieved
+    pub origin: Option<Origin>,
 }
 
 impl Cell {
@@ -116,6 +118,9 @@ struct Finder<'a, 'd> {
     /// The number of columns that `fo:table-column` gives
     declared: usize,
     has_extra: bool,
+    /// The number of columns if only the header and the footer are looked for, in a table
+    /// that is known
+    known: Option<usize>,
 }
 
 impl Grid {
@@ -124,7 +129,20 @@ impl Grid {
     /// # Errors
     ///
     /// If one of the events stops the job
-    pub fn new(mut walk: Walk<'_>, cx: &mut LayoutContext<'_>) -> Result<Self> {
+    pub fn new(walk: Walk<'_>, cx: &mut LayoutContext<'_>) -> Result<Self> {
+        Self::find(walk, None, cx)
+    }
+
+    /// Finds the header and the footer of a table with this number of columns.
+    ///
+    /// # Errors
+    ///
+    /// If one of the events stops the job
+    pub fn ends(walk: Walk<'_>, columns: usize, cx: &mut LayoutContext<'_>) -> Result<Self> {
+        Self::find(walk, Some(columns), cx)
+    }
+
+    fn find(mut walk: Walk<'_>, known: Option<usize>, cx: &mut LayoutContext<'_>) -> Result<Self> {
         let mut finder = Finder {
             cx,
             grid: Self::default(),
@@ -133,6 +151,7 @@ impl Grid {
             goes_on: false,
             declared: 0,
             has_extra: false,
+            known,
         };
         let mut in_row = false;
         while let Some(step) = walk.next() {
@@ -141,6 +160,8 @@ impl Grid {
                 Visit::Enter(id, node) => (id, node),
                 Visit::Leave(_, node) => {
                     match &node.data {
+                        // A body that has been left out
+                        _ if known.is_some() && !finder.is_open => {}
                         FoNodeData::TableRow => (in_row, finder.goes_on) = (false, false),
                         FoNodeData::TableHeader
                         | FoNodeData::TableBody
@@ -155,6 +176,14 @@ impl Grid {
                 style: Arc::clone(walk.style(id, node)),
             };
             match &node.data {
+                FoNodeData::TableColumn
+                | FoNodeData::TableBody
+                | FoNodeData::TableRow
+                | FoNodeData::TableCell
+                    if known.is_some() && !finder.is_open =>
+                {
+                    skip(&mut walk);
+                }
                 FoNodeData::TableColumn => {
                     finder.column(object, id)?;
                     skip(&mut walk);
@@ -167,16 +196,20 @@ impl Grid {
                     in_row = true;
                 }
                 FoNodeData::TableCell => {
-                    finder.cell(object, node, in_row)?;
+                    finder.cell(object, node, in_row, walk.origin())?;
                     skip(&mut walk);
                 }
                 // They have no areas, but rows and cells can be in them.
                 FoNodeData::Wrapper
                 | FoNodeData::MultiSwitch
                 | FoNodeData::MultiCase { .. }
-                | FoNodeData::MultiProperties => {
+                | FoNodeData::MultiProperties
+                | FoNodeData::RetrieveTableMarker { .. } => {
                     let anchors = anchors(walk.tree(), id);
                     finder.grid.anchors.extend(anchors);
+                    if let Some(&marker) = finder.cx.markers.get(&id) {
+                        walk.retrieve(marker);
+                    }
                 }
                 // Those of the parts of a table are bound to their frames.
                 FoNodeData::Marker { .. } | FoNodeData::MultiPropertySet => skip(&mut walk),
@@ -212,6 +245,81 @@ impl Grid {
             next += 1;
         }
         row..end
+    }
+
+    /// The rows that are laid out together with some of these
+    pub fn tied_around(&self, rows: Range<usize>) -> Range<usize> {
+        let spans = |row: usize| {
+            let cells = self.rows.get(row).into_iter().flat_map(|row| &row.cells);
+            cells.map(|&cell| &self.cells[cell].rows)
+        };
+        let Range { mut start, mut end } = rows;
+        loop {
+            let first = spans(start).map(|rows| rows.start).fold(start, usize::min);
+            if first == start {
+                break;
+            }
+            start = first;
+        }
+        let mut next = start;
+        while next < end {
+            end = spans(next).map(|rows| rows.end).fold(end, usize::max);
+            next += 1;
+        }
+        start..end
+    }
+
+    /// The table on one page: its header and footer are those of `ends`, and of its other
+    /// rows it has only `rows`.
+    pub fn on_page(&self, ends: &Self, rows: Range<usize>) -> Self {
+        let mut grid = Self {
+            columns: self.columns.clone(),
+            ..Self::default()
+        };
+        let sections = |of: &Self, part: Part| -> Vec<Section> {
+            let sections = of.sections.iter();
+            sections.filter(|s| s.part == part).cloned().collect()
+        };
+        for section in sections(ends, Part::Header) {
+            grid.add(ends, &section, section.rows.clone());
+        }
+        for section in sections(self, Part::Body) {
+            let start = section.rows.start.max(rows.start);
+            let end = section.rows.end.min(rows.end);
+            if start < end {
+                grid.add(self, &section, start..end);
+            }
+        }
+        for section in sections(ends, Part::Footer) {
+            grid.add(ends, &section, section.rows.clone());
+        }
+        grid
+    }
+
+    /// Adds these rows of a section of another table. No cell spans others as well.
+    fn add(&mut self, other: &Self, section: &Section, rows: Range<usize>) {
+        let first = self.rows.len();
+        let cells = other.cells_of(&rows);
+        let first_cell = self.cells.len();
+        let number = self.sections.len();
+        self.rows.extend(other.rows[rows.clone()].iter().map(|row| {
+            Row {
+                object: row.object.clone(),
+                section: number,
+                cells: (row.cells.iter())
+                    .filter_map(|cell| Some(cell.checked_sub(cells.start)? + first_cell))
+                    .collect(),
+            }
+        }));
+        let moved = other.cells[cells].iter().map(|cell| Cell {
+            rows: cell.rows.start - rows.start + first..cell.rows.end - rows.start + first,
+            ..cell.clone()
+        });
+        self.cells.extend(moved);
+        self.sections.push(Section {
+            rows: first..self.rows.len(),
+            ..section.clone()
+        });
     }
 
     /// The numbers of the cells that begin in one of these rows
@@ -379,7 +487,13 @@ impl Finder<'_, '_> {
         &mut self.drafts[last]
     }
 
-    fn cell(&mut self, object: Object, node: &FoNode, in_row: bool) -> Result<()> {
+    fn cell(
+        &mut self,
+        object: Object,
+        node: &FoNode,
+        in_row: bool,
+        origin: Option<Origin>,
+    ) -> Result<()> {
         let table = object.style.table.clone();
         let goes_on = in_row || self.goes_on && !table.starts_row;
         self.goes_on = !in_row && !table.ends_row;
@@ -403,11 +517,25 @@ impl Finder<'_, '_> {
         {
             start += taken + 1;
         }
-        // Only cells that have a column of their own can make the table wider than that.
         let asked = columns;
+        if let Some(count) = self.known.filter(|&count| start + columns > count) {
+            columns = count.saturating_sub(start);
+            let message = format!(
+                "a cell that is retrieved reaches into column {}, but the table has {count} \
+                 columns",
+                start + asked
+            );
+            self.report(message, id)?;
+            if columns == 0 {
+                return Ok(());
+            }
+        }
+        // Only cells that have a column of their own can make the table wider than that.
         if columns > 1 && start + columns > MOST_COLUMNS {
             columns = MOST_COLUMNS.saturating_sub(start).max(1);
         }
+        let draft = self.draft();
+        let free = &mut draft.free;
         let end = start + columns;
         if free.len() < end {
             free.resize(end, 0);
@@ -417,8 +545,9 @@ impl Finder<'_, '_> {
             object,
             rows: row..row + rows,
             columns: start..end,
+            origin,
         });
-        if columns < asked {
+        if columns < asked && self.known.is_none() {
             let message = format!(
                 "a cell spans {asked} columns, but {columns} are left; a table can have \
                  {MOST_COLUMNS} of them"

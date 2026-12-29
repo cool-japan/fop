@@ -12,6 +12,8 @@ use super::inline::items::{Paragraph, Slot};
 use super::inline::place::Reference;
 use super::inline::slot::Numbers;
 use super::page::master::Region;
+use super::table_markers::{TableRetriever, TableScopes};
+use super::tree::FrameIds;
 use super::{keeps_all, Mpt};
 use crate::area::{PageNode, PagePoint};
 use crate::events::UNRESOLVED_REFERENCE;
@@ -140,6 +142,10 @@ pub struct References<'d> {
     page: Page<'d>,
     /// The width and height of the present page
     sheet: [Mpt; 2],
+    /// The tables whose headers or footers retrieve markers
+    tables: TableScopes<'d>,
+    /// The numbers of the frames in these headers and footers, which are made for every page
+    frames: FrameIds,
 }
 
 /// What is known of the page that is being made
@@ -151,6 +157,9 @@ struct Page<'d> {
     is_repeated: bool,
     /// Whether the rows of a header or footer are there that have been on a page before
     is_copy: bool,
+    /// Whether these rows are not the same as before, so that some of their ids can be here
+    /// for the first time
+    is_changed: bool,
     transform: Option<[f32; 6]>,
     /// The containers whose place is on the page itself, with the corner that they have
     /// without a position
@@ -197,6 +206,8 @@ impl<'d> References<'d> {
             is_complete: false,
             page: Page::default(),
             sheet: [0; 2],
+            tables: TableScopes::default(),
+            frames: FrameIds::apart(),
         }
     }
 
@@ -211,6 +222,7 @@ impl<'d> References<'d> {
         self.sequence += 1;
         // The numbers of the frames begin again.
         self.rows.clear();
+        self.tables.clear();
     }
 
     /// The place of the first area of the object with an id, if its page is finished
@@ -600,6 +612,49 @@ impl<'d> References<'d> {
         self.page.is_copy = is_copy;
     }
 
+    /// Begins a part of a table whose header or footer retrieves markers. `goes_on` tells
+    /// whether it began on an earlier page or in another column.
+    pub fn begin_scope(&mut self, table: FrameId, goes_on: bool) {
+        self.tables.begin(table, goes_on, self.page.is_copy);
+    }
+
+    /// What the header and footer of the innermost of these tables retrieve, when all of its
+    /// rows on this page have been noted
+    #[must_use]
+    pub fn retrieved_in_table(&self, all: &[TableRetriever]) -> HashMap<NodeId, NodeId> {
+        self.tables.retrieved(all, self.page.index)
+    }
+
+    /// Ends the part of the innermost of these tables. `goes_on` tells whether there is
+    /// another one.
+    pub fn end_scope(&mut self, goes_on: bool) {
+        self.tables.end(goes_on, self.page.index);
+    }
+
+    /// Goes over to the header or footer of the innermost of these tables, which has another
+    /// content on every page. The result is for [`Self::end_changed`], which ends it.
+    pub fn begin_changed(&mut self) -> bool {
+        self.tables.suspend(true);
+        std::mem::replace(&mut self.page.is_changed, true)
+    }
+
+    /// Ends such a header or footer.
+    pub fn end_changed(&mut self, was_changed: bool) {
+        self.tables.suspend(false);
+        self.page.is_changed = was_changed;
+    }
+
+    /// Takes the numbers for frames that are made while a page is painted, until they are
+    /// [given back](Self::give_frames).
+    pub fn take_frames(&mut self) -> FrameIds {
+        std::mem::take(&mut self.frames)
+    }
+
+    /// Gives them back.
+    pub fn give_frames(&mut self, frames: FrameIds) {
+        self.frames = frames;
+    }
+
     /// Notes that a table is complete: its header and footer do not come again.
     pub fn end_table(&mut self, table: FrameId) {
         if !keeps_all() {
@@ -651,14 +706,16 @@ impl<'d> References<'d> {
     }
 
     fn marker(&mut self, node: NodeId, ends: [bool; 2]) {
-        if !self.page.is_repeated && !self.page.is_copy {
+        let is_copy = self.page.is_copy;
+        if !self.page.is_repeated && !is_copy {
             self.page.markers.add(self.tree, node, ends);
         }
+        self.tables.add(self.tree, node, ends, is_copy);
     }
 
     /// Notes the first area of an object.
     pub fn begin(&mut self, node: NodeId, area: [i32; 4]) {
-        if self.page.is_copy {
+        if self.page.is_copy && !self.page.is_changed {
             return;
         }
         let Some(id) = self.id_of(node) else {
@@ -678,12 +735,16 @@ impl<'d> References<'d> {
     /// Notes the last area of an object. That of static content that is on several pages
     /// is known when the document ends.
     pub fn end(&mut self, node: NodeId) {
-        if self.page.is_copy {
+        if self.page.is_copy && !self.page.is_changed {
             return;
         }
         let Some(id) = self.id_of(node) else {
             return;
         };
+        let is_known = |place: &IdPlace| place.last.is_some();
+        if self.page.is_changed && self.ids.get(&id).is_some_and(is_known) {
+            return;
+        }
         let label = Arc::clone(&self.page.label);
         if self.page.is_repeated {
             self.repeated.insert(id, label);
@@ -771,17 +832,22 @@ impl LateLine {
 
 /// A marker on a page
 #[derive(Clone, Copy, Debug)]
-struct Marked {
-    node: NodeId,
+pub struct Marked {
+    /// The `fo:marker`
+    pub node: NodeId,
     /// Whether the parent of the marker begins on the page
-    starts: bool,
+    pub starts: bool,
     /// Whether it ends there
-    ends: bool,
+    pub ends: bool,
+}
+
+fn marked((&node, &[starts, ends]): (&NodeId, &[bool; 2])) -> Marked {
+    Marked { node, starts, ends }
 }
 
 /// The markers whose parents have an area on a page, by class and in document order
 #[derive(Debug, Default)]
-struct Markers<'d> {
+pub struct Markers<'d> {
     /// Nodes are numbered in the order of the document.
     classes: HashMap<&'d str, BTreeMap<NodeId, [bool; 2]>>,
 }
@@ -789,7 +855,7 @@ struct Markers<'d> {
 impl<'d> Markers<'d> {
     /// Notes that the parent of a marker is on the page, and whether it begins or ends
     /// there.
-    fn add(&mut self, tree: &'d FoTree, marker: NodeId, [starts, ends]: [bool; 2]) {
+    pub fn add(&mut self, tree: &'d FoTree, marker: NodeId, [starts, ends]: [bool; 2]) {
         let Some(FoNodeData::Marker { marker_class_name }) =
             tree.get(marker).map(|node| &node.data)
         else {
@@ -801,8 +867,22 @@ impl<'d> Markers<'d> {
         known[1] |= ends;
     }
 
-    fn of_class(&self, class: &str) -> impl DoubleEndedIterator<Item = Marked> + '_ {
+    /// The markers of a class
+    pub fn of_class(&self, class: &str) -> impl DoubleEndedIterator<Item = Marked> + '_ {
         let markers = self.classes.get(class).into_iter().flatten();
-        markers.map(|(&node, &[starts, ends])| Marked { node, starts, ends })
+        markers.map(marked)
+    }
+
+    /// Every class with its markers
+    pub fn all(
+        &self,
+    ) -> impl Iterator<
+        Item = (
+            &'d str,
+            impl DoubleEndedIterator<Item = Marked> + Clone + '_,
+        ),
+    > + '_ {
+        let classes = self.classes.iter();
+        classes.map(|(&class, markers)| (class, markers.iter().map(marked)))
     }
 }

@@ -85,6 +85,7 @@ corpus! {
         mixed_styles => "mixed-styles",
     }
     invoice {
+        carried_forward => "carried-forward",
         sixty_rows => "sixty-rows",
     }
     labels {

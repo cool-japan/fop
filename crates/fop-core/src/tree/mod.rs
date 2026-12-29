@@ -39,5 +39,5 @@ pub use fo_tree::{FoTree, NodeId};
 pub use id_registry::IdRegistry;
 pub use node::{
     BlankOrNotBlank, FoNode, FoNodeData, OddOrEven, PagePosition, RetrieveBoundary,
-    RetrievePosition,
+    RetrieveBoundaryWithinTable, RetrievePosition, RetrievePositionWithinTable,
 };

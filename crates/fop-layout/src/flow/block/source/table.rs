@@ -4,10 +4,13 @@
 //! own, so that a long table is never in memory as a whole. Only if the widths of its
 //! columns depend on their content does every cell have to be made before the first row.
 //!
-//! Header and footer are flows of their own, which are made again at every other width.
+//! Header and footer are flows of their own, which are made again at every other width. If
+//! they retrieve markers, they are made for every page as well, when it is painted.
 
+use super::changing::Changing;
 use super::row::CellSpace;
 use super::{report_lines, Block, BlockSource, FlowSource, Inside, Made, Step, Surroundings};
+use crate::area::LinkTarget;
 use crate::events::HEADER_NOT_REPEATED;
 use crate::flow::axes::Axes;
 use crate::flow::block::table::rows::TiedRows;
@@ -16,6 +19,7 @@ use crate::flow::block::{BlockItem, Measure, Resume};
 use crate::flow::element::List;
 use crate::flow::frame::{FrameId, FrameKind, Repeat};
 use crate::flow::inline::collect::Collector;
+use crate::flow::table_markers::{Guess, TableRetrievers};
 use crate::flow::tree::{anchors, anchors_of_all, Visit, Walk};
 use crate::flow::{keeps_all, LayoutContext, Mpt};
 use crate::Services;
@@ -59,6 +63,8 @@ pub(super) enum Make {
         block: FrameId,
         next: usize,
         end: usize,
+        /// How much higher the last row is than it has to be
+        more: Mpt,
     },
 }
 
@@ -86,7 +92,7 @@ struct Begun<'t> {
 
 /// The source of a cell, and its start
 #[derive(Debug)]
-struct Measured<'t> {
+pub(super) struct Measured<'t> {
     source: FlowSource<'t>,
     start: Resume,
 }
@@ -260,7 +266,8 @@ impl<'t> FlowSource<'t> {
                 block,
                 next,
                 end,
-            } => self.rows((table, block), next, end, len, out, cx),
+                more,
+            } => self.rows((table, block), (next, end, more), len, out, cx),
         }
     }
 
@@ -296,6 +303,43 @@ impl<'t> FlowSource<'t> {
         len: Mpt,
         cx: &mut LayoutContext<'_>,
     ) -> Result<()> {
+        let retrievers = match walk.origin() {
+            // Content that is retrieved retrieves nothing itself.
+            Some(_) => None,
+            None => TableRetrievers::find(&walk, cx.services)?,
+        };
+        if let Some(retrievers) = &retrievers {
+            let markers = retrievers.guess(Guess::Highest, cx.markers);
+            let around = Arc::new(cx.markers.clone());
+            let mut cx = cx.with_markers(&markers);
+            let (copy, walk) = (object.clone(), walk.again());
+            let retrievers = Some((retrievers, around));
+            if self.begin_with(copy, walk, align, len, retrievers, &mut cx)? {
+                return Ok(());
+            }
+            let message = "fo:retrieve-table-marker retrieves nothing in a header or footer that \
+                           is not repeated";
+            let mut event = Event::new(HEADER_NOT_REPEATED, Severity::Warning, message);
+            if let Some(node) = cx.tree.get(object.0) {
+                event = event.at(node.location);
+            }
+            cx.services.ctx.report(event)?;
+        }
+        self.begin_with(object, walk, align, len, None, cx)?;
+        Ok(())
+    }
+
+    /// Begins a table that retrieves markers, or none. Returns `false`, and has done nothing,
+    /// if it is to retrieve some, but its header and footer cannot be repeated.
+    fn begin_with(
+        &mut self,
+        object: Object,
+        walk: Walk<'t>,
+        align: f64,
+        len: Mpt,
+        retrievers: Option<(&TableRetrievers, Arc<HashMap<NodeId, NodeId>>)>,
+        cx: &mut LayoutContext<'_>,
+    ) -> Result<bool> {
         self.tables.forget();
         let (_, measure) = self.inside();
         let mut table = Table::new(object.clone(), walk.again(), align, cx)?;
@@ -309,7 +353,8 @@ impl<'t> FlowSource<'t> {
                 cx.services.ctx.checkpoint()?;
                 let space = table.widest_space(number, measure);
                 let tables = cx.ids.measured_tables();
-                let (source, list) = self.table_cell(&walk, (node, style), space, UNBROKEN, cx)?;
+                let walk = walk.within_origin(node, table.origin(number));
+                let (source, list) = self.table_cell(walk, (node, style), space, UNBROKEN, cx)?;
                 widths.push((number, content_widths(&list)));
                 // If tables in each other were measured again and again, their cells would be
                 // made twice as often in each of them as in the one around it.
@@ -352,8 +397,21 @@ impl<'t> FlowSource<'t> {
             }
         }
         // Where not even they alone fit, they are rows like others.
-        let height = repeats.iter().flatten().map(|repeat| repeat.made.len);
+        if let Some((retrievers, around)) = &retrievers {
+            let around = (Arc::clone(around), self.link(), self.surroundings);
+            for (side, repeat) in repeats.iter_mut().enumerate() {
+                let Some(repeat) = repeat else { continue };
+                let changing = Changing::new(retrievers, &table, side, begun.measure, &around);
+                let at = (measure, width, shift);
+                Arc::make_mut(&mut repeat.made).change(changing, at, cx)?;
+            }
+        }
+        let height = repeats.iter().flatten().map(|repeat| &repeat.made);
+        let height = height.map(|made| made.room(false).max(made.room(true)));
         if height.sum::<Mpt>() >= self.room(len) && repeats.iter().any(Option::is_some) {
+            if retrievers.is_some() {
+                return Ok(false);
+            }
             repeats = [None, None];
             let message = "the header and footer of a table are as high as a page or higher \
                            and are not repeated";
@@ -391,7 +449,13 @@ impl<'t> FlowSource<'t> {
             end: sections.end,
             table,
         }));
-        Ok(())
+        Ok(true)
+    }
+
+    /// Where the link around the innermost block leads
+    fn link(&self) -> Option<LinkTarget> {
+        let around = self.collectors.last()?;
+        around.link(self.walk.tree())
     }
 
     /// Makes the steps of a section of a table, and leaves the others for the next step.
@@ -423,22 +487,22 @@ impl<'t> FlowSource<'t> {
             block,
             next: section.rows.start,
             end: section.rows.end,
+            more: 0,
         }));
         if let Some(part) = part {
             self.again.push_front(Step::Begin(part));
         }
     }
 
-    /// Lays out the content of a cell for the first time. `walk` is over the table.
+    /// Lays out the content of a cell for the first time. `walk` is over it.
     fn table_cell(
         &mut self,
-        walk: &Walk<'t>,
+        walk: Walk<'t>,
         object: Object,
         space: CellSpace,
         len: Mpt,
         cx: &mut LayoutContext<'_>,
     ) -> Result<(FlowSource<'t>, List<BlockItem>)> {
-        let walk = walk.within(object.0);
         let kind = FrameKind::Reference(Axes::default());
         let (source, cell) = self.cell(walk, object, kind, space, len, cx)?;
         Ok((*source, cell.list))
@@ -449,8 +513,7 @@ impl<'t> FlowSource<'t> {
     fn rows(
         &mut self,
         (table, block): (Arc<Table>, FrameId),
-        next: usize,
-        end: usize,
+        (next, end, more): (usize, usize, Mpt),
         len: Mpt,
         out: &mut List<BlockItem>,
         cx: &mut LayoutContext<'_>,
@@ -458,7 +521,10 @@ impl<'t> FlowSource<'t> {
         if next >= end {
             return Ok(());
         }
-        let layout = TiedRows::new(&table, next, cx);
+        let mut layout = TiedRows::new(&table, next, cx);
+        if layout.end() >= end {
+            layout.more = more;
+        }
         let (containing, measure) = self.inside();
         let room = self.room(len);
         let (mut sources, mut cells) = (Vec::new(), Vec::new());
@@ -480,7 +546,8 @@ impl<'t> FlowSource<'t> {
                 continue;
             }
             let walk = self.tables.known.get(&block).map(|begun| &begun.walk);
-            let walk = walk.unwrap_or(&self.walk).within(node);
+            let walk = walk.unwrap_or(&self.walk);
+            let walk = walk.within_origin(node, table.origin(number));
             let kind = FrameKind::Reference(Axes::default());
             let (source, cell) = self.cell(walk, object, kind, space, room, cx)?;
             sources.push(*source);
@@ -494,6 +561,7 @@ impl<'t> FlowSource<'t> {
                 block,
                 next: rest,
                 end,
+                more,
             }));
         }
         Ok(())
@@ -512,7 +580,8 @@ impl<'t> FlowSource<'t> {
         let Some(begun) = self.tables.known.get(&block) else {
             return Ok(None);
         };
-        let (walk, measure) = (begun.walk.again(), begun.measure);
+        let walk = begun.walk.within_origin(object.0, table.origin(number));
+        let measure = begun.measure;
         let space = table.widest_space(number, measure);
         // What is wrong in it has been reported.
         let quiet = cx.services.ctx.without_events();
@@ -525,7 +594,7 @@ impl<'t> FlowSource<'t> {
             ids: &mut *cx.ids,
             ..*cx
         };
-        let (source, list) = self.table_cell(&walk, object, space, UNBROKEN, &mut cx)?;
+        let (source, list) = self.table_cell(walk, object, space, UNBROKEN, &mut cx)?;
         let start = list.resume(0);
         Ok(start.map(|start| Measured { source, start }))
     }
@@ -540,7 +609,45 @@ impl<'t> FlowSource<'t> {
         (measure, width, shift): (Measure, Mpt, Mpt),
         cx: &mut LayoutContext<'_>,
     ) -> Result<Repeated<'t>> {
-        let tree = self.walk.tree();
+        let cells = table.cells_in(&section.rows);
+        let measured = cells.filter_map(|cell| Some((cell, begun.measured.remove(&cell)?)));
+        let made_before = (begun.measure, measured.collect());
+        let around = (self.link(), self.surroundings);
+        let at = (measure, width, shift);
+        let made = Self::section_rows(
+            (table, section),
+            begun.walk.again(),
+            made_before,
+            at,
+            around,
+            0,
+            cx,
+        )?;
+        let (source, start, list) = made;
+        Ok(Repeated {
+            source,
+            start,
+            measure,
+            width,
+            shift,
+            // It is known when both of them are made.
+            made: repeat(list, table.is_repeated_at_breaks(side), 0),
+        })
+    }
+
+    /// Lays out the rows of a header or footer. `walk` is over the content of the table. The
+    /// cells that have been made to measure them come with the width at which that was. The
+    /// last row is higher by `more` than it has to be.
+    pub(super) fn section_rows(
+        (table, section): (&Arc<Table>, &SectionRows),
+        walk: Walk<'t>,
+        (measured_at, measured): (Measure, HashMap<usize, Measured<'t>>),
+        (measure, width, shift): (Measure, Mpt, Mpt),
+        (link, surroundings): (Option<LinkTarget>, Surroundings),
+        more: Mpt,
+        cx: &mut LayoutContext<'_>,
+    ) -> Result<(Box<Self>, Resume, List<BlockItem>)> {
+        let tree = walk.tree();
         let (node, style) = section.object.clone().unwrap_or_else(|| table.object());
         let root = Arc::new(Block {
             id: cx.ids.assign(),
@@ -561,23 +668,18 @@ impl<'t> FlowSource<'t> {
         let id = root.id;
         let begun_at = Self::begin_at(Walk::nothing(tree), root, measure, Some(place));
         let mut source = begun_at.0;
-        if let Some(around) = self.collectors.last() {
-            let link = around.link(tree);
-            let collectors = std::mem::take(&mut source.collectors).into_iter();
-            let with_link = |collector: Collector| collector.with_link(link.clone());
-            source.collectors = collectors.map(with_link).collect();
-        }
+        let collectors = std::mem::take(&mut source.collectors).into_iter();
+        let with_link = |collector: Collector| collector.with_link(link.clone());
+        source.collectors = collectors.map(with_link).collect();
         source.surroundings = Surroundings {
             height: None,
-            ..self.surroundings
+            ..surroundings
         };
-        let cells = table.cells_in(&section.rows);
-        let measured = cells.filter_map(|cell| Some((cell, begun.measured.remove(&cell)?)));
         let rows = Begun {
             block,
-            walk: begun.walk.again(),
-            measure: begun.measure,
-            measured: measured.collect(),
+            walk,
+            measure: measured_at,
+            measured,
             repeats: [None, None],
         };
         source.tables.known.insert(id, rows);
@@ -586,6 +688,7 @@ impl<'t> FlowSource<'t> {
             block: id,
             next: section.rows.start,
             end: section.rows.end,
+            more,
         }));
         let mut list = List::new();
         source.make_all(UNBROKEN, &mut list, cx)?;
@@ -597,15 +700,7 @@ impl<'t> FlowSource<'t> {
             lines_before: 0,
         });
         source.rest();
-        Ok(Repeated {
-            source: Box::new(source),
-            start,
-            measure,
-            width,
-            shift,
-            // It is known when both of them are made.
-            made: repeat(list, table.is_repeated_at_breaks(side), 0),
-        })
+        Ok((Box::new(source), start, list))
     }
 
     /// The header and the footer of a block in the innermost one, if it is a table, at the
@@ -652,7 +747,13 @@ impl<'t> FlowSource<'t> {
                 repeated.source.rest();
                 (repeated.measure, repeated.width, repeated.shift) = (measure, width, shift);
                 let Repeat { at_breaks, gap, .. } = *repeated.made;
+                let changes = repeated.made.changes.clone();
                 repeated.made = repeat(list, at_breaks, gap);
+                if let Some(changing) = changes {
+                    let changing = Changing::clone(&changing);
+                    let at = (measure, width, shift);
+                    Arc::make_mut(&mut repeated.made).change(changing, at, cx)?;
+                }
             }
             *made = Some(Arc::clone(&repeated.made));
         }
@@ -676,6 +777,7 @@ fn repeat(content: List<BlockItem>, at_breaks: bool, gap: Mpt) -> Arc<Repeat> {
         len: content.extent(0, content.len()).opt,
         content,
         at_breaks,
+        changes: None,
         gap,
     })
 }

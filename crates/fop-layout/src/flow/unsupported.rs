@@ -119,7 +119,6 @@ pub fn is_reported(object: &FoNodeData) -> bool {
         object,
         FoNodeData::ChangeBarBegin { .. }
             | FoNodeData::ChangeBarEnd { .. }
-            | FoNodeData::RetrieveTableMarker { .. }
             | FoNodeData::ScalingValueCitation { .. }
             | FoNodeData::UnsupportedElement { .. }
     )

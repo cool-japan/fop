@@ -349,6 +349,16 @@ const REPEATED: &[(&str, &[&str])] = &[
     ),
     ("table/spans", &["HEAD", "LINE"]),
     (
+        "invoice/carried-forward",
+        &[
+            "Subtotal 330",
+            "Item Amount Carried forward 330",
+            "Subtotal 1155",
+            "Item Amount Carried forward 1155",
+            "Total 1500",
+        ],
+    ),
+    (
         "invoice/sixty-rows",
         &[
             "Item Description Qty Amount",

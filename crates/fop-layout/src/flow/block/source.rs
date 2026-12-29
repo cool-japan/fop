@@ -7,6 +7,7 @@
 
 mod again;
 mod beside;
+mod changing;
 mod made;
 mod notes;
 mod report;
@@ -32,6 +33,7 @@ use crate::flow::unsupported::is_reported;
 use crate::flow::{keeps_all, LayoutContext, Mpt};
 use again::Rest;
 use beside::{Floats, SideFloat, Waiting};
+pub use changing::{height as table_end_height, Changing, OnePage};
 use fop_context::{Event, Severity};
 use fop_core::{ComputedStyle, FoNode, FoNodeData, FoTree, NodeId, Result};
 use fop_types::NumberSet;

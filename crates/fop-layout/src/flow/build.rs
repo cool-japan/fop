@@ -7,21 +7,25 @@
 
 use super::axes::LogicalPoint;
 use super::block::side_by_side::RowPart;
+use super::block::source::{report_lines, table_end_height, Changing, OnePage};
 use super::block::table::paint::{close_row, Meets, OnPage, Rows};
 use super::block::viewport::{clip, Placed, CLIP};
 use super::block::{Anchor, BlockItem, Bound, BoxContent};
 use super::element::{Elastic, List};
-use super::frame::{Between, Case, Frame, FrameId, FrameKind, Mark, MarkKind, SpaceSpec};
+use super::frame::{Between, Case, Frame, FrameId, FrameKind, Mark, MarkKind, Repeat, SpaceSpec};
 use super::inline::place::{place_line, Reference};
 use super::page::breaker::Chosen;
+use super::page::inserts::Inserts;
 use super::reference::{LateLine, References};
-use super::Mpt;
+use super::{LayoutContext, Mpt};
 use crate::area::{append, close, open, Decoration, PageNode, PageNodeKind};
+use crate::events::CONTENT_OVERFLOW;
 use crate::Services;
+use fop_context::{Event, Severity};
 use fop_core::style::Sides;
-use fop_core::Result;
+use fop_core::{NodeId, Result};
 use fop_types::Length;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::iter::successors;
 use std::ops::Range;
 use std::sync::Arc;
@@ -130,6 +134,20 @@ struct Open<'l> {
     window: Option<usize>,
     /// The lowest end of the floats that it has to hold here
     lowest: Mpt,
+    /// If the header or footer of a table retrieves markers, what is known of them
+    changing: Option<Box<ChangingEnds>>,
+}
+
+/// The header and footer of a table that are made for the part when its rows are there
+#[derive(Default)]
+struct ChangingEnds {
+    /// The number of the area before which the header is to be, where it begins, and whether
+    /// the table is broken there
+    header: Option<(usize, Mpt, bool)>,
+    /// What is retrieved in this part, and the table with it if whole rows are retrieved
+    page: Option<(HashMap<NodeId, NodeId>, Option<OnePage>)>,
+    /// The rows of header and footer
+    rows: [OnPage; 2],
 }
 
 /// A container that is placed on the area around it when the size of that is known
@@ -473,6 +491,144 @@ impl<'l> AreaBuilder<'_, '_, 'l> {
         let Some(repeat) = &frame.repeat[side] else {
             return Ok(());
         };
+        if let Some(changing) = &repeat.changes {
+            if side == 0 {
+                // What it retrieves depends on the rows below it.
+                let header = Some((self.nodes.len(), at, is_break));
+                let open = self.open.last_mut();
+                if let Some(ends) = open.and_then(|open| open.changing.as_mut()) {
+                    ends.header = header;
+                }
+                return Ok(());
+            }
+            return self.changed(repeat, changing, side, (at, is_break), services);
+        }
+        self.end_rows(frame, side, &repeat.content, (at, is_break), services)
+            .map(|rows| {
+                if let Some(open) = self.open.last_mut() {
+                    open.rows.extend(rows);
+                }
+            })
+    }
+
+    /// Adds the header (0) or footer (1) of the innermost table when it has been laid out for
+    /// what the table has in this part.
+    fn changed(
+        &mut self,
+        repeat: &Repeat,
+        changing: &Changing,
+        side: usize,
+        (at, is_break): (Mpt, bool),
+        services: Services<'_>,
+    ) -> Result<()> {
+        let Some(open) = self.open.last_mut() else {
+            return Ok(());
+        };
+        let frame = open.frame;
+        let Some(ends) = &mut open.changing else {
+            return Ok(());
+        };
+        let tree = self.references.tree();
+        let mut frames = self.references.take_frames();
+        let mut cx = LayoutContext {
+            tree,
+            services,
+            inserts: &mut Inserts::default(),
+            ids: &mut frames,
+            markers: &HashMap::new(),
+            numbers: self.references.numbers(),
+        };
+        let page = match ends.page.take() {
+            Some(page) => page,
+            None => {
+                let markers = self.references.retrieved_in_table(changing.retrievers());
+                let page = changing.one_page(open.rows.range(), &markers, &mut cx)?;
+                (markers, page)
+            }
+        };
+        let room = repeat.room(is_break);
+        let list = changing.content(page.1.as_ref(), Some(room), &page.0, &mut cx)?;
+        ends.page = Some(page);
+        self.references.give_frames(frames);
+        let over = table_end_height(&list) - room;
+        if over > 0 {
+            let message = format!(
+                "the {} of a table is {} higher with the markers that it retrieves here than the \
+                 room for it",
+                ["header", "footer"][side],
+                Length::from_mpt(over)
+            );
+            let event = Event::new(CONTENT_OVERFLOW, Severity::Warning, message);
+            let node = tree.get(frame.node);
+            services.ctx.report(match node {
+                Some(node) => event.at(node.location),
+                None => event,
+            })?;
+        }
+        report_lines(&list, 0..list.len(), tree, services)?;
+        if list.is_empty() {
+            return Ok(());
+        }
+        let was_changed = self.references.begin_changed();
+        let rows = self.end_rows(frame, side, &list, (at, is_break), services)?;
+        self.references.end_changed(was_changed);
+        let ends = self.open.last_mut().and_then(|open| open.changing.as_mut());
+        if let Some(ends) = ends {
+            ends.rows[side] = rows;
+        }
+        Ok(())
+    }
+
+    /// Adds the header of the innermost table, whose rows are all there, if it depends on
+    /// them, and brings all rows of the table in this part together.
+    fn finish_table(&mut self, services: Services<'_>) -> Result<()> {
+        let Some(open) = self.open.last_mut() else {
+            return Ok(());
+        };
+        let frame = open.frame;
+        let Some(ends) = &mut open.changing else {
+            return Ok(());
+        };
+        let repeat = frame.repeat[0].as_ref();
+        let changing = repeat.and_then(|repeat| Some((repeat, repeat.changes.as_ref()?)));
+        if let (Some((node, at, is_break)), Some((repeat, changing))) =
+            (ends.header.take(), changing)
+        {
+            let below = self.nodes.split_off(node);
+            self.changed(repeat, changing, 0, (at, is_break), services)?;
+            let before = u32::try_from(node).unwrap_or(u32::MAX);
+            let below = below.into_iter().map(|node| PageNode {
+                end: node.end.saturating_sub(before),
+                ..node
+            });
+            append(self.nodes, below);
+        }
+        let Some(open) = self.open.last_mut() else {
+            return Ok(());
+        };
+        if let Some(ends) = open.changing.take() {
+            let [header, footer] = ends.rows;
+            let mut rows = std::mem::take(&mut open.rows);
+            if let Some((_, Some(page))) = &ends.page {
+                rows = rows.in_table(&page.table, &page.rows);
+            }
+            open.rows = header;
+            open.rows.extend(rows);
+            open.rows.extend(footer);
+        }
+        Ok(())
+    }
+
+    /// Adds the rows of a header (0) or footer (1) of the innermost table. The result is
+    /// where they are.
+    fn end_rows(
+        &mut self,
+        frame: &Frame,
+        side: usize,
+        content: &List<BlockItem>,
+        (at, is_break): (Mpt, bool),
+        services: Services<'_>,
+    ) -> Result<OnPage> {
         let meets = match (is_break, side) {
             (false, _) => [Meets::Same; 2],
             (true, 0) => [Meets::Break, Meets::Repeated],
@@ -483,21 +639,13 @@ impl<'l> AreaBuilder<'_, '_, 'l> {
         let mut inner = AreaBuilder {
             meets,
             at,
-            ..AreaBuilder::new(
-                &mut *self.nodes,
-                &repeat.content,
-                &reference,
-                &mut *self.references,
-            )
+            ..AreaBuilder::new(&mut *self.nodes, content, &reference, &mut *self.references)
         };
-        inner.part(0, repeat.content.len(), services)?;
+        inner.part(0, content.len(), services)?;
         inner.float(None);
         let rows = inner.rows;
         self.references.end_rows(is_known);
-        if let Some(open) = self.open.last_mut() {
-            open.rows.extend(rows);
-        }
-        Ok(())
+        Ok(rows)
     }
 
     /// Adds the areas inside of a box.
@@ -826,7 +974,13 @@ impl<'l> AreaBuilder<'_, '_, 'l> {
         });
         let window = (frame.is_clipped)
             .then(|| open(self.nodes, PageNode::new(Some(frame.node), [0; 4], CLIP)));
+        let changes = |repeat: &Arc<Repeat>| repeat.changes.is_some();
+        let is_changing = frame.repeat.iter().flatten().any(changes);
+        if is_changing {
+            self.references.begin_scope(frame.id, goes_on);
+        }
         self.open.push(Open {
+            changing: is_changing.then(Box::default),
             frame,
             area,
             top,
@@ -839,6 +993,10 @@ impl<'l> AreaBuilder<'_, '_, 'l> {
 
     /// Ends the area of the innermost frame, which goes on in another part or not.
     fn leave(&mut self, bottom: Mpt, goes_on: bool, services: Services<'_>) -> Result<()> {
+        if self.open.last().is_some_and(|open| open.changing.is_some()) {
+            self.finish_table(services)?;
+            self.references.end_scope(goes_on);
+        }
         let Some(open) = self.open.pop() else {
             return Ok(());
         };

@@ -324,6 +324,25 @@ impl OnPage {
         }
     }
 
+    /// The numbers of the first and of the last row
+    pub(in crate::flow) fn range(&self) -> Range<usize> {
+        let numbers = || self.rows.iter().map(|row| row.number);
+        let end = numbers().max().map_or(0, |last| last + 1);
+        numbers().min().unwrap_or(0)..end
+    }
+
+    /// The same rows in a table that has only the rows `rows` of that which they are in
+    /// between header and footer
+    pub(in crate::flow) fn in_table(mut self, table: &Arc<Table>, rows: &Range<usize>) -> Self {
+        if let Some(before) = &mut self.table {
+            for row in &mut self.rows {
+                row.number = table.number_on_page(&before.table, rows, row.number);
+            }
+            before.table = Arc::clone(table);
+        }
+        self
+    }
+
     /// Adds the collapsed borders of the table. `goes_on` tells whether it began on an
     /// earlier page, and whether it ends on a later one.
     pub fn lines(&self, nodes: &mut Vec<PageNode>, reference: &Reference, goes_on: [bool; 2]) {

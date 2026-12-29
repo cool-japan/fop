@@ -1,0 +1,301 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- An invoice of 24 items on three pages. The header has the sum of the pages before, but not
+     on the first page, and the footer the sum up to its page. -->
+<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
+  <fo:layout-master-set>
+    <fo:simple-page-master master-name="page" page-width="300pt" page-height="200pt" margin="20pt">
+      <fo:region-body/>
+    </fo:simple-page-master>
+  </fo:layout-master-set>
+  <fo:page-sequence master-reference="page" font-family="Helvetica" font-size="10pt"
+      line-height="12pt">
+    <fo:flow flow-name="xsl-region-body">
+      <fo:table table-layout="fixed" width="260pt">
+        <fo:table-column column-width="160pt"/>
+        <fo:table-column column-width="100pt"/>
+        <fo:table-header font-weight="bold">
+          <fo:table-row>
+            <fo:table-cell><fo:block>Item</fo:block></fo:table-cell>
+            <fo:table-cell text-align="end"><fo:block>Amount</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:retrieve-table-marker retrieve-class-name="carried"/>
+        </fo:table-header>
+        <fo:table-footer background-color="#dddddd">
+          <fo:table-row>
+            <fo:table-cell>
+              <fo:block><fo:retrieve-table-marker retrieve-class-name="name"
+                retrieve-position-within-table="last-ending"/></fo:block>
+            </fo:table-cell>
+            <fo:table-cell text-align="end">
+              <fo:block><fo:retrieve-table-marker retrieve-class-name="sum"
+                retrieve-position-within-table="last-ending"/></fo:block>
+            </fo:table-cell>
+          </fo:table-row>
+        </fo:table-footer>
+        <fo:table-body>
+          <fo:marker marker-class-name="name">Subtotal</fo:marker>
+          <fo:table-row>
+            <fo:marker marker-class-name="carried"/>
+            <fo:marker marker-class-name="sum">5</fo:marker>
+            <fo:table-cell><fo:block>Item 01</fo:block></fo:table-cell>
+            <fo:table-cell text-align="end"><fo:block>5</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row>
+            <fo:marker marker-class-name="carried">
+              <fo:table-row font-style="italic">
+                <fo:table-cell><fo:block>Carried forward</fo:block></fo:table-cell>
+                <fo:table-cell text-align="end"><fo:block>5</fo:block></fo:table-cell>
+              </fo:table-row>
+            </fo:marker>
+            <fo:marker marker-class-name="sum">15</fo:marker>
+            <fo:table-cell><fo:block>Item 02</fo:block></fo:table-cell>
+            <fo:table-cell text-align="end"><fo:block>10</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row>
+            <fo:marker marker-class-name="carried">
+              <fo:table-row font-style="italic">
+                <fo:table-cell><fo:block>Carried forward</fo:block></fo:table-cell>
+                <fo:table-cell text-align="end"><fo:block>15</fo:block></fo:table-cell>
+              </fo:table-row>
+            </fo:marker>
+            <fo:marker marker-class-name="sum">30</fo:marker>
+            <fo:table-cell><fo:block>Item 03</fo:block></fo:table-cell>
+            <fo:table-cell text-align="end"><fo:block>15</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row>
+            <fo:marker marker-class-name="carried">
+              <fo:table-row font-style="italic">
+                <fo:table-cell><fo:block>Carried forward</fo:block></fo:table-cell>
+                <fo:table-cell text-align="end"><fo:block>30</fo:block></fo:table-cell>
+              </fo:table-row>
+            </fo:marker>
+            <fo:marker marker-class-name="sum">50</fo:marker>
+            <fo:table-cell><fo:block>Item 04</fo:block></fo:table-cell>
+            <fo:table-cell text-align="end"><fo:block>20</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row>
+            <fo:marker marker-class-name="carried">
+              <fo:table-row font-style="italic">
+                <fo:table-cell><fo:block>Carried forward</fo:block></fo:table-cell>
+                <fo:table-cell text-align="end"><fo:block>50</fo:block></fo:table-cell>
+              </fo:table-row>
+            </fo:marker>
+            <fo:marker marker-class-name="sum">75</fo:marker>
+            <fo:table-cell><fo:block>Item 05</fo:block></fo:table-cell>
+            <fo:table-cell text-align="end"><fo:block>25</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row>
+            <fo:marker marker-class-name="carried">
+              <fo:table-row font-style="italic">
+                <fo:table-cell><fo:block>Carried forward</fo:block></fo:table-cell>
+                <fo:table-cell text-align="end"><fo:block>75</fo:block></fo:table-cell>
+              </fo:table-row>
+            </fo:marker>
+            <fo:marker marker-class-name="sum">105</fo:marker>
+            <fo:table-cell><fo:block>Item 06</fo:block></fo:table-cell>
+            <fo:table-cell text-align="end"><fo:block>30</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row>
+            <fo:marker marker-class-name="carried">
+              <fo:table-row font-style="italic">
+                <fo:table-cell><fo:block>Carried forward</fo:block></fo:table-cell>
+                <fo:table-cell text-align="end"><fo:block>105</fo:block></fo:table-cell>
+              </fo:table-row>
+            </fo:marker>
+            <fo:marker marker-class-name="sum">140</fo:marker>
+            <fo:table-cell><fo:block>Item 07</fo:block></fo:table-cell>
+            <fo:table-cell text-align="end"><fo:block>35</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row>
+            <fo:marker marker-class-name="carried">
+              <fo:table-row font-style="italic">
+                <fo:table-cell><fo:block>Carried forward</fo:block></fo:table-cell>
+                <fo:table-cell text-align="end"><fo:block>140</fo:block></fo:table-cell>
+              </fo:table-row>
+            </fo:marker>
+            <fo:marker marker-class-name="sum">180</fo:marker>
+            <fo:table-cell><fo:block>Item 08</fo:block></fo:table-cell>
+            <fo:table-cell text-align="end"><fo:block>40</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row>
+            <fo:marker marker-class-name="carried">
+              <fo:table-row font-style="italic">
+                <fo:table-cell><fo:block>Carried forward</fo:block></fo:table-cell>
+                <fo:table-cell text-align="end"><fo:block>180</fo:block></fo:table-cell>
+              </fo:table-row>
+            </fo:marker>
+            <fo:marker marker-class-name="sum">225</fo:marker>
+            <fo:table-cell><fo:block>Item 09</fo:block></fo:table-cell>
+            <fo:table-cell text-align="end"><fo:block>45</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row>
+            <fo:marker marker-class-name="carried">
+              <fo:table-row font-style="italic">
+                <fo:table-cell><fo:block>Carried forward</fo:block></fo:table-cell>
+                <fo:table-cell text-align="end"><fo:block>225</fo:block></fo:table-cell>
+              </fo:table-row>
+            </fo:marker>
+            <fo:marker marker-class-name="sum">275</fo:marker>
+            <fo:table-cell><fo:block>Item 10</fo:block></fo:table-cell>
+            <fo:table-cell text-align="end"><fo:block>50</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row>
+            <fo:marker marker-class-name="carried">
+              <fo:table-row font-style="italic">
+                <fo:table-cell><fo:block>Carried forward</fo:block></fo:table-cell>
+                <fo:table-cell text-align="end"><fo:block>275</fo:block></fo:table-cell>
+              </fo:table-row>
+            </fo:marker>
+            <fo:marker marker-class-name="sum">330</fo:marker>
+            <fo:table-cell><fo:block>Item 11</fo:block></fo:table-cell>
+            <fo:table-cell text-align="end"><fo:block>55</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row>
+            <fo:marker marker-class-name="carried">
+              <fo:table-row font-style="italic">
+                <fo:table-cell><fo:block>Carried forward</fo:block></fo:table-cell>
+                <fo:table-cell text-align="end"><fo:block>330</fo:block></fo:table-cell>
+              </fo:table-row>
+            </fo:marker>
+            <fo:marker marker-class-name="sum">390</fo:marker>
+            <fo:table-cell><fo:block>Item 12</fo:block></fo:table-cell>
+            <fo:table-cell text-align="end"><fo:block>60</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row>
+            <fo:marker marker-class-name="carried">
+              <fo:table-row font-style="italic">
+                <fo:table-cell><fo:block>Carried forward</fo:block></fo:table-cell>
+                <fo:table-cell text-align="end"><fo:block>390</fo:block></fo:table-cell>
+              </fo:table-row>
+            </fo:marker>
+            <fo:marker marker-class-name="sum">455</fo:marker>
+            <fo:table-cell><fo:block>Item 13</fo:block></fo:table-cell>
+            <fo:table-cell text-align="end"><fo:block>65</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row>
+            <fo:marker marker-class-name="carried">
+              <fo:table-row font-style="italic">
+                <fo:table-cell><fo:block>Carried forward</fo:block></fo:table-cell>
+                <fo:table-cell text-align="end"><fo:block>455</fo:block></fo:table-cell>
+              </fo:table-row>
+            </fo:marker>
+            <fo:marker marker-class-name="sum">525</fo:marker>
+            <fo:table-cell><fo:block>Item 14</fo:block></fo:table-cell>
+            <fo:table-cell text-align="end"><fo:block>70</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row>
+            <fo:marker marker-class-name="carried">
+              <fo:table-row font-style="italic">
+                <fo:table-cell><fo:block>Carried forward</fo:block></fo:table-cell>
+                <fo:table-cell text-align="end"><fo:block>525</fo:block></fo:table-cell>
+              </fo:table-row>
+            </fo:marker>
+            <fo:marker marker-class-name="sum">600</fo:marker>
+            <fo:table-cell><fo:block>Item 15</fo:block></fo:table-cell>
+            <fo:table-cell text-align="end"><fo:block>75</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row>
+            <fo:marker marker-class-name="carried">
+              <fo:table-row font-style="italic">
+                <fo:table-cell><fo:block>Carried forward</fo:block></fo:table-cell>
+                <fo:table-cell text-align="end"><fo:block>600</fo:block></fo:table-cell>
+              </fo:table-row>
+            </fo:marker>
+            <fo:marker marker-class-name="sum">680</fo:marker>
+            <fo:table-cell><fo:block>Item 16</fo:block></fo:table-cell>
+            <fo:table-cell text-align="end"><fo:block>80</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row>
+            <fo:marker marker-class-name="carried">
+              <fo:table-row font-style="italic">
+                <fo:table-cell><fo:block>Carried forward</fo:block></fo:table-cell>
+                <fo:table-cell text-align="end"><fo:block>680</fo:block></fo:table-cell>
+              </fo:table-row>
+            </fo:marker>
+            <fo:marker marker-class-name="sum">765</fo:marker>
+            <fo:table-cell><fo:block>Item 17</fo:block></fo:table-cell>
+            <fo:table-cell text-align="end"><fo:block>85</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row>
+            <fo:marker marker-class-name="carried">
+              <fo:table-row font-style="italic">
+                <fo:table-cell><fo:block>Carried forward</fo:block></fo:table-cell>
+                <fo:table-cell text-align="end"><fo:block>765</fo:block></fo:table-cell>
+              </fo:table-row>
+            </fo:marker>
+            <fo:marker marker-class-name="sum">855</fo:marker>
+            <fo:table-cell><fo:block>Item 18</fo:block></fo:table-cell>
+            <fo:table-cell text-align="end"><fo:block>90</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row>
+            <fo:marker marker-class-name="carried">
+              <fo:table-row font-style="italic">
+                <fo:table-cell><fo:block>Carried forward</fo:block></fo:table-cell>
+                <fo:table-cell text-align="end"><fo:block>855</fo:block></fo:table-cell>
+              </fo:table-row>
+            </fo:marker>
+            <fo:marker marker-class-name="sum">950</fo:marker>
+            <fo:table-cell><fo:block>Item 19</fo:block></fo:table-cell>
+            <fo:table-cell text-align="end"><fo:block>95</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row>
+            <fo:marker marker-class-name="carried">
+              <fo:table-row font-style="italic">
+                <fo:table-cell><fo:block>Carried forward</fo:block></fo:table-cell>
+                <fo:table-cell text-align="end"><fo:block>950</fo:block></fo:table-cell>
+              </fo:table-row>
+            </fo:marker>
+            <fo:marker marker-class-name="sum">1050</fo:marker>
+            <fo:table-cell><fo:block>Item 20</fo:block></fo:table-cell>
+            <fo:table-cell text-align="end"><fo:block>100</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row>
+            <fo:marker marker-class-name="carried">
+              <fo:table-row font-style="italic">
+                <fo:table-cell><fo:block>Carried forward</fo:block></fo:table-cell>
+                <fo:table-cell text-align="end"><fo:block>1050</fo:block></fo:table-cell>
+              </fo:table-row>
+            </fo:marker>
+            <fo:marker marker-class-name="sum">1155</fo:marker>
+            <fo:table-cell><fo:block>Item 21</fo:block></fo:table-cell>
+            <fo:table-cell text-align="end"><fo:block>105</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row>
+            <fo:marker marker-class-name="carried">
+              <fo:table-row font-style="italic">
+                <fo:table-cell><fo:block>Carried forward</fo:block></fo:table-cell>
+                <fo:table-cell text-align="end"><fo:block>1155</fo:block></fo:table-cell>
+              </fo:table-row>
+            </fo:marker>
+            <fo:marker marker-class-name="sum">1265</fo:marker>
+            <fo:table-cell><fo:block>Item 22</fo:block></fo:table-cell>
+            <fo:table-cell text-align="end"><fo:block>110</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row>
+            <fo:marker marker-class-name="carried">
+              <fo:table-row font-style="italic">
+                <fo:table-cell><fo:block>Carried forward</fo:block></fo:table-cell>
+                <fo:table-cell text-align="end"><fo:block>1265</fo:block></fo:table-cell>
+              </fo:table-row>
+            </fo:marker>
+            <fo:marker marker-class-name="sum">1380</fo:marker>
+            <fo:table-cell><fo:block>Item 23</fo:block></fo:table-cell>
+            <fo:table-cell text-align="end"><fo:block>115</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row>
+            <fo:marker marker-class-name="carried">
+              <fo:table-row font-style="italic">
+                <fo:table-cell><fo:block>Carried forward</fo:block></fo:table-cell>
+                <fo:table-cell text-align="end"><fo:block>1380</fo:block></fo:table-cell>
+              </fo:table-row>
+            </fo:marker>
+            <fo:marker marker-class-name="sum">1500</fo:marker>
+            <fo:marker marker-class-name="name">Total</fo:marker>
+            <fo:table-cell><fo:block>Item 24</fo:block></fo:table-cell>
+            <fo:table-cell text-align="end"><fo:block>120</fo:block></fo:table-cell>
+          </fo:table-row>
+        </fo:table-body>
+      </fo:table>
+    </fo:flow>
+  </fo:page-sequence>
+</fo:root>

@@ -18,6 +18,16 @@ pub struct FrameIds {
 }
 
 impl FrameIds {
+    /// Numbers for frames that are made while others are painted, far away from those of
+    /// any flow
+    #[must_use]
+    pub fn apart() -> Self {
+        Self {
+            next: u32::MAX / 2,
+            ..Self::default()
+        }
+    }
+
     /// A number that no other frame has
     pub fn assign(&mut self) -> FrameId {
         let id = FrameId(self.next);
@@ -53,6 +63,10 @@ struct Retrieved {
     retriever: NodeId,
     styles: HashMap<NodeId, Arc<ComputedStyle>>,
 }
+
+/// The marker that some content comes from, with the styles that it has where it is retrieved
+#[derive(Clone, Debug)]
+pub struct Origin(Arc<Retrieved>);
 
 /// The descendants of a node in document order, without recursion
 ///
@@ -105,6 +119,24 @@ impl<'t> Walk<'t> {
         }
     }
 
+    /// A walk over the content of a node whose styles are those of an [`origin`](Self::origin).
+    #[must_use]
+    pub fn within_origin(&self, node: NodeId, origin: Option<&Origin>) -> Self {
+        match origin {
+            Some(origin) => Self {
+                retrieved: Some(Arc::clone(&origin.0)),
+                ..Self::inside(self.tree, node)
+            },
+            None => self.within(node),
+        }
+    }
+
+    /// The marker that the place is in, if it is retrieved there
+    #[must_use]
+    pub fn origin(&self) -> Option<Origin> {
+        self.retrieved.clone().map(Origin)
+    }
+
     /// The same walk once more, from the place where it is
     #[must_use]
     pub fn again(&self) -> Self {
@@ -134,7 +166,7 @@ impl<'t> Walk<'t> {
     }
 
     /// Visits the content of an `fo:marker` in the place of that of the
-    /// `fo:retrieve-marker` that has just begun.
+    /// `fo:retrieve-marker` or `fo:retrieve-table-marker` that has just begun.
     ///
     /// The styles are those that the content inherits there (6.13.5). Objects in
     /// a marker cannot retrieve another one, so this does nothing there.
