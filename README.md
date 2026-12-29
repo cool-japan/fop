@@ -30,18 +30,20 @@ it, see [Moving from 0.1.x](CHANGELOG.md#moving-from-01x). What works:
 - headers, footers, markers, page numbers and page masters
 - pictures, SVG included
 - links, bookmarks, document information, embedded files and encryption with AES-256 in PDF
-- files for archives, written to the rules of PDF/A-1b, 2b, 2u, 3b and 3u; they were not
-  checked with an independent validator
+- tagged PDF, with headings, lists, tables and the order of reading for screen readers, and
+  files written to the rules of PDF/UA-1
+- files for archives, written to the rules of PDF/A-1, PDF/A-2 and PDF/A-3. Neither these
+  nor those for PDF/UA were checked with an independent validator
 - the same pages as SVG, PostScript, PNG, JPEG and plain text
 - long documents: each page is written and forgotten when it is finished
 
 The most important limits:
 
-- There is no hyphenation, no vertical text and no tagged PDF.
+- There is no hyphenation and no vertical text.
 - **WebAssembly has no fonts of its own** beyond the 14 standard ones, which have no
   Japanese, Cyrillic or Arabic letters; the page has to hand others over. The `fop`
   command and Python use the fonts of the system.
-- Extensions of Apache FOP (`fox:`) have no effect.
+- Most extensions of Apache FOP (`fox:`) have no effect.
 
 [docs/LIMITATIONS.md](docs/LIMITATIONS.md) has the details and a table of test
 results that is generated from the [acceptance corpus](tests/corpus/README.md).

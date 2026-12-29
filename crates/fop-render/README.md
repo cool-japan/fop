@@ -43,10 +43,16 @@ document says about itself; `convert_with` and `stream` take it. It has the titl
 information, the bookmarks, the version and the compression. `PdfDocument::encrypt` encrypts
 the whole file with AES-256, AES-128 or RC4. With a level of PDF/A
 (`PdfALevel::A2b.into()` for `PdfDocument::set_compliance`), the conversion fails and lists the
-reasons if the document cannot conform. PDF/A-1b has no transparency:
+reasons if the document cannot conform. PDF/A-1 has no transparency:
 `TransparentImages::Flatten` mixes pictures with white, and the default refuses them.
 `PdfValidator` checks the structure of a file, and after `with_pdfa` also the rules of ISO 19005
-for what this crate can write. The files are written to these rules, but were not checked with
+for what this crate can write.
+
+`PdfDocument::accessible` writes tagged PDF, and so do `PdfCompliance::PdfUA1` and the levels A
+of PDF/A. `PdfValidator` compares the structure of such a file with its pages, `with_pdfua` adds
+the rules of ISO 14289-1, and `PdfValidator::structure` returns the elements with their texts.
+
+The files are written to these rules, but were not checked with
 an independent validator.
 
 ## Example

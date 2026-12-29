@@ -127,14 +127,15 @@ fop -c fop.xconf input.fo output.pdf
 | `strict-validation` | with `true`, unknown elements and properties, elements and text in the wrong place, and an `id` that is used twice stop the run (exit code 1). The default is `false`, other than in Apache FOP. `--relaxed` (`-r`) turns it off, and `--severity` changes single kinds |
 | `fonts` / `substitutions` | uses another family in place of one; style and weight are not looked at |
 | `renderer` / `fonts` | the fonts for one format: `font` with `embed-url`, `sub-font` and `font-triplet`, `directory` with `recursive`, `auto-detect` for the fonts of the system. With a `fonts` element, the fonts of the system are used only if `auto-detect` is there |
-| `renderer mime="application/pdf"` | `filterList` with `flate` or `null`, `version`, `pdf-a-mode` with the profiles of `--pdfa`, `encryption-params` |
+| `renderer mime="application/pdf"` | `filterList` with `flate` or `null`, `version`, `pdf-a-mode` with the profiles of `--pdfa`, `pdf-ua-mode` with `PDF/UA-1`, `encryption-params` |
+| `accessibility` | with `true`, tagged PDF as with `-a`. Its attribute `keep-empty-tags` has no effect |
 
 Paths and URIs in the file are relative to the file, and those of fonts to `font-base`.
 Only the `renderer` for the format of the output counts. `--allow` is not about the
 fonts in the file.
 
 Every other element and attribute is reported with its line and column: as unknown, or
-as known without having an effect here (`metrics-url` or `accessibility`, for example).
+as known without having an effect here (`metrics-url`, for example).
 Of an element that is there twice, the first counts. The version of `--pdfa` counts more
 than a `version` in the file. A value that cannot be read, such as `300pixels` for
 `target-resolution`, is an error (exit code 2).
@@ -147,10 +148,12 @@ Values that say what the program does anyway are not reported.
 | `--title`, `--author`, `--subject`, `--keywords` | metadata; a value in the XMP metadata of the document (`fo:declarations`) takes precedence, with a warning |
 | `--pdf-version V` | version: 1.4 (default), 1.5, 1.6 or 1.7. Encryption with AES raises a lower version |
 | `--no-compress` | leaves page contents and fonts uncompressed, for example to look at them; `--compress` is the default |
-| `--pdfa`, `--pdfa=PROFILE` | writes PDF/A for archives: `PDF/A-1b` (the default), `PDF/A-2b`, `PDF/A-2u`, `PDF/A-3b` or `PDF/A-3u`, or `2b` and so on for short. If the document cannot conform, the conversion fails and lists the reasons. All text has to be in embedded fonts, see [Fonts](#fonts); a similar font, such as Liberation Sans for Helvetica, takes the place of a standard one. Encryption is not possible, and only PDF/A-3 can have embedded files. `2u` and `3u` also say which characters the text has |
-| `--pdfa-transparency WAY` | pictures with transparent parts in PDF/A-1b, which has no transparency: `refuse` (the default) fails, `flatten` mixes them with white, with a warning. The default never changes what a document looks like: behind a picture there can be something other than white. PDF/A-2 and PDF/A-3 keep such pictures as they are |
+| `--pdfa`, `--pdfa=PROFILE` | writes PDF/A for archives: `PDF/A-1b` (the default), `PDF/A-1a`, `PDF/A-2a`, `PDF/A-2b`, `PDF/A-2u`, `PDF/A-3a`, `PDF/A-3b` or `PDF/A-3u`, or `2b` and so on for short. If the document cannot conform, the conversion fails and lists the reasons. All text has to be in embedded fonts, see [Fonts](#fonts); a similar font, such as Liberation Sans for Helvetica, takes the place of a standard one. Encryption is not possible, and only PDF/A-3 can have embedded files. `2u` and `3u` also say which characters the text has, and level A has that and the structure of `-a`, and needs a language |
+| `--pdfa-transparency WAY` | pictures with transparent parts in PDF/A-1, which has no transparency: `refuse` (the default) fails, `flatten` mixes them with white, with a warning. The default never changes what a document looks like: behind a picture there can be something other than white. PDF/A-2 and PDF/A-3 keep such pictures as they are |
+| `-a`, `--accessibility` | writes tagged PDF: the headings, paragraphs, lists, tables, links and notes of the document in the order in which they are read. See [Files that can be read aloud](#files-that-can-be-read-aloud) |
+| `--pdf-ua` | writes PDF/UA-1, which is tagged PDF with more rules. If the document cannot conform, the conversion fails and lists the reasons. It can be used together with `--pdfa` |
 | `-j N`, `--jobs N` | with a number above 1, a second thread writes the pages while the next ones are laid out; more than two threads are never used. 0 means one per processor. The default is 1. The file is the same in any case |
-| `--validate` | check the PDF: objects, streams, page tree, page contents, fonts, links and bookmarks; `--strict` turns its warnings (such as a link to a missing target) into failures. With `--pdfa` it also checks the rules of ISO 19005 for what this program can write. That is not an independent validator |
+| `--validate` | check the PDF: objects, streams, page tree, page contents, fonts, links and bookmarks; `--strict` turns its warnings (such as a link to a missing target) into failures. With `--pdfa` it also checks the rules of ISO 19005 for what this program can write, with `--pdf-ua` those of ISO 14289-1, and in a tagged file whether structure and pages agree. That is not an independent validator |
 | `--render-verify` | read the PDF back and rasterize it |
 
 ```bash
@@ -159,7 +162,41 @@ fop input.fo output.pdf --pdf-version 1.7 --jobs 4
 fop input.fo output.pdf --keywords "manual, 2026" --validate --strict
 fop drawing.fo output.pdf --pdfa --validate
 fop input.fo output.pdf --pdfa=PDF/A-2b
+fop input.fo output.pdf -a
 ```
+
+### Files that can be read aloud
+
+With `-a`, a PDF file says what its parts are, so that a screen reader can read it. The
+elements come from the formatting objects, as in Apache FOP:
+
+| Object | Element |
+|---|---|
+| `fo:page-sequence`, `fo:flow` | `Part`, `Sect` |
+| `fo:block` | `P` |
+| `fo:block-container`, `fo:inline-container`, `fo:float` | `Div` |
+| `fo:inline`, page numbers | `Span` |
+| `fo:list-block` and what is in it | `L`, `LI`, `Lbl`, `LBody` |
+| `fo:table` and what is in it | `Table`, `Caption`, `THead`, `TBody`, `TFoot`, `TR`, `TD`; `TH` for the cells of `fo:table-header` and for those with `fox:header="true"` |
+| `fo:basic-link` | `Link` |
+| `fo:footnote` | `Reference` for what is in the text, `Note` for the footnote |
+| `fo:external-graphic`, `fo:instream-foreign-object` | `Figure` |
+
+Headers and footers of pages, repeated headers of tables, leaders, borders and backgrounds
+are no part of the content. The document can say more:
+
+- `role` gives an object another element. A heading is
+  `<fo:block role="H1">`; other blocks are paragraphs, whatever they look like. A name that
+  PDF does not have is kept as a name of your own for the usual element. `role="artifact"`
+  marks something as a decoration.
+- `fox:alt-text` describes a picture. One without it gives the warning
+  `render.missing-alternative-text`. `fox:abbreviation` writes out an abbreviation. The
+  prefix `fox` stands for `http://xmlgraphics.apache.org/fop/extensions`.
+- `xml:lang` tells the language, on `fo:root` for the whole document.
+
+`--pdf-ua` needs embedded fonts, a title (`--title`, or in the metadata of the document), a
+language on `fo:root`, a text for each picture, and headings that leave out no level. Links in
+headers and footers are left out, with a warning.
 
 ### What a document can say about its PDF file
 
@@ -373,16 +410,16 @@ fop -version
 
 | Option | Handling |
 |---|---|
-| `-fo`, `-xml`, `-xsl`, `-param`, `-catalog`, `-foout`, `-c`, `-r`, `-pdf`, `-ps`, `-svg`, `-png`, `-txt`, `-out`, `-dpi`, `-q`, `-d`, `-version`, `-o`, `-u`, `-noprint` and the other restrictions, `-pdfa1b`, `-pdfprofile` with `PDF/A-1b`, `PDF/A-2b`, `PDF/A-2u`, `PDF/A-3b` or `PDF/A-3u` | supported |
+| `-fo`, `-xml`, `-xsl`, `-param`, `-catalog`, `-foout`, `-c`, `-r`, `-pdf`, `-ps`, `-svg`, `-png`, `-txt`, `-out`, `-dpi`, `-q`, `-d`, `-version`, `-o`, `-u`, `-noprint` and the other restrictions, `-pdfa1b`, `-pdfprofile` with the profiles of `--pdfa`, `-a` | supported |
 | `-v` | alone: prints the version; otherwise shows more messages |
 | `-at` | an error: in Apache FOP it writes the area tree as XML, which is not supported. Use `-out` to choose a format by MIME type |
 | `-if`, `-ifin`, `-atin`, `-imagein`, `-pcl`, `-tiff`, `-rtf`, `-afp`, `-mif`, `-awt`, `-print`, `-x`, `-s`, `-l`, `-nocs` | an error |
-| `-a`, `-cache`, `-flush`, `-conserve` | an error, see below |
+| `-cache`, `-flush`, `-conserve` | an error, see below |
 
 ## Not supported yet
 
 These options end the program with exit code 2: `--noconfig` (without `--config`, no
-file is read), `-a`/`--accessibility`, `--pdfua`, `--cache`, `--flush`, `--conserve`,
+file is read), `--cache`, `--flush`, `--conserve`,
 `--max-memory`, `--fail-fast` (use `--abort-on error`),
 `--images-dir` (use `--base-uri`), `--pcl` and `--pdf-version 2.0`.
 

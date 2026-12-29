@@ -35,6 +35,9 @@ An audit after 0.1.2 compared the documentation with the output. The entries for
 - **Pages are written one by one** in all formats and forgotten, so that long documents need little memory. Only a page that waits for the number of a later one stays, except in PDF. `--jobs` writes PDF pages in a second thread while the next ones are laid out; the file is the same.
 - `convert` and `stream` of `PdfRenderer`, `SvgRenderer`, `PsRenderer`, `RasterRenderer` and `TextRenderer` turn an `FoTree` into the output, whole or page by page; `Conversion::standard`, `Conversion::lay_out` and `Engine::conversion_with`; `OutputFile` for files that get their names when they are complete.
 - **Pictures** of `fo:external-graphic`, `fo:instream-foreign-object` and `background-image` are in the output of the `fop` command, Python and WebAssembly. `source-resolution` in the configuration file has an effect.
+- **Tagged PDF** with `-a` (`--accessibility`), `<accessibility>` in the configuration file and `PdfDocument::accessible`: headings (`role`), paragraphs, lists, tables, links, footnotes and pictures in the order of the document, over pages and columns. `fox:alt-text`, `fox:abbreviation`, `fox:header`, `role` (also of `fo:wrapper`) and `xml:lang` have an effect on it. New warnings: `render.missing-alternative-text` and `render.role-ignored`.
+- **PDF/UA-1** with `--pdf-ua`, `pdf-ua-mode` and `PdfCompliance::PdfUA1`, and **PDF/A-1a, 2a and 3a**. A document that cannot conform is refused with the reasons. Neither was checked with an independent validator.
+- `PdfValidator` compares the structure of tagged files with the marked content of the pages and with the parent tree; `with_pdfua` and `structure` are new.
 - **PDF/A-2b, 2u, 3b and 3u** beside PDF/A-1b: `--pdfa=PROFILE`, `-pdfprofile`, `pdf-a-mode` in the configuration file and `PdfALevel`. They are written to the rules of ISO 19005 and were not checked with an independent validator. Fonts with CFF outlines, such as Noto CJK, can be used in all levels. `--pdfa-transparency flatten` mixes transparent pictures with white for PDF/A-1b, which refuses them otherwise.
 - `PdfValidator::with_pdfa`, which `--validate` uses with `--pdfa`: the rules of PDF/A for everything that this program can write.
 - **PDF files as a whole**: page labels with the format and prefix of the page numbers; `starting-state`, colour, weight and style of bookmarks; `fox:destination` for references from other documents; links to pages of other PDF files, and `show-destination="new"` for them; `pdf:embedded-file`, `pdf:catalog` and `pdf:info` of Apache FOP. New warnings: `render.pdf-entry-ignored`, `render.new-window-ignored`, `render.transparency-flattened` and `render.color-profile-left-out`.
@@ -108,6 +111,7 @@ The output changes as well, and pages can break at other places. Besides what is
 
 ### Fixed
 
+- The hyphen at a soft hyphen (U+00AD) where a line ends was missing in PDF, SVG, PostScript, PNG and JPEG, although there was room for it.
 - **Fonts in PDF files**: the default width of an embedded font is an integer. Some viewers spread out the letters of fonts such as Liberation Mono.
 - **Inheritance**: `font-size`, `line-height`, `color`, `font-family`, `font-weight`, `font-style`, `text-align` and all other inherited properties set on `fo:root`, `fo:page-sequence`, `fo:flow`, `fo:wrapper`, tables, lists or blocks reach the text of the blocks and inlines in them.
 - **`font-weight="bold"`, `font-style="italic"`** and font names with spaces or quotes select the right font.

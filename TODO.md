@@ -30,9 +30,8 @@ the finding; there is none at present.
   pages that cite later ones still wait, except in PDF
 - [ ] **8. Languages**: hyphenation and the words of Thai. Line breaking and
   bidirectional text are done
-- [ ] **9. Conformance and operation**: tagged PDF, limits, bindings, migration
-  guide. XSLT in Rust, the configuration file, bookmarks and PDF/A (levels B and U)
-  are done
+- [ ] **9. Conformance and operation**: limits, bindings, migration guide. XSLT in
+  Rust, the configuration file, bookmarks, PDF/A, tagged PDF and PDF/UA are done
 
 ## Not in 0.2.0
 
