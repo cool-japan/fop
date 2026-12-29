@@ -2,17 +2,24 @@
 
 use super::content::{interpret_page, Painted, TextRun};
 use super::object::Document;
-use fop_core::FoTreeBuilder;
-use fop_render::PdfRenderer;
+use fop::{Context, ErrorKind, Format, Input, Output};
+use std::error::Error;
 
 /// Without fonts of the system; the error names the stage that failed.
 pub fn convert(fo: &str) -> Result<Vec<u8>, String> {
-    let tree = FoTreeBuilder::new()
-        .parse_str(fo)
-        .map_err(|e| format!("parse: {e}"))?;
-    PdfRenderer::new()
-        .convert(&tree)
-        .map_err(|e| format!("convert: {e}"))
+    let mut pdf = Vec::new();
+    let output = Output::to_writer(Format::Pdf, &mut pdf);
+    match fop::process(Input::text(fo), output, &Context::new()) {
+        Ok(_) => Ok(pdf),
+        Err(error) => {
+            let stage = match error.kind() {
+                ErrorKind::Document => "parse",
+                _ => "convert",
+            };
+            let reason = error.source().map(ToString::to_string);
+            Err(format!("{stage}: {}", reason.unwrap_or(error.to_string())))
+        }
+    }
 }
 
 pub fn pdf_of(fo: &str) -> Vec<u8> {

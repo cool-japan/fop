@@ -644,7 +644,7 @@ impl Glyphs {
         let face = face.ok_or_else(|| {
             FopError::Generic(format!(
                 "PNG and JPEG output needs fonts, but none that can stand in for {} is installed \
-                 on this system",
+                 on this system or was added",
                 font.name()
             ))
         })?;

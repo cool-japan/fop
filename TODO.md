@@ -30,8 +30,9 @@ the finding; there is none at present.
   pages that cite later ones still wait, except in PDF
 - [x] **8. Languages**: hyphenation, the words of Thai, line breaking and
   bidirectional text
-- [ ] **9. Conformance and operation**: limits, bindings, migration guide. XSLT in
-  Rust, the configuration file, bookmarks, PDF/A, tagged PDF and PDF/UA are done
+- [ ] **9. Conformance and operation**: limits, migration guide. XSLT in
+  Rust, the configuration file, bookmarks, PDF/A, tagged PDF, PDF/UA and the
+  bindings for Python and WebAssembly are done
 
 ## Not in 0.2.0
 
@@ -50,5 +51,3 @@ properties and index elements. They are to give a warning or an error.
 - `NOTICE` has the licence texts that dependencies ask for; a new dependency can
   need an entry.
 - Both workflows publish when a tag `v*` is pushed.
-- The package `fop` has no library, so `cargo add fop` is of no use. It could
-  become the common entry point.

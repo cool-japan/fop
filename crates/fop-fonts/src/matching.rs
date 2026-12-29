@@ -392,7 +392,7 @@ impl FontSetView {
             StandardFonts::MustEmbed => {
                 let names = compatible_families(font).join(", ");
                 let id = self.compatible(font).ok_or_else(|| {
-                    FontError::Other(format!(
+                    FontError::MustEmbed(format!(
                         "the output must contain its fonts, but there is no font for \
                          \"{families}\"{}; install one of these: {names}",
                         if bold { " in bold" } else { "" }

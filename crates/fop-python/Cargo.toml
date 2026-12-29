@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 authors.workspace = true
-description = "Python bindings for the fop XSL-FO processor (PDF, SVG and text output)"
+description = "Python bindings for the fop XSL-FO processor (PDF, PostScript, SVG, PNG, JPEG and text output)"
 documentation = "https://docs.rs/fop-python"
 license.workspace = true
 repository.workspace = true
@@ -15,20 +15,21 @@ keywords = ["xsl-fo", "pdf", "python", "bindings"]
 publish = false
 
 [lib]
-name = "fop"
+# The Python module is called fop, which is the name of the library below it.
+name = "fop_python"
 crate-type = ["cdylib", "rlib"]
 
 [features]
 extension-module = ["pyo3/extension-module"]
 
 [dependencies]
-fop-types = { workspace = true }
+fop = { workspace = true, features = ["config", "fs", "gif", "hyphenation", "raster", "segment-icu", "system-fonts", "tiff", "xslt"] }
 fop-context = { workspace = true }
 fop-resources = { workspace = true }
 fop-fonts = { workspace = true }
 fop-core = { workspace = true }
-fop-render = { workspace = true, features = ["fs", "gif", "hyphenation", "segment-icu", "system-fonts", "tiff"] }
 pyo3 = { workspace = true }
 
 [dev-dependencies]
+tempfile = { workspace = true }
 pyo3 = { workspace = true, features = ["auto-initialize"] }

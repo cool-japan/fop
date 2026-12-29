@@ -1,21 +1,23 @@
 //! FOP converter for WASM - the main JavaScript-facing API
 //!
 //! Provides `FopConverter` class that can be used from JavaScript to convert
-//! XSL-FO documents to PDF or SVG.
+//! XSL-FO documents to PDF, SVG or text.
 //!
 //! Each call parses, lays out and renders the document; nothing is kept between
-//! calls. The options are in [`FopProcessor`](crate::FopProcessor).
+//! calls. The options are in [`FopProcessor`].
 
-use crate::error::error_to_js;
-use crate::js::ConsoleSink;
-use crate::processor;
-use fop_context::{CollectSink, EventSink};
+use crate::error::Failure;
+use crate::guard::guarded;
+use crate::js::{self, ConsoleSink};
+use crate::options::{self, Options};
+use crate::processor::FopProcessor;
+use fop::{CollectSink, EventSink, Format};
 use fop_core::FoTreeBuilder;
-use fop_fonts::FontSet;
-use fop_render::job::{self, Document, Format};
-use fop_resources::MemoryResolver;
 use std::sync::Arc;
 use wasm_bindgen::prelude::*;
+
+/// The name of the argument in errors
+const DOCUMENT: &str = "the document";
 
 /// FOP converter for JavaScript
 ///
@@ -55,8 +57,12 @@ impl FopConverter {
     /// # Returns
     /// PDF bytes as Uint8Array
     #[wasm_bindgen(js_name = convertToPdf)]
-    pub fn convert_to_pdf(&self, fo_xml: &str) -> Result<Vec<u8>, JsValue> {
-        self.convert(fo_xml, Format::Pdf).map_err(error_to_js)
+    pub fn convert_to_pdf(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "string")] fo_xml: &JsValue,
+    ) -> Result<Vec<u8>, JsValue> {
+        let fo_xml = &js::text(DOCUMENT, fo_xml)?;
+        Ok(self.convert(fo_xml, Format::Pdf)?)
     }
 
     /// Convert XSL-FO to SVG string (one-shot conversion)
@@ -67,9 +73,12 @@ impl FopConverter {
     /// # Returns
     /// SVG content as a string
     #[wasm_bindgen(js_name = convertToSvg)]
-    pub fn convert_to_svg(&self, fo_xml: &str) -> Result<String, JsValue> {
-        self.convert_to_string(fo_xml, Format::Svg)
-            .map_err(error_to_js)
+    pub fn convert_to_svg(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "string")] fo_xml: &JsValue,
+    ) -> Result<String, JsValue> {
+        let fo_xml = &js::text(DOCUMENT, fo_xml)?;
+        Ok(self.convert_to_string(fo_xml, Format::Svg)?)
     }
 
     /// Convert XSL-FO to plain text (one-shot conversion)
@@ -80,9 +89,12 @@ impl FopConverter {
     /// # Returns
     /// Plain text content
     #[wasm_bindgen(js_name = convertToText)]
-    pub fn convert_to_text(&self, fo_xml: &str) -> Result<String, JsValue> {
-        self.convert_to_string(fo_xml, Format::Text)
-            .map_err(error_to_js)
+    pub fn convert_to_text(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "string")] fo_xml: &JsValue,
+    ) -> Result<String, JsValue> {
+        let fo_xml = &js::text(DOCUMENT, fo_xml)?;
+        Ok(self.convert_to_string(fo_xml, Format::Text)?)
     }
 
     /// Validate an XSL-FO document without rendering
@@ -92,15 +104,12 @@ impl FopConverter {
     ///
     /// # Returns
     /// Validation result as a JSON string
-    pub fn validate(&self, fo_xml: &str) -> Result<String, JsValue> {
-        let builder = FoTreeBuilder::new();
-        match builder.parse_str(fo_xml) {
-            Ok(arena) => Ok(format!(r#"{{"valid": true, "nodes": {}}}"#, arena.len())),
-            Err(e) => Ok(format!(
-                r#"{{"valid": false, "error": {}}}"#,
-                serde_json::Value::from(e.to_string())
-            )),
-        }
+    pub fn validate(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "string")] fo_xml: &JsValue,
+    ) -> Result<String, JsValue> {
+        let fo_xml = &js::text(DOCUMENT, fo_xml)?;
+        Ok(Self::validation(fo_xml)?)
     }
 
     /// Get version information
@@ -119,14 +128,18 @@ impl Default for FopConverter {
 ///
 /// Convenience function for simple one-off conversions.
 #[wasm_bindgen(js_name = convertFoToPdf)]
-pub fn convert_fo_to_pdf(fo_xml: &str) -> Result<Vec<u8>, JsValue> {
+pub fn convert_fo_to_pdf(
+    #[wasm_bindgen(unchecked_param_type = "string")] fo_xml: &JsValue,
+) -> Result<Vec<u8>, JsValue> {
     let converter = FopConverter::new();
     converter.convert_to_pdf(fo_xml)
 }
 
 /// One-shot SVG conversion function
 #[wasm_bindgen(js_name = convertFoToSvg)]
-pub fn convert_fo_to_svg(fo_xml: &str) -> Result<String, JsValue> {
+pub fn convert_fo_to_svg(
+    #[wasm_bindgen(unchecked_param_type = "string")] fo_xml: &JsValue,
+) -> Result<String, JsValue> {
     let converter = FopConverter::new();
     converter.convert_to_svg(fo_xml)
 }
@@ -134,7 +147,8 @@ pub fn convert_fo_to_svg(fo_xml: &str) -> Result<String, JsValue> {
 /// Get supported output formats
 #[wasm_bindgen(js_name = supportedFormats)]
 pub fn supported_formats() -> Vec<String> {
-    vec!["pdf".to_string(), "svg".to_string(), "text".to_string()]
+    let names = options::formats().map(|format| format.keyword().to_string());
+    names.collect()
 }
 
 // ============================================================================
@@ -142,50 +156,50 @@ pub fn supported_formats() -> Vec<String> {
 // ============================================================================
 
 impl FopConverter {
-    fn convert(&self, fo_xml: &str, format: Format) -> std::result::Result<Vec<u8>, String> {
+    fn convert(&self, fo_xml: &str, format: Format) -> Result<Vec<u8>, Failure> {
         let sink: Arc<dyn EventSink> = if self.verbose {
             Arc::new(ConsoleSink)
         } else {
             Arc::new(CollectSink::default())
         };
-        let engine = processor::engine(FontSet::standard_only(), MemoryResolver::new())?;
-        let context = processor::context(&engine);
-        job::convert(
-            &engine,
-            context,
-            sink,
-            Document::Text(fo_xml),
-            None,
-            (format, Vec::new()),
-        )
-        .map_err(|error| error.to_string())
+        let options = Options::from(format);
+        #[cfg(target_arch = "wasm32")]
+        let options = js::with_date(options);
+        guarded(|| FopProcessor::new().convert_with(fo_xml.into(), options, sink)).flatten()
     }
 
-    fn convert_to_string(
-        &self,
-        fo_xml: &str,
-        format: Format,
-    ) -> std::result::Result<String, String> {
-        String::from_utf8(self.convert(fo_xml, format)?).map_err(|error| error.to_string())
+    pub(crate) fn validation(fo_xml: &str) -> Result<String, Failure> {
+        Ok(match guarded(|| Self::fo_validate(fo_xml))? {
+            Ok(nodes) => format!(r#"{{"valid": true, "nodes": {nodes}}}"#),
+            Err(error) => {
+                let error = serde_json::Value::from(error);
+                format!(r#"{{"valid": false, "error": {error}}}"#)
+            }
+        })
+    }
+
+    fn convert_to_string(&self, fo_xml: &str, format: Format) -> Result<String, Failure> {
+        String::from_utf8(self.convert(fo_xml, format)?)
+            .map_err(|error| Failure::options(error.to_string()))
     }
 
     /// Convert XSL-FO string to PDF bytes (native Rust API)
-    pub fn fo_to_pdf(fo_xml: &str) -> std::result::Result<Vec<u8>, String> {
+    pub fn fo_to_pdf(fo_xml: &str) -> Result<Vec<u8>, Failure> {
         Self::new().convert(fo_xml, Format::Pdf)
     }
 
     /// Convert XSL-FO string to SVG string (native Rust API)
-    pub fn fo_to_svg(fo_xml: &str) -> std::result::Result<String, String> {
+    pub fn fo_to_svg(fo_xml: &str) -> Result<String, Failure> {
         Self::new().convert_to_string(fo_xml, Format::Svg)
     }
 
     /// Convert XSL-FO string to plain text (native Rust API)
-    pub fn fo_to_text(fo_xml: &str) -> std::result::Result<String, String> {
+    pub fn fo_to_text(fo_xml: &str) -> Result<String, Failure> {
         Self::new().convert_to_string(fo_xml, Format::Text)
     }
 
     /// Validate XSL-FO document and return node count (native Rust API)
-    pub fn fo_validate(fo_xml: &str) -> std::result::Result<usize, String> {
+    pub fn fo_validate(fo_xml: &str) -> Result<usize, String> {
         let builder = FoTreeBuilder::new();
         builder
             .parse_str(fo_xml)

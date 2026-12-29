@@ -286,7 +286,6 @@ MIT licence, for these crates and parts of crates:
                          Copyright © 2008 Stephen L. Moshier or
                          Copyright © 2017-2018 Arm Limited
   pico-args              Copyright (c) 2019 Yevhenii Reizner
-  serde-wasm-bindgen     Copyright (c) 2019 Cloudflare, Inc.
   slab                   Copyright (c) 2019 Carl Lerche
   strict-num             Copyright (c) 2022 Yevhenii Reizner
   strsim                 Copyright (c) 2015 Danny Guo

@@ -3,6 +3,7 @@
 //! Defines the fundamental data structures used throughout the PDF document module.
 
 use std::collections::HashMap;
+use std::time::SystemTime;
 
 use super::attachment::{PdfAttachment, WrittenFile};
 use super::object::{ObjectRef, PdfValue};
@@ -178,9 +179,15 @@ pub struct PdfInfo {
 
     /// Creation date, such as `D:20260220120000+09'00'`.
     ///
-    /// When it is not set, the time given by the environment variable
-    /// `SOURCE_DATE_EPOCH`, or else the current time.
+    /// When it is not set, that of the XMP packet, or else [`Self::produced_at`].
     pub creation_date: Option<String>,
+
+    /// The time that the file is made at.
+    ///
+    /// When it is not set, the time given by the environment variable
+    /// `SOURCE_DATE_EPOCH`, or else the current time. `wasm32-unknown-unknown` has
+    /// neither, so a file has no date there without this.
+    pub produced_at: Option<SystemTime>,
 
     /// Date of the last modification, in the same form; left out when it is not set
     pub modification_date: Option<String>,

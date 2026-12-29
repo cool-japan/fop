@@ -82,6 +82,18 @@ impl CliError {
         }
     }
 
+    /// The same with another message, which names the option
+    pub fn renamed(self, message: impl fmt::Display) -> Self {
+        let mut causes = self.causes().into_iter().rev();
+        let source = match causes.next() {
+            Some(first) => causes
+                .fold(anyhow::anyhow!(first), |error, cause| error.context(cause))
+                .context(message.to_string()),
+            None => anyhow::anyhow!("{message}"),
+        };
+        Self { source, ..self }
+    }
+
     /// The top-level message.
     pub fn message(&self) -> String {
         self.source.to_string()
@@ -94,6 +106,18 @@ impl CliError {
             .skip(1)
             .map(ToString::to_string)
             .collect()
+    }
+}
+
+/// The category of an error of the library that is not about the document
+impl From<fop::Error> for CliError {
+    fn from(error: fop::Error) -> Self {
+        let kind = match error.kind() {
+            fop::ErrorKind::Options => ErrorKind::Usage,
+            fop::ErrorKind::Io => ErrorKind::Io,
+            _ => ErrorKind::Conversion,
+        };
+        Self::new(kind, anyhow::Error::new(error))
     }
 }
 
@@ -135,6 +159,10 @@ mod tests {
             .or_error(ErrorKind::Io, || "Failed to write x.pdf".to_string())
             .expect_err("the error must be kept");
         assert_eq!(error.message(), "Failed to write x.pdf");
+        assert_eq!(error.causes(), ["disk on fire"]);
+        assert_eq!(error.kind, ErrorKind::Io);
+        let error = error.renamed("--pdf x.pdf");
+        assert_eq!(error.message(), "--pdf x.pdf");
         assert_eq!(error.causes(), ["disk on fire"]);
         assert_eq!(error.kind, ErrorKind::Io);
     }

@@ -28,7 +28,8 @@ An audit after 0.1.2 compared the documentation with the output. The entries for
 - **Files that a document names**: `--base-uri` and `--allow`, which limits what may be read. `xml:base` is respected. A picture that is missing, damaged or not allowed is reported with its place in the document.
 - **Limits**: `--timeout`, `--limit NAME=NUMBER` and `--strict-limits`. A run that is stopped leaves no output file.
 - **Messages about the document** have names and severities: `--severity` and `--abort-on`. The JSON report lists them.
-- **Python**: `fop.Engine`, with fonts, access to files, limits, a time limit, and a function that receives the messages. **WebAssembly**: `FopProcessor`, with fonts and other files from the page, limits, a time limit and messages.
+- **Python**: `fop.Engine`, with fonts, access to files, limits, a time limit, and a function that receives the messages. It writes all formats, to `bytes`, files, streams, or page by page to a function, and has the options of the command: XSLT with parameters, a configuration file, PDF/A, PDF/UA, tags, encryption and document information. Ctrl+C and `CancelToken` end a conversion. Errors have classes of their own with `kind`, `line`, `column` and `code`, which derive from `RuntimeError` as before, and some also from `ValueError`, `OSError` or `TimeoutError`. The package has type stubs with `py.typed`. **WebAssembly**: `FopProcessor`, with fonts and other files from the page, limits, a time limit and messages.
+- **WebAssembly**: `FopProcessor`, with fonts, pictures, stylesheets, the configuration file and patterns for hyphenation as bytes, limits, a time limit, and a function that receives the messages. It writes all formats, one file or one for each page (`process`), reads documents without converting them (`check`), and has the options of the command: XSLT with parameters, PDF/A, PDF/UA, tags, encryption and document information, with types for TypeScript. The npm package has XSLT, PNG and JPEG output and reads WOFF and WOFF2 fonts, and has 4.8 MB with gzip for that, instead of 3.0 MB. A defect in one call, or a function of the program that throws, does not make the module unusable for the next. A value of the wrong type is an error with a reason.
 - **XSLT** is built in: `-xml` and `-xsl` need no other program such as `xsltproc` any more. Stylesheets are XSLT 1.0 with the essentials of 2.0 and 3.0. What they read is subject to `--allow` and the limits. `--foout` writes the XSL-FO document, `--param` sets parameters, and `--catalog` names XML catalogs. New messages: `xslt.message`, `xslt.dtd-not-read`, `xslt.secondary-result`, `xslt.catalog-not-read` and `xslt.unknown-parameter`. The limits hold for the trees that a stylesheet makes, and a parameter gets the type that the stylesheet declares for it, also with `static="yes"`.
 - **Configuration file** of Apache FOP: `--config` (`-c`) and `--relaxed`. Everything in it that has no effect is reported: `config.unknown`, `config.no-effect`, `config.other-format` and `config.not-read`.
 - The crate `fop-xslt`, which turns a stylesheet and a document into an `FoTree` without XML in between, and the feature `xslt` of `fop-cli`, which is on by default. For it, `FoTreeBuilder::events` takes a document as events, and there are `FoTree::set_default_page_size`, `ImageStoreOptions::with_default_dpi`, `Engine::with_image_options` and `Context::time_left`. `ImageStoreOptions` is no longer `Eq`.
@@ -49,7 +50,8 @@ An audit after 0.1.2 compared the documentation with the output. The entries for
 - **PDF files as a whole**: page labels with the format and prefix of the page numbers; `starting-state`, colour, weight and style of bookmarks; `fox:destination` for references from other documents; links to pages of other PDF files, and `show-destination="new"` for them; `pdf:embedded-file`, `pdf:catalog` and `pdf:info` of Apache FOP. New warnings: `render.pdf-entry-ignored`, `render.new-window-ignored`, `render.transparency-flattened` and `render.color-profile-left-out`.
 - Warnings for properties without an effect, such as `font-size-adjust`, `score-spaces`, `text-shadow`, `relative-position` and `indicate-destination`; [docs/LIMITATIONS.md](docs/LIMITATIONS.md#styles) has all of them. `clip` works for pictures.
 - Three new crates: `fop-context` (limits, cancellation, deadline and events of a job), `fop-resources` (URIs, access policy and images) and `fop-fonts` (search, fallback, shaping, metrics and subsets of fonts).
-- `fop_render::job`, a whole conversion in one call, with limits and events.
+- **The library `fop`**, the entry point for programs: `fop::process` converts XSL-FO, or XML with a stylesheet, to any format, with options for PDF, fonts, a configuration file, an access policy, limits, a timeout, cancelling and events, and one error type with kind, code and place. The command, Python and WebAssembly use it. Its parts, such as `xslt`, `raster` and `config`, are features.
+- For programs without files or a clock of the system: `fop::Context::with_configuration_text` and `with_hyphenation_uri`, `PdfOptions::produced_at` (the date of a PDF file whose document gives none; it makes files repeatable), and `fop_xslt::set_time_source`. Without a clock, a stylesheet is an error (`XsltError::NoClock`) and no panic. The message about a font in memory that a configuration names has its URI (`FontSetBuilder::name_bytes`).
 - `PdfDocument::encrypt`, and the complete metrics of the 14 standard fonts (`StandardFont` in `fop-types`).
 - Warnings with line and column for input that is unknown, invalid or not supported.
 - `Engine` and `Conversion` in `fop-render`: one set of fonts for layout and the PDF renderer. The `fop` command uses the fonts of the system.
@@ -73,6 +75,7 @@ An audit after 0.1.2 compared the documentation with the output. The entries for
 - **Pictures** are decoded by `fop-resources` for all output formats: PNG, JPEG, BMP, TIFF and GIF, with transparency, CMYK, palettes, 16 bits, colour profiles and the orientation in EXIF data. A picture is stored once in a PDF file, and one that is damaged is left out instead of ending the conversion. The version of the PDF rises to what the pictures need, and PDF/A-1b refuses transparency and 16 bits.
 - **`letter-spacing` and `word-spacing`**: a space gets `word-spacing` and no longer `letter-spacing` too.
 - **Python** 3.9 or later is required. `FopConverter` uses the fonts of the system and writes the title and other metadata, and `verbose` has an effect. So has `setVerbose` in WebAssembly.
+- **WebAssembly** throws `Error` objects with `name`, `kind`, `code`, `file`, `line` and `column` instead of strings. In Rust, `FopConverter::fo_to_pdf`, `fo_to_svg` and `fo_to_text` return `fop_wasm::error::Failure`. `supportedFormats()` returns the names of all formats of the build. The methods of `FopConverter` that JavaScript calls take a `JsValue` in Rust.
 - **Values that are reported as invalid** and ignored are also functions that give a value of the wrong type, such as `color="from-parent(font-size)"`, divisions by zero, lengths beyond the range of numbers, a `font-weight` outside 100 to 900, and `line-height="auto"`.
 - **PDF reader** (`fop-pdf-renderer`): rewritten. It has limits for damaged or hostile files, reports everything it skips or approximates, and has a strict mode.
 - The `quick-xml` dependency comes from `oxixml-quickxml-compat`. Until version 0.2.0 of the `oxixml` crates is published, they are taken from their repository on GitHub.
@@ -82,6 +85,8 @@ An audit after 0.1.2 compared the documentation with the output. The entries for
 - The examples are registered and build again. Those that showed features which do not work are removed.
 
 ### Moving from 0.1.x
+
+A program that converts whole documents needs only the library `fop`, see the [README](README.md#rust). The rest of this section is for those that use the crates below it.
 
 The libraries of 0.1.x laid out a tree into an `AreaTree` that was in memory as a whole, and gave it to a renderer. Now a renderer takes the tree of formatting objects and calls the layout itself, page by page:
 
@@ -109,7 +114,7 @@ let pdf = PdfRenderer::new().convert(&fo_tree)?;
 | `FontMetrics`, `FontRegistry` | `StandardFont` of `fop-types`, and `FontSession` of `fop-fonts` for all other fonts |
 | `Expression`, `EvalContext`, `Percentage`, `LengthUnit`, `FontContext`, `Size`, `Rect` of `fop-types`; `PropertyList`, `PropertyId`, `PropertyValue`, `PropertyValidator`, `ShorthandExpander`, `NestingValidator`, `EntityResolver`, `RelativeFontSize` of `fop-core` | gone; `ComputedStyle` has the finished values |
 | `fop_core::Namespace` | `fop_core::xml::Namespace` |
-| `FopError::XmlErrorWithLocation` | `FopError::XmlError`. Variants that nothing returned are gone |
+| `FopError::XmlErrorWithLocation` | `FopError::XmlError`. Variants that nothing returned are gone, and `FopError::Conformance` and `FontError::MustEmbed` say that a document cannot conform to PDF/A or PDF/UA |
 | the modules `image`, `parallel`, `ps`, `raster`, `svg`, `text` of `fop-render` | the names at the root of the crate |
 | the modules `error`, `glyph`, `graphics`, `image`, `rasterizer`, `text_extract` of `fop-pdf-renderer` | the names at the root of the crate, and in `content` those that a `DrawCommand` has; `PdfRenderer::extract_text` and `render_page` do the work |
 
@@ -130,6 +135,7 @@ The output changes as well, and pages can break at other places. Besides what is
 - **`fo:leader`** with a `leader-pattern-width` of zero no longer ends the program.
 - **`fo:basic-link` in an inline** or link is laid out.
 - **Long expressions** with more than 500 operators in a property value are reported as invalid; they could exhaust the stack.
+- **SVG, PNG and JPEG with several pages**: a file such as `out-page2.svg` no longer overwrites the document or stylesheet that it was made from; the conversion ends with an error, like that for `out.svg`.
 - **Python**: wheels are not linked to `libpython` any more; with a current `maturin` they could not be built on Linux.
 - **WebAssembly**: `validate()` returns valid JSON whatever the error message contains.
 - **Text**: `&amp;`, `&#160;` and other references, text after comments and CDATA sections are no longer lost. Entities of the DTD and other encodings than UTF-8 are read.

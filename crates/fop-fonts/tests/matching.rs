@@ -372,7 +372,7 @@ fn an_output_with_all_fonts_needs_substitutes() {
     assert_eq!(substituted, expected);
 
     let error = view.choose(&ctx, &FontRequest::new("Times"));
-    let Err(FontError::Other(message)) = error else {
+    let Err(FontError::MustEmbed(message)) = error else {
         panic!("an error was expected: {error:?}");
     };
     assert_eq!(

@@ -18,6 +18,8 @@ pub enum XsltError {
     NotXml {
         /// The document
         file: String,
+        /// Whether it is the stylesheet, and not the XML document
+        is_stylesheet: bool,
         /// The place in it, or unknown
         location: Location,
         /// What is wrong
@@ -79,6 +81,9 @@ pub enum XsltError {
     /// The system does not give a thread to the transformation.
     #[error("no thread can be started for the transformation: {0}")]
     NoThread(std::io::Error),
+    /// The system has no clock, which every transformation reads for `current-dateTime()`.
+    #[error("this platform has no clock for stylesheets; set one with set_time_source")]
+    NoClock,
 }
 
 fn at(file: &str, location: &Location) -> String {
@@ -108,5 +113,7 @@ pub(crate) fn place(
         (Some(line), Some(column)) => Location::new(line, column),
         _ => Location::unknown(),
     };
-    (location.system_id().map(|uri| names.of(uri)), place)
+    let file = location.system_id().map(|uri| names.of(uri));
+    // Only the main stylesheet can have no URI; the others were found by theirs.
+    (file.or_else(|| names.without_uri()), place)
 }

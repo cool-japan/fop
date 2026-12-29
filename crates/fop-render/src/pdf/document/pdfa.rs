@@ -132,7 +132,7 @@ pub(super) fn refuse(standards: Vec<(&str, &str, Vec<String>)>, is_written: bool
     if message.is_empty() {
         return Ok(());
     }
-    Err(FopError::Generic(message))
+    Err(FopError::Conformance(message))
 }
 
 pub(super) fn obstacles(

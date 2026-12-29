@@ -1,25 +1,30 @@
+use super::reader::length;
 use super::*;
-use fop_fonts::{FontTriplet, Slant};
-use fop_render::PdfALevel;
+use crate::{ErrorKind, Format, Result};
+use fop_context::Location;
+use fop_fonts::Slant;
+use fop_render::{EncryptionAlgorithm, PdfPermissions};
+use std::error::Error as _;
+use std::path::Path;
 
 /// Read `content` as the file `fop.xconf` in a directory with the font `a.ttf`.
-fn read_for(content: &str, format: Option<OutputFormat>) -> (CliResult<Config>, String) {
+fn read_for(content: &str, format: Option<Format>) -> (Result<Configuration>, String) {
     let directory = tempfile::tempdir().expect("test: directory");
     let path = directory.path().join("fop.xconf");
     std::fs::write(&path, content).expect("test: file");
     std::fs::write(directory.path().join("a.ttf"), "").expect("test: font");
     std::fs::create_dir_all(directory.path().join("sub/fonts")).expect("test: directory");
     let base = Uri::from_file_path(&directory.path().join("")).expect("test: URI");
-    (Config::read(&path, format), base.to_string())
+    (Configuration::read(&path, format), base.to_string())
 }
 
-fn accepted(content: &str) -> (Config, String) {
-    let (config, base) = read_for(content, Some(OutputFormat::Pdf));
-    (config.unwrap_or_else(|e| panic!("{}", e.message())), base)
+fn accepted(content: &str) -> (Configuration, String) {
+    let (config, base) = read_for(content, Some(Format::Pdf));
+    (config.unwrap_or_else(|e| panic!("{}", e.to_string())), base)
 }
 
 /// The messages, without `configuration: `
-fn findings(config: &Config) -> Vec<String> {
+fn findings(config: &Configuration) -> Vec<String> {
     config
         .findings
         .iter()
@@ -149,8 +154,8 @@ fn additions_to_known_elements_are_reported() {
    <font embed-url='a.ttf'><font-triplet name='x'>y<m/></font-triplet></font></fonts>
  </renderer></renderers></fop>",
     );
-    assert_eq!(config.pdf.version.as_deref(), Some("1.4"));
-    assert_eq!(config.pdf.user_password.as_deref(), Some("u"));
+    assert_eq!(config.pdf.version, Some(PdfVersion::V1_4));
+    assert_eq!(config.pdf.encryption.user_password.as_deref(), Some("u"));
     let found: Vec<_> = findings(&config)
         .iter()
         .map(|text| {
@@ -218,11 +223,11 @@ fn a_strict_configuration_allows_only_what_has_an_effect() {
     let strict = |content: &str| {
         let content =
             format!("<fop>{content}<strict-configuration>true</strict-configuration></fop>");
-        read_for(&content, Some(OutputFormat::Pdf)).0
+        read_for(&content, Some(Format::Pdf)).0
     };
     let error = strict("<colour/><use-cache>true</use-cache>").expect_err("must be refused");
-    assert_eq!(error.kind, ErrorKind::Usage);
-    let message = error.message();
+    assert_eq!(error.kind(), ErrorKind::Options);
+    let message = error.to_string();
     assert!(message.contains("fop.xconf has <strict-configuration>"));
     assert!(message.contains("line 1, column 6: configuration: <colour> is unknown"));
     assert!(message.contains("<use-cache> has no effect: there is no font cache"));
@@ -262,26 +267,27 @@ fn values_that_cannot_be_read_are_errors() {
             "'false' in <noprint> is not empty",
         ),
     ] {
-        let (result, _) = read_for(&format!("<fop>{content}</fop>"), Some(OutputFormat::Pdf));
+        let (result, _) = read_for(&format!("<fop>{content}</fop>"), Some(Format::Pdf));
         let error = result.expect_err(content);
-        assert_eq!(error.kind, ErrorKind::Usage, "{content}");
-        assert!(error.message().contains(message), "{}", error.message());
+        assert_eq!(error.kind(), ErrorKind::Options, "{content}");
+        assert!(error.to_string().contains(message), "{}", error.to_string());
     }
 }
 
 #[test]
 fn other_files_are_refused() {
     let error = read_for("<configuration/>", None).0.expect_err("root");
-    assert_eq!(error.kind, ErrorKind::Usage);
+    assert_eq!(error.kind(), ErrorKind::Options);
     assert!(error
-        .message()
+        .to_string()
         .contains("the root element is <configuration>, not <fop>"));
     let error = read_for("font.dir = x", None).0.expect_err("no XML");
-    assert_eq!(error.kind, ErrorKind::Usage);
-    assert!(error.message().contains("is not XML"));
-    assert_eq!(error.causes().len(), 1);
-    let error = Config::read(Path::new("no/such/fop.xconf"), None).expect_err("no file");
-    assert_eq!(error.kind, ErrorKind::Io);
+    assert_eq!(error.kind(), ErrorKind::Options);
+    assert!(error.to_string().contains("is not XML"));
+    let cause = error.source().expect("the reason");
+    assert!(cause.source().is_none());
+    let error = Configuration::read(Path::new("no/such/fop.xconf"), None).expect_err("no file");
+    assert_eq!(error.kind(), ErrorKind::Io);
 }
 
 #[test]
@@ -317,7 +323,7 @@ fn fonts_of_the_renderer() {
         panic!("one font: {fonts:?}");
     };
     // The base of fonts counts, not that of the document.
-    assert_eq!(font.path, path("a.ttf"));
+    assert_eq!(font.source, FontSource::File(path("a.ttf")));
     assert_eq!(font.sub_font.as_deref(), Some("A B"));
     assert_eq!(
         font.triplets,
@@ -342,11 +348,11 @@ fn fonts_of_the_renderer() {
     assert!(found[1].contains("<substitution> has no effect: it needs <from> and <to>"));
     assert!(found[2].contains("image/svg+xml"));
 
-    let (svg, _) = read_for(content, Some(OutputFormat::Svg));
-    let svg = svg.map_err(|e| e.message()).expect("SVG");
-    assert_eq!(svg.fonts, Some(Fonts::default()));
-    let (png, _) = read_for(content, Some(OutputFormat::Png));
-    assert_eq!(png.map_err(|e| e.message()).expect("PNG").fonts, None);
+    let (svg, _) = read_for(content, Some(Format::Svg));
+    let svg = svg.map_err(|e| e.to_string()).expect("SVG");
+    assert_eq!(svg.fonts, Some(FontsConfiguration::default()));
+    let (png, _) = read_for(content, Some(Format::Png));
+    assert_eq!(png.map_err(|e| e.to_string()).expect("PNG").fonts, None);
 }
 
 #[test]
@@ -378,15 +384,21 @@ fn settings_for_pdf() {
     assert_eq!(count, 0);
     assert_eq!(
         config,
-        PdfConfig {
+        PdfConfiguration {
             compress: None,
-            version: Some("1.7".into()),
+            version: Some(PdfVersion::V1_7),
             pdfa: Some(PdfALevel::A1b),
             is_ua: false,
-            owner_password: Some("o".into()),
-            user_password: Some("u".into()),
-            encryption: Some("aes256"),
-            restrictions: vec!["noprint".into(), "nocopy".into()],
+            encryption: EncryptionOptions {
+                owner_password: Some("o".into()),
+                user_password: Some("u".into()),
+                algorithm: Some(EncryptionAlgorithm::Aes256),
+                permissions: PdfPermissions {
+                    allow_print: false,
+                    allow_copy: false,
+                    ..PdfPermissions::default()
+                },
+            },
         }
     );
     let length = |bits: &str| {
@@ -394,10 +406,10 @@ fn settings_for_pdf() {
             "<encryption-params><encryption-length>{bits}</encryption-length></encryption-params>"
         );
         let (pdf, count) = pdf(&content);
-        (pdf.encryption, count)
+        (pdf.encryption.algorithm, count)
     };
-    assert_eq!(length("128"), (Some("aes128"), 0));
-    assert_eq!(length("40"), (Some("rc4"), 1));
+    assert_eq!(length("128"), (Some(EncryptionAlgorithm::Aes128), 0));
+    assert_eq!(length("40"), (Some(EncryptionAlgorithm::Rc4128), 1));
 }
 
 #[test]

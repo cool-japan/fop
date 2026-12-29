@@ -231,3 +231,20 @@ fn images_are_written_all_or_none() {
     );
     assert_eq!(dir.read("out.png"), b"old");
 }
+
+/// The names of the later pages are known only when they are made.
+#[test]
+fn a_later_page_does_not_overwrite_the_document() {
+    let dir = Dir::new();
+    let document = crate::common::two_pages();
+    dir.write("out-page2.svg", &document);
+    dir.fop(&["-fo", "out-page2.svg", "-svg", "out.svg"])
+        .expect_code(2)
+        .expect_stderr("overwrite the input file: out-page2.svg");
+    assert_eq!(dir.read("out-page2.svg"), document.as_bytes());
+    // The first page is not left there either.
+    assert_eq!(
+        dir.files(),
+        ["bad.fo", "input.fo", "out-page2.svg", "two.fo"]
+    );
+}

@@ -3,9 +3,7 @@
 //! `cargo run --example hello_pdf [OUTPUT]`; the default output is
 //! `hello_fop.pdf` in the directory for temporary files.
 
-use fop_core::FoTreeBuilder;
-use fop_render::PdfRenderer;
-use std::io::Cursor;
+use fop::{Context, Format, Input, Output};
 use std::path::PathBuf;
 
 const DOCUMENT: &str = r##"<?xml version="1.0" encoding="UTF-8"?>
@@ -31,11 +29,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .nth(1)
         .map_or_else(|| std::env::temp_dir().join("hello_fop.pdf"), PathBuf::from);
 
-    // XML -> FO tree -> pages -> PDF
-    let fo_tree = FoTreeBuilder::new().parse(Cursor::new(DOCUMENT))?;
-    let pdf = PdfRenderer::new().convert(&fo_tree)?;
-
-    std::fs::write(&output, &pdf)?;
-    println!("{} bytes written to {}", pdf.len(), output.display());
+    let report = fop::process(
+        Input::text(DOCUMENT),
+        Output::to_file(Format::Pdf, &output),
+        &Context::new(),
+    )?;
+    for event in &report.events {
+        eprintln!("{event}");
+    }
+    println!("{} bytes written to {}", report.bytes, output.display());
     Ok(())
 }

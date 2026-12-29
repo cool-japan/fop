@@ -25,8 +25,8 @@
 //! # Ok::<(), fop_render::FopError>(())
 //! ```
 //!
-//! [`Engine`] has fonts, access to files and limits for many documents, and [`job`] goes
-//! from the bytes of a document to those of the output in one call.
+//! [`Engine`] has fonts, access to files and limits for many documents. The library `fop`
+//! goes from the bytes of a document to those of the output in one call.
 
 #[cfg(test)]
 #[allow(dead_code)]
@@ -38,7 +38,6 @@ mod build_font;
 mod build_outlines;
 mod engine;
 mod image_pixels;
-pub mod job;
 mod output;
 mod paint;
 mod parallel;

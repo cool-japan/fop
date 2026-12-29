@@ -1,9 +1,10 @@
 use super::*;
 use crate::error::ErrorKind;
 use clap::Parser;
-use fop_context::{CollectSink, Context, Event, EventId, Severity};
-use fop_render::PdfALevel;
-use std::sync::Arc;
+use fop::{Event, EventId, PdfALevel};
+use fop_context::CollectSink;
+use fop_core::Length;
+use fop_render::PdfCompliance;
 
 fn job(args: &[&str]) -> CliResult<Job> {
     let cli = Cli::try_parse_from(std::iter::once(&"fop").chain(args))
@@ -27,7 +28,7 @@ fn refused(args: &[&str], text: &str) {
     );
 }
 
-fn output(job: &Job) -> (OutputFormat, Option<&str>) {
+fn output(job: &Job) -> (Format, Option<&str>) {
     let output = job.output.as_ref().expect("test: there is an output");
     (
         output.format,
@@ -42,17 +43,17 @@ fn job_of(args: &[&str]) -> Option<String> {
 #[test]
 fn format_from_file_name() {
     for (name, format) in [
-        ("out.pdf", OutputFormat::Pdf),
-        ("out.svg", OutputFormat::Svg),
-        ("out.SVG", OutputFormat::Svg),
-        ("out.txt", OutputFormat::Text),
-        ("out.ps", OutputFormat::PostScript),
-        ("out.png", OutputFormat::Png),
-        ("out.jpg", OutputFormat::Jpeg),
-        ("out.Jpeg", OutputFormat::Jpeg),
+        ("out.pdf", Format::Pdf),
+        ("out.svg", Format::Svg),
+        ("out.SVG", Format::Svg),
+        ("out.txt", Format::Text),
+        ("out.ps", Format::PostScript),
+        ("out.png", Format::Png),
+        ("out.jpg", Format::Jpeg),
+        ("out.Jpeg", Format::Jpeg),
         // Java writes PDF for every positional output, whatever its name
-        ("out.xyz", OutputFormat::Pdf),
-        ("out", OutputFormat::Pdf),
+        ("out.xyz", Format::Pdf),
+        ("out", Format::Pdf),
     ] {
         assert_eq!(output(&accepted(&["in.fo", name])), (format, Some(name)));
     }
@@ -63,12 +64,12 @@ fn format_from_file_name() {
 #[test]
 fn format_from_option_overrides_the_file_name() {
     for (option, format) in [
-        ("--pdf", OutputFormat::Pdf),
-        ("--ps", OutputFormat::PostScript),
-        ("--svg", OutputFormat::Svg),
-        ("--png", OutputFormat::Png),
-        ("--jpeg", OutputFormat::Jpeg),
-        ("--txt", OutputFormat::Text),
+        ("--pdf", Format::Pdf),
+        ("--ps", Format::PostScript),
+        ("--svg", Format::Svg),
+        ("--png", Format::Png),
+        ("--jpeg", Format::Jpeg),
+        ("--txt", Format::Text),
     ] {
         let job = accepted(&["--fo", "in.fo", option, "out.bin"]);
         assert_eq!(output(&job), (format, Some("out.bin")));
@@ -81,12 +82,12 @@ fn format_from_option_overrides_the_file_name() {
 #[test]
 fn format_from_mime_type() {
     for (mime, format) in [
-        ("application/pdf", OutputFormat::Pdf),
-        ("application/postscript", OutputFormat::PostScript),
-        ("image/svg+xml", OutputFormat::Svg),
-        ("image/png", OutputFormat::Png),
-        ("IMAGE/JPEG", OutputFormat::Jpeg),
-        ("text/plain", OutputFormat::Text),
+        ("application/pdf", Format::Pdf),
+        ("application/postscript", Format::PostScript),
+        ("image/svg+xml", Format::Svg),
+        ("image/png", Format::Png),
+        ("IMAGE/JPEG", Format::Jpeg),
+        ("text/plain", Format::Text),
     ] {
         let job = accepted(&["--fo", "in.fo", "--out", mime, "out.bin"]);
         assert_eq!(output(&job), (format, Some("out.bin")));
@@ -101,7 +102,7 @@ fn format_from_mime_type() {
 fn a_positional_file_after_a_named_input_is_the_output() {
     let job = accepted(&["--fo", "in.fo", "out.svg"]);
     assert_eq!(job.input, Input::Fo(Location::File("in.fo".into())));
-    assert_eq!(output(&job), (OutputFormat::Svg, Some("out.svg")));
+    assert_eq!(output(&job), (Format::Svg, Some("out.svg")));
 }
 
 #[test]
@@ -209,7 +210,7 @@ fn the_result_of_a_stylesheet_can_be_saved() {
     assert_eq!(job.fo_output, Some(Location::File("o.fo".into())));
     assert!(job.output.is_none() && !job.writes_to_stdout());
     let job = accepted(&with(&["--foout", "-", "o.pdf"]));
-    assert_eq!(output(&job), (OutputFormat::Pdf, Some("o.pdf")));
+    assert_eq!(output(&job), (Format::Pdf, Some("o.pdf")));
     assert!(job.writes_to_stdout());
     refused(&["in.fo", "o.pdf", "--foout", "o.fo"], "--xml and --xsl");
     refused(
@@ -245,21 +246,22 @@ fn options_win_over_the_configuration_file() {
     let with = |args: &[&str]| accepted(&[&["in.fo", "-c", name], args].concat());
 
     let job = with(&["o.pdf"]);
-    assert_eq!(job.pdf.version.as_deref(), Some("1.6"));
-    assert!(!job.pdf.compress);
-    assert_eq!(job.page_size.0, Some(Length::from_pt(100.0)));
+    assert_eq!(job.pdf.settings.version, Some(PdfVersion::V1_6));
+    assert!(!job.pdf.settings.compress);
+    assert_eq!(job.configuration.page_size.0, Some(Length::from_pt(100.0)));
     let password = |job: &Job| {
-        let encryption = job.pdf.encryption.as_ref();
-        encryption.map(|e| e.user_password().to_string())
+        let encryption = job.pdf.settings.encryption.as_ref();
+        encryption.map(|e| e.user_password.clone())
     };
     assert_eq!(password(&job).as_deref(), Some("file"));
     assert_eq!(job.dpi, None, "PDF has no resolution");
     // The file configures fonts, and does not ask for those of the system.
-    assert!(!job.fonts.system);
+    assert!(!job.context.uses_system_fonts(&job.configuration));
     let nesting = |job: &Job| {
         let collected = Arc::new(CollectSink::default());
-        let context = Context::builder()
-            .policy(job.control.policy.clone())
+        let format = job.output.as_ref().map(|output| output.format);
+        let context = fop_context::Context::builder()
+            .policy(job.context.event_policy(format, &job.configuration))
             .sink(collected.clone())
             .build()
             .expect("test: context");
@@ -279,8 +281,8 @@ fn options_win_over_the_configuration_file() {
         "option",
         "-r",
     ]);
-    assert_eq!(job.pdf.version.as_deref(), Some("1.7"));
-    assert!(job.pdf.compress);
+    assert_eq!(job.pdf.settings.version, Some(PdfVersion::V1_7));
+    assert!(job.pdf.settings.compress);
     assert_eq!(password(&job).as_deref(), Some("option"));
     assert_eq!(nesting(&job), Severity::Warning);
     let job = with(&["o.pdf", "--severity", "fo.invalid-nesting=info"]);
@@ -288,8 +290,11 @@ fn options_win_over_the_configuration_file() {
 
     let job = with(&["o.png"]);
     assert_eq!(job.dpi, Some(300));
-    assert!(job.fonts.system, "there is no section for PNG");
-    assert!(job.pdf.encryption.is_none());
+    assert!(
+        job.context.uses_system_fonts(&job.configuration),
+        "there is no section for PNG"
+    );
+    assert!(job.pdf.settings.encryption.is_none());
     assert_eq!(with(&["o.png", "--dpi", "50"]).dpi, Some(50));
     // The configuration is an input too.
     let error = job_of(&["in.fo", "-c", name, name]);
@@ -310,8 +315,8 @@ fn pdfa_and_the_configuration_file() {
     // The option brings its version, and wins over that in the file.
     let version = file("version", "<version>1.7</version>");
     let job = accepted(&["in.fo", "o.pdf", "-c", &version, "--pdfa"]);
-    assert_eq!(job.pdf.version, None);
-    assert!(job.pdf.compliance.is_some());
+    assert_eq!(job.pdf.settings.version, None);
+    assert!(job.pdf.settings.compliance.is_some());
     // The message is about what the user has written.
     let pdfa = file("pdfa", "<pdf-a-mode>PDF/A-1b</pdf-a-mode>");
     for option in [["--pdf-version", "1.7"], ["-u", "x"]] {
@@ -361,12 +366,12 @@ fn pdf_options() {
         "1.7",
         "-j0",
     ]);
-    assert_eq!(job.pdf.version.as_deref(), Some("1.7"));
-    assert_eq!(job.pdf.jobs, 0);
+    assert_eq!(job.pdf.settings.version, Some(PdfVersion::V1_7));
+    assert_eq!(job.pdf.settings.threads, 0);
     let text = |s: &str| Some(s.to_string());
     assert_eq!(
-        job.pdf.metadata,
-        Metadata {
+        job.pdf.settings.information,
+        DocumentInformation {
             title: text("T"),
             author: text("A"),
             subject: text("S"),
@@ -383,7 +388,7 @@ fn pdf_options() {
 fn tagged_pdf() {
     let run = |args: &[&'static str]| {
         let pdf = accepted(&[&["in.fo", "out.pdf"], args].concat()).pdf;
-        (pdf.compliance, pdf.is_accessible)
+        (pdf.settings.compliance, pdf.settings.is_tagged)
     };
     assert_eq!(run(&[]), (None, false));
     assert_eq!(run(&["-a"]), (None, true));
@@ -403,7 +408,7 @@ fn tagged_pdf() {
 fn pdfa_conflicts() {
     let with = |args: &[&'static str]| [&["in.fo", "out.pdf", "--pdfa"], args].concat();
     assert_eq!(
-        accepted(&with(&["--title", "T"])).pdf.compliance,
+        accepted(&with(&["--title", "T"])).pdf.settings.compliance,
         Some(PdfCompliance::PdfA1b)
     );
     refused(&with(&["--pdf-version", "1.7"]), "1.4");
@@ -420,7 +425,7 @@ fn pdfa_conflicts() {
     ] {
         // The last one counts.
         let job = accepted(&with(&[profile]));
-        assert_eq!(job.pdf.compliance, Some(expected));
+        assert_eq!(job.pdf.settings.compliance, Some(expected));
     }
     let later = |args: &[&'static str]| with(&[&["--pdfa=2b"], args].concat());
     refused(
@@ -430,7 +435,7 @@ fn pdfa_conflicts() {
     accepted(&later(&["--pdf-version", "1.7"]));
     refused(&later(&["-u", "x"]), "ISO 19005-2");
     refused(&later(&["--pdfa-transparency", "flatten"]), "PDF/A-1b only");
-    let ways = |args: &[&'static str]| accepted(&with(args)).pdf.transparent_images;
+    let ways = |args: &[&'static str]| accepted(&with(args)).pdf.settings.transparent_images;
     assert_eq!(ways(&[]), TransparentImages::Refuse);
     assert_eq!(
         ways(&["--pdfa-transparency", "refuse"]),
@@ -441,7 +446,7 @@ fn pdfa_conflicts() {
         TransparentImages::Flatten
     );
     let job = accepted(&with(&["--title", "A & B", "--author", "x"]));
-    assert_eq!(job.pdf.metadata.title.as_deref(), Some("A & B"));
+    assert_eq!(job.pdf.settings.information.title.as_deref(), Some("A & B"));
 }
 
 #[test]
@@ -449,6 +454,7 @@ fn compression() {
     let compress = |args: &[&'static str]| {
         accepted(&[&["in.fo", "out.pdf"], args].concat())
             .pdf
+            .settings
             .compress
     };
     assert!(compress(&[]));
@@ -471,7 +477,7 @@ fn encryption_conflicts() {
     );
     for args in [["-u", "x"], ["-o", "x"], ["--noprint", "--nocopy"]] {
         let job = accepted(&[&["in.fo", "out.pdf"][..], &args].concat());
-        assert!(job.pdf.encryption.is_some());
+        assert!(job.pdf.settings.encryption.is_some());
     }
 }
 
@@ -480,9 +486,9 @@ fn defaults() {
     let job = accepted(&["in.fo", "out.jpg"]);
     assert_eq!(job.jpeg_quality, 85);
     assert_eq!(job.dpi, None);
-    assert_eq!(job.pdf.version, None);
-    assert!(job.pdf.encryption.is_none());
-    assert_eq!(job.pdf.jobs, 1);
+    assert_eq!(job.pdf.settings.version, None);
+    assert!(job.pdf.settings.encryption.is_none());
+    assert_eq!(job.pdf.settings.threads, 1);
     assert!(!job.json);
     let job = accepted(&["in.fo", "out.jpg", "--jpeg-quality", "75", "--dpi", "150"]);
     assert_eq!((job.jpeg_quality, job.dpi), (75, Some(150)));

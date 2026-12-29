@@ -1,4 +1,5 @@
 use crate::catalog::Catalogs;
+use crate::clock;
 use crate::error::{place, XsltError};
 use crate::events;
 use crate::loader::Loader;
@@ -160,11 +161,14 @@ impl<'a> Transformation<'a> {
     /// See [`XsltError`].
     pub fn run(&self, ctx: &Context, document: Source<'_>) -> Result<FoResult, XsltError> {
         check(ctx)?;
+        if !clock::has_time() {
+            return Err(XsltError::NoClock);
+        }
         ctx.charge(Resource::InputBytes, document.bytes.len() as u64)?;
-        let names = Names::new([
+        let names = Names::new(
             (self.stylesheet.name, self.stylesheet.uri()),
             (document.name, document.uri()),
-        ]);
+        );
         let work = Work {
             loader: Loader::new(
                 ctx.clone(),
@@ -172,8 +176,8 @@ impl<'a> Transformation<'a> {
                 self.catalogs.clone(),
                 names,
             ),
-            stylesheet: Given::new(&self.stylesheet),
-            document: Given::new(&document),
+            stylesheet: Given::new(&self.stylesheet, true),
+            document: Given::new(&document, false),
             parameters: self.parameters.clone(),
             maxima: Maxima::new(ctx),
         };
@@ -189,14 +193,16 @@ fn check(ctx: &Context) -> Result<(), StopReason> {
 /// A [`Source`] for another thread
 struct Given {
     name: String,
+    is_stylesheet: bool,
     bytes: Vec<u8>,
     uri: Option<String>,
 }
 
 impl Given {
-    fn new(source: &Source<'_>) -> Self {
+    fn new(source: &Source<'_>, is_stylesheet: bool) -> Self {
         Self {
             name: source.name.to_string(),
+            is_stylesheet,
             bytes: source.bytes.to_vec(),
             uri: source.uri().map(str::to_string),
         }
@@ -221,6 +227,7 @@ impl Given {
         };
         Err(XsltError::NotXml {
             file: self.name.clone(),
+            is_stylesheet: self.is_stylesheet,
             location: location.unwrap_or_else(Location::unknown),
             message: loader.names().shorten(&message),
         })

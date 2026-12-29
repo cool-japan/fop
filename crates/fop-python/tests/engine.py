@@ -1,4 +1,4 @@
-# Tests of fop.Engine. engine.rs sets FILES and FONT, and calls the functions.
+# Tests of fop.Engine and fop.FopConverter. engine.rs calls the functions.
 
 import ast
 import base64
@@ -6,66 +6,12 @@ import contextlib
 import inspect
 import io
 import os
-import pathlib
 import re
-import struct
-import tempfile
 import threading
 import types
 
 import fop
-
-PAGE = """<?xml version="1.0"?>
-<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
-<fo:layout-master-set>
-<fo:simple-page-master master-name="A" page-width="300pt" page-height="400pt">
-<fo:region-body/></fo:simple-page-master></fo:layout-master-set>
-<fo:page-sequence master-reference="A"><fo:flow flow-name="xsl-region-body">
-%s
-</fo:flow></fo:page-sequence></fo:root>"""
-TEXT = PAGE % '<fo:block font-family="Boxes">Hello</fo:block>'
-
-
-def picture(src):
-    return PAGE % f'<fo:block><fo:external-graphic src="{src}"/></fo:block>'
-
-
-def bmp(width, height):
-    """A red bitmap, 24 bits per pixel"""
-    row = b"\0\0\xff" * width
-    data = (row + bytes(-len(row) % 4)) * height
-    header = struct.pack("<2sIII", b"BM", 54 + len(data), 0, 54)
-    info = struct.pack("<IiiHHIIiiII", 40, width, height, 1, 24, 0, len(data), 0, 0, 0, 0)
-    return header + info + data
-
-
-def engine(events=None, **options):
-    options.setdefault("system_fonts", False)
-    if events is not None:
-        options["on_event"] = events.append
-    return fop.Engine(**options)
-
-
-@contextlib.contextmanager
-def raises(kind, *texts):
-    try:
-        yield
-    except kind as error:
-        assert type(error) is kind, repr(error)
-        for text in texts:
-            assert text in str(error), f"{text!r} is not in {str(error)!r}"
-    else:
-        raise AssertionError(f"no {kind.__name__}")
-
-
-@contextlib.contextmanager
-def directory():
-    with tempfile.TemporaryDirectory() as path:
-        yield pathlib.Path(path)
-
-
-def ids(events):
-    return [event["id"] for event in events]
+from support import FILES, FONT, PAGE, TEXT, bmp, directory, engine, ids, picture, raises
 
 
 def test_font_bytes_are_in_the_pdf():
@@ -90,15 +36,15 @@ def test_font_files_and_directories():
         for file in [path / "below" / "boxes.ttf", str(path / "below" / "boxes.ttf")]:
             assert engine(fonts=[file]).font_families() == ["Boxes"]
         assert engine(font_dirs=[path]).font_families() == ["Boxes"]
-        with raises(OSError, "nowhere"):
+        with raises(fop.FileError, "nowhere"):
             engine(font_dirs=[path / "nowhere"])
 
 
 def test_unusable_fonts():
-    with raises(ValueError):
+    with raises(fop.OptionError):
         engine(fonts=[b"no font"])
     with directory() as path:
-        with raises(ValueError, "none.ttf"):
+        with raises(fop.OptionError, "none.ttf"):
             engine(fonts=[path / "none.ttf"])
         # One bad file does not make a directory useless.
         (path / "bad.ttf").write_bytes(b"no font")
@@ -140,7 +86,7 @@ def test_nothing_is_allowed_without_options():
         events = []
         engine(events).convert(picture((path / "red.bmp").as_uri()))
     assert ids(events) == ["resources.denied"], events
-    assert (events[0]["line"], events[0]["column"]) == (7, 11)
+    assert (events[0].line, events[0].column) == (7, 11)
 
 
 def test_allow_and_base_url():
@@ -163,7 +109,7 @@ def test_allow_and_base_url():
         allowed = engine(events, allow=[path / "in"])
         assert b"/Subtype /Image" in allowed.convert(picture("red.bmp"), base_url=path / "in")
         assert events == []
-        with raises(OSError):
+        with raises(fop.FileError, "allow"):
             engine(allow=[path / "nowhere"])
 
 
@@ -186,18 +132,17 @@ def test_events():
     fo = PAGE % '<fo:block colour="red">A</fo:block>'
     engine(events).convert(fo)
     [event] = events
-    assert event.pop("message") == "fo:block: colour is not an XSL-FO property and is ignored"
-    assert event == {
-        "id": "fo.unknown-property",
-        "severity": "warning",
-        "line": 7,
-        "column": 1,
-        "params": {},
-    }
+    assert type(event) is fop.Event
+    assert event.message == "fo:block: colour is not an XSL-FO property and is ignored"
+    assert (event.id, event.severity) == ("fo.unknown-property", "warning")
+    assert (event.line, event.column, event.params) == (7, 1, {})
+    assert str(event) == f"line 7, column 1: {event.message}"
+    with raises(AttributeError):
+        event.line = 8
     events.clear()
     engine(events).convert(TEXT)
-    assert events[0]["params"] == {"families": "Boxes", "used": "Helvetica"}
-    assert events[0]["line"] is None and events[0]["column"] is None
+    assert events[0].params == {"families": "Boxes", "used": "Helvetica"}
+    assert events[0].line is None and events[0].column is None
 
 
 def test_an_event_can_stop_the_conversion():
@@ -205,7 +150,7 @@ def test_an_event_can_stop_the_conversion():
     # Only False stops: None is what a function without return gives.
     for answer in [None, True, 0, ""]:
         fop.Engine(system_fonts=False, on_event=lambda event: answer).convert(fo)
-    with raises(RuntimeError, "fo.unknown-property"):
+    with raises(fop.StoppedError, "fo.unknown-property"):
         fop.Engine(system_fonts=False, on_event=lambda event: False).convert(fo)
 
 
@@ -254,14 +199,14 @@ def test_every_limit():
             limited.convert(fo)
             assert ids(events) == [event], events
         else:
-            with raises(RuntimeError, f"(maximum {value})"):
+            with raises(fop.LimitError, f"(maximum {value})"):
                 limited.convert(fo)
     for limits in [{"strict": True}, {"max_image_pixels": 400, "max_pages": 1}]:
         events = []
         assert b"/Subtype /Image" in engine(events, limits=limits, **options).convert(fo)
         assert events == []
     # An explicit limit counts more than the strict one.
-    with raises(RuntimeError, "page"):
+    with raises(fop.LimitError, "page"):
         engine(limits={"max_pages": 0, "strict": True}).convert(TEXT)
     engine(limits={"max_pages": None}).convert(TEXT)
 
@@ -271,42 +216,42 @@ def documented_limits():
 
 
 def test_wrong_limits():
-    with raises(ValueError, "max_page"):
+    with raises(fop.OptionError, "max_page"):
         engine(limits={"max_page": 1})
-    with raises(ValueError, "200"):
+    with raises(fop.OptionError, "200"):
         engine(limits={"max_depth": 201})
-    with raises(ValueError, "200"):
+    with raises(fop.OptionError, "200"):
         engine(limits={"max_depth": None})
     with raises(TypeError):
         engine(limits={"max_pages": "1"})
-    with raises(ValueError, "max_pages: -1"):
+    with raises(fop.OptionError, "max_pages: -1"):
         engine(limits={"max_pages": -1})
     # Any mapping will do.
-    with raises(RuntimeError, "(maximum 0)"):
+    with raises(fop.LimitError, "(maximum 0)"):
         engine(limits=types.MappingProxyType({"max_pages": 0})).convert(TEXT)
 
 
 def test_timeout():
     fo = PAGE % ("<fo:block>Some words that fill a line of the page</fo:block>" * 20000)
-    with raises(RuntimeError, "time limit"):
+    with raises(fop.TimeoutExceeded, "time limit"):
         engine(timeout=0.05).convert(fo)
     engine(timeout=600).convert(TEXT)
     for wrong in [0, -1, float("nan"), float("inf")]:
-        with raises(ValueError, "timeout"):
+        with raises(fop.OptionError, "timeout"):
             engine(timeout=wrong)
 
 
 def test_wrong_arguments():
-    with raises(ValueError, "png"):
-        engine().convert(TEXT, "png")
+    with raises(fop.OptionError, "tiff"):
+        engine().convert(TEXT, "tiff")
     for name in ["resolver", "on_event"]:
         with raises(TypeError, name):
             engine(**{name: 1})
     with raises(TypeError):
         engine().convert(5)
-    with raises(ValueError, "base_url"):
+    with raises(fop.OptionError, "base_url"):
         engine(base_url="")
-    with raises(RuntimeError):
+    with raises(fop.DocumentError):
         engine().convert("<broken")
 
 
@@ -343,20 +288,20 @@ def test_convert_file():
         own.convert_file(path / "in.fo", path / "out.txt")
         assert (path / "out.txt").exists()
 
-        with raises(RuntimeError):
+        with raises(fop.LimitError):
             engine(limits={"max_pages": 0}).convert_file(path / "in.fo", path / "no.pdf")
         assert not (path / "no.pdf").exists()
         # A conversion that fails does not touch an older file, and leaves no other one.
         before = sorted(path.iterdir())
-        with raises(RuntimeError):
+        with raises(fop.LimitError):
             small = engine(allow=[path], limits={"max_output_bytes": 900})
             small.convert_file(path / "in.fo", path / "out.txt.pdf")
         (path / "out.txt").write_text("old")
-        with raises(RuntimeError):
+        with raises(fop.LimitError):
             engine(limits={"max_pages": 0}).convert_file(path / "in.fo", path / "out.txt")
         assert (path / "out.txt").read_text() == "old"
         assert sorted(path.iterdir()) == before
-        with raises(OSError, "none.fo"):
+        with raises(fop.FileError, "none.fo"):
             own.convert_file(path / "none.fo", path / "no.pdf")
 
 
@@ -396,41 +341,92 @@ def test_verbose():
 
 
 def test_documentation():
-    """Readme, type stubs and module have the same names and options."""
+    """Readme, type stubs and module have the same names, options and defaults."""
     stubs = {
         node.name: node
         for node in ast.parse(FILES["__init__.pyi"]).body
         if isinstance(node, (ast.ClassDef, ast.FunctionDef))
     }
     public = {name for name in dir(fop) if not name.startswith("_")}
-    assert set(stubs) == public
-    [exports] = [
-        node.value
-        for node in ast.parse(FILES["__init__.py"]).body
-        if isinstance(node, ast.Assign)
-    ]
-    assert set(ast.literal_eval(exports)) == public
+    public.remove("fop")  # the extension module in the package
+    assert {name for name in stubs if not name.startswith("_")} == public
+    assert set(fop.__all__) == public and len(fop.__all__) == len(public)
+    for name in public:
+        assert fop.__dict__[name] is getattr(fop.fop, name)
 
     def of_stub(function):
         arguments = function.args
+        assert not arguments.vararg
         names = [a.arg for a in arguments.args + arguments.kwonlyargs]
-        return [name for name in names if name != "self"]
+        required = len(arguments.args) - len(arguments.defaults)
+        defaults = [None] * required + arguments.defaults + arguments.kw_defaults
+        # `...` is for defaults that the signature cannot show in the same way.
+        values = [d if d is None else ast.literal_eval(d) for d in defaults]
+        pairs = [(n, d is None, v) for n, d, v in zip(names, defaults, values)]
+        if arguments.kwarg:
+            pairs.append((arguments.kwarg.arg, True, None))
+        return [pair for pair in pairs if pair[0] != "self"]
 
-    def of_module(function):
-        return [name for name in inspect.signature(function).parameters if name != "self"]
+    def of_module(function, stub):
+        pairs = []
+        for parameter in inspect.signature(function).parameters.values():
+            if parameter.name != "self":
+                is_required = parameter.default is inspect.Parameter.empty
+                pairs.append((parameter.name, is_required, parameter.default))
+        assert len(pairs) == len(stub), (pairs, stub)
+        return [
+            (name, required, documented if required or documented is ... else default)
+            for (name, required, default), (_, _, documented) in zip(pairs, stub)
+        ]
 
-    for name in ["Engine", "FopConverter"]:
-        kind = getattr(fop, name)
-        methods = {n.name: n for n in stubs[name].body if isinstance(n, ast.FunctionDef)}
-        assert of_stub(methods.pop("__init__")) == of_module(kind)
-        properties = {n.target.id for n in stubs[name].body if isinstance(n, ast.AnnAssign)}
-        members = {n for n in vars(kind) if not n.startswith("_")}
-        assert {n for n in methods if not n.startswith("_")} | properties == members, name
-        for method, stub in methods.items():
-            if not method.startswith("_"):
-                assert of_stub(stub) == of_module(getattr(kind, method)), method
+    for name, node in stubs.items():
+        if name.startswith("_"):
+            continue
+        real = getattr(fop, name)
+        if isinstance(node, ast.FunctionDef):
+            assert of_stub(node) == of_module(real, of_stub(node)), name
+            continue
+        bases = [base.id for base in node.bases]
+        assert bases == [b.__name__ for b in real.__bases__ if b is not object], name
+        members = {n.name: n for n in node.body if isinstance(n, ast.FunctionDef)}
+        attributes = {n.target.id for n in node.body if isinstance(n, ast.AnnAssign)}
+        if issubclass(real, Exception):
+            assert all(getattr(real, attribute) is None for attribute in attributes)
+            continue
+        if "__init__" in members:
+            stub = of_stub(members["__init__"])
+            assert stub == of_module(real, stub), name
+        else:
+            with raises(TypeError):
+                real()
+        public_members = {n for n in vars(real) if not n.startswith("_")}
+        assert {n for n in members if not n.startswith("_")} | attributes == public_members
+        for member, stub in members.items():
+            is_property = [getattr(d, "id", None) for d in stub.decorator_list] == ["property"]
+            if member.startswith("_"):
+                continue
+            assert is_property == inspect.isgetsetdescriptor(vars(real)[member]), member
+            if not is_property:
+                stub = of_stub(stub)
+                assert stub == of_module(getattr(real, member), stub), member
+
+    # The options of one conversion: the stub, the message of the module and the readme
+    [message] = [str(e) for e in [failure(lambda: engine().convert(TEXT, no=1))]]
+    names = message.partition("there are: ")[2].split(", ")
+    in_stub = [n.target.id for n in stubs["_Options"].body if isinstance(n, ast.AnnAssign)]
+    assert sorted(names) == sorted(in_stub)
     options = re.findall(r"^\| `(\w+)=", FILES["README.md"], re.MULTILINE)
-    assert options == of_module(fop.Engine)
+    of_engine = [name for name in inspect.signature(fop.Engine).parameters]
+    assert options[: len(of_engine)] == of_engine
+    assert sorted(options[len(of_engine) :]) == sorted(names)
+
+
+def failure(call):
+    try:
+        call()
+    except TypeError as error:
+        return error
+    raise AssertionError("no error")
 
 
 def test_examples_of_the_readme():
@@ -442,6 +438,7 @@ def test_examples_of_the_readme():
         try:
             (path / "Boxes.ttf").write_bytes(FONT)
             (path / "pictures").mkdir()
+            write_readme_files(path)
             (path / "pictures" / "logo.bmp").write_bytes(bmp(2, 2))
             names = {}
             with contextlib.redirect_stdout(io.StringIO()) as stdout:
@@ -451,3 +448,16 @@ def test_examples_of_the_readme():
             assert "not converted" not in stdout.getvalue(), stdout.getvalue()
         finally:
             os.chdir(before)
+
+
+def write_readme_files(path):
+    """What the examples read"""
+    (path / "invoice.xml").write_text("<invoice><item>Tea</item><item>Milk</item></invoice>")
+    sheet = """<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+        <xsl:output method="xml"/><xsl:param name="currency"/>
+        <xsl:template match="/">%s</xsl:template></xsl:stylesheet>"""
+    page = PAGE.partition("?>")[2] % (
+        '<xsl:for-each select="//item"><fo:block break-after="page">'
+        '<xsl:value-of select="concat(., $currency)"/></fo:block></xsl:for-each>'
+    )
+    (path / "invoice.xsl").write_text(sheet % page)

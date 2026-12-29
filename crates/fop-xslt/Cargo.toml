@@ -21,6 +21,7 @@ oxixml-catalog = { workspace = true }
 oxixml-encoding = { workspace = true }
 oxixml-fn = { workspace = true }
 oxixml-infoset = { workspace = true }
+oxixml-xsd = { workspace = true }
 oxixml-xslt = { workspace = true }
 thiserror = { workspace = true }
 

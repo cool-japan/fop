@@ -8,7 +8,7 @@ use quick_xml::events::Event;
 /// An element with everything in it. Prefixes are a part of the names: there are no
 /// namespaces in these files.
 #[derive(Debug)]
-pub struct Element {
+pub(super) struct Element {
     pub name: String,
     pub attributes: Vec<(String, String)>,
     pub children: Vec<Element>,

@@ -2,8 +2,6 @@
 
 mod apache_args;
 mod cli;
-mod config;
-mod encryption;
 mod error;
 mod job;
 mod output;
@@ -12,10 +10,11 @@ mod report;
 mod session;
 mod settings;
 mod verify;
-#[cfg(feature = "xslt")]
-mod xslt;
 
 use clap::Parser;
+use fop::Format;
+#[cfg(feature = "xslt")]
+use fop::Stylesheet;
 #[cfg(feature = "xslt")]
 use fop_context::Resource;
 #[cfg(feature = "xslt")]
@@ -29,7 +28,6 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use cli::Cli;
-use encryption::Encryption;
 use error::{CliError, CliResult, ErrorContext, ErrorKind};
 #[cfg(feature = "xslt")]
 use job::Input;
@@ -94,11 +92,7 @@ fn start() -> CliResult<()> {
     let job = Job::new(cli)?;
 
     let mut validation = None;
-    let events = Arc::new(EventLog::new(
-        job.output.as_ref().map(|output| output.format),
-        job.control.abort_on,
-        verbosity == Verbosity::Quiet,
-    ));
+    let events = Arc::new(EventLog::new(job.abort_on, verbosity == Verbosity::Quiet));
     let result = panic::catch_unwind(AssertUnwindSafe(|| {
         run(&job, reporter, &events, &mut validation)
     }))
@@ -147,7 +141,8 @@ fn run(
     };
     let output_file = prepare(job.output.as_ref().map(|output| &output.target))?;
     let fo_file = prepare(job.fo_output.as_ref())?;
-    session.report_findings(&job.findings)?;
+    let reported = session.job.report_findings();
+    reported.map_err(|error| session.error(error))?;
     job.input.check_files()?;
 
     let fo = read_input(job, &session, &mut reporter, &mut stats)?;
@@ -164,10 +159,8 @@ fn run(
     };
     reporter.start_phase("Parsing XSL-FO document...");
     let phase = Instant::now();
-    let mut fo_tree = session.parse(&fo, &name)?;
+    let fo_tree = session.parse(&fo, &name)?;
     drop(fo);
-    let (width, height) = job.page_size;
-    fo_tree.set_default_page_size(width, height);
     stats.nodes = fo_tree.len();
     stats.parse = phase.elapsed();
     reporter.finish_phase(
@@ -219,14 +212,16 @@ fn run(
     let format = output.format;
     reporter.start_phase(&format!("Laying out and writing {}...", format.name()));
     let phase = Instant::now();
-    let conversion = session.finish(render::conversion(job, format, &session))?;
-    let made = render::convert(job, output, &fo_tree, &conversion, output_file, &session)?;
-    stats.output_size = made.bytes;
-    stats.pages = made.pages;
-    stats.areas = made.areas;
-    stats.render = made.render;
+    let conversion = session.job.finish(session.job.conversion(job.base.clone()));
+    let conversion = conversion.map_err(|error| session.error(error))?;
+    let (finished, written) =
+        render::convert(job, output, &fo_tree, &conversion, output_file, &session)?;
+    stats.output_size = written.bytes;
+    stats.pages = written.pages;
+    stats.areas = written.areas;
+    stats.render = written.render;
     // With several threads they overlap.
-    stats.layout = phase.elapsed().saturating_sub(made.render);
+    stats.layout = phase.elapsed().saturating_sub(written.render);
     reporter.finish_phase(
         &format!("Layout complete ({} areas)", stats.areas),
         stats.layout,
@@ -239,7 +234,7 @@ fn run(
     // The checks come before the file gets its name: a document that fails them must not
     // appear under it.
     let phase = Instant::now();
-    match made.finished {
+    match finished {
         Finished::Written => reporter.finish_phase("Written to stdout", phase.elapsed()),
         Finished::Held(document) => {
             check_pdf(job, &document, &mut reporter, validation)?;
@@ -249,7 +244,7 @@ fn run(
         }
         Finished::Files(mut staging) => {
             let is_checked = job.pdf.validate.is_some() || job.pdf.render_verify;
-            if is_checked && format == job::OutputFormat::Pdf {
+            if is_checked && format == Format::Pdf {
                 for document in staging.read() {
                     check_pdf(job, &document?, &mut reporter, validation)?;
                 }
@@ -288,7 +283,7 @@ fn run(
 #[cfg(feature = "xslt")]
 fn save_fo(
     job: &Job,
-    document: &xslt::Transformed,
+    document: &fop::Transformed,
     file: Option<OutputFile>,
     session: &Session,
     reporter: &mut Reporter,
@@ -331,6 +326,7 @@ fn read_input(
         Location::Standard => {
             reporter.start_phase("Reading from stdin...");
             let data = session
+                .job
                 .read(io::stdin().lock())
                 .or_error(ErrorKind::Io, || "Failed to read from stdin".to_string())?;
             (data, "Read input from stdin".to_string())
@@ -338,7 +334,7 @@ fn read_input(
         Location::File(path) => {
             reporter.start_phase("Reading input file...");
             let data = std::fs::File::open(path)
-                .and_then(|file| session.read(file))
+                .and_then(|file| session.job.read(file))
                 .or_error(ErrorKind::Io, || {
                     format!("Failed to read input file: {}", path.display())
                 })?;
@@ -353,21 +349,29 @@ fn read_input(
         xml,
         stylesheet,
         parameters,
-        catalogs,
+        // They are in the context.
+        catalogs: _,
     } = &job.input
     {
         reporter.start_phase("Performing XSLT transformation...");
         let phase = Instant::now();
         let name = xml.file().map(|path| path.display().to_string());
-        let request = xslt::Request {
-            xml: &data,
-            name: name.as_deref().unwrap_or("stdin"),
-            file: xml.file(),
-            stylesheet,
-            parameters,
-            catalogs,
+        let uri = match xml.file() {
+            Some(file) => Some(fop::uri_of_file(file)?),
+            // A document from stdin is where --base-uri says.
+            None => job.base.clone(),
         };
-        let document = xslt::transform(&request, job, session)?;
+        let mut request = fop::Input::bytes(&data).with_name(name.unwrap_or("stdin".into()));
+        if let Some(uri) = uri {
+            request = request.with_base(uri);
+        }
+        let stylesheet = parameters
+            .iter()
+            .fold(Stylesheet::file(stylesheet), |stylesheet, (name, value)| {
+                stylesheet.with_parameter(name, value)
+            });
+        let document = session.job.transform(request.with_stylesheet(stylesheet));
+        let document = document.map_err(|error| session.error(error))?;
         reporter.finish_phase("XSLT transformation complete", phase.elapsed());
         return Ok(Document::Transformed(document));
     }
@@ -383,8 +387,13 @@ fn check_pdf(
     if let Some(strict) = job.pdf.validate {
         reporter.start_phase("Validating PDF...");
         let phase = Instant::now();
-        let password = (job.pdf.encryption.as_ref()).map_or("", Encryption::user_password);
-        let mode = job.pdf.compliance.unwrap_or(PdfCompliance::Standard);
+        let password = (job.pdf.settings.encryption.as_ref())
+            .map_or("", |encryption| encryption.user_password.as_str());
+        let mode = job
+            .pdf
+            .settings
+            .compliance
+            .unwrap_or(PdfCompliance::Standard);
         let (report, outcome) = verify::validate(pdf, strict, password, mode);
         if outcome.is_ok() {
             reporter.finish_phase("PDF validation passed", phase.elapsed());

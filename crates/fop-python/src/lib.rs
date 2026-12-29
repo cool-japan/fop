@@ -1,23 +1,27 @@
 //! Python bindings for the fop XSL-FO processor
 //!
-//! Provides XSL-FO to PDF/SVG/text conversion from Python.
+//! The module `fop` converts XSL-FO, or XML with a stylesheet, to PDF, PostScript, SVG, PNG,
+//! JPEG and plain text. It is a layer over the library `fop`.
 //!
 //! # Python Usage
 //!
 //! ```python
 //! import fop
 //!
-//! converter = fop.FopConverter()
-//! pdf_bytes = converter.convert_to_pdf(fo_xml_string)
-//! converter.convert_file("input.fo", "output.pdf")
+//! pdf = fop.convert_to_pdf(fo_xml_string)
 //!
 //! engine = fop.Engine(fonts=[font_bytes], allow=["pictures"], timeout=30)
-//! pdf_bytes = engine.convert(fo_xml_string, base_url="pictures/")
+//! pdf = engine.convert(fo_xml_string, base_url="pictures/", pdfa="2b", title="Report")
+//! engine.convert_file("invoice.xml", "invoice.png", stylesheet=pathlib.Path("invoice.xsl"))
 //! ```
 
+mod caller;
 pub mod converter;
 pub mod engine;
 pub mod error;
+pub mod event;
+mod options;
+mod source;
 
 use converter::FopConverter;
 use engine::Engine;
@@ -28,6 +32,10 @@ use pyo3::prelude::*;
 pub fn fop(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<FopConverter>()?;
     m.add_class::<Engine>()?;
+    m.add_class::<event::Event>()?;
+    m.add_class::<event::Result>()?;
+    m.add_class::<event::CancelToken>()?;
+    error::add_to(m)?;
 
     // Module-level convenience functions
     m.add_function(wrap_pyfunction!(convert_to_pdf, m)?)?;
