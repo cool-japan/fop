@@ -32,7 +32,7 @@ enum Place {
     Name(String),
 }
 
-fn percent_decoded(text: &str) -> String {
+pub(in crate::pdf) fn percent_decoded(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut at = 0;

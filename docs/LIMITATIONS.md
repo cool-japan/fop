@@ -114,7 +114,8 @@ still be unusable.
   one: `hyphenate`, `font-size-adjust`, `score-spaces`, `text-shadow`, `relative-position`,
   `text-decoration="blink"`, `glyph-orientation-horizontal`, `scaling-method`,
   `allowed-width-scale`, `allowed-height-scale`, `rendering-intent`, `media-usage`, `role`,
-  `source-document`, and `indicate-destination`, `destination-placement-offset` and the `target-` properties of links.
+  `source-document`, `indicate-destination`, `destination-placement-offset`
+  and the `target-` properties of links.
 - The aural properties, such as `speak` and `volume`, have no effect (warning).
 - Properties that only serve something without an effect have no warning of their own, such
   as the others for hyphenation, and those for indexes and change bars. `content-type` has
@@ -170,8 +171,8 @@ still be unusable.
 
 | Format | Limits |
 |---|---|
-| PDF | The standard fonts are not embedded; all others are, but no WOFF, Type 1 or CFF2 fonts. A character without a font is printed as a box. `show-destination="new"` opens a new window only for PDF files on the same computer (warning otherwise). Of `pdf:catalog`, only the entries in [USAGE.md](../crates/fop-cli/USAGE.md#what-a-document-can-say-about-its-pdf-file) have an effect. Tagged PDF, PDF/UA, PDF/X, forms and PDF 2.0 are missing |
-| PDF/A | `--pdfa` writes PDF/A-1b, 2b, 2u, 3b and 3u, or fails with a list of what stands in the way. The files are written to the rules of ISO 19005-1, -2 and -3, and checked by the validator of this program only, **not with an independent validator** such as veraPDF. All text has to be in embedded fonts; similar ones of the system, such as Liberation, take the place of the standard fonts. Level A needs tagged PDF, which is missing. Colours in CMYK are refused, because the output intent is sRGB. PDF/A-1b refuses transparency; that of pictures can be mixed with white. PDF/A-2 refuses embedded files, even those that are PDF/A |
+| PDF | The standard fonts are not embedded; all others are, but no WOFF, Type 1 or CFF2 fonts. A character without a font is printed as a box. `show-destination="new"` opens a new window only for PDF files on the same computer (warning otherwise). Of `pdf:catalog`, only the entries in [USAGE.md](../crates/fop-cli/USAGE.md#what-a-document-can-say-about-its-pdf-file) have an effect. Links can lead to embedded files, bookmarks cannot (warning). Tagged PDF, PDF/UA, PDF/X, forms and PDF 2.0 are missing |
+| PDF/A | `--pdfa` writes PDF/A-1b, 2b, 2u, 3b and 3u, or fails with a list of what stands in the way. The files are written to the rules of ISO 19005-1, -2 and -3, and checked by the validator of this program only, **not with an independent validator** such as veraPDF. All text has to be in embedded fonts; similar ones of the system, such as Liberation, take the place of the standard fonts. Level A needs tagged PDF, which is missing. Colours in CMYK are refused, because the output intent is sRGB. PDF/A-1b refuses transparency; that of pictures can be mixed with white. It also refuses pictures with 16 bits per component and leaves out ICC profiles of version 4 (warning). In a packet of XMP metadata, unknown properties without an extension schema and values of the wrong type are refused; the properties for TIFF and EXIF are not checked. PDF/A-2 refuses embedded files, even those that are PDF/A |
 | Encryption | Passwords on the command line can be seen by other users of the computer; in a configuration file they are plain text. Encrypted files cannot be checked with `--render-verify` |
 | SVG | Fonts are named, not embedded. Without them, a viewer shows other letters, but in the right places; Arabic and Indian words have one place each. Links to other pages are left out (warning) |
 | PostScript | The standard fonts have to be in the printer. Other fonts are embedded as outlines (type 3), which printers do not hint. A character without a font is printed as a box. Transparent colours are mixed with white, not with what lies beneath. No EPS, duplex or tray options |

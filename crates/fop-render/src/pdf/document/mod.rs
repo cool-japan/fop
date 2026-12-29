@@ -18,6 +18,7 @@ mod types;
 mod vector;
 mod viewer;
 pub(crate) mod xmp;
+pub(crate) mod xmp_schemas;
 
 pub(super) use object::ObjectRef;
 pub(super) use stream::{DocumentStream, FormKind, PageParts};
@@ -25,7 +26,7 @@ pub(super) use vector::ShadingUse;
 
 pub(crate) use attachment::{is_mime_type, mime_type};
 pub use attachment::{FileRelationship, PdfAttachment};
-pub(super) use links::is_remote;
+pub(super) use links::{is_remote, percent_decoded};
 pub use types::{
     Destination, LinkAnnotation, LinkDestination, PdfDocument, PdfInfo, PdfOutline, PdfOutlineItem,
     TransparentImages, WindowUse,

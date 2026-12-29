@@ -41,6 +41,8 @@ pub(in crate::pdf) struct DocumentStream<W> {
     versions: [(u32, u32); 2],
     catalog: ObjectRef,
     page_tree: ObjectRef,
+    /// Nodes of the page tree below its root
+    page_nodes: Vec<ObjectRef>,
     pages: Vec<ObjectRef>,
     labels: PageLabels,
     files: Vec<WrittenFile>,
@@ -56,6 +58,10 @@ pub(in crate::pdf) struct DocumentStream<W> {
     /// They are by the numbers of the pages, which can end in another order.
     facts: BTreeMap<usize, PageFacts>,
 }
+
+/// Pages in a node of the page tree in PDF/A-1, where an array has at most 8191 elements (ISO
+/// 19005-1, 6.1.12). Everywhere else, all pages are below the root.
+pub(super) const PAGES_IN_NODE: usize = 4000;
 
 /// How the content of a form is painted (ISO 32000-1, 11.6.6)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -138,6 +144,7 @@ impl<W: Write> DocumentStream<W> {
             versions: [version, needed],
             catalog,
             page_tree,
+            page_nodes: Vec::new(),
             pages: Vec::new(),
             labels: PageLabels::default(),
             files: Vec::new(),
@@ -174,6 +181,10 @@ impl<W: Write> DocumentStream<W> {
         self.files.iter().any(|file| file.name == name)
     }
 
+    pub fn pdfa(&self) -> Option<PdfALevel> {
+        self.document.compliance.pdfa()
+    }
+
     /// Whether images must not have transparent parts
     pub fn flattens_images(&self) -> bool {
         self.document.compliance.pdfa() == Some(PdfALevel::A1b)
@@ -197,6 +208,10 @@ impl<W: Write> DocumentStream<W> {
     pub fn begin_page(&mut self, size: (Length, Length)) -> PageParts {
         let target = self.writer.allocate();
         let index = self.pages.len();
+        let is_part_1 = self.document.compliance.pdfa() == Some(PdfALevel::A1b);
+        if is_part_1 && index >= PAGES_IN_NODE && index.is_multiple_of(PAGES_IN_NODE) {
+            self.page_nodes.push(self.writer.allocate());
+        }
         self.pages.push(target);
         PageParts {
             index,
@@ -385,8 +400,11 @@ impl<W: Write> DocumentStream<W> {
         let is_pdfa = self.document.compliance.requires_pdfa();
         let is_transparent = is_pdfa && self.is_transparent(&page);
         let size = page.size;
+        // The first pages are below the root itself.
+        let node = (page.index / PAGES_IN_NODE).checked_sub(1);
+        let node = node.and_then(|node| self.page_nodes.get(node));
         let dict = page_dict(
-            self.page_tree,
+            node.copied().unwrap_or(self.page_tree),
             size,
             dict,
             contents,
@@ -502,6 +520,7 @@ impl<W: Write> DocumentStream<W> {
             page_tree: self.page_tree,
             outline,
             pages: &self.pages,
+            page_nodes: &self.page_nodes,
             labels: self.labels,
             files: &self.files,
             packet: self.packet.as_ref(),

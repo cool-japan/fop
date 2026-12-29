@@ -5,6 +5,7 @@
 
 use fop_types::{FopError, Length, Result};
 use read_fonts::ps::cff::CffFontRef;
+use std::collections::HashMap;
 
 use super::links::ascii_uri;
 use super::object::{encode_text_string, PdfValue};
@@ -12,6 +13,7 @@ use super::parse::ContentUse;
 use super::serialize::{managed_font_name, Prepared};
 use super::types::{LinkAnnotation, LinkDestination, PdfDocument, PdfOutlineItem};
 use super::vector::is_transparency;
+use super::xmp::{self, Packet};
 use crate::pdf::compliance::PdfALevel;
 use crate::pdf::font::{CffWidths, FontObjects, TrueTypeProgram};
 
@@ -21,6 +23,8 @@ use crate::pdf::font::{CffWidths, FontObjects, TrueTypeProgram};
 struct Limits {
     /// Longest array
     array: usize,
+    /// Most entries of a dictionary
+    dictionary: usize,
     /// Longest string in bytes
     string: usize,
     /// Largest number that is not an integer
@@ -44,6 +48,7 @@ impl Limits {
         level.of_part(
             Self {
                 array: 8191,
+                dictionary: 4095,
                 string: 65_535,
                 real: 32_767.0,
                 least_side: 0.0,
@@ -51,6 +56,7 @@ impl Limits {
             },
             Self {
                 array: usize::MAX,
+                dictionary: usize::MAX,
                 string: 32_767,
                 real: 3.403e38,
                 least_side: 3.0,
@@ -98,8 +104,8 @@ impl PageFacts {
     }
 }
 
-/// Fail when the document cannot conform to the level that it has to. `is_written` tells whether pages are
-/// in the output already.
+/// Fail when the document cannot conform to the level that it has to. `is_written` tells
+/// whether pages are in the output already.
 pub(super) fn check(document: &PdfDocument, prepared: &Prepared, is_written: bool) -> Result<()> {
     let Some(level) = document.compliance.pdfa() else {
         return Ok(());
@@ -149,24 +155,15 @@ fn obstacles(level: PdfALevel, document: &PdfDocument, prepared: &Prepared) -> V
             "it has embedded files, which only PDF/A-3 allows for files of any kind ({clause})"
         ));
     }
-    if prepared.pages.len() > limits.array {
-        found.push(format!(
-            "it has {} pages in one node of the page tree; the limit is {} ({limits_clause})",
-            prepared.pages.len(),
-            limits.array
-        ));
-    }
 
-    let used_on = |name: &str| -> Vec<usize> {
-        let uses = prepared.pages.iter().enumerate();
-        uses.filter(|(_, page)| {
-            page.content
-                .as_ref()
-                .is_some_and(|c| c.names.contains(name))
-        })
-        .map(|(index, _)| index + 1)
-        .collect()
-    };
+    // A look at all pages for each name would take long for many pages with their own images.
+    let mut uses: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (index, page) in prepared.pages.iter().enumerate() {
+        for name in page.content.iter().flat_map(|content| &content.names) {
+            uses.entry(name).or_default().push(index + 1);
+        }
+    }
+    let used_on = |name: &str| uses.get(name).cloned().unwrap_or_default();
     let pages = used_on("F1");
     if !pages.is_empty() {
         found.push(not_embedded(level, "Helvetica", &pages));
@@ -275,6 +272,15 @@ fn obstacles(level: PdfALevel, document: &PdfDocument, prepared: &Prepared) -> V
 
     for (index, page) in prepared.pages.iter().enumerate() {
         let number = index + 1;
+        // Images are the only resources of which a page can have that many.
+        let names = page.content.iter().flat_map(|content| &content.names);
+        let images = names.filter(|name| name.starts_with("Im")).count();
+        if images > limits.dictionary {
+            found.push(format!(
+                "page {number} has {images} images; the limit is {} ({limits_clause})",
+                limits.dictionary
+            ));
+        }
         if page.links > limits.array {
             found.push(format!(
                 "page {number} has {} links; the limit is {} ({limits_clause})",
@@ -311,16 +317,38 @@ fn obstacles(level: PdfALevel, document: &PdfDocument, prepared: &Prepared) -> V
         ));
     }
 
-    if let Some(packet) = &prepared.packet {
-        let names = packet.undefined_properties(level);
-        if !names.is_empty() {
-            found.push(format!(
-                "the XMP packet has properties outside the predefined schemas, which would \
-                 need an extension schema: {} ({})",
-                names.join(", "),
-                level.of_part("6.7.8", "6.6.2.3")
-            ));
-        }
+    if prepared.packet.is_some() {
+        found.extend(packet_problems(level, document, prepared));
+    }
+    found
+}
+
+/// What is wrong with the packet that comes from that of the user
+fn packet_problems(level: PdfALevel, document: &PdfDocument, prepared: &Prepared) -> Vec<String> {
+    let (packet, metadata) = (prepared.packet.as_ref(), &prepared.metadata);
+    let written = xmp::build(packet, metadata, document.compliance, level.pdf_version());
+    let written = match written.and_then(|written| Packet::parse(&written)) {
+        Ok(written) => written,
+        Err(error) => return vec![error.to_string()],
+    };
+    let mut found = Vec::new();
+    let undefined = written.undefined_properties(level);
+    if !undefined.is_empty() {
+        found.push(format!(
+            "the XMP packet has properties outside the predefined schemas, which would need an \
+             extension schema: {} ({})",
+            undefined.join(", "),
+            level.of_part("6.7.8", "6.6.2.3")
+        ));
+    }
+    let wrong = written.wrong_properties(level);
+    if !wrong.is_empty() {
+        found.push(format!(
+            "the XMP packet has properties whose values are not of the type that their schema \
+             says: {} ({})",
+            wrong.join(", "),
+            level.of_part("6.7.9", "6.6.2.3")
+        ));
     }
     found
 }

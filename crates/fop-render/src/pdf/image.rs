@@ -198,6 +198,16 @@ impl ImageXObject {
             .filter(|profile| profile_version(profile) <= last)
     }
 
+    /// Forgets a usable profile that a file of this kind cannot have, and tells whether there was
+    /// one.
+    pub(super) fn drop_profile(&mut self, pdf_a: Option<PdfALevel>) -> bool {
+        let is_lost = self.usable_profile().is_some() && self.profile_for(pdf_a).is_none();
+        if is_lost {
+            self.icc_profile = None;
+        }
+        is_lost
+    }
+
     /// The entries of the dictionary that describe the samples
     fn describe(&self, profile: Option<ObjectRef>) -> PdfDict {
         let device = PdfValue::name(&self.color_space);

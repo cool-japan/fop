@@ -4,100 +4,12 @@ use super::{Checker, Rule};
 use crate::pdf::document::info::PdfDate;
 use crate::pdf::document::object::{decode_text_string, PdfDict, PdfValue};
 use crate::pdf::document::xmp::{Packet, PropertyView};
+use crate::pdf::document::xmp_schemas::Type;
 
 const DC: &str = "http://purl.org/dc/elements/1.1/";
 const XMP: &str = "http://ns.adobe.com/xap/1.0/";
 const PDF: &str = "http://ns.adobe.com/pdf/1.3/";
 const PDFA_ID: &str = "http://www.aiim.org/pdfa/ns/id/";
-const EXTENSION: &str = "http://www.aiim.org/pdfa/ns/extension/";
-
-/// The type of a property
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Type {
-    Text,
-    Integer,
-    Date,
-    /// An `rdf:Alt` whose texts have languages
-    Languages,
-    Bag,
-    Seq,
-    Alt,
-    /// `rdf:Seq` of dates
-    Dates,
-}
-
-/// The schemas for Dublin Core, basic XMP, PDF and PDF/A, with the types of the XMP
-/// specification
-const PROPERTIES: [(&str, &[(&str, Type)]); 4] = [
-    (
-        DC,
-        &[
-            ("contributor", Type::Bag),
-            ("coverage", Type::Text),
-            ("creator", Type::Seq),
-            ("date", Type::Dates),
-            ("description", Type::Languages),
-            ("format", Type::Text),
-            ("identifier", Type::Text),
-            ("language", Type::Bag),
-            ("publisher", Type::Bag),
-            ("relation", Type::Bag),
-            ("rights", Type::Languages),
-            ("source", Type::Text),
-            ("subject", Type::Bag),
-            ("title", Type::Languages),
-            ("type", Type::Bag),
-        ],
-    ),
-    (
-        XMP,
-        &[
-            ("Advisory", Type::Bag),
-            ("BaseURL", Type::Text),
-            ("CreateDate", Type::Date),
-            ("CreatorTool", Type::Text),
-            ("Identifier", Type::Bag),
-            ("MetadataDate", Type::Date),
-            ("ModifyDate", Type::Date),
-            ("Nickname", Type::Text),
-            ("Thumbnails", Type::Alt),
-        ],
-    ),
-    (
-        PDF,
-        &[
-            ("Keywords", Type::Text),
-            ("PDFVersion", Type::Text),
-            ("Producer", Type::Text),
-        ],
-    ),
-    (
-        PDFA_ID,
-        &[
-            ("part", Type::Integer),
-            ("conformance", Type::Text),
-            ("amd", Type::Text),
-        ],
-    ),
-];
-
-/// What the XMP specification of 2005 and part 2 have in addition
-const LATER_PROPERTIES: [(&str, &str, Type); 3] = [
-    (XMP, "Label", Type::Text),
-    (XMP, "Rating", Type::Text),
-    (PDFA_ID, "corr", Type::Text),
-];
-
-/// More schemas of the specification, whose properties are not looked at
-const OTHER_SCHEMAS: [&str; 7] = [
-    "http://ns.adobe.com/xap/1.0/rights/",
-    "http://ns.adobe.com/xap/1.0/mm/",
-    "http://ns.adobe.com/xap/1.0/bj/",
-    "http://ns.adobe.com/xap/1.0/t/pg/",
-    "http://ns.adobe.com/photoshop/1.0/",
-    "http://ns.adobe.com/tiff/1.0/",
-    "http://ns.adobe.com/exif/1.0/",
-];
 
 /// The entries of the document information and the properties for them (part 1, table 1)
 const PAIRS: [(&str, &str, &str); 8] = [
@@ -110,24 +22,6 @@ const PAIRS: [(&str, &str, &str); 8] = [
     ("CreationDate", XMP, "CreateDate"),
     ("ModDate", XMP, "ModifyDate"),
 ];
-
-impl Type {
-    fn fits(self, property: &PropertyView) -> bool {
-        let container = match self {
-            Self::Text | Self::Integer | Self::Date => None,
-            Self::Languages | Self::Alt => Some("Alt"),
-            Self::Bag => Some("Bag"),
-            Self::Seq | Self::Dates => Some("Seq"),
-        };
-        property.container == container
-            && property.values.iter().all(|(language, value)| match self {
-                Self::Integer => value.trim().parse::<u32>().is_ok(),
-                Self::Date | Self::Dates => PdfDate::parse_xmp(value.trim()).is_some(),
-                Self::Languages => language.is_some(),
-                _ => true,
-            })
-    }
-}
 
 impl<'a> Checker<'a> {
     pub(super) fn check_metadata(&mut self, catalog: &'a PdfDict) {
@@ -198,31 +92,17 @@ impl<'a> Checker<'a> {
     fn check_properties(&mut self, packet: &Packet, properties: &[PropertyView]) {
         for property in properties {
             let (namespace, name) = (property.namespace.as_str(), property.name.as_str());
-            let known = (PROPERTIES.iter())
-                .filter(|(uri, _)| *uri == namespace)
-                .flat_map(|(_, known)| known.iter())
-                .find(|(known, _)| *known == name)
-                .map(|(_, kind)| *kind);
-            let later = || {
-                let later = LATER_PROPERTIES.iter().filter(|_| self.level.part() > 1);
-                let mut later = later.filter(|(uri, known, _)| (*uri, *known) == (namespace, name));
-                later.next().map(|(.., kind)| *kind)
-            };
-            match known.or_else(later) {
+            match Type::of(namespace, name, self.level) {
                 Some(kind) if kind.fits(property) => {}
                 Some(_) => {
                     let message = format!("the XMP property {name} has a value of another type");
                     self.found.add(Rule::PropertyType, message);
                 }
+                None if packet.describes(namespace, name) => {}
                 None => {
-                    let is_described = OTHER_SCHEMAS.contains(&namespace)
-                        || (namespace, name) == (EXTENSION, "schemas")
-                        || packet.describes(namespace, name);
-                    if !is_described {
-                        let message =
-                            format!("no schema describes the XMP property {name} of {namespace}");
-                        self.found.add(Rule::ExtensionSchema, message);
-                    }
+                    let message =
+                        format!("no schema describes the XMP property {name} of {namespace}");
+                    self.found.add(Rule::ExtensionSchema, message);
                 }
             }
         }

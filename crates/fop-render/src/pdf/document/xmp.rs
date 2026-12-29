@@ -8,6 +8,7 @@ use quick_xml::events::{BytesStart, Event};
 use quick_xml::{Reader, XmlVersion};
 
 use super::info::Metadata;
+use super::xmp_schemas::Type;
 use crate::pdf::compliance::{PdfALevel, PdfCompliance};
 
 const X: &str = "adobe:ns:meta/";
@@ -32,66 +33,6 @@ const WELL_KNOWN: [(&str, &str); 7] = [
     ("pdf", PDF),
     ("pdfaid", PDFA_ID),
     ("pdfuaid", PDFUA_ID),
-];
-
-/// Properties of these schemas that came with the XMP specification of September 2005, to
-/// which ISO 19005-2 and -3 refer (6.6.2.3)
-const LATER_PROPERTIES: [(&str, &[&str]); 2] = [(XMP, &["Label", "Rating"]), (PDFA_ID, &["corr"])];
-
-/// Predefined schemas that PDF/A-1 allows without an extension schema (ISO 19005-1,
-/// 6.7.8, which refers to the XMP specification of January 2004), with the names of their
-/// properties
-const PREDEFINED_PROPERTIES: [(&str, &[&str]); 4] = [
-    (
-        DC,
-        &[
-            "contributor",
-            "coverage",
-            "creator",
-            "date",
-            "description",
-            "format",
-            "identifier",
-            "language",
-            "publisher",
-            "relation",
-            "rights",
-            "source",
-            "subject",
-            "title",
-            "type",
-        ],
-    ),
-    (
-        XMP,
-        &[
-            "Advisory",
-            "BaseURL",
-            "CreateDate",
-            "CreatorTool",
-            "Identifier",
-            "MetadataDate",
-            "ModifyDate",
-            "Nickname",
-            "Thumbnails",
-        ],
-    ),
-    (PDF, &["Keywords", "PDFVersion", "Producer"]),
-    (PDFA_ID, &["part", "conformance", "amd"]),
-];
-
-/// More predefined schemas, whose properties are not checked one by one.
-///
-/// The schemas for camera raw data and for additional EXIF properties are not here,
-/// because they are not in the first edition of ISO 19005 for certain.
-const PREDEFINED_SCHEMAS: [&str; 7] = [
-    "http://ns.adobe.com/xap/1.0/rights/",
-    "http://ns.adobe.com/xap/1.0/mm/",
-    "http://ns.adobe.com/xap/1.0/bj/",
-    "http://ns.adobe.com/xap/1.0/t/pg/",
-    "http://ns.adobe.com/photoshop/1.0/",
-    "http://ns.adobe.com/tiff/1.0/",
-    "http://ns.adobe.com/exif/1.0/",
 ];
 
 /// Nesting of elements beyond which a packet is refused
@@ -547,6 +488,8 @@ pub(crate) struct PropertyView {
     pub namespace: String,
     /// Without the prefix
     pub name: String,
+    /// With the prefix that the packet has for it
+    pub qualified: String,
     /// `Alt`, `Bag` or `Seq`
     pub container: Option<&'static str>,
     /// The values with their languages
@@ -598,6 +541,7 @@ impl Packet {
                 found.push(PropertyView {
                     namespace: element.namespace.clone(),
                     name: local(&element.name).to_string(),
+                    qualified: element.name.clone(),
                     container: form.container(),
                     values: values
                         .map(|(language, text)| (language.map(str::to_string), text))
@@ -609,6 +553,7 @@ impl Packet {
                     found.push(PropertyView {
                         namespace: attribute.namespace.clone(),
                         name: local(&attribute.name).to_string(),
+                        qualified: attribute.name.clone(),
                         container: None,
                         values: vec![(None, attribute.value.clone())],
                     });
@@ -627,28 +572,27 @@ impl Packet {
     /// Names of the properties that are in none of the schemas predefined for a level of PDF/A,
     /// and in no extension schema of the packet
     pub fn undefined_properties(&self, level: PdfALevel) -> Vec<String> {
-        let extensions = extension_schemas(&self.root);
-        let later = level.of_part(&[][..], &LATER_PROPERTIES[..]);
-        let mut names = Vec::new();
-        for description in descriptions(&self.root) {
-            let elements = description
-                .elements()
-                .map(|child| (&child.namespace, &child.name));
-            let attributes = description
-                .attributes
-                .iter()
-                .filter(|a| ![XMLNS, RDF, XML, ""].contains(&a.namespace.as_str()))
-                .map(|a| (&a.namespace, &a.name));
-            for (namespace, name) in elements.chain(attributes) {
-                let namespace = namespace.as_str();
-                let is_defined = PREDEFINED_SCHEMAS.contains(&namespace)
-                    || (PREDEFINED_PROPERTIES.iter().chain(later))
-                        .any(|(uri, names)| *uri == namespace && names.contains(&local(name)))
-                    || (namespace == EXTENSION && local(name) == "schemas")
-                    || (extensions.iter()).any(|schema| schema.has(namespace, local(name)));
-                if !is_defined && !names.contains(name) {
-                    names.push(name.clone());
-                }
+        let is_undefined = |property: &&PropertyView| {
+            let (namespace, name) = (&property.namespace, &property.name);
+            Type::of(namespace, name, level).is_none() && !self.describes(namespace, name)
+        };
+        self.names_of(is_undefined)
+    }
+
+    /// Names of the predefined properties whose values are not of the type of the property
+    pub fn wrong_properties(&self, level: PdfALevel) -> Vec<String> {
+        let is_wrong = |property: &&PropertyView| {
+            let kind = Type::of(&property.namespace, &property.name, level);
+            kind.is_some_and(|kind| !kind.fits(property))
+        };
+        self.names_of(is_wrong)
+    }
+
+    fn names_of(&self, is_wanted: impl Fn(&&PropertyView) -> bool) -> Vec<String> {
+        let mut names: Vec<String> = Vec::new();
+        for property in self.properties().iter().filter(is_wanted) {
+            if !names.contains(&property.qualified) {
+                names.push(property.qualified.clone());
             }
         }
         names
@@ -1032,7 +976,7 @@ mod tests {
         let packet = Packet::parse(
             "<x:xmpmeta><rdf:RDF><rdf:Description pdf:Trapped=\"False\" dc:rights=\"R\">\
              <dc:titel>T</dc:titel><dc:source>S</dc:source><xmp:Label>L</xmp:Label>\
-             <q:PageInfo xmlns:q=\"http://ns.adobe.com/xap/1.0/t/pg/\"/>\
+             <q:NPages xmlns:q=\"http://ns.adobe.com/xap/1.0/t/pg/\">3</q:NPages>\
              </rdf:Description></rdf:RDF></x:xmpmeta>",
         )
         .expect("test: well-formed");

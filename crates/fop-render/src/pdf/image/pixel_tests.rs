@@ -4,7 +4,7 @@ use super::*;
 use crate::image_pixels::tests::{bmp_file, png_file};
 use crate::pdf::compliance::srgb_icc_profile;
 use crate::pdf::document::parse::SyntaxReader;
-use crate::sheet::{pages as sheets, picture};
+use crate::sheet::{pages as sheets, picture, Sheet};
 use crate::PdfDocument;
 use crate::{PdfCompliance, PdfRenderer};
 use fop_core::FoTree;
@@ -404,6 +404,34 @@ fn pdf_a_refuses_what_it_does_not_have() {
     let objects = Objects::read(&file);
     let space = objects.images()[0].0.get("ColorSpace");
     assert_eq!(space, Some(&PdfValue::name("DeviceRGB")));
+}
+
+/// The colours can change when the profile is left out, so that is reported, once for all.
+#[test]
+fn a_profile_that_is_left_out_is_reported() {
+    let new = [1, 2].map(|value| png_with_profile(value, &profile(b"RGB ", b"mntr", 4, 2)));
+    let old = png_with_profile(3, srgb_icc_profile());
+    let place = [10.0, 10.0, 40.0, 20.0];
+    let objects: String = (new.iter().chain([&old]))
+        .map(|file| picture(place, "", file))
+        .collect();
+    for (compliance, expected) in [
+        (
+            PdfCompliance::PdfA1b,
+            &["render.color-profile-left-out"][..],
+        ),
+        (PdfCompliance::PdfA2b, &[]),
+    ] {
+        let sheet = Sheet::of_objects((100.0, 100.0), &objects);
+        let renderer = PdfRenderer::for_conversion(&sheet.conversion);
+        let mut settings = renderer.document(&sheet.fo);
+        settings.set_compliance(compliance).expect("test: PDF/A");
+        let file = renderer.convert_with(settings, &sheet.fo);
+        file.expect("test: conforms");
+        let events = sheet.events.take().into_iter();
+        let events: Vec<String> = events.map(|event| event.id.to_string()).collect();
+        assert_eq!(events, expected, "{compliance:?}");
+    }
 }
 
 #[test]

@@ -11,6 +11,7 @@ use super::names;
 use super::object::{encode_text_string, ObjectRef, ObjectWriter, PdfDict, PdfValue, StreamData};
 use super::outline::write_outline;
 use super::pdfa::PageFacts;
+use super::stream::PAGES_IN_NODE;
 use super::types::{LinkAnnotation, LinkDestination, PdfDocument, Targets};
 use super::xmp::{self, Packet};
 use crate::pdf::compliance::srgb_icc_profile;
@@ -35,6 +36,8 @@ pub(super) struct Ending<'a> {
     /// The outline, if there is one
     pub outline: Option<ObjectRef>,
     pub pages: &'a [ObjectRef],
+    /// Nodes for the pages after the first [`PAGES_IN_NODE`], each for as many
+    pub page_nodes: &'a [ObjectRef],
     pub labels: PageLabels,
     pub files: &'a [WrittenFile],
     pub packet: Option<&'a Packet>,
@@ -140,10 +143,25 @@ impl PdfDocument {
         mut writer: ObjectWriter<W>,
         ending: Ending<'_>,
     ) -> Result<W> {
+        let below_root = if ending.page_nodes.is_empty() {
+            ending.pages.len()
+        } else {
+            PAGES_IN_NODE
+        };
+        let (first, rest) = ending.pages.split_at(below_root);
+        let mut kids = references(first);
+        for (node, pages) in ending.page_nodes.iter().zip(rest.chunks(PAGES_IN_NODE)) {
+            let dict = PdfDict::of_type("Pages")
+                .with("Parent", ending.page_tree)
+                .with("Kids", references(pages))
+                .with("Count", pages.len() as i64);
+            writer.write_dict(*node, dict)?;
+            kids.push((*node).into());
+        }
         writer.write_dict(
             ending.page_tree,
             PdfDict::of_type("Pages")
-                .with("Kids", references(ending.pages))
+                .with("Kids", kids)
                 .with("Count", ending.pages.len() as i64),
         )?;
 

@@ -1,6 +1,6 @@
 //! Writing finished pages to a PDF file
 
-use super::extensions;
+use super::extensions::{self, EMBEDDED_FILE};
 use super::fonts::TextFonts;
 use super::links::encode_uri;
 use super::text::{line_operators, LineAt, Num};
@@ -15,8 +15,8 @@ use crate::paint::{
 };
 use crate::paint::{Abilities, Brush, Group, Line};
 use crate::pdf::document::{
-    is_remote, Destination, DocumentStream, FormKind, LinkAnnotation, LinkDestination, ObjectRef,
-    PageParts, PdfDocument, WindowUse,
+    is_remote, percent_decoded, Destination, DocumentStream, FormKind, LinkAnnotation,
+    LinkDestination, ObjectRef, PageParts, PdfDocument, WindowUse,
 };
 use crate::pdf::image::{ImageUse, ImageXObject};
 use crate::pdf::security::ContentDigest;
@@ -33,11 +33,11 @@ use std::io::Write;
 /// Transparency becomes a colour that covers what is below.
 const TRANSPARENCY_FLATTENED: EventId = EventId::new("render.transparency-flattened");
 
+/// A colour profile that the version of PDF does not have
+const PROFILE_LEFT_OUT: EventId = EventId::new("render.color-profile-left-out");
+
 /// A link that should open a new window but cannot say so
 const NEW_WINDOW_IGNORED: EventId = EventId::new("render.new-window-ignored");
-
-/// The scheme of links to embedded files, as in Apache FOP
-const EMBEDDED_FILE: &str = "embedded-file:";
 
 /// Writes the pages of a document to a PDF file and forgets them; see
 /// [`PdfRenderer::stream`](super::PdfRenderer::stream)
@@ -59,6 +59,8 @@ pub(super) struct Resources<W> {
     context: Context,
     /// Whether it was reported that images are mixed with white
     is_flattened: bool,
+    /// Whether it was reported that a profile is left out
+    has_profile: bool,
     /// Whether it was reported that a link cannot open a new window
     has_new: bool,
     known: HashMap<ImageId, Option<ImageUse>>,
@@ -119,6 +121,7 @@ impl<'a, W: Write> PdfPageSink<'a, W> {
                 images: DocumentImages::of(conversion),
                 context: conversion.context().clone(),
                 is_flattened: false,
+                has_profile: false,
                 has_new: false,
                 known: HashMap::new(),
                 pictures: Pictures::new(),
@@ -231,8 +234,9 @@ impl<W: Write> Resources<W> {
         let stream = &mut self.stream;
         let context = self.context.clone();
         let mut is_flattened = self.is_flattened;
+        let mut has_profile = self.has_profile;
         let used = self.images.converted(id, &mut self.known, |images, image| {
-            let object = if stream.flattens_images() && image.info.alpha {
+            let mut object = if stream.flattens_images() && image.info.alpha {
                 if !is_flattened {
                     is_flattened = true;
                     let message = "transparent parts of images are mixed with white, because \
@@ -244,6 +248,11 @@ impl<W: Write> Resources<W> {
             } else {
                 ImageXObject::new(images, image)?
             };
+            if object.drop_profile(stream.pdfa()) && !std::mem::replace(&mut has_profile, true) {
+                let message = "the ICC profile of an image is left out, because PDF/A-1 has only \
+                               those up to version 2; its colours can look different";
+                context.report(Event::new(PROFILE_LEFT_OUT, Severity::Warning, message))?;
+            }
             let orientation = object.orientation;
             Ok(ImageUse {
                 index: stream.image(object)?,
@@ -251,6 +260,7 @@ impl<W: Write> Resources<W> {
             })
         });
         self.is_flattened = is_flattened;
+        self.has_profile = has_profile;
         used
     }
 }
@@ -427,8 +437,11 @@ impl<W: Write> PagePainter<'_, W> {
             painter.check(reported.map_err(FopError::from));
         };
         if let Some(name) = uri.strip_prefix(EMBEDDED_FILE) {
-            if self.resources.stream.has_attachment(name) {
-                return Some(LinkDestination::Attachment(name.to_string()));
+            // It is a URI, so the name can be encoded.
+            for name in [name.to_string(), percent_decoded(name)] {
+                if self.resources.stream.has_attachment(&name) {
+                    return Some(LinkDestination::Attachment(name));
+                }
             }
             let message = format!("a link leads to {name}, but no such file is embedded");
             report(self, LINK_LEFT_OUT, message);

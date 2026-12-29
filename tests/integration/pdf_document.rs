@@ -488,3 +488,110 @@ fn an_invoice_with_its_data() {
         .to_string();
     assert_has(&error, &["inv:FileName", "inv:Version"]);
 }
+
+/// ISO 19005-1, 6.7.8 and 6.7.9, and ISO 19005-2, 6.6.2.3: a predefined property has a value
+/// of its type, and others need an extension schema. Without the validator of `--validate`,
+/// a file with the claim to be PDF/A must not be written either.
+#[test]
+fn properties_of_the_packet_are_checked() {
+    let convert = |properties: &str, level| {
+        let before = format!(
+            "<fo:declarations><x:xmpmeta xmlns:x='adobe:ns:meta/'>\
+             <rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'>\
+             <rdf:Description rdf:about='' xmlns:dc='http://purl.org/dc/elements/1.1/' \
+             xmlns:xmp='http://ns.adobe.com/xap/1.0/' xmlns:p='http://ns.adobe.com/pdf/1.3/' \
+             xmlns:mm='http://ns.adobe.com/xap/1.0/mm/' \
+             xmlns:r='http://ns.adobe.com/xap/1.0/rights/'>{properties}</rdf:Description>\
+             </rdf:RDF></x:xmpmeta></fo:declarations>"
+        );
+        let document = Document {
+            before: &before,
+            sequences: &[("", "<fo:block>a</fo:block>")],
+        };
+        let level = Some(level);
+        try_convert(&document, &Settings { level, ..PLAIN }, own_font())
+    };
+    let both = &[PdfALevel::A1b, PdfALevel::A2b][..];
+    let first = &both[..1];
+    for (properties, levels, name) in [
+        (
+            "<xmp:MetadataDate>yesterday</xmp:MetadataDate>",
+            both,
+            "xmp:MetadataDate",
+        ),
+        ("<xmp:Identifier>a</xmp:Identifier>", both, "xmp:Identifier"),
+        (
+            "<dc:subject><rdf:Seq><rdf:li>a</rdf:li></rdf:Seq></dc:subject>",
+            both,
+            "dc:subject",
+        ),
+        (
+            "<dc:title><rdf:Alt><rdf:li>no language</rdf:li></rdf:Alt></dc:title>",
+            both,
+            "dc:title",
+        ),
+        ("<r:Marked>yes</r:Marked>", both, "r:Marked"),
+        ("<mm:Nonsense>a</mm:Nonsense>", both, "mm:Nonsense"),
+        // It came with the XMP specification of 2005.
+        (
+            "<mm:InstanceID>uuid:1</mm:InstanceID>",
+            first,
+            "mm:InstanceID",
+        ),
+    ] {
+        for level in both {
+            let result = convert(properties, *level);
+            if levels.contains(level) {
+                let error = result.expect_err("test: does not conform").to_string();
+                assert_has(&error, &["nothing was written", name]);
+            } else {
+                result.expect("test: conforms");
+            }
+        }
+    }
+    let good = "<r:Marked>True</r:Marked><mm:DocumentID>uuid:1</mm:DocumentID>\
+                <xmp:MetadataDate>2026-01-02</xmp:MetadataDate>";
+    // No predefined schema has it, so it is only in the document information.
+    let trapped = "<p:Trapped>False</p:Trapped>";
+    for level in both {
+        let (file, _) = convert(&format!("{good}{trapped}"), *level).expect("test: conforms");
+        let file = String::from_utf8_lossy(&file);
+        assert_has(&file, &["/Trapped /False", ">uuid:1<"]);
+        assert!(!file.contains("p:Trapped"));
+    }
+}
+
+/// What a document asks for and does not get is reported.
+#[test]
+fn what_has_no_effect_is_reported() {
+    let page = &[("", "<fo:block>a</fo:block>")][..];
+    let catalog = |lang: &str| {
+        format!(
+            "<fo:declarations><pdf:catalog><pdf:string key='Lang'>{lang}</pdf:string>\
+             </pdf:catalog></fo:declarations>"
+        )
+    };
+    let (file, events) = convert(&catalog("en_US"), page);
+    assert_eq!(events, ["render.pdf-entry-ignored"]);
+    assert!(!file.contains("/Lang"));
+
+    let packet = "<x:xmpmeta xmlns:x='adobe:ns:meta/'/>";
+    let packets = format!("<fo:declarations>{packet}{packet}</fo:declarations>");
+    assert_eq!(convert(&packets, page).1, ["render.pdf-entry-ignored"]);
+
+    // No action of a bookmark opens an embedded file, and the name in a link is a URI.
+    let before = format!(
+        "{}<fo:bookmark-tree><fo:bookmark external-destination='embedded-file:a b.csv'>\
+         <fo:bookmark-title>File</fo:bookmark-title></fo:bookmark></fo:bookmark-tree>",
+        ATTACHED.replace("data.csv", "a b.csv")
+    );
+    let link = "<fo:block><fo:basic-link external-destination='embedded-file:a%20b.csv'>a\
+                </fo:basic-link></fo:block>";
+    let (file, events) = convert(&before, &[("", link)]);
+    assert_eq!(events, ["render.link-left-out"]);
+    assert!(!object(&file, "/Title (File)").contains("/A <<"));
+    assert_has(
+        object(&file, "/Subtype /FileAttachment"),
+        &["/Contents (a b.csv)"],
+    );
+}

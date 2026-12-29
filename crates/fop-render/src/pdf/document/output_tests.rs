@@ -467,6 +467,55 @@ fn pdfa_has_limits() {
     }
 }
 
+/// PDF Reference 1.4, table C.1: an array has at most 8191 elements, and a dictionary at most
+/// 4095 entries. Nodes of the page tree get around the first one.
+#[test]
+fn pdfa_with_many_pages_and_images() {
+    let mut document = ByHand::new();
+    document
+        .set_compliance(PdfCompliance::PdfA1b)
+        .expect("test: supported");
+    let empty = || PdfPage::new(Length::from_pt(10.0), Length::from_pt(10.0));
+    (0..8193).for_each(|_| document.add_page(empty()));
+    let data = bytes(&document);
+    let validator = PdfValidator::new_strict().with_pdfa(PdfALevel::A1b);
+    assert_eq!(validator.validate_pdf(&data), ValidationResult::Valid);
+    let text = String::from_utf8_lossy(&data);
+    let nodes: Vec<&str> = text.split("/Type /Pages\n").skip(1).collect();
+    let count = |node: &str| {
+        let (_, rest) = node.split_once("/Count ").expect("test: a node");
+        let (count, _) = rest.split_once('\n').expect("test: a line");
+        count.parse::<usize>().expect("test: a number")
+    };
+    let counts: Vec<usize> = nodes.iter().map(|node| count(node)).collect();
+    assert_eq!(counts, [4000, 193, 8193]);
+    // The other levels have no such limit.
+    document
+        .set_compliance(PdfCompliance::PdfA2b)
+        .expect("test: supported");
+    let data = bytes(&document);
+    assert_eq!(
+        String::from_utf8_lossy(&data)
+            .matches("/Type /Pages\n")
+            .count(),
+        1
+    );
+
+    let mut crowded = empty();
+    for image in 0..4096 {
+        let paint = format!("/Im{image} Do\n");
+        crowded.content.extend_from_slice(paint.as_bytes());
+    }
+    let mut document = ByHand::new();
+    document
+        .set_compliance(PdfCompliance::PdfA1b)
+        .expect("test: supported");
+    document.add_page(crowded);
+    let error = document.to_bytes().expect_err("test: beyond the limit");
+    let expected = "page 1 has 4096 images; the limit is 4095 (6.1.12)";
+    assert!(error.to_string().contains(expected), "{error}");
+}
+
 #[test]
 fn pdfa_without_obstacles_is_written() {
     let mut document = ByHand::new();

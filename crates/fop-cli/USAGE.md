@@ -169,7 +169,7 @@ These elements of Apache FOP have an effect in PDF only. The namespace of `fox:`
 | Element | Meaning |
 |---|---|
 | `fox:destination internal-destination="ID"` in `fo:root` or `fo:declarations` | other documents can refer to the element with this `id`, for example as `file.pdf#ID` |
-| `pdf:embedded-file filename="..." src="..."` in `fo:declarations` | puts a file into the PDF file, also with `description`, `mime-type` and `relationship` (`Source`, `Data`, `Alternative`, `Supplement` or `Unspecified`). A link to `embedded-file:NAME` leads to it. What may be read is subject to `--allow`. A file that cannot be read ends the conversion |
+| `pdf:embedded-file filename="..." src="..."` in `fo:declarations` | puts a file into the PDF file, also with `description`, `mime-type` and `relationship` (`Source`, `Data`, `Alternative`, `Supplement` or `Unspecified`). A link to `embedded-file:NAME` leads to it (a bookmark cannot). What may be read is subject to `--allow`. A file that cannot be read ends the conversion |
 | `pdf:catalog` in `fo:declarations` | `PageMode`, `PageLayout`, `Lang` and `ViewerPreferences`, as `pdf:name`, `pdf:string` and `pdf:dictionary` with the attribute `key` |
 | `pdf:info` in `fo:declarations` | entries of the document information, such as `Title`, `Trapped` or names of your own |
 

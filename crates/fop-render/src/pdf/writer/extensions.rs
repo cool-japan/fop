@@ -1,16 +1,17 @@
 //! What a document says about its PDF file in the extension elements of Apache FOP
 
 use crate::engine::Conversion;
-use crate::pdf::document::info::{is_trapped, PdfDate};
+use crate::paint::LINK_LEFT_OUT;
+use crate::pdf::document::info::{is_language_tag, is_trapped, PdfDate};
 use crate::pdf::document::{
-    is_mime_type, mime_type, FileRelationship, PdfAttachment, PdfDocument, PdfInfo,
+    is_mime_type, mime_type, FileRelationship, PdfAttachment, PdfDocument, PdfInfo, PdfOutlineItem,
 };
 use fop_context::{Event, EventId, Severity};
 use fop_core::tree::{EmbeddedFile, PdfEntry, PdfEntryValue};
 use fop_core::FoTree;
 use fop_types::{FopError, Location, Result};
 
-/// An entry of `pdf:catalog` or `pdf:info`, or an attribute, that has no effect
+/// An entry of `pdf:catalog` or `pdf:info`, an attribute or a packet that has no effect
 const ENTRY_IGNORED: EventId = EventId::new("render.pdf-entry-ignored");
 
 fn ignored(what: &str, why: &str, location: Location) -> Event {
@@ -18,11 +19,34 @@ fn ignored(what: &str, why: &str, location: Location) -> Event {
     Event::new(ENTRY_IGNORED, Severity::Warning, message).at(location)
 }
 
+/// The scheme of links to embedded files, as in Apache FOP
+pub(super) const EMBEDDED_FILE: &str = "embedded-file:";
+
+/// Takes the targets from the bookmarks that lead to embedded files: no action of a bookmark
+/// opens a file of any kind.
+fn leave_out_files(items: &mut [PdfOutlineItem], problems: &mut Vec<Event>) {
+    for item in items {
+        let target = item.external_destination.as_deref();
+        if target.is_some_and(|target| target.starts_with(EMBEDDED_FILE)) {
+            item.external_destination = None;
+            let message = format!(
+                "the bookmark \"{}\" leads nowhere, because only links can lead to embedded files",
+                item.title
+            );
+            problems.push(Event::new(LINK_LEFT_OUT, Severity::Warning, message));
+        }
+        leave_out_files(&mut item.children, problems);
+    }
+}
+
 /// Takes over everything that needs no other files.
 pub(super) fn describe(doc: &mut PdfDocument, fo_tree: &FoTree) {
     let extensions = &fo_tree.extensions;
     let ids = extensions.destinations.iter().map(|place| place.id.clone());
     doc.named_destinations.extend(ids);
+    if let Some(outline) = &mut doc.outline {
+        leave_out_files(&mut outline.items, &mut doc.problems);
+    }
     for entry in &extensions.catalog {
         catalog_entry(doc, entry);
     }
@@ -48,9 +72,19 @@ fn catalog_entry(doc: &mut PdfDocument, entry: &PdfEntry) {
         }
         ("ViewerPreferences", _) => Err("it has to be a pdf:dictionary".to_string()),
         ("Lang", PdfEntryValue::String(language)) => {
-            // The attribute xml:lang of the document is the usual way to say it.
-            doc.info.lang.get_or_insert_with(|| language.clone());
-            return;
+            match &doc.info.lang {
+                _ if !is_language_tag(language) => Err(format!(
+                    "\"{language}\" is not a language tag such as en or pt-BR"
+                )),
+                // The attribute xml:lang of the document is the usual way to say it.
+                Some(known) if known != language => {
+                    Err(format!("the language of the document is {known} already"))
+                }
+                _ => {
+                    doc.info.lang = Some(language.clone());
+                    return;
+                }
+            }
         }
         ("Lang", _) => Err("it has to be a pdf:string".to_string()),
         (key, value) => doc.viewer.set(key, value),
@@ -118,6 +152,20 @@ pub(super) fn complete(
     fo_tree: &FoTree,
     conversion: &Conversion,
 ) -> Result<()> {
+    let language = doc.info.lang.take_if(|language| !is_language_tag(language));
+    if let Some(language) = language {
+        let message = format!(
+            "the language of the document is not in the PDF file: \"{language}\" is not a language \
+             tag such as en or pt-BR"
+        );
+        let event = Event::new(ENTRY_IGNORED, Severity::Warning, message);
+        doc.problems.push(event);
+    }
+    if fo_tree.xmp_packets.len() > 1 {
+        let message = "only the first XMP packet is used; the others are ignored";
+        let event = Event::new(ENTRY_IGNORED, Severity::Warning, message);
+        doc.problems.push(event);
+    }
     for problem in std::mem::take(&mut doc.problems) {
         conversion.context().report(problem)?;
     }
