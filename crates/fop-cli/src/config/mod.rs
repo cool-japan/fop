@@ -111,6 +111,11 @@ const WITHOUT_SETTING: &[(&str, Option<&str>, &str)] = &[
         None,
         "percentages of pictures refer to what the specification says",
     ),
+    (
+        "base14-kerning",
+        Some("false"),
+        "the standard fonts are set without kerning",
+    ),
     ("image-cache", None, "each picture is read once for a run"),
     (
         "simple-line-breaking",
@@ -199,7 +204,12 @@ impl Reader<'_> {
                 "strict-validation" => config.strict_validation = self.boolean(element)?,
                 "accessibility" => {
                     config.is_accessible = self.boolean(element)?;
-                    self.leaf(element, &["keep-empty-tags"]);
+                    self.leaf(element, &["keep-empty-tags", "static-region-per-page"]);
+                    let tags_regions = element.attribute("static-region-per-page");
+                    if config.is_accessible && tags_regions == Some("true") {
+                        let reason = "headers and footers of pages are never tagged";
+                        self.no_effect(element, Some("static-region-per-page"), reason);
+                    }
                     let keeps = element.attribute("keep-empty-tags");
                     if config.is_accessible && keeps == Some("true") {
                         let reason = "only cells of tables are tagged without content";

@@ -263,7 +263,8 @@ impl Laboratory {
                 is_reported |= is_ours && text.contains(name);
                 found.insert(text.clone());
             }
-            with.output != without.output
+            // That the document can no longer be converted does not show that the property works.
+            with.output.is_ok() && with.output != without.output
         };
         let places = self.places.iter();
         let places = places.filter(|place| place.object.accepts_property(id));
@@ -322,7 +323,7 @@ impl Laboratory {
                 is_reported |= events.any(|(kind, text)| {
                     kind == "fo.unsupported-property-value" && text.contains(id.name())
                 });
-                run.output != plain.output
+                run.output.is_ok() && run.output != plain.output
             });
             is_reported && (is_direction || !has_effect)
         };

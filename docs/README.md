@@ -77,18 +77,18 @@ line, `config.no-effect` or `config.unknown`.
 | `source-resolution`, `target-resolution` | the same; the default of the second is 96 for images, and does not matter for other formats |
 | `strict-configuration`, `strict-validation` | the same, but **off** by default |
 | `default-page-settings` | the same. Without it, a page has the size of A4 |
-| `break-indent-inheritance`, `complex-scripts`, `prefer-renderer`, `table-border-overpaint`, `simple-line-breaking`, `skip-page-position-only-allowed` and the `legacy-` elements, `use-parent-ipd-image-scaling`, `locale` | no effect; the document is set as the Recommendation says |
+| `break-indent-inheritance`, `complex-scripts`, `prefer-renderer`, `table-border-overpaint`, `simple-line-breaking`, `skip-page-position-only-allowed` and the `legacy-` elements, `use-parent-ipd-image-scaling`, `base14-kerning`, `locale` | no effect; the document is set as the Recommendation says |
 | `use-cache`, `cache-file`, `image-cache`, `image-loading` | no effect |
-| `accessibility` | the same; `keep-empty-tags` has no effect |
+| `accessibility` | the same; `keep-empty-tags` and `static-region-per-page` have no effect |
 | `fonts` / `substitutions` | families only, no style and weight |
 | `fonts` / `referenced-fonts` | no effect: all fonts are embedded, except the 14 standard ones |
-| `renderer` / `fonts` / `font` | `embed-url`, `sub-font`, `font-triplet`. TrueType, OpenType and collections; **no Type 1 fonts** (`.pfb`). `metrics-url`, `simulate-style` and `advanced` have no effect |
+| `renderer` / `fonts` / `font` | `embed-url`, `sub-font`, `font-triplet`. TrueType, OpenType and collections; **no Type 1 fonts** (`.pfb`). `metrics-url`, `kerning`, `advanced`, `simulate-style`, `embedding-mode`, `encoding-mode`, `embed-as-type1` and `svg` have no effect |
 | `renderer` / `fonts` / `directory`, `auto-detect` | the same |
 | PDF: `filterList` | `flate` or `null` |
 | PDF: `version`, `pdf-a-mode`, `pdf-ua-mode` | 1.4 to 1.7; the profiles of `-pdfprofile` |
 | PDF: `encryption-params` | the same, with an `encryption-length` of 128 or 256 (a shorter one becomes 128); the metadata is always encrypted |
-| PDF: `output-profile`, `disable-srgb-colorspace`, `use-object-streams`, `linearization`, `merge-fonts`, `merge-form-fields`, `form-xobject`, `pdf-x-mode`, `pdf-vt-mode` | no effect |
-| PostScript: `auto-rotate-landscape`, `language-level`, `optimize-resources`, `safe-set-page-device`, `dsc-compliant`, `rendering` | no effect: always level 3, with the comments of the document structure |
+| PDF: `output-profile`, `disable-srgb-colorspace`, `use-object-streams`, `linearization`, `merge-fonts`, `merge-form-fields`, `form-xobject`, `pdf-x-mode`, `pdf-vt-mode`, `force-uri-basic-link`, `sign-params` | no effect; files are not signed |
+| PostScript: `auto-rotate-landscape`, `language-level`, `optimize-resources`, `safe-set-page-device`, `dsc-compliant`, `rendering`, `jpeg-compression`, `compress-streams`, `acrobat-downsample` | no effect: always level 3, with the comments of the document structure |
 | Images: `transparent-page-background`, `background-color`, `anti-aliasing`, `color-mode`, `rendering` | no effect: RGB on white, with smooth edges |
 
 ### Programs
@@ -133,7 +133,7 @@ loaders, `FOEventHandler`) have none: in Rust, a `PageSink` gets the finished pa
 | `fox:orphan-content-limit`, `fox:widow-content-limit` | not available: `keep-together`, or `keep-with-next` on the first rows |
 | `fox:transform` | not available: `reference-orientation` for right angles |
 | `fox:scale`, `fox:bleed`, `fox:crop-offset`, `fox:crop-box` | not available |
-| `fox:layer`, `fox:auto-toggle` | not available |
+| `fox:layer`, `fox:auto-toggle`, `fox:internal-destination` | not available |
 | `fox:block-progression-unit`, `fox:disable-column-balancing`, `fox:background-image-width`, `fox:background-image-height`, `fox:rule-style` | not available |
 | `fox:outline`, `fox:label` | not available: `fo:bookmark-tree` |
 | `pdf:embedded-file`, `pdf:info`, `pdf:catalog` | the same, with the entries that [USAGE.md](../crates/fop-cli/USAGE.md#what-a-document-can-say-about-its-pdf-file) names |
@@ -163,7 +163,7 @@ A line is 1.2 times as high as its font size with `line-height="normal"`, as in 
 ### What is missing
 
 Whoever needs one of these should stay with Apache FOP for now: AFP, PCL, RTF and TIFF
-output; the intermediate format and the area tree; printing; Type 1 fonts; PDF/X and PDF/VT;
+output; the intermediate format and the area tree; printing; Type 1 fonts; PDF/X and PDF/VT; signatures;
 pictures in EPS, WMF, EMF and PDF; pages of other PDF files; the extensions that are marked above;
 extensions in Java; and loading over the network. [LIMITATIONS.md](LIMITATIONS.md) has the
 rest, with vertical text, several flows and change bars.
@@ -182,7 +182,9 @@ fop input.fo output.pdf --strict-limits --timeout 30 --allow pictures --no-syste
 
 - **Files**: without `--allow`, a document can show every picture that the process can read.
   With it, it reads only what is below the directories named; symbolic links cannot leave
-  them. External entities in a document are never read. In the libraries nothing may be
+  them. External entities in an XSL-FO document are never read, but **those of an XML
+  document (`-xml`) are**, and their text gets into the output: always use `--allow` for XML
+  documents and stylesheets of strangers. In the libraries nothing may be
   read unless the program allows it.
 - **Network**: nothing is ever loaded from it.
 - **Limits**: `--strict-limits` sets the [strict values](../crates/fop-cli/USAGE.md#limits) for the size of the
@@ -197,7 +199,7 @@ fop input.fo output.pdf --strict-limits --timeout 30 --allow pictures --no-syste
   program then ends with signal 6 (exit code 134):
 
   ```bash
-  (ulimit -v 2000000; fop -xml data.xml -xsl style.xsl --strict-limits --timeout 30 -pdf output.pdf)
+  (ulimit -v 2000000; fop -xml data.xml -xsl style.xsl --allow . --strict-limits --timeout 30 -pdf output.pdf)
   ```
 
 - **Messages** contain paths and parts of the document. Do not show them to strangers.
@@ -249,7 +251,8 @@ fop input.fo output.pdf --font-dir fonts --no-system-fonts
 ```
 
 With both options, the result does not depend on the computer, except that PNG and JPEG draw the
-standard fonts with similar ones of the system if the directory has none. A character without a font is
+standard fonts with similar ones of the system if the directory has none; the warning
+`fonts.system-font-used` says so. A character without a font is
 printed as a box, with the warning `fonts.glyph-missing`; `--severity fonts.glyph-missing=error
 --abort-on error` makes a failure of it. The program needs no other files, no home directory, no
 environment variables and no writable directory other than that of the output, and none at all

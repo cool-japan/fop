@@ -93,6 +93,12 @@ const WITHOUT_SETTING: &[(&str, Option<&str>, &str)] = &[
         Some("false"),
         "objects are not written in streams",
     ),
+    (
+        "force-uri-basic-link",
+        Some("false"),
+        "the kind of a link follows from its destination",
+    ),
+    ("sign-params", None, "PDF files cannot be signed"),
     ("version", None, "the version is a setting for PDF only"),
     // PostScript
     (
@@ -115,6 +121,21 @@ const WITHOUT_SETTING: &[(&str, Option<&str>, &str)] = &[
         "dsc-compliant",
         Some("true"),
         "the comments of the document structure are always written",
+    ),
+    (
+        "jpeg-compression",
+        None,
+        "pictures are not compressed again",
+    ),
+    (
+        "compress-streams",
+        None,
+        "the program decides what is compressed",
+    ),
+    (
+        "acrobat-downsample",
+        Some("false"),
+        "pictures keep all pixels",
     ),
     ("rendering", None, "there is one quality"),
     // Images
@@ -452,7 +473,7 @@ impl Reader<'_> {
 
     fn font(&mut self, element: &Element, base: &Uri) -> CliResult<Option<FontFile>> {
         // Name, the values that say what is done anyway, and why others have no effect
-        const ATTRIBUTES: [(&str, &[&str], &str); 11] = [
+        const ATTRIBUTES: [(&str, &[&str], &str); 12] = [
             ("metrics-url", &[], "the font file has the metrics"),
             ("metrics-file", &[], "the font file has the metrics"),
             ("kerning", &["yes", "true"], "pairs are always kerned"),
@@ -473,6 +494,11 @@ impl Reader<'_> {
             ),
             ("embed-as-type1", &["false"], "fonts keep their kind"),
             ("simulate-style", &["false"], "styles are not simulated"),
+            (
+                "svg",
+                &["true"],
+                "the output format decides which glyphs can be shown",
+            ),
             ("embed-url-pfb", &[], "Type 1 fonts cannot be used"),
             ("embed-url-afm", &[], "Type 1 fonts cannot be used"),
             ("embed-url-pfm", &[], "Type 1 fonts cannot be used"),

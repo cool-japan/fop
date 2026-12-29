@@ -181,7 +181,10 @@ fn everything_looks_the_same_in_all_formats() {
     let other = Sheet::new(&[]);
     let again = other.image(again, [0.0, 0.0, 200.0, 100.0]);
     check("SVG", &of_png(&raster(&other, again, 144)), false);
-    assert_eq!(other.reported(), []);
+    // The sheet has the standard fonts only, for which the image shows those of the system.
+    let mut reported = other.reported();
+    reported.retain(|(id, _)| id != "fonts.system-font-used");
+    assert_eq!(reported, []);
 
     let file = pdf(&sheet, nodes.clone());
     if let Some(pixels) = shown(&file, "poppler.pdf", "pdftoppm", &["-r", "144"]) {

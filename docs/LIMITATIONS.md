@@ -243,7 +243,7 @@ still be unusable.
 | Encryption | Passwords on the command line can be seen by other users of the computer; in a configuration file they are plain text. Encrypted files cannot be checked with `--render-verify` |
 | SVG | Fonts are named, not embedded. Without them, a viewer shows other letters, but in the right places; Arabic and Indian words have one place each. Links to other pages are left out (warning) |
 | PostScript | The standard fonts have to be in the printer. Other fonts are embedded as outlines (type 3), which printers do not hint. A character without a font is printed as a box. Transparent colours are mixed with white, not with what lies beneath. No EPS, duplex or tray options |
-| PNG, JPEG | The standard fonts are drawn with similar ones of the system, such as Liberation, even with `--no-system-fonts`; without any, the conversion of such a text fails. Characters that only a coloured font of the system has, such as many emoji, are shown, but with the warning `fonts.glyph-missing`; glyphs of the font table `SVG ` have one colour |
+| PNG, JPEG | The standard fonts are drawn with similar ones of the system, such as Liberation, even with `--no-system-fonts` (warning `fonts.system-font-used`); without any, the conversion of such a text fails. Characters that only a coloured font of the system has, such as many emoji, are shown, but with the warning `fonts.glyph-missing`; glyphs of the font table `SVG ` have one colour |
 | Plain text | Borders are not drawn, and there are no options for the encoding or the pitch |
 
 ## Command line, XSLT and bindings

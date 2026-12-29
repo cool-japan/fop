@@ -99,6 +99,29 @@ fn a_font_of_the_options_is_used_in_every_format() {
     }
 }
 
+/// PNG and JPEG show the standard fonts with others. Where the fonts of the system are not
+/// wanted, one of them is not used without a word.
+#[test]
+fn a_font_of_the_system_in_place_of_a_standard_one_is_reported() {
+    let dir = Dir::new();
+    let run = |args: &[&str]| {
+        let mut all = vec!["-q", "input.fo", "o.png"];
+        all.extend(args);
+        dir.fop(&all)
+    };
+    let found = run(&["--no-system-fonts"]);
+    if found.stderr.contains("needs fonts, but none") {
+        return; // This computer has no such fonts.
+    }
+    let event = "[fonts.system-font-used]";
+    found.expect_code(0).expect_stderr(event);
+    assert_eq!(count(&run(&["--no-system-fonts"]).stderr, event), 1);
+    assert_eq!(run(&[]).expect_code(0).stderr, "");
+    run(&["--no-system-fonts", "--abort-on", "warning"])
+        .expect_code(1)
+        .expect_stderr("Stopped by the event fonts.system-font-used");
+}
+
 /// Outside of the allowed directories, a file that is there and one that is not get
 /// the same answer. The document is written without the picture.
 #[test]

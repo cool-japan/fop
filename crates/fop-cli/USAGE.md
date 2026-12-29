@@ -132,7 +132,7 @@ fop -c fop.xconf input.fo output.pdf
 | `fonts` / `substitutions` | uses another family in place of one; style and weight are not looked at |
 | `renderer` / `fonts` | the fonts for one format: `font` with `embed-url`, `sub-font` and `font-triplet`, `directory` with `recursive`, `auto-detect` for the fonts of the system. With a `fonts` element, the fonts of the system are used only if `auto-detect` is there |
 | `renderer mime="application/pdf"` | `filterList` with `flate` or `null`, `version`, `pdf-a-mode` with the profiles of `--pdfa`, `pdf-ua-mode` with `PDF/UA-1`, `encryption-params` |
-| `accessibility` | with `true`, tagged PDF as with `-a`. Its attribute `keep-empty-tags` has no effect |
+| `accessibility` | with `true`, tagged PDF as with `-a`. Its attributes `keep-empty-tags` and `static-region-per-page` have no effect |
 
 Paths and URIs in the file are relative to the file, and those of fonts to `font-base`.
 Only the `renderer` for the format of the output counts. `--allow` is not about the
@@ -275,7 +275,7 @@ In a PDF, the standard fonts are not embedded (other than with `--pdfa`), and al
 in use. Without the fonts of the system, the result depends only on the document and
 the options. PNG and JPEG are an exception: they draw a standard font with a similar one, such as
 Liberation, from the files and directories named or else from the system, also with
-`--no-system-fonts`.
+`--no-system-fonts`, and then with the warning `fonts.system-font-used`.
 
 ```bash
 fop input.fo output.pdf --font-dir fonts
