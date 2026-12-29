@@ -8,6 +8,8 @@ mod cells;
 mod column_oracle;
 mod columns;
 mod containers;
+#[path = "../../../../../tests/support/cpu_time.rs"]
+mod cpu_time;
 mod document;
 mod first_line;
 mod floats;

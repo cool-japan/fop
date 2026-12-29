@@ -7,6 +7,9 @@
 #[path = "support/toml.rs"]
 mod toml;
 
+#[path = "../examples/embedding.rs"]
+mod embedding;
+
 use std::collections::BTreeSet;
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
@@ -241,4 +244,50 @@ fn readme_lists_the_examples() {
         .map(|stem| stem.to_string_lossy().into_owned())
         .collect();
     assert_eq!(listed, present);
+}
+
+/// The program that docs/README.md refers to does what it says.
+#[test]
+fn the_example_for_embedding_runs() {
+    embedding::main().expect("test: the example");
+}
+
+mod example_in_the_readme {
+    // begin of the example
+    use fop::{process, Context, Format, Input, Output};
+
+    pub fn convert(xsl_fo: &str) -> fop::Result<Vec<u8>> {
+        let mut pdf = Vec::new();
+        let output = Output::to_writer(Format::Pdf, &mut pdf);
+        let report = process(Input::text(xsl_fo), output, &Context::new())?;
+        for event in &report.events {
+            eprintln!("{event}");
+        }
+        Ok(pdf)
+    }
+    // end of the example
+}
+
+/// The Rust example in the README is the one above, which is compiled, and it converts.
+#[test]
+fn the_example_in_the_readme_works() {
+    let words = |text: &str| {
+        let words = text.split_whitespace().filter(|word| *word != "pub");
+        words.collect::<Vec<_>>().join(" ")
+    };
+    let between = |text: &str, begin: &str, end: &str| {
+        let (_, rest) = text.split_once(begin).expect("test: begin");
+        words(rest.split_once(end).expect("test: end").0)
+    };
+    let readme = include_str!("../README.md");
+    let compiled = between(
+        include_str!("documentation.rs"),
+        "// begin of the example\n",
+        "// end of the example\n",
+    );
+    assert_eq!(between(readme, "```rust\n", "```"), compiled);
+
+    let document = include_str!("corpus/docbook/article.fo");
+    let pdf = example_in_the_readme::convert(document).expect("test: converts");
+    assert!(pdf.starts_with(b"%PDF-1."));
 }

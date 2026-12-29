@@ -1,0 +1,17 @@
+<!-- Dynamic effects, change bars, indexes and flow maps -->
+<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
+  <fo:layout-master-set>
+    <fo:simple-page-master master-name="p" page-width="200pt" page-height="120pt"><fo:region-body margin="20pt"/></fo:simple-page-master>
+    <fo:flow-map flow-map-name="f"><fo:flow-assignment><fo:flow-source-list><fo:flow-name-specifier flow-name-reference="a"/></fo:flow-source-list><fo:flow-target-list><fo:region-name-specifier region-name-reference="xsl-region-body"/></fo:flow-target-list></fo:flow-assignment></fo:flow-map>
+  </fo:layout-master-set>
+  <fo:page-sequence master-reference="p">
+    <fo:flow flow-name="xsl-region-body">
+      <fo:block>One <fo:change-bar-begin change-bar-class="c" change-bar-style="solid"/>two<fo:change-bar-end change-bar-class="c"/> three
+        <fo:multi-switch><fo:multi-case starting-state="show" case-name="a" case-title="A"><fo:block>case <fo:multi-toggle>switch</fo:multi-toggle></fo:block></fo:multi-case><fo:multi-case starting-state="hide" case-name="b" case-title="B"><fo:block>other</fo:block></fo:multi-case></fo:multi-switch>
+        <fo:multi-properties><fo:multi-property-set active-state="link" color="red"/><fo:wrapper>many</fo:wrapper></fo:multi-properties>
+        <fo:scaling-value-citation ref-id="g"/></fo:block>
+      <fo:block id="k" index-key="k">Key <fo:index-range-begin id="r" index-key="k"/>in the range<fo:index-range-end ref-id="r"/></fo:block>
+      <fo:block>Index <fo:index-page-citation-list><fo:index-page-citation-list-separator>;</fo:index-page-citation-list-separator><fo:index-page-citation-range-separator>-</fo:index-page-citation-range-separator><fo:index-key-reference ref-index-key="k"><fo:index-page-number-prefix>[</fo:index-page-number-prefix><fo:index-page-number-suffix>]</fo:index-page-number-suffix></fo:index-key-reference></fo:index-page-citation-list></fo:block>
+    </fo:flow>
+  </fo:page-sequence>
+</fo:root>

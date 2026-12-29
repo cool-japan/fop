@@ -959,10 +959,10 @@ fn a_long_paragraph_takes_linear_work() {
 #[ignore = "measures time"]
 fn eighty_thousand_words() {
     let tree = long_text(80_000);
-    let start = std::time::Instant::now();
+    let start = super::cpu_time::CpuTime::start();
     let pages = Job::new().pages(&tree);
     println!("{} pages in {:?}", pages.len(), start.elapsed());
-    assert!(start.elapsed().as_secs_f64() < 2.0);
+    start.assert_below(2);
 }
 
 /// A document of 300,000 Japanese characters, in paragraphs of `each` characters
@@ -985,9 +985,9 @@ fn three_hundred_thousand_ideographs() {
     for each in [300, 300_000] {
         let tree = japanese_text(each);
         let job = Job::with(japanese());
-        let start = std::time::Instant::now();
+        let start = super::cpu_time::CpuTime::start();
         let pages = job.pages(&tree);
         println!("{each}: {} pages in {:?}", pages.len(), start.elapsed());
-        assert!(start.elapsed().as_secs_f64() < 2.0);
+        start.assert_below(2);
     }
 }

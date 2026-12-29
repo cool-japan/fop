@@ -5,10 +5,10 @@ use super::emoji::{ColorFont, Colored, PictureFonts};
 use crate::engine::{Conversion, Engine};
 use crate::paint::{outline_of, Drawing, FontProblems, Item, Shape, TextRun, TextSource};
 use crate::paint::{readable, win_ansi_char};
-use fop_context::{CollectSink, Context};
+use fop_context::{CollectSink, Context, Event, Severity};
 use fop_fonts::{
-    postscript_name, standard_substitute, FontKey, FontPolicy, FontRequest, FontSet, GlyphId,
-    LoadedFace, PlacedGlyph, StandardFonts, TextStyle,
+    events, postscript_name, standard_substitute, FontKey, FontPolicy, FontRequest, FontSet,
+    GlyphId, LoadedFace, Origin, PlacedGlyph, StandardFonts, TextStyle,
 };
 use fop_types::font_metrics::{StandardFont, StandardGlyph};
 use fop_types::{FopError, Length, Result};
@@ -591,10 +591,16 @@ impl Glyphs {
         let own = self.substitute(conversion, font)?;
         let own_glyph = own.glyph(c).filter(|&glyph| glyph != GlyphId(0));
         // Any other font is better than none, above all for symbols.
-        let other = || {
+        let other = || -> Result<_> {
             let set = conversion.services().fonts.fonts().set();
             match face_for(set, c)? {
-                None => face_for(&super::system_fonts().set, c),
+                None => {
+                    let found = face_for(&super::system_fonts().set, c)?;
+                    if let Some((face, _)) = &found {
+                        self.report_system_font(conversion, font, face)?;
+                    }
+                    Ok(found)
+                }
                 found => Ok(found),
             }
         };
@@ -640,7 +646,9 @@ impl Glyphs {
         }
         let find = |set: &FontSet| standard_substitute(set, font).and_then(|id| set.face(id));
         let set = conversion.services().fonts.fonts().set();
-        let face = find(set).or_else(|| find(&super::system_fonts().set));
+        let own = find(set);
+        let is_own = own.is_some();
+        let face = own.or_else(|| find(&super::system_fonts().set));
         let face = face.ok_or_else(|| {
             FopError::Generic(format!(
                 "PNG and JPEG output needs fonts, but none that can stand in for {} is installed \
@@ -648,8 +656,37 @@ impl Glyphs {
                 font.name()
             ))
         })?;
+        if !is_own {
+            self.report_system_font(conversion, font, &face)?;
+        }
         self.standard.insert(font, Arc::clone(&face));
         Ok(face)
+    }
+
+    /// Reports that a font of the system stands in for a standard one, if the caller has
+    /// chosen fonts without those of the system.
+    fn report_system_font(
+        &self,
+        conversion: &Conversion,
+        font: StandardFont,
+        face: &LoadedFace,
+    ) -> Result<()> {
+        let mut faces = conversion.services().fonts.fonts().set().faces();
+        let is_expected =
+            self.system.is_some() || faces.any(|(_, face)| face.origin == Origin::System);
+        if is_expected {
+            return Ok(());
+        }
+        let (font, name) = (font.name(), postscript_name(face));
+        let message = format!(
+            "{font} is drawn with {name}, a font of the system, because there is no similar font \
+             among those that may be used"
+        );
+        let event = Event::new(events::SYSTEM_FONT_USED, Severity::Warning, message)
+            .with_param("subject", font)
+            .with_param("substitute", name);
+        conversion.context().report(event)?;
+        Ok(())
     }
 }
 

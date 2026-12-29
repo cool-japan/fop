@@ -1,0 +1,4 @@
+pump.fo
+  source: written for this corpus by the FOP project, in the style of what the DITA-OT PDF plug-in and the DocBook XSL stylesheets write; no code or generated text of them is included
+  licence: Apache-2.0, as the rest of the repository
+  kind: reconstructed

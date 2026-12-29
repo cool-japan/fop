@@ -24,6 +24,7 @@ fn tagged(fo: &str, tree: &FoTree) -> Vec<u8> {
     let renderer = PdfRenderer::for_conversion(&conversion);
     let mut settings = renderer.document(tree);
     settings.accessible = true;
+    settings.compress = false;
     let pdf = renderer.convert_with(settings, tree);
     pdf.expect("test: a tagged file")
 }
@@ -60,6 +61,31 @@ fn read_element(element: &TaggedElement, text: &mut String) {
     if is_block(&element.kind) {
         text.push(' ');
     }
+}
+
+/// All text of a tagged file in the order of its structure
+pub fn text_in_order(fo: &str, tree: &FoTree) -> (Vec<u8>, String) {
+    let pdf = tagged(fo, tree);
+    let mut text = String::new();
+    read(&PdfValidator::new().structure(&pdf), &mut text);
+    (pdf, text)
+}
+
+/// How many marked contents are in one that has a number. ISO 32000-1, 14.6.1, allows that,
+/// but poppler takes the end of the inner one for that of the outer one, and does not find the
+/// text after it.
+fn nested_marks(pdf: &[u8]) -> usize {
+    let mut open: Vec<bool> = Vec::new();
+    let mut count = 0;
+    for line in pdf.split(|byte| *byte == b'\n') {
+        if line.ends_with(b" BDC") || line.ends_with(b" BMC") {
+            count += usize::from(open.contains(&true));
+            open.push(line.windows(6).any(|part| part == b"/MCID "));
+        } else if line == b"EMC" {
+            open.pop();
+        }
+    }
+    count
 }
 
 /// The text that a document should have
@@ -243,6 +269,7 @@ fn compare(name: &str, fo: &str, tree: &FoTree) {
         "{name}: {:?}",
         result.issues()
     );
+    assert_eq!(nested_marks(&pdf), 0, "{name}");
     let elements = PdfValidator::new().structure(&pdf);
     // Among them is that every row of a table has the same columns.
     let accessible = PdfValidator::new().with_pdfua().validate_pdf(&pdf);

@@ -506,32 +506,15 @@ fn soft_hyphens_show_at_the_end_of_lines() {
     assert_eq!(pdf.matches("-) Tj").count(), 1, "{pdf}");
 }
 
-/// `fox:border-radius` with two radii in every format. The box is 100pt by 60pt at (20, 20), so
-/// that its corners are quarters of ellipses from (20, 30) to (40, 20) and so on, and those of
-/// the inner edge of the border from (22, 30) to (40, 22).
-#[test]
-fn corners_are_the_same_ellipses_in_all_formats() {
-    let fo = r##"<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format"
-        xmlns:fox="http://xmlgraphics.apache.org/fop/extensions">
-      <fo:layout-master-set>
-        <fo:simple-page-master master-name="p" page-width="140pt" page-height="100pt">
-          <fo:region-body margin="20pt"/>
-        </fo:simple-page-master>
-      </fo:layout-master-set>
-      <fo:page-sequence master-reference="p"><fo:flow flow-name="xsl-region-body">
-        <fo:block-container height="56pt" border="2pt solid #0000ff" margin="0pt"
-          background-color="#ffff00" fox:border-radius="20pt 10pt"><fo:block/></fo:block-container>
-      </fo:flow></fo:page-sequence></fo:root>"##;
-    let tree = fop_core::FoTreeBuilder::new()
-        .parse_str(fo)
-        .expect("test: a tree");
-    let ps = fop_render::PsRenderer::new().convert(&tree);
+/// The ends of all curves in PDF, PostScript and SVG, without a page
+fn ends_of_curves(tree: &fop_core::FoTree) -> [Vec<(i32, i32)>; 3] {
+    let ps = fop_render::PsRenderer::new().convert(tree);
     let ps = ps.expect("test: PostScript");
-    let svg = fop_render::SvgRenderer::new().convert(&tree);
+    let svg = fop_render::SvgRenderer::new().convert(tree);
     let svg = svg.expect("test: SVG").to_string();
-    let mut settings = fop_render::PdfRenderer::new().document(&tree);
+    let mut settings = fop_render::PdfRenderer::new().document(tree);
     settings.compress = false;
-    let pdf = fop_render::PdfRenderer::new().convert_with(settings, &tree);
+    let pdf = fop_render::PdfRenderer::new().convert_with(settings, tree);
     let pdf: String = pdf
         .expect("test: PDF")
         .into_iter()
@@ -562,6 +545,45 @@ fn corners_are_the_same_ellipses_in_all_formats() {
         });
         ends(curves.collect())
     };
+    [by_operator(&pdf, " c"), by_operator(&ps, " C"), in_svg]
+}
+
+/// The pixels of every page, one for each point
+fn pixels(tree: &fop_core::FoTree) -> Vec<Vec<[u8; 3]>> {
+    let raster = fop_render::RasterRenderer::new(72);
+    let pages = raster.convert(tree, fop_render::RasterFormat::Png);
+    let pages = pages.expect("test: PNG").into_iter().map(|png| {
+        let decoder = oxiarc_png::Decoder::new(Cursor::new(png));
+        let mut reader = decoder.read_info().expect("test: PNG");
+        let mut pixels = vec![0; reader.output_buffer_size().expect("test: a size")];
+        let info = reader.next_frame(&mut pixels).expect("test: pixels");
+        let samples = info.color_type.samples();
+        let pixels = pixels.chunks_exact(samples);
+        pixels.map(|pixel| [pixel[0], pixel[1], pixel[2]]).collect()
+    });
+    pages.collect()
+}
+
+/// `fox:border-radius` with two radii in every format. The box is 100pt by 60pt at (20, 20), so
+/// that its corners are quarters of ellipses from (20, 30) to (40, 20) and so on, and those of
+/// the inner edge of the border from (22, 30) to (40, 22).
+#[test]
+fn corners_are_the_same_ellipses_in_all_formats() {
+    let fo = r##"<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format"
+        xmlns:fox="http://xmlgraphics.apache.org/fop/extensions">
+      <fo:layout-master-set>
+        <fo:simple-page-master master-name="p" page-width="140pt" page-height="100pt">
+          <fo:region-body margin="20pt"/>
+        </fo:simple-page-master>
+      </fo:layout-master-set>
+      <fo:page-sequence master-reference="p"><fo:flow flow-name="xsl-region-body">
+        <fo:block-container height="56pt" border="2pt solid #0000ff" margin="0pt"
+          background-color="#ffff00" fox:border-radius="20pt 10pt"><fo:block/></fo:block-container>
+      </fo:flow></fo:page-sequence></fo:root>"##;
+    let tree = fop_core::FoTreeBuilder::new()
+        .parse_str(fo)
+        .expect("test: a tree");
+    let [pdf, ps, svg] = ends_of_curves(&tree);
     let expected = [
         (20, 30),
         (22, 30),
@@ -575,22 +597,12 @@ fn corners_are_the_same_ellipses_in_all_formats() {
     // `y` goes upwards in PDF and PostScript, and the box is in the middle of the page.
     let mut mirrored = expected.map(|(x, y)| (x, 100 - y));
     mirrored.sort_unstable();
-    assert_eq!(by_operator(&pdf, " c"), expected);
-    assert_eq!(by_operator(&ps, " C"), expected);
-    assert_eq!(in_svg, mirrored);
+    assert_eq!(pdf, expected);
+    assert_eq!(ps, expected);
+    assert_eq!(svg, mirrored);
 
-    let raster = fop_render::RasterRenderer::new(72);
-    let png = raster.convert(&tree, fop_render::RasterFormat::Png);
-    let png = png.expect("test: PNG").remove(0);
-    let decoder = oxiarc_png::Decoder::new(Cursor::new(png));
-    let mut reader = decoder.read_info().expect("test: PNG");
-    let mut pixels = vec![0; reader.output_buffer_size().expect("test: a size")];
-    let info = reader.next_frame(&mut pixels).expect("test: pixels");
-    let samples = info.color_type.samples();
-    let at = |x: usize, y: usize| {
-        let start = (y * 140 + x) * samples;
-        [pixels[start], pixels[start + 1], pixels[start + 2]]
-    };
+    let pages = pixels(&tree);
+    let at = |x: usize, y: usize| pages[0][y * 140 + x];
     let (white, blue, yellow) = ([255; 3], [0, 0, 255], [255, 255, 0]);
     for (x, y, color) in [
         // On the diagonal of the corner, the ellipse with the centre (40, 30) is at (25.9, 22.9).
@@ -605,5 +617,74 @@ fn corners_are_the_same_ellipses_in_all_formats() {
         (28, 20, white),
     ] {
         assert_eq!(at(x, y), color, "({x}, {y})");
+    }
+}
+
+/// A box that goes on on the next page has its round corners where it begins and where it ends:
+/// the border is cut at the break, as if the box had not been divided (CSS Backgrounds and
+/// Borders 3, 6.1, `slice`, which is what `fox:border-radius` had always meant).
+///
+/// On each page it is 100pt wide and 52pt high, at (20, 20).
+#[test]
+fn corners_are_round_on_both_pages_of_a_box() {
+    let part = r#"<fo:block-container height="50pt"><fo:block/></fo:block-container>"#;
+    let fo = format!(
+        r##"<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format"
+        xmlns:fox="http://xmlgraphics.apache.org/fop/extensions">
+      <fo:layout-master-set>
+        <fo:simple-page-master master-name="p" page-width="140pt" page-height="100pt">
+          <fo:region-body margin="20pt"/>
+        </fo:simple-page-master>
+      </fo:layout-master-set>
+      <fo:page-sequence master-reference="p"><fo:flow flow-name="xsl-region-body">
+        <fo:block border="2pt solid #0000ff" margin="0pt" background-color="#ffff00"
+          fox:border-radius="10pt">{part}{part}</fo:block>
+      </fo:flow></fo:page-sequence></fo:root>"##
+    );
+    let tree = fop_core::FoTreeBuilder::new().parse_str(&fo);
+    let tree = tree.expect("test: a tree");
+    // Between which points each corner goes, for the outer and the inner edge of the border:
+    // the upper ones on the first page, and the lower ones on the second page
+    let from_top = [
+        [(20, 30), (30, 20)],
+        [(22, 30), (30, 22)],
+        [(110, 20), (120, 30)],
+        [(110, 22), (118, 30)],
+        [(20, 62), (30, 72)],
+        [(22, 62), (30, 70)],
+        [(110, 72), (120, 62)],
+        [(110, 70), (118, 62)],
+    ];
+    let from_below = from_top.map(|edge| edge.map(|(x, y)| (x, 100 - y)));
+    let [pdf, ps, svg] = ends_of_curves(&tree);
+    for (ends, edges) in [(pdf, from_below), (ps, from_below), (svg, from_top)] {
+        // Each curve has one of the points as its end, and there are no other curves.
+        let is_there = |edge: &[(i32, i32); 2]| edge.iter().any(|point| ends.contains(point));
+        assert!(edges.iter().all(is_there), "{ends:?}");
+        let points = edges.as_flattened();
+        assert!(ends.iter().all(|end| points.contains(end)), "{ends:?}");
+    }
+
+    let pages = pixels(&tree);
+    assert_eq!(pages.len(), 2);
+    let (white, blue, yellow) = ([255; 3], [0, 0, 255], [255, 255, 0]);
+    for (page, x, y, color) in [
+        // Beside the curves, on the lines, and where the box is cut
+        (0, 21, 21, white),
+        (0, 118, 21, white),
+        (0, 70, 20, blue),
+        (0, 20, 71, blue),
+        (0, 119, 71, blue),
+        (0, 70, 71, yellow),
+        (0, 70, 73, white),
+        (1, 20, 20, blue),
+        (1, 119, 20, blue),
+        (1, 70, 20, yellow),
+        (1, 21, 70, white),
+        (1, 118, 70, white),
+        (1, 70, 71, blue),
+    ] {
+        let found = pages[page][y * 140 + x];
+        assert_eq!(found, color, "({x}, {y}) on page {}", page + 1);
     }
 }

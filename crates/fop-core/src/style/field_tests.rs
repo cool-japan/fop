@@ -172,7 +172,7 @@ fields! {
     "grouping-size" => { page.grouping_size = Some(3); }
     "height" => { dimensions.block_progression = range(70.0); }
     "hyphenate" => { language.hyphenate = true; }
-    "hyphenation-character" => { language.hyphenation_character = '~'; }
+    "hyphenation-character" => { language.hyphenation_character = Some('~'); }
     "hyphenation-keep" => { language.hyphenation_keep = HyphenationKeep::Page; }
     "hyphenation-ladder-count" => { language.hyphenation_ladder_count = Some(3); }
     "hyphenation-push-character-count" => { language.hyphenation_push_character_count = 3; }
@@ -287,7 +287,7 @@ fields! {
     "word-spacing" => { text.word_spacing = Spacing::Space(space(1.0)); }
     "wrap-option" => { text.wrap = false; }
     "writing-mode" => { language.writing_mode = WritingMode::RlTb; }
-    "xml:lang" => { language.language = Some("ja".into()); }
+    "xml:lang" => { language.language = Some("ja".into()); language.tag = Some("ja".into()); }
     "z-index" => { position.z_index = Some(5); }
 }
 

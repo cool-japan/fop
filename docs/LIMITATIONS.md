@@ -30,6 +30,7 @@ fail, and all others must pass. `cargo test --test corpus known_failures --
 <!-- corpus results: generated, do not edit -->
 | Document | Content | Passed | Checks |
 |---|---|--:|--:|
+| [bilingual/annual-report](../tests/corpus/bilingual/annual-report.fo) | A report in Japanese and English side by side, with a table of figures and a footnote | 28 | 28 |
 | [block/baseline](../tests/corpus/block/baseline.fo) | Position of the baseline in a line area (XSL-FO 1.1, 4.5 and 7.16.4) | 7 | 7 |
 | [block/borders-at-breaks](../tests/corpus/block/borders-at-breaks.fo) | Borders and padding of a block at a page break (XSL-FO 1.1, 4.3.1, 7.8.5 and 7.8.31: the initial conditionality is discard) | 25 | 25 |
 | [block/empty](../tests/corpus/block/empty.fo) | Blocks without content (XSL-FO 1.1, 4.2.5, rule 3d, and 4.3.1) | 14 | 14 |
@@ -41,6 +42,8 @@ fail, and all others must pass. `cargo test --test corpus known_failures --
 | [block/space-conditionality](../tests/corpus/block/space-conditionality.fo) | Conditional space (XSL-FO 1.1, 4.3.1 and 7.11.5: the initial conditionality is discard) | 9 | 9 |
 | [block/svg-figures](../tests/corpus/block/svg-figures.fo) | SVG images in the document and in a data: URI are painted as shapes | 12 | 12 |
 | [block/widows-orphans](../tests/corpus/block/widows-orphans.fo) | orphans and widows, which are 2 by default (XSL-FO 1.1, 7.20.6 and 7.20.7) | 16 | 16 |
+| [catalogue/garden](../tests/corpus/catalogue/garden.fo) | A catalogue with a picture for each product in two columns, and headings over both of them | 22 | 22 |
+| [certificate/sailing-course](../tests/corpus/certificate/sailing-course.fo) | A certificate in landscape with frames, centred lines, a seal, and text that runs up at the edge | 23 | 23 |
 | [column/breaks-and-tables](../tests/corpus/column/breaks-and-tables.fo) | Breaks and keeps in columns, and a table that goes on from a column to a page with one column (XSL-FO 1.1, 7.20.1 to 7.20.3) | 15 | 15 |
 | [column/notes-and-floats](../tests/corpus/column/notes-and-floats.fo) | Before-floats are above all columns of a page and footnotes below them (XSL-FO 1.1, 6.4.14 and 6.12.3) | 15 | 15 |
 | [column/sections](../tests/corpus/column/sections.fo) | Sections of equal span: columns of equal height before a heading over both of them (XSL-FO 1.1, 6.4.14 and 7.21.4) | 16 | 16 |
@@ -48,6 +51,7 @@ fail, and all others must pass. `cargo test --test corpus known_failures --
 | [container/side-floats](../tests/corpus/container/side-floats.fo) | Text beside floats to the line where they end, with page breaks in between (block-18, inline-v10) | 18 | 18 |
 | [container/turned](../tests/corpus/container/turned.fo) | Block-containers with heights, turns, clipping and positions in each other (block-16) | 15 | 15 |
 | [container/window-letter](../tests/corpus/container/window-letter.fo) | The address window of an envelope by absolute and fixed position (block-16) | 13 | 13 |
+| [contract/service-agreement](../tests/corpus/contract/service-agreement.fo) | A contract with numbered clauses in nested lists, a footnote, and places for signatures | 31 | 31 |
 | [dita/topic](../tests/corpus/dita/topic.fo) | a topic as the DITA-OT PDF plug-in writes it | 13 | 13 |
 | [docbook/article](../tests/corpus/docbook/article.fo) | an article as the DocBook XSL 1.x stylesheets write it | 21 | 21 |
 | [docbook/book](../tests/corpus/docbook/book.fo) | a book with contents, running heads and page number formats | 20 | 20 |
@@ -72,6 +76,7 @@ fail, and all others must pass. `cargo test --test corpus known_failures --
 | [list/alternating-pages](../tests/corpus/list/alternating-pages.fo) | An item goes on over pages of different widths, with both of its sides (XSL-FO 1.1, 6.4.10 and 6.8.3) | 15 | 15 |
 | [list/labels-and-bodies](../tests/corpus/list/labels-and-bodies.fo) | Labels and bodies of list items stand side by side (XSL-FO 1.1, 6.8, 7.14.6 and 7.30.11 to 7.30.14) | 22 | 22 |
 | [list/page-breaks](../tests/corpus/list/page-breaks.fo) | List items are broken across pages, on both sides at the same time (XSL-FO 1.1, 4.8, 6.8.3 and 7.20) | 20 | 20 |
+| [manual/pump](../tests/corpus/manual/pump.fo) | The manual of a machine in A5: contents, warnings in boxes with a sign, pictures, steps and a table of faults | 42 | 42 |
 | [notes/before-floats](../tests/corpus/notes/before-floats.fo) | Before-floats stand above the text of their page, or of the next one if there is no room (block-18) | 13 | 13 |
 | [notes/footnotes](../tests/corpus/notes/footnotes.fo) | Footnotes stand at the end of the page of their citation, below the separator, and go on on the next page (page-13) | 16 | 16 |
 | [page/body-sizes](../tests/corpus/page/body-sizes.fo) | A paragraph on pages with bodies of different sizes (XSL-FO 1.1, 6.4.7 to 6.4.12 and 7.20.7) | 23 | 23 |
@@ -89,6 +94,7 @@ fail, and all others must pass. `cargo test --test corpus known_failures --
 | [robust/huge-length](../tests/corpus/robust/huge-length.fo) | A length that cannot be represented must not overflow | 5 | 5 |
 | [robust/invalid-values](../tests/corpus/robust/invalid-values.fo) | A property with an invalid value is treated as if it had not been given; the formatter should warn and continue | 8 | 8 |
 | [robust/non-ascii-colour](../tests/corpus/robust/non-ascii-colour.fo) | A colour value with multi-byte characters is invalid, not a reason to crash | 6 | 6 |
+| [statement/bank-account](../tests/corpus/statement/bank-account.fo) | A statement of account over three pages, with boxes in its header and totals at the end | 33 | 33 |
 | [style/colour-notations](../tests/corpus/style/colour-notations.fo) | Text colour in all common notations (XSL-FO 1.1, 5.9.11 and 5.10.2) | 14 | 14 |
 | [style/japanese-without-font](../tests/corpus/style/japanese-without-font.fo) | Japanese text is painted with a fallback font instead of question marks | 6 | 6 |
 | [style/letter-spacing](../tests/corpus/style/letter-spacing.fo) | letter-spacing is part of the PDF text state and must be reset (XSL-FO 1.1, 7.17.2) | 6 | 6 |
@@ -105,7 +111,7 @@ fail, and all others must pass. `cargo test --test corpus known_failures --
 | [text/hyphenation-limits](../tests/corpus/text/hyphenation-limits.fo) | hyphenation-ladder-count, hyphenation-push-character-count, hyphenation-character and hyphenate (XSL-FO 1.1, 7.10 and 7.16.1) | 9 | 9 |
 | [text/hyphenation](../tests/corpus/text/hyphenation.fo) | Words are divided where the dictionaries of their language divide them, and the hyphen counts for the width of justified lines (XSL-FO 1.1, 7.10 and 7.16.9) | 14 | 14 |
 | [text/spaces-at-inline-boundaries](../tests/corpus/text/spaces-at-inline-boundaries.fo) | White space at inline boundaries (XSL-FO 1.1, 7.16.8: only space around line ends is removed) | 7 | 7 |
-| **Total** | | **995** | **995** |
+| **Total** | | **1174** | **1174** |
 <!-- end of corpus results -->
 
 The numbers count checks, not features. A document that fails one check may
@@ -123,7 +129,9 @@ still be unusable.
 - The aural properties, such as `speak` and `volume`, have no effect (warning).
 - Properties that only serve something without an effect have no warning of their own, such
   as those for indexes and change bars. `content-type` has
-  none either: the type of a picture is seen from its content.
+  none either: the type of a picture is seen from its content. The
+  [table at the end](#all-objects-and-properties) has every property.
+- `fo:color-profile` has no effect (warning): `rgb-icc()` shows the sRGB values in it.
 - The fonts of the system (`font="caption"`, `system-font()`) are not known (warning).
 
 ## Text and inline content
@@ -150,7 +158,9 @@ still be unusable.
 - Words with digits, addresses and the like are not hyphenated, and a word with a soft hyphen
   (U+00AD) is divided only there. Soft hyphens work without `hyphenate="true"`, too.
 - An added hyphen is shown in every script, also in those of India. In a PDF file its text is
-  a soft hyphen. Some readers nevertheless copy a hyphen or the end of the line.
+  a soft hyphen. Some readers nevertheless copy a hyphen or the end of the line. It is the
+  character U+2010, or `-` in fonts that have no U+2010 or a much wider one, as fonts for
+  Chinese and Japanese do. A `hyphenation-character` in the document is used as it is.
 - `hyphenation-keep` and `hyphenation-ladder-count` give way, with a warning, if there is no
   other way to set the text.
 - A word that is wider than its line, and cannot be hyphenated so that it fits, is broken at
@@ -169,10 +179,13 @@ still be unusable.
 
 - A page sequence has one `fo:flow`, and a page one `fo:region-body`. Further ones, and
   flow maps, are left out with a warning.
-- Vertical writing modes have no effect (warning). `reference-orientation` works.
+- With a vertical writing mode, lines stay horizontal (warning), but the properties that depend
+  on the writing mode are taken as in vertical text: the `width` of such a container is its
+  `block-progression-dimension`, which here is its height. `reference-orientation` works.
 - `overflow="repeat"` of a container, and `clip` of a region with a rectangle, have no
   effect (warning).
-- A page whose region body has no width or height ends the conversion with an error.
+- A page whose region body has no width or height ends the conversion with an error. One that
+  reaches beyond the paper gives a warning (`layout.content-overflow`).
 - `page-width="indefinite"` has no effect if the height is not `indefinite` too (warning).
 - On a page with very many columns, or with columns that are very narrow, not every way to
   divide the text is tried (warning `layout.many-columns`, once for each such page).
@@ -180,10 +193,18 @@ still be unusable.
 
 ## Tables
 
-- The `height` of `fo:table`, a `writing-mode` of a table that is not that around it, and
-  `visibility="collapse"` of a column have no effect (warning). A row with it is left out, but
-  what its cells contain does not count for the widths of columns either, and cells that span
-  it are not clipped.
+- The `height` of `fo:table` is the least one, as in CSS 2.1 (17.5.3): if the rows need less,
+  the last one that is not in the header or footer grows, but not beyond a page. A table with a
+  height but without rows, or with a row that is higher than a page, has no height (warnings).
+  A maximum (`max-height`, `block-progression-dimension.maximum`) cannot make rows lower; a table
+  that is higher has a warning.
+- A `writing-mode` of a table that is not that around it has no effect (warning).
+- Rows and columns with `visibility="collapse"` are left out. What the cells of such a row, or
+  the cells that are only in such a column, contain does not count for widths and heights, and
+  cells that span it are not clipped. A column without a fixed width leaves its share to the
+  others.
+- A second `fo:table-header` or `fo:table-footer` is an error in the document (warning). It is
+  set as a part of the body where it stands, and is one in tagged PDF.
 - A caption beside its table (`caption-side="start"` or `"end"` and the like) is put before or
   after it (warning).
 - A header or footer with an `fo:retrieve-table-marker` has the same height on all pages where
@@ -204,21 +225,25 @@ still be unusable.
 - A gradient as `background-image`, an extension, is not painted, and
   `background-attachment="fixed"` counts as `scroll` (warnings).
 - Rounded corners (`fox:border-radius`, `fox:border-before-start-radius` and so on, with one
-  or two lengths, as in Apache FOP) need borders that are solid or double and alike on all
-  sides, or none. The picture of a background and the content are not cut off by them (warning
-  for the picture).
+  or two lengths, as in Apache FOP) need borders that are solid or double. Each corner is
+  judged by itself: the two borders that meet there have to be alike in style and colour, or
+  one or both are missing; it is square otherwise (warning). The content is not cut off by
+  round corners; backgrounds are, with their pictures.
+- The filters of an SVG picture have an allowance of work, about two seconds of a usual
+  computer. Beyond it they are calculated with fewer pixels, and those that are still too much
+  are left out (warnings): what they apply to is painted without them.
 
 ## Output formats
 
 | Format | Limits |
 |---|---|
 | PDF | The standard fonts are not embedded; all others are, but no Type 1 or CFF2 fonts, and WOFF only in WebAssembly. A character without a font is printed as a box. `show-destination="new"` opens a new window only for PDF files on the same computer (warning otherwise). Of `pdf:catalog`, only the entries in [USAGE.md](../crates/fop-cli/USAGE.md#what-a-document-can-say-about-its-pdf-file) have an effect. Links can lead to embedded files, bookmarks cannot (warning). PDF/X, forms and PDF 2.0 are missing |
-| Tagged PDF, PDF/UA | `-a` writes the structure of the document, and `--pdf-ua` writes PDF/UA-1 or fails with a list of what stands in the way. The structure was compared with the documents by the validator of this program for the whole acceptance corpus and for random documents, and looked at with `pdfinfo` of poppler for some of them. **No independent validator** such as veraPDF or PAC was run, and no screen reader was tried. What only people can judge is not checked: whether a text describes its picture, whether headings are marked with `role` (an `fo:block` is a paragraph otherwise), whether tables are used for tables, and contrast. PDF/UA leaves out links in headers and footers (warning). A `role` with a URI has no effect (warning). `keep-empty-tags` of the configuration file has none either: of the objects without content only cells of tables get a tag. Below `fo:root`, only language, script and country of `xml:lang` are written, not variants such as in `de-1996` or private languages. With `-a` alone, roles that do not fit into each other are written as they are; `--validate --strict` finds them, and `--pdf-ua` refuses them. The tree is in memory until the end of the file, unlike the pages |
+| Tagged PDF, PDF/UA | `-a` writes the structure of the document, and `--pdf-ua` writes PDF/UA-1 or fails with a list of what stands in the way. The structure was compared with the documents by the validator of this program for the whole acceptance corpus and for random documents, and looked at with `pdfinfo` of poppler for some of them. **No independent validator** such as veraPDF or PAC was run, and no screen reader was tried. What only people can judge is not checked: whether a text describes its picture, whether headings are marked with `role` (an `fo:block` is a paragraph otherwise), whether tables are used for tables, and contrast. PDF/UA leaves out links in headers and footers (warning). A `role` with a URI has no effect (warning). `keep-empty-tags` of the configuration file has none either: of the objects without content only cells of tables get a tag. An `xml:lang` that is not a language tag is left out (warning `render.language-ignored`). With `-a` alone, roles that do not fit into each other are written as they are; `--validate --strict` finds them, and `--pdf-ua` refuses them. The tree is in memory until the end of the file, unlike the pages |
 | PDF/A | `--pdfa` writes PDF/A-1a, 1b, 2a, 2b, 2u, 3a, 3b and 3u, or fails with a list of what stands in the way. The files are written to the rules of ISO 19005-1, -2 and -3, and checked by the validator of this program only, **not with an independent validator** such as veraPDF. All text has to be in embedded fonts; similar ones of the system, such as Liberation, take the place of the standard fonts. Level A has the structure of tagged PDF, with the limits above; in PDF/A-1a, the groups of rows of a table have no elements, because PDF 1.4 has none. Colours in CMYK are refused, because the output intent is sRGB. PDF/A-1 refuses transparency; that of pictures can be mixed with white. It also refuses pictures with 16 bits per component and leaves out ICC profiles of version 4 (warning). In a packet of XMP metadata, unknown properties without an extension schema and values of the wrong type are refused; the properties for TIFF and EXIF are not checked. PDF/A-2 refuses embedded files, even those that are PDF/A |
 | Encryption | Passwords on the command line can be seen by other users of the computer; in a configuration file they are plain text. Encrypted files cannot be checked with `--render-verify` |
 | SVG | Fonts are named, not embedded. Without them, a viewer shows other letters, but in the right places; Arabic and Indian words have one place each. Links to other pages are left out (warning) |
 | PostScript | The standard fonts have to be in the printer. Other fonts are embedded as outlines (type 3), which printers do not hint. A character without a font is printed as a box. Transparent colours are mixed with white, not with what lies beneath. No EPS, duplex or tray options |
-| PNG, JPEG | The standard fonts are drawn with similar ones of the system, such as Liberation; without any, the conversion of such a text fails. Characters that only a coloured font of the system has, such as many emoji, are shown, but with the warning `fonts.glyph-missing`; glyphs of the font table `SVG ` have one colour |
+| PNG, JPEG | The standard fonts are drawn with similar ones of the system, such as Liberation, even with `--no-system-fonts` (warning `fonts.system-font-used`); without any, the conversion of such a text fails. Characters that only a coloured font of the system has, such as many emoji, are shown, but with the warning `fonts.glyph-missing`; glyphs of the font table `SVG ` have one colour |
 | Plain text | Borders are not drawn, and there are no options for the encoding or the pitch |
 
 ## Command line, XSLT and bindings
@@ -236,7 +261,12 @@ still be unusable.
   not the length of a string or of a sequence, or the memory for many of them at once: a
   hostile stylesheet that makes them longer and longer uses up the memory before the time
   limit ends it. Run those of strangers in a process with a limit of its own.
-- The time limit works at any moment, except while the document is parsed.
+- The time limit and Ctrl-C work at any moment, except while the document is parsed and while
+  one filter of an SVG picture is calculated. A filter does not begin if the time that is left
+  is not enough for it. While `--validate` checks the PDF, Ctrl-C works, but the time limit only
+  after it.
+- A run that is ended by force (SIGKILL, or a loss of power) leaves its temporary files; see
+  [USAGE.md](../crates/fop-cli/USAGE.md#output-files-and-failures).
 - `--validate-only` calls a document valid if it can be read. Elements that are
   not allowed where they are give a warning only.
 - In WebAssembly, everything that a document, a stylesheet or the configuration names has to
@@ -273,9 +303,386 @@ The command line is compatible for the options that are implemented, but the
 output is not. Do not replace Apache FOP with this version. Most extensions
 (`fox:`; those that work are the rounded corners, `fox:destination`, `fox:alt-text`,
 `fox:abbreviation` and `fox:header`), the intermediate format, the area tree as XML, and the
-formats PCL, AFP, RTF and TIFF are missing. A line is 1.2 times as high as the font size by default, as
-in Apache FOP. A page without a size is A4. A migration guide will follow when the output
-can be compared.
+formats PCL, AFP, RTF and TIFF are missing. The guide
+[Moving from Apache FOP](README.md#moving-from-apache-fop) goes through options, configuration,
+interfaces, extensions and differences of the output. The output was not compared with that of
+Apache FOP.
+
+## All objects and properties
+
+What every formatting object and property of XSL-FO 1.1 does in this version. A test sets
+each property on the objects that it applies to and compares the PDF files, so "yes" says
+that the property changes the output, not that it does all that the Recommendation asks for;
+the sections above say what is missing. "Warning" means that the program says so when it reads
+a document. The tables are generated with
+
+```bash
+FOP_UPDATE_DOCS=1 cargo test --test properties
+```
+
+and that test fails if one of them is wrong, or if something has no effect without a warning
+or a reason here.
+
+<!-- objects and properties: generated, do not edit -->
+| Object | Effect |
+|---|---|
+| `fo:basic-link` | yes |
+| `fo:bidi-override` | yes |
+| `fo:block` | yes |
+| `fo:block-container` | yes |
+| `fo:bookmark` | yes |
+| `fo:bookmark-title` | yes |
+| `fo:bookmark-tree` | yes |
+| `fo:change-bar-begin` | none (warning) |
+| `fo:change-bar-end` | none, like `fo:change-bar-begin` |
+| `fo:character` | yes |
+| `fo:color-profile` | none (warning) |
+| `fo:conditional-page-master-reference` | yes |
+| `fo:declarations` | yes |
+| `fo:external-graphic` | yes |
+| `fo:float` | yes |
+| `fo:flow` | yes |
+| `fo:flow-assignment` | none (warning) |
+| `fo:flow-map` | none (warning) |
+| `fo:flow-name-specifier` | none (warning) |
+| `fo:flow-source-list` | none (warning) |
+| `fo:flow-target-list` | none (warning) |
+| `fo:folio-prefix` | yes |
+| `fo:folio-suffix` | yes |
+| `fo:footnote` | yes |
+| `fo:footnote-body` | yes |
+| `fo:index-key-reference` | none (warning) |
+| `fo:index-page-citation-list` | none (warning) |
+| `fo:index-page-citation-list-separator` | none (warning) |
+| `fo:index-page-citation-range-separator` | none (warning) |
+| `fo:index-page-number-prefix` | none (warning) |
+| `fo:index-page-number-suffix` | none (warning) |
+| `fo:index-range-begin` | none (warning) |
+| `fo:index-range-end` | none (warning) |
+| `fo:initial-property-set` | yes |
+| `fo:inline` | yes |
+| `fo:inline-container` | yes |
+| `fo:instream-foreign-object` | yes |
+| `fo:layout-master-set` | yes |
+| `fo:leader` | yes |
+| `fo:list-block` | yes |
+| `fo:list-item` | yes |
+| `fo:list-item-body` | yes |
+| `fo:list-item-label` | yes |
+| `fo:marker` | yes |
+| `fo:multi-case` | yes |
+| `fo:multi-properties` | yes |
+| `fo:multi-property-set` | none: a page has no interaction |
+| `fo:multi-switch` | yes |
+| `fo:multi-toggle` | yes |
+| `fo:page-number` | yes |
+| `fo:page-number-citation` | yes |
+| `fo:page-number-citation-last` | yes |
+| `fo:page-sequence` | yes |
+| `fo:page-sequence-master` | yes |
+| `fo:page-sequence-wrapper` | yes |
+| `fo:region-after` | yes |
+| `fo:region-before` | yes |
+| `fo:region-body` | yes |
+| `fo:region-end` | yes |
+| `fo:region-name-specifier` | none (warning) |
+| `fo:region-start` | yes |
+| `fo:repeatable-page-master-alternatives` | yes |
+| `fo:repeatable-page-master-reference` | yes |
+| `fo:retrieve-marker` | yes |
+| `fo:retrieve-table-marker` | yes |
+| `fo:root` | yes |
+| `fo:scaling-value-citation` | none (warning) |
+| `fo:simple-page-master` | yes |
+| `fo:single-page-master-reference` | yes |
+| `fo:static-content` | yes |
+| `fo:table` | yes |
+| `fo:table-and-caption` | yes |
+| `fo:table-body` | yes |
+| `fo:table-caption` | yes |
+| `fo:table-cell` | yes |
+| `fo:table-column` | yes |
+| `fo:table-footer` | yes |
+| `fo:table-header` | yes |
+| `fo:table-row` | yes |
+| `fo:title` | none (warning) |
+| `fo:wrapper` | yes |
+
+| Property | Effect | Values without an effect (warning) |
+|---|---|---|
+| `absolute-position` | yes |  |
+| `active-state` | none: a page has no interaction |  |
+| `alignment-adjust` | yes |  |
+| `alignment-baseline` | yes |  |
+| `allowed-height-scale` | none (warning) |  |
+| `allowed-width-scale` | none (warning) |  |
+| `auto-restore` | none: a page has no interaction |  |
+| `azimuth` | none (warning) |  |
+| `background` | yes |  |
+| `background-attachment` | none (warning) |  |
+| `background-color` | yes |  |
+| `background-image` | yes |  |
+| `background-position` | yes |  |
+| `background-position-horizontal` | yes |  |
+| `background-position-vertical` | yes |  |
+| `background-repeat` | yes |  |
+| `baseline-shift` | yes |  |
+| `blank-or-not-blank` | yes |  |
+| `block-progression-dimension` | yes |  |
+| `border` | yes |  |
+| `border-after-color` | yes |  |
+| `border-after-precedence` | yes |  |
+| `border-after-style` | yes |  |
+| `border-after-width` | yes |  |
+| `border-before-color` | yes |  |
+| `border-before-precedence` | yes |  |
+| `border-before-style` | yes |  |
+| `border-before-width` | yes |  |
+| `border-bottom` | yes |  |
+| `border-bottom-color` | yes |  |
+| `border-bottom-style` | yes |  |
+| `border-bottom-width` | yes |  |
+| `border-collapse` | yes |  |
+| `border-color` | yes |  |
+| `border-end-color` | yes |  |
+| `border-end-precedence` | yes |  |
+| `border-end-style` | yes |  |
+| `border-end-width` | yes |  |
+| `border-left` | yes |  |
+| `border-left-color` | yes |  |
+| `border-left-style` | yes |  |
+| `border-left-width` | yes |  |
+| `border-right` | yes |  |
+| `border-right-color` | yes |  |
+| `border-right-style` | yes |  |
+| `border-right-width` | yes |  |
+| `border-separation` | yes |  |
+| `border-spacing` | yes |  |
+| `border-start-color` | yes |  |
+| `border-start-precedence` | yes |  |
+| `border-start-style` | yes |  |
+| `border-start-width` | yes |  |
+| `border-style` | yes |  |
+| `border-top` | yes |  |
+| `border-top-color` | yes |  |
+| `border-top-style` | yes |  |
+| `border-top-width` | yes |  |
+| `border-width` | yes |  |
+| `bottom` | yes |  |
+| `break-after` | yes |  |
+| `break-before` | yes |  |
+| `caption-side` | yes |  |
+| `case-name` | none: a page has no interaction |  |
+| `case-title` | none: a page has no interaction |  |
+| `change-bar-class` | none, like `fo:change-bar-begin` |  |
+| `change-bar-color` | none, like the objects that it belongs to |  |
+| `change-bar-offset` | none, like the objects that it belongs to |  |
+| `change-bar-placement` | none, like the objects that it belongs to |  |
+| `change-bar-style` | none, like the objects that it belongs to |  |
+| `change-bar-width` | none, like the objects that it belongs to |  |
+| `character` | yes |  |
+| `clear` | yes |  |
+| `clip` | yes |  |
+| `color` | yes |  |
+| `color-profile-name` | none, like the objects that it belongs to |  |
+| `column-count` | yes |  |
+| `column-gap` | yes |  |
+| `column-number` | yes |  |
+| `column-width` | yes |  |
+| `content-height` | yes |  |
+| `content-type` | none: the type of a picture is seen from its content |  |
+| `content-width` | yes |  |
+| `country` | yes |  |
+| `cue` | none (warning) |  |
+| `cue-after` | none (warning) |  |
+| `cue-before` | none (warning) |  |
+| `destination-placement-offset` | none (warning) |  |
+| `direction` | yes |  |
+| `display-align` | yes |  |
+| `dominant-baseline` | yes |  |
+| `elevation` | none (warning) |  |
+| `empty-cells` | yes |  |
+| `end-indent` | yes |  |
+| `ends-row` | yes |  |
+| `extent` | yes |  |
+| `external-destination` | yes |  |
+| `float` | yes |  |
+| `flow-map-name` | none, like the objects that it belongs to |  |
+| `flow-map-reference` | none, like `fo:flow-map` |  |
+| `flow-name` | yes |  |
+| `flow-name-reference` | none, like the objects that it belongs to |  |
+| `font` | yes | `caption`, `icon`, `menu`, `message-box`, `small-caption`, `status-bar` |
+| `font-family` | yes |  |
+| `font-selection-strategy` | none: a font is always chosen for each character |  |
+| `font-size` | yes |  |
+| `font-size-adjust` | none (warning) |  |
+| `font-stretch` | yes |  |
+| `font-style` | yes |  |
+| `font-variant` | yes |  |
+| `font-weight` | yes |  |
+| `force-page-count` | yes |  |
+| `format` | yes |  |
+| `glyph-orientation-horizontal` | none (warning) |  |
+| `glyph-orientation-vertical` | none, because lines are always horizontal |  |
+| `grouping-separator` | yes |  |
+| `grouping-size` | yes |  |
+| `height` | yes |  |
+| `hyphenate` | yes |  |
+| `hyphenation-character` | yes |  |
+| `hyphenation-keep` | yes |  |
+| `hyphenation-ladder-count` | yes |  |
+| `hyphenation-push-character-count` | yes |  |
+| `hyphenation-remain-character-count` | yes |  |
+| `id` | yes |  |
+| `index-class` | none, like the objects for indexes |  |
+| `index-key` | none, like the objects for indexes |  |
+| `indicate-destination` | none (warning) |  |
+| `initial-page-number` | yes |  |
+| `inline-progression-dimension` | yes |  |
+| `internal-destination` | yes |  |
+| `intrinsic-scale-value` | none, like the objects that it belongs to |  |
+| `intrusion-displace` | yes |  |
+| `keep-together` | yes |  |
+| `keep-with-next` | yes |  |
+| `keep-with-previous` | yes |  |
+| `language` | yes |  |
+| `last-line-end-indent` | yes |  |
+| `leader-alignment` | yes |  |
+| `leader-length` | yes |  |
+| `leader-pattern` | yes |  |
+| `leader-pattern-width` | yes |  |
+| `left` | yes |  |
+| `letter-spacing` | yes |  |
+| `letter-value` | yes |  |
+| `line-height` | yes |  |
+| `line-height-shift-adjustment` | yes |  |
+| `line-stacking-strategy` | yes |  |
+| `linefeed-treatment` | yes |  |
+| `margin` | yes |  |
+| `margin-bottom` | yes |  |
+| `margin-left` | yes |  |
+| `margin-right` | yes |  |
+| `margin-top` | yes |  |
+| `marker-class-name` | yes |  |
+| `master-name` | yes |  |
+| `master-reference` | yes |  |
+| `max-height` | yes |  |
+| `max-width` | yes |  |
+| `maximum-repeats` | yes |  |
+| `media-usage` | none (warning) |  |
+| `merge-pages-across-index-key-references` | none, like the objects that it belongs to |  |
+| `merge-ranges-across-index-key-references` | none, like the objects that it belongs to |  |
+| `merge-sequential-page-numbers` | none, like the objects that it belongs to |  |
+| `min-height` | yes |  |
+| `min-width` | yes |  |
+| `number-columns-repeated` | yes |  |
+| `number-columns-spanned` | yes |  |
+| `number-rows-spanned` | yes |  |
+| `odd-or-even` | yes |  |
+| `orphans` | yes |  |
+| `overflow` | yes | `repeat` |
+| `padding` | yes |  |
+| `padding-after` | yes |  |
+| `padding-before` | yes |  |
+| `padding-bottom` | yes |  |
+| `padding-end` | yes |  |
+| `padding-left` | yes |  |
+| `padding-right` | yes |  |
+| `padding-start` | yes |  |
+| `padding-top` | yes |  |
+| `page-break-after` | yes |  |
+| `page-break-before` | yes |  |
+| `page-break-inside` | yes |  |
+| `page-citation-strategy` | yes |  |
+| `page-height` | yes |  |
+| `page-number-treatment` | none, like the objects that it belongs to |  |
+| `page-position` | yes |  |
+| `page-width` | yes |  |
+| `pause` | none (warning) |  |
+| `pause-after` | none (warning) |  |
+| `pause-before` | none (warning) |  |
+| `pitch` | none (warning) |  |
+| `pitch-range` | none (warning) |  |
+| `play-during` | none (warning) |  |
+| `position` | yes |  |
+| `precedence` | yes |  |
+| `provisional-distance-between-starts` | yes |  |
+| `provisional-label-separation` | yes |  |
+| `ref-id` | yes |  |
+| `ref-index-key` | none, like the objects that it belongs to |  |
+| `reference-orientation` | yes |  |
+| `region-name` | yes |  |
+| `region-name-reference` | none, like the objects that it belongs to |  |
+| `relative-align` | yes |  |
+| `relative-position` | none (warning) |  |
+| `rendering-intent` | none (warning) |  |
+| `retrieve-boundary` | yes |  |
+| `retrieve-boundary-within-table` | yes |  |
+| `retrieve-class-name` | yes |  |
+| `retrieve-position` | yes |  |
+| `retrieve-position-within-table` | yes |  |
+| `richness` | none (warning) |  |
+| `right` | yes |  |
+| `role` | yes |  |
+| `rule-style` | yes |  |
+| `rule-thickness` | yes |  |
+| `scale-option` | none, like the objects that it belongs to |  |
+| `scaling` | yes |  |
+| `scaling-method` | none (warning) |  |
+| `score-spaces` | none (warning) |  |
+| `script` | yes |  |
+| `show-destination` | none (warning) |  |
+| `size` | yes |  |
+| `source-document` | none (warning) |  |
+| `space-after` | yes |  |
+| `space-before` | yes |  |
+| `space-end` | yes |  |
+| `space-start` | yes |  |
+| `span` | yes |  |
+| `speak` | none (warning) |  |
+| `speak-header` | none (warning) |  |
+| `speak-numeral` | none (warning) |  |
+| `speak-punctuation` | none (warning) |  |
+| `speech-rate` | none (warning) |  |
+| `src` | yes |  |
+| `start-indent` | yes |  |
+| `starting-state` | yes |  |
+| `starts-row` | yes |  |
+| `stress` | none (warning) |  |
+| `suppress-at-line-break` | yes |  |
+| `switch-to` | none: a page has no interaction |  |
+| `table-layout` | yes |  |
+| `table-omit-footer-at-break` | yes |  |
+| `table-omit-header-at-break` | yes |  |
+| `target-presentation-context` | none (warning) |  |
+| `target-processing-context` | none (warning) |  |
+| `target-stylesheet` | none (warning) |  |
+| `text-align` | yes |  |
+| `text-align-last` | yes |  |
+| `text-altitude` | yes |  |
+| `text-decoration` | yes | `blink` |
+| `text-depth` | yes |  |
+| `text-indent` | yes |  |
+| `text-shadow` | none (warning) |  |
+| `text-transform` | yes |  |
+| `top` | yes |  |
+| `treat-as-word-space` | yes |  |
+| `unicode-bidi` | yes |  |
+| `vertical-align` | yes |  |
+| `visibility` | yes |  |
+| `voice-family` | none (warning) |  |
+| `volume` | none (warning) |  |
+| `white-space` | yes |  |
+| `white-space-collapse` | yes |  |
+| `white-space-treatment` | yes |  |
+| `widows` | yes |  |
+| `width` | yes |  |
+| `word-spacing` | yes |  |
+| `wrap-option` | yes |  |
+| `writing-mode` | yes | `tb-rl`, `tb-lr`, `bt-lr`, `bt-rl`, `tb-lr-in-lr-pairs`, `tb` |
+| `xml:lang` | yes |  |
+| `z-index` | yes |  |
+<!-- end of objects and properties -->
 
 ## Reporting problems
 

@@ -1,0 +1,175 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- A contract with numbered clauses in nested lists, a footnote, a reference to a clause, and signatures. -->
+<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format" font-family="Times" font-size="11pt" line-height="14pt" line-stacking-strategy="font-height" xml:lang="en">
+  <fo:layout-master-set>
+    <fo:simple-page-master master-name="contract" page-width="210mm" page-height="297mm" margin="36pt 72pt">
+      <fo:region-body margin="36pt 0pt"/>
+      <fo:region-before extent="24pt"/>
+      <fo:region-after extent="24pt" display-align="after"/>
+    </fo:simple-page-master>
+  </fo:layout-master-set>
+  <fo:page-sequence master-reference="contract" id="contract">
+    <fo:static-content flow-name="xsl-region-before">
+      <fo:block font-size="9pt" line-height="12pt" text-align="right">Agreement 2026-017</fo:block>
+    </fo:static-content>
+    <fo:static-content flow-name="xsl-region-after">
+      <fo:block font-size="9pt" line-height="12pt" text-align-last="justify">Page <fo:page-number/> of <fo:page-number-citation-last ref-id="contract"/><fo:leader leader-pattern="space"/>Initials <fo:leader leader-pattern="rule" leader-length="40pt" rule-thickness="0.5pt"/></fo:block>
+    </fo:static-content>
+    <fo:static-content flow-name="xsl-footnote-separator">
+      <fo:block><fo:leader leader-pattern="rule" leader-length="80pt" rule-thickness="0.5pt"/></fo:block>
+    </fo:static-content>
+    <fo:flow flow-name="xsl-region-body">
+      <fo:block font-size="16pt" line-height="20pt" font-weight="bold" text-align="center">Service Agreement</fo:block>
+      <fo:block space-before="14pt">Between Example Cycles Ltd (the “Provider”) and Ada Example (the “Customer”).</fo:block>
+      <fo:block>Both parties have a copy of it, dated 2 May 2026.</fo:block>
+      <fo:block font-weight="bold" space-before="14pt" keep-with-next.within-page="always" id="c1">1. Services</fo:block>
+      <fo:list-block provisional-distance-between-starts="36pt" provisional-label-separation="6pt">
+        <fo:list-item space-before="4pt" id="c1.1">
+          <fo:list-item-label end-indent="label-end()"><fo:block>1.1</fo:block></fo:list-item-label>
+          <fo:list-item-body start-indent="body-start()">
+            <fo:block text-align="justify">The Provider looks after the bicycles of the Customer. The work includes an inspection in spring, the repair of what is worn, and the replacement of parts that are no longer safe.</fo:block>
+          </fo:list-item-body>
+        </fo:list-item>
+        <fo:list-item space-before="4pt" id="c1.2">
+          <fo:list-item-label end-indent="label-end()"><fo:block>1.2</fo:block></fo:list-item-label>
+          <fo:list-item-body start-indent="body-start()">
+            <fo:block text-align="justify">The Provider carries out the following work at the workshop<fo:footnote><fo:inline font-size="7pt" baseline-shift="super">1</fo:inline><fo:footnote-body start-indent="0pt"><fo:block font-size="9pt" line-height="11pt">1 The workshop is at 3 Mill Street. It is open from Monday to Friday.</fo:block></fo:footnote-body></fo:footnote> within ten working days:</fo:block>
+            <fo:list-block provisional-distance-between-starts="24pt" provisional-label-separation="6pt">
+              <fo:list-item space-before="2pt">
+                <fo:list-item-label end-indent="label-end()"><fo:block>(a)</fo:block></fo:list-item-label>
+                <fo:list-item-body start-indent="body-start()"><fo:block text-align="justify">inspection of brakes, lights, chain and tyres, with a written report for every bicycle;</fo:block></fo:list-item-body>
+              </fo:list-item>
+              <fo:list-item space-before="2pt">
+                <fo:list-item-label end-indent="label-end()"><fo:block>(b)</fo:block></fo:list-item-label>
+                <fo:list-item-body start-indent="body-start()"><fo:block text-align="justify">repairs that the report calls necessary, as far as the Customer has agreed to their price;</fo:block></fo:list-item-body>
+              </fo:list-item>
+              <fo:list-item space-before="2pt">
+                <fo:list-item-label end-indent="label-end()"><fo:block>(c)</fo:block></fo:list-item-label>
+                <fo:list-item-body start-indent="body-start()"><fo:block text-align="justify">storage of the bicycles until they are collected, but not for more than four weeks.</fo:block></fo:list-item-body>
+              </fo:list-item>
+            </fo:list-block>
+          </fo:list-item-body>
+        </fo:list-item>
+        <fo:list-item space-before="4pt" id="c1.3">
+          <fo:list-item-label end-indent="label-end()"><fo:block>1.3</fo:block></fo:list-item-label>
+          <fo:list-item-body start-indent="body-start()">
+            <fo:block text-align="justify">Work that goes beyond this needs an order of its own, in writing.</fo:block>
+          </fo:list-item-body>
+        </fo:list-item>
+      </fo:list-block>
+      <fo:block font-weight="bold" space-before="14pt" keep-with-next.within-page="always" id="c2">2. Duties of the Customer</fo:block>
+      <fo:list-block provisional-distance-between-starts="36pt" provisional-label-separation="6pt">
+        <fo:list-item space-before="4pt" id="c2.1">
+          <fo:list-item-label end-indent="label-end()"><fo:block>2.1</fo:block></fo:list-item-label>
+          <fo:list-item-body start-indent="body-start()">
+            <fo:block text-align="justify">The Customer brings the bicycles to the workshop at the agreed time and collects them when they are ready. If the Customer is late by more than one week, the Provider may ask for the usual price of storage.</fo:block>
+          </fo:list-item-body>
+        </fo:list-item>
+        <fo:list-item space-before="4pt" id="c2.2">
+          <fo:list-item-label end-indent="label-end()"><fo:block>2.2</fo:block></fo:list-item-label>
+          <fo:list-item-body start-indent="body-start()">
+            <fo:block text-align="justify">The Customer tells the Provider about known defects before the work begins. This holds above all for defects of the frame, which cannot always be seen from outside.</fo:block>
+          </fo:list-item-body>
+        </fo:list-item>
+      </fo:list-block>
+      <fo:block font-weight="bold" space-before="14pt" keep-with-next.within-page="always" id="c3">3. Prices and payment</fo:block>
+      <fo:list-block provisional-distance-between-starts="36pt" provisional-label-separation="6pt">
+        <fo:list-item space-before="4pt" id="c3.1">
+          <fo:list-item-label end-indent="label-end()"><fo:block>3.1</fo:block></fo:list-item-label>
+          <fo:list-item-body start-indent="body-start()">
+            <fo:block text-align="justify">The price of an inspection is 45.00 for each bicycle. Repairs are charged by the hour, and parts at the price of the manufacturer. All prices are without tax.</fo:block>
+          </fo:list-item-body>
+        </fo:list-item>
+        <fo:list-item space-before="4pt" id="c3.2">
+          <fo:list-item-label end-indent="label-end()"><fo:block>3.2</fo:block></fo:list-item-label>
+          <fo:list-item-body start-indent="body-start()">
+            <fo:block text-align="justify">Invoices are due within thirty days. After that time the Provider may charge interest at the rate that the law allows, and may keep the bicycles until the invoice has been paid in full.</fo:block>
+          </fo:list-item-body>
+        </fo:list-item>
+        <fo:list-item space-before="4pt" id="c3.3">
+          <fo:list-item-label end-indent="label-end()"><fo:block>3.3</fo:block></fo:list-item-label>
+          <fo:list-item-body start-indent="body-start()">
+            <fo:block text-align="justify">Prices can change once a year. The Provider announces a change two months ahead, and the Customer may then end the agreement on the day of the change.</fo:block>
+          </fo:list-item-body>
+        </fo:list-item>
+      </fo:list-block>
+      <fo:block font-weight="bold" space-before="14pt" keep-with-next.within-page="always" id="c4">4. Liability</fo:block>
+      <fo:list-block provisional-distance-between-starts="36pt" provisional-label-separation="6pt">
+        <fo:list-item space-before="4pt" id="c4.1">
+          <fo:list-item-label end-indent="label-end()"><fo:block>4.1</fo:block></fo:list-item-label>
+          <fo:list-item-body start-indent="body-start()">
+            <fo:block text-align="justify">The Provider is liable without limit for injury and for damage that was caused on purpose or by gross negligence. In all other cases the liability is limited to:</fo:block>
+            <fo:list-block provisional-distance-between-starts="24pt" provisional-label-separation="6pt">
+              <fo:list-item space-before="2pt">
+                <fo:list-item-label end-indent="label-end()"><fo:block>(a)</fo:block></fo:list-item-label>
+                <fo:list-item-body start-indent="body-start()"><fo:block text-align="justify">the value of the bicycle, if it was lost or destroyed;</fo:block></fo:list-item-body>
+              </fo:list-item>
+              <fo:list-item space-before="2pt">
+                <fo:list-item-label end-indent="label-end()"><fo:block>(b)</fo:block></fo:list-item-label>
+                <fo:list-item-body start-indent="body-start()"><fo:block text-align="justify">the cost of the repair, if it was damaged.</fo:block></fo:list-item-body>
+              </fo:list-item>
+            </fo:list-block>
+          </fo:list-item-body>
+        </fo:list-item>
+        <fo:list-item space-before="4pt" id="c4.2">
+          <fo:list-item-label end-indent="label-end()"><fo:block>4.2</fo:block></fo:list-item-label>
+          <fo:list-item-body start-indent="body-start()">
+            <fo:block text-align="justify">The Provider is not liable for things that were left on a bicycle, such as pumps, bags and bottles, unless they were listed when the bicycle was handed over.</fo:block>
+          </fo:list-item-body>
+        </fo:list-item>
+      </fo:list-block>
+      <fo:block font-weight="bold" space-before="14pt" keep-with-next.within-page="always" id="c5">5. Term and notice</fo:block>
+      <fo:list-block provisional-distance-between-starts="36pt" provisional-label-separation="6pt">
+        <fo:list-item space-before="4pt" id="c5.1">
+          <fo:list-item-label end-indent="label-end()"><fo:block>5.1</fo:block></fo:list-item-label>
+          <fo:list-item-body start-indent="body-start()">
+            <fo:block text-align="justify">This agreement begins on the day of the last signature and runs for one year. It goes on for another year each time, unless one of the parties gives notice three months before the end.</fo:block>
+          </fo:list-item-body>
+        </fo:list-item>
+        <fo:list-item space-before="4pt" id="c5.2">
+          <fo:list-item-label end-indent="label-end()"><fo:block>5.2</fo:block></fo:list-item-label>
+          <fo:list-item-body start-indent="body-start()">
+            <fo:block text-align="justify">Either party may end the agreement at once for good cause, in particular if the other party has not met its duties under clause <fo:basic-link internal-destination="c2.1" color="#003399">2.1 on page <fo:page-number-citation ref-id="c2.1"/></fo:basic-link> in spite of a reminder.</fo:block>
+          </fo:list-item-body>
+        </fo:list-item>
+        <fo:list-item space-before="4pt" id="c5.3">
+          <fo:list-item-label end-indent="label-end()"><fo:block>5.3</fo:block></fo:list-item-label>
+          <fo:list-item-body start-indent="body-start()">
+            <fo:block text-align="justify">Notice has to be given in writing. A message by electronic mail is enough if the other party confirms that it was received.</fo:block>
+          </fo:list-item-body>
+        </fo:list-item>
+      </fo:list-block>
+      <fo:block font-weight="bold" space-before="14pt" keep-with-next.within-page="always" id="c6">6. Final provisions</fo:block>
+      <fo:list-block provisional-distance-between-starts="36pt" provisional-label-separation="6pt">
+        <fo:list-item space-before="4pt" id="c6.1">
+          <fo:list-item-label end-indent="label-end()"><fo:block>6.1</fo:block></fo:list-item-label>
+          <fo:list-item-body start-indent="body-start()">
+            <fo:block text-align="justify">Changes to this agreement have to be made in writing. This also holds for a change of this clause.</fo:block>
+          </fo:list-item-body>
+        </fo:list-item>
+        <fo:list-item space-before="4pt" id="c6.2">
+          <fo:list-item-label end-indent="label-end()"><fo:block>6.2</fo:block></fo:list-item-label>
+          <fo:list-item-body start-indent="body-start()">
+            <fo:block text-align="justify">If one of the provisions is void, the others stay in force. The parties then agree on a provision that comes as close as possible to what they wanted.</fo:block>
+          </fo:list-item-body>
+        </fo:list-item>
+        <fo:list-item space-before="4pt" id="c6.3">
+          <fo:list-item-label end-indent="label-end()"><fo:block>6.3</fo:block></fo:list-item-label>
+          <fo:list-item-body start-indent="body-start()">
+            <fo:block text-align="justify">The law of the country in which the Provider has its seat applies, and the courts of that place decide on all disputes.</fo:block>
+          </fo:list-item-body>
+        </fo:list-item>
+      </fo:list-block>
+      <fo:table table-layout="fixed" width="100%" space-before="28pt" keep-together.within-page="always">
+        <fo:table-column column-width="50%"/>
+        <fo:table-column column-width="50%"/>
+        <fo:table-body>
+          <fo:table-row>
+            <fo:table-cell><fo:block>For the Provider</fo:block><fo:block space-before="42pt"><fo:leader leader-pattern="rule" leader-length="180pt" rule-thickness="0.5pt"/></fo:block><fo:block font-size="9pt" line-height="11pt">Place, date and signature</fo:block></fo:table-cell>
+            <fo:table-cell><fo:block>The Customer</fo:block><fo:block space-before="42pt"><fo:leader leader-pattern="rule" leader-length="180pt" rule-thickness="0.5pt"/></fo:block><fo:block font-size="9pt" line-height="11pt">Place, date and signature</fo:block></fo:table-cell>
+          </fo:table-row>
+        </fo:table-body>
+      </fo:table>
+    </fo:flow>
+  </fo:page-sequence>
+</fo:root>

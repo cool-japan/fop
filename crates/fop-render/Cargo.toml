@@ -48,6 +48,7 @@ md-5 = { workspace = true }
 getrandom = { workspace = true }
 quick-xml = { workspace = true }
 stringprep = { workspace = true }
+unicode-normalization = { workspace = true }
 usvg = { workspace = true }
 simplecss = { workspace = true }
 filtra = { workspace = true, optional = true }

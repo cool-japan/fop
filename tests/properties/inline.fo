@@ -1,0 +1,18 @@
+<!-- Lines and what is in them -->
+<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format" xmlns:svg="http://www.w3.org/2000/svg">
+  <fo:layout-master-set>
+    <fo:simple-page-master master-name="p" page-width="220pt" page-height="160pt"><fo:region-body margin="10pt"/></fo:simple-page-master>
+  </fo:layout-master-set>
+  <fo:page-sequence master-reference="p">
+    <fo:flow flow-name="xsl-region-body">
+      <fo:block>One <fo:inline>two  words
+        and more</fo:inline> three AV <fo:character character="a"/> <fo:character character=" "/> four 1234567 characteristically five six seven eight nine ten.</fo:block>
+      <fo:block border="1pt solid black"><fo:initial-property-set font-weight="bold"/>First <fo:inline border="1pt solid black">framed <fo:inline font-size="16pt">big</fo:inline> x</fo:inline> line and <fo:basic-link internal-destination="there">a link to it</fo:basic-link> and more words up to the second line of it.</fo:block>
+      <fo:block>Dots <fo:leader leader-pattern="dots"/> and <fo:leader leader-pattern="rule"/> or <fo:leader leader-pattern="use-content">+</fo:leader> <fo:basic-link external-destination="url(http://example.com/)">out</fo:basic-link></fo:block>
+      <fo:block font-size="16pt">x <fo:inline-container width="40pt"><fo:block>in a box of its own</fo:block></fo:inline-container> y <fo:bidi-override direction="rtl">abc</fo:bidi-override> z <fo:wrapper>w w</fo:wrapper></fo:block>
+      <fo:block>Page <fo:page-number/> of <fo:page-number-citation ref-id="there"/>, last <fo:page-number-citation-last ref-id="there"/>.</fo:block>
+      <fo:block><fo:external-graphic src="url(data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='30'%20height='20'%3E%3Crect%20width='30'%20height='20'%20fill='red'/%3E%3C/svg%3E)"/> <fo:instream-foreign-object content-width="60pt" width="40pt" height="30pt"><svg:svg width="30" height="20"><svg:rect width="30" height="20" fill="green"/></svg:svg></fo:instream-foreign-object></fo:block>
+      <fo:block break-before="page" id="there">There</fo:block>
+    </fo:flow>
+  </fo:page-sequence>
+</fo:root>

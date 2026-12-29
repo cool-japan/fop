@@ -183,6 +183,33 @@ impl Context {
         }
     }
 
+    /// Whether to begin a step that cannot be stopped before its end
+    ///
+    /// `time` is about how long it takes on a fast computer. If the deadline is nearer than
+    /// that, the job stops now instead of after the step.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the job has to stop.
+    ///
+    /// ```
+    /// use fop_context::{Context, StopReason};
+    /// use std::time::Duration;
+    ///
+    /// let context = Context::builder().deadline(Duration::from_secs(60)).build()?;
+    /// assert_eq!(context.checkpoint_before(Duration::from_secs(1)), Ok(()));
+    /// let result = context.checkpoint_before(Duration::from_secs(61));
+    /// assert_eq!(result, Err(StopReason::DeadlineExceeded));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn checkpoint_before(&self, time: Duration) -> Result<(), StopReason> {
+        self.check_flags()?;
+        match self.time_left() {
+            Some(left) if left <= time => Err(self.stop(StopReason::DeadlineExceeded)),
+            _ => Ok(()),
+        }
+    }
+
     /// The time until the deadline, for a step that has a time limit of its own; `None`
     /// without a deadline, and zero after it
     ///

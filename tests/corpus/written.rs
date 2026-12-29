@@ -217,7 +217,12 @@ fn standard_font(name: &str) -> PsFont {
     let (base, encoding) = name
         .rsplit_once("-Fop")
         .map_or((name, ""), |(base, encoding)| (base, encoding));
-    let widths = std14::widths(base).unwrap_or_else(|| panic!("test: unknown font {name}"));
+    let widths = match base {
+        // The minus sign, the only symbol of the corpus, is 549 wide in the AFM file. Every
+        // other one is so wide that what follows is not in its place.
+        "Symbol" => std::array::from_fn(|code| if code == 0x2D { 549.0 } else { 1e6 }),
+        _ => std14::widths(base).unwrap_or_else(|| panic!("test: unknown font {name}")),
+    };
     let characters: HashMap<u8, char> = ('\0'..='\u{FFFF}')
         .filter_map(|c| Some((win_ansi_code(c)?, c)))
         .filter(|(_, c)| !matches!(c, '\u{A0}' | '\u{AD}'))

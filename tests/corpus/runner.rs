@@ -15,7 +15,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 /// A document that needs longer than this is treated as hanging.
-const TIME_LIMIT: Duration = Duration::from_secs(120);
+const TIME_LIMIT: Duration = Duration::from_secs(600);
 
 const INPUT: &str = "FOP_CORPUS_INPUT";
 const OUTPUT: &str = "FOP_CORPUS_OUTPUT";

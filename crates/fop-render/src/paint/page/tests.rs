@@ -18,6 +18,15 @@ fn color(color: Color) -> String {
     format!("#{:02x}{:02x}{:02x}", color.r, color.g, color.b)
 }
 
+fn points(path: &[Segment]) -> String {
+    let points = path.iter().filter_map(|segment| match segment {
+        Segment::Move((x, y)) | Segment::Line((x, y)) => Some(format!(" {x},{y}")),
+        Segment::Curve(..) => Some(" curve".to_string()),
+        Segment::Close => None,
+    });
+    format!("path{}", points.collect::<String>())
+}
+
 impl Painter for Log {
     fn begin_clip(&mut self, frame: Frame) {
         self.0.push(format!("clip {}", rectangle(frame)));
@@ -25,6 +34,10 @@ impl Painter for Log {
 
     fn end_clip(&mut self) {
         self.0.push("/clip".to_string());
+    }
+
+    fn begin_clip_path(&mut self, path: &[Segment], _is_even_odd: bool) {
+        self.0.push(format!("clip {}", points(path)));
     }
 
     fn begin_transform(&mut self, matrix: Matrix) {
@@ -58,12 +71,7 @@ impl Painter for Log {
                 format!("{} {}", color(*c), rectangle(*frame))
             }
             Shape::Path { segments, color: c } => {
-                let points = segments.iter().filter_map(|segment| match segment {
-                    Segment::Move((x, y)) | Segment::Line((x, y)) => Some(format!(" {x},{y}")),
-                    Segment::Curve(..) => Some(" curve".to_string()),
-                    Segment::Close => None,
-                });
-                format!("{} path{}", color(*c), points.collect::<String>())
+                format!("{} {}", color(*c), points(segments))
             }
             Shape::Line { color: c, dash, .. } => {
                 let dash = match dash {
@@ -410,8 +418,8 @@ fn places_in_later_content_are_an_error() {
     assert_eq!(error.to_string(), expected);
 }
 
-/// Without rounded borders the background has no round corners either, or there would be gaps
-/// between them.
+/// Without a rounded border the background has no round corner either, or there would be gaps
+/// between them. Each corner is judged by the two borders that meet there.
 #[test]
 fn corners_that_cannot_be_round_are_reported() {
     let image = background(&png(1, &[[255, 0, 0]]));
@@ -426,19 +434,42 @@ fn corners_that_cannot_be_round_are_reported() {
         ),
         ("image", &format!("{round} {image}")),
     ]);
-    let check = |id: &str, is_round: bool, count: usize| {
-        let nodes = || sheet.block(id, [0.0, 0.0, 50.0, 40.0], Vec::new());
-        let found = painted(&sheet, &all([nodes(), nodes()]));
-        let has_curves = found.iter().any(|line| line.contains("curve"));
-        assert_eq!(has_curves, is_round, "{id} {found:?}");
+    let nodes = |id: &str| sheet.block(id, [0.0, 0.0, 50.0, 40.0], Vec::new());
+    let check = |id: &str, round_corners: usize, count: usize| {
+        let found = painted(&sheet, &all([nodes(id), nodes(id)]));
+        // The background, or otherwise the border
+        let curves = found[0].matches("curve").count();
+        assert_eq!(curves, round_corners, "{id} {found:?}");
         let reported = sheet.reported();
         let ids: Vec<&str> = reported.iter().map(|(id, _)| id.as_str()).collect();
         assert_eq!(ids, vec!["render.corners-left-out"; count], "{id}");
     };
-    check("round", true, 0);
-    check("unequal", false, 1);
-    check("dashed", false, 1);
-    check("image", true, 1);
+    check("round", 4, 0);
+    check("unequal", 2, 1);
+    check("dashed", 0, 1);
+    check("image", 4, 0);
+
+    // The three black sides are one strip, with two curves outside and two inside.
+    let found = painted(&sheet, &nodes("unequal"));
+    assert_eq!(found[0], "#eeeeee path 4,2 45,2 curve 48,35 curve 4,38");
+    let strip = "#000000 path 0,0 45,0 curve 50,35 curve 0,40 4,38 45,38 curve 48,5 curve 4,2";
+    assert_eq!(found[1..], [strip, "#ff0000 path 0,40 0,0 4,2 4,38"]);
+}
+
+/// The background, and so its image, is that of the padding rectangle, whose corners are round
+/// inside of a rounded border.
+#[test]
+fn images_of_backgrounds_are_cut_off_by_rounded_corners() {
+    let image = background(&png(1, &[[255, 0, 0]]));
+    let style = format!(r#"x-border-radius="5pt" border="2pt solid black" {image}"#);
+    let sheet = Sheet::new(&[("a", &style)]);
+    let nodes = sheet.block("a", [0.0, 0.0, 50.0, 40.0], Vec::new());
+    let found = painted(&sheet, &nodes);
+    let path = "path 2,5 curve 45,2 curve 48,35 curve 5,38 curve";
+    assert_eq!(found[0], format!("clip {path}"));
+    assert!(found[1].starts_with("tiles 2 2 46 36 from"), "{found:?}");
+    assert_eq!(found[2], "/clip");
+    assert!(sheet.reported().is_empty());
 }
 
 #[derive(Default)]

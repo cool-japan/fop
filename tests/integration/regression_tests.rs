@@ -115,7 +115,7 @@ fn regression_page_count_stable() {
 fn regression_benchmark_rendering_speed() {
     // Measures that a moderately complex document renders within a reasonable time.
     // This is a soft benchmark: it catches catastrophic performance regressions.
-    use std::time::Instant;
+    use crate::cpu_time::CpuTime;
 
     // Build a document with 50 paragraphs
     let mut fo_blocks = String::new();
@@ -146,18 +146,12 @@ fn regression_benchmark_rendering_speed() {
         fo_blocks
     );
 
-    let start = Instant::now();
+    let start = CpuTime::start();
 
     let pdf_bytes = process_fo_document(&fo_input).expect("PDF generation should succeed");
 
-    let elapsed = start.elapsed();
-
-    // Should render within 5 seconds even on slow CI machines
-    assert!(
-        elapsed.as_secs() < 5,
-        "Rendering 50 paragraphs should complete in under 5s, took {:?}",
-        elapsed
-    );
+    // Without the time in which other programs have the processor
+    start.assert_below(5);
 
     assert!(!pdf_bytes.is_empty(), "PDF output should not be empty");
 }

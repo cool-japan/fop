@@ -657,6 +657,120 @@ fn rows_can_collapse() {
     assert_eq!(first(&content), [place("after", 0, 0)]);
 }
 
+/// 7.30.17 and CSS 2.1, 17.5.5: a column that collapses is taken away with its cells and its
+/// space. Those that are left have the widths that they are given, and cells that span it are
+/// narrower.
+#[test]
+fn columns_can_collapse() {
+    let column = |width: &str, attributes: &str| {
+        format!(r#"<fo:table-column column-width="{width}" {attributes}/>"#)
+    };
+    let gone = r#"visibility="collapse""#;
+    let wide = r#"number-columns-spanned="2""#;
+    let columns = column("20pt", "") + &column("30pt", gone) + &column("60pt", "");
+    let rows = body(&[
+        plain(&["a", "b", "c"]),
+        row("", &[cell(wide, "d d d"), cell("", "e")]),
+        row("", &[cell("", "f"), cell(wide, "g g g")]),
+        // It starts in the column that is gone.
+        row("", &[cell(r#"column-number="2""#, "h"), cell("", "i")]),
+    ]);
+    let expected = [
+        place("a", 0, 0),
+        place("c", 20, 0),
+        // 20 is wide enough for "d d" with 18, and not for more.
+        place("d d", 0, 12),
+        place("d", 0, 24),
+        place("e", 20, 12),
+        place("f", 0, 36),
+        place("g g g", 20, 36),
+        place("i", 20, 48),
+    ];
+    for model in ["", r#"border-collapse="separate""#] {
+        for width in ["", r#"width="110pt""#] {
+            let content = table(
+                &format!("{model} {width}"),
+                &[],
+                &format!("{columns}{rows}"),
+            );
+            assert_eq!(first(&content), expected, "{model} {width}");
+        }
+    }
+    // What a column with a share would have had is there for the others.
+    let shares = column("proportional-column-width(1)", "")
+        + &column("proportional-column-width(2)", gone)
+        + &column("proportional-column-width(3)", "");
+    let three = body(&[plain(&["a", "b", "c"])]);
+    let content = table(r#"width="200pt""#, &[], &format!("{shares}{three}"));
+    assert_eq!(first(&content), [place("a", 0, 0), place("c", 50, 0)]);
+    // The line between two columns is that of their cells, one that is gone has none.
+    let line = r#"border-collapse="collapse""#;
+    let after = r#"border-end-style="solid" border-end-width="4pt""#;
+    let before = r#"border-start-style="solid" border-start-width="2pt""#;
+    let cells = [cell("", "a"), cell(after, "b"), cell(before, "c")];
+    let content = columns.clone() + &body(&[row("", &cells)]);
+    let tree = document((200, 400), &table(line, &[], &content));
+    let pages = Job::new().pages(&tree);
+    let lines = grid_lines(&tree, &pages[0]);
+    let lines: Vec<_> = lines.into_iter().map(|line| line.2).collect();
+    assert_eq!(lines, [[19_000, 0, 21_000, 12_000]]);
+    // A table can lose all columns, and by itself all rows.
+    let all = column("50pt", gone) + &body(&[plain(&["a"])]);
+    let content = table("", &[], &all) + "<fo:block>after</fo:block>";
+    assert_eq!(first(&content), [place("after", 0, 0)]);
+}
+
+/// 7.15.6 and CSS 2.1, 17.5.3: the height of a table is the least that it has. What its rows
+/// lack goes to the last one of its body.
+#[test]
+fn tables_have_heights() {
+    let after = "<fo:block>after</fo:block>";
+    let part = |name: &str, text: &str| {
+        let row = plain(&[text]);
+        format!("<fo:table-{name}>{row}</fo:table-{name}>")
+    };
+    let content = |attributes: &str| {
+        let end = row("", &[cell(r#"display-align="after""#, "b")]);
+        let parts = part("header", "h") + &part("footer", "f") + &body(&[plain(&["a"]), end]);
+        let found = first(&(table(attributes, &["50pt"], &parts) + after));
+        let of = |name: &str| found.iter().find(|line| line.0 == name).map(|line| line.2);
+        ["h", "a", "b", "f", "after"].map(|name| of(name).unwrap_or(-1))
+    };
+    assert_eq!(content(""), [0, 12, 24, 36, 48]);
+    assert_eq!(content(r#"height="100pt""#), [0, 12, 76, 88, 100]);
+    let minimum = r#"block-progression-dimension.minimum="60pt""#;
+    assert_eq!(content(minimum), [0, 12, 36, 48, 60]);
+    // It is never less high than its rows.
+    assert_eq!(content(r#"height="30pt""#), [0, 12, 24, 36, 48]);
+    // The page is 400 high.
+    assert_eq!(content(r#"height="50%""#), [0, 12, 176, 188, 200]);
+    // The height is that of the content: the borders of the table are outside of it.
+    let separate = r#"border-collapse="separate" border="5pt solid" height="100pt""#;
+    assert_eq!(content(separate), [5, 17, 81, 93, 110]);
+    // In a container with a height of 200, half of that
+    let half = table(r#"height="50%""#, &["50pt"], &body(&[plain(&["a"])]));
+    let container =
+        format!(r#"<fo:block-container height="200pt">{half}{after}</fo:block-container>"#);
+    assert_eq!(
+        first(&container),
+        [place("a", 0, 0), place("after", 0, 100)]
+    );
+    // The height of a block is not given, so that nobody knows how much a part of it is.
+    let block = format!("<fo:block>{half}</fo:block>{after}");
+    assert_eq!(first(&block), [place("a", 0, 0), place("after", 0, 12)]);
+    // Cells that span rows are laid out together.
+    let high = r#"number-rows-spanned="2""#;
+    let rows = body(&[row("", &[cell(high, "a"), cell("", "b")]), plain(&["c"])]);
+    let spanned = table(r#"height="80pt""#, &["50pt", "50pt"], &rows) + after;
+    let expected = [
+        place("a", 0, 0),
+        place("b", 50, 0),
+        place("c", 50, 12),
+        place("after", 0, 80),
+    ];
+    assert_eq!(first(&spanned), expected);
+}
+
 /// 6.7.2 and 6.7.4
 #[test]
 fn tables_can_have_a_caption() {
@@ -856,13 +970,16 @@ fn what_tables_cannot_do_is_reported() {
     };
     let one = body(&[plain(&["a"])]);
     let value = "fo.unsupported-property-value";
-    assert_eq!(events(&table(r#"height="50pt""#, &["50pt"], &one)), [value]);
-    // Rows can be left out (7.30.17), but not yet columns.
-    let column = r#"<fo:table-column column-width="50pt" visibility="collapse"/>"#;
-    assert_eq!(
-        events(&table("", &[], &(column.to_string() + &one))),
-        [value]
-    );
+    // Only the last row grows, up to the height of a page.
+    let height = |height: u32| table(&format!(r#"height="{height}pt""#), &["50pt"], &one);
+    assert_eq!(events(&height(400)), [""; 0]);
+    assert_eq!(events(&height(401)), [value]);
+    // A maximum cannot make rows lower. One that is not reached is no reason for a message.
+    let most = |most: &str| table(most, &["50pt"], &one);
+    let part = "block-progression-dimension.maximum";
+    assert_eq!(events(&most(&format!(r#"{part}="11pt""#))), [value]);
+    assert_eq!(events(&most(&format!(r#"{part}="12pt""#))), [""; 0]);
+    assert_eq!(events(&most(r#"height="5pt""#)), [""; 0]);
     let mode = r#"writing-mode="rl-tb""#;
     assert!(events(&table(mode, &["50pt"], &one)).contains(&value.to_string()));
 }

@@ -132,7 +132,7 @@ fop -c fop.xconf input.fo output.pdf
 | `fonts` / `substitutions` | uses another family in place of one; style and weight are not looked at |
 | `renderer` / `fonts` | the fonts for one format: `font` with `embed-url`, `sub-font` and `font-triplet`, `directory` with `recursive`, `auto-detect` for the fonts of the system. With a `fonts` element, the fonts of the system are used only if `auto-detect` is there |
 | `renderer mime="application/pdf"` | `filterList` with `flate` or `null`, `version`, `pdf-a-mode` with the profiles of `--pdfa`, `pdf-ua-mode` with `PDF/UA-1`, `encryption-params` |
-| `accessibility` | with `true`, tagged PDF as with `-a`. Its attribute `keep-empty-tags` has no effect |
+| `accessibility` | with `true`, tagged PDF as with `-a`. Its attributes `keep-empty-tags` and `static-region-per-page` have no effect |
 
 Paths and URIs in the file are relative to the file, and those of fonts to `font-base`.
 Only the `renderer` for the format of the output counts. `--allow` is not about the
@@ -200,7 +200,8 @@ are no part of the content. The document can say more:
 - `fox:alt-text` describes a picture. One without it gives the warning
   `render.missing-alternative-text`. `fox:abbreviation` writes out an abbreviation. The
   prefix `fox` stands for `http://xmlgraphics.apache.org/fop/extensions`.
-- `xml:lang` tells the language, on `fo:root` for the whole document.
+- `xml:lang` tells the language, on `fo:root` for the whole document. One that is not a
+  language tag such as `en` or `pt-BR` gives the warning `render.language-ignored`.
 
 `--pdf-ua` needs embedded fonts, a title (`--title`, or in the metadata of the document), a
 language on `fo:root`, a text for each picture, headings that leave out no level, and roles
@@ -272,7 +273,9 @@ embedding are not used for PDF and PostScript.
 
 In a PDF, the standard fonts are not embedded (other than with `--pdfa`), and all others are, with only the glyphs
 in use. Without the fonts of the system, the result depends only on the document and
-the options.
+the options. PNG and JPEG are an exception: they draw a standard font with a similar one, such as
+Liberation, from the files and directories named or else from the system, also with
+`--no-system-fonts`, and then with the warning `fonts.system-font-used`.
 
 ```bash
 fop input.fo output.pdf --font-dir fonts
@@ -319,6 +322,9 @@ fop input.fo output.pdf --allow pictures --abort-on error
 
 ## Limits
 
+[FOP as a service](../../docs/README.md#fop-as-a-service) says what else is needed for documents and
+stylesheets of strangers.
+
 | Option | Meaning |
 |---|---|
 | `--timeout SECONDS` | stops the run after this time, for example `2.5`. The clock is looked at between and within the steps, so it can take a little longer. Reading from stdin is not interrupted |
@@ -339,7 +345,9 @@ fop input.fo output.pdf --allow pictures --abort-on error
 A run that is stopped has the exit code 1 (3 with `--validate-only`), and leaves no
 output file. A picture or a font beyond its limit does not stop the run; it is left
 out, with a message. Pages, areas and the output are counted while they are made, so that a
-run stops at the first one that is too much.
+run stops at the first one that is too much. The filters of SVG pictures have a limit of their
+own, which cannot be changed: beyond about two seconds of work they get fewer pixels, or are
+left out, with a warning.
 
 ```bash
 fop input.fo output.pdf --strict-limits --limit pages=500 --timeout 60
@@ -401,13 +409,26 @@ The environment variable `RUST_LOG` selects log messages in detail, for example
 | 3 | the document or the PDF is not valid (`--validate-only`, `--validate`, `--render-verify`) |
 | 4 | a file, stdin or stdout could not be read or written, or the reader of stdout stopped reading |
 | 70 | internal error |
+| 129, 130, 143 | the run was stopped by SIGHUP, by SIGINT (Ctrl-C) or by SIGTERM |
 
 ## Output files and failures
 
 The document is written to a temporary file in the target directory and renamed
 when it is complete, so the output file is never incomplete. This needs write
-permission for the directory. If the program is killed or interrupted with Ctrl-C, it cannot
-clean up: temporary files with names like `.fop-1234-0.tmp` stay behind and can be deleted.
+permission for the directory. Several runs may write the same file at the same time: each has a
+temporary file of its own, and the last one that ends gives the file its content. (Runs that
+write images with one name for each page at the same time can mix their pages.)
+
+Ctrl-C, SIGTERM and, on Unix, a closed terminal stop the run in the same way as a failure: the
+temporary files are removed, and an older file with the name of the output is left as it was.
+The exit code is 128 and the number of the signal. A second signal ends the program at once,
+without waiting for the step that is being done, but also without temporary files. The first one
+does the same while the program reads its input, waits for a reader of a pipe, or checks the file
+(`--validate`, `--render-verify`). Signals that
+were ignored when the program started, as with `nohup`, stay ignored. **SIGKILL (`kill -9`) and
+a loss of power leave no time for that**: temporary files with names like `.fop-1234-0.tmp`, where
+the first number is that of the process, stay behind in the target directory and can be deleted
+when that process is gone.
 
 If the run fails, for whatever reason, there is no new output file, and **an older file with
 the same name is left as it was**. A script has to look at the exit code. (Apache FOP
@@ -415,7 +436,15 @@ deletes the older file.) Of several images, either all files appear or none does
 an earlier run for pages that the document no longer has are not removed. A device or a
 pipe that is named as the output file gets the document at the end.
 
+An output file that is also an input file is refused, with exit code 2, also if a symbolic link
+hides it. A full disk, a directory without permission and a pipe that nobody reads any more end
+the run with exit code 4. If stdout is closed when the program starts (`>&-`), the document is
+lost without an error, because the system puts `/dev/null` in its place.
+
 ## Command lines of Apache FOP
+
+The guide [Moving from Apache FOP](../../docs/README.md#moving-from-apache-fop) is also about its
+configuration file, its interface for Java, its extensions, and differences of the output.
 
 Single-dash options are translated before anything else. Words that are not
 known are errors; they are never read as a group of one-letter options.
@@ -441,7 +470,7 @@ fop -version
 | `-fo`, `-xml`, `-xsl`, `-param`, `-catalog`, `-foout`, `-c`, `-r`, `-pdf`, `-ps`, `-svg`, `-png`, `-txt`, `-out`, `-dpi`, `-q`, `-d`, `-version`, `-o`, `-u`, `-noprint` and the other restrictions, `-pdfa1b`, `-pdfprofile` with the profiles of `--pdfa`, `-a` | supported |
 | `-v` | alone: prints the version; otherwise shows more messages |
 | `-at` | an error: in Apache FOP it writes the area tree as XML, which is not supported. Use `-out` to choose a format by MIME type |
-| `-if`, `-ifin`, `-atin`, `-imagein`, `-pcl`, `-tiff`, `-rtf`, `-afp`, `-mif`, `-awt`, `-print`, `-x`, `-s`, `-l`, `-nocs` | an error |
+| `-if`, `-ifin`, `-atin`, `-imagein`, `-pcl`, `-tiff`, `-rtf`, `-afp`, `-mif`, `-awt`, `-print`, `-copies`, `-x`, `-s`, `-l`, `-nocs` | an error |
 | `-cache`, `-flush`, `-conserve` | an error, see below |
 
 ## Not supported yet

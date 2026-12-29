@@ -1,14 +1,17 @@
 //! Damaged and malicious fonts cause neither a panic nor an unlimited use of
 //! memory
 
+#[path = "../../../tests/support/cpu_time.rs"]
+mod cpu_time;
 #[allow(dead_code)]
 mod support;
 
+use cpu_time::CpuTime;
 use fop_context::{Clock, Context, StopReason};
 use fop_fonts::{FontKey, FontRequest, FontSetBuilder, GlyphId, HanForms};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use support::build_font::{collection, sfnt, FontBuilder};
 use support::{context, pdf};
 
@@ -181,10 +184,9 @@ fn the_same_name_again_and_again() {
         record[10..12].fill(0);
     }
     let file = one_face_256_times(&FontBuilder::new("Test").table(b"name", names));
-    let start = Instant::now();
+    let start = CpuTime::start();
     assert_eq!(exercise(file), 256);
-    let time = start.elapsed();
-    assert!(time < Duration::from_secs(60), "{time:?}");
+    start.assert_below(60);
 }
 
 /// Shows one second more at every look.

@@ -17,7 +17,7 @@ interface can still change. What does not work yet is in
 
 | Type | Output | Main gaps |
 |---|---|---|
-| `PdfRenderer` | PDF 1.4 to 1.7 | standard fonts are not embedded; no tags |
+| `PdfRenderer` | PDF 1.4 to 1.7 | standard fonts are not embedded; no PDF/X |
 | `SvgRenderer` | SVG, as one document per page or one with the pages below each other | fonts are named, not embedded; the viewer needs them |
 | `PsRenderer` | PostScript | fonts other than the standard ones are embedded as outlines (type 3) |
 | `RasterRenderer` | PNG, JPEG (feature `raster`, on by default) | the standard fonts are drawn with similar ones of the system |

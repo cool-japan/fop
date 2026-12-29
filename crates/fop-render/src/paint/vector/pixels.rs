@@ -1,13 +1,14 @@
 //! Parts of SVG images as pixels: filters, and what a format cannot show as shapes
 
-use super::replay::Replay;
+use super::replay::{Made, Replay};
 use super::{concat_all, Filtered, Note, Op};
 use crate::engine::Conversion;
 use crate::paint::{bounds, intersection, inverse, Frame, Matrix};
 use crate::raster::Sketchbook;
 use fop_resources::{ImageError, ImageId};
 use fop_types::{FopError, Resource, Result};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 use tiny_skia::Pixmap;
 use usvg::filtra_types::{Filter, Primitive, Rect};
 use usvg::Group;
@@ -15,12 +16,27 @@ use usvg::Group;
 /// Most pixels of one picture that is made here
 const MAX_PIXELS: f64 = 4_000_000.0;
 
-/// Most work for one image: pixels times what each part of a filter needs for one
-const MAX_WORK: f64 = 4e9;
+/// Most work for one image: pixels times what each part of a filter needs for one, which is
+/// counted in nanoseconds. A computer of 2024 needs less than two seconds for this.
+const MAX_WORK: f64 = 2e9;
 
-/// The work of a part of a filter for one pixel, other than `feConvolveMatrix`, and of each
-/// octave of `feTurbulence`. Another picture is as much work as such a part.
-const PART: f64 = 10.0;
+/// The work of a part of a filter for one pixel, and of each octave of `feTurbulence`. The
+/// fastest ones need less, but each of them can keep a picture in memory. Another picture is
+/// as much work as such a part.
+const PART: f64 = 30.0;
+
+/// The work for each input of `feMerge`, of which there can be any number
+const INPUT: f64 = 2.0;
+
+/// The smallest part of its pixels that a picture is left with if the filters are too much
+/// work: a quarter of its resolution
+const LEAST_PIXELS: f64 = 1.0 / 16.0;
+
+const LEFT_OUT: &str =
+    "too many parts of an SVG image have to become pixels; the last ones are left out";
+
+const WITHOUT_FILTERS: &str =
+    "the filters of an SVG image are too much work; what they apply to is painted without them";
 
 /// An operation, how it is scaled and turned, the resolution, and the area
 type Key = (u64, [i64; 9]);
@@ -31,6 +47,9 @@ pub(super) const ARE_POSSIBLE: bool = true;
 pub(super) struct Pixels {
     sketches: Sketchbook,
     known: HashMap<Key, Option<ImageId>>,
+    /// What was too much work. It is not tried again when the image is painted once more, on
+    /// the next page for example: it would look different there.
+    refused: HashSet<Key>,
     /// To tell the user about the image that is painted
     pub notes: Vec<Note>,
     /// What the filters and pictures of that image have cost
@@ -114,15 +133,17 @@ impl Pixels {
         if let Some(known) = self.known.get(&key) {
             return Ok(*known);
         }
+        if self.refused.contains(&key) {
+            self.note(Note::simplified(LEFT_OUT));
+            return Ok(None);
+        }
         let mut image = None;
         let wanted = (area.width * resolution, area.height * resolution);
         if let Some(size) = size(conversion, wanted) {
             self.work += PART * f64::from(size.0) * f64::from(size.1);
             if self.work > MAX_WORK {
-                self.note(Note::simplified(
-                    "too many parts of an SVG image have to become pixels; the last ones are \
-                     left out",
-                ));
+                self.note(Note::simplified(LEFT_OUT));
+                self.refused.insert(key);
                 return Ok(None);
             }
             let onto = to_pixels(area, size);
@@ -158,6 +179,31 @@ impl Pixels {
             }
             Ok(picture) => Ok(picture),
         }
+    }
+
+    /// Counts the work for a picture that is filtered, `for_each` of its pixels. If too little
+    /// is left of [`MAX_WORK`] for that, the picture gets smaller, and if that would not be
+    /// enough, the second result is true.
+    fn afford(&mut self, size: (u32, u32), for_each: f64) -> ((u32, u32), bool) {
+        let work = f64::from(size.0) * f64::from(size.1) * for_each;
+        let left = (MAX_WORK - self.work).max(0.0);
+        if work <= left {
+            self.work += work;
+            return (size, false);
+        }
+        // Something has to be left for those that follow.
+        let share = left / 2.0 / work;
+        if share < LEAST_PIXELS {
+            return (size, true);
+        }
+        self.note(Note::simplified(
+            "the filters of an SVG image are too much work; some of them are calculated with \
+             fewer pixels",
+        ));
+        let side = |side: u32| (f64::from(side) * share.sqrt()).floor().max(1.0) as u32;
+        let size = (side(size.0), side(size.1));
+        self.work += f64::from(size.0) * f64::from(size.1) * for_each;
+        (size, false)
     }
 
     pub fn note(&mut self, note: Note) {
@@ -200,8 +246,10 @@ fn union(a: Frame, b: Frame) -> Frame {
     Frame::new(x, y, right - x, bottom - y)
 }
 
+/// The work of a filter for each pixel
 fn work(filter: &Filter<Group>) -> f64 {
     let parts = filter.nodes().iter().map(|node| match &node.primitive {
+        Primitive::Merge(_) => PART + INPUT * node.inputs.len() as f64,
         Primitive::ConvolveMatrix(matrix) => PART + matrix.kernel.len() as f64,
         // More octaves change nothing that can be seen, and are not calculated.
         Primitive::Turbulence(noise) => PART * f64::from(noise.num_octaves.clamp(1, 24)),
@@ -212,7 +260,7 @@ fn work(filter: &Filter<Group>) -> f64 {
 
 impl Replay<'_> {
     /// What the filters make of their content, and the matrix from the unit square to where
-    /// it is. `None` if nothing can be seen.
+    /// it is.
     ///
     /// `to_scene` leads from the coordinates of the filters to those of the operations, and
     /// `onto` from there to the page.
@@ -221,14 +269,14 @@ impl Replay<'_> {
         filtered: &Filtered,
         (to_scene, onto): (Matrix, Matrix),
         resolution: f64,
-    ) -> Result<Option<(ImageId, Matrix)>> {
+    ) -> Result<Made> {
         let to_page = concat_all([to_scene, onto]);
         let [a, b, c, d, ..] = to_page;
         let regions = filtered.filters.iter().map(|filter| frame(filter.region));
         let (Some(region), Some(from_page), Some(from_scene)) =
             (regions.reduce(union), inverse(to_page), inverse(to_scene))
         else {
-            return Ok(None);
+            return Ok(Made::Nothing);
         };
         // What is far outside has no effect on what can be seen.
         let seen = bounds(from_page, self.area);
@@ -239,7 +287,7 @@ impl Replay<'_> {
             seen.height * 3.0,
         );
         let Some(region) = intersection(region, seen) else {
-            return Ok(None);
+            return Ok(Made::Nothing);
         };
         let square = |region: Frame| {
             let corner = [region.width, 0.0, 0.0, region.height, region.x, region.y];
@@ -248,24 +296,26 @@ impl Replay<'_> {
         let region = on_grid(region, to_page, resolution);
         let key = key(filtered.number, to_page, resolution, region);
         if let Some(known) = self.pixels.known.get(&key) {
-            return Ok(known.map(|id| (id, square(region))));
+            return Ok(Made::of(*known, square(region)));
+        }
+        if self.pixels.refused.contains(&key) {
+            self.pixels.note(Note::simplified(WITHOUT_FILTERS));
+            return Ok(Made::Refused);
         }
         let wanted = (
             region.width * a.hypot(b) * resolution,
             region.height * c.hypot(d) * resolution,
         );
         let Some(size) = size(self.conversion, wanted) else {
-            return Ok(None);
+            return Ok(Made::Nothing);
         };
-        let pixels = f64::from(size.0) * f64::from(size.1);
-        let work: f64 = filtered.filters.iter().map(|filter| work(filter)).sum();
-        self.pixels.work += work * pixels;
-        let is_too_much = self.pixels.work > MAX_WORK;
+        let for_each: f64 = filtered.filters.iter().map(|filter| work(filter)).sum();
+        let (size, is_too_much) = self.pixels.afford(size, for_each);
         if is_too_much {
-            self.pixels.note(Note::simplified(
-                "the filters of an SVG image are too much work; what they apply to is painted \
-                 without them",
-            ));
+            // Not even a picture without them is made: it would be work as well.
+            self.pixels.note(Note::simplified(WITHOUT_FILTERS));
+            self.pixels.refused.insert(key);
+            return Ok(Made::Refused);
         }
         let to_pixels = to_pixels(region, size);
         let matrix = concat_all([from_scene, to_pixels]);
@@ -275,9 +325,11 @@ impl Replay<'_> {
         let [across, _, _, down, left, top] = to_pixels.map(|part| part as f32);
         let mut images = filtered.images.iter();
         let mut pool = filtra::cpu::BufferPool::new(4);
-        let filters = filtered.filters.iter().filter(|_| !is_too_much);
-        for filter in filters {
-            self.conversion.context().checkpoint()?;
+        for filter in &filtered.filters {
+            // Nothing can stop it once it has begun.
+            let pixels = f64::from(size.0) * f64::from(size.1);
+            let time = Duration::from_nanos((work(filter) * pixels) as u64);
+            self.conversion.context().checkpoint_before(time)?;
             let mut shown: HashMap<*const Group, &Vec<Op>> = HashMap::new();
             for node in filter.nodes() {
                 if let (Primitive::Image(root), Some(ops)) =
@@ -329,7 +381,7 @@ impl Replay<'_> {
         }
         let image = store(self.conversion, picture)?;
         self.pixels.known.insert(key, image);
-        Ok(image.map(|id| (id, square(region))))
+        Ok(Made::of(image, square(region)))
     }
 }
 
@@ -375,6 +427,45 @@ mod tests {
         assert!(u64::from(width) * u64::from(height) <= 4_000_000);
         assert_eq!(size(0.0, 5.0), None);
         assert_eq!(size(f64::NAN, 5.0), None);
+    }
+
+    /// A picture gets smaller before the filters are left out, and all pictures of an image
+    /// together have a limit.
+    #[test]
+    fn work_has_a_limit() {
+        let mut pixels = Pixels::default();
+        assert_eq!(pixels.afford((2000, 1000), 100.0), ((2000, 1000), false));
+        assert_eq!((pixels.work, pixels.notes.len()), (2e8, 0));
+        // 7.2e9, of which half of 1.8e9 may be used: an eighth of the pixels
+        let (size, is_too_much) = pixels.afford((2000, 1000), 3600.0);
+        assert_eq!((size, is_too_much), ((707, 353), false));
+        assert_eq!(pixels.work, 2e8 + 707.0 * 353.0 * 3600.0);
+        assert_eq!(pixels.notes.len(), 1);
+        // 9.0e8 are left, and half of that is less than a sixteenth of 1.6e10.
+        assert!(pixels.afford((2000, 1000), 8000.0).1);
+        // A picture that is a pixel thick stays one.
+        let mut pixels = Pixels::default();
+        assert_eq!(
+            pixels.afford((1, 4_000_000), 1000.0),
+            ((1, 2_000_000), false)
+        );
+        for _ in 0..1000 {
+            pixels.afford((2000, 2000), 500.0);
+        }
+        assert!(pixels.work <= MAX_WORK, "{}", pixels.work);
+        pixels.begin();
+        assert_eq!(pixels.work, 0.0);
+    }
+
+    /// The inputs of `feMerge` are work as well: with 100,000 of them one part would take
+    /// minutes.
+    #[test]
+    fn every_input_is_work() {
+        use usvg::filtra_types::{Input, Merge, Node};
+        let mut filter = Filter::new(Rect::new(0.0, 0.0, 9.0, 9.0));
+        let inputs = vec![Input::SourceGraphic; 100_000];
+        filter.push(Node::new(Primitive::Merge(Merge), inputs));
+        assert_eq!(work(&filter), 200_030.0);
     }
 
     /// Moving a picture makes no other one, but turning it does.

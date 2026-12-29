@@ -897,3 +897,21 @@ fn accessibility_attributes() {
     // fox:header and fox:alt-text of the other namespace
     assert_eq!(count(DiagnosticCode::UnsupportedExtensionAttribute), 2);
 }
+
+/// Namespaces in XML 1.0, 3: a prefix has no meaning of its own.
+#[test]
+fn corners_are_those_of_the_namespace_and_not_of_the_prefix() {
+    let tree = parse(
+        "<fo:block xmlns:fox='urn:other' fox:border-radius='3pt' xmlns:f='urn:third'
+             f:border-before-start-radius='4pt'/>
+         <fo:block fox:border-radius='5pt'/>",
+    );
+    let radii: Vec<_> = tree
+        .iter()
+        .filter(|(_, node)| matches!(node.data, FoNodeData::Block))
+        .map(|(_, node)| node.style.border.radii.before_start.inline.to_pt())
+        .collect();
+    assert_eq!(radii, [0.0, 5.0]);
+    let expected = [DiagnosticCode::UnsupportedExtensionAttribute; 2];
+    assert_eq!(codes(&tree), expected);
+}

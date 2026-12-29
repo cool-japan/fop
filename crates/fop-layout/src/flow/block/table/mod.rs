@@ -37,6 +37,8 @@ pub struct Table {
     object: Object,
     grid: Grid,
     columns: Vec<Width>,
+    /// Which columns of the document are shown, if some collapse
+    shown: Option<Arc<[bool]>>,
     /// Its least and its best width
     natural: [Mpt; 2],
     /// How much of the room beside it goes to the start-side: 0 to 1
@@ -107,6 +109,7 @@ impl Table {
             object: Object { node, style },
             grid,
             columns: Vec::new(),
+            shown: None,
             natural: [0; 2],
             align,
             separation: [0; 2],
@@ -119,6 +122,14 @@ impl Table {
         table = table.with_columns();
         // Their widths in the first row count for those of the columns.
         table.grid.leave_out_collapsed_rows(cx.tree);
+        table.shown = table.grid.shown_columns(&table.object.style);
+        if let Some(shown) = &table.shown {
+            table.grid.leave_out_columns(shown, cx.tree);
+            let mut shown = shown.iter();
+            table
+                .columns
+                .retain(|_| shown.next().copied().unwrap_or(true));
+        }
         Ok(table.with_borders(cx.tree))
     }
 
@@ -132,16 +143,21 @@ impl Table {
         cx: &mut LayoutContext<'_>,
     ) -> Result<(Self, Range<usize>)> {
         let rows = self.grid.tied_around(rows);
-        let mut ends = Grid::ends(walk, self.columns.len(), cx)?;
+        let declared = self.shown.as_ref().map(|shown| shown.len());
+        let mut ends = Grid::ends(walk, declared.unwrap_or(self.columns.len()), cx)?;
         let style = &self.object.style;
         if style.stacking.border_collapse == BorderCollapse::Separate {
             ends.leave_out_hidden_rows(cx.tree);
         }
         ends.leave_out_collapsed_rows(cx.tree);
+        if let Some(shown) = &self.shown {
+            ends.leave_out_columns(shown, cx.tree);
+        }
         let table = Self {
             object: self.object.clone(),
             grid: self.grid.on_page(&ends, rows.clone()),
             columns: self.columns.clone(),
+            shown: self.shown.clone(),
             natural: self.natural,
             align: self.align,
             separation: self.separation,
@@ -199,26 +215,6 @@ impl Table {
             let message = "a writing-mode of an fo:table that is not that around it has no \
                            effect yet";
             unsupported(cx, node, "writing-mode", message)?;
-        }
-        let height = &style.dimensions.block_progression;
-        let heights = [height.minimum, height.optimum, height.maximum];
-        if heights.iter().any(|height| height.given().is_some()) {
-            let message = "the height of an fo:table has no effect yet; it is as high as its \
-                           rows";
-            unsupported(cx, node, "height", message)?;
-        }
-        let columns = self.grid.columns.iter();
-        let columns = columns.filter_map(|column| column.object.as_ref());
-        // The property is inherited. Of a table that has it all rows are left out.
-        let is_collapsed = |column: &&Object| {
-            let collapses =
-                |style: &ComputedStyle| style.stacking.visibility == Visibility::Collapse;
-            collapses(&column.style) && !collapses(style)
-        };
-        for column in columns.filter(is_collapsed) {
-            let message = "visibility=\"collapse\" of an fo:table-column has no effect yet; the \
-                           column is shown";
-            unsupported(cx, column.node, "visibility", message)?;
         }
         Ok(())
     }
@@ -465,6 +461,20 @@ impl Table {
         let footer = rows(Part::Footer).filter(|_| repeated[1]);
         let start = header.map_or(0, |rows| rows.end);
         start..footer.map_or(self.grid.rows.len(), |rows| rows.start)
+    }
+
+    /// The number of the last row that is not repeated
+    pub(super) fn last_row(&self) -> Option<usize> {
+        self.ordinary_rows(self.settled().repeated).last()
+    }
+
+    /// Reports that the table is less high than it is to be.
+    pub(super) fn report_height(
+        &self,
+        message: &'static str,
+        cx: &LayoutContext<'_>,
+    ) -> Result<()> {
+        unsupported(cx, self.object.node, "height", message)
     }
 
     /// The object and the rows of the header (0) or footer (1), if the table has one that

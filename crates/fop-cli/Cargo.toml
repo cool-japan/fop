@@ -36,6 +36,9 @@ fop-pdf-renderer = { workspace = true }
 clap = { workspace = true }
 anyhow = { workspace = true }
 
+# Ctrl-C and SIGTERM
+signal-hook = { workspace = true }
+
 # Progress reporting and output
 indicatif = { workspace = true }
 console = { workspace = true }

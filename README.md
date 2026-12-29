@@ -48,8 +48,12 @@ The most important limits:
   descriptions of pictures and what else tagged PDF needs, named destinations, and
   embedded files.
 
-[docs/LIMITATIONS.md](docs/LIMITATIONS.md) has the details and a table of test
-results that is generated from the [acceptance corpus](tests/corpus/README.md).
+[docs/LIMITATIONS.md](docs/LIMITATIONS.md) has the details, a table of test
+results that is generated from the [acceptance corpus](tests/corpus/README.md), and what
+every formatting object and property does.
+[docs/README.md](docs/README.md) has the guides
+[Moving from Apache FOP](docs/README.md#moving-from-apache-fop) and
+[FOP as a service](docs/README.md#fop-as-a-service).
 
 ## Command line
 
@@ -119,6 +123,7 @@ The programs in `examples/` run with `cargo run --example NAME`:
 | `embed_font` | text in the font of a file: `cargo run --example embed_font FONT` |
 | `pdf_encryption` | passwords and permissions |
 | `streaming` | a PDF file that is written page by page |
+| `embedding` | one context for many documents, with limits, a timeout, events and pictures of the program |
 
 ## Python and WebAssembly
 

@@ -257,6 +257,8 @@ pub(super) fn create_node_data(
         "declarations" => Ok(FoNodeData::Declarations),
 
         "color-profile" => {
+            // `rgb-icc()` shows the sRGB values that it has as a fallback.
+            unsupported(name, report);
             let src = optional("src").unwrap_or_default();
             let color_profile_name = optional("color-profile-name").unwrap_or_default();
             Ok(FoNodeData::ColorProfile {

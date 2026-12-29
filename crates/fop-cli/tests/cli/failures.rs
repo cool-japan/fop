@@ -248,3 +248,54 @@ fn a_later_page_does_not_overwrite_the_document() {
         ["bad.fo", "input.fo", "out-page2.svg", "two.fo"]
     );
 }
+
+/// A directory in which nobody may make files, not even temporary ones
+#[cfg(unix)]
+#[test]
+fn a_directory_without_permission_is_an_input_output_error() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = Dir::new();
+    let place = dir.path("closed");
+    std::fs::create_dir(&place).expect("test: mkdir");
+    let allow = |mode| {
+        let mode = std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(&place, mode).expect("test: chmod");
+    };
+    allow(0o555);
+    // Nothing is forbidden to the administrator.
+    if std::fs::write(place.join("probe"), "").is_err() {
+        dir.fop(&["input.fo", "closed/out.pdf"])
+            .expect_code(4)
+            .expect_stderr("Failed to write output file: closed/out.pdf");
+    }
+    allow(0o755);
+    assert!(!dir.exists("closed/out.pdf"));
+}
+
+/// Each of them has a temporary file of its own, and the last one to end gives the file its
+/// content. There is never half of one or a mixture of both.
+#[test]
+fn many_processes_can_write_the_same_file() {
+    let dir = Dir::new();
+    let whole = ["input.fo", "two.fo"].map(|input| {
+        dir.fop(&["-q", input, "out.pdf"]).expect_code(0);
+        dir.read("out.pdf")
+    });
+    let mut before = dir.files();
+    std::thread::scope(|scope| {
+        for at in 0..6 {
+            let (dir, whole) = (&dir, &whole);
+            scope.spawn(move || {
+                for turn in 0..4 {
+                    let input = ["input.fo", "two.fo"][(at + turn) % 2];
+                    dir.fop(&["-q", input, "out.pdf"]).expect_code(0);
+                    assert!(whole.contains(&dir.read("out.pdf")));
+                }
+            });
+        }
+    });
+    let mut after = dir.files();
+    before.sort();
+    after.sort();
+    assert_eq!(after, before);
+}

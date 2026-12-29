@@ -3,7 +3,6 @@
 
 use super::build_outlines::{charstring, composite, glyf, rectangle, Cff, Private};
 use super::*;
-use std::time::{Duration, Instant};
 
 /// Embeds the first glyphs of the font.
 fn embed(face: Arc<LoadedFace>) -> Result<EmbeddedProgram, EmbedError> {
@@ -15,9 +14,9 @@ fn embed(face: Arc<LoadedFace>) -> Result<EmbeddedProgram, EmbedError> {
 }
 
 fn error_of(file: Vec<u8>) -> String {
-    let start = Instant::now();
+    let start = CpuTime::start();
     let error = embed(face(file)).expect_err("test: a damaged font");
-    assert!(start.elapsed() < Duration::from_secs(10), "{error}");
+    start.assert_below(10);
     error.to_string()
 }
 
@@ -66,10 +65,10 @@ fn many_parts() {
     let (glyphs, offsets) = glyf(&glyphs);
     let font = FontBuilder::new("Many").chars(&chars, 600);
     let font = font.table(b"glyf", glyphs).table(b"loca", offsets);
-    let start = Instant::now();
+    let start = CpuTime::start();
     let program = embed(face(font.build())).expect("test: a correct font");
     assert_eq!(program.widths.len(), 21);
-    assert!(start.elapsed() < Duration::from_secs(10));
+    start.assert_below(10);
 }
 
 /// Nine levels, each calling the next one 100 times: 10^18 numbers
@@ -245,10 +244,9 @@ fn a_large_damaged_outline_for_every_glyph() {
     let font = font.table(b"loca", offsets.collect());
     let mut subset = FontSubset::new(face(font.build())).expect("test: a font");
     let all: Vec<GlyphId> = (1..COUNT).map(GlyphId).collect();
-    let start = Instant::now();
+    let start = CpuTime::start();
     assert_eq!(subset.damaged_glyphs(&all).len(), all.len());
-    let time = start.elapsed();
-    assert!(time < Duration::from_secs(10), "{time:?}");
+    start.assert_below(10);
 }
 
 /// A triangle whose last coordinate is missing, and a part without its place
@@ -323,17 +321,13 @@ fn many_damaged_glyphs() {
     for file in [truetype, cff] {
         let mut subset = FontSubset::new(face(file)).expect("test: a font");
         let all: Vec<GlyphId> = (1..COUNT).map(GlyphId).collect();
-        let start = Instant::now();
+        let start = CpuTime::start();
         let mut found: Vec<u16> = subset
             .damaged_glyphs(&all)
             .iter()
             .map(|(glyph, _)| glyph.0)
             .collect();
-        assert!(
-            start.elapsed() < Duration::from_secs(10),
-            "{:?}",
-            start.elapsed()
-        );
+        start.assert_below(10);
         found.sort_unstable();
         assert!(found.into_iter().eq((2..COUNT).step_by(2)));
     }
@@ -363,9 +357,9 @@ fn a_glyph_that_is_too_large_is_alone() {
         let mut subset = FontSubset::new(face(font)).expect("test: a font");
         let last = GlyphId(count as u16 + 1);
         let all: Vec<GlyphId> = (1..=last.0).map(GlyphId).collect();
-        let start = Instant::now();
+        let start = CpuTime::start();
         let found = subset.damaged_glyphs(&all);
-        assert!(start.elapsed() < Duration::from_secs(10));
+        start.assert_below(10);
         assert_eq!(found.len(), count + usize::from(!others));
         assert_eq!(found.iter().all(|(glyph, _)| *glyph != last), others);
         if others {
@@ -586,12 +580,12 @@ fn lists_of_cff_that_multiply() {
     for glyph in 0..count {
         subset.use_glyph(GlyphId(glyph), "x");
     }
-    let start = Instant::now();
+    let start = CpuTime::start();
     assert_eq!(
         subset.finish().map_err(|error| error.to_string()),
         Err("the font is damaged: its list of font dictionaries is too long".into())
     );
-    assert!(start.elapsed() < Duration::from_secs(10));
+    start.assert_below(10);
     check(&face, &[count - 1, 1]);
 }
 

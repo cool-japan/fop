@@ -1,12 +1,14 @@
 # Documentation
 
-- [LIMITATIONS.md](LIMITATIONS.md): what does not work yet, and the results of
-  the acceptance corpus
+- [LIMITATIONS.md](LIMITATIONS.md): what does not work yet, the results of the acceptance
+  corpus, and what every formatting object and property does
 - [I18N_CAPABILITIES.md](I18N_CAPABILITIES.md): languages, scripts and fonts
 - [USAGE.md](../crates/fop-cli/USAGE.md): the `fop` command
 - [README.md](../README.md): overview, with the list of crates and examples
 - [Acceptance corpus](../tests/corpus/README.md): how output is tested
 - [CHANGELOG.md](../CHANGELOG.md) and [TODO.md](../TODO.md)
+- on this page: [Moving from Apache FOP](#moving-from-apache-fop) and
+  [FOP as a service](#fop-as-a-service)
 
 `cargo doc --workspace --no-deps --open` builds the documentation of the
 programming interface.
@@ -14,3 +16,274 @@ programming interface.
 Every statement here about a capability must be backed by a test or by a
 conversion with the `fop` command. If a change removes a limit, change
 LIMITATIONS.md in the same commit.
+
+## Moving from Apache FOP
+
+What this guide says about Apache FOP comes from its documentation and its source code, as
+of version 2.11. **Apache FOP was not run for it**, so no statement about a difference in the
+output is the result of a comparison. What it says about this program was tried.
+
+1. Convert your documents with both programs, with the same fonts. Name the fonts in
+   `fop.xconf`, or give them with `--font-dir`, because the choice of fonts makes the
+   greatest difference.
+2. Read all warnings. `--abort-on warning` makes a failure of each, and
+   `strict-configuration` does that for the configuration file.
+3. Look at the pages. If they are not alike, the [table below](#differences-of-the-output)
+   may say why.
+
+```bash
+fop -c fop.xconf -fo input.fo -pdf output.pdf
+fop input.fo output.pdf --font-dir fonts --no-system-fonts --abort-on warning
+```
+
+### Command
+
+| Option of Apache FOP | Here |
+|---|---|
+| `-fo`, `-xml`, `-xsl`, `-param`, `-foout` | the same. Apache FOP gives each stylesheet the parameters `fop-output-format` and `fop-version`; here they have to be given: `-param fop-output-format application/pdf` |
+| `-pdf`, `-ps`, `-svg`, `-png`, `-txt` | the same |
+| `-out MIME FILE` | the same, for PDF, PostScript, SVG, PNG, JPEG and text; `-out list` is not available |
+| `-pdfa1b FILE` | the same |
+| `-pdfprofile PROFILE` | `PDF/A-1a` to `PDF/A-3u` and `PDF/UA-1`; no PDF/X and PDF/VT |
+| `-c FILE`, `-r`, `-dpi N`, `-a`, `-q` | the same |
+| `-d` | more messages; no longer has an effect in Apache FOP |
+| `-v` | alone the version, otherwise more messages |
+| `-version` | the same |
+| `-catalog` | the same, with the variable `XML_CATALOG_FILES`; `--catalog=FILE` names a file |
+| `-o`, `-u`, `-noprint`, `-nocopy`, `-noedit`, `-noannotations`, `-nofillinforms`, `-noaccesscontent`, `-noassembledoc`, `-noprinthq` | the same. The method is AES-256, unless `encryption-length` in the configuration file or `--encryption` asks for another one |
+| `-afp`, `-pcl`, `-tiff`, `-rtf`, `-mif` | not available. For printers, PostScript or PDF; for TIFF, convert the PNG files |
+| `-awt`, `-print`, `-copies` | not available: write a PDF file and print that |
+| `-at`, `-atin`, `-if`, `-ifin`, `-s` | not available: there are no intermediate files. `--stats --output-format json` has the number of pages |
+| `-imagein` | not available: put the picture into a document |
+| `-cache`, `-flush`, `-conserve` | not available and not needed: there is no font cache, and pages are written as they are finished |
+| `-x`, `--dump-config` | not available: `-c` reports what has no effect |
+| `-l LANG`, `-nocs` | not available: messages are in English, and complex scripts are always set |
+
+What is not available ends the program with exit code 2 and is never ignored. Other
+differences: if a run fails, an older output file stays as it was, and a missing picture
+gives the exit code 0 unless there is `--abort-on error`. The
+[guide to the command](../crates/fop-cli/USAGE.md) has the details, the exit codes and the
+options that Apache FOP does not have.
+
+### Configuration file
+
+`-c fop.xconf` reads the same file. Each entry that has no effect gives a message with its
+line, `config.no-effect` or `config.unknown`.
+
+| Element | Here |
+|---|---|
+| `base`, `font-base`, `hyphenation-base` | the same |
+| `hyphenation-pattern` | the same for `.xml` and TeX files; not the compiled `.hyp` files |
+| `source-resolution`, `target-resolution` | the same; the default of the second is 96 for images, and does not matter for other formats |
+| `strict-configuration`, `strict-validation` | the same, but **off** by default |
+| `default-page-settings` | the same. Without it, a page has the size of A4 |
+| `break-indent-inheritance`, `complex-scripts`, `prefer-renderer`, `table-border-overpaint`, `simple-line-breaking`, `skip-page-position-only-allowed` and the `legacy-` elements, `use-parent-ipd-image-scaling`, `base14-kerning`, `locale` | no effect; the document is set as the Recommendation says |
+| `use-cache`, `cache-file`, `image-cache`, `image-loading` | no effect |
+| `accessibility` | the same; `keep-empty-tags` and `static-region-per-page` have no effect |
+| `fonts` / `substitutions` | families only, no style and weight |
+| `fonts` / `referenced-fonts` | no effect: all fonts are embedded, except the 14 standard ones |
+| `renderer` / `fonts` / `font` | `embed-url`, `sub-font`, `font-triplet`. TrueType, OpenType and collections; **no Type 1 fonts** (`.pfb`). `metrics-url`, `kerning`, `advanced`, `simulate-style`, `embedding-mode`, `encoding-mode`, `embed-as-type1` and `svg` have no effect |
+| `renderer` / `fonts` / `directory`, `auto-detect` | the same |
+| PDF: `filterList` | `flate` or `null` |
+| PDF: `version`, `pdf-a-mode`, `pdf-ua-mode` | 1.4 to 1.7; the profiles of `-pdfprofile` |
+| PDF: `encryption-params` | the same, with an `encryption-length` of 128 or 256 (a shorter one becomes 128); the metadata is always encrypted |
+| PDF: `output-profile`, `disable-srgb-colorspace`, `use-object-streams`, `linearization`, `merge-fonts`, `merge-form-fields`, `form-xobject`, `pdf-x-mode`, `pdf-vt-mode`, `force-uri-basic-link`, `sign-params` | no effect; files are not signed |
+| PostScript: `auto-rotate-landscape`, `language-level`, `optimize-resources`, `safe-set-page-device`, `dsc-compliant`, `rendering`, `jpeg-compression`, `compress-streams`, `acrobat-downsample` | no effect: always level 3, with the comments of the document structure |
+| Images: `transparent-page-background`, `background-color`, `anti-aliasing`, `color-mode`, `rendering` | no effect: RGB on white, with smooth edges |
+
+### Programs
+
+`fop -c`, Python and WebAssembly take the place of Java for programs that are not in Rust;
+Python and WebAssembly have fewer settings, as their guides say:
+[Python](../crates/fop-python/README.md), [WebAssembly](../crates/fop-wasm/README.md).
+The example [embedding](../examples/embedding.rs) has the Rust side as one program.
+
+| Java | Rust | Python | WebAssembly |
+|---|---|---|---|
+| `FopFactory`, one for the program | `Engine` | `Engine` | `FopProcessor` |
+| `FopFactoryBuilder.setConfiguration`, `fop.xconf` | none: only the command reads the file | none | none |
+| fonts of the configuration | `FontSetBuilder`, `Engine::reload_fonts` | `fonts`, `font_dirs`, `system_fonts` | `addFont` |
+| `ResourceResolver` for `FopFactory` | `ResourceResolver`, with `MemoryResolver`, `DirectoryResolver` and `ChainResolver` ready for use | `allow`, `resolver` | `addResource` |
+| base URI | `Engine::conversion_of` | `base_url` | `setBaseUri` |
+| `FOUserAgent`, one for each document | `Context`, from `Engine::context` | arguments of `convert` | the processor |
+| `getEventBroadcaster().addEventListener` | `EventSink`; `CollectSink` keeps the events | `on_event` | `onEvent` |
+| a listener that changes the severity of an event | `EventPolicy` | `return False` stops the job | `return false` stops the job |
+| `setTitle`, `setAuthor`, `setSubject`, `setKeywords`, `setCreator`, `setProducer`, `setCreationDate` | `PdfDocument::info` | in the document (`pdf:info` or XMP) | in the document |
+| `setAccessibility`, `setPdfUAEnabled` | `PdfDocument::accessible`, `set_compliance` | none | none |
+| `getRendererOptions`: encryption, PDF/A | `PdfDocument::encrypt`, `set_compliance` | none | none |
+| `setTargetResolution` | `RasterRenderer` | none | none |
+| `setConserveMemoryPolicy` | not needed | not needed | not needed |
+| `newFop(MIME, agent, stream)` and `getDefaultHandler` | `FoTreeBuilder::parse` or `events`, then `PdfRenderer::stream` and `Conversion::lay_out`; or `job::convert` | `convert` | `convert` |
+| `Transformer` with a `SAXResult` | `fop_xslt::Transformation` | none: transform before | none |
+| `Fop.getResults` with the number of pages | a `PageSink` around the renderer can count them | none | none |
+| limits and stopping a job (Java has none) | `Limits`, `CancelToken`, `ContextBuilder::deadline` | `limits`, `timeout` | `setLimits`, `setTimeout` |
+
+An `Engine` can be used by several threads at once, unlike the objects for one document.
+The names of the events are others; `fop_context::apache_key` gives the key of Apache FOP for
+those that have a counterpart. Extensions in Java (element mappings, renderers, image
+loaders, `FOEventHandler`) have none: in Rust, a `PageSink` gets the finished pages.
+
+### Extensions
+
+| Element or attribute | Here |
+|---|---|
+| `fox:destination`, `fox:alt-text`, `fox:abbreviation`, `fox:header` | the same |
+| `fox:border-radius`, `fox:border-before-start-radius` and so on | the same, if the borders at the corner are alike; the older names such as `fox:border-before-radius-start` are not known |
+| `fox:external-document` | not available: join the files with another program |
+| `fox:orphan-content-limit`, `fox:widow-content-limit` | not available: `keep-together`, or `keep-with-next` on the first rows |
+| `fox:transform` | not available: `reference-orientation` for right angles |
+| `fox:scale`, `fox:bleed`, `fox:crop-offset`, `fox:crop-box` | not available |
+| `fox:layer`, `fox:auto-toggle`, `fox:internal-destination` | not available |
+| `fox:block-progression-unit`, `fox:disable-column-balancing`, `fox:background-image-width`, `fox:background-image-height`, `fox:rule-style` | not available |
+| `fox:outline`, `fox:label` | not available: `fo:bookmark-tree` |
+| `pdf:embedded-file`, `pdf:info`, `pdf:catalog` | the same, with the entries that [USAGE.md](../crates/fop-cli/USAGE.md#what-a-document-can-say-about-its-pdf-file) names |
+| `pdf:page`, `pdf:javascript`, actions, layers | not available |
+| `ps:` and `afp:` elements | not available |
+| `x:xmpmeta` in `fo:declarations` | the same |
+
+What is not available gives a warning (`fo.unsupported-extension-attribute` or
+`fo.unsupported-extension-element`), and the rest of the document is converted.
+
+### Differences of the output
+
+| Difference | Reason | Coming closer |
+|---|---|---|
+| Other letters, or letters in place of `#` | Characters that a font does not have come from any other font. The fonts of the system are used without `auto-detect` | `--no-system-fonts`, or a `fonts` element in `fop.xconf` |
+| Lines end at other words | Both programs choose the breaks for a whole paragraph, but may weigh them differently | the same font files; a fixed break where it matters |
+| Words are divided, or in other places | Patterns for 34 languages are a part of this program; Apache FOP needs a file with patterns | `hyphenate="false"`, or the same patterns with `hyphenation-pattern` |
+| A long word goes on in the next line | It is broken with the warning `layout.word-broken` and not set beyond the margin | `hyphenate="true"`, a soft hyphen (U+00AD) or a zero-width space (U+200B) |
+| Columns of tables have other widths | `table-layout="auto"`, the initial value, is implemented here and depends on the content; Apache FOP does not support it | `table-layout="fixed"` and `column-width` |
+| Pages break in other places | It follows from the lines. Spaces, keeps, widows and orphans follow the Recommendation | `break-before`, stronger keeps |
+| Warnings where there was an error | `strict-validation` is off | turn it on in `fop.xconf` |
+| A page without a size is a little different | 210 mm by 297 mm, not 8.26 in by 11 in | `default-page-settings` |
+| Text from PostScript looks coarser on printers with a low resolution | Fonts of files are written as outlines (type 3) without hints | print the PDF file |
+
+A line is 1.2 times as high as its font size with `line-height="normal"`, as in Apache FOP.
+
+### What is missing
+
+Whoever needs one of these should stay with Apache FOP for now: AFP, PCL, RTF and TIFF
+output; the intermediate format and the area tree; printing; Type 1 fonts; PDF/X and PDF/VT; signatures;
+pictures in EPS, WMF, EMF and PDF; pages of other PDF files; the extensions that are marked above;
+extensions in Java; and loading over the network. [LIMITATIONS.md](LIMITATIONS.md) has the
+rest, with vertical text, several flows and change bars.
+
+## FOP as a service
+
+A service starts the `fop` command for each document, or has an `Engine` in its own process.
+A process for each document costs little (see the [figures](#memory-and-time)), and limits of
+the operating system can hold it, which matters for stylesheets of strangers.
+
+### Documents of strangers
+
+```bash
+fop input.fo output.pdf --strict-limits --timeout 30 --allow pictures --no-system-fonts --font-dir fonts
+```
+
+- **Files**: without `--allow`, a document can show every picture that the process can read.
+  With it, it reads only what is below the directories named; symbolic links cannot leave
+  them. External entities in an XSL-FO document are never read, but **those of an XML
+  document (`-xml`) are**, and their text gets into the output: always use `--allow` for XML
+  documents and stylesheets of strangers. In the libraries nothing may be
+  read unless the program allows it.
+- **Network**: nothing is ever loaded from it.
+- **Limits**: `--strict-limits` sets the [strict values](../crates/fop-cli/USAGE.md#limits) for the size of the
+  document, nodes, pages, areas, pictures and output; `--limit` changes single ones. Beyond a
+  limit the run stops with exit code 1 and leaves no output file.
+- **Time**: `--timeout` includes the transformation. It is looked at in all steps except while the
+  document is parsed, whose size `--strict-limits` limits. It counts real time, so that a loaded computer
+  needs a longer one.
+- **Stylesheets** of strangers are programs. Files, time, nodes and depth are limited, but **not
+  the length of a string**, so that a hostile one can use up the memory. Give the process a limit
+  of its own. A manager of services or containers can set one, and so can a shell, where the
+  program then ends with signal 6 (exit code 134):
+
+  ```bash
+  (ulimit -v 2000000; fop -xml data.xml -xsl style.xsl --allow . --strict-limits --timeout 30 -pdf output.pdf)
+  ```
+
+- **Messages** contain paths and parts of the document. Do not show them to strangers.
+- The program has no unsafe code of its own, and fuzz tests cover the layout, the parsers and
+  the PDF reader. That does not make it a sandbox: run it as a user with few rights.
+
+### Memory and time
+
+Measured on a computer with 16 threads and 14 GB (Linux, release build, December 2026), as the
+greatest memory and the time of the whole process, the middle of three runs (PNG: one run):
+
+| Document | Output | Memory | Time |
+|---|---|--:|--:|
+| 2 pages | PDF | 15 MB | 0.02 s |
+| 2 pages | PNG, 96 dpi | 19 MB | 0.1 s |
+| 1385 pages of justified text, 5.9 MB of XSL-FO | PDF | 30 MB | 2.0 s |
+| | PostScript | 31 MB | 2.4 s |
+| | SVG, one file per page | 31 MB | 2.4 s |
+| | PNG, 96 dpi | 31 MB | 92 s |
+| the same with "page 3 of 1385" on each page | PDF | 39 MB | 2.1 s |
+| | PostScript, SVG or text | 240 MB | 1.5 to 2.5 s |
+
+Measure your own documents in this way:
+
+```sh
+/usr/bin/time -f '%e s, %M KB' fop -q input.fo output.pdf
+```
+
+The memory depends on the size of the document and its pictures more than on the pages, which
+are forgotten when they are written. A page that cites the number of a later one waits for
+it, except in PDF. Many fonts cost little, because they are read only when they are used.
+
+### Several jobs at once
+
+Runs share nothing, so as many can go at the same time as there are processors: 8 runs of the
+long document above at once took 5 s in place of 20 s one after the other. Several runs may
+even write to the same directory. `--jobs 2` lets one run use a second thread for writing PDF.
+In one process, one `Engine` serves all threads, and each job has its own limits, time and
+events; a job that fails or is stopped does not touch the others.
+
+### Containers without fonts
+
+A small container has no fonts. Text in the characters of the standard fonts (western European)
+then still works in PDF and PostScript, whose reader has these fonts. PNG, JPEG, PDF/A and PDF/UA need
+fonts such as Liberation in their place, and all other scripts need theirs:
+
+```bash
+fop input.fo output.pdf --font-dir fonts --no-system-fonts
+```
+
+With both options, the result does not depend on the computer, except that PNG and JPEG draw the
+standard fonts with similar ones of the system if the directory has none; the warning
+`fonts.system-font-used` says so. A character without a font is
+printed as a box, with the warning `fonts.glyph-missing`; `--severity fonts.glyph-missing=error
+--abort-on error` makes a failure of it. The program needs no other files, no home directory, no
+environment variables and no writable directory other than that of the output, and none at all
+if it writes to stdout.
+
+### The same output each time
+
+With the same version, fonts, options and document, all formats except PDF are the same byte for
+byte. A PDF file has the time of its conversion in it, unless `SOURCE_DATE_EPOCH` sets it:
+
+```bash
+SOURCE_DATE_EPOCH=0 fop -q input.fo first.pdf && SOURCE_DATE_EPOCH=0 fop -q input.fo second.pdf
+cmp first.pdf second.pdf
+```
+
+The number of `--jobs` changes nothing. Files that are encrypted with AES always differ.
+
+### Exit codes, messages and signals
+
+- The [exit code](../crates/fop-cli/USAGE.md#exit-codes) says whether to try again: 1 is about the
+  document or a limit, 2 about the command, 4 about files, and 70 is a defect of FOP. **A
+  document with a missing picture has the exit code 0**; `--abort-on error` changes that.
+- `-q` leaves only warnings and errors, on stderr, one on each line. `--output-format json` writes
+  one JSON object to stdout with the status, the events with their names, lines and columns, and
+  with `--stats` pages, times and sizes. Programs should look at names such as
+  `resources.not-found`, not at the texts.
+- SIGTERM, SIGINT and SIGHUP stop a run without leaving files, with the exit codes 143, 130 and 129.
+  A manager of processes should wait some seconds before SIGKILL, which leaves a temporary file
+  `.fop-NUMBER-0.tmp` in the directory of the output.
+- The output file gets its name when it is complete. Who sees it can read it.
+
+```bash
+fop -q input.fo output.pdf --stats --output-format json --abort-on error > report.json
+```

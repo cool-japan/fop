@@ -1,4 +1,5 @@
 use super::*;
+use crate::cpu_time::CpuTime;
 use fop_context::{CollectSink, Context};
 use fop_fonts::{FontPolicy, FontRequest, FontSetBuilder, StandardFonts, TextStyle};
 use fop_types::font_metrics::win_ansi_code;
@@ -159,11 +160,11 @@ fn the_shortest_text_of_a_glyph_counts() {
 #[test]
 fn a_line_of_many_objects_does_not_take_long() {
     let found = standard(&[(&"\u{FFFC}".repeat(100_000), "serif", None)]);
-    let start = std::time::Instant::now();
+    let start = CpuTime::start();
     let mut count = 0;
     items(&found.lines[0], |_| count += 1);
     assert_eq!(count, 100_000);
-    assert!(start.elapsed() < std::time::Duration::from_secs(5));
+    start.assert_below(5);
 }
 
 /// ISO 32000-1, D.2, as the reader of this workspace has it

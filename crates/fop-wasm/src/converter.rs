@@ -23,8 +23,7 @@ const DOCUMENT: &str = "the document";
 ///
 /// Usage from JavaScript:
 /// ```js
-/// import init, { FopConverter } from 'fop-wasm';
-/// await init();
+/// import { FopConverter } from '@cooljapan/fop';
 /// const fop = new FopConverter();
 /// const pdfBytes = fop.convertToPdf(foXmlString);
 /// const svgString = fop.convertToSvg(foXmlString);

@@ -579,6 +579,26 @@ fn languages_have_a_script_and_a_country() {
     }
 }
 
+/// XML 1.0, 2.12: `xml:lang=""` takes back the language of the elements around it, and XSL-FO 1.1,
+/// 7.31.24, allows `inherit`, which is no language.
+#[test]
+fn a_language_can_be_taken_back_or_inherited() {
+    for (value, expected) in [
+        ("", None),
+        (" ", None),
+        ("none", None),
+        ("inherit", Some("de")),
+    ] {
+        let content = format!(
+            r#"<fo:block xml:lang="de-1996"><fo:block id="x" xml:lang="{value}"/></fo:block>"#
+        );
+        let style = style(&content);
+        let tag = expected.map(|_| "de-1996");
+        assert_eq!(style.language.language.as_deref(), expected, "{value:?}");
+        assert_eq!(style.language.tag.as_deref(), tag, "{value:?}");
+    }
+}
+
 // ── indents and sizes ───────────────────────────────────────────────────────
 
 /// Section 5.3.2

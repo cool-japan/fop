@@ -9,6 +9,7 @@ mod render;
 mod report;
 mod session;
 mod settings;
+mod signals;
 mod verify;
 
 use clap::Parser;
@@ -41,7 +42,7 @@ fn main() {
         Ok(()) => 0,
         Err(error) => {
             print_error(&error);
-            error.kind.exit_code()
+            signals::exit_code().unwrap_or(error.kind.exit_code())
         }
     };
     std::process::exit(code);
@@ -90,6 +91,10 @@ fn start() -> CliResult<()> {
     report::init_logging(verbosity);
     let reporter = Reporter::new(verbosity == Verbosity::Quiet, cli.no_progress);
     let job = Job::new(cli)?;
+
+    if let Err(error) = signals::listen() {
+        log::warn!("Ctrl-C and SIGTERM end the program without removing temporary files: {error}");
+    }
 
     let mut validation = None;
     let events = Arc::new(EventLog::new(job.abort_on, verbosity == Verbosity::Quiet));
@@ -237,7 +242,7 @@ fn run(
     match finished {
         Finished::Written => reporter.finish_phase("Written to stdout", phase.elapsed()),
         Finished::Held(document) => {
-            check_pdf(job, &document, &mut reporter, validation)?;
+            check_pdf(job, &session, &document, &mut reporter, validation)?;
             session.check()?;
             output::write_stdout(&document)?;
             reporter.finish_phase("Written to stdout", phase.elapsed());
@@ -246,7 +251,7 @@ fn run(
             let is_checked = job.pdf.validate.is_some() || job.pdf.render_verify;
             if is_checked && format == Format::Pdf {
                 for document in staging.read() {
-                    check_pdf(job, &document?, &mut reporter, validation)?;
+                    check_pdf(job, &session, &document?, &mut reporter, validation)?;
                 }
             }
             session.check()?;
@@ -325,19 +330,17 @@ fn read_input(
     let (data, text) = match job.input.location() {
         Location::Standard => {
             reporter.start_phase("Reading from stdin...");
-            let data = session
-                .job
-                .read(io::stdin().lock())
+            let data = signals::while_waiting(|| session.job.read(io::stdin().lock()))
                 .or_error(ErrorKind::Io, || "Failed to read from stdin".to_string())?;
             (data, "Read input from stdin".to_string())
         }
         Location::File(path) => {
             reporter.start_phase("Reading input file...");
-            let data = std::fs::File::open(path)
-                .and_then(|file| session.job.read(file))
-                .or_error(ErrorKind::Io, || {
-                    format!("Failed to read input file: {}", path.display())
-                })?;
+            // It can be a pipe.
+            let read = || std::fs::File::open(path).and_then(|file| session.job.read(file));
+            let data = signals::while_waiting(read).or_error(ErrorKind::Io, || {
+                format!("Failed to read input file: {}", path.display())
+            })?;
             (data, format!("Read input file: {}", path.display()))
         }
     };
@@ -380,6 +383,7 @@ fn read_input(
 
 fn check_pdf(
     job: &Job,
+    session: &Session,
     pdf: &[u8],
     reporter: &mut Reporter,
     validation: &mut Option<ValidationReport>,
@@ -394,7 +398,10 @@ fn check_pdf(
             .settings
             .compliance
             .unwrap_or(PdfCompliance::Standard);
-        let (report, outcome) = verify::validate(pdf, strict, password, mode);
+        // It has no checkpoints, and nothing but temporary files is there yet.
+        let (report, outcome) =
+            signals::while_waiting(|| verify::validate(pdf, strict, password, mode));
+        session.check()?;
         if outcome.is_ok() {
             reporter.finish_phase("PDF validation passed", phase.elapsed());
             // The JSON report contains them anyway.
@@ -410,7 +417,8 @@ fn check_pdf(
     if job.pdf.render_verify {
         reporter.start_phase("Render-verifying PDF...");
         let phase = Instant::now();
-        let pages = verify::render(pdf, job.dpi)?;
+        let render = || verify::render(pdf, job.dpi, || session.check());
+        let pages = signals::while_waiting(render)?;
         reporter.finish_phase(
             &format!("Render-verify complete ({pages} pages)"),
             phase.elapsed(),

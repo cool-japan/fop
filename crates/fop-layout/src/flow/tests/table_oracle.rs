@@ -570,7 +570,7 @@ fn rows_that_belong_together_on_alternating_pages() {
 fn ten_thousand_rows() {
     for count in [2_500, 10_000] {
         let tree = many_rows("", count, |_| plain(&["word", "word word"]));
-        let start = std::time::Instant::now();
+        let start = super::cpu_time::CpuTime::start();
         let pages = Job::new().pages(&tree);
         println!(
             "{count} rows: {} pages in {:?}",
@@ -584,7 +584,7 @@ fn ten_thousand_rows() {
         rows.extend((1..2_000).map(|_| row("", &[cell(r#"column-number="2""#, "word")])));
         rows.concat()
     });
-    let start = std::time::Instant::now();
+    let start = super::cpu_time::CpuTime::start();
     let pages = Job::new().pages(&half);
     println!(
         "a span of 2000 rows: {} pages in {:?}",

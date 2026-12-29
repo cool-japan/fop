@@ -1,7 +1,7 @@
 //! A finished line: glyphs from left to right, with their places
 
 use crate::itemize::follows_the_line;
-use crate::paragraph::{glyphs_in, halves, scaled, units, RunInfo};
+use crate::paragraph::{glyphs_in, halves, scaled, units, RunInfo, HYPHEN};
 use crate::shape::{ClusterInfo, ClusterKind};
 use crate::{
     FontError, FontKey, FontMetrics, FontSession, GlyphFlags, GlyphId, JustifyRule, LineEnd,
@@ -465,7 +465,7 @@ impl<'a> LineBuilder<'a> {
                 units_per_em: hyphen.units_per_em,
                 range: start..offset,
                 glyphs: Arc::new([glyph]),
-                hyphen: Some(info.style.hyphen),
+                hyphen: Some(info.style.hyphen.unwrap_or(HYPHEN)),
                 ..run.clone()
             },
             info,

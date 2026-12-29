@@ -349,16 +349,22 @@ impl<'a> PageWalker<'a> {
         painter: &mut impl Painter,
     ) -> Result<()> {
         let mut edges = Edges::of(decoration, turned);
-        let has_corners = edges.radii.iter().flatten().any(|radius| *radius > 0.0);
-        if has_corners && !shape::can_be_round(edges.widths, edges.colors, edges.styles) {
-            edges.radii = [[0.0; 2]; 4];
-            let what = "rounded corners are possible only between borders that are solid or \
-                        double and alike on all sides; the corners are square";
+        let Edges {
+            widths,
+            colors,
+            styles,
+            ..
+        } = edges;
+        let radii = shape::possible_radii(widths, colors, styles, edges.radii);
+        if radii != edges.radii {
+            edges.radii = radii;
+            let what = "a corner is round only where the two borders that meet there are both \
+                        solid or both double and have one colour; the others are square";
             self.leave_out(node, CORNERS_LEFT_OUT, what)?;
         }
         let background = &decoration.style.background;
         // XSL-FO 1.1, 4.2.3 and 7.8: the background is that of the padding rectangle.
-        let (padding, radii) = shape::inside(place, edges.widths, edges.radii);
+        let (padding, radii) = shape::inside(place, widths, edges.radii);
         if !background.color.is_transparent() && padding.width > 0.0 && padding.height > 0.0 {
             painter.shape(&shape::background(padding, background.color, radii));
         }
@@ -378,9 +384,9 @@ impl<'a> PageWalker<'a> {
                     .background_image(node, source)?
                     .and_then(|(image, size)| Some((image, Tiles::of(background, padding, size)?)));
                 if let Some((image, tiles)) = tiles {
-                    if radii.iter().flatten().any(|radius| *radius > 0.0) {
-                        let what = "the image of a background is not cut off by rounded corners";
-                        self.leave_out(node, CORNERS_LEFT_OUT, what)?;
+                    let is_cut = radii != [[0.0; 2]; 4];
+                    if is_cut {
+                        painter.begin_clip_path(&shape::rounded_path(padding, radii), false);
                     }
                     if is_vector(&self.conversion, image) {
                         let image = self.placed(node, image);
@@ -389,10 +395,13 @@ impl<'a> PageWalker<'a> {
                     } else {
                         painter.background(image, &tiles);
                     }
+                    if is_cut {
+                        painter.end_clip();
+                    }
                 }
             }
         }
-        for shape in shape::borders(place, edges.widths, edges.colors, edges.styles, edges.radii) {
+        for shape in shape::borders(place, widths, colors, styles, edges.radii) {
             painter.shape(&shape);
         }
         Ok(())

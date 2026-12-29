@@ -89,12 +89,14 @@ fop-xslt = { workspace = true }
 fop-resources = { workspace = true, features = ["fs", "gif", "tiff"] }
 fop-fonts = { workspace = true, features = ["segment-icu", "system-fonts"] }
 fop-render = { workspace = true, features = ["raster", "hyphenation"] }
+oxixml-fo = { workspace = true }
 criterion = { workspace = true }
 oxiarc-deflate = { workspace = true }
 oxiarc-png = { workspace = true }
 quick-xml = { workspace = true }
 tempfile = { workspace = true }
 read-fonts = { workspace = true }
+unicode-normalization = { workspace = true }
 fop-pdf-renderer = { workspace = true }
 
 [workspace.dependencies]
@@ -160,6 +162,8 @@ simplecss = "0.2.2"
 filtra = { version = "0.1.1", features = ["all"] }
 tempfile = "3.27"
 anyhow = "1.0"
+# Ctrl-C and SIGTERM in the command line program, without unsafe code
+signal-hook = "0.4.7"
 clap = { version = "4.6", features = ["derive", "cargo"] }
 indicatif = "0.18"
 console = "0.16"

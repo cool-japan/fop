@@ -847,11 +847,11 @@ fn many_items_take_linear_work() {
 fn twenty_thousand_items() {
     for sequence in [SAME, SIDES] {
         for count in [5_000, 20_000] {
-            let start = std::time::Instant::now();
+            let start = super::cpu_time::CpuTime::start();
             let steps = steps(count, sequence);
             let time = start.elapsed();
             println!("{count} items: {steps} steps in {time:?}");
-            assert!(time.as_secs_f64() < 10.0);
+            start.assert_below(10);
         }
     }
 }

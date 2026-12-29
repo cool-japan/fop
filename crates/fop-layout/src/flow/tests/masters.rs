@@ -443,6 +443,27 @@ fn a_body_without_room_is_an_error() {
     }
 }
 
+/// The page is 300pt wide and 200pt high.
+#[test]
+fn a_body_beside_the_paper_is_reported() {
+    for (margins, beyond) in [
+        (r#"margin="0pt""#, None),
+        (r#"margin-left="-5pt" margin-top="-7pt""#, Some("7pt")),
+        (r#"margin-right="-300pt""#, Some("300pt")),
+        (r#"margin-bottom="-1.5pt""#, Some("1.5pt")),
+    ] {
+        let master = master("", &format!("<fo:region-body {margins}/>"));
+        let job = Job::new();
+        job.pages(&document(&master, &flow("", "<fo:block>a</fo:block>")));
+        let message = beyond.map(|beyond| {
+            format!("the region body of page master \"m\" reaches {beyond} beyond the paper")
+        });
+        let events = job.events.take().into_iter();
+        let found: Vec<_> = events.map(|event| event.message).collect();
+        assert_eq!(found, Vec::from_iter(message), "{margins}");
+    }
+}
+
 /// 7.21.2
 #[test]
 fn overflow_clips_the_body() {

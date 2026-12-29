@@ -188,6 +188,38 @@ fn additions_to_known_elements_are_reported() {
     assert_eq!(sorted(found), sorted(expected));
 }
 
+/// Settings of Apache FOP that have no counterpart are known by name, and one that says what
+/// the program does anyway is no finding.
+#[test]
+fn settings_of_apache_fop_are_known() {
+    let file = |[kerning, regions, svg, uri, downsample]: [&str; 5]| {
+        format!(
+            "<fop><base14-kerning>{kerning}</base14-kerning>
+<accessibility static-region-per-page='{regions}'>true</accessibility><renderers>
+<renderer mime='application/pdf'><force-uri-basic-link>{uri}</force-uri-basic-link>
+<fonts><font embed-url='a.ttf' svg='{svg}'/></fonts></renderer>
+<renderer mime='application/postscript'><acrobat-downsample>{downsample}</acrobat-downsample></renderer>
+</renderers></fop>"
+        )
+    };
+    let about = |file: &str, format| {
+        let config = read_for(file, Some(format)).0;
+        let config = config.unwrap_or_else(|e| panic!("{e}"));
+        let findings = config.findings.iter();
+        let findings = findings.filter(|event| event.id.as_str() != "config.other-format");
+        findings.map(|e| e.id.to_string()).collect::<Vec<_>>()
+    };
+    let other = file(["true", "true", "false", "true", "true"]);
+    let usual = file(["false", "false", "true", "false", "false"]);
+    assert_eq!(about(&other, Format::Pdf), ["config.no-effect"; 4]);
+    assert_eq!(about(&other, Format::PostScript), ["config.no-effect"; 3]);
+    for format in [Format::Pdf, Format::PostScript] {
+        assert_eq!(about(&usual, format), [""; 0]);
+    }
+    let signed = "<fop><renderers><renderer mime='application/pdf'><sign-params><keystore>k</keystore></sign-params></renderer></renderers></fop>";
+    assert_eq!(about(signed, Format::Pdf), ["config.no-effect"]);
+}
+
 /// What the parser cannot read is not passed over either.
 #[test]
 fn text_that_is_lost_is_reported() {

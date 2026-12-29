@@ -723,6 +723,9 @@ fn sort_attributes<'a>(
         if is_element_specific(key.id) || specified.properties.iter().any(|(k, _)| *k == key) {
             continue;
         }
+        // XML 1.0, 2.12: an empty one takes back that of the elements around it.
+        let is_no_language = is_language && value.trim().is_empty();
+        let value = if is_no_language { "none" } else { value };
         match normalize(key, value, parent_stretch) {
             Ok(normalized) => {
                 for number in normalized.unitless {
@@ -779,7 +782,25 @@ impl Refinement<'_> {
             .iter()
             .find(|(key, value)| key.id == P::BaselineShift && value.contains('%'))
             .map(|(_, value)| value.clone());
+        const HYPHEN: PropertyKey = PropertyKey::whole(P::HyphenationCharacter);
+        let has_hyphen = properties.iter().any(|(key, _)| *key == HYPHEN);
+        let is_named = |id| properties.iter().position(|(key, _)| key.id == id);
+        let tag = is_named(P::XmlLang).map(|index| Arc::<str>::from(written[index].1.trim()));
+        let has_parts = [P::Language, P::Country, P::Script].map(|id| is_named(id).is_some());
         let mut computed = self.refine(element, properties, written);
+        let is_valid = !self.rejected.iter().any(|key| key.id == P::XmlLang);
+        let language_tag = if has_parts.contains(&true) {
+            None
+        } else {
+            let inherited = || parent.and_then(|parent| parent.style.language.tag.clone());
+            let tag = tag.filter(|tag| is_valid && &**tag != "inherit");
+            let tag = tag.or_else(inherited);
+            tag.filter(|tag| !tag.is_empty() && !tag.eq_ignore_ascii_case("none"))
+        };
+        if parent.is_none() && (!has_hyphen || self.rejected.contains(&HYPHEN)) {
+            // All others inherit it, so that a U+2010 is always one that is specified.
+            computed.set(P::HyphenationCharacter, Value::Absent);
+        }
         if let Some(shift) = shift {
             self.complete_baseline_shift(shift, parent, &mut computed);
         }
@@ -788,7 +809,10 @@ impl Refinement<'_> {
             let inline = self.refine(FoElement::Inline, vec![property], vec![written]);
             computed.set(id, inline.value(id).clone());
         }
-        let extensions = self.extensions(extensions, &computed);
+        let extensions = convert::Extensions {
+            language_tag,
+            ..self.extensions(extensions, &computed)
+        };
         let parent = parent.map(|context| &context.style);
         let parts = computed_style(
             element,

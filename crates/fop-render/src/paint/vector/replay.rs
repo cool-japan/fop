@@ -86,6 +86,25 @@ pub(crate) struct Group {
     pub is_masked: bool,
 }
 
+/// What has become of something with filters
+#[derive(Debug)]
+#[cfg_attr(not(feature = "raster"), allow(dead_code))]
+pub(super) enum Made {
+    /// Nothing of it can be seen.
+    Nothing,
+    /// A picture, and the matrix from the unit square to where it is
+    Picture(ImageId, Matrix),
+    /// It is not possible, or too much work, which has been reported.
+    Refused,
+}
+
+#[cfg(feature = "raster")]
+impl Made {
+    pub fn of(picture: Option<ImageId>, matrix: Matrix) -> Self {
+        picture.map_or(Self::Nothing, |id| Self::Picture(id, matrix))
+    }
+}
+
 pub(super) struct Replay<'r> {
     pub conversion: &'r Conversion,
     pub pixels: &'r mut Pixels,
@@ -239,12 +258,15 @@ impl<'r> Replay<'r> {
             return self.paint(&filtered.ops, onto, painter);
         }
         let abilities = painter.abilities();
-        if !abilities.is_raster {
-            self.note(as_pixels("the result of a filter in an SVG image"));
-        }
-        let picture = self.filtered(filtered, (matrix, onto), abilities.resolution)?;
-        if let Some((id, onto)) = picture {
-            self::picture(id, onto, painter);
+        match self.filtered(filtered, (matrix, onto), abilities.resolution)? {
+            Made::Nothing => {}
+            Made::Picture(id, onto) => {
+                if !abilities.is_raster {
+                    self.note(as_pixels("the result of a filter in an SVG image"));
+                }
+                picture(id, onto, painter);
+            }
+            Made::Refused => self.paint(&filtered.ops, onto, painter)?,
         }
         Ok(())
     }

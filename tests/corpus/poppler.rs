@@ -5,9 +5,11 @@
 //! into a failure.
 
 use crate::harness_tests::fixtures;
-use crate::runner::Case;
+use crate::runner::{documents, source_of, tree_of, Case};
+use crate::structure::text_in_order;
 use crate::support::probe::{Page, Probe, Word};
 use std::process::Command;
+use unicode_normalization::UnicodeNormalization;
 
 #[derive(Debug)]
 struct Seen {
@@ -83,6 +85,63 @@ fn parse_word(line: &str) -> Seen {
         y0: number("yMin"),
         y1: number("yMax"),
     }
+}
+
+/// The text of the structure as poppler reads it: `pdfinfo -struct-text` puts each part of it in
+/// quotes on a line of its own. The letters in a picture are no text of the document, as in
+/// [`text_in_order`]; what an element contains is indented further than itself.
+fn structure_with_poppler(pdf: &[u8]) -> String {
+    let directory = tempfile::tempdir().expect("test: temporary directory");
+    let input = directory.path().join("in.pdf");
+    std::fs::write(&input, pdf).expect("test: write PDF");
+    let output = Command::new("pdfinfo")
+        .args(["-struct-text", "-enc", "UTF-8"])
+        .arg(&input)
+        .output()
+        .expect("test: run pdfinfo");
+    assert!(output.status.success(), "pdfinfo failed: {output:?}");
+    let text = String::from_utf8(output.stdout).expect("test: UTF-8 output");
+    let mut picture = None;
+    let parts = text.lines().filter_map(|line| {
+        let content = line.trim_start();
+        let depth = line.len() - content.len();
+        if picture.is_some_and(|picture| depth > picture) {
+            return None;
+        }
+        picture = content.starts_with("Figure").then_some(depth);
+        let part = content.strip_prefix('"')?;
+        Some(part.strip_suffix('"').unwrap_or(part))
+    });
+    parts.collect()
+}
+
+/// The letters and digits of a text. Hyphens and spaces that only marked content states are no
+/// letters. `pdfinfo` does not read such texts, but the glyphs, so that a letter can come in
+/// its parts.
+fn letters(text: &str) -> String {
+    let is_mark = |c: &char| ('\u{E31}'..='\u{E4E}').contains(c);
+    let letters = text.nfkd().filter(|c| c.is_alphanumeric() || is_mark(c));
+    letters.collect()
+}
+
+/// A reader that goes along the structure finds the text up to the end of each element, also
+/// after hyphens, ligatures and letters of several glyphs.
+#[test]
+fn poppler_finds_the_whole_text_of_the_structure() {
+    if poppler_is_missing("poppler_finds_the_whole_text_of_the_structure") {
+        return;
+    }
+    let mut count = 0;
+    for name in documents() {
+        let Some(tree) = tree_of(&name) else {
+            continue;
+        };
+        let (pdf, text) = text_in_order(&source_of(&name), &tree);
+        let (found, expected) = (letters(&structure_with_poppler(&pdf)), letters(&text));
+        assert_eq!(found, expected, "{name}");
+        count += 1;
+    }
+    assert!(count > 60, "{count}");
 }
 
 /// How many words were compared, and those that poppler does not report at the

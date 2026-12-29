@@ -376,11 +376,56 @@ impl Grid {
             let ids = object.flat_map(|object| anchors(tree, object.node));
             self.anchors.extend(ids);
         }
-        let mut cells = Vec::with_capacity(self.cells.len());
-        let mut kept = vec![0; self.cells.len()];
-        for (number, mut cell) in std::mem::take(&mut self.cells).into_iter().enumerate() {
+        self.retain_cells(tree, |cell| {
             cell.rows = renumber(&cell.rows);
-            if cell.rows.is_empty() {
+            !cell.rows.is_empty()
+        });
+        let mut shown = shown.into_iter();
+        self.rows.retain(|_| shown.next().unwrap_or(true));
+        for section in &mut self.sections {
+            section.rows = renumber(&section.rows);
+        }
+    }
+
+    /// Which columns are shown, or `None` if that are all: those with
+    /// `visibility="collapse"` are not (7.30.17). The property is inherited, and of a table
+    /// that has it itself all rows are left out.
+    pub fn shown_columns(&self, table: &ComputedStyle) -> Option<Arc<[bool]>> {
+        let collapses = |style: &ComputedStyle| style.stacking.visibility == Visibility::Collapse;
+        let is_shown = |column: &Column| {
+            let object = column.object.as_ref();
+            object.is_none_or(|object| !collapses(&object.style))
+        };
+        let shown: Arc<[bool]> = self.columns.iter().map(is_shown).collect();
+        let are_all = collapses(table) || shown.iter().all(|&is| is);
+        (!are_all).then_some(shown)
+    }
+
+    /// Keeps only the columns for which `shown` is true. Cells that span others as well are
+    /// so much narrower.
+    pub fn leave_out_columns(&mut self, shown: &[bool], tree: &FoTree) {
+        let mut count = 0;
+        let mut numbers = vec![0];
+        numbers.extend(shown.iter().map(|&is| {
+            count += usize::from(is);
+            count
+        }));
+        self.retain_cells(tree, |cell| {
+            cell.columns = numbers[cell.columns.start]..numbers[cell.columns.end];
+            !cell.columns.is_empty()
+        });
+        let mut shown = shown.iter();
+        self.columns
+            .retain(|_| shown.next().copied().unwrap_or(true));
+    }
+
+    /// Changes cells, and leaves out those for which the result is false. What is bound to
+    /// them stays with the table.
+    fn retain_cells(&mut self, tree: &FoTree, mut change: impl FnMut(&mut Cell) -> bool) {
+        let mut cells = Vec::with_capacity(self.cells.len());
+        let mut kept = vec![None; self.cells.len()];
+        for (number, mut cell) in std::mem::take(&mut self.cells).into_iter().enumerate() {
+            if !change(&mut cell) {
                 let mut open = vec![cell.object.node];
                 while let Some(node) = open.pop() {
                     self.anchors.extend(anchors(tree, node));
@@ -391,19 +436,13 @@ impl Grid {
                     }));
                 }
             } else {
-                kept[number] = cells.len();
+                kept[number] = Some(cells.len());
                 cells.push(cell);
             }
         }
         self.cells = cells;
-        let mut shown = shown.into_iter();
-        self.rows.retain(|_| shown.next().unwrap_or(true));
         for row in &mut self.rows {
-            // A cell that is in a row that is left has a row left itself.
-            row.cells.iter_mut().for_each(|cell| *cell = kept[*cell]);
-        }
-        for section in &mut self.sections {
-            section.rows = renumber(&section.rows);
+            row.cells = row.cells.iter().filter_map(|&cell| kept[cell]).collect();
         }
     }
 

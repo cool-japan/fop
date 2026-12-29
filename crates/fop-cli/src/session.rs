@@ -32,7 +32,9 @@ pub enum Document {
 impl Session {
     /// The time for `--timeout` begins here.
     pub fn start(job: &Job, events: Arc<EventLog>) -> CliResult<Self> {
-        let context = job.context.clone().with_event_receiver(events.clone());
+        let context = (job.context.clone())
+            .with_cancel_token(crate::signals::token())
+            .with_event_receiver(events.clone());
         let started = fop::Job::new(&context, Arc::clone(&job.configuration), job.settings());
         Ok(Self {
             job: started.map_err(|error| {

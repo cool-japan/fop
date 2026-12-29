@@ -50,14 +50,15 @@ pub fn validate(
     (ValidationReport { status, issues }, outcome)
 }
 
-/// Read a PDF back and rasterize every page.
-pub fn render(pdf: &[u8], dpi: Option<u32>) -> CliResult<usize> {
+/// Read a PDF back and rasterize every page. `check` comes before each of them.
+pub fn render(pdf: &[u8], dpi: Option<u32>, check: impl Fn() -> CliResult<()>) -> CliResult<usize> {
     let renderer = fop_pdf_renderer::PdfRenderer::from_bytes(pdf)
         .or_error(ErrorKind::Validation, || {
             "Render-verify: the generated PDF cannot be read".to_string()
         })?;
     let pages = renderer.page_count();
     for page in 0..pages {
+        check()?;
         let image = renderer
             .render_page(page, dpi.unwrap_or(DEFAULT_DPI) as f32)
             .or_error(ErrorKind::Validation, || {

@@ -6,6 +6,12 @@
 # Needs a nightly toolchain and cargo-fuzz (cargo install cargo-fuzz). New
 # inputs are collected in fuzz/corpus and failures in fuzz/artifacts; both are
 # ignored by git. Turn each failure into an ordinary regression test.
+#
+# The address sanitizer looks for memory errors, which need unsafe code. FOP
+# itself has none, so the targets for layout, which look for panics, hangs and
+# broken promises, run without it, without the checks of unsafe code in the
+# standard library and without tracing every comparison. That makes fuzz_flow
+# several times as fast.
 set -eu
 cd "$(dirname "$0")"
 
@@ -15,9 +21,19 @@ seconds=${1:-60}
 
 failed=""
 for target in "$@"; do
-    cargo +nightly fuzz build "$target"
+    options=""
+    flags=${RUSTFLAGS:-}
+    case $target in
+    fuzz_flow | fuzz_layout)
+        options="--sanitizer none --no-trace-compares"
+        flags="$flags -Zub-checks=no"
+        ;;
+    esac
+    # shellcheck disable=SC2086 # several options
+    RUSTFLAGS=$flags cargo +nightly fuzz build $options "$target"
     mkdir -p "corpus/$target"
-    cargo +nightly fuzz run "$target" "corpus/$target" "seeds/$target" -- \
+    # shellcheck disable=SC2086
+    RUSTFLAGS=$flags cargo +nightly fuzz run $options "$target" "corpus/$target" "seeds/$target" -- \
         -max_total_time="$seconds" -timeout=20 -rss_limit_mb=2048 -max_len=65536 ||
         failed="$failed $target"
 done

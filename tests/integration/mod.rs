@@ -6,6 +6,8 @@
 mod advanced_tests;
 mod basic_tests;
 mod cli_tests;
+#[path = "../support/cpu_time.rs"]
+mod cpu_time;
 // conformance_tests split into multiple modules (each <2000 lines per policy)
 mod conformance_advanced;
 mod conformance_basic;
@@ -23,6 +25,7 @@ mod conformance_table_extended;
 mod error_tests;
 mod i18n_tests;
 mod inheritance_tests;
+mod jobs_at_once;
 mod pdf_document;
 mod pdf_fonts;
 mod pdf_output_regressions;

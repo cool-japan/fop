@@ -3,10 +3,11 @@
 #![cfg(all(unix, feature = "xslt"))]
 
 use crate::common::*;
+use std::ffi::OsString;
 use std::process::Command;
 
-/// Run the lines that start with `fop ` in a shell and return their number.
-fn run_commands(source: &str, text: &str) -> usize {
+/// A directory with the files that the examples name, and the search path with `fop`
+fn example_directory() -> (Dir, OsString) {
     let dir = Dir::new();
     std::fs::create_dir(dir.path("bin")).expect("test: mkdir");
     let mut path = dir.path("bin").into_os_string();
@@ -33,7 +34,12 @@ fn run_commands(source: &str, text: &str) -> usize {
     }
     std::os::unix::fs::symlink(assert_cmd::cargo::cargo_bin!("fop"), dir.path("bin/fop"))
         .expect("test: symlink");
+    (dir, path)
+}
 
+/// Run the lines that start with `fop ` in a shell and return their number.
+fn run_commands(source: &str, text: &str) -> usize {
+    let (dir, path) = example_directory();
     let commands: Vec<&str> = text
         .lines()
         .map(str::trim)
@@ -87,4 +93,29 @@ fn commands_in_the_usage_guide() {
 fn commands_in_the_help_text() {
     let help = Dir::new().fop(&["--help"]).expect_code(0);
     assert!(run_commands("--help", help.stdout_text()) >= 9);
+}
+
+/// The guide for people from Apache FOP and for services. Each block is a script.
+#[test]
+fn scripts_in_the_general_documentation() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/README.md");
+    // It is not a part of the package of this crate.
+    let Ok(markdown) = std::fs::read_to_string(path) else {
+        return;
+    };
+    let mut count = 0;
+    for block in markdown.replace("\n  ", "\n").split("```bash\n").skip(1) {
+        let script = block.split("```").next().unwrap_or_default();
+        let (dir, path) = example_directory();
+        let output = Command::new("sh")
+            .args(["-ec", script])
+            .current_dir(dir.path(""))
+            .env("PATH", &path)
+            .output()
+            .expect("test: run sh");
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "`{script}` failed: {errors}");
+        count += 1;
+    }
+    assert!(count >= 6, "{count}");
 }

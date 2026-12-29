@@ -1,0 +1,99 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- A report in Japanese and English side by side, with a table of figures, a footnote, and a justified letter. -->
+<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format" font-family="Helvetica" font-size="10pt" line-height="16pt" xml:lang="en">
+  <fo:layout-master-set>
+    <fo:simple-page-master master-name="page" page-width="210mm" page-height="297mm" margin="36pt 48pt">
+      <fo:region-body margin="24pt 0pt"/>
+      <fo:region-after extent="16pt"/>
+    </fo:simple-page-master>
+  </fo:layout-master-set>
+  <fo:page-sequence master-reference="page">
+    <fo:static-content flow-name="xsl-region-after">
+      <fo:block text-align="center">- <fo:page-number/> -</fo:block>
+    </fo:static-content>
+    <fo:static-content flow-name="xsl-footnote-separator">
+      <fo:block line-height="8pt" font-size="1pt"><fo:leader leader-pattern="rule" leader-length="100pt" rule-thickness="0.5pt"/></fo:block>
+    </fo:static-content>
+    <fo:flow flow-name="xsl-region-body">
+      <fo:block font-size="20pt" line-height="28pt" text-align="center" xml:lang="ja">年次報告書</fo:block>
+      <fo:block font-size="14pt" line-height="20pt" text-align="center">Annual Report 2025</fo:block>
+      <fo:table table-layout="fixed" width="100%" space-before="12pt">
+        <fo:table-column column-width="240pt"/>
+        <fo:table-column column-width="proportional-column-width(1)"/>
+        <fo:table-column column-width="240pt"/>
+        <fo:table-body>
+          <fo:table-row keep-together.within-page="always" keep-with-next.within-page="always">
+            <fo:table-cell padding-before="8pt"><fo:block xml:lang="ja" font-weight="bold">一　概要</fo:block></fo:table-cell>
+            <fo:table-cell><fo:block/></fo:table-cell>
+            <fo:table-cell padding-before="8pt"><fo:block xml:lang="en" font-weight="bold">1 Overview</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding-before="4pt"><fo:block xml:lang="ja">当社は昨年度に三つの工場を新しく開き、売上高は前の年より一割増えました。海外の売上高が全体の半分を超えたのは初めてです。</fo:block></fo:table-cell>
+            <fo:table-cell><fo:block/></fo:table-cell>
+            <fo:table-cell padding-before="4pt"><fo:block xml:lang="en">In the last year the company opened three new factories, and sales grew by ten per cent. For the first time, more than half of them came from abroad.</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding-before="4pt"><fo:block xml:lang="ja">新しい工場では、水と電気の使用量をこれまでの半分に抑えています。屋根の太陽電池が昼間の電気の大部分を作ります。</fo:block></fo:table-cell>
+            <fo:table-cell><fo:block/></fo:table-cell>
+            <fo:table-cell padding-before="4pt"><fo:block xml:lang="en">The new factories need half of the water and electricity of the older ones. Solar cells on the roof make most of the electricity during the day.</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always" keep-with-next.within-page="always">
+            <fo:table-cell padding-before="8pt"><fo:block xml:lang="ja" font-weight="bold">二　従業員</fo:block></fo:table-cell>
+            <fo:table-cell><fo:block/></fo:table-cell>
+            <fo:table-cell padding-before="8pt"><fo:block xml:lang="en" font-weight="bold">2 Employees</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding-before="4pt"><fo:block xml:lang="ja">従業員は年度末に二千四百人で、そのうち三割が女性です。「働きながら学ぶ」制度を利用した人は五百人を超えました。</fo:block></fo:table-cell>
+            <fo:table-cell><fo:block/></fo:table-cell>
+            <fo:table-cell padding-before="4pt"><fo:block xml:lang="en">At the end of the year the company had 2,400 employees, and three in ten of them were women. More than five hundred have used the programme for learning at work.</fo:block></fo:table-cell>
+          </fo:table-row>
+        </fo:table-body>
+      </fo:table>
+      <fo:block space-before="16pt" font-weight="bold" keep-with-next.within-page="always"><fo:inline xml:lang="ja">三　業績</fo:inline> / 3 Results <fo:footnote><fo:inline>*</fo:inline><fo:footnote-body><fo:block font-weight="normal" font-size="8pt" line-height="12pt">* <fo:inline xml:lang="ja">金額の単位は百万円です。</fo:inline> Amounts are in millions of yen.</fo:block></fo:footnote-body></fo:footnote></fo:block>
+      <fo:table table-layout="fixed" width="100%" border-collapse="separate" space-before="4pt">
+        <fo:table-column column-width="proportional-column-width(1)"/>
+        <fo:table-column column-width="80pt" number-columns-repeated="3"/>
+        <fo:table-header background-color="#dde6f0">
+          <fo:table-row>
+            <fo:table-cell padding="2pt 4pt"><fo:block xml:lang="ja">科目</fo:block><fo:block>Item</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt" display-align="after"><fo:block text-align="right">2024</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt" display-align="after"><fo:block text-align="right">2025</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt" text-align="right"><fo:block xml:lang="ja">増減</fo:block><fo:block>Change</fo:block></fo:table-cell>
+          </fo:table-row>
+        </fo:table-header>
+        <fo:table-body>
+          <fo:table-row>
+            <fo:table-cell padding="2pt 4pt"><fo:block><fo:inline xml:lang="ja">売上高</fo:inline> Sales</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">12,345</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">13,580</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">+10.0%</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row>
+            <fo:table-cell padding="2pt 4pt"><fo:block><fo:inline xml:lang="ja">営業利益</fo:inline> Operating profit</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">1,100</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">1,265</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">+15.0%</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row>
+            <fo:table-cell padding="2pt 4pt"><fo:block><fo:inline xml:lang="ja">純利益</fo:inline> Net profit</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">720</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">684</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">−5.0%</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row>
+            <fo:table-cell padding="2pt 4pt"><fo:block><fo:inline xml:lang="ja">総資産</fo:inline> Total assets</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">20,500</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">22,960</fo:block></fo:table-cell>
+            <fo:table-cell padding="2pt 4pt"><fo:block text-align="right">+12.0%</fo:block></fo:table-cell>
+          </fo:table-row>
+        </fo:table-body>
+      </fo:table>
+      <fo:block break-before="page" font-size="14pt" line-height="20pt" xml:lang="ja">社長からのご挨拶</fo:block>
+      <fo:block font-size="12pt" line-height="20pt">A letter from the president</fo:block>
+      <fo:block space-before="10pt" text-align="justify" xml:lang="ja">昨年度も当社の製品をお使いいただき、ありがとうございました。皆様のご意見から生まれた新しい製品が、今年度の初めに店頭に並びます。これからも「使う人の立場で考える」という創業以来の方針を守り、社員が一つになって良い製品を作り続けます。</fo:block>
+      <fo:block space-before="10pt" text-align="justify">Thank you for using our products in the last year. New products that began with your ideas will be in the shops at the beginning of this year. We keep to the rule that has been ours from the first day, to think as those who use our products do.</fo:block>
+      <fo:block space-before="24pt" text-align="end"><fo:inline xml:lang="ja">社長　見本　花子</fo:inline></fo:block>
+      <fo:block text-align="end">Hanako Mihon, President</fo:block>
+    </fo:flow>
+  </fo:page-sequence>
+</fo:root>

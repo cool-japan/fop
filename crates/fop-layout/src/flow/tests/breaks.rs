@@ -711,11 +711,11 @@ fn an_unknown_place_is_an_error() {
 fn thousands_of_pages_of_alternating_widths() {
     for is_long in [true, false] {
         for pages in [500, 2_000] {
-            let start = std::time::Instant::now();
+            let start = super::cpu_time::CpuTime::start();
             let steps = steps(pages, is_long);
             let time = start.elapsed();
             println!("{pages} pages, {is_long}: {steps} steps in {time:?}");
-            assert!(time.as_secs_f64() < 5.0);
+            start.assert_below(5);
         }
     }
 }

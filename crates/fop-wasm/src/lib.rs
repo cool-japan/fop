@@ -5,8 +5,7 @@
 //! # JavaScript Usage
 //!
 //! ```javascript
-//! import init, { FopConverter, convertFoToPdf } from 'fop-wasm';
-//! await init();
+//! import { FopConverter, convertFoToPdf } from '@cooljapan/fop';
 //!
 //! // Class-based API
 //! const fop = new FopConverter();

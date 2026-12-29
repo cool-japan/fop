@@ -14,6 +14,7 @@ use fop_fonts::{
 use fop_types::font_metrics::StandardFont;
 use fop_types::{Length, NumberMap, Result};
 use std::collections::{BTreeMap, HashMap};
+use unicode_normalization::UnicodeNormalization;
 
 /// What shows a glyph
 #[derive(Debug, Clone, PartialEq)]
@@ -350,7 +351,10 @@ fn want(
             face.as_ref()
                 .is_some_and(|f| f.glyph(*c) == Some(glyph.glyph))
         };
-        let own = shown.chars().find(is_own).map(String::from);
+        // Such a character can also have two glyphs of its parts, as in Thai: U+0E33 has those
+        // of U+0E4D and U+0E32.
+        let parts = || shown.nfkd().find(is_own);
+        let own = shown.chars().find(is_own).or_else(parts).map(String::from);
         fonts.add(glyph.glyph, &own.unwrap_or_default(), &shown);
     }
 }

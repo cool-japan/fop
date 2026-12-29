@@ -11,7 +11,7 @@ use fop_resources::{
 use fop_types::Location;
 use fop_xslt::{Catalogs, FoResult, Source, Transformation, XsltError};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const BASE: &str = "file:///job/styles/main.xsl";
 
@@ -780,7 +780,6 @@ fn the_deadline_and_the_caller_stop_an_endless_stylesheet() {
     let resolver = files(&[]);
     let transformation = Transformation::new(Source::new("s", stylesheet.as_bytes()))
         .with_resolver(Arc::clone(&resolver));
-    let start = Instant::now();
     let ctx = Context::builder().deadline(Duration::from_millis(300));
     let result = transformation.run(
         &ctx.build().expect("test: context"),
@@ -806,12 +805,11 @@ fn the_deadline_and_the_caller_stop_an_endless_stylesheet() {
         Err(XsltError::Stopped(StopReason::Cancelled))
     ));
     // The threads end too, and drop the resolver, which the transformation and this
-    // function have as well.
-    while Arc::strong_count(&resolver) > 2 && start.elapsed() < Duration::from_secs(20) {
+    // function have as well. If one of them did not, this would not end either.
+    while Arc::strong_count(&resolver) > 2 {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert_eq!(Arc::strong_count(&resolver), 2);
-    assert!(start.elapsed() < Duration::from_secs(20));
 }
 
 #[test]

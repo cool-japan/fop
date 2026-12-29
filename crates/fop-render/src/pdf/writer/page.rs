@@ -571,7 +571,7 @@ impl<W: Write> PagePainter<'_, W> {
             stream,
             self.fo,
             (run.line, origin),
-            &mut self.parts.marks,
+            &self.parts.marks,
         );
         self.check(found)
     }
@@ -853,12 +853,19 @@ impl<W: Write> Painter for PagePainter<'_, W> {
             },
             reading: tagged.as_ref().map(|(_, reading)| reading),
         };
-        let operators = line_operators(&place, &self.resources.fonts);
-        match &tagged {
-            // Nothing is shown, so nothing is marked.
-            Some(_) if operators.is_empty() => return,
-            Some((_, reading)) if reading.parts.is_empty() => self.mark(),
-            Some(_) => self.end_mark(),
+        let (operators, marks) = line_operators(&place, &self.resources.fonts);
+        // Nothing is shown, so nothing is marked.
+        if operators.is_empty() && tagged.is_some() {
+            return;
+        }
+        match marks {
+            Some(marks) => {
+                self.end_mark();
+                if let Some(marking) = &mut self.marking {
+                    marking.note(marks, &mut self.parts.marks);
+                }
+            }
+            None if tagged.is_some() => self.mark(),
             None => {}
         }
         // An opacity of zero makes text invisible without a graphics state for it.

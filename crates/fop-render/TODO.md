@@ -7,4 +7,5 @@ The plan is in [TODO.md](../../TODO.md) of the repository. Open here:
   an output intent for CMYK; names and types of the TIFF and EXIF properties in XMP
 - [ ] Tagged PDF: check with an independent validator and with screen readers
 - [ ] SVG: fonts in the file; links to other pages
-- [ ] Gradients as background, and pictures behind rounded corners
+- [ ] Gradients as background
+- [ ] ICC profiles of the document (`fo:color-profile`, `rgb-icc()`)

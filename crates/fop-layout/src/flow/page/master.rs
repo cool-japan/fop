@@ -4,7 +4,7 @@
 //! it, so that the breaker can ask about pages that may never exist.
 
 use crate::area::{open, Decoration, PageNode, PageNodeKind};
-use crate::events::UNKNOWN_FLOW_NAME;
+use crate::events::{CONTENT_OVERFLOW, UNKNOWN_FLOW_NAME};
 use crate::flow::axes::{Axes, LogicalPoint, LogicalRect, LogicalSize, PhysicalRect};
 use crate::flow::inline::place::Reference;
 use crate::flow::page::columns::Columns;
@@ -670,6 +670,7 @@ impl PageMaster {
         }
         let made = Self::from(plan);
         let body = made.body();
+        check.paper(id, &made);
         if let Some(id) = body
             .node
             .filter(|_| u32::from(made.columns().count) != asked(body))
@@ -958,6 +959,33 @@ impl Check<'_> {
                 "fo:region-body cannot have {count} columns {reason}; it has one column"
             ),
         });
+    }
+
+    /// Reports a region body that has a part beside the paper, where nobody sees the flow.
+    fn paper(&mut self, master: NodeId, made: &PageMaster) {
+        let PageGeometry {
+            size: (width, height),
+            body,
+            ..
+        } = &made.fixed;
+        let paper = [*width, *height].map(|size| Length::from_millipoints(size).to_mpt());
+        let [x, y, wide, high] = body.rect;
+        let most = (-x).max(-y).max(x + wide - paper[0]);
+        // A page without a height of its own grows with its content.
+        let below = y + high - paper[1];
+        let most = most.max(if made.has_fixed_height() { below } else { 0 });
+        if most > 0 {
+            let most = Length::from_mpt(most);
+            self.problems.push(Problem {
+                node: body.node.unwrap_or(master),
+                id: CONTENT_OVERFLOW,
+                param: ("overflow", most.to_string()),
+                message: format!(
+                    "the region body of page master \"{}\" reaches {most} beyond the paper",
+                    made.name()
+                ),
+            });
+        }
     }
 
     /// The objects in the flow know only the writing mode of the page sequence, which

@@ -281,7 +281,10 @@ pub(super) fn computed_style(
     StyleParts {
         font: font(p),
         text: text(p, parent),
-        language: language(p),
+        language: Language {
+            tag: extensions.language_tag.clone(),
+            ..language(p)
+        },
         stacking: stacking(p),
         leader: leader(p),
         miscellaneous: miscellaneous(p),
@@ -321,8 +324,10 @@ pub(super) struct StyleParts {
 }
 
 /// Properties that are not part of XSL-FO and that the engine does not know
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub(super) struct Extensions {
+    /// The language tag of this element or that it inherits
+    pub(super) language_tag: Option<Arc<str>>,
     pub(super) opacity: Option<f32>,
     pub(super) radii: CornerRadii,
 }
@@ -460,19 +465,20 @@ fn line_height(p: &Reader<'_>) -> LineHeight {
 }
 
 fn language(p: &Reader<'_>) -> Language {
-    let initial = Language::default();
     let (script, country) = subtags(
         p.string_unless(P::Script, "auto"),
         p.string_unless(P::Country, "none"),
     );
     let hyphenation_character = match p.get(P::HyphenationCharacter) {
-        Value::Character(character) => *character,
-        _ => initial.hyphenation_character,
+        Value::Character(character) => Some(*character),
+        // The resolver has marked it as not specified.
+        _ => None,
     };
     Language {
         language: p.string_unless(P::Language, "none"),
         country,
         script,
+        tag: None,
         hyphenate: p.flag(P::Hyphenate, "true", false),
         hyphenation_character,
         hyphenation_remain_character_count: p.count(P::HyphenationRemainCharacterCount, 2),

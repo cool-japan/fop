@@ -13,7 +13,7 @@ the finding; there is none at present.
 
 - [x] **0. Tests and foundation**: acceptance corpus, fuzz targets, corrected
   documentation, licences, dependency policy
-- [ ] **1. Severe defects outside the layout engine**: lost text, rejected
+- [x] **1. Severe defects outside the layout engine**: lost text, rejected
   documents, PDF colours and standard fonts, encryption, PostScript, SVG and
   raster output, crashes
 - [x] **2. Styles**: one computed style per element, with inheritance,
@@ -30,9 +30,10 @@ the finding; there is none at present.
   pages that cite later ones still wait, except in PDF
 - [x] **8. Languages**: hyphenation, the words of Thai, line breaking and
   bidirectional text
-- [ ] **9. Conformance and operation**: limits, migration guide. XSLT in
-  Rust, the configuration file, bookmarks, PDF/A, tagged PDF, PDF/UA and the
-  bindings for Python and WebAssembly are done
+- [ ] **9. Conformance and operation**: a check of PDF/A and PDF/UA by an
+  independent validator. Limits, signals, XSLT in Rust, the configuration file,
+  bookmarks, PDF/A, tagged PDF, PDF/UA, the library `fop`, the bindings for Python
+  and WebAssembly, and the guides for people from Apache FOP and for services are done
 
 ## Not in 0.2.0
 

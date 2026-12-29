@@ -493,6 +493,15 @@ impl SideBySide {
         group
     }
 
+    /// How high its rows are together if they are not broken
+    #[must_use]
+    pub fn height(&self) -> Mpt {
+        match &*self.tops {
+            [top, .., bottom] => bottom - top,
+            _ => 0,
+        }
+    }
+
     /// The same cells in the same rows, the last of which is higher by `more`
     #[must_use]
     pub fn with_last_row(

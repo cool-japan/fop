@@ -162,10 +162,14 @@ pub struct Language {
     pub country: Option<Arc<str>>,
     /// `script`; `None` is `auto`, and `none` is a name like any other
     pub script: Option<Arc<str>>,
+    /// The whole value of the `xml:lang` that the three above come from, which can say more, such
+    /// as `de-1996`. `None` if one of them is specified by itself.
+    pub tag: Option<Arc<str>>,
     /// `hyphenate`
     pub hyphenate: bool,
-    /// `hyphenation-character`
-    pub hyphenation_character: char,
+    /// `hyphenation-character`; `None` is the initial value, U+2010 or what looks like it next
+    /// to the text
+    pub hyphenation_character: Option<char>,
     /// `hyphenation-remain-character-count`
     pub hyphenation_remain_character_count: u32,
     /// `hyphenation-push-character-count`
@@ -190,8 +194,9 @@ impl Default for Language {
             language: None,
             country: None,
             script: None,
+            tag: None,
             hyphenate: false,
-            hyphenation_character: '\u{2010}',
+            hyphenation_character: None,
             hyphenation_remain_character_count: 2,
             hyphenation_push_character_count: 2,
             hyphenation_ladder_count: None,

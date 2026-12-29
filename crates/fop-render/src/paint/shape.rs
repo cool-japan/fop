@@ -102,17 +102,39 @@ pub(crate) fn inside(frame: Frame, widths: [f64; 4], radii: [Radius; 4]) -> (Fra
     (inner, radii)
 }
 
-/// Whether borders on all sides are painted as one ring without seams
-fn is_one_ring(colors: [Color; 4], styles: [BorderStyle; 4]) -> bool {
-    matches!(styles[0], BorderStyle::Solid | BorderStyle::Double)
-        && colors.iter().all(|c| *c == colors[0])
-        && styles.iter().all(|s| *s == styles[0])
+/// Whether two neighbours meet without a seam, so that the corner between them can be round
+fn are_alike(a: (BorderStyle, Color), b: (BorderStyle, Color)) -> bool {
+    can_bend(a.0) && a == b
 }
 
-/// Whether [`borders`] can make the corners round: there is no border, or it is one ring
-pub(crate) fn can_be_round(widths: [f64; 4], colors: [Color; 4], styles: [BorderStyle; 4]) -> bool {
-    let count = widths.iter().filter(|width| **width > 0.0).count();
-    count == 0 || (count == 4 && is_one_ring(colors, styles))
+fn can_bend(style: BorderStyle) -> bool {
+    matches!(style, BorderStyle::Solid | BorderStyle::Double)
+}
+
+/// The radii without those of the corners that [`borders`] cannot make round. The two borders
+/// that meet at a round corner are alike, or one of them is missing and the other one becomes
+/// thinner towards it (CSS Backgrounds and Borders 3, 5.2), or there is none.
+pub(crate) fn possible_radii(
+    widths: [f64; 4],
+    colors: [Color; 4],
+    styles: [BorderStyle; 4],
+    radii: [Radius; 4],
+) -> [Radius; 4] {
+    std::array::from_fn(|corner| {
+        // Clockwise, the side before the corner and the one behind it
+        let (a, b) = ((corner + 3) % 4, corner);
+        let is_possible = match (widths[a] > 0.0, widths[b] > 0.0) {
+            (false, false) => true,
+            (true, false) => can_bend(styles[a]),
+            (false, true) => can_bend(styles[b]),
+            (true, true) => are_alike((styles[a], colors[a]), (styles[b], colors[b])),
+        };
+        if is_possible {
+            radii[corner]
+        } else {
+            [0.0; 2]
+        }
+    })
 }
 
 /// Where a dotted line ends in a format whose dots are dashes of no length. It is a little
@@ -127,7 +149,8 @@ pub(crate) fn end_of_dots(from: Point, to: Point, distance: f64) -> Point {
     (to.0 + dx * part, to.1 + dy * part)
 }
 
-/// The border of an area. The arrays are in the order top, right, bottom, left.
+/// The border of an area. The arrays are in the order top, right, bottom, left. The radii have
+/// to be [`possible_radii`].
 pub(crate) fn borders(
     frame: Frame,
     widths: [f64; 4],
@@ -141,29 +164,92 @@ pub(crate) fn borders(
     // A side that is not there takes no space from its neighbours.
     let widths: [f64; 4] = std::array::from_fn(|i| if visible[i] { widths[i] } else { 0.0 });
 
-    if visible == [true; 4] && is_one_ring(colors, styles) {
+    let is_seam = |corner: usize| {
+        let (a, b) = ((corner + 3) % 4, corner % 4);
+        !visible[a] || !visible[b] || !are_alike((styles[a], colors[a]), (styles[b], colors[b]))
+    };
+    // What the strips of a border have as edges
+    let edges = |side: usize, radii: [Radius; 4]| {
+        layers(styles[side], side, colors[side])
+            .into_iter()
+            .map(move |(from, to, color)| {
+                let [outer, inner] =
+                    [from, to].map(|part| inside(frame, widths.map(|w| w * part), radii));
+                (outer, inner, color)
+            })
+    };
+    if (0..4).all(|corner| !is_seam(corner)) {
         if colors[0].is_transparent() {
             return Vec::new();
         }
         // Without seams at the corners
         let radii = fitting_radii(frame, radii);
-        return layers(styles[0], 0, colors[0])
-            .into_iter()
-            .map(|(from, to, color)| {
+        return edges(0, radii)
+            .map(|(outer, inner, color)| {
                 let mut segments = Vec::new();
-                for part in [from, to] {
-                    let (inner, radii) = inside(frame, widths.map(|w| w * part), radii);
-                    rounded(inner, radii, &mut segments);
+                for (frame, radii) in [outer, inner] {
+                    rounded(frame, radii, &mut segments);
                 }
                 Shape::Path { segments, color }
             })
             .collect();
     }
 
-    (0..4)
-        .filter(|&side| visible[side] && !colors[side].is_transparent())
-        .flat_map(|side| border_side(frame, widths, side, styles[side], colors[side]))
-        .collect()
+    let radii = fitting_radii(frame, radii);
+    // Sides without a seam between them, as the first one and their number
+    let run_of = |side: usize| {
+        let first = (0..4)
+            .map(|back| (side + 4 - back) % 4)
+            .find(|&side| is_seam(side));
+        let first = first.unwrap_or(side);
+        let count = (1..4).find(|count| is_seam(first + count)).unwrap_or(4);
+        (first, count)
+    };
+    let mut shapes = Vec::new();
+    for side in (0..4).filter(|&side| visible[side] && !colors[side].is_transparent()) {
+        let (first, count) = run_of(side);
+        let is_round = (first..=first + count).any(|corner| radii[corner % 4] != [0.0; 2]);
+        if !is_round || !can_bend(styles[side]) {
+            shapes.extend(border_side(frame, widths, side, styles[side], colors[side]));
+        } else if side == first {
+            shapes.extend(edges(side, radii).map(|(outer, inner, color)| Shape::Path {
+                segments: strip(outer, inner, first, count),
+                color,
+            }));
+        }
+    }
+    shapes
+}
+
+/// The path around some sides of a border that has no seams between them: along the outer edge
+/// from the corner `first`, and back along the inner one
+fn strip(
+    outer: (Frame, [Radius; 4]),
+    inner: (Frame, [Radius; 4]),
+    first: usize,
+    count: usize,
+) -> Vec<Segment> {
+    let mut segments = Vec::new();
+    for number in first..=first + count {
+        let (start, curve) = corner(outer.0, outer.1, number % 4);
+        segments.push(if segments.is_empty() {
+            Segment::Move(start)
+        } else {
+            Segment::Line(start)
+        });
+        segments.extend(curve.map(|[a, b, end]| Segment::Curve(a, b, end)));
+    }
+    for number in (first..=first + count).rev() {
+        let (start, curve) = corner(inner.0, inner.1, number % 4);
+        match curve {
+            Some([a, b, end]) => {
+                segments.extend([Segment::Line(end), Segment::Curve(b, a, start)]);
+            }
+            None => segments.push(Segment::Line(start)),
+        }
+    }
+    segments.push(Segment::Close);
+    segments
 }
 
 fn border_side(
@@ -372,37 +458,50 @@ fn fitting_radii(frame: Frame, radii: [Radius; 4]) -> [Radius; 4] {
     radii.map(|radius| radius.map(|r| r * factor))
 }
 
+/// The path of a rectangle with rounded corners
+pub(crate) fn rounded_path(frame: Frame, radii: [Radius; 4]) -> Vec<Segment> {
+    let mut segments = Vec::new();
+    rounded(frame, fitting_radii(frame, radii), &mut segments);
+    segments
+}
+
 /// Append a rectangle with rounded corners.
 fn rounded(frame: Frame, radii: [Radius; 4], segments: &mut Vec<Segment>) {
+    for number in 0..4 {
+        let (start, curve) = corner(frame, radii, number);
+        segments.push(if number == 0 {
+            Segment::Move(start)
+        } else {
+            Segment::Line(start)
+        });
+        segments.extend(curve.map(|[a, b, end]| Segment::Curve(a, b, end)));
+    }
+    segments.push(Segment::Close);
+}
+
+/// Where the curve of a corner begins on the way clockwise, and its two control points and its
+/// end if there is one
+fn corner(frame: Frame, radii: [Radius; 4], number: usize) -> (Point, Option<[Point; 3]>) {
     // Distance of the control points that comes closest to a quarter of an ellipse
     const KAPPA: f64 = 0.552_284_75;
     let (left, top) = (frame.x, frame.y);
     let (right, bottom) = (left + frame.width, top + frame.height);
     // Corner, direction of travel into it and out of it
-    let corners = [
-        ((left, top), (0.0, -1.0), (1.0, 0.0)),
-        ((right, top), (1.0, 0.0), (0.0, 1.0)),
-        ((right, bottom), (0.0, 1.0), (-1.0, 0.0)),
-        ((left, bottom), (-1.0, 0.0), (0.0, -1.0)),
+    let ((cx, cy), before, after) = match number {
+        0 => ((left, top), (0.0, -1.0), (1.0, 0.0)),
+        1 => ((right, top), (1.0, 0.0), (0.0, 1.0)),
+        2 => ((right, bottom), (0.0, 1.0), (-1.0, 0.0)),
+        _ => ((left, bottom), (-1.0, 0.0), (0.0, -1.0)),
+    };
+    let [rx, ry] = radii[number];
+    let (x, y) = (rx * (1.0 - KAPPA), ry * (1.0 - KAPPA));
+    let curve = [
+        (cx - before.0 * x, cy - before.1 * y),
+        (cx + after.0 * x, cy + after.1 * y),
+        (cx + after.0 * rx, cy + after.1 * ry),
     ];
-    for (i, ((cx, cy), before, after)) in corners.into_iter().enumerate() {
-        let [rx, ry] = radii[i];
-        let start = (cx - before.0 * rx, cy - before.1 * ry);
-        segments.push(if i == 0 {
-            Segment::Move(start)
-        } else {
-            Segment::Line(start)
-        });
-        if rx > 0.0 {
-            let (x, y) = (rx * (1.0 - KAPPA), ry * (1.0 - KAPPA));
-            segments.push(Segment::Curve(
-                (cx - before.0 * x, cy - before.1 * y),
-                (cx + after.0 * x, cy + after.1 * y),
-                (cx + after.0 * rx, cy + after.1 * ry),
-            ));
-        }
-    }
-    segments.push(Segment::Close);
+    let start = (cx - before.0 * rx, cy - before.1 * ry);
+    (start, (rx > 0.0).then_some(curve))
 }
 
 #[cfg(test)]
@@ -600,6 +699,95 @@ mod tests {
         let half = std::f64::consts::FRAC_1_SQRT_2;
         assert!((middle([90.0, a.0, b.0, end.0]) - (90.0 + 20.0 * half)).abs() < 1e-3);
         assert!((middle([20.0, a.1, b.1, end.1]) - (30.0 - 10.0 * half)).abs() < 1e-3);
+    }
+
+    /// The first part of a box that a page break divides has no lower border. Its two upper
+    /// corners are round, and the strip ends with a straight cut at the break.
+    #[test]
+    fn three_sides_have_two_round_corners() {
+        let solid = BorderStyle::Solid;
+        let radii = [[10.0; 2], [10.0; 2], [0.0; 2], [0.0; 2]];
+        let widths = [2.0, 2.0, 0.0, 2.0];
+        let shapes = borders(BOX, widths, [Color::RED; 4], [solid; 4], radii);
+        let [Shape::Path { segments, .. }] = &shapes[..] else {
+            panic!("{shapes:?}");
+        };
+        let ends: Vec<Point> = segments
+            .iter()
+            .filter_map(|segment| match segment {
+                Segment::Move(p) | Segment::Line(p) | Segment::Curve(_, _, p) => Some(*p),
+                Segment::Close => None,
+            })
+            .collect();
+        let expected = [
+            // Outside: up the left side, along the top, and down the right side
+            (10.0, 70.0),
+            (10.0, 30.0),
+            (20.0, 20.0),
+            (100.0, 20.0),
+            (110.0, 30.0),
+            (110.0, 70.0),
+            // Inside, with radii of 8
+            (108.0, 70.0),
+            (108.0, 30.0),
+            (100.0, 22.0),
+            (20.0, 22.0),
+            (12.0, 30.0),
+            (12.0, 70.0),
+        ];
+        assert_eq!(ends, expected);
+        // A double border has two such strips.
+        let shapes = borders(
+            BOX,
+            widths,
+            [Color::RED; 4],
+            [BorderStyle::Double; 4],
+            radii,
+        );
+        assert_eq!(shapes.len(), 2);
+    }
+
+    /// Each corner is judged by the two borders that meet there.
+    #[test]
+    fn corners_are_round_where_alike_borders_meet() {
+        let (solid, dashed) = (BorderStyle::Solid, BorderStyle::Dashed);
+        let radii = [[5.0; 2]; 4];
+        let is_round = |widths, colors, styles| {
+            possible_radii(widths, colors, styles, radii).map(|radius| radius == [5.0; 2])
+        };
+        let red = [Color::RED; 4];
+        assert_eq!(is_round([1.0, 2.0, 3.0, 4.0], red, [solid; 4]), [true; 4]);
+        assert_eq!(is_round([1.0; 4], red, [dashed; 4]), [false; 4]);
+        assert_eq!(is_round([0.0; 4], red, [dashed; 4]), [true; 4]);
+        let blue_left = [Color::RED, Color::RED, Color::RED, Color::BLUE];
+        let found = is_round([1.0; 4], blue_left, [solid; 4]);
+        assert_eq!(found, [false, true, true, false]);
+        // The dashed side is at the bottom; there is none on the left.
+        let styles = [solid, solid, dashed, solid];
+        let found = is_round([1.0, 1.0, 1.0, 0.0], red, styles);
+        assert_eq!(found, [true, true, false, false]);
+    }
+
+    /// A border that has no neighbour becomes thinner along the curve and ends where that would
+    /// begin.
+    #[test]
+    fn a_border_without_a_neighbour_tapers() {
+        let shapes = borders(
+            BOX,
+            [2.0, 0.0, 0.0, 0.0],
+            [Color::RED; 4],
+            [BorderStyle::Solid; 4],
+            [[10.0; 2], [0.0; 2], [0.0; 2], [0.0; 2]],
+        );
+        let [Shape::Path { segments, .. }] = &shapes[..] else {
+            panic!("{shapes:?}");
+        };
+        assert_eq!(segments[0], Segment::Move((10.0, 30.0)));
+        assert!(matches!(segments[1], Segment::Curve(_, _, (20.0, 20.0))));
+        assert_eq!(segments[2], Segment::Line((110.0, 20.0)));
+        assert_eq!(segments[3], Segment::Line((110.0, 22.0)));
+        assert_eq!(segments[4], Segment::Line((20.0, 22.0)));
+        assert!(matches!(segments[5], Segment::Curve(_, _, (10.0, 30.0))));
     }
 
     #[test]

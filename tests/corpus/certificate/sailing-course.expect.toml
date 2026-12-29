@@ -1,0 +1,153 @@
+summary = "A certificate in landscape with frames, centred lines, a seal, and text that runs up at the edge."
+
+[[check]]
+kind = "page-count"
+expect = 1
+derivation = "The lines end at 286.5 of 535; everything else has a fixed place."
+
+[[check]]
+kind = "page-size"
+width = 841.89
+height = 595.28
+derivation = "297mm by 210mm."
+
+[[check]]
+kind = "rule"
+orientation = "horizontal"
+at = 22
+from = 20
+to = 821.89
+width = 4
+colour = "#1a2f5a"
+derivation = """
+All four offsets are given, so that the container fills the page up to 24 from its edges. The place
+and the size are those of the content-rectangle (7.6.5, the changes to CSS); the border is outside."""
+ends_tolerance = 4.1
+
+[[check]]
+kind = "rule"
+orientation = "vertical"
+at = 819.89
+from = 20
+to = 575.28
+width = 4
+colour = "#1a2f5a"
+derivation = "841.89 - 24 + 2; down to 595.28 - 24 + 4."
+ends_tolerance = 4.1
+
+[[check]]
+kind = "rule"
+orientation = "horizontal"
+at = 561.78
+from = 33
+to = 808.89
+width = 1
+colour = "#b8902f"
+derivation = "The lower line of the inner frame: 595.28 - 34 + 0.5."
+ends_tolerance = 1.1
+
+[[check]]
+kind = "anchor"
+word = "SAILING"
+baseline = 71.07
+derivation = "Body top 60. 12pt in 16: (16 + 0.511 x 12) / 2 = 11.07."
+
+[[check]]
+kind = "anchor"
+word = "Certificate"
+centre = 420.95
+baseline = 138.25
+derivation = "16 and 24 further down; 44pt in 56: (56 + 0.466 x 44) / 2 = 38.25. In the middle of 841.89."
+
+[[check]]
+kind = "style"
+word = "Certificate"
+font = "Times-Bold"
+size = 44
+colour = "#1a2f5a"
+derivation = "Set on the block."
+
+[[check]]
+kind = "anchor"
+word = "This"
+left = 362.99
+baseline = 179.26
+derivation = """
+166 + (20 + 0.466 x 14) / 2. The line is 115.91pt wide in italics: 420.95 - 57.95."""
+
+[[check]]
+kind = "anchor"
+word = "Ada"
+left = 338.88
+baseline = 220.99
+derivation = """
+186 + 8 + (40 + 0.466 x 30) / 2 = 220.99. The name is 164.13 wide, and both margins are 180."""
+
+[[check]]
+kind = "rule"
+orientation = "horizontal"
+at = 234.25
+from = 240
+to = 601.89
+width = 0.5
+derivation = "Below the line of 40: 194 + 40. margin-left 180 in the body, which begins at 60."
+
+[[check]]
+kind = "same-line"
+expect = "examination with distinction."
+derivation = """
+The text is 682.4pt wide for lines of 721.89 - 200 = 521.89. "passed the" ends at 515.2, and
+"examination" does not fit."""
+
+[[check]]
+kind = "anchor"
+word = "distinction."
+baseline = 279.76
+derivation = "The second line: 234.5 + 12 + 20 + 13.26."
+
+[[check]]
+kind = "rule"
+orientation = "horizontal"
+at = 435.75
+from = 100
+to = 320
+width = 0.5
+derivation = "Above the 4 of padding and the content, which begins at 440."
+
+[[check]]
+kind = "rule"
+orientation = "horizontal"
+at = 435.75
+from = 521.89
+to = 741.89
+width = 0.5
+derivation = "The second one is 100 from the right edge and 220 wide."
+
+[[check]]
+kind = "anchor"
+word = "Exampletown,"
+left = 148.86
+baseline = 449.56
+derivation = "440 + (14 + 5.11) / 2; the line is 122.28 wide around 210."
+
+[[check]]
+kind = "anchor"
+word = "Head"
+left = 590.2
+baseline = 449.56
+derivation = "83.38 wide around 631.89."
+
+[[check]]
+kind = "anchor"
+word = "No."
+left = 51.04
+baseline = 400
+derivation = """
+A quarter turn counter-clockwise: the text begins at the lower edge, 200 + 200, and its baseline is
+(10 + 0.511 x 8) / 2 = 7.04 to the right of 44."""
+
+[[check]]
+kind = "fill"
+colour = "#aa2222"
+area = [410.95, 458.04, 430.95, 488.04]
+derivation = "The ribbon of the seal in the picture, which has its own size: 375.95 + 35 and 400.04 + 58."

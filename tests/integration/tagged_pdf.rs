@@ -6,7 +6,7 @@
 use super::pdf_fonts::build_font::FontBuilder;
 use fop_context::{CollectSink, Context, Event};
 use fop_core::FoTreeBuilder;
-use fop_fonts::{FontPolicy, FontSet, FontSetBuilder, StandardFonts};
+use fop_fonts::{FontPolicy, FontSetBuilder, StandardFonts};
 use fop_render::{
     Engine, PdfALevel, PdfCompliance, PdfRenderer, PdfValidator, TaggedContent, TaggedElement,
     ValidationResult,
@@ -17,13 +17,12 @@ use std::sync::Arc;
 const PIXEL: &str = "data:image/gif;base64,R0lGODlhAQABAIAAAP8AAAAAACwAAAAAAQABAAACAkQBADs=";
 
 /// Letters, Hebrew letters, and what else the documents here have
-fn fonts() -> Arc<FontSet> {
+fn fonts() -> FontSetBuilder {
     let letters: String = (' '..='~').collect();
     let font = FontBuilder::new("Own")
         .chars(&letters, 500)
         .chars("אבג•\u{AD}", 500);
-    let fonts = FontSetBuilder::new().add_bytes(font.build().into());
-    fonts.build(&Context::default()).expect("test: fonts")
+    FontSetBuilder::new().add_bytes(font.build().into())
 }
 
 /// Pages of 200pt by 100pt with a header of 20pt and lines of 10pt, so that six are on a page
@@ -59,7 +58,12 @@ struct Written {
 
 /// Writes a document, whose title is "Title", in a mode or only tagged.
 fn write(fo: &str, mode: PdfCompliance) -> fop_types::Result<Written> {
-    let engine = Engine::new(fonts());
+    write_in(fonts(), fo, mode)
+}
+
+fn write_in(fonts: FontSetBuilder, fo: &str, mode: PdfCompliance) -> fop_types::Result<Written> {
+    let fonts = fonts.build(&Context::default()).expect("test: fonts");
+    let engine = Engine::new(fonts);
     let sink = Arc::new(CollectSink::default());
     let context = engine.context().sink(Arc::<CollectSink>::clone(&sink));
     let policy = FontPolicy {
@@ -271,6 +275,71 @@ fn roles_languages_and_texts_of_the_author() {
     assert_eq!(ids(&written), ["render.role-ignored"]);
 }
 
+/// The languages are written as they are, also with variants and those for private use (BCP 47,
+/// 2.1 and 2.2.7). What is no tag has a warning, once for each.
+#[test]
+fn languages_that_say_more_than_the_properties() {
+    let block = |lang: &str| format!(r#"<fo:block xml:lang="{lang}">a</fo:block>"#);
+    let written = tagged(
+        &["de-1996", "x-klingon", "sl-rozaj", "none"]
+            .map(block)
+            .concat(),
+    );
+    let expected = "P:de-1996('a') P:x-klingon('a') P:sl-rozaj('a') P('a')";
+    assert_eq!(flow_of(&written.pdf), expected);
+    assert_eq!(ids(&written), [""; 0]);
+
+    // A property takes the place of a part, and the rest of the tag is not known to fit.
+    let flow = r#"<fo:block xml:lang="de-1996">a<fo:inline country="AT">b</fo:inline>
+        <fo:inline xml:lang="en">c<fo:inline>d</fo:inline></fo:inline></fo:block>"#;
+    let expected = "P:de-1996('a' Span:de-AT('b') ' ' Span:en('c' Span('d')))";
+    assert_eq!(flow_of(&tagged(flow).pdf), expected);
+
+    let written = tagged(&["en_US", "en_US", "a b"].map(block).concat());
+    assert_eq!(flow_of(&written.pdf), "P('a') P('a') P('a')");
+    assert_eq!(ids(&written), ["render.language-ignored"; 2]);
+    let messages: Vec<&str> = written.events.iter().map(|e| e.message.as_str()).collect();
+    assert!(messages[0].contains("\"en_US\" is not a language tag"));
+    assert!(messages[1].contains("\"a b\" is not a language tag"));
+}
+
+/// Thai SARA AM is one character with two glyphs, so its text is stated (ISO 32000-1, 14.9.4).
+/// That is marked content with a number of its own: some readers lose the text behind one that
+/// is nested. The text of each glyph is a part of the character (Unicode, NFKD).
+#[test]
+fn stated_texts_are_not_nested() {
+    let font = FontBuilder::new("Thai").chars("\u{E01}\u{E17}\u{E32}\u{E33}\u{E4D}", 500);
+    let written = write_in(
+        FontSetBuilder::new().add_bytes(font.build().into()),
+        &document(
+            "",
+            "<fo:block font-family=\"Thai\">\u{E01}\u{E33}\u{E17}</fo:block>",
+        )
+        .replace("Header <fo:page-number/>", "")
+        .replace("Footer", ""),
+        PdfCompliance::Standard,
+    );
+    let written = written.expect("test: written");
+    assert_eq!(flow_of(&written.pdf), "P('\u{E01}' '\u{E33}' '\u{E17}')");
+    let text = String::from_utf8_lossy(&written.pdf);
+    let marks = text
+        .lines()
+        .filter(|line| line.contains("MCID ") || *line == "EMC");
+    let marks: Vec<&str> = marks.collect();
+    let expected = [
+        "/P <</MCID 0>> BDC",
+        "EMC",
+        "/Span <</MCID 1 /ActualText <FEFF0E33>>> BDC",
+        "EMC",
+        "/P <</MCID 2>> BDC",
+        "EMC",
+    ];
+    assert!(marks.windows(6).any(|part| part == expected), "{marks:?}");
+    for part in ["0E4D", "0E32"] {
+        assert!(text.contains(&format!("<{part}>")), "{part}");
+    }
+}
+
 #[test]
 fn images_have_texts() {
     let image = |attributes: &str| {
@@ -473,6 +542,68 @@ fn rows_that_are_left_out_have_no_element() {
             "{rows}"
         );
     }
+}
+
+/// The same for columns: what is left is numbered as it is on the pages, and a cell over a
+/// column that is gone has one column less.
+#[test]
+fn columns_that_are_left_out_have_no_element() {
+    let cell = |text: &str, attributes: &str| {
+        format!("<fo:table-cell {attributes}><fo:block>{text}</fo:block></fo:table-cell>")
+    };
+    let row = |cells: &[String]| format!("<fo:table-row>{}</fo:table-row>", cells.concat());
+    let wide = r#"number-columns-spanned="3""#;
+    let columns = r#"<fo:table-column column-width="20pt"/>
+           <fo:table-column column-width="20pt" visibility="collapse"/>
+           <fo:table-column column-width="20pt" fox:header="true"/>
+           <fo:table-column column-width="20pt"/>"#;
+    let rows = row(&[cell("1", ""), cell("2", ""), cell("3", ""), cell("4", "")])
+        + &row(&[cell("5", wide), cell("6", "")])
+        // Nothing but the place that is left for the reader.
+        + &row(&[cell("7", r#"column-number="2""#)]);
+    let flow = format!(
+        r#"<fo:table table-layout="fixed" width="100%">{columns}<fo:table-body>{rows}</fo:table-body></fo:table>"#
+    );
+    let written = write(&document("xml:lang=\"en\"", &flow), PdfCompliance::PdfUA1);
+    let pdf = written.expect("test: written").pdf;
+    let expected = "Table(TBody(TR(TD(P('1')) TH(P('3')) TD(P('4'))) TR(TD(P('5')) TD(P('6'))) \
+                    TR(TD())))";
+    assert_eq!(flow_of(&pdf), expected);
+    let spans = ["", "", "ColSpan 2", "", "ColSpan 3"];
+    assert_eq!(attributes(&pdf, "TD"), spans);
+    assert_eq!(
+        PdfValidator::new_strict().with_pdfua().validate_pdf(&pdf),
+        ValidationResult::Valid
+    );
+}
+
+/// XSL-FO 1.1, 6.7.3, allows one header and one footer, and so does ISO 32000-1, 14.8.4.3.4.
+/// The rows of others are on the page like those of a body, where they are in the document.
+#[test]
+fn a_table_has_one_header_and_one_footer() {
+    let part = |name: &str, text: &str| {
+        format!(
+            "<fo:table-{name}><fo:table-row><fo:table-cell><fo:block>{text}</fo:block>\
+             </fo:table-cell></fo:table-row></fo:table-{name}>"
+        )
+    };
+    let parts = part("header", "h")
+        + &part("header", "i")
+        + &part("footer", "f")
+        + &part("footer", "g")
+        + &part("body", "b");
+    let flow = format!(
+        r#"<fo:table table-layout="fixed" width="100%"><fo:table-column/>{parts}</fo:table>"#
+    );
+    let written = write(&document("xml:lang=\"en\"", &flow), PdfCompliance::PdfUA1);
+    let pdf = written.expect("test: written").pdf;
+    let expected = "Table(THead(TR(TH(P('h')))) TBody(TR(TH(P('i')))) TBody(TR(TD(P('g')))) \
+                    TBody(TR(TD(P('b')))) TFoot(TR(TD(P('f')))))";
+    assert_eq!(flow_of(&pdf), expected);
+    assert_eq!(
+        PdfValidator::new_strict().with_pdfua().validate_pdf(&pdf),
+        ValidationResult::Valid
+    );
 }
 
 /// A reader hears the table once. The header is that of its beginning. A footer with sums is

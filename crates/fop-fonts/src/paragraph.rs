@@ -40,9 +40,11 @@ pub struct TextStyle {
     /// Features to switch on or off
     pub features: Vec<FontFeature>,
     /// What stands at the end of a line that ends inside of a word
-    /// (`hyphenation-character`). U+2010 is the hyphen of the keyboard in fonts that do
-    /// not have it.
-    pub hyphen: char,
+    /// (`hyphenation-character`). `None` is a hyphen that suits the letters: U+2010, or
+    /// U+002D where the font has a U+2010 that is made for ideographs, more than one and a
+    /// half times as wide. `-` and U+2010 stand for each other in a font that has only one of
+    /// them.
+    pub hyphen: Option<char>,
 }
 
 impl TextStyle {
@@ -55,13 +57,13 @@ impl TextStyle {
             letter_spacing: Length::ZERO,
             word_spacing: Length::ZERO,
             features: Vec::new(),
-            hyphen: HYPHEN,
+            hyphen: None,
         }
     }
 }
 
 /// The hyphen of typesetting
-const HYPHEN: char = '\u{2010}';
+pub(crate) const HYPHEN: char = '\u{2010}';
 
 /// A part of a paragraph with one style
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -457,7 +459,7 @@ impl ShapedParagraph {
             hyphens.resize(number, None);
             let hyphen = session.hyphen(run.font, &info.style);
             if hyphen.glyph.flags.contains(GlyphFlags::MISSING) {
-                session.report_character(ctx, info.style.hyphen, &info.style)?;
+                session.report_character(ctx, info.style.hyphen.unwrap_or(HYPHEN), &info.style)?;
             }
             hyphens.push(Some(hyphen));
         }

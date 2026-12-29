@@ -1,0 +1,169 @@
+summary = "A report in Japanese and English side by side, with a table of figures and a footnote."
+
+[[check]]
+kind = "page-count"
+expect = 2
+derivation = "The figures end at 492 of 781.89, and a break follows."
+
+[[check]]
+kind = "anchor"
+word = "年次報告書"
+left = 247.64
+right = 347.64
+baseline = 79.11
+derivation = """
+Five letters of 20, in the middle of 595.28. Body top 36 + 24 = 60. The line follows the font of the
+block, Helvetica: (28 + 0.511 x 20) / 2 = 19.11."""
+
+[[check]]
+kind = "anchor"
+word = "Annual"
+left = 235.38
+baseline = 101.58
+derivation = "88 + (20 + 0.511 x 14) / 2; the line is 124.52 wide."
+
+[[check]]
+kind = "anchor"
+word = "概要"
+left = 68
+baseline = 138.56
+derivation = "One ideograph and an ideographic space of 10 each. 108 + 12 + 8 + (16 + 5.11) / 2."
+
+[[check]]
+kind = "anchor"
+word = "Overview"
+baseline = 138.56
+derivation = "The same row."
+
+[[check]]
+kind = "anchor"
+word = "In"
+left = 307.28
+baseline = 158.56
+derivation = "The third column begins 240 before the right margin of 547.28. 120 + 24 + 4 + 10.56."
+
+[[check]]
+kind = "words"
+within = [48, 146, 290, 162]
+expect = "当社は昨年度に三つの工場を新しく開き、売上高は前"
+derivation = "24 letters of 10 in 240, and the next one may begin a line."
+
+[[check]]
+kind = "words"
+within = [48, 178, 290, 194]
+expect = "を超えたのは初めてです。"
+derivation = "The other 36 letters are a line of 24 and one of 12."
+
+[[check]]
+kind = "anchor"
+word = "The"
+left = 307.28
+baseline = 210.56
+derivation = "Both texts have three lines: 144 + 4 + 48 + 4 + 10.56."
+
+[[check]]
+kind = "anchor"
+word = "Employees"
+baseline = 266.56
+derivation = "Three lines again: 196 + 52 + 8 + 10.56."
+
+[[check]]
+kind = "same-line"
+expect = "三 業績 / 3 Results *"
+derivation = "The citation of the note is in the line."
+
+[[check]]
+kind = "anchor"
+word = "業績"
+baseline = 366.56
+derivation = """
+The last row has three lines in Japanese and four in English: 272 + 4 + 64 = 340. 16 and 10.56."""
+
+[[check]]
+kind = "fill"
+colour = "#dde6f0"
+area = [48, 376, 547.28, 412]
+derivation = "356 + 16 + 4; the header has two lines of 16 and twice 2."
+
+[[check]]
+kind = "anchor"
+word = "2024"
+right = 383.28
+baseline = 404.56
+derivation = """
+display-align="after": beside the second line, 376 + 2 + 16 + 10.56. 547.28 - 160 - 4."""
+
+[[check]]
+kind = "anchor"
+word = "売上高"
+nth = 1
+left = 52
+right = 82
+baseline = 424.56
+derivation = "Three letters after 4 of padding; 412 + 2 + 10.56."
+
+[[check]]
+kind = "anchor"
+word = "Sales"
+left = 84.78
+baseline = 424.56
+derivation = "A space of 2.78 after them."
+
+[[check]]
+kind = "anchor"
+word = "+12.0%"
+right = 543.28
+baseline = 484.56
+derivation = "The fourth row, 20 each."
+
+[[check]]
+kind = "words"
+within = [48, 768, 548, 782]
+expect = "* 金額の単位は百万円です。 Amounts are in millions of yen."
+derivation = "The footnote, at the end of the body."
+
+[[check]]
+kind = "anchor"
+word = "millions"
+baseline = 777.93
+derivation = "841.89 - 60 - 12 + (12 + 0.511 x 8) / 2."
+
+[[check]]
+kind = "anchor"
+page = 2
+word = "社長からのご挨拶"
+left = 48
+right = 160
+baseline = 73.58
+derivation = "Eight letters of 14; 60 + 13.58."
+
+[[check]]
+kind = "words"
+page = 2
+within = [40, 142, 550, 158]
+expect = "一つになって良い製品を作り続けます。"
+derivation = """
+116 letters in lines of 49. Neither the 49th nor the 98th place moves a full stop or a
+bracket to another line. The last line begins at 80 + 20 + 10 + 32."""
+
+[[check]]
+kind = "anchor"
+page = 2
+word = "Thank"
+baseline = 178.56
+derivation = "Three lines, and 10: 168 + 10.56."
+
+[[check]]
+kind = "anchor"
+page = 2
+word = "President"
+right = 547.28
+baseline = 266.56
+derivation = "Three lines, 24, and one line: 256 + 10.56."
+
+[[check]]
+kind = "words"
+page = 2
+within = [250, 788, 350, 806]
+expect = "- 2 -"
+derivation = "The footer."
