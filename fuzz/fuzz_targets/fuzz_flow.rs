@@ -20,7 +20,7 @@ use std::sync::Arc;
 const PAGES: u64 = 60;
 const AREAS: u64 = 5_000;
 /// How long a document gets from the bytes of an input. Many small ones find more.
-const LONGEST: usize = 6_000;
+const LONGEST: usize = 2_000;
 
 /// What the layout may do with its pages, whatever the document is
 #[derive(Default)]
@@ -97,7 +97,7 @@ struct Choices<'a> {
 }
 
 /// Properties of blocks. Most of them are not set, so that the first ones are empty.
-const BLOCK: [&str; 34] = [
+const BLOCK: [&str; 37] = [
     "",
     "",
     "",
@@ -132,9 +132,32 @@ const BLOCK: [&str; 34] = [
     r#"line-height="0pt""#,
     r#"hyphenate="true" language="en""#,
     r#"hyphenate="true" language="de" hyphenation-ladder-count="1" hyphenation-keep="page""#,
+    r#"span="all""#,
+    r#"clear="both""#,
+    r#"keep-together.within-column="always""#,
 ];
 
-const TABLE: [&str; 8] = [
+const CONTAINER: [&str; 9] = [
+    "",
+    r#"height="40pt""#,
+    r#"height="500pt" overflow="hidden""#,
+    r#"reference-orientation="90" inline-progression-dimension="50pt""#,
+    r#"reference-orientation="180""#,
+    r#"absolute-position="absolute" top="5pt" left="10pt" width="60pt" height="20pt""#,
+    r#"absolute-position="fixed" top="5pt" left="10pt" width="60pt""#,
+    r#"width="70pt" keep-together.within-page="always""#,
+    r#"writing-mode="rl-tb" space-after="6pt""#,
+];
+
+const FLOAT: [&str; 5] = [
+    r#"float="before""#,
+    r#"float="start" clear="none""#,
+    r#"float="end""#,
+    r#"float="start" clear="both""#,
+    r#"float="none""#,
+];
+
+const TABLE: [&str; 10] = [
     "",
     r#"width="100%""#,
     r#"width="60pt""#,
@@ -142,6 +165,8 @@ const TABLE: [&str; 8] = [
     r#"table-omit-header-at-break="true""#,
     r#"border="2pt solid black""#,
     r#"table-layout="fixed" width="100%""#,
+    r#"height="150pt""#,
+    r#"table-omit-footer-at-break="true""#,
     r#"keep-together.within-page="always""#,
 ];
 
@@ -157,11 +182,12 @@ const ROW: [&str; 9] = [
     r#"visibility="collapse""#,
 ];
 
-const COLUMN: [&str; 4] = [
+const COLUMN: [&str; 5] = [
     "",
     r#"column-width="40pt""#,
     r#"column-width="proportional-column-width(2)""#,
     r#"column-width="30%""#,
+    r#"visibility="collapse""#,
 ];
 
 impl Choices<'_> {
@@ -183,7 +209,8 @@ impl Choices<'_> {
     }
 
     fn text(&mut self) {
-        match self.below(13) {
+        match self.below(14) {
+            13 => self.footnote(),
             0..=3 => self.fo.push_str("word "),
             4 => self.fo.push_str("some words more than one "),
             5 => self.fo.push_str(&"many words ".repeat(20)),
@@ -215,6 +242,28 @@ impl Choices<'_> {
                 .fo
                 .push_str(r#"<fo:basic-link internal-destination="i1">a link </fo:basic-link>"#),
         }
+    }
+
+    fn footnote(&mut self) {
+        let words = self.one(&["a note", "a note of more than one line on most pages"]);
+        let _ = write!(
+            self.fo,
+            "<fo:footnote><fo:inline>*</fo:inline><fo:footnote-body><fo:block>{words}</fo:block></fo:footnote-body></fo:footnote>"
+        );
+    }
+
+    fn container(&mut self, depth: usize) {
+        let attributes = self.one(&CONTAINER);
+        let _ = write!(self.fo, "<fo:block-container {attributes}>");
+        self.blocks(depth);
+        self.fo.push_str("</fo:block-container>");
+    }
+
+    fn float(&mut self) {
+        let attributes = self.one(&FLOAT);
+        let _ = write!(self.fo, "<fo:float {attributes}>");
+        self.block(0);
+        self.fo.push_str("</fo:float>");
     }
 
     fn block(&mut self, depth: usize) {
@@ -346,8 +395,10 @@ impl Choices<'_> {
         if self.is_long() {
             return;
         }
-        match self.below(8) {
+        match self.below(11) {
             0..=3 => self.block(depth),
+            8 | 9 if depth > 0 => self.container(depth - 1),
+            10 if depth == 3 => self.float(),
             4 | 5 if depth > 0 => self.list(depth - 1),
             _ if depth > 0 => self.table(depth - 1),
             _ => self.block(0),
@@ -367,6 +418,7 @@ fn document(bytes: &[u8]) -> String {
         let width = widths[choices.below(4)];
         (width, heights[choices.below(4)])
     });
+    let columns = [1, 1, 1, 2, 3][choices.below(5)];
     let head = [
         "",
         r#"<fo:static-content flow-name="xsl-region-before"><fo:block><fo:retrieve-marker retrieve-class-name="m"/></fo:block></fo:static-content>"#,
@@ -378,7 +430,7 @@ fn document(bytes: &[u8]) -> String {
         choices.block(0);
     }
     let masters = ["odd", "even"].into_iter().zip(sizes).map(|(name, (width, height))| {
-        format!(r#"<fo:simple-page-master master-name="{name}" page-width="{width}pt" page-height="{height}pt"><fo:region-body margin-top="12pt"/><fo:region-before extent="12pt"/></fo:simple-page-master>"#)
+        format!(r#"<fo:simple-page-master master-name="{name}" page-width="{width}pt" page-height="{height}pt"><fo:region-body margin-top="12pt" column-count="{columns}" column-gap="6pt"/><fo:region-before extent="12pt"/></fo:simple-page-master>"#)
     });
     format!(
         r#"<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format"><fo:layout-master-set>{}<fo:page-sequence-master master-name="m"><fo:repeatable-page-master-alternatives><fo:conditional-page-master-reference master-reference="odd" odd-or-even="odd"/><fo:conditional-page-master-reference master-reference="even" odd-or-even="even"/></fo:repeatable-page-master-alternatives></fo:page-sequence-master></fo:layout-master-set><fo:page-sequence master-reference="m">{head}<fo:flow flow-name="xsl-region-body" font-family="Courier" font-size="10pt">{}</fo:flow></fo:page-sequence></fo:root>"#,
