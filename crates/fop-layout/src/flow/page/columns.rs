@@ -15,7 +15,7 @@ use crate::flow::element::{BreakTo, Elastic, List};
 use crate::flow::Mpt;
 use fop_context::Context;
 use fop_core::{FopError, Result};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::rc::Rc;
 
 /// The columns of a region body, all of the same width
@@ -95,6 +95,9 @@ const MOST_WAYS: usize = 1 << 17;
 
 /// How many heights of columns are kept to be used again
 const MOST_KEPT: usize = 1 << 19;
+
+/// How many empty lists are kept to be used again
+const MOST_SPARE: usize = 1 << 12;
 
 /// Which ways to divide a section are tried out
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -190,16 +193,77 @@ struct Base {
 /// The columns of a section up to one that ends at a joint
 #[derive(Clone, Copy, Debug)]
 struct Label {
-    cost: Cost,
+    /// Its number in [`Costs`]
+    cost: usize,
     /// The height of the highest one
     height: Elastic,
 }
 
-impl Label {
-    fn is_as_good(&self, other: &Self) -> bool {
-        self.cost <= other.cost
-            && self.height.opt <= other.height.opt
-            && self.height.min <= other.height.min
+/// What the columns of a section cost, each cost once
+///
+/// Thousands of columns are compared for each joint where a page can begin, but nearly all of
+/// them have one of a few costs. Their numbers are copied and compared faster.
+#[derive(Debug)]
+struct Costs {
+    all: Vec<Cost>,
+    numbers: HashMap<Cost, usize>,
+}
+
+impl Costs {
+    /// With no cost as the first one
+    fn new() -> Self {
+        Self {
+            all: vec![Cost::default()],
+            numbers: HashMap::from([(Cost::default(), 0)]),
+        }
+    }
+
+    /// The number of a cost with another one on top of it
+    fn plus(&mut self, number: usize, more: Cost) -> usize {
+        if more == Cost::default() {
+            return number;
+        }
+        let sum = self.all[number] + more;
+        let next = self.all.len();
+        let number = *self.numbers.entry(sum).or_insert(next);
+        if number == next {
+            self.all.push(sum);
+        }
+        number
+    }
+
+    fn is_as_cheap(&self, a: &Label, b: &Label) -> bool {
+        a.cost == b.cost || self.all[a.cost] <= self.all[b.cost]
+    }
+
+    fn is_as_good(&self, a: &Label, b: &Label) -> bool {
+        // The heights tell most of them apart.
+        a.height.opt <= b.height.opt && a.height.min <= b.height.min && self.is_as_cheap(a, b)
+    }
+
+    /// Adds a label unless another one is as good.
+    fn add(&self, labels: &mut Vec<Label>, new: Label) {
+        if let [only] = labels.as_mut_slice() {
+            // Nearly always there is only one.
+            if self.is_as_good(only, &new) {
+                return;
+            }
+            if self.is_as_good(&new, only) {
+                *only = new;
+                return;
+            }
+            labels.push(new);
+            return;
+        }
+        if labels.iter().any(|label| self.is_as_good(label, &new)) {
+            return;
+        }
+        labels.retain(|label| !self.is_as_good(&new, label));
+        labels.push(new);
+        if labels.len() > MOST {
+            let worst = (0..labels.len()).max_by_key(|&at| self.all[labels[at].cost]);
+            worst.map(|worst| labels.swap_remove(worst));
+        }
     }
 }
 
@@ -402,6 +466,8 @@ struct Heights {
     first: usize,
     from: VecDeque<Vec<Height>>,
     count: usize,
+    /// Empty lists with room, for the next search. Each one needs hundreds of them.
+    spare: Vec<Vec<Label>>,
 }
 
 /// The height of some boxes in a column, on a page of any height
@@ -438,6 +504,25 @@ impl Heights {
             self.from.resize_with(at + 1, Vec::new);
         }
         &mut self.from[at]
+    }
+
+    /// So many empty lists
+    fn lists(&mut self, count: usize) -> Vec<Vec<Label>> {
+        let kept = self.spare.len().saturating_sub(count);
+        let mut lists = self.spare.split_off(kept);
+        lists.resize_with(count, Vec::new);
+        lists
+    }
+
+    /// Takes lists back that are not needed any more.
+    fn take_back(&mut self, lists: impl IntoIterator<Item = Vec<Label>>) {
+        for mut list in lists.into_iter().filter(|list| list.capacity() > 0) {
+            if self.spare.len() >= MOST_SPARE {
+                break;
+            }
+            list.clear();
+            self.spare.push(list);
+        }
     }
 }
 
@@ -542,7 +627,7 @@ impl Search {
             0
         };
         let all = columns_at(list, section.joint, self.trace.room.columns);
-        let columns = self.trace.columns(list, looked, heights, ctx)?;
+        let mut columns = self.trace.columns(list, looked, heights, ctx)?;
         let mut bases: Vec<Base> = Vec::new();
         let above = self.first..self.bases.len();
         for (to, labels) in (section.joint..).zip(&columns.found) {
@@ -555,7 +640,7 @@ impl Search {
                 let base = self.bases[number];
                 let way = Way {
                     to,
-                    cost: base.cost + label.cost,
+                    cost: base.cost + columns.costs.all[label.cost],
                     height: base.height + label.height,
                     empty: base.empty + empty(label.height.opt, text, all),
                     base: number,
@@ -583,6 +668,7 @@ impl Search {
         }
         self.first = self.bases.len();
         self.bases.append(&mut bases);
+        heights.take_back(columns.found.drain(..));
         Ok(columns)
     }
 
@@ -610,6 +696,7 @@ type Begun = BTreeMap<usize, Vec<Vec<usize>>>;
 struct Columned {
     /// The best ones up to each joint
     found: Vec<Vec<Label>>,
+    costs: Costs,
     /// If they are not all, the joints at which each column can begin
     begun: Vec<Vec<usize>>,
     tried: u64,
@@ -649,12 +736,13 @@ impl Trace {
             is_top: is_first && self.start.column == 0 && self.start.used == 0,
         };
         let height = if is_first { self.start.tallest } else { 0 };
+        let mut costs = Costs::new();
         let begin = Label {
-            cost: Cost::default(),
+            cost: 0,
             height: Elastic::rigid(height),
         };
-        let mut found: Vec<Vec<Label>> = vec![Vec::new(); reach.joint - first + 1];
-        let mut ends = found.clone();
+        let count = reach.joint - first + 1;
+        let (mut found, mut ends) = (known.lists(count), known.lists(count));
         let (mut begun, mut tried) = (Vec::new(), 0);
         let stops: Vec<Stop> = (first..=reach.joint).map(|to| stops(list, to)).collect();
         let mut starts = vec![(first, vec![begin])];
@@ -667,7 +755,10 @@ impl Trace {
             }
             // The joints that these columns end at
             let mut range = [usize::MAX, 0];
-            for (from, labels) in &starts {
+            // Up to this joint, this column or a better one is known for every end: a column
+            // before it is as high there. What costs and measures no less is of no use.
+            let mut known_best: Option<(Label, usize)> = None;
+            for (from, labels) in &mut starts {
                 ctx.checkpoint()?;
                 let from = *from;
                 let left = if from == first {
@@ -675,6 +766,16 @@ impl Trace {
                 } else {
                     column_break(list, from)
                 };
+                for label in labels.iter_mut() {
+                    label.cost = costs.plus(label.cost, left);
+                }
+                let of_no_use = known_best
+                    .filter(|(best, _)| labels.iter().all(|label| costs.is_as_good(best, label)))
+                    .map_or(from, |(_, end)| end);
+                let Some(&first_label) = labels.first() else {
+                    continue;
+                };
+                let mut best_until = of_no_use.max(from);
                 let is_kept = known.count < MOST_KEPT;
                 let heights = known.of(from);
                 let had = heights.len();
@@ -691,18 +792,36 @@ impl Trace {
                             height
                         }
                     };
-                    if let Some(piece) = pieces.fit(height, to == from + 1) {
+                    let piece = if to > of_no_use {
+                        pieces.fit(height, to == from + 1)
+                    } else {
+                        None
+                    };
+                    if let Some(piece) = piece {
+                        let is_lower = piece.len.opt <= first_label.height.opt
+                            && piece.len.min <= first_label.height.min;
+                        if is_lower && piece.overflow == 0 && best_until + 1 == to {
+                            best_until = to;
+                        }
                         let ends = &mut ends[to - first];
                         range = [range[0].min(to), range[1].max(to)];
-                        for label in labels {
+                        for label in labels.iter() {
                             let height = Elastic {
                                 min: label.height.min.max(piece.len.min),
                                 opt: label.height.opt.max(piece.len.opt),
                                 max: label.height.max.max(piece.len.max),
                             };
-                            let mut cost = label.cost + left;
-                            cost.overflow += piece.overflow;
-                            add(ends, Label { cost, height });
+                            let cost = match piece.overflow {
+                                0 => label.cost,
+                                overflow => {
+                                    let overflow = Cost {
+                                        overflow,
+                                        ..Cost::default()
+                                    };
+                                    costs.plus(label.cost, overflow)
+                                }
+                            };
+                            costs.add(ends, Label { cost, height });
                         }
                     }
                     if stops[to - first] != Stop::No || section.len < height.too_long_for {
@@ -710,28 +829,41 @@ impl Trace {
                     }
                 }
                 known.count += heights.len() - had;
+                let is_better = known_best.is_none_or(|(best, end)| {
+                    best_until > end && costs.is_as_cheap(&first_label, &best)
+                });
+                if is_better {
+                    known_best = Some((first_label, best_until));
+                }
             }
-            starts.clear();
+            known.take_back(starts.drain(..).map(|(_, labels)| labels));
             for to in range[0]..=range[1] {
-                let known = &mut found[to - first];
-                let mut new = std::mem::take(&mut ends[to - first]);
+                let found = &mut found[to - first];
+                let new = &mut ends[to - first];
                 // More columns for the same boxes are of no use.
-                new.retain(|label| !known.iter().any(|known| known.is_as_good(label)));
+                new.retain(|label| !found.iter().any(|known| costs.is_as_good(known, label)));
                 if new.is_empty() {
                     continue;
                 }
-                new.iter().for_each(|&label| add(known, label));
+                new.iter().for_each(|&label| costs.add(found, label));
                 let goes_on = matches!(stops[to - first], Stop::No | Stop::Column);
                 if goes_on && !(self.room.is_final && is_remade(list, to)) {
-                    starts.push((to, new));
+                    let mut empty = known.spare.pop().unwrap_or_default();
+                    std::mem::swap(new, &mut empty);
+                    starts.push((to, empty));
+                } else {
+                    new.clear();
                 }
             }
             if let Tries::Last(count) = tries {
                 keep_last(&mut starts, count, list);
             }
         }
+        known.take_back(starts.into_iter().map(|(_, labels)| labels));
+        known.take_back(ends);
         Ok(Columned {
             found,
+            costs,
             begun,
             tried,
         })
@@ -781,19 +913,6 @@ fn keep_last(starts: &mut Vec<(usize, Vec<Label>)>, count: usize, list: &List<Bl
         is_last || is_free
     });
     starts.reverse();
-}
-
-/// Adds a label unless another one is as good.
-fn add(labels: &mut Vec<Label>, new: Label) {
-    if labels.iter().any(|label| label.is_as_good(&new)) {
-        return;
-    }
-    labels.retain(|label| !new.is_as_good(label));
-    labels.push(new);
-    if labels.len() > MOST {
-        let worst = (0..labels.len()).max_by_key(|&at| labels[at].cost);
-        worst.map(|worst| labels.swap_remove(worst));
-    }
 }
 
 /// What ends at a joint in any case

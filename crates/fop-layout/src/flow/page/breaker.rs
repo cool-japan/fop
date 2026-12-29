@@ -1139,6 +1139,13 @@ impl PageBreaker {
         }
         let new = self.nodes.len();
         self.deepest = self.deepest.max(depth + 1);
+        let entry = self.open.entry(key);
+        if let Entry::Occupied(open) = &entry {
+            // Most ways cost more than the one that is known.
+            if cost > self.nodes[*open.get()].cost {
+                return;
+            }
+        }
         let node = Node {
             joint: step.joint,
             place,
@@ -1150,17 +1157,13 @@ impl PageBreaker {
             first: if at == 0 { new } else { first },
             step,
         };
-        match self.open.entry(key) {
+        match entry {
             Entry::Vacant(open) => {
                 self.nodes.push(node);
                 open.insert(new);
             }
             Entry::Occupied(mut open) => {
                 let old = *open.get();
-                // Most ways cost more than the one that is known.
-                if cost > self.nodes[old].cost {
-                    return;
-                }
                 self.nodes.push(node);
                 if is_better(&self.nodes, new, old) {
                     open.insert(new);

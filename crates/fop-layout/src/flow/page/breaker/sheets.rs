@@ -11,7 +11,9 @@ const PAGES: usize = 16;
 /// follow it, which are the same few ones for hundreds of states.
 pub(super) struct Sheets<'p> {
     parts: &'p dyn Parts,
-    known: RefCell<[Known; PAGES]>,
+    /// For each page its first column, and the last one of the others. The page after one with
+    /// several columns follows the last of them, so that both are asked for in turn.
+    known: RefCell<[[Known; 2]; PAGES]>,
 }
 
 /// What is known of a page
@@ -41,7 +43,7 @@ impl<'p> Sheets<'p> {
         part: impl Fn(&mut Known) -> &mut Option<T>,
     ) -> T {
         let index = at.page as usize % PAGES;
-        let known = &mut self.known.borrow_mut()[index];
+        let known = &mut self.known.borrow_mut()[index][usize::from(at.column > 0)];
         if (known.page, known.column) != (at.page, at.column) {
             *known = Known {
                 page: at.page,
