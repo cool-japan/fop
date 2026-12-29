@@ -128,9 +128,10 @@ still be unusable.
 - A page sequence has one `fo:flow`, and a page one `fo:region-body`. Further ones, and
   flow maps, are left out with a warning.
 - Vertical writing modes have no effect (warning). `reference-orientation` works.
-- `overflow="repeat"` and `clip` with a rectangle have no effect (warning).
+- `overflow="repeat"` of a container, and `clip` of a region with a rectangle, have no
+  effect (warning).
 - A page whose region body has no width or height ends the conversion with an error.
-- `page-width` and `page-height` with `indefinite` have no effect (warning).
+- `page-width="indefinite"` has no effect if the height is not `indefinite` too (warning).
 - On a page with very many columns, or with columns that are very narrow, not every way to
   divide the text is tried (warning `layout.many-columns`).
 
@@ -185,8 +186,7 @@ still be unusable.
 ## Memory and speed
 
 - The document is kept in memory, but its pages are written and forgotten one by one. A
-  report of 2000 pages needs about 70 MB, of which the greater part is for the 9 MB of its
-  XSL-FO.
+  report of 2000 pages, with 13 MB of XSL-FO, needs about 70 MB.
 - A page that cites the number of a later page, as in "page 3 of 12", waits for it. A PDF
   file has room for the number, so that the page itself is written at once. All other
   formats keep the page until then: with such a footer on every page, the memory grows
