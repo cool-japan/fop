@@ -183,7 +183,8 @@ fn page_masters_without_effect_are_reported() {
         (r#"clip="rect(1pt 1pt 1pt 1pt)""#, "a", None),
         // 6.4.9: the page masters of the sequence are used.
         ("", "s", None),
-        ("", "t", Some(("element", "page-sequence-master"))),
+        // There is no such master, which is an error with a name of its own.
+        ("", "t", Some(("master", "t"))),
     ] {
         let fo = document(
             &region(attributes),

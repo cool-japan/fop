@@ -302,8 +302,9 @@ impl<'d> DocumentLayout<'d> {
         if masters.is_unknown() {
             let message =
                 format!("there is no page master \"{master_reference}\"; the pages are A4");
-            let event = DiagnosticCode::UnsupportedElement.event_id();
-            self.warn(event, message, ("element", "page-sequence-master"), id)?;
+            let master = ("master", master_reference);
+            // No page is as the document wants it.
+            self.report(UNKNOWN_MASTER, Severity::Error, message, master, id)?;
         } else {
             for name in masters.missing() {
                 let message = format!(
@@ -588,7 +589,18 @@ impl<'d> DocumentLayout<'d> {
         (name, value): (&'static str, &str),
         node: NodeId,
     ) -> Result<()> {
-        let mut event = Event::new(id, Severity::Warning, message).with_param(name, value);
+        self.report(id, Severity::Warning, message, (name, value), node)
+    }
+
+    fn report(
+        &self,
+        id: EventId,
+        severity: Severity,
+        message: String,
+        (name, value): (&'static str, &str),
+        node: NodeId,
+    ) -> Result<()> {
+        let mut event = Event::new(id, severity, message).with_param(name, value);
         if let Some(node) = self.tree.get(node) {
             event = event.at(node.location);
         }
