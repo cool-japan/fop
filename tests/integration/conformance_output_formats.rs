@@ -3,6 +3,8 @@
 //! Part of the XSL-FO 1.1 conformance test suite.
 //! Reference: https://www.w3.org/TR/xsl11/
 
+use std::io::Cursor;
+
 // ---------------------------------------------------------------------------
 // Section PS rendering: PostScript and Text output
 // ---------------------------------------------------------------------------
@@ -502,4 +504,106 @@ fn soft_hyphens_show_at_the_end_of_lines() {
     let pdf = pdf.expect("test: PDF");
     let pdf: String = pdf.into_iter().map(char::from).collect();
     assert_eq!(pdf.matches("-) Tj").count(), 1, "{pdf}");
+}
+
+/// `fox:border-radius` with two radii in every format. The box is 100pt by 60pt at (20, 20), so
+/// that its corners are quarters of ellipses from (20, 30) to (40, 20) and so on, and those of
+/// the inner edge of the border from (22, 30) to (40, 22).
+#[test]
+fn corners_are_the_same_ellipses_in_all_formats() {
+    let fo = r##"<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format"
+        xmlns:fox="http://xmlgraphics.apache.org/fop/extensions">
+      <fo:layout-master-set>
+        <fo:simple-page-master master-name="p" page-width="140pt" page-height="100pt">
+          <fo:region-body margin="20pt"/>
+        </fo:simple-page-master>
+      </fo:layout-master-set>
+      <fo:page-sequence master-reference="p"><fo:flow flow-name="xsl-region-body">
+        <fo:block-container height="56pt" border="2pt solid #0000ff" margin="0pt"
+          background-color="#ffff00" fox:border-radius="20pt 10pt"><fo:block/></fo:block-container>
+      </fo:flow></fo:page-sequence></fo:root>"##;
+    let tree = fop_core::FoTreeBuilder::new()
+        .parse_str(fo)
+        .expect("test: a tree");
+    let ps = fop_render::PsRenderer::new().convert(&tree);
+    let ps = ps.expect("test: PostScript");
+    let svg = fop_render::SvgRenderer::new().convert(&tree);
+    let svg = svg.expect("test: SVG").to_string();
+    let mut settings = fop_render::PdfRenderer::new().document(&tree);
+    settings.compress = false;
+    let pdf = fop_render::PdfRenderer::new().convert_with(settings, &tree);
+    let pdf: String = pdf
+        .expect("test: PDF")
+        .into_iter()
+        .map(char::from)
+        .collect();
+    // The ends of the curves: those of the background, and the outer ones of the border
+    let ends = |curves: Vec<Vec<f64>>| {
+        let mut ends: Vec<(i32, i32)> = curves
+            .iter()
+            .map(|numbers| (numbers[4].round() as i32, numbers[5].round() as i32))
+            .collect();
+        ends.sort_unstable();
+        ends.dedup();
+        ends
+    };
+    let numbers = |text: &str| -> Vec<f64> {
+        let numbers = text.split_whitespace().map(str::parse);
+        numbers.map(|n| n.expect("test: a number")).collect()
+    };
+    let by_operator = |text: &str, operator: &str| {
+        let lines = text.lines().filter_map(|line| line.strip_suffix(operator));
+        ends(lines.map(numbers).filter(|n| n.len() == 6).collect())
+    };
+    let in_svg = {
+        let curves = svg.split('C').skip(1).map(|part| {
+            let end = part.find(|c: char| c.is_ascii_alphabetic() || c == '"');
+            numbers(&part[..end.expect("test: the end of a curve")])
+        });
+        ends(curves.collect())
+    };
+    let expected = [
+        (20, 30),
+        (22, 30),
+        (40, 78),
+        (40, 80),
+        (100, 20),
+        (100, 22),
+        (118, 70),
+        (120, 70),
+    ];
+    // `y` goes upwards in PDF and PostScript, and the box is in the middle of the page.
+    let mut mirrored = expected.map(|(x, y)| (x, 100 - y));
+    mirrored.sort_unstable();
+    assert_eq!(by_operator(&pdf, " c"), expected);
+    assert_eq!(by_operator(&ps, " C"), expected);
+    assert_eq!(in_svg, mirrored);
+
+    let raster = fop_render::RasterRenderer::new(72);
+    let png = raster.convert(&tree, fop_render::RasterFormat::Png);
+    let png = png.expect("test: PNG").remove(0);
+    let decoder = oxiarc_png::Decoder::new(Cursor::new(png));
+    let mut reader = decoder.read_info().expect("test: PNG");
+    let mut pixels = vec![0; reader.output_buffer_size().expect("test: a size")];
+    let info = reader.next_frame(&mut pixels).expect("test: pixels");
+    let samples = info.color_type.samples();
+    let at = |x: usize, y: usize| {
+        let start = (y * 140 + x) * samples;
+        [pixels[start], pixels[start + 1], pixels[start + 2]]
+    };
+    let (white, blue, yellow) = ([255; 3], [0, 0, 255], [255, 255, 0]);
+    for (x, y, color) in [
+        // On the diagonal of the corner, the ellipse with the centre (40, 30) is at (25.9, 22.9).
+        (24, 21, white),
+        (115, 78, white),
+        (70, 20, blue),
+        (20, 50, blue),
+        (119, 50, blue),
+        (70, 50, yellow),
+        (30, 27, yellow),
+        // A circle of 10pt would have this inside.
+        (28, 20, white),
+    ] {
+        assert_eq!(at(x, y), color, "({x}, {y})");
+    }
 }

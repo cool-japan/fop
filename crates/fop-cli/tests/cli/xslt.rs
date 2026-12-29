@@ -359,3 +359,91 @@ fn catalogs() {
         .expect("test: run fop");
     assert!(output.status.success());
 }
+
+/// A stylesheet and an own font make a file for archives and for screen readers: Japanese text,
+/// the total of the end of the table, a first line in another style and rounded corners.
+#[test]
+fn a_japanese_invoice_for_archives_and_readers() {
+    let dir = Dir::new();
+    let text = "請求書株式会社青空御中品名金額表示装置接続線合計円お支払いは月末まで";
+    let font = crate::support::build_font::FontBuilder::new("Own")
+        .chars(" 0123456789,", 500)
+        .chars(text, 1000);
+    dir.write("own.ttf", font.build());
+    dir.write(
+        "in.xml",
+        "<請求書 番号='7'><明細 品名='表示装置' 金額='90000'/><明細 品名='接続線' 金額='6000'/></請求書>",
+    );
+    dir.write(
+        "in.xsl",
+        format!(
+            "<xsl:stylesheet version='1.0' {XSL} xmlns:fox='http://xmlgraphics.apache.org/fop/extensions'>
+             <xsl:template match='/請求書'><fo:root xml:lang='ja' font-family='Own' font-size='10pt'>
+               <fo:layout-master-set><fo:simple-page-master master-name='A' page-width='200pt'
+                 page-height='200pt'><fo:region-body margin='20pt'/></fo:simple-page-master></fo:layout-master-set>
+               <fo:page-sequence master-reference='A'><fo:flow flow-name='xsl-region-body'>
+                 <fo:block role='H1'>請求書<xsl:value-of select='@番号'/></fo:block>
+                 <fo:block><fo:initial-property-set font-size='12pt'/>株式会社青空御中</fo:block>
+                 <fo:table table-layout='fixed' width='100%'>
+                   <fo:table-header><fo:table-row><fo:table-cell><fo:block>品名</fo:block></fo:table-cell>
+                     <fo:table-cell><fo:block>金額</fo:block></fo:table-cell></fo:table-row></fo:table-header>
+                   <fo:table-footer><fo:table-row><fo:table-cell><fo:block>合計</fo:block></fo:table-cell>
+                     <fo:table-cell><fo:block><fo:retrieve-table-marker retrieve-class-name='s'
+                       retrieve-position-within-table='last-ending'/>円</fo:block></fo:table-cell></fo:table-row></fo:table-footer>
+                   <fo:table-body><xsl:for-each select='明細'><fo:table-row>
+                     <fo:marker marker-class-name='s'><xsl:value-of select=\"format-number(sum(@金額 | preceding-sibling::明細/@金額), '#,##0')\"/></fo:marker>
+                     <fo:table-cell><fo:block><xsl:value-of select='@品名'/></fo:block></fo:table-cell>
+                     <fo:table-cell><fo:block><xsl:value-of select=\"format-number(@金額, '#,##0')\"/></fo:block></fo:table-cell>
+                   </fo:table-row></xsl:for-each></fo:table-body></fo:table>
+                 <fo:block border='1pt solid' fox:border-radius='4pt'>お支払いは月末まで</fo:block>
+               </fo:flow></fo:page-sequence></fo:root></xsl:template></xsl:stylesheet>"
+        ),
+    );
+    let run = dir.fop(&[
+        "-xml",
+        "in.xml",
+        "-xsl",
+        "in.xsl",
+        "-pdf",
+        "o.pdf",
+        "--font-file",
+        "own.ttf",
+        "--no-system-fonts",
+        "--pdfa=2a",
+        "--pdf-ua",
+        "--title",
+        "請求書",
+        "--validate",
+        "--strict",
+    ]);
+    let run = run.expect_code(0);
+    assert!(!run.stderr.contains("WARN"), "{}", run.stderr);
+    let pdf = dir.read("o.pdf");
+    assert!(contains(&pdf, "<pdfaid:part>2</pdfaid:part>"));
+    assert!(contains(&pdf, "<pdfaid:conformance>A</pdfaid:conformance>"));
+    fn read(elements: &[fop_render::TaggedElement], out: &mut String) {
+        for element in elements {
+            out.push_str(&element.kind);
+            out.push('(');
+            for content in &element.content {
+                match content {
+                    fop_render::TaggedContent::Element(element) => {
+                        read(std::slice::from_ref(element), out);
+                    }
+                    fop_render::TaggedContent::Text(text) => out.push_str(text),
+                    fop_render::TaggedContent::Annotation => out.push('@'),
+                }
+            }
+            out.push(')');
+        }
+    }
+    let mut found = String::new();
+    read(&fop_render::PdfValidator::new().structure(&pdf), &mut found);
+    assert_eq!(
+        found,
+        "Document(Part(Sect(H1(請求書7)P(株式会社青空御中)Table(\
+         THead(TR(TH(P(品名))TH(P(金額))))\
+         TBody(TR(TD(P(表示装置))TD(P(90,000)))TR(TD(P(接続線))TD(P(6,000))))\
+         TFoot(TR(TD(P(合計))TD(P(96,000円)))))P(お支払いは月末まで))))"
+    );
+}
