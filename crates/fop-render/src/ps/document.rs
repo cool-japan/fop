@@ -139,7 +139,14 @@ fn write_page_comments(f: &mut Formatter<'_>, page_number: usize, page: &PsPage)
     } else {
         "Portrait"
     };
-    writeln!(f, "%%PageOrientation: {orientation}")
+    writeln!(f, "%%PageOrientation: {orientation}")?;
+    writeln!(f, "%%PageMedia: {}", medium(page).0)
+}
+
+/// The name of the paper of a page, which follows from its size, and that size in points
+fn medium(page: &PsPage) -> (String, String) {
+    let (width, height) = (number(page.width), number(page.height));
+    (format!("w{width}h{height}"), format!("{width} {height}"))
 }
 
 /// The beginning of a document whose pages are not known yet
@@ -159,6 +166,7 @@ impl Display for StreamHeader {
         writeln!(f, "%%PageOrder: Ascend")?;
         writeln!(f, "%%BoundingBox: (atend)")?;
         writeln!(f, "%%HiResBoundingBox: (atend)")?;
+        writeln!(f, "%%DocumentMedia: (atend)")?;
         writeln!(f, "%%DocumentNeededResources: (atend)")?;
         writeln!(f, "%%DocumentSuppliedResources: (atend)")?;
         writeln!(f, "%%EndComments")?;
@@ -213,6 +221,8 @@ pub(super) struct StreamTrailer {
     pages: usize,
     width: f64,
     height: f64,
+    /// The sizes of the paper by their names, in the order of the pages
+    media: Vec<(String, String)>,
     needed: BTreeSet<StandardFont>,
     supplied: Vec<String>,
 }
@@ -222,6 +232,10 @@ impl StreamTrailer {
         self.pages += 1;
         self.width = self.width.max(page.page.width);
         self.height = self.height.max(page.page.height);
+        let medium = medium(page.page);
+        if !self.media.contains(&medium) {
+            self.media.push(medium);
+        }
         let standard = standard_fonts(&page.page.fonts);
         self.needed
             .extend(standard.into_iter().map(|(face, _)| face));
@@ -235,6 +249,12 @@ impl Display for StreamTrailer {
         writeln!(f, "%%Trailer")?;
         writeln!(f, "%%Pages: {}", self.pages)?;
         write_bounding_box(f, "", self.width, self.height)?;
+        // DSC 3.0, 5.2: name, width, height, weight, colour and type; what is not known is 0 or
+        // empty.
+        for (index, (name, size)) in self.media.iter().enumerate() {
+            let keyword = if index == 0 { "DocumentMedia:" } else { "+" };
+            writeln!(f, "%%{keyword} {name} {size} 0 () ()")?;
+        }
         let needed = self.needed.iter().map(|font| font.name());
         write_fonts(f, "%%DocumentNeededResources:", needed)?;
         writeln!(f, "%%DocumentSuppliedResources: procset FopProcs 1.0 0")?;

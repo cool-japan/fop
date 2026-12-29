@@ -358,7 +358,7 @@ impl ParagraphText {
             return !matches!(before.kind, InlineKind::Slot(_)) && allows(&before.frame);
         }
         let common = between(Some(&before.frame), &[], Some(&after.frame)).common();
-        common.is_none_or(|frame| allows(frame))
+        common.is_none_or(allows)
     }
 }
 

@@ -3,8 +3,8 @@
 use super::{Run, Separated};
 use crate::engine::Conversion;
 use crate::paint::{
-    bounds, intersection, CompletePage, Frame, HeldPages, LinkArea, Matrix, PageWalker, Painter,
-    Shape, Surroundings, TextRun, Tiles,
+    alternative_text, bounds, intersection, CompletePage, Frame, HeldPages, LinkArea, Matrix,
+    PageWalker, Painter, Shape, Surroundings, TextRun, Tiles,
 };
 use fop_core::{FoNodeData, FoTree, NodeId};
 use fop_layout::area::{line_text, Origin, PageArea, PageNode, PageSink};
@@ -60,6 +60,7 @@ impl<'a, W: Write> TextPageSink<'a, W> {
                 region: Region::Body,
                 column: 0,
                 around: vec![(around, None)],
+                alternative: None,
             };
             self.walker
                 .paint(&page.nodes, &late, around, &mut painter)?;
@@ -165,6 +166,8 @@ struct Collector<'p, 'a> {
     /// The open clips and transformations. The matrix is that of the last transformation, if
     /// it does not only move its content.
     around: Vec<(Surroundings, Option<Matrix>)>,
+    /// What there is to read instead of the next image
+    alternative: Option<&'a str>,
 }
 
 impl Collector<'_, '_> {
@@ -221,6 +224,10 @@ impl Painter for Collector<'_, '_> {
         });
     }
 
+    fn enter(&mut self, node: &PageNode, _inside: &[PageNode]) {
+        self.alternative = alternative_text(self.regions.fo, node);
+    }
+
     fn begin_column(&mut self) {
         self.column += 1;
     }
@@ -273,7 +280,14 @@ impl Painter for Collector<'_, '_> {
     }
 
     fn image(&mut self, _image: ImageId, frame: Frame) {
-        self.add("[IMAGE]".to_string(), frame, 12.0, None);
+        let text = match self.alternative {
+            Some(text) => format!(
+                "[{}]",
+                text.split_whitespace().collect::<Vec<_>>().join(" ")
+            ),
+            None => "[IMAGE]".to_string(),
+        };
+        self.add(text, frame, 12.0, None);
     }
 
     /// The image of a background says nothing.

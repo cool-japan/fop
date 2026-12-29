@@ -125,6 +125,23 @@ fn test_viewport_image_placeholder() {
     assert_eq!(converted(&TextRenderer::new(), &document), "[IMAGE]\n");
 }
 
+/// `fox:alt-text` is what readers get who do not see the image. An SVG picture in the document
+/// has a title of its own (SVG 1.1, 5.4).
+#[test]
+fn images_have_their_alternative_text() {
+    let file = crate::sheet::png(1, &[[0; 3]]);
+    let fox = r#"xmlns:fox="http://xmlgraphics.apache.org/fop/extensions" fox:alt-text="A  cat""#;
+    let picture = picture([10.0, 10.0, 50.0, 50.0], "", &file);
+    let image = document(&picture.replace(
+        "<fo:external-graphic",
+        &format!("<fo:external-graphic {fox}"),
+    ));
+    assert_eq!(converted(&TextRenderer::new(), &image), "[A cat]\n");
+    let svg = r#"<fo:instream-foreign-object><svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"><title>A dog</title><rect width="5" height="5"/></svg></fo:instream-foreign-object>"#;
+    let drawing = document(&block(svg));
+    assert_eq!(converted(&TextRenderer::new(), &drawing), "[A dog]\n");
+}
+
 /// XSL-FO 1.1, 4.9: rendering shows the areas that there are. Lines of dashes next to the
 /// header and the footer, which an earlier version of these tests wanted, are not among them.
 #[test]

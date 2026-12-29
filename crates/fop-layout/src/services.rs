@@ -78,7 +78,12 @@ impl Services<'_> {
         let src = uri_specification(src);
         let ctx = &self.context_at(tree, node);
         match Uri::base_for(src, self.base, tree.base_uris(node)) {
-            Ok(base) => self.images.load(ctx, base.as_ref(), src),
+            Ok(base) => {
+                let image = self.images.load(ctx, base.as_ref(), src)?;
+                // One that no page can show must not take the room of its size.
+                self.images.admit(ctx, image)?;
+                Ok(image)
+            }
             Err(error) => {
                 let error = ResourceError::from(error);
                 let source: String = src.chars().take(MAX_SOURCE).collect();

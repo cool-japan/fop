@@ -35,11 +35,36 @@ pub(crate) use vector::{
 
 use crate::engine::Conversion;
 use fop_context::{Context, Event, EventId, Severity};
-use fop_core::FoTree;
+use fop_core::{ComputedStyle, FoTree};
 use fop_fonts::ShapedLine;
-use fop_layout::area::PageNode;
+use fop_layout::area::{PageNode, PageNodeKind};
 use fop_resources::ImageId;
 use fop_types::Result;
+
+/// The language tag of a style (BCP 47), if a language is given
+pub(crate) fn language(style: &ComputedStyle) -> Option<String> {
+    let language = &style.language;
+    if let Some(tag) = &language.tag {
+        return Some(tag.to_string());
+    }
+    let parts = [&language.script, &language.country];
+    let mut tag = language.language.as_deref()?.to_string();
+    for part in parts.into_iter().flatten() {
+        tag.push('-');
+        tag.push_str(part);
+    }
+    Some(tag)
+}
+
+/// `fox:alt-text` of the image that an area shows, or what an SVG picture in the document says
+/// about itself
+pub(crate) fn alternative_text<'t>(fo: &'t FoTree, node: &PageNode) -> Option<&'t str> {
+    if !matches!(node.kind, PageNodeKind::Image(_)) {
+        return None;
+    }
+    let access = fo.get(node.node?)?.accessibility.as_deref()?;
+    access.alternative_text.as_deref()
+}
 
 /// A rectangle in points; `x` and `y` are its top left corner.
 #[derive(Debug, Clone, Copy, PartialEq)]

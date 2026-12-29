@@ -406,6 +406,46 @@ fn cells_have_their_headers_and_spans() {
 
 /// A reader counts the cells of a row to find the header of one (ISO 14289-1, 7.5). So they are
 /// in the order of the columns, and there is one for every place that the document leaves out.
+/// An explicit role wins (XSL-FO 1.1, 7.5.1), also for the empty corner of a header. A header
+/// cell outside of the header is that of its row (ISO 32000-1, table 349).
+#[test]
+fn cells_can_have_a_role() {
+    let cell = |role: &str, text: &str| {
+        format!("<fo:table-cell {role}><fo:block>{text}</fo:block></fo:table-cell>")
+    };
+    let written = tagged(&format!(
+        "<fo:table><fo:table-header><fo:table-row>{}{}</fo:table-row></fo:table-header>\
+         <fo:table-body><fo:table-row>{}{}</fo:table-row></fo:table-body></fo:table>",
+        cell("role='TD'", "a"),
+        cell("", "b"),
+        cell("role='TH'", "c"),
+        cell("", "d"),
+    ));
+    assert_eq!(
+        flow_of(&written.pdf),
+        "Table(THead(TR(TD(P('a')) TH(P('b')))) TBody(TR(TH(P('c')) TD(P('d')))))"
+    );
+    assert_eq!(
+        attributes(&written.pdf, "TH"),
+        ["Scope Column", "Scope Row"]
+    );
+}
+
+/// ISO 32000-1, 12.3.2.3: a name that no name tree has is no destination, so there is no
+/// annotation, and the text is that of the document.
+#[test]
+fn links_to_nothing_are_text() {
+    let flow = "<fo:block><fo:basic-link internal-destination='none'>a</fo:basic-link> \
+                <fo:basic-link internal-destination='b'>b</fo:basic-link></fo:block>\
+                <fo:block id='b'>c</fo:block>";
+    let document = document("xml:lang='en'", flow);
+    let written = write(&document, PdfCompliance::PdfUA1).expect("test: written");
+    assert_eq!(ids(&written), ["layout.unresolved-reference"]);
+    assert_eq!(flow_of(&written.pdf), "P(Span('a') ' ' Link('b' @)) P('c')");
+    let result = PdfValidator::new_strict().validate_pdf(&written.pdf);
+    assert_eq!(result, ValidationResult::Valid);
+}
+
 #[test]
 fn every_row_has_a_cell_for_every_column() {
     let cell = |text: &str, attributes: &str| {

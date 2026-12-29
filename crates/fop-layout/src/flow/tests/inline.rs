@@ -711,7 +711,9 @@ fn large_images_are_clipped() {
     let clipped = vec![viewport, image];
     assert_eq!(graphic("hidden"), (clipped.clone(), none));
     let event = vec!["layout.content-overflow".to_owned()];
-    assert_eq!(graphic("error-if-overflow"), (clipped, event));
+    assert_eq!(graphic("error-if-overflow"), (clipped, event.clone()));
+    // The document has not said what to do, so it is told that lines can be covered.
+    assert_eq!(graphic("auto"), (graphic("visible").0, event));
 }
 
 /// 7.21.1: `clip` moves the sides of the window inwards, unless `overflow` is `visible`.

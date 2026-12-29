@@ -2,9 +2,10 @@
 
 use super::builder::{Attributes, StartTag};
 use crate::style::Problems;
-use crate::xml::Namespace;
+use crate::xml::{Namespace, ParseLimits, XmlParser};
 use crate::Result;
 use oxixml_fo::FoElement;
+use quick_xml::events::Event;
 
 /// Attributes in the namespace of the extensions of Apache FOP, `fox:` in most documents, that
 /// describe an object for a reader of the structure
@@ -17,6 +18,51 @@ pub struct Accessibility {
     /// `fox:header` of an `fo:table-cell` or an `fo:table-column`: whether the cells are headers
     /// of their rows
     pub is_header: bool,
+}
+
+/// What an SVG picture says about itself: its `<title>`, or else its `<desc>` (SVG 1.1, 5.4)
+pub(super) fn description_of_svg(xml: &str) -> Option<String> {
+    let mut parser = XmlParser::from_utf8(xml.as_bytes(), ParseLimits::default());
+    let mut texts: [Option<String>; 2] = Default::default();
+    let mut depth = 0_usize;
+    let mut inside = None;
+    loop {
+        let event = parser.read_event().ok()?;
+        let text = match &event {
+            Event::Start(start) => {
+                parser.push_namespace_scope(start);
+                depth += 1;
+                let name = start.local_name();
+                match (depth, name.as_ref()) {
+                    (1, name) if name != b"svg" => return None,
+                    (2, b"title") => inside = Some(0),
+                    (2, b"desc") => inside = Some(1),
+                    _ => {}
+                }
+                continue;
+            }
+            Event::End(_) => {
+                parser.pop_namespace_scope();
+                depth = depth.saturating_sub(1);
+                if depth < 2 {
+                    inside = None;
+                }
+                continue;
+            }
+            Event::Eof => break,
+            _ if inside.is_none() => continue,
+            Event::Text(text) => parser.extract_text(text),
+            Event::CData(text) => parser.extract_cdata(text),
+            Event::GeneralRef(name) => parser.resolve_reference(name),
+            _ => continue,
+        };
+        if let Some(found) = inside.and_then(|index| texts.get_mut(index)) {
+            found.get_or_insert_with(String::new).push_str(&text.ok()?);
+        }
+    }
+    let texts = texts.into_iter().flatten();
+    let mut texts = texts.map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "));
+    texts.find(|text| !text.is_empty())
 }
 
 impl Accessibility {

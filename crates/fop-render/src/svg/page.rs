@@ -3,6 +3,7 @@
 use super::{Images, LostLink, PagePainter, SvgPage};
 use crate::engine::Conversion;
 use crate::paint::{CompletePage, HeldPages, PageWalker, Surroundings, LINK_LEFT_OUT};
+use crate::pdf::is_language_tag;
 use fop_context::{Event, Severity};
 use fop_core::FoTree;
 use fop_layout::area::{PageArea, PageNode, PageSink};
@@ -47,6 +48,11 @@ impl<'a, F: FnMut(usize, SvgPage) -> Result<()>> SvgPageSink<'a, F> {
             let mut graphics = SvgPage::new(points(page.size.0), points(page.size.1));
             // Identifiers must be unique when pages are put into one document.
             graphics.id_prefix = format!("p{}-", self.count + 1);
+            let fo = self.walker.fo();
+            let language = fo.document_lang.as_deref().map(str::trim);
+            graphics.language = language
+                .filter(|tag| is_language_tag(tag))
+                .map(str::to_string);
             let mut ids = HashMap::new();
             for (id, point) in &page.ids {
                 let at = (points(point.at.0).to_pt(), points(point.at.1).to_pt());
@@ -62,6 +68,9 @@ impl<'a, F: FnMut(usize, SvgPage) -> Result<()>> SvgPageSink<'a, F> {
                 targets: BTreeSet::new(),
                 lost: Vec::new(),
                 error: None,
+                fo,
+                language: None,
+                named: Vec::new(),
             };
             let around = Surroundings::page(page.size);
             self.walker

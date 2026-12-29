@@ -8,11 +8,13 @@
 use crate::engine::Conversion;
 use crate::image_pixels::{self, DocumentImages, LoadedImage};
 use crate::paint::{
-    end_of_dots, factor, number, push_number, Dash, Frame, LinkArea, Matrix, Painter, Segment,
-    Shape, Target, TextRun, Tiles,
+    alternative_text, end_of_dots, factor, language, number, push_number, Dash, Frame, LinkArea,
+    Matrix, Painter, Segment, Shape, Target, TextRun, Tiles,
 };
 use crate::paint::{Abilities, Brush, Group, Line};
+use crate::pdf::is_language_tag;
 use fop_core::FoTree;
+use fop_layout::area::{PageNode, PageNodeKind};
 use fop_resources::{ImageId, Orientation};
 use fop_types::{Color, FopError, Length, Result};
 
@@ -141,6 +143,11 @@ struct PagePainter<'a> {
     /// The targets of links that are left out
     lost: Vec<LostLink>,
     error: Option<FopError>,
+    fo: &'a FoTree,
+    /// The language of the next text, if it is not that of the document
+    language: Option<String>,
+    /// For every open area, whether an element was written for it
+    named: Vec<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -178,6 +185,27 @@ fn is_harmless(uri: &str) -> bool {
 }
 
 impl Painter for PagePainter<'_> {
+    fn enter(&mut self, node: &PageNode, _inside: &[PageNode]) {
+        if let PageNodeKind::Text(run) = &node.kind {
+            let language = language(&run.style).filter(|tag| is_language_tag(tag));
+            self.language = language.filter(|tag| self.graphics.language.as_ref() != Some(tag));
+        }
+        // SVG 1.1, 5.4: a title describes the element that it is the first child of.
+        let title = alternative_text(self.fo, node);
+        self.named.push(title.is_some());
+        if let Some(title) = title {
+            let title = escape_xml(title);
+            self.graphics
+                .push(format!(r#"<g role="img"><title>{title}</title>"#));
+        }
+    }
+
+    fn leave(&mut self) {
+        if self.named.pop() == Some(true) {
+            self.graphics.push("</g>".to_string());
+        }
+    }
+
     fn begin_clip(&mut self, frame: Frame) {
         self.graphics.begin_clip(frame);
     }
@@ -252,7 +280,8 @@ impl Painter for PagePainter<'_> {
 
     fn text(&mut self, run: &TextRun<'_>) {
         let services = self.conversion.services();
-        let element = text::text_element(run, services.fonts.fonts().set());
+        let element =
+            text::text_element(run, services.fonts.fonts().set(), self.language.as_deref());
         if !element.is_empty() {
             self.graphics.push(element);
         }
@@ -432,7 +461,8 @@ impl std::fmt::Display for SvgDocument {
         let height = heights.sum::<f64>() + gaps;
 
         f.write_str(XML_DECLARATION)?;
-        writeln!(f, "{}", root_element(width, height))?;
+        let language = self.pages.first().and_then(|page| page.language.as_deref());
+        writeln!(f, "{}", root_element(width, height, language))?;
         let mut images: Vec<&(usize, Arc<str>)> =
             self.pages.iter().flat_map(|page| &page.images).collect();
         images.sort_by_key(|(index, _)| *index);
@@ -462,11 +492,16 @@ impl std::fmt::Display for SvgDocument {
 const XML_DECLARATION: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
 
 /// The start tag of a document of this size in points.
-fn root_element(width: f64, height: f64) -> String {
+fn root_element(width: f64, height: f64, language: Option<&str>) -> String {
+    let language = language.map(language_attribute).unwrap_or_default();
     let (width, height) = (number(width), number(height));
     format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{width}pt" height="{height}pt" viewBox="0 0 {width} {height}">"#
+        r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{width}pt" height="{height}pt" viewBox="0 0 {width} {height}"{language}>"#
     )
+}
+
+fn language_attribute(tag: &str) -> String {
+    format!(r#" xml:lang="{}""#, escape_xml(tag))
 }
 
 fn write_definitions<'a>(
@@ -499,6 +534,8 @@ fn write_definitions<'a>(
 pub struct SvgPage {
     width: Length,
     height: Length,
+    /// That of the document
+    language: Option<String>,
     elements: Vec<String>,
     gradients: Vec<String>,
     /// Images of the document that are used on this page
@@ -520,6 +557,7 @@ impl SvgPage {
         Self {
             width,
             height,
+            language: None,
             elements: Vec::new(),
             gradients: Vec::new(),
             images: Vec::new(),
@@ -626,7 +664,8 @@ impl SvgPage {
 impl std::fmt::Display for SvgPage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let (width, height) = self.size();
-        writeln!(f, "{}", root_element(width, height))?;
+        let language = self.language.as_deref();
+        writeln!(f, "{}", root_element(width, height, language))?;
         write_definitions(f, self.images.iter(), &self.gradients)?;
         self.write_elements(f)?;
         write!(f, "</svg>")

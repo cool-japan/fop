@@ -373,6 +373,15 @@ fn what_this_crate_writes_is_valid() {
 
 #[test]
 fn links_to_nowhere() {
+    let link = "<< /Type /Annot /Subtype /Link /Rect [1 1 9 9] /F 4 /Dest (nowhere) >>";
+    let page = PAGE.replace("/Contents", "/Annots [6 0 R] /Contents");
+    let objects = [CATALOG, PAGES, &page, FONT, &stream(""), link];
+    let data = assemble(&objects, "/Root 1 0 R");
+    let result = PdfValidator::new().validate_pdf(&data);
+    assert!(matches!(result, ValidationResult::Warning(_)));
+    assert_issue(&result, "\"nowhere\", a destination that does not exist");
+
+    // Without a destination, a link is allowed but does nothing (table 173).
     let mut document = ByHand::new();
     let mut page = page_with_text("Text");
     let destination = LinkDestination::Internal("nowhere".to_string());
@@ -382,7 +391,7 @@ fn links_to_nowhere() {
     let data = document.to_bytes().expect("test: writable");
     let result = PdfValidator::new().validate_pdf(&data);
     assert!(matches!(result, ValidationResult::Warning(_)));
-    assert_issue(&result, "\"nowhere\", a destination that does not exist");
+    assert_issue(&result, "has no destination");
 }
 
 /// Files with a cross-reference stream and an object stream (ISO 32000-1, 7.5.7 and

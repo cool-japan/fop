@@ -157,7 +157,7 @@ Values that say what the program does anyway are not reported.
 | `-a`, `--accessibility` | writes tagged PDF: the headings, paragraphs, lists, tables, links and notes of the document in the order in which they are read. See [Files that can be read aloud](#files-that-can-be-read-aloud) |
 | `--pdf-ua` | writes PDF/UA-1, which is tagged PDF with more rules. If the document cannot conform, the conversion fails and lists the reasons. It can be used together with `--pdfa` |
 | `-j N`, `--jobs N` | with a number above 1, a second thread writes the pages while the next ones are laid out; more than two threads are never used. 0 means one per processor. The default is 1. The file is the same in any case |
-| `--validate` | check the PDF: objects, streams, page tree, page contents, fonts, links and bookmarks; `--strict` turns its warnings (such as a link to a missing target) into failures. With `--pdfa` it also checks the rules of ISO 19005 for what this program can write, with `--pdf-ua` those of ISO 14289-1, and in a tagged file whether structure and pages agree. That is not an independent validator |
+| `--validate` | check the PDF: objects, streams, page tree, page contents, fonts, links and bookmarks; `--strict` turns its warnings (such as a link to an object that is on no page) into failures. With `--pdfa` it also checks the rules of ISO 19005 for what this program can write, with `--pdf-ua` those of ISO 14289-1, and in a tagged file whether structure and pages agree. That is not an independent validator |
 | `--render-verify` | read the PDF back and rasterize it |
 
 ```bash

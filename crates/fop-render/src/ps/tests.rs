@@ -319,6 +319,18 @@ fn structuring_comments_describe_the_pages() {
         comments(pages, "PageBoundingBox:"),
         ["0 0 596 842", "0 0 842 596"]
     );
+    // DSC 3.0, 5.2: every kind of paper once, with a name that the pages use
+    let media = ["w595.276h841.89", "w841.89h595.276"];
+    assert_eq!(comments(header, "DocumentMedia:"), ["(atend)"]);
+    assert_eq!(
+        comments(trailer, "DocumentMedia:"),
+        ["w595.276h841.89 595.276 841.89 0 () ()"]
+    );
+    assert_eq!(
+        comments(trailer, "+ w841"),
+        [".89h595.276 841.89 595.276 0 () ()"]
+    );
+    assert_eq!(comments(pages, "PageMedia:"), media);
     // Label and ordinal number
     assert_eq!(comments(pages, "Page:"), ["1 1", "2 2"]);
     assert_eq!(comments(trailer, "Pages:"), ["2"]);

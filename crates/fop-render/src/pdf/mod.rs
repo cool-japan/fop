@@ -13,6 +13,7 @@ mod validator;
 mod writer;
 
 pub use compliance::{PdfALevel, PdfCompliance};
+pub(crate) use document::info::is_language_tag;
 pub use document::{
     FileRelationship, PdfAttachment, PdfDocument, PdfInfo, PdfOutline, PdfOutlineItem,
     TransparentImages, ViewerSettings,

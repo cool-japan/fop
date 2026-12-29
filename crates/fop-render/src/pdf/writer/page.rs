@@ -37,6 +37,12 @@ const TRANSPARENCY_FLATTENED: EventId = EventId::new("render.transparency-flatte
 /// A colour profile that the version of PDF does not have
 const PROFILE_LEFT_OUT: EventId = EventId::new("render.color-profile-left-out");
 
+/// A page that is larger than usual viewers show
+const PAGE_TOO_LARGE: EventId = EventId::new("render.page-too-large");
+
+/// ISO 32000-1, table C.1: a page should be at most 14400 units wide and high.
+const MAX_PAGE_SIDE: i32 = 14_400_000;
+
 /// A link that should open a new window but cannot say so
 const NEW_WINDOW_IGNORED: EventId = EventId::new("render.new-window-ignored");
 
@@ -61,6 +67,8 @@ pub(super) struct Resources<W> {
     context: Context,
     /// Whether it was reported that images are mixed with white
     is_flattened: bool,
+    /// Whether a page that is too large has been reported
+    is_too_large: bool,
     /// Whether it was reported that a profile is left out
     has_profile: bool,
     /// Whether it was reported that a link cannot open a new window
@@ -135,6 +143,7 @@ impl<'a, W: Write> PdfPageSink<'a, W> {
                 images: DocumentImages::of(conversion),
                 context: conversion.context().clone(),
                 is_flattened: false,
+                is_too_large: false,
                 has_profile: false,
                 has_new: false,
                 known: HashMap::new(),
@@ -307,6 +316,17 @@ impl<W: Write> PageSink for PdfPageSink<'_, W> {
             Length::from_millipoints(size.1),
         );
         stream.label(&page.label);
+        if size.0.max(size.1) > MAX_PAGE_SIDE && !self.resources.is_too_large {
+            self.resources.is_too_large = true;
+            let message = format!(
+                "page {} is {width} wide and {height} high, and usual PDF viewers show not more \
+                 than 14400pt of a page",
+                position + 1
+            );
+            let event = Event::new(PAGE_TOO_LARGE, Severity::Warning, message);
+            self.resources.context.report(event)?;
+        }
+        let stream = &mut self.resources.stream;
         let destinations = &mut stream.document_mut().destinations;
         for (id, point) in &page.ids {
             let [left, top] = [point.at.0, point.at.1].map(Length::from_millipoints);

@@ -17,6 +17,7 @@ mod xmlns;
 
 use super::validation::NestingValidator;
 use crate::style::{corner_radius, Problems, StyleResolver};
+use crate::tree::accessibility::description_of_svg;
 use crate::tree::{
     Accessibility, EmbeddedFile, FoNode, FoNodeData, FoTree, NamedDestination, NodeId,
 };
@@ -447,9 +448,17 @@ impl FoTreeBuilder {
         match target {
             CaptureTarget::XmpPacket => self.tree.xmp_packets.push(xml),
             CaptureTarget::ForeignObject(id) => {
-                if let Some(FoNodeData::InstreamForeignObject { foreign_xml, .. }) =
-                    self.tree.get_mut(id).map(|node| &mut node.data)
-                {
+                let Some(node) = self.tree.get_mut(id) else {
+                    return;
+                };
+                if let FoNodeData::InstreamForeignObject { foreign_xml, .. } = &mut node.data {
+                    let access = node.accessibility.get_or_insert_default();
+                    if access.alternative_text.is_none() {
+                        access.alternative_text = description_of_svg(&xml);
+                    }
+                    if **access == Accessibility::default() {
+                        node.accessibility = None;
+                    }
                     *foreign_xml = xml;
                 }
             }

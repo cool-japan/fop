@@ -940,6 +940,54 @@ fn accessibility_attributes() {
     assert_eq!(count(DiagnosticCode::UnsupportedExtensionAttribute), 2);
 }
 
+/// SVG 1.1, 5.4: `<title>` and `<desc>` describe the element that they are in. The author of
+/// the document has the last word.
+#[test]
+fn svg_pictures_describe_themselves() {
+    for (attributes, content, expected) in [
+        (
+            "",
+            "<s:title>A &amp;\n <![CDATA[<b>]]></s:title><s:rect/>",
+            Some("A & <b>"),
+        ),
+        (
+            "",
+            "<s:desc>long</s:desc><s:title>short</s:title>",
+            Some("short"),
+        ),
+        (
+            "",
+            "<s:title> </s:title><s:desc>long</s:desc>",
+            Some("long"),
+        ),
+        (
+            "fox:alt-text='mine'",
+            "<s:title>short</s:title>",
+            Some("mine"),
+        ),
+        ("", "<s:g><s:title>a part</s:title></s:g>", None),
+        ("", "", None),
+    ] {
+        let tree = parse(&format!(
+            "<fo:instream-foreign-object {attributes}>\
+             <s:svg xmlns:s='http://www.w3.org/2000/svg'>{content}</s:svg>\
+             </fo:instream-foreign-object>"
+        ));
+        let mut found = tree
+            .iter()
+            .filter_map(|(_, node)| node.accessibility.as_deref());
+        let found = found
+            .next()
+            .and_then(|access| access.alternative_text.as_deref());
+        assert_eq!(found, expected, "{content}");
+    }
+    let tree = parse(
+        "<fo:instream-foreign-object><m:math xmlns:m='urn:math'><m:title>x</m:title></m:math>\
+         </fo:instream-foreign-object>",
+    );
+    assert!(tree.iter().all(|(_, node)| node.accessibility.is_none()));
+}
+
 /// Namespaces in XML 1.0, 3: a prefix has no meaning of its own.
 #[test]
 fn corners_are_those_of_the_namespace_and_not_of_the_prefix() {

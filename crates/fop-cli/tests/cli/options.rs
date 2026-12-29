@@ -113,10 +113,17 @@ fn every_option_has_an_effect() {
     dir.write("titled.fo", titled("</fo:layout-master-set>"));
     dir.write(
         "link.fo",
-        ONE_PAGE.replace(
-            "page one",
-            r#"<fo:basic-link internal-destination="nowhere">page</fo:basic-link>"#,
-        ),
+        // The object is in the document but on no page.
+        ONE_PAGE
+            .replace(
+                "page one",
+                "<fo:basic-link internal-destination='lost'>page</fo:basic-link>",
+            )
+            .replace(
+                "<fo:flow ",
+                "<fo:static-content flow-name='xsl-region-after'><fo:block id='lost'/>\
+                 </fo:static-content><fo:flow ",
+            ),
     );
     dir.write("cyrillic.fo", ONE_PAGE.replace("Hello from", "Привет"));
     dir.write(

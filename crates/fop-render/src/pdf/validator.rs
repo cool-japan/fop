@@ -666,6 +666,11 @@ impl<'a, 'b> Checker<'a, 'b> {
                 if let Some(destination) = annotation.get("Dest") {
                     let what = format!("a link on page object {number}");
                     self.check_destination(destination, catalog, &what);
+                } else if annotation.get("A").is_none()
+                    && file.get(annotation, "Subtype") == Some(&PdfValue::name("Link"))
+                {
+                    self.issues
+                        .warning(format!("a link on page object {number} has no destination"));
                 }
             }
         }

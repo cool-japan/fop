@@ -240,6 +240,24 @@ fn links_on_turned_pages() {
     assert!(inner.contains(&target), "{inner} {target}");
 }
 
+/// ISO 32000-1, table C.1. It is said once for a document.
+#[test]
+fn pages_that_viewers_do_not_show_are_reported() {
+    for (side, expected) in [(14_400_000, 0), (14_400_001, 1)] {
+        let sheet = sheet();
+        let of_size = |index| PageArea {
+            size: (side, 100_000),
+            ..page(index, Vec::new())
+        };
+        written(&sheet, |sink| give(sink, vec![of_size(0), of_size(1)]));
+        let reported = sheet.reported();
+        let found = reported
+            .iter()
+            .filter(|(id, _)| id == "render.page-too-large");
+        assert_eq!(found.count(), expected, "{side}");
+    }
+}
+
 /// Finding pdf-v07: what is translucent is put together first (ISO 32000-1, 11.6.6), so the
 /// red below the blue one is not to be seen through it alone.
 #[test]

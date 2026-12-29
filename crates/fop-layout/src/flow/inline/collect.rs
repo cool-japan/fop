@@ -1023,7 +1023,14 @@ impl Gather<'_> {
             return Ok(());
         }
         let over = graphic.overflow();
-        if over > 0 && style.dimensions.overflow == Overflow::ErrorIfOverflow {
+        // `visible` asks for it, and `hidden` and `scroll` cut it off.
+        let is_unexpected = match style.dimensions.overflow {
+            Overflow::ErrorIfOverflow => over > 0,
+            // Rounding can add something.
+            Overflow::Auto => over > 1,
+            _ => false,
+        };
+        if is_unexpected {
             let over = Length::from_mpt(over);
             let name = node.data.element_name();
             let message = format!("the image is {over} larger than the viewport of its fo:{name}");
