@@ -417,12 +417,21 @@ fn check_pdf(
     if job.pdf.render_verify {
         reporter.start_phase("Render-verifying PDF...");
         let phase = Instant::now();
-        let render = || verify::render(pdf, job.dpi, || session.check());
-        let pages = signals::while_waiting(render)?;
-        reporter.finish_phase(
-            &format!("Render-verify complete ({pages} pages)"),
-            phase.elapsed(),
-        );
+        let report = |event| {
+            let reported = session.job.report(event);
+            reported.map_err(|error| session.error(error))
+        };
+        let render = || verify::render(pdf, job.dpi, || session.check(), report);
+        let rendering = signals::while_waiting(render)?;
+        let pages = rendering.pages;
+        let text = match rendering.gaps {
+            0 => format!("Render-verify complete ({pages} pages)"),
+            // The warnings before this say what is missing.
+            _ => {
+                format!("Render-verify incomplete ({pages} pages, of which parts were not checked)")
+            }
+        };
+        reporter.finish_phase(&text, phase.elapsed());
     }
     Ok(())
 }
