@@ -1,8 +1,7 @@
 //! What a PDF file can be asked to conform to
 //!
-//! ISO 19005-1 (PDF/A-1), level B, and ISO 19005-2 and -3 (PDF/A-2 and PDF/A-3), levels B
-//! and U. ISO 14289-1 (PDF/UA-1) and the levels A need tagged content, which is not
-//! implemented and refused.
+//! The levels A, B and U of ISO 19005-1, -2 and -3 (PDF/A-1, PDF/A-2 and PDF/A-3), and ISO
+//! 14289-1 (PDF/UA-1). The levels A and PDF/UA need the structure of the document in the file.
 
 use std::sync::LazyLock;
 
@@ -12,20 +11,26 @@ pub enum PdfCompliance {
     /// Standard PDF (no special compliance)
     #[default]
     Standard,
+    /// PDF/A-1a: PDF/A-1b with the structure of the document
+    PdfA1a,
     /// PDF/A-1b, based on PDF 1.4 (ISO 19005-1)
     PdfA1b,
+    /// PDF/A-2a: PDF/A-2u with the structure of the document
+    PdfA2a,
     /// PDF/A-2b, based on PDF 1.7 (ISO 19005-2)
     PdfA2b,
     /// PDF/A-2u: PDF/A-2b whose whole text has Unicode values
     PdfA2u,
+    /// PDF/A-3a: PDF/A-3u with the structure of the document
+    PdfA3a,
     /// PDF/A-3b: PDF/A-2b with embedded files of any kind (ISO 19005-3)
     PdfA3b,
     /// PDF/A-3u: PDF/A-3b whose whole text has Unicode values
     PdfA3u,
     /// PDF/UA-1 — accessible format (ISO 14289-1)
     PdfUA1,
-    /// Both PDF/A-1b and PDF/UA-1
-    PdfA1bUA1,
+    /// Both a level of PDF/A and PDF/UA-1
+    PdfAUA1(PdfALevel),
 }
 
 impl PdfCompliance {
@@ -36,14 +41,38 @@ impl PdfCompliance {
 
     /// Whether this mode requires PDF/UA-1 compliance
     pub fn requires_pdfua(&self) -> bool {
-        matches!(self, PdfCompliance::PdfUA1 | PdfCompliance::PdfA1bUA1)
+        matches!(self, Self::PdfUA1 | Self::PdfAUA1(_))
+    }
+
+    /// The mode for a level of PDF/A, or for none, and for PDF/UA-1 if `is_ua`
+    pub fn new(level: Option<PdfALevel>, is_ua: bool) -> Self {
+        match (level, is_ua) {
+            (None, false) => Self::Standard,
+            (None, true) => Self::PdfUA1,
+            (Some(level), false) => level.into(),
+            (Some(level), true) => Self::PdfAUA1(level),
+        }
+    }
+
+    /// Whether this mode requires the structure of the document
+    pub fn is_tagged(&self) -> bool {
+        self.requires_pdfua() || self.pdfa().is_some_and(|level| level.conformance() == "A")
+    }
+
+    /// Whether the whole text has to have Unicode values
+    pub(crate) fn needs_unicode(&self) -> bool {
+        self.requires_pdfua() || self.pdfa().is_some_and(PdfALevel::needs_unicode)
     }
 
     /// The part and the level of PDF/A that this mode requires
     pub fn pdfa(&self) -> Option<PdfALevel> {
         Some(match self {
             Self::Standard | Self::PdfUA1 => return None,
-            Self::PdfA1b | Self::PdfA1bUA1 => PdfALevel::A1b,
+            Self::PdfAUA1(level) => *level,
+            Self::PdfA1a => PdfALevel::A1a,
+            Self::PdfA1b => PdfALevel::A1b,
+            Self::PdfA2a => PdfALevel::A2a,
+            Self::PdfA3a => PdfALevel::A3a,
             Self::PdfA2b => PdfALevel::A2b,
             Self::PdfA2u => PdfALevel::A2u,
             Self::PdfA3b => PdfALevel::A3b,
@@ -55,7 +84,10 @@ impl PdfCompliance {
 impl From<PdfALevel> for PdfCompliance {
     fn from(level: PdfALevel) -> Self {
         match level {
+            PdfALevel::A1a => Self::PdfA1a,
             PdfALevel::A1b => Self::PdfA1b,
+            PdfALevel::A2a => Self::PdfA2a,
+            PdfALevel::A3a => Self::PdfA3a,
             PdfALevel::A2b => Self::PdfA2b,
             PdfALevel::A2u => Self::PdfA2u,
             PdfALevel::A3b => Self::PdfA3b,
@@ -67,12 +99,18 @@ impl From<PdfALevel> for PdfCompliance {
 /// A part of ISO 19005 with a level of conformance
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PdfALevel {
+    /// PDF/A-1a
+    A1a,
     /// PDF/A-1b
     A1b,
+    /// PDF/A-2a
+    A2a,
     /// PDF/A-2b
     A2b,
     /// PDF/A-2u
     A2u,
+    /// PDF/A-3a
+    A3a,
     /// PDF/A-3b
     A3b,
     /// PDF/A-3u
@@ -81,12 +119,24 @@ pub enum PdfALevel {
 
 impl PdfALevel {
     /// All levels, in the order of their names
-    pub const ALL: [Self; 5] = [Self::A1b, Self::A2b, Self::A2u, Self::A3b, Self::A3u];
+    pub const ALL: [Self; 8] = [
+        Self::A1a,
+        Self::A1b,
+        Self::A2a,
+        Self::A2b,
+        Self::A2u,
+        Self::A3a,
+        Self::A3b,
+        Self::A3u,
+    ];
 
     /// The name, such as `PDF/A-2b`
     pub const fn name(self) -> &'static str {
         match self {
+            Self::A1a => "PDF/A-1a",
             Self::A1b => "PDF/A-1b",
+            Self::A2a => "PDF/A-2a",
+            Self::A3a => "PDF/A-3a",
             Self::A2b => "PDF/A-2b",
             Self::A2u => "PDF/A-2u",
             Self::A3b => "PDF/A-3b",
@@ -108,18 +158,24 @@ impl PdfALevel {
     /// The part of ISO 19005: 1, 2 or 3
     pub const fn part(self) -> u8 {
         match self {
-            Self::A1b => 1,
-            Self::A2b | Self::A2u => 2,
-            Self::A3b | Self::A3u => 3,
+            Self::A1a | Self::A1b => 1,
+            Self::A2a | Self::A2b | Self::A2u => 2,
+            Self::A3a | Self::A3b | Self::A3u => 3,
         }
     }
 
-    /// The letter of the level of conformance, `B` or `U`
+    /// The letter of the level of conformance: `A`, `B` or `U`
     pub const fn conformance(self) -> &'static str {
         match self {
+            Self::A1a | Self::A2a | Self::A3a => "A",
             Self::A1b | Self::A2b | Self::A3b => "B",
             Self::A2u | Self::A3u => "U",
         }
+    }
+
+    /// Whether the whole text has to have Unicode values, as in the levels A and U
+    pub(crate) const fn needs_unicode(self) -> bool {
+        !matches!(self, Self::A1b | Self::A2b | Self::A3b)
     }
 
     /// The standard, such as `ISO 19005-2`
@@ -336,8 +392,8 @@ mod tests {
     fn test_compliance_pdfa_flags() {
         assert!(PdfCompliance::PdfA1b.requires_pdfa());
         assert!(!PdfCompliance::PdfA1b.requires_pdfua());
-        assert!(PdfCompliance::PdfA1bUA1.requires_pdfa());
-        assert!(PdfCompliance::PdfA1bUA1.requires_pdfua());
+        assert!(PdfCompliance::PdfAUA1(PdfALevel::A1b).requires_pdfa());
+        assert!(PdfCompliance::PdfAUA1(PdfALevel::A1b).requires_pdfua());
         assert!(!PdfCompliance::Standard.requires_pdfa());
     }
 
@@ -355,7 +411,7 @@ mod tests {
         }
         assert_eq!(PdfALevel::from_name("2B"), Some(PdfALevel::A2b));
         assert_eq!(PdfALevel::from_name("pdf/a-3u"), Some(PdfALevel::A3u));
-        for name in ["", "1a", "2", "PDF/A-", "PDF/X-1b", "4", "ä2b", "PDF/A-4"] {
+        for name in ["", "1u", "2", "PDF/A-", "PDF/X-1b", "4", "ä2b", "PDF/A-4"] {
             assert_eq!(PdfALevel::from_name(name), None, "{name}");
         }
     }
@@ -379,8 +435,12 @@ mod tests {
 
     #[test]
     fn test_xmp_metadata_combined() {
-        let xmp = generate_xmp_metadata(Some("Test"), "fop-rs", PdfCompliance::PdfA1bUA1)
-            .expect("test: valid");
+        let xmp = generate_xmp_metadata(
+            Some("Test"),
+            "fop-rs",
+            PdfCompliance::PdfAUA1(PdfALevel::A1b),
+        )
+        .expect("test: valid");
         assert!(xmp.contains("pdfaid:part"));
         assert!(xmp.contains("pdfuaid:part"));
     }
@@ -501,7 +561,10 @@ mod tests_extended {
         // Ensure all enum variants are distinct
         assert_ne!(PdfCompliance::Standard, PdfCompliance::PdfA1b);
         assert_ne!(PdfCompliance::PdfA1b, PdfCompliance::PdfUA1);
-        assert_ne!(PdfCompliance::PdfUA1, PdfCompliance::PdfA1bUA1);
+        assert_ne!(
+            PdfCompliance::PdfUA1,
+            PdfCompliance::PdfAUA1(PdfALevel::A1b)
+        );
     }
 
     #[test]
@@ -603,7 +666,8 @@ mod tests_extended {
     #[test]
     fn test_reconcile_xmp_splices_both_for_combined() {
         let source = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"></rdf:RDF></x:xmpmeta>"#;
-        let result = reconcile_xmp(source, PdfCompliance::PdfA1bUA1).expect("test: valid");
+        let result =
+            reconcile_xmp(source, PdfCompliance::PdfAUA1(PdfALevel::A1b)).expect("test: valid");
         assert!(result.contains("pdfaid:part"), "Should contain pdfaid:part");
         assert!(
             result.contains("pdfuaid:part"),

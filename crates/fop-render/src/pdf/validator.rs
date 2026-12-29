@@ -8,6 +8,10 @@
 mod content;
 mod file;
 mod pdfa;
+mod structure;
+mod ua;
+
+pub use structure::{TaggedContent, TaggedElement};
 
 use std::collections::HashSet;
 
@@ -30,6 +34,7 @@ pub struct PdfValidator {
     strict: bool,
     password: Option<String>,
     pdfa: Option<PdfALevel>,
+    is_ua: bool,
 }
 
 /// Validation result
@@ -131,21 +136,47 @@ impl PdfValidator {
         self
     }
 
+    /// Check what a program can check of PDF/UA-1, too.
+    ///
+    /// These are the rules of ISO 14289-1 about the metadata, the fonts and the structure. Whether
+    /// the structure has the right meaning, and whether the texts for images say what is in
+    /// them, only a reader can tell. This is not a replacement for an independent validator.
+    #[must_use]
+    pub fn with_pdfua(mut self) -> Self {
+        self.is_ua = true;
+        self
+    }
+
+    /// Reads the structure of a tagged document with its text in the order of reading.
+    ///
+    /// The result is empty if the document is not tagged or cannot be read.
+    pub fn structure(&self, pdf_bytes: &[u8]) -> Vec<TaggedElement> {
+        let mut issues = Issues::default();
+        let file = PdfFile::load(pdf_bytes, self.password.as_deref(), &mut issues);
+        let mut read = || {
+            let file = file.as_ref()?;
+            let catalog = file.dict(&file.trailer, "Root")?;
+            let mut checker = Checker::new(file, &mut issues);
+            checker.check_pages(catalog);
+            structure::read(file, catalog, &checker.pages)
+        };
+        read().unwrap_or_default().elements
+    }
+
     /// Validate a PDF document
     ///
-    /// Errors violate ISO 32000, or ISO 19005 after [`Self::with_pdfa`]. Warnings are about things that are allowed but
-    /// probably a mistake, such as a reference to an object that does not exist.
+    /// Errors violate ISO 32000, or ISO 19005 after [`Self::with_pdfa`] and ISO 14289-1 after
+    /// [`Self::with_pdfua`]. Warnings are about things that are allowed but probably a mistake,
+    /// such as a reference to an object that does not exist.
     /// Entries that ISO 32000 calls optional may be missing without either.
     pub fn validate_pdf(&self, pdf_bytes: &[u8]) -> ValidationResult {
         let mut issues = Issues::default();
         if let Some(file) = PdfFile::load(pdf_bytes, self.password.as_deref(), &mut issues) {
-            Checker {
-                file: &file,
-                issues: &mut issues,
-                pages: Vec::new(),
-                names: HashSet::new(),
+            let pages = Checker::new(&file, &mut issues).check();
+            let catalog = file.dict(&file.trailer, "Root").filter(|_| !file.locked);
+            if let Some(catalog) = catalog {
+                self.check_structure(&file, pdf_bytes, catalog, &pages, &mut issues);
             }
-            .check();
             if let Some(level) = self.pdfa {
                 let violations = pdfa::check(&file, pdf_bytes, level);
                 issues.errors.extend(violations.messages());
@@ -160,6 +191,41 @@ impl PdfValidator {
             ValidationResult::Error(shorten(warnings))
         } else {
             ValidationResult::Warning(shorten(warnings))
+        }
+    }
+}
+
+impl PdfValidator {
+    /// The marked content, the elements and the parent tree have to agree.
+    fn check_structure(
+        &self,
+        file: &PdfFile,
+        data: &[u8],
+        catalog: &PdfDict,
+        pages: &[ObjectRef],
+        issues: &mut Issues,
+    ) {
+        let found = structure::read(file, catalog, pages);
+        let level = self.pdfa.filter(|level| level.conformance() == "A");
+        if let Some(level) = level {
+            let clause = level.of_part("6.8", "6.7");
+            let mut add = |message: &str| {
+                issues.error(format!("{message} ({}, {clause})", level.standard()));
+            };
+            match &found {
+                None => add("the document has no structure"),
+                Some(found) => found.findings.unclear.iter().for_each(|text| add(text)),
+            }
+        }
+        if self.is_ua {
+            let found = ua::check(file, data, catalog, found.as_ref());
+            issues.errors.extend(found);
+        }
+        if let Some(found) = found {
+            issues.errors.extend(found.findings.broken);
+            if level.is_none() && !self.is_ua {
+                issues.warnings.extend(found.findings.unclear);
+            }
         }
     }
 }
@@ -180,8 +246,18 @@ struct Checker<'a, 'b> {
     names: HashSet<&'a [u8]>,
 }
 
-impl<'a> Checker<'a, '_> {
-    fn check(mut self) {
+impl<'a, 'b> Checker<'a, 'b> {
+    fn new(file: &'a PdfFile, issues: &'b mut Issues) -> Self {
+        Self {
+            file,
+            issues,
+            pages: Vec::new(),
+            names: HashSet::new(),
+        }
+    }
+
+    /// Checks everything and returns the pages.
+    fn check(mut self) -> Vec<ObjectRef> {
         let file = self.file;
         self.check_references();
         self.check_streams();
@@ -189,7 +265,7 @@ impl<'a> Checker<'a, '_> {
         let Some(catalog) = catalog.filter(|_| is_reference(&file.trailer, "Root")) else {
             self.issues
                 .error("/Root of the trailer does not refer to a dictionary");
-            return;
+            return Vec::new();
         };
         if type_of(catalog) != Some("Catalog") {
             self.issues.error("the catalog is not of the type /Catalog");
@@ -207,6 +283,7 @@ impl<'a> Checker<'a, '_> {
         if let Some(metadata) = catalog.get("Metadata") {
             self.check_metadata(metadata);
         }
+        self.pages
     }
 
     /// References to objects that do not exist mean null (7.3.10)

@@ -18,5 +18,5 @@ pub use document::{
     TransparentImages, ViewerSettings,
 };
 pub use security::{EncryptionAlgorithm, EncryptionDict, PdfPermissions, PdfSecurity};
-pub use validator::{PdfValidator, ValidationResult};
+pub use validator::{PdfValidator, TaggedContent, TaggedElement, ValidationResult};
 pub use writer::{PdfPageSink, PdfRenderer};

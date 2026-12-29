@@ -70,7 +70,7 @@ fn is_subset(name: &str) -> bool {
 }
 
 /// The texts of the codes in a ToUnicode CMap (ISO 32000-1, 9.10.3)
-fn unicode_map(cmap: &[u8]) -> BTreeMap<u32, String> {
+pub(in crate::pdf::validator) fn unicode_map(cmap: &[u8]) -> BTreeMap<u32, String> {
     let number = |value: &PdfValue| {
         let bytes = value.as_bytes()?;
         Some(bytes.iter().fold(0_u32, |n, b| n << 8 | u32::from(*b)))
@@ -148,7 +148,7 @@ impl<'a> Checker<'a> {
             );
             return;
         }
-        if self.level.conformance() == "U" {
+        if self.level.needs_unicode() {
             self.check_unicode(used, &what);
         }
         if subtype != Some("Type0") {

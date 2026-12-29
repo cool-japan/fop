@@ -12,7 +12,7 @@ use crate::Services;
 type Asks = fn(&FoNode) -> bool;
 
 /// A property, and whether an object would look different with it
-const PROPERTIES: [(&str, Asks); 19] = [
+const PROPERTIES: [(&str, Asks); 18] = [
     ("hyphenate", |node| {
         is_text(node) && node.style.language.hyphenate
     }),
@@ -67,7 +67,6 @@ const PROPERTIES: [(&str, Asks); 19] = [
         let usage = node.style.page.media_usage;
         !matches!(usage, MediaUsage::Auto | MediaUsage::Paginate)
     }),
-    ("role", |node| node.style.semantics.role.is_some()),
     ("source-document", |node| {
         node.style.semantics.source_document.is_some()
     }),

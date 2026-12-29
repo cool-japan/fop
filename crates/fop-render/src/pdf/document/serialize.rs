@@ -42,6 +42,8 @@ pub(super) struct Ending<'a> {
     pub files: &'a [WrittenFile],
     pub packet: Option<&'a Packet>,
     pub metadata: &'a Metadata,
+    /// The root of the structure of a tagged document
+    pub structure: Option<ObjectRef>,
     pub encryption: Option<EncryptionDict>,
     pub file_id: Option<Vec<u8>>,
     /// The version in the header, and the one that the file needs
@@ -56,15 +58,6 @@ pub(super) fn managed_font_name(index: usize) -> String {
 impl PdfDocument {
     /// Checks what can be checked before the pages and reads the metadata.
     pub(super) fn prepare(&self) -> Result<(Option<Packet>, Metadata)> {
-        // `set_compliance` refuses it, but the field is public.
-        if self.compliance.requires_pdfua() {
-            return Err(FopError::Generic(
-                "PDF/UA-1 tagged-PDF output is not yet implemented: \
-                 ISO 14289-1 requires a complete structure tree with marked-content \
-                 operators; a future release will add this feature"
-                    .to_string(),
-            ));
-        }
         let packet = self
             .xmp_metadata
             .as_deref()
@@ -183,6 +176,10 @@ impl PdfDocument {
             root.insert("PageMode", PdfValue::name("UseOutlines"));
         }
         self.viewer.describe(&mut root);
+        if let Some(structure) = ending.structure {
+            root.insert("StructTreeRoot", structure);
+            root.insert("MarkInfo", PdfDict::new().with("Marked", true));
+        }
         let labels = ending.labels.finish();
         if !labels.is_empty() {
             let labels = names::tree(&mut writer, "Nums", labels)?;
@@ -387,7 +384,7 @@ pub(super) fn link_annotation(
         // Printed when the page is, which PDF/A requires (ISO 19005-1, 6.5.3)
         .with("F", 4)
         .with("Border", vec![0.into(), 0.into(), 0.into()]);
-    match &link.destination {
+    let mut dict = match &link.destination {
         LinkDestination::External(uri, window) => dict.with("A", external_action(uri, *window)),
         LinkDestination::Attachment(name) => {
             let mut dict = dict;
@@ -401,5 +398,9 @@ pub(super) fn link_annotation(
             dict
         }
         LinkDestination::Internal(id) => dict.with("Dest", targets.destination(id, "a link")),
+    };
+    if let Some(description) = &link.description {
+        dict.insert("Contents", PdfValue::text(description));
     }
+    dict
 }

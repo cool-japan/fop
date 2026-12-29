@@ -406,6 +406,7 @@ impl<'r> Replay<'r> {
             is_slanted: letters.used.is_slanted,
             decoration: Decoration::default(),
             line: &line,
+            origin: None,
             x: place.0,
             baseline: place.1,
             size,

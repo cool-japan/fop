@@ -34,6 +34,7 @@ mod regression_tests;
 #[path = "../support/mod.rs"]
 mod support;
 mod table_tests;
+mod tagged_pdf;
 mod text_flow_tests;
 mod verify_tests;
 

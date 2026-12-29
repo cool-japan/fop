@@ -16,6 +16,7 @@ use super::content::operand_count;
 use super::file::{Object, PdfFile, Stream};
 use crate::pdf::compliance::PdfALevel;
 use crate::pdf::document::object::{ObjectRef, PdfDict, PdfValue};
+pub(super) use fonts::unicode_map;
 use fonts::FontUse;
 
 /// Defines the rules with their clauses in parts 1, 2 and 3; an empty one is for a part that
@@ -110,8 +111,8 @@ rules! {
     Glyph: "6.3.5", "6.2.11.4.1", "6.2.11.4.1";
     CidSet: "6.3.5", "6.2.11.4.2", "6.2.11.4.2";
     Widths: "6.3.6", "6.2.11.5", "6.2.11.5";
-    /// Every code has a text (level U).
-    Unicode: "", "6.2.11.7.2", "6.2.11.7.2";
+    /// Every code has a text (levels A and U).
+    Unicode: "6.3.8", "6.2.11.7.2", "6.2.11.7.2";
     Notdef: "", "6.2.11.8", "6.2.11.8";
     SoftMask: "6.4", "", "";
     Group: "6.4", "", "";
@@ -145,7 +146,7 @@ rules! {
 impl Rule {
     /// The clause that has this rule for a level, if any does
     pub(super) fn clause(self, level: PdfALevel) -> Option<&'static str> {
-        if self == Self::Unicode && level.conformance() != "U" {
+        if self == Self::Unicode && !level.needs_unicode() {
             return None;
         }
         let clause = self.clauses()[usize::from(level.part()) - 1];

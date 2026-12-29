@@ -215,6 +215,7 @@ impl<'a> PageWalker<'a> {
             if is_page && open.is_empty() {
                 painter.begin_part(node);
             }
+            painter.enter(node, nodes.get(number + 1..end).unwrap_or_default());
             let place = frame(node.rect);
             match &node.kind {
                 PageNodeKind::Viewport { transform, clip } => {
@@ -463,6 +464,7 @@ fn close(open: &mut Vec<Open>, number: usize, now: &mut Surroundings, painter: &
         if last.is_column {
             painter.end_column();
         }
+        painter.leave();
         *now = last.outside;
     }
 }

@@ -6,6 +6,7 @@ use std::collections::HashMap;
 
 use super::attachment::{PdfAttachment, WrittenFile};
 use super::object::{ObjectRef, PdfValue};
+use super::structure::Mark;
 use super::viewer::ViewerSettings;
 use crate::pdf::compliance::PdfCompliance;
 use crate::pdf::font::FontManager;
@@ -106,6 +107,12 @@ pub struct LinkAnnotation {
 
     /// Link destination
     pub destination: LinkDestination,
+
+    /// What a reader says about it, in a tagged document
+    pub description: Option<String>,
+
+    /// The element that it belongs to, in a tagged document
+    pub(in crate::pdf) mark: Option<Mark>,
 }
 
 /// Where a reader opens another PDF file
@@ -232,8 +239,13 @@ pub struct PdfDocument {
     /// Whether streams are compressed (`FlateDecode`); on by default
     pub compress: bool,
 
-    /// PDF compliance mode (standard or a level of PDF/A; PDF/UA-1 is refused)
+    /// PDF compliance mode
     pub compliance: PdfCompliance,
+
+    /// Whether the file has the structure of the document (tagged PDF; ISO 32000-1, 14.8), so
+    /// that it can be read aloud or in another form. PDF/UA and the levels A of PDF/A have it
+    /// in any case.
+    pub accessible: bool,
 
     /// XMP packet of the user.
     ///

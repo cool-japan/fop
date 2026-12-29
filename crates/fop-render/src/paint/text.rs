@@ -8,7 +8,7 @@ use fop_core::ComputedStyle;
 #[cfg(feature = "raster")]
 use fop_fonts::{FontFeature, TextStyle};
 use fop_fonts::{FontMetrics, ShapedLine};
-use fop_layout::area;
+use fop_layout::area::{self, Origin};
 use fop_layout::flow::font_request;
 #[cfg(feature = "raster")]
 use fop_layout::flow::text_style;
@@ -114,6 +114,8 @@ pub(crate) struct TextRun<'a> {
     pub is_slanted: bool,
     pub decoration: Decoration,
     pub line: &'a ShapedLine,
+    /// Where the text comes from; `None` for one of an SVG image
+    pub origin: Option<&'a Origin>,
     /// Left end of the line, from which the places of the glyphs count
     pub x: f64,
     /// Distance of the baseline from the top of the page.
@@ -144,6 +146,7 @@ impl<'a> TextRun<'a> {
             weight: font.weight,
             is_slanted: font.style != style::FontStyle::Normal,
             decoration: Decoration::of_style(&run.style),
+            origin: Some(&run.origin),
             line: &run.line,
             x,
             baseline: Length::from_millipoints(run.baseline).to_pt(),
@@ -272,6 +275,7 @@ mod tests {
             line: line.expect("test: shaped"),
             baseline: 20_000,
             style: Arc::clone(&style),
+            origin: area::Origin::default(),
         };
         let run = TextRun::of_page(&sheet.conversion, &run, 5.0);
         see(run.expect("test: run"))

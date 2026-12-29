@@ -288,7 +288,7 @@ impl<W: Write> PagePainter<'_, W> {
         }
         let around = std::mem::replace(&mut self.content, content);
         let (target, name) = self.resources.stream.form(self.parts);
-        self.end_form(target, FormKind::Isolated);
+        self.end_form(target, FormKind::Isolated, &[]);
         self.content = around;
         self.content.push_str("q\n");
         if group.opacity < 1.0 {

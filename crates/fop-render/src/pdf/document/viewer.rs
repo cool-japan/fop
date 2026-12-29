@@ -135,6 +135,19 @@ impl ViewerSettings {
         Ok(())
     }
 
+    /// Lets readers show the title in place of the name of the file, unless the document says
+    /// something else about it.
+    pub(super) fn show_title(&mut self) {
+        if self.preferences.get("DisplayDocTitle").is_none() {
+            self.preferences.insert("DisplayDocTitle", true);
+        }
+    }
+
+    /// Whether readers show the title
+    pub(super) fn shows_title(&self) -> bool {
+        self.preferences.get("DisplayDocTitle") == Some(&PdfValue::Boolean(true))
+    }
+
     /// The first version of PDF that has everything that is set
     pub(super) fn required_version(&self) -> Version {
         self.version

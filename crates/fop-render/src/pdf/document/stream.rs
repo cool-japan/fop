@@ -15,14 +15,16 @@ use super::labels::PageLabels;
 use super::object::{ObjectRef, ObjectWriter, PdfDict, PdfValue, StreamData};
 use super::parse::ContentUse;
 use super::pdfa::{self, PageFacts};
+use super::pdfua;
 use super::serialize::{
     graphics_state, helvetica, link_annotation, managed_font_name, page_dict, references,
     resources, Ending, Prepared, SharedObject,
 };
+use super::structure::{Details, ElementId, Mark, Structure};
 use super::types::{LinkAnnotation, LinkDestination, PdfDocument, Targets, TransparentImages};
 use super::vector::is_transparency;
 use super::xmp::Packet;
-use crate::pdf::compliance::PdfALevel;
+use crate::pdf::compliance::{PdfALevel, PdfCompliance};
 use crate::pdf::font::FontObjects;
 use crate::pdf::image::ImageXObject;
 use crate::pdf::security::EncryptionDict;
@@ -52,11 +54,19 @@ pub(in crate::pdf) struct DocumentStream<W> {
     pub(super) names: HashMap<String, usize>,
     profiles: HashMap<Arc<[u8]>, ObjectRef>,
     /// Links to places on later pages, with their object and that of their page
-    waiting: Vec<(ObjectRef, ObjectRef, LinkAnnotation)>,
-    /// Collected only if the document has to conform to PDF/A
+    waiting: Vec<(ObjectRef, ObjectRef, WrittenLink)>,
+    /// The elements of a tagged document
+    pub structure: Option<Structure>,
+    /// Collected only if the document has to conform to PDF/A or PDF/UA
     ///
     /// They are by the numbers of the pages, which can end in another order.
     facts: BTreeMap<usize, PageFacts>,
+}
+
+/// A link with its key in the parent tree
+struct WrittenLink {
+    link: LinkAnnotation,
+    key: Option<i64>,
 }
 
 /// Pages in a node of the page tree in PDF/A-1, where an array has at most 8191 elements (ISO
@@ -88,6 +98,8 @@ pub(in crate::pdf) struct PageParts {
     /// What the content uses; `None` if it cannot be read
     pub content_use: Option<ContentUse>,
     pub links: Vec<LinkAnnotation>,
+    /// The marked-content sequences of a tagged document by their numbers
+    pub marks: Vec<Mark>,
     /// Whether anything on it is put together before it is painted
     pub(super) has_groups: bool,
     /// Patterns and forms, which only this page has
@@ -115,7 +127,14 @@ impl PageParts {
 impl<W: Write> DocumentStream<W> {
     /// Starts a file with the settings and the metadata of `document`. `seed` gives bytes
     /// that depend on the content.
-    pub fn new(document: PdfDocument, output: W, seed: impl FnOnce() -> Vec<u8>) -> Result<Self> {
+    pub fn new(
+        mut document: PdfDocument,
+        output: W,
+        seed: impl FnOnce() -> Vec<u8>,
+    ) -> Result<Self> {
+        if document.compliance.requires_pdfua() {
+            document.viewer.show_title();
+        }
         let (packet, metadata) = document.prepare()?;
         // The key of RC4 is made of the passwords and the identifier. It must not be the same
         // for another document, or both could be read by comparing them.
@@ -126,7 +145,12 @@ impl<W: Write> DocumentStream<W> {
         let asked = document.asked_version()?;
         let version = asked.max(of_encryption.unwrap_or_default());
         document.check_attachments()?;
-        let needed = version.max(document.viewer.required_version());
+        let mut needed = version.max(document.viewer.required_version());
+        if document.is_tagged() && document.compliance.pdfa().is_none() {
+            // Some of the types of elements are not in PDF 1.4.
+            needed = needed.max((1, 5));
+        }
+        let structure = document.is_tagged().then(Structure::default);
         let mut writer = ObjectWriter::new(
             output,
             &format!("{}.{}", version.0, version.1),
@@ -152,12 +176,14 @@ impl<W: Write> DocumentStream<W> {
             names: HashMap::new(),
             profiles: HashMap::new(),
             waiting: Vec::new(),
+            structure,
             facts: BTreeMap::new(),
         };
-        if stream.document.compliance.requires_pdfa() {
+        if stream.document.compliance != PdfCompliance::Standard {
             // What can be known now should not be found out after a thousand pages.
-            stream.check_pdfa(false)?;
-        } else {
+            stream.check_conformance(false)?;
+        }
+        if !stream.document.compliance.requires_pdfa() {
             stream.helvetica()?;
         }
         stream.write_attachments()?;
@@ -185,9 +211,21 @@ impl<W: Write> DocumentStream<W> {
         self.document.compliance.pdfa()
     }
 
+    /// The language of the document
+    pub fn language(&self) -> Option<&str> {
+        self.document.info.lang.as_deref()
+    }
+
+    pub fn requires_pdfua(&self) -> bool {
+        self.document.compliance.requires_pdfua()
+    }
+
     /// Whether images must not have transparent parts
     pub fn flattens_images(&self) -> bool {
-        self.document.compliance.pdfa() == Some(PdfALevel::A1b)
+        self.document
+            .compliance
+            .pdfa()
+            .is_some_and(|level| level.part() == 1)
             && self.document.transparent_images == TransparentImages::Flatten
     }
 
@@ -208,7 +246,8 @@ impl<W: Write> DocumentStream<W> {
     pub fn begin_page(&mut self, size: (Length, Length)) -> PageParts {
         let target = self.writer.allocate();
         let index = self.pages.len();
-        let is_part_1 = self.document.compliance.pdfa() == Some(PdfALevel::A1b);
+        let level = self.document.compliance.pdfa();
+        let is_part_1 = level.is_some_and(|level| level.part() == 1);
         if is_part_1 && index >= PAGES_IN_NODE && index.is_multiple_of(PAGES_IN_NODE) {
             self.page_nodes.push(self.writer.allocate());
         }
@@ -220,6 +259,7 @@ impl<W: Write> DocumentStream<W> {
             contents: Vec::new(),
             content_use: Some(ContentUse::default()),
             links: Vec::new(),
+            marks: Vec::new(),
             has_groups: false,
             own: Vec::new(),
         }
@@ -360,6 +400,7 @@ impl<W: Write> DocumentStream<W> {
         bounds: [f64; 4],
         content: &[u8],
         kind: FormKind,
+        marks: &[Mark],
     ) -> Result<()> {
         let used = ContentUse::of(content);
         let resources = self.resources(used.as_ref(), &page.own)?;
@@ -379,8 +420,26 @@ impl<W: Write> DocumentStream<W> {
                 dict.insert("Group", group.with("CS", PdfValue::name("DeviceRGB")));
             }
         }
+        if let Some(structure) = &mut self.structure {
+            let form = Some(target);
+            let key = structure.write_marks(&mut self.writer, page.target, form, marks)?;
+            if let Some(key) = key {
+                dict.insert("StructParents", key);
+            }
+        }
         let kind = StreamData::Compressible;
         self.writer.write_stream(target, dict, content, kind)
+    }
+
+    /// Adds an element to the structure. `None` if the document has none.
+    pub fn element(
+        &mut self,
+        parent: Option<Mark>,
+        kind: &'static str,
+        details: Option<Box<Details>>,
+    ) -> Option<ElementId> {
+        let structure = self.structure.as_mut()?;
+        Some(structure.add(&mut self.writer, parent, kind, details))
     }
 
     /// Writes the dictionary of a page and its links.
@@ -397,13 +456,18 @@ impl<W: Write> DocumentStream<W> {
             [content] => (*content).into(),
             contents => PdfValue::Array(references(contents)),
         };
-        let is_pdfa = self.document.compliance.requires_pdfa();
+        let (target, compliance) = (page.target, self.document.compliance);
+        let is_pdfa = compliance.requires_pdfa();
+        let mut key = None;
+        if let Some(structure) = &mut self.structure {
+            key = structure.write_marks(&mut self.writer, target, None, &page.marks)?;
+        }
         let is_transparent = is_pdfa && self.is_transparent(&page);
         let size = page.size;
         // The first pages are below the root itself.
         let node = (page.index / PAGES_IN_NODE).checked_sub(1);
         let node = node.and_then(|node| self.page_nodes.get(node));
-        let dict = page_dict(
+        let mut dict = page_dict(
             node.copied().unwrap_or(self.page_tree),
             size,
             dict,
@@ -411,13 +475,23 @@ impl<W: Write> DocumentStream<W> {
             &annotations,
             is_transparent,
         );
+        if let Some(key) = key {
+            dict.insert("StructParents", key);
+        }
+        if self.structure.is_some() && !page.links.is_empty() {
+            // The order of the structure is that of the keyboard as well.
+            dict.insert("Tabs", PdfValue::name("S"));
+        }
         self.writer.write_dict(page.target, dict)?;
-        if is_pdfa {
+        if compliance != PdfCompliance::Standard {
             let facts = PageFacts::new(page.content_use, size, &page.links, page.has_groups);
             self.facts.insert(page.index, facts);
         }
         for (annotation, link) in annotations.into_iter().zip(page.links) {
-            let waits = match &link.destination {
+            let key = link.mark.zip(self.structure.as_mut());
+            let key = key.and_then(|(m, all)| all.add_annotation(m, target, annotation));
+            let link = WrittenLink { link, key };
+            let waits = match &link.link.destination {
                 LinkDestination::Internal(id) => !self.document.destinations.contains_key(id),
                 LinkDestination::External(..) | LinkDestination::Attachment(_) => false,
             };
@@ -449,7 +523,7 @@ impl<W: Write> DocumentStream<W> {
         &mut self,
         annotation: ObjectRef,
         page: ObjectRef,
-        link: &LinkAnnotation,
+        WrittenLink { link, key }: &WrittenLink,
     ) -> Result<()> {
         // ISO 19005-3, 6.3.3: every other annotation than a link has an appearance.
         let appearance = match &link.destination {
@@ -472,18 +546,33 @@ impl<W: Write> DocumentStream<W> {
             files: &self.files,
             destinations: &self.document.destinations,
         };
-        let dict = link_annotation(link, page, &targets, appearance);
+        let mut dict = link_annotation(link, page, &targets, appearance);
+        if let Some(key) = key {
+            dict.insert("StructParent", *key);
+        }
         self.writer.write_dict(annotation, dict)
     }
 
-    fn check_pdfa(&mut self, is_written: bool) -> Result<Prepared> {
+    /// Fails if the document cannot conform to what it has to.
+    fn check_conformance(&mut self, is_written: bool) -> Result<Prepared> {
         let prepared = Prepared {
             fonts: self.document.font_manager.font_objects()?,
             pages: std::mem::take(&mut self.facts).into_values().collect(),
             packet: self.packet.take(),
             metadata: self.metadata.clone(),
         };
-        pdfa::check(&self.document, &prepared, is_written)?;
+        let level = self.document.compliance.pdfa();
+        let structure = self.structure.as_ref().filter(|_| is_written);
+        let mut found = Vec::new();
+        if let Some(level) = level {
+            let obstacles = pdfa::obstacles(level, &self.document, &prepared, structure);
+            found.push((level.name(), level.standard(), obstacles));
+        }
+        if self.document.compliance.requires_pdfua() {
+            let obstacles = pdfua::obstacles(&self.document, &prepared, structure);
+            found.push(("PDF/UA-1", "ISO 14289-1", obstacles));
+        }
+        pdfa::refuse(found, is_written)?;
         self.packet.clone_from(&prepared.packet);
         Ok(prepared)
     }
@@ -494,9 +583,10 @@ impl<W: Write> DocumentStream<W> {
             self.write_link(annotation, page, &link)?;
         }
         let level = self.document.compliance.pdfa();
-        let fonts = if let Some(level) = level {
-            let mut fonts = self.check_pdfa(true)?.fonts;
-            if level.conformance() == "U" {
+        let compliance = self.document.compliance;
+        let fonts = if compliance != PdfCompliance::Standard {
+            let mut fonts = self.check_conformance(true)?.fonts;
+            if compliance.needs_unicode() {
                 fonts.iter_mut().for_each(FontObjects::say_all_texts);
             }
             fonts
@@ -513,6 +603,8 @@ impl<W: Write> DocumentStream<W> {
             let cid_set = level.and_then(|_| pdfa::cid_set(font));
             font.write(&mut self.writer, Some(target), cid_set.as_deref())?;
         }
+        let structure = self.structure.take();
+        let structure = structure.map(|structure| structure.write(&mut self.writer));
         let outline = self.document.outline.as_ref();
         let outline = outline.map(|_| self.writer.allocate());
         let ending = Ending {
@@ -525,6 +617,7 @@ impl<W: Write> DocumentStream<W> {
             files: &self.files,
             packet: self.packet.as_ref(),
             metadata: &self.metadata,
+            structure: structure.transpose()?,
             encryption: self.encryption,
             file_id: self.file_id,
             versions: self.versions,

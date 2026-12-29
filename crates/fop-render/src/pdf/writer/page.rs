@@ -3,6 +3,7 @@
 use super::extensions::{self, EMBEDDED_FILE};
 use super::fonts::TextFonts;
 use super::links::encode_uri;
+use super::tagging::{Around, Marking, Reading, Tag, Tagger};
 use super::text::{line_operators, LineAt, Num};
 use super::vector::{self, Aside, Cell, Pictures};
 use crate::engine::Conversion;
@@ -16,7 +17,7 @@ use crate::paint::{
 use crate::paint::{Abilities, Brush, Group, Line};
 use crate::pdf::document::{
     is_remote, percent_decoded, Destination, DocumentStream, FormKind, LinkAnnotation,
-    LinkDestination, ObjectRef, PageParts, PdfDocument, WindowUse,
+    LinkDestination, Mark, ObjectRef, PageParts, PdfDocument, WindowUse,
 };
 use crate::pdf::image::{ImageUse, ImageXObject};
 use crate::pdf::security::ContentDigest;
@@ -46,6 +47,7 @@ const NEW_WINDOW_IGNORED: EventId = EventId::new("render.new-window-ignored");
 /// for a stream of its own. Everything else that is known of it is in the file.
 pub struct PdfPageSink<'a, W: Write> {
     walker: PageWalker<'a>,
+    fo: &'a FoTree,
     resources: Resources<W>,
     /// The pages with places that are still open, by their index
     pending: BTreeMap<u32, Pending>,
@@ -65,6 +67,8 @@ pub(super) struct Resources<W> {
     has_new: bool,
     known: HashMap<ImageId, Option<ImageUse>>,
     pub(super) pictures: Pictures,
+    /// Only if the document is tagged
+    tagger: Option<Tagger>,
 }
 
 /// A page that waits for content
@@ -81,6 +85,8 @@ type Places = HashMap<u32, Place>;
 /// A place for later content
 struct Place {
     around: Surroundings,
+    /// What the objects around it are in the structure
+    structure: Around,
     inside: Inside,
 }
 
@@ -113,8 +119,15 @@ impl<'a, W: Write> PdfPageSink<'a, W> {
         output: W,
     ) -> Result<Self> {
         extensions::complete(&mut settings, fo, conversion)?;
+        let is_old = settings
+            .compliance
+            .pdfa()
+            .is_some_and(|level| level.part() == 1);
+        let is_tagged = settings.is_tagged();
+        let tagger = is_tagged.then(|| Tagger::new(fo, conversion.context(), is_old));
         Ok(Self {
             walker: PageWalker::new(fo, conversion),
+            fo,
             resources: Resources {
                 stream: DocumentStream::new(settings, output, || seed(fo))?,
                 fonts: TextFonts::default(),
@@ -125,6 +138,7 @@ impl<'a, W: Write> PdfPageSink<'a, W> {
                 has_new: false,
                 known: HashMap::new(),
                 pictures: Pictures::new(),
+                tagger,
             },
             pending: BTreeMap::new(),
         })
@@ -135,11 +149,14 @@ impl<'a, W: Write> PdfPageSink<'a, W> {
     /// # Errors
     ///
     /// Fails if a place never got its content, if the output fails, and if the document
-    /// cannot conform to PDF/A although it has to. The output is of no use then.
-    pub fn finish(self) -> Result<W> {
+    /// cannot conform to PDF/A or PDF/UA although it has to. The output is of no use then.
+    pub fn finish(mut self) -> Result<W> {
         if let Some((page, pending)) = self.pending.first_key_value() {
             let place = pending.places.keys().min().copied();
             return Err(without_content(*page, place.unwrap_or_default()));
+        }
+        if let Some(tagger) = &mut self.resources.tagger {
+            tagger.finish(&mut self.resources.stream, self.fo)?;
         }
         self.resources.stream.finish()
     }
@@ -158,7 +175,11 @@ impl<'a, W: Write> PdfPageSink<'a, W> {
         });
         self.resources.want(self.walker.conversion(), lines)?;
         let around = place.around;
+        let is_form = matches!(place.inside, Inside::Form(_));
+        let is_tagged = self.resources.tagger.is_some();
         let mut painter = PagePainter {
+            fo: self.fo,
+            marking: is_tagged.then(|| Marking::new(place.structure, is_form)),
             size: (parts.size.0.to_pt(), parts.size.1.to_pt()),
             resources: &mut self.resources,
             parts,
@@ -187,7 +208,10 @@ impl<'a, W: Write> PdfPageSink<'a, W> {
             .paint(nodes, &LateContent::new(), around, &mut painter);
         match place.inside {
             Inside::Page(_) => painter.end_piece(),
-            Inside::Form(target) => painter.end_form(target, FormKind::Plain),
+            Inside::Form(target) => {
+                let marks = painter.end_marks();
+                painter.end_form(target, FormKind::Plain, &marks);
+            }
         }
         if let Some(error) = painter.error {
             return Err(error);
@@ -295,6 +319,7 @@ impl<W: Write> PageSink for PdfPageSink<'_, W> {
         let mut parts = stream.begin_page((width, height));
         let whole = Place {
             around: Surroundings::page(page.size),
+            structure: Around::default(),
             inside: Inside::Page(0),
         };
         let (pieces, places) = self.paint(&page.nodes, &whole, &mut parts)?;
@@ -347,7 +372,10 @@ fn seed(fo: &FoTree) -> Vec<u8> {
 /// Writes the operators for a page. In them, y grows upwards from the bottom.
 pub(super) struct PagePainter<'p, W> {
     pub(super) size: (f64, f64),
+    fo: &'p FoTree,
     pub(super) resources: &'p mut Resources<W>,
+    /// Only if the document is tagged
+    marking: Option<Marking>,
     pub(super) parts: &'p mut PageParts,
     pub(super) content: String,
     /// Number of `q` without a `Q` where `content` begins
@@ -376,6 +404,12 @@ pub(super) struct Matrices {
     pub stream: Matrix,
 }
 
+/// What a link leads to, for a reader
+fn shown_target(target: &Target<'_>) -> String {
+    let (Target::Id(name) | Target::Uri(name)) = target;
+    name.to_string()
+}
+
 /// The operands of `cm`
 fn operands(matrix: Matrix) -> String {
     matrix.map(factor).join(" ")
@@ -399,12 +433,13 @@ impl<W: Write> PagePainter<'_, W> {
     }
 
     /// Writes the content as a form that is as large as the page.
-    pub(super) fn end_form(&mut self, target: ObjectRef, kind: FormKind) {
+    pub(super) fn end_form(&mut self, target: ObjectRef, kind: FormKind, marks: &[Mark]) {
         let content = std::mem::take(&mut self.content);
         let bounds = self.visible_bounds();
         self.matrices.pop();
         let stream = &mut self.resources.stream;
-        let written = stream.write_form(self.parts, target, bounds, content.as_bytes(), kind);
+        let written =
+            stream.write_form(self.parts, target, bounds, content.as_bytes(), kind, marks);
         self.check(written);
     }
 
@@ -467,7 +502,82 @@ impl<W: Write> PagePainter<'_, W> {
         let _ = self.content.write_fmt(operators);
     }
 
+    /// Begins or continues the marked content of what is painted now.
+    fn mark(&mut self) {
+        let Some(marking) = self.marking.as_mut().filter(|m| !m.is_in_picture()) else {
+            return;
+        };
+        let Resources { tagger, stream, .. } = &mut *self.resources;
+        let Some(tagger) = tagger else {
+            return;
+        };
+        let tag = match tagger.current(marking, stream, self.fo) {
+            Ok(tag) => tag,
+            Err(error) => {
+                self.error.get_or_insert(error);
+                return;
+            }
+        };
+        tagger.open(
+            marking,
+            stream,
+            tag,
+            &mut self.parts.marks,
+            &mut self.content,
+        );
+    }
+
+    /// The same for an image, whose place an element for it gets
+    fn mark_image(&mut self, frame: Frame) {
+        self.mark();
+        let place = bounds(self.now().page, frame);
+        let bottom = self.size.1 - place.y - place.height;
+        let place = [
+            place.x,
+            bottom,
+            place.x + place.width,
+            bottom + place.height,
+        ];
+        if let (Some(marking), Some(tagger)) = (&self.marking, &self.resources.tagger) {
+            if let Some(tag) = marking.tag().filter(|_| !marking.is_in_picture()) {
+                tagger.image(&mut self.resources.stream, tag, place);
+            }
+        }
+    }
+
+    /// Ends the marked content before operators that must not be in the middle of it.
+    fn end_mark(&mut self) {
+        if let Some(marking) = self.marking.as_mut().filter(|m| !m.is_in_picture()) {
+            marking.close(&mut self.content);
+        }
+    }
+
+    /// Ends the last marked content of a form and returns all of them.
+    fn end_marks(&mut self) -> Vec<Mark> {
+        self.end_mark();
+        self.marking
+            .as_mut()
+            .map(Marking::end_form)
+            .unwrap_or_default()
+    }
+
+    /// The element of a text and how it is written. `None` if the document is not tagged.
+    fn read(&mut self, run: &TextRun<'_>) -> Option<(Tag, Reading)> {
+        let marking = self.marking.as_mut().filter(|m| !m.is_in_picture())?;
+        let Resources { tagger, stream, .. } = &mut *self.resources;
+        let origin = run.origin?;
+        let found = (tagger.as_mut()?).text(
+            marking,
+            stream,
+            self.fo,
+            (run.line, origin),
+            &mut self.parts.marks,
+        );
+        self.check(found)
+    }
+
     fn end_piece(&mut self) {
+        self.end_mark();
         let mut content = std::mem::take(&mut self.content);
         self.parts.read(content.as_bytes(), self.depth);
         if content.len() >= SHORT {
@@ -492,11 +602,16 @@ impl<W: Write> PagePainter<'_, W> {
         if self.error.is_some() || color.is_transparent() {
             return false;
         }
+        self.mark();
+        self.begin_visible(color);
+        true
+    }
+
+    fn begin_visible(&mut self, color: Color) {
         self.content.push_str("q\n");
         if color.a < 255 {
             self.set_opacity(f64::from(color.a) / 255.0);
         }
-        true
     }
 
     pub(super) fn set_opacity(&mut self, opacity: f64) {
@@ -525,17 +640,32 @@ impl<W: Write> PagePainter<'_, W> {
 }
 
 impl<W: Write> Painter for PagePainter<'_, W> {
+    fn enter(&mut self, node: &PageNode, inside: &[PageNode]) {
+        if let (Some(marking), Some(tagger)) = (&mut self.marking, &mut self.resources.tagger) {
+            tagger.enter(marking, self.fo, node, inside);
+        }
+    }
+
+    fn leave(&mut self) {
+        if let Some(marking) = &mut self.marking {
+            marking.leave();
+        }
+    }
+
     fn begin_clip(&mut self, frame: Frame) {
+        self.end_mark();
         self.content.push_str("q\n");
         self.rectangle(frame);
         self.content.push_str(" W n\n");
     }
 
     fn end_clip(&mut self) {
+        self.end_mark();
         self.content.push_str("Q\n");
     }
 
     fn begin_transform(&mut self, matrix: Matrix) {
+        self.end_mark();
         let now = self.now();
         self.matrices.push(Matrices {
             page: concat(matrix, now.page),
@@ -546,6 +676,7 @@ impl<W: Write> Painter for PagePainter<'_, W> {
     }
 
     fn end_transform(&mut self) {
+        self.end_mark();
         self.matrices.pop();
         self.content.push_str("Q\n");
     }
@@ -553,12 +684,17 @@ impl<W: Write> Painter for PagePainter<'_, W> {
     /// What is in the box is put together first and then becomes translucent as a whole (CSS
     /// Color 3, 3.2; XSL-FO 1.1 has no such property).
     fn begin_opacity(&mut self, opacity: f64) {
+        self.end_mark();
+        if let Some(marking) = &mut self.marking {
+            marking.begin_form();
+        }
         self.groups
             .push((std::mem::take(&mut self.content), opacity));
         self.enter_stream();
     }
 
     fn end_opacity(&mut self) {
+        let marks = self.end_marks();
         let Some((around, opacity)) = self.groups.pop() else {
             return;
         };
@@ -568,7 +704,7 @@ impl<W: Write> Painter for PagePainter<'_, W> {
             return;
         }
         let (target, name) = self.resources.stream.form(self.parts);
-        self.end_form(target, FormKind::Group);
+        self.end_form(target, FormKind::Group, &marks);
         self.content = around;
         self.content.push_str("q\n");
         self.set_opacity(opacity);
@@ -586,11 +722,43 @@ impl<W: Write> Painter for PagePainter<'_, W> {
                 None => return,
             },
         };
+        let (mut mark, mut description) = (None, None);
+        if let Some(marking) = &self.marking {
+            let Resources { tagger, stream, .. } = &mut *self.resources;
+            let found = tagger.as_mut().map(|t| t.link(marking, stream, self.fo));
+            let Some(found) = self.check(found.transpose()) else {
+                return;
+            };
+            match found.flatten() {
+                Some((element, text)) => {
+                    mark = Some(element);
+                    description = text.or_else(|| Some(shown_target(&link.target)));
+                }
+                // Links have to be in the structure (ISO 14289-1, 7.18.5).
+                None if self.resources.stream.requires_pdfua() => {
+                    let target = shown_target(&link.target);
+                    let message = format!(
+                        "the link to {target} is left out, because it is in content that comes \
+                         again on other pages or is a decoration, where PDF/UA has no links"
+                    );
+                    let event = Event::new(LINK_LEFT_OUT, Severity::Warning, message);
+                    let reported = self
+                        .resources
+                        .context
+                        .report(event.with_param("uri", target));
+                    self.check(reported.map_err(FopError::from));
+                    return;
+                }
+                None => {}
+            }
+        }
         // The page and not the content decides where it is.
         let top = self.size.1 - place.y;
         self.parts.links.push(LinkAnnotation {
             rect: [place.x, top - place.height, place.x + place.width, top],
             destination,
+            description,
+            mark,
         });
     }
 
@@ -670,11 +838,7 @@ impl<W: Write> Painter for PagePainter<'_, W> {
         // Lines in the colour of an object around the text can have another opacity.
         let bars = run.decoration_frames();
         let are_apart = bars.iter().any(|(_, color)| color.a != run.color.a);
-        // An opacity of zero makes text invisible without a graphics state for it.
-        let is_translucent = !matches!(run.color.a, 0 | 255);
-        if is_translucent {
-            self.begin_state(run.color);
-        }
+        let tagged = self.read(run);
         let place = LineAt {
             line: run.line,
             left: run.x,
@@ -687,8 +851,21 @@ impl<W: Write> Painter for PagePainter<'_, W> {
             } else {
                 run.decoration
             },
+            reading: tagged.as_ref().map(|(_, reading)| reading),
         };
         let operators = line_operators(&place, &self.resources.fonts);
+        match &tagged {
+            // Nothing is shown, so nothing is marked.
+            Some(_) if operators.is_empty() => return,
+            Some((_, reading)) if reading.parts.is_empty() => self.mark(),
+            Some(_) => self.end_mark(),
+            None => {}
+        }
+        // An opacity of zero makes text invisible without a graphics state for it.
+        let is_translucent = !matches!(run.color.a, 0 | 255);
+        if is_translucent {
+            self.begin_visible(run.color);
+        }
         self.content.push_str(&operators);
         if is_translucent {
             self.content.push_str("Q\n");
@@ -709,6 +886,7 @@ impl<W: Write> Painter for PagePainter<'_, W> {
             return;
         };
         let bottom = self.size.1 - frame.y - frame.height;
+        self.mark_image(frame);
         let place = [frame.width, 0.0, 0.0, frame.height, frame.x, bottom];
         let place = operands(concat(turn_upwards(used.orientation), place));
         let index = used.index;
@@ -740,6 +918,7 @@ impl<W: Write> Painter for PagePainter<'_, W> {
             content.as_bytes(),
         );
         if let Some(name) = self.check(name) {
+            self.mark();
             self.write(format_args!("q\n/Pattern cs /{name} scn\n"));
             self.rectangle(tiles.area);
             self.content.push_str(" f\nQ\n");
@@ -747,6 +926,8 @@ impl<W: Write> Painter for PagePainter<'_, W> {
     }
 
     fn late(&mut self, place: u32, around: &Surroundings) {
+        self.end_mark();
+        let structure = self.marking.as_ref().map(Marking::around);
         let inside = if self.groups.is_empty() {
             self.end_piece();
             self.pieces.push(Piece::Late(place));
@@ -758,6 +939,7 @@ impl<W: Write> Painter for PagePainter<'_, W> {
         };
         let opening = Place {
             around: *around,
+            structure: structure.unwrap_or_default(),
             inside,
         };
         self.places.insert(place, opening);
@@ -776,11 +958,19 @@ impl<W: Write> Painter for PagePainter<'_, W> {
     }
 
     fn begin_picture(&mut self, image: ImageId, frame: Frame) -> bool {
-        self.open_picture(image, frame)
+        self.mark_image(frame);
+        let is_new = self.open_picture(image, frame);
+        if let Some(marking) = self.marking.as_mut().filter(|_| is_new) {
+            marking.begin_picture();
+        }
+        is_new
     }
 
     fn end_picture(&mut self) {
         self.close_picture();
+        if let Some(marking) = &mut self.marking {
+            marking.end_picture();
+        }
     }
 
     fn fill(&mut self, path: &[Segment], is_even_odd: bool, brush: Brush<'_>) {

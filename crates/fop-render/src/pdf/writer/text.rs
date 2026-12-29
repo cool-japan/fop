@@ -1,7 +1,8 @@
 //! Lines of text
 
 use super::fonts::{is_filler, Code, TextFonts};
-use crate::paint::{decoration_bars, items, readable, Decoration, Item};
+use super::tagging::{Artifact, Reading};
+use crate::paint::{decoration_bars, items_in, readable, Decoration, Item, LineOrder};
 use crate::pdf::cidfont::utf16_hex;
 use fop_fonts::{FontMetrics, PlacedGlyph, ShapedLine};
 use fop_types::{Color, Length};
@@ -76,13 +77,15 @@ pub(in crate::pdf) struct LineAt<'a> {
     pub metrics: &'a FontMetrics,
     pub color: Color,
     pub decoration: Decoration,
+    /// How it is written in a tagged document
+    pub reading: Option<&'a Reading>,
 }
 
 /// The operators that paint a line, none if there is nothing in it
 pub(in crate::pdf) fn line_operators(at: &LineAt<'_>, fonts: &TextFonts) -> String {
     let (left, baseline, color) = (at.left, at.baseline, at.color);
     // Text in a transparent colour can still be searched.
-    let shown = Shown::of(at.line, fonts, color.a == 0);
+    let shown = Shown::of(at.line, fonts, color.a == 0, at.reading);
     if shown.ops.is_empty() {
         return String::new();
     }
@@ -109,6 +112,13 @@ pub(in crate::pdf) fn line_operators(at: &LineAt<'_>, fonts: &TextFonts) -> Stri
     let _ = write!(ops, "BT\n{} {} Td\n", Num(left), Num(baseline));
     ops.push_str(&shown.ops);
     ops.push_str("ET\n");
+    // The text is in marked content of its own if it is of several elements.
+    let is_apart = at.reading.is_some_and(|reading| !reading.parts.is_empty())
+        && color.a != 0
+        && !(shown.marks.is_empty() && bars.is_empty());
+    if is_apart {
+        ops.push_str(Artifact::Layout.operator());
+    }
     if color.a != 0 {
         for mark in &shown.marks {
             missing_box(&mut ops, left, baseline, mark);
@@ -128,6 +138,9 @@ pub(in crate::pdf) fn line_operators(at: &LineAt<'_>, fonts: &TextFonts) -> Stri
                 Num(thickness)
             );
         }
+    }
+    if is_apart {
+        ops.push_str("EMC\n");
     }
     if changes_state {
         ops.push_str("Q\n");
@@ -167,6 +180,12 @@ struct Shown<'a> {
     backwards: bool,
     /// Where the operators of a row of marks begin, and its text
     row: Option<(usize, String)>,
+    /// In a tagged document, the elements whose text has not begun
+    parts: &'a [(u32, String)],
+    /// Whether the text of one of several elements has begun
+    is_in_part: bool,
+    /// Whether the text is that of a tagged document
+    is_tagged: bool,
 }
 
 /// A box in place of a glyph
@@ -178,7 +197,25 @@ struct PlacedMark {
 }
 
 impl<'a> Shown<'a> {
-    fn of(line: &ShapedLine, fonts: &'a TextFonts, all_hidden: bool) -> Self {
+    fn of(
+        line: &ShapedLine,
+        fonts: &'a TextFonts,
+        all_hidden: bool,
+        reading: Option<&'a Reading>,
+    ) -> Self {
+        let order = match reading {
+            Some(_) => LineOrder::Reading,
+            None => LineOrder::Visual,
+        };
+        // The cluster that a space follows, counted from the end
+        let mut left = 0_usize;
+        if reading.is_some_and(|reading| reading.space_after) {
+            items_in(line, order, |item| {
+                left += usize::from(matches!(item, Item::Cluster(..)));
+            });
+        }
+        // The byte of the text that comes next
+        let mut at = 0;
         let mut shown = Self {
             fonts,
             ops: String::with_capacity(64),
@@ -194,17 +231,34 @@ impl<'a> Shown<'a> {
             marks: Vec::new(),
             backwards: false,
             row: None,
+            parts: reading.map_or(&[], |reading| &reading.parts),
+            is_in_part: false,
+            is_tagged: reading.is_some(),
         };
-        items(line, |item| match item {
+        items_in(line, order, |item| match item {
             Item::Run {
-                room, backwards, ..
+                run,
+                room,
+                backwards,
             } => {
+                at = run.range.start;
                 shown.set_spacing(room);
                 shown.backwards = backwards;
             }
-            Item::Cluster(glyphs, text) => shown.cluster(glyphs, text),
-            Item::Hint(..) => {}
-            Item::Object { x, font, size, .. } => {
+            Item::Cluster(glyphs, text) => {
+                shown.go_to(at);
+                at = at.saturating_add(length(text));
+                left = left.wrapping_sub(1);
+                shown.cluster(glyphs, text, left == 0);
+            }
+            Item::Hint(_, text) => at = at.saturating_add(length(text)),
+            Item::Object {
+                at: start,
+                x,
+                font,
+                size,
+            } => {
+                shown.go_to(start);
                 let code = fonts.placeholder(font);
                 shown.set_spacing(Length::ZERO);
                 shown.begin_text("\u{FFFC}");
@@ -221,8 +275,12 @@ impl<'a> Shown<'a> {
                 shown.end_text();
             }
         });
+        shown.go_to(u32::MAX);
         shown.end_row();
         shown.flush();
+        if shown.is_in_part {
+            shown.ops.push_str("EMC\n");
+        }
         // These outlive the text object as well.
         shown.set_rise(Length::ZERO);
         shown.set_spacing(Length::ZERO);
@@ -230,10 +288,39 @@ impl<'a> Shown<'a> {
         shown
     }
 
+    /// Begins the text of the elements up to this byte. One without any glyph gets marked
+    /// content as well, because its number is known already.
+    fn go_to(&mut self, at: u32) {
+        while let Some(((start, operator), rest)) = self.parts.split_first() {
+            if *start > at {
+                break;
+            }
+            self.end_row();
+            self.flush();
+            if std::mem::replace(&mut self.is_in_part, true) {
+                self.ops.push_str("EMC\n");
+            }
+            self.ops.push_str(operator);
+            self.parts = rest;
+        }
+    }
+
     /// Shows glyphs that belong together, and states their text unless the reader
-    /// finds it by the glyph.
-    fn cluster(&mut self, glyphs: &[PlacedGlyph<'_>], text: &str) {
-        let text = readable(text);
+    /// finds it by the glyph. A space can follow that has none.
+    fn cluster(&mut self, glyphs: &[PlacedGlyph<'_>], text: &str, has_space: bool) {
+        let mut text = readable(text);
+        // A space at the end of the line is better than one that the text of the last glyph
+        // has: some readers do not know that. From right to left it would be over other glyphs.
+        let last = glyphs.last().filter(|_| has_space && !self.backwards);
+        let space = last.and_then(|last| {
+            let code = self.fonts.code(last).and_then(|_| self.fonts.space(last))?;
+            Some((code, last.y, last.size))
+        });
+        if has_space && space.is_none() {
+            text.to_mut().push(' ');
+        }
+        // What such a character means is known only here (ISO 19005-2, 6.2.11.7.3).
+        let is_private = self.is_tagged && text.contains(is_private);
         // Marks side by side have one text together, so that a reader finds the word.
         // From right to left it would have to be known before the first one.
         if !self.backwards && glyphs.iter().all(|glyph| self.fonts.code(glyph).is_none()) {
@@ -252,7 +339,7 @@ impl<'a> Shown<'a> {
         let is_found = match glyphs {
             [glyph] => {
                 let code = self.fonts.code(glyph);
-                code.is_some_and(|code| code.text.as_deref() == Some(&*text))
+                !is_private && code.is_some_and(|code| code.text.as_deref() == Some(&*text))
             }
             _ => false,
         };
@@ -268,6 +355,9 @@ impl<'a> Shown<'a> {
         }
         if !is_found {
             self.end_text();
+        }
+        if let Some((code, y, size)) = space {
+            self.glyph(&code, self.pen, y, size, false);
         }
     }
 
@@ -405,6 +495,15 @@ impl<'a> Shown<'a> {
         }
         self.array.clear();
     }
+}
+
+fn length(text: &str) -> u32 {
+    u32::try_from(text.len()).unwrap_or(u32::MAX)
+}
+
+/// Whether a character has a meaning only for some people
+fn is_private(c: char) -> bool {
+    matches!(c, '\u{E000}'..='\u{F8FF}' | '\u{F0000}'..='\u{10FFFF}')
 }
 
 /// The operator for the text of what follows (ISO 32000-1, 14.9.4)

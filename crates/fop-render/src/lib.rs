@@ -57,7 +57,8 @@ pub use output::{Committed, LimitedOutput, OutputFile, StagedFile};
 pub use pdf::{
     EncryptionAlgorithm, EncryptionDict, FileRelationship, PdfALevel, PdfAttachment, PdfCompliance,
     PdfDocument, PdfInfo, PdfOutline, PdfOutlineItem, PdfPageSink, PdfPermissions, PdfRenderer,
-    PdfSecurity, PdfValidator, TransparentImages, ValidationResult, ViewerSettings,
+    PdfSecurity, PdfValidator, TaggedContent, TaggedElement, TransparentImages, ValidationResult,
+    ViewerSettings,
 };
 pub use ps::{PsPageSink, PsRenderer};
 #[cfg(feature = "raster")]

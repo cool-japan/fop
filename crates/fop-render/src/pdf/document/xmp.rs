@@ -98,7 +98,7 @@ struct Attribute {
     value: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Default, Debug, Clone)]
 struct Element {
     name: String,
     namespace: String,
@@ -733,7 +733,7 @@ pub(crate) fn build(
     for (namespace, name, form, value) in wanted {
         let present = property(&root, namespace, local(name));
         if let (Some(value), Some((present, texts))) = (&value, &present) {
-            let same = if form == Form::Sequence && level != Some(PdfALevel::A1b) {
+            let same = if form == Form::Sequence && level.is_none_or(|level| level.part() != 1) {
                 join_authors(texts) == *value
             } else if form == Form::Sequence {
                 // PDF/A-1 compares /Author with a sequence of one entry
@@ -811,11 +811,52 @@ pub(crate) fn build(
         rdf.children.push(Node::Element(description));
         rdf.children.push(Node::Text("\n".to_string()));
     }
+    if level.is_some() && compliance.requires_pdfua() {
+        describe_pdfua(&mut root)?;
+    }
 
     let mut out = String::from("<?xpacket begin=\"\u{FEFF}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n");
     root.write(&mut out);
     out.push_str("\n<?xpacket end=\"w\"?>");
     Ok(out)
+}
+
+/// The description of `pdfuaid:part` that PDF/A wants, which does not know that schema
+const PDFUA_SCHEMA: &str = r##"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:pdfaExtension="http://www.aiim.org/pdfa/ns/extension/" xmlns:pdfaSchema="http://www.aiim.org/pdfa/ns/schema#" xmlns:pdfaProperty="http://www.aiim.org/pdfa/ns/property#">
+  <pdfaExtension:schemas><rdf:Bag xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:li xmlns:pdfaSchema="http://www.aiim.org/pdfa/ns/schema#" xmlns:pdfaProperty="http://www.aiim.org/pdfa/ns/property#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" rdf:parseType="Resource">
+    <pdfaSchema:schema>PDF/UA Universal Accessibility Schema</pdfaSchema:schema>
+    <pdfaSchema:namespaceURI>http://www.aiim.org/pdfua/ns/id/</pdfaSchema:namespaceURI>
+    <pdfaSchema:prefix>pdfuaid</pdfaSchema:prefix>
+    <pdfaSchema:property><rdf:Seq><rdf:li rdf:parseType="Resource">
+      <pdfaProperty:name>part</pdfaProperty:name>
+      <pdfaProperty:valueType>Integer</pdfaProperty:valueType>
+      <pdfaProperty:category>internal</pdfaProperty:category>
+      <pdfaProperty:description>Part of ISO 14289 that the document conforms to</pdfaProperty:description>
+    </rdf:li></rdf:Seq></pdfaSchema:property>
+  </rdf:li></rdf:Bag></pdfaExtension:schemas>
+</rdf:Description></rdf:RDF>"##;
+
+/// Adds that description, to the ones of the packet if it has any.
+fn describe_pdfua(root: &mut Element) -> Result<()> {
+    if (extension_schemas(root).iter()).any(|schema| schema.has(PDFUA_ID, "part")) {
+        return Ok(());
+    }
+    let mut ours = Packet::parse(PDFUA_SCHEMA)?.root;
+    if let Some(known) = root.find_mut(EXTENSION, "schemas") {
+        let array = ours.find_mut(RDF, "Bag").map(std::mem::take);
+        let known = known.elements_mut().find(|array| array.namespace == RDF);
+        if let (Some(array), Some(known)) = (array, known) {
+            known.children.extend(array.children);
+        }
+        return Ok(());
+    }
+    if let Some(rdf) = root.find_mut(RDF, "RDF") {
+        let ours = ours.children.into_iter();
+        rdf.children
+            .extend(ours.filter(|child| matches!(child, Node::Element(_))));
+        rdf.children.push(Node::Text("\n".to_string()));
+    }
+    Ok(())
 }
 
 /// Remove a property wherever it is given

@@ -13,6 +13,7 @@ mod extensions;
 mod fonts;
 mod links;
 mod page;
+mod tagging;
 mod text;
 mod vector;
 

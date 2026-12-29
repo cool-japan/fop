@@ -11,6 +11,7 @@ use super::links::ascii_uri;
 use super::object::{encode_text_string, PdfValue};
 use super::parse::ContentUse;
 use super::serialize::{managed_font_name, Prepared};
+use super::structure::Structure;
 use super::types::{LinkAnnotation, LinkDestination, PdfDocument, PdfOutlineItem};
 use super::vector::is_transparency;
 use super::xmp::{self, Packet};
@@ -104,31 +105,42 @@ impl PageFacts {
     }
 }
 
-/// Fail when the document cannot conform to the level that it has to. `is_written` tells
-/// whether pages are in the output already.
-pub(super) fn check(document: &PdfDocument, prepared: &Prepared, is_written: bool) -> Result<()> {
-    let Some(level) = document.compliance.pdfa() else {
-        return Ok(());
-    };
-    let obstacles = obstacles(level, document, prepared);
-    if obstacles.is_empty() {
-        return Ok(());
-    }
+/// Fail when the document cannot conform to a standard. Each comes with its name and what
+/// stands in the way. `is_written` tells whether pages are in the output already.
+pub(super) fn refuse(standards: Vec<(&str, &str, Vec<String>)>, is_written: bool) -> Result<()> {
     let consequence = if is_written {
         "so the file is not complete and cannot be used"
     } else {
         "so nothing was written"
     };
-    let (name, standard) = (level.name(), level.standard());
-    let mut message = format!("the document cannot conform to {name} ({standard}), {consequence}:");
-    for obstacle in obstacles {
-        message.push_str("\n  - ");
-        message.push_str(&obstacle);
+    let mut message = String::new();
+    for (name, standard, obstacles) in standards {
+        if obstacles.is_empty() {
+            continue;
+        }
+        if !message.is_empty() {
+            message.push('\n');
+        }
+        message.push_str(&format!(
+            "the document cannot conform to {name} ({standard}), {consequence}:"
+        ));
+        for obstacle in obstacles {
+            message.push_str("\n  - ");
+            message.push_str(&obstacle);
+        }
+    }
+    if message.is_empty() {
+        return Ok(());
     }
     Err(FopError::Generic(message))
 }
 
-fn obstacles(level: PdfALevel, document: &PdfDocument, prepared: &Prepared) -> Vec<String> {
+pub(super) fn obstacles(
+    level: PdfALevel,
+    document: &PdfDocument,
+    prepared: &Prepared,
+    structure: Option<&Structure>,
+) -> Vec<String> {
     let limits = Limits::of(level);
     let limits_clause = limits.clause;
     let is_part_1 = level.part() == 1;
@@ -156,17 +168,12 @@ fn obstacles(level: PdfALevel, document: &PdfDocument, prepared: &Prepared) -> V
         ));
     }
 
-    // A look at all pages for each name would take long for many pages with their own images.
-    let mut uses: HashMap<&str, Vec<usize>> = HashMap::new();
-    for (index, page) in prepared.pages.iter().enumerate() {
-        for name in page.content.iter().flat_map(|content| &content.names) {
-            uses.entry(name).or_default().push(index + 1);
-        }
-    }
+    let uses = uses(prepared);
     let used_on = |name: &str| uses.get(name).cloned().unwrap_or_default();
+    let clause = level.of_part("6.3.4", "6.2.11.4.1");
     let pages = used_on("F1");
     if !pages.is_empty() {
-        found.push(not_embedded(level, "Helvetica", &pages));
+        found.push(not_embedded(clause, "Helvetica", &pages));
     }
     for (index, font) in prepared.fonts.iter().enumerate() {
         let pages = used_on(&managed_font_name(index));
@@ -174,7 +181,7 @@ fn obstacles(level: PdfALevel, document: &PdfDocument, prepared: &Prepared) -> V
             continue;
         }
         if font.program().is_none() {
-            found.push(not_embedded(level, &font.base_font, &pages));
+            found.push(not_embedded(clause, &font.base_font, &pages));
         }
         for problem in font_problems(level, font) {
             found.push(format!("font {}: {problem}", font.base_font));
@@ -317,6 +324,22 @@ fn obstacles(level: PdfALevel, document: &PdfDocument, prepared: &Prepared) -> V
         ));
     }
 
+    if let Some(structure) = structure {
+        let tests = [
+            ("array", structure.longest_array(), limits.array, "elements"),
+            ("text", structure.longest_text(), limits.string, "bytes"),
+            ("name", structure.longest_name(), MAX_NAME, "bytes"),
+        ];
+        for (what, length, limit, unit) in tests {
+            if length > limit {
+                found.push(format!(
+                    "the structure needs an {what} of {length} {unit}; the limit is {limit} \
+                     ({limits_clause})"
+                ));
+            }
+        }
+    }
+
     if prepared.packet.is_some() {
         found.extend(packet_problems(level, document, prepared));
     }
@@ -422,11 +445,24 @@ fn list_pages(pages: &[usize]) -> String {
     }
 }
 
-fn not_embedded(level: PdfALevel, font: &str, pages: &[usize]) -> String {
+/// The pages that use each resource, by its name
+///
+/// A look at all pages for each name would take long for many pages with their own images.
+pub(super) fn uses(prepared: &Prepared) -> HashMap<&str, Vec<usize>> {
+    let mut uses: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (index, page) in prepared.pages.iter().enumerate() {
+        for name in page.content.iter().flat_map(|content| &content.names) {
+            uses.entry(name).or_default().push(index + 1);
+        }
+    }
+    uses
+}
+
+pub(super) fn not_embedded(clause: &str, font: &str, pages: &[usize]) -> String {
     format!(
         "{font} is used on {} but not embedded; map its font family to a font file ({})",
         list_pages(pages),
-        level.of_part("6.3.4", "6.2.11.4.1")
+        clause
     )
 }
 
@@ -488,7 +524,7 @@ fn font_problems(level: PdfALevel, font: &FontObjects) -> Vec<String> {
             level.of_part("6.3.6", "6.2.11.5")
         ));
     }
-    if level.conformance() == "U" && font.has_text_without_meaning() {
+    if level.needs_unicode() && font.has_text_without_meaning() {
         problems.push(
             "a code stands for U+0000, U+FEFF or U+FFFE, which are no characters (6.2.11.7.2)"
                 .to_string(),

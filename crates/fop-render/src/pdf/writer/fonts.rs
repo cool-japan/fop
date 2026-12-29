@@ -52,6 +52,8 @@ pub(in crate::pdf) struct TextFonts {
     codes: NumberMap<(FontKey, GlyphId), Option<Code>>,
     /// Invisible glyphs that carry the text of a mark
     placeholders: HashMap<FontKey, Code>,
+    /// The spaces that texts have had so far
+    spaces: HashMap<FontKey, Code>,
     problems: FontProblems,
 }
 
@@ -248,6 +250,12 @@ impl TextFonts {
                     None
                 }
             };
+            let space = code
+                .as_ref()
+                .filter(|code| code.text.as_deref() == Some(" "));
+            if let Some(space) = space {
+                self.spaces.insert(key, space.clone());
+            }
             self.codes.insert((key, *glyph), code);
         }
         if wanted.needs_placeholder || has_marks {
@@ -275,6 +283,20 @@ impl TextFonts {
             return None;
         }
         self.codes.get(&(glyph.font, glyph.glyph))?.as_ref()
+    }
+
+    /// A space in the font of a glyph, if the document has one there
+    pub(super) fn space(&self, glyph: &PlacedGlyph<'_>) -> Option<Code> {
+        match glyph.font {
+            FontKey::Standard(font) => Some(Code {
+                font: self.code(glyph)?.font,
+                code: 32,
+                width: font.widths()[32].into(),
+                text: Some(" ".to_string()),
+                composite: false,
+            }),
+            key => self.spaces.get(&key).cloned(),
+        }
     }
 
     /// An invisible glyph of the same font, if possible, for the text of a mark

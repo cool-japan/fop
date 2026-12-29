@@ -17,7 +17,7 @@ mod vector;
 pub(crate) use background::Tiles;
 #[cfg(feature = "raster")]
 pub(crate) use glyphs::MAX_REPORTED;
-pub(crate) use glyphs::{items, readable, win_ansi_char, FontProblems, Item};
+pub(crate) use glyphs::{items, items_in, readable, win_ansi_char, FontProblems, Item, LineOrder};
 pub(crate) use held::{late_places, waits_for_none, without_content, CompletePage, HeldPages};
 pub(crate) use outline::{outline_of, Drawing};
 pub(crate) use page::{
@@ -118,6 +118,10 @@ pub(crate) trait Painter {
     fn late(&mut self, _place: u32, _around: &Surroundings) {}
     /// The next area on a finished page that is in no other one
     fn begin_part(&mut self, _node: &PageNode) {}
+    /// What follows belongs to this area, up to the next one or to its `leave`. `inside` are
+    /// the areas in it, which come next.
+    fn enter(&mut self, _node: &PageNode, _inside: &[PageNode]) {}
+    fn leave(&mut self) {}
     /// Everything up to `end_column` is read before what follows.
     fn begin_column(&mut self) {}
     fn end_column(&mut self) {}
