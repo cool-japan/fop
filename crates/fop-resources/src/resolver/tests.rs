@@ -546,7 +546,8 @@ mod files {
             });
             for _ in 0..3 {
                 let (path, result) = receiver
-                    .recv_timeout(Duration::from_secs(20))
+                    // It would wait for ever, not only for long on a busy computer.
+                    .recv_timeout(Duration::from_secs(600))
                     .expect("test: does not wait for the pipe");
                 let path = path.display();
                 assert_eq!(result, Err(ResourceError::NotAFile), "{path}");

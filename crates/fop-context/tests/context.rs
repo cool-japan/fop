@@ -7,7 +7,7 @@ use fop_context::{
 use fop_types::{Diagnostic, DiagnosticCode};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const GLYPH: EventId = EventId::new("fonts.glyph-missing");
 const IMAGE: EventId = EventId::new("images.damaged");
@@ -70,17 +70,17 @@ fn cancelling_from_another_thread_stops_a_loop_of_checkpoints() {
     let job = std::thread::spawn(move || {
         context.checkpoint().expect("test: not cancelled yet");
         started.send(()).expect("test: the test waits");
-        let end = Instant::now() + Duration::from_secs(60);
-        while Instant::now() < end {
-            context.checkpoint()?;
+        loop {
+            if let Err(reason) = context.checkpoint() {
+                break reason;
+            }
         }
-        Ok(())
     });
     wait.recv().expect("test: the job has started");
     token.cancel();
     assert_eq!(
         job.join().expect("test: the job does not panic"),
-        Err(StopReason::Cancelled)
+        StopReason::Cancelled
     );
 }
 

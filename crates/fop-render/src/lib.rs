@@ -36,6 +36,9 @@ mod build_font;
 #[allow(dead_code)]
 #[path = "../../fop-fonts/tests/embedding/build_outlines.rs"]
 mod build_outlines;
+#[cfg(test)]
+#[path = "../../../tests/support/cpu_time.rs"]
+mod cpu_time;
 mod engine;
 mod image_pixels;
 pub mod job;

@@ -645,9 +645,9 @@ fn a_hundred_thousand_blocks() {
         ("10,000 inlines", many_inlines(10_000)),
         ("100,000 inlines", many_inlines(100_000)),
     ] {
-        let start = std::time::Instant::now();
+        let start = super::cpu_time::CpuTime::start();
         let pages = Job::new().pages(&tree);
         println!("{what}: {} pages in {:?}", pages.len(), start.elapsed());
-        assert!(start.elapsed().as_secs_f64() < 5.0, "{what}");
+        start.assert_below(5);
     }
 }

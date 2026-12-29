@@ -6,12 +6,15 @@ mod build_outlines;
 #[path = "../support/mod.rs"]
 mod support;
 
+#[path = "../../../../tests/support/cpu_time.rs"]
+mod cpu_time;
 mod hostile;
 mod substitutes;
 #[cfg(feature = "system-fonts")]
 mod system;
 
 use build_outlines::{cff2, charstring, composite, fvar, glyf, gvar, rectangle, Cff, Private};
+use cpu_time::CpuTime;
 use fop_fonts::{
     embedding, outline, postscript_name, EmbedError, EmbeddedProgram, Embedding, FontSetBuilder,
     FontSubset, GlyphId, LoadedFace, OutlinePen, ProgramKind, Restriction, UsedGlyph,

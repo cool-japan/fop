@@ -3,24 +3,24 @@
 #[cfg(feature = "raster")]
 use super::raster;
 use super::{pdf, ps, svg, svg_page};
+use crate::cpu_time::CpuTime;
 use crate::sheet::Sheet;
 use crate::svg::base64_encode;
-use std::time::{Duration, Instant};
 
-/// Much more than any of the images takes, also on a slow computer
-const LONG: Duration = Duration::from_secs(60);
+/// Much more seconds of work than any of the images takes, also without optimisation
+const LONG: u64 = 60;
 
 /// Paints an image in all formats and returns the ids and the messages of the events.
 fn painted(image: Vec<u8>) -> Vec<(String, String)> {
     let sheet = Sheet::new(&[]);
     let nodes = sheet.image(image, [0.0, 0.0, 200.0, 100.0]);
-    let start = Instant::now();
+    let start = CpuTime::start();
     #[cfg(feature = "raster")]
     let _ = raster(&sheet, nodes.clone(), 72);
     let _ = pdf(&sheet, nodes.clone());
     let _ = ps(&sheet, nodes.clone());
     let _ = svg_page(&sheet, nodes);
-    assert!(start.elapsed() < LONG, "{:?}", start.elapsed());
+    start.assert_below(LONG);
     sheet.reported()
 }
 
@@ -164,25 +164,28 @@ fn filters_without_measure_end_soon() {
     let sheet = Sheet::new(&[]);
     let image = svg(r#"viewBox="0 0 200 100""#, content);
     let nodes = sheet.image(image, [0.0, 0.0, 200.0, 100.0]);
-    let start = Instant::now();
+    let start = CpuTime::start();
     let _ = raster(&sheet, nodes, 72);
-    assert!(start.elapsed() < LONG, "{:?}", start.elapsed());
+    start.assert_below(LONG);
 }
 
-/// Each filter costs as much as an image of 4 million pixels, 1000 times.
+/// Each pixel would need a million multiplications, which is too much even for a sixteenth of
+/// the 20,000 pixels that the raster format has here, so that nothing of it is done. How much
+/// is done otherwise is tested with the numbers alone, in `pixels.rs`.
 #[cfg(feature = "raster")]
 #[test]
 fn the_work_of_filters_has_a_limit() {
-    let kernel = "1 ".repeat(31 * 31);
-    let part = format!(r#"<feConvolveMatrix order="31" kernelMatrix="{kernel}"/>"#);
+    let kernel = "1 ".repeat(100 * 100);
+    let part = format!(r#"<feConvolveMatrix order="100" kernelMatrix="{kernel}"/>"#);
     let content = format!(
         r##"<filter id="f" filterUnits="userSpaceOnUse" width="200" height="100">{}</filter>
         <rect width="150" height="100" filter="url(#f)"/>"##,
-        part.repeat(20)
+        part.repeat(100)
     );
-    let events = painted(svg(r#"viewBox="0 0 200 100""#, &content));
-    let is_there = |(_, message): &(String, String)| message.contains("too much work");
-    assert!(events.iter().any(is_there), "{events:?}");
+    is_refused(
+        &content,
+        "too much work; what they apply to is painted without them",
+    );
 }
 
 /// The policy of the job denies files and the network, for an image in an image, too.

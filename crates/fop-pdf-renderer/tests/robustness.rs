@@ -3,10 +3,12 @@
 //! which each one crashed or hung the renderer.
 
 mod common;
+#[path = "../../../tests/support/cpu_time.rs"]
+mod cpu_time;
 
 use common::*;
+use cpu_time::CpuTime;
 use fop_pdf_renderer::{Limits, PdfRenderError, PdfRenderer, RenderOptions, Result};
-use std::time::{Duration, Instant};
 
 const BLUE_SQUARE: &str = " 0 0 1 rg 0 0 50 50 re f";
 
@@ -270,7 +272,7 @@ fn image_size_is_limited() {
 /// An image drawn over a million points used to be painted pixel by pixel.
 #[test]
 fn huge_image_matrix() {
-    let started = Instant::now();
+    let started = CpuTime::start();
     let page = Pdf::page_with(
         "/MediaBox [0 0 100 100] /Resources << /XObject << /Im 5 0 R >> >>",
         "1000000 0 0 1000000 0 0 cm /Im Do",
@@ -282,7 +284,7 @@ fn huge_image_matrix() {
     )
     .render();
     assert_eq!(pixel(&page, 50, 50), BLACK);
-    assert!(started.elapsed() < Duration::from_secs(5));
+    started.assert_below(5);
 }
 
 /// A deflate stream of zero bytes: 1 bit for the length code 285 (258 bytes) and
@@ -409,7 +411,7 @@ fn composite_glyph_bomb() {
     let own = glyphs.len() as u16;
     glyphs.push(composite_glyph(&[1, own]));
 
-    let started = Instant::now();
+    let started = CpuTime::start();
     let render = |cid: u16| {
         let content = format!("BT /F1 100 Tf <{cid:04X}> Tj ET");
         page_with_embedded_font("/DW 500", &glyphs, &content).render()
@@ -420,7 +422,7 @@ fn composite_glyph_bomb() {
         assert_eq!(ink(&page), None);
         assert_reports(&page.diagnostics, "invalid composite glyph");
     }
-    assert!(started.elapsed() < Duration::from_secs(20));
+    started.assert_below(20);
 }
 
 #[test]
@@ -483,7 +485,7 @@ fn cross_reference_stream_entries_are_limited() {
 /// of them needed 16 GB.
 #[test]
 fn large_dash_arrays_are_not_copied() {
-    let started = Instant::now();
+    let started = CpuTime::start();
     let content = format!(
         "[{}] 0 d {} 0 10 m 400 10 l S",
         "1 ".repeat(900_000),
@@ -492,7 +494,7 @@ fn large_dash_arrays_are_not_copied() {
     let page = Pdf::page(content).render();
     assert_reports(&page.diagnostics, "invalid dash pattern");
     assert_eq!(pixel(&page, 200, 289)[0], pixel(&page, 201, 289)[0]);
-    assert!(started.elapsed() < Duration::from_secs(10));
+    started.assert_below(10);
 }
 
 /// Names are part of the graphics state as well (the font).
@@ -526,23 +528,23 @@ fn large_graphics_state_dictionaries_are_limited() {
 /// Each `<<` used to be read again as the start of the next dictionary.
 #[test]
 fn nested_dictionaries_are_read_once() {
-    let started = Instant::now();
+    let started = CpuTime::start();
     let part = format!("<</a[{}", "1 ".repeat(200));
     let content = part.repeat(30_000);
     let page = Pdf::page(content).render();
     assert_reports(&page.diagnostics, "malformed dictionary");
-    assert!(started.elapsed() < Duration::from_secs(20));
+    started.assert_below(20);
 }
 
 /// The declared size of each image leads to the same run of whitespace.
 #[test]
 fn whitespace_after_inline_images_is_not_searched_again() {
-    let started = Instant::now();
+    let started = CpuTime::start();
     let mut content = "BI /W 1 /H 1500000 /BPC 8 /CS /G ID x\nEI\n".repeat(20_000);
     content.push_str(&" ".repeat(10_000_000));
     let page = Pdf::page(content).render();
     assert_eq!(page.diagnostics[0].count, 20_000);
-    assert!(started.elapsed() < Duration::from_secs(20));
+    started.assert_below(20);
 }
 
 /// RunLengthDecode data for zero bytes (§7.4.5): a run of 128 takes two bytes
@@ -579,7 +581,7 @@ fn image_data_is_limited_for_all_images_together() {
 #[test]
 fn aliases_of_a_content_stream_are_decoded_once() {
     const ALIASES: u32 = 2_000;
-    let started = Instant::now();
+    let started = CpuTime::start();
     let contents: String = (0..ALIASES).map(|i| format!("{} 0 R ", i + 10)).collect();
     let mut pdf = Pdf::page_with("/MediaBox [0 0 9 9]", "")
         .object(
@@ -591,7 +593,7 @@ fn aliases_of_a_content_stream_are_decoded_once() {
         pdf = pdf.append(i + 10, "4 0 R");
     }
     assert_eq!(pdf.render().diagnostics, []);
-    assert!(started.elapsed() < Duration::from_secs(10));
+    started.assert_below(10);
 }
 
 /// Each of these fonts needs far more memory or time than its size in the file.

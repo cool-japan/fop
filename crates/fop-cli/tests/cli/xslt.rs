@@ -304,14 +304,23 @@ fn a_transformation_is_stopped_by_time_and_limits() {
         )
         .replacen("1.0", "2.0", 1),
     );
-    for (name, args) in [
-        ("endless.xsl", &["--limit", "nodes=1000"][..]),
-        ("loops.xsl", &["--timeout", "0.5"]),
+    for (name, args, reason) in [
+        (
+            "endless.xsl",
+            &["--limit", "nodes=1000"][..],
+            "the stylesheet does not end within",
+        ),
+        (
+            "loops.xsl",
+            &["--timeout", "0.5"],
+            "the time limit of the job is exceeded",
+        ),
     ] {
-        let start = std::time::Instant::now();
         let input = ["--xml", "data.xml", "--xsl", name, "o.pdf"];
-        dir.fop(&[&input, args].concat()).expect_code(1);
-        assert!(start.elapsed().as_secs() < 30, "{name}");
+        // Nothing else ends them.
+        let made = dir.fop(&[&input, args].concat());
+        assert!(made.stderr.contains(reason), "{name}: {}", made.stderr);
+        made.expect_code(1);
         assert!(!dir.exists("o.pdf"));
     }
     dir.write("s.xsl", stylesheet("x"));
