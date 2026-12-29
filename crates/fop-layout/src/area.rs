@@ -108,6 +108,9 @@ pub struct Decoration {
     /// The sides where the box goes on in another part, so that there is no border:
     /// top, right, bottom, left
     pub open: [bool; 4],
+    /// Whether a block-level object goes on in a later part, also if it has a border here because of
+    /// `conditionality="retain"`
+    pub goes_on: bool,
 }
 
 /// Glyphs with their style

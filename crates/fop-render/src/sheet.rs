@@ -80,7 +80,11 @@ impl Sheet {
 
     fn decoration(&self, id: &str, open: [bool; 4]) -> Decoration {
         let style = self.style(id);
-        Decoration { style, open }
+        Decoration {
+            style,
+            open,
+            goes_on: false,
+        }
     }
 
     /// A box with this border rectangle in points

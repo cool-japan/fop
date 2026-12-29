@@ -31,6 +31,9 @@ pub struct FoNode {
     /// are retrieved or on their line.
     pub(crate) specified: Option<Box<[(String, String)]>>,
 
+    /// Whether it is an `fo:marker` or inside of one; the tree sets it
+    pub(crate) in_marker: bool,
+
     pub(crate) parent: Option<NodeId>,
     pub(crate) first_child: Option<NodeId>,
     pub(crate) last_child: Option<NodeId>,
@@ -48,6 +51,7 @@ impl FoNode {
             accessibility: None,
             location,
             specified: None,
+            in_marker: false,
             parent: None,
             first_child: None,
             last_child: None,

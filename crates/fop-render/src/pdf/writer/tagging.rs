@@ -85,6 +85,10 @@ pub(super) struct Around {
     /// The innermost object that is not in an `fo:marker`: the content of a marker belongs
     /// to where it is shown
     anchor: Option<NodeId>,
+    /// Whether the innermost table goes on in a later part
+    table_goes_on: bool,
+    /// The last text or object before this one in its paragraph that is not from an `fo:marker`
+    before: Option<NodeId>,
 }
 
 /// What is painted now
@@ -232,7 +236,7 @@ enum Class {
 /// The objects of a document that have an element or are artifacts
 #[derive(Debug)]
 pub(super) struct Tagger {
-    /// By the object, and by where the content of a marker is shown
+    /// By the object, and by what retrieves it if it is in a marker
     known: HashMap<(Option<NodeId>, NodeId), Place>,
     /// The last one, because most lines come from the same object as the line before
     last: Option<((Option<NodeId>, NodeId), Place)>,
@@ -244,6 +248,10 @@ pub(super) struct Tagger {
     /// The headers and footers of tables that have been on a page, and whether the last ones
     /// were repetitions
     repeated: HashMap<NodeId, bool>,
+    /// Whether these footers of tables retrieve markers
+    changing: HashMap<NodeId, bool>,
+    /// What can retrieve a marker in an object
+    retrievers: HashMap<(NodeId, NodeId), Vec<NodeId>>,
     tables: Vec<NodeId>,
     /// `flow-name` and what a static content with it is
     regions: HashMap<String, Artifact>,
@@ -286,6 +294,8 @@ impl Tagger {
             rows: HashMap::new(),
             first_cells: HashMap::new(),
             repeated: HashMap::new(),
+            changing: HashMap::new(),
+            retrievers: HashMap::new(),
             tables: Vec::new(),
             regions,
             reported: HashSet::new(),
@@ -313,15 +323,27 @@ impl Tagger {
                 data,
                 Some(FoNodeData::TableHeader | FoNodeData::TableFooter)
             );
+            if let (Some(FoNodeData::Table), PageNodeKind::Block(box_)) = (data, &node.kind) {
+                around.table_goes_on = box_.goes_on;
+            }
             // Its first instance is the content of the document. A background alone is none.
             if is_repeatable && !inside.is_empty() {
                 // One that is too high for a page goes on on the next one instead.
-                let goes_on = matches!(&node.kind, PageNodeKind::Block(box_) if box_.open[0]);
-                let again = match self.repeated.get(&id) {
-                    Some(again) if goes_on => *again,
-                    known => known.is_some(),
+                let (has_begun, goes_on) = match &node.kind {
+                    PageNodeKind::Block(box_) => (box_.open[0], box_.goes_on),
+                    _ => (false, false),
                 };
-                self.repeated.insert(id, again);
+                let again = if self.is_changing_footer(fo, id) {
+                    // The total is at the end of the table, after the sums carried forward.
+                    around.table_goes_on && !has_begun && !goes_on
+                } else {
+                    let again = match self.repeated.get(&id) {
+                        Some(again) if has_begun => *again,
+                        known => known.is_some(),
+                    };
+                    self.repeated.insert(id, again);
+                    again
+                };
                 if again {
                     around.artifact.get_or_insert(Artifact::Pagination);
                 }
@@ -338,6 +360,25 @@ impl Tagger {
                 _ => false,
             });
         }
+    }
+
+    /// Whether something is a footer that is not the same everywhere, because it retrieves
+    /// markers from the rows of its table
+    fn is_changing_footer(&mut self, fo: &FoTree, id: NodeId) -> bool {
+        let data = |id: NodeId| fo.get(id).map(|node| &node.data);
+        if !matches!(data(id), Some(FoNodeData::TableFooter)) {
+            return false;
+        }
+        *self.changing.entry(id).or_insert_with(|| {
+            let mut open = vec![id];
+            while let Some(id) = open.pop() {
+                if matches!(data(id), Some(FoNodeData::RetrieveTableMarker { .. })) {
+                    return true;
+                }
+                open.extend(fo.children(id));
+            }
+            false
+        })
     }
 
     /// What is painted now belongs to.
@@ -397,20 +438,41 @@ impl Tagger {
         Ok(match self.place(stream, fo, node, around)? {
             Place::Artifact(artifact) => Tag::Artifact(artifact),
             Place::Element(element) => {
-                let order = if fo.is_in_marker(node) {
-                    self.shown_order(around)
-                } else {
-                    (0, index(node), offset)
+                let order = match self.retriever(fo, node, around) {
+                    Some(retriever) => self.shown_order(retriever),
+                    None => (0, index(node), offset),
                 };
                 Tag::Content(element, order)
             }
         })
     }
 
-    /// Where the next content of a marker is: after what was shown there before
-    fn shown_order(&mut self, around: Around) -> Order {
+    /// Where the next content of a marker is: after what the same object has retrieved before
+    fn shown_order(&mut self, retriever: NodeId) -> Order {
         self.shown += 1;
-        (0, around.anchor.map_or(0, index), self.shown)
+        (0, index(retriever), self.shown)
+    }
+
+    /// The object that retrieves the marker around a node; `None` if it is in no marker
+    ///
+    /// The areas say only which object that is not in a marker is around them. If several
+    /// objects in that one can retrieve the marker, it is the next one in the paragraph.
+    fn retriever(&mut self, fo: &FoTree, node: NodeId, around: Around) -> Option<NodeId> {
+        let anchor = around.anchor.filter(|_| fo.is_in_marker(node))?;
+        let mut outwards = ancestors(fo, Some(node));
+        let (marker, class) = outwards.find_map(|(id, node)| match &node.data {
+            FoNodeData::Marker { marker_class_name } => Some((id, marker_class_name.trim())),
+            _ => None,
+        })?;
+        let find = || retrievers(fo, anchor, class);
+        let found = self.retrievers.entry((anchor, marker)).or_insert_with(find);
+        let is_next = |id: &&NodeId| {
+            around
+                .before
+                .is_none_or(|before| index(before) < index(**id))
+        };
+        let next = found.iter().find(is_next).or(found.last());
+        Some(next.copied().unwrap_or(anchor))
     }
 
     /// The text of a line or of a part of it, with the elements that it is of. The first tag
@@ -423,7 +485,7 @@ impl Tagger {
         (line, origin): (&ShapedLine, &Origin),
         of_page: &mut Vec<Mark>,
     ) -> Result<(Tag, Reading)> {
-        let around = marking.around();
+        let mut around = marking.around();
         let mut reading = Reading {
             space_after: marking.spaces.contains(origin),
             ..Reading::default()
@@ -434,10 +496,16 @@ impl Tagger {
             let first = nodes.partition_point(|(start, _)| *start <= range.start);
             let last = nodes.partition_point(|(start, _)| *start < range.end);
             let first = first.saturating_sub(1);
+            let is_own = |(_, node): &&(u32, NodeId)| !fo.is_in_marker(*node);
+            let before = nodes.get(..first).unwrap_or_default();
+            around.before = before.iter().rfind(is_own).map(|(_, node)| *node);
             let mut is_apart = true;
             for &(start, node) in nodes.get(first..last.max(first + 1)).unwrap_or_default() {
                 let start = start.max(range.start);
                 let tag = self.tag(stream, fo, node, start, around)?;
+                if !fo.is_in_marker(node) {
+                    around.before = Some(node);
+                }
                 let is_new = std::mem::take(&mut is_apart);
                 if is_new || tags.last().is_none_or(|(_, last)| !is_same(*last, tag)) {
                     tags.push((start, tag));
@@ -501,8 +569,8 @@ impl Tagger {
         if let Some(artifact) = around.artifact {
             return Ok(Place::Artifact(artifact));
         }
-        let anchor = around.anchor.filter(|_| fo.is_in_marker(node));
-        let wanted = (anchor, node);
+        let retriever = self.retriever(fo, node, around);
+        let wanted = (retriever, node);
         if let Some((known, place)) = self.last {
             if known == wanted {
                 return Ok(place);
@@ -512,7 +580,7 @@ impl Tagger {
         let mut inner = Vec::new();
         let mut base = None;
         for (id, object) in ancestors(fo, Some(node)) {
-            if let Some(known) = self.known.get(&(anchor, id)) {
+            if let Some(known) = self.known.get(&(retriever, id)) {
                 base = Some(*known);
                 break;
             }
@@ -524,16 +592,16 @@ impl Tagger {
                 Class::Element(kind, details) => inner.push((id, object, kind, details)),
                 Class::Artifact(artifact) => {
                     let place = Place::Artifact(artifact);
-                    self.known.insert((anchor, id), place);
+                    self.known.insert((retriever, id), place);
                     base = Some(place);
                     inner.clear();
                     break;
                 }
                 Class::Marker => {
-                    base = Some(match around.anchor {
-                        Some(anchor) => {
+                    base = Some(match retriever {
+                        Some(retriever) => {
                             let around = Around::default();
-                            self.place(stream, fo, anchor, around)?
+                            self.place(stream, fo, retriever, around)?
                         }
                         None => Place::Artifact(Artifact::Pagination),
                     });
@@ -555,7 +623,7 @@ impl Tagger {
             let made = self.element(stream, fo, (id, object), (kind, details), parent, around);
             if let Some(element) = made {
                 place = Place::Element(element);
-                self.known.insert((anchor, id), place);
+                self.known.insert((retriever, id), place);
             }
         }
         self.last = Some((wanted, place));
@@ -590,10 +658,9 @@ impl Tagger {
         let structure = stream.structure.as_ref()?;
         let kind_around = structure.kind(parent);
         let is_in_table = matches!(kind_around, "Table" | "THead" | "TBody" | "TFoot");
-        let mut order = if fo.is_in_marker(id) {
-            self.shown_order(around)
-        } else {
-            (rank(fo, id, object, self.is_old), index(id), 0)
+        let mut order = match self.retriever(fo, id, around) {
+            Some(retriever) => self.shown_order(retriever),
+            None => (rank(fo, id, object, self.is_old), index(id), 0),
         };
         let has_role = role(object).is_some();
         let mut kind = kind;
@@ -909,6 +976,35 @@ fn is_same(a: Tag, b: Tag) -> bool {
         }
         _ => false,
     }
+}
+
+/// The objects in another one that can retrieve markers of a class from the rows of a table,
+/// in the order of the document
+fn retrievers(fo: &FoTree, inside: NodeId, class: &str) -> Vec<NodeId> {
+    let mut found = Vec::new();
+    let mut open = vec![inside];
+    while let Some(id) = open.pop() {
+        match fo.get(id).map(|node| &node.data) {
+            Some(
+                FoNodeData::RetrieveTableMarker {
+                    retrieve_class_name,
+                    ..
+                }
+                | FoNodeData::RetrieveMarker {
+                    retrieve_class_name,
+                    ..
+                },
+            ) if retrieve_class_name.trim() == class => found.push(id),
+            // They are only in headers and footers (6.13.7).
+            Some(FoNodeData::Marker { .. } | FoNodeData::TableBody) => {}
+            _ => {
+                let from = open.len();
+                open.extend(fo.children(id));
+                open[from..].reverse();
+            }
+        }
+    }
+    found
 }
 
 fn index(node: NodeId) -> u32 {

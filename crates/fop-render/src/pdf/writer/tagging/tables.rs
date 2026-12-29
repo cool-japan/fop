@@ -2,11 +2,13 @@
 //!
 //! A reader finds the headers of a cell by counting the cells before it. So every row gets all
 //! of its cells, also those without content and those that the document leaves out, in the order
-//! of the columns, and each cell says how many rows and columns it has.
+//! of the columns, and each cell says how many rows and columns it has. Rows with
+//! `visibility="collapse"` are not on the pages and have no element.
 
 use super::{Around, Place, Tagger};
 use crate::pdf::document::structure::{Details, ElementId, Scope};
 use crate::pdf::document::DocumentStream;
+use fop_core::style::Visibility;
 use fop_core::{FoNodeData, FoTree, NodeId};
 use fop_types::Result;
 use std::collections::HashMap;
@@ -38,6 +40,8 @@ struct Places {
     gaps: Vec<Range<usize>>,
     /// The number of these columns
     width: usize,
+    /// Whether the row is not on the pages
+    is_left_out: bool,
 }
 
 impl Tagger {
@@ -91,6 +95,9 @@ impl Tagger {
         for rows in sections {
             for (row, places) in rows.iter().zip(places(fo, &rows)) {
                 width = width.max(places.width);
+                if places.is_left_out {
+                    continue;
+                }
                 grid.push((row.object, places));
             }
         }
@@ -274,5 +281,32 @@ fn places(fo: &FoTree, rows: &[Row]) -> Vec<Places> {
         places.width = free.len();
         found.push(places);
     }
+    leave_out(fo, rows, &mut found);
     found
+}
+
+/// Leaves out the rows with `visibility="collapse"` (XSL-FO 1.1, 7.30.17). Cells that go on
+/// into one have a row less. One that has a cell which is seen in a later row stays, because
+/// the element of that cell is in it.
+fn leave_out(fo: &FoTree, rows: &[Row], places: &mut [Places]) {
+    let is_collapsed = |row: &Row| {
+        let object = row.object.and_then(|row| fo.get(row));
+        object.is_some_and(|row| row.style.stacking.visibility == Visibility::Collapse)
+    };
+    if !rows.iter().any(is_collapsed) {
+        return;
+    }
+    // For every row the number of rows from it on that stay
+    let mut left = vec![0; rows.len() + 1];
+    for (at, row) in rows.iter().enumerate().rev() {
+        let next = left[at + 1];
+        let goes_on = |cell: &Cell| left[at + cell.rows] < next;
+        places[at].is_left_out = is_collapsed(row) && !places[at].cells.iter().any(goes_on);
+        left[at] = next + usize::from(!places[at].is_left_out);
+    }
+    for (at, places) in places.iter_mut().enumerate() {
+        for cell in &mut places.cells {
+            cell.rows = left[at] - left[at + cell.rows];
+        }
+    }
 }

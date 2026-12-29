@@ -444,6 +444,7 @@ impl Region {
             style: Arc::clone(&self.style),
             // 6.4.14: a region has no border.
             open: [true; 4],
+            goes_on: false,
         };
         let kind = PageNodeKind::Block(decoration);
         open(nodes, PageNode::new(self.node, self.points(), kind));

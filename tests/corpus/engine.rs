@@ -91,6 +91,7 @@ fn a_page_made_by_hand_is_painted_where_it_says() {
         let decoration = Decoration {
             style: style(&fo, "box"),
             open: [true, false, false, false],
+            goes_on: false,
         };
         let block = PageNodeKind::Block(decoration);
         let block = PageNode::new(None, [50_000, 40_000, 200_000, 30_000], block);

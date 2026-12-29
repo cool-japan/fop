@@ -113,16 +113,10 @@ impl FoTree {
         self.nodes.get_mut(id.index())
     }
 
-    /// Whether a node is in an `fo:marker`, so that it is shown somewhere else
+    /// Whether a node is an `fo:marker` or in one, so that it is shown somewhere else
     #[must_use]
     pub fn is_in_marker(&self, id: NodeId) -> bool {
-        let is_inside = |node: &FoNode| {
-            node.specified.is_some() || matches!(node.data, FoNodeData::Marker { .. })
-        };
-        // Text has no attributes of its own.
-        let node = self.get(id);
-        let around = node.and_then(FoNode::parent).and_then(|id| self.get(id));
-        node.is_some_and(is_inside) || around.is_some_and(is_inside)
+        self.get(id).is_some_and(|node| node.in_marker)
     }
 
     /// The number of nodes
@@ -173,6 +167,8 @@ impl FoTree {
             return Err(FopError::Generic("the document is too large".to_string()));
         }
         node.parent = parent;
+        node.in_marker = matches!(node.data, FoNodeData::Marker { .. })
+            || parent.is_some_and(|parent| self.is_in_marker(parent));
         self.nodes.push(node);
         let previous = parent
             .and_then(|parent| self.get_mut(parent))
@@ -402,6 +398,43 @@ mod tests {
         assert_eq!(tree.depth(root), 0);
         assert_eq!(tree.depth(grandchild), 2);
         assert_eq!(tree.root().map(|(id, _)| id), Some(root));
+    }
+
+    /// An `fo:initial-property-set` keeps attributes as a marker does, but its block stays
+    /// where it is.
+    #[test]
+    fn only_markers_are_shown_somewhere_else() {
+        let document = r#"<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
+            <fo:page-sequence master-reference="p"><fo:flow flow-name="xsl-region-body">
+              <fo:block><fo:marker marker-class-name="m"><fo:inline>there</fo:inline></fo:marker>
+                <fo:initial-property-set color="red"/>
+                <fo:inline font-weight="bold">here</fo:inline> and here</fo:block>
+            </fo:flow></fo:page-sequence></fo:root>"#;
+        let tree = crate::FoTreeBuilder::new()
+            .parse_str(document)
+            .expect("test: FO");
+        let texts: Vec<_> = tree
+            .iter()
+            .filter_map(|(id, node)| match &node.data {
+                FoNodeData::Text(text) if !text.trim().is_empty() => {
+                    Some((text.trim(), tree.is_in_marker(id)))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            texts,
+            [("there", true), ("here", false), ("and here", false)]
+        );
+        let is_inside = |wanted: fn(&FoNodeData) -> bool| -> Vec<bool> {
+            let found = tree.iter().filter(|(_, node)| wanted(&node.data));
+            found.map(|(id, _)| tree.is_in_marker(id)).collect()
+        };
+        let is_marker = |data: &FoNodeData| matches!(data, FoNodeData::Marker { .. });
+        assert_eq!(is_inside(is_marker), [true]);
+        let is_inline = |data: &FoNodeData| matches!(data, FoNodeData::Inline);
+        assert_eq!(is_inside(is_inline), [true, false]);
+        assert_eq!(is_inside(|data| matches!(data, FoNodeData::Block)), [false]);
     }
 
     #[test]

@@ -422,6 +422,162 @@ fn every_row_has_a_cell_for_every_column() {
     }
 }
 
+/// Rows with `visibility="collapse"` are not on the pages (XSL-FO 1.1, 7.30.17), and a reader
+/// does not hear of empty rows.
+#[test]
+fn rows_that_are_left_out_have_no_element() {
+    let row = |attributes: &str, cells: &str| {
+        format!("<fo:table-row {attributes}>{cells}</fo:table-row>")
+    };
+    let cell = |text: &str, attributes: &str| {
+        format!("<fo:table-cell {attributes}><fo:block>{text}</fo:block></fo:table-cell>")
+    };
+    let gone = r#"visibility="collapse""#;
+    let two = |a: &str, b: &str| cell(a, "") + &cell(b, "");
+    for (rows, expected, spans) in [
+        (
+            row("", &two("1", "2")) + &row(gone, &two("3", "4")) + &row("", &two("5", "6")),
+            "TR(TD(P('1')) TD(P('2'))) TR(TD(P('5')) TD(P('6')))",
+            vec!["", "", "", ""],
+        ),
+        // A cell over a row that is gone has one row less.
+        (
+            row(
+                "",
+                &(cell("1", r#"number-rows-spanned="3""#) + &cell("2", "")),
+            ) + &row(gone, &cell("4", ""))
+                + &row("", &cell("6", "")),
+            "TR(TD(P('1')) TD(P('2'))) TR(TD(P('6')))",
+            vec!["RowSpan 2", "", ""],
+        ),
+        (
+            row(
+                "",
+                &(cell("1", r#"number-rows-spanned="2""#) + &cell("2", "")),
+            ) + &row(gone, &cell("4", ""))
+                + &row("", &two("5", "6")),
+            "TR(TD(P('1')) TD(P('2'))) TR(TD(P('5')) TD(P('6')))",
+            vec!["", "", "", ""],
+        ),
+    ] {
+        let flow = format!(
+            r#"<fo:table table-layout="fixed" width="100%"><fo:table-body>{rows}</fo:table-body></fo:table>"#
+        );
+        let written = write(&document("xml:lang=\"en\"", &flow), PdfCompliance::PdfUA1);
+        let pdf = written.expect("test: written").pdf;
+        assert_eq!(flow_of(&pdf), format!("Table(TBody({expected}))"), "{rows}");
+        assert_eq!(attributes(&pdf, "TD"), spans, "{rows}");
+        assert_eq!(
+            PdfValidator::new_strict().with_pdfua().validate_pdf(&pdf),
+            ValidationResult::Valid,
+            "{rows}"
+        );
+    }
+}
+
+/// A reader hears the table once. The header is that of its beginning. A footer with sums is
+/// that of its end, or the total would be the first subtotal. The other ones only come again
+/// for the eye.
+#[test]
+fn sums_in_repeated_headers_and_footers_are_heard_once() {
+    let retrieve = |class: &str, position: &str| {
+        format!(
+            r#"<fo:retrieve-table-marker retrieve-class-name="{class}"
+                 retrieve-position-within-table="{position}"/>"#
+        )
+    };
+    let row = |number: i32| {
+        format!(
+            r#"<fo:table-row><fo:marker marker-class-name="sum">{number}0</fo:marker>
+               <fo:marker marker-class-name="name"><fo:inline font-weight="bold">{}</fo:inline></fo:marker>
+               <fo:table-cell><fo:block>r{number}</fo:block></fo:table-cell></fo:table-row>"#,
+            if number == 9 { "Total" } else { "Subtotal" }
+        )
+    };
+    // Six lines are on a page, so the table has three parts with three rows in each. The
+    // border is there at every break: it does not tell where the table ends.
+    for border in [
+        "",
+        r#"border-after-style="solid" border-after-width="1mpt" border-after-width.conditionality="retain""#,
+    ] {
+        let flow = format!(
+            r#"<fo:table table-layout="fixed" width="100%" {border}>
+                 <fo:table-header><fo:table-cell><fo:block>From {}</fo:block></fo:table-cell></fo:table-header>
+                 <fo:table-footer><fo:table-cell><fo:block>{} {}</fo:block></fo:table-cell></fo:table-footer>
+                 <fo:table-body>{}</fo:table-body></fo:table><fo:block>after</fo:block>"#,
+            retrieve("sum", "first-starting"),
+            retrieve("name", "last-ending"),
+            retrieve("sum", "last-ending"),
+            (1..=9).map(row).collect::<String>()
+        );
+        let rows: Vec<String> = (1..=9).map(|n| format!("TR(TD(P('r{n}')))")).collect();
+        let expected = format!(
+            "Table(THead(TR(TH(P('From ' '10')))) TBody({}) TFoot(TR(TD(P(Span('Total') ' ' '90'))))) \
+             P('after')",
+            rows.join(" ")
+        );
+        for mode in [
+            PdfCompliance::Standard,
+            PdfCompliance::PdfUA1,
+            PdfCompliance::PdfAUA1(PdfALevel::A2a),
+        ] {
+            let written = write(&document("xml:lang=\"en\"", &flow), mode);
+            let pdf = written.expect("test: written").pdf;
+            assert_eq!(flow_of(&pdf), expected, "{border} {mode:?}");
+            let mut validator = PdfValidator::new_strict();
+            if mode != PdfCompliance::Standard {
+                validator = validator.with_pdfua();
+            }
+            assert_eq!(validator.validate_pdf(&pdf), ValidationResult::Valid);
+            // What is not heard is on the pages.
+            let text: String = pdf.iter().map(|byte| char::from(*byte)).collect();
+            assert!(text.matches("/Artifact <</Type /Pagination>> BDC").count() >= 4);
+        }
+    }
+}
+
+/// What is retrieved is read where the object is that retrieves it, in the elements around that.
+#[test]
+fn retrieved_content_is_read_in_its_place() {
+    let retrieve =
+        |class: &str| format!(r#"<fo:retrieve-table-marker retrieve-class-name="{class}"/>"#);
+    let (a, b) = (retrieve("a"), retrieve("b"));
+    let flow = format!(
+        r#"<fo:table table-layout="fixed" width="100%"><fo:table-header><fo:table-row><fo:table-cell>
+             <fo:block>one {a} two <fo:inline role="Quote">three {a}</fo:inline> four</fo:block>
+             {b}
+             <fo:block>five</fo:block>
+           </fo:table-cell></fo:table-row></fo:table-header>
+           <fo:table-body><fo:table-row>
+             <fo:marker marker-class-name="a">A<fo:inline color="red">B</fo:inline>C</fo:marker>
+             <fo:marker marker-class-name="b"><fo:block>D</fo:block><fo:block>E</fo:block></fo:marker>
+             <fo:table-cell><fo:block>body</fo:block></fo:table-cell></fo:table-row></fo:table-body></fo:table>"#
+    );
+    let mode = PdfCompliance::PdfAUA1(PdfALevel::A2a);
+    let written = write(&document("xml:lang=\"en\"", &flow), mode).expect("test: written");
+    assert_eq!(
+        flow_of(&written.pdf),
+        "Table(THead(TR(TH(\
+         P('one ' 'A' Span('B') 'C' ' two ' Quote('three ' 'A' Span('B') 'C') ' four') \
+         P('D') P('E') P('five')))) TBody(TR(TD(P('body')))))"
+    );
+}
+
+/// The styles of a first line, hyphens and the text of both are in the order of the document.
+#[test]
+fn first_lines_and_hyphens_keep_the_order() {
+    // 32 letters are in a line of 160pt, or 16 in the first one.
+    let written = tagged(
+        r#"<fo:block language="en" hyphenate="true"><fo:initial-property-set font-size="20pt" line-height="20pt"/>one <fo:inline
+             color="red">two three four five</fo:inline> documentation and hyphenation of documentation</fo:block>"#,
+    );
+    let words: String = flow_of(&written.pdf).replace('\u{AD}', "");
+    assert_eq!(
+        words,
+        "P:en('one ' Span('two three four five') ' documentation and hyphenation of documentation')"
+    );
+}
+
 /// The validator counts the cells itself.
 #[test]
 fn irregular_tables_are_found() {

@@ -188,6 +188,8 @@ elements come from the formatting objects, as in Apache FOP:
 
 The cells of a row are in the order of their columns, and a place of a table for which the
 document has no cell gets an empty `TD`, because readers count the cells to find their headers.
+A table header is read once, as it is at the beginning of the table, and a footer too. A footer
+with `fo:retrieve-table-marker` is read as it is at the end of the table, with the total.
 Headers and footers of pages, repeated headers of tables, leaders, borders and backgrounds
 are no part of the content. The document can say more:
 
@@ -203,8 +205,8 @@ are no part of the content. The document can say more:
 `--pdf-ua` needs embedded fonts, a title (`--title`, or in the metadata of the document), a
 language on `fo:root`, a text for each picture, headings that leave out no level, and roles
 that fit into each other: directly in a block with `role="L"`, for example, there can only be
-objects with `role="LI"`, and a link cannot have the role of another element. Links in headers and footers are
-left out, with a warning.
+objects with `role="LI"`, and a link cannot have the role of another element. Links in headers
+and footers are left out, with a warning.
 
 ### What a document can say about its PDF file
 

@@ -44,6 +44,7 @@ fn background(node: NodeId, style: &Arc<ComputedStyle>, rect: [i32; 4]) -> PageN
     let decoration = Decoration {
         style: Arc::clone(style),
         open: [true; 4],
+        goes_on: false,
     };
     PageNode::new(Some(node), rect, PageNodeKind::Block(decoration))
 }
@@ -442,6 +443,7 @@ impl OnPage {
             let decoration = Decoration {
                 style: styles.get(line, is_vertical),
                 open: [false; 4],
+                goes_on: false,
             };
             let kind = PageNodeKind::Block(decoration);
             let rect = rect(reference, &inline, &block);

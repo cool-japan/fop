@@ -968,6 +968,7 @@ impl<'l> AreaBuilder<'_, '_, 'l> {
             let decoration = Decoration {
                 style: Arc::clone(&frame.style),
                 open: [false; 4],
+                goes_on: false,
             };
             let kind = PageNodeKind::Block(decoration);
             open(self.nodes, PageNode::new(Some(frame.node), [0; 4], kind))
@@ -1036,6 +1037,7 @@ impl<'l> AreaBuilder<'_, '_, 'l> {
                 end: false,
             };
             decoration.open = sides.physical(mode);
+            decoration.goes_on = goes_on;
         }
         Ok(())
     }

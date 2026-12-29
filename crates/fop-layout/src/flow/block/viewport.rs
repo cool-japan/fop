@@ -553,6 +553,7 @@ impl Placed {
         let decoration = Decoration {
             style: Arc::clone(style),
             open: [false; 4],
+            goes_on: false,
         };
         let node = Some(self.node());
         let kind = PageNodeKind::Block(decoration);

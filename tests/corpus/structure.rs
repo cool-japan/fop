@@ -8,6 +8,7 @@ use crate::containers::{self, Random};
 use crate::runner::{conversion_of, documents, parse, source_of, tree_of};
 use crate::together;
 use fop_core::style::{LinefeedTreatment, TextTransform, Visibility};
+use fop_core::tree::RetrievePositionWithinTable;
 use fop_core::{FoNode, FoNodeData, FoTree, NodeId};
 use fop_render::{
     PdfALevel, PdfCompliance, PdfRenderer, PdfValidator, TaggedContent, TaggedElement,
@@ -135,6 +136,34 @@ fn write_text(fo: &FoTree, id: NodeId, text: &mut String) {
             | FoNodeData::BidiOverride
             | FoNodeData::Footnote
     );
+    if let FoNodeData::RetrieveTableMarker {
+        retrieve_class_name,
+        retrieve_position,
+        ..
+    } = &node.data
+    {
+        // A reader hears the header of the first part of a table and the footer of the last one.
+        // Which markers these get is known without layout for these positions (6.13.7).
+        let markers: Vec<NodeId> = fo
+            .iter()
+            .filter(|(_, node)| {
+                matches!(&node.data, FoNodeData::Marker { marker_class_name }
+                    if marker_class_name == retrieve_class_name)
+            })
+            .map(|(id, _)| id)
+            .collect();
+        let marker = match retrieve_position {
+            RetrievePositionWithinTable::FirstStarting => markers.first(),
+            RetrievePositionWithinTable::LastStarting | RetrievePositionWithinTable::LastEnding => {
+                markers.last()
+            }
+            other => panic!("test: only the layout knows {other:?}"),
+        };
+        for child in marker.into_iter().flat_map(|marker| fo.children(*marker)) {
+            write_text(fo, child, text);
+        }
+        return;
+    }
     if !is_inline {
         text.push(' ');
     }
@@ -409,11 +438,18 @@ impl Mixed {
                     r#"text-align="justify" background-color="yellow""#,
                     r#"text-transform="uppercase""#,
                     r#"font-family="Courier" border="1pt solid" widows="1" orphans="1""#,
+                    r#"hyphenate="true" language="en" fox:border-radius="4pt" border="1pt solid""#,
                 ]);
                 self.fo.push_str(&format!("<fo:block {attributes}>"));
                 if self.random.one_in(5) {
                     self.fo
                         .push_str(r#"<fo:marker marker-class-name="m">shown above</fo:marker>"#);
+                }
+                if self.random.one_in(4) {
+                    let set =
+                        self.pick(&["font-size=\"150%\"", "font-weight=\"bold\" color=\"red\""]);
+                    self.fo
+                        .push_str(&format!("<fo:initial-property-set {set}/>"));
                 }
                 self.inline(2, has_notes);
                 self.fo.push_str("</fo:block>");
@@ -438,7 +474,23 @@ impl Mixed {
         }
     }
 
+    /// A row of a header or footer with a marker of the table with this number
+    fn sum(&mut self, part: &str, table: usize) {
+        let position = if part == "header" {
+            "first-starting"
+        } else {
+            self.pick(&["last-starting", "last-ending"])
+        };
+        self.fo.push_str(&format!(
+            r#"<fo:table-row><fo:table-cell number-columns-spanned="2"><fo:block>Sum <fo:retrieve-table-marker
+                 retrieve-class-name="sum{table}" retrieve-position-within-table="{position}"/> so far</fo:block></fo:table-cell></fo:table-row>"#
+        ));
+    }
+
     fn table(&mut self, depth: u32, has_notes: bool) {
+        self.count += 1;
+        let table = self.count;
+        let has_sums = self.random.one_in(2);
         self.fo
             .push_str(r#"<fo:table table-layout="fixed" width="100%">"#);
         for part in ["header", "footer", "body", "body"] {
@@ -447,10 +499,28 @@ impl Mixed {
             }
             self.fo.push_str(&format!("<fo:table-{part}>"));
             // Some rows are cells side by side.
-            let has_rows = self.random.below(3) > 0;
+            // The first row of each part has to have a marker, or the header is empty there.
+            let has_rows = self.random.below(3) > 0 || has_sums;
+            if has_sums && part != "body" {
+                // One that is as high as a page would retrieve nothing.
+                self.sum(part, table);
+                self.fo.push_str(&format!("</fo:table-{part}>"));
+                continue;
+            }
             for _ in 0..=self.random.below(3) {
-                if has_rows {
+                if has_rows && self.random.one_in(6) {
+                    self.fo.push_str(r#"<fo:table-row visibility="collapse">"#);
+                    self.cells(0, false);
+                    self.fo.push_str("</fo:table-row>");
+                } else if has_rows {
                     self.fo.push_str("<fo:table-row>");
+                    if has_sums && part == "body" {
+                        self.count += 1;
+                        self.fo.push_str(&format!(
+                            r#"<fo:marker marker-class-name="sum{table}">sum <fo:inline color="red">{}</fo:inline></fo:marker>"#,
+                            self.count
+                        ));
+                    }
                     self.cells(depth, has_notes && part == "body");
                     self.fo.push_str("</fo:table-row>");
                 } else {

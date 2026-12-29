@@ -108,8 +108,12 @@ impl<'p> BoxStack<'p> {
                 own.link = link.map(|link| add(PageNodeKind::Link(link.clone())));
                 own.decoration = is_decorated(&frame.style).then(|| {
                     let style = Arc::clone(&frame.style);
-                    let open = [false; 4];
-                    add(PageNodeKind::InlineBox(Decoration { style, open }))
+                    let decoration = Decoration {
+                        style,
+                        open: [false; 4],
+                        goes_on: false,
+                    };
+                    add(PageNodeKind::InlineBox(decoration))
                 });
             }
             self.open.push(own);
