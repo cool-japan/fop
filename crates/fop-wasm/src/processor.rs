@@ -4,10 +4,8 @@
 //! native tests can use it.
 
 use crate::js;
-use fop_context::{CollectSink, Context, ContextBuilder, Event, EventSink, Limits};
+use fop::{CollectSink, Context, Event, EventSink, Format, Input, Limits, Output};
 use fop_fonts::{events::UNREADABLE, FontSet, FontSetBuilder};
-use fop_render::job::{self, Document, Format};
-use fop_render::Engine;
 use fop_resources::{
     AccessPolicy, MemoryResolver, PolicyResolver, ResourceData, ResourceError, ResourceRequest,
     ResourceResolver, Uri,
@@ -211,15 +209,17 @@ impl FopProcessor {
         Ok(())
     }
 
-    /// Converts a document, and gives the events to `sink`.
+    /// Converts a document to the format with this name, and gives the events to `sink`.
     pub fn convert_with(
         &mut self,
         fo_xml: &str,
-        format: &str,
+        name: &str,
         sink: Arc<dyn EventSink>,
     ) -> Result<Vec<u8>, String> {
-        let format = Format::from_name(format).ok_or_else(|| {
-            format!("there is no format \"{format}\", only \"pdf\", \"svg\" and \"text\"")
+        let known = [Format::Pdf, Format::Svg, Format::Text];
+        let format = Format::from_name(name).filter(|format| known.contains(format));
+        let format = format.ok_or_else(|| {
+            format!("there is no format \"{name}\", only \"pdf\", \"svg\" and \"text\"")
         })?;
         let fonts = match &self.font_set {
             Some(fonts) => Arc::clone(fonts),
@@ -231,20 +231,11 @@ impl FopProcessor {
             let uri = base.join(reference).map_err(|error| error.to_string())?;
             memory.insert(&uri, Arc::clone(bytes));
         }
-        let engine = engine(fonts, memory)?.with_limits(self.limits.clone());
-        let mut context = context(&engine);
-        if let Some(timeout) = self.timeout {
-            context = context.deadline(timeout);
-        }
-        job::convert(
-            &engine,
-            context,
-            sink,
-            Document::Text(fo_xml),
-            Some(base),
-            (format, Vec::new()),
-        )
-        .map_err(|error| error.to_string())
+        let context = context(fonts, memory)?
+            .with_limits(self.limits.clone())
+            .with_timeout(self.timeout)
+            .with_event_receiver(sink);
+        convert(Input::text(fo_xml).with_base(base), format, &context)
     }
 
     fn base(&self) -> Result<Uri, String> {
@@ -259,7 +250,7 @@ impl FopProcessor {
         fonts: impl IntoIterator<Item = &'a Arc<[u8]>>,
     ) -> Result<Arc<FontSet>, String> {
         let sink = Arc::new(CollectSink::default());
-        let context = Context::builder()
+        let context = fop_context::Context::builder()
             .limits(self.limits.clone())
             .sink(Arc::clone(&sink) as _)
             .build()
@@ -278,19 +269,28 @@ impl FopProcessor {
     }
 }
 
-/// An engine for documents that can use `data:` URIs and these resources
-pub(crate) fn engine(fonts: Arc<FontSet>, memory: MemoryResolver) -> Result<Engine, String> {
+/// The settings for documents that can use `data:` URIs and these resources, with a clock,
+/// which the standard library does not have in WebAssembly
+pub(crate) fn context(fonts: Arc<FontSet>, memory: MemoryResolver) -> Result<Context, String> {
     let data = PolicyResolver::new(&AccessPolicy::deny_all(), []).map_err(|e| e.to_string())?;
-    Ok(Engine::new(fonts).with_resolver(Arc::new(Resources { memory, data })))
+    let context = Context::new()
+        .with_font_set(fonts)
+        .with_resolver(Arc::new(Resources { memory, data }));
+    #[cfg(target_arch = "wasm32")]
+    let context = context.with_clock(Arc::new(js::PerformanceClock));
+    Ok(context)
 }
 
-/// The settings for a conversion with a clock, which the standard library does not have
-/// in WebAssembly
-pub(crate) fn context(engine: &Engine) -> ContextBuilder {
-    #[cfg(target_arch = "wasm32")]
-    return engine.context().clock(Arc::new(js::PerformanceClock));
-    #[cfg(not(target_arch = "wasm32"))]
-    engine.context()
+/// Converts a document. The error is a text with all causes.
+pub(crate) fn convert(
+    input: Input<'_>,
+    format: Format,
+    context: &Context,
+) -> Result<Vec<u8>, String> {
+    let mut output = Vec::new();
+    let result = fop::process(input, Output::to_writer(format, &mut output), context);
+    result.map_err(|error| error.explain())?;
+    Ok(output)
 }
 
 struct Resources {

@@ -9,10 +9,9 @@
 use crate::error::error_to_js;
 use crate::js::ConsoleSink;
 use crate::processor;
-use fop_context::{CollectSink, EventSink};
+use fop::{CollectSink, EventSink, Format, Input};
 use fop_core::FoTreeBuilder;
 use fop_fonts::FontSet;
-use fop_render::job::{self, Document, Format};
 use fop_resources::MemoryResolver;
 use std::sync::Arc;
 use wasm_bindgen::prelude::*;
@@ -148,17 +147,9 @@ impl FopConverter {
         } else {
             Arc::new(CollectSink::default())
         };
-        let engine = processor::engine(FontSet::standard_only(), MemoryResolver::new())?;
-        let context = processor::context(&engine);
-        job::convert(
-            &engine,
-            context,
-            sink,
-            Document::Text(fo_xml),
-            None,
-            (format, Vec::new()),
-        )
-        .map_err(|error| error.to_string())
+        let context = processor::context(FontSet::standard_only(), MemoryResolver::new())?;
+        let context = context.with_event_receiver(sink);
+        processor::convert(Input::text(fo_xml), format, &context)
     }
 
     fn convert_to_string(

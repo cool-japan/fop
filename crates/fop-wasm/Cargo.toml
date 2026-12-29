@@ -21,18 +21,18 @@ crate-type = ["cdylib", "rlib"]
 # So do the patterns of hyphenation, by 0.4 MB of 2.9 MB.
 [features]
 default = ["gif", "tiff"]
-segment-icu = ["fop-render/segment-icu"]
-woff = ["fop-render/woff"]
-tiff = ["fop-render/tiff"]
-gif = ["fop-render/gif"]
-hyphenation = ["fop-render/hyphenation"]
+segment-icu = ["fop/segment-icu"]
+woff = ["fop/woff"]
+tiff = ["fop/tiff"]
+gif = ["fop/gif"]
+hyphenation = ["fop/hyphenation"]
 
 [dependencies]
+fop = { workspace = true }
 fop-context = { workspace = true }
 fop-resources = { workspace = true }
 fop-fonts = { workspace = true }
 fop-core = { workspace = true }
-fop-render = { workspace = true }
 wasm-bindgen = { workspace = true }
 js-sys = { workspace = true }
 serde-wasm-bindgen = { workspace = true }
