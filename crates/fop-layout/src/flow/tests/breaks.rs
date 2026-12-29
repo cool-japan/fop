@@ -6,7 +6,7 @@
 use super::blocks::{areas, Area};
 use super::support::Rng;
 use super::text::{lines, Found, Job};
-use crate::area::page::{PageArea, PageNodeKind};
+use crate::area::{PageArea, PageNodeKind};
 use crate::flow::block::source::FlowSource;
 use crate::flow::block::{BlockSource, Measure, Resume};
 use crate::flow::inline::collect::WORK;

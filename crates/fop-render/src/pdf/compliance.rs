@@ -5,12 +5,6 @@
 
 use std::sync::LazyLock;
 
-use fop_types::Result;
-
-use crate::pdf::document::info::Metadata;
-use crate::pdf::document::xmp::{self, Packet};
-use crate::pdf::document::PdfInfo;
-
 /// PDF compliance mode
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PdfCompliance {
@@ -193,84 +187,26 @@ fn make_srgb_profile() -> Vec<u8> {
     profile
 }
 
-/// Generate an XMP packet with a title and the name of the creating software.
-///
-/// The packet of a document is made by [`PdfDocument::to_bytes`], which knows the rest
-/// of the document information.
-///
-/// [`PdfDocument::to_bytes`]: crate::pdf::PdfDocument::to_bytes
-pub fn generate_xmp_metadata(
-    title: Option<&str>,
-    creator_tool: &str,
-    compliance: PdfCompliance,
-) -> Result<String> {
-    let metadata = Metadata {
-        title: title.map(str::to_string),
-        creator: Some(creator_tool.to_string()),
-        ..Default::default()
-    };
-    xmp::build(None, &metadata, compliance)
-}
-
-/// Extracted Dublin Core fields from an XMP packet.
-///
-/// All fields are `Option<String>`; absent means the field was not found in
-/// the XMP source (or could not be parsed).
-#[derive(Debug, Default, Clone)]
-pub struct DcFields {
-    /// `dc:title` — document title
-    pub title: Option<String>,
-    /// `dc:creator` — document author/creator
-    pub creator: Option<String>,
-    /// `dc:description` — document subject/description
-    pub description: Option<String>,
-    /// `dc:date` — publication or creation date
-    pub date: Option<String>,
-    /// `dc:rights` — copyright or rights statement
-    pub rights: Option<String>,
-    /// `dc:language` — document language (e.g. "en", "fr")
-    pub language: Option<String>,
-    /// `pdf:Keywords`, which is not Dublin Core, but the source of `/Keywords`
-    pub keywords: Option<String>,
-}
-
-/// Extract Dublin Core fields from an XMP packet.
-///
-/// Several creators are joined with `; `. The result is empty when the packet is not
-/// well-formed; writing such a packet to a PDF fails.
-pub fn extract_dc_fields(xmp: &str) -> DcFields {
-    let Ok(packet) = Packet::parse(xmp) else {
-        return DcFields::default();
-    };
-    DcFields {
-        title: xmp::first_value(&packet, "title"),
-        creator: xmp::authors(&packet),
-        description: xmp::first_value(&packet, "description"),
-        date: xmp::first_value(&packet, "date"),
-        rights: xmp::first_value(&packet, "rights"),
-        language: xmp::first_value(&packet, "language"),
-        keywords: packet.fields().keywords,
-    }
-}
-
-/// Prepare an XMP packet of a user for a PDF.
-///
-/// Adds the `<?xpacket?>` around it, missing namespace declarations and the
-/// identification of the compliance mode. A claim of conformance that the packet makes
-/// itself is removed.
-///
-/// # Errors
-///
-/// When the packet is not well-formed or not XMP.
-pub fn reconcile_xmp(source: &str, compliance: PdfCompliance) -> Result<String> {
-    let packet = Packet::parse(source)?;
-    let metadata = Metadata::new(&PdfInfo::default(), &packet.fields())?;
-    xmp::build(Some(&packet), &metadata, compliance)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pdf::document::info::Metadata;
+    use crate::pdf::document::xmp;
+    use fop_types::Result;
+
+    /// The packet of a document with a title, made by `creator`
+    pub(super) fn generate_xmp_metadata(
+        title: Option<&str>,
+        creator: &str,
+        compliance: PdfCompliance,
+    ) -> Result<String> {
+        let metadata = Metadata {
+            title: title.map(str::to_string),
+            creator: Some(creator.to_string()),
+            ..Default::default()
+        };
+        xmp::build(None, &metadata, compliance)
+    }
 
     #[test]
     fn test_compliance_default() {
@@ -395,7 +331,19 @@ mod tests {
 
 #[cfg(test)]
 mod tests_extended {
+    use super::tests::generate_xmp_metadata;
     use super::*;
+    use crate::pdf::document::info::Metadata;
+    use crate::pdf::document::xmp::{self, Packet};
+    use crate::pdf::document::PdfInfo;
+    use fop_types::Result;
+
+    /// The packet of a document that has `source` and no other information
+    fn reconcile_xmp(source: &str, compliance: PdfCompliance) -> Result<String> {
+        let packet = Packet::parse(source)?;
+        let metadata = Metadata::new(&PdfInfo::default(), &packet.fields())?;
+        xmp::build(Some(&packet), &metadata, compliance)
+    }
 
     #[test]
     fn test_compliance_standard_requires_nothing() {
@@ -545,11 +493,11 @@ mod tests_extended {
         );
     }
 
-    // ── extract_dc_fields tests ──────────────────────────────────────────────
+    // ── Dublin Core ──────────────────────────────────────────────────────────
 
     #[test]
-    fn test_extract_dc_fields_title_from_alt() {
-        let xmp = r#"<?xpacket begin="" id="W"?>
+    fn values_are_found_with_and_without_a_container() {
+        let packet = r#"<?xpacket begin="" id="W"?>
 <x:xmpmeta xmlns:x="adobe:ns:meta/">
 <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
   <rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/">
@@ -557,64 +505,32 @@ mod tests_extended {
   </rdf:Description>
 </rdf:RDF></x:xmpmeta>
 <?xpacket end="w"?>"#;
-        let fields = extract_dc_fields(xmp);
-        assert_eq!(fields.title.as_deref(), Some("My Test Document"));
+        let packet = Packet::parse(packet).expect("test: valid");
+        let title = xmp::first_value(&packet, "title");
+        assert_eq!(title.as_deref(), Some("My Test Document"));
+        for (name, value) in [
+            ("title", "Simple Title"),
+            ("description", "A document about things."),
+            ("date", "2026-05-15"),
+            ("rights", "CC-BY 4.0"),
+            ("language", "en"),
+        ] {
+            let packet = format!("<dc:{name}>{value}</dc:{name}>");
+            let packet = Packet::parse(&packet).expect("test: valid");
+            let found = xmp::first_value(&packet, name);
+            assert_eq!(found.as_deref(), Some(value), "{name}");
+        }
+        let packet = Packet::parse("<dc:creator>Jane Doe</dc:creator>").expect("test: valid");
+        assert_eq!(xmp::authors(&packet).as_deref(), Some("Jane Doe"));
     }
 
     #[test]
-    fn test_extract_dc_fields_title_simple() {
-        let xmp = r#"<dc:title>Simple Title</dc:title>"#;
-        let fields = extract_dc_fields(xmp);
-        assert_eq!(fields.title.as_deref(), Some("Simple Title"));
-    }
-
-    #[test]
-    fn test_extract_dc_fields_creator() {
-        let xmp = r#"<dc:creator>Jane Doe</dc:creator>"#;
-        let fields = extract_dc_fields(xmp);
-        assert_eq!(fields.creator.as_deref(), Some("Jane Doe"));
-    }
-
-    #[test]
-    fn test_extract_dc_fields_description() {
-        let xmp = r#"<dc:description>A document about things.</dc:description>"#;
-        let fields = extract_dc_fields(xmp);
-        assert_eq!(
-            fields.description.as_deref(),
-            Some("A document about things.")
-        );
-    }
-
-    #[test]
-    fn test_extract_dc_fields_absent_returns_none() {
-        let xmp = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"></x:xmpmeta>"#;
-        let fields = extract_dc_fields(xmp);
-        assert!(fields.title.is_none());
-        assert!(fields.creator.is_none());
-        assert!(fields.description.is_none());
-        assert!(fields.date.is_none());
-        assert!(fields.rights.is_none());
-        assert!(fields.language.is_none());
-    }
-
-    #[test]
-    fn test_extract_dc_date_from_xmp() {
-        let xmp = r#"<dc:date>2026-05-15</dc:date>"#;
-        let dc = extract_dc_fields(xmp);
-        assert_eq!(dc.date.as_deref(), Some("2026-05-15"));
-    }
-
-    #[test]
-    fn test_extract_dc_rights_from_xmp() {
-        let xmp = r#"<dc:rights>CC-BY 4.0</dc:rights>"#;
-        let dc = extract_dc_fields(xmp);
-        assert_eq!(dc.rights.as_deref(), Some("CC-BY 4.0"));
-    }
-
-    #[test]
-    fn test_extract_dc_language_from_xmp() {
-        let xmp = r#"<dc:language>en</dc:language>"#;
-        let dc = extract_dc_fields(xmp);
-        assert_eq!(dc.language.as_deref(), Some("en"));
+    fn a_packet_can_have_no_values() {
+        let packet = Packet::parse(r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"></x:xmpmeta>"#);
+        let packet = packet.expect("test: valid");
+        for name in ["title", "description", "date", "rights", "language"] {
+            assert_eq!(xmp::first_value(&packet, name), None, "{name}");
+        }
+        assert_eq!(xmp::authors(&packet), None);
     }
 }

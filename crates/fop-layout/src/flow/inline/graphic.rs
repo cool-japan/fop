@@ -4,7 +4,7 @@
 //! The viewport is the content rectangle of the object. The image is scaled to its
 //! content size and stands in the viewport as `text-align` and `display-align` say.
 
-use crate::area::page::{close, open, PageNode, PageNodeKind};
+use crate::area::{close, open, PageNode, PageNodeKind};
 use crate::flow::block::viewport::{clip, clips};
 use crate::flow::Mpt;
 use fop_core::style::{

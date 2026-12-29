@@ -6,7 +6,7 @@
 
 use super::support::*;
 use super::text::Job;
-use crate::area::page::PageNodeKind;
+use crate::area::PageNodeKind;
 use crate::flow::axes::Axes;
 use crate::flow::block::{BlockItem, BoxContent};
 use crate::flow::build::{build_part, height};

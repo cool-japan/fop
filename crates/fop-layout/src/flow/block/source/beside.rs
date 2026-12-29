@@ -469,7 +469,7 @@ impl<'t> FlowSource<'t> {
         let containers = open.filter(|open| open.block.is_container()).count();
         let is_fresh = self.is_fresh;
         self.floats.get_or_insert_with(|| {
-            let tail = out.from_joint(out.len());
+            let tail = out.tail_from(out.len());
             Box::new(Floats::new(tail, is_fresh, containers))
         })
     }
@@ -880,7 +880,7 @@ impl<'t> FlowSource<'t> {
         }
         floats.end = top + out.inner(at, out.len()).opt;
         floats.is_start = false;
-        floats.tail = out.from_joint(out.len());
+        floats.tail = out.tail_from(out.len());
         let end = floats.end;
         for area in &mut floats.areas {
             area.retain(|float| float.bottom > end);

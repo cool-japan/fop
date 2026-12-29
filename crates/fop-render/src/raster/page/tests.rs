@@ -2,7 +2,7 @@
 
 use crate::raster::{RasterFormat, RasterRenderer};
 use crate::sheet::{all, background, clip, give, late, page, png, turn_left, Nodes, Sheet};
-use fop_layout::area::page::PageSink;
+use fop_layout::area::PageSink;
 
 const WHITE: [u8; 3] = [255; 3];
 const RED: [u8; 3] = [255, 0, 0];

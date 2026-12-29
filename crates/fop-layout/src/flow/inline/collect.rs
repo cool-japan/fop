@@ -6,18 +6,16 @@ use super::leader;
 use super::metrics::set_reach;
 use super::slot::Numbers;
 use super::white_space::{is_line_end, linefeed, treat, Removed, RemovedCounts, Unit, UnitKind};
-use crate::area::page::LinkTarget;
+use crate::area::LinkTarget;
+use crate::events::{CONTENT_OVERFLOW, MISPLACED_NOTE};
 use crate::flow::block::source::window::{inline_container, Around, Surroundings};
 use crate::flow::block::Anchor;
 use crate::flow::element::Elastic;
 use crate::flow::frame::{Edge, Frame, FrameId, FrameKind, SpaceSpec};
-use crate::flow::hash::{NumberMap, NumberSet};
-use crate::flow::page::inserts::{InsertKind, Note, MISPLACED_NOTE};
+use crate::flow::page::inserts::{InsertKind, Note};
 use crate::flow::page::number::NumberFormat;
 use crate::flow::reference::check_citation;
-use crate::flow::style::{
-    base_direction, inline_edges, inline_spaces, FontStyles, CONTENT_OVERFLOW,
-};
+use crate::flow::style::{base_direction, inline_edges, inline_spaces, FontStyles};
 use crate::flow::tree::{
     anchors, anchors_within, is_block_level, page_sequence, FrameIds, Visit, Walk,
 };
@@ -33,6 +31,7 @@ use fop_core::{ComputedStyle, FoNode, FoNodeData, FoTree, NodeId, Result};
 use fop_fonts::{JustifyRule, LineBreakRule, ParagraphInput, TextSpan, TextStyle};
 use fop_resources::{uri_specification, ImageError, ImageFormat, ImageId};
 use fop_types::{DiagnosticCode, Length};
+use fop_types::{NumberMap, NumberSet};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;

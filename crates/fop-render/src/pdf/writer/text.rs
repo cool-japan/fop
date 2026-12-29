@@ -1,23 +1,11 @@
-//! Painting of text areas.
+//! Lines of text
 
 use super::fonts::{is_filler, Code, TextFonts};
-use crate::paint::{decoration_bars, has_objects, items, readable, Decoration, Item};
+use crate::paint::{decoration_bars, items, readable, Decoration, Item};
 use crate::pdf::cidfont::utf16_hex;
-use crate::pdf::document::PdfPage;
 use fop_fonts::{FontMetrics, PlacedGlyph, ShapedLine};
-use fop_layout::area::Area;
-use fop_layout::AreaId;
 use fop_types::{Color, Length};
 use std::fmt::Write;
-
-/// Position and height of a text area on the page: left edge, distance of the
-/// upper edge from the bottom of the page, and height, in points.
-#[derive(Debug, Clone, Copy)]
-pub(super) struct TextBox {
-    pub(super) left: f64,
-    pub(super) top: f64,
-    pub(super) height: f64,
-}
 
 /// Distances from the place of a glyph in the line that are corrected, in units of
 /// the font size
@@ -78,54 +66,9 @@ fn write_number(number: i64, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Resul
     f.write_str(std::str::from_utf8(&text[at..]).unwrap_or_default())
 }
 
-/// Paint the line of the area `id` and return its width.
-///
-/// The baseline is where XSL-FO 1.1, 4.5 and 7.16.4 put it: half of the leading,
-/// the difference between the line height and the extent of the font, goes above
-/// the text and half below.
-pub(super) fn paint_text(
-    page: &mut PdfPage,
-    (id, area): (AreaId, &Area),
-    place: TextBox,
-    fonts: &TextFonts,
-) -> Length {
-    let Some(line) = fonts.line(id, area) else {
-        return Length::ZERO;
-    };
-    let total = line.width();
-    let Some((metrics, run)) = fonts.metrics(line).zip(line.runs.first()) else {
-        return total;
-    };
-    let size = run.size.to_pt();
-    if size <= 0.0 {
-        return total;
-    }
-    let traits = &area.traits;
-    let scale = size / f64::from(metrics.units_per_em.max(1));
-    let extent = f64::from(metrics.ascent) + f64::from(metrics.descent);
-    let shift = traits.baseline_shift.unwrap_or(0.0) * size;
-    let baseline = place.top - (place.height + extent * scale) / 2.0 + shift;
-
-    let place = LineAt {
-        line,
-        has_objects: has_objects(area),
-        left: place.left,
-        baseline,
-        size,
-        color: traits.color.unwrap_or(Color::BLACK),
-        decoration: Decoration::of_area(area),
-        metrics,
-    };
-    page.content
-        .extend_from_slice(line_operators(&place, fonts).as_bytes());
-    total
-}
-
 /// A line and its place on the page, with y upwards
 pub(in crate::pdf) struct LineAt<'a> {
     pub line: &'a ShapedLine,
-    /// See [`items`]
-    pub has_objects: bool,
     pub left: f64,
     pub baseline: f64,
     /// Font size, and the sizes of the font at the first run
@@ -139,7 +82,7 @@ pub(in crate::pdf) struct LineAt<'a> {
 pub(in crate::pdf) fn line_operators(at: &LineAt<'_>, fonts: &TextFonts) -> String {
     let (left, baseline, color) = (at.left, at.baseline, at.color);
     // Text in a transparent colour can still be searched.
-    let shown = Shown::of(at.line, at.has_objects, fonts, color.a == 0);
+    let shown = Shown::of(at.line, fonts, color.a == 0);
     if shown.ops.is_empty() {
         return String::new();
     }
@@ -235,7 +178,7 @@ struct PlacedMark {
 }
 
 impl<'a> Shown<'a> {
-    fn of(line: &ShapedLine, has_objects: bool, fonts: &'a TextFonts, all_hidden: bool) -> Self {
+    fn of(line: &ShapedLine, fonts: &'a TextFonts, all_hidden: bool) -> Self {
         let mut shown = Self {
             fonts,
             ops: String::with_capacity(64),
@@ -252,7 +195,7 @@ impl<'a> Shown<'a> {
             backwards: false,
             row: None,
         };
-        items(line, has_objects, |item| match item {
+        items(line, |item| match item {
             Item::Run {
                 room, backwards, ..
             } => {

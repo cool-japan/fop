@@ -4,7 +4,7 @@
 use fop_context::Context;
 use fop_core::FoTreeBuilder;
 use fop_fonts::{FontPolicy, FontRequest, StandardFonts, TextStyle};
-use fop_layout::area::page::{open, PageArea, PageNode, PageNodeKind, PageSink, TextRun};
+use fop_layout::area::{open, PageArea, PageNode, PageNodeKind, PageSink, TextRun};
 use fop_render::{Engine, PdfRenderer, PdfValidator};
 use fop_types::Length;
 use std::io::{self, Write};

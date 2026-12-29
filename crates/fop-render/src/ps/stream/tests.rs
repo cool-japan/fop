@@ -3,7 +3,7 @@
 use crate::ps::tests::ghostscript;
 use crate::ps::PsRenderer;
 use crate::sheet::{all, background, clip, give, late, page, png, turn_left, Sheet};
-use fop_layout::area::page::PageSink;
+use fop_layout::area::PageSink;
 use fop_types::Result;
 
 fn written(sheet: &Sheet, fill: impl FnOnce(&mut dyn PageSink) -> Result<()>) -> String {

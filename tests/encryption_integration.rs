@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use fop_core::{FoTree, FoTreeBuilder};
-use fop_render::pdf::security::EncryptionAlgorithm;
+use fop_render::EncryptionAlgorithm;
 use fop_render::{PdfDocument, PdfPermissions, PdfRenderer, PdfSecurity};
 use fop_render::{PdfValidator, ValidationResult};
 

@@ -7,13 +7,11 @@ use crate::paint::{outline_of, Drawing, FontProblems, Item, Shape, TextRun, Text
 use crate::paint::{readable, win_ansi_char};
 use fop_context::{CollectSink, Context};
 use fop_fonts::{
-    postscript_name, standard_substitute, FontKey, FontPolicy, FontSet, GlyphId, LoadedFace,
-    PlacedGlyph, StandardFonts,
+    postscript_name, standard_substitute, FontKey, FontPolicy, FontRequest, FontSet, GlyphId,
+    LoadedFace, PlacedGlyph, StandardFonts, TextStyle,
 };
-use fop_layout::area::TraitSet;
-use fop_layout::text_style;
 use fop_types::font_metrics::{StandardFont, StandardGlyph};
-use fop_types::{FopError, Result};
+use fop_types::{FopError, Length, Result};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use tiny_skia::{FillRule, Path, PathBuilder};
@@ -274,8 +272,10 @@ impl Glyphs {
                 out.push(self.glyph(Tier::Layout, &layout, glyph, &cluster.text)?);
             }
         }
-        let services = self.system.as_ref().unwrap_or(&layout).services();
-        self.problems.check_run(services, text, is_missing)?;
+        if is_missing {
+            let services = self.system.as_ref().unwrap_or(&layout).services();
+            FontProblems::report_missing(services, text)?;
+        }
         Ok(out)
     }
 
@@ -664,7 +664,7 @@ fn face_for(set: &Arc<FontSet>, c: char) -> Result<Option<(Arc<LoadedFace>, Glyp
     let context = context.build().unwrap_or_default();
     let conversion = Engine::new(Arc::clone(set)).conversion(context, policy);
     let services = conversion.services();
-    let style = text_style(&TraitSet::default(), services);
+    let style = TextStyle::new(FontRequest::new(""), Length::from_pt(12.0));
     let line = services
         .fonts
         .shape_line(services.ctx, &c.to_string(), &style)?;

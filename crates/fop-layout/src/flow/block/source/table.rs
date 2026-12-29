@@ -8,6 +8,7 @@
 
 use super::row::CellSpace;
 use super::{report_lines, Block, BlockSource, FlowSource, Inside, Made, Step, Surroundings};
+use crate::events::HEADER_NOT_REPEATED;
 use crate::flow::axes::Axes;
 use crate::flow::block::table::rows::TiedRows;
 use crate::flow::block::table::{content_widths, SectionRows, Table};
@@ -15,7 +16,6 @@ use crate::flow::block::{BlockItem, Measure, Resume};
 use crate::flow::element::List;
 use crate::flow::frame::{FrameId, FrameKind, Repeat};
 use crate::flow::inline::collect::Collector;
-use crate::flow::style::HEADER_NOT_REPEATED;
 use crate::flow::tree::{anchors, anchors_of_all, Visit, Walk};
 use crate::flow::{keeps_all, LayoutContext, Mpt};
 use crate::Services;

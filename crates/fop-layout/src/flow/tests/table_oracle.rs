@@ -9,7 +9,7 @@ use super::lists::{check_page, on_pages};
 use super::support::{in_parallel, Rng};
 use super::tables::{body, cell, plain, row, table};
 use super::text::{document, lines, Job};
-use crate::area::page::PageArea;
+use crate::area::PageArea;
 use crate::flow::block::BoxContent;
 use crate::flow::inline::collect::WORK;
 use fop_core::FoTree;

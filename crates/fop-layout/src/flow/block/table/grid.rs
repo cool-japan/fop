@@ -4,7 +4,7 @@
 //! because borders, widths and spans need the neighbours. Mistakes in the document are
 //! reported here, and no cell is lost by them.
 
-use super::TABLE_STRUCTURE;
+use crate::events::TABLE_STRUCTURE;
 use crate::flow::block::Anchor;
 use crate::flow::tree::{anchors, anchors_of_all, Visit, Walk};
 use crate::flow::unsupported::is_reported;

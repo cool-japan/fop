@@ -1,51 +1,43 @@
-//! PDF document structure
-//!
-//! Represents the internal structure of a PDF file.
+//! The structure of a PDF file
 
+#[cfg(test)]
+pub(super) mod by_hand;
 mod gradient;
 pub(crate) mod info;
 pub(crate) mod object;
 mod outline;
-pub mod page;
 pub(crate) mod parse;
 mod pdfa;
 mod serialize;
 mod stream;
-pub mod types;
+mod types;
 mod vector;
 pub(crate) mod xmp;
 
+pub(super) use object::ObjectRef;
 pub(super) use stream::{DocumentStream, FormKind, PageParts};
 pub(super) use vector::ShadingUse;
 
-pub use object::{ObjectRef, PdfDict, PdfValue};
-
 pub use types::{
-    Destination, LinkAnnotation, LinkDestination, PdfDocument, PdfExtGState, PdfGradient, PdfInfo,
-    PdfOutline, PdfOutlineItem, PdfPage,
+    Destination, LinkAnnotation, LinkDestination, PdfDocument, PdfInfo, PdfOutline, PdfOutlineItem,
 };
 
-use fop_types::{FopError, Gradient, Result};
+use fop_types::{FopError, Result};
 
 use crate::pdf::compliance::PdfCompliance;
-use crate::pdf::image::ImageXObject;
 use crate::pdf::security::{EncryptionDict, PdfSecurity};
-use crate::pdf::simple::BuiltinFont;
 
 impl PdfDocument {
     /// Create a new PDF document
     pub fn new() -> Self {
         Self {
             version: "1.4".to_string(),
-            pages: Vec::new(),
             info: PdfInfo::default(),
-            image_xobjects: Vec::new(),
-            gradients: Vec::new(),
-            ext_g_states: Vec::new(),
+            images: Vec::new(),
+            opacities: Vec::new(),
             outline: None,
             destinations: std::collections::HashMap::new(),
             font_manager: crate::pdf::font::FontManager::new(),
-            standard_fonts: Vec::new(),
             encryption: None,
             security: None,
             file_id: None,
@@ -57,8 +49,8 @@ impl PdfDocument {
 
     /// Set an XMP packet for the `/Metadata` stream of the catalog.
     ///
-    /// `to_bytes()` makes it agree with the document information, adds what is
-    /// missing, and fails when it is not well-formed.
+    /// The one in the file agrees with the document information and has what is missing. The
+    /// conversion fails if this one is not well-formed.
     pub fn set_xmp_metadata(&mut self, xmp: String) {
         self.xmp_metadata = Some(xmp);
     }
@@ -95,54 +87,14 @@ impl PdfDocument {
         Ok(())
     }
 
-    /// Add a page to the document
-    pub fn add_page(&mut self, page: PdfPage) {
-        self.pages.push(page);
-    }
-
-    /// Add an image XObject to the document and return its index
-    pub fn add_image_xobject(&mut self, xobject: ImageXObject) -> usize {
-        self.image_xobjects.push(xobject);
-        self.image_xobjects.len() - 1
-    }
-
-    /// Add a gradient shading pattern to the document and return its index
-    ///
-    /// The gradient will be registered as a PDF shading pattern resource.
-    /// Returns the index that can be used to reference this gradient.
-    pub fn add_gradient(&mut self, gradient: Gradient) -> usize {
-        self.gradients.push(PdfGradient {
-            gradient,
-            object_id: 0, // Will be assigned during PDF generation
-        });
-        self.gradients.len() - 1
-    }
-
-    /// Add an ExtGState for opacity/transparency and return its index
-    ///
-    /// Creates an Extended Graphics State dictionary with the specified opacity values.
-    /// Returns the index that can be used to reference this graphics state.
-    ///
-    /// # Arguments
-    /// * `fill_opacity` - Opacity for fill operations (0.0 = transparent, 1.0 = opaque)
-    /// * `stroke_opacity` - Opacity for stroke operations (0.0 = transparent, 1.0 = opaque)
-    pub fn add_ext_g_state(&mut self, fill_opacity: f64, stroke_opacity: f64) -> usize {
-        // Check if this opacity combination already exists
-        for (idx, gs) in self.ext_g_states.iter().enumerate() {
-            if (gs.fill_opacity - fill_opacity).abs() < f64::EPSILON
-                && (gs.stroke_opacity - stroke_opacity).abs() < f64::EPSILON
-            {
-                return idx;
-            }
-        }
-
-        // Add new graphics state
-        self.ext_g_states.push(PdfExtGState {
-            fill_opacity,
-            stroke_opacity,
-            object_id: 0, // Will be assigned during PDF generation
-        });
-        self.ext_g_states.len() - 1
+    /// The index of an opacity
+    fn opacity(&mut self, opacity: f64) -> usize {
+        let known =
+            (self.opacities.iter()).position(|known| (known - opacity).abs() < f64::EPSILON);
+        known.unwrap_or_else(|| {
+            self.opacities.push(opacity);
+            self.opacities.len() - 1
+        })
     }
 
     /// Set the document outline (bookmarks)
@@ -181,28 +133,6 @@ impl PdfDocument {
         self.file_id = Some(file_id);
         Ok(())
     }
-
-    /// Make one of the 14 standard fonts available to the pages.
-    ///
-    /// Returns the name for the operator `Tf`. Text in `Symbol` and `ZapfDingbats` is
-    /// in their own encoding, all other text is in WinAnsiEncoding.
-    pub fn add_standard_font(&mut self, font: BuiltinFont) -> &'static str {
-        if font != BuiltinFont::Helvetica && !self.standard_fonts.contains(&font) {
-            self.standard_fonts.push(font);
-        }
-        font.resource_name()
-    }
-
-    /// Embed a TrueType font and return its index
-    ///
-    /// # Arguments
-    /// * `font_data` - Raw bytes of the TTF/OTF font file
-    ///
-    /// # Returns
-    /// Font index that can be used with [`PdfPage::add_text_with_font_tracked`]
-    pub fn embed_font(&mut self, font_data: Vec<u8>) -> Result<usize> {
-        self.font_manager.embed_font(font_data)
-    }
 }
 
 fn encrypted_pdfa() -> FopError {
@@ -222,39 +152,17 @@ mod output_tests;
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::by_hand::{ByHand, PdfPage};
 
     #[test]
     fn test_pdf_document_creation() {
-        let doc = PdfDocument::new();
+        let doc = ByHand::new();
         assert_eq!(doc.version, "1.4");
-        assert_eq!(doc.pages.len(), 0);
-    }
-
-    #[test]
-    fn test_pdf_page() {
-        let mut page = PdfPage::new(
-            fop_types::Length::from_mm(210.0),
-            fop_types::Length::from_mm(297.0),
-        );
-
-        page.add_text(
-            "Hello World",
-            fop_types::Length::from_pt(100.0),
-            fop_types::Length::from_pt(700.0),
-            fop_types::Length::from_pt(12.0),
-        );
-
-        assert!(!page.content.is_empty());
-        let content_str = String::from_utf8_lossy(&page.content);
-        assert!(content_str.contains("Hello World"));
-        assert!(content_str.contains("BT")); // Begin text
-        assert!(content_str.contains("ET")); // End text
     }
 
     #[test]
     fn test_pdf_bytes() {
-        let doc = PdfDocument::new();
+        let doc = ByHand::new();
         let bytes = doc.to_bytes().expect("test: should succeed");
 
         let header = String::from_utf8_lossy(&bytes[..8]);
@@ -265,7 +173,7 @@ mod tests {
     fn test_pdf_encrypted_bytes() {
         use crate::pdf::security::{generate_file_id, PdfPermissions, PdfSecurity};
 
-        let mut doc = PdfDocument::new();
+        let mut doc = ByHand::new();
 
         // Add a page with content
         let mut page = PdfPage::new(
@@ -312,7 +220,7 @@ mod tests {
 
     #[test]
     fn test_pdf_without_encryption_has_plaintext() {
-        let mut doc = PdfDocument::new();
+        let mut doc = ByHand::new();
         let mut page = PdfPage::new(
             fop_types::Length::from_mm(210.0),
             fop_types::Length::from_mm(297.0),
@@ -339,6 +247,7 @@ mod tests {
 
 #[cfg(test)]
 mod tests_extended {
+    use super::by_hand::{ByHand, PdfPage};
     use super::*;
     use crate::pdf::compliance::PdfCompliance;
     use crate::pdf::security::{generate_file_id, PdfPermissions, PdfSecurity};
@@ -348,59 +257,11 @@ mod tests_extended {
     fn test_pdf_document_default() {
         let doc = PdfDocument::default();
         assert_eq!(doc.version, "1.4");
-        assert!(doc.pages.is_empty());
-    }
-
-    #[test]
-    fn test_pdf_document_add_multiple_pages() {
-        let mut doc = PdfDocument::new();
-        for _ in 0..3 {
-            let page = PdfPage::new(Length::from_mm(210.0), Length::from_mm(297.0));
-            doc.add_page(page);
-        }
-        assert_eq!(doc.pages.len(), 3);
-    }
-
-    #[test]
-    fn test_pdf_page_new_has_correct_dimensions() {
-        let page = PdfPage::new(Length::from_mm(210.0), Length::from_mm(297.0));
-        assert_eq!(page.width, Length::from_mm(210.0));
-        assert_eq!(page.height, Length::from_mm(297.0));
-        assert!(page.content.is_empty());
-    }
-
-    #[test]
-    fn test_pdf_page_add_text_generates_bt_et() {
-        let mut page = PdfPage::new(Length::from_mm(210.0), Length::from_mm(297.0));
-        page.add_text(
-            "Test",
-            Length::from_pt(72.0),
-            Length::from_pt(700.0),
-            Length::from_pt(12.0),
-        );
-        let content = String::from_utf8_lossy(&page.content);
-        assert!(content.contains("BT"));
-        assert!(content.contains("ET"));
-    }
-
-    #[test]
-    fn test_pdf_page_add_background() {
-        let mut page = PdfPage::new(Length::from_mm(210.0), Length::from_mm(297.0));
-        page.add_background(
-            Length::ZERO,
-            Length::ZERO,
-            Length::from_pt(595.0),
-            Length::from_pt(842.0),
-            fop_types::Color::WHITE,
-        );
-        let content = String::from_utf8_lossy(&page.content);
-        // Should have filled rectangle
-        assert!(content.contains("re f"));
     }
 
     #[test]
     fn test_pdf_compliance_pdfa1b_adds_version_info() {
-        let mut doc = PdfDocument::new();
+        let mut doc = ByHand::new();
         doc.set_compliance(PdfCompliance::PdfA1b)
             .expect("test: should succeed");
         let bytes = doc.to_bytes().expect("test: should succeed");
@@ -411,14 +272,14 @@ mod tests_extended {
 
     #[test]
     fn test_pdf_document_to_bytes_starts_with_header() {
-        let doc = PdfDocument::new();
+        let doc = ByHand::new();
         let bytes = doc.to_bytes().expect("test: should succeed");
         assert!(bytes.starts_with(b"%PDF-"));
     }
 
     #[test]
     fn test_pdf_document_to_bytes_ends_with_eof() {
-        let doc = PdfDocument::new();
+        let doc = ByHand::new();
         let bytes = doc.to_bytes().expect("test: should succeed");
         let content = String::from_utf8_lossy(&bytes);
         assert!(content.contains("%%EOF"));
@@ -426,7 +287,7 @@ mod tests_extended {
 
     #[test]
     fn test_pdf_document_aes256_encryption() {
-        let mut doc = PdfDocument::new();
+        let mut doc = ByHand::new();
         let mut page = PdfPage::new(Length::from_mm(210.0), Length::from_mm(297.0));
         page.add_text(
             "Private",
@@ -453,7 +314,7 @@ mod tests_extended {
 
     #[test]
     fn test_pdf_outline_structure() {
-        let mut doc = PdfDocument::new();
+        let mut doc = ByHand::new();
         let outline = PdfOutline {
             items: vec![
                 PdfOutlineItem {
@@ -486,59 +347,32 @@ mod tests_extended {
         assert!(content.contains("Chapter 2"));
         assert!(content.contains("/Outlines"));
     }
-
-    #[test]
-    fn test_pdf_page_add_rule() {
-        let mut page = PdfPage::new(Length::from_mm(210.0), Length::from_mm(297.0));
-        page.add_rule(
-            Length::from_pt(50.0),
-            Length::from_pt(400.0),
-            Length::from_pt(400.0),
-            Length::from_pt(2.0),
-            fop_types::Color::BLACK,
-            "solid",
-        );
-        let content = String::from_utf8_lossy(&page.content);
-        // Should have line drawing content
-        assert!(!content.is_empty());
-    }
 }
 
 #[cfg(test)]
 mod tests_document_comprehensive {
+    use super::by_hand::{ByHand, PdfPage};
     use super::*;
     use fop_types::Length;
 
-    // ── PdfDocument::new() ────────────────────────────────────────────────────
+    // ── ByHand::new() ────────────────────────────────────────────────────
 
     #[test]
     fn test_new_produces_non_empty_output() {
-        let doc = PdfDocument::new();
+        let doc = ByHand::new();
         let bytes = doc.to_bytes().expect("test: should succeed");
         assert!(!bytes.is_empty());
     }
 
     #[test]
     fn test_new_version_is_1_4() {
-        let doc = PdfDocument::new();
+        let doc = ByHand::new();
         assert_eq!(doc.version, "1.4");
     }
 
     #[test]
-    fn test_new_has_no_pages() {
-        let doc = PdfDocument::new();
-        assert_eq!(doc.pages.len(), 0);
-    }
-
-    #[test]
-    fn test_new_has_no_images() {
-        let doc = PdfDocument::new();
-        assert_eq!(doc.image_xobjects.len(), 0);
-    }
-
-    #[test]
     fn test_new_has_no_outline() {
-        let doc = PdfDocument::new();
+        let doc = ByHand::new();
         assert!(doc.outline.is_none());
     }
 
@@ -546,14 +380,14 @@ mod tests_document_comprehensive {
 
     #[test]
     fn test_pdf_header_starts_with_pdf_1_4() {
-        let doc = PdfDocument::new();
+        let doc = ByHand::new();
         let bytes = doc.to_bytes().expect("test: should succeed");
         assert!(bytes.starts_with(b"%PDF-1.4"));
     }
 
     #[test]
     fn test_pdf_header_present_in_output() {
-        let doc = PdfDocument::new();
+        let doc = ByHand::new();
         let bytes = doc.to_bytes().expect("test: should succeed");
         let s = String::from_utf8_lossy(&bytes);
         assert!(s.contains("%PDF-"));
@@ -563,7 +397,7 @@ mod tests_document_comprehensive {
 
     #[test]
     fn test_page_count_zero_pages_in_catalog() {
-        let doc = PdfDocument::new();
+        let doc = ByHand::new();
         let bytes = doc.to_bytes().expect("test: should succeed");
         let s = String::from_utf8_lossy(&bytes);
         assert!(s.contains("/Count 0"));
@@ -571,7 +405,7 @@ mod tests_document_comprehensive {
 
     #[test]
     fn test_page_count_one_page_in_catalog() {
-        let mut doc = PdfDocument::new();
+        let mut doc = ByHand::new();
         doc.add_page(PdfPage::new(Length::from_mm(210.0), Length::from_mm(297.0)));
         let bytes = doc.to_bytes().expect("test: should succeed");
         let s = String::from_utf8_lossy(&bytes);
@@ -580,7 +414,7 @@ mod tests_document_comprehensive {
 
     #[test]
     fn test_page_count_three_pages_in_catalog() {
-        let mut doc = PdfDocument::new();
+        let mut doc = ByHand::new();
         for _ in 0..3 {
             doc.add_page(PdfPage::new(Length::from_mm(210.0), Length::from_mm(297.0)));
         }
@@ -594,7 +428,7 @@ mod tests_document_comprehensive {
 
     #[test]
     fn test_info_title_appears_in_output() {
-        let mut doc = PdfDocument::new();
+        let mut doc = ByHand::new();
         doc.info.title = Some("My Test Document".to_string());
         let bytes = doc.to_bytes().expect("test: should succeed");
         let s = String::from_utf8_lossy(&bytes);
@@ -603,7 +437,7 @@ mod tests_document_comprehensive {
 
     #[test]
     fn test_info_author_appears_in_output() {
-        let mut doc = PdfDocument::new();
+        let mut doc = ByHand::new();
         doc.info.author = Some("Jane Doe".to_string());
         let bytes = doc.to_bytes().expect("test: should succeed");
         let s = String::from_utf8_lossy(&bytes);
@@ -612,7 +446,7 @@ mod tests_document_comprehensive {
 
     #[test]
     fn test_info_subject_appears_in_output() {
-        let mut doc = PdfDocument::new();
+        let mut doc = ByHand::new();
         doc.info.subject = Some("Unit Testing".to_string());
         let bytes = doc.to_bytes().expect("test: should succeed");
         let s = String::from_utf8_lossy(&bytes);
@@ -621,26 +455,18 @@ mod tests_document_comprehensive {
 
     #[test]
     fn test_info_creation_date_appears_in_output() {
-        let mut doc = PdfDocument::new();
+        let mut doc = ByHand::new();
         doc.info.creation_date = Some("D:20260220120000".to_string());
         let bytes = doc.to_bytes().expect("test: should succeed");
         let s = String::from_utf8_lossy(&bytes);
         assert!(s.contains("/CreationDate (D:20260220120000)"));
     }
 
-    #[test]
-    fn test_info_lang_field_roundtrip() {
-        let mut info = PdfInfo::default();
-        assert!(info.lang.is_none());
-        info.lang = Some("ja".to_string());
-        assert_eq!(info.lang.as_deref(), Some("ja"));
-    }
-
     /// ISO 32000-1, table 15 and 14.3.3: `/Info` is an indirect reference, and names the
     /// software and the creation date even when the document says nothing about itself
     #[test]
     fn test_info_without_metadata_names_the_producer() {
-        let doc = PdfDocument::new();
+        let doc = ByHand::new();
         let bytes = doc.to_bytes().expect("test: should succeed");
         let s = String::from_utf8_lossy(&bytes);
         assert!(!s.contains("/Info <<"));
@@ -651,7 +477,7 @@ mod tests_document_comprehensive {
 
     #[test]
     fn test_info_all_fields_set() {
-        let mut doc = PdfDocument::new();
+        let mut doc = ByHand::new();
         doc.info.title = Some("Full Meta".to_string());
         doc.info.author = Some("Author A".to_string());
         doc.info.subject = Some("Subject S".to_string());
@@ -668,7 +494,7 @@ mod tests_document_comprehensive {
 
     #[test]
     fn test_xref_table_present() {
-        let doc = PdfDocument::new();
+        let doc = ByHand::new();
         let bytes = doc.to_bytes().expect("test: should succeed");
         let s = String::from_utf8_lossy(&bytes);
         assert!(s.contains("xref\n"));
@@ -676,7 +502,7 @@ mod tests_document_comprehensive {
 
     #[test]
     fn test_xref_free_object_zero() {
-        let doc = PdfDocument::new();
+        let doc = ByHand::new();
         let bytes = doc.to_bytes().expect("test: should succeed");
         let s = String::from_utf8_lossy(&bytes);
         // Object 0 must be the free-object entry
@@ -685,7 +511,7 @@ mod tests_document_comprehensive {
 
     #[test]
     fn test_xref_entries_use_n_type() {
-        let doc = PdfDocument::new();
+        let doc = ByHand::new();
         let bytes = doc.to_bytes().expect("test: should succeed");
         let s = String::from_utf8_lossy(&bytes);
         // At least one in-use entry must be present
@@ -696,7 +522,7 @@ mod tests_document_comprehensive {
 
     #[test]
     fn test_trailer_has_root_reference() {
-        let doc = PdfDocument::new();
+        let doc = ByHand::new();
         let bytes = doc.to_bytes().expect("test: should succeed");
         let s = String::from_utf8_lossy(&bytes);
         assert!(s.contains("/Root 1 0 R"));
@@ -704,7 +530,7 @@ mod tests_document_comprehensive {
 
     #[test]
     fn test_trailer_has_size_entry() {
-        let doc = PdfDocument::new();
+        let doc = ByHand::new();
         let bytes = doc.to_bytes().expect("test: should succeed");
         let s = String::from_utf8_lossy(&bytes);
         // Trailer must contain a /Size entry
@@ -715,7 +541,7 @@ mod tests_document_comprehensive {
 
     #[test]
     fn test_startxref_keyword_present() {
-        let doc = PdfDocument::new();
+        let doc = ByHand::new();
         let bytes = doc.to_bytes().expect("test: should succeed");
         let s = String::from_utf8_lossy(&bytes);
         assert!(s.contains("startxref\n"));
@@ -723,7 +549,7 @@ mod tests_document_comprehensive {
 
     #[test]
     fn test_startxref_offset_is_nonzero() {
-        let doc = PdfDocument::new();
+        let doc = ByHand::new();
         let bytes = doc.to_bytes().expect("test: should succeed");
         let s = String::from_utf8_lossy(&bytes);
         // Find startxref and read the number after it
@@ -736,32 +562,10 @@ mod tests_document_comprehensive {
 
     #[test]
     fn test_eof_marker_present() {
-        let doc = PdfDocument::new();
+        let doc = ByHand::new();
         let bytes = doc.to_bytes().expect("test: should succeed");
         let s = String::from_utf8_lossy(&bytes);
         assert!(s.contains("%%EOF"));
-    }
-
-    // ── PdfInfo struct ────────────────────────────────────────────────────────
-
-    #[test]
-    fn test_pdfinfo_default_all_none() {
-        let info = PdfInfo::default();
-        assert!(info.title.is_none());
-        assert!(info.author.is_none());
-        assert!(info.subject.is_none());
-        assert!(info.creation_date.is_none());
-        assert!(info.lang.is_none());
-    }
-
-    #[test]
-    fn test_pdfinfo_clone() {
-        let info = PdfInfo {
-            title: Some("Clone Me".to_string()),
-            ..Default::default()
-        };
-        let cloned = info.clone();
-        assert_eq!(cloned.title.as_deref(), Some("Clone Me"));
     }
 
     // ── Document ID in trailer ────────────────────────────────────────────────
@@ -769,7 +573,7 @@ mod tests_document_comprehensive {
     #[test]
     fn test_file_id_appears_in_trailer_as_id_array() {
         use crate::pdf::security::generate_file_id;
-        let mut doc = PdfDocument::new();
+        let mut doc = ByHand::new();
         let fid = generate_file_id("id-test");
         // Set file_id directly (without encryption)
         doc.file_id = Some(fid);
@@ -778,50 +582,21 @@ mod tests_document_comprehensive {
         assert!(s.contains("/ID [<"));
     }
 
-    // ── add_ext_g_state deduplication ─────────────────────────────────────────
+    // ── Opacities ─────────────────────────────────────────
 
     #[test]
-    fn test_add_ext_g_state_deduplication() {
+    fn opacities_are_shared() {
         let mut doc = PdfDocument::new();
-        let idx1 = doc.add_ext_g_state(0.5, 0.5);
-        let idx2 = doc.add_ext_g_state(0.5, 0.5);
-        assert_eq!(idx1, idx2);
-        assert_eq!(doc.ext_g_states.len(), 1);
-    }
-
-    #[test]
-    fn test_add_ext_g_state_different_values_creates_two() {
-        let mut doc = PdfDocument::new();
-        let idx1 = doc.add_ext_g_state(0.3, 0.3);
-        let idx2 = doc.add_ext_g_state(0.7, 0.7);
-        assert_ne!(idx1, idx2);
-        assert_eq!(doc.ext_g_states.len(), 2);
-    }
-
-    // ── add_gradient ─────────────────────────────────────────────────────────
-
-    #[test]
-    fn test_add_gradient_returns_index() {
-        use fop_types::{Color, ColorStop, Gradient, Length, Point};
-        let mut doc = PdfDocument::new();
-        let gradient = Gradient::linear(
-            Point::new(Length::from_pt(0.0), Length::from_pt(0.0)),
-            Point::new(Length::from_pt(100.0), Length::from_pt(0.0)),
-            vec![
-                ColorStop::new(0.0, Color::BLACK),
-                ColorStop::new(1.0, Color::WHITE),
-            ],
-        );
-        let idx = doc.add_gradient(gradient);
-        assert_eq!(idx, 0);
-        assert_eq!(doc.gradients.len(), 1);
+        let indices = [0.5, 0.5, 0.7, 0.5].map(|opacity| doc.opacity(opacity));
+        assert_eq!(indices, [0, 0, 1, 0]);
+        assert_eq!(doc.opacities, [0.5, 0.7]);
     }
 
     // ── Catalog structure ─────────────────────────────────────────────────────
 
     #[test]
     fn test_catalog_type_present() {
-        let doc = PdfDocument::new();
+        let doc = ByHand::new();
         let bytes = doc.to_bytes().expect("test: should succeed");
         let s = String::from_utf8_lossy(&bytes);
         assert!(s.contains("/Type /Catalog"));
@@ -829,151 +604,10 @@ mod tests_document_comprehensive {
 
     #[test]
     fn test_catalog_pages_reference_present() {
-        let doc = PdfDocument::new();
+        let doc = ByHand::new();
         let bytes = doc.to_bytes().expect("test: should succeed");
         let s = String::from_utf8_lossy(&bytes);
         assert!(s.contains("/Pages 2 0 R"));
-    }
-
-    // ── PdfPage ───────────────────────────────────────────────────────────────
-
-    #[test]
-    fn test_pdfpage_new_empty_content() {
-        let page = PdfPage::new(Length::from_mm(210.0), Length::from_mm(297.0));
-        assert!(page.content.is_empty());
-        assert!(page.link_annotations.is_empty());
-    }
-
-    #[test]
-    fn test_pdfpage_add_text_with_spacing_produces_tc_tw() {
-        let mut page = PdfPage::new(Length::from_mm(210.0), Length::from_mm(297.0));
-        page.add_text_with_spacing(
-            "Hello",
-            Length::from_pt(72.0),
-            Length::from_pt(700.0),
-            Length::from_pt(12.0),
-            Some(Length::from_pt(1.0)),
-            Some(Length::from_pt(2.0)),
-        );
-        let content = String::from_utf8_lossy(&page.content);
-        assert!(content.contains("Tc"));
-        assert!(content.contains("Tw"));
-    }
-
-    #[test]
-    fn test_pdfpage_add_background_generates_rg_and_re() {
-        let mut page = PdfPage::new(Length::from_mm(210.0), Length::from_mm(297.0));
-        page.add_background(
-            Length::from_pt(10.0),
-            Length::from_pt(10.0),
-            Length::from_pt(200.0),
-            Length::from_pt(100.0),
-            fop_types::Color::rgb(255, 0, 0),
-        );
-        let content = String::from_utf8_lossy(&page.content);
-        // Color set (rg) and rectangle drawn (re f)
-        assert!(content.contains("rg"));
-        assert!(content.contains("re f"));
-    }
-
-    #[test]
-    fn test_pdfpage_add_link_annotation_stores_annotation() {
-        let mut page = PdfPage::new(Length::from_mm(210.0), Length::from_mm(297.0));
-        page.add_link_annotation(
-            Length::from_pt(50.0),
-            Length::from_pt(700.0),
-            Length::from_pt(100.0),
-            Length::from_pt(12.0),
-            LinkDestination::External("https://example.com".to_string()),
-        );
-        assert_eq!(page.link_annotations.len(), 1);
-    }
-
-    #[test]
-    fn test_pdfpage_link_annotation_rect_values() {
-        let mut page = PdfPage::new(Length::from_mm(210.0), Length::from_mm(297.0));
-        page.add_link_annotation(
-            Length::from_pt(10.0),
-            Length::from_pt(20.0),
-            Length::from_pt(80.0),
-            Length::from_pt(14.0),
-            LinkDestination::Internal("section-1".to_string()),
-        );
-        let ann = &page.link_annotations[0];
-        // rect: [x, y, x+w, y+h]
-        assert!((ann.rect[0] - 10.0).abs() < 0.01);
-        assert!((ann.rect[1] - 20.0).abs() < 0.01);
-        assert!((ann.rect[2] - 90.0).abs() < 0.01);
-        assert!((ann.rect[3] - 34.0).abs() < 0.01);
-    }
-
-    #[test]
-    fn test_pdfpage_multiple_texts_accumulate_in_content() {
-        let mut page = PdfPage::new(Length::from_mm(210.0), Length::from_mm(297.0));
-        page.add_text(
-            "First",
-            Length::from_pt(72.0),
-            Length::from_pt(700.0),
-            Length::from_pt(12.0),
-        );
-        page.add_text(
-            "Second",
-            Length::from_pt(72.0),
-            Length::from_pt(680.0),
-            Length::from_pt(12.0),
-        );
-        let content = String::from_utf8_lossy(&page.content);
-        assert!(content.contains("First"));
-        assert!(content.contains("Second"));
-    }
-
-    // ── PdfObject / PdfValue ──────────────────────────────────────────────────
-
-    #[test]
-    fn test_pdf_value_boolean() {
-        let v = PdfValue::Boolean(true);
-        if let PdfValue::Boolean(b) = v {
-            assert!(b);
-        } else {
-            panic!("Expected Boolean");
-        }
-    }
-
-    #[test]
-    fn test_pdf_value_integer() {
-        let v = PdfValue::Integer(42);
-        if let PdfValue::Integer(n) = v {
-            assert_eq!(n, 42);
-        } else {
-            panic!("Expected Integer");
-        }
-    }
-
-    #[test]
-    #[allow(clippy::approx_constant)]
-    fn test_pdf_value_real() {
-        let v = PdfValue::Real(3.14);
-        if let PdfValue::Real(f) = v {
-            assert!((f - 3.14).abs() < f64::EPSILON);
-        } else {
-            panic!("Expected Real");
-        }
-    }
-
-    #[test]
-    fn test_pdf_value_name() {
-        let v = PdfValue::Name("Font".to_string());
-        if let PdfValue::Name(s) = v {
-            assert_eq!(s, "Font");
-        } else {
-            panic!("Expected Name");
-        }
-    }
-
-    #[test]
-    fn test_pdf_value_null() {
-        let v = PdfValue::Null;
-        assert!(matches!(v, PdfValue::Null));
     }
 
     // ── set_compliance errors ─────────────────────────────────────────────────
@@ -982,7 +616,7 @@ mod tests_document_comprehensive {
     fn test_set_compliance_pdfa_with_encryption_returns_error() {
         use crate::pdf::compliance::PdfCompliance;
         use crate::pdf::security::{generate_file_id, PdfPermissions, PdfSecurity};
-        let mut doc = PdfDocument::new();
+        let mut doc = ByHand::new();
         let sec = PdfSecurity::new("owner", "user", PdfPermissions::default());
         let fid = generate_file_id("enc");
         let dict = sec
@@ -995,7 +629,7 @@ mod tests_document_comprehensive {
 
     #[test]
     fn test_info_escapes_parentheses_in_title() {
-        let mut doc = PdfDocument::new();
+        let mut doc = ByHand::new();
         doc.info.title = Some("(parenthesised)".to_string());
         let bytes = doc.to_bytes().expect("test: should succeed");
         let content = String::from_utf8_lossy(&bytes);
@@ -1017,7 +651,7 @@ mod tests_document_comprehensive {
     #[test]
     fn test_set_compliance_pdfua1_returns_not_implemented_error() {
         use crate::pdf::compliance::PdfCompliance;
-        let mut doc = PdfDocument::new();
+        let mut doc = ByHand::new();
         let result = doc.set_compliance(PdfCompliance::PdfUA1);
         assert!(
             result.is_err(),
@@ -1035,7 +669,7 @@ mod tests_document_comprehensive {
     #[test]
     fn test_set_compliance_pdfa1bua1_returns_not_implemented_error() {
         use crate::pdf::compliance::PdfCompliance;
-        let mut doc = PdfDocument::new();
+        let mut doc = ByHand::new();
         let result = doc.set_compliance(PdfCompliance::PdfA1bUA1);
         assert!(
             result.is_err(),
@@ -1054,7 +688,7 @@ mod tests_document_comprehensive {
     #[test]
     fn test_to_bytes_pdfua1_via_direct_field_returns_error() {
         use crate::pdf::compliance::PdfCompliance;
-        let mut doc = PdfDocument::new();
+        let mut doc = ByHand::new();
         // Bypass set_compliance by writing the field directly.
         doc.compliance = PdfCompliance::PdfUA1;
         let result = doc.to_bytes();

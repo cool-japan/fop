@@ -7,12 +7,11 @@ use super::vector::{self, Cell};
 use super::Images;
 use crate::engine::Conversion;
 use crate::paint::{
-    self, end_of_dots, factor, number, Dash, Frame, Item, Lines, LinkArea, Matrix, Painter,
-    Picture, Segment, Shape, TextRun, Tiles,
+    self, end_of_dots, factor, number, Dash, Frame, Item, LinkArea, Matrix, Painter, Segment,
+    Shape, TextRun, Tiles,
 };
 use crate::paint::{Abilities, Brush, Group, Line};
 use fop_fonts::{FontKey, PlacedGlyph, ShapedLine};
-use fop_layout::{AreaId, AreaTree};
 use fop_resources::ImageId;
 use fop_types::font_metrics::StandardFont;
 use fop_types::{Color, FopError, Length};
@@ -25,7 +24,7 @@ use std::rc::Rc;
 /// `point` and `rectangle` turn them into positions of PostScript, where y grows
 /// upwards.
 #[derive(Debug)]
-pub struct PsPage {
+pub(super) struct PsPage {
     pub(super) width: f64,
     pub(super) height: f64,
     pub(super) commands: Vec<String>,
@@ -50,24 +49,6 @@ impl PsPage {
             has_transparency: false,
             opacities: Vec::new(),
         }
-    }
-
-    pub(super) fn paint(
-        &mut self,
-        tree: &AreaTree,
-        id: AreaId,
-        (images, lines, fonts): (&mut Images, &Lines, &mut Fonts),
-    ) {
-        let mut painter = PagePainter {
-            page: self,
-            images,
-            fonts,
-            number: 0,
-            open: Vec::new(),
-            cell: None,
-            error: None,
-        };
-        paint::paint_children(tree, id, (0.0, 0.0), lines, &mut painter);
     }
 
     pub(super) fn push(&mut self, command: impl Into<String>) {
@@ -321,7 +302,7 @@ pub(super) struct PagePainter<'a> {
 impl PagePainter<'_> {
     /// Notes that there is an image and begins a graphics state for it. `None` if it cannot
     /// be shown, would be invisible, or has no size.
-    fn begin_image(&mut self, image: Picture, frame: Frame) -> Option<(Rc<PsImage>, f64)> {
+    fn begin_image(&mut self, image: ImageId, frame: Frame) -> Option<(Rc<PsImage>, f64)> {
         let sides = [frame.width, frame.height].map(number);
         if self.error.is_some() || sides.iter().any(|side| side == "0") {
             return None;
@@ -348,7 +329,7 @@ impl PagePainter<'_> {
         self.page.push("grestore");
     }
 
-    pub(super) fn whole_image(&mut self, image: Picture, frame: Frame) {
+    pub(super) fn whole_image(&mut self, image: ImageId, frame: Frame) {
         if let Some((image, opacity)) = self.begin_image(image, frame) {
             self.place(frame, &image.program(opacity));
         }
@@ -395,7 +376,7 @@ impl Painter for PagePainter<'_> {
         self.page.add_text(run, self.fonts);
     }
 
-    fn image(&mut self, image: Picture, frame: Frame) {
+    fn image(&mut self, image: ImageId, frame: Frame) {
         self.whole_image(image, frame);
     }
 
@@ -444,7 +425,7 @@ impl Painter for PagePainter<'_> {
 
     fn tiles(&mut self, image: ImageId, tiles: &Tiles) {
         let first = tiles.first;
-        let Some((image, opacity)) = self.begin_image(Picture::Id(image), first) else {
+        let Some((image, opacity)) = self.begin_image(image, first) else {
             return;
         };
         let area = self.page.rectangle(tiles.area);

@@ -6,10 +6,10 @@
 use super::items::ParagraphText;
 use super::metrics::is_decorated;
 use super::place::points;
-use crate::area::page::{close, open, Decoration, PageNode, PageNodeKind};
+use crate::area::{close, open, Decoration, PageNode, PageNodeKind};
 use crate::flow::frame::{Frame, FrameId};
-use crate::flow::hash::NumberMap;
 use crate::flow::Mpt;
+use fop_types::NumberMap;
 use std::sync::Arc;
 
 /// Where an edge of an object is on the page

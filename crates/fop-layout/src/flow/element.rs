@@ -491,7 +491,7 @@ impl<P: Payload> List<P> {
     /// An open list for what comes after a joint, with the same numbers. Of the boxes
     /// before it only the last one is there, as after [`List::drop_before`].
     #[must_use]
-    pub fn from_joint(&self, joint: usize) -> Self
+    pub fn tail_from(&self, joint: usize) -> Self
     where
         P: Clone,
     {

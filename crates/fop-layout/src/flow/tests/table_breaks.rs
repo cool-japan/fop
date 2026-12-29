@@ -6,7 +6,7 @@ use super::breaks::{document as pages_of, words, SIDES};
 use super::lists::{on_pages, place, places};
 use super::tables::{body, cell, grid_lines, plain, row, table};
 use super::text::Job;
-use crate::area::page::{PageArea, PageNodeKind};
+use crate::area::{PageArea, PageNodeKind};
 use fop_core::style::BorderStyle;
 use fop_types::Color;
 

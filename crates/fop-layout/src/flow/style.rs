@@ -2,9 +2,7 @@
 
 use super::element::Elastic;
 use super::frame::{Edge, SpaceSpec};
-use super::hash::NumberMap;
 use crate::services::Services;
-use fop_context::EventId;
 use fop_core::style::{
     Conditionality, FontFamily, FontSelectionStrategy, FontStretch, FontStyle, FontVariant,
     GenericFamily, LengthConditional, Space, SpacePrecedence, Spacing, TreatAsWordSpace,
@@ -15,25 +13,11 @@ use fop_fonts::{
     BaseDirection, FamilyName, FontFeature, FontRequest, FontSession, LanguageTag, LineMetrics,
     SelectionStrategy, Slant, Stretch, TextStyle,
 };
+use fop_types::NumberMap;
 use fop_types::{Length, Result};
 use std::collections::hash_map::Entry;
 use std::collections::HashSet;
 use std::sync::Arc;
-
-/// Content is larger than the area that it is in.
-pub const CONTENT_OVERFLOW: EventId = EventId::new("layout.content-overflow");
-/// A word is wider than its line and is broken where the rules allow no line end.
-pub const WORD_BROKEN: EventId = EventId::new("layout.word-broken");
-/// A page, column or line ends where a keep condition forbids it.
-pub const KEEP_BROKEN: EventId = EventId::new("layout.keep-broken");
-/// A table header or footer leaves no room for rows and is not repeated.
-pub const HEADER_NOT_REPEATED: EventId = EventId::new("layout.header-not-repeated");
-/// There are too many ways to divide text among columns to find the best one.
-pub const MANY_COLUMNS: EventId = EventId::new("layout.many-columns");
-/// A block that is not a child of the flow asks for `span="all"`.
-pub const SPAN_IGNORED: EventId = EventId::new("layout.span-ignored");
-/// A citation refers to an id that no object has.
-pub const UNRESOLVED_REFERENCE: EventId = EventId::new("layout.unresolved-reference");
 
 /// The size of synthetic small capitals, in percent of the font size
 const SMALL_CAPS: i64 = 80;

@@ -9,7 +9,7 @@ use super::inline::{
 };
 use super::support::Rng;
 use super::text::{lines, Job, EDGE};
-use crate::area::page::{PageArea, PageNode, PageNodeKind};
+use crate::area::{PageArea, PageNode, PageNodeKind};
 
 /// The bottom of every line, from the top of the body
 fn bottoms(page: &PageArea) -> impl Iterator<Item = i32> + '_ {

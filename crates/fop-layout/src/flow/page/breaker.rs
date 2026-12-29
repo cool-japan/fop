@@ -25,10 +25,10 @@ use crate::flow::block::{BlockItem, BlockSource, BoxContent, Measure, Progress, 
 use crate::flow::build::{height, work};
 use crate::flow::element::{add_integers, BreakTo, Elastic, Integers, List};
 use crate::flow::frame::too_few_lines;
-use crate::flow::hash::NumberMap;
 use crate::flow::{loads_all, LayoutContext, Mpt};
 use ends::{Follows, Open};
 use fop_core::{FopError, Result};
+use fop_types::NumberMap;
 use std::cmp::Ordering;
 use std::collections::btree_map::{BTreeMap, Entry};
 use std::ops::Range;
@@ -443,7 +443,7 @@ impl PageBreaker {
     }
 
     /// How many ends of parts have been considered, a measure for the work
-    #[must_use]
+    #[cfg(test)]
     pub fn looks(&self) -> u64 {
         self.looks
     }

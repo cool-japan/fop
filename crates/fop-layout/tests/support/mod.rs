@@ -4,8 +4,8 @@
 use fop_context::{CancelToken, CollectSink, Context};
 use fop_core::{ComputedStyle, FoNode, FoTree, NodeId};
 use fop_fonts::{FontPolicy, FontSession, FontSetBuilder, ShapedLine, StandardFonts};
-use fop_layout::area::page::{PageArea, PageNode, PageNodeKind, PageSink};
-use fop_layout::area::page_text;
+use fop_layout::area::line_text;
+use fop_layout::area::{PageArea, PageNode, PageNodeKind, PageSink};
 use fop_layout::{DocumentLayout, Services};
 use fop_resources::{DenyAll, ImageStore, ImageStoreOptions};
 use fop_types::{Length, Result};
@@ -139,7 +139,7 @@ impl Pages {
                 match &node.kind {
                     PageNodeKind::Line { .. } => line = [y, height],
                     PageNodeKind::Text(run) => texts.push(Text {
-                        text: page_text(&run.line),
+                        text: line_text(&run.line),
                         node: node.node,
                         page: page.index,
                         x,

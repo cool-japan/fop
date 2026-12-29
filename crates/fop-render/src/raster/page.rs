@@ -2,30 +2,28 @@
 
 use super::canvas::Canvas;
 use super::glyphs::Glyphs;
-use super::pictures::{File, Pictures};
+use super::pictures::Pictures;
 use super::{RasterFormat, RasterRenderer};
 use crate::engine::Conversion;
+use crate::image_pixels::DocumentImages;
 use crate::paint::{Abilities, Brush, Group, Line, Segment, TileUse};
 use crate::paint::{
-    CompletePage, Frame, HeldPages, LinkArea, Matrix, PageWalker, Painter, Picture, Shape,
-    Surroundings, TextRun, Tiles,
+    CompletePage, Frame, HeldPages, LinkArea, Matrix, PageWalker, Painter, Shape, Surroundings,
+    TextRun, Tiles,
 };
 use fop_core::FoTree;
-use fop_layout::area::page::{PageArea, PageNode, PageSink};
-use fop_layout::AreaTree;
+use fop_layout::area::{PageArea, PageNode, PageSink};
 use fop_resources::ImageId;
 use fop_types::{Length, Result};
 
 /// Paints onto a page. Errors are left in the canvas.
-pub(crate) struct PagePainter<'p, 'a> {
-    /// Has the images of [`Picture::Area`]
-    pub(super) tree: Option<&'a AreaTree>,
+pub(crate) struct PagePainter<'p> {
     pub(super) glyphs: &'p mut Glyphs,
-    pub(super) pictures: &'p mut Pictures<'a>,
+    pub(super) pictures: &'p mut Pictures,
     pub(super) canvas: &'p mut Canvas,
 }
 
-impl PagePainter<'_, '_> {
+impl PagePainter<'_> {
     fn keep(&mut self, result: Result<()>) {
         if let Err(error) = result {
             self.canvas.fail(error);
@@ -33,7 +31,7 @@ impl PagePainter<'_, '_> {
     }
 }
 
-impl Painter for PagePainter<'_, '_> {
+impl Painter for PagePainter<'_> {
     fn begin_clip(&mut self, frame: Frame) {
         self.canvas.begin_clip(frame);
     }
@@ -73,29 +71,16 @@ impl Painter for PagePainter<'_, '_> {
         }
     }
 
-    fn image(&mut self, image: Picture, frame: Frame) {
-        if self.canvas.has_failed() {
-            return;
-        }
-        let file = match image {
-            Picture::Id(id) => Some(File::Id(id)),
-            Picture::Area(area) => {
-                let node = self.tree.and_then(|tree| tree.get(area));
-                node.and_then(|node| node.area.image_data())
-                    .map(File::Bytes)
-            }
-        };
-        if let Some(file) = file {
-            let result = self.pictures.paint(file, frame, self.canvas);
+    fn image(&mut self, image: ImageId, frame: Frame) {
+        if !self.canvas.has_failed() {
+            let result = self.pictures.paint(image, frame, self.canvas);
             self.keep(result);
         }
     }
 
     fn tiles(&mut self, image: ImageId, tiles: &Tiles) {
         if !self.canvas.has_failed() {
-            let result = self
-                .pictures
-                .paint_tiles(File::Id(image), tiles, self.canvas);
+            let result = self.pictures.paint_tiles(image, tiles, self.canvas);
             self.keep(result);
         }
     }
@@ -156,7 +141,7 @@ pub struct RasterPageSink<'a, F> {
     renderer: RasterRenderer,
     format: RasterFormat,
     glyphs: Glyphs,
-    pictures: Pictures<'static>,
+    pictures: Pictures,
     count: usize,
     each: F,
 }
@@ -173,7 +158,7 @@ impl<'a, F: FnMut(usize, Vec<u8>) -> Result<()>> RasterPageSink<'a, F> {
             walker: PageWalker::new(fo_tree, conversion),
             held: HeldPages::default(),
             glyphs: renderer.glyphs(conversion),
-            pictures: Pictures::of(conversion),
+            pictures: Pictures::new(DocumentImages::of(conversion)),
             renderer,
             format,
             count: 0,
@@ -197,7 +182,6 @@ impl<'a, F: FnMut(usize, Vec<u8>) -> Result<()>> RasterPageSink<'a, F> {
             let size = (width, height);
             let mut canvas = self.renderer.canvas(self.count, size, self.format)?;
             let mut painter = PagePainter {
-                tree: None,
                 glyphs: &mut self.glyphs,
                 pictures: &mut self.pictures,
                 canvas: &mut canvas,

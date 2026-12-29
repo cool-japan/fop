@@ -3,7 +3,8 @@
 //! Which `fo:simple-page-master` a page has is a function of its number and of what is on
 //! it, so that the breaker can ask about pages that may never exist.
 
-use crate::area::page::{open, Decoration, PageNode, PageNodeKind};
+use crate::area::{open, Decoration, PageNode, PageNodeKind};
+use crate::events::UNKNOWN_FLOW_NAME;
 use crate::flow::axes::{Axes, LogicalPoint, LogicalRect, LogicalSize, PhysicalRect};
 use crate::flow::inline::place::Reference;
 use crate::flow::page::columns::Columns;
@@ -18,15 +19,6 @@ use fop_types::{DiagnosticCode, Length};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-
-/// All page masters of a sequence are used up, or none of the alternatives fits a page.
-pub const NO_MASTER_LEFT: EventId = EventId::new("layout.no-page-master-left");
-/// A page sequence master refers to a page master that does not exist.
-pub const UNKNOWN_MASTER: EventId = EventId::new("layout.unknown-page-master");
-/// Two page masters or page sequence masters have the same name.
-pub const REPEATED_MASTER: EventId = EventId::new("layout.repeated-page-master");
-/// The `flow-name` of an `fo:flow` is not the `region-name` of the region body.
-pub const UNKNOWN_FLOW_NAME: EventId = EventId::new("layout.unknown-flow-name");
 
 /// All page masters of a document
 #[derive(Debug)]
@@ -458,7 +450,7 @@ impl Region {
     }
 
     /// Opens the viewport if the content is turned or clipped. The caller
-    /// [closes](crate::area::page::close) it after the content.
+    /// [closes](crate::area::close) it after the content.
     pub fn begin(&self, nodes: &mut Vec<PageNode>) -> Option<usize> {
         let clip = clips(&self.style);
         let transform = self.transform();

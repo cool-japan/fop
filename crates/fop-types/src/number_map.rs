@@ -1,6 +1,6 @@
-//! Maps whose keys are numbers of this crate
+//! Maps whose keys are numbers that the program itself gives out
 //!
-//! The keys are numbers of nodes, frames and glyphs, and addresses of shared objects. No
+//! Such keys are numbers of nodes, frames and glyphs, and addresses of shared objects. No
 //! document can choose them, so that a hash that is quick is enough. Names and ids of a
 //! document stay in the maps of the standard library, which no choice of keys makes slow.
 

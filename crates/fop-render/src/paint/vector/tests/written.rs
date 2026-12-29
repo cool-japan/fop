@@ -5,7 +5,7 @@ use crate::pdf::{PdfCompliance, PdfDocument, PdfRenderer, PdfValidator, Validati
 use crate::sheet::{page, Nodes, Sheet};
 use crate::svg::base64_encode;
 use crate::text::TextRenderer;
-use fop_layout::area::page::PageSink;
+use fop_layout::area::PageSink;
 
 /// The figure of the document `report/statistics` of the corpus
 fn bar() -> Vec<u8> {

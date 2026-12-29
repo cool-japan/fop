@@ -35,7 +35,7 @@
 use fop_context::{Context, ContextBuilder, Limits};
 use fop_core::FoTree;
 use fop_fonts::{FontPolicy, FontSession, FontSet, StandardFonts};
-use fop_layout::area::page::PageSink;
+use fop_layout::area::PageSink;
 use fop_layout::{DocumentLayout, Services};
 use fop_resources::{ImageStore, ImageStoreOptions, PolicyResolver, ResourceResolver, Uri};
 use fop_types::Result;

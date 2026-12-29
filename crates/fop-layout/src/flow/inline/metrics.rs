@@ -9,7 +9,6 @@ use super::baseline::{line_height, Baselines, Heights};
 use super::items::{InlineKind, Object, Piece};
 use crate::flow::element::Elastic;
 use crate::flow::frame::{Frame, FrameId, SpaceSpec};
-use crate::flow::hash::NumberMap;
 use crate::flow::style::TextStyles;
 use crate::flow::Mpt;
 use fop_core::style::{
@@ -19,6 +18,7 @@ use fop_core::style::{
 use fop_core::{ComputedStyle, FoNodeData, FoTree};
 use fop_fonts::{FontSession, LineMetrics};
 use fop_types::Length;
+use fop_types::NumberMap;
 use std::sync::Arc;
 
 /// How far something reaches above and below a baseline

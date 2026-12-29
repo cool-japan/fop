@@ -2,26 +2,23 @@
 
 use super::breaker::{Chosen, Part, Place};
 use super::inserts::{InsertKind, InsertRange, Inserts};
-use super::master::{Choices, Region, UNKNOWN_FLOW_NAME};
-use crate::area::page::{append, close, PageNode};
+use super::master::{Choices, Region};
+use crate::area::{append, close, PageNode};
+use crate::events::{CONTENT_OVERFLOW, REPEATED_FLOW_NAME, UNKNOWN_FLOW_NAME};
 use crate::flow::block::source::{report_lines, FlowSource, Surroundings};
 use crate::flow::block::{BlockItem, BlockSource, Measure, Progress};
 use crate::flow::build::{build_part, height, paint_fixed};
 use crate::flow::element::List;
 use crate::flow::inline::place::Reference;
 use crate::flow::reference::{References, Retriever};
-use crate::flow::style::CONTENT_OVERFLOW;
 use crate::flow::tree::{FrameIds, Visit, Walk};
 use crate::flow::{LayoutContext, Mpt};
 use crate::Services;
-use fop_context::{Event, EventId, Severity};
+use fop_context::{Event, Severity};
 use fop_core::style::Overflow;
 use fop_core::{FoNodeData, FoTree, NodeId, Result};
 use fop_types::Length;
 use std::collections::HashMap;
-
-/// A page sequence has more than one `fo:static-content` for a region.
-pub const REPEATED_FLOW_NAME: EventId = EventId::new("layout.repeated-flow-name");
 
 /// The static content for what stands above the footnotes
 pub const FOOTNOTE_SEPARATOR: &str = "xsl-footnote-separator";

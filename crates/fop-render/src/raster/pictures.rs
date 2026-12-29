@@ -1,10 +1,8 @@
 //! The pictures of a document as pixels for the page.
 
 use super::canvas::Canvas;
-use crate::engine::Conversion;
-use crate::image_pixels::{shown, turn, DocumentImages, LoadedImage, Pixels};
+use crate::image_pixels::{shown, turn, DocumentImages, Pixels};
 use crate::paint::{Frame, Tiles};
-use fop_context::Context;
 use fop_resources::{ImageId, Orientation, Raster};
 use fop_types::{FopError, Result};
 use std::collections::HashMap;
@@ -15,23 +13,12 @@ use tiny_skia::{IntSize, Pixmap, Transform};
 /// together. The one in use does not count.
 const CACHE_BYTES: usize = 64 << 20;
 
-/// Where a picture comes from
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) enum File<'a> {
-    /// The file in the area tree
-    Bytes(&'a [u8]),
-    /// One that layout has loaded
-    Id(ImageId),
-}
-
 /// The pictures that were painted lately. Equal ones are decoded once.
 #[derive(Debug)]
-pub(super) struct Pictures<'a> {
-    context: Context,
-    /// Those of the conversion
-    loaded: Option<DocumentImages>,
-    /// Its number for each file. `None` if it cannot be shown, which is reported.
-    known: HashMap<File<'a>, Option<Picture>>,
+pub(super) struct Pictures {
+    loaded: DocumentImages,
+    /// What is known of each. `None` if it cannot be shown, which is reported.
+    known: HashMap<ImageId, Option<Picture>>,
     ready: HashMap<(usize, Reduction), Ready>,
     bytes: usize,
     /// Most bytes of `ready`
@@ -60,25 +47,15 @@ struct Ready {
 /// A picture, the way from the unit square to the page, and the pixels for it
 type Prepared = (Picture, Transform, Reduction, Arc<Pixmap>);
 
-impl<'a> Pictures<'a> {
-    /// Problems become events of this context, whose limits hold for the files.
-    pub fn new(context: Context) -> Self {
+impl Pictures {
+    pub fn new(loaded: DocumentImages) -> Self {
         Self {
-            context,
-            loaded: None,
+            loaded,
             known: HashMap::new(),
             ready: HashMap::new(),
             bytes: 0,
             maximum: CACHE_BYTES,
             clock: 0,
-        }
-    }
-
-    /// For [`File::Id`]
-    pub fn of(conversion: &Conversion) -> Self {
-        Self {
-            loaded: Some(DocumentImages::of(conversion)),
-            ..Self::new(conversion.context().clone())
         }
     }
 
@@ -88,8 +65,8 @@ impl<'a> Pictures<'a> {
     /// # Errors
     ///
     /// Whatever has to end the job
-    pub fn paint(&mut self, file: File<'a>, frame: Frame, canvas: &mut Canvas) -> Result<()> {
-        if let Some((picture, onto, reduction, pixmap)) = self.prepare(file, frame, canvas)? {
+    pub fn paint(&mut self, image: ImageId, frame: Frame, canvas: &mut Canvas) -> Result<()> {
+        if let Some((picture, onto, reduction, pixmap)) = self.prepare(image, frame, canvas)? {
             paint_reduced(&pixmap, (picture.size, reduction), onto, canvas);
         }
         Ok(())
@@ -102,11 +79,11 @@ impl<'a> Pictures<'a> {
     /// Those of [`Self::paint`]
     pub fn paint_tiles(
         &mut self,
-        file: File<'a>,
+        image: ImageId,
         tiles: &Tiles,
         canvas: &mut Canvas,
     ) -> Result<()> {
-        if let Some((.., onto, _, pixmap)) = self.prepare(file, tiles.first, canvas)? {
+        if let Some((.., onto, _, pixmap)) = self.prepare(image, tiles.first, canvas)? {
             // The last pixels of a reduced picture may stand for fewer than the others. They
             // get the same room, because the next picture has to follow at once.
             let (columns, rows) = (pixmap.width() as f32, pixmap.height() as f32);
@@ -119,21 +96,21 @@ impl<'a> Pictures<'a> {
     /// What has to be known to paint a picture in this frame
     fn prepare(
         &mut self,
-        file: File<'a>,
+        image: ImageId,
         frame: Frame,
         canvas: &Canvas,
     ) -> Result<Option<Prepared>> {
-        let picture = match self.known.get(&file) {
+        let picture = match self.known.get(&image) {
             Some(picture) => *picture,
             None => {
                 let number = self.known.len();
-                let picture = shown(self.open(file))?;
+                let picture = shown(self.open(image))?;
                 let picture = picture.map(|(size, orientation)| Picture {
                     number,
                     size,
                     orientation,
                 });
-                self.known.insert(file, picture);
+                self.known.insert(image, picture);
                 picture
             }
         };
@@ -144,40 +121,19 @@ impl<'a> Pictures<'a> {
             .placed((frame.x, frame.y), (frame.width, frame.height))
             .pre_concat(turned(picture.orientation));
         let reduction = reduction(picture.size, onto);
-        let pixmap = self.pixmap(file, picture, reduction)?;
+        let pixmap = self.pixmap(image, picture, reduction)?;
         Ok(pixmap.map(|pixmap| (picture, onto, reduction, pixmap)))
     }
 
-    /// Calls `with` for the images that have this one.
-    fn load<T>(
-        &self,
-        file: File<'_>,
-        with: impl FnOnce(&DocumentImages, &LoadedImage) -> Result<T>,
-    ) -> Result<T> {
-        match (file, &self.loaded) {
-            (File::Bytes(file), _) => {
-                // The store ends here, because it would keep a copy of the file.
-                let images = DocumentImages::new(self.context.clone());
-                with(&images, &images.load(file)?)
-            }
-            (File::Id(id), Some(images)) => with(images, &images.get(id)?),
-            (File::Id(id), None) => Err(FopError::Image(format!(
-                "there is no store with the image {id:?}"
-            ))),
-        }
-    }
-
     /// Size and orientation of the stored picture
-    fn open(&self, file: File<'_>) -> Result<((u32, u32), Orientation)> {
-        self.load(file, |_, image| {
-            let info = &image.info;
-            Ok(((info.width, info.height), info.orientation))
-        })
+    fn open(&self, image: ImageId) -> Result<((u32, u32), Orientation)> {
+        let info = self.loaded.get(image)?.info;
+        Ok(((info.width, info.height), info.orientation))
     }
 
     fn pixmap(
         &mut self,
-        file: File<'a>,
+        image: ImageId,
         picture: Picture,
         reduction: Reduction,
     ) -> Result<Option<Arc<Pixmap>>> {
@@ -187,8 +143,10 @@ impl<'a> Pictures<'a> {
             ready.last_use = self.clock;
             return Ok(Some(Arc::clone(&ready.pixmap)));
         }
-        let Some(raster) = shown(self.load(file, |images, image| images.decode(image)))? else {
-            self.known.insert(file, None);
+        let decoded = self.loaded.get(image);
+        let decoded = decoded.and_then(|image| self.loaded.decode(&image));
+        let Some(raster) = shown(decoded)? else {
+            self.known.insert(image, None);
             return Ok(None);
         };
         let pixmap = Arc::new(reduced(pixmap(&raster)?, reduction)?);
@@ -330,8 +288,10 @@ pub(super) fn pixmap(raster: &Raster) -> Result<Pixmap> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::image_pixels::shown;
     use crate::image_pixels::tests::png_file;
     use fop_context::CollectSink;
+    use fop_context::Context;
     use oxiarc_png::{BitDepth, ColorType};
     use std::sync::Arc;
 
@@ -339,6 +299,15 @@ mod tests {
     fn file((width, height): (u32, u32), samples: &[u8]) -> Vec<u8> {
         let (color, depth) = (ColorType::Grayscale, BitDepth::Eight);
         png_file((width, height), color, depth, None, samples)
+    }
+
+    /// Paints a file as if it were in the document.
+    fn paint(pictures: &mut Pictures, file: &[u8], canvas: &mut Canvas) {
+        let image = shown(pictures.loaded.load(file)).expect("test: images");
+        if let Some(image) = image {
+            let result = pictures.paint(image.id, FRAME, canvas);
+            result.expect("test: painted");
+        }
     }
 
     fn canvas() -> Canvas {
@@ -383,10 +352,8 @@ mod tests {
         let samples: Vec<u8> = (0..80 * 80).map(|at| (at % 2) as u8 * 255).collect();
         let file = file((80, 80), &samples);
         let mut canvas = canvas();
-        let mut pictures = Pictures::new(Context::default());
-        pictures
-            .paint(File::Bytes(&file), FRAME, &mut canvas)
-            .expect("test");
+        let mut pictures = Pictures::new(DocumentImages::new(Context::default()));
+        paint(&mut pictures, &file, &mut canvas);
         let page = canvas.finish().expect("test: page");
         for pixel in page.pixels() {
             assert_eq!((pixel.red(), pixel.alpha()), (128, 255));
@@ -396,11 +363,11 @@ mod tests {
     #[test]
     fn only_the_latest_pictures_stay() {
         let files: Vec<Vec<u8>> = (0..5).map(|gray| file((10, 10), &[gray; 100])).collect();
-        let mut pictures = Pictures::new(Context::default());
+        let mut pictures = Pictures::new(DocumentImages::new(Context::default()));
         // Two of 10 x 10 pixels with 4 bytes each
         pictures.maximum = 900;
         let mut canvas = canvas();
-        let numbers = |pictures: &Pictures<'_>| {
+        let numbers = |pictures: &Pictures| {
             let keys = pictures.ready.keys();
             let mut numbers: Vec<usize> = keys.map(|(number, _)| *number).collect();
             numbers.sort_unstable();
@@ -414,24 +381,16 @@ mod tests {
             (3, vec![2, 3]),
             (4, vec![3, 4]),
         ] {
-            let result = pictures.paint(File::Bytes(&files[at]), FRAME, &mut canvas);
-            result.expect("test: painted");
+            paint(&mut pictures, &files[at], &mut canvas);
             assert_eq!(numbers(&pictures), expected);
             assert_eq!(pictures.bytes, 400 * expected.len());
         }
         // One that is too large to stay is painted all the same.
         pictures.maximum = 399;
         let last = file((10, 10), &[200; 100]);
-        let mut pictures = Pictures {
-            context: Context::default(),
-            known: HashMap::new(),
-            ready: HashMap::new(),
-            ..pictures
-        };
+        pictures.ready.clear();
         pictures.bytes = 0;
-        pictures
-            .paint(File::Bytes(&last), FRAME, &mut canvas)
-            .expect("test");
+        paint(&mut pictures, &last, &mut canvas);
         assert_eq!((pictures.ready.len(), pictures.bytes), (0, 0));
         let page = canvas.finish().expect("test: page");
         assert_eq!(page.pixel(10, 10).map(|pixel| pixel.red()), Some(200));
@@ -445,14 +404,12 @@ mod tests {
         limits.max_image_pixels = Some(99);
         let context = Context::builder().limits(limits);
         let context = context.sink(Arc::clone(&sink) as _).build();
-        let mut pictures = Pictures::new(context.expect("test: context"));
+        let mut pictures = Pictures::new(DocumentImages::new(context.expect("test: context")));
         let large = file((10, 10), &[0; 100]);
         let small = file((11, 9), &[7; 99]);
         let mut canvas = canvas();
         for file in [&large, &large, &small] {
-            pictures
-                .paint(File::Bytes(file), FRAME, &mut canvas)
-                .expect("test");
+            paint(&mut pictures, file, &mut canvas);
         }
         let page = canvas.finish().expect("test: page");
         assert_eq!(page.pixel(10, 10).map(|pixel| pixel.red()), Some(7));

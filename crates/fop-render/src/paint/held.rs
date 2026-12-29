@@ -1,7 +1,7 @@
 //! Pages that wait for content which depends on later ones
 
 use super::LateContent;
-use fop_layout::area::page::{PageArea, PageNode, PageNodeKind};
+use fop_layout::area::{PageArea, PageNode, PageNodeKind};
 use fop_types::{FopError, Result};
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -126,7 +126,7 @@ pub(crate) fn without_content(page: u32, place: u32) -> FopError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fop_layout::area::page::open;
+    use fop_layout::area::open;
 
     fn page(index: u32, late: &[u32]) -> PageArea {
         let mut nodes = Vec::new();

@@ -9,7 +9,7 @@ use crate::written::{applied, corners, ps_pages, svg_filled, then, Filled, NONE}
 use fop_context::Context;
 use fop_core::style::{BorderStyle, Visibility};
 use fop_core::FoTree;
-use fop_layout::area::page::{Decoration, PageArea, PageNode, PageNodeKind, PageSink};
+use fop_layout::area::{Decoration, PageArea, PageNode, PageNodeKind, PageSink};
 use fop_render::{Conversion, Engine};
 use fop_resources::ImageId;
 

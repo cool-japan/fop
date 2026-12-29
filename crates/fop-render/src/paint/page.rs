@@ -1,17 +1,14 @@
 //! Walking over the finished pages of the layout engine
 
 use super::background::Tiles;
-use super::{is_vector, shape, Frame, LinkArea, Painter, Picture, Shape, Target, TextRun};
+use super::{is_vector, shape, Frame, LinkArea, Painter, Target, TextRun};
 use super::{Placed, Vectors};
 use crate::engine::Conversion;
 use fop_context::{Event, EventId, Severity};
-use fop_core::style::{
-    self, BackgroundAttachment, BackgroundImage, Keyword, RuleStyle, Visibility,
-};
+use fop_core::style::{self, BackgroundAttachment, BackgroundImage, BorderStyle, Visibility};
 use fop_core::{ComputedStyle, FoNodeData, FoTree, NodeId};
-use fop_layout::area::page::{Decoration, LinkTarget, PageNode, PageNodeKind};
-use fop_layout::area::BorderStyle;
-use fop_layout::flow::style::is_turned;
+use fop_layout::area::{Decoration, LinkTarget, PageNode, PageNodeKind};
+use fop_layout::flow::is_turned;
 use fop_resources::{ImageError, ImageId};
 use fop_types::{FopError, Length, Result, StopReason};
 use std::collections::{HashMap, HashSet};
@@ -264,7 +261,10 @@ impl<'a> PageWalker<'a> {
                 }
                 PageNodeKind::Leader(leader) => {
                     if is_visible(&leader.style) {
-                        paint_rule(&leader.style, place, painter);
+                        let (style, color) = (&leader.style, leader.style.text.color);
+                        for shape in shape::rule(place, style.leader.rule_style, color) {
+                            painter.shape(&shape);
+                        }
                     }
                 }
                 PageNodeKind::Image(image) => {
@@ -274,7 +274,7 @@ impl<'a> PageWalker<'a> {
                             self.vectors
                                 .paint(&self.conversion, &image, place, painter)?;
                         } else {
-                            painter.image(Picture::Id(*image), place);
+                            painter.image(*image, place);
                         }
                     }
                 }
@@ -464,24 +464,6 @@ pub(crate) fn is_visible(style: &ComputedStyle) -> bool {
     style.stacking.visibility == Visibility::Visible
 }
 
-fn paint_rule(style: &ComputedStyle, place: Frame, painter: &mut impl Painter) {
-    let color = style.text.color;
-    let is_empty = place.width <= 0.0 || place.height <= 0.0 || color.is_transparent();
-    match style.leader.rule_style {
-        _ if is_empty => {}
-        RuleStyle::None => {}
-        RuleStyle::Solid => painter.shape(&Shape::Rectangle {
-            frame: place,
-            color,
-        }),
-        style => {
-            for shape in shape::rule(place, place.height, style.as_str(), color) {
-                painter.shape(&shape);
-            }
-        }
-    }
-}
-
 /// The borders of a box in the order top, right, bottom, left, and the radii of its
 /// corners in the order top left, top right, bottom right, bottom left
 struct Edges {
@@ -514,7 +496,7 @@ impl Edges {
         }
         let [top, right, bottom, left] = decoration.open;
         let cut = [top || left, top || right, bottom || right, bottom || left];
-        let styles = sides.map(|side| border_style(side.style));
+        let styles = sides.map(|side| side.style);
         Self {
             widths: std::array::from_fn(|side| {
                 let is_there = !decoration.open[side]
@@ -532,21 +514,6 @@ impl Edges {
                 }
             }),
         }
-    }
-}
-
-fn border_style(style: style::BorderStyle) -> BorderStyle {
-    match style {
-        style::BorderStyle::None => BorderStyle::None,
-        style::BorderStyle::Hidden => BorderStyle::Hidden,
-        style::BorderStyle::Dotted => BorderStyle::Dotted,
-        style::BorderStyle::Dashed => BorderStyle::Dashed,
-        style::BorderStyle::Solid => BorderStyle::Solid,
-        style::BorderStyle::Double => BorderStyle::Double,
-        style::BorderStyle::Groove => BorderStyle::Groove,
-        style::BorderStyle::Ridge => BorderStyle::Ridge,
-        style::BorderStyle::Inset => BorderStyle::Inset,
-        style::BorderStyle::Outset => BorderStyle::Outset,
     }
 }
 

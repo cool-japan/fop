@@ -685,11 +685,9 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// A 16-byte file identifier that depends only on a seed.
-///
-/// Documents get an identifier of their own when none is set; use this one for tests
-/// and for output that has to be reproducible.
-pub fn generate_file_id(seed: &str) -> Vec<u8> {
+/// A 16-byte file identifier that depends only on a seed
+#[cfg(test)]
+pub(crate) fn generate_file_id(seed: &str) -> Vec<u8> {
     md5(&[seed.as_bytes()]).to_vec()
 }
 

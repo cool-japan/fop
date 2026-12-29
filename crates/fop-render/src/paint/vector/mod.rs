@@ -290,7 +290,7 @@ impl Vectors {
         }
         if !painter.abilities().vectors {
             self.report(conversion, image, lost_text(&scene))?;
-            painter.image(super::Picture::Id(image.0), frame);
+            painter.image(image.0, frame);
             return Ok(());
         }
         self.report(conversion, image, scene.notes.clone())?;

@@ -3,7 +3,7 @@
 use super::breaks::{all_words, document, ids, shape, words, LAST};
 use super::support::Rng;
 use super::text::Job;
-use crate::area::page::PageArea;
+use crate::area::PageArea;
 use crate::flow::inline::collect::WORK;
 
 /// The width of the body of each page

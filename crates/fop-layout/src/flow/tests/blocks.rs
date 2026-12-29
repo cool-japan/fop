@@ -4,7 +4,7 @@
 //! millipoints from the corner of the body.
 
 use super::text::{document, events, lines, Job, EDGE};
-use crate::area::page::{PageArea, PageNodeKind};
+use crate::area::{PageArea, PageNodeKind};
 use crate::flow::block::Anchor;
 use crate::flow::element::Elastic;
 use crate::flow::inline::collect::WORK;

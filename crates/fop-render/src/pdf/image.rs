@@ -5,12 +5,8 @@
 //! transparency as a soft mask.
 
 use super::document::object::{ObjectRef, ObjectWriter, PdfDict, PdfValue, StreamData};
-use super::document::PdfDocument;
-use crate::image::ImageInfo;
 use crate::image_pixels::{big_endian, DocumentImages, LoadedImage, Pixels};
-use fop_context::Context;
-use fop_layout::{AreaId, AreaTree};
-use fop_resources::{ColorModel, ImageFormat, ImageId, JpegStream, Orientation, Raster};
+use fop_resources::{ColorModel, JpegStream, Orientation, Raster};
 use fop_resources::{RasterColor, Samples};
 use fop_types::{FopError, Result};
 use oxiarc_deflate::zlib_compress;
@@ -70,89 +66,12 @@ pub struct ImageUse {
     pub orientation: Orientation,
 }
 
-/// The images that a document has already, so that each of them is stored once
-#[derive(Debug)]
-pub(super) struct ImageCollection {
-    images: DocumentImages,
-    known: HashMap<ImageId, Option<ImageUse>>,
-}
-
-impl ImageCollection {
-    /// An empty one; problems become events of `context`.
-    pub fn new(context: Context) -> Self {
-        Self {
-            images: DocumentImages::new(context),
-            known: HashMap::new(),
-        }
-    }
-
-    /// Adds the images of an area tree to the document and returns them by their
-    /// areas. Those that cannot be shown are reported and left out.
-    pub fn collect(
-        &mut self,
-        tree: &AreaTree,
-        document: &mut PdfDocument,
-    ) -> Result<HashMap<AreaId, ImageUse>> {
-        self.images.convert(tree, &mut self.known, |images, image| {
-            let object = ImageXObject::new(images, image)?;
-            let orientation = object.orientation;
-            Ok(ImageUse {
-                index: document.add_image_xobject(object),
-                orientation,
-            })
-        })
-    }
-}
-
 impl ImageXObject {
-    /// Create an XObject from an image file of any format that can be decoded
-    ///
-    /// # Errors
-    ///
-    /// If the image is damaged, too large, or of an unknown kind.
+    /// An image file of any format that can be decoded
+    #[cfg(test)]
     pub fn from_bytes(file: &[u8]) -> Result<Self> {
         let images = DocumentImages::silent();
         Self::new(&images, &images.load(file)?)
-    }
-
-    /// Create an XObject from ImageInfo
-    ///
-    /// # Errors
-    ///
-    /// Like [`Self::from_bytes`]
-    pub fn from_image_info(info: &ImageInfo) -> Result<Self> {
-        Self::from_bytes(&info.data)
-    }
-
-    /// Create an XObject from JPEG data
-    ///
-    /// The file is embedded unchanged with the DCTDecode filter, unless it is of a
-    /// kind that PDF does not allow; then its samples are.
-    ///
-    /// # Errors
-    ///
-    /// If this is not a JPEG file, and like [`Self::from_bytes`]
-    pub fn from_jpeg(jpeg_data: &[u8]) -> Result<Self> {
-        Self::of_format(jpeg_data, ImageFormat::Jpeg)
-    }
-
-    /// Create an XObject from PNG data
-    ///
-    /// # Errors
-    ///
-    /// If this is not a PNG file, and like [`Self::from_bytes`]
-    pub fn from_png(png_data: &[u8]) -> Result<Self> {
-        Self::of_format(png_data, ImageFormat::Png)
-    }
-
-    fn of_format(file: &[u8], expected: ImageFormat) -> Result<Self> {
-        let format = ImageFormat::detect(file);
-        if format != expected {
-            return Err(FopError::Image(format!(
-                "this is not a {expected} image (format: {format})"
-            )));
-        }
-        Self::from_bytes(file)
     }
 
     pub(super) fn new(images: &DocumentImages, image: &LoadedImage) -> Result<Self> {
@@ -348,48 +267,6 @@ impl ImageXObject {
         writer.write_stream(target, dict, &self.data, StreamData::Verbatim)?;
         Ok(target)
     }
-
-    /// Generate the PDF XObject dictionary up to the start of the stream
-    ///
-    /// The ICC profile and the soft mask are objects of their own, which this
-    /// cannot refer to; [`PdfDocument`] writes them.
-    pub fn to_pdf_stream(&self, object_id: u32) -> String {
-        let mut result = format!("{object_id} 0 obj\n<<\n/Type /XObject\n/Subtype /Image\n");
-        let space = match &self.palette {
-            Some(palette) => {
-                let colors = palette.as_flattened().iter();
-                let colors: String = colors.map(|byte| format!("{byte:02X}")).collect();
-                let last = palette.len().saturating_sub(1);
-                format!("[/Indexed /{} {last} <{colors}>]", self.color_space)
-            }
-            None => format!("/{}", self.color_space),
-        };
-        result.push_str(&format!(
-            "/Width {}\n/Height {}\n/ColorSpace {space}\n/BitsPerComponent {}\n/Filter /{}\n",
-            self.width, self.height, self.bits_per_component, self.filter
-        ));
-        if self.inverted {
-            let ranges = vec!["1 0"; self.components()].join(" ");
-            result.push_str(&format!("/Decode [{ranges}]\n"));
-        }
-        if let Some(transform) = self.color_transform {
-            result.push_str(&format!("/DecodeParms <</ColorTransform {transform}>>\n"));
-        }
-        result.push_str(&format!("/Length {}\n>>\nstream\n", self.data.len()));
-
-        // Binary data will be added separately
-        result
-    }
-
-    /// Get the stream data
-    pub fn stream_data(&self) -> &[u8] {
-        &self.data
-    }
-
-    /// Get the stream end marker
-    pub fn stream_end() -> &'static str {
-        "\nendstream\nendobj\n"
-    }
 }
 
 fn compress(data: &[u8]) -> Result<Vec<u8>> {
@@ -413,186 +290,6 @@ mod pixel_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::image::ImageFormat;
-
-    // Minimal JPEG header (SOI + SOF0 + EOI)
-    fn minimal_jpeg() -> Vec<u8> {
-        vec![
-            0xFF, 0xD8, // SOI (Start of Image)
-            0xFF, 0xE0, // APP0
-            0x00, 0x10, // Length
-            0x4A, 0x46, 0x49, 0x46, 0x00, // "JFIF\0"
-            0x01, 0x01, // Version 1.1
-            0x00, // Density units
-            0x00, 0x01, 0x00, 0x01, // X and Y density
-            0x00, 0x00, // Thumbnail size
-            0xFF, 0xC0, // SOF0 (Start of Frame, baseline DCT)
-            0x00, 0x11, // Length
-            0x08, // Precision (8 bits)
-            0x00, 0x64, // Height (100)
-            0x00, 0x64, // Width (100)
-            0x03, // Number of components (RGB)
-            0x01, 0x22, 0x00, // Component 1 (Y)
-            0x02, 0x11, 0x01, // Component 2 (Cb)
-            0x03, 0x11, 0x01, // Component 3 (Cr)
-            0xFF, 0xD9, // EOI (End of Image)
-        ]
-    }
-
-    #[test]
-    fn test_jpeg_xobject_creation() {
-        let jpeg_data = minimal_jpeg();
-        let xobject = ImageXObject::from_jpeg(&jpeg_data).expect("test: should succeed");
-
-        assert_eq!(xobject.width, 100);
-        assert_eq!(xobject.height, 100);
-        assert_eq!(xobject.color_space, "DeviceRGB");
-        assert_eq!(xobject.bits_per_component, 8);
-        assert_eq!(xobject.filter, "DCTDecode");
-        assert_eq!(xobject.data.len(), jpeg_data.len());
-    }
-
-    #[test]
-    fn test_jpeg_xobject_pdf_stream() {
-        let jpeg_data = minimal_jpeg();
-        let xobject = ImageXObject::from_jpeg(&jpeg_data).expect("test: should succeed");
-        let pdf_stream = xobject.to_pdf_stream(5);
-
-        assert!(pdf_stream.contains("5 0 obj"));
-        assert!(pdf_stream.contains("/Type /XObject"));
-        assert!(pdf_stream.contains("/Subtype /Image"));
-        assert!(pdf_stream.contains("/Width 100"));
-        assert!(pdf_stream.contains("/Height 100"));
-        assert!(pdf_stream.contains("/ColorSpace /DeviceRGB"));
-        assert!(pdf_stream.contains("/BitsPerComponent 8"));
-        assert!(pdf_stream.contains("/Filter /DCTDecode"));
-        assert!(pdf_stream.contains(&format!("/Length {}", jpeg_data.len())));
-        assert!(pdf_stream.contains("stream"));
-    }
-
-    #[test]
-    fn test_jpeg_xobject_stream_data() {
-        let jpeg_data = minimal_jpeg();
-        let xobject = ImageXObject::from_jpeg(&jpeg_data).expect("test: should succeed");
-        let stream_data = xobject.stream_data();
-
-        assert_eq!(stream_data, &jpeg_data[..]);
-    }
-
-    #[test]
-    fn test_jpeg_xobject_stream_end() {
-        let end = ImageXObject::stream_end();
-        assert_eq!(end, "\nendstream\nendobj\n");
-    }
-
-    /// Create a minimal valid PNG image (1x1 red pixel)
-    fn create_test_png() -> Vec<u8> {
-        let mut png_data = Vec::new();
-        let mut encoder = oxiarc_png::Encoder::new(&mut png_data, 1, 1);
-        encoder.set_color(oxiarc_png::ColorType::Rgb);
-        encoder.set_depth(oxiarc_png::BitDepth::Eight);
-
-        let mut writer = encoder.write_header().expect("test: should succeed");
-        let data = vec![255, 0, 0]; // Red pixel
-        writer
-            .write_image_data(&data)
-            .expect("test: should succeed");
-        drop(writer);
-
-        png_data
-    }
-
-    #[test]
-    fn test_png_xobject_creation() {
-        let png_data = create_test_png();
-        let xobject = ImageXObject::from_png(&png_data).expect("test: should succeed");
-
-        assert_eq!(xobject.width, 1);
-        assert_eq!(xobject.height, 1);
-        assert_eq!(xobject.color_space, "DeviceRGB");
-        assert_eq!(xobject.bits_per_component, 8);
-        assert_eq!(xobject.filter, "FlateDecode");
-        assert!(!xobject.data.is_empty());
-    }
-
-    #[test]
-    fn test_png_xobject_pdf_stream() {
-        let png_data = create_test_png();
-        let xobject = ImageXObject::from_png(&png_data).expect("test: should succeed");
-        let pdf_stream = xobject.to_pdf_stream(6);
-
-        assert!(pdf_stream.contains("6 0 obj"));
-        assert!(pdf_stream.contains("/Type /XObject"));
-        assert!(pdf_stream.contains("/Subtype /Image"));
-        assert!(pdf_stream.contains("/Width 1"));
-        assert!(pdf_stream.contains("/Height 1"));
-        assert!(pdf_stream.contains("/ColorSpace /DeviceRGB"));
-        assert!(pdf_stream.contains("/BitsPerComponent 8"));
-        assert!(pdf_stream.contains("/Filter /FlateDecode"));
-        assert!(pdf_stream.contains("stream"));
-    }
-
-    #[test]
-    fn test_strip_alpha_rgba() {
-        let rgba = vec![
-            255, 0, 0, 255, // Red with full alpha
-            0, 255, 0, 128, // Green with half alpha
-        ];
-
-        let rgb = pixel_tests::colors(oxiarc_png::ColorType::Rgba, 2, &rgba);
-
-        assert_eq!(rgb, vec![255, 0, 0, 0, 255, 0]);
-    }
-
-    #[test]
-    fn test_strip_alpha_grayscale() {
-        let ga = vec![
-            128, 255, // Gray 128 with full alpha
-            64, 128, // Gray 64 with half alpha
-        ];
-
-        let gray = pixel_tests::colors(oxiarc_png::ColorType::GrayscaleAlpha, 2, &ga);
-
-        assert_eq!(gray, vec![128, 64]);
-    }
-
-    #[test]
-    fn test_from_image_info_jpeg() {
-        let jpeg_data = minimal_jpeg();
-        let image_info = ImageInfo {
-            format: ImageFormat::JPEG,
-            width_px: 100,
-            height_px: 100,
-            bits_per_component: 8,
-            color_space: "DeviceRGB".to_string(),
-            data: jpeg_data,
-        };
-
-        let xobject = ImageXObject::from_image_info(&image_info).expect("test: should succeed");
-        assert_eq!(xobject.filter, "DCTDecode");
-    }
-
-    #[test]
-    fn test_from_image_info_unknown() {
-        let image_info = ImageInfo {
-            format: ImageFormat::Unknown,
-            width_px: 100,
-            height_px: 100,
-            bits_per_component: 8,
-            color_space: "DeviceRGB".to_string(),
-            data: vec![],
-        };
-
-        let result = ImageXObject::from_image_info(&image_info);
-        assert!(result.is_err());
-    }
-}
-
-#[cfg(test)]
-mod tests_extended {
-    use super::*;
-
-    // ── JPEG magic bytes and header ──────────────────────────────────────────
 
     /// The headers of a JPEG file, without a scan
     fn minimal_jpeg() -> Vec<u8> {
@@ -615,262 +312,77 @@ mod tests_extended {
         ]
     }
 
-    fn create_test_png_1x1() -> Vec<u8> {
-        let mut png_data = Vec::new();
-        let mut encoder = oxiarc_png::Encoder::new(&mut png_data, 1, 1);
-        encoder.set_color(oxiarc_png::ColorType::Rgb);
+    fn png(size: u32, color: oxiarc_png::ColorType, samples: &[u8]) -> Vec<u8> {
+        let mut file = Vec::new();
+        let mut encoder = oxiarc_png::Encoder::new(&mut file, size, size);
+        encoder.set_color(color);
         encoder.set_depth(oxiarc_png::BitDepth::Eight);
         let mut writer = encoder.write_header().expect("test: should succeed");
         writer
-            .write_image_data(&[255u8, 0, 0])
+            .write_image_data(samples)
             .expect("test: should succeed");
         drop(writer);
-        png_data
+        file
     }
 
-    fn create_test_png_gray() -> Vec<u8> {
-        let mut png_data = Vec::new();
-        let mut encoder = oxiarc_png::Encoder::new(&mut png_data, 2, 2);
-        encoder.set_color(oxiarc_png::ColorType::Grayscale);
-        encoder.set_depth(oxiarc_png::BitDepth::Eight);
-        let mut writer = encoder.write_header().expect("test: should succeed");
-        writer
-            .write_image_data(&[100u8, 150, 200, 250])
-            .expect("test: should succeed");
-        drop(writer);
-        png_data
-    }
-
-    fn create_test_png_rgba() -> Vec<u8> {
-        let mut png_data = Vec::new();
-        let mut encoder = oxiarc_png::Encoder::new(&mut png_data, 1, 1);
-        encoder.set_color(oxiarc_png::ColorType::Rgba);
-        encoder.set_depth(oxiarc_png::BitDepth::Eight);
-        let mut writer = encoder.write_header().expect("test: should succeed");
-        writer
-            .write_image_data(&[255u8, 128, 0, 200])
-            .expect("test: should succeed");
-        drop(writer);
-        png_data
-    }
-
-    // ── JPEG magic bytes ─────────────────────────────────────────────────────
-
-    #[test]
-    fn test_jpeg_soi_marker() {
-        let data = minimal_jpeg();
-        // JPEG files start with SOI marker 0xFF 0xD8
-        assert_eq!(data[0], 0xFF);
-        assert_eq!(data[1], 0xD8);
-    }
-
-    #[test]
-    fn test_jpeg_xobject_stores_original_data() {
-        let jpeg_data = minimal_jpeg();
-        let xobj = ImageXObject::from_jpeg(&jpeg_data).expect("test: should succeed");
-        // DCT decode stores the raw JPEG bytes
-        assert_eq!(xobj.data, jpeg_data);
-        assert_eq!(xobj.stream_data(), &jpeg_data[..]);
-    }
-
-    #[test]
-    fn test_jpeg_xobject_filter_is_dctdecode() {
-        let jpeg_data = minimal_jpeg();
-        let xobj = ImageXObject::from_jpeg(&jpeg_data).expect("test: should succeed");
-        assert_eq!(xobj.filter, "DCTDecode");
-    }
-
-    #[test]
-    fn test_jpeg_color_space_is_device_rgb() {
-        let jpeg_data = minimal_jpeg();
-        let xobj = ImageXObject::from_jpeg(&jpeg_data).expect("test: should succeed");
-        assert_eq!(xobj.color_space, "DeviceRGB");
-    }
-
-    #[test]
-    fn test_jpeg_bits_per_component_is_8() {
-        let jpeg_data = minimal_jpeg();
-        let xobj = ImageXObject::from_jpeg(&jpeg_data).expect("test: should succeed");
-        assert_eq!(xobj.bits_per_component, 8);
-    }
-
-    // ── Image dictionary entries ─────────────────────────────────────────────
-
-    #[test]
-    fn test_pdf_stream_type_xobject() {
-        let jpeg_data = minimal_jpeg();
-        let xobj = ImageXObject::from_jpeg(&jpeg_data).expect("test: should succeed");
-        let stream = xobj.to_pdf_stream(10);
-        assert!(stream.contains("/Type /XObject"), "/Type /XObject missing");
-    }
-
-    #[test]
-    fn test_pdf_stream_subtype_image() {
-        let jpeg_data = minimal_jpeg();
-        let xobj = ImageXObject::from_jpeg(&jpeg_data).expect("test: should succeed");
-        let stream = xobj.to_pdf_stream(10);
-        assert!(
-            stream.contains("/Subtype /Image"),
-            "/Subtype /Image missing"
-        );
-    }
-
-    #[test]
-    fn test_pdf_stream_width_entry() {
-        let png_data = create_test_png_1x1();
-        let xobj = ImageXObject::from_png(&png_data).expect("test: should succeed");
-        let stream = xobj.to_pdf_stream(7);
-        assert!(stream.contains("/Width 1"), "/Width entry wrong");
-    }
-
-    #[test]
-    fn test_pdf_stream_height_entry() {
-        let png_data = create_test_png_1x1();
-        let xobj = ImageXObject::from_png(&png_data).expect("test: should succeed");
-        let stream = xobj.to_pdf_stream(7);
-        assert!(stream.contains("/Height 1"), "/Height entry wrong");
-    }
-
-    #[test]
-    fn test_pdf_stream_colorspace_device_rgb() {
-        let png_data = create_test_png_1x1();
-        let xobj = ImageXObject::from_png(&png_data).expect("test: should succeed");
-        let stream = xobj.to_pdf_stream(7);
-        assert!(
-            stream.contains("/ColorSpace /DeviceRGB"),
-            "ColorSpace entry wrong: {}",
-            stream
-        );
-    }
-
-    #[test]
-    fn test_pdf_stream_bits_per_component_8() {
-        let png_data = create_test_png_1x1();
-        let xobj = ImageXObject::from_png(&png_data).expect("test: should succeed");
-        let stream = xobj.to_pdf_stream(7);
-        assert!(
-            stream.contains("/BitsPerComponent 8"),
-            "BitsPerComponent missing"
-        );
-    }
-
-    #[test]
-    fn test_pdf_stream_has_stream_keyword() {
-        let png_data = create_test_png_1x1();
-        let xobj = ImageXObject::from_png(&png_data).expect("test: should succeed");
-        let stream = xobj.to_pdf_stream(7);
-        assert!(stream.contains("stream\n"), "stream keyword missing");
-    }
-
-    #[test]
-    fn test_pdf_stream_length_matches_data() {
-        let jpeg_data = minimal_jpeg();
-        let xobj = ImageXObject::from_jpeg(&jpeg_data).expect("test: should succeed");
-        let stream = xobj.to_pdf_stream(5);
-        let expected = format!("/Length {}", jpeg_data.len());
-        assert!(stream.contains(&expected), "Length entry wrong: {}", stream);
-    }
-
-    #[test]
-    fn test_stream_end_marker() {
-        let end = ImageXObject::stream_end();
-        assert!(end.contains("endstream"), "endstream missing");
-        assert!(end.contains("endobj"), "endobj missing");
-    }
-
-    // ── PNG-specific tests ───────────────────────────────────────────────────
-
-    #[test]
-    fn test_png_xobject_filter_is_flatedecode() {
-        let png_data = create_test_png_1x1();
-        let xobj = ImageXObject::from_png(&png_data).expect("test: should succeed");
-        assert_eq!(xobj.filter, "FlateDecode");
-    }
-
-    #[test]
-    fn test_png_grayscale_color_space() {
-        let png_data = create_test_png_gray();
-        let xobj = ImageXObject::from_png(&png_data).expect("test: should succeed");
-        assert_eq!(xobj.color_space, "DeviceGray");
-    }
-
-    #[test]
-    fn test_png_rgba_strips_alpha_to_rgb() {
-        let png_data = create_test_png_rgba();
-        let xobj = ImageXObject::from_png(&png_data).expect("test: should succeed");
-        // Alpha stripped → DeviceRGB
-        assert_eq!(xobj.color_space, "DeviceRGB");
-    }
-
-    #[test]
-    fn test_png_data_is_compressed() {
-        let png_data = create_test_png_1x1();
-        let xobj = ImageXObject::from_png(&png_data).expect("test: should succeed");
-        // Compressed data should be non-empty
-        assert!(!xobj.data.is_empty());
-        // The raw pixel data (3 bytes for 1x1 RGB) gets compressed; the result
-        // is not equal to the raw pixel bytes.
-        assert_ne!(xobj.data, vec![255u8, 0, 0]);
-    }
-
-    #[test]
-    fn test_png_2x2_dimensions() {
-        let png_data = create_test_png_gray();
-        let xobj = ImageXObject::from_png(&png_data).expect("test: should succeed");
-        assert_eq!(xobj.width, 2);
-        assert_eq!(xobj.height, 2);
-    }
-
-    // ── Strip alpha helpers ──────────────────────────────────────────────────
-
-    #[test]
-    fn test_strip_alpha_rgba_pixel_order() {
-        // 2 pixels: RGBA RGBA → RGB RGB
-        let rgba = vec![10u8, 20, 30, 255, 40, 50, 60, 128];
-        let rgb = pixel_tests::colors(oxiarc_png::ColorType::Rgba, 2, &rgba);
-        assert_eq!(rgb, vec![10, 20, 30, 40, 50, 60]);
-    }
-
-    #[test]
-    fn test_strip_alpha_grayscale_alpha_removed() {
-        // 3 pixels: GA GA GA → G G G
-        let ga = vec![50u8, 255, 100, 128, 200, 64];
-        let gray = pixel_tests::colors(oxiarc_png::ColorType::GrayscaleAlpha, 3, &ga);
-        assert_eq!(gray, vec![50, 100, 200]);
-    }
-
-    // ── Object ID in PDF stream ──────────────────────────────────────────────
-
-    #[test]
-    fn test_pdf_stream_uses_provided_object_id() {
-        let jpeg_data = minimal_jpeg();
-        let xobj = ImageXObject::from_jpeg(&jpeg_data).expect("test: should succeed");
-
-        for id in [1u32, 42, 100, 999] {
-            let stream = xobj.to_pdf_stream(id);
-            assert!(
-                stream.starts_with(&format!("{} 0 obj\n", id)),
-                "object id {} not at start: {}",
-                id,
-                &stream[..20]
-            );
+    /// ISO 32000-1, table 89: the entries of an image and their values
+    fn assert_describes(image: &ImageXObject, side: i64, space: &str, filter: &str) {
+        let name = PdfValue::name;
+        let dict = image.describe(None);
+        for (key, value) in [
+            ("Type", name("XObject")),
+            ("Subtype", name("Image")),
+            ("Width", side.into()),
+            ("Height", side.into()),
+            ("ColorSpace", name(space)),
+            ("BitsPerComponent", 8.into()),
+            ("Filter", name(filter)),
+        ] {
+            assert_eq!(dict.get(key), Some(&value), "/{key}");
         }
     }
 
-    // ── from_image_info dispatch ─────────────────────────────────────────────
+    /// The file is embedded as it is.
+    #[test]
+    fn a_jpeg_file_stays_whole() {
+        let file = minimal_jpeg();
+        let image = ImageXObject::from_bytes(&file).expect("test: should succeed");
+        assert_describes(&image, 100, "DeviceRGB", "DCTDecode");
+        assert_eq!(image.data, file);
+    }
 
     #[test]
-    fn test_from_image_info_png_dispatch() {
-        let png_data = create_test_png_1x1();
-        let info = ImageInfo {
-            format: crate::image::ImageFormat::PNG,
-            width_px: 1,
-            height_px: 1,
-            bits_per_component: 8,
-            color_space: "DeviceRGB".to_string(),
-            data: png_data,
-        };
-        let xobj = ImageXObject::from_image_info(&info).expect("test: should succeed");
-        assert_eq!(xobj.filter, "FlateDecode");
+    fn the_samples_of_a_png_file_are_compressed() {
+        let file = png(1, oxiarc_png::ColorType::Rgb, &[255, 0, 0]);
+        let image = ImageXObject::from_bytes(&file).expect("test: should succeed");
+        assert_describes(&image, 1, "DeviceRGB", "FlateDecode");
+        let samples = oxiarc_deflate::zlib_decompress(&image.data);
+        assert_eq!(samples.expect("test: zlib"), [255, 0, 0]);
+
+        let file = png(2, oxiarc_png::ColorType::Grayscale, &[100, 150, 200, 250]);
+        let image = ImageXObject::from_bytes(&file).expect("test: should succeed");
+        assert_describes(&image, 2, "DeviceGray", "FlateDecode");
+    }
+
+    #[test]
+    fn colors_are_stored_without_the_opacity() {
+        let file = png(1, oxiarc_png::ColorType::Rgba, &[255, 128, 0, 200]);
+        let image = ImageXObject::from_bytes(&file).expect("test: should succeed");
+        assert_eq!(image.color_space, "DeviceRGB");
+        let rgba = [10, 20, 30, 255, 40, 50, 60, 128];
+        assert_eq!(
+            pixel_tests::colors(oxiarc_png::ColorType::Rgba, 2, &rgba),
+            [10, 20, 30, 40, 50, 60]
+        );
+        let gray = [50, 255, 100, 128, 200, 64];
+        assert_eq!(
+            pixel_tests::colors(oxiarc_png::ColorType::GrayscaleAlpha, 3, &gray),
+            [50, 100, 200]
+        );
+    }
+
+    #[test]
+    fn what_is_no_image_is_an_error() {
+        assert!(ImageXObject::from_bytes(&[]).is_err());
     }
 }

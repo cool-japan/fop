@@ -3,8 +3,8 @@
 
 use super::objects::ObjectKind;
 use super::*;
+use crate::pdf::document::by_hand::{ByHand, PdfPage};
 use crate::pdf::document::object::{ObjectRef, PdfDict, PdfValue};
-use crate::pdf::document::{PdfDocument, PdfPage};
 use fop_pdf_renderer::PdfRenderer;
 use fop_types::Length;
 use read_fonts::model::glyph::outline::{DrawMemory, DrawOptions, PathElement};
@@ -97,21 +97,16 @@ fn width_list(first: i32, widths: &[f64]) -> PdfValue {
 }
 
 /// A page with `text` in 24pt, 72pt from the left and 700pt from the bottom.
-fn document_with(font: Vec<u8>, index: u32, text: &str) -> PdfDocument {
-    let mut doc = PdfDocument::new();
+fn document_with(font: Vec<u8>, index: u32, text: &str) -> ByHand {
+    let mut doc = ByHand::new();
     let font_index = doc
         .font_manager
         .embed_font_face(font, index)
         .expect("test: embed font");
     let mut page = PdfPage::new(Length::from_pt(612.0), Length::from_pt(792.0));
-    page.add_text_with_font_tracked(
-        text,
-        Length::from_pt(72.0),
-        Length::from_pt(700.0),
-        Length::from_pt(24.0),
-        font_index,
-        &mut doc.font_manager,
-    );
+    let at = (Length::from_pt(72.0), Length::from_pt(700.0));
+    let size = Length::from_pt(24.0);
+    page.add_text_with_font(text, at, size, font_index, &mut doc.font_manager);
     doc.add_page(page);
     doc
 }
@@ -138,7 +133,6 @@ fn test_font_manager_default_empty() {
         assert_eq!(manager.font_count(), 0);
         assert!(manager.get_font(0).is_none());
         assert!(manager.find_by_name("Arial").is_none());
-        assert!(!manager.has_font_streams());
         // Without the font there is nothing to record.
         manager.record_text(0, "test");
         let objects = manager.font_objects().expect("test: objects");
@@ -176,9 +170,6 @@ fn widths_are_in_thousandths_and_missing_characters_have_none() {
     assert_eq!(font.char_width('\u{E000}'), None);
     assert_eq!(font.char_width('b'), Some(634.77));
     assert!((font.measure_text("Ab", 10.0) - 13.1885).abs() < 1e-9);
-    // hhea: ascender 1901, descender -483. Layout works with the same ones
-    // (`fop_fonts::FontMetrics`), as the font does not set USE_TYPO_METRICS.
-    assert_eq!(font.vertical_extent(), (928, -236));
 }
 
 // ── Objects ──────────────────────────────────────────────────────────────────

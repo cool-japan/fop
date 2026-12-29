@@ -9,7 +9,7 @@ use crate::paint::{is_visible, CompletePage, HeldPages, PageWalker, Surroundings
 use fop_context::{Event, EventId, Severity};
 use fop_core::FoTree;
 use fop_fonts::ShapedLine;
-use fop_layout::area::page::{PageArea, PageNode, PageNodeKind, PageSink};
+use fop_layout::area::{PageArea, PageNode, PageNodeKind, PageSink};
 use fop_types::{Length, Result};
 use std::io::Write;
 

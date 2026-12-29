@@ -1,29 +1,19 @@
-//! PDF rendering backend
+//! PDF
 //!
-//! Generates PDF documents from area trees.
+//! [`PdfRenderer`] writes documents, and [`PdfValidator`] checks files.
 
-pub mod cidfont;
-pub mod compliance;
-pub mod document;
-pub mod font;
-pub mod graphics;
-pub mod image;
-pub mod outline;
-pub mod security;
-pub mod simple;
-pub mod streaming;
-pub mod validator;
-pub mod win_ansi;
-pub mod writer;
+mod cidfont;
+mod compliance;
+mod document;
+mod font;
+mod image;
+mod outline;
+mod security;
+mod validator;
+mod writer;
 
 pub use compliance::PdfCompliance;
-pub use document::PdfDocument;
-pub use font::{FontManager, PdfFont};
-pub use graphics::PdfGraphics;
-pub use image::{ImageUse, ImageXObject};
-pub use outline::extract_outline_from_fo_tree;
+pub use document::{PdfDocument, PdfInfo, PdfOutline, PdfOutlineItem};
 pub use security::{EncryptionAlgorithm, EncryptionDict, PdfPermissions, PdfSecurity};
-pub use simple::{BuiltinFont as PdfBuiltinFont, SimpleDocumentBuilder};
-pub use streaming::StreamingPdfRenderer;
 pub use validator::{PdfValidator, ValidationResult};
 pub use writer::{PdfPageSink, PdfRenderer};

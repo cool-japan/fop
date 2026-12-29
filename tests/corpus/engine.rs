@@ -7,7 +7,7 @@ use crate::source::painted_words;
 use crate::support::probe::{Probe, Target, Word};
 use fop_core::{ComputedStyle, FoTree, FoTreeBuilder};
 use fop_fonts::{FontRequest, TextStyle};
-use fop_layout::area::page::{
+use fop_layout::area::{
     self, Decoration, LeaderRun, LinkTarget, PageArea, PageNode, PageNodeKind, PagePoint, TextRun,
 };
 use fop_resources::{ImageError, ResourceError};
@@ -82,7 +82,7 @@ fn a_page_made_by_hand_is_painted_where_it_says() {
             transform: None,
             clip: true,
         };
-        let region = page::open(
+        let region = area::open(
             nodes,
             PageNode::new(None, [40_000, 30_000, 220_000, 150_000], region),
         );
@@ -92,27 +92,27 @@ fn a_page_made_by_hand_is_painted_where_it_says() {
         };
         let block = PageNodeKind::Block(decoration);
         let block = PageNode::new(None, [50_000, 40_000, 200_000, 30_000], block);
-        let block = page::open(nodes, block);
+        let block = area::open(nodes, block);
         let line = PageNodeKind::Line { baseline: 57_500 };
         let line = PageNode::new(None, [52_000, 47_000, 196_000, 14_000], line);
-        let line = page::open(nodes, line);
-        page::open(nodes, text("red", 12.0, "Red word", [55_250, 57_500]));
-        page::open(nodes, text("blue", 10.0, "x y", [150_000, 57_501]));
+        let line = area::open(nodes, line);
+        area::open(nodes, text("red", 12.0, "Red word", [55_250, 57_500]));
+        area::open(nodes, text("blue", 10.0, "x y", [150_000, 57_501]));
         let uri = LinkTarget::Uri("http://example.com/".into());
-        page::open(nodes, link([78_914, 48_000, 26_664, 12_000], uri));
+        area::open(nodes, link([78_914, 48_000, 26_664, 12_000], uri));
         let id = LinkTarget::Id("target".into());
-        page::open(nodes, link([150_000, 49_000, 18_000, 11_000], id));
-        page::close(nodes, line);
-        page::close(nodes, block);
+        area::open(nodes, link([150_000, 49_000, 18_000, 11_000], id));
+        area::close(nodes, line);
+        area::close(nodes, block);
         let leader = PageNodeKind::Leader(LeaderRun {
             style: style(&fo, "blue"),
         });
-        page::open(
+        area::open(
             nodes,
             PageNode::new(None, [60_000, 100_000, 90_000, 1_500], leader),
         );
-        page::open(nodes, PageNode::new(None, [0; 4], PageNodeKind::Late(0)));
-        page::close(nodes, region);
+        area::open(nodes, PageNode::new(None, [0; 4], PageNodeKind::Late(0)));
+        area::close(nodes, region);
         first.late = vec![0];
 
         let mut second = PageArea {
@@ -130,7 +130,7 @@ fn a_page_made_by_hand_is_painted_where_it_says() {
         let image = services.images.insert(services.ctx, pixel.into());
         let image = PageNodeKind::Image(image.expect("test: an image"));
         let image = PageNode::new(None, [10_000, 20_000, 50_000, 25_000], image);
-        page::open(&mut second.nodes, image);
+        area::open(&mut second.nodes, image);
 
         sink.page(first)?;
         sink.page(second)?;

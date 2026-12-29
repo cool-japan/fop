@@ -8,7 +8,7 @@
 use fop_context::{CollectSink, Context, Limits};
 use fop_core::{FoTree, FoTreeBuilder};
 use fop_fonts::{FontPolicy, FontSession, FontSet, StandardFonts};
-use fop_layout::area::page::{PageArea, PageNode, PageSink};
+use fop_layout::area::{PageArea, PageNode, PageSink};
 use fop_layout::flow::DocumentLayout;
 use fop_layout::Services;
 use fop_resources::{DenyAll, ImageStore, ImageStoreOptions};

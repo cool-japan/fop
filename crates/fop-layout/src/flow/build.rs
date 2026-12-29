@@ -16,7 +16,7 @@ use super::inline::place::{place_line, Reference};
 use super::page::breaker::Chosen;
 use super::reference::{LateLine, References};
 use super::Mpt;
-use crate::area::page::{append, close, open, Decoration, PageNode, PageNodeKind};
+use crate::area::{append, close, open, Decoration, PageNode, PageNodeKind};
 use crate::Services;
 use fop_core::style::Sides;
 use fop_core::Result;

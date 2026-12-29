@@ -6,7 +6,7 @@ use super::inserts::{InsertKind, Inserts};
 use super::master::Region;
 use super::regions::whole;
 use super::stack::Stack;
-use crate::area::page::{close, open, PageNode, PageNodeKind};
+use crate::area::{close, open, PageNode, PageNodeKind};
 use crate::flow::block::source::report_lines;
 use crate::flow::block::BlockItem;
 use crate::flow::build::build_part;

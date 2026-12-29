@@ -13,6 +13,7 @@ pub mod rows;
 use super::source::CellEdge;
 use super::BlockItem;
 use super::Measure;
+use crate::events::TABLE_TOO_WIDE;
 use crate::flow::element::List;
 use crate::flow::frame::Edge;
 use crate::flow::style::inline_edges;
@@ -20,7 +21,7 @@ use crate::flow::tree::Walk;
 use crate::flow::{LayoutContext, Mpt};
 use border::Borders;
 use columns::Width;
-use fop_context::{Event, EventId, Severity};
+use fop_context::{Event, Severity};
 use fop_core::style::{
     AutoLength, BorderCollapse, Conditionality, LengthPercent, TableLayout, Visibility,
 };
@@ -29,11 +30,6 @@ use fop_types::{Color, DiagnosticCode, Length};
 use grid::{Grid, Object, Part};
 use std::ops::Range;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
-
-/// Cells of a table overlap, or a row or column has no room for them.
-pub const TABLE_STRUCTURE: EventId = EventId::new("layout.table-structure");
-/// The columns of a table are wider than the area that it is in.
-pub const TABLE_TOO_WIDE: EventId = EventId::new("layout.table-too-wide");
 
 /// A table at any width
 #[derive(Debug)]

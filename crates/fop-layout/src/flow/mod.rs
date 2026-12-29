@@ -1,31 +1,34 @@
-//! The layout engine that will replace [`layout`](crate::layout)
+//! The layout engine
 //!
-//! Generators turn formatting objects into boxes. What is between two boxes is
-//! a [`Joint`](element::Joint), which follows from the [frames](frame::Frame)
-//! that close and open there. The breakers for [lines](inline::breaker) and
-//! [pages](page::breaker) work on the same [`List`](element::List).
+//! Generators turn formatting objects into boxes. What is between two boxes is a joint, which
+//! follows from the frames, the formatting objects with their borders, spaces and keeps, that
+//! close and open there. The breakers for lines and pages work on the same kind of list: both
+//! look for the divisions that cost the least.
 //!
-//! [`DocumentLayout`] hands every finished [page](crate::area::page::PageArea) to a
-//! [`PageSink`]. The front ends do not use this module yet.
+//! [`DocumentLayout`] hands every finished [page](crate::area::PageArea) to a [`PageSink`].
+//! The functions say how a renderer reads the [style](fop_core::ComputedStyle) of what is on
+//! a page.
 
-pub mod axes;
-pub mod block;
-pub mod build;
-pub mod compat;
-pub mod element;
-pub mod few;
-pub mod frame;
-pub mod hash;
-pub mod inline;
-pub mod page;
-pub mod reference;
-pub mod style;
+mod axes;
+mod block;
+mod build;
+mod element;
+mod few;
+mod frame;
+mod inline;
+mod page;
+mod reference;
+mod style;
 #[cfg(test)]
 mod tests;
-pub mod tree;
+mod tree;
 mod unsupported;
 
-use crate::area::page::{append, close, PageArea, PageSink};
+use crate::area::{append, close, PageArea, PageSink};
+use crate::events::{
+    CONTENT_OVERFLOW, HEADER_NOT_REPEATED, KEEP_BROKEN, LAST_PAGE_TOO_SMALL, LATE_FOOTNOTE,
+    MANY_COLUMNS, NO_MASTER_LEFT, REPEATED_MASTER, TOO_FEW_LINES, UNKNOWN_MASTER,
+};
 use crate::Services;
 use block::source::{FlowSource, Surroundings};
 use block::BlockItem;
@@ -33,7 +36,7 @@ use element::{BreakCost, List};
 use fop_context::{Event, EventId, Severity};
 use fop_core::style::{InitialPageNumber, Overflow};
 use fop_core::{FoNode, FoNodeData, FoTree, NodeId};
-pub use fop_types::Mpt;
+use fop_types::Mpt;
 use fop_types::{DiagnosticCode, FopError, Length, Location, Resource, Result};
 use inline::collect::Sources;
 use inline::slot::Numbers;
@@ -41,23 +44,22 @@ use page::breaker::{Chosen, Fault, PageBreaker, Place};
 use page::columns::Columns;
 use page::columns::Tried;
 use page::content::Content;
-use page::inserts::{InsertKind, Inserts, LATE_FOOTNOTE};
-use page::master::{
-    PageGeometry, PageMaster, PageMasters, NO_MASTER_LEFT, REPEATED_MASTER, UNKNOWN_MASTER,
-};
+use page::inserts::{InsertKind, Inserts};
+use page::master::{PageGeometry, PageMaster, PageMasters};
 use page::number::{more_than_text, NumberFormat, Numbering};
-use page::parts::{Pages, LAST_PAGE_TOO_SMALL, TOO_FEW_LINES};
+use page::parts::Pages;
 use page::regions::Statics;
 use reference::References;
 use std::collections::{HashMap, HashSet};
 use std::iter::successors;
 use std::sync::Arc;
-use style::{CONTENT_OVERFLOW, HEADER_NOT_REPEATED, KEEP_BROKEN, MANY_COLUMNS};
 use tree::FrameIds;
+
+pub use style::{font_request, is_turned, text_style};
 
 /// What the generators and breakers of one page sequence share
 #[derive(Debug)]
-pub struct LayoutContext<'d> {
+pub(crate) struct LayoutContext<'d> {
     /// The document
     pub tree: &'d FoTree,
     /// Limits and events, fonts and images

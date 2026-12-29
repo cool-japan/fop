@@ -5,7 +5,7 @@
 
 use super::support::Rng;
 use super::text::Job;
-use crate::area::page::{PageArea, PageNode, PageNodeKind, PageSink};
+use crate::area::{PageArea, PageNode, PageNodeKind, PageSink};
 use crate::flow::inline::collect::WORK;
 use crate::flow::page::inserts::Inserts;
 use crate::flow::page::master::PageMasters;

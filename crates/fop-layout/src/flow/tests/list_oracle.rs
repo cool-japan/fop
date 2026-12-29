@@ -5,7 +5,7 @@ use super::breaks::{all_words, document as pages_of, ids, words, FIRST, SIDES};
 use super::lists::{block, item, list, random_blocks, Kind};
 use super::support::{in_parallel, Rng};
 use super::text::{lines, Job};
-use crate::area::page::{PageArea, PageNodeKind};
+use crate::area::{PageArea, PageNodeKind};
 use crate::flow::block::source::FlowSource;
 use crate::flow::block::{BlockItem, BlockSource, Measure, Progress, Resume};
 use crate::flow::element::{BreakTo, List};

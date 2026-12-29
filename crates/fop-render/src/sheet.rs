@@ -4,7 +4,7 @@ use crate::engine::{Conversion, Engine};
 use fop_context::{CollectSink, Context};
 use fop_core::{ComputedStyle, FoTree, FoTreeBuilder, NodeId};
 use fop_fonts::{FontPolicy, FontRequest, StandardFonts, TextStyle};
-use fop_layout::area::page::{
+use fop_layout::area::{
     append, close, open, Decoration, LeaderRun, LinkTarget, PageArea, PageNode, PageNodeKind,
     PagePoint, PageSink, TextRun,
 };

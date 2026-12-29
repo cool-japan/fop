@@ -2,8 +2,8 @@
 
 use super::page::{PagePainter, PsPage};
 use crate::paint::{
-    concat, factor, number, upwards, Abilities, Brush, Frame, Gradient, Line, Matrix, Picture,
-    Segment, TileUse,
+    concat, factor, number, upwards, Abilities, Brush, Frame, Gradient, Line, Matrix, Segment,
+    TileUse,
 };
 use fop_resources::ImageId;
 use fop_types::Color;
@@ -244,7 +244,7 @@ impl PagePainter<'_> {
         }
         let found = match self.images.find_cut_out(image) {
             Ok(None) => return,
-            Ok(Some(None)) => return self.whole_image(Picture::Id(image), frame),
+            Ok(Some(None)) => return self.whole_image(image, frame),
             Ok(Some(Some(found))) => found,
             Err(error) => {
                 self.error.get_or_insert(error);

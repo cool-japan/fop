@@ -1,4 +1,5 @@
 use super::*;
+use fop_context::CollectSink;
 
 /// A PNG file with the given raw rows.
 pub(crate) fn png_file(

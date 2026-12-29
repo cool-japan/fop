@@ -4,7 +4,7 @@ use crate::flow::block::{BlockItem, BlockSource, BoxContent, Measure, Progress, 
 use crate::flow::element::{BreakTo, Elastic, List};
 use crate::flow::frame::{too_few_lines, Edge, Frame, FrameId, FrameKind, SpaceSpec};
 use crate::flow::page::breaker::{Chosen, Fault, PageBreaker, Part, Parts, Place, Section, Sheet};
-use crate::flow::page::inserts::{Insert, InsertKind, Inserts};
+use crate::flow::page::inserts::{Insert, Inserts};
 use crate::flow::tree::FrameIds;
 use crate::flow::{LayoutContext, Mpt};
 use crate::Services;
@@ -141,9 +141,7 @@ pub fn notes(separator: Mpt, notes: &[(u32, Mpt)], few: (u32, u32)) -> Inserts {
     inserts.notes.separator = separator;
     for &(count, height) in notes {
         let list = paragraph(count, height, few);
-        inserts
-            .notes
-            .push(Insert::new(InsertKind::Footnote, None, list));
+        inserts.notes.push(Insert::new(None, list));
     }
     inserts
 }

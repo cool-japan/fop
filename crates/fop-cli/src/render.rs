@@ -3,11 +3,10 @@
 use fop_context::{Event, Severity};
 use fop_core::{FoTree, FopError};
 use fop_fonts::{FontPolicy, FontSet, FontSetBuilder, FontSource, Origin, StandardFonts};
-use fop_layout::area::page::{PageArea, PageNode, PageSink};
-use fop_render::pdf::compliance::extract_dc_fields;
+use fop_layout::area::{PageArea, PageNode, PageSink};
 use fop_render::{
     Conversion, Engine, OutputFile, PdfDocument, PdfRenderer, PsRenderer, RasterFormat,
-    RasterRenderer, SvgDocument, SvgGraphics, SvgRenderer, TextRenderer,
+    RasterRenderer, SvgDocument, SvgPage, SvgRenderer, TextRenderer,
 };
 use fop_resources::ImageStoreOptions;
 use log::{info, warn};
@@ -150,7 +149,7 @@ fn make(
             let renderer = SvgRenderer::for_conversion(conversion);
             if let Some(target) = target {
                 let mut pages = PageFiles::new(target, tally);
-                let mut sink = renderer.stream(fo_tree, |_, page: SvgGraphics| {
+                let mut sink = renderer.stream(fo_tree, |_, page: SvgPage| {
                     pages.add(page.to_document().as_bytes())
                 });
                 lay_out(&mut sink, meter)?;
@@ -441,19 +440,15 @@ fn settings(options: &PdfOptions, mut document: PdfDocument) -> CliResult<PdfDoc
 /// Metadata in the document takes precedence over the command line, as in
 /// Apache FOP.
 fn apply_metadata(document: &mut PdfDocument, metadata: &Metadata) {
-    let own = document
-        .xmp_metadata
-        .as_deref()
-        .map(extract_dc_fields)
-        .unwrap_or_default();
+    let own = document.info.clone();
     let info = &mut document.info;
     for (option, value, own, target) in [
         ("--title", &metadata.title, own.title, &mut info.title),
-        ("--author", &metadata.author, own.creator, &mut info.author),
+        ("--author", &metadata.author, own.author, &mut info.author),
         (
             "--subject",
             &metadata.subject,
-            own.description,
+            own.subject,
             &mut info.subject,
         ),
         (

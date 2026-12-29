@@ -4,13 +4,7 @@ use super::breaker::{Part, Parts, Place, Section, Sheet};
 use super::master::{Choices, PageFacts, PageMaster};
 use super::number::Numbering;
 use crate::flow::element::BreakTo;
-use fop_context::EventId;
 use std::sync::Arc;
-
-/// A page ends where fewer lines than `orphans` or `widows` are on one side.
-pub const TOO_FEW_LINES: EventId = EventId::new("layout.too-few-lines");
-/// The end of the text does not fit the page master for the last page.
-pub const LAST_PAGE_TOO_SMALL: EventId = EventId::new("layout.last-page-too-small");
 
 /// The pages of one page sequence
 #[derive(Debug)]

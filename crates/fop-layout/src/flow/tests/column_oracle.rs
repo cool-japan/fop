@@ -6,7 +6,7 @@ use crate::flow::block::BlockItem;
 use crate::flow::element::{BreakTo, List};
 use crate::flow::frame::{too_few_lines, Frame, FrameKind};
 use crate::flow::page::breaker::Chosen;
-use crate::flow::page::inserts::{Insert, InsertKind, Inserts};
+use crate::flow::page::inserts::{Insert, Inserts};
 use crate::flow::tests::support::frame_of;
 use crate::flow::Mpt;
 use fop_core::style::{Keep, KeepStrength};
@@ -96,9 +96,7 @@ fn random_list(rng: &mut Rng, boxes: usize, away: bool) -> (List<BlockItem>, Ins
     inserts.floats.separator = 1_000;
     for (count, height) in floats {
         let list = super::support::paragraph(count, height, (1, 1));
-        inserts
-            .floats
-            .push(Insert::new(InsertKind::BeforeFloat, None, list));
+        inserts.floats.push(Insert::new(None, list));
     }
     (list, inserts)
 }

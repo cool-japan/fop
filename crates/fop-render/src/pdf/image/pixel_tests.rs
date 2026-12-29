@@ -5,9 +5,9 @@ use crate::image_pixels::tests::{bmp_file, png_file};
 use crate::pdf::compliance::srgb_icc_profile;
 use crate::pdf::document::parse::SyntaxReader;
 use crate::sheet::{pages as sheets, picture};
+use crate::PdfDocument;
 use crate::{PdfCompliance, PdfRenderer};
 use fop_core::FoTree;
-use fop_types::Length;
 use oxiarc_deflate::zlib_decompress;
 use oxiarc_png::{BitDepth, ColorType};
 
@@ -118,8 +118,8 @@ fn samples((dict, data): &(PdfDict, Vec<u8>)) -> Vec<u8> {
 /// The colours of a PNG file with 8 bits and one row, as they are in the PDF
 pub(super) fn colors(color: ColorType, width: u32, row: &[u8]) -> Vec<u8> {
     let file = png_file((width, 1), color, BitDepth::Eight, None, row);
-    let object = ImageXObject::from_png(&file).expect("test: PNG");
-    zlib_decompress(object.stream_data()).expect("test: samples")
+    let object = ImageXObject::from_bytes(&file).expect("test: PNG");
+    zlib_decompress(&object.data).expect("test: samples")
 }
 
 /// Colour type, bits, rows, space in the PDF, and the bytes that a reader gets
@@ -428,47 +428,6 @@ fn encrypted_images_have_encrypted_palettes_and_masks() {
     assert!(!contains(&encrypted, b"534543524554"));
 }
 
-/// The first pixel of the file is at the corner that EXIF says.
-#[test]
-fn orientation_is_in_the_matrix() {
-    let mut page = crate::pdf::document::PdfPage::new(Length::from_pt(99.0), Length::from_pt(99.0));
-    let [x, y, width, height] = [10.0, 20.0, 30.0, 40.0].map(Length::from_pt);
-    // Corner of the first row and first column, and the end of the first row
-    let cases = [
-        (Orientation::Normal, (10.0, 60.0), (40.0, 60.0)),
-        (Orientation::FlipHorizontal, (40.0, 60.0), (10.0, 60.0)),
-        (Orientation::Rotate180, (40.0, 20.0), (10.0, 20.0)),
-        (Orientation::FlipVertical, (10.0, 20.0), (40.0, 20.0)),
-        (Orientation::Transpose, (10.0, 60.0), (10.0, 20.0)),
-        (Orientation::Rotate90, (40.0, 60.0), (40.0, 20.0)),
-        (Orientation::Transverse, (40.0, 20.0), (40.0, 60.0)),
-        (Orientation::Rotate270, (10.0, 20.0), (10.0, 60.0)),
-    ];
-    for (orientation, first, end_of_row) in cases {
-        page.content.clear();
-        let image = ImageUse {
-            index: 3,
-            orientation,
-        };
-        page.add_turned_image(image, x, y, width, height);
-        let content = String::from_utf8_lossy(&page.content).into_owned();
-        let numbers = content.lines().find_map(|line| line.strip_suffix(" cm"));
-        let numbers: Vec<f64> = numbers
-            .expect("test: matrix")
-            .split(' ')
-            .map(|number| number.parse().expect("test: number"))
-            .collect();
-        let [a, b, c, d, e, f] = numbers[..] else {
-            panic!("test: {content}");
-        };
-        // The first row of an image is at the top of the unit square.
-        let point = |x: f64, y: f64| (a * x + c * y + e, b * x + d * y + f);
-        assert_eq!(point(0.0, 1.0), first, "{orientation:?}");
-        assert_eq!(point(1.0, 1.0), end_of_row, "{orientation:?}");
-        assert!(content.contains("/Im3 Do"));
-    }
-}
-
 #[cfg(feature = "raster")]
 mod jpeg {
     use super::*;
@@ -659,5 +618,42 @@ mod jpeg {
         let is_dark = |x: usize, y: usize| samples[(y * 100 + x) * 3] < 128;
         assert!(is_dark(20, 12) && is_dark(20, 28) && !is_dark(40, 12));
         assert!(is_dark(20, 43) && is_dark(40, 43) && !is_dark(20, 57));
+    }
+
+    /// The first pixel of the file is at the corner that EXIF says.
+    #[test]
+    fn orientation_is_in_the_matrix() {
+        // The place of the picture on the page: 10 to 50 across, 70 to 90 up.
+        // Corner of the first row and first column, and the end of the first row
+        let cases = [
+            ((10.0, 90.0), (50.0, 90.0)),
+            ((50.0, 90.0), (10.0, 90.0)),
+            ((50.0, 70.0), (10.0, 70.0)),
+            ((10.0, 70.0), (50.0, 70.0)),
+            ((10.0, 90.0), (10.0, 70.0)),
+            ((50.0, 90.0), (50.0, 70.0)),
+            ((50.0, 70.0), (50.0, 90.0)),
+            ((10.0, 70.0), (10.0, 90.0)),
+        ];
+        let upright = jpeg_file(&two_blocks(&[0], &[255]), InputColor::Luma, |_| {});
+        for (orientation, (first, end_of_row)) in (1..).zip(cases) {
+            let file = with_orientation(&upright, orientation);
+            let file = render_with(&[&file], |settings| settings.compress = false);
+            let file = file.expect("test: render");
+            let content = String::from_utf8_lossy(&file);
+            let (before, _) = content.split_once(" cm\n/Im0 Do").expect("test: matrix");
+            let numbers = before.rsplit('\n').next().expect("test: matrix");
+            let numbers = numbers
+                .split(' ')
+                .map(|number| number.parse().expect("test: number"));
+            let numbers: Vec<f64> = numbers.collect();
+            let [a, b, c, d, e, f] = numbers[..] else {
+                panic!("test: {numbers:?}");
+            };
+            // The first row of an image is at the top of the unit square.
+            let point = |x: f64, y: f64| (a * x + c * y + e, b * x + d * y + f);
+            assert_eq!(point(0.0, 1.0), first, "{orientation}");
+            assert_eq!(point(1.0, 1.0), end_of_row, "{orientation}");
+        }
     }
 }

@@ -8,12 +8,11 @@
 use crate::engine::Conversion;
 use crate::image_pixels::{self, DocumentImages, LoadedImage};
 use crate::paint::{
-    self, end_of_dots, factor, number, push_number, Dash, Frame, Lines, LinkArea, Matrix, Painter,
-    Picture, Segment, Shape, Target, TextRun, Tiles,
+    end_of_dots, factor, number, push_number, Dash, Frame, LinkArea, Matrix, Painter, Segment,
+    Shape, Target, TextRun, Tiles,
 };
 use crate::paint::{Abilities, Brush, Group, Line};
 use fop_core::FoTree;
-use fop_layout::{Area, AreaId, AreaTree};
 use fop_resources::{ImageId, Orientation};
 use fop_types::{Color, FopError, Length, Result};
 
@@ -51,13 +50,6 @@ impl SvgRenderer {
         }
     }
 
-    fn lines(&self, area_tree: &AreaTree) -> Result<Lines> {
-        match &self.conversion {
-            Some(conversion) => Lines::collect(conversion, area_tree),
-            None => Lines::collect(&Conversion::standard(), area_tree),
-        }
-    }
-
     /// Lays out a document. The result can be written as one SVG document with the pages below
     /// each other, and has the [pages](SvgDocument::pages) to be written alone.
     ///
@@ -77,28 +69,14 @@ impl SvgRenderer {
         Ok(document)
     }
 
-    /// Render all pages to one SVG document, one below the other.
-    ///
-    /// SVG has no notion of pages. Files should hold one page each, for which
-    /// there is [`Self::render_to_svg_pages`].
-    pub fn render_to_svg(&self, area_tree: &AreaTree) -> Result<String> {
-        let mut images = Images::collect(area_tree)?;
-        let lines = self.lines(area_tree)?;
-        let mut document = SvgDocument::new();
-        for page in render_pages(area_tree, &mut images, &lines) {
-            document.add_page(page);
-        }
-        Ok(document.to_string())
-    }
-
     /// Takes the pages of the layout engine as they are finished and calls `each` with the
     /// index of a page and the page.
     ///
-    /// [`SvgGraphics::to_document`] makes a file of a page; [`SvgDocument`] can hold all of
+    /// [`SvgPage::to_document`] makes a file of a page; [`SvgDocument`] can hold all of
     /// them. `fo_tree` and the conversion have to be those of the layout. A page with content
     /// that depends on later pages, such as their number, waits for it, and so do those
     /// after it. At the end, [`SvgPageSink::finish`] has to be called.
-    pub fn stream<'a, F: FnMut(usize, SvgGraphics) -> Result<()>>(
+    pub fn stream<'a, F: FnMut(usize, SvgPage) -> Result<()>>(
         &self,
         fo_tree: &'a FoTree,
         each: F,
@@ -107,96 +85,34 @@ impl SvgRenderer {
         let conversion = conversion.unwrap_or_else(Conversion::standard);
         SvgPageSink::new(fo_tree, &conversion, each)
     }
-
-    /// Render every page to an SVG document of its own.
-    pub fn render_to_svg_pages(&self, area_tree: &AreaTree) -> Result<Vec<String>> {
-        let mut images = Images::collect(area_tree)?;
-        let lines = self.lines(area_tree)?;
-        Ok(render_pages(area_tree, &mut images, &lines)
-            .map(|page| page.to_document())
-            .collect())
-    }
-}
-
-/// The pages one after the other, so that a caller need not hold them all.
-fn render_pages<'a>(
-    area_tree: &'a AreaTree,
-    images: &'a mut Images,
-    lines: &'a Lines,
-) -> impl Iterator<Item = SvgGraphics> + 'a {
-    paint::pages(area_tree)
-        .enumerate()
-        .map(move |(index, (id, area))| {
-            render_page(area_tree, index + 1, (id, area), images, lines)
-        })
-}
-
-fn render_page(
-    area_tree: &AreaTree,
-    page_number: usize,
-    (id, area): (AreaId, &Area),
-    images: &mut Images,
-    lines: &Lines,
-) -> SvgGraphics {
-    let mut graphics = SvgGraphics::new(area.width(), area.height());
-    // Identifiers must be unique when pages are put into one document.
-    graphics.id_prefix = format!("p{page_number}-");
-    let mut painter = PagePainter {
-        graphics: &mut graphics,
-        images,
-        conversion: lines.conversion(),
-        links: Vec::new(),
-        ids: &HashMap::new(),
-        targets: BTreeSet::new(),
-        lost: Vec::new(),
-        error: None,
-    };
-    // Nothing can fail: the images are converted.
-    paint::paint_children(area_tree, id, (0.0, 0.0), lines, &mut painter);
-    graphics
 }
 
 /// An image as a page shows it: its number and how the picture has to be turned
 type ImageUse = (usize, Orientation);
 
 /// The images of a document as data URIs. Equal images are kept once.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Images {
     store: DocumentImages,
     uris: Vec<Arc<str>>,
-    of_area: HashMap<AreaId, ImageUse>,
     known: HashMap<ImageId, Option<ImageUse>>,
 }
 
 impl Images {
-    /// Those of an area tree. Images that cannot be decoded are reported and left out.
-    fn collect(area_tree: &AreaTree) -> Result<Self> {
-        let mut all = Self::default();
-        let uris = &mut all.uris;
-        let convert = |images: &DocumentImages, image: &LoadedImage| convert(images, image, uris);
-        all.of_area = all.store.convert(area_tree, &mut all.known, convert)?;
-        Ok(all)
-    }
-
     /// Those that layout has loaded, each converted when it is used first
     fn of(conversion: &Conversion) -> Self {
         Self {
             store: DocumentImages::of(conversion),
-            ..Self::default()
+            uris: Vec::new(),
+            known: HashMap::new(),
         }
     }
 
     /// `None` if the image cannot be shown.
-    fn find(&mut self, image: Picture) -> Result<Option<ImageUse>> {
-        match image {
-            Picture::Area(area) => Ok(self.of_area.get(&area).copied()),
-            Picture::Id(id) => {
-                let uris = &mut self.uris;
-                let convert =
-                    |images: &DocumentImages, image: &LoadedImage| convert(images, image, uris);
-                self.store.converted(id, &mut self.known, convert)
-            }
-        }
+    fn find(&mut self, image: ImageId) -> Result<Option<ImageUse>> {
+        let uris = &mut self.uris;
+        let convert = |images: &DocumentImages, image: &LoadedImage| convert(images, image, uris);
+        self.store.converted(image, &mut self.known, convert)
     }
 }
 
@@ -213,7 +129,7 @@ fn convert(
 
 /// Paints the areas of a page.
 struct PagePainter<'a> {
-    graphics: &'a mut SvgGraphics,
+    graphics: &'a mut SvgPage,
     images: &'a mut Images,
     conversion: &'a Conversion,
     /// For every open link, whether an element was written for it
@@ -236,7 +152,7 @@ enum LostLink {
 
 impl PagePainter<'_> {
     /// The image, unless there is an error, which ends the page
-    fn find(&mut self, image: Picture) -> Option<(usize, Arc<str>, Orientation)> {
+    fn find(&mut self, image: ImageId) -> Option<(usize, Arc<str>, Orientation)> {
         match self.images.find(image) {
             Ok(found) => {
                 let (index, orientation) = found?;
@@ -291,8 +207,6 @@ impl Painter for PagePainter<'_> {
 
     fn begin_link(&mut self, link: &LinkArea<'_>) {
         let target = match link.target {
-            // The area tree does not say where an internal destination is.
-            Target::Trait(value) => is_harmless(value).then(|| escape_xml(value)),
             Target::Uri(uri) if is_harmless(uri) => Some(escape_xml(uri)),
             Target::Uri(uri) => {
                 self.lost.push(LostLink::Uri(uri.to_string()));
@@ -341,14 +255,14 @@ impl Painter for PagePainter<'_> {
         }
     }
 
-    fn image(&mut self, image: Picture, frame: Frame) {
+    fn image(&mut self, image: ImageId, frame: Frame) {
         if let Some((index, uri, orientation)) = self.find(image) {
             self.graphics.place_image(index, &uri, orientation, frame);
         }
     }
 
     fn tiles(&mut self, image: ImageId, tiles: &Tiles) {
-        if let Some((index, uri, orientation)) = self.find(Picture::Id(image)) {
+        if let Some((index, uri, orientation)) = self.find(image) {
             let (first, area) = (tiles.first, frame_attributes(tiles.area));
             // Viewers do not agree whether the content of a pattern counts from its `x` and
             // `y`, so these stay 0.
@@ -477,51 +391,25 @@ fn path_data(segments: &[Segment]) -> String {
     data
 }
 
-fn decoration_attribute(underline: bool, overline: bool, line_through: bool) -> String {
-    let values: Vec<&str> = [
-        (underline, "underline"),
-        (overline, "overline"),
-        (line_through, "line-through"),
-    ]
-    .into_iter()
-    .filter_map(|(wanted, name)| wanted.then_some(name))
-    .collect();
-    if values.is_empty() {
-        String::new()
-    } else {
-        format!(r#" text-decoration="{}""#, values.join(" "))
-    }
-}
-
-/// Complete a `<text ...` tag with the text itself.
-fn finish_text(mut element: String, text: &str) -> String {
-    if text.starts_with(' ') || text.ends_with(' ') || text.contains("  ") {
-        // Otherwise the viewer drops these spaces.
-        element.push_str(r#" xml:space="preserve""#);
-    }
-    let _ = write!(element, ">{}</text>", escape_xml(text));
-    element
-}
-
-/// SVG document builder - manages multiple pages
+/// The pages of a document as SVG
 #[derive(Debug, Default)]
 pub struct SvgDocument {
-    pages: Vec<SvgGraphics>,
+    pages: Vec<SvgPage>,
 }
 
 impl SvgDocument {
-    /// Create a new SVG document
+    /// A document without pages
     pub fn new() -> Self {
         Self::default()
     }
 
     /// Add a page below the present ones
-    pub fn add_page(&mut self, page: SvgGraphics) {
+    pub fn add_page(&mut self, page: SvgPage) {
         self.pages.push(page);
     }
 
-    /// The pages; [`SvgGraphics::to_document`] makes a document of one of them
-    pub fn pages(&self) -> &[SvgGraphics] {
+    /// The pages; [`SvgPage::to_document`] makes a document of one of them
+    pub fn pages(&self) -> &[SvgPage] {
         &self.pages
     }
 }
@@ -600,9 +488,9 @@ fn write_definitions<'a>(
     writeln!(f, "  </defs>")
 }
 
-/// SVG graphics builder for a single page
+/// A page as SVG
 #[derive(Debug)]
-pub struct SvgGraphics {
+pub struct SvgPage {
     width: Length,
     height: Length,
     elements: Vec<String>,
@@ -621,9 +509,8 @@ pub struct SvgGraphics {
     tile: Option<String>,
 }
 
-impl SvgGraphics {
-    /// Create a new SVG graphics builder
-    pub fn new(width: Length, height: Length) -> Self {
+impl SvgPage {
+    fn new(width: Length, height: Length) -> Self {
         Self {
             width,
             height,
@@ -642,154 +529,6 @@ impl SvgGraphics {
 
     fn push(&mut self, element: String) {
         self.elements.push(element);
-    }
-
-    /// Add a rectangle (for backgrounds, borders)
-    #[allow(clippy::too_many_arguments)]
-    pub fn add_rect(
-        &mut self,
-        x: Length,
-        y: Length,
-        width: Length,
-        height: Length,
-        fill_color: Option<Color>,
-        stroke: Option<Color>,
-        stroke_width: Option<Length>,
-        opacity: Option<f64>,
-        rx: Option<Length>,
-    ) {
-        let mut rect = format!("<rect {}", length_attributes(x, y, width, height));
-        match fill_color {
-            Some(color) => rect.push_str(&fill(&color)),
-            None => rect.push_str(r#" fill="none""#),
-        }
-        if let Some(color) = stroke {
-            rect.push_str(&color_attribute("stroke", &color));
-        }
-        let opacity = opacity.filter(|o| (o - 1.0).abs() > f64::EPSILON);
-        let rx = rx.map(Length::to_pt).filter(|rx| *rx > 0.0);
-        for (name, value) in [
-            ("stroke-width", stroke_width.map(Length::to_pt)),
-            ("opacity", opacity),
-            ("rx", rx),
-        ] {
-            if let Some(value) = value {
-                let _ = write!(rect, r#" {name}="{}""#, number(value));
-            }
-        }
-        rect.push_str(" />");
-        self.push(rect);
-    }
-
-    /// Add text in the font of the viewer; `y` is the baseline
-    pub fn add_text(
-        &mut self,
-        text: &str,
-        x: Length,
-        y: Length,
-        font_size: Length,
-        color: Option<Color>,
-    ) {
-        self.add_text_styled(text, x, y, font_size, color, None, None, None, None);
-    }
-
-    /// Add text with full styling (font-family, font-weight, font-style,
-    /// text-decoration); `y` is the baseline
-    #[allow(clippy::too_many_arguments)]
-    pub fn add_text_styled(
-        &mut self,
-        text: &str,
-        x: Length,
-        y: Length,
-        font_size: Length,
-        color: Option<Color>,
-        font_family: Option<&str>,
-        font_weight: Option<u16>,
-        font_style_italic: Option<bool>,
-        text_decoration: Option<(bool, bool, bool)>,
-    ) {
-        let mut element = format!(
-            r#"<text x="{}" y="{}" font-size="{}"{}"#,
-            number(x.to_pt()),
-            number(y.to_pt()),
-            number(font_size.to_pt()),
-            fill(&color.unwrap_or(Color::BLACK)),
-        );
-        if let Some(family) = font_family.filter(|family| !family.is_empty()) {
-            let _ = write!(element, r#" font-family="{}""#, escape_xml(family));
-        }
-        if let Some(weight) = font_weight.filter(|weight| *weight != 400) {
-            let _ = write!(element, r#" font-weight="{weight}""#);
-        }
-        if font_style_italic == Some(true) {
-            element.push_str(r#" font-style="italic""#);
-        }
-        if let Some((underline, overline, line_through)) = text_decoration {
-            element.push_str(&decoration_attribute(underline, overline, line_through));
-        }
-        self.push(finish_text(element, text));
-    }
-
-    /// Add a linear gradient to the defs section
-    pub fn add_linear_gradient(
-        &mut self,
-        id: &str,
-        x1: f64,
-        y1: f64,
-        x2: f64,
-        y2: f64,
-        stops: &[(f64, Color)],
-    ) {
-        let mut gradient = format!(
-            r#"<linearGradient id="{}" x1="{}%" y1="{}%" x2="{}%" y2="{}%">"#,
-            escape_xml(id),
-            x1 * 100.0,
-            y1 * 100.0,
-            x2 * 100.0,
-            y2 * 100.0
-        );
-        for (offset, color) in stops {
-            let _ = write!(
-                gradient,
-                r#"<stop offset="{}%"{}/>"#,
-                offset * 100.0,
-                color_attribute("stop", color)
-            );
-        }
-        gradient.push_str("</linearGradient>");
-        self.gradients.push(gradient);
-    }
-
-    /// Add a rect filled with a gradient (reference gradient by id)
-    pub fn add_gradient_rect(
-        &mut self,
-        x: Length,
-        y: Length,
-        width: Length,
-        height: Length,
-        gradient_id: &str,
-    ) {
-        self.push(format!(
-            r#"<rect {} fill="url(#{})" />"#,
-            length_attributes(x, y, width, height),
-            escape_xml(gradient_id)
-        ));
-    }
-
-    /// Add an image, stretched to the rectangle
-    pub fn add_image(
-        &mut self,
-        data_uri: &str,
-        x: Length,
-        y: Length,
-        width: Length,
-        height: Length,
-    ) {
-        self.push(format!(
-            r#"<image {} preserveAspectRatio="none" xlink:href="{}" />"#,
-            length_attributes(x, y, width, height),
-            escape_xml(data_uri)
-        ));
     }
 
     /// Show an image of the document, which is written only once.
@@ -845,44 +584,6 @@ impl SvgGraphics {
         )
     }
 
-    /// Add a line (for rules, borders)
-    #[allow(clippy::too_many_arguments)]
-    pub fn add_line(
-        &mut self,
-        x1: Length,
-        y1: Length,
-        x2: Length,
-        y2: Length,
-        color: Color,
-        width: Length,
-        style: &str,
-    ) {
-        let dash = match style {
-            "dashed" => r#" stroke-dasharray="5,5""#,
-            "dotted" => r#" stroke-dasharray="2,2""#,
-            _ => "",
-        };
-        self.push(format!(
-            r#"<line x1="{}" y1="{}" x2="{}" y2="{}"{} stroke-width="{}"{dash} />"#,
-            number(x1.to_pt()),
-            number(y1.to_pt()),
-            number(x2.to_pt()),
-            number(y2.to_pt()),
-            color_attribute("stroke", &color),
-            number(width.to_pt())
-        ));
-    }
-
-    /// Start a clipping path
-    pub fn start_clip(&mut self, x: Length, y: Length, width: Length, height: Length) {
-        self.begin_clip(Frame::new(
-            x.to_pt(),
-            y.to_pt(),
-            width.to_pt(),
-            height.to_pt(),
-        ));
-    }
-
     fn begin_clip(&mut self, frame: Frame) {
         self.clips += 1;
         let id = format!("{}clip-{}", self.id_prefix, self.clips);
@@ -893,8 +594,7 @@ impl SvgGraphics {
         self.push(format!(r#"<g clip-path="url(#{id})">"#));
     }
 
-    /// End a clipping path
-    pub fn end_clip(&mut self) {
+    fn end_clip(&mut self) {
         self.push("</g>".to_string());
     }
 
@@ -917,7 +617,7 @@ impl SvgGraphics {
 }
 
 /// The `<svg>` element without an XML declaration
-impl std::fmt::Display for SvgGraphics {
+impl std::fmt::Display for SvgPage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let (width, height) = self.size();
         writeln!(f, "{}", root_element(width, height))?;
@@ -925,15 +625,6 @@ impl std::fmt::Display for SvgGraphics {
         self.write_elements(f)?;
         write!(f, "</svg>")
     }
-}
-
-fn length_attributes(x: Length, y: Length, width: Length, height: Length) -> String {
-    frame_attributes(Frame::new(
-        x.to_pt(),
-        y.to_pt(),
-        width.to_pt(),
-        height.to_pt(),
-    ))
 }
 
 fn frame_attributes(frame: Frame) -> String {
@@ -1011,449 +702,87 @@ mod page_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fop_types::{Color, Length};
 
-    // ── SvgRenderer ──────────────────────────────────────────────────────────
+    fn page(width: f64, height: f64) -> SvgPage {
+        SvgPage::new(Length::from_pt(width), Length::from_pt(height))
+    }
 
+    /// Without pages it is a document nevertheless.
     #[test]
-    fn test_svg_renderer_new() {
-        let renderer = SvgRenderer::new();
-        let _ = renderer; // construction must not panic
+    fn a_document_can_be_empty() {
+        let output = SvgDocument::new().to_string();
+        assert!(output.starts_with("<?xml"));
+        assert!(output.contains("<svg") && output.contains("</svg>"));
+        assert_eq!(output, SvgDocument::default().to_string());
     }
 
     #[test]
-    fn test_svg_renderer_default() {
-        let _r1 = SvgRenderer::new();
-        let _r2 = SvgRenderer::default();
-        // both variants must be constructible
-    }
-
-    // ── SvgDocument ──────────────────────────────────────────────────────────
-
-    #[test]
-    fn test_svg_document_empty_output() {
-        let doc = SvgDocument::new();
-        let output = doc.to_string();
-        // empty document should still produce valid SVG
-        assert!(
-            output.contains("<svg"),
-            "empty document must have <svg element"
-        );
-    }
-
-    #[test]
-    fn test_svg_document_default_equals_new() {
-        let doc_new = SvgDocument::new();
-        let doc_default = SvgDocument::default();
-        assert_eq!(doc_new.to_string(), doc_default.to_string());
-    }
-
-    #[test]
-    fn test_svg_document_single_page() {
-        let mut doc = SvgDocument::new();
-        doc.add_page(SvgGraphics::new(
-            Length::from_pt(100.0),
-            Length::from_pt(80.0),
-        ));
-        let output = doc.to_string();
-        assert!(
-            output.contains("<svg"),
-            "single-page document must contain <svg"
-        );
+    fn a_document_of_one_page_has_its_size() {
+        let mut document = SvgDocument::new();
+        document.add_page(page(100.0, 80.0));
+        let output = document.to_string();
+        assert!(output.contains(r#"<svg xmlns="http://www.w3.org/2000/svg""#));
         assert!(output.contains(r#"width="100pt" height="80pt" viewBox="0 0 100 80""#));
     }
 
     #[test]
-    fn test_svg_document_multi_page_contains_svg() {
-        let mut doc = SvgDocument::new();
-        doc.add_page(SvgGraphics::new(
-            Length::from_pt(100.0),
-            Length::from_pt(80.0),
-        ));
-        doc.add_page(SvgGraphics::new(
-            Length::from_pt(120.0),
-            Length::from_pt(60.0),
-        ));
-        let output = doc.to_string();
-        assert!(
-            output.contains("<svg"),
-            "multi-page document must contain <svg"
-        );
+    fn a_document_has_room_for_all_its_pages() {
+        let mut document = SvgDocument::new();
+        document.add_page(page(100.0, 80.0));
+        document.add_page(page(120.0, 60.0));
+        let output = document.to_string();
         // 80 + 60 and a gap of 10
         assert!(output.contains(r#"width="120pt" height="150pt" viewBox="0 0 120 150""#));
-        assert!(output.contains("page-1"), "must label first page group");
-        assert!(output.contains("page-2"), "must label second page group");
+        assert!(output.contains(r#"id="page-1""#) && output.contains(r#"id="page-2""#));
+    }
+
+    /// SVG 1.1, 5.1.1, and the attributes of XLink for images and links
+    #[test]
+    fn a_page_is_an_element_with_its_namespaces() {
+        let output = page(200.0, 400.0).to_string();
+        assert!(output.starts_with(r#"<svg xmlns="http://www.w3.org/2000/svg""#));
+        assert!(output.contains(r#"xmlns:xlink="http://www.w3.org/1999/xlink""#));
+        assert!(output.contains(r#"width="200pt" height="400pt""#));
+        assert!(output.ends_with("</svg>"));
     }
 
     #[test]
-    fn test_svg_document_xml_declaration() {
-        let doc = SvgDocument::new();
-        let output = doc.to_string();
-        assert!(
-            output.starts_with("<?xml"),
-            "SVG document must start with XML declaration"
-        );
-    }
-
-    // ── SvgGraphics ──────────────────────────────────────────────────────────
-
-    fn make_graphics() -> SvgGraphics {
-        SvgGraphics::new(Length::from_mm(210.0), Length::from_mm(297.0))
-    }
-
-    #[test]
-    fn test_svg_graphics_new_produces_svg_element() {
-        let g = make_graphics();
-        let output = g.to_string();
-        assert!(
-            output.contains("<svg"),
-            "graphics must produce <svg element"
-        );
-        assert!(output.contains("</svg>"), "graphics must close </svg>");
-    }
-
-    #[test]
-    fn test_svg_graphics_width_height_in_output() {
-        let g = SvgGraphics::new(Length::from_pt(200.0), Length::from_pt(400.0));
-        let output = g.to_string();
-        // viewBox and width/height should reflect the supplied values
-        assert!(output.contains("200"), "width should appear in SVG output");
-        assert!(output.contains("400"), "height should appear in SVG output");
-    }
-
-    #[test]
-    fn test_svg_graphics_add_rect_with_fill() {
-        let mut g = make_graphics();
-        g.add_rect(
-            Length::from_pt(10.0),
-            Length::from_pt(20.0),
-            Length::from_pt(100.0),
-            Length::from_pt(50.0),
-            Some(Color::RED),
-            None,
-            None,
-            None,
-            None,
-        );
-        let output = g.to_string();
-        assert!(output.contains("<rect"), "must contain rect element");
-        assert!(output.contains("fill"), "must include fill attribute");
-        assert!(
-            output.contains("#ff0000"),
-            "red fill should be #ff0000 but got: {output}"
+    fn a_clip_encloses_what_follows() {
+        let mut page = page(200.0, 400.0);
+        page.begin_clip(Frame::new(10.0, 20.0, 80.0, 60.0));
+        page.push("<g/>".to_string());
+        page.end_clip();
+        assert_eq!(
+            page.elements,
+            [
+                r#"<clipPath id="clip-1"><rect x="10" y="20" width="80" height="60"/></clipPath>"#,
+                r#"<g clip-path="url(#clip-1)">"#,
+                "<g/>",
+                "</g>",
+            ]
         );
     }
 
     #[test]
-    fn test_svg_graphics_add_rect_no_fill() {
-        let mut g = make_graphics();
-        g.add_rect(
-            Length::ZERO,
-            Length::ZERO,
-            Length::from_pt(50.0),
-            Length::from_pt(50.0),
-            None,
-            None,
-            None,
-            None,
-            None,
-        );
-        let output = g.to_string();
-        assert!(
-            output.contains(r#"fill="none""#),
-            "unfilled rect should have fill=\"none\""
-        );
+    fn colors_are_written_with_their_opacity() {
+        for (color, expected) in [
+            (Color::BLACK, r##" fill="#000000""##),
+            (Color::WHITE, r##" fill="#ffffff""##),
+            (Color::RED, r##" fill="#ff0000""##),
+            (
+                Color::rgba(0, 0, 255, 51),
+                r##" fill="#0000ff" fill-opacity="0.2""##,
+            ),
+        ] {
+            assert_eq!(fill(&color), expected);
+        }
     }
 
     #[test]
-    fn test_svg_graphics_add_rect_with_stroke() {
-        let mut g = make_graphics();
-        g.add_rect(
-            Length::ZERO,
-            Length::ZERO,
-            Length::from_pt(80.0),
-            Length::from_pt(40.0),
-            None,
-            Some(Color::BLACK),
-            Some(Length::from_pt(1.0)),
-            None,
-            None,
-        );
-        let output = g.to_string();
-        assert!(output.contains("stroke"), "must include stroke attribute");
-    }
-
-    #[test]
-    fn test_svg_graphics_add_rect_with_opacity() {
-        let mut g = make_graphics();
-        g.add_rect(
-            Length::ZERO,
-            Length::ZERO,
-            Length::from_pt(80.0),
-            Length::from_pt(40.0),
-            Some(Color::BLUE),
-            None,
-            None,
-            Some(0.5),
-            None,
-        );
-        let output = g.to_string();
-        assert!(
-            output.contains("opacity"),
-            "partial opacity should appear in output"
-        );
-    }
-
-    #[test]
-    fn test_svg_graphics_add_rect_with_radius() {
-        let mut g = make_graphics();
-        g.add_rect(
-            Length::ZERO,
-            Length::ZERO,
-            Length::from_pt(80.0),
-            Length::from_pt(40.0),
-            Some(Color::GREEN),
-            None,
-            None,
-            None,
-            Some(Length::from_pt(5.0)),
-        );
-        let output = g.to_string();
-        assert!(
-            output.contains("rx"),
-            "border-radius must produce rx attribute"
-        );
-    }
-
-    #[test]
-    fn test_svg_graphics_add_text() {
-        let mut g = make_graphics();
-        g.add_text(
-            "Hello SVG",
-            Length::from_pt(50.0),
-            Length::from_pt(100.0),
-            Length::from_pt(12.0),
-            Some(Color::BLACK),
-        );
-        let output = g.to_string();
-        assert!(output.contains("<text"), "must produce <text element");
-        assert!(output.contains("Hello SVG"), "text content must be present");
-    }
-
-    #[test]
-    fn test_svg_graphics_add_text_xml_escape() {
-        let mut g = make_graphics();
-        g.add_text(
-            "a < b & c > d",
-            Length::from_pt(10.0),
-            Length::from_pt(20.0),
-            Length::from_pt(10.0),
-            None,
-        );
-        let output = g.to_string();
-        assert!(output.contains("&lt;"), "< must be escaped as &lt;");
-        assert!(output.contains("&amp;"), "& must be escaped as &amp;");
-        assert!(output.contains("&gt;"), "> must be escaped as &gt;");
-    }
-
-    #[test]
-    fn test_svg_graphics_add_text_styled_bold() {
-        let mut g = make_graphics();
-        g.add_text_styled(
-            "Bold Text",
-            Length::from_pt(10.0),
-            Length::from_pt(20.0),
-            Length::from_pt(14.0),
-            Some(Color::BLACK),
-            Some("Helvetica"),
-            Some(700),
-            None,
-            None,
-        );
-        let output = g.to_string();
-        assert!(output.contains("font-weight"), "bold must set font-weight");
-        assert!(output.contains("Bold Text"), "text content must be present");
-    }
-
-    #[test]
-    fn test_svg_graphics_add_text_styled_italic() {
-        let mut g = make_graphics();
-        g.add_text_styled(
-            "Italic Text",
-            Length::from_pt(10.0),
-            Length::from_pt(20.0),
-            Length::from_pt(12.0),
-            None,
-            None,
-            None,
-            Some(true),
-            None,
-        );
-        let output = g.to_string();
-        assert!(output.contains("font-style"), "italic must set font-style");
-        assert!(output.contains("italic"), "font-style must be italic");
-    }
-
-    #[test]
-    fn test_svg_graphics_add_line_solid() {
-        let mut g = make_graphics();
-        g.add_line(
-            Length::from_pt(0.0),
-            Length::from_pt(0.0),
-            Length::from_pt(100.0),
-            Length::from_pt(100.0),
-            Color::BLACK,
-            Length::from_pt(1.0),
-            "solid",
-        );
-        let output = g.to_string();
-        assert!(output.contains("<line"), "must produce <line element");
-        assert!(
-            !output.contains("stroke-dasharray"),
-            "solid line must not have dasharray"
-        );
-    }
-
-    #[test]
-    fn test_svg_graphics_add_line_dashed() {
-        let mut g = make_graphics();
-        g.add_line(
-            Length::from_pt(0.0),
-            Length::from_pt(0.0),
-            Length::from_pt(50.0),
-            Length::from_pt(0.0),
-            Color::BLACK,
-            Length::from_pt(1.0),
-            "dashed",
-        );
-        let output = g.to_string();
-        assert!(
-            output.contains("stroke-dasharray"),
-            "dashed line must have dasharray"
-        );
-        assert!(output.contains("5,5"), "dashed dasharray should be 5,5");
-    }
-
-    #[test]
-    fn test_svg_graphics_add_line_dotted() {
-        let mut g = make_graphics();
-        g.add_line(
-            Length::from_pt(0.0),
-            Length::from_pt(0.0),
-            Length::from_pt(50.0),
-            Length::from_pt(0.0),
-            Color::BLACK,
-            Length::from_pt(1.0),
-            "dotted",
-        );
-        let output = g.to_string();
-        assert!(output.contains("2,2"), "dotted dasharray should be 2,2");
-    }
-
-    #[test]
-    fn test_svg_graphics_start_end_clip() {
-        let mut g = make_graphics();
-        g.start_clip(
-            Length::from_pt(10.0),
-            Length::from_pt(10.0),
-            Length::from_pt(80.0),
-            Length::from_pt(60.0),
-        );
-        g.end_clip();
-        let output = g.to_string();
-        assert!(
-            output.contains("clip-path"),
-            "clip must produce clip-path attribute"
-        );
-        assert!(output.contains("clipPath"), "clip must define a <clipPath>");
-        assert!(output.contains("</g>"), "end_clip must close the group");
-    }
-
-    // ── color_to_svg helper (private, tested via add_rect) ───────────────────
-
-    #[test]
-    fn test_color_to_svg_black() {
-        let mut g = make_graphics();
-        g.add_rect(
-            Length::ZERO,
-            Length::ZERO,
-            Length::from_pt(10.0),
-            Length::from_pt(10.0),
-            Some(Color::BLACK),
-            None,
-            None,
-            None,
-            None,
-        );
-        assert!(g.to_string().contains("#000000"));
-    }
-
-    #[test]
-    fn test_color_to_svg_white() {
-        let mut g = make_graphics();
-        g.add_rect(
-            Length::ZERO,
-            Length::ZERO,
-            Length::from_pt(10.0),
-            Length::from_pt(10.0),
-            Some(Color::WHITE),
-            None,
-            None,
-            None,
-            None,
-        );
-        assert!(g.to_string().contains("#ffffff"));
-    }
-
-    // ── Namespace / structure validity ────────────────────────────────────────
-
-    #[test]
-    fn test_svg_graphics_has_xmlns() {
-        let g = make_graphics();
-        let output = g.to_string();
-        assert!(
-            output.contains(r#"xmlns="http://www.w3.org/2000/svg""#),
-            "SVG must declare the SVG namespace"
-        );
-    }
-
-    #[test]
-    fn test_svg_graphics_has_xlink_ns() {
-        let g = make_graphics();
-        let output = g.to_string();
-        assert!(
-            output.contains("xmlns:xlink"),
-            "SVG must declare the xlink namespace for image support"
-        );
-    }
-
-    #[test]
-    fn test_svg_graphics_multiple_elements_order() {
-        let mut g = make_graphics();
-        g.add_rect(
-            Length::ZERO,
-            Length::ZERO,
-            Length::from_pt(50.0),
-            Length::from_pt(50.0),
-            Some(Color::RED),
-            None,
-            None,
-            None,
-            None,
-        );
-        g.add_text(
-            "First",
-            Length::from_pt(5.0),
-            Length::from_pt(10.0),
-            Length::from_pt(12.0),
-            None,
-        );
-        let output = g.to_string();
-        let rect_pos = output.find("<rect").expect("test: should succeed");
-        let text_pos = output.find("<text").expect("test: should succeed");
-        assert!(
-            rect_pos < text_pos,
-            "rect added first must appear before text in output"
+    fn markup_in_text_is_escaped() {
+        assert_eq!(
+            escape_xml("a < b & c > \"d\""),
+            "a &lt; b &amp; c &gt; &quot;d&quot;"
         );
     }
 }

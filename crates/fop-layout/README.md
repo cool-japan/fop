@@ -18,7 +18,7 @@ work yet is in [LIMITATIONS.md](../../docs/LIMITATIONS.md).
 - `DocumentLayout` lays out a document and hands each page to a `PageSink` as soon as it is
   finished. Most programs do not call it, but the `convert` or `stream` functions of the
   renderers in `fop-render`.
-- `area::page` has the model of a page: a list of areas with positions in millipoints, with
+- `area` has the model of a page: a list of areas with positions in millipoints, with
   the glyphs of the text, the styles of boxes, pictures and links. A line that cites the
   number of a later page is handed over when this is known.
 - `Services` are what a job has: limits and events, fonts and pictures.
@@ -29,7 +29,7 @@ work yet is in [LIMITATIONS.md](../../docs/LIMITATIONS.md).
 use fop_context::Context;
 use fop_core::FoTreeBuilder;
 use fop_fonts::{FontPolicy, FontSession, FontSet, StandardFonts};
-use fop_layout::area::page::{PageArea, PageNode, PageSink};
+use fop_layout::area::{PageArea, PageNode, PageSink};
 use fop_layout::{DocumentLayout, Services};
 use fop_resources::{DenyAll, ImageStore, ImageStoreOptions};
 use std::sync::Arc;

@@ -1,21 +1,11 @@
 //! Footnotes and before-floats: content that leaves the flow where it is cited
 
-use crate::area::page::LinkTarget;
+use crate::area::LinkTarget;
 use crate::flow::block::BlockItem;
 use crate::flow::element::List;
 use crate::flow::Mpt;
-use fop_context::EventId;
 use fop_core::NodeId;
 use std::collections::VecDeque;
-
-/// A footnote or before-float is where the page has no place for one. It is laid out in the
-/// flow.
-pub const MISPLACED_NOTE: EventId = EventId::new("layout.misplaced-note");
-/// A footnote begins on a page after that of its citation.
-pub const LATE_FOOTNOTE: EventId = EventId::new("layout.late-footnote");
-
-/// A page break is asked for inside of a footnote or before-float.
-pub const BREAK_IGNORED: EventId = EventId::new("layout.break-ignored");
 
 /// Where the content of an [`Insert`] goes
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -43,8 +33,6 @@ pub struct Note {
 /// The body of a footnote or float
 #[derive(Clone, Debug)]
 pub struct Insert {
-    /// Where it goes
-    pub kind: InsertKind,
     /// The object whose content it is, and which tells its place in the document
     pub node: Option<NodeId>,
     /// Its content, complete
@@ -59,9 +47,8 @@ pub struct Insert {
 impl Insert {
     /// One without a space in front of it
     #[must_use]
-    pub fn new(kind: InsertKind, node: Option<NodeId>, list: List<BlockItem>) -> Self {
+    pub fn new(node: Option<NodeId>, list: List<BlockItem>) -> Self {
         Self {
-            kind,
             node,
             height: list.extent(0, list.len()).opt,
             list,

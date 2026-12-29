@@ -10,10 +10,10 @@ use super::boxes::EdgeMark;
 use crate::flow::element::Elastic;
 use crate::flow::few::Few;
 use crate::flow::frame::{Between, Case, FrameId, Mark};
-use crate::flow::hash::NumberSet;
 use crate::flow::style::base_direction;
 use crate::flow::Mpt;
 use fop_fonts::BaseDirection;
+use fop_types::NumberSet;
 
 /// An edge of an inline object with the space around it
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

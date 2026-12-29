@@ -6,6 +6,7 @@ use super::page::PagePainter;
 use super::pictures::Pictures;
 use super::{encode, RasterRenderer};
 use crate::engine::Conversion;
+use crate::image_pixels::DocumentImages;
 use fop_types::Result;
 use std::fmt;
 use tiny_skia::Pixmap;
@@ -19,7 +20,7 @@ pub(crate) struct Sketchbook {
 /// What is needed for one sketch
 pub(crate) struct Tools {
     glyphs: Glyphs,
-    pictures: Pictures<'static>,
+    pictures: Pictures,
 }
 
 impl fmt::Debug for Tools {
@@ -35,7 +36,7 @@ impl Sketchbook {
             let renderer = RasterRenderer::new(72).with_conversion(conversion);
             Tools {
                 glyphs: renderer.glyphs(conversion),
-                pictures: Pictures::of(conversion),
+                pictures: Pictures::new(DocumentImages::of(conversion)),
             }
         })
     }
@@ -54,11 +55,10 @@ impl Tools {
     pub fn draw(
         &mut self,
         size: (u32, u32),
-        paint: impl FnOnce(&mut PagePainter<'_, '_>) -> Result<()>,
+        paint: impl FnOnce(&mut PagePainter<'_>) -> Result<()>,
     ) -> Result<Pixmap> {
         let mut canvas = Canvas::new(size, (size.0.into(), size.1.into()))?;
         paint(&mut PagePainter {
-            tree: None,
             glyphs: &mut self.glyphs,
             pictures: &mut self.pictures,
             canvas: &mut canvas,

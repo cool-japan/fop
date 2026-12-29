@@ -9,7 +9,6 @@
 //! baselines are derived from these, as 7.14.1 allows for fonts without a table.
 
 use crate::flow::frame::{Frame, FrameId};
-use crate::flow::hash::NumberMap;
 use crate::flow::style::TextStyles;
 use crate::flow::Mpt;
 use fop_core::style::{
@@ -18,6 +17,7 @@ use fop_core::style::{
 use fop_core::{ComputedStyle, FoNodeData, FoTree};
 use fop_fonts::{FontSession, LineMetrics};
 use fop_types::Length;
+use fop_types::NumberMap;
 use std::sync::Arc;
 
 /// `line-height="normal"` in percent of the font size (7.16.4 recommends 100 to 120)

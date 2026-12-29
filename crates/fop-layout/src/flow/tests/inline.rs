@@ -7,7 +7,7 @@
 
 use super::support::Rng;
 use super::text::{document, lines, Job, EDGE};
-use crate::area::page::{LinkTarget, PageArea, PageNode, PageNodeKind};
+use crate::area::{LinkTarget, PageArea, PageNode, PageNodeKind};
 use crate::flow::inline::collect::WORK;
 use fop_context::Limits;
 use fop_core::FoTree;

@@ -1,6 +1,7 @@
 //! What the walker tells a painter, for pages made by hand
 
 use super::*;
+use crate::paint::Shape;
 use crate::paint::{Dash, Segment};
 use crate::sheet::{all, background, clip, late, link, png, turn, turn_left, Nodes, Sheet};
 use fop_types::Color;
@@ -75,11 +76,11 @@ impl Painter for Log {
     }
 
     fn text(&mut self, run: &TextRun<'_>) {
-        let text = fop_layout::area::page_text(run.line);
+        let text = fop_layout::area::line_text(run.line);
         self.0.push(format!("{text:?} {} {}", run.x, run.baseline));
     }
 
-    fn image(&mut self, _image: Picture, frame: Frame) {
+    fn image(&mut self, _image: ImageId, frame: Frame) {
         self.0.push(format!("image {}", rectangle(frame)));
     }
 
@@ -441,10 +442,10 @@ fn corners_that_cannot_be_round_are_reported() {
 }
 
 #[derive(Default)]
-struct Kept(Vec<fop_layout::area::page::PageArea>);
+struct Kept(Vec<fop_layout::area::PageArea>);
 
-impl fop_layout::area::page::PageSink for Kept {
-    fn page(&mut self, page: fop_layout::area::page::PageArea) -> Result<()> {
+impl fop_layout::area::PageSink for Kept {
+    fn page(&mut self, page: fop_layout::area::PageArea) -> Result<()> {
         self.0.push(page);
         Ok(())
     }

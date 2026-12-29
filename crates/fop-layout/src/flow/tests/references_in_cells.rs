@@ -8,7 +8,7 @@ use super::references::{
     alternating, before, document, events, flow, quiet, sequence, Pages, REGIONS,
 };
 use super::support::Rng;
-use crate::area::page::{LinkTarget, PageNodeKind};
+use crate::area::{LinkTarget, PageNodeKind};
 use std::fmt::Write;
 
 /// The pages with the first and the last area of some objects, as a page sequence of its own

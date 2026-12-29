@@ -14,7 +14,7 @@ use super::references::{
     alternating, before, document, event, events, flow, quiet, sequence, with_last, with_masters,
     Pages, REGIONS,
 };
-use crate::area::page::{LinkTarget, PageNodeKind};
+use crate::area::{LinkTarget, PageNodeKind};
 use fop_core::FoTree;
 
 /// A footnote that is cited with `mark` and has a block for each of these lines

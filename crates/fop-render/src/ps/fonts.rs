@@ -7,14 +7,11 @@
 
 use super::encoding::{self, Encoding};
 use crate::engine::Conversion;
-use crate::paint::{
-    has_objects, items, number, outline_of, readable, Drawing, FontProblems, Item, Lines, Segment,
-};
+use crate::paint::{items, number, outline_of, readable, Drawing, FontProblems, Item, Segment};
 use fop_fonts::{
     embedding, postscript_name, Embedding, FontKey, GlyphId, LoadedFace, PlacedGlyph, Restriction,
     ShapedLine,
 };
-use fop_layout::AreaTree;
 use fop_types::font_metrics::StandardFont;
 use fop_types::{Length, Result};
 use read_fonts::{FontRef, TableProvider};
@@ -54,8 +51,6 @@ pub(super) struct Code {
 #[derive(Debug)]
 pub(super) struct EmbeddedFont {
     pub name: String,
-    /// Whether the licence forbids to leave out a part of the font
-    pub is_part_of_whole: bool,
     units_per_em: u16,
     glyphs: Vec<(String, Arc<Drawing>)>,
 }
@@ -85,18 +80,14 @@ struct Glyphs {
 }
 
 impl Glyphs {
-    /// Adds those of a line and returns whether one of them is missing.
-    fn add(&mut self, line: &ShapedLine, has_objects: bool) -> bool {
-        let (mut is_missing, mut is_backwards) = (false, false);
-        items(line, has_objects, |item| match item {
-            Item::Run { backwards, .. } => is_backwards = backwards,
-            Item::Hint(..) => {}
+    /// Adds those of a line.
+    fn add(&mut self, line: &ShapedLine) {
+        items(line, |item| match item {
+            Item::Run { .. } | Item::Hint(..) => {}
             Item::Object { .. } => self.has_object = true,
             Item::Cluster(glyphs, text) => {
-                for (index, glyph) in glyphs.iter().enumerate() {
-                    if glyph.missing {
-                        is_missing |= extended(glyphs, index, text, is_backwards).is_none();
-                    } else if matches!(glyph.font, FontKey::Face(_)) {
+                for glyph in glyphs {
+                    if !glyph.missing && matches!(glyph.font, FontKey::Face(_)) {
                         let wanted = self.fonts.entry(glyph.font).or_default();
                         // The shortest text is that of the plain character.
                         let text = match glyphs {
@@ -112,29 +103,10 @@ impl Glyphs {
                 }
             }
         });
-        is_missing
     }
 }
 
 impl Fonts {
-    /// The fonts for all texts of an area tree
-    ///
-    /// # Errors
-    ///
-    /// Fails if the job is stopped.
-    pub fn collect(lines: &Lines, tree: &AreaTree) -> Result<Self> {
-        let services = lines.conversion().services();
-        let mut fonts = Self::default();
-        let mut wanted = Glyphs::default();
-        for (_, area, line) in lines.iter(tree) {
-            services.ctx.checkpoint()?;
-            let is_missing = wanted.add(line, has_objects(area));
-            fonts.problems.check_text(services, area, is_missing)?;
-        }
-        fonts.add(lines.conversion(), wanted, "")?;
-        Ok(fonts)
-    }
-
     /// Replaces the fonts of the document by those for the lines of one page. `page` becomes
     /// a part of their names, because each page has other glyphs of a font.
     ///
@@ -151,7 +123,7 @@ impl Fonts {
         self.codes.clear();
         let mut wanted = Glyphs::default();
         for line in lines {
-            wanted.add(line, true);
+            wanted.add(line);
         }
         self.add(conversion, wanted, &format!("Page{page}-"))
     }
@@ -169,7 +141,7 @@ impl Fonts {
     ) -> Result<()> {
         let mut wanted = Glyphs::default();
         for line in lines {
-            wanted.add(line, true);
+            wanted.add(line);
         }
         for (key, glyphs) in &mut wanted.fonts {
             glyphs.retain(|glyph, _| !self.codes.contains_key(&(*key, *glyph)));
@@ -208,11 +180,9 @@ impl Fonts {
         };
         let name = postscript_name(&face);
         let used: HashSet<GlyphId> = wanted.keys().copied().collect();
-        let mut is_part_of_whole = false;
         match embedding(&face) {
             Embedding::Subset => {}
             Embedding::CompleteOnly => {
-                is_part_of_whole = true;
                 for glyph in 0..glyph_count(&face) {
                     wanted.entry(GlyphId(glyph)).or_default();
                 }
@@ -267,7 +237,6 @@ impl Fonts {
             self.embedded.push(EmbeddedFont {
                 // Two faces can have the same name.
                 name: format!("{name}-{prefix}Fop{}", self.embedded.len() + 1),
-                is_part_of_whole,
                 units_per_em,
                 glyphs: content,
             });
@@ -510,7 +479,6 @@ mod tests {
         let line = Segment::Line((1.0, 2.0));
         let font = EmbeddedFont {
             name: "Test".to_string(),
-            is_part_of_whole: false,
             units_per_em: 1000,
             glyphs: vec![(
                 "uni0041".to_string(),

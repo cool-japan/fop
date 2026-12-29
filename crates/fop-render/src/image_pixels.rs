@@ -1,15 +1,14 @@
-//! The images of an area tree, as the renderers need them.
+//! The images of a document, as the renderers need them.
 //!
 //! `fop-resources` reads and decodes the files. The renderers differ in what they
 //! can take over: PDF has all kinds of samples, PostScript no transparency, and
 //! SVG only whole PNG and JPEG files.
 
 use crate::engine::Conversion;
-use fop_context::{CollectSink, Context};
-use fop_layout::{AreaId, AreaTree};
+use fop_context::Context;
 use fop_resources::{
-    ColorModel, DenyAll, ImageFormat, ImageId, ImageInfo, ImageStore, ImageStoreOptions,
-    JpegStream, Orientation, Raster, RasterColor, Samples,
+    ColorModel, ImageFormat, ImageId, ImageInfo, ImageStore, JpegStream, Orientation, Raster,
+    RasterColor, Samples,
 };
 use fop_types::{FopError, Result};
 use std::borrow::Cow;
@@ -17,26 +16,11 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
-/// The images of one document
+/// The images of one document, which are in the store of its conversion
 ///
-/// The area tree holds the files of its images. The store makes one image of
-/// equal files, and reports the ones that cannot be shown as events of the
-/// context. Finished pages refer to images in the store of the conversion instead.
+/// Layout has loaded them. The store reports the ones that cannot be shown.
 #[derive(Debug)]
-pub(crate) enum DocumentImages {
-    Own {
-        ctx: Context,
-        store: Box<ImageStore>,
-    },
-    Shared(Conversion),
-}
-
-impl Default for DocumentImages {
-    /// Problems go to the log.
-    fn default() -> Self {
-        Self::new(Context::default())
-    }
-}
+pub(crate) struct DocumentImages(Conversion);
 
 /// An image that can be shown, as far as its header tells
 #[derive(Debug, Clone)]
@@ -46,33 +30,30 @@ pub(crate) struct LoadedImage {
 }
 
 impl DocumentImages {
-    /// Problems become events of this context.
-    pub fn new(ctx: Context) -> Self {
-        // A renderer decodes an image once and keeps what it has made of it.
-        let options = ImageStoreOptions::default().with_cache_bytes(0);
-        Self::Own {
-            ctx,
-            store: Box::new(ImageStore::new(Arc::new(DenyAll), options)),
-        }
+    /// Those of a conversion
+    pub fn of(conversion: &Conversion) -> Self {
+        Self(conversion.clone())
     }
 
-    /// Those of a conversion, which layout has loaded
-    pub fn of(conversion: &Conversion) -> Self {
-        Self::Shared(conversion.clone())
+    /// Those of a document that a test puts together. Problems become events of this context.
+    #[cfg(test)]
+    pub fn new(ctx: Context) -> Self {
+        let engine = crate::Engine::default();
+        Self(engine.conversion(
+            ctx,
+            fop_fonts::FontPolicy {
+                need_embedding: true,
+                standard_fonts: fop_fonts::StandardFonts::ByName,
+            },
+        ))
     }
 
     fn context(&self) -> &Context {
-        match self {
-            Self::Own { ctx, .. } => ctx,
-            Self::Shared(conversion) => conversion.context(),
-        }
+        self.0.context()
     }
 
     fn store(&self) -> &ImageStore {
-        match self {
-            Self::Own { store, .. } => store,
-            Self::Shared(conversion) => conversion.services().images,
-        }
+        self.0.services().images
     }
 
     /// An image that is in the store already
@@ -101,17 +82,10 @@ impl DocumentImages {
         Ok(converted)
     }
 
-    /// For callers that get every problem as an error and need no events
+    /// For tests that get every problem as an error and need no events
+    #[cfg(test)]
     pub fn silent() -> Self {
-        let context = Context::builder().sink(Arc::new(CollectSink::default()));
-        Self::new(context.build().unwrap_or_default())
-    }
-
-    /// The same with the limits of a job
-    #[cfg(feature = "raster")]
-    pub fn silent_with_limits(ctx: &Context) -> Self {
-        let context = Context::builder().limits(ctx.limits().clone());
-        let context = context.sink(Arc::new(CollectSink::default()));
+        let context = Context::builder().sink(Arc::new(fop_context::CollectSink::default()));
         Self::new(context.build().unwrap_or_default())
     }
 
@@ -121,12 +95,18 @@ impl DocumentImages {
     ///
     /// [`FopError::Image`] if the file is not an image that can be shown, which
     /// has been reported. Every other error has to end the job.
+    #[cfg(test)]
     pub fn load(&self, file: &[u8]) -> Result<LoadedImage> {
         let id = self.store().insert(self.context(), Arc::from(file))?;
         self.get(id)
     }
 
-    /// Decodes the pixels. Errors are like those of [`Self::load`].
+    /// Decodes the pixels.
+    ///
+    /// # Errors
+    ///
+    /// [`FopError::Image`] if the image cannot be shown, which has been reported. Every
+    /// other error has to end the job.
     pub fn decode(&self, image: &LoadedImage) -> Result<Arc<Raster>> {
         Ok(self.store().decode(self.context(), image.id)?)
     }
@@ -136,57 +116,10 @@ impl DocumentImages {
         self.store().jpeg_stream(image.id)
     }
 
-    /// The file as it is in the area tree
+    /// The file as it is
     fn source(&self, image: &LoadedImage) -> Result<Arc<[u8]>> {
         let source = self.store().source(image.id);
         source.ok_or_else(missing)
-    }
-
-    /// Converts the images of a document and returns them by their areas.
-    ///
-    /// `known` has the images that are converted already, so that equal ones are
-    /// converted once; `None` stands for one that cannot be shown. Such images are
-    /// left out.
-    ///
-    /// # Errors
-    ///
-    /// Everything except [`FopError::Image`], which concerns one image alone.
-    pub fn convert<T: Clone>(
-        &self,
-        tree: &AreaTree,
-        known: &mut HashMap<ImageId, Option<T>>,
-        mut convert: impl FnMut(&Self, &LoadedImage) -> Result<T>,
-    ) -> Result<HashMap<AreaId, T>> {
-        let mut images = HashMap::new();
-        // The store copies a file and calculates its SHA-256 every time, which is
-        // slow for a logo on every page.
-        let mut files: HashMap<&[u8], Option<T>> = HashMap::new();
-        for (area, file) in crate::paint::images(tree) {
-            let converted = match files.get(file) {
-                Some(converted) => converted.clone(),
-                None => {
-                    let converted = self.convert_file(file, known, &mut convert)?;
-                    files.insert(file, converted.clone());
-                    converted
-                }
-            };
-            if let Some(converted) = converted {
-                images.insert(area, converted);
-            }
-        }
-        Ok(images)
-    }
-
-    fn convert_file<T: Clone>(
-        &self,
-        file: &[u8],
-        known: &mut HashMap<ImageId, Option<T>>,
-        convert: &mut impl FnMut(&Self, &LoadedImage) -> Result<T>,
-    ) -> Result<Option<T>> {
-        let Some(image) = shown(self.load(file))? else {
-            return Ok(None);
-        };
-        self.converted(image.id, known, convert)
     }
 }
 

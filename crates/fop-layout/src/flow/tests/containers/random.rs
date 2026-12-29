@@ -5,7 +5,7 @@
 
 use super::super::references::{events, flow, Pages};
 use super::super::support::Rng;
-use crate::area::page::PageNodeKind;
+use crate::area::PageNodeKind;
 use std::fmt::Write;
 
 /// The page is 10pt larger than its body on all sides.

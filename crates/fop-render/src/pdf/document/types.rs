@@ -2,7 +2,6 @@
 //!
 //! Defines the fundamental data structures used throughout the PDF document module.
 
-use fop_types::{Gradient, Length};
 use std::collections::HashMap;
 
 use super::object::{ObjectRef, PdfValue};
@@ -10,27 +9,6 @@ use crate::pdf::compliance::PdfCompliance;
 use crate::pdf::font::FontManager;
 use crate::pdf::image::ImageXObject;
 use crate::pdf::security::{EncryptionDict, PdfSecurity};
-use crate::pdf::simple::BuiltinFont;
-
-/// PDF gradient shading object
-#[derive(Clone)]
-pub struct PdfGradient {
-    /// Gradient definition
-    pub gradient: Gradient,
-    /// PDF object ID (assigned during document generation)
-    pub object_id: usize,
-}
-
-/// PDF Extended Graphics State (ExtGState) for transparency
-#[derive(Clone, Debug)]
-pub struct PdfExtGState {
-    /// Fill opacity (0.0 = transparent, 1.0 = opaque)
-    pub fill_opacity: f64,
-    /// Stroke opacity (0.0 = transparent, 1.0 = opaque)
-    pub stroke_opacity: f64,
-    /// PDF object ID (assigned during document generation)
-    pub object_id: usize,
-}
 
 /// PDF outline (bookmarks) structure
 #[derive(Debug, Clone)]
@@ -48,7 +26,7 @@ pub struct PdfOutlineItem {
     /// Page to open at its upper edge, unless there is another destination
     pub page_index: Option<usize>,
 
-    /// The `id` that the bookmark leads to; see [`PdfDocument::destinations`]
+    /// The `id` that the bookmark leads to
     pub internal_destination: Option<String>,
 
     /// External destination URL
@@ -103,8 +81,8 @@ impl Targets<'_> {
 /// Link annotation (hyperlink)
 #[derive(Debug, Clone)]
 pub struct LinkAnnotation {
-    /// Rectangle of the clickable area (in PDF coordinates: bottom-left origin)
-    pub rect: [f64; 4], // [x, y, width, height]
+    /// The left, lower, right and upper edge of the clickable area
+    pub rect: [f64; 4],
 
     /// Link destination
     pub destination: LinkDestination,
@@ -118,21 +96,6 @@ pub enum LinkDestination {
 
     /// Internal destination (element ID)
     Internal(String),
-}
-
-/// PDF page
-pub struct PdfPage {
-    /// Page width
-    pub width: Length,
-
-    /// Page height
-    pub height: Length,
-
-    /// Page content stream
-    pub content: Vec<u8>,
-
-    /// Link annotations on this page
-    pub link_annotations: Vec<LinkAnnotation>,
 }
 
 /// PDF document information
@@ -174,42 +137,35 @@ pub struct PdfInfo {
     pub lang: Option<String>,
 }
 
-/// PDF document structure
+/// What a PDF file says about itself, and how it is written
+///
+/// The pages come from the layout; see [`PdfRenderer::stream`](crate::PdfRenderer::stream).
+#[derive(Debug, Clone)]
 pub struct PdfDocument {
     /// PDF version (e.g., "1.4")
     pub version: String,
 
-    /// Page tree
-    pub pages: Vec<PdfPage>,
-
     /// Document info
     pub info: PdfInfo,
 
-    /// Image XObjects (shared resources)
-    pub image_xobjects: Vec<ImageXObject>,
+    /// The images of the pages
+    pub(super) images: Vec<ImageXObject>,
 
-    /// Gradient shading patterns (shared resources)
-    pub gradients: Vec<PdfGradient>,
-
-    /// Extended Graphics States for transparency
-    pub ext_g_states: Vec<PdfExtGState>,
+    /// The opacities on the pages, each with a graphics state
+    pub(super) opacities: Vec<f64>,
 
     /// Document outline (bookmarks)
     pub outline: Option<PdfOutline>,
 
-    /// Where the elements with an `id` are; internal links and bookmarks are
-    /// resolved with it when the file is written
-    pub destinations: HashMap<String, Destination>,
+    /// Where the elements with an `id` are
+    pub(crate) destinations: HashMap<String, Destination>,
 
-    /// Font manager for embedded fonts
-    pub font_manager: FontManager,
-
-    /// Standard fonts that pages use, besides Helvetica, which is always there
-    pub(crate) standard_fonts: Vec<BuiltinFont>,
+    /// The fonts of the pages
+    pub(crate) font_manager: FontManager,
 
     /// Encryption dictionary that was computed in advance for [`Self::file_id`]; see
     /// `PdfDocument::set_encryption`
-    pub encryption: Option<EncryptionDict>,
+    pub(crate) encryption: Option<EncryptionDict>,
 
     /// Encryption settings; see `PdfDocument::encrypt`
     pub(crate) security: Option<PdfSecurity>,

@@ -8,7 +8,7 @@ use super::border::{Beside, Line};
 use super::grid::Part;
 use super::rows::TableRows;
 use super::{Settled, Table};
-use crate::area::page::{close, open, Decoration, PageNode, PageNodeKind};
+use crate::area::{close, open, Decoration, PageNode, PageNodeKind};
 use crate::flow::axes::{LogicalPoint, LogicalRect, LogicalSize};
 use crate::flow::block::side_by_side::{PartRows, Placed, SideBySide};
 use crate::flow::frame::Frame;

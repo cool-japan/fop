@@ -9,8 +9,8 @@ mod search;
 
 use super::items::{InlineKind, Line, Object, Paragraph, Piece};
 use super::metrics::BlockLines;
+use crate::events::{CONTENT_OVERFLOW, KEEP_BROKEN, WORD_BROKEN};
 use crate::flow::element::{BreakTo, Elastic, List, Payload, Tally};
-use crate::flow::style::{CONTENT_OVERFLOW, KEEP_BROKEN, WORD_BROKEN};
 use crate::flow::Mpt;
 use crate::Services;
 use fop_context::{Event, EventId, Severity};

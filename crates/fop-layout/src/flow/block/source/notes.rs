@@ -7,10 +7,11 @@
 //! a page of another width.
 
 use super::{BlockSource, FlowSource, Surroundings};
+use crate::events::BREAK_IGNORED;
 use crate::flow::block::{BlockItem, Measure};
 use crate::flow::element::{BreakTo, List};
 use crate::flow::inline::collect::Collector;
-use crate::flow::page::inserts::{Insert, InsertAt, InsertKind, Inserts, Note, BREAK_IGNORED};
+use crate::flow::page::inserts::{Insert, InsertAt, InsertKind, Inserts, Note};
 use crate::flow::page::regions::separator;
 use crate::flow::{LayoutContext, Mpt};
 use fop_context::{Event, Severity};
@@ -166,7 +167,7 @@ impl<'t> FlowSource<'t> {
                     let series = cx.inserts.of_mut(kind);
                     let before = range.end.checked_sub(1).and_then(|last| series.get(last));
                     let space = part.space(kind, before, &list);
-                    let mut insert = Insert::new(kind, Some(note.node), list);
+                    let mut insert = Insert::new(Some(note.node), list);
                     insert.space = space;
                     series.push(insert);
                     part.sources.push_back(source);

@@ -1,11 +1,11 @@
 //! Finished pages as SVG
 
-use super::{Images, LostLink, PagePainter, SvgGraphics};
+use super::{Images, LostLink, PagePainter, SvgPage};
 use crate::engine::Conversion;
 use crate::paint::{CompletePage, HeldPages, PageWalker, Surroundings, LINK_LEFT_OUT};
 use fop_context::{Event, Severity};
 use fop_core::FoTree;
-use fop_layout::area::page::{PageArea, PageNode, PageSink};
+use fop_layout::area::{PageArea, PageNode, PageSink};
 use fop_types::{Length, Result};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -20,7 +20,7 @@ pub struct SvgPageSink<'a, F> {
     each: F,
 }
 
-impl<'a, F: FnMut(usize, SvgGraphics) -> Result<()>> SvgPageSink<'a, F> {
+impl<'a, F: FnMut(usize, SvgPage) -> Result<()>> SvgPageSink<'a, F> {
     pub(super) fn new(fo_tree: &'a FoTree, conversion: &Conversion, each: F) -> Self {
         Self {
             walker: PageWalker::new(fo_tree, conversion),
@@ -44,7 +44,7 @@ impl<'a, F: FnMut(usize, SvgGraphics) -> Result<()>> SvgPageSink<'a, F> {
     fn paint(&mut self, pages: Vec<CompletePage>) -> Result<()> {
         for CompletePage { page, late } in pages {
             let points = |length| Length::from_millipoints(length);
-            let mut graphics = SvgGraphics::new(points(page.size.0), points(page.size.1));
+            let mut graphics = SvgPage::new(points(page.size.0), points(page.size.1));
             // Identifiers must be unique when pages are put into one document.
             graphics.id_prefix = format!("p{}-", self.count + 1);
             let mut ids = HashMap::new();
@@ -104,7 +104,7 @@ impl<'a, F: FnMut(usize, SvgGraphics) -> Result<()>> SvgPageSink<'a, F> {
     }
 }
 
-impl<F: FnMut(usize, SvgGraphics) -> Result<()>> PageSink for SvgPageSink<'_, F> {
+impl<F: FnMut(usize, SvgPage) -> Result<()>> PageSink for SvgPageSink<'_, F> {
     fn page(&mut self, page: PageArea) -> Result<()> {
         let pages = self.held.page(page)?;
         self.paint(pages)

@@ -13,7 +13,7 @@ fn add_floats(inserts: &mut Inserts, separator: Mpt, floats: &[(u32, Mpt)], few:
     inserts.floats.separator = separator;
     for &(count, height) in floats {
         let list = paragraph(count, height, few);
-        let float = Insert::new(InsertKind::BeforeFloat, None, list);
+        let float = Insert::new(None, list);
         inserts.floats.push(float);
     }
 }

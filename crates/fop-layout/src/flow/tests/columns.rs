@@ -10,7 +10,7 @@ use super::containers::{at, boxes, starts};
 use super::references::{
     before, document, event, events, quiet, sequence, with_last, with_masters, Pages,
 };
-use crate::area::page::{LinkTarget, PageNodeKind};
+use crate::area::{LinkTarget, PageNodeKind};
 use fop_core::FoTree;
 
 /// A body with two columns

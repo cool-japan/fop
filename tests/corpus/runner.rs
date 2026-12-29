@@ -6,7 +6,7 @@ use crate::widths::build_font::FontBuilder;
 use fop_context::Context;
 use fop_core::{FoTree, FoTreeBuilder};
 use fop_fonts::{FontPolicy, FontSet, FontSetBuilder, StandardFonts};
-use fop_layout::area::page::PageSink;
+use fop_layout::area::PageSink;
 use fop_render::{Conversion, PdfRenderer};
 use std::ffi::OsStr;
 use std::fmt::Write as _;

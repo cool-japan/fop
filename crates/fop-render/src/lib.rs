@@ -4,45 +4,33 @@
 //! JPEG or text. `convert` makes the whole output of a document, and `stream` takes the pages
 //! one by one and writes them as they are finished; see [`Conversion::lay_out`].
 
-pub mod engine;
-pub mod image;
+mod engine;
 mod image_pixels;
-pub mod output;
+mod output;
 mod paint;
-pub mod parallel;
+mod parallel;
 pub mod pdf;
-pub mod ps;
+mod ps;
 #[cfg(feature = "raster")]
-pub mod raster;
+mod raster;
 #[cfg(test)]
 mod sheet;
-pub mod svg;
-pub mod text;
+mod svg;
+mod text;
 
 pub use engine::{Conversion, Engine};
 pub use fop_types::{FopError, Result};
-pub use image::{ImageFormat, ImageInfo, ImagePlacement};
-pub use output::{LimitedOutput, OutputFile, StagedFile};
-pub use parallel::ParallelRenderer;
+pub use output::{Committed, LimitedOutput, OutputFile, StagedFile};
 pub use pdf::{
-    EncryptionAlgorithm, EncryptionDict, PdfBuiltinFont, PdfCompliance, PdfDocument, PdfGraphics,
-    PdfPageSink, PdfPermissions, PdfRenderer, PdfSecurity, PdfValidator, SimpleDocumentBuilder,
+    EncryptionAlgorithm, EncryptionDict, PdfCompliance, PdfDocument, PdfInfo, PdfOutline,
+    PdfOutlineItem, PdfPageSink, PdfPermissions, PdfRenderer, PdfSecurity, PdfValidator,
     ValidationResult,
 };
-pub use ps::{PsDocument, PsPageSink, PsRenderer};
+pub use ps::{PsPageSink, PsRenderer};
 #[cfg(feature = "raster")]
 pub use raster::{RasterFormat, RasterPageSink, RasterRenderer};
-pub use svg::{SvgDocument, SvgGraphics, SvgPageSink, SvgRenderer};
+pub use svg::{SvgDocument, SvgPage, SvgPageSink, SvgRenderer};
 pub use text::{TextPageSink, TextRenderer};
-
-/// The background colour an area actually paints.
-///
-/// `background-color` defaults to `transparent`, which reaches the renderers as
-/// a colour with zero alpha. None of the output colour operators carry alpha, so
-/// painting it would produce solid black.
-pub(crate) fn visible_background(traits: &fop_layout::area::TraitSet) -> Option<fop_types::Color> {
-    traits.background_color.filter(|c| !c.is_transparent())
-}
 
 #[cfg(test)]
 mod tests {

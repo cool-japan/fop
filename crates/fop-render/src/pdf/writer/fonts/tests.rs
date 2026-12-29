@@ -1,6 +1,8 @@
 use super::*;
 use fop_context::{CollectSink, Context};
 use fop_fonts::{FontPolicy, FontRequest, FontSetBuilder, StandardFonts, TextStyle};
+use fop_types::font_metrics::win_ansi_code;
+use std::sync::Arc;
 
 struct Collected {
     fonts: TextFonts,
@@ -66,11 +68,10 @@ fn helvetica_needs_no_font_of_its_own() {
     let mut names = names(&doc);
     names.sort_unstable();
     assert_eq!(names, ["Courier", "Times-Bold"]);
-    assert!(!doc.font_manager.has_font_streams());
 }
 
 /// XSL-FO 1.1, 7.9.2: the families are tried in order for each character. The first
-/// one that exists sets the baseline: Courier.afm has 629 and -157.
+/// one that exists sets the baseline.
 #[test]
 fn each_character_takes_the_first_family_that_has_it() {
     let found = standard(&[("aα✓", "Unknown, Courier, Symbol", None)]);
@@ -83,8 +84,8 @@ fn each_character_takes_the_first_family_that_has_it() {
         code.font
     });
     assert_eq!(fonts.collect::<Vec<_>>(), [2, 3, 4]);
-    let metrics = found.fonts.metrics(line).expect("test: metrics");
-    assert_eq!((metrics.ascent, metrics.descent), (629, -157));
+    let courier = FontKey::Standard(StandardFont::Courier);
+    assert_eq!(line.runs[0].primary, courier);
 }
 
 /// Only the fonts that contribute a glyph are embedded, although others have
@@ -122,7 +123,7 @@ fn unavailable_families_are_noted() {
 fn characters_without_a_glyph_are_marked_and_invisible_ones_are_not() {
     let found = standard(&[("字\u{200B}Ж", "serif", None)]);
     let mut seen = Vec::new();
-    items(&found.lines[0], true, |item| {
+    items(&found.lines[0], |item| {
         if let Item::Cluster(glyphs, text) = item {
             assert_eq!(found.fonts.code(&glyphs[0]), None);
             // 12pt: a full em for an ideograph, half of it for others
@@ -160,7 +161,22 @@ fn a_line_of_many_objects_does_not_take_long() {
     let found = standard(&[(&"\u{FFFC}".repeat(100_000), "serif", None)]);
     let start = std::time::Instant::now();
     let mut count = 0;
-    items(&found.lines[0], true, |_| count += 1);
+    items(&found.lines[0], |_| count += 1);
     assert_eq!(count, 100_000);
     assert!(start.elapsed() < std::time::Duration::from_secs(5));
+}
+
+/// ISO 32000-1, D.2, as the reader of this workspace has it
+#[test]
+fn codes_agree_with_the_table_of_the_reader() {
+    let table = fop_pdf_renderer::font::WIN_ANSI_TABLE;
+    for (byte, &code) in table.iter().enumerate().filter(|(_, code)| **code != 0) {
+        let c = char::from_u32(u32::from(code)).expect("test: scalar value");
+        assert_eq!(win_ansi_code(c).map(usize::from), Some(byte), "{c:?}");
+    }
+    for code in 0..=0xFFFF {
+        if let Some(byte) = char::from_u32(code).and_then(win_ansi_code) {
+            assert_eq!(u32::from(table[usize::from(byte)]), code);
+        }
+    }
 }

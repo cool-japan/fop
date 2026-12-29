@@ -4,7 +4,8 @@
 //! descender of 1.57pt; Times has 6.83pt and 2.17pt.
 
 use super::support::{Rng, FONT_POLICY};
-use crate::area::page::{PageArea, PageNodeKind, PageSink};
+use crate::area::{PageArea, PageNodeKind, PageSink};
+use crate::events::{CONTENT_OVERFLOW, KEEP_BROKEN, WORD_BROKEN};
 use crate::flow::axes::{LogicalPoint, LogicalSize};
 use crate::flow::block::source::FlowSource;
 use crate::flow::block::{Anchor, BlockItem, BlockSource, BoxContent, Measure, Progress};
@@ -13,7 +14,6 @@ use crate::flow::inline::collect::WORK;
 use crate::flow::inline::place::{place_line, Reference};
 use crate::flow::inline::slot::Numbers;
 use crate::flow::page::inserts::Inserts;
-use crate::flow::style::{CONTENT_OVERFLOW, KEEP_BROKEN, WORD_BROKEN};
 use crate::flow::tree::FrameIds;
 use crate::flow::{DocumentLayout, LayoutContext, Mpt};
 use crate::Services;
@@ -50,7 +50,7 @@ impl PageSink for Pages {
         Ok(())
     }
 
-    fn late(&mut self, _: u32, _: u32, _: Vec<crate::area::page::PageNode>) -> Result<()> {
+    fn late(&mut self, _: u32, _: u32, _: Vec<crate::area::PageNode>) -> Result<()> {
         panic!("test: there are no late places");
     }
 }

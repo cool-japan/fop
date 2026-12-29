@@ -3,7 +3,7 @@
 use super::document::document;
 use super::support::Rng;
 use super::text::{lines, Job};
-use crate::area::page::{PageArea, PageNodeKind};
+use crate::area::{PageArea, PageNodeKind};
 use fop_context::Event;
 use fop_core::FoTree;
 use std::fmt::Write;

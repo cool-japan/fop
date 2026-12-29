@@ -11,7 +11,7 @@ use crate::support::pipeline::text_runs;
 use build_font::FontBuilder;
 use fop_context::Context;
 use fop_fonts::{FontKey, FontPolicy, FontSetBuilder, StandardFonts};
-use fop_layout::area::page::{self, PageArea, PageNode, PageNodeKind, TextRun};
+use fop_layout::area::{self, PageArea, PageNode, PageNodeKind, TextRun};
 use fop_render::Engine;
 use fop_types::font_metrics::is_invisible;
 use fop_types::Length;
@@ -111,7 +111,7 @@ fn compare(engine: &Engine) -> usize {
                 style: Arc::clone(&run.style),
             };
             let rect = [10_000, 80_000, run.line.width().millipoints(), 30_000];
-            page::open(
+            area::open(
                 &mut page.nodes,
                 PageNode::new(None, rect, PageNodeKind::Text(run)),
             );

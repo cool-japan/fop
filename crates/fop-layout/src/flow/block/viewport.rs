@@ -10,7 +10,8 @@
 use super::source::{report_lines, FlowSource};
 use super::table::content_widths;
 use super::{Anchor, BlockItem, Measure};
-use crate::area::page::{close, open, Decoration, PageNode, PageNodeKind};
+use crate::area::{close, open, Decoration, PageNode, PageNodeKind};
+use crate::events::CONTENT_OVERFLOW;
 use crate::flow::axes::{Axes, LogicalSize};
 use crate::flow::build::{build_inside, height};
 use crate::flow::element::List;
@@ -20,7 +21,7 @@ use crate::flow::page::breaker::Chosen;
 use crate::flow::page::master::turn_matrix;
 use crate::flow::page::regions::whole;
 use crate::flow::reference::References;
-use crate::flow::style::{inline_edges, CONTENT_OVERFLOW};
+use crate::flow::style::inline_edges;
 use crate::flow::{LayoutContext, Mpt};
 use crate::Services;
 use fop_context::{Event, Severity};

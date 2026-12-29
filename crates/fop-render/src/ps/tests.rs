@@ -260,12 +260,12 @@ fn comments<'a>(output: &'a str, keyword: &str) -> Vec<&'a str> {
 
 #[test]
 fn an_empty_document_has_a_complete_frame() {
-    let output = PsDocument::new().to_string();
+    let output = PsRenderer::new().convert(&pages(&[])).expect("test: ps");
     assert!(output.starts_with("%!PS-Adobe-3.0\n%%Creator: FOP (Rust)"));
-    assert_eq!(comments(&output, "Pages:"), ["0"]);
-    assert_eq!(comments(&output, "LanguageLevel:"), ["2"]);
-    assert!(output.ends_with("%%Trailer\n%%EOF\n"));
-    assert_eq!(output, PsDocument::default().to_string());
+    assert_eq!(comments(&output, "Pages:"), ["(atend)", "0"]);
+    // It has to be said before anybody knows whether there are images, which need Level 3.
+    assert_eq!(comments(&output, "LanguageLevel:"), ["3"]);
+    assert!(output.ends_with("%%EOF\n"));
 }
 
 #[test]

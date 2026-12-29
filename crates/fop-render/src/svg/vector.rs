@@ -1,6 +1,6 @@
 //! The parts of SVG images as elements
 
-use super::{color_attribute, fill, path_data, PagePainter, SvgGraphics};
+use super::{color_attribute, fill, path_data, PagePainter, SvgPage};
 use crate::paint::{
     factor, number, Abilities, Brush, Course, Gradient, Group, Line, Matrix, Segment, Spread,
     TileUse,
@@ -83,7 +83,7 @@ fn blend_name(mode: usvg::BlendMode) -> Option<&'static str> {
     })
 }
 
-impl SvgGraphics {
+impl SvgPage {
     fn new_id(&mut self, kind: &str) -> String {
         self.definitions += 1;
         format!("{}{kind}-v{}", self.id_prefix, self.definitions)

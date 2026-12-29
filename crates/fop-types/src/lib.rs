@@ -6,6 +6,7 @@
 //! - Geometry: Points, rectangles, and sizes
 //! - Errors: Base error types
 //! - Diagnostics: Collected warnings about a document
+//! - Number maps: Quick maps whose keys no document can choose
 //! - Events: Names of events, limited resources and reasons to stop a job
 
 pub mod color;
@@ -17,6 +18,7 @@ pub mod font_metrics;
 pub mod geometry;
 pub mod gradient;
 pub mod length;
+pub mod number_map;
 pub mod percentage;
 
 pub use color::Color;
@@ -28,4 +30,5 @@ pub use font_metrics::{FontMetrics, StandardFont};
 pub use geometry::{Point, Rect, Size};
 pub use gradient::{ColorStop, Gradient};
 pub use length::{FontContext, Length, LengthUnit, Mpt};
+pub use number_map::{NumberMap, NumberSet};
 pub use percentage::Percentage;

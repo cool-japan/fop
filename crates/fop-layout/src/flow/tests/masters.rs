@@ -4,7 +4,7 @@
 use super::document::document;
 use super::support::Rng;
 use super::text::{lines, Job};
-use crate::area::page::{PageArea, PageNode, PageNodeKind};
+use crate::area::{PageArea, PageNode, PageNodeKind};
 use crate::flow::page::master::{PageFacts, PageGeometry, PageMasters};
 use fop_context::Severity;
 use fop_core::{ComputedStyle, FoNodeData, FoTree};

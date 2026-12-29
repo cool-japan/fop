@@ -11,7 +11,7 @@ use crate::support::object;
 use crate::support::pipeline::text_runs;
 use crate::written::{ps_pages, svg_filled, Filled};
 use fop_context::Context;
-use fop_layout::area::page::{PageArea, PageNodeKind, PagePoint};
+use fop_layout::area::{PageArea, PageNodeKind, PagePoint};
 use fop_render::Conversion;
 use std::collections::HashMap;
 use std::fmt::Write;

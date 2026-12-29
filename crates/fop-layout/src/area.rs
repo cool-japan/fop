@@ -11,7 +11,7 @@
 use fop_core::{ComputedStyle, NodeId};
 use fop_fonts::ShapedLine;
 use fop_resources::ImageId;
-use fop_types::Result;
+use fop_types::{Length, Result};
 use std::sync::Arc;
 
 /// A finished page
@@ -183,6 +183,26 @@ fn index(len: usize) -> u32 {
     u32::try_from(len).unwrap_or(u32::MAX)
 }
 
+/// The characters of a [`TextRun`] in the order of reading, with U+2010 for a hyphen that is
+/// there because the line ends
+///
+/// [`ShapedLine::text`] is the text of the whole paragraph instead.
+pub fn line_text(line: &ShapedLine) -> String {
+    let runs = line.runs.iter().enumerate();
+    let mut runs: Vec<_> = runs.collect();
+    runs.sort_by_key(|(_, run)| (run.range.start, run.range.end));
+    let mut text = String::new();
+    for (number, run) in runs {
+        let range = run.range.start as usize..run.range.end as usize;
+        match line.text.get(range).unwrap_or_default() {
+            // The hyphen of a line end is a run of its own.
+            "" | "\u{AD}" if line.run_width(number) > Length::ZERO => text.push('\u{2010}'),
+            part => text.push_str(part),
+        }
+    }
+    text
+}
+
 /// Takes the pages of a document while it is laid out
 pub trait PageSink {
     /// Takes the next page. It is complete but for the places in
@@ -213,6 +233,11 @@ const _: () = {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fop_context::Context;
+    use fop_fonts::{
+        BaseDirection, FontPolicy, FontRequest, FontSession, FontSet, LineBreakRule, LineEnd,
+        ParagraphInput, StandardFonts, TextSpan, TextStyle,
+    };
 
     fn line(baseline: i32) -> PageNode {
         PageNode::new(None, [0; 4], PageNodeKind::Line { baseline })
@@ -241,5 +266,59 @@ mod tests {
         let found: Vec<(i32, u32)> = found.collect();
         let expected = [(0, 6), (1, 2), (2, 6), (3, 5), (4, 5), (5, 6), (6, 7)];
         assert_eq!(found, expected);
+    }
+
+    /// A line in Courier 10pt from a part of a text
+    fn line_of(text: &str, range: std::ops::Range<u32>, end: LineEnd) -> ShapedLine {
+        let policy = FontPolicy {
+            need_embedding: false,
+            standard_fonts: StandardFonts::ByName,
+        };
+        let session = FontSession::new(FontSet::standard_only(), policy);
+        let style = TextStyle::new(FontRequest::new("Courier"), Length::from_pt(10.0));
+        let input = ParagraphInput {
+            text,
+            spans: &[TextSpan {
+                range: 0..text.len() as u32,
+                style: Arc::new(style),
+            }],
+            base_direction: BaseDirection::Auto,
+            line_break: LineBreakRule::Strict,
+        };
+        let paragraph = session.shape_paragraph(&Context::default(), &input);
+        let paragraph = paragraph.expect("test: paragraph");
+        let line = paragraph.line(&session, range, end);
+        line.expect("test: line")
+    }
+
+    #[test]
+    fn glyphs_can_be_read_as_text() {
+        for (text, range, end, expected) in [
+            // Only the part of the paragraph that is on the line
+            ("one two three", 4..7, LineEnd::Plain, "two"),
+            // A hyphen at a soft one, and inside of a word
+            ("co\u{ad}op", 0..4, LineEnd::Hyphen, "co\u{2010}"),
+            ("coop", 0..2, LineEnd::Hyphen, "co\u{2010}"),
+            // A soft hyphen that does not show stays.
+            ("co\u{ad}op", 0..6, LineEnd::Plain, "co\u{ad}op"),
+            // The user has typed this character.
+            ("a\u{fffc}b", 0..5, LineEnd::Plain, "a\u{fffc}b"),
+        ] {
+            assert_eq!(line_text(&line_of(text, range, end)), expected, "{text:?}");
+        }
+    }
+
+    /// The runs of a line with Hebrew are in the order of the page, its text in that of
+    /// reading.
+    #[test]
+    fn text_is_in_the_order_of_reading() {
+        let text = "\u{5d0}\u{5d1} one \u{5d2}\u{5d3}";
+        let line = line_of(text, 0..text.len() as u32, LineEnd::Plain);
+        assert!(line.runs.len() > 1);
+        assert!(line.runs[0].range.start > 0);
+        assert_eq!(line_text(&line), text);
+        let first = line.part(0..1);
+        let range = first.runs[0].range.start as usize..first.runs[0].range.end as usize;
+        assert_eq!(line_text(&first), &text[range]);
     }
 }

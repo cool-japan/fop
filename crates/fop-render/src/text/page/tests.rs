@@ -2,7 +2,7 @@
 
 use crate::sheet::{all, clip, late, page, png, turn_left, Nodes, Sheet};
 use crate::text::TextRenderer;
-use fop_layout::area::page::PageSink;
+use fop_layout::area::PageSink;
 use fop_types::Result;
 
 fn written(sheet: &Sheet, fill: impl FnOnce(&mut dyn PageSink) -> Result<()>) -> String {

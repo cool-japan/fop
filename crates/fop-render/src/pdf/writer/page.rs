@@ -1,7 +1,7 @@
 //! Writing finished pages to a PDF file
 
 use super::fonts::TextFonts;
-use super::links::{encode_uri, link_destination};
+use super::links::encode_uri;
 use super::text::{line_operators, LineAt, Num};
 use super::vector::{self, Aside, Cell, Pictures};
 use crate::engine::Conversion;
@@ -9,7 +9,7 @@ use crate::image_pixels::{turn_upwards, DocumentImages};
 use crate::paint::{
     bounds, concat, end_of_dots, factor, inverse, is_visible, late_in_late, late_places, upwards,
     waits_for_none, without_content, Dash, Decoration, Frame, LateContent, LinkArea, Matrix,
-    PageWalker, Painter, Picture, Segment, Shape, Surroundings, Target, TextRun, Tiles, IDENTITY,
+    PageWalker, Painter, Segment, Shape, Surroundings, Target, TextRun, Tiles, IDENTITY,
 };
 use crate::paint::{Abilities, Brush, Group, Line};
 use crate::pdf::document::{
@@ -20,7 +20,7 @@ use crate::pdf::image::{ImageUse, ImageXObject};
 use crate::pdf::security::ContentDigest;
 use fop_core::FoTree;
 use fop_fonts::ShapedLine;
-use fop_layout::area::page::{PageArea, PageNode, PageNodeKind, PageSink};
+use fop_layout::area::{PageArea, PageNode, PageNodeKind, PageSink};
 use fop_resources::ImageId;
 use fop_types::{Color, FopError, Length, Result};
 use std::collections::{BTreeMap, HashMap};
@@ -500,7 +500,6 @@ impl<W: Write> Painter for PagePainter<'_, W> {
             return;
         };
         let destination = match link.target {
-            Target::Trait(value) => link_destination(value),
             Target::Id(id) => LinkDestination::Internal(id.to_string()),
             Target::Uri(uri) => LinkDestination::External(encode_uri(uri)),
         };
@@ -595,7 +594,6 @@ impl<W: Write> Painter for PagePainter<'_, W> {
         }
         let place = LineAt {
             line: run.line,
-            has_objects: run.has_objects,
             left: run.x,
             baseline: self.size.1 - run.baseline,
             size: run.size,
@@ -619,10 +617,7 @@ impl<W: Write> Painter for PagePainter<'_, W> {
         }
     }
 
-    fn image(&mut self, image: Picture, frame: Frame) {
-        let Picture::Id(id) = image else {
-            return;
-        };
+    fn image(&mut self, id: ImageId, frame: Frame) {
         if self.error.is_some() || frame.width <= 0.0 || frame.height <= 0.0 {
             return;
         }

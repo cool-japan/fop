@@ -210,11 +210,10 @@ mod tests {
     use super::super::fonts::{Fonts, PsFont};
     use super::*;
     use crate::engine::Conversion;
-    use crate::paint::{items, Item, Lines};
-    use fop_layout::area::{Area, TraitSet};
-    use fop_layout::AreaTree;
+    use crate::paint::{items, Item};
+    use fop_fonts::{FontRequest, TextStyle};
     use fop_types::font_metrics::StandardFont;
-    use fop_types::{Length, Rect};
+    use fop_types::Length;
 
     #[derive(Debug, PartialEq)]
     struct Part {
@@ -232,42 +231,39 @@ mod tests {
 
     /// The codes for a text as layout places it
     fn encode(font: StandardFont, text: &str) -> Encoded {
-        let zero = Length::ZERO;
-        let area = Area::text(Rect::new(zero, zero, zero, zero), text.to_string());
-        let mut tree = AreaTree::new();
-        tree.add_area(area.with_traits(TraitSet {
-            font_family: Some(font.name().to_string()),
-            ..TraitSet::default()
-        }));
-        let lines = Lines::collect(&Conversion::standard(), &tree).expect("test: lines");
-        let fonts = Fonts::collect(&lines, &tree).expect("test: fonts");
+        let conversion = Conversion::standard();
+        let services = conversion.services();
+        let style = TextStyle::new(FontRequest::new(font.name()), Length::from_pt(12.0));
+        let line = services.fonts.shape_line(services.ctx, text, &style);
+        let line = line.expect("test: shaped");
+        let mut fonts = Fonts::default();
+        let collected = fonts.collect_page(&conversion, [&*line].into_iter(), 1);
+        collected.expect("test: fonts");
         let mut encoded = Encoded::default();
-        for (_, area, line) in lines.iter(&tree) {
-            items(line, crate::paint::has_objects(area), |item| {
-                let Item::Cluster(glyphs, text) = item else {
-                    return;
+        items(&line, |item| {
+            let Item::Cluster(glyphs, text) = item else {
+                return;
+            };
+            for index in 0..glyphs.len() {
+                let Some(code) = fonts.code(glyphs, index, text, false) else {
+                    encoded.missing += 1;
+                    continue;
                 };
-                for index in 0..glyphs.len() {
-                    let Some(code) = fonts.code(glyphs, index, text, false) else {
-                        encoded.missing += 1;
-                        continue;
-                    };
-                    let PsFont::Standard(font, encoding) = code.font else {
-                        panic!("test: an embedded font");
-                    };
-                    match encoded.parts.last_mut() {
-                        Some(last) if (last.font, last.encoding) == (font, encoding) => {
-                            last.bytes.push(code.byte);
-                        }
-                        _ => encoded.parts.push(Part {
-                            font,
-                            encoding,
-                            bytes: vec![code.byte],
-                        }),
+                let PsFont::Standard(font, encoding) = code.font else {
+                    panic!("test: an embedded font");
+                };
+                match encoded.parts.last_mut() {
+                    Some(last) if (last.font, last.encoding) == (font, encoding) => {
+                        last.bytes.push(code.byte);
                     }
+                    _ => encoded.parts.push(Part {
+                        font,
+                        encoding,
+                        bytes: vec![code.byte],
+                    }),
                 }
-            });
-        }
+            }
+        });
         encoded
     }
 

@@ -5,7 +5,7 @@
 //! to what the highest object needs.
 
 use super::{at, boxes, starts, windows};
-use crate::area::page::PageNodeKind;
+use crate::area::PageNodeKind;
 use crate::flow::tests::references::{event, events, flow, quiet, Pages};
 use fop_core::FoTree;
 

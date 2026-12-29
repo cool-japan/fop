@@ -73,7 +73,7 @@ fn pages_are_stacked_in_one_document() {
     assert_eq!((ids.len(), count), (6, 6), "{ids:?}");
 
     let pages: Vec<String> = (document.pages().iter())
-        .map(SvgGraphics::to_document)
+        .map(SvgPage::to_document)
         .collect();
     let sizes: Vec<_> = pages.iter().map(|p| attribute(p, "viewBox")).collect();
     assert_eq!(

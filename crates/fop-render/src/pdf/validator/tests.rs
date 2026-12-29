@@ -1,5 +1,6 @@
 use super::*;
-use crate::pdf::document::{LinkDestination, PdfDocument, PdfOutline, PdfOutlineItem, PdfPage};
+use crate::pdf::document::by_hand::{ByHand, PdfPage};
+use crate::pdf::document::{LinkDestination, PdfOutline, PdfOutlineItem};
 use crate::pdf::security::{EncryptionAlgorithm, PdfPermissions, PdfSecurity};
 use fop_types::Length;
 
@@ -316,7 +317,7 @@ fn page_with_text(text: &str) -> PdfPage {
 
 #[test]
 fn what_this_crate_writes_is_valid() {
-    let mut document = PdfDocument::new();
+    let mut document = ByHand::new();
     document.info.title = Some("Títle 日本".to_string());
     let mut page = page_with_text("Text");
     let pt = Length::from_pt;
@@ -373,7 +374,7 @@ fn what_this_crate_writes_is_valid() {
 
 #[test]
 fn links_to_nowhere() {
-    let mut document = PdfDocument::new();
+    let mut document = ByHand::new();
     let mut page = page_with_text("Text");
     let destination = LinkDestination::Internal("nowhere".to_string());
     let pt = Length::from_pt;
@@ -452,7 +453,7 @@ fn cross_reference_and_object_streams() {
 /// Damaged files must give a result, not a panic or an endless loop.
 #[test]
 fn damage_never_stops_the_validator() {
-    let mut document = PdfDocument::new();
+    let mut document = ByHand::new();
     document.info.creation_date = Some("D:20260101".to_string());
     document.add_page(page_with_text("Text"));
     for compress in [true, false] {
@@ -665,7 +666,7 @@ fn encryption_that_is_not_known() {
 /// Table 28: a later version in the catalog takes the place of the one in the header.
 #[test]
 fn the_version_in_the_catalog() {
-    let mut document = PdfDocument::new();
+    let mut document = ByHand::new();
     document.version = "1.6".to_string();
     document.add_page(page_with_text("Text"));
     let security = PdfSecurity::new_aes128("o", "u", PdfPermissions::default());

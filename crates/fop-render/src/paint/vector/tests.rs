@@ -11,7 +11,7 @@ use crate::sheet::{page, Nodes, Sheet};
 use crate::svg::SvgRenderer;
 #[cfg(feature = "raster")]
 use crate::{RasterFormat, RasterRenderer};
-use fop_layout::area::page::PageSink;
+use fop_layout::area::PageSink;
 
 /// The `svg` element with this content
 fn svg(attributes: &str, content: &str) -> Vec<u8> {

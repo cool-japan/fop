@@ -9,7 +9,7 @@ use crate::written::{ps_pages, svg_letters, Letter};
 use fop_context::{CollectSink, Context};
 use fop_core::FoTree;
 use fop_fonts::{FontPolicy, FontSetBuilder, StandardFonts};
-use fop_layout::area::page::{PageArea, PageNode, PageSink};
+use fop_layout::area::{PageArea, PageNode, PageSink};
 use fop_render::{Conversion, Engine, PdfRenderer, PsRenderer, SvgRenderer, TextRenderer};
 use std::sync::Arc;
 

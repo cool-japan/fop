@@ -4,20 +4,16 @@
 //! glyphs into the document and to see to it that their text can be read back.
 
 use crate::engine::Conversion;
-use crate::paint::{has_objects, items, other_fonts, readable, win_ansi_char, FontProblems, Item};
+use crate::paint::{items, other_fonts, readable, win_ansi_char, FontProblems, Item};
 use crate::pdf::document::PdfDocument;
 use crate::pdf::font::Glyph;
 use fop_fonts::{
-    postscript_name, EmbedError, FontKey, FontMetrics, FontSet, GlyphFlags, GlyphId, PlacedGlyph,
-    RunKind, ShapedLine, ShapedRun,
+    postscript_name, EmbedError, FontKey, FontSet, GlyphFlags, GlyphId, PlacedGlyph, RunKind,
+    ShapedLine, ShapedRun,
 };
-use fop_layout::area::Area;
-use fop_layout::flow::hash::NumberMap;
-use fop_layout::{area_line, AreaId, AreaTree};
 use fop_types::font_metrics::StandardFont;
-use fop_types::{Length, Result};
+use fop_types::{Length, NumberMap, Result};
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Arc;
 
 /// What shows a glyph
 #[derive(Debug, Clone, PartialEq)]
@@ -51,16 +47,12 @@ impl Code {
 /// They are added to the document before the pages are painted. Then the collection
 /// can be shared by threads.
 #[derive(Debug, Default)]
-pub struct TextFonts {
+pub(in crate::pdf) struct TextFonts {
     /// `None` for a glyph that cannot be in a document
     codes: NumberMap<(FontKey, GlyphId), Option<Code>>,
     /// Invisible glyphs that carry the text of a mark
     placeholders: HashMap<FontKey, Code>,
-    /// Sizes of the fonts that set the baseline
-    metrics: HashMap<FontKey, FontMetrics>,
     problems: FontProblems,
-    /// The lines of areas that came with a string
-    lines: HashMap<AreaId, Arc<ShapedLine>>,
 }
 
 /// The glyphs of a font that a document needs, each once, with the best text
@@ -102,46 +94,13 @@ impl Wanted {
 }
 
 impl TextFonts {
-    /// Adds the glyphs for the texts of `area_tree` to `doc`.
-    ///
-    /// Lines that layout has shaped are taken as they are; `conversion` has to be the
-    /// one of the layout then. Every problem with a font is reported once.
-    ///
-    /// # Errors
-    ///
-    /// Fails if the job is stopped, or if the lines have fonts that the conversion
-    /// does not know.
-    pub(in crate::pdf) fn collect(
-        &mut self,
-        conversion: &Conversion,
-        area_tree: &AreaTree,
-        doc: &mut PdfDocument,
-    ) -> Result<()> {
-        let services = conversion.services();
-        self.lines.clear();
-        let mut wanted = Glyphs::default();
-        for (id, node) in area_tree.iter() {
-            let area = &node.area;
-            let Some(line) = area_line(area, services)? else {
-                continue;
-            };
-            services.ctx.checkpoint()?;
-            let options = (has_objects(area), false);
-            let is_missing = self.want_line(conversion, &line, options, &mut wanted);
-            self.problems.check_text(services, area, is_missing)?;
-            if area.shaped_line().is_none() {
-                self.lines.insert(id, line);
-            }
-        }
-        self.add(conversion, wanted, doc)
-    }
-
     /// Adds the glyphs of lines on finished pages. Codes that are known stay as they are,
     /// because pages with them may be written already.
     ///
     /// # Errors
     ///
-    /// Like [`Self::collect`]
+    /// Fails if the job is stopped, or if the lines have fonts that the conversion does not
+    /// know.
     pub(in crate::pdf) fn collect_lines<'l>(
         &mut self,
         conversion: &Conversion,
@@ -150,7 +109,7 @@ impl TextFonts {
     ) -> Result<()> {
         let mut wanted = Glyphs::default();
         for line in lines {
-            self.want_line(conversion, line, (true, true), &mut wanted);
+            self.want_line(conversion, line, &mut wanted);
         }
         for (key, wanted) in &mut wanted.fonts {
             wanted.needs_placeholder &= !self.placeholders.contains_key(key);
@@ -158,21 +117,9 @@ impl TextFonts {
         self.add(conversion, wanted, doc)
     }
 
-    /// Notes the glyphs of a line and returns whether a font lacks one of them. Those that have
-    /// a code are left out if only `new_ones` are asked for.
-    fn want_line(
-        &mut self,
-        conversion: &Conversion,
-        line: &ShapedLine,
-        (has_objects, new_ones): (bool, bool),
-        wanted: &mut Glyphs,
-    ) -> bool {
+    /// Notes the glyphs of a line that have no code yet.
+    fn want_line(&mut self, conversion: &Conversion, line: &ShapedLine, wanted: &mut Glyphs) {
         let set = conversion.services().fonts.fonts().set();
-        let mut is_missing = false;
-        for run in &line.runs {
-            let primary = self.metrics.entry(run.primary);
-            primary.or_insert_with(|| set.metrics(run.primary));
-        }
         let codes = &self.codes;
         let is_known = |run: &ShapedRun| {
             let mut glyphs = run.glyphs.iter();
@@ -182,17 +129,16 @@ impl TextFonts {
                         && codes.contains_key(&(run.font, glyph.glyph))
                 })
         };
-        if new_ones && line.runs.iter().all(is_known) {
+        if line.runs.iter().all(is_known) {
             // Nearly all lines after those of the first page
-            return false;
+            return;
         }
         let is_wanted = |glyph: &PlacedGlyph<'_>| {
-            glyph.missing || !new_ones || !codes.contains_key(&(glyph.font, glyph.glyph))
+            glyph.missing || !codes.contains_key(&(glyph.font, glyph.glyph))
         };
-        items(line, has_objects, |item| match item {
+        items(line, |item| match item {
             Item::Run { .. } => {}
             Item::Cluster(glyphs, text) => {
-                is_missing |= glyphs.iter().any(|glyph| glyph.missing);
                 want(&mut wanted.fonts, (set, is_wanted), glyphs, text);
             }
             Item::Hint(..) => {}
@@ -201,7 +147,6 @@ impl TextFonts {
                 wanted.fonts.entry(font).or_default().needs_placeholder = true;
             }
         });
-        is_missing
     }
 
     fn add(
@@ -336,18 +281,6 @@ impl TextFonts {
     pub(super) fn placeholder(&self, font: FontKey) -> Code {
         let code = self.placeholders.get(&font).cloned();
         code.unwrap_or_else(Code::space)
-    }
-
-    /// The sizes of the first font of the style, on which the baseline depends even
-    /// if it has none of the characters (XSL-FO 1.1, 7.9.1)
-    pub(super) fn metrics(&self, line: &ShapedLine) -> Option<&FontMetrics> {
-        self.metrics.get(&line.runs.first()?.primary)
-    }
-
-    /// The line that an area shows
-    pub(super) fn line<'a>(&'a self, id: AreaId, area: &'a Area) -> Option<&'a ShapedLine> {
-        let own = area.shaped_line();
-        own.or_else(|| self.lines.get(&id)).map(|line| &**line)
     }
 }
 

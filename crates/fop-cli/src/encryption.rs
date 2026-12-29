@@ -1,6 +1,6 @@
 //! PDF encryption options.
 
-use fop_render::pdf::security::EncryptionAlgorithm;
+use fop_render::EncryptionAlgorithm;
 use fop_render::{PdfDocument, PdfPermissions, PdfSecurity};
 
 use crate::error::{CliError, CliResult, ErrorContext, ErrorKind};

@@ -176,7 +176,7 @@ fn keeps_broken_in_notes_are_reported() {
     lines(&mut note, &kept, 14, 20, (1, 1));
     note.finish(Vec::new());
     let mut inserts = notes(10, &[], (1, 1));
-    let note = Insert::new(InsertKind::Footnote, None, note);
+    let note = Insert::new(None, note);
     inserts.notes.push(note);
     let solved = solve_in(&list, &mut inserts, &Bodies::of(&[200]), 1);
     assert_eq!(solved.parts.len(), 2);

@@ -402,7 +402,6 @@ impl<'r> Replay<'r> {
             weight: letters.used.style.font.weight,
             is_slanted: letters.used.is_slanted,
             decoration: Decoration::default(),
-            has_objects: true,
             line: &line,
             x: place.0,
             baseline: place.1,

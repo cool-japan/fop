@@ -10,7 +10,7 @@ use crate::geometry::{self, intersection, visit, Pages};
 use crate::runner::parse;
 use crate::support::probe::{Probe, Target};
 use fop_context::Context;
-use fop_layout::area::page::{LinkTarget, PageArea, PageNodeKind, PagePoint};
+use fop_layout::area::{LinkTarget, PageArea, PageNodeKind, PagePoint};
 use fop_layout::flow::DocumentLayout;
 use fop_render::{Conversion, RasterFormat, RasterRenderer};
 use fop_resources::ImageId;

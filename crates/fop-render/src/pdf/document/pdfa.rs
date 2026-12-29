@@ -9,10 +9,9 @@ use read_fonts::ps::cff::CffFontRef;
 use super::object::{encode_text_string, PdfValue};
 use super::parse::ContentUse;
 use super::serialize::{ascii_uri, managed_font_name, Prepared};
-use super::types::{LinkAnnotation, LinkDestination, PdfDocument, PdfOutlineItem, PdfPage};
+use super::types::{LinkAnnotation, LinkDestination, PdfDocument, PdfOutlineItem};
 use super::vector::is_transparency;
 use crate::pdf::font::{FontObjects, TrueTypeProgram};
-use crate::pdf::simple::BuiltinFont;
 
 /// Longest array (ISO 19005-1, 6.1.12, and PDF Reference 1.4, Appendix C)
 const MAX_ARRAY: usize = 8191;
@@ -42,11 +41,6 @@ pub(super) struct PageFacts {
 }
 
 impl PageFacts {
-    pub fn of(page: &PdfPage) -> Self {
-        let content = ContentUse::of(&page.content);
-        Self::new(content, (page.width, page.height), &page.link_annotations)
-    }
-
     pub fn new(
         content: Option<ContentUse>,
         (width, height): (Length, Length),
@@ -114,12 +108,9 @@ fn obstacles(document: &PdfDocument, prepared: &Prepared) -> Vec<String> {
         .map(|(index, _)| index + 1)
         .collect()
     };
-    let helvetica = BuiltinFont::Helvetica;
-    for font in std::iter::once(&helvetica).chain(&document.standard_fonts) {
-        let pages = used_on(font.resource_name());
-        if !pages.is_empty() {
-            found.push(not_embedded(font.base_font_name(), &pages));
-        }
+    let pages = used_on("F1");
+    if !pages.is_empty() {
+        found.push(not_embedded("Helvetica", &pages));
     }
     for (index, font) in prepared.fonts.iter().enumerate() {
         let pages = used_on(&managed_font_name(index));
@@ -134,10 +125,9 @@ fn obstacles(document: &PdfDocument, prepared: &Prepared) -> Vec<String> {
         }
     }
 
-    for (index, state) in document.ext_g_states.iter().enumerate() {
-        let opaque = state.fill_opacity >= 1.0 && state.stroke_opacity >= 1.0;
+    for (index, opacity) in document.opacities.iter().enumerate() {
         let pages = used_on(&format!("GS{index}"));
-        if !opaque && !pages.is_empty() {
+        if *opacity < 1.0 && !pages.is_empty() {
             found.push(format!(
                 "transparency is used on {} (6.4)",
                 list_pages(&pages)
@@ -159,7 +149,7 @@ fn obstacles(document: &PdfDocument, prepared: &Prepared) -> Vec<String> {
             list_pages(&pages)
         ));
     }
-    for (index, image) in document.image_xobjects.iter().enumerate() {
+    for (index, image) in document.images.iter().enumerate() {
         if used_on(&format!("Im{index}")).is_empty() {
             continue;
         }

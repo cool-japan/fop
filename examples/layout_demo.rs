@@ -3,8 +3,8 @@
 //! `cargo run --example layout_demo`
 
 use fop_core::FoTreeBuilder;
-use fop_layout::area::page::{PageArea, PageNode, PageNodeKind, PageSink};
-use fop_layout::area::page_text;
+use fop_layout::area::line_text;
+use fop_layout::area::{PageArea, PageNode, PageNodeKind, PageSink};
 use fop_render::Conversion;
 
 const DOCUMENT: &str = r##"<?xml version="1.0"?>
@@ -63,7 +63,7 @@ fn show(node: &PageNode) {
         PageNodeKind::Text(run) => {
             let style = &run.style;
             let (size, color) = (style.font.size, style.text.color);
-            format!("Text {:?}, {size}, {color}", page_text(&run.line))
+            format!("Text {:?}, {size}, {color}", line_text(&run.line))
         }
         other => format!("{other:?}"),
     };

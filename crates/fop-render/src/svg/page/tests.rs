@@ -2,7 +2,7 @@
 
 use crate::sheet::{all, background, give, late, link, page, png, turn_left, with_id, Sheet};
 use crate::svg::SvgRenderer;
-use fop_layout::area::page::{LinkTarget, PageSink};
+use fop_layout::area::{LinkTarget, PageSink};
 use fop_types::Result;
 
 fn written(sheet: &Sheet, fill: impl FnOnce(&mut dyn PageSink) -> Result<()>) -> Vec<String> {

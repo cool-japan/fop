@@ -6,13 +6,11 @@
 //! as the cells of a table row, are moved apart with spaces, so that columns
 //! stay columns when the output is shown in a font with a fixed width.
 //!
-//! Only what the area tree contains is written (XSL-FO 1.1, 4.9): there are no
+//! Only what is on the pages is written (XSL-FO 1.1, 4.9): there are no
 //! added titles or separators except for the end of a page.
 
 use crate::engine::Conversion;
 use fop_core::FoTree;
-use fop_layout::area::{Area, AreaTree, AreaType};
-use fop_layout::AreaId;
 use fop_types::{FopError, Result};
 use std::io::Write;
 
@@ -20,7 +18,7 @@ mod page;
 
 pub use page::TextPageSink;
 
-/// Text renderer - converts area trees to plain text
+/// Writes the text of documents, arranged as on their pages
 pub struct TextRenderer {
     /// Use form feed for page separators (default: true)
     use_form_feed: bool,
@@ -72,18 +70,8 @@ impl TextRenderer {
         text.map_err(|error| FopError::Generic(error.to_string()))
     }
 
-    /// Render an area tree to plain text, keeping the arrangement of the page
-    pub fn render_to_text(&self, area_tree: &AreaTree) -> Result<String> {
-        let mut separated = Separated::new(self.use_form_feed);
-        let mut output = String::new();
-        for flows in pages(area_tree) {
-            output.push_str(&separated.page(&flows));
-        }
-        Ok(output)
-    }
-
     /// Writes the pages of the layout engine as they are finished, arranged as by
-    /// [`Self::render_to_text`].
+    /// [`Self::convert`].
     ///
     /// `fo_tree` and `conversion` have to be those of the layout. A page with content that
     /// depends on later pages, such as their number, waits for it, and so do those after it.
@@ -96,17 +84,6 @@ impl TextRenderer {
     ) -> TextPageSink<'a, W> {
         let separated = Separated::new(self.use_form_feed);
         TextPageSink::new(fo_tree, conversion, separated, output)
-    }
-
-    /// Extract the text in reading order without any arrangement: every line
-    /// of the document is a line of the result, words have one space between
-    /// them.
-    pub fn extract_text(&self, area_tree: &AreaTree) -> Result<String> {
-        let mut output = String::new();
-        for flows in pages(area_tree) {
-            output.push_str(&unarranged(&flows));
-        }
-        Ok(output)
     }
 }
 
@@ -204,19 +181,6 @@ enum Distance {
 }
 
 impl Run {
-    fn new(area: &Area, text: String, x: f64, y: f64) -> Self {
-        let height = area.height().to_pt();
-        let font_size = area.traits.font_size.map_or(12.0, |size| size.to_pt());
-        Self {
-            text,
-            x,
-            width: area.width().to_pt(),
-            height: height.max(font_size),
-            middle: y + height / 2.0,
-            font_size: font_size.max(1.0),
-        }
-    }
-
     fn distance_to(&self, next: &Self) -> Distance {
         let em = self.font_size.min(next.font_size);
         let gap = next.x - (self.x + self.width);
@@ -228,74 +192,6 @@ impl Run {
         } else {
             Distance::None
         }
-    }
-}
-
-/// The flows of every page. A flow is read from top to bottom.
-fn pages(area_tree: &AreaTree) -> impl Iterator<Item = Vec<Vec<Run>>> + '_ {
-    crate::paint::pages(area_tree).map(|(page, _)| {
-        let mut regions: Vec<(u8, AreaId, &Area)> = area_tree
-            .children(page)
-            .into_iter()
-            .filter_map(|id| {
-                let area = &area_tree.get(id)?.area;
-                let rank = match area.area_type {
-                    AreaType::Header => 0,
-                    AreaType::SidebarStart => 1,
-                    AreaType::SidebarEnd => 3,
-                    AreaType::Footer => 4,
-                    _ => 2,
-                };
-                Some((rank, id, area))
-            })
-            .collect();
-        regions.sort_by_key(|(rank, ..)| *rank);
-
-        let mut flows = Vec::new();
-        for (_, id, area) in regions {
-            flows.push(Vec::new());
-            collect(area_tree, id, area, (0.0, 0.0), &mut flows);
-        }
-        flows.retain(|flow| !flow.is_empty());
-        flows
-    })
-}
-
-/// Append the texts of an area to the last flow.
-fn collect(
-    area_tree: &AreaTree,
-    id: AreaId,
-    area: &Area,
-    origin: (f64, f64),
-    flows: &mut Vec<Vec<Run>>,
-) {
-    let x = origin.0 + area.geometry.x.to_pt();
-    let y = origin.1 + area.geometry.y.to_pt();
-    let text = match area.area_type {
-        AreaType::Text => area.text_content().map(str::to_string),
-        AreaType::Viewport if area.has_image_data() => Some("[IMAGE]".to_string()),
-        AreaType::FootnoteSeparator => {
-            let count = (area.width().to_pt() / 6.0).clamp(3.0, 80.0);
-            Some("-".repeat(count as usize))
-        }
-        _ => None,
-    };
-    if let (Some(text), Some(flow)) = (text, flows.last_mut()) {
-        if !text.trim().is_empty() {
-            flow.push(Run::new(area, text, x, y));
-        }
-    }
-    let is_column = area.area_type == AreaType::Column;
-    if is_column {
-        flows.push(Vec::new());
-    }
-    for child in area_tree.children(id) {
-        if let Some(node) = area_tree.get(child) {
-            collect(area_tree, child, &node.area, (x, y), flows);
-        }
-    }
-    if is_column {
-        flows.push(Vec::new());
     }
 }
 

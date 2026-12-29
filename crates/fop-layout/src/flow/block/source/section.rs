@@ -5,9 +5,9 @@
 //! fo:block-container have it: a list or table spans all columns inside of one of them.
 
 use super::{Block, FlowSource, Inside, Open, Step};
+use crate::events::SPAN_IGNORED;
 use crate::flow::block::BlockItem;
 use crate::flow::element::List;
-use crate::flow::style::SPAN_IGNORED;
 use crate::flow::LayoutContext;
 use fop_context::{Event, Severity};
 use fop_core::style::{AbsolutePosition, Span};

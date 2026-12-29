@@ -5,7 +5,7 @@
 //! width.
 
 use super::{block_edges, Block, BlockSource, Done, FlowSource, Inside, Step, Surroundings};
-use crate::area::page::LinkTarget;
+use crate::area::LinkTarget;
 use crate::flow::block::side_by_side::{Cell, Row as GroupRow, SideBySide};
 use crate::flow::block::table::rows::TableRows;
 use crate::flow::block::viewport::Within;

@@ -6,7 +6,7 @@
 use super::support::{frame_of, Rng};
 use super::text::{document, Job, EDGE};
 use super::whole::{Area, Event, Flow};
-use crate::area::page::{PageNode, PageNodeKind};
+use crate::area::{PageNode, PageNodeKind};
 use crate::flow::axes::Axes;
 use crate::flow::element::{BreakTo, Elastic};
 use crate::flow::frame::{Edge, Frame, FrameKind, SpaceSpec};

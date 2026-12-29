@@ -22,7 +22,6 @@ use super::{Anchor, BlockItem, BlockSource, Bound, BoxContent, Measure, Progress
 use crate::flow::build::work;
 use crate::flow::element::{Elastic, List};
 use crate::flow::frame::{between, too_few_lines, Frame, FrameKind, Repeat};
-use crate::flow::hash::NumberSet;
 use crate::flow::inline::breaker::LineFormat;
 use crate::flow::inline::collect::{Collected, Collector};
 use crate::flow::inline::items::Paragraph;
@@ -35,6 +34,7 @@ use again::Rest;
 use beside::{Floats, SideFloat, Waiting};
 use fop_context::{Event, Severity};
 use fop_core::{ComputedStyle, FoNode, FoNodeData, FoTree, NodeId, Result};
+use fop_types::NumberSet;
 use fop_types::{DiagnosticCode, Length};
 pub(super) use made::block_edges;
 use made::{table_room, Block, Inside, Made, Open};

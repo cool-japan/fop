@@ -2,7 +2,7 @@
 
 use super::support::*;
 use crate::flow::axes::{Axes, LogicalPoint};
-use crate::flow::block::side_by_side::{Cell, SideBySide};
+use crate::flow::block::side_by_side::{Cell, Row, SideBySide};
 use crate::flow::block::{BlockItem, BoxContent};
 use crate::flow::element::{BreakTo, List, Tally};
 use crate::flow::frame::{Frame, FrameKind};
@@ -38,11 +38,15 @@ fn text(paragraphs: &[u32], height: Mpt, few: (u32, u32)) -> Cell {
     })
 }
 
+fn one_row(cells: Vec<Cell>, limit: Mpt) -> SideBySide {
+    SideBySide::with_rows(cells, vec![Row::default()], (0, false), limit)
+}
+
 fn row(cells: Vec<Cell>, limit: Mpt, frame: &Arc<Frame>) -> (Arc<SideBySide>, List<BlockItem>) {
-    let group = Arc::new(SideBySide::new(cells, limit));
+    let group = Arc::new(one_row(cells, limit));
     let mut list = List::new();
     let first = BlockItem::new(Arc::clone(frame), BoxContent::Empty);
-    Arc::clone(&group).append_to(&mut list, first);
+    Arc::clone(&group).append_up_to(group.last_cut(), &mut list, first);
     list.finish(Vec::new());
     (group, list)
 }
@@ -186,7 +190,7 @@ fn keeps_of_rising_strength_take_linear_work() {
             push(list, &frame, 10, 0, false);
         }
     });
-    let group = SideBySide::new(vec![kept], 50);
+    let group = one_row(vec![kept], 50);
     // The last five fit the limit and are not divided, except at the weakest
     // joint for the sake of a stronger keep elsewhere.
     let boxes = (0..=group.last_cut()).map(|cut| group.boxes_above(cut)[0]);
@@ -282,8 +286,12 @@ fn a_row_gives_way_for_a_stronger_keep_before_it() {
         let kept = frame_of(kind, Some(frame), 1, keep(KeepStrength::Integer(1)), |_| {});
         lines(list, &kept, 9, 10, (1, 1));
     });
-    let group = Arc::new(SideBySide::new(vec![kept, text(&[1], 10, (1, 1))], 100));
-    group.append_to(&mut list, BlockItem::new(plain(), BoxContent::Empty));
+    let group = Arc::new(one_row(vec![kept, text(&[1], 10, (1, 1))], 100));
+    Arc::clone(&group).append_up_to(
+        group.last_cut(),
+        &mut list,
+        BlockItem::new(plain(), BoxContent::Empty),
+    );
     list.finish(Vec::new());
     let solved = solve(&list, &Bodies::of(&[100]));
     // The heading and eight lines

@@ -4,11 +4,11 @@
 use super::canvas::{solid, Canvas};
 use super::pictures;
 use super::{layers, system_fonts};
-use crate::image_pixels::DocumentImages;
 use crate::paint::MAX_REPORTED;
-use fop_context::{Context, Event, Severity, StopReason};
+use fop_context::{CollectSink, Context, Event, Severity, StopReason};
 use fop_fonts::events;
-use fop_types::{Color, Result};
+use fop_resources::{DenyAll, ImageStore, ImageStoreOptions};
+use fop_types::{Color, FopError, Result};
 use harfrust::{Buffer, ShapeOptions, ShaperFont};
 use read_fonts::model::glyph::bitmap::{BitmapGlyph, Origin, Pixels};
 use read_fonts::model::glyph::GlyphSourceOrder;
@@ -325,11 +325,17 @@ impl ColorFont {
 /// job.
 fn decoded(file: &[u8], context: &Context) -> Result<std::result::Result<Pixmap, String>> {
     context.checkpoint()?;
-    let images = DocumentImages::silent_with_limits(context);
-    let raster = images.load(file).and_then(|image| images.decode(&image));
+    // The document does not have this image, so the caller says what is wrong with it.
+    let quiet = Context::builder().limits(context.limits().clone());
+    let quiet = quiet.sink(Arc::new(CollectSink::default())).build();
+    let quiet = quiet.unwrap_or_default();
+    let options = ImageStoreOptions::default().with_cache_bytes(0);
+    let images = ImageStore::new(Arc::new(DenyAll), options);
+    let image = images.insert(&quiet, Arc::from(file));
+    let raster = image.and_then(|image| images.decode(&quiet, image));
     match raster {
         Ok(raster) => pictures::pixmap(&raster).map(Ok),
-        Err(error) => Ok(Err(error.to_string())),
+        Err(error) => Ok(Err(FopError::from(error).to_string())),
     }
 }
 

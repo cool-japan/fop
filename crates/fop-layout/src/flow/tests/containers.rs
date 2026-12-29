@@ -7,7 +7,7 @@ mod inline;
 mod random;
 
 use super::references::{before, document, event, events, flow, quiet, sequence, Pages, REGIONS};
-use crate::area::page::PageNodeKind;
+use crate::area::PageNodeKind;
 use fop_core::FoTree;
 
 /// The rectangles of the boxes of an object on a page, in points

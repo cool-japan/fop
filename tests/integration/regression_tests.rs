@@ -573,60 +573,39 @@ fn test_issue_1_namespace_inheritance_pdf_roundtrip() {
     );
 }
 
+/// The packet can come from the caller instead of the document. The second document has a
+/// font besides Helvetica, which every file has.
 #[test]
-fn test_simple_builder_xmp_roundtrip_via_pdf_renderer_fast_path() {
-    use fop_pdf_renderer::PdfRenderer;
-    use fop_render::pdf::simple::{BuiltinFont, SimpleDocumentBuilder};
+fn xmp_metadata_of_the_caller_is_in_the_file() {
+    let packet = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:dc="http://purl.org/dc/elements/1.1/"><rdf:RDF><rdf:Description rdf:about=""><dc:title><rdf:Alt><rdf:li xml:lang="x-default">Audit Log Q2</rdf:li></rdf:Alt></dc:title><dc:creator><rdf:Bag><rdf:li>Compliance</rdf:li></rdf:Bag></dc:creator></rdf:Description></rdf:RDF></x:xmpmeta>"#;
+    for weight in ["normal", "bold"] {
+        let document = format!(
+            r#"<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
+  <fo:layout-master-set>
+    <fo:simple-page-master master-name="page"><fo:region-body/></fo:simple-page-master>
+  </fo:layout-master-set>
+  <fo:page-sequence master-reference="page">
+    <fo:flow flow-name="xsl-region-body">
+      <fo:block font="{weight} 12pt Helvetica">Report data</fo:block>
+    </fo:flow>
+  </fo:page-sequence>
+</fo:root>"#
+        );
+        let document = fop_core::FoTreeBuilder::new().parse_str(&document);
+        let document = document.expect("test: a document");
+        let renderer = fop_render::PdfRenderer::new();
+        let mut settings = renderer.document(&document);
+        settings.set_xmp_metadata(packet.to_string());
+        let file = renderer.convert_with(settings, &document);
+        let file = file.expect("test: a file");
 
-    let xmp_payload = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:dc="http://purl.org/dc/elements/1.1/"><rdf:RDF><rdf:Description rdf:about=""><dc:title><rdf:Alt><rdf:li xml:lang="x-default">Audit Log Q2</rdf:li></rdf:Alt></dc:title><dc:creator><rdf:Bag><rdf:li>Compliance</rdf:li></rdf:Bag></dc:creator></rdf:Description></rdf:RDF></x:xmpmeta>"#;
-
-    let mut b = SimpleDocumentBuilder::new("Audit Log Q2");
-    b.set_xmp_metadata(xmp_payload);
-    // Helvetica only → fast path
-    b.text("Report data", 12.0, 72.0, 720.0, BuiltinFont::Helvetica);
-    let bytes = b.save().expect("should write the PDF");
-
-    let renderer = PdfRenderer::from_bytes(&bytes).expect("fast-path PDF should parse");
-    assert!(renderer.page_count() > 0, "should have at least one page");
-
-    let xmp = renderer
-        .extract_xmp_metadata()
-        .expect("fast-path PDF should have XMP metadata");
-    assert!(
-        xmp.contains("<x:xmpmeta"),
-        "XMP should contain <x:xmpmeta; got: {xmp:?}"
-    );
-    assert!(
-        xmp.contains("Audit Log Q2") || xmp.contains("Compliance"),
-        "XMP should contain payload content; got: {xmp:?}"
-    );
-}
-
-#[test]
-fn test_simple_builder_xmp_roundtrip_via_pdf_renderer_slow_path() {
-    use fop_pdf_renderer::PdfRenderer;
-    use fop_render::pdf::simple::{BuiltinFont, SimpleDocumentBuilder};
-
-    let xmp_payload = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:dc="http://purl.org/dc/elements/1.1/"><rdf:RDF><rdf:Description rdf:about=""><dc:title><rdf:Alt><rdf:li xml:lang="x-default">Audit Log Q2</rdf:li></rdf:Alt></dc:title><dc:creator><rdf:Bag><rdf:li>Compliance</rdf:li></rdf:Bag></dc:creator></rdf:Description></rdf:RDF></x:xmpmeta>"#;
-
-    let mut b = SimpleDocumentBuilder::new("Audit Log Q2");
-    b.set_xmp_metadata(xmp_payload);
-    // HelveticaBold → slow path
-    b.text("Report data", 12.0, 72.0, 720.0, BuiltinFont::HelveticaBold);
-    let bytes = b.save().expect("should write the PDF");
-
-    let renderer = PdfRenderer::from_bytes(&bytes).expect("slow-path PDF should parse");
-    assert!(renderer.page_count() > 0, "should have at least one page");
-
-    let xmp = renderer
-        .extract_xmp_metadata()
-        .expect("slow-path PDF should have XMP metadata");
-    assert!(
-        xmp.contains("<x:xmpmeta"),
-        "XMP should contain <x:xmpmeta; got: {xmp:?}"
-    );
-    assert!(
-        xmp.contains("Audit Log Q2") || xmp.contains("Compliance"),
-        "XMP should contain payload content; got: {xmp:?}"
-    );
+        let reader = fop_pdf_renderer::PdfRenderer::from_bytes(&file).expect("test: readable");
+        assert_eq!(reader.page_count(), 1);
+        let text = reader.extract_text(0).expect("test: text");
+        assert_eq!(text.trim(), "Report data");
+        let found = reader.extract_xmp_metadata().expect("test: a packet");
+        for part in ["<x:xmpmeta", "Audit Log Q2", "Compliance"] {
+            assert!(found.contains(part), "{part:?} is not in {found:?}");
+        }
+    }
 }

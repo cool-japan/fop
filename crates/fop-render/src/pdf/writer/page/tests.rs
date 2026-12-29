@@ -6,7 +6,7 @@ use crate::pdf::{
     ValidationResult,
 };
 use crate::sheet::{all, background, clip, give, late, link, page, png, turn_left, with_id, Sheet};
-use fop_layout::area::page::{LinkTarget, PageArea, PageNodeKind, PageSink};
+use fop_layout::area::{LinkTarget, PageArea, PageNodeKind, PageSink};
 use fop_types::Result;
 
 fn sheet() -> Sheet {

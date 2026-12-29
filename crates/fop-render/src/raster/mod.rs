@@ -5,11 +5,9 @@
 //! such.
 
 use crate::engine::{Conversion, Engine};
-use crate::paint::{paint_children, Lines};
 use fop_context::{CollectSink, Context};
 use fop_core::FoTree;
 use fop_fonts::{events, FontPolicy, FontSet, FontSetBuilder, Origin, StandardFonts};
-use fop_layout::AreaTree;
 use fop_types::{FopError, Result};
 use log::debug;
 use std::path::PathBuf;
@@ -31,8 +29,6 @@ mod vector;
 use canvas::Canvas;
 use emoji::PictureFonts;
 use glyphs::Glyphs;
-use page::PagePainter;
-use pictures::Pictures;
 
 pub(crate) use sketch::{picture_file, Sketchbook};
 
@@ -55,7 +51,7 @@ pub enum RasterFormat {
     Jpeg { quality: u8 },
 }
 
-/// Raster renderer that converts area trees to PNG or JPEG images
+/// Draws documents as PNG or JPEG images
 ///
 /// The pages are white unless [`Self::with_transparent_background`] is used.
 /// The resolution is recorded in the images, so that they have the size of the
@@ -126,74 +122,6 @@ impl RasterRenderer {
         conversion.lay_out(fo_tree, &mut sink)?;
         sink.finish()?;
         Ok(files)
-    }
-
-    /// Render an area tree to raster images (one per page)
-    ///
-    /// # Arguments
-    /// * `area_tree` - The area tree to render
-    /// * `format` - The output format (PNG or JPEG)
-    ///
-    /// # Returns
-    /// A vector of byte vectors, one for each page. Each inner vector contains
-    /// the encoded image data (PNG or JPEG).
-    ///
-    /// # Errors
-    /// Returns an error if a page would become too large for the format or for
-    /// memory, if there is text in a standard font and neither the conversion nor the
-    /// system has a font to draw it with, or if the job is stopped.
-    pub fn render_to_raster(
-        &self,
-        area_tree: &AreaTree,
-        format: RasterFormat,
-    ) -> Result<Vec<Vec<u8>>> {
-        let mut files = Vec::new();
-        self.render_pages(area_tree, format, |_, file| {
-            files.push(file);
-            Ok(())
-        })?;
-        Ok(files)
-    }
-
-    /// Render the pages one after the other and pass on each image with the number of
-    /// its page, which begins with 0. Only one page is in memory at a time.
-    ///
-    /// # Errors
-    ///
-    /// The errors of [`Self::render_to_raster`], and those of `each`. The images before
-    /// the error have been passed on; a page that is too large is found before all.
-    pub fn render_pages(
-        &self,
-        area_tree: &AreaTree,
-        format: RasterFormat,
-        mut each: impl FnMut(usize, Vec<u8>) -> Result<()>,
-    ) -> Result<()> {
-        // All sizes first: an error on the last page should not take long.
-        for (index, (_, area)) in crate::paint::pages(area_tree).enumerate() {
-            let size = (area.width().to_pt(), area.height().to_pt());
-            self.pixel_size(size, format)
-                .map_err(|e| page_error(index, &e))?;
-        }
-        let standard = Conversion::standard();
-        let conversion = self.conversion.as_ref().unwrap_or(&standard);
-        let lines = Lines::collect(conversion, area_tree)?;
-        let context = conversion.context();
-        let mut glyphs = self.glyphs(conversion);
-        let mut pictures = Pictures::new(context.clone());
-        for (index, (id, area)) in crate::paint::pages(area_tree).enumerate() {
-            context.checkpoint()?;
-            let size = (area.width().to_pt(), area.height().to_pt());
-            let mut canvas = self.canvas(index, size, format)?;
-            let mut painter = PagePainter {
-                tree: Some(area_tree),
-                glyphs: &mut glyphs,
-                pictures: &mut pictures,
-                canvas: &mut canvas,
-            };
-            paint_children(area_tree, id, (0.0, 0.0), &lines, &mut painter);
-            each(index, self.encoded(index, canvas, format)?)?;
-        }
-        Ok(())
     }
 
     /// Takes the pages of the layout engine as they are finished and passes on each image

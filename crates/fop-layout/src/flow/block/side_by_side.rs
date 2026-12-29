@@ -432,7 +432,8 @@ fn cheapest_first(joints: &[Stop]) -> (usize, Vec<[usize; 2]>) {
 }
 
 impl SideBySide {
-    /// Finds the cuts of a group with one row.
+    /// Finds the cuts of a group of rows. It begins with the row `start.0`, which goes on from
+    /// another page if `start.1` is set. The cells of the rows before it are complete.
     ///
     /// At a cut each cell ends with the last joint above it that costs least.
     /// `limit` is the height of the lowest part that may follow, without
@@ -440,16 +441,6 @@ impl SideBySide {
     /// than that, all of its joints are used. Between two of these cuts there
     /// are more expensive ones as far as they do not stand in the way, for the
     /// case that a break elsewhere costs even more.
-    #[must_use]
-    pub fn new(cells: Vec<Cell>, limit: Mpt) -> Self {
-        // What is before the rest of a row is on another page.
-        let is_rest = cells.iter().any(|cell| cell.first > 0);
-        Self::with_rows(cells, vec![Row::default()], (0, is_rest), limit)
-    }
-
-    /// Finds the cuts of a group with several rows. It begins with the row `start.0`,
-    /// which goes on from another page if `start.1` is set. The cells of the rows before
-    /// it are complete.
     #[must_use]
     pub fn with_rows(cells: Vec<Cell>, rows: Vec<Row>, start: (u32, bool), limit: Mpt) -> Self {
         let mut in_rows = vec![Vec::new(); rows.len()];
@@ -585,7 +576,7 @@ impl SideBySide {
         let cells = self.cells.iter().zip(self.boxes_above(cut));
         let rest = cells.map(|(cell, at)| {
             let first = at as usize;
-            let mut list = cell.list.from_joint(first);
+            let mut list = cell.list.tail_from(first);
             if let Some(&end) = cell.list.joint(first).filter(|_| at == cell.end()) {
                 list.close(end);
             }
@@ -1181,17 +1172,11 @@ impl SideBySide {
             .min(u32::try_from(count).unwrap_or(u32::MAX))
     }
 
-    /// Adds the group to a list, with one box for each cut.
+    /// Adds the group to a list up to the cut `to`, with one box for each cut.
     ///
     /// `first` has the frame of the group and what stands in front of it. Every box has the
     /// notes that the cells cite between the cut before it and its own, in the order of the
     /// cells.
-    pub fn append_to(self: Arc<Self>, list: &mut List<BlockItem>, first: BlockItem) {
-        let last = self.last_cut();
-        self.append_up_to(last, list, first);
-    }
-
-    /// Adds only the boxes up to the cut `to`; see [`SideBySide::append_to`].
     pub fn append_up_to(self: Arc<Self>, to: u32, list: &mut List<BlockItem>, first: BlockItem) {
         let last = self.last_cut();
         let total = self.extent(0, last).opt;

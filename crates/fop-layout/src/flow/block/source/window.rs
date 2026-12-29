@@ -5,7 +5,7 @@
 
 use super::row::{CellEdge, CellSpace};
 use super::{Block, FlowSource, Inside, Made, Step};
-use crate::area::page::LinkTarget;
+use crate::area::LinkTarget;
 use crate::flow::axes::Axes;
 use crate::flow::block::table::content_widths;
 use crate::flow::block::viewport::{

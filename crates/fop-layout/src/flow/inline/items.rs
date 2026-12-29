@@ -11,18 +11,18 @@ use super::collect::Collected;
 use super::graphic::Graphic;
 use super::metrics;
 use super::white_space::RemovedCounts;
-use crate::area::page::LinkTarget;
+use crate::area::LinkTarget;
 use crate::flow::block::viewport::Viewport;
 use crate::flow::block::Anchor;
 use crate::flow::element::{BreakTo, Elastic, Item, Joint, List, Payload};
 use crate::flow::frame::{between, Frame, SpaceSpec};
-use crate::flow::hash::{NumberMap, NumberSet};
 use crate::flow::page::inserts::Note;
 use crate::flow::Mpt;
 use crate::Services;
 use fop_core::{NodeId, Result};
 use fop_fonts::{BreakKind, BreakOpportunity, JustifyRule, LineEnd, ShapedParagraph};
 use fop_resources::ImageId;
+use fop_types::{NumberMap, NumberSet};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -163,6 +163,10 @@ pub struct ParagraphText {
     /// [`ShapedLine::justify`](fop_fonts::ShapedLine::justify) have to use the same.
     pub rule: JustifyRule,
     /// How many characters of the document are not in the text, by rule
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "tests check that no character is lost unnoticed")
+    )]
     pub removed: RemovedCounts,
     /// Bytes that have no length at the start of a line
     pub(super) at_start: Vec<Range<u32>>,

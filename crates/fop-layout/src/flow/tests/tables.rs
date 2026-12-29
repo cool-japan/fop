@@ -5,7 +5,7 @@
 use super::blocks::areas;
 use super::lists::{place, places};
 use super::text::{document, events, lines, Job, EDGE};
-use crate::area::page::{LinkTarget, PageArea, PageNodeKind};
+use crate::area::{LinkTarget, PageArea, PageNodeKind};
 use crate::flow::block::Anchor;
 use fop_core::style::BorderStyle;
 use fop_core::FoTree;

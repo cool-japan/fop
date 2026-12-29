@@ -2,7 +2,7 @@
 
 use super::blocks::areas;
 use super::text::{document, lines, Job, EDGE};
-use crate::area::page::PageArea;
+use crate::area::PageArea;
 use crate::flow::axes::{Axes, LogicalSize};
 use crate::flow::block::side_by_side::Cell;
 use crate::flow::block::source::{CellSpace, FlowSource, RowLayout};

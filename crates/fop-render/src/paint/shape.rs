@@ -1,7 +1,7 @@
 //! Backgrounds, borders and rules as simple shapes.
 
 use super::Frame;
-use fop_layout::area::BorderStyle;
+use fop_core::style::{BorderStyle, RuleStyle};
 use fop_types::Color;
 
 type Point = (f64, f64);
@@ -252,24 +252,22 @@ fn mix(color: Color, with: u8, part: f64) -> Color {
     }
 }
 
-/// The line of a rule leader, vertically in the middle of its area.
-pub(crate) fn rule(frame: Frame, thickness: f64, style: &str, color: Color) -> Vec<Shape> {
-    if thickness <= 0.0 || frame.width <= 0.0 || color.is_transparent() {
+/// The line of a rule leader, which fills the frame.
+pub(crate) fn rule(frame: Frame, style: RuleStyle, color: Color) -> Vec<Shape> {
+    if frame.height <= 0.0 || frame.width <= 0.0 || color.is_transparent() {
         return Vec::new();
     }
-    let top = frame.y + (frame.height - thickness) / 2.0;
     let style = match style {
-        "none" => return Vec::new(),
-        "dashed" => BorderStyle::Dashed,
-        "dotted" => BorderStyle::Dotted,
-        "double" => BorderStyle::Double,
-        "groove" => BorderStyle::Groove,
-        "ridge" => BorderStyle::Ridge,
-        _ => BorderStyle::Solid,
+        RuleStyle::None => return Vec::new(),
+        RuleStyle::Dashed => BorderStyle::Dashed,
+        RuleStyle::Dotted => BorderStyle::Dotted,
+        RuleStyle::Double => BorderStyle::Double,
+        RuleStyle::Groove => BorderStyle::Groove,
+        RuleStyle::Ridge => BorderStyle::Ridge,
+        RuleStyle::Solid => BorderStyle::Solid,
     };
     // The same as the top border of a box
-    let frame = Frame::new(frame.x, top, frame.width, thickness);
-    border_side(frame, [thickness, 0.0, 0.0, 0.0], 0, style, color)
+    border_side(frame, [frame.height, 0.0, 0.0, 0.0], 0, style, color)
 }
 
 /// A dashed or dotted line that begins and ends with a whole dash or dot.
@@ -562,18 +560,18 @@ mod tests {
     }
 
     #[test]
-    fn a_rule_is_in_the_middle_of_its_area() {
-        let frame = Frame::new(0.0, 10.0, 80.0, 12.0);
+    fn a_rule_fills_its_area() {
+        let frame = Frame::new(0.0, 15.0, 80.0, 2.0);
         assert_eq!(
-            rule(frame, 2.0, "solid", Color::BLACK),
+            rule(frame, RuleStyle::Solid, Color::BLACK),
             [Shape::Rectangle {
-                frame: Frame::new(0.0, 15.0, 80.0, 2.0),
+                frame,
                 color: Color::BLACK
             }]
         );
-        assert!(rule(frame, 2.0, "none", Color::BLACK).is_empty());
+        assert!(rule(frame, RuleStyle::None, Color::BLACK).is_empty());
         assert!(matches!(
-            rule(frame, 1.0, "dotted", Color::BLACK)[..],
+            rule(frame, RuleStyle::Dotted, Color::BLACK)[..],
             [Shape::Line {
                 dash: Dash::Dots { .. },
                 ..

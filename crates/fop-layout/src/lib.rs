@@ -1,11 +1,8 @@
 //! Layout engine of COOLJAPAN FOP
 //!
 //! [`DocumentLayout`] turns the formatting object tree of `fop-core` into pages with
-//! positioned areas, and hands each page to a [`PageSink`](area::page::PageSink) as soon as it
-//! is finished. The renderers of `fop-render` are such sinks.
-//!
-//! [`LayoutEngine`], [`AreaTree`] and the modules below [`layout`] are the former engine,
-//! which nothing uses any more. They will be removed before version 0.2.0 is released.
+//! positioned areas, and hands each page to a [`PageSink`](area::PageSink) as soon as it
+//! is finished. The renderers of `fop-render` are such sinks. What it cannot do or has to do in another way it reports; see [`events`].
 //!
 //! # Example
 //!
@@ -13,7 +10,7 @@
 //! use fop_context::Context;
 //! use fop_core::FoTreeBuilder;
 //! use fop_fonts::{FontPolicy, FontSession, FontSet, StandardFonts};
-//! use fop_layout::area::page::{PageArea, PageNode, PageSink};
+//! use fop_layout::area::{PageArea, PageNode, PageSink};
 //! use fop_layout::{DocumentLayout, Services};
 //! use fop_resources::{DenyAll, ImageStore, ImageStoreOptions};
 //! use std::sync::Arc;
@@ -59,17 +56,11 @@
 //! ```
 
 pub mod area;
-#[doc(hidden)]
+pub mod events;
 pub mod flow;
-pub mod layout;
 mod services;
 
-pub use area::{Area, AreaId, AreaTree, AreaType};
+pub use area::{PageArea, PageNode, PageNodeKind, PageSink};
 pub use flow::DocumentLayout;
 pub use fop_types::{FopError, Result};
-pub use layout::properties::{area_line, measure_text_width, text_style};
-pub use layout::{
-    ColumnWidth, KnuthPlassBreaker, LayoutEngine, ListLayout, ListMarkerStyle, PageBreaker,
-    TableLayout,
-};
 pub use services::Services;

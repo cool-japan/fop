@@ -695,6 +695,9 @@ fn bench_svg_complete_pipeline(c: &mut Criterion) {
 // 5. ENCRYPTION OVERHEAD BENCHMARKS
 // ============================================================================
 
+/// An identifier of a file, which RC4 keys depend on
+const FILE_ID: &[u8] = b"0123456789abcdef";
+
 fn bench_encryption_setup(c: &mut Criterion) {
     let permissions = PdfPermissions::default();
 
@@ -705,8 +708,7 @@ fn bench_encryption_setup(c: &mut Criterion) {
                 black_box("user"),
                 black_box(permissions),
             );
-            let file_id = fop_render::pdf::security::generate_file_id("test-doc");
-            security.compute_encryption_dict(&file_id)
+            security.compute_encryption_dict(FILE_ID)
         });
     });
 }
@@ -714,9 +716,8 @@ fn bench_encryption_setup(c: &mut Criterion) {
 fn bench_encryption_encrypt_data(c: &mut Criterion) {
     let permissions = PdfPermissions::default();
     let security = PdfSecurity::new("owner", "user", permissions);
-    let file_id = fop_render::pdf::security::generate_file_id("test-doc");
     let encryption_dict = security
-        .compute_encryption_dict(&file_id)
+        .compute_encryption_dict(FILE_ID)
         .expect("bench/example: should succeed");
 
     let test_data = b"This is a sample PDF stream content that needs to be encrypted. It contains multiple sentences and should be representative of typical PDF content.";
@@ -734,9 +735,8 @@ fn bench_encryption_encrypt_data(c: &mut Criterion) {
 fn bench_encryption_encrypt_large_data(c: &mut Criterion) {
     let permissions = PdfPermissions::default();
     let security = PdfSecurity::new("owner", "user", permissions);
-    let file_id = fop_render::pdf::security::generate_file_id("test-doc");
     let encryption_dict = security
-        .compute_encryption_dict(&file_id)
+        .compute_encryption_dict(FILE_ID)
         .expect("bench/example: should succeed");
 
     let mut group = c.benchmark_group("encryption/encrypt_large_data");

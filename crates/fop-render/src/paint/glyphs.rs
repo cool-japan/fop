@@ -1,21 +1,17 @@
 //! The glyphs of a line, for every backend, and what is wrong with them.
 
 #[cfg(feature = "raster")]
-use super::text::{TextRun, TextSource};
+use super::text::TextRun;
 use fop_context::{Context, Event, Severity};
 use fop_fonts::{
-    events, FaceRecord, FontKey, GlyphId, PlacedGlyph, RunKind, ShapedLine, ShapedRun, TextStyle,
+    events, FaceRecord, FontKey, GlyphId, PlacedGlyph, RunKind, ShapedLine, ShapedRun,
 };
-use fop_layout::area::Area;
-use fop_layout::{text_style, Services};
+#[cfg(feature = "raster")]
+use fop_layout::Services;
 use fop_types::font_metrics::{is_invisible, win_ansi_code};
-use fop_types::{Length, Result, StopReason};
+use fop_types::{Length, StopReason};
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
-
-/// Stands for an image or the like in the text of a paragraph. In the text of a user
-/// it is a character without any appearance.
-const OBJECT: char = '\u{FFFC}';
+use std::collections::HashMap;
 
 /// So many damaged glyphs of a font are reported one by one, as with missing ones.
 pub(crate) const MAX_REPORTED: usize = 20;
@@ -46,29 +42,20 @@ pub(crate) enum Item<'a> {
     },
 }
 
-/// Whether the user has typed the character for objects in the text of an area. Layout has
-/// taken the ones for images out of it.
-pub(crate) fn has_objects(area: &Area) -> bool {
-    area.text_content()
-        .is_some_and(|text| text.contains(OBJECT))
-}
-
-/// Calls `each` for the visible parts of a line from left to right. `has_objects` tells
-/// whether runs for objects are characters of the text.
-pub(crate) fn items(line: &ShapedLine, has_objects: bool, mut each: impl FnMut(Item<'_>)) {
+/// Calls `each` for the visible parts of a line from left to right. The line has no images,
+/// so that runs for objects are characters of the text.
+pub(crate) fn items(line: &ShapedLine, mut each: impl FnMut(Item<'_>)) {
     let texts = line.runs.iter().find(|run| run.kind == RunKind::Text);
     let mut start = Length::ZERO;
     for (number, run) in line.runs.iter().enumerate() {
         if run.kind == RunKind::Object {
-            if has_objects {
-                let font = texts.map_or(run.primary, |run| run.font);
-                each(Item::Object {
-                    at: run.range.start,
-                    x: start,
-                    font,
-                    size: run.size,
-                });
-            }
+            let font = texts.map_or(run.primary, |run| run.font);
+            each(Item::Object {
+                at: run.range.start,
+                x: start,
+                font,
+                size: run.size,
+            });
             continue;
         }
         let part;
@@ -165,50 +152,16 @@ pub(crate) fn win_ansi_char(code: u8) -> Option<char> {
 pub(crate) struct FontProblems {
     /// How many damaged glyphs of a font were found
     damaged: HashMap<FontKey, usize>,
-    styles: HashSet<TextStyle>,
 }
 
 impl FontProblems {
-    /// Reports what the fonts lack for the text of an area.
-    ///
-    /// A layout engine without services does not report it. If it had these services,
-    /// they know that it is reported; so this has to be the same text, in which the
-    /// same characters belong together.
-    pub fn check_text(
-        &mut self,
-        services: Services<'_>,
-        area: &Area,
-        is_missing: bool,
-    ) -> Result<()> {
-        let style = text_style(&area.traits, services);
-        if let Some(text) = area.text_content().filter(|_| is_missing) {
-            services.fonts.shape_line(services.ctx, text, &style)?;
-        }
-        if !self.styles.contains(&style) {
-            services.fonts.shape_line(services.ctx, " ", &style)?;
-            self.styles.insert(style);
-        }
-        Ok(())
-    }
-
-    /// The same for a text from either source. The engine for finished pages has reported
-    /// what its fonts lack, but those of the system can be others.
+    /// Reports what the fonts lack for a text. Layout has done that already, but the fonts of
+    /// the system can be others.
     #[cfg(feature = "raster")]
-    pub fn check_run(
-        &mut self,
-        services: Services<'_>,
-        run: &TextRun<'_>,
-        is_missing: bool,
-    ) -> Result<()> {
-        match run.source {
-            TextSource::Area(area) => self.check_text(services, area, is_missing)?,
-            TextSource::Style(_) | TextSource::Shaped(_) if is_missing => {
-                let style = run.source.text_style(services);
-                let fonts = services.fonts;
-                fonts.shape_line(services.ctx, &run.line.text, &style)?;
-            }
-            TextSource::Style(_) | TextSource::Shaped(_) => {}
-        }
+    pub fn report_missing(services: Services<'_>, run: &TextRun<'_>) -> fop_types::Result<()> {
+        let style = run.source.text_style(services);
+        let fonts = services.fonts;
+        fonts.shape_line(services.ctx, &run.line.text, &style)?;
         Ok(())
     }
 

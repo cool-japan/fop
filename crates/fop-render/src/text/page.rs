@@ -4,11 +4,11 @@ use super::{Run, Separated};
 use crate::engine::Conversion;
 use crate::paint::{
     bounds, intersection, CompletePage, Frame, HeldPages, LinkArea, Matrix, PageWalker, Painter,
-    Picture, Shape, Surroundings, TextRun, Tiles,
+    Shape, Surroundings, TextRun, Tiles,
 };
 use fop_core::{FoNodeData, FoTree, NodeId};
-use fop_layout::area::page::{PageArea, PageNode, PageSink};
-use fop_layout::area::page_text;
+use fop_layout::area::line_text;
+use fop_layout::area::{PageArea, PageNode, PageSink};
 use fop_resources::ImageId;
 use fop_types::Result;
 use std::collections::HashMap;
@@ -269,10 +269,10 @@ impl Painter for Collector<'_, '_> {
         let below = -f64::from(metrics.descent) * unit;
         let width = run.line.width().to_pt();
         let place = Frame::new(run.x, run.baseline - above, width, above + below);
-        self.add(page_text(run.line), place, run.size);
+        self.add(line_text(run.line), place, run.size);
     }
 
-    fn image(&mut self, _image: Picture, frame: Frame) {
+    fn image(&mut self, _image: ImageId, frame: Frame) {
         self.add("[IMAGE]".to_string(), frame, 12.0);
     }
 

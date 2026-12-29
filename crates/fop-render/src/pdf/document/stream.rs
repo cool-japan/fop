@@ -4,7 +4,7 @@
 //! fonts, which are written at the end because later pages can add glyphs, one number for
 //! each object, and the links to places that are not known yet.
 
-use fop_types::{FopError, Length, Result};
+use fop_types::{Length, Result};
 use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
 use std::sync::Arc;
@@ -14,19 +14,18 @@ use super::object::{ObjectRef, ObjectWriter, PdfDict, PdfValue, StreamData};
 use super::parse::ContentUse;
 use super::pdfa::{self, PageFacts};
 use super::serialize::{
-    graphics_state, link_annotation, managed_font_name, page_dict, references, resources,
-    standard_font, Ending, Prepared, SharedObject,
+    graphics_state, helvetica, link_annotation, managed_font_name, page_dict, references,
+    resources, Ending, Prepared, SharedObject,
 };
 use super::types::{LinkAnnotation, LinkDestination, PdfDocument, Targets};
 use super::xmp::Packet;
 use crate::pdf::image::ImageXObject;
 use crate::pdf::security::EncryptionDict;
-use crate::pdf::simple::BuiltinFont;
 
 /// A file that is being written
 pub(in crate::pdf) struct DocumentStream<W> {
     /// The settings of the caller, and the fonts, the places of the ids and what is known
-    /// of the images. It has no pages.
+    /// of the images.
     pub(super) document: PdfDocument,
     pub(super) writer: ObjectWriter<W>,
     packet: Option<Packet>,
@@ -102,11 +101,6 @@ impl<W: Write> DocumentStream<W> {
     /// Starts a file with the settings and the metadata of `document`. `seed` gives bytes
     /// that depend on the content.
     pub fn new(document: PdfDocument, output: W, seed: impl FnOnce() -> Vec<u8>) -> Result<Self> {
-        if !document.pages.is_empty() {
-            return Err(FopError::Generic(
-                "a document that is written page by page cannot have pages before".to_string(),
-            ));
-        }
         let (packet, metadata) = document.prepare()?;
         // The key of RC4 is made of the passwords and the identifier. It must not be the same
         // for another document, or both could be read by comparing them.
@@ -189,21 +183,18 @@ impl<W: Write> DocumentStream<W> {
 
     fn helvetica(&mut self) -> Result<()> {
         let target = self.writer.allocate();
-        let font = BuiltinFont::Helvetica;
-        self.writer.write_dict(target, standard_font(font))?;
-        self.share("Font", font.resource_name().to_string(), target);
+        self.writer.write_dict(target, helvetica())?;
+        self.share("Font", "F1".to_string(), target);
         Ok(())
     }
 
     /// The name of the graphics state for an opacity
     pub fn opacity(&mut self, opacity: f64) -> Result<String> {
-        let index = self.document.add_ext_g_state(opacity, opacity);
+        let index = self.document.opacity(opacity);
         let name = format!("GS{index}");
         if !self.names.contains_key(&name) {
             let target = self.writer.allocate();
-            if let Some(state) = self.document.ext_g_states.get(index) {
-                self.writer.write_dict(target, graphics_state(state))?;
-            }
+            self.writer.write_dict(target, graphics_state(opacity))?;
             self.share("ExtGState", name.clone(), target);
         }
         Ok(name)
@@ -220,7 +211,8 @@ impl<W: Write> DocumentStream<W> {
         image.data = Vec::new();
         image.palette = None;
         image.soft_mask = image.soft_mask.map(|_| Vec::new());
-        let index = self.document.add_image_xobject(image);
+        let index = self.document.images.len();
+        self.document.images.push(image);
         self.share("XObject", format!("Im{index}"), target);
         Ok(index)
     }

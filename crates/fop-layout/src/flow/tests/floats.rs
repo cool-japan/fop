@@ -12,7 +12,7 @@ pub(super) use random::random_floats;
 
 use super::containers::{at, boxes, starts};
 use super::references::{document, event, events, flow, quiet, sequence, REGIONS};
-use crate::area::page::{LinkTarget, PageNodeKind};
+use crate::area::{LinkTarget, PageNodeKind};
 
 /// A float with a content of this height and 24pt wide. If its id is `f`, that of the block in
 /// it is `r`.

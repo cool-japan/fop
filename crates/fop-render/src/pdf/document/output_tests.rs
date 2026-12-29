@@ -1,10 +1,12 @@
-//! Tests of the bytes that [`PdfDocument::to_bytes`] writes
+//! Tests of the bytes that [`DocumentStream`] writes
 
-use fop_types::{Color, ColorStop, Gradient, Length, Point};
+use fop_types::Length;
 
-use super::object::{decode_text_string, PdfValue};
+use super::by_hand::{ByHand, PdfPage};
+use super::object::{decode_text_string, PdfDict, PdfValue};
 use super::parse::SyntaxReader;
 use super::*;
+use crate::pdf::image::ImageXObject;
 use crate::pdf::security::EncryptionAlgorithm;
 use crate::pdf::security::PdfPermissions;
 use crate::pdf::validator::{PdfValidator, ValidationResult};
@@ -22,7 +24,7 @@ fn page(text: &str) -> PdfPage {
     page
 }
 
-fn bytes(document: &PdfDocument) -> Vec<u8> {
+fn bytes(document: &ByHand) -> Vec<u8> {
     let data = document.to_bytes().expect("test: writable");
     let result = PdfValidator::new().validate_pdf(&data);
     assert!(!result.has_errors(), "{result:?}");
@@ -61,8 +63,8 @@ fn file_id(data: &[u8]) -> String {
 }
 
 /// A document that has text in every place where a PDF can have it
-fn secret_document() -> (PdfDocument, Vec<&'static [u8]>) {
-    let mut document = PdfDocument::new();
+fn secret_document() -> (ByHand, Vec<&'static [u8]>) {
+    let mut document = ByHand::new();
     document.info.title = Some("SECRETTITLE".to_string());
     document.info.author = Some("SECRETAUTHOR".to_string());
     document.info.subject = Some("SECRETSUBJECT".to_string());
@@ -76,7 +78,7 @@ fn secret_document() -> (PdfDocument, Vec<&'static [u8]>) {
     ] {
         first.add_link_annotation(pt(1.0), pt(1.0), pt(9.0), pt(9.0), destination);
     }
-    document.add_image_xobject(ImageXObject {
+    document.images.push(ImageXObject {
         width: 4,
         height: 3,
         color_space: "DeviceGray".to_string(),
@@ -182,7 +184,7 @@ fn encryption_with_a_computed_dictionary() {
 fn documents_with_the_same_password_have_different_keys() {
     for algorithm in ALGORITHMS {
         let [a, b] = ["AAAAAAAA", "BBBBBBBB"].map(|text| {
-            let mut document = PdfDocument::new();
+            let mut document = ByHand::new();
             document.add_page(page(text));
             let security =
                 PdfSecurity::with_algorithm("o", "u", PdfPermissions::default(), algorithm);
@@ -199,7 +201,7 @@ fn documents_with_the_same_password_have_different_keys() {
 #[test]
 fn every_file_has_an_identifier_of_its_content() {
     let make = |text: &str| {
-        let mut document = PdfDocument::new();
+        let mut document = ByHand::new();
         document.info.creation_date = Some("D:20260101000000Z".to_string());
         document.add_page(page(text));
         bytes(&document)
@@ -213,7 +215,7 @@ fn every_file_has_an_identifier_of_its_content() {
 #[test]
 fn the_version_fits_the_encryption() {
     let header = |version: &str, algorithm: Option<EncryptionAlgorithm>| {
-        let mut document = PdfDocument::new();
+        let mut document = ByHand::new();
         document.version = version.to_string();
         document.add_page(page("a"));
         if let Some(algorithm) = algorithm {
@@ -242,14 +244,14 @@ fn the_version_fits_the_encryption() {
         let expected = (expected.0.to_string(), expected.1);
         assert_eq!(header(version, algorithm), expected);
     }
-    let mut document = PdfDocument::new();
+    let mut document = ByHand::new();
     document.version = "9.9".to_string();
     assert!(document.to_bytes().is_err());
 }
 
 #[test]
 fn streams_are_compressed_unless_that_is_switched_off() {
-    let mut document = PdfDocument::new();
+    let mut document = ByHand::new();
     document.add_page(page(&"Text that repeats. ".repeat(40)));
     let compressed = bytes(&document);
     assert!(contains(&compressed, b"/Filter /FlateDecode"));
@@ -266,7 +268,7 @@ fn streams_are_compressed_unless_that_is_switched_off() {
 /// ISO 32000-1, 7.9.2.2: PDFDocEncoding or UTF-16BE with a byte order mark
 #[test]
 fn text_strings_are_encoded() {
-    let mut document = PdfDocument::new();
+    let mut document = ByHand::new();
     document.info.title = Some("Résumé (draft) \\ 1".to_string());
     document.info.author = Some("山田 😀".to_string());
     document.info.keywords = Some("a, b".to_string());
@@ -312,7 +314,7 @@ fn text_strings_are_encoded() {
 
 #[test]
 fn info_takes_what_it_lacks_from_the_packet() {
-    let mut document = PdfDocument::new();
+    let mut document = ByHand::new();
     document.info.title = Some("Info".to_string());
     document.set_xmp_metadata(
         "<x:xmpmeta><rdf:RDF><rdf:Description><dc:title>Packet &amp; co</dc:title>\
@@ -332,11 +334,11 @@ fn info_takes_what_it_lacks_from_the_packet() {
 
 #[test]
 fn malformed_information_is_an_error() {
-    let mut document = PdfDocument::new();
+    let mut document = ByHand::new();
     document.info.creation_date = Some("2026-01-01".to_string());
     let error = document.to_bytes().expect_err("test: not a PDF date");
     assert!(error.to_string().contains("2026-01-01"));
-    let mut document = PdfDocument::new();
+    let mut document = ByHand::new();
     document.set_xmp_metadata("<x:xmpmeta><a & b</x:xmpmeta>".to_string());
     let error = document.to_bytes().expect_err("test: not XML");
     assert!(error.to_string().contains("not well-formed"));
@@ -346,7 +348,7 @@ fn malformed_information_is_an_error() {
 /// has the name of an XMP packet does not make the document wrong.
 #[test]
 fn metadata_that_is_not_xmp_is_left_out() {
-    let mut document = PdfDocument::new();
+    let mut document = ByHand::new();
     document.info.title = Some("Title".to_string());
     document.set_xmp_metadata("<x:xmpmeta xmlns:x=\"urn:other\">FOREIGN</x:xmpmeta>".to_string());
     let data = bytes(&document);
@@ -357,7 +359,7 @@ fn metadata_that_is_not_xmp_is_left_out() {
 #[test]
 fn only_language_tags_become_the_language() {
     for (lang, written) in [("de-CH", true), ("en) /X (", false), ("", false)] {
-        let mut document = PdfDocument::new();
+        let mut document = ByHand::new();
         document.info.lang = Some(lang.to_string());
         assert_eq!(contains(&bytes(&document), b"/Lang"), written, "{lang}");
     }
@@ -366,7 +368,7 @@ fn only_language_tags_become_the_language() {
 /// ISO 32000-1, table 206: `/URI` is encoded in 7-bit ASCII
 #[test]
 fn addresses_are_ascii() {
-    let mut document = PdfDocument::new();
+    let mut document = ByHand::new();
     let mut first = page("a");
     let pt = Length::from_pt;
     let uri = "https://example.com/(é) x\\y";
@@ -383,45 +385,19 @@ fn addresses_are_ascii() {
 
 #[test]
 fn pages_have_only_the_resources_they_use() {
-    let mut document = PdfDocument::new();
-    let point = |x| Point::new(Length::from_pt(x), Length::ZERO);
-    for _ in 0..2 {
-        document.add_gradient(Gradient::linear(
-            point(0.0),
-            point(100.0),
-            vec![ColorStop::new(0.5, Color::BLACK)],
-        ));
-    }
-    document.add_ext_g_state(0.5, 1.0);
+    let mut document = ByHand::new();
+    document.opacities = vec![0.25, 0.5];
     let mut first = PdfPage::new(Length::from_pt(10.0), Length::from_pt(10.0));
-    first.content = b"q /GS0 gs /Sh1 sh Q".to_vec();
+    first.content = b"q /GS1 gs 0 0 5 5 re f Q".to_vec();
     document.add_page(first);
     document.add_page(page("text"));
     let data = bytes(&document);
     let text = String::from_utf8_lossy(&data);
     let resources: Vec<&str> = text.split("/Resources ").skip(1).collect();
-    assert!(resources[0].starts_with("<<\n/Shading <<\n/Sh1 "));
-    assert!(resources[0].contains("/ExtGState <<\n/GS0 "));
-    assert!(!resources[0].contains("/Font"));
+    assert!(resources[0].starts_with("<<\n/ExtGState <<\n/GS1 "));
+    let (own, _) = resources[0].split_once(">>\n>>").expect("test: end");
+    assert!(!own.contains("/Font") && !own.contains("/GS0"), "{own}");
     assert!(resources[1].starts_with("<<\n/Font <<\n/F1 "));
-    // Nor does the file have what no page uses.
-    assert_eq!(text.matches("/ShadingType 2").count(), 1);
-}
-
-/// A gradient without two stops used to be left out after its object had a number, so
-/// that the cross-reference table was wrong from there on. One that no page uses is not
-/// written.
-#[test]
-fn a_gradient_without_stops_is_an_error() {
-    let mut document = PdfDocument::new();
-    let point = |x| Point::new(Length::from_pt(x), Length::ZERO);
-    document.add_gradient(Gradient::linear(point(0.0), point(1.0), vec![]));
-    assert!(!contains(&bytes(&document), b"/ShadingType"));
-    let mut first = page("text");
-    first.content.extend_from_slice(b"q /Sh0 sh Q\n");
-    document.add_page(first);
-    let error = document.to_bytes().expect_err("test: no stops");
-    assert!(error.to_string().contains("no colour stops"));
 }
 
 /// ISO 19005-1, 6.3.4: "The font programs for all fonts used within a conforming file
@@ -429,24 +405,28 @@ fn a_gradient_without_stops_is_an_error() {
 /// device colours fit the output intent.
 #[test]
 fn pdfa_lists_everything_that_does_not_conform() {
-    let mut document = PdfDocument::new();
+    let mut document = ByHand::new();
     document
         .set_compliance(PdfCompliance::PdfA1b)
         .expect("test: supported");
-    document.add_ext_g_state(0.5, 1.0);
+    document.opacities.push(0.5);
     document.add_page(page("text"));
     let mut second = page("text");
     second
         .content
         .extend_from_slice(b"q /GS0 gs 0 0 0 1 k 0 0 5 5 re f Q");
     document.add_page(second);
+    let obstacles = document.to_bytes().expect_err("test: does not conform");
+    // This is known before the first page is written.
     document.set_xmp_metadata(
         "<x:xmpmeta><rdf:RDF><rdf:Description xmlns:a=\"urn:a\"><a:b>1</a:b>\
          </rdf:Description></rdf:RDF></x:xmpmeta>"
             .to_string(),
     );
-    let error = document.to_bytes().expect_err("test: does not conform");
-    let error = error.to_string();
+    let packet = document.to_bytes().expect_err("test: does not conform");
+    let error = format!("{obstacles}\n{packet}");
+    assert!(obstacles.to_string().contains("the file is not complete"));
+    assert!(packet.to_string().contains("nothing was written"));
     for expected in [
         "Helvetica is used on pages 1, 2 but not embedded",
         "transparency is used on page 2",
@@ -461,7 +441,7 @@ fn pdfa_lists_everything_that_does_not_conform() {
 /// at most 65535 bytes, and real numbers are at most 32767.
 #[test]
 fn pdfa_has_limits() {
-    let mut document = PdfDocument::new();
+    let mut document = ByHand::new();
     document
         .set_compliance(PdfCompliance::PdfA1b)
         .expect("test: supported");
@@ -472,10 +452,11 @@ fn pdfa_has_limits() {
     let destination = LinkDestination::External(uri);
     drawing.add_link_annotation(pt(1.0), pt(1.0), pt(9.0), pt(9.0), destination);
     document.add_page(drawing);
+    let page = document.to_bytes().expect_err("test: beyond the limits");
     // Two bytes for each character
     document.info.title = Some("\u{65E5}".repeat(33_000));
-    let error = document.to_bytes().expect_err("test: beyond the limits");
-    let error = error.to_string();
+    let title = document.to_bytes().expect_err("test: beyond the limits");
+    let error = format!("{page}\n{title}");
     for expected in [
         "page 1 has the number 40000",
         "a link on page 1 is longer than 65535 bytes",
@@ -487,13 +468,13 @@ fn pdfa_has_limits() {
 
 #[test]
 fn pdfa_without_obstacles_is_written() {
-    let mut document = PdfDocument::new();
+    let mut document = ByHand::new();
     document.info.title = Some("Drawing".to_string());
     document
         .set_compliance(PdfCompliance::PdfA1b)
         .expect("test: supported");
     // A graphics state that no page uses does not matter.
-    document.add_ext_g_state(0.5, 1.0);
+    document.opacities.push(0.5);
     let mut drawing = PdfPage::new(Length::from_pt(100.0), Length::from_pt(100.0));
     drawing.content = b"1 0 0 rg 10 10 50 50 re f".to_vec();
     document.add_page(drawing);
@@ -511,7 +492,7 @@ fn pdfa_without_obstacles_is_written() {
 
 #[test]
 fn strict_validation_of_an_empty_document_warns() {
-    let data = PdfDocument::new().to_bytes().expect("test: writable");
+    let data = ByHand::new().to_bytes().expect("test: writable");
     assert_eq!(
         PdfValidator::new().validate_pdf(&data),
         ValidationResult::Warning(vec!["the document has no pages".to_string()])
@@ -537,17 +518,17 @@ fn pdfa_with_an_embedded_font_is_written() {
     let Some(font) = dejavu_sans() else {
         return;
     };
-    let mut document = PdfDocument::new();
+    let mut document = ByHand::new();
     document.compress = false;
     document
         .set_compliance(PdfCompliance::PdfA1b)
         .expect("test: supported");
-    let index = document.embed_font(font).expect("test: font");
+    let index = document.font_manager.embed_font(font).expect("test: font");
     let mut first = PdfPage::new(Length::from_pt(400.0), Length::from_pt(300.0));
     let pt = Length::from_pt;
     // Ü is made of two components, which the subset has as glyphs 4 and 5.
     let fonts = &mut document.font_manager;
-    first.add_text_with_font_tracked("AbÜ", pt(72.0), pt(200.0), pt(12.0), index, fonts);
+    first.add_text_with_font("AbÜ", (pt(72.0), pt(200.0)), pt(12.0), index, fonts);
     document.add_page(first);
     let data = bytes(&document);
     let result = PdfValidator::new_strict().validate_pdf(&data);
@@ -559,8 +540,10 @@ fn pdfa_with_an_embedded_font_is_written() {
     // A standard font on the same page is still an obstacle, and named once.
     let times = fop_types::font_metrics::StandardFont::TimesRoman;
     let index = document.font_manager.standard_font(times);
+    let mut first = document.pages.remove(0);
     let fonts = &mut document.font_manager;
-    document.pages[0].add_text_with_font_tracked("x", pt(9.0), pt(9.0), pt(9.0), index, fonts);
+    first.add_text_with_font("x", (pt(9.0), pt(9.0)), pt(9.0), index, fonts);
+    document.add_page(first);
     let error = document.to_bytes().expect_err("test: not embedded");
     let error = error.to_string();
     assert_eq!(error.matches("\n  - ").count(), 1, "{error}");
@@ -575,12 +558,12 @@ fn embedded_fonts() {
     let Some(font) = dejavu_sans() else {
         return;
     };
-    let mut document = PdfDocument::new();
-    let index = document.embed_font(font).expect("test: font");
+    let mut document = ByHand::new();
+    let index = document.font_manager.embed_font(font).expect("test: font");
     let mut first = PdfPage::new(Length::from_pt(400.0), Length::from_pt(300.0));
     let pt = Length::from_pt;
-    let (x, y) = (pt(72.0), pt(200.0));
-    first.add_text_with_font_tracked(TEXT, x, y, pt(12.0), index, &mut document.font_manager);
+    let at = (pt(72.0), pt(200.0));
+    first.add_text_with_font(TEXT, at, pt(12.0), index, &mut document.font_manager);
     document.add_page(first);
 
     let small = bytes(&document);

@@ -198,7 +198,8 @@ mod tests {
 
 #[cfg(test)]
 mod tests_outline_comprehensive {
-    use super::super::document::{PdfDocument, PdfOutline, PdfOutlineItem, PdfPage};
+    use super::super::document::by_hand::{ByHand, PdfPage};
+    use super::super::document::{PdfOutline, PdfOutlineItem};
     use super::*;
     use fop_core::FoTreeBuilder;
     use fop_types::Length;
@@ -331,7 +332,7 @@ mod tests_outline_comprehensive {
 
     #[test]
     fn test_outlines_dict_present_in_pdf_bytes() {
-        let mut doc = PdfDocument::new();
+        let mut doc = ByHand::new();
         let outline = PdfOutline {
             items: vec![PdfOutlineItem {
                 title: "Only Chapter".to_string(),
@@ -350,7 +351,7 @@ mod tests_outline_comprehensive {
 
     #[test]
     fn test_catalog_references_outlines() {
-        let mut doc = PdfDocument::new();
+        let mut doc = ByHand::new();
         let outline = PdfOutline {
             items: vec![PdfOutlineItem {
                 title: "Intro".to_string(),
@@ -364,13 +365,15 @@ mod tests_outline_comprehensive {
         doc.add_page(PdfPage::new(Length::from_mm(210.0), Length::from_mm(297.0)));
         let bytes = doc.to_bytes().expect("test: should succeed");
         let s = String::from_utf8_lossy(&bytes);
-        // Catalog must reference /Outlines N 0 R
-        assert!(s.contains("/Outlines 4 0 R"));
+        let (_, rest) = s.split_once("/Outlines ").expect("test: catalog");
+        let (number, _) = rest.split_once(" 0 R").expect("test: reference");
+        let outline = format!("\n{number} 0 obj\n<<\n/Type /Outlines");
+        assert!(s.contains(&outline), "object {number}");
     }
 
     #[test]
     fn test_outline_title_appears_in_pdf_bytes() {
-        let mut doc = PdfDocument::new();
+        let mut doc = ByHand::new();
         let outline = PdfOutline {
             items: vec![
                 PdfOutlineItem {
@@ -402,7 +405,7 @@ mod tests_outline_comprehensive {
     #[test]
     fn test_outline_count_reflected_in_pdf() {
         // Two top-level items → /Count 2 in /Outlines root dict
-        let mut doc = PdfDocument::new();
+        let mut doc = ByHand::new();
         let outline = PdfOutline {
             items: vec![
                 PdfOutlineItem {
@@ -433,7 +436,7 @@ mod tests_outline_comprehensive {
 
     #[test]
     fn test_no_outline_no_outlines_in_catalog() {
-        let doc = PdfDocument::new();
+        let doc = ByHand::new();
         let bytes = doc.to_bytes().expect("test: should succeed");
         let s = String::from_utf8_lossy(&bytes);
         assert!(!s.contains("/Outlines 4 0 R"));

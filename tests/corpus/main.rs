@@ -4,7 +4,6 @@
 //! documents, and `harness_tests` for the proof that the harness itself works.
 
 mod containers;
-mod direct;
 mod engine;
 mod expect;
 mod formats;

@@ -25,20 +25,6 @@ fn media_boxes(file: &[u8]) -> Vec<String> {
 }
 
 #[test]
-fn test_renderer_new_default_page_height() {
-    let r = PdfRenderer::new();
-    assert_eq!(r.page_height, Length::from_mm(297.0));
-}
-
-#[test]
-fn test_renderer_default_equals_new() {
-    let r1 = PdfRenderer::new();
-    let r2 = PdfRenderer::default();
-    assert_eq!(r1.page_width, r2.page_width);
-    assert_eq!(r1.page_height, r2.page_height);
-}
-
-#[test]
 fn files_have_every_page() {
     for count in [1, 2, 5, 10, 100] {
         let document = pages(&vec![(A4, ""); count]);
@@ -151,45 +137,4 @@ fn two_threads_embed_the_same_fonts() {
         "{names:?}"
     );
     assert_eq!(names, fonts(true));
-}
-
-fn red_pixel() -> Vec<u8> {
-    crate::sheet::png(1, &[[255, 0, 0]])
-}
-
-/// Every call adds an image.
-#[test]
-fn images_can_be_added_by_hand() {
-    let renderer = PdfRenderer::new();
-    let mut document = PdfDocument::new();
-    for number in 0..2 {
-        let index = renderer.add_image_from_data(&mut document, &red_pixel());
-        assert_eq!(index.expect("test: should succeed"), number);
-        assert_eq!(document.image_xobjects.len(), number + 1);
-    }
-    let image = &document.image_xobjects[0];
-    assert_eq!((image.width, image.height), (1, 1));
-    assert_eq!(image.color_space, "DeviceRGB");
-    assert_eq!(image.filter, "FlateDecode");
-}
-
-#[test]
-fn images_on_pages_made_by_hand_are_in_the_file() {
-    let mut document = PdfDocument::new();
-    let index = PdfRenderer::new().add_image_from_data(&mut document, &red_pixel());
-    let index = index.expect("test: should succeed");
-    let mut page = PdfPage::new(Length::from_mm(210.0), Length::from_mm(297.0));
-    let [at, side] = [100.0, 50.0].map(Length::from_pt);
-    page.add_image(index, at, at, side, side);
-    document.add_page(page);
-    document.compress = false;
-    let file = text(&document.to_bytes().expect("test: should succeed"));
-    for part in [
-        "/Type /XObject",
-        "/Subtype /Image",
-        "/Filter /FlateDecode",
-        "/Im0 Do",
-    ] {
-        assert!(file.contains(part), "{part}");
-    }
 }

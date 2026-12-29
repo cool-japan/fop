@@ -7,7 +7,7 @@ use super::blocks::{areas, Area};
 use super::breaks::{document as pages_of, ids, words, FIRST, LAST, SIDES};
 use super::support::Rng;
 use super::text::{document, lines, Found, Job, EDGE};
-use crate::area::page::{LinkTarget, PageArea, PageNodeKind};
+use crate::area::{LinkTarget, PageArea, PageNodeKind};
 use crate::flow::inline::collect::WORK;
 use fop_core::{FoTree, NodeId};
 use std::collections::BTreeMap;
