@@ -1,23 +1,24 @@
 //! What accompanies a run from the first byte to the last: limits and events.
 
-use fop_context::{
-    Action, CollectSink, Context, Event, EventSink, Location, LogSink, Resource, Severity,
-    StopReason,
-};
-use fop_core::xml::ParseLimits;
-use fop_core::{FoTree, FoTreeBuilder};
-use std::io::{Cursor, Read};
+use fop::events::{INFORMATION_IGNORED, NO_FONTS, VERSION_IGNORED};
+use fop::Error;
+#[cfg(feature = "xslt")]
+use fop::Transformed;
+#[cfg(feature = "xslt")]
+use fop_context::Resource;
+use fop_context::{Action, CollectSink, Event, EventSink, LogSink, Severity, StopReason};
+use fop_core::FoTree;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use crate::error::{CliError, CliResult, ErrorContext, ErrorKind};
-use crate::job::{Job, OutputFormat};
+use crate::error::{CliError, CliResult, ErrorKind};
+use crate::job::Job;
 use crate::report;
 
 pub struct Session {
-    pub context: Context,
+    pub job: fop::Job,
     events: Arc<EventLog>,
     /// What a document is that is stopped before it is laid out
-    pub failure: ErrorKind,
+    failure: ErrorKind,
 }
 
 /// A document before it is parsed
@@ -25,22 +26,19 @@ pub enum Document {
     Text(Vec<u8>),
     /// The result of a stylesheet, which is not text
     #[cfg(feature = "xslt")]
-    Transformed(crate::xslt::Transformed),
+    Transformed(Transformed),
 }
 
 impl Session {
     /// The time for `--timeout` begins here.
     pub fn start(job: &Job, events: Arc<EventLog>) -> CliResult<Self> {
-        let mut context = Context::builder()
-            .limits(job.control.limits.clone())
-            .policy(job.control.policy.clone())
-            .sink(events.clone());
-        if let Some(timeout) = job.control.timeout {
-            context = context.deadline(timeout);
-        }
+        let context = job.context.clone().with_event_receiver(events.clone());
+        let started = fop::Job::new(&context, Arc::clone(&job.configuration), job.settings());
         Ok(Self {
-            context: context.build().or_error(ErrorKind::Internal, || {
-                "Failed to set up the conversion".into()
+            job: started.map_err(|error| {
+                let mut error = CliError::from(error).renamed("Failed to set up the conversion");
+                error.kind = ErrorKind::Internal;
+                error
             })?,
             events,
             failure: match job.output {
@@ -53,88 +51,47 @@ impl Session {
 
     /// Fail if the run has to stop: this always looks at the clock.
     pub fn check(&self) -> CliResult<()> {
-        self.charge(Resource::Pages, 0)
+        self.job.check().map_err(|error| self.error(error))
     }
 
+    #[cfg(feature = "xslt")]
     pub fn charge(&self, resource: Resource, amount: usize) -> CliResult<()> {
-        // A length always fits.
-        self.context
-            .charge(resource, amount as u64)
-            .map_err(|reason| self.stopped(reason))
+        let charged = self.job.charge(resource, amount);
+        charged.map_err(|error| self.error(error))
     }
 
-    /// Report what the configuration file has without an effect.
-    pub fn report_findings(&self, findings: &[Event]) -> CliResult<()> {
-        findings.iter().try_for_each(|event| {
-            let result = self.context.report(event.clone());
-            result.map_err(|reason| self.stopped(reason))
-        })
-    }
-
-    pub fn stopped(&self, reason: StopReason) -> CliError {
-        let message = match reason {
-            StopReason::AbortedByEvent(id) => match self.events.take_hidden() {
+    /// What an error of the library means for this run
+    pub fn error(&self, error: Error) -> CliError {
+        if let Some(StopReason::AbortedByEvent(id)) = error.stop_reason() {
+            let message = match self.events.take_hidden() {
                 Some(event) => format!("Stopped by the event {id}: {event}"),
                 // Its message is shown already.
                 None => format!("Stopped by the event {id}"),
-            },
-            _ => format!("Stopped: {reason}"),
-        };
-        CliError::new(self.failure, anyhow::anyhow!(message))
-    }
-
-    /// The result of a step. If the run has to stop, this is the error, whatever the
-    /// step has made of it.
-    pub fn finish<T>(&self, result: CliResult<T>) -> CliResult<T> {
-        self.check()?;
-        result
-    }
-
-    /// Read to the end, or to the limit of the input.
-    pub fn read(&self, source: impl Read) -> std::io::Result<Vec<u8>> {
-        let mut data = Vec::new();
-        match self.context.limits().max_input_bytes {
-            // One more byte shows that it is too much.
-            Some(maximum) => source
-                .take(maximum.saturating_add(1))
-                .read_to_end(&mut data)?,
-            None => { source }.read_to_end(&mut data)?,
-        };
-        Ok(data)
+            };
+            return CliError::new(self.failure, anyhow::anyhow!(message));
+        }
+        let mut error = CliError::from(error);
+        if error.kind == ErrorKind::Conversion {
+            error.kind = self.failure;
+        }
+        error
     }
 
     /// Parse the document. The problems that do not stop this become events.
     pub fn parse(&self, document: &Document, name: &str) -> CliResult<FoTree> {
-        self.check()?;
-        let mut limits = ParseLimits::default();
-        if let Some(depth) = self.context.limits().max_depth {
-            limits.max_element_depth = usize::try_from(depth).unwrap_or(usize::MAX);
-        }
         let messages = report::hold_parser_messages();
         let tree = match document {
-            Document::Text(text) => {
-                self.charge(Resource::InputBytes, text.len())?;
-                FoTreeBuilder::new()
-                    .with_limits(limits)
-                    .parse(Cursor::new(text))
-                    .or_error(self.failure, || {
-                        format!("Failed to parse XSL-FO document {name}")
-                    })?
-            }
+            Document::Text(text) => self.job.parse(text, Some(name)),
             #[cfg(feature = "xslt")]
             Document::Transformed(document) => {
                 self.events.set_stylesheets(document.origins());
-                document.fo_tree(limits, self)?
+                self.job.parse_result(document)
             }
         };
+        let tree = tree.map_err(|error| self.error(error))?;
         messages.replace(tree.diagnostics.iter().count());
-        for diagnostic in tree.diagnostics.iter() {
-            self.context
-                .report(Event::from(diagnostic))
-                .map_err(|reason| self.stopped(reason))?;
-        }
-        self.charge(Resource::Nodes, tree.len())?;
-        self.check()?;
+        let reported = self.job.report_problems(&tree);
+        reported.map_err(|error| self.error(error))?;
         Ok(tree)
     }
 }
@@ -146,26 +103,22 @@ pub struct EventLog {
     abort_on: Severity,
     /// The event that stops the run, if the log does not show it
     hidden: Mutex<Option<Event>>,
-    /// Plain text is laid out with the standard fonts only, whose gaps do not matter
-    /// there.
-    without_fonts: bool,
     /// Whether to show what a stylesheet says
     shows_messages: bool,
     /// Where the places of the document are, if a stylesheet has made it
     #[cfg(feature = "xslt")]
-    stylesheets: Mutex<fop_xslt::Origins>,
+    stylesheets: Mutex<fop::Origins>,
 }
 
 /// What `<xsl:message>` says
 const STYLESHEET_MESSAGE: &str = "xslt.message";
 
 impl EventLog {
-    pub fn new(format: Option<OutputFormat>, abort_on: Severity, is_quiet: bool) -> Self {
+    pub fn new(abort_on: Severity, is_quiet: bool) -> Self {
         Self {
             collected: CollectSink::default(),
             abort_on,
             hidden: Mutex::default(),
-            without_fonts: format == Some(OutputFormat::Text),
             shows_messages: !is_quiet,
             #[cfg(feature = "xslt")]
             stylesheets: Mutex::default(),
@@ -180,7 +133,7 @@ impl EventLog {
     }
 
     #[cfg(feature = "xslt")]
-    fn set_stylesheets(&self, origins: fop_xslt::Origins) {
+    fn set_stylesheets(&self, origins: fop::Origins) {
         let stylesheets = self.stylesheets.lock();
         *stylesheets.unwrap_or_else(PoisonError::into_inner) = origins;
     }
@@ -210,24 +163,41 @@ impl EventLog {
     }
 }
 
+/// The message for an event that is about options, with the names that the user has written.
+/// It is not about the document, so the report does not have it.
+fn about_options(event: &Event) -> Option<String> {
+    let param = |name| event.param(name).unwrap_or_default();
+    Some(match event.id {
+        VERSION_IGNORED => format!(
+            "The encryption needs PDF {}, so --pdf-version {} is ignored",
+            param("needed"),
+            param("given")
+        ),
+        INFORMATION_IGNORED => format!(
+            "--{} is ignored, because the document defines it as '{}'",
+            param("name"),
+            param("value")
+        ),
+        NO_FONTS => format!(
+            "There are no TrueType or OpenType fonts in {}",
+            param("path")
+        ),
+        _ => return None,
+    })
+}
+
 impl EventSink for EventLog {
     fn on_event(&self, event: &Event) -> Action {
-        if self.without_fonts && event.id.as_str().starts_with("fonts.") {
+        if let Some(message) = about_options(event) {
+            log::warn!(target: "fop::render", "{message}");
             return Action::Continue;
         }
-        let mut event = event.clone();
-        if event.location.is_none() {
-            event = event.at(Location::unknown());
-        }
         let mut shown = event.clone();
-        if let Some(name) = self.stylesheet(&event) {
+        if let Some(name) = self.stylesheet(event) {
             shown.message = format!("{} (in {name})", event.message);
-            if event.param("stylesheet").is_none() && event.param("path").is_none() {
-                event = event.with_param("stylesheet", name);
-            }
         }
         LogSink.on_event(&shown);
-        self.collected.on_event(&event);
+        self.collected.on_event(event);
         // Information is shown with --verbose only, apart from what a stylesheet says.
         let mut is_shown = log::log_enabled!(target: "fop_context::sink", log::Level::Info);
         if self.shows_messages
@@ -242,7 +212,7 @@ impl EventSink for EventLog {
             return Action::Continue;
         }
         if event.severity == Severity::Info && !is_shown {
-            *self.hidden.lock().unwrap_or_else(PoisonError::into_inner) = Some(event);
+            *self.hidden.lock().unwrap_or_else(PoisonError::into_inner) = Some(event.clone());
         }
         Action::Abort
     }

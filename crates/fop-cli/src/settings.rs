@@ -1,28 +1,18 @@
 //! The options for fonts, resources, limits and events.
 
-use fop_context::{EventPolicy, Limits, Severity};
-use fop_fonts::LanguageTag;
-use fop_layout::hyphenation::PatternFiles;
-use fop_resources::{AccessPolicy, PolicyResolver, Uri, UriError};
+use fop::{base_uri, uri_of_file, AccessPolicy, Context, Limits, Severity, Uri};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::config::Fonts;
-use crate::error::{CliError, CliResult, ErrorContext, ErrorKind};
+use crate::error::{CliError, CliResult, ErrorKind};
 use crate::job::Input;
 
-/// Where fonts come from, besides the standard ones
+/// Where fonts come from, besides the standard ones and the configuration file
 #[derive(Debug, PartialEq)]
 pub struct FontOptions {
     pub files: Vec<PathBuf>,
     pub directories: Vec<PathBuf>,
     pub system: bool,
-    /// The fonts of the configuration file, which are asked after those of the options
-    pub configured: Fonts,
-    /// Whether an entry for them that has no effect is an error
-    pub is_strict: bool,
-    /// Family, and the one to use in its place
-    pub substitutions: Vec<(String, String)>,
 }
 
 impl FontOptions {
@@ -43,103 +33,90 @@ impl FontOptions {
             files,
             directories,
             system,
-            configured: Fonts::default(),
-            is_strict: false,
-            substitutions: Vec::new(),
         })
+    }
+
+    pub fn apply(&self, context: Context) -> Context {
+        let context = self.files.iter().fold(context, Context::with_font_file);
+        let directories = self.directories.iter();
+        let context = directories.fold(context, Context::with_font_directory);
+        context.with_system_fonts(self.system)
     }
 }
 
-/// What the document may load, and what its references are relative to
-#[derive(Debug)]
-pub struct ResourceOptions {
-    pub base: Option<Uri>,
-    pub resolver: PolicyResolver,
-    /// The resolution of pictures that have none
-    pub source_resolution: Option<f64>,
-    /// Files with patterns for hyphenation. They are read by the same rules.
-    pub patterns: PatternFiles,
-}
-
-impl ResourceOptions {
-    /// `configured` is the base in the configuration file.
-    pub fn new(
-        base: Option<String>,
-        configured: Option<Uri>,
-        allowed: Vec<PathBuf>,
-        input: &Input,
-    ) -> CliResult<Self> {
-        let base = match (base, configured, input.location().file()) {
-            (Some(base), ..) => Some(base_uri(&base)?),
-            (None, Some(base), _) => Some(base),
-            (None, None, Some(file)) => Some(uri_of_file(file)?),
-            // The working directory would be a guess.
-            (None, None, None) => None,
-        };
-        let policy = if allowed.is_empty() {
-            AccessPolicy::any_local_file()
-        } else {
-            AccessPolicy::below(allowed)
-        };
-        let resolver = PolicyResolver::new(&policy, [])
-            .or_error(ErrorKind::Io, || "--allow cannot be used".to_string())?;
-        Ok(Self {
-            base,
-            resolver,
-            source_resolution: None,
-            patterns: PatternFiles::default(),
-        })
+/// What references in the document are relative to. `configured` is the base in the
+/// configuration file.
+pub fn base(
+    option: Option<String>,
+    configured: Option<&Uri>,
+    input: &Input,
+) -> CliResult<Option<Uri>> {
+    if let Some(base) = option {
+        let uri = base_uri(&base).map_err(|error| {
+            let error = CliError::from(error);
+            match error.kind {
+                ErrorKind::Usage if base.trim().is_empty() => error.renamed("--base-uri is empty"),
+                ErrorKind::Usage => error.renamed(format_args!("--base-uri {base} is not a URI")),
+                _ => error,
+            }
+        });
+        return uri.map(Some);
+    }
+    match (configured, input.location().file()) {
+        (Some(base), _) => Ok(Some(base.clone())),
+        (None, Some(file)) => Ok(Some(uri_of_file(file)?)),
+        // The working directory would be a guess.
+        (None, None) => Ok(None),
     }
 }
 
-/// The files of `--hyphenation` after those of the configuration file, so that they count
-pub fn pattern_files(mut files: PatternFiles, options: &[String]) -> CliResult<PatternFiles> {
+/// Lets the document load the files of `--allow`, or any without that.
+pub fn with_access(context: Context, allowed: Vec<PathBuf>) -> CliResult<Context> {
+    let policy = if allowed.is_empty() {
+        AccessPolicy::any_local_file()
+    } else {
+        AccessPolicy::below(allowed)
+    };
+    context
+        .with_access(&policy)
+        .map_err(|error| CliError::from(error).renamed("--allow cannot be used"))
+}
+
+/// Adds the files of `--hyphenation`.
+pub fn with_patterns(mut context: Context, options: &[String]) -> CliResult<Context> {
     for option in options {
         let wrong = |reason: &str| CliError::usage(format!("--hyphenation {option}: {reason}"));
         let (language, path) = option
             .split_once('=')
             .ok_or_else(|| wrong("the form is LANG=FILE"))?;
-        let language = LanguageTag::parse(language)
-            .filter(|tag| tag.language().bytes().all(|b| b.is_ascii_alphabetic()))
-            .ok_or_else(|| wrong("there is no language such as de or de-CH before the sign ="))?;
         let path = Path::new(path);
+        let added = context.with_hyphenation(language, path);
+        context = added.map_err(|error| match error.kind() {
+            fop::ErrorKind::Options => {
+                wrong("there is no language such as de or de-CH before the sign =")
+            }
+            _ => error.into(),
+        })?;
         if !path.is_file() {
             return Err(CliError::io(format!(
                 "File with hyphenation patterns does not exist: {}",
                 path.display()
             )));
         }
-        files.add(language, uri_of_file(path)?);
     }
-    Ok(files)
+    Ok(context)
 }
 
-/// A URI, or the path of a file or directory
-fn base_uri(text: &str) -> CliResult<Uri> {
-    match Uri::parse(text) {
-        Err(UriError::Relative) if text.trim().is_empty() => {
-            Err(CliError::usage("--base-uri is empty"))
-        }
-        Err(UriError::Relative) => {
-            let path = Path::new(text);
-            // Without the separator at the end, the name of the directory would be
-            // replaced, as that of a file is.
-            if path.is_dir() {
-                uri_of_file(&path.join(""))
-            } else {
-                uri_of_file(path)
-            }
-        }
-        result => result.or_error(ErrorKind::Usage, || {
-            format!("--base-uri {text} is not a URI")
-        }),
+/// Adds the files of `--catalog`.
+pub fn with_catalogs(context: Context, files: &[PathBuf]) -> Context {
+    #[cfg(feature = "xslt")]
+    return files.iter().fold(context, Context::with_catalog);
+    // They are refused then.
+    #[cfg(not(feature = "xslt"))]
+    {
+        let _ = files;
+        context
     }
-}
-
-pub fn uri_of_file(path: &Path) -> CliResult<Uri> {
-    let failed = || format!("There is no URI for the path {}", path.display());
-    let path = std::path::absolute(path).or_error(ErrorKind::Io, failed)?;
-    Uri::from_file_path(&path).or_error(ErrorKind::Io, failed)
 }
 
 /// When to stop
@@ -147,9 +124,8 @@ pub fn uri_of_file(path: &Path) -> CliResult<Uri> {
 pub struct ControlOptions {
     pub limits: Limits,
     pub timeout: Option<Duration>,
-    pub policy: EventPolicy,
-    /// [`EventLog`](crate::session::EventLog) stops the run, not the policy, which
-    /// cannot leave out messages that do not matter for the format.
+    /// Name and severity of events
+    pub severities: Vec<(String, Severity)>,
     pub abort_on: Severity,
 }
 
@@ -158,10 +134,8 @@ impl ControlOptions {
         timeout: Option<f64>,
         strict: bool,
         limits: &[String],
-        is_text: bool,
         abort_on: Option<String>,
         severities: &[String],
-        strict_validation: bool,
     ) -> CliResult<Self> {
         let timeout = timeout
             .map(|seconds| match Duration::try_from_secs_f64(seconds) {
@@ -179,46 +153,35 @@ impl ControlOptions {
         };
         let limits = limits.iter().try_fold(first, set_limit)?;
 
-        let mut policy = EventPolicy::default();
-        if is_text {
-            // The fonts do not matter for plain text, see `EventLog`.
-            policy = policy.severity("fonts", Severity::Info);
-        }
-        if strict_validation {
-            for name in STRICT_VALIDATION {
-                policy = policy.severity(name, Severity::Fatal);
-            }
-        }
-        for option in severities {
+        let severities = severities.iter().map(|option| {
             let (name, value) = option.split_once('=').ok_or_else(|| {
                 CliError::usage(format!(
                     "--severity {option} must have the form NAME=SEVERITY"
                 ))
             })?;
-            let severity = severity(value)?;
-            let is_about_fonts = name.split('.').next() == Some("fonts");
-            if !(is_text && is_about_fonts) {
-                policy = policy.severity(name, severity);
-            }
-        }
+            Ok((name.to_string(), severity(value)?))
+        });
+        let severities = severities.collect::<CliResult<_>>()?;
         let abort_on = abort_on.map_or(Ok(Severity::Fatal), |value| severity(&value))?;
         Ok(Self {
             limits,
             timeout,
-            policy,
+            severities,
             abort_on,
         })
     }
-}
 
-/// The mistakes for which `<strict-validation>` refuses a document
-const STRICT_VALIDATION: [&str; 5] = [
-    "fo.invalid-nesting",
-    "fo.misplaced-content",
-    "fo.unknown-element",
-    "fo.unknown-property",
-    "fo.duplicate-id",
-];
+    pub fn apply(&self, context: Context) -> Context {
+        let context = context
+            .with_limits(self.limits.clone())
+            .with_timeout(self.timeout)
+            .with_abort_on(self.abort_on);
+        let severities = self.severities.iter();
+        severities.fold(context, |context, (name, severity)| {
+            context.with_severity(name, *severity)
+        })
+    }
+}
 
 /// The names for `--limit`
 const LIMITS: [&str; 8] = [
@@ -287,6 +250,8 @@ fn severity(name: &str) -> CliResult<Severity> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fop::{Configuration, Format};
+    use fop_context::EventPolicy;
 
     /// Name, default and strict value of each limit, as USAGE.md shows them
     #[test]
@@ -315,15 +280,8 @@ mod tests {
     fn later_options_count() {
         let severities = ["fonts=error", "fonts=info"].map(String::from);
         let limits = ["pages=5", "pages=none", "nodes=7"].map(String::from);
-        let options = ControlOptions::new(
-            Some(1.5),
-            true,
-            &limits,
-            false,
-            Some("error".into()),
-            &severities,
-            false,
-        );
+        let options =
+            ControlOptions::new(Some(1.5), true, &limits, Some("error".into()), &severities);
         let options = options.map_err(|e| e.message()).expect("test: options");
         assert_eq!(options.timeout, Some(Duration::from_millis(1500)));
         assert_eq!(
@@ -332,8 +290,9 @@ mod tests {
                 .with_max_pages(None)
                 .with_max_nodes(Some(7))
         );
+        let context = options.apply(Context::new());
         assert_eq!(
-            options.policy,
+            context.event_policy(Some(Format::Pdf), &Configuration::default()),
             EventPolicy::default()
                 .severity("fonts", Severity::Error)
                 .severity("fonts", Severity::Info)

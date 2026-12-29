@@ -47,7 +47,7 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-description = "XSL-FO processor in Rust (in development), compatible with the command line of Apache FOP: examples and acceptance tests of the fop-* crates"
+description = "XSL-FO processor in Rust (in development): converts XSL-FO, or XML with an XSLT stylesheet, to PDF, PostScript, SVG, PNG, JPEG and text"
 documentation = "https://docs.rs/fop"
 categories = ["text-processing", "parser-implementations", "rendering"]
 keywords = ["xsl-fo", "pdf", "formatter", "xml", "typography"]
@@ -55,17 +55,40 @@ readme = "README.md"
 rust-version.workspace = true
 exclude = ["/.github", "/.gitignore", "/TODO.md", "/deny.toml"]
 
+[features]
+default = ["config", "fs", "gif", "hyphenation", "raster", "segment-icu", "system-fonts", "tiff", "xslt"]
+# The configuration file of Apache FOP, which can name directories with fonts
+config = ["dep:quick-xml", "system-fonts"]
+fs = ["fop-render/fs"]
+gif = ["fop-render/gif"]
+hyphenation = ["fop-render/hyphenation"]
+raster = ["fop-render/raster"]
+segment-icu = ["fop-render/segment-icu"]
+system-fonts = ["fop-render/system-fonts"]
+tiff = ["fop-render/tiff"]
+woff = ["fop-render/woff"]
+xslt = ["dep:fop-xslt", "fs"]
+
 [dependencies]
 fop-types = { workspace = true }
 fop-context = { workspace = true }
-fop-resources = { workspace = true, features = ["fs", "gif", "tiff"] }
-fop-fonts = { workspace = true, features = ["segment-icu", "system-fonts"] }
+fop-resources = { workspace = true }
+fop-fonts = { workspace = true }
 fop-core = { workspace = true }
 fop-layout = { workspace = true }
-fop-render = { workspace = true, features = ["raster", "hyphenation"] }
+fop-render = { workspace = true }
+fop-xslt = { workspace = true, optional = true }
+log = { workspace = true }
+# Reads the configuration file, together with the parser of fop-core
+quick-xml = { workspace = true, optional = true }
+thiserror = { workspace = true }
 
 [dev-dependencies]
+# What the tests and examples need of these, whatever the features of the library are
 fop-xslt = { workspace = true }
+fop-resources = { workspace = true, features = ["fs", "gif", "tiff"] }
+fop-fonts = { workspace = true, features = ["segment-icu", "system-fonts"] }
+fop-render = { workspace = true, features = ["raster", "hyphenation"] }
 criterion = { workspace = true }
 oxiarc-deflate = { workspace = true }
 oxiarc-png = { workspace = true }
@@ -76,6 +99,8 @@ fop-pdf-renderer = { workspace = true }
 
 [workspace.dependencies]
 # Internal fop-* crates
+# The library of the package at the top; the front ends choose its features.
+fop = { path = ".", version = "0.2.0", default-features = false }
 fop-types = { path = "crates/fop-types", version = "0.2.0" }
 fop-context = { path = "crates/fop-context", version = "0.2.0" }
 # Features add up over the whole tree, so the libraries take these two without
@@ -186,6 +211,11 @@ path = "benches/parsing.rs"
 [[test]]
 name = "integration"
 path = "tests/integration/mod.rs"
+
+[[test]]
+name = "library"
+path = "tests/library.rs"
+required-features = ["config", "raster", "xslt"]
 
 [[test]]
 name = "corpus"

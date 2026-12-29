@@ -1,12 +1,11 @@
 //! Writing the result: files appear when all of them are complete.
 
-use fop_context::Resource;
+pub use fop::page_file_name;
 use fop_render::{OutputFile, StagedFile};
-use std::ffi::OsString;
 use std::fmt;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::error::{CliError, CliResult, ErrorContext, ErrorKind};
 use crate::session::Session;
@@ -43,50 +42,41 @@ pub fn write_stdout(data: &[u8]) -> CliResult<()> {
     }
 }
 
-/// What the writers of a document share: how much they have written, and why one of them
-/// could not go on. A renderer passes on only the message of such an error.
+/// What the writers of a document share: why one of them could not go on. A renderer passes
+/// on only the message of such an error.
 #[derive(Clone)]
 pub struct Tally<'s> {
     session: &'s Session,
-    state: Arc<Mutex<(u64, Option<CliError>)>>,
+    error: Arc<Mutex<Option<CliError>>>,
 }
 
 impl<'s> Tally<'s> {
     pub fn new(session: &'s Session) -> Self {
         Self {
             session,
-            state: Arc::default(),
+            error: Arc::default(),
         }
     }
 
-    fn with<T>(&self, change: impl FnOnce(&mut (u64, Option<CliError>)) -> T) -> T {
-        change(&mut self.state.lock().unwrap_or_else(PoisonError::into_inner))
-    }
-
-    /// Number of bytes
-    pub fn bytes(&self) -> u64 {
-        self.with(|(bytes, _)| *bytes)
+    fn error(&self) -> MutexGuard<'_, Option<CliError>> {
+        self.error.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The first error, once
     pub fn take_error(&self) -> Option<CliError> {
-        self.with(|(_, error)| error.take())
+        self.error().take()
     }
 
-    /// Counts bytes against the limit.
-    pub fn count(&self, bytes: usize) -> CliResult<()> {
-        self.session.charge(Resource::OutputBytes, bytes)?;
-        self.with(|(total, _)| *total += bytes as u64);
-        Ok(())
+    /// Whether to go on. The library has compared the number of bytes with the limit.
+    pub fn check(&self) -> CliResult<()> {
+        self.session.check()
     }
 
     /// Keeps an error for the end, and makes one of another kind that says the same.
     pub fn keep<T, E>(&self, result: CliResult<T>, other: fn(String) -> E) -> Result<T, E> {
         result.map_err(|error| {
             let message = error.message();
-            self.with(|(_, first)| {
-                first.get_or_insert(error);
-            });
+            self.error().get_or_insert(error);
             other(message)
         })
     }
@@ -119,7 +109,7 @@ impl<'s> Writer<'s> {
     }
 
     fn take(&mut self, data: &[u8]) -> CliResult<()> {
-        self.tally.count(data.len())?;
+        self.tally.check()?;
         match &mut self.to {
             Destination::Memory => self.buffer.extend_from_slice(data),
             Destination::File(path, file) => file
@@ -241,24 +231,6 @@ impl Staging {
 pub fn create(path: &Path, file: OutputFile) -> CliResult<StagedFile> {
     file.create()
         .or_error(ErrorKind::Io, || failed("write", path))
-}
-
-/// Names of the files of a document with one image per page: the first page
-/// gets the requested name, page 2 of `out.png` is `out-page2.png`.
-pub fn page_file_name(requested: &Path, page: usize) -> PathBuf {
-    if page == 1 {
-        return requested.to_path_buf();
-    }
-    let mut name = requested
-        .file_stem()
-        .map(OsString::from)
-        .unwrap_or_default();
-    name.push(format!("-page{page}"));
-    if let Some(extension) = requested.extension() {
-        name.push(".");
-        name.push(extension);
-    }
-    requested.with_file_name(name)
 }
 
 #[cfg(test)]

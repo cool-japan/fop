@@ -1,61 +1,29 @@
 //! `<fonts>` and `<renderers>`
 
 use fop_fonts::{FontTriplet, Slant};
-use fop_render::PdfALevel;
+use fop_render::{EncryptionAlgorithm, PdfALevel, PdfPermissions};
 use fop_resources::Uri;
-use std::path::PathBuf;
 
 use super::element::Element;
-use super::{describe, Config, Reader};
-use crate::error::CliResult;
-use crate::job::{OutputFormat, PDF_VERSIONS};
-
-/// The fonts of a renderer
-#[derive(Debug, Default, PartialEq)]
-pub struct Fonts {
-    pub files: Vec<FontFile>,
-    /// Directory, and whether those in it count too
-    pub directories: Vec<(PathBuf, bool)>,
-    /// Whether to use the fonts of the system
-    pub auto_detect: bool,
-}
-
-/// A font file and the names that it gets. Without any, it keeps its own.
-#[derive(Debug, PartialEq)]
-pub struct FontFile {
-    pub path: PathBuf,
-    /// The name of the font to take from a collection, instead of the first one
-    pub sub_font: Option<String>,
-    pub triplets: Vec<FontTriplet>,
-}
-
-/// The settings for PDF, `None` or `false` if the file does not have them
-#[derive(Debug, Default, PartialEq, Eq)]
-pub struct PdfConfig {
-    pub compress: Option<bool>,
-    pub version: Option<String>,
-    pub pdfa: Option<PdfALevel>,
-    /// Whether the file has to conform to PDF/UA-1
-    pub is_ua: bool,
-    pub owner_password: Option<String>,
-    pub user_password: Option<String>,
-    /// The name that `--encryption` has for it
-    pub encryption: Option<&'static str>,
-    /// `noprint` and so on
-    pub restrictions: Vec<String>,
-}
+use super::reader::{describe, Reader};
+use super::{Configuration, FontFile, FontsConfiguration, PdfConfiguration};
+use crate::error::Result;
+use crate::{Format, PdfVersion};
 
 /// The restrictions in `<encryption-params>`
-const RESTRICTIONS: [&str; 8] = [
-    "noprint",
-    "nocopy",
-    "noedit",
-    "noannotations",
-    "nofillinforms",
-    "noaccesscontent",
-    "noassembledoc",
-    "noprinthq",
-];
+fn restriction<'p>(name: &str, permissions: &'p mut PdfPermissions) -> Option<&'p mut bool> {
+    Some(match name {
+        "noprint" => &mut permissions.allow_print,
+        "nocopy" => &mut permissions.allow_copy,
+        "noedit" => &mut permissions.allow_modify,
+        "noannotations" => &mut permissions.allow_annotations,
+        "nofillinforms" => &mut permissions.allow_fill_forms,
+        "noaccesscontent" => &mut permissions.allow_accessibility,
+        "noassembledoc" => &mut permissions.allow_assemble,
+        "noprinthq" => &mut permissions.allow_print_high_quality,
+        _ => return None,
+    })
+}
 
 /// Elements of `<renderer>` that this program has no setting for, for all formats
 const WITHOUT_SETTING: &[(&str, Option<&str>, &str)] = &[
@@ -128,17 +96,6 @@ const WITHOUT_SETTING: &[(&str, Option<&str>, &str)] = &[
     ("encoding", Some("UTF-8"), "text is written in UTF-8"),
 ];
 
-fn mime(format: OutputFormat) -> &'static str {
-    match format {
-        OutputFormat::Pdf => "application/pdf",
-        OutputFormat::PostScript => "application/postscript",
-        OutputFormat::Text => "text/plain",
-        OutputFormat::Svg => "image/svg+xml",
-        OutputFormat::Png => "image/png",
-        OutputFormat::Jpeg => "image/jpeg",
-    }
-}
-
 /// Formats that Apache FOP can write, and this program not
 const OTHER_MIME_TYPES: [&str; 14] = [
     "application/pcl",
@@ -157,18 +114,13 @@ const OTHER_MIME_TYPES: [&str; 14] = [
     "text/xsl",
 ];
 
-const FORMATS: [OutputFormat; 6] = [
-    OutputFormat::Pdf,
-    OutputFormat::PostScript,
-    OutputFormat::Text,
-    OutputFormat::Svg,
-    OutputFormat::Png,
-    OutputFormat::Jpeg,
-];
-
 impl Reader<'_> {
     /// `<fonts>` in `<fop>`
-    pub(super) fn global_fonts(&mut self, element: &Element, config: &mut Config) -> CliResult<()> {
+    pub(super) fn global_fonts(
+        &mut self,
+        element: &Element,
+        config: &mut Configuration,
+    ) -> Result<()> {
         self.known_attributes(element, &[]);
         self.no_text(element);
         for child in &element.children {
@@ -195,7 +147,7 @@ impl Reader<'_> {
         );
     }
 
-    fn substitutions(&mut self, element: &Element, config: &mut Config) -> CliResult<()> {
+    fn substitutions(&mut self, element: &Element, config: &mut Configuration) -> Result<()> {
         self.known_attributes(element, &[]);
         self.no_text(element);
         for substitution in &element.children {
@@ -244,10 +196,10 @@ impl Reader<'_> {
     pub(super) fn renderers(
         &mut self,
         element: &Element,
-        format: Option<OutputFormat>,
+        format: Option<Format>,
         font_base: &Uri,
-        config: &mut Config,
-    ) -> CliResult<()> {
+        config: &mut Configuration,
+    ) -> Result<()> {
         self.known_attributes(element, &[]);
         self.no_text(element);
         let mut is_found = false;
@@ -259,14 +211,14 @@ impl Reader<'_> {
             self.known_attributes(renderer, &["mime"]);
             let given = renderer.attribute("mime").unwrap_or_default();
             let is_mime = |other: &str| other.eq_ignore_ascii_case(given);
-            if let Some(format) = format.filter(|format| is_mime(mime(*format))) {
+            if let Some(format) = format.filter(|format| is_mime(format.mime_type())) {
                 if is_found {
                     self.no_effect(renderer, None, "there is one for this format already");
                     continue;
                 }
                 is_found = true;
                 self.renderer(renderer, format, font_base, config)?;
-            } else if FORMATS.into_iter().any(|format| is_mime(mime(format))) {
+            } else if Format::from_mime_type(given).is_some() {
                 let message =
                     format!("configuration: the settings for {given} are not used in this run");
                 self.other_format(renderer, message);
@@ -285,12 +237,12 @@ impl Reader<'_> {
     fn renderer(
         &mut self,
         element: &Element,
-        format: OutputFormat,
+        format: Format,
         font_base: &Uri,
-        config: &mut Config,
-    ) -> CliResult<()> {
+        config: &mut Configuration,
+    ) -> Result<()> {
         self.no_text(element);
-        let is_pdf = format == OutputFormat::Pdf;
+        let is_pdf = format == Format::Pdf;
         let mut seen = Vec::new();
         for child in &element.children {
             // There is a list for each type of content.
@@ -298,7 +250,7 @@ impl Reader<'_> {
                 continue;
             }
             match child.name.as_str() {
-                "fonts" if format == OutputFormat::Text => {
+                "fonts" if format == Format::Text => {
                     self.no_effect(child, None, "plain text has no fonts");
                 }
                 "fonts" => {
@@ -308,10 +260,10 @@ impl Reader<'_> {
                 "filterList" if is_pdf => self.filters(child, &mut config.pdf),
                 "version" if is_pdf => {
                     self.leaf(child, &[]);
-                    if !PDF_VERSIONS.contains(&child.text.as_str()) {
-                        return Err(self.wrong(child, "1.4, 1.5, 1.6 or 1.7"));
-                    }
-                    config.pdf.version = Some(child.text.clone());
+                    let version = PdfVersion::from_name(&child.text);
+                    let version =
+                        version.ok_or_else(|| self.wrong(child, "1.4, 1.5, 1.6 or 1.7"))?;
+                    config.pdf.version = Some(version);
                 }
                 "pdf-a-mode" if is_pdf => {
                     self.leaf(child, &[]);
@@ -338,7 +290,7 @@ impl Reader<'_> {
         Ok(())
     }
 
-    fn filters(&mut self, element: &Element, pdf: &mut PdfConfig) {
+    fn filters(&mut self, element: &Element, pdf: &mut PdfConfiguration) {
         self.known_attributes(element, &["type"]);
         self.no_text(element);
         let kind = element.attribute("type");
@@ -362,9 +314,10 @@ impl Reader<'_> {
         }
     }
 
-    fn encryption(&mut self, element: &Element, pdf: &mut PdfConfig) -> CliResult<()> {
+    fn encryption(&mut self, element: &Element, pdf: &mut PdfConfiguration) -> Result<()> {
         self.known_attributes(element, &[]);
         self.no_text(element);
+        let pdf = &mut pdf.encryption;
         let mut seen = Vec::new();
         for child in &element.children {
             if self.is_repeated(child, &mut seen) {
@@ -377,12 +330,12 @@ impl Reader<'_> {
                 "encryption-length" => {
                     let bits = child.text.parse::<u16>().ok();
                     let bits = bits.filter(|bits| bits % 8 == 0 && (40..=256).contains(bits));
-                    pdf.encryption = Some(match bits {
-                        Some(256) => "aes256",
-                        Some(128) => "aes128",
+                    pdf.algorithm = Some(match bits {
+                        Some(256) => EncryptionAlgorithm::Aes256,
+                        Some(128) => EncryptionAlgorithm::Aes128,
                         Some(bits) if bits < 128 => {
                             self.no_effect(child, None, "the shortest key has 128 bits, with RC4");
-                            "rc4"
+                            EncryptionAlgorithm::Rc4128
                         }
                         _ => return Err(self.wrong(child, "40, 128 or 256")),
                     });
@@ -391,21 +344,26 @@ impl Reader<'_> {
                 "encrypt-metadata" => {
                     self.no_effect(child, None, "metadata is always encrypted");
                 }
-                name if RESTRICTIONS.contains(&name) => {
+                name => match restriction(name, &mut pdf.permissions) {
                     // The element alone says it. Another reading of `false` would be a
                     // guess about what is allowed.
-                    if !matches!(child.text.as_str(), "" | "true") {
+                    Some(_) if !matches!(child.text.as_str(), "" | "true") => {
                         return Err(self.wrong(child, "empty"));
                     }
-                    pdf.restrictions.push(name.to_string());
-                }
-                _ => self.unknown(child, None),
+                    Some(is_allowed) => *is_allowed = false,
+                    None => self.unknown(child, None),
+                },
             }
         }
         Ok(())
     }
 
-    fn fonts(&mut self, element: &Element, base: &Uri, fonts: &mut Fonts) -> CliResult<()> {
+    fn fonts(
+        &mut self,
+        element: &Element,
+        base: &Uri,
+        fonts: &mut FontsConfiguration,
+    ) -> Result<()> {
         self.known_attributes(element, &[]);
         self.no_text(element);
         for child in &element.children {
@@ -446,7 +404,7 @@ impl Reader<'_> {
         Ok(())
     }
 
-    fn font(&mut self, element: &Element, base: &Uri) -> CliResult<Option<FontFile>> {
+    fn font(&mut self, element: &Element, base: &Uri) -> Result<Option<FontFile>> {
         // Name, the values that say what is done anyway, and why others have no effect
         const ATTRIBUTES: [(&str, &[&str], &str); 11] = [
             ("metrics-url", &[], "the font file has the metrics"),
@@ -525,7 +483,7 @@ impl Reader<'_> {
         }))
     }
 
-    fn triplet(&self, element: &Element) -> CliResult<FontTriplet> {
+    fn triplet(&self, element: &Element) -> Result<FontTriplet> {
         let family = element.attribute("name").unwrap_or_default().trim();
         if family.is_empty() {
             return Err(self.wrong_value(element, Some("name"), "", "the name of a font family"));

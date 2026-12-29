@@ -1,89 +1,44 @@
 //! From command-line arguments to a checked description of the work to do.
 
-use fop_context::Event;
-use fop_core::Length;
-use fop_render::{PdfCompliance, PdfPermissions, TransparentImages};
-use fop_resources::Uri;
+use fop::{
+    Configuration, Context, DocumentInformation, EncryptionAlgorithm, EncryptionOptions, Format,
+    PdfOptionError, PdfOptions, PdfPermissions, PdfSettings, PdfVersion, SettingOrigin, Settings,
+    Severity, TransparentImages, Uri, DEFAULT_JPEG_QUALITY, DEFAULT_RESOLUTION,
+};
 use log::warn;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::cli::Cli;
-use crate::config::Config;
-use crate::encryption::{Encryption, EncryptionOptions};
 use crate::error::{CliError, CliResult, ErrorContext, ErrorKind};
-use crate::settings::{pattern_files, ControlOptions, FontOptions, ResourceOptions};
+use crate::settings::{self, ControlOptions, FontOptions};
 
-/// Output formats.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OutputFormat {
-    Pdf,
-    PostScript,
-    Text,
-    Svg,
-    Png,
-    Jpeg,
+fn format_of_mime(mime: &str) -> CliResult<Format> {
+    Format::from_mime_type(mime).ok_or_else(|| {
+        let mime = mime.to_ascii_lowercase();
+        CliError::usage(format!(
+            "Output format '{mime}' is not supported (supported: application/pdf, \
+             application/postscript, image/svg+xml, image/png, image/jpeg, text/plain)"
+        ))
+    })
 }
 
-impl OutputFormat {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Pdf => "PDF",
-            Self::PostScript => "PostScript",
-            Self::Text => "text",
-            Self::Svg => "SVG",
-            Self::Png => "PNG",
-            Self::Jpeg => "JPEG",
-        }
-    }
-
-    pub fn is_raster(self) -> bool {
-        matches!(self, Self::Png | Self::Jpeg)
-    }
-
-    /// These formats hold one page; the other pages get files of their own.
-    pub fn has_a_file_per_page(self) -> bool {
-        self.is_raster() || self == Self::Svg
-    }
-
-    fn from_mime(mime: &str) -> CliResult<Self> {
-        match mime.to_ascii_lowercase().as_str() {
-            "application/pdf" => Ok(Self::Pdf),
-            "application/postscript" => Ok(Self::PostScript),
-            "text/plain" => Ok(Self::Text),
-            "image/svg+xml" => Ok(Self::Svg),
-            "image/png" => Ok(Self::Png),
-            "image/jpeg" => Ok(Self::Jpeg),
-            _ => Err(CliError::usage(format!(
-                "Output format '{mime}' is not supported (supported: application/pdf, \
-                 application/postscript, image/svg+xml, image/png, image/jpeg, text/plain)"
-            ))),
-        }
-    }
-
-    fn from_file_name(path: &Path) -> CliResult<Self> {
-        let extension = path
-            .extension()
-            .map(|e| e.to_string_lossy().to_ascii_lowercase());
-        match extension.as_deref() {
-            Some("svg") => Ok(Self::Svg),
-            Some("png") => Ok(Self::Png),
-            Some("jpg" | "jpeg") => Ok(Self::Jpeg),
-            Some("ps") => Ok(Self::PostScript),
-            Some("txt") => Ok(Self::Text),
-            Some("pdf") | None => Ok(Self::Pdf),
-            Some(other @ ("pcl" | "tif" | "tiff" | "rtf" | "afp" | "mif")) => {
-                Err(CliError::usage(format!(
-                    "Output format '{other}' is not supported yet: {}",
-                    path.display()
-                )))
-            }
-            Some(other) => {
-                warn!("Unknown file name extension '.{other}'; writing PDF");
-                Ok(Self::Pdf)
-            }
-        }
+fn format_of_file_name(path: &Path) -> CliResult<Format> {
+    let Some(extension) = path.extension() else {
+        return Ok(Format::Pdf);
+    };
+    let extension = extension.to_string_lossy().to_ascii_lowercase();
+    match extension.as_str() {
+        "pcl" | "tif" | "tiff" | "rtf" | "afp" | "mif" => Err(CliError::usage(format!(
+            "Output format '{extension}' is not supported yet: {}",
+            path.display()
+        ))),
+        other => Ok(Format::from_extension(other).unwrap_or_else(|| {
+            warn!("Unknown file name extension '.{other}'; writing PDF");
+            Format::Pdf
+        })),
     }
 }
 
@@ -170,31 +125,14 @@ impl Input {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Output {
-    pub format: OutputFormat,
+    pub format: Format,
     pub target: Location,
 }
 
-/// Metadata for documents that do not bring their own.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub struct Metadata {
-    pub title: Option<String>,
-    pub author: Option<String>,
-    pub subject: Option<String>,
-    pub keywords: Option<String>,
-}
-
+/// What is done with a PDF file
 #[derive(Debug)]
-pub struct PdfOptions {
-    pub version: Option<String>,
-    pub metadata: Metadata,
-    pub compliance: Option<PdfCompliance>,
-    /// Whether the file is tagged in any case
-    pub is_accessible: bool,
-    pub transparent_images: TransparentImages,
-    pub encryption: Option<Encryption>,
-    pub compress: bool,
-    /// Number of threads; 0 means one per processor.
-    pub jobs: usize,
+pub struct Pdf {
+    pub settings: PdfSettings,
     /// Check the result; the value is the `--strict` flag.
     pub validate: Option<bool>,
     pub render_verify: bool,
@@ -208,16 +146,16 @@ pub struct Job {
     pub output: Option<Output>,
     /// Where to save the XSL-FO document that the stylesheet makes
     pub fo_output: Option<Location>,
-    /// The size of pages that have none
-    pub page_size: (Option<Length>, Option<Length>),
-    /// What the configuration file has without an effect
-    pub findings: Vec<Event>,
+    pub configuration: Arc<Configuration>,
+    /// Fonts, resources, limits and events
+    pub context: Context,
+    /// What references in the document are relative to
+    pub base: Option<Uri>,
+    /// The severity of events that stop the run
+    pub abort_on: Severity,
     pub dpi: Option<u32>,
     pub jpeg_quality: u8,
-    pub pdf: PdfOptions,
-    pub fonts: FontOptions,
-    pub resources: ResourceOptions,
-    pub control: ControlOptions,
+    pub pdf: Pdf,
     pub stats: bool,
     pub json: bool,
 }
@@ -228,6 +166,22 @@ impl Job {
         targets
             .chain(&self.fo_output)
             .any(|target| *target == Location::Standard)
+    }
+
+    /// The settings of the output, if there is one
+    pub fn settings(&self) -> Option<Settings> {
+        let resolution = self.dpi.unwrap_or(DEFAULT_RESOLUTION);
+        self.output.as_ref().map(|output| match output.format {
+            Format::Pdf => Settings::Pdf(Box::new(self.pdf.settings.clone())),
+            Format::PostScript => Settings::PostScript,
+            Format::Svg => Settings::Svg,
+            Format::Png => Settings::Png { resolution },
+            Format::Jpeg => Settings::Jpeg {
+                resolution,
+                quality: self.jpeg_quality,
+            },
+            Format::Text => Settings::Text,
+        })
     }
 
     /// Interpret the command line.
@@ -349,25 +303,22 @@ impl Job {
         // --- Input and output ---
         let mut files = files.into_iter();
         let input = input(fo, xml, xsl, param, catalogs, &mut files)?;
-        let mut outputs: Vec<(OutputFormat, PathBuf)> = [
-            (OutputFormat::Pdf, pdf),
-            (OutputFormat::PostScript, ps),
-            (OutputFormat::Text, txt),
-            (OutputFormat::Svg, svg),
-            (OutputFormat::Png, png),
-            (OutputFormat::Jpeg, jpeg),
+        let mut outputs: Vec<(Format, PathBuf)> = [
+            (Format::Pdf, pdf),
+            (Format::PostScript, ps),
+            (Format::Text, txt),
+            (Format::Svg, svg),
+            (Format::Png, png),
+            (Format::Jpeg, jpeg),
         ]
         .into_iter()
         .filter_map(|(format, path)| path.map(|path| (format, path)))
         .collect();
         if let [mime, path] = out.as_slice() {
-            outputs.push((
-                OutputFormat::from_mime(&mime.to_string_lossy())?,
-                path.into(),
-            ));
+            outputs.push((format_of_mime(&mime.to_string_lossy())?, path.into()));
         }
         for path in files {
-            outputs.push((OutputFormat::from_file_name(&path)?, path));
+            outputs.push((format_of_file_name(&path)?, path));
         }
         if outputs.len() > 1 {
             let names: Vec<String> = outputs
@@ -428,177 +379,105 @@ impl Job {
         // --- Configuration file ---
         // What an option says wins over it.
         let format = output.as_ref().map(|o| o.format);
-        let is_plain = format == Some(OutputFormat::Text);
         let configured = match &config {
-            Some(path) => Config::read(path, format)?,
-            None => Config::default(),
+            Some(path) => Configuration::read(path, format).map_err(CliError::from)?,
+            None => Configuration::default(),
         };
 
         // --- PDF ---
-        let version = match pdf_version {
-            Some(version) => Some(check_pdf_version(version)?),
-            // The option has a version of its own.
-            None if pdfa.is_some() => None,
-            None => configured.pdf.version,
-        };
-        let pdfa_option = pdfa.is_some();
-        let pdfa = pdfa.or(configured.pdf.pdfa);
-        let pdfa_name = if pdfa_option {
-            "--pdfa"
-        } else {
-            "<pdf-a-mode> in the configuration file"
-        };
-        if let Some(level) = pdfa {
-            let (major, minor) = level.pdf_version();
-            let needed = format!("{major}.{minor}");
-            if version.as_ref().is_some_and(|version| *version != needed) {
-                return Err(CliError::usage(format!(
-                    "{pdfa_name} ({}) requires PDF version {needed} ({} §6.1.2)",
-                    level.name(),
-                    level.standard()
-                )));
-            }
-        }
-        let is_ua = pdf_ua || configured.pdf.is_ua;
-        if is_ua && pdfa.is_none() && version.as_deref().is_some_and(|v| v != "1.7") {
-            let name = if pdf_ua {
-                "--pdf-ua"
-            } else {
-                "<pdf-ua-mode> in the configuration file"
-            };
-            return Err(CliError::usage(format!(
-                "{name} requires PDF version 1.7, on which ISO 14289-1 is based"
-            )));
-        }
-        // Only part 1 does not have transparency.
-        let is_part_1 = pdfa.is_some_and(|level| level.part() == 1);
-        let transparent_images = match (pdfa_transparency.as_deref(), is_part_1) {
-            (None, _) => TransparentImages::default(),
-            (Some("flatten"), true) => TransparentImages::Flatten,
-            (Some(_), true) => TransparentImages::Refuse,
-            (Some(_), _) => return Err(CliError::usage(
-                "--pdfa-transparency is for PDF/A-1a and PDF/A-1b only, which have no transparency",
-            )),
-        };
-        let restricted = |option: bool, name: &str| {
-            option
-                || configured
-                    .pdf
-                    .restrictions
-                    .iter()
-                    .any(|given| given == name)
-        };
-        let noprint = restricted(noprint, "noprint");
-        let nocopy = restricted(nocopy, "nocopy");
-        let noedit = restricted(noedit, "noedit");
-        let noannotations = restricted(noannotations, "noannotations");
-        let nofillinforms = restricted(nofillinforms, "nofillinforms");
-        let noaccesscontent = restricted(noaccesscontent, "noaccesscontent");
-        let noassembledoc = restricted(noassembledoc, "noassembledoc");
-        let noprinthq = restricted(noprinthq, "noprinthq");
-        let restrictions = [
-            noprint,
-            nocopy,
-            noedit,
-            noannotations,
-            nofillinforms,
-            noaccesscontent,
-            noassembledoc,
-            noprinthq,
-        ];
-        let encryption = EncryptionOptions {
-            owner_password: owner_password.or(configured.pdf.owner_password),
-            user_password: user_password.or(configured.pdf.user_password),
-            algorithm: encryption.or(configured.pdf.encryption.map(str::to_string)),
-            permissions: PdfPermissions {
-                allow_print: !noprint,
-                allow_copy: !nocopy,
-                allow_modify: !noedit,
-                allow_annotations: !noannotations,
-                allow_fill_forms: !nofillinforms,
-                allow_accessibility: !noaccesscontent,
-                allow_assemble: !noassembledoc,
-                allow_print_high_quality: !noprinthq,
+        let version = pdf_version.map(|name| pdf_version_of(&name));
+        let algorithm = encryption.map(|name| algorithm_of(&name));
+        let pdf = PdfOptions {
+            version: version.transpose()?,
+            information: DocumentInformation {
+                title,
+                author,
+                subject,
+                keywords,
             },
-            restricted: restrictions.contains(&true),
+            pdfa,
+            is_ua: pdf_ua,
+            is_tagged: accessibility,
+            transparent_images: pdfa_transparency.as_deref().map(|name| match name {
+                "flatten" => TransparentImages::Flatten,
+                _ => TransparentImages::Refuse,
+            }),
+            encryption: EncryptionOptions {
+                owner_password,
+                user_password,
+                algorithm: algorithm.transpose()?,
+                permissions: PdfPermissions {
+                    allow_print: !noprint,
+                    allow_copy: !nocopy,
+                    allow_modify: !noedit,
+                    allow_annotations: !noannotations,
+                    allow_fill_forms: !nofillinforms,
+                    allow_accessibility: !noaccesscontent,
+                    allow_assemble: !noassembledoc,
+                    allow_print_high_quality: !noprinthq,
+                },
+            },
+            compress: (compress || no_compress).then_some(!no_compress),
+            threads: jobs,
+        };
+        let pdf = PdfSettings::new(&pdf, &configured).map_err(|error| pdf_error(&error))?;
+        for note in &pdf.notes {
+            warn!(target: "fop::encryption", "{}", note.message);
         }
-        .into_request()?;
-        if let Some(level) = pdfa.filter(|_| encryption.is_some()) {
-            return Err(CliError::usage(format!(
-                "{pdfa_name} ({}) is incompatible with encryption options \
-                 ({} §6.1.3 forbids encryption)",
-                level.name(),
-                level.standard()
-            )));
-        }
-        if render_verify && encryption.is_some() {
+        if render_verify && pdf.encryption.is_some() {
             return Err(CliError::usage(
                 "--render-verify is not supported yet for encrypted PDFs: \
                  the built-in PDF reader cannot decrypt them",
             ));
         }
-        let metadata = Metadata {
-            title,
-            author,
-            subject,
-            keywords,
-        };
 
         // --- Fonts, resources and limits ---
         let is_restricted = !allow.is_empty();
         let has_base = base_uri.is_some();
-        let control = ControlOptions::new(
-            timeout,
-            strict_limits,
-            &limits,
-            is_plain,
-            abort_on,
-            &severities,
-            configured.strict_validation && !relaxed,
-        )?;
-        let mut resources = ResourceOptions::new(base_uri, configured.base, allow, &input)?;
-        resources.source_resolution = configured.source_resolution;
-        resources.patterns = pattern_files(configured.patterns, &hyphenation)?;
-        // As in Apache FOP, a configuration of fonts has to ask for those of the system.
-        let detects = configured
-            .fonts
-            .as_ref()
-            .is_none_or(|fonts| fonts.auto_detect);
-        let mut fonts = FontOptions::new(font_files, font_dirs, detects && !no_system_fonts)?;
-        fonts.configured = configured.fonts.unwrap_or_default();
-        fonts.is_strict = configured.is_strict;
-        fonts.substitutions = configured.substitutions;
+        let control = ControlOptions::new(timeout, strict_limits, &limits, abort_on, &severities)?;
+        let base = settings::base(base_uri, configured.base.as_ref(), &input)?;
+        let mut context = settings::with_access(control.apply(Context::new()), allow)?;
+        if relaxed {
+            context = context.with_strict_validation(false);
+        }
+        context = settings::with_patterns(context, &hyphenation)?;
+        let fonts = FontOptions::new(font_files, font_dirs, !no_system_fonts)?;
+        context = fonts.apply(context);
+        if let Input::Xslt { catalogs, .. } = &input {
+            context = settings::with_catalogs(context, catalogs);
+        }
 
         // --- Options without effect on the chosen format ---
-        let is_pdf = format == Some(OutputFormat::Pdf);
+        let is_pdf = format == Some(Format::Pdf);
         // Plain text has no fonts.
-        let is_painted = format.is_some_and(|format| format != OutputFormat::Text);
+        let is_painted = format.is_some_and(|format| format != Format::Text);
         // The size of a picture counts even where it is not painted.
         let loads = format.is_some() || input.is_xslt();
-        let is_raster = format.is_some_and(OutputFormat::is_raster);
-        if encryption.is_some() && !is_pdf {
+        let is_raster = format.is_some_and(Format::is_raster);
+        if pdf.encryption.is_some() && !is_pdf {
             return Err(CliError::usage(
                 "Passwords and restrictions are possible for PDF output only",
             ));
         }
+        let information = &pdf.information;
         let ignored: Vec<&str> = [
             (dpi.is_some() && !is_raster && !render_verify, "--dpi"),
             (
-                jpeg_quality.is_some() && format != Some(OutputFormat::Jpeg),
+                jpeg_quality.is_some() && format != Some(Format::Jpeg),
                 "--jpeg-quality",
             ),
-            (metadata.title.is_some() && !is_pdf, "--title"),
-            (metadata.author.is_some() && !is_pdf, "--author"),
-            (metadata.subject.is_some() && !is_pdf, "--subject"),
-            (metadata.keywords.is_some() && !is_pdf, "--keywords"),
+            (information.title.is_some() && !is_pdf, "--title"),
+            (information.author.is_some() && !is_pdf, "--author"),
+            (information.subject.is_some() && !is_pdf, "--subject"),
+            (information.keywords.is_some() && !is_pdf, "--keywords"),
             (no_compress && !is_pdf, "--no-compress"),
             (!fonts.files.is_empty() && !is_painted, "--font-file"),
             (!fonts.directories.is_empty() && !is_painted, "--font-dir"),
             (no_system_fonts && !is_painted, "--no-system-fonts"),
             (has_base && !loads, "--base-uri"),
             (is_restricted && !loads, "--allow"),
-            (version.is_some() && !is_pdf, "--pdf-version"),
-            (pdfa_option && !is_pdf, "--pdfa"),
+            (pdf.version.is_some() && !is_pdf, "--pdf-version"),
+            (pdfa.is_some() && !is_pdf, "--pdfa"),
             (pdf_ua && !is_pdf, "--pdf-ua"),
             (accessibility && !is_pdf, "--accessibility"),
             (
@@ -628,29 +507,17 @@ impl Job {
             input,
             output,
             fo_output,
-            page_size: configured.page_size,
-            findings: configured.findings,
             dpi: dpi.or(configured.target_resolution.filter(|_| is_raster)),
-            jpeg_quality: jpeg_quality.unwrap_or(85),
-            pdf: PdfOptions {
-                version,
-                metadata,
-                compliance: Some(PdfCompliance::new(pdfa, is_ua))
-                    .filter(|mode| *mode != PdfCompliance::Standard),
-                is_accessible: accessibility || configured.is_accessible,
-                transparent_images,
-                encryption,
-                compress: match (compress, no_compress) {
-                    (false, false) => configured.pdf.compress.unwrap_or(true),
-                    _ => !no_compress,
-                },
-                jobs: jobs.unwrap_or(1),
+            jpeg_quality: jpeg_quality.unwrap_or(DEFAULT_JPEG_QUALITY),
+            pdf: Pdf {
+                settings: pdf,
                 validate: validate.then_some(strict),
                 render_verify,
             },
-            fonts,
-            resources,
-            control,
+            configuration: Arc::new(configured),
+            context,
+            base,
+            abort_on: control.abort_on,
             stats,
             json,
         })
@@ -760,22 +627,70 @@ fn catalog_files(options: Vec<OsString>, variable: Option<OsString>) -> CliResul
     Ok(files)
 }
 
-/// The versions that can be written
-pub const PDF_VERSIONS: [&str; 4] = ["1.4", "1.5", "1.6", "1.7"];
-
-fn check_pdf_version(version: String) -> CliResult<String> {
-    match version.as_str() {
-        given if PDF_VERSIONS.contains(&given) => Ok(version),
+fn pdf_version_of(name: &str) -> CliResult<PdfVersion> {
+    PdfVersion::from_name(name).ok_or_else(|| match name {
         // ISO 32000-2 §9.6.2.1 requires the metrics of the standard 14 fonts,
         // which earlier versions allowed to leave out, as the writer does.
-        "2.0" => Err(CliError::usage(
+        "2.0" => CliError::usage(
             "--pdf-version 2.0 is not supported yet: \
              the fonts are written in a way that only PDF 1.x allows",
+        ),
+        _ => CliError::usage(format!(
+            "Invalid PDF version: {name} (supported: 1.4, 1.5, 1.6, 1.7)"
         )),
-        _ => Err(CliError::usage(format!(
-            "Invalid PDF version: {version} (supported: 1.4, 1.5, 1.6, 1.7)"
+    })
+}
+
+fn algorithm_of(name: &str) -> CliResult<EncryptionAlgorithm> {
+    match name {
+        "rc4" => Ok(EncryptionAlgorithm::Rc4128),
+        "aes128" => Ok(EncryptionAlgorithm::Aes128),
+        "aes256" => Ok(EncryptionAlgorithm::Aes256),
+        other => Err(CliError::usage(format!(
+            "Invalid encryption algorithm: {other} (supported: aes256, aes128, rc4)"
         ))),
     }
+}
+
+/// Says which options exclude each other, with the names that the user has written.
+fn pdf_error(error: &PdfOptionError) -> CliError {
+    let name = |origin: &SettingOrigin, option: &'static str, element: &str| match origin {
+        SettingOrigin::Options => option.to_string(),
+        SettingOrigin::Configuration => format!("<{element}> in the configuration file"),
+    };
+    CliError::usage(match error {
+        PdfOptionError::PdfaVersion {
+            level,
+            needed,
+            origin,
+        } => format!(
+            "{} ({}) requires PDF version {needed} ({} §6.1.2)",
+            name(origin, "--pdfa", "pdf-a-mode"),
+            level.name(),
+            level.standard()
+        ),
+        PdfOptionError::UaVersion { origin } => format!(
+            "{} requires PDF version 1.7, on which ISO 14289-1 is based",
+            name(origin, "--pdf-ua", "pdf-ua-mode")
+        ),
+        PdfOptionError::Transparency => {
+            "--pdfa-transparency is for PDF/A-1a and PDF/A-1b only, which have no transparency"
+                .to_string()
+        }
+        PdfOptionError::PdfaEncryption { level, origin } => format!(
+            "{} ({}) is incompatible with encryption options ({} §6.1.3 forbids encryption)",
+            name(origin, "--pdfa", "pdf-a-mode"),
+            level.name(),
+            level.standard()
+        ),
+        PdfOptionError::NoProtection => {
+            "Encryption without a password (-u, -o) or a restriction such as --noprint \
+             would protect nothing"
+                .to_string()
+        }
+        PdfOptionError::Password(reason) => format!("Encryption: {reason}"),
+        other => other.to_string(),
+    })
 }
 
 fn same_file(a: &Path, b: &Path) -> bool {

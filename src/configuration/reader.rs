@@ -1,65 +1,21 @@
-//! The configuration file of Apache FOP (`fop.xconf`), as far as this program has the
-//! settings.
-//!
-//! Nothing in the file is passed over: what is unknown, or known without having an
-//! effect here, is a [finding](Config::findings) with its place. With
-//! `<strict-configuration>` it is an error.
+//! From the elements of the file to a [`Configuration`]
 
-mod element;
-mod renderer;
-#[cfg(test)]
-mod tests;
-
-pub use renderer::{Fonts, PdfConfig};
-
-use element::Element;
+use super::element::Element;
+use super::{Configuration, NO_EFFECT};
+use crate::error::{place_of, Error, ErrorContext, ErrorKind, Result};
+use crate::{uri_of_file, Format};
 use fop_context::{Event, EventId, Location, Severity};
-use fop_core::Length;
 use fop_fonts::LanguageTag;
-use fop_layout::hyphenation::PatternFiles;
 use fop_resources::Uri;
+use fop_types::Length;
 use std::path::Path;
-
-use crate::error::{CliError, CliResult, ErrorContext, ErrorKind};
-use crate::job::OutputFormat;
-use crate::settings::uri_of_file;
 
 /// An element, attribute or value that Apache FOP does not know either
 const UNKNOWN: EventId = EventId::new("config.unknown");
-/// A setting that this program does not have, or cannot use
-pub const NO_EFFECT: EventId = EventId::new("config.no-effect");
 /// A part of the file that the parser leaves out
 const NOT_READ: EventId = EventId::new("config.not-read");
 /// The settings of another output format
 const OTHER_FORMAT: EventId = EventId::new("config.other-format");
-
-/// The settings for one run
-#[derive(Debug, Default)]
-pub struct Config {
-    /// What relative references in the document are relative to
-    pub base: Option<Uri>,
-    /// The resolution of pictures that have none
-    pub source_resolution: Option<f64>,
-    /// The resolution of images that are written
-    pub target_resolution: Option<u32>,
-    /// Width and height of pages without a size
-    pub page_size: (Option<Length>, Option<Length>),
-    /// Whether an entry without effect is an error
-    pub is_strict: bool,
-    /// Whether documents with certain mistakes are refused
-    pub strict_validation: bool,
-    /// The fonts for the output format, if the file says something about them
-    pub fonts: Option<Fonts>,
-    /// Whether PDF files are tagged
-    pub is_accessible: bool,
-    /// Family, and the one to use in its place
-    pub substitutions: Vec<(String, String)>,
-    pub pdf: PdfConfig,
-    /// Files with patterns for hyphenation
-    pub patterns: PatternFiles,
-    /// What has no effect
-    pub findings: Vec<Event>,
-}
 
 /// Elements of `<fop>` that this program has no setting for, and the value that says
 /// what it does anyway
@@ -99,21 +55,33 @@ const WITHOUT_SETTING: &[(&str, Option<&str>, &str)] = &[
     ),
 ];
 
-impl Config {
-    /// Read a file for output in `format`, or for none.
-    pub fn read(path: &Path, format: Option<OutputFormat>) -> CliResult<Self> {
+impl Configuration {
+    /// Reads a file of Apache FOP (`fop.xconf`) for output in `format`, or for none. The
+    /// result is for this format only.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorKind::Io`], and [`ErrorKind::Options`] if the file is not XML, if a value in it
+    /// cannot be read, or if it has `<strict-configuration>` and entries without effect
+    pub fn read(path: &Path, format: Option<Format>) -> Result<Self> {
         let name = path.display();
         let document = std::fs::read(path).or_error(ErrorKind::Io, || {
             format!("Failed to read the configuration file {name}")
-        })?;
-        let (root, warnings) = Element::parse(&document).or_error(ErrorKind::Usage, || {
-            format!("The configuration file {name} is not XML")
+        });
+        let document = document.map_err(|error| error.in_file(Some(name.to_string())))?;
+        let (root, warnings) = Element::parse(&document).map_err(|error| {
+            Error::options(format!("The configuration file {name} is not XML"))
+                .at(place_of(&error))
+                .in_file(Some(name.to_string()))
+                .because(error)
         })?;
         if root.name != "fop" {
-            return Err(CliError::usage(format!(
+            let message = format!(
                 "{name} is not a configuration file: the root element is <{}>, not <fop>",
                 root.name
-            )));
+            );
+            let error = Error::options(message).at(Some(root.location));
+            return Err(error.in_file(Some(name.to_string())));
         }
         let mut reader = Reader {
             file: path,
@@ -129,16 +97,16 @@ impl Config {
 }
 
 /// Goes through the elements.
-struct Reader<'a> {
-    file: &'a Path,
+pub(super) struct Reader<'a> {
+    pub(super) file: &'a Path,
     /// The URI of the file, to which references are relative
     directory: Uri,
     findings: Vec<Event>,
 }
 
 impl Reader<'_> {
-    fn interpret(mut self, root: &Element, format: Option<OutputFormat>) -> CliResult<Config> {
-        let mut config = Config::default();
+    fn interpret(mut self, root: &Element, format: Option<Format>) -> Result<Configuration> {
+        let mut config = Configuration::default();
         let (mut font_base, mut pattern_base) = (None, None);
         self.known_attributes(root, &["version"]);
         self.no_text(root);
@@ -236,7 +204,7 @@ impl Reader<'_> {
     }
 
     /// The file with the patterns for one language
-    fn pattern(&mut self, element: &Element, base: &Uri, config: &mut Config) -> CliResult<()> {
+    fn pattern(&mut self, element: &Element, base: &Uri, config: &mut Configuration) -> Result<()> {
         self.leaf(element, &["lang", "country", "extension"]);
         let country = element.attribute("country").filter(|c| !c.is_empty());
         let codes = [element.attribute("lang"), Some(country.unwrap_or("xx"))];
@@ -276,7 +244,11 @@ impl Reader<'_> {
     }
 
     /// Handle an element that is in a list of those without a setting, or unknown.
-    fn without_setting(&mut self, element: &Element, list: &[(&str, Option<&str>, &str)]) {
+    pub(super) fn without_setting(
+        &mut self,
+        element: &Element,
+        list: &[(&str, Option<&str>, &str)],
+    ) {
         let entry = list.iter().find(|(name, ..)| *name == element.name);
         match entry {
             // The program does this in any case.
@@ -305,7 +277,7 @@ impl Reader<'_> {
         self.findings.push(event);
     }
 
-    fn unknown(&mut self, element: &Element, attribute: Option<&str>) {
+    pub(super) fn unknown(&mut self, element: &Element, attribute: Option<&str>) {
         let about = describe(element, attribute);
         let message = format!("configuration: {about} is unknown");
         self.find(
@@ -317,7 +289,7 @@ impl Reader<'_> {
         );
     }
 
-    fn no_effect(&mut self, element: &Element, attribute: Option<&str>, reason: &str) {
+    pub(super) fn no_effect(&mut self, element: &Element, attribute: Option<&str>, reason: &str) {
         let about = describe(element, attribute);
         let message = format!("configuration: {about} has no effect: {reason}");
         self.find(
@@ -329,7 +301,7 @@ impl Reader<'_> {
         );
     }
 
-    fn other_format(&mut self, element: &Element, message: String) {
+    pub(super) fn other_format(&mut self, element: &Element, message: String) {
         let about = describe(element, None);
         self.find(
             OTHER_FORMAT,
@@ -340,7 +312,7 @@ impl Reader<'_> {
         );
     }
 
-    fn known_attributes(&mut self, element: &Element, known: &[&str]) {
+    pub(super) fn known_attributes(&mut self, element: &Element, known: &[&str]) {
         for (name, _) in &element.attributes {
             if !known.contains(&name.as_str()) {
                 self.unknown(element, Some(name));
@@ -350,7 +322,11 @@ impl Reader<'_> {
 
     /// The first of the elements with a name counts, as in Apache FOP. Returns whether
     /// this is another one.
-    fn is_repeated<'e>(&mut self, element: &'e Element, seen: &mut Vec<&'e str>) -> bool {
+    pub(super) fn is_repeated<'e>(
+        &mut self,
+        element: &'e Element,
+        seen: &mut Vec<&'e str>,
+    ) -> bool {
         if seen.contains(&element.name.as_str()) {
             self.no_effect(element, None, "the element is there already");
             return true;
@@ -360,14 +336,14 @@ impl Reader<'_> {
     }
 
     /// An element that contains a value, or nothing
-    fn leaf(&mut self, element: &Element, known_attributes: &[&str]) {
+    pub(super) fn leaf(&mut self, element: &Element, known_attributes: &[&str]) {
         self.known_attributes(element, known_attributes);
         for child in &element.children {
             self.unknown(child, None);
         }
     }
 
-    fn no_text(&mut self, element: &Element) {
+    pub(super) fn no_text(&mut self, element: &Element) {
         if !element.text.is_empty() {
             let about = format!("the text in {}", describe(element, None));
             let message = format!("configuration: {about} has no effect");
@@ -382,27 +358,28 @@ impl Reader<'_> {
     }
 
     /// The error for a value that cannot be read
-    fn wrong(&self, element: &Element, expected: &str) -> CliError {
+    pub(super) fn wrong(&self, element: &Element, expected: &str) -> Error {
         self.wrong_value(element, None, &element.text, expected)
     }
 
-    fn wrong_value(
+    pub(super) fn wrong_value(
         &self,
         element: &Element,
         attribute: Option<&str>,
         value: &str,
         expected: &str,
-    ) -> CliError {
-        CliError::usage(format!(
-            "{}:{}:{}: '{value}' in {} is not {expected}",
-            self.file.display(),
-            element.location.line,
-            element.location.column,
-            describe(element, attribute),
+    ) -> Error {
+        let file = self.file.display().to_string();
+        let Location { line, column } = element.location;
+        let about = describe(element, attribute);
+        Error::options(format!(
+            "{file}:{line}:{column}: '{value}' in {about} is not {expected}"
         ))
+        .at(Some(element.location))
+        .in_file(Some(file))
     }
 
-    fn boolean(&self, element: &Element) -> CliResult<bool> {
+    fn boolean(&self, element: &Element) -> Result<bool> {
         match element.text.as_str() {
             "true" => Ok(true),
             "false" => Ok(false),
@@ -410,13 +387,13 @@ impl Reader<'_> {
         }
     }
 
-    fn resolution(&self, element: &Element) -> CliResult<f64> {
+    fn resolution(&self, element: &Element) -> Result<f64> {
         let dpi = element.text.parse::<f64>().ok();
         dpi.filter(|dpi| dpi.is_finite() && *dpi > 0.0)
             .ok_or_else(|| self.wrong(element, "a resolution"))
     }
 
-    fn length(&self, element: &Element, attribute: &str) -> CliResult<Option<Length>> {
+    fn length(&self, element: &Element, attribute: &str) -> Result<Option<Length>> {
         let Some(value) = element.attribute(attribute) else {
             return Ok(None);
         };
@@ -426,7 +403,7 @@ impl Reader<'_> {
     }
 
     /// The URI in an element, with the slash at the end that a directory needs
-    fn directory_uri(&self, element: &Element, base: &Uri) -> CliResult<Uri> {
+    fn directory_uri(&self, element: &Element, base: &Uri) -> Result<Uri> {
         let uri = self.reference(element, None, &element.text, base)?;
         // Apache FOP adds it always. Without it, a mistake in the name would lead to files
         // in the directory above.
@@ -438,13 +415,13 @@ impl Reader<'_> {
         Ok(uri)
     }
 
-    fn reference(
+    pub(super) fn reference(
         &self,
         element: &Element,
         attribute: Option<&str>,
         value: &str,
         base: &Uri,
-    ) -> CliResult<Uri> {
+    ) -> Result<Uri> {
         if value.is_empty() {
             return Err(self.wrong_value(element, attribute, value, "a URI or a path"));
         }
@@ -454,7 +431,7 @@ impl Reader<'_> {
 }
 
 /// `<font>` or `the attribute kerning of <font>`
-fn describe(element: &Element, attribute: Option<&str>) -> String {
+pub(super) fn describe(element: &Element, attribute: Option<&str>) -> String {
     match attribute {
         Some(attribute) => format!("the attribute {attribute} of <{}>", element.name),
         None => format!("<{}>", element.name),
@@ -462,7 +439,7 @@ fn describe(element: &Element, attribute: Option<&str>) -> String {
 }
 
 /// With `<strict-configuration>`, only the settings of other formats are allowed.
-fn refuse_findings(file: &Path, findings: &[Event]) -> CliResult<()> {
+fn refuse_findings(file: &Path, findings: &[Event]) -> Result<()> {
     let refused: Vec<String> = findings
         .iter()
         .filter(|event| event.severity >= Severity::Warning)
@@ -471,15 +448,15 @@ fn refuse_findings(file: &Path, findings: &[Event]) -> CliResult<()> {
     if refused.is_empty() {
         return Ok(());
     }
-    Err(CliError::usage(format!(
-        "{} has <strict-configuration>, and entries without effect:\n       {}",
-        file.display(),
-        refused.join("\n       ")
-    )))
+    let file = file.display().to_string();
+    let refused = refused.join("\n       ");
+    let message =
+        format!("{file} has <strict-configuration>, and entries without effect:\n       {refused}");
+    Err(Error::options(message).in_file(Some(file)))
 }
 
 /// A length with one of the absolute units, or without a unit in points as in Apache FOP
-fn length(value: &str) -> Option<Length> {
+pub(super) fn length(value: &str) -> Option<Length> {
     let value = value.trim();
     let end = value
         .find(|c: char| c.is_ascii_alphabetic())
