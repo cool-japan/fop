@@ -24,6 +24,9 @@ mod pdf;
 mod pdf_options;
 #[path = "cli/resources.rs"]
 mod resources;
+#[cfg(target_os = "linux")]
+#[path = "cli/signals.rs"]
+mod signals;
 #[path = "cli/streams.rs"]
 mod streams;
 #[path = "cli/support.rs"]

@@ -11,6 +11,7 @@ mod render;
 mod report;
 mod session;
 mod settings;
+mod signals;
 mod verify;
 #[cfg(feature = "xslt")]
 mod xslt;
@@ -43,7 +44,7 @@ fn main() {
         Ok(()) => 0,
         Err(error) => {
             print_error(&error);
-            error.kind.exit_code()
+            signals::exit_code().unwrap_or(error.kind.exit_code())
         }
     };
     std::process::exit(code);
@@ -92,6 +93,10 @@ fn start() -> CliResult<()> {
     report::init_logging(verbosity);
     let reporter = Reporter::new(verbosity == Verbosity::Quiet, cli.no_progress);
     let job = Job::new(cli)?;
+
+    if let Err(error) = signals::listen() {
+        log::warn!("Ctrl-C and SIGTERM end the program without removing temporary files: {error}");
+    }
 
     let mut validation = None;
     let events = Arc::new(EventLog::new(
@@ -330,18 +335,17 @@ fn read_input(
     let (data, text) = match job.input.location() {
         Location::Standard => {
             reporter.start_phase("Reading from stdin...");
-            let data = session
-                .read(io::stdin().lock())
+            let data = signals::while_waiting(|| session.read(io::stdin().lock()))
                 .or_error(ErrorKind::Io, || "Failed to read from stdin".to_string())?;
             (data, "Read input from stdin".to_string())
         }
         Location::File(path) => {
             reporter.start_phase("Reading input file...");
-            let data = std::fs::File::open(path)
-                .and_then(|file| session.read(file))
-                .or_error(ErrorKind::Io, || {
-                    format!("Failed to read input file: {}", path.display())
-                })?;
+            // It can be a pipe.
+            let read = || std::fs::File::open(path).and_then(|file| session.read(file));
+            let data = signals::while_waiting(read).or_error(ErrorKind::Io, || {
+                format!("Failed to read input file: {}", path.display())
+            })?;
             (data, format!("Read input file: {}", path.display()))
         }
     };

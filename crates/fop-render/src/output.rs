@@ -155,6 +155,15 @@ impl StagedFile {
         Ok(Committed(self.is_new.then_some(self.target)))
     }
 
+    /// The name that the file has until [`Self::commit`]. A device or a pipe has none.
+    #[must_use]
+    pub fn temporary_path(&self) -> Option<&Path> {
+        match &self.to {
+            Staged::Temporary(TemporaryFile(path), _) => path.as_deref(),
+            Staged::Held => None,
+        }
+    }
+
     /// The content so far
     ///
     /// # Errors

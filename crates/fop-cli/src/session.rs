@@ -34,6 +34,7 @@ impl Session {
         let mut context = Context::builder()
             .limits(job.control.limits.clone())
             .policy(job.control.policy.clone())
+            .cancel_token(crate::signals::token())
             .sink(events.clone());
         if let Some(timeout) = job.control.timeout {
             context = context.deadline(timeout);

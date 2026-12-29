@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::error::{CliError, CliResult, ErrorContext, ErrorKind};
 use crate::session::Session;
+use crate::signals;
 
 /// So many bytes are collected before they go to stdout.
 const BUFFER: usize = 1 << 16;
@@ -37,7 +38,8 @@ pub fn output_file(path: &Path) -> CliResult<OutputFile> {
 /// Write the document to stdout.
 pub fn write_stdout(data: &[u8]) -> CliResult<()> {
     let mut stdout = io::stdout().lock();
-    match stdout.write_all(data).and_then(|()| stdout.flush()) {
+    let write = || stdout.write_all(data).and_then(|()| stdout.flush());
+    match signals::while_waiting(write) {
         Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Err(CliError::broken_pipe()),
         result => result.or_error(ErrorKind::Io, || "Failed to write to stdout".to_string()),
     }
@@ -239,8 +241,13 @@ impl Staging {
 
 /// Starts to write a file under a temporary name.
 pub fn create(path: &Path, file: OutputFile) -> CliResult<StagedFile> {
-    file.create()
-        .or_error(ErrorKind::Io, || failed("write", path))
+    let file = file
+        .create()
+        .or_error(ErrorKind::Io, || failed("write", path))?;
+    if let Some(path) = file.temporary_path() {
+        signals::note_file(path);
+    }
+    Ok(file)
 }
 
 /// Names of the files of a document with one image per page: the first page
