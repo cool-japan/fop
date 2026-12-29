@@ -152,6 +152,10 @@ fn every_option_has_an_effect() {
         "<catalog xmlns='urn:oasis:names:tc:entity:xmlns:xml:catalog'>\
          <uri name='urn:x:y' uri='other.xml'/></catalog>",
     );
+    let glass = "<fo:block><fo:external-graphic src=\"url('data:image/svg+xml,\
+                 %3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%229%22 height=%229%22%3E\
+                 %3Crect width=%229%22 height=%229%22 opacity=%220.5%22/%3E%3C/svg%3E')\"/>";
+    dir.write("glass.fo", ONE_PAGE.replace("<fo:block>", glass));
     dir.write(
         "strict.xconf",
         "<fop><strict-validation>true</strict-validation></fop>",
@@ -231,6 +235,12 @@ fn every_option_has_an_effect() {
         added("--keywords", &pdf, &["K"]),
         added("--pdf-version", &pdf, &["1.7"]),
         added("--pdfa", &pdf, &[]),
+        // Without it there is no file.
+        added(
+            "--pdfa-transparency",
+            &["glass.fo", "o.pdf", "--pdfa"],
+            &["flatten"],
+        ),
         added("--no-compress", &pdf, &[]),
         added(
             "--compress",

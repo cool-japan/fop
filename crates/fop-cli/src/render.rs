@@ -430,6 +430,7 @@ fn settings(options: &PdfOptions, mut document: PdfDocument) -> CliResult<PdfDoc
             })?;
         info!("PDF compliance mode: {compliance:?}");
     }
+    document.transparent_images = options.transparent_images;
     if let Some(encryption) = &options.encryption {
         encryption.apply(&mut document)?;
     }

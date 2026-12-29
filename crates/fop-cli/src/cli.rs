@@ -4,8 +4,14 @@
 //! other and which are not supported yet is decided in [`crate::job`].
 
 use clap::{ArgAction, Parser};
+use fop_render::PdfALevel;
 use std::ffi::OsString;
 use std::path::PathBuf;
+
+fn pdfa_level(name: &str) -> Result<PdfALevel, String> {
+    PdfALevel::from_name(name)
+        .ok_or_else(|| "the profiles are PDF/A-1b, PDF/A-2b, PDF/A-2u, PDF/A-3b, PDF/A-3u".into())
+}
 
 const LONG_ABOUT: &str = "\
 FOP (Rust) converts XSL-FO documents to PDF, PostScript, SVG, PNG, JPEG and plain text.
@@ -179,9 +185,23 @@ pub struct Cli {
     #[arg(long, value_name = "VERSION")]
     pub pdf_version: Option<String>,
 
-    /// Write PDF/A-1b (ISO 19005-1); fails and gives the reasons if the document cannot conform
-    #[arg(long = "pdfa")]
-    pub pdfa: bool,
+    /// Write PDF/A (ISO 19005): PDF/A-1b, 2b, 2u, 3b or 3u [without a profile: PDF/A-1b];
+    /// fails and gives the reasons if the document cannot conform
+    #[arg(
+        long = "pdfa",
+        value_name = "PROFILE",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "PDF/A-1b",
+        overrides_with = "pdfa",
+        value_parser = pdfa_level
+    )]
+    pub pdfa: Option<PdfALevel>,
+
+    /// Pictures with transparent parts in PDF/A-1b, which has no transparency: refuse the
+    /// document, or flatten them against white [default: refuse]
+    #[arg(long, value_name = "WAY", value_parser = ["refuse", "flatten"])]
+    pub pdfa_transparency: Option<String>,
 
     #[arg(long = "pdfua", hide = true)]
     pub pdfua: bool,

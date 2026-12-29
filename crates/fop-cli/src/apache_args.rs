@@ -241,9 +241,14 @@ pub fn translate(args: Vec<OsString>) -> Result<Vec<OsString>, String> {
                 match value.to_str() {
                     Some("PDF/A-1b") => push_flag("--pdfa", &mut flags, &mut out),
                     Some("PDF/UA-1") => push_flag("--pdfua", &mut flags, &mut out),
+                    Some("PDF/A-2b") => push_flag("--pdfa=PDF/A-2b", &mut flags, &mut out),
+                    Some("PDF/A-2u") => push_flag("--pdfa=PDF/A-2u", &mut flags, &mut out),
+                    Some("PDF/A-3b") => push_flag("--pdfa=PDF/A-3b", &mut flags, &mut out),
+                    Some("PDF/A-3u") => push_flag("--pdfa=PDF/A-3u", &mut flags, &mut out),
                     _ => {
                         return Err(format!(
-                            "PDF profile '{}' is not supported yet (supported: PDF/A-1b)",
+                            "PDF profile '{}' is not supported (supported: PDF/A-1b, PDF/A-2b, \
+                             PDF/A-2u, PDF/A-3b and PDF/A-3u)",
                             value.to_string_lossy()
                         ))
                     }
@@ -378,6 +383,7 @@ mod tests {
         check(&["-c", "f.xconf", "-r"], &["--config=f.xconf", "--relaxed"]);
         check(&["-pdfa1b", "b.pdf"], &["--pdf=b.pdf", "--pdfa"]);
         check(&["-pdfprofile", "PDF/A-1b"], &["--pdfa"]);
+        check(&["-pdfprofile", "PDF/A-3u"], &["--pdfa=PDF/A-3u"]);
     }
 
     #[test]
@@ -431,9 +437,10 @@ mod tests {
                 "{error}"
             );
         }
-        assert!(run(&["-pdfprofile", "PDF/X-3:2003"])
-            .expect_err("")
-            .contains("PDF/X-3:2003"));
+        for name in ["PDF/X-3:2003", "PDF/A-2a"] {
+            let error = run(&["-pdfprofile", name]).expect_err("");
+            assert!(error.contains(name), "{error}");
+        }
     }
 
     #[test]

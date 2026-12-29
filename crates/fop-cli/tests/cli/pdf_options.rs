@@ -116,6 +116,63 @@ fn pdfa_fails_with_the_reasons() {
     }
 }
 
+/// ISO 19005-1 has no transparency (6.4), ISO 19005-2 has (6.2.10).
+#[test]
+fn levels_of_pdfa() {
+    let dir = Dir::new();
+    let glass = "data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 \
+                 width=%2210%22 height=%2210%22%3E%3Crect width=%2210%22 height=%2210%22 \
+                 opacity=%220.5%22/%3E%3C/svg%3E";
+    let picture = format!(r#"<fo:block><fo:external-graphic src="url('{glass}')"/></fo:block>"#);
+    let input = ONE_PAGE.replace("<fo:block>Hello from page one</fo:block>", &picture);
+    assert!(input.contains(glass));
+    dir.write("glass.fo", input);
+    for (level, part, conformance) in [
+        ("PDF/A-2b", 2, "B"),
+        ("2u", 2, "U"),
+        ("PDF/A-3b", 3, "B"),
+        ("3u", 3, "U"),
+    ] {
+        let option = format!("--pdfa={level}");
+        for threads in ["-j1", "-j2"] {
+            dir.fop(&[
+                "glass.fo",
+                "out.pdf",
+                &option,
+                threads,
+                "--validate",
+                "--strict",
+            ])
+            .expect_code(0);
+            let pdf = dir.read("out.pdf");
+            assert!(contains(&pdf, &format!("<pdfaid:part>{part}<")));
+            assert!(contains(
+                &pdf,
+                &format!("<pdfaid:conformance>{conformance}<")
+            ));
+        }
+    }
+    dir.fop(&["glass.fo", "refused.pdf", "--pdfa"])
+        .expect_code(1)
+        .expect_stderr("--pdfa-transparency flatten");
+    assert!(!dir.exists("refused.pdf"));
+    let flatten = [
+        "glass.fo",
+        "flat.pdf",
+        "--pdfa",
+        "--pdfa-transparency",
+        "flatten",
+        "--validate",
+    ];
+    dir.fop(&flatten)
+        .expect_code(0)
+        .expect_stderr("render.transparency-flattened");
+    assert!(contains(&dir.read("flat.pdf"), "<pdfaid:part>1<"));
+    dir.fop(&["glass.fo", "out.pdf", "--pdfa=PDF/A-2a"])
+        .expect_code(2)
+        .expect_stderr("PDF/A-2u");
+}
+
 /// The sequential and the parallel renderer have different entry points, and
 /// only one of them knows the FO tree.
 #[test]

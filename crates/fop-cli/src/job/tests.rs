@@ -389,6 +389,35 @@ fn pdfa_conflicts() {
     );
     refused(&with(&["--pdf-version", "1.7"]), "1.4");
     refused(&with(&["-o", "x"]), "incompatible with encryption");
+    for (profile, expected) in [
+        ("--pdfa=PDF/A-1b", PdfCompliance::PdfA1b),
+        ("--pdfa=PDF/A-2b", PdfCompliance::PdfA2b),
+        ("--pdfa=2u", PdfCompliance::PdfA2u),
+        ("--pdfa=3B", PdfCompliance::PdfA3b),
+        ("--pdfa=pdf/a-3u", PdfCompliance::PdfA3u),
+    ] {
+        // The last one counts.
+        let job = accepted(&with(&[profile]));
+        assert_eq!(job.pdf.compliance, Some(expected));
+    }
+    let later = |args: &[&'static str]| with(&[&["--pdfa=2b"], args].concat());
+    refused(
+        &later(&["--pdf-version", "1.4"]),
+        "requires PDF version 1.7",
+    );
+    accepted(&later(&["--pdf-version", "1.7"]));
+    refused(&later(&["-u", "x"]), "ISO 19005-2");
+    refused(&later(&["--pdfa-transparency", "flatten"]), "PDF/A-1b only");
+    let ways = |args: &[&'static str]| accepted(&with(args)).pdf.transparent_images;
+    assert_eq!(ways(&[]), TransparentImages::Refuse);
+    assert_eq!(
+        ways(&["--pdfa-transparency", "refuse"]),
+        TransparentImages::Refuse
+    );
+    assert_eq!(
+        ways(&["--pdfa-transparency", "flatten"]),
+        TransparentImages::Flatten
+    );
     let job = accepted(&with(&["--title", "A & B", "--author", "x"]));
     assert_eq!(job.pdf.metadata.title.as_deref(), Some("A & B"));
 }

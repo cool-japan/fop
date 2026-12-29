@@ -127,7 +127,7 @@ fop -c fop.xconf input.fo output.pdf
 | `strict-validation` | with `true`, unknown elements and properties, elements and text in the wrong place, and an `id` that is used twice stop the run (exit code 1). The default is `false`, other than in Apache FOP. `--relaxed` (`-r`) turns it off, and `--severity` changes single kinds |
 | `fonts` / `substitutions` | uses another family in place of one; style and weight are not looked at |
 | `renderer` / `fonts` | the fonts for one format: `font` with `embed-url`, `sub-font` and `font-triplet`, `directory` with `recursive`, `auto-detect` for the fonts of the system. With a `fonts` element, the fonts of the system are used only if `auto-detect` is there |
-| `renderer mime="application/pdf"` | `filterList` with `flate` or `null`, `version`, `pdf-a-mode` with `PDF/A-1b`, `encryption-params` |
+| `renderer mime="application/pdf"` | `filterList` with `flate` or `null`, `version`, `pdf-a-mode` with the profiles of `--pdfa`, `encryption-params` |
 
 Paths and URIs in the file are relative to the file, and those of fonts to `font-base`.
 Only the `renderer` for the format of the output counts. `--allow` is not about the
@@ -147,9 +147,10 @@ Values that say what the program does anyway are not reported.
 | `--title`, `--author`, `--subject`, `--keywords` | metadata; a value in the XMP metadata of the document (`fo:declarations`) takes precedence, with a warning |
 | `--pdf-version V` | version: 1.4 (default), 1.5, 1.6 or 1.7. Encryption with AES raises a lower version |
 | `--no-compress` | leaves page contents and fonts uncompressed, for example to look at them; `--compress` is the default |
-| `--pdfa` | writes PDF/A-1b. If the document cannot conform, the conversion fails and lists all reasons. All text has to be in embedded TrueType fonts, see [Fonts](#fonts); a similar font, such as Liberation Sans for Helvetica, takes the place of a standard one |
+| `--pdfa`, `--pdfa=PROFILE` | writes PDF/A for archives: `PDF/A-1b` (the default), `PDF/A-2b`, `PDF/A-2u`, `PDF/A-3b` or `PDF/A-3u`, or `2b` and so on for short. If the document cannot conform, the conversion fails and lists the reasons. All text has to be in embedded fonts, see [Fonts](#fonts); a similar font, such as Liberation Sans for Helvetica, takes the place of a standard one. Encryption is not possible, and only PDF/A-3 can have embedded files. `2u` and `3u` also say which characters the text has |
+| `--pdfa-transparency WAY` | pictures with transparent parts in PDF/A-1b, which has no transparency: `refuse` (the default) fails, `flatten` mixes them with white, with a warning. The default never changes what a document looks like: behind a picture there can be something other than white. PDF/A-2 and PDF/A-3 keep such pictures as they are |
 | `-j N`, `--jobs N` | with a number above 1, a second thread writes the pages while the next ones are laid out; more than two threads are never used. 0 means one per processor. The default is 1. The file is the same in any case |
-| `--validate` | check the PDF: objects, streams, page tree, page contents, fonts, links and bookmarks; `--strict` turns its warnings (such as a link to a missing target) into failures. This is not a check of PDF/A |
+| `--validate` | check the PDF: objects, streams, page tree, page contents, fonts, links and bookmarks; `--strict` turns its warnings (such as a link to a missing target) into failures. With `--pdfa` it also checks the rules of ISO 19005 for what this program can write. That is not an independent validator |
 | `--render-verify` | read the PDF back and rasterize it |
 
 ```bash
@@ -157,7 +158,24 @@ fop input.fo output.pdf --title "Technical Manual" --author "Jane Doe" --subject
 fop input.fo output.pdf --pdf-version 1.7 --jobs 4
 fop input.fo output.pdf --keywords "manual, 2026" --validate --strict
 fop drawing.fo output.pdf --pdfa --validate
+fop input.fo output.pdf --pdfa=PDF/A-2b
 ```
+
+### What a document can say about its PDF file
+
+These elements of Apache FOP have an effect in PDF only. The namespace of `fox:` is
+`http://xmlgraphics.apache.org/fop/extensions`, that of `pdf:` has `/pdf` after it.
+
+| Element | Meaning |
+|---|---|
+| `fox:destination internal-destination="ID"` in `fo:root` or `fo:declarations` | other documents can refer to the element with this `id`, for example as `file.pdf#ID` |
+| `pdf:embedded-file filename="..." src="..."` in `fo:declarations` | puts a file into the PDF file, also with `description`, `mime-type` and `relationship` (`Source`, `Data`, `Alternative`, `Supplement` or `Unspecified`). A link to `embedded-file:NAME` leads to it. What may be read is subject to `--allow`. A file that cannot be read ends the conversion |
+| `pdf:catalog` in `fo:declarations` | `PageMode`, `PageLayout`, `Lang` and `ViewerPreferences`, as `pdf:name`, `pdf:string` and `pdf:dictionary` with the attribute `key` |
+| `pdf:info` in `fo:declarations` | entries of the document information, such as `Title`, `Trapped` or names of your own |
+
+The numbers that readers show for the pages (page labels) are those of the document with
+their format and prefix. `show-destination="new"` works for links to PDF files on the same
+computer (`other.pdf#page=3`).
 
 A PDF contains the time of the conversion. The environment variable
 `SOURCE_DATE_EPOCH` (seconds since 1970) sets it, so that the same document gives
@@ -355,7 +373,7 @@ fop -version
 
 | Option | Handling |
 |---|---|
-| `-fo`, `-xml`, `-xsl`, `-param`, `-catalog`, `-foout`, `-c`, `-r`, `-pdf`, `-ps`, `-svg`, `-png`, `-txt`, `-out`, `-dpi`, `-q`, `-d`, `-version`, `-o`, `-u`, `-noprint` and the other restrictions, `-pdfa1b`, `-pdfprofile PDF/A-1b` | supported |
+| `-fo`, `-xml`, `-xsl`, `-param`, `-catalog`, `-foout`, `-c`, `-r`, `-pdf`, `-ps`, `-svg`, `-png`, `-txt`, `-out`, `-dpi`, `-q`, `-d`, `-version`, `-o`, `-u`, `-noprint` and the other restrictions, `-pdfa1b`, `-pdfprofile` with `PDF/A-1b`, `PDF/A-2b`, `PDF/A-2u`, `PDF/A-3b` or `PDF/A-3u` | supported |
 | `-v` | alone: prints the version; otherwise shows more messages |
 | `-at` | an error: in Apache FOP it writes the area tree as XML, which is not supported. Use `-out` to choose a format by MIME type |
 | `-if`, `-ifin`, `-atin`, `-imagein`, `-pcl`, `-tiff`, `-rtf`, `-afp`, `-mif`, `-awt`, `-print`, `-x`, `-s`, `-l`, `-nocs` | an error |

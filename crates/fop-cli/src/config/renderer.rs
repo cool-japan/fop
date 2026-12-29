@@ -1,6 +1,7 @@
 //! `<fonts>` and `<renderers>`
 
 use fop_fonts::{FontTriplet, Slant};
+use fop_render::PdfALevel;
 use fop_resources::Uri;
 use std::path::PathBuf;
 
@@ -33,7 +34,7 @@ pub struct FontFile {
 pub struct PdfConfig {
     pub compress: Option<bool>,
     pub version: Option<String>,
-    pub pdfa: bool,
+    pub pdfa: Option<PdfALevel>,
     pub owner_password: Option<String>,
     pub user_password: Option<String>,
     /// The name that `--encryption` has for it
@@ -313,9 +314,13 @@ impl Reader<'_> {
                 }
                 "pdf-a-mode" if is_pdf => {
                     self.leaf(child, &[]);
-                    match child.text.as_str() {
-                        "PDF/A-1b" => config.pdf.pdfa = true,
-                        _ => self.no_effect(child, None, "the only profile is PDF/A-1b"),
+                    match PdfALevel::from_name(&child.text) {
+                        Some(level) => config.pdf.pdfa = Some(level),
+                        None => self.no_effect(
+                            child,
+                            None,
+                            "the profiles are PDF/A-1b, 2b, 2u, 3b and 3u",
+                        ),
                     }
                 }
                 "encryption-params" if is_pdf => self.encryption(child, &mut config.pdf)?,

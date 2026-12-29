@@ -383,7 +383,8 @@ fn check_pdf(
         reporter.start_phase("Validating PDF...");
         let phase = Instant::now();
         let password = (job.pdf.encryption.as_ref()).map_or("", Encryption::user_password);
-        let (report, outcome) = verify::validate(pdf, strict, password);
+        let level = job.pdf.compliance.and_then(|mode| mode.pdfa());
+        let (report, outcome) = verify::validate(pdf, strict, password, level);
         if outcome.is_ok() {
             reporter.finish_phase("PDF validation passed", phase.elapsed());
             // The JSON report contains them anyway.

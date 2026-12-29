@@ -2,7 +2,7 @@
 
 use fop_context::Event;
 use fop_core::Length;
-use fop_render::{PdfCompliance, PdfPermissions};
+use fop_render::{PdfALevel, PdfCompliance, PdfPermissions, TransparentImages};
 use fop_resources::Uri;
 use log::warn;
 use std::ffi::{OsStr, OsString};
@@ -188,6 +188,7 @@ pub struct PdfOptions {
     pub version: Option<String>,
     pub metadata: Metadata,
     pub compliance: Option<PdfCompliance>,
+    pub transparent_images: TransparentImages,
     pub encryption: Option<Encryption>,
     pub compress: bool,
     /// Number of threads; 0 means one per processor.
@@ -255,6 +256,7 @@ impl Job {
             keywords,
             pdf_version,
             pdfa,
+            pdfa_transparency,
             pdfua,
             accessibility,
             // The default, unless --no-compress comes later or the configuration says so.
@@ -443,21 +445,38 @@ impl Job {
         let version = match pdf_version {
             Some(version) => Some(check_pdf_version(version)?),
             // The option has a version of its own.
-            None if pdfa => None,
+            None if pdfa.is_some() => None,
             None => configured.pdf.version,
         };
-        let pdfa_option = pdfa;
-        let pdfa = pdfa || configured.pdf.pdfa;
+        let pdfa_option = pdfa.is_some();
+        let pdfa = pdfa.or(configured.pdf.pdfa);
         let pdfa_name = if pdfa_option {
             "--pdfa"
         } else {
             "<pdf-a-mode> in the configuration file"
         };
-        if pdfa && version.as_ref().is_some_and(|v| v != "1.4") {
-            return Err(CliError::usage(format!(
-                "{pdfa_name} (PDF/A-1b) requires PDF version 1.4 (ISO 19005-1 §6.1.2)"
-            )));
+        if let Some(level) = pdfa {
+            let (major, minor) = level.pdf_version();
+            let needed = format!("{major}.{minor}");
+            if version.as_ref().is_some_and(|version| *version != needed) {
+                return Err(CliError::usage(format!(
+                    "{pdfa_name} ({}) requires PDF version {needed} ({} §6.1.2)",
+                    level.name(),
+                    level.standard()
+                )));
+            }
         }
+        // Only part 1 does not have transparency.
+        let transparent_images = match (pdfa_transparency.as_deref(), pdfa) {
+            (None, _) => TransparentImages::default(),
+            (Some("flatten"), Some(PdfALevel::A1b)) => TransparentImages::Flatten,
+            (Some(_), Some(PdfALevel::A1b)) => TransparentImages::Refuse,
+            (Some(_), _) => {
+                return Err(CliError::usage(
+                    "--pdfa-transparency is for PDF/A-1b only, which has no transparency",
+                ))
+            }
+        };
         let restricted = |option: bool, name: &str| {
             option
                 || configured
@@ -501,10 +520,12 @@ impl Job {
             restricted: restrictions.contains(&true),
         }
         .into_request()?;
-        if pdfa && encryption.is_some() {
+        if let Some(level) = pdfa.filter(|_| encryption.is_some()) {
             return Err(CliError::usage(format!(
-                "{pdfa_name} (PDF/A-1b) is incompatible with encryption options \
-                 (ISO 19005-1 §6.1.3 forbids encryption)"
+                "{pdfa_name} ({}) is incompatible with encryption options \
+                 ({} §6.1.3 forbids encryption)",
+                level.name(),
+                level.standard()
             )));
         }
         if render_verify && encryption.is_some() {
@@ -574,6 +595,10 @@ impl Job {
             (is_restricted && !loads, "--allow"),
             (version.is_some() && !is_pdf, "--pdf-version"),
             (pdfa_option && !is_pdf, "--pdfa"),
+            (
+                pdfa_transparency.is_some() && !is_pdf,
+                "--pdfa-transparency",
+            ),
             (jobs.is_some() && !is_pdf, "--jobs"),
             (validate && !is_pdf, "--validate"),
             (render_verify && !is_pdf, "--render-verify"),
@@ -604,7 +629,8 @@ impl Job {
             pdf: PdfOptions {
                 version,
                 metadata,
-                compliance: pdfa.then_some(PdfCompliance::PdfA1b),
+                compliance: pdfa.map(PdfCompliance::from),
+                transparent_images,
                 encryption,
                 compress: match (compress, no_compress) {
                     (false, false) => configured.pdf.compress.unwrap_or(true),
