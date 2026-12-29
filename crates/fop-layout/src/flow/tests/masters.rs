@@ -357,7 +357,8 @@ fn a_name_of_two_masters_is_reported() {
 }
 
 /// 6.4.5 and 5.10.4: what is left in the flow is left on the page. Both ways to say it
-/// give the same page; from right to left the region is mirrored, not its left margin.
+/// give the same page; from right to left the region is mirrored, not its left margin. But
+/// `text-align="left"` is `start` in every writing mode (7.16.9), here the right side.
 #[test]
 fn the_flow_has_the_writing_mode_of_its_region() {
     let block = r#"<fo:block margin-left="20pt">a</fo:block><fo:block start-indent="20pt">a</fo:block><fo:block text-align="left">a</fo:block>"#;
@@ -370,7 +371,7 @@ fn the_flow_has_the_writing_mode_of_its_region() {
         lines.iter().map(|line| line.left).collect::<Vec<_>>()
     };
     // The body is 280 wide, a letter 6.
-    let expected = [274_000, 254_000, 0];
+    let expected = [274_000, 254_000, 274_000];
     let mode = r#"writing-mode="rl-tb""#;
     let function = r#"writing-mode="from-page-master-region()""#;
     assert_eq!(find("", mode), expected);

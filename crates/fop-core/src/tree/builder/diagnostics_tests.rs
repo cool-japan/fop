@@ -1,7 +1,9 @@
 //! Tests of elements and property values: legal ones are kept, others reported
 
 use super::*;
-use crate::style::{BorderStyle, ComputedStyle, FontFamily, LengthPercent, Overflow, TextAlign};
+use crate::style::{
+    BorderStyle, ComputedStyle, FontFamily, LengthPercent, Overflow, TextAlign, TextAlignLast,
+};
 use crate::tree::PagePosition;
 use fop_types::{Color, Diagnostic, Length};
 
@@ -292,6 +294,46 @@ fn legal_keywords_do_not_abort() {
         assert!(warnings.is_empty(), "{warnings:?}");
     }
     assert_eq!(accepted("font-size='0pt'").font.size, Length::ZERO);
+}
+
+/// Sections 7.16.9 and 7.16.10: `left` is taken as `start` and `right` as `end`, also where
+/// lines begin at the right.
+#[test]
+fn left_is_start_and_right_is_end() {
+    let rl = "writing-mode='rl-tb'";
+    let (style, warnings) = element("block-container", &format!("{rl} text-align='left'"));
+    assert_eq!(style.text.align, TextAlign::Start, "{warnings:?}");
+    let (style, _) = element("block-container", &format!("{rl} text-align='right'"));
+    assert_eq!(style.text.align, TextAlign::End);
+    let (style, _) = element("block-container", &format!("{rl} text-align-last='left'"));
+    assert_eq!(style.text.align_last, TextAlignLast::Start);
+    let (style, _) = element("block-container", &format!("{rl} text-align-last='right'"));
+    assert_eq!(style.text.align_last, TextAlignLast::End);
+}
+
+/// Section 7.21.3 has seven angles.
+#[test]
+fn other_angles_than_quarter_turns_are_rejected() {
+    for (value, expected) in [
+        ("0", 0),
+        ("90", 90),
+        ("-90", 270),
+        ("-270", 90),
+        ("180", 180),
+    ] {
+        let (style, warnings) = element(
+            "block-container",
+            &format!("reference-orientation='{value}'"),
+        );
+        assert_eq!(style.dimensions.reference_orientation, expected, "{value}");
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+    for value in ["45", "1.5", "100", "-450", "360"] {
+        let attributes = format!("reference-orientation='{value}'");
+        let code = DiagnosticCode::InvalidPropertyValue;
+        let message = rejected_on("block-container", &attributes, code);
+        assert!(message.contains("use one of: 0, 90"), "{message}");
+    }
 }
 
 #[test]

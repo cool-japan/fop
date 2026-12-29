@@ -11,7 +11,7 @@ pub(in crate::flow) mod paint;
 pub mod rows;
 
 use super::source::CellEdge;
-use super::viewport::Limits;
+use super::viewport::{share_of_auto_margins, Limits};
 use super::BlockItem;
 use super::Measure;
 use crate::events::TABLE_TOO_WIDE;
@@ -106,6 +106,7 @@ impl Table {
         if style.stacking.border_collapse == BorderCollapse::Separate {
             grid.leave_out_hidden_rows(cx.tree);
         }
+        let align = share_of_auto_margins(&style, false).unwrap_or(align);
         let mut table = Self {
             object: Object { node, style },
             grid,

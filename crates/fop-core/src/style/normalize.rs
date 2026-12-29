@@ -57,6 +57,9 @@ pub(super) struct Normalized<'v> {
     pub(super) unitless: Vec<&'v str>,
 }
 
+/// The angles that `reference-orientation` can have (7.21.3)
+const ANGLES: [f64; 7] = [0.0, 90.0, 180.0, 270.0, -90.0, -180.0, -270.0];
+
 /// Rewrites the value of an attribute for the property engine.
 ///
 /// `parent_stretch` is the `font-stretch` of the parent.
@@ -98,6 +101,18 @@ pub(super) fn normalize<'v>(
         // Stylesheets write 0 to allow a break anywhere, which asks for no more
         // than the least number of lines there is: one.
         P::Orphans | P::Widows if trimmed == "0" => return plain(Cow::Borrowed("1")),
+        // Sections 7.16.9 and 7.16.10: in every writing mode
+        P::TextAlign | P::TextAlignLast if trimmed == "left" => {
+            return plain(Cow::Borrowed("start"));
+        }
+        P::TextAlign | P::TextAlignLast if trimmed == "right" => {
+            return plain(Cow::Borrowed("end"));
+        }
+        P::ReferenceOrientation
+            if (trimmed.parse::<f64>()).is_ok_and(|angle| !ANGLES.contains(&angle)) =>
+        {
+            return invalid("use one of: 0, 90, 180, 270, -90, -180, -270");
+        }
         P::FontStretch if matches!(trimmed, "wider" | "narrower") => {
             let stretch = parent_stretch.step(trimmed == "wider");
             return plain(Cow::Borrowed(stretch.as_str()));

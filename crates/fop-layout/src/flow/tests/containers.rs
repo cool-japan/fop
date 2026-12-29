@@ -70,6 +70,61 @@ fn a_container_without_a_height_breaks_over_pages() {
     assert_eq!(pages.id("b"), (1, 26.0, 26.0));
 }
 
+/// `margin="auto"` shares the room beside a box with a width (CSS2, 10.3.3): 120pt less 40pt
+/// and 10pt of padding leave 35pt on both sides, or 70pt on one.
+#[test]
+fn auto_margins_share_the_room() {
+    let table = |margins: &str| {
+        format!(
+            r#"<fo:table id="x" table-layout="fixed" width="40pt" padding="5pt" {margins}><fo:table-column column-width="40pt"/><fo:table-body><fo:table-row><fo:table-cell><fo:block>x</fo:block></fo:table-cell></fo:table-row></fo:table-body></fo:table>"#
+        )
+    };
+    let container = |margins: &str| {
+        format!(
+            r#"<fo:block-container id="x" width="40pt" padding="5pt" {margins}><fo:block>x</fo:block></fo:block-container>"#
+        )
+    };
+    let rl = |content: &str| {
+        format!(r#"<fo:block-container writing-mode="rl-tb">{content}</fo:block-container>"#)
+    };
+    let (left, right) = (r#"margin-left="auto""#, r#"margin-right="auto""#);
+    let both = format!("{left} {right}");
+    for (content, x) in [
+        (container(&both), 35.0),
+        (container(r#"margin="0 auto""#), 35.0),
+        (container(left), 70.0),
+        (container(right), 0.0),
+        (table(&both), 35.0),
+        (table(left), 70.0),
+        (table(right), 0.0),
+        (rl(&container(&both)), 35.0),
+        (rl(&container(right)), 0.0),
+        (rl(&container(left)), 70.0),
+        (rl(&table(right)), 0.0),
+    ] {
+        let tree = flow((120, 60), &content);
+        let found = boxes(&tree, &quiet(&tree), 0, "x");
+        assert_eq!(found, [[10.0 + x, 10.0, 50.0, 22.0]], "{content}");
+    }
+}
+
+/// Lines whose direction changes from one to the next (7.29.7) are set in one direction,
+/// with a warning.
+#[test]
+fn alternating_writing_modes_are_reported() {
+    for mode in ["lr-alternating-rl-tb", "lr-inverting-rl-tb"] {
+        let content = format!(
+            r#"<fo:block-container writing-mode="{mode}"><fo:block>a</fo:block></fo:block-container>"#
+        );
+        let (pages, events) = events(&flow((120, 60), &content));
+        assert_eq!(starts(&pages, 0), [at("a", 10.0, 10.0)]);
+        assert_eq!(
+            events,
+            [event("fo.unsupported-property-value", "writing-mode")]
+        );
+    }
+}
+
 /// Percentages of the width refer to the block around the container, and indents in it
 /// count from its own edges: 50% of 100pt from 20pt on, and 25% of 50pt in that.
 #[test]

@@ -11,7 +11,8 @@ use crate::flow::page::columns::Columns;
 use crate::flow::Mpt;
 use fop_context::EventId;
 use fop_core::style::{
-    AutoLength, BackgroundImage, DisplayAlign, LengthPercent, Overflow, PageSize, WritingMode,
+    AutoLength, BackgroundImage, DisplayAlign, Keyword, LengthPercent, Overflow, PageSize,
+    WritingMode,
 };
 use fop_core::tree::{BlankOrNotBlank, OddOrEven, PagePosition};
 use fop_core::{ComputedStyle, FoNode, FoNodeData, FoTree, NodeId};
@@ -919,6 +920,9 @@ impl Check<'_> {
             given
         };
         if mode.is_horizontal() {
+            if mode.is_alternating() {
+                self.unsupported(id, "writing-mode", mode.as_str());
+            }
             mode
         } else {
             self.unsupported(id, "writing-mode", "a vertical one");
@@ -990,7 +994,7 @@ impl Check<'_> {
     }
 
     /// The objects in the flow know only the writing mode of the page sequence, which
-    /// decides where `margin-left` and `text-align="left"` are for them.
+    /// decides where `margin-left` and `border-left` are for them.
     fn flow_sides(&mut self, id: NodeId, style: &ComputedStyle) {
         let initial = WritingMode::default();
         let [around, own] = [self.sequence, style].map(|style| style.language.writing_mode);

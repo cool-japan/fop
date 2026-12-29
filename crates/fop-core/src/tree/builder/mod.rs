@@ -541,7 +541,15 @@ impl FoTreeBuilder {
             self.tree.document_lang = find("xml:lang")
                 .or_else(|| find("xml-lang"))
                 .filter(|lang| !matches!(lang.trim(), "" | "none" | "inherit"))
-                .map(str::to_string);
+                .map(str::to_string)
+                .or_else(|| {
+                    // `xml:lang` is a shorthand for these (7.31.24).
+                    let language = node.style.language.language.as_deref()?;
+                    let country = node.style.language.country.as_deref();
+                    let script = node.style.language.script.as_deref();
+                    let parts = [Some(language), script, country].into_iter().flatten();
+                    Some(parts.collect::<Vec<_>>().join("-"))
+                });
         }
 
         let base_uri = find("xml:base").map(Box::from);

@@ -430,6 +430,24 @@ fn the_first_colour_in_cmyk_is_known() {
     assert_eq!(found("color='rgb-icc(1, 2, 3, p, 1)' id='#CMYK'"), None);
 }
 
+/// `xml:lang` is a shorthand for `language` and `country` (XSL-FO 1.1, 7.31.24).
+#[test]
+fn language_and_country_of_the_root_are_that_of_the_document() {
+    for (attributes, expected) in [
+        (r#"language="en" country="GB""#, Some("en-GB")),
+        (r#"language="ja""#, Some("ja")),
+        (r#"xml:lang="de-CH" language="en""#, Some("de-CH")),
+        (r#"country="GB""#, None),
+    ] {
+        let source = format!(
+            r#"<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format" {attributes}><fo:layout-master-set/></fo:root>"#
+        );
+        let tree = FoTreeBuilder::new().parse_str(&source);
+        let language = tree.expect("test: a document").document_lang;
+        assert_eq!(language.as_deref(), expected, "{attributes}");
+    }
+}
+
 #[test]
 fn test_parse_xml_lang_sets_document_lang() {
     let xml = r#"<?xml version="1.0"?>
