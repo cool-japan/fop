@@ -320,6 +320,10 @@ impl FontSetView {
         else {
             return;
         };
+        let first = word.first().map(|run| run.font);
+        if word.iter().all(|run| Some(run.font) == first) {
+            return;
+        }
         let mut found: Vec<FontKey> = Vec::new();
         for run in word.iter() {
             if !found.contains(&run.font) {
@@ -328,7 +332,7 @@ impl FontSetView {
         }
         let is_own = |font: &FontKey| fonts.fonts().contains(font);
         let is_chosen = |font: &FontKey| is_own(font) && matches!(font, FontKey::Face(_));
-        if found.len() < 2 || found.iter().all(is_own) || found.iter().any(is_chosen) {
+        if found.iter().all(is_own) || found.iter().any(is_chosen) {
             return;
         }
         let shows = |font: &FontKey| {
@@ -629,6 +633,10 @@ struct Word {
 
 /// The script of a letter, if it is one that is written in words
 fn word_script(cluster: &str) -> Option<Script> {
+    // Most texts are nothing else, and looking up each letter takes a while.
+    if let [byte] = cluster.as_bytes() {
+        return byte.is_ascii_alphabetic().then_some(Script::Latin);
+    }
     let mut letters = cluster.chars().filter(|c| c.is_alphabetic());
     let script = letters.next()?.script();
     let is_other = matches!(script, Script::Common | Script::Inherited | Script::Unknown)
