@@ -1,6 +1,7 @@
 //! Help, version, formats, validation, messages.
 
 use crate::common::*;
+use crate::support::png_with_profile;
 
 #[test]
 fn help_names_the_program_and_its_unsupported_options() {
@@ -323,37 +324,58 @@ fn warnings(report: &serde_json::Value) -> Vec<&serde_json::Value> {
     events.filter(|event| event["severity"] != "info").collect()
 }
 
-/// The test rendering draws no form XObjects, which SVG pictures become. That is one event for
-/// all pages, which a program finds in the report and can stop at.
+/// The document with three pages, and this in the last two
+fn with_pictures(picture: &str) -> String {
+    let page = "<fo:block break-before=\"page\">a</fo:block>";
+    let blocks = format!("{page}{page}{picture}{page}{picture}");
+    let document = two_pages();
+    let start = document.find("<fo:block").expect("test: a block");
+    let end = document.find("</fo:flow>").expect("test: a flow");
+    format!("{}{blocks}{}", &document[..start], &document[end..])
+}
+
+/// A picture that is used again is a form XObject in the PDF, which was not checked before.
 #[test]
-fn render_verify_says_what_it_does_not_check() {
+fn render_verify_draws_svg_pictures() {
     let dir = Dir::new();
     let picture = "<fo:block><fo:instream-foreign-object>\
          <svg xmlns=\"http://www.w3.org/2000/svg\" width=\"9\" height=\"9\">\
-         <rect width=\"9\" height=\"9\"/></svg></fo:instream-foreign-object></fo:block>";
-    let page = format!("<fo:block break-before=\"page\">a</fo:block>{picture}");
-    let start = two_pages().find("<fo:block").expect("test: a block");
-    let end = two_pages().find("</fo:flow>").expect("test: a flow");
-    let document = format!(
-        "{}{}{}",
-        &two_pages()[..start],
-        page.repeat(3),
-        &two_pages()[end..]
-    );
-    dir.write("svg.fo", document);
-    let run = dir.fop(&[
+         <rect width=\"9\" height=\"9\" opacity=\"0.5\"/></svg>\
+         </fo:instream-foreign-object></fo:block>";
+    dir.write("svg.fo", with_pictures(&picture.repeat(2)));
+    let args = [
         "svg.fo",
         "a.pdf",
         "--render-verify",
+        "--strict",
         "--no-compress",
-        "--output-format",
-        "json",
-    ]);
-    // The first use of a picture is written into the page itself.
+    ];
+    dir.fop(&args)
+        .expect_code(0)
+        .expect_stderr("Render-verify complete (3 pages)");
     let pdf = dir.read("a.pdf");
-    let forms = String::from_utf8_lossy(&pdf).matches(" Do\n").count();
-    assert_eq!(forms, 2);
-    let run = run
+    assert!(String::from_utf8_lossy(&pdf).contains("/Subtype /Form"));
+}
+
+/// The colours of an ICC profile are not converted. That is one event for all pages, which a
+/// program finds in the report and can stop at. With `--strict`, it is a failure.
+#[test]
+fn render_verify_says_what_it_does_not_check() {
+    let dir = Dir::new();
+    dir.write("p.png", png_with_profile());
+    let picture = "<fo:block><fo:external-graphic src=\"p.png\"/></fo:block>";
+    dir.write("icc.fo", with_pictures(picture));
+    let checked = |output: &str, more: &[&str]| {
+        let args = [
+            "icc.fo",
+            output,
+            "--render-verify",
+            "--output-format",
+            "json",
+        ];
+        dir.fop(&[&args[..], more].concat())
+    };
+    let run = checked("a.pdf", &[])
         .expect_code(0)
         .expect_stderr("Render-verify incomplete (3 pages, of which parts were not checked)");
     let report = run.json();
@@ -366,16 +388,95 @@ fn render_verify_says_what_it_does_not_check() {
     let message = event["message"].as_str().expect("test: a text");
     assert!(message.contains("on 2 pages, first on page 2"), "{message}");
 
-    dir.fop(&[
-        "svg.fo",
-        "b.pdf",
-        "--render-verify",
-        "--abort-on",
-        "warning",
-    ])
-    .expect_code(1)
-    .expect_stderr("Stopped by the event verify.not-checked");
+    let run = checked("b.pdf", &["--strict"])
+        .expect_code(3)
+        .expect_stderr("Render-verify is incomplete: a part of the PDF cannot be checked");
+    let report = run.json();
+    assert_eq!(report["kind"], "validation");
+    assert_eq!(report["exit_code"], 3);
+    assert_eq!(warnings(&report).len(), 1);
+
+    let run = checked("b.pdf", &["--abort-on", "warning"])
+        .expect_code(1)
+        .expect_stderr("Stopped by the event verify.not-checked");
+    let report = run.json();
+    assert_eq!(
+        (&report["kind"], &report["code"]),
+        (&"event".into(), &"verify.not-checked".into())
+    );
     assert!(!dir.exists("b.pdf"));
+}
+
+/// The report has what `fop.FopError` of Python and `FopError` of JavaScript have. What is not
+/// known is left out.
+#[test]
+fn json_report_of_a_fatal_error() {
+    let dir = Dir::new();
+    dir.write("data.xml", "<data/>");
+    let sheet = stylesheet("<xsl:value-of select='1 +'/>");
+    let (before, _) = sheet
+        .split_once("<xsl:value-of")
+        .expect("test: the element");
+    let last_line = before.lines().last().map_or(0, |line| line.chars().count());
+    let xslt_place = (before.lines().count(), last_line + 1);
+    dir.write("s.xsl", &sheet);
+    dir.write(
+        "blue.fo",
+        ONE_PAGE.replace("<fo:block>", "\n<fo:block color=\"no-colour\">"),
+    );
+    let (before, _) = ONE_PAGE.split_once("<fo:block>").expect("test: a block");
+    let line = before.matches('\n').count() + 2;
+    // A tag that does not end the last element, in the second line at the third character
+    dir.write(
+        "tag.fo",
+        "<fo:root xmlns:fo=\"http://www.w3.org/1999/XSL/Format\">\n  </a>",
+    );
+    let absent = ();
+    let xslt = ["--xml", "data.xml", "--xsl", "s.xsl", "o.pdf"];
+    for (args, expected) in [
+        (
+            &["tag.fo", "o.pdf"][..],
+            serde_json::json!(["document", absent, "tag.fo", 2, 3]),
+        ),
+        (
+            &["blue.fo", "o.pdf", "--abort-on", "warning"],
+            serde_json::json!(["event", "fo.invalid-property-value", "blue.fo", line, 1]),
+        ),
+        (
+            &["two.fo", "o.pdf", "--limit", "pages=1"],
+            serde_json::json!(["limit", "pages", absent, absent, absent]),
+        ),
+        (
+            &["none.fo", "o.pdf"],
+            serde_json::json!(["io", absent, "none.fo", absent, absent]),
+        ),
+        (
+            &["input.fo", "none/o.pdf"],
+            serde_json::json!(["io", absent, "none", absent, absent]),
+        ),
+        (
+            &xslt,
+            serde_json::json!([
+                "stylesheet",
+                "XPST0003",
+                "s.xsl",
+                xslt_place.0,
+                xslt_place.1
+            ]),
+        ),
+    ] {
+        let run = dir.fop(&[args, &["-q", "--output-format", "json"]].concat());
+        let report = run.json();
+        let found = ["kind", "code", "file", "line", "column"].map(|name| &report[name]);
+        assert_eq!(serde_json::json!(found), expected, "{args:?}: {report:#}");
+        assert_eq!(report["status"], "error");
+    }
+    // stdin has no name.
+    let args = ["-", "o.pdf", "-q", "--output-format", "json"];
+    let report = dir.fop_with_stdin(&args, "<a>").json();
+    assert_eq!(report["kind"], "document");
+    assert_eq!(report.get("file"), None);
+    assert_eq!(report["line"], 1);
 }
 
 /// What an SVG picture loses is an event with the place of the picture. The lines of the crate

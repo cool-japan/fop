@@ -90,16 +90,16 @@ impl Input {
     pub fn check_files(&self) -> CliResult<()> {
         for path in self.files() {
             if !path.exists() {
-                return Err(CliError::io(format!(
-                    "Input file does not exist: {}",
-                    path.display()
-                )));
+                return Err(
+                    CliError::io(format!("Input file does not exist: {}", path.display()))
+                        .in_file(path),
+                );
             }
             if path.is_dir() {
-                return Err(CliError::io(format!(
-                    "Input path is a directory: {}",
-                    path.display()
-                )));
+                return Err(
+                    CliError::io(format!("Input path is a directory: {}", path.display()))
+                        .in_file(path),
+                );
             }
         }
         Ok(())
@@ -138,9 +138,10 @@ pub struct Output {
 #[derive(Debug)]
 pub struct Pdf {
     pub settings: PdfSettings,
-    /// Check the result; the value is the `--strict` flag.
+    /// Check the structure of the result; the value is the `--strict` flag.
     pub validate: Option<bool>,
-    pub render_verify: bool,
+    /// Draw the result; the value is the `--strict` flag.
+    pub render_verify: Option<bool>,
 }
 
 /// Everything there is to know about a run.
@@ -512,7 +513,7 @@ impl Job {
             pdf: Pdf {
                 settings: pdf,
                 validate: validate.then_some(strict),
-                render_verify,
+                render_verify: render_verify.then_some(strict),
             },
             configuration: Arc::new(configured),
             context,
@@ -529,7 +530,8 @@ pub fn check_output_directory(path: &Path) -> CliResult<()> {
     match path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() && !parent.is_dir() => Err(CliError::io(
             format!("Output directory does not exist: {}", parent.display()),
-        )),
+        )
+        .in_file(parent)),
         _ => Ok(()),
     }
 }

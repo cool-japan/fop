@@ -1,6 +1,8 @@
 //! Error categories of the `fop` command and the process exit codes they map to.
 
+use fop_context::Location;
 use std::fmt;
+use std::path::Path;
 
 /// Why a run failed. Every category has its own process exit code, so that
 /// scripts can tell a typing mistake from a broken document or a full disk.
@@ -32,6 +34,18 @@ impl ErrorKind {
     }
 }
 
+/// What programs are told about an error. The library says it for its own errors.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Details {
+    /// A finer category than [`ErrorKind`], by the names of [`fop::ErrorKind`]
+    pub kind: Option<&'static str>,
+    /// Such as the name of an XSLT error or of a limit
+    pub code: Option<String>,
+    pub file: Option<String>,
+    /// In that file
+    pub place: Option<Location>,
+}
+
 /// An error together with its category.
 #[derive(Debug)]
 pub struct CliError {
@@ -39,6 +53,7 @@ pub struct CliError {
     /// The reader of our stdout went away. Nobody is left to read a message,
     /// so only the exit code reports it.
     pub broken_pipe: bool,
+    pub details: Details,
     source: anyhow::Error,
 }
 
@@ -50,8 +65,27 @@ impl CliError {
         Self {
             kind,
             broken_pipe: false,
+            details: Details::default(),
             source,
         }
+    }
+
+    /// The file that the error is about
+    #[must_use]
+    pub fn in_file(mut self, path: &Path) -> Self {
+        self.details.file = Some(path.display().to_string());
+        self
+    }
+
+    /// The name of the category in the JSON report
+    pub fn kind_name(&self) -> &'static str {
+        self.details.kind.unwrap_or(match self.kind {
+            ErrorKind::Conversion => fop::ErrorKind::Conversion.name(),
+            ErrorKind::Usage => fop::ErrorKind::Options.name(),
+            ErrorKind::Validation => "validation",
+            ErrorKind::Io => fop::ErrorKind::Io.name(),
+            ErrorKind::Internal => "internal",
+        })
     }
 
     pub fn usage(message: impl fmt::Display) -> Self {
@@ -117,7 +151,16 @@ impl From<fop::Error> for CliError {
             fop::ErrorKind::Io => ErrorKind::Io,
             _ => ErrorKind::Conversion,
         };
-        Self::new(kind, anyhow::Error::new(error))
+        let details = Details {
+            kind: Some(error.kind().name()),
+            code: error.code().map(str::to_string),
+            file: error.file().map(str::to_string),
+            place: error.location(),
+        };
+        Self {
+            details,
+            ..Self::new(kind, anyhow::Error::new(error))
+        }
     }
 }
 

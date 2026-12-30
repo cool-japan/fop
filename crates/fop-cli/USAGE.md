@@ -158,7 +158,7 @@ Values that say what the program does anyway are not reported.
 | `--pdf-ua` | writes PDF/UA-1, which is tagged PDF with more rules. If the document cannot conform, the conversion fails and lists the reasons. It can be used together with `--pdfa` |
 | `-j N`, `--jobs N` | with a number above 1, a second thread writes the pages while the next ones are laid out; more than two threads are never used. 0 means one per processor. The default is 1. The file is the same in any case |
 | `--validate` | check the PDF: objects, streams, page tree, page contents, fonts, links and bookmarks; `--strict` turns its warnings (such as a link to an object that is on no page) into failures. With `--pdfa` it also checks the rules of ISO 19005 for what this program can write, with `--pdf-ua` those of ISO 14289-1, and in a tagged file whether structure and pages agree. That is not an independent validator |
-| `--render-verify` | read the PDF back and draw its pages, which finds files that are damaged. The reader of this program cannot draw all that the program writes: OpenType fonts with CFF outlines, such as those of Noto CJK, and transparent parts, for example, are not drawn. Each thing of this kind gives the warning `verify.not-checked` with the first page that has it, and the last line says that the check is incomplete. The exit code is 0 all the same, unless `--abort-on warning` is given |
+| `--render-verify` | read the PDF back and draw its pages, which finds files that are damaged. What the reader of this program cannot draw as it is, such as the colours of pictures with a colour profile, or text in a standard font if the computer has no font that can stand in for it, gives the warning `verify.not-checked` with the first page that has it, and the last line says that the check is incomplete. The exit code is 0 all the same, unless `--strict` is given: then it is 3, and no file is written |
 
 ```bash
 fop input.fo output.pdf --title "Technical Manual" --author "Jane Doe" --subject "Version 2"
@@ -384,10 +384,17 @@ With `--xml` and `--xsl`, this is the place in the stylesheet.
 The JSON report is a single object with `status` and `exit_code`; `events`, a list of
 the messages about the document, each with `id`, `severity`, `message`, `params`, and
 `line` and `column` if they are known; `message` and
-`causes` after a failure; `validation` with `--validate` or `--validate-only`;
+`causes` after a failure, with `kind` and, if they are known, `code`, `file`, `line` and `column`;
+`validation` with `--validate` or `--validate-only`;
 and `parsing`, `layout`, `rendering` and `total` with `--stats`. It is written to
 stdout, even with `--quiet`, or to stderr if the document is written to stdout.
 Mistakes on the command line are reported as text only.
+
+`kind` is one of the names that Python and WebAssembly use as well: `options`, `io`, `document`,
+`stylesheet`, `conformance`, `conversion`, `limit`, `timeout`, `cancelled` and `event`; or
+`validation`, if `--validate` or `--render-verify` found the problem, or `internal`. `code` is the
+name of an XSLT error such as `XPST0003`, of a limit such as `pages`, or of the message that has
+stopped the run with `--abort-on`. `file` is missing if the document came from stdin.
 
 ```bash
 fop input.fo output.pdf --stats

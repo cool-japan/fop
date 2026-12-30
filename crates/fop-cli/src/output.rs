@@ -27,10 +27,10 @@ pub fn output_file(path: &Path) -> CliResult<OutputFile> {
             io::ErrorKind::ReadOnlyFilesystem => "Output file is write-protected",
             _ => {
                 let error = anyhow::Error::new(error).context(failed("resolve", path));
-                return CliError::new(ErrorKind::Io, error);
+                return CliError::new(ErrorKind::Io, error).in_file(path);
             }
         };
-        CliError::io(format!("{what}: {}", path.display()))
+        CliError::io(format!("{what}: {}", path.display())).in_file(path)
     })
 }
 
@@ -116,7 +116,8 @@ impl<'s> Writer<'s> {
             Destination::Memory => self.buffer.extend_from_slice(data),
             Destination::File(path, file) => file
                 .write_all(data)
-                .or_error(ErrorKind::Io, || failed("write", path))?,
+                .or_error(ErrorKind::Io, || failed("write", path))
+                .map_err(|error| error.in_file(path))?,
             Destination::Stdout => {
                 self.buffer.extend_from_slice(data);
                 if self.buffer.len() >= BUFFER {
@@ -183,7 +184,8 @@ pub struct Staging(Vec<(PathBuf, StagedFile)>);
 impl Staging {
     fn add(&mut self, path: PathBuf, mut file: StagedFile) -> CliResult<()> {
         file.complete()
-            .or_error(ErrorKind::Io, || failed("write", &path))?;
+            .or_error(ErrorKind::Io, || failed("write", &path))
+            .map_err(|error| error.in_file(&path))?;
         self.0.push((path, file));
         Ok(())
     }
@@ -193,7 +195,8 @@ impl Staging {
     pub fn write(&mut self, path: &Path, file: OutputFile, data: &[u8]) -> CliResult<()> {
         let mut file = create(path, file)?;
         file.write_all(data)
-            .or_error(ErrorKind::Io, || failed("write", path))?;
+            .or_error(ErrorKind::Io, || failed("write", path))
+            .map_err(|error| error.in_file(path))?;
         self.add(path.to_path_buf(), file)
     }
 
@@ -206,13 +209,16 @@ impl Staging {
         self.0.iter_mut().map(|(path, file)| {
             file.read()
                 .or_error(ErrorKind::Io, || failed("read back", path))
+                .map_err(|error| error.in_file(path))
         })
     }
 
     /// Give all files their final names, which are returned.
     pub fn commit(self) -> CliResult<Vec<PathBuf>> {
-        StagedFile::commit_all(self.0)
-            .or_else(|(path, error)| Err(error).or_error(ErrorKind::Io, || failed("write", &path)))
+        StagedFile::commit_all(self.0).map_err(|(path, error)| {
+            let error = anyhow::Error::new(error).context(failed("write", &path));
+            CliError::new(ErrorKind::Io, error).in_file(&path)
+        })
     }
 }
 
@@ -220,7 +226,8 @@ impl Staging {
 pub fn create(path: &Path, file: OutputFile) -> CliResult<StagedFile> {
     let file = file
         .create()
-        .or_error(ErrorKind::Io, || failed("write", path))?;
+        .or_error(ErrorKind::Io, || failed("write", path))
+        .map_err(|error| error.in_file(path))?;
     if let Some(path) = file.temporary_path() {
         signals::note_file(path);
     }

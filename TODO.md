@@ -58,12 +58,10 @@ properties and index elements. They are to give a warning or an error.
 - What a missing required property does (see `docs/LIMITATIONS.md`). Proposal: a message with
   the place, and the document goes on without the object, as for a picture that is missing.
 - `xml:id` as a target of references. Proposal: a warning, because XSL-FO only defines `id`.
-- The kind, code, file, line and column of a fatal error as fields of the JSON report, as in
-  Python. Proposal: yes; it only adds fields.
 - Times of the steps in `Report` and in `Result` of Python. Proposal: yes, later.
 - `[workspace.lints]` with `unsafe_code = "forbid"` and `clippy::unwrap_used`. Proposal: yes.
 - An address for reports of weaknesses (`SECURITY.md`), and a README for `fop-xslt` before it
   is published. Proposal: both before the release.
-- The PDF reader does not draw CFF fonts, form XObjects and soft masks, which the program
-  writes itself; `--render-verify` says so. Proposal: these three first, before what only files
-  of other programs have.
+- The PDF reader takes the colours of ICC profiles as device colours, which `--render-verify`
+  reports. It is the only gap that is known for the files of the program. Proposal: profiles with
+  a matrix and curves, such as sRGB, first.

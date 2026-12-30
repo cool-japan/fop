@@ -18,16 +18,16 @@ pub struct FontOptions {
 impl FontOptions {
     pub fn new(files: Vec<PathBuf>, directories: Vec<PathBuf>, system: bool) -> CliResult<Self> {
         if let Some(file) = files.iter().find(|file| !file.is_file()) {
-            return Err(CliError::io(format!(
-                "Font file does not exist: {}",
-                file.display()
-            )));
+            return Err(
+                CliError::io(format!("Font file does not exist: {}", file.display())).in_file(file),
+            );
         }
         if let Some(directory) = directories.iter().find(|directory| !directory.is_dir()) {
             return Err(CliError::io(format!(
                 "Font directory does not exist: {}",
                 directory.display()
-            )));
+            ))
+            .in_file(directory));
         }
         Ok(Self {
             files,
@@ -101,7 +101,8 @@ pub fn with_patterns(mut context: Context, options: &[String]) -> CliResult<Cont
             return Err(CliError::io(format!(
                 "File with hyphenation patterns does not exist: {}",
                 path.display()
-            )));
+            ))
+            .in_file(path));
         }
     }
     Ok(context)

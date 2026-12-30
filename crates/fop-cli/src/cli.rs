@@ -3,7 +3,7 @@
 //! This is only the grammar. What the options mean, which of them exclude each
 //! other and which are not supported yet is decided in [`crate::job`].
 
-use clap::{ArgAction, Parser};
+use clap::{ArgAction, ArgGroup, Parser};
 use fop_render::PdfALevel;
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -76,7 +76,8 @@ older file with its name is as it was.";
     long_about = LONG_ABOUT,
     after_long_help = EXAMPLES,
     after_help = "Use --help for examples, exit codes and unsupported options.",
-    disable_version_flag = true
+    disable_version_flag = true,
+    group = ArgGroup::new("checks").multiple(true)
 )]
 pub struct Cli {
     /// Input and output file; only the output file if --fo or --xml is given ('-' for stdin/stdout)
@@ -325,15 +326,15 @@ pub struct Cli {
     pub relaxed: bool,
 
     /// Check the structure of the generated PDF; on failure nothing is written
-    #[arg(long)]
+    #[arg(long, group = "checks")]
     pub validate: bool,
 
-    /// Treat warnings of --validate as failures
-    #[arg(long, requires = "validate")]
+    /// Treat warnings of --validate, and what --render-verify cannot check, as failures
+    #[arg(long, requires = "checks")]
     pub strict: bool,
 
     /// Read the generated PDF back and rasterize it; on failure nothing is written
-    #[arg(long)]
+    #[arg(long, group = "checks")]
     pub render_verify: bool,
 
     // ========== Messages ==========

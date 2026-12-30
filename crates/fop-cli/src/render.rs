@@ -75,7 +75,7 @@ pub fn convert(
 
 fn is_held(job: &Job) -> bool {
     let pdf = &job.pdf;
-    pdf.validate.is_some() || pdf.render_verify || pdf.settings.compliance.is_some()
+    pdf.validate.is_some() || pdf.render_verify.is_some() || pdf.settings.compliance.is_some()
 }
 
 /// The files of a document with one for each page

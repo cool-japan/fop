@@ -248,7 +248,7 @@ fn run(
             reporter.finish_phase("Written to stdout", phase.elapsed());
         }
         Finished::Files(mut staging) => {
-            let is_checked = job.pdf.validate.is_some() || job.pdf.render_verify;
+            let is_checked = job.pdf.validate.is_some() || job.pdf.render_verify.is_some();
             if is_checked && format == Format::Pdf {
                 for document in staging.read() {
                     check_pdf(job, &session, &document?, &mut reporter, validation)?;
@@ -414,7 +414,7 @@ fn check_pdf(
         *validation = Some(report);
         outcome?;
     }
-    if job.pdf.render_verify {
+    if let Some(strict) = job.pdf.render_verify {
         reporter.start_phase("Render-verifying PDF...");
         let phase = Instant::now();
         let report = |event| {
@@ -432,6 +432,15 @@ fn check_pdf(
             }
         };
         reporter.finish_phase(&text, phase.elapsed());
+        if strict && rendering.gaps > 0 {
+            return Err(CliError::validation(format!(
+                "Render-verify is incomplete: {} of the PDF cannot be checked",
+                match rendering.gaps {
+                    1 => "a part".to_string(),
+                    count => format!("{count} parts"),
+                }
+            )));
+        }
     }
     Ok(())
 }

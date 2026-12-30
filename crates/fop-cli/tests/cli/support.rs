@@ -64,3 +64,33 @@ pub fn picture_document(src: &str) -> String {
     );
     ONE_PAGE.replace("</fo:block>\n    ", &picture)
 }
+
+/// A PNG picture of 9 x 9 red pixels with an ICC profile, of which only the header is there
+pub fn png_with_profile() -> Vec<u8> {
+    let chunk = |kind: &[u8; 4], data: &[u8]| {
+        let content = [kind, data].concat();
+        // The CRC of the PNG specification, annex D
+        let crc = content.iter().fold(u32::MAX, |crc, byte| {
+            (0..8).fold(crc ^ u32::from(*byte), |crc, _| {
+                (crc >> 1) ^ if crc & 1 == 1 { 0xEDB8_8320 } else { 0 }
+            })
+        });
+        let length = (data.len() as u32).to_be_bytes();
+        [&length[..], &content, &(!crc).to_be_bytes()].concat()
+    };
+    let compressed = |data: &[u8]| oxiarc_deflate::zlib_compress(data, 6).expect("test: compress");
+    let mut profile = vec![0; 132];
+    profile[3] = 132;
+    profile[8] = 2; // the version
+    profile[12..24].copy_from_slice(b"mntrRGB XYZ ");
+    profile[36..40].copy_from_slice(b"acsp");
+    let rows = [vec![0], [255, 0, 0].repeat(9)].concat().repeat(9);
+    [
+        b"\x89PNG\r\n\x1A\n".to_vec(),
+        chunk(b"IHDR", &[0, 0, 0, 9, 0, 0, 0, 9, 8, 2, 0, 0, 0]),
+        chunk(b"iCCP", &[&b"p\0\0"[..], &compressed(&profile)].concat()),
+        chunk(b"IDAT", &compressed(&rows)),
+        chunk(b"IEND", &[]),
+    ]
+    .concat()
+}
