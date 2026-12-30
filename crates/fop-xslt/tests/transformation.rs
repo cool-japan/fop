@@ -660,6 +660,45 @@ fn catalogs_say_where_things_are() {
     }
 }
 
+/// On Windows, stylesheets and documents name files by paths too, and those name others.
+#[test]
+fn files_can_be_named_by_paths_with_a_drive() {
+    let named = |name: &str, more: &str| {
+        let template = format!("<xsl:template name=\"{name}\">{name}</xsl:template>");
+        stylesheet(&format!("{more}{template}"))
+    };
+    let shared = files(&[
+        (
+            "file:///C:/my styles/a.xsl",
+            &named("a", "<xsl:include href=\"sub/b.xsl\"/>"),
+        ),
+        ("file:///C:/my styles/sub/b.xsl", &named("b", "")),
+        ("file:///C:/my styles/a.xml", "<a>data</a>"),
+        (
+            "file:///C:/my styles/a.dtd",
+            "<!ENTITY e SYSTEM 'part.txt'>",
+        ),
+        ("file:///C:/my styles/part.txt", "part"),
+    ]);
+    for directory in [r"C:\my styles\", "C:/my styles/", "file:///C:/my%20styles/"] {
+        let sheet = stylesheet(&format!(
+            "<xsl:import href=\"{directory}a.xsl\"/><xsl:template match=\"/\">\
+             <fo:root><fo:page-sequence master-reference=\"p\"><fo:flow flow-name=\"f\">\
+             <fo:block><xsl:call-template name=\"a\"/>,<xsl:call-template name=\"b\"/>,\
+             <xsl:value-of select=\"document('{directory}a.xml')/a\"/>,\
+             <xsl:value-of select=\"a\"/></fo:block></fo:flow></fo:page-sequence></fo:root>\
+             </xsl:template>"
+        ));
+        for document in [
+            format!("<!DOCTYPE a [<!ENTITY e SYSTEM '{directory}part.txt'>]><a>&e;</a>"),
+            format!("<!DOCTYPE a SYSTEM '{directory}a.dtd'><a>&e;</a>"),
+        ] {
+            let run = Run::with(Arc::clone(&shared), &sheet, &document);
+            assert_eq!(run.text(), "a,b,data,part", "{document}");
+        }
+    }
+}
+
 /// Counts what is read.
 struct Counting(Arc<dyn ResourceResolver>, std::sync::Mutex<Vec<String>>);
 

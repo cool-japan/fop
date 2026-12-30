@@ -363,7 +363,7 @@ impl Job {
         let targets = [output.as_ref().map(|o| &o.target), fo_output.as_ref()];
         if let [Some(first), Some(second)] = targets {
             let is_same = match (first.file(), second.file()) {
-                (Some(first), Some(second)) => first == second || same_file(first, second),
+                (Some(first), Some(second)) => same_target(first, second),
                 (first, second) => first == second,
             };
             if is_same {
@@ -612,6 +612,8 @@ fn catalog_files(options: Vec<OsString>, variable: Option<OsString>) -> CliResul
         let before = files.len();
         for name in variable.iter().flat_map(|names| names.split_whitespace()) {
             let path = match Uri::parse(name) {
+                // No scheme has a single letter: this is a path without a root on a drive.
+                Ok(uri) if uri.scheme().len() == 1 => name.into(),
                 Ok(uri) => uri.to_file_path().or_error(ErrorKind::Usage, || {
                     format!("XML_CATALOG_FILES has {name}, which is not a file")
                 })?,
@@ -703,6 +705,29 @@ fn refuse_source<'f>(mut sources: impl Iterator<Item = &'f Path>, target: &Path)
         ))),
         None => Ok(()),
     }
+}
+
+/// Whether two outputs, which need not exist yet, would be one file
+fn same_target(a: &Path, b: &Path) -> bool {
+    if a == b || same_file(a, b) {
+        return true;
+    }
+    let (Some(first), Some(second)) = (a.file_name(), b.file_name()) else {
+        return false;
+    };
+    let is_same_name = if cfg!(windows) {
+        let lower = |name: &OsStr| name.to_string_lossy().to_lowercase();
+        lower(first) == lower(second)
+    } else {
+        first == second
+    };
+    let directory = |path: &Path| match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+        _ => PathBuf::from("."),
+    };
+    // Where one of them is a link, the other one is not the same.
+    let is_new = |path: &Path| fs::symlink_metadata(path).is_err();
+    is_same_name && is_new(a) && is_new(b) && same_file(&directory(a), &directory(b))
 }
 
 fn same_file(a: &Path, b: &Path) -> bool {

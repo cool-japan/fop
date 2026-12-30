@@ -299,11 +299,23 @@ impl oxixml_xslt::Resolver for Loader {
     /// The catalogs come in here, so that what a file refers to in turn is relative to
     /// the place at which it is found.
     fn resolve_uri(&self, href: &str, base: Option<&str>) -> String {
-        let uri = resolve_uri(href, base);
+        let base = base.map(|base| uri_of_drive(base).unwrap_or_else(|| base.to_string()));
+        let uri = resolve_uri(href, base.as_deref());
+        let uri = uri_of_drive(&uri).unwrap_or(uri);
         let catalogs = self.0.catalogs.as_ref();
         let found = catalogs.and_then(|catalogs| catalogs.uri(&self.0.ctx, &uri));
-        found.unwrap_or(uri)
+        found.map_or(uri, |found| uri_of_drive(&found).unwrap_or(found))
     }
+}
+
+/// The `file:` URI for a path such as `C:\styles\a.xsl`. The XSLT processor takes the backslashes
+/// for a mistake, so nothing could be relative to such a file.
+fn uri_of_drive(text: &str) -> Option<String> {
+    if text.chars().nth(1) != Some(':') {
+        return None;
+    }
+    let uri = Uri::parse(text).ok()?;
+    (uri.scheme() == "file").then(|| uri.to_string())
 }
 
 /// The parts of a document that are in other files, and whether they may be read
@@ -344,7 +356,13 @@ impl<'a> Entities<'a> {
     /// the files that it leads to.
     fn find(&self, entity: &ExternalEntity<'_>) -> (String, ResourceKind) {
         let Loader(inner) = self.loader;
-        let location = entity.location();
+        // Its file can be named by a path with a drive, or be named in such a file.
+        let base = entity.base_uri.and_then(uri_of_drive);
+        let location = match base {
+            Some(base) => resolve_uri(entity.system_id, Some(&base)),
+            None => entity.location(),
+        };
+        let location = uri_of_drive(&location).unwrap_or(location);
         let catalogs = inner.catalogs.as_ref();
         let found =
             catalogs.and_then(|catalogs| catalogs.entity(&inner.ctx, entity.public_id, &location));
@@ -479,6 +497,20 @@ pub(crate) fn location_of(position: &SourcePosition) -> Option<Location> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_paths_with_a_drive_become_uris() {
+        for (text, expected) in [
+            (r"C:\a b\x.xsl", Some("file:///C:/a%20b/x.xsl")),
+            ("c:/x.xsl", Some("file:///c:/x.xsl")),
+            ("c:x.xsl", None),
+            ("x.xsl", None),
+            ("file:///C:/x.xsl", None),
+            ("", None),
+        ] {
+            assert_eq!(uri_of_drive(text).as_deref(), expected, "{text}");
+        }
+    }
 
     #[test]
     fn encoded_dots_leave_a_directory() {

@@ -196,9 +196,32 @@ fn catalogs_come_from_options_and_the_environment() {
         files(&["a", ""], Some(" b  file:///etc/c%20d ")),
         paths(&["a", "b", "/etc/c d"])
     );
+    assert_eq!(files(&[""], Some("C:a.xml")), paths(&["C:a.xml"]));
+    #[cfg(windows)]
+    assert_eq!(
+        files(&[""], Some(r"C:\a.xml file:///C:/c%20d")),
+        paths(&[r"C:\a.xml", r"C:\c d"])
+    );
     assert!(files(&[""], None).is_err());
     assert!(files(&[""], Some(" ")).is_err());
     assert!(files(&[""], Some("http://example.org/c")).is_err());
+}
+
+#[test]
+fn two_names_can_mean_one_output() {
+    let directory = tempfile::tempdir().expect("test: directory");
+    let path = |name: &str| directory.path().join(name);
+    fs::create_dir(path("sub")).expect("test: directory");
+    assert!(same_target(&path("a.fo"), &path("a.fo")));
+    assert!(same_target(&path("a.fo"), &path("sub/../a.fo")));
+    assert!(same_target(
+        Path::new("no-such.fo"),
+        Path::new("./no-such.fo")
+    ));
+    assert!(!same_target(&path("a.fo"), &path("b.fo")));
+    assert!(!same_target(&path("a.fo"), &path("sub/a.fo")));
+    assert!(!same_target(&path("a.fo"), &path("none/a.fo")));
+    assert_eq!(same_target(&path("a.fo"), &path("A.FO")), cfg!(windows));
 }
 
 #[cfg(feature = "xslt")]
