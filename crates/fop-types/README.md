@@ -9,7 +9,7 @@ Basic types: lengths, colours, geometry, font metrics, errors and diagnostics.
 Part of [COOLJAPAN FOP](https://github.com/cool-japan/fop), an independent XSL-FO
 processor in Rust. It is not a product of the Apache Software Foundation.
 
-**Check the output of version 0.2.0 before you use it.** The programming
+**Check the output of version 0.2.1 before you use it.** The programming
 interface can still change. What does not work yet is in
 [LIMITATIONS.md](../../docs/LIMITATIONS.md).
 

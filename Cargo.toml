@@ -30,7 +30,7 @@ default-members = [
 ]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 authors = ["COOLJAPAN OU (Team KitaSan)"]
 license = "Apache-2.0"
@@ -116,19 +116,19 @@ fop-pdf-renderer = { workspace = true }
 [workspace.dependencies]
 # Internal fop-* crates
 # The library of the package at the top; the front ends choose its features.
-fop = { path = ".", version = "0.2.0", default-features = false }
-fop-types = { path = "crates/fop-types", version = "0.2.0" }
-fop-context = { path = "crates/fop-context", version = "0.2.0" }
+fop = { path = ".", version = "0.2.1", default-features = false }
+fop-types = { path = "crates/fop-types", version = "0.2.1" }
+fop-context = { path = "crates/fop-context", version = "0.2.1" }
 # Features add up over the whole tree, so the libraries take these two without
 # their defaults, and only the front ends switch features on. Otherwise fop-wasm
 # would contain the access to files and the tables of ICU.
-fop-resources = { path = "crates/fop-resources", version = "0.2.0", default-features = false }
-fop-fonts = { path = "crates/fop-fonts", version = "0.2.0", default-features = false }
-fop-core = { path = "crates/fop-core", version = "0.2.0" }
-fop-xslt = { path = "crates/fop-xslt", version = "0.2.0" }
-fop-layout = { path = "crates/fop-layout", version = "0.2.0" }
-fop-render = { path = "crates/fop-render", version = "0.2.0", default-features = false }
-fop-pdf-renderer = { path = "crates/fop-pdf-renderer", version = "0.2.0" }
+fop-resources = { path = "crates/fop-resources", version = "0.2.1", default-features = false }
+fop-fonts = { path = "crates/fop-fonts", version = "0.2.1", default-features = false }
+fop-core = { path = "crates/fop-core", version = "0.2.1" }
+fop-xslt = { path = "crates/fop-xslt", version = "0.2.1" }
+fop-layout = { path = "crates/fop-layout", version = "0.2.1" }
+fop-render = { path = "crates/fop-render", version = "0.2.1", default-features = false }
+fop-pdf-renderer = { path = "crates/fop-pdf-renderer", version = "0.2.1" }
 # External dependencies
 thiserror = "2.0"
 log = "0.4"

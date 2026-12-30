@@ -1,6 +1,6 @@
 # Limitations
 
-This page describes version 0.2.0 and is based on tests and on conversions with the
+This page describes version 0.2.1 and is based on tests and on conversions with the
 `fop` command. Versions 0.1.x have the same limits and more: up to 0.1.2 they were
 described as complete and ready for production, which was wrong.
 
