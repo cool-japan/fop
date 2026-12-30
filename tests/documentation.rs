@@ -219,6 +219,116 @@ fn every_crate_takes_the_lints_of_the_workspace() {
     assert!(root.contains("\n[lints]\nworkspace = true\n"));
 }
 
+/// The script of a step of pypi-publish.yml
+#[cfg(unix)]
+fn step_of_the_workflow(id: &str) -> String {
+    let workflow = read(".github/workflows/pypi-publish.yml");
+    let (_, step) = workflow
+        .split_once(&format!("\n        id: {id}\n"))
+        .expect("test: the step");
+    let (_, script) = step.split_once("\n        run: |\n").expect("test: script");
+    script
+        .lines()
+        .map_while(|line| line.strip_prefix("          "))
+        .fold(String::new(), |script, line| script + line + "\n")
+}
+
+#[cfg(unix)]
+fn run_step(id: &str, directory: &Path, variables: &[(&str, &str)]) -> (bool, String) {
+    let output = std::process::Command::new("bash")
+        .args(["-e", "-c", &step_of_the_workflow(id)])
+        .envs(variables.iter().copied())
+        .current_dir(directory)
+        .output()
+        .expect("test: bash");
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    (output.status.success(), text)
+}
+
+/// Only a tag of a release, or the choice to publish together with that tag, publishes.
+#[cfg(unix)]
+#[test]
+fn the_python_workflow_publishes_only_the_version_of_the_tag() {
+    let directory = tempfile::tempdir().expect("test: directory");
+    let place = directory.path();
+    let result = place.join("output");
+    let result_name = result.to_string_lossy().into_owned();
+    std::fs::create_dir_all(place.join("crates/fop-python")).expect("test: directory");
+    let write = |cargo: &str, python: &str| {
+        let [cargo, python] = [
+            ("Cargo.toml", cargo),
+            ("crates/fop-python/pyproject.toml", python),
+        ]
+        .map(|(name, version)| {
+            let text = read(name).replace(
+                &format!("\nversion = \"{}\"\n", env!("CARGO_PKG_VERSION")),
+                &format!("\nversion = \"{version}\"\n"),
+            );
+            std::fs::write(place.join(name), text)
+        });
+        cargo.and(python).expect("test: file");
+    };
+    let decide = |event: &str, target: &str, tag: &str| {
+        std::fs::write(&result, "").expect("test: file");
+        let variables = [
+            ("EVENT", event),
+            ("TARGET", target),
+            ("TAG", tag),
+            ("GITHUB_OUTPUT", &result_name),
+        ];
+        let (is_good, text) = run_step("decide", place, &variables);
+        let written = std::fs::read_to_string(&result).expect("test: file");
+        assert_eq!(is_good, !written.is_empty(), "{text}");
+        if is_good {
+            written
+        } else {
+            text
+        }
+    };
+    let publishes = "version=1.2.3\npublish=true\n";
+    let only_tests = "version=1.2.3\npublish=false\n";
+    let manual = "workflow_dispatch";
+    write("1.2.3", "1.2.3");
+    assert_eq!(decide("push", "", "v1.2.3"), publishes);
+    assert_eq!(decide(manual, "pypi", "v1.2.3"), publishes);
+    for tag in ["v1.2.3-rc.1", "v1.2.3rc1", "v1.2.3.dev1", "v2"] {
+        assert_eq!(decide("push", "", tag), only_tests, "{tag}");
+        let expected = "::error::to publish, give the version tag v1.2.3\n";
+        assert_eq!(decide(manual, "pypi", tag), expected, "{tag}");
+    }
+    assert_eq!(decide(manual, "none", ""), only_tests);
+    assert_eq!(decide(manual, "none", "v1.2.3"), only_tests);
+    let other = "::error::the tag is v1.2.4, and the version 1.2.3\n";
+    assert_eq!(decide("push", "", "v1.2.4"), other);
+    assert_eq!(decide(manual, "pypi", "v1.2.4"), other);
+    write("1.2.3", "1.2.2");
+    assert_eq!(
+        decide("push", "", "v1.2.3"),
+        "::error::pyproject.toml has version 1.2.2, and Cargo.toml 1.2.3\n"
+    );
+    write("1.2.3-rc.1", "1.2.3-rc.1");
+    assert!(decide("push", "", "v1.2.3-rc.1").ends_with("publish=false\n"));
+}
+
+#[cfg(unix)]
+#[test]
+fn the_python_workflow_publishes_only_the_expected_files() {
+    let directory = tempfile::tempdir().expect("test: directory");
+    let dist = directory.path().join("dist");
+    std::fs::create_dir(&dist).expect("test: directory");
+    let write = |name: &str| std::fs::write(dist.join(name), "").expect("test: file");
+    let is_good = || run_step("files", directory.path(), &[("VERSION", "1.2.3")]).0;
+    for platform in ["a_x86_64", "a_aarch64", "b_x86_64", "b_arm64", "win_amd64"] {
+        write(&format!("fop2-1.2.3-cp39-abi3-{platform}.whl"));
+    }
+    assert!(!is_good(), "the source is missing");
+    write("fop2-1.2.3.tar.gz");
+    assert!(is_good());
+    std::fs::remove_file(dist.join("fop2-1.2.3.tar.gz")).expect("test: file");
+    write("fop2-1.2.4.tar.gz");
+    assert!(!is_good(), "another version");
+}
+
 /// The packages declare Apache-2.0, so the text has to be that licence, word for
 /// word. Only the line that the licence tells users to fill in may differ. The
 /// hash is that of <https://www.apache.org/licenses/LICENSE-2.0.txt> without its

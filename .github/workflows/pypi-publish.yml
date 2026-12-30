@@ -1,5 +1,9 @@
 # PyPI Publishing Workflow for FOP
-# Builds and publishes Python wheels to PyPI using maturin
+# Builds Python wheels using maturin, tests each one, and publishes them to PyPI
+#
+# It publishes only if a tag such as v0.2.0 is pushed, or if a manual run asks for it, and in
+# both cases only if the tag is that of the version in Cargo.toml and pyproject.toml. Other
+# tags, such as v0.2.0-rc.1, build and test.
 
 name: PyPI Publish
 
@@ -10,13 +14,13 @@ on:
       publish_target:
         description: 'Publish target'
         required: true
-        default: 'pypi'
+        default: 'none'
         type: choice
         options:
-          - pypi
           - none
+          - pypi
       version_tag:
-        description: 'Version tag (e.g., v0.1.0)'
+        description: 'Version tag (e.g., v0.1.0), required to publish'
         required: false
         type: string
 
@@ -27,11 +31,55 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
-  MATURIN_VERSION: "1.8"
+
+permissions:
+  contents: read
 
 jobs:
+  # Compares the versions, and decides whether this run publishes
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.decide.outputs.version }}
+      publish: ${{ steps.decide.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # tests/documentation.rs runs this script.
+      - name: Compare the tag with the versions
+        id: decide
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          TARGET: ${{ inputs.publish_target }}
+          TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.version_tag }}
+        run: |
+          set -euo pipefail
+          version=$(sed -n '/^\[workspace\.package\]/,/^\[package\]/s/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          package=$(sed -n '/^\[project\]/,/^\[tool/s/^version = "\(.*\)"$/\1/p' crates/fop-python/pyproject.toml)
+          fail() { echo "::error::$1"; exit 1; }
+          [ -n "$version" ] || fail "Cargo.toml has no version"
+          [ "$package" = "$version" ] || fail "pyproject.toml has version $package, and Cargo.toml $version"
+          is_release=false
+          if [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            is_release=true
+            [ "$TAG" = "v$version" ] || fail "the tag is $TAG, and the version $version"
+          fi
+          publish=false
+          if [ "$EVENT" = push ]; then
+            publish=$is_release
+          elif [ "$TARGET" = pypi ]; then
+            [ $is_release = true ] || fail "to publish, give the version tag v$version"
+            publish=true
+          fi
+          echo "version $version, publish: $publish"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+
   # Build wheels for Linux (x86_64, aarch64)
+  # One wheel per platform (abi3) is for CPython 3.9 and all later versions.
   linux:
+    needs: version
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -45,7 +93,7 @@ jobs:
         uses: PyO3/maturin-action@v1
         with:
           target: ${{ matrix.target }}
-          args: --release --out dist --find-interpreter
+          args: --release --out dist
           manylinux: auto
           working-directory: crates/fop-python
 
@@ -57,6 +105,7 @@ jobs:
 
   # Build wheels for macOS (x86_64 and arm64)
   macos:
+    needs: version
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
@@ -72,7 +121,7 @@ jobs:
         uses: PyO3/maturin-action@v1
         with:
           target: ${{ matrix.target }}
-          args: --release --out dist --find-interpreter
+          args: --release --out dist
           working-directory: crates/fop-python
 
       - name: Upload wheels
@@ -83,6 +132,7 @@ jobs:
 
   # Build wheels for Windows
   windows:
+    needs: version
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -91,7 +141,7 @@ jobs:
         uses: PyO3/maturin-action@v1
         with:
           target: x64
-          args: --release --out dist --find-interpreter
+          args: --release --out dist
           working-directory: crates/fop-python
 
       - name: Upload wheels
@@ -102,6 +152,7 @@ jobs:
 
   # Build source distribution
   sdist:
+    needs: version
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -119,12 +170,79 @@ jobs:
           name: wheels-sdist
           path: crates/fop-python/dist
 
+  # Install each wheel where it can run, and run the tests of the Python module with it
+  test:
+    needs: [version, linux, macos, windows]
+    runs-on: ${{ matrix.platform.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        platform:
+          - { os: ubuntu-latest, wheel: linux-x86_64 }
+          - { os: ubuntu-24.04-arm, wheel: linux-aarch64 }
+          - { os: macos-15-intel, wheel: macos-x86_64-apple-darwin }
+          - { os: macos-latest, wheel: macos-aarch64-apple-darwin }
+          - { os: windows-latest, wheel: windows }
+        python: ['3.9', '3.14']
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: wheels-${{ matrix.platform.wheel }}
+          path: dist
+
+      - name: Install the wheel
+        shell: bash
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          python -m pip install --no-index --only-binary :all: --find-links dist "fop2==$VERSION"
+
+      - name: Test the wheel
+        shell: bash
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: python crates/fop-python/tests/wheel.py "$VERSION"
+
+  # The same with what pip builds from the source distribution
+  test-sdist:
+    needs: [version, sdist]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: wheels-sdist
+          path: dist
+
+      - name: Build and install the source distribution
+        shell: bash
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: python -m pip install "dist/fop2-$VERSION.tar.gz"
+
+      - name: Test the package
+        shell: bash
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: python crates/fop-python/tests/wheel.py "$VERSION"
+
   # Publish to PyPI
   publish:
     name: Publish to PyPI
     runs-on: ubuntu-latest
-    needs: [linux, macos, windows, sdist]
-    if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) || inputs.publish_target == 'pypi'
+    needs: [version, linux, macos, windows, sdist, test, test-sdist]
+    if: needs.version.outputs.publish == 'true'
     environment:
       name: pypi
       url: https://pypi.org/project/fop2/
@@ -138,8 +256,23 @@ jobs:
           merge-multiple: true
           path: dist
 
-      - name: List dist contents
-        run: ls -la dist/
+      # tests/documentation.rs runs this script.
+      - name: Check the files
+        id: files
+        shell: bash
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          ls -la dist/
+          for file in dist/*; do
+            case "$file" in
+              "dist/fop2-$VERSION-cp39-abi3-"*.whl | "dist/fop2-$VERSION.tar.gz") ;;
+              *) echo "::error::$file is not of version $VERSION"; exit 1 ;;
+            esac
+          done
+          count=$(ls dist | wc -l)
+          [ "$count" -eq 6 ] || { echo "::error::$count files in place of 5 wheels and the source"; exit 1; }
 
       # Publish to PyPI
       - name: Publish to PyPI

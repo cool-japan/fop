@@ -13,7 +13,7 @@ import threading
 import types
 
 import fop
-from support import FILES, FONT, PACKAGE, PAGE, TEXT, bmp, directory, engine, ids, picture, raises
+from support import CRATE, FILES, FONT, PAGE, TEXT, bmp, directory, engine, ids, picture, raises
 
 
 def test_font_bytes_are_in_the_pdf():
@@ -453,7 +453,8 @@ def test_examples_of_the_readme():
 
 
 def test_examples_of_the_guide():
-    guide = PACKAGE / "GUIDE.md"
+    # This is not a part of the package of this crate.
+    guide = CRATE.parent.parent / "docs" / "README.md"
     if not guide.exists():
         return
     text = guide.read_text(encoding="utf-8")
