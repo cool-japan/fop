@@ -8,8 +8,6 @@
 | older 0.2.x | no; update to the newest one |
 | 0.1.x | no |
 
-0.2.0 is in development. Until it is published, fixes go into its development branch.
-
 ## Reporting a weakness
 
 Please do not open a public issue. Use the private form of GitHub: open the

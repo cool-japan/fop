@@ -5,7 +5,8 @@ mod support;
 
 use fop_context::Context;
 use fop_fonts::{
-    ChosenFonts, FontKey, FontRequest, FontSetBuilder, FontSetView, HanForms, LanguageTag, Slant,
+    ChosenFonts, FontKey, FontPolicy, FontRequest, FontSetBuilder, FontSetView, HanForms,
+    LanguageTag, Slant, StandardFonts,
 };
 use fop_types::font_metrics::StandardFont;
 use support::build_font::{collection, FontBuilder};
@@ -373,6 +374,51 @@ fn a_symbol_font_is_only_used_when_asked_for() {
         events(&sink, "code"),
         [("fonts.glyph-missing", "U+0416".to_owned())]
     );
+}
+
+/// Fonts for emoji show them as pictures or in layers of colours, and what they have for an
+/// outline is empty. A PDF file with such a font would show nothing, without any event.
+#[test]
+fn colours_are_no_outlines() {
+    // A glyph of this width has no outline here.
+    let emoji = FontBuilder::new("Emoji").char('A', 600).char('😀', 100);
+    let show = |fonts: &[FontBuilder], need_embedding| {
+        let (ctx, sink) = context();
+        let set = FontSetBuilder::new().add_bytes(collection(fonts).into());
+        let policy = FontPolicy {
+            need_embedding,
+            standard_fonts: StandardFonts::ByName,
+        };
+        let view = FontSetView::new(set.build(&ctx).expect("test: not stopped"), policy);
+        let runs = runs(&view, &ctx, &FontRequest::new("Emoji"), "A😀");
+        let missing = [("fonts.glyph-missing", "😀".to_owned())];
+        let expected = if runs.len() > 1 && runs[1].1 == "?" {
+            &missing[..]
+        } else {
+            &[]
+        };
+        assert_eq!(events(&sink, "character"), expected);
+        runs
+    };
+    let (all, letter) = ([("A😀", "0")], [("A", "0"), ("😀", "?")]);
+    for (table, in_pixels) in [
+        (b"sbix", &all[..]),
+        (b"CBDT", &all),
+        (b"COLR", &all),
+        // Nothing draws these pictures.
+        (b"SVG ", &letter),
+    ] {
+        let emoji = emoji.clone().table(table, vec![0; 4]);
+        let alone = std::slice::from_ref(&emoji);
+        assert_eq!(show(alone, false), pairs(in_pixels), "{table:?}");
+        assert_eq!(show(alone, true), pairs(&letter), "{table:?}");
+        // Another font has an outline.
+        let outlines = FontBuilder::new("Outlines").char('😀', 900);
+        let expected = pairs(&[("A", "0"), ("😀", "1")]);
+        assert_eq!(show(&[emoji, outlines], true), expected, "{table:?}");
+    }
+    // Without colours it is the font that wants the character to be blank.
+    assert_eq!(show(&[emoji], true), pairs(&all));
 }
 
 #[test]

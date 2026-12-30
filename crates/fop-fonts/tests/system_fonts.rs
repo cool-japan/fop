@@ -7,11 +7,13 @@
 mod support;
 
 use fop_fonts::{
-    FaceId, FontKey, FontRequest, FontSet, FontSetBuilder, HanForms, LanguageTag, Origin,
+    FaceId, FontKey, FontPolicy, FontRequest, FontSet, FontSetBuilder, FontSetView, HanForms,
+    LanguageTag, Origin, StandardFonts,
 };
 use fop_types::font_metrics::StandardFont;
 use std::sync::Arc;
 use std::time::Instant;
+use support::build_font::FontBuilder;
 use support::{context, pdf};
 
 fn system() -> Arc<FontSet> {
@@ -67,6 +69,60 @@ fn a_font_of_the_system_never_replaces_a_standard_one() {
     let fonts = pdf(set).choose(&ctx, &FontRequest::new("Arial, Helvetica"));
     let expected = [FontKey::Standard(StandardFont::Helvetica)];
     assert_eq!(fonts.expect("test: a font").fonts(), expected);
+}
+
+/// The outlines of this font are two points for each picture.
+#[test]
+fn emoji_of_macos_are_not_in_documents() {
+    let set = system();
+    let Some(emoji) = face(&set, "Apple Color Emoji") else {
+        return;
+    };
+    let (ctx, _) = context();
+    let runs = |need_embedding| {
+        let policy = FontPolicy {
+            need_embedding,
+            standard_fonts: StandardFonts::ByName,
+        };
+        let view = FontSetView::new(Arc::clone(&set), policy);
+        let fonts = view.choose(&ctx, &FontRequest::new("Apple Color Emoji"));
+        let runs = view.font_runs(
+            &ctx,
+            &fonts.expect("test: a font"),
+            "😀",
+            HanForms::Japanese,
+            None,
+        );
+        runs.expect("test: not stopped")
+    };
+    let pixels = runs(false);
+    assert_eq!(
+        (pixels[0].font, pixels[0].missing),
+        (FontKey::Face(emoji), false)
+    );
+    let document = runs(true);
+    assert!(document[0].missing || document[0].font != FontKey::Face(emoji));
+}
+
+/// The font of the caller stands in for a standard one whatever the computer has, although it
+/// is the last in the list of those with the same widths. (Only a font with the very name that
+/// is asked for would be better, and no computer has one called sans-serif.)
+#[test]
+fn a_font_of_the_caller_replaces_a_standard_one_first() {
+    let (ctx, _) = context();
+    let set = FontSetBuilder::new()
+        .add_bytes(FontBuilder::new("Arial").build().into())
+        .system_fonts(true);
+    let policy = FontPolicy {
+        need_embedding: true,
+        standard_fonts: StandardFonts::MustEmbed,
+    };
+    let view = FontSetView::new(set.build(&ctx).expect("test: not stopped"), policy);
+    let fonts = view.choose(&ctx, &FontRequest::new("sans-serif"));
+    let FontKey::Face(id) = fonts.expect("test: a font").primary() else {
+        panic!("test: a font for PDF/A");
+    };
+    assert_eq!(id.position(), 0);
 }
 
 /// `cargo test --release -p fop-fonts --test system_fonts -- --ignored --nocapture`

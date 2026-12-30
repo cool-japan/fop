@@ -1,7 +1,7 @@
 # Languages, scripts and fonts
 
-State of version 0.2.0, which is in development. Earlier versions of this page
-called multilingual output complete. It never worked in converted documents.
+State of version 0.2.0. Earlier versions of this page called multilingual output
+complete. It never worked in converted documents.
 
 ## What works
 

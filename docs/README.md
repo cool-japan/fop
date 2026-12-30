@@ -274,7 +274,7 @@ fop input.fo output.pdf --strict-limits --timeout 30 --allow pictures --no-syste
   with `--strict-limits`; the stylesheets of DocBook need 35 MB. It is an **estimate**: for a moment,
   the process can need about four times as much, and the documents that are loaded come on top. So give the
   process a limit of its own as well. A manager of services or containers can set one, and so can a
-  shell, where the program then ends with signal 6 (exit code 134):
+  shell on Linux (macOS has no such limit), where the program then ends with signal 6 (exit code 134):
 
   ```bash
   (ulimit -v 2000000; fop -xml data.xml -xsl style.xsl --allow . --strict-limits --timeout 30 -pdf output.pdf)
@@ -322,7 +322,8 @@ time and events; a job that fails or is stopped does not touch the others.
 
 A small container has no fonts. Text in the characters of the standard fonts (western European)
 then still works in PDF and PostScript, whose reader has these fonts. PNG, JPEG, PDF/A and PDF/UA need
-fonts such as Liberation in their place, and all other scripts need theirs:
+fonts such as Liberation in their place, and all other scripts need theirs. (Windows and macOS have
+Arial, Times New Roman and Courier New, which are used if there is no free one.)
 
 ```bash
 fop input.fo output.pdf --font-dir fonts --no-system-fonts

@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.2.0] - Unreleased
 
-In development. This version replaces styling, layout and rendering, and breaks API compatibility with 0.1.x. [docs/LIMITATIONS.md](docs/LIMITATIONS.md) says what does not work yet.
+This version replaces styling, layout and rendering, and breaks API compatibility with 0.1.x. [docs/LIMITATIONS.md](docs/LIMITATIONS.md) says what does not work yet.
 
 ### Corrections to earlier statements
 
@@ -47,7 +47,7 @@ An audit after 0.1.2 compared the documentation with the output. The entries for
 - **Tagged PDF** with `-a` (`--accessibility`), `<accessibility>` in the configuration file and `PdfDocument::accessible`: headings (`role`), paragraphs, lists, tables, links, footnotes and pictures in the order of the document, over pages and columns. `fox:alt-text`, `fox:abbreviation`, `fox:header`, `role` (also of `fo:wrapper`) and `xml:lang` have an effect on it. New warnings: `render.missing-alternative-text`, `render.role-ignored` and `render.language-ignored`.
 - **PDF/UA-1** with `--pdf-ua`, `pdf-ua-mode` and `PdfCompliance::PdfUA1`, and **PDF/A-1a, 2a and 3a**. A document that cannot conform is refused with the reasons. Neither was checked with an independent validator.
 - `PdfValidator` compares the structure of tagged files with the marked content of the pages and with the parent tree, and counts the cells of tables for PDF/UA; `with_pdfua` and `structure` are new.
-- **PDF/A-2b, 2u, 3b and 3u** beside PDF/A-1b: `--pdfa=PROFILE`, `-pdfprofile`, `pdf-a-mode` in the configuration file and `PdfALevel`. They are written to the rules of ISO 19005 and were not checked with an independent validator. Fonts with CFF outlines, such as Noto CJK, can be used in all levels. `--pdfa-transparency flatten` mixes transparent pictures with white for PDF/A-1b, which refuses them otherwise.
+- **PDF/A-2b, 2u, 3b and 3u** beside PDF/A-1b: `--pdfa=PROFILE`, `-pdfprofile`, `pdf-a-mode` in the configuration file and `PdfALevel`. They are written to the rules of ISO 19005 and were not checked with an independent validator. Fonts with CFF outlines, such as Noto CJK, can be used in all levels. In place of the standard fonts, those of the system with the same names are embedded, as in PDF/UA, or else fonts with the same widths: Liberation or another free one, of the files given or else of the system, or Arial, Times New Roman and Courier New where there is none, as on Windows and macOS. `--pdfa-transparency flatten` mixes transparent pictures with white for PDF/A-1b, which refuses them otherwise.
 - `PdfValidator::with_pdfa`, which `--validate` uses with `--pdfa`: the rules of PDF/A for everything that this program can write.
 - **PDF files as a whole**: page labels with the format and prefix of the page numbers; `starting-state`, colour, weight and style of bookmarks; `fox:destination` for references from other documents; links to pages of other PDF files, and `show-destination="new"` for them; `pdf:embedded-file`, `pdf:catalog` and `pdf:info` of Apache FOP. New warnings: `render.pdf-entry-ignored`, `render.new-window-ignored`, `render.transparency-flattened` and `render.color-profile-left-out`.
 - Warnings for properties without an effect, such as `font-size-adjust`, `score-spaces`, `text-shadow`, `relative-position` and `indicate-destination`; [docs/LIMITATIONS.md](docs/LIMITATIONS.md#styles) has all of them. `clip` works for pictures.
@@ -111,7 +111,7 @@ Version 0.1.3 was released while this version was in development. Several of the
 - **The `extent` of a region** is no longer added to the margins of the region body: the margins alone keep the text free of headers and footers. Static content for a region with a `region-name` of its own is shown.
 - **Files of single pages**: PNG has `out.png`, `out-page2.png` and so on, without `out-page1.png`. SVG has one file for each page.
 - **Unknown elements** are a warning and no longer end the conversion. An external entity in an XSL-FO document is left out with a warning; it was an error.
-- **Characters that the font lacks** come from another font, or are a box, and not `?`.
+- **Characters that the font lacks** come from another font, or are a box, and not `?`. For PDF and PostScript, a font lacks what it has only as a picture or in layers of colours, as most emoji.
 - **Rust**: the interfaces of the crates below `fop` are replaced, also those that were new in 0.1.3. `FontSetBuilder` and `Engine` replace `FontConfig::add_font_data`, `FontConfig::registry` and `with_font_registry`; `Conversion::lay_out_in_two_threads` replaces `ParallelRenderer::render_with_fo`; `random_file_id` is gone, because `PdfDocument::encrypt` makes the identifier. The table under [Moving from 0.1.x](#moving-from-01x) has the rest.
 - **Python** 3.8 is no longer supported. **WebAssembly** throws `Error` objects and not strings.
 

@@ -171,7 +171,7 @@ Values that say what the program does anyway are not reported.
 | `--title`, `--author`, `--subject`, `--keywords` | metadata; a value in the XMP metadata of the document (`fo:declarations`) takes precedence, with a warning |
 | `--pdf-version V` | version: 1.4 (default), 1.5, 1.6 or 1.7. Encryption with AES raises a lower version |
 | `--no-compress` | leaves page contents and fonts uncompressed, for example to look at them; `--compress` is the default |
-| `--pdfa`, `--pdfa=PROFILE` | writes PDF/A for archives: `PDF/A-1b` (the default), `PDF/A-1a`, `PDF/A-2a`, `PDF/A-2b`, `PDF/A-2u`, `PDF/A-3a`, `PDF/A-3b` or `PDF/A-3u`, or `2b` and so on for short. If the document cannot conform, the conversion fails and lists the reasons. All text has to be in embedded fonts, see [Fonts](#fonts); a similar font, such as Liberation Sans for Helvetica, takes the place of a standard one. Encryption is not possible, and only PDF/A-3 can have embedded files. `2u` and `3u` also say which characters the text has, and level A has that and the structure of `-a`, and needs a language |
+| `--pdfa`, `--pdfa=PROFILE` | writes PDF/A for archives: `PDF/A-1b` (the default), `PDF/A-1a`, `PDF/A-2a`, `PDF/A-2b`, `PDF/A-2u`, `PDF/A-3a`, `PDF/A-3b` or `PDF/A-3u`, or `2b` and so on for short. If the document cannot conform, the conversion fails and lists the reasons. All text has to be in embedded fonts, see [Fonts](#fonts); the font of the system with the same name takes the place of a standard one (macOS has Helvetica, Times and Courier), or else one with the same widths, such as Liberation Sans for Helvetica, or else Arial on Windows and macOS. Encryption is not possible, and only PDF/A-3 can have embedded files. `2u` and `3u` also say which characters the text has, and level A has that and the structure of `-a`, and needs a language |
 | `--pdfa-transparency WAY` | pictures with transparent parts in PDF/A-1, which has no transparency: `refuse` (the default) fails, `flatten` mixes them with white, with a warning. The default never changes what a document looks like: behind a picture there can be something other than white. PDF/A-2 and PDF/A-3 keep such pictures as they are |
 | `-a`, `--accessibility` | writes tagged PDF: the headings, paragraphs, lists, tables, links and notes of the document in the order in which they are read. See [Files that can be read aloud](#files-that-can-be-read-aloud) |
 | `--pdf-ua` | writes PDF/UA-1, which is tagged PDF with more rules. If the document cannot conform, the conversion fails and lists the reasons. It can be used together with `--pdfa` |
@@ -291,13 +291,15 @@ in the files, then in the directories, then in the 14 standard fonts (Helvetica,
 Times, Courier, Symbol and ZapfDingbats), then in the fonts of the system.
 Characters that the selected font does not have are taken from any other font that has
 them, so Japanese text needs no option where a Japanese font is installed. A character
-that no font has is printed as a box, with a warning. Fonts whose licence forbids
-embedding are not used for PDF and PostScript.
+that no font has is printed as a box, with a warning. In PDF and PostScript this
+happens to most emoji too, because fonts have them only as pictures or in layers of
+colours. Fonts whose licence forbids embedding are not used for PDF and PostScript.
 
 In a PDF, the standard fonts are not embedded (other than with `--pdfa`), and all others are, with only the glyphs
 in use. Without the fonts of the system, the result depends only on the document and
 the options. PNG and JPEG draw a standard font with a similar one, such as
-Liberation, from the files and directories named or else from the system. If there is none, or
+Liberation, or else Arial, Times New Roman and Courier New on Windows and macOS, from the files and
+directories named or else from the system. If there is none, or
 none in the files and `--no-system-fonts` is there, text in that font is an error (exit code 1)
 that names the font, as with `--pdfa`. So is text under a filter of an SVG picture, which is
 drawn in PDF, SVG and PostScript too.

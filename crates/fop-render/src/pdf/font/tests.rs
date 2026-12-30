@@ -12,8 +12,7 @@ use read_fonts::model::Font;
 use read_fonts::FileRef;
 
 fn dejavu_bytes() -> Vec<u8> {
-    let font = crate::installed_font::dejavu_sans(400);
-    font.expect("test: install fonts-dejavu-core").to_vec()
+    dejavu::sans::regular().to_vec()
 }
 
 /// The data of DejaVu Sans with another `fsType`. Its `OS/2` table has version 1,
@@ -275,8 +274,7 @@ fn subsets_have_a_tag_that_depends_on_the_glyphs() {
 
 #[test]
 fn a_face_of_a_collection_is_embedded_alone() {
-    let bold = crate::installed_font::dejavu_sans(700).expect("test: bold font");
-    let both = collection(&[dejavu_bytes(), bold.to_vec()]);
+    let both = collection(&[dejavu_bytes(), dejavu::sans::bold().to_vec()]);
     let objects = objects(both, 1, "A");
     assert!(objects.base_font.ends_with("+DejaVuSans-Bold"));
     // Advance of A in DejaVu Sans Bold: 1585 units
@@ -364,14 +362,16 @@ fn astral_characters_roundtrip() {
 }
 
 /// CFF outlines are embedded as a bare CFF program in a CIDFontType0
-/// (ISO 32000-1, 9.7.4.2 and table 126). Needs a font with such outlines.
+/// (ISO 32000-1, 9.7.4.2 and table 126). Needs a font with such outlines, and with a glyph of its
+/// own for each letter, unlike the font "Last Resort" of macOS.
 #[test]
 fn cff_fonts_are_embedded_as_cid_font_type_0() {
     let fonts = crate::installed_font::installed_fonts();
     let cff = fonts.faces().find_map(|(id, _)| {
         let face = fonts.face(id)?;
         let data = face.data().to_vec();
-        if data.starts_with(b"ttcf") {
+        let glyphs: HashSet<_> = "Hamburg".chars().filter_map(|c| face.glyph(c)).collect();
+        if data.starts_with(b"ttcf") || glyphs.len() < "Hamburg".len() {
             return None;
         }
         let font = PdfFont::from_ttf_data(data.clone()).ok()?;

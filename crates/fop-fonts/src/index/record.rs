@@ -1,6 +1,6 @@
 //! What the index knows about a face without loading it
 
-use super::coverage::Coverage;
+use super::coverage::{Colors, Coverage};
 use super::names::FaceNames;
 use super::normalise;
 use super::sfnt::{font_by_tables, malformed, u16_at, Directory, FontData, Reader};
@@ -73,6 +73,7 @@ pub struct FaceRecord {
     pub serif: Option<bool>,
     /// Whether all letters have the same width, if the font or its name says so
     pub fixed_pitch: Option<bool>,
+    colors: Colors,
     data: Arc<FontData>,
     offset: u32,
     coverage: OnceLock<Coverage>,
@@ -149,6 +150,13 @@ impl FaceRecord {
             return Err(malformed("the font has no outlines, only pictures"));
         }
         let static_outlines = !has(b"VARC") && (has(b"glyf") && has(b"loca") || has(b"CFF "));
+        let colors = if has(b"COLR") || has(b"sbix") || has(b"CBDT") {
+            Colors::Pixels
+        } else if has(b"SVG ") {
+            Colors::Unused
+        } else {
+            Colors::None
+        };
         let names = reader.table(&directory, b"name", MAX_NAME_TABLE)?;
         let names = FaceNames::read(&names);
         let style = Style::read(reader, &directory)?;
@@ -168,6 +176,7 @@ impl FaceRecord {
             index,
             variable: directory.has(reader, b"fvar"),
             embeddable: style.embeddable && static_outlines,
+            colors,
             data: Arc::clone(data),
             offset,
             coverage: OnceLock::new(),
@@ -179,7 +188,7 @@ impl FaceRecord {
     pub(crate) fn coverage(&self) -> &Coverage {
         self.coverage.get_or_init(|| {
             font_by_tables(&self.data, self.offset)
-                .map(|font| Coverage::of(&font))
+                .map(|font| Coverage::of(&font, self.colors))
                 .unwrap_or_default()
         })
     }

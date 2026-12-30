@@ -1,15 +1,17 @@
 //! Fonts to draw the standard 14 fonts with
 
+use crate::index::normalise;
 use crate::matching::Style;
 use crate::{FaceId, FaceRecord, FontKey, FontSet, Slant, Stretch};
 use fop_types::font_metrics::StandardFont;
 
 /// A font to draw a standard font with, where no viewer supplies it (raster).
 ///
-/// Best is a font that was made with the same widths, such as Liberation. If
-/// there is none, it is a font with the letters in question, chosen by serifs,
-/// fixed pitch, slant and weight. Its glyphs have other widths, so the output has
-/// to scale each to the standard width. `None` if no font has the letters.
+/// Best is a font that was made with the same widths, such as Liberation, or Arial on
+/// Windows and macOS. If there is none, it is a font with the letters in question,
+/// chosen by serifs, fixed pitch, slant and weight, for symbols one with the name of
+/// the standard font. Its glyphs have other widths, so the output has to scale each to
+/// the standard width. `None` if no font has the letters.
 ///
 /// Permission to embed is not needed, since the output contains pixels only. The
 /// search can read the characters of many fonts: keep the result.
@@ -25,6 +27,7 @@ fn similar(set: &FontSet, font: StandardFont) -> Option<FaceId> {
         StandardFont::ZapfDingbats => "✁✓✿❶➔",
         _ => "",
     };
+    let own_name = font.name().to_lowercase();
     let style = Style {
         weight: if font.name().contains("Bold") {
             700
@@ -55,8 +58,16 @@ fn similar(set: &FontSet, font: StandardFont) -> Option<FaceId> {
         .filter(|(_, face)| !face.is_placeholder())
         .collect();
     faces.sort_by_key(|(id, face)| {
-        let serifs = face.serif.is_some_and(|serif| serif != font.is_serif());
-        (serifs, style.distance(face), *id)
+        // macOS has the fonts for symbols themselves, so the widths are right.
+        let is_named = |name: &str| *normalise(name).replace(' ', "") == *own_name;
+        let is_other = !(font.is_symbolic() && face.families.iter().any(|name| is_named(name)));
+        // A face that does not say what it is comes after those that are right.
+        let serifs = match face.serif {
+            Some(own) if own == font.is_serif() => 0,
+            None => 1,
+            Some(_) => 2,
+        };
+        (is_other, serifs, style.distance(face), *id)
     });
     let mut with_letters = faces.into_iter().filter(|(_, face)| has_letters(face));
     let first = with_letters.next()?;

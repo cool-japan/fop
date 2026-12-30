@@ -552,22 +552,11 @@ fn strict_validation_of_an_empty_document_warns() {
     );
 }
 
-/// DejaVu Sans, `None` with a message where it is not installed
-fn dejavu_sans() -> Option<Vec<u8>> {
-    let font = crate::installed_font::dejavu_sans(400).map(|font| font.to_vec());
-    if font.is_none() {
-        eprintln!("skipped: DejaVu Sans is not installed");
-    }
-    font
-}
-
 /// ISO 19005-1, 6.3.4 to 6.3.6: text is possible in embedded subsets, which have a
 /// `/CIDSet` and the widths of the font program.
 #[test]
 fn pdfa_with_an_embedded_font_is_written() {
-    let Some(font) = dejavu_sans() else {
-        return;
-    };
+    let font = dejavu::sans::regular().to_vec();
     let mut document = ByHand::new();
     document.compress = false;
     document
@@ -605,9 +594,7 @@ fn pdfa_with_an_embedded_font_is_written() {
 #[test]
 fn embedded_fonts() {
     const TEXT: &str = "Grüße αβγ";
-    let Some(font) = dejavu_sans() else {
-        return;
-    };
+    let font = dejavu::sans::regular().to_vec();
     let mut document = ByHand::new();
     let index = document.font_manager.embed_font(font).expect("test: font");
     let mut first = PdfPage::new(Length::from_pt(400.0), Length::from_pt(300.0));

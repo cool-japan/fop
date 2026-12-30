@@ -11,7 +11,7 @@ It is an independent implementation, compatible with the command line of
 [Apache FOP](https://xmlgraphics.apache.org/fop/). It is not a product of the
 Apache Software Foundation and does not produce the same output as Apache FOP.
 
-## Status: 0.2.0 is in development
+## Status of 0.2.0
 
 **Check the output before you use it for real documents.** An audit after version 0.1.2
 found that it could not typeset an ordinary business document correctly, although its

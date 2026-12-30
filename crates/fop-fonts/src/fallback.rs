@@ -415,7 +415,10 @@ impl FontSetView {
                 };
                 let has = |c| {
                     let c = plain_space(c);
-                    is_invisible(c) || coverage.contains(c) || shaped && coverage.shows(c)
+                    // An output that contains the font has its outlines and no colours.
+                    let is_blank = self.policy().need_embedding && coverage.is_colored(c);
+                    is_invisible(c)
+                        || !is_blank && (coverage.contains(c) || shaped && coverage.shows(c))
                 };
                 // Shaping combines a letter with its accent, or divides them.
                 cluster.chars().all(has) || cluster.nfc().all(has) || cluster.nfd().all(has)
@@ -524,14 +527,7 @@ impl FontSetView {
     /// The face that takes the place of the standard font like the request where that has to
     /// be in the output. It looks the same and has more letters.
     fn companion(&self, fonts: &ChosenFonts) -> Option<FaceId> {
-        let font = text_font(self.similar_standard(fonts), fonts);
-        let style = Style::of(fonts.request());
-        let usual = match font {
-            _ if font.is_fixed_pitch() => "Courier New",
-            _ if font.is_serif() => "Times New Roman",
-            _ => "Arial",
-        };
-        self.compatible(font).or_else(|| self.quietly(usual, style))
+        self.compatible(text_font(self.similar_standard(fonts), fonts))
     }
 
     /// All usable faces: those that the caller added first, so that the result

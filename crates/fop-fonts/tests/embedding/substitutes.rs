@@ -18,8 +18,13 @@ fn substitute(fonts: &[FontBuilder], font: StandardFont) -> Option<String> {
 }
 
 fn letters(name: &str, serifs: bool) -> FontBuilder {
+    unmarked(name).serifs(serifs)
+}
+
+/// Does not say whether its letters have serifs.
+fn unmarked(name: &str) -> FontBuilder {
     let letters: String = ('A'..='Z').chain('a'..='z').chain('0'..='9').collect();
-    FontBuilder::new(name).chars(&letters, 500).serifs(serifs)
+    FontBuilder::new(name).chars(&letters, 500)
 }
 
 /// `isFixedPitch` in the table `post`
@@ -40,6 +45,43 @@ fn a_font_with_the_same_widths_is_best() {
     ];
     let found = substitute(&fonts, StandardFont::Helvetica);
     assert_eq!(found.as_deref(), Some("Liberation Sans"));
+    // Windows and macOS
+    let fonts = [
+        letters("Other", false),
+        letters("Arial", false).fs_type(2),
+        letters("Times New Roman", true),
+        letters("Times New Roman", true).weight(700),
+        letters("Courier New", true),
+    ];
+    for (font, expected) in [
+        (StandardFont::Helvetica, "Arial"),
+        (StandardFont::TimesRoman, "Times New Roman"),
+        (StandardFont::Courier, "Courier New"),
+    ] {
+        assert_eq!(substitute(&fonts, font).as_deref(), Some(expected));
+    }
+}
+
+/// One that is not known to have the right letters is better than one that has the wrong ones.
+#[test]
+fn a_font_that_does_not_mention_serifs() {
+    let (sans, serif) = (letters("Sans", false), letters("Serif", true));
+    for (fonts, font, expected) in [
+        ([unmarked("Other"), sans], StandardFont::Helvetica, "Sans"),
+        (
+            [serif.clone(), unmarked("Other")],
+            StandardFont::Helvetica,
+            "Other",
+        ),
+        (
+            [unmarked("Other"), serif],
+            StandardFont::TimesRoman,
+            "Serif",
+        ),
+    ] {
+        let found = substitute(&fonts, font);
+        assert_eq!(found.as_deref(), Some(expected), "{font:?}");
+    }
 }
 
 #[test]
@@ -64,6 +106,15 @@ fn otherwise_a_similar_font() {
         (StandardFont::Symbol, None),
     ] {
         assert_eq!(substitute(&fonts, font).as_deref(), expected, "{font:?}");
+    }
+    // macOS has the fonts for symbols themselves.
+    let symbols = |name: &str| FontBuilder::new(name).chars("αβΩ∑∞≤✁✓✿❶➔", 500);
+    let named = ["Arial Unicode MS", "Zapf Dingbats", "Symbol"].map(symbols);
+    for (font, expected) in [
+        (StandardFont::ZapfDingbats, "Zapf Dingbats"),
+        (StandardFont::Symbol, "Symbol"),
+    ] {
+        assert_eq!(substitute(&named, font).as_deref(), Some(expected));
     }
     // There is no font with a fixed pitch.
     let found = substitute(&fonts[..4], StandardFont::Courier);

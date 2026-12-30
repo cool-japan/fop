@@ -1,11 +1,11 @@
-//! What a long page sequence takes at most, in an optimised build
+//! What a long page sequence takes at most, in an optimised build. Linux tells it in `/proc`.
+#![cfg(target_os = "linux")]
 
 use super::text::Job;
 use super::window::{long, Counted, KINDS};
 use crate::flow::DocumentLayout;
 
 /// A value of `/proc/self/status` in KiB
-#[cfg(target_os = "linux")]
 fn status(name: &str) -> u64 {
     let status = std::fs::read_to_string("/proc/self/status").expect("test: status");
     let line = status.lines().find(|line| line.starts_with(name));
@@ -19,7 +19,6 @@ fn status(name: &str) -> u64 {
 ///
 /// Every document is parsed by a thread of its own, whose allocator does not give the
 /// memory that the parser has freed to the thread that makes the pages.
-#[cfg(target_os = "linux")]
 fn peak(kind: &str, pages: usize) -> (u64, u64) {
     let tree = std::thread::scope(|scope| {
         let thread = scope.spawn(|| long(kind, pages));
@@ -39,7 +38,6 @@ fn peak(kind: &str, pages: usize) -> (u64, u64) {
 const DOCUMENT: &str = "FOP_MEMORY_DOCUMENT";
 
 /// Lays out one document in a process that has done nothing else.
-#[cfg(target_os = "linux")]
 fn peak_in_child(kind: &str, pages: usize) -> (u64, u64) {
     let program = std::env::current_exe().expect("test: a program");
     let mut child = std::process::Command::new(program);
@@ -58,7 +56,6 @@ fn peak_in_child(kind: &str, pages: usize) -> (u64, u64) {
 /// Run it in a release build.
 #[test]
 #[ignore = "measures memory"]
-#[cfg(target_os = "linux")]
 fn long_page_sequences_take_no_more_memory() {
     if let Ok(document) = std::env::var(DOCUMENT) {
         let (kind, pages) = document.split_once(' ').expect("test: kind and pages");

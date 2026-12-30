@@ -8,12 +8,17 @@ and the Apache feather logo are trademarks of The Apache Software Foundation.
 ------------------------------------------------------------------------------
 Parts derived from Apache FOP
 
-One source file is derived from, or follows, Apache FOP
+Up to version 0.1.3, one source file is derived from, or follows, Apache FOP
 (https://xmlgraphics.apache.org/fop/), which is licensed under the Apache
 License, Version 2.0. It has been changed: rewritten in Rust and extended.
 
   crates/fop-layout/src/layout/table/column.rs
       distribution of column widths, after AutoLayoutAlgorithm.java
+
+Since version 0.2.0 the file that takes its place is written anew, after CSS 2.1,
+17.5.2.2. This notice stays for anything that it still has in common with it.
+
+  crates/fop-layout/src/flow/block/table/columns.rs
 
 The NOTICE file of Apache FOP reads:
 

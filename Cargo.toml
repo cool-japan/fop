@@ -57,7 +57,7 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-description = "XSL-FO processor in Rust (in development): converts XSL-FO, or XML with an XSLT stylesheet, to PDF, PostScript, SVG, PNG, JPEG and text"
+description = "XSL-FO processor in Rust: converts XSL-FO, or XML with an XSLT stylesheet, to PDF, PostScript, SVG, PNG, JPEG and text"
 documentation = "https://docs.rs/fop"
 categories = ["text-processing", "parser-implementations", "rendering"]
 keywords = ["xsl-fo", "pdf", "formatter", "xml", "typography"]
@@ -104,6 +104,7 @@ fop-fonts = { workspace = true, features = ["segment-icu", "system-fonts"] }
 fop-render = { workspace = true, features = ["raster", "hyphenation"] }
 oxixml-fo = { workspace = true }
 criterion = { workspace = true }
+dejavu = { workspace = true }
 oxiarc-deflate = { workspace = true }
 oxiarc-png = { workspace = true }
 quick-xml = { workspace = true }
@@ -174,6 +175,8 @@ simplecss = "0.2.2"
 # The effects of `filter` in SVG images on pixels
 filtra = { version = "0.1.1", features = ["all"] }
 tempfile = "3.27"
+# The files of DejaVu Sans, for tests only
+dejavu = "2.37"
 anyhow = "1.0"
 # Ctrl-C and SIGTERM in the command line program, without unsafe code
 signal-hook = "0.4.7"

@@ -10,9 +10,9 @@ caller.
 Part of [COOLJAPAN FOP](https://github.com/cool-japan/fop), an independent XSL-FO
 processor in Rust. It is not a product of the Apache Software Foundation.
 
-**Version 0.2.0 is in development; check the output before you use it.** The
-programming interface can still change. Layout, renderers, the `fop` command and the
-bindings use this crate for every job.
+**Check the output of version 0.2.0 before you use it.** The programming
+interface can still change. Layout, renderers, the `fop` command and the bindings use
+this crate for every job.
 What does not work yet is in [LIMITATIONS.md](../../docs/LIMITATIONS.md).
 
 ## Contents

@@ -382,6 +382,55 @@ fn an_output_with_all_fonts_needs_substitutes() {
     );
 }
 
+/// Windows and macOS have none of the free fonts with the widths of the standard ones, but
+/// these.
+#[test]
+fn the_fonts_of_windows_and_macos_are_substitutes_too() {
+    let (ctx, _) = context();
+    let view = |fonts: &[FontBuilder]| {
+        let set = fonts.iter().fold(FontSetBuilder::new(), |set, font| {
+            set.add_bytes(font.build().into())
+        });
+        let policy = FontPolicy {
+            need_embedding: true,
+            standard_fonts: StandardFonts::MustEmbed,
+        };
+        FontSetView::new(set.build(&ctx).expect("test: not stopped"), policy)
+    };
+    let usual = view(&["Arial", "Times New Roman", "Courier New"].map(FontBuilder::new));
+    for (family, expected) in [
+        ("Helvetica", 0),
+        ("sans-serif", 0),
+        ("Nowhere", 0),
+        ("Times", 1),
+        ("serif", 1),
+        ("Courier", 2),
+        ("monospace", 2),
+    ] {
+        let found = face(&usual, &FontRequest::new(family));
+        assert_eq!(found, Some(expected), "{family}");
+    }
+    // They have no letters for these.
+    assert_eq!(usual.compatible(StandardFont::Symbol), None);
+    assert_eq!(usual.compatible(StandardFont::ZapfDingbats), None);
+
+    // A free font is better, in any order, so that nothing changes where there is one.
+    let times = FontBuilder::new("Times New Roman");
+    let free = FontBuilder::new("Tinos");
+    let serif = FontRequest::new("serif");
+    let first = view(&[free.clone(), times.clone()]);
+    assert_eq!(face(&first, &serif), Some(0));
+    let second = view(&[times.clone(), free]);
+    assert_eq!(face(&second, &serif), Some(1));
+
+    // The licence counts here as well.
+    let error = view(&[times.fs_type(2)]).choose(&ctx, &serif);
+    let Err(FontError::MustEmbed(message)) = error else {
+        panic!("an error was expected: {error:?}");
+    };
+    assert!(message.contains("Liberation Serif"), "{message}");
+}
+
 #[test]
 fn of_a_variable_font_only_the_default_is_used() {
     let (ctx, sink) = context();

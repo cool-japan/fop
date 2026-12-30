@@ -457,7 +457,8 @@ impl FontSet {
         })
     }
 
-    /// A font with the widths of a standard font that is `allowed`
+    /// A font with the widths of a standard font that is `allowed`: a free one, or else that of
+    /// Windows and macOS. Fonts that the caller added come first.
     ///
     /// An output of pixels may use any font, others go through
     /// [`FontSetView::compatible`].
@@ -467,8 +468,13 @@ impl FontSet {
         allowed: impl Fn(&FaceRecord) -> bool,
     ) -> Option<FaceId> {
         let style = Style::of_standard(font);
-        let mut names = compatible_families(font).iter();
-        names.find_map(|name| self.quietly(name, style, &allowed))
+        let free = compatible_families(font).iter().copied();
+        let names: Vec<_> = free.chain(usual_family(font)).map(normalise).collect();
+        let found = [Tier::Own, Tier::System].into_iter().find_map(|tier| {
+            let mut names = names.iter();
+            names.find_map(|name| self.best(tier, name, style, &allowed))
+        });
+        found.map(|found| found.face)
     }
 }
 
@@ -528,5 +534,18 @@ fn compatible_families(font: StandardFont) -> &'static [&'static str] {
         ],
         StandardFont::Symbol => &["Standard Symbols PS", "Standard Symbols L"],
         StandardFont::ZapfDingbats => &["D050000L", "Dingbats"],
+    }
+}
+
+/// The font of Windows and macOS that was made to take the place of a standard font for text
+///
+/// All letters, digits and punctuation marks have the same widths, but not `¯`, `±`, `µ`, `·` and
+/// `÷`.
+fn usual_family(font: StandardFont) -> Option<&'static str> {
+    match font {
+        _ if font.is_symbolic() => None,
+        _ if font.is_fixed_pitch() => Some("Courier New"),
+        _ if font.is_serif() => Some("Times New Roman"),
+        _ => Some("Arial"),
     }
 }

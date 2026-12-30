@@ -69,4 +69,5 @@ fop-fonts = { workspace = true, features = ["system-fonts"] }
 # back through the workspace's own pure-Rust PDF renderer to prove the embedded
 # subset's CIDToGIDMap / cmap / widths stay consistent (text + glyph rendering).
 fop-pdf-renderer = { workspace = true }
+dejavu = { workspace = true }
 tempfile = { workspace = true }

@@ -49,15 +49,15 @@ properties and index elements. They are to give a warning or an error.
   Core 14 AFM files of Adobe, whose terms are in `NOTICE`. In December 2026 all of them were
   compared with the files and with those of the URW base 35 fonts; none differed.
 - How much of the code named in `NOTICE` is derived from Apache FOP in the legal
-  sense needs the judgement of a lawyer.
+  sense needs the judgement of a lawyer. The file that followed Apache FOP is gone since
+  0.2.0, and the one in its place is written anew after CSS 2.1. If nothing in it counts as
+  derived, that section of `NOTICE` can go.
 - `NOTICE` has the licence texts that dependencies ask for; a new dependency can
   need an entry.
 - `npm-publish.yml` publishes when a tag `v*` is pushed, and also from a manual run. It does
   not test the package or compare the tag with the version before. `pypi-publish.yml` does
-  both, but has not run on GitHub since this was added. Its tests of the wheel passed on Linux
-  x86-64 with CPython 3.9, 3.10 and 3.14; those on macOS, Windows and ARM have never run.
-  Proposal: start it once by hand with the target `none` before the release, and put the
-  same checks into the other one.
+  both; its ten tests of the wheel, on Linux, macOS and Windows with CPython 3.9 and 3.14,
+  passed on 30 December 2026. Proposal: put the same checks into the other one.
 - The packages for crates.io contain tests that use files of the repository beside the crate, so
   that they build only in the repository. Proposal: leave it so, because docs.rs and programs
   that use the crates do not build them.

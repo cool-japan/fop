@@ -10,8 +10,8 @@ Turns the formatting object tree of `fop-core` into pages with positioned areas,
 Part of [COOLJAPAN FOP](https://github.com/cool-japan/fop), an independent XSL-FO
 processor in Rust. It is not a product of the Apache Software Foundation.
 
-**Version 0.2.0 is in development.** The programming interface will change. What does not
-work yet is in [LIMITATIONS.md](../../docs/LIMITATIONS.md).
+**Check the output of version 0.2.0 before you use it.** The programming
+interface can still change. What does not work yet is in [LIMITATIONS.md](../../docs/LIMITATIONS.md).
 
 ## Contents
 

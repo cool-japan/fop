@@ -94,9 +94,8 @@ fn each_character_takes_the_first_family_that_has_it() {
 #[test]
 fn fallback_fonts_are_embedded_only_if_they_are_needed() {
     let mut fonts = FontSetBuilder::new();
-    for weight in [400, 700] {
-        let font = crate::installed_font::dejavu_sans(weight);
-        fonts = fonts.add_bytes(font.expect("test: install fonts-dejavu-core"));
+    for font in [dejavu::sans::regular(), dejavu::sans::bold()] {
+        fonts = fonts.add_bytes(font.into());
     }
     let found = collect(fonts, &[("Ж\u{E000}", "Helvetica", None)]);
     assert_eq!(names(&found.doc), ["DejaVuSans"]);

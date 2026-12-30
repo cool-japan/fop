@@ -25,8 +25,6 @@ mod conformance_table_extended;
 mod error_tests;
 mod i18n_tests;
 mod inheritance_tests;
-#[path = "../support/installed_font.rs"]
-mod installed_font;
 mod jobs_at_once;
 mod pdf_document;
 mod pdf_fonts;

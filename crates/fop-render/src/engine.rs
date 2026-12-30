@@ -166,6 +166,7 @@ impl Engine {
         };
         Conversion {
             inner: Arc::new(inner),
+            #[cfg(feature = "raster")]
             draws_with_system: false,
         }
     }
@@ -180,6 +181,7 @@ impl Engine {
 pub struct Conversion {
     inner: Arc<Inner>,
     /// Whether a standard font may be drawn with one of the system that is not in `fonts`
+    #[cfg(feature = "raster")]
     draws_with_system: bool,
 }
 

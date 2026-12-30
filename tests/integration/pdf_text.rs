@@ -34,14 +34,10 @@ fn document(flow: &str) -> String {
     )
 }
 
-fn dejavu_sans() -> std::sync::Arc<[u8]> {
-    crate::installed_font::dejavu_sans(400).expect("test: install fonts-dejavu-core")
-}
-
 fn render_with_dejavu(fo: &str) -> Vec<u8> {
     let context = Context::default();
     let fonts = FontSetBuilder::new()
-        .add_bytes(dejavu_sans())
+        .add_bytes(dejavu::sans::regular().into())
         .build(&context);
     let engine = Engine::new(fonts.expect("test: fonts"));
     let policy = FontPolicy {
@@ -244,8 +240,8 @@ fn embedded_fonts_are_shown_with_their_own_glyphs_and_widths() {
              >iW Ж</fo:block>
            <fo:block font-family="Times" font-size="10pt">Aж</fo:block>"#,
     ));
-    let data = dejavu_sans();
-    let font = FontRef::new(&data).expect("test: font");
+    let data = dejavu::sans::regular();
+    let font = FontRef::new(data).expect("test: font");
     let units_per_em = font.head().expect("test: font").units_per_em();
     let (cmap, hmtx) = (font.cmap().expect("test"), font.hmtx().expect("test"));
     let advance = |c: char| {

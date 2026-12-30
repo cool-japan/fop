@@ -101,6 +101,8 @@ fn commands_in_the_help_text() {
 /// The guide for people from Apache FOP and for services. Each block is a script.
 #[test]
 fn scripts_in_the_general_documentation() {
+    // Only Linux can limit the memory of a process in this way, and the text says so.
+    const LIMIT: &str = "ulimit -v 2000000; ";
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/README.md");
     // It is not a part of the package of this crate.
     let Ok(markdown) = std::fs::read_to_string(path) else {
@@ -108,10 +110,13 @@ fn scripts_in_the_general_documentation() {
     };
     let mut count = 0;
     for block in markdown.replace("\n  ", "\n").split("```bash\n").skip(1) {
-        let script = block.split("```").next().unwrap_or_default();
+        let mut script = block.split("```").next().unwrap_or_default().to_owned();
+        if !cfg!(target_os = "linux") {
+            script = script.replace(LIMIT, "");
+        }
         let (dir, path) = example_directory();
         let output = Command::new("sh")
-            .args(["-ec", script])
+            .args(["-ec", &script])
             .current_dir(dir.path(""))
             .env("PATH", &path)
             .output()
@@ -121,4 +126,5 @@ fn scripts_in_the_general_documentation() {
         count += 1;
     }
     assert!(count >= 6, "{count}");
+    assert!(markdown.contains(LIMIT));
 }

@@ -392,13 +392,9 @@ fn restrictions() {
 /// (ISO 19005-1, 6.3.4).
 #[test]
 fn fonts_of_a_directory_are_embedded() {
-    let Some(font) = crate::installed_font::dejavu_sans(400) else {
-        eprintln!("skipped: DejaVu Sans is not installed");
-        return;
-    };
     let dir = Dir::new();
     std::fs::create_dir_all(dir.path("fonts/deeper")).expect("test: directory");
-    dir.write("fonts/deeper/some.ttf", font);
+    dir.write("fonts/deeper/some.ttf", dejavu::sans::regular());
     dir.write("fonts/notes.txt", "not a font");
     let text = "Grüße Привет";
     let named = r#"<fo:block font-family="DejaVuSans">"#;

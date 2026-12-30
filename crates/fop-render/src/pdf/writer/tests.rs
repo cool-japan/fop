@@ -124,12 +124,10 @@ fn pages_go_to_any_output() {
 }
 
 /// The threads get the same pages, so the files have the same fonts, and not Helvetica.
-/// DejaVu Sans is in the package `fonts-dejavu-core`.
 #[test]
 fn two_threads_embed_the_same_fonts() {
-    let font = crate::installed_font::dejavu_sans(400).expect("test: install fonts-dejavu-core");
     let context = fop_context::Context::default();
-    let fonts = fop_fonts::FontSetBuilder::new().add_bytes(font);
+    let fonts = fop_fonts::FontSetBuilder::new().add_bytes(dejavu::sans::regular().into());
     let engine = Engine::new(fonts.build(&context).expect("test: fonts"));
     let policy = fop_fonts::FontPolicy {
         need_embedding: true,
