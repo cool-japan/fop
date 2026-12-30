@@ -325,7 +325,9 @@ still be unusable.
   are reported. `strict-configuration` and `strict-validation` are off unless the file
   turns them on.
 - `--render-verify` shows the colours of pictures with a colour profile as if they had none, and
-  reports it as a part that is not checked, so that it fails for them with `--strict`. The other
+  reports it as a part that is not checked, so that it fails for them with `--strict`. The same
+  holds with `--no-system-fonts` for text in a standard font, also for symbols such as ● in it: it
+  is not in the file, and `--font-file` gives it to PNG and JPEG but not to this check. The other
   gaps of its reader, which matter for files of other programs, are in the
   [README of fop-pdf-renderer](../crates/fop-pdf-renderer/README.md#what-is-supported).
 - XSLT (`-xml` and `-xsl`) is that of the library `oxixml-xslt`: 1.0

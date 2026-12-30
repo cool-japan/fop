@@ -502,19 +502,29 @@ fn render_verify_says_what_it_does_not_check() {
     assert!(!dir.exists("b.pdf"));
 }
 
+/// Compare kind, code, file, line and column of the report of a run that fails.
+fn assert_reported(dir: &Dir, args: &[&str], expected: serde_json::Value) {
+    let run = dir.fop(&[args, &["-q", "--output-format", "json"]].concat());
+    let report = run.json();
+    let found = ["kind", "code", "file", "line", "column"].map(|name| &report[name]);
+    assert_eq!(serde_json::json!(found), expected, "{args:?}: {report:#}");
+    assert_eq!(report["status"], "error");
+}
+
+/// Reports that stdin, which has no name, is not XML.
+fn assert_reported_without_file(dir: &Dir, args: &[&str]) {
+    let args = [args, &["-q", "--output-format", "json"]].concat();
+    let report = dir.fop_with_stdin(&args, "<a>").json();
+    assert_eq!(report["kind"], "document", "{args:?}");
+    assert_eq!(report.get("file"), None, "{args:?}");
+    assert_eq!(report["line"], 1, "{args:?}");
+}
+
 /// The report has what `fop.FopError` of Python and `FopError` of JavaScript have. What is not
 /// known is left out.
 #[test]
 fn json_report_of_a_fatal_error() {
     let dir = Dir::new();
-    dir.write("data.xml", "<data/>");
-    let sheet = stylesheet("<xsl:value-of select='1 +'/>");
-    let (before, _) = sheet
-        .split_once("<xsl:value-of")
-        .expect("test: the element");
-    let last_line = before.lines().last().map_or(0, |line| line.chars().count());
-    let xslt_place = (before.lines().count(), last_line + 1);
-    dir.write("s.xsl", &sheet);
     dir.write(
         "blue.fo",
         ONE_PAGE.replace("<fo:block>", "\n<fo:block color=\"no-colour\">"),
@@ -527,16 +537,6 @@ fn json_report_of_a_fatal_error() {
         "<fo:root xmlns:fo=\"http://www.w3.org/1999/XSL/Format\">\n  </a>",
     );
     let absent = ();
-    let xslt = ["--xml", "data.xml", "--xsl", "s.xsl", "o.pdf"];
-    // These two have a code of the library, and advice on the options of the command.
-    dir.write("one.xml", "<chapter/>");
-    let book = "<!DOCTYPE book [<!ENTITY one SYSTEM 'one.xml'>]>\n<book>&one;</book>";
-    dir.write("book.xml", book);
-    dir.write("plain.xsl", stylesheet("<xsl:value-of select='.'/>"));
-    let refused = serde_json::json!(["document", "external-entity", "book.xml", 2, 7]);
-    let entity = ["--xml", "book.xml", "--xsl", "plain.xsl"];
-    let entity_checked = [&entity[..], &["--validate-only"]].concat();
-    let entity_converted = [&entity[..], &["o.pdf"]].concat();
     for (args, expected) in [
         (
             &["tag.fo", "o.pdf"][..],
@@ -550,8 +550,6 @@ fn json_report_of_a_fatal_error() {
             &["two.fo", "o.pdf", "--limit", "pages=1"],
             serde_json::json!(["limit", "pages", absent, absent, absent]),
         ),
-        (&entity_converted, refused.clone()),
-        (&entity_checked, refused),
         (
             &["input.fo", "o.png", "--no-system-fonts"],
             serde_json::json!(["conversion", "font-missing", absent, absent, absent]),
@@ -569,39 +567,46 @@ fn json_report_of_a_fatal_error() {
             &["input.fo", "none/o.pdf"],
             serde_json::json!(["io", absent, "none", absent, absent]),
         ),
-        (
-            &xslt,
-            serde_json::json!([
-                "stylesheet",
-                "XPST0003",
-                "s.xsl",
-                xslt_place.0,
-                xslt_place.1
-            ]),
-        ),
     ] {
-        let run = dir.fop(&[args, &["-q", "--output-format", "json"]].concat());
-        let report = run.json();
-        let found = ["kind", "code", "file", "line", "column"].map(|name| &report[name]);
-        assert_eq!(serde_json::json!(found), expected, "{args:?}: {report:#}");
-        assert_eq!(report["status"], "error");
+        assert_reported(&dir, args, expected);
     }
     // A document could be on stdout, so the report is not.
     let args = ["input.fo", "-", "--font-file", "none.ttf"];
     let run = dir.fop(&[&args[..], &["--output-format", "json"]].concat());
     let run = run.expect_code(4).expect_stderr("\"file\": \"none.ttf\"");
     assert_eq!(run.stdout, b"");
-    // stdin has no name, also if a stylesheet is there.
-    let json = ["-q", "--output-format", "json"];
-    for args in [
-        &["-", "o.pdf"][..],
-        &["--xml", "-", "--xsl", "plain.xsl", "o.pdf"],
-    ] {
-        let report = dir.fop_with_stdin(&[args, &json].concat(), "<a>").json();
-        assert_eq!(report["kind"], "document", "{args:?}");
-        assert_eq!(report.get("file"), None, "{args:?}");
-        assert_eq!(report["line"], 1, "{args:?}");
+    assert_reported_without_file(&dir, &["-", "o.pdf"]);
+}
+
+/// The same with a stylesheet
+#[cfg(feature = "xslt")]
+#[test]
+fn json_report_of_a_transformation_that_fails() {
+    let dir = Dir::new();
+    dir.write("data.xml", "<data/>");
+    let sheet = stylesheet("<xsl:value-of select='1 +'/>");
+    let (before, _) = sheet
+        .split_once("<xsl:value-of")
+        .expect("test: the element");
+    let last_line = before.lines().last().map_or(0, |line| line.chars().count());
+    let xslt_place = (before.lines().count(), last_line + 1);
+    dir.write("s.xsl", &sheet);
+    let args = ["--xml", "data.xml", "--xsl", "s.xsl", "o.pdf"];
+    let (line, column) = xslt_place;
+    let expected = serde_json::json!(["stylesheet", "XPST0003", "s.xsl", line, column]);
+    assert_reported(&dir, &args, expected);
+
+    // This has a code of the library, and advice on the options of the command.
+    dir.write("one.xml", "<chapter/>");
+    let book = "<!DOCTYPE book [<!ENTITY one SYSTEM 'one.xml'>]>\n<book>&one;</book>";
+    dir.write("book.xml", book);
+    dir.write("plain.xsl", stylesheet("<xsl:value-of select='.'/>"));
+    for last in ["o.pdf", "--validate-only"] {
+        let expected = serde_json::json!(["document", "external-entity", "book.xml", 2, 7]);
+        let args = ["--xml", "book.xml", "--xsl", "plain.xsl", last];
+        assert_reported(&dir, &args, expected);
     }
+    assert_reported_without_file(&dir, &["--xml", "-", "--xsl", "plain.xsl", "o.pdf"]);
 }
 
 /// What an SVG picture loses is an event with the place of the picture. The lines of the crate
