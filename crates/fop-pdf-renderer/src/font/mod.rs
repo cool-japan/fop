@@ -1,7 +1,7 @@
 //! Font handling for PDF rendering
 //!
-//! Reads widths, encodings and ToUnicode CMaps, and loads embedded TrueType
-//! fonts for glyph outline extraction.
+//! Reads widths, encodings and ToUnicode CMaps, and loads embedded TrueType,
+//! OpenType and CFF fonts for glyph outline extraction.
 
 mod cmap;
 mod encodings;
@@ -10,6 +10,7 @@ mod standard14;
 pub(crate) use cmap::parse_to_unicode;
 pub(crate) use standard14::{Family, Standard14};
 
+use crate::cff::CffFace;
 use crate::diagnostics::{printable, Diagnostics};
 use crate::error::{PdfRenderError, Result};
 use crate::face::Face;
@@ -111,10 +112,14 @@ pub struct LoadedFont {
     /// Character code → text mapping (from ToUnicode CMap). One code may stand
     /// for several characters, as for a ligature.
     pub cid_to_unicode: HashMap<u32, String>,
-    /// CID → GID mapping (for embedded TrueType fonts)
+    /// CID → GID mapping (for embedded fonts)
     pub cid_to_gid: CidToGid,
-    /// Embedded TrueType font data (if available)
+    /// Embedded font data (if available): TrueType, OpenType or CFF
     pub font_data: Option<Vec<u8>>,
+    /// Whether `font_data` is CFF without the tables of an OpenType font
+    pub(crate) is_bare_cff: bool,
+    /// Whether the outlines of `font_data` are CFF
+    has_cff_outlines: bool,
     /// Width table: CID → advance width in glyph units (1000ths of a point)
     pub widths: HashMap<u32, f32>,
     /// Default width for CIDs not in widths table
@@ -139,6 +144,8 @@ impl Default for LoadedFont {
             cid_to_unicode: HashMap::new(),
             cid_to_gid: CidToGid::default(),
             font_data: None,
+            is_bare_cff: false,
+            has_cff_outlines: false,
             widths: HashMap::new(),
             default_width: 1000.0,
             units_per_em: 1000,
@@ -217,6 +224,8 @@ impl LoadedFont {
             self.widths = parse_widths_array(objects, widths, diagnostics);
         }
         self.cid_to_gid = match objects.get(descendant, "CIDToGIDMap") {
+            // The map is for TrueType outlines only.
+            _ if self.has_cff_outlines => return self,
             None => CidToGid::Identity,
             Some(PdfObject::Name(map)) if map == "Identity" => CidToGid::Identity,
             // An unreadable map gives .notdef glyphs, not plausible wrong ones.
@@ -278,10 +287,6 @@ impl LoadedFont {
                 SimpleEncoding::Identity
             }
         };
-        if self.standard14.is_some_and(|font| font.is_symbolic()) {
-            diagnostics.unsupported(format!("built-in encoding of font {name}"));
-        }
-
         // Glyph space of a Type 3 font is defined by its FontMatrix.
         let mut unit = 1.0;
         if self.subtype == "Type3" {
@@ -374,18 +379,31 @@ impl LoadedFont {
         };
         match doc.get_font_file(descriptor, &mut self.work) {
             Ok(None) => {}
-            Ok(Some(FontFile::Sfnt(data))) => match Face::parse(&data, 0) {
-                // The cost of a CFF outline cannot be bounded in advance: its
-                // subroutines may call each other exponentially often.
-                Ok(face) if !face.has_truetype_outlines() => {
-                    diagnostics.unsupported(format!(
-                        "embedded font {name} has no TrueType outlines; its text is not drawn"
-                    ));
+            Ok(Some(FontFile::Cff(data))) => match CffFace::parse(&data, None) {
+                Ok(face) => {
+                    self.units_per_em = face.units_per_em();
+                    self.use_charset(&face);
+                    self.is_bare_cff = true;
+                    self.font_data = Some(data);
                 }
+                Err(e) => {
+                    diagnostics.font(format!("embedded font {name}: {e}"));
+                }
+            },
+            Ok(Some(FontFile::Sfnt(data))) => match Face::parse(&data, 0) {
                 Ok(face) if !has_plausible_tables(&face) => {
                     diagnostics.font(format!("embedded font {name} has too many tables"));
                 }
                 Ok(face) => {
+                    if !face.has_truetype_outlines() {
+                        match face.cff() {
+                            Ok(cff) => self.use_charset(&cff),
+                            Err(e) => {
+                                diagnostics.font(format!("embedded font {name}: {e}"));
+                                return;
+                            }
+                        }
+                    }
                     self.units_per_em = face.units_per_em();
                     self.font_data = Some(data);
                 }
@@ -399,6 +417,15 @@ impl LoadedFont {
             Err(e) => {
                 diagnostics.font(format!("embedded font {name}: {e}"));
             }
+        }
+    }
+
+    /// Take the glyphs of a composite font by the charset of its CFF program.
+    fn use_charset(&mut self, face: &CffFace<'_>) {
+        self.has_cff_outlines = true;
+        self.cid_to_gid = face.cid_to_gid();
+        if let CidToGid::Map(map) = &self.cid_to_gid {
+            self.work += map.len() * std::mem::size_of::<u16>();
         }
     }
 
@@ -453,12 +480,10 @@ impl LoadedFont {
 
     /// Character that the encoding of a simple font assigns to a code
     pub fn encoded_char(&self, code: u8) -> Option<char> {
-        if self.standard14.is_some_and(|font| font.is_symbolic()) {
-            return None;
-        }
-        match self.differences.get(&code) {
-            Some(character) => *character,
-            None => Self::simple_byte_to_char(self.encoding, code),
+        match (self.differences.get(&code), self.standard14) {
+            (Some(character), _) => *character,
+            (None, Some(font)) if font.is_symbolic() => font.character(code),
+            (None, _) => Self::simple_byte_to_char(self.encoding, code),
         }
     }
 
@@ -506,10 +531,11 @@ fn has_plausible_tables(face: &Face<'_>) -> bool {
 /// Largest number of fonts loaded for one page
 const MAX_FONTS: usize = 4096;
 
-/// The fonts of a page, loaded on demand by resource name
+/// The fonts of a page, loaded on demand
 #[derive(Debug, Default)]
 pub(crate) struct FontCache {
-    fonts: HashMap<String, Option<Arc<LoadedFont>>>,
+    /// By the address of the dictionary: forms can give a name another font
+    fonts: HashMap<usize, Arc<LoadedFont>>,
     work: usize,
 }
 
@@ -525,25 +551,23 @@ impl FontCache {
         name: &str,
         diagnostics: &Diagnostics,
     ) -> Result<Option<Arc<LoadedFont>>> {
-        if let Some(font) = self.fonts.get(name) {
-            return Ok(font.clone());
+        let Some(dict) = doc.font_dict(resources, name) else {
+            diagnostics.font(format!("font {} is not in the resources", printable(name)));
+            return Ok(None);
+        };
+        let key = std::ptr::from_ref(dict) as usize;
+        if let Some(font) = self.fonts.get(&key) {
+            return Ok(Some(Arc::clone(font)));
         }
-        let font = doc
-            .font_dict(resources, name)
-            .map(|dict| Arc::new(LoadedFont::load(doc, dict, diagnostics)));
-        match &font {
-            Some(font) => {
-                self.work = self.work.saturating_add(font.work);
-            }
-            None => diagnostics.font(format!("font {} is not in the resources", printable(name))),
-        }
-        self.fonts.insert(name.to_string(), font.clone());
+        let font = Arc::new(LoadedFont::load(doc, dict, diagnostics));
+        self.work = self.work.saturating_add(font.work);
+        self.fonts.insert(key, Arc::clone(&font));
         if self.fonts.len() > MAX_FONTS || self.work > doc.limits().max_decoded_stream_bytes {
             return Err(PdfRenderError::LimitExceeded(
                 "the fonts of a page are too large or too many".to_string(),
             ));
         }
-        Ok(font)
+        Ok(Some(font))
     }
 }
 

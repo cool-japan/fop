@@ -82,6 +82,20 @@ impl Standard14 {
         }
     }
 
+    /// The character with this code in the built-in encoding of a symbolic font
+    pub(crate) fn character(&self, code: u8) -> Option<char> {
+        self.font().symbolic_character(code)
+    }
+
+    /// A character that every font has which can stand in for this symbolic one
+    pub(crate) fn known_character(&self) -> Option<char> {
+        match self.family {
+            Family::Symbol => Some('α'),
+            Family::ZapfDingbats => Some('✓'),
+            _ => None,
+        }
+    }
+
     /// Advance width in thousandths of the font size. `code` is a character
     /// code in WinAnsiEncoding, or in the built-in encoding of a symbolic font.
     pub(crate) fn width(&self, code: u8) -> Option<u16> {

@@ -1,10 +1,10 @@
 //! PDF text extraction
 //!
 //! Walks a PDF content stream and extracts human-readable text without
-//! rasterizing anything.  Best-effort: PDFs with obfuscated encodings or
+//! rasterizing anything. The text of form XObjects comes where they are painted.  Best-effort: PDFs with obfuscated encodings or
 //! missing ToUnicode CMaps may contain '?' placeholders.
 
-use crate::content::{Operation, Token, Tokenizer};
+use crate::content::{Operation, Token, Tokenizer, MAX_FORM_DEPTH};
 use crate::diagnostics::{printable, Diagnostic, Diagnostics};
 use crate::error::{PdfRenderError, Result};
 use crate::font::{FontCache, LoadedFont};
@@ -67,6 +67,9 @@ impl<'a> TextExtractor<'a> {
             out: String::new(),
             chars_left: MAX_TEXT_CHARS,
             pending_space: false,
+            operators_left: self.doc.limits().max_operators,
+            form_bytes_left: self.doc.limits().max_decoded_stream_bytes,
+            open_forms: Vec::new(),
         }
         .extract(&page.content)?;
         Ok((text, diagnostics.into_vec()))
@@ -86,15 +89,24 @@ struct PageExtractor<'a> {
     chars_left: usize,
     /// A gap was found; it becomes a space if text without one follows.
     pending_space: bool,
+    /// For the page and all of its forms
+    operators_left: u64,
+    form_bytes_left: usize,
+    /// The forms around the current content, by the address of their dictionary
+    open_forms: Vec<usize>,
 }
 
-impl PageExtractor<'_> {
+impl<'a> PageExtractor<'a> {
     fn extract(mut self, content: &[u8]) -> Result<String> {
+        self.run(content)?;
+        Ok(self.out)
+    }
+
+    fn run(&mut self, content: &[u8]) -> Result<()> {
         let limits = self.doc.limits();
-        let mut operators_left = limits.max_operators;
         let mut tokenizer = Tokenizer::new(content);
         while let Some(operation) = tokenizer.next_operation() {
-            operators_left = operators_left.checked_sub(1).ok_or_else(|| {
+            self.operators_left = self.operators_left.checked_sub(1).ok_or_else(|| {
                 PdfRenderError::LimitExceeded(format!(
                     "a page has more than {} operators",
                     limits.max_operators
@@ -110,7 +122,7 @@ impl PageExtractor<'_> {
             }
         }
         tokenizer.report_problems(self.diagnostics);
-        Ok(self.out)
+        Ok(())
     }
 
     fn execute(&mut self, operation: &Operation) -> Result<()> {
@@ -181,21 +193,58 @@ impl PageExtractor<'_> {
                 self.pending_space = false;
             }
 
-            "Do" => {
-                let is_form = self
-                    .doc
-                    .get_xobject(self.resources, operation.name())
-                    .is_some_and(|(dict, _)| {
-                        self.doc.objects().name(dict, "Subtype") == Some("Form")
-                    });
-                if is_form {
-                    self.diagnostics
-                        .unsupported("text in form XObjects is not extracted");
-                }
-            }
+            "Do" => self.extract_form(operation.name())?,
             // Everything else does not concern text.
             _ => {}
         }
+        Ok(())
+    }
+
+    /// The text of a form XObject; images have none.
+    fn extract_form(&mut self, name: &str) -> Result<()> {
+        let doc: &'a PdfDocument = self.doc;
+        let Some((dict, raw)) = doc.get_xobject(self.resources, name) else {
+            return Ok(());
+        };
+        if doc.objects().name(dict, "Subtype") != Some("Form") {
+            return Ok(());
+        }
+        let key = std::ptr::from_ref(dict) as usize;
+        if self.open_forms.contains(&key) {
+            self.diagnostics
+                .malformed(format!("form {} contains itself", printable(name)));
+            return Ok(());
+        }
+        if self.open_forms.len() >= MAX_FORM_DEPTH {
+            return Err(PdfRenderError::LimitExceeded(format!(
+                "forms are nested deeper than {MAX_FORM_DEPTH}"
+            )));
+        }
+        let content = match doc.decode_stream_data(dict, raw) {
+            Ok(content) => content,
+            Err(e @ PdfRenderError::LimitExceeded(_)) => return Err(e),
+            Err(e) => {
+                self.diagnostics
+                    .malformed(format!("form {} cannot be read: {e}", printable(name)));
+                return Ok(());
+            }
+        };
+        let left = self
+            .form_bytes_left
+            .checked_sub(content.len().max(raw.len()));
+        self.form_bytes_left = left.ok_or_else(|| {
+            PdfRenderError::LimitExceeded("the forms of a page are too large".to_string())
+        })?;
+        let resources = doc.objects().dict(dict, "Resources");
+        let resources = resources.unwrap_or(self.resources);
+        let resources = std::mem::replace(&mut self.resources, resources);
+        let (state, line_f) = (self.state.clone(), self.line_f.take());
+        let saved = std::mem::take(&mut self.saved);
+        self.open_forms.push(key);
+        self.run(&content)?;
+        self.open_forms.pop();
+        (self.state, self.saved, self.line_f) = (state, saved, line_f);
+        self.resources = resources;
         Ok(())
     }
 

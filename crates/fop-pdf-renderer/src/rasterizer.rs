@@ -3,7 +3,10 @@
 //! Converts draw commands from the content interpreter into a pixel image
 //! using tiny-skia for 2D rendering, including the outlines of glyphs.
 
-use crate::content::{ContentInterpreter, DrawCommand, FillRule};
+mod layers;
+
+use crate::cff::CffFace;
+use crate::content::{ContentInterpreter, DrawCommand, Effects, FillRule, Shader};
 use crate::diagnostics::{printable, Diagnostic, Diagnostics};
 use crate::error::{PdfRenderError, Result};
 use crate::face::{Face, InvalidGlyph};
@@ -12,8 +15,10 @@ use crate::geometry::{is_near_page, limit_to_page};
 use crate::glyph::{self, GlyphCosts};
 use crate::graphics::{ClipState, LineCap, LineJoin, Matrix};
 use crate::image::DecodedImage;
+use crate::paint::Memory;
 use crate::parser::{PdfDocument, PdfPage};
 use crate::text::PositionedGlyph;
+use layers::Target;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -58,14 +63,14 @@ impl RasterPage {
 // PageRasterizer
 // ---------------------------------------------------------------------------
 
-/// Clip masks kept for reuse. Content often alternates between a few regions.
-const MAX_CACHED_MASKS: usize = 4;
-
 /// Work that every painting operation costs, in pixels
 const OPERATION_COST: f64 = 256.0;
 
 /// Work for a path segment, wherever it is, in pixels
 const SEGMENT_COST: f64 = 16.0;
+
+/// Work for a byte of a CFF charstring, in pixels
+const CHARSTRING_COST: f64 = 64.0;
 
 /// Work for one dash, in pixels
 const DASH_COST: f64 = 500.0;
@@ -110,30 +115,35 @@ impl<'a> PageRasterizer<'a> {
             )));
         }
 
-        // Create tiny-skia pixmap (RGBA, white background)
-        let mut pixmap = tiny_skia::Pixmap::new(px_w as u32, px_h as u32)
-            .ok_or_else(|| PdfRenderError::Parse("Failed to create pixmap".to_string()))?;
-        pixmap.fill(tiny_skia::Color::WHITE);
-
+        let limits = self.doc.limits();
+        let memory = Memory::new(pixels as u64 + limits.max_page_pixels.saturating_mul(2));
         let mut canvas = Canvas {
-            pixmap,
-            scale,
-            work_left: self.doc.limits().max_painted_pixels as f64,
-            masks: Vec::new(),
+            target: Target::page(px_w as u32, px_h as u32, scale, &memory)?,
+            outer: Vec::new(),
+            memory,
+            work_left: limits.max_painted_pixels as f64,
             fonts: HashMap::new(),
             font_files: &mut self.font_files,
             diagnostics: &diagnostics,
         };
-        ContentInterpreter::new(self.doc, &page.resources, page_h_pt, &diagnostics)
-            .with_base_matrix(base)
-            .interpret_into(&page.content, &mut |command| canvas.execute(command))?;
+        let mut interpreter =
+            ContentInterpreter::new(self.doc, &page.resources, page_h_pt, &diagnostics)
+                .with_base_matrix(base);
+        let mut sink = |command| canvas.execute(command);
+        interpreter.interpret_into(&page.content, &mut sink)?;
+        interpreter.draw_annotations(self.doc.annotations(page.index), &mut sink)?;
 
-        let pixmap = canvas.pixmap;
+        // ISO 32000-1, 11.4.7: the page is a group of its own, which is then painted on
+        // white paper.
+        let mut pixels = canvas.target.pixmap.data().to_vec();
+        for pixel in pixels.chunks_exact_mut(4) {
+            let light = 255 - pixel[3];
+            pixel.iter_mut().for_each(|value| *value += light);
+        }
         Ok(RasterPage {
-            width: pixmap.width(),
-            height: pixmap.height(),
-            // The page is opaque, so premultiplied and plain colours are equal.
-            pixels: pixmap.take(),
+            width: px_w as u32,
+            height: px_h as u32,
+            pixels,
             diagnostics: diagnostics.into_vec(),
         })
     }
@@ -194,47 +204,82 @@ impl Outlines {
 
 /// State of one font while a page is drawn
 struct FontState {
+    /// Keeps the font, whose address is its key, in memory
+    _font: Arc<LoadedFont>,
     /// `None` if the glyphs cannot be drawn; this was reported
     outlines: Option<Outlines>,
     costs: GlyphCosts,
 }
 
+/// A font program that is ready for drawing
+enum Program<'a> {
+    Sfnt(Face<'a>),
+    /// CFF without the tables around it
+    Cff(CffFace<'a>),
+}
+
+impl<'a> Program<'a> {
+    fn parse(outlines: &'a Outlines) -> Option<Self> {
+        let bytes = outlines.bytes();
+        match &outlines.data {
+            FontData::Embedded(font) if font.is_bare_cff => {
+                CffFace::parse(bytes, None).ok().map(Self::Cff)
+            }
+            _ => Face::parse(bytes, outlines.face_index).ok().map(Self::Sfnt),
+        }
+    }
+
+    fn units_per_em(&self) -> u16 {
+        match self {
+            Self::Sfnt(face) => face.units_per_em(),
+            Self::Cff(face) => face.units_per_em(),
+        }
+    }
+}
+
 /// The page being drawn
 struct Canvas<'a> {
-    pixmap: tiny_skia::Pixmap,
-    /// Pixels per point
-    scale: f32,
+    /// What is painted into now
+    target: Target,
+    /// What is painted into after that, the page first
+    outer: Vec<Target>,
+    /// Pixels that further layers may have
+    memory: Memory,
     /// Work still allowed, in pixels
     work_left: f64,
-    /// Most recently used clip masks, newest last
-    masks: Vec<(ClipState, tiny_skia::Mask)>,
-    /// By resource name
-    fonts: HashMap<String, FontState>,
+    /// By the address of the font
+    fonts: HashMap<usize, FontState>,
     font_files: &'a mut HashMap<std::path::PathBuf, Arc<Vec<u8>>>,
     diagnostics: &'a Diagnostics,
 }
 
 impl Canvas<'_> {
     fn execute(&mut self, command: DrawCommand) -> Result<()> {
-        let to_pixels = tiny_skia::Transform::from_scale(self.scale, self.scale);
+        let screen_to_pixels = self.target.to_pixels;
         match command {
             DrawCommand::FillPath {
                 path,
                 color,
+                shader,
                 fill_rule,
+                effects,
                 clip,
             } => {
                 let fill_rule = match fill_rule {
                     FillRule::NonZero => tiny_skia::FillRule::Winding,
                     FillRule::EvenOdd => tiny_skia::FillRule::EvenOdd,
                 };
-                let paint = paint_from_color(color.to_tiny_skia_color());
-                self.fill(path.transform(to_pixels), &paint, fill_rule, &clip)?;
+                let path = path.transform(screen_to_pixels);
+                if let Some(paint) = self.paint(color, shader.as_ref(), &effects) {
+                    self.fill(path, &paint, fill_rule, &effects, &clip)?;
+                }
             }
 
             DrawCommand::StrokePath {
                 path,
                 color,
+                shader,
+                effects,
                 width,
                 cap,
                 join,
@@ -249,7 +294,7 @@ impl Canvas<'_> {
                 let Some(path) = to_screen.invert().and_then(|m| path.transform(m)) else {
                     return Ok(());
                 };
-                let to_pixels = to_screen.post_scale(self.scale, self.scale);
+                let to_pixels = to_screen.post_concat(screen_to_pixels);
                 let mut stroke = tiny_skia::Stroke {
                     width,
                     miter_limit,
@@ -274,9 +319,12 @@ impl Canvas<'_> {
                     (to_pixels.sx.hypot(to_pixels.ky)).max(to_pixels.kx.hypot(to_pixels.sy));
                 // Miter joins reach further than half the width.
                 let reach = width * scale * miter_limit.max(1.5) / 2.0;
-                let paint = paint_from_color(color.to_tiny_skia_color());
-                if !is_near_page(&on_page, reach, self.page_size()) {
-                    // Fill the outline of the stroke, which can be cut off.
+                let Some(paint) = self.paint(color, shader.as_ref(), &effects) else {
+                    return Ok(());
+                };
+                if shader.is_some() || !is_near_page(&on_page, reach, self.page_size()) {
+                    // Fill the outline of the stroke, which can be cut off. tiny-skia would
+                    // also move a pattern together with the path.
                     stroke.width = width.max(1.0 / scale);
                     let dashed = match &stroke.dash {
                         Some(dash) => path.dash(dash, scale),
@@ -285,36 +333,49 @@ impl Canvas<'_> {
                     let outline = dashed
                         .and_then(|path| path.stroke(&stroke, scale))
                         .and_then(|path| path.transform(to_pixels));
-                    return self.fill(outline, &paint, tiny_skia::FillRule::Winding, &clip);
+                    let rule = tiny_skia::FillRule::Winding;
+                    return self.fill(outline, &paint, rule, &effects, &clip);
                 }
                 self.spend_path(&on_page, reach)?;
-                self.prepare_mask(&clip)?;
-                self.pixmap.stroke_path(
-                    &path,
-                    &paint,
-                    &stroke,
-                    to_pixels,
-                    active_mask(&self.masks, &clip),
-                );
+                self.prepare_mask(&clip, &effects)?;
+                let Target { pixmap, masks, .. } = &mut self.target;
+                let mask = masks.active(&clip, &effects);
+                pixmap.stroke_path(&path, &paint, &stroke, to_pixels, mask);
             }
 
-            DrawCommand::DrawGlyph { glyph, clip } => self.draw_glyph(&glyph, &clip)?,
+            DrawCommand::DrawGlyph {
+                glyph,
+                shader,
+                effects,
+                clip,
+            } => self.draw_glyph(&glyph, shader.as_ref(), &effects, &clip)?,
 
             DrawCommand::DrawImage {
                 image,
                 transform,
                 opacity,
+                effects,
                 clip,
             } => {
-                let to_pixels = to_skia(&transform).post_scale(self.scale, self.scale);
-                self.draw_image(&image, to_pixels, opacity, &clip)?;
+                let to_pixels = to_skia(&transform).post_concat(screen_to_pixels);
+                self.draw_image(&image, to_pixels, opacity, &effects, &clip)?;
             }
+
+            DrawCommand::BeginGroup { bounds, clip } => self.begin_group(bounds, &clip)?,
+            DrawCommand::EndGroup {
+                opacity,
+                effects,
+                clip,
+            } => self.end_group(opacity, &effects, &clip)?,
+            DrawCommand::EndMask { mask, kind } => self.end_mask(&mask, &kind)?,
+            DrawCommand::BeginTile { size, matrix } => self.begin_tile(size, &matrix)?,
+            DrawCommand::EndTile { tile } => self.end_tile(&tile)?,
         }
         Ok(())
     }
 
     fn page_size(&self) -> (u32, u32) {
-        (self.pixmap.width(), self.pixmap.height())
+        (self.target.pixmap.width(), self.target.pixmap.height())
     }
 
     /// Fill a path in pixel coordinates. `None` is a path without extent.
@@ -323,6 +384,7 @@ impl Canvas<'_> {
         path: Option<tiny_skia::Path>,
         paint: &tiny_skia::Paint<'_>,
         fill_rule: tiny_skia::FillRule,
+        effects: &Effects,
         clip: &ClipState,
     ) -> Result<()> {
         // Cutting off visits each segment, also if nothing of it is on the page.
@@ -334,14 +396,11 @@ impl Canvas<'_> {
             return Ok(());
         };
         self.spend_path(&path, 0.0)?;
-        self.prepare_mask(clip)?;
-        self.pixmap.fill_path(
-            &path,
-            paint,
-            fill_rule,
-            tiny_skia::Transform::identity(),
-            active_mask(&self.masks, clip),
-        );
+        self.prepare_mask(clip, effects)?;
+        let Target { pixmap, masks, .. } = &mut self.target;
+        let mask = masks.active(clip, effects);
+        let identity = tiny_skia::Transform::identity();
+        pixmap.fill_path(&path, paint, fill_rule, identity, mask);
         Ok(())
     }
 
@@ -370,8 +429,8 @@ impl Canvas<'_> {
             let low = (low - margin).clamp(0.0, size);
             f64::from((high + margin).clamp(low, size) - low) + 1.0
         };
-        let width = extent(bounds.left(), bounds.right(), self.pixmap.width());
-        let height = extent(bounds.top(), bounds.bottom(), self.pixmap.height());
+        let width = extent(bounds.left(), bounds.right(), self.target.pixmap.width());
+        let height = extent(bounds.top(), bounds.bottom(), self.target.pixmap.height());
         self.spend(width * height + path.len() as f64 * (height + 16.0))
     }
 
@@ -405,109 +464,38 @@ impl Canvas<'_> {
     }
 
     // -----------------------------------------------------------------------
-    // Clipping
-    // -----------------------------------------------------------------------
-
-    /// Ensure that [`Self::masks`] holds the mask for `clip`.
-    ///
-    /// The mask matches the pixmap's dimensions. It is made from the mask of
-    /// the nearest enclosing region that is still cached, by intersecting the
-    /// outlines added since then.
-    fn prepare_mask(&mut self, clip: &ClipState) -> Result<()> {
-        if clip.is_unclipped() {
-            return Ok(());
-        }
-        let find = |masks: &[(ClipState, tiny_skia::Mask)], clip: &ClipState| {
-            masks.iter().position(|(state, _)| state.same_region(clip))
-        };
-        if let Some(index) = find(&self.masks, clip) {
-            let entry = self.masks.remove(index);
-            self.masks.push(entry);
-            return Ok(());
-        }
-
-        let mut missing = Vec::new();
-        let mut mask = None;
-        let mut state = clip;
-        while let Some((outline, enclosing)) = state.newest() {
-            missing.push(outline);
-            if let Some(index) = find(&self.masks, enclosing) {
-                mask = Some(self.masks[index].1.clone());
-                break;
-            }
-            state = enclosing;
-        }
-
-        let to_pixels = tiny_skia::Transform::from_scale(self.scale, self.scale);
-        let (width, height) = (self.pixmap.width(), self.pixmap.height());
-        for outline in missing.into_iter().rev() {
-            let fill_rule = if outline.even_odd {
-                tiny_skia::FillRule::EvenOdd
-            } else {
-                tiny_skia::FillRule::Winding
-            };
-            self.spend(f64::from(width) * f64::from(height))?;
-            let path = outline
-                .path
-                .clone()
-                .transform(to_pixels)
-                .and_then(|path| limit_to_page(path, (width, height)));
-            let Some(path) = path else {
-                // Nothing of the region is on the page.
-                mask = tiny_skia::Mask::new(width, height);
-                continue;
-            };
-            self.spend_path(&path, 0.0)?;
-            let identity = tiny_skia::Transform::identity();
-            match &mut mask {
-                Some(mask) => mask.intersect_path(&path, fill_rule, true, identity),
-                None => {
-                    // A new mask blocks everything; filling opens the region.
-                    let mut first = tiny_skia::Mask::new(width, height).ok_or_else(|| {
-                        PdfRenderError::Parse("Failed to create clip mask".to_string())
-                    })?;
-                    first.fill_path(&path, fill_rule, true, identity);
-                    mask = Some(first);
-                }
-            }
-        }
-        if let Some(mask) = mask {
-            if self.masks.len() >= MAX_CACHED_MASKS {
-                self.masks.remove(0);
-            }
-            self.masks.push((clip.clone(), mask));
-        }
-        Ok(())
-    }
-
-    // -----------------------------------------------------------------------
     // Text
     // -----------------------------------------------------------------------
 
-    fn draw_glyph(&mut self, glyph: &PositionedGlyph, clip: &ClipState) -> Result<()> {
+    fn draw_glyph(
+        &mut self,
+        glyph: &PositionedGlyph,
+        shader: Option<&Shader>,
+        effects: &Effects,
+        clip: &ClipState,
+    ) -> Result<()> {
         self.spend(0.0)?;
         let Some(font) = &glyph.font else {
             return Ok(());
         };
-        if !self.fonts.contains_key(&glyph.font_name) {
+        let key = Arc::as_ptr(font) as usize;
+        if !self.fonts.contains_key(&key) {
             let state = FontState {
+                _font: Arc::clone(font),
                 outlines: self.find_outlines(font),
                 costs: GlyphCosts::default(),
             };
-            self.fonts.insert(glyph.font_name.clone(), state);
+            self.fonts.insert(key, state);
         }
-        let Some(state) = self.fonts.get_mut(&glyph.font_name) else {
+        let Some(outlines) = self.fonts.get(&key).and_then(|font| font.outlines.clone()) else {
             return Ok(());
         };
-        let Some(outlines) = state.outlines.clone() else {
-            return Ok(());
-        };
-        let Ok(face) = Face::parse(outlines.bytes(), outlines.face_index) else {
+        let Some(program) = Program::parse(&outlines) else {
             return Ok(());
         };
         let name = || printable(&font.base_font);
 
-        let glyph_id = resolve_glyph_id(&face, font, glyph);
+        let glyph_id = resolve_glyph_id(&program, font, glyph);
         if !font.is_composite() && font.is_guessed(glyph.cid) {
             self.diagnostics.unsupported(format!(
                 "encoding of font {} beyond ASCII; characters may be wrong",
@@ -519,35 +507,56 @@ impl Canvas<'_> {
             self.diagnostics
                 .font(format!("font {} has no glyph for a character", name()));
         }
-        if matches!(outlines.data, FontData::Embedded(_)) {
-            let Some(points) = state.costs.drawable_points(&face, glyph_id) else {
-                let what = match face.glyph(glyph_id) {
-                    Ok(_) => "an invalid composite glyph",
-                    Err(InvalidGlyph) => "a damaged glyph",
+        let outline = match &program {
+            Program::Sfnt(face) if face.has_truetype_outlines() => {
+                if matches!(outlines.data, FontData::Embedded(_)) {
+                    let costs = self.fonts.get_mut(&key).map(|state| &mut state.costs);
+                    let points = costs.and_then(|costs| costs.drawable_points(face, glyph_id));
+                    let Some(points) = points else {
+                        let what = match face.glyph(glyph_id) {
+                            Ok(_) => "an invalid composite glyph",
+                            Err(InvalidGlyph) => "a damaged glyph",
+                        };
+                        self.diagnostics.font(format!("font {} has {what}", name()));
+                        return Ok(());
+                    };
+                    self.spend(points as f64 * SEGMENT_COST)?;
+                }
+                face.outline(glyph_id)
+            }
+            _ => {
+                let outline = match &program {
+                    Program::Sfnt(face) => face.cff_outline(glyph_id),
+                    Program::Cff(face) => face.outline(glyph_id),
                 };
-                self.diagnostics.font(format!("font {} has {what}", name()));
-                return Ok(());
-            };
-            self.spend(points as f64 * SEGMENT_COST)?;
-        }
-
-        let outline = match face.outline(glyph_id) {
+                if let Ok(outline) = &outline {
+                    self.spend(outline.work as f64 * CHARSTRING_COST)?;
+                }
+                outline.map(|outline| outline.path)
+            }
+        };
+        let outline = match outline {
             Ok(Some(outline)) => outline,
             Ok(None) => return Ok(()), // e.g. space
             Err(InvalidGlyph) => {
+                // As much effort as the largest glyph that is drawn
+                self.spend(crate::cff::MAX_CHARSTRING_BYTES as f64 * CHARSTRING_COST)?;
                 self.diagnostics
                     .font(format!("font {} has a damaged glyph", name()));
                 return Ok(());
             }
         };
         // Design units (Y up) → em → screen (Y down) → pixels
-        let em = 1.0 / f32::from(face.units_per_em());
+        let em = 1.0 / f32::from(program.units_per_em());
         let to_pixels = to_skia(&glyph.matrix)
             .pre_scale(em, em)
-            .post_scale(self.scale, self.scale);
+            .post_concat(self.target.to_pixels);
         let path = outline.transform(to_pixels);
-        let paint = paint_from_color(glyph.color.to_tiny_skia_color());
-        self.fill(path, &paint, tiny_skia::FillRule::Winding, clip)
+        let Some(paint) = self.paint(glyph.color, shader, effects) else {
+            return Ok(());
+        };
+        let rule = tiny_skia::FillRule::Winding;
+        self.fill(path, &paint, rule, effects, clip)
     }
 
     /// Find the outlines for a font: the embedded font program, or an installed
@@ -610,6 +619,7 @@ impl Canvas<'_> {
         image: &DecodedImage,
         to_pixels: tiny_skia::Transform,
         opacity: f32,
+        effects: &Effects,
         clip: &ClipState,
     ) -> Result<()> {
         let unit_square = tiny_skia::Rect::from_xywh(0.0, 0.0, 1.0, 1.0)
@@ -653,26 +663,12 @@ impl Canvas<'_> {
                 from_image,
             ),
             anti_alias: true,
+            blend_mode: effects.blend,
             ..Default::default()
         };
-        self.fill(unit_square, &paint, tiny_skia::FillRule::Winding, clip)
+        let rule = tiny_skia::FillRule::Winding;
+        self.fill(unit_square, &paint, rule, effects, clip)
     }
-}
-
-/// The mask for `clip`, or `None` when unclipped. Must be preceded by
-/// [`Canvas::prepare_mask`] with the same `clip`.
-fn active_mask<'m>(
-    masks: &'m [(ClipState, tiny_skia::Mask)],
-    clip: &ClipState,
-) -> Option<&'m tiny_skia::Mask> {
-    if clip.is_unclipped() {
-        return None;
-    }
-    masks
-        .iter()
-        .rev()
-        .find(|(state, _)| state.same_region(clip))
-        .map(|(_, mask)| mask)
 }
 
 fn to_skia(matrix: &Matrix) -> tiny_skia::Transform {
@@ -694,11 +690,29 @@ fn path_length(path: &tiny_skia::Path) -> f64 {
 
 /// Determine the number of the glyph to render for a positioned glyph. 0 is the
 /// glyph for missing characters.
-fn resolve_glyph_id(face: &Face<'_>, font: &LoadedFont, glyph: &PositionedGlyph) -> u16 {
+fn resolve_glyph_id(program: &Program<'_>, font: &LoadedFont, glyph: &PositionedGlyph) -> u16 {
     if font.is_composite() {
-        // CID → GID via /CIDToGIDMap (or identity)
+        // CID → GID via /CIDToGIDMap (or identity), or the charset of a CFF program
+        let count = match program {
+            Program::Sfnt(face) => face.glyph_count(),
+            Program::Cff(face) => face.glyph_count(),
+        };
         let gid = font.cid_to_gid.gid(glyph.cid);
-        return if gid < face.glyph_count() { gid } else { 0 };
+        return if gid < count { gid } else { 0 };
+    }
+    let Program::Sfnt(face) = program else {
+        return 0; // simple fonts of this kind are not loaded
+    };
+    if let Some(code) = font.standard14.and_then(|standard| {
+        // The fonts of URW that stand in for Symbol and ZapfDingbats have the codes of
+        // those fonts in place of Unicode.
+        let known = standard.known_character()?;
+        let code = u32::from(u8::try_from(glyph.cid).ok()?);
+        let is_redefined = font.differences.contains_key(&(code as u8));
+        (!is_redefined && face.glyph_index(known).is_none()).then_some(code)
+    }) {
+        let glyph = char::from_u32(code).and_then(|code| face.glyph_index(code));
+        return glyph.unwrap_or(0);
     }
     // Simple font: character → glyph index (ISO 32000-1 §9.6.6.4)
     glyph
@@ -713,495 +727,9 @@ fn resolve_glyph_id(face: &Face<'_>, font: &LoadedFont, glyph: &PositionedGlyph)
         .unwrap_or(0)
 }
 
-fn paint_from_color(color: tiny_skia::Color) -> tiny_skia::Paint<'static> {
-    let mut paint = tiny_skia::Paint::default();
-    paint.set_color(color);
-    paint.anti_alias = true;
-    paint
-}
-
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::parser::PdfDocument;
-
-    // -----------------------------------------------------------------------
-    // Helper: build a minimal 1-page PDF (no content stream)
-    // -----------------------------------------------------------------------
-
-    fn build_minimal_pdf() -> Vec<u8> {
-        let mut out: Vec<u8> = Vec::new();
-        out.extend_from_slice(b"%PDF-1.4\n");
-        let o1 = out.len();
-        out.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
-        let o2 = out.len();
-        out.extend_from_slice(b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n");
-        let o3 = out.len();
-        out.extend_from_slice(
-            b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>\nendobj\n",
-        );
-        let xref = out.len();
-        out.extend_from_slice(b"xref\n0 4\n");
-        out.extend_from_slice(b"0000000000 65535 f \n");
-        out.extend_from_slice(format!("{:010} 00000 n \n", o1).as_bytes());
-        out.extend_from_slice(format!("{:010} 00000 n \n", o2).as_bytes());
-        out.extend_from_slice(format!("{:010} 00000 n \n", o3).as_bytes());
-        out.extend_from_slice(b"trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n");
-        out.extend_from_slice(format!("{}\n", xref).as_bytes());
-        out.extend_from_slice(b"%%EOF\n");
-        out
-    }
-
-    /// Build a 1-page PDF with a minimal content stream (black rectangle).
-    fn build_pdf_with_content() -> Vec<u8> {
-        let content = b"0 0 0 rg 72 72 72 72 re f\n";
-        let content_len = content.len();
-
-        let mut out: Vec<u8> = Vec::new();
-        out.extend_from_slice(b"%PDF-1.4\n");
-
-        let o1 = out.len();
-        out.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
-
-        let o2 = out.len();
-        out.extend_from_slice(b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n");
-
-        let o3 = out.len();
-        out.extend_from_slice(
-            "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>\nendobj\n"
-            .as_bytes(),
-        );
-
-        let o4 = out.len();
-        out.extend_from_slice(
-            format!("4 0 obj\n<< /Length {} >>\nstream\n", content_len).as_bytes(),
-        );
-        out.extend_from_slice(content);
-        out.extend_from_slice(b"endstream\nendobj\n");
-
-        let xref = out.len();
-        out.extend_from_slice(b"xref\n0 5\n");
-        out.extend_from_slice(b"0000000000 65535 f \n");
-        out.extend_from_slice(format!("{:010} 00000 n \n", o1).as_bytes());
-        out.extend_from_slice(format!("{:010} 00000 n \n", o2).as_bytes());
-        out.extend_from_slice(format!("{:010} 00000 n \n", o3).as_bytes());
-        out.extend_from_slice(format!("{:010} 00000 n \n", o4).as_bytes());
-        out.extend_from_slice(b"trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n");
-        out.extend_from_slice(format!("{}\n", xref).as_bytes());
-        out.extend_from_slice(b"%%EOF\n");
-        out
-    }
-
-    // -----------------------------------------------------------------------
-    // RasterPage tests
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_raster_page_to_png_produces_valid_png_header() {
-        let page = RasterPage {
-            width: 2,
-            height: 2,
-            pixels: vec![255u8; 2 * 2 * 4], // white 2x2
-            diagnostics: Vec::new(),
-        };
-        let png = page.to_png().expect("to_png should succeed");
-        assert!(!png.is_empty(), "PNG output should not be empty");
-        // PNG magic bytes: 0x89 P N G
-        assert_eq!(
-            &png[0..4],
-            &[0x89, b'P', b'N', b'G'],
-            "Should have PNG magic bytes"
-        );
-    }
-
-    #[test]
-    fn test_raster_page_dimensions_preserved() {
-        let page = RasterPage {
-            width: 100,
-            height: 200,
-            pixels: vec![0u8; 100 * 200 * 4],
-            diagnostics: Vec::new(),
-        };
-        assert_eq!(page.width, 100);
-        assert_eq!(page.height, 200);
-    }
-
-    #[test]
-    fn test_png_has_the_pixels_of_the_page() {
-        let pixels: Vec<u8> = (0..3 * 2 * 4).map(|i| i * 10).collect();
-        let page = RasterPage {
-            width: 3,
-            height: 2,
-            pixels: pixels.clone(),
-            diagnostics: Vec::new(),
-        };
-        let png = page.to_png().expect("test: encode");
-        let mut reader = oxiarc_png::Decoder::new(&png[..])
-            .read_info()
-            .expect("test: read PNG");
-        let mut decoded = vec![0; pixels.len()];
-        let info = reader.next_frame(&mut decoded).expect("test: decode");
-        assert_eq!((info.width, info.height), (3, 2));
-        assert_eq!(info.color_type, oxiarc_png::ColorType::Rgba);
-        assert_eq!(decoded, pixels);
-    }
-
-    #[test]
-    fn test_raster_page_save_png_writes_file() {
-        let page = RasterPage {
-            width: 4,
-            height: 4,
-            pixels: vec![128u8; 4 * 4 * 4],
-            diagnostics: Vec::new(),
-        };
-        let path = std::env::temp_dir().join("fop_rasterizer_test_output.png");
-        let path_str = path.to_str().expect("temp_dir path is valid UTF-8");
-        page.save_png(path_str).expect("save_png should succeed");
-        assert!(path.exists(), "PNG file should exist");
-        let data = std::fs::read(&path).expect("test: should succeed");
-        assert!(!data.is_empty());
-        std::fs::remove_file(&path).ok();
-    }
-
-    // -----------------------------------------------------------------------
-    // PageRasterizer tests
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_rasterizer_new_accepts_document() {
-        let pdf = build_minimal_pdf();
-        let doc = PdfDocument::from_bytes(&pdf).expect("parse");
-        let _rasterizer = PageRasterizer::new(&doc);
-        // No panic: rasterizer can be constructed
-    }
-
-    #[test]
-    fn test_render_empty_page_at_72dpi() {
-        let pdf = build_minimal_pdf();
-        let doc = PdfDocument::from_bytes(&pdf).expect("parse");
-        let page = doc.get_page(0).expect("page 0");
-        let mut rasterizer = PageRasterizer::new(&doc);
-        let result = rasterizer.render(&page, 72.0);
-        assert!(
-            result.is_ok(),
-            "Rendering empty page should succeed: {:?}",
-            result.err()
-        );
-        let raster = result.expect("test: should succeed");
-        assert!(raster.width > 0, "Width should be > 0");
-        assert!(raster.height > 0, "Height should be > 0");
-    }
-
-    #[test]
-    fn test_render_empty_page_at_150dpi() {
-        let pdf = build_minimal_pdf();
-        let doc = PdfDocument::from_bytes(&pdf).expect("parse");
-        let page = doc.get_page(0).expect("page 0");
-        let mut rasterizer = PageRasterizer::new(&doc);
-        let result = rasterizer.render(&page, 150.0);
-        assert!(result.is_ok());
-        let raster = result.expect("test: should succeed");
-        // At 150 DPI, pixels should be ~2x larger than 72 DPI
-        assert!(
-            raster.width > 600,
-            "At 150 DPI, width should be > 600px for 612pt wide page"
-        );
-    }
-
-    #[test]
-    fn test_render_empty_page_pixel_count_matches_dimensions() {
-        let pdf = build_minimal_pdf();
-        let doc = PdfDocument::from_bytes(&pdf).expect("parse");
-        let page = doc.get_page(0).expect("page 0");
-        let mut rasterizer = PageRasterizer::new(&doc);
-        let raster = rasterizer.render(&page, 72.0).expect("render");
-        let expected_pixels = (raster.width * raster.height * 4) as usize;
-        assert_eq!(
-            raster.pixels.len(),
-            expected_pixels,
-            "Pixel buffer size should match width*height*4 (RGBA)"
-        );
-    }
-
-    #[test]
-    fn test_render_empty_page_is_white_background() {
-        let pdf = build_minimal_pdf();
-        let doc = PdfDocument::from_bytes(&pdf).expect("parse");
-        let page = doc.get_page(0).expect("page 0");
-        let mut rasterizer = PageRasterizer::new(&doc);
-        let raster = rasterizer.render(&page, 72.0).expect("render");
-        // tiny-skia fills with white (255,255,255,255) by default
-        // Check first few pixels are white
-        assert!(raster.pixels.len() >= 4);
-        // Pixels may be pre-multiplied alpha in tiny-skia — just check non-empty
-        assert!(!raster.pixels.is_empty());
-    }
-
-    #[test]
-    fn test_render_page_with_content_stream() {
-        let pdf = build_pdf_with_content();
-        let doc = PdfDocument::from_bytes(&pdf).expect("parse");
-        assert_eq!(doc.page_count(), 1);
-        let page = doc.get_page(0).expect("page 0");
-        let mut rasterizer = PageRasterizer::new(&doc);
-        let result = rasterizer.render(&page, 72.0);
-        assert!(
-            result.is_ok(),
-            "Page with content stream should render: {:?}",
-            result.err()
-        );
-        let raster = result.expect("test: should succeed");
-        assert!(raster.width > 0 && raster.height > 0);
-    }
-
-    #[test]
-    fn test_render_to_png_bytes() {
-        let pdf = build_minimal_pdf();
-        let doc = PdfDocument::from_bytes(&pdf).expect("parse");
-        let page = doc.get_page(0).expect("page 0");
-        let mut rasterizer = PageRasterizer::new(&doc);
-        let raster = rasterizer.render(&page, 72.0).expect("render");
-        let png = raster.to_png().expect("to_png");
-        assert!(!png.is_empty());
-        assert_eq!(&png[0..4], &[0x89, b'P', b'N', b'G']);
-    }
-
-    // -----------------------------------------------------------------------
-    // DPI scaling tests
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_dpi_scaling_proportional() {
-        let pdf = build_minimal_pdf();
-        let doc = PdfDocument::from_bytes(&pdf).expect("parse");
-        let page = doc.get_page(0).expect("page 0");
-        let mut rasterizer = PageRasterizer::new(&doc);
-
-        let r72 = rasterizer.render(&page, 72.0).expect("render 72");
-        let r144 = rasterizer.render(&page, 144.0).expect("render 144");
-
-        // At 2x DPI, image dimensions should be approximately 2x
-        let ratio_w = r144.width as f64 / r72.width as f64;
-        let ratio_h = r144.height as f64 / r72.height as f64;
-        assert!(
-            (ratio_w - 2.0).abs() < 0.1,
-            "Width ratio should be ~2.0, got {:.2}",
-            ratio_w
-        );
-        assert!(
-            (ratio_h - 2.0).abs() < 0.1,
-            "Height ratio should be ~2.0, got {:.2}",
-            ratio_h
-        );
-    }
-
-    // -----------------------------------------------------------------------
-    // Glyph rendering smoke test
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_draw_glyph_renders_non_white_pixels() {
-        // Build a minimal PDF with "(X)Tj" text and a standard Type1 Helvetica font resource.
-        let stream_content = b"BT /F1 24 Tf 72 700 Td (X) Tj ET";
-        let content_len = stream_content.len();
-        let mut pdf: Vec<u8> = Vec::new();
-        pdf.extend_from_slice(b"%PDF-1.4\n");
-        let o1 = pdf.len();
-        pdf.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
-        let o2 = pdf.len();
-        pdf.extend_from_slice(b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n");
-        let o4 = pdf.len();
-        pdf.extend_from_slice(
-            format!("4 0 obj\n<< /Length {} >>\nstream\n", content_len).as_bytes(),
-        );
-        pdf.extend_from_slice(stream_content);
-        pdf.extend_from_slice(b"\nendstream\nendobj\n");
-        let o3 = pdf.len();
-        pdf.extend_from_slice(
-            b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R \
-              /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> >>\nendobj\n",
-        );
-        let xref = pdf.len();
-        pdf.extend_from_slice(b"xref\n0 5\n");
-        pdf.extend_from_slice(b"0000000000 65535 f \n");
-        pdf.extend_from_slice(format!("{:010} 00000 n \n", o1).as_bytes());
-        pdf.extend_from_slice(format!("{:010} 00000 n \n", o2).as_bytes());
-        pdf.extend_from_slice(format!("{:010} 00000 n \n", o3).as_bytes());
-        pdf.extend_from_slice(format!("{:010} 00000 n \n", o4).as_bytes());
-        pdf.extend_from_slice(b"trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n");
-        pdf.extend_from_slice(format!("{}\n%%EOF\n", xref).as_bytes());
-
-        let renderer = crate::PdfRenderer::from_bytes(&pdf).expect("minimal PDF should parse");
-        let page = renderer.render_page(0, 150.0);
-
-        // If no Helvetica substitute is available on this system, the page will
-        // render fine (just blank) — assert dimensions are correct regardless.
-        match page {
-            Ok(p) => {
-                assert!(
-                    p.width > 0 && p.height > 0,
-                    "page must have positive dimensions"
-                );
-                // If a substitute font is available, at least one pixel should be non-white.
-                // We don't assert this unconditionally because CI may lack Helvetica.
-                let has_non_white = p
-                    .pixels
-                    .chunks_exact(4)
-                    .any(|px| px[0] != 255 || px[1] != 255 || px[2] != 255);
-                // Just log — do not hard-fail (font availability varies per system).
-                if !has_non_white {
-                    eprintln!("Note: test_draw_glyph_renders_non_white_pixels: no glyph pixels found; likely no Helvetica substitute on this system.");
-                }
-            }
-            Err(e) => {
-                // Some parse errors are acceptable (xref might be off)
-                eprintln!("Note: minimal PDF parse error (acceptable): {e}");
-            }
-        }
-    }
-
-    // -----------------------------------------------------------------------
-    // Clipping (W / W*) end-to-end raster tests
-    // -----------------------------------------------------------------------
-
-    /// Build a single-page PDF with the given square media box and content.
-    fn build_pdf_sized(media: u32, content: &[u8]) -> Vec<u8> {
-        let content_len = content.len();
-        let mut out: Vec<u8> = Vec::new();
-        out.extend_from_slice(b"%PDF-1.4\n");
-        let o1 = out.len();
-        out.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
-        let o2 = out.len();
-        out.extend_from_slice(b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n");
-        let o3 = out.len();
-        out.extend_from_slice(
-            format!(
-                "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {media} {media}] /Contents 4 0 R >>\nendobj\n"
-            )
-            .as_bytes(),
-        );
-        let o4 = out.len();
-        out.extend_from_slice(format!("4 0 obj\n<< /Length {content_len} >>\nstream\n").as_bytes());
-        out.extend_from_slice(content);
-        out.extend_from_slice(b"endstream\nendobj\n");
-        let xref = out.len();
-        out.extend_from_slice(b"xref\n0 5\n");
-        out.extend_from_slice(b"0000000000 65535 f \n");
-        out.extend_from_slice(format!("{o1:010} 00000 n \n").as_bytes());
-        out.extend_from_slice(format!("{o2:010} 00000 n \n").as_bytes());
-        out.extend_from_slice(format!("{o3:010} 00000 n \n").as_bytes());
-        out.extend_from_slice(format!("{o4:010} 00000 n \n").as_bytes());
-        out.extend_from_slice(b"trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n");
-        out.extend_from_slice(format!("{xref}\n").as_bytes());
-        out.extend_from_slice(b"%%EOF\n");
-        out
-    }
-
-    /// Render `content` on a 200×200 pt page at 72 DPI (1 pt = 1 px).
-    fn render_200(content: &[u8]) -> RasterPage {
-        let pdf = build_pdf_sized(200, content);
-        let doc = PdfDocument::from_bytes(&pdf).expect("clip-test PDF should parse");
-        let page = doc.get_page(0).expect("page 0");
-        let mut rasterizer = PageRasterizer::new(&doc);
-        rasterizer.render(&page, 72.0).expect("clip-test render")
-    }
-
-    /// RGBA tuple of one pixel.
-    fn pixel(raster: &RasterPage, x: u32, y: u32) -> (u8, u8, u8, u8) {
-        let idx = ((y * raster.width + x) * 4) as usize;
-        (
-            raster.pixels[idx],
-            raster.pixels[idx + 1],
-            raster.pixels[idx + 2],
-            raster.pixels[idx + 3],
-        )
-    }
-
-    fn is_black(p: (u8, u8, u8, u8)) -> bool {
-        p.0 < 64 && p.1 < 64 && p.2 < 64
-    }
-
-    fn is_white(p: (u8, u8, u8, u8)) -> bool {
-        p.0 > 192 && p.1 > 192 && p.2 > 192
-    }
-
-    #[test]
-    fn test_clip_masks_fill_to_clip_rect() {
-        // Clip to PDF rect (50,50,100,100) — which maps to the screen square
-        // x∈[50,150], y∈[50,150] — then fill the WHOLE 200×200 page black.
-        // Only the clip region may be painted; the rest must stay background.
-        let clipped = render_200(b"50 50 100 100 re W n 0 0 0 rg 0 0 200 200 re f\n");
-        assert_eq!((clipped.width, clipped.height), (200, 200));
-
-        // Center of the clip is painted black.
-        assert!(
-            is_black(pixel(&clipped, 100, 100)),
-            "center of clip must be painted, got {:?}",
-            pixel(&clipped, 100, 100)
-        );
-
-        // Every probe outside the clip rect (but well inside the filled region)
-        // must remain unpainted white — i.e. the fill no longer bleeds out.
-        for &(x, y) in &[
-            (20u32, 20u32),
-            (180, 180),
-            (20, 100),
-            (100, 20),
-            (180, 100),
-            (100, 180),
-        ] {
-            assert!(
-                is_white(pixel(&clipped, x, y)),
-                "pixel ({x},{y}) is outside the clip and must stay white, got {:?}",
-                pixel(&clipped, x, y)
-            );
-        }
-    }
-
-    #[test]
-    fn test_no_clip_document_renders_identically_to_before() {
-        // The very same fill WITHOUT a clip paints the whole page — including
-        // the exact points the clipped version leaves white. This guards that
-        // the unclipped path (no mask) is unchanged from prior behavior.
-        let full = render_200(b"0 0 0 rg 0 0 200 200 re f\n");
-        for &(x, y) in &[(20u32, 20u32), (180, 180), (20, 100), (100, 100)] {
-            assert!(
-                is_black(pixel(&full, x, y)),
-                "no-clip fill must paint ({x},{y}) black, got {:?}",
-                pixel(&full, x, y)
-            );
-        }
-    }
-
-    #[test]
-    fn test_clip_inside_matches_unclipped_inside() {
-        // Inside the clip region, clipped and unclipped renders agree exactly:
-        // clipping only removes the outside, it does not alter inside coverage.
-        let clipped = render_200(b"50 50 100 100 re W n 0 0 0 rg 0 0 200 200 re f\n");
-        let full = render_200(b"0 0 0 rg 0 0 200 200 re f\n");
-        assert_eq!(
-            pixel(&clipped, 100, 100),
-            pixel(&full, 100, 100),
-            "inside-clip pixel must be identical to the unclipped render"
-        );
-    }
-
-    #[test]
-    fn test_clip_restored_after_q_q_does_not_mask_later_fill() {
-        // `q re W n <fill> Q <fill>`: the second fill is outside the q/Q block,
-        // so the clip is restored and it paints the full page again.
-        let content =
-            b"q 50 50 100 100 re W n 0 0 0 rg 0 0 200 200 re f Q 0 0 0 rg 0 0 200 200 re f\n";
-        let raster = render_200(content);
-        // A corner that the in-q clip excluded is painted by the post-Q fill.
-        assert!(
-            is_black(pixel(&raster, 20, 20)),
-            "after Q the clip is gone, so the corner is painted, got {:?}",
-            pixel(&raster, 20, 20)
-        );
-    }
-}
+mod tests;

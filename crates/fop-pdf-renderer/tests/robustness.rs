@@ -556,19 +556,22 @@ fn run_length_zeros(count: usize) -> Vec<u8> {
 #[test]
 fn image_data_is_limited_for_all_images_together() {
     let names: Vec<String> = (0..100).map(|i| format!("/I{i}")).collect();
-    let resources: String = names.iter().map(|name| format!("{name} 5 0 R ")).collect();
+    // One object with several names would be decoded once.
+    let resources: String = (0..100).map(|i| format!("/I{i} {} 0 R ", i + 5)).collect();
     let content: String = names.iter().map(|name| format!("{name} Do ")).collect();
-    let file = Pdf::page_with(
+    let mut pdf = Pdf::page_with(
         &format!("/MediaBox [0 0 9 9] /Resources << /XObject << {resources} >> >>"),
         content,
-    )
-    .stream(
-        5,
-        "/Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray \
-         /Filter /RunLengthDecode",
-        run_length_zeros(1 << 20),
-    )
-    .build();
+    );
+    for i in 0..100 {
+        pdf = pdf.stream(
+            i + 5,
+            "/Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray \
+             /Filter /RunLengthDecode",
+            run_length_zeros(1 << 20),
+        );
+    }
+    let file = pdf.build();
     let limits = Limits {
         max_image_pixels: 1 << 20,
         ..Limits::default()
@@ -605,11 +608,15 @@ fn fonts_of_a_page_are_limited_together() {
         "/Subtype /Type0 /Encoding /Identity-H \
          /DescendantFonts [<< /Subtype /CIDFontType2 /W [0 65535 1] >>]"
             .to_string(),
-        format!("/Subtype /Type1 /Encoding << /Differences [{junk}] >>"),
-        format!("/Subtype /Type1 /BaseFont /{}", "n".repeat(1_000_000)),
+        "/Subtype /Type1 /Encoding << /Differences 7 0 R >>".to_string(),
+        "/Subtype /Type1 /BaseFont 8 0 R".to_string(),
     ] {
         let names: Vec<String> = (0..200).map(|i| format!("/F{i}")).collect();
-        let fonts: String = names.iter().map(|name| format!("{name} 5 0 R ")).collect();
+        // One dictionary with several names would be loaded once.
+        let fonts: String = names
+            .iter()
+            .map(|name| format!("{name} << /Type /Font {font} >> "))
+            .collect();
         let content: String = names.iter().map(|name| format!("{name} 1 Tf ")).collect();
         let cmap = format!(
             "1 beginbfrange <0000> <FFFF> <{}> endbfrange",
@@ -619,8 +626,9 @@ fn fonts_of_a_page_are_limited_together() {
             &format!("/MediaBox [0 0 9 9] /Resources << /Font << {fonts} >> >>"),
             content,
         )
-        .object(5, format!("<< /Type /Font {font} >>"))
         .stream(6, "", cmap)
+        .object(7, format!("[{junk}]"))
+        .object(8, format!("/{}", "n".repeat(1_000_000)))
         .build();
         let limits = Limits {
             max_decoded_stream_bytes: 1 << 26,
@@ -801,4 +809,92 @@ fn random_content_terminates() {
             .collect();
         exercise(&Pdf::page(content).build());
     }
+}
+
+/// Each subroutine calls the next one twenty times.
+#[test]
+fn charstrings_that_grow_exponentially_are_refused() {
+    let started = CpuTime::start();
+    // The numbers of subroutines are given minus 107: one byte 139 + n - 107.
+    let subrs: Vec<Vec<u8>> = (0..9u8)
+        .map(|n| match n {
+            8 => vec![11],
+            _ => [[139 + n + 1 - 107, 29].repeat(20), vec![11]].concat(),
+        })
+        .collect();
+    let program = cff_font(None, &[vec![14], vec![139 - 107, 29, 14]], &subrs);
+    let one = page_with_cff_font(&program, "BT /F1 9 Tf <0001> Tj ET").render();
+    assert_reports(&one.diagnostics, "a damaged glyph");
+    let many = format!("BT /F1 9 Tf <{}> Tj ET", "0001".repeat(100_000));
+    let limits = Limits {
+        max_painted_pixels: 1_000_000_000,
+        ..Limits::default()
+    };
+    let many = page_with_cff_font(&program, &many).build();
+    let many = with_limits(&many, limits).expect("test: parse");
+    assert_limit(many.render_page(0, 72.0), "");
+    started.assert_below(60);
+}
+
+/// Forms, layers and cells use a limited amount of time and memory in total.
+#[test]
+fn forms_and_layers_are_limited() {
+    // Each form paints the next one ten times.
+    let started = CpuTime::start();
+    let mut pdf = Pdf::page_with(
+        "/MediaBox [0 0 100 100] /Resources << /XObject << /F 5 0 R >> >>",
+        "/F Do",
+    );
+    for i in 0..20 {
+        let dict = format!(
+            "/Subtype /Form /BBox [0 0 100 100] /Group << /S /Transparency /I true >> \
+             /Resources << /XObject << /F {} 0 R >> >>",
+            i + 6
+        );
+        pdf = pdf.stream(i + 5, &dict, "/F Do ".repeat(10));
+    }
+    let limits = Limits {
+        max_painted_pixels: 10_000_000,
+        ..Limits::default()
+    };
+    let renderer = with_limits(&pdf.build(), limits).expect("test: parse");
+    assert_limit(renderer.render_page(0, 72.0), "");
+
+    // Deeper than allowed
+    let mut deep = Pdf::page_with(
+        "/MediaBox [0 0 9 9] /Resources << /XObject << /F 5 0 R >> >>",
+        "/F Do",
+    );
+    for i in 0..40 {
+        let next = i + 6;
+        let resources = format!("/Resources << /XObject << /F {next} 0 R >> >>");
+        let dict = format!("/Subtype /Form /BBox [0 0 9 9] {resources}");
+        deep = deep.stream(i + 5, &dict, "/F Do");
+    }
+    assert_limit(
+        deep.renderer().render_page(0, 72.0),
+        "nested deeper than 32",
+    );
+    assert_limit(deep.renderer().extract_text(0), "nested deeper than 32");
+
+    // Thirty layers as large as the page need more memory than twice the largest page.
+    let mut layers = Pdf::page_with(
+        "/MediaBox [0 0 1000 1000] /Resources << /XObject << /F 5 0 R >> >>",
+        "/F Do",
+    );
+    for i in 0..30 {
+        let dict = format!(
+            "/Subtype /Form /BBox [0 0 1000 1000] /Group << /S /Transparency /I true >> \
+             /Resources << /XObject << /F {} 0 R >> >>",
+            i + 6
+        );
+        layers = layers.stream(i + 5, &dict, "/F Do");
+    }
+    let limits = Limits {
+        max_page_pixels: 1_000_000,
+        ..Limits::default()
+    };
+    let renderer = with_limits(&layers.build(), limits).expect("test: parse");
+    assert_limit(renderer.render_page(0, 72.0), "too many pixels");
+    started.assert_below(60);
 }

@@ -37,6 +37,7 @@
 //! Sizes and nesting depths come from the file and are checked against
 //! [`Limits`].
 
+mod cff;
 pub mod content;
 mod diagnostics;
 mod error;
@@ -48,6 +49,7 @@ mod glyph;
 mod graphics;
 mod image;
 mod limits;
+mod paint;
 pub mod parser;
 mod rasterizer;
 pub mod text;

@@ -321,6 +321,89 @@ pub fn truetype_font(glyphs: &[Vec<u8>]) -> Vec<u8> {
     out
 }
 
+/// A CFF program with 1000 units per em, as for `/FontFile3`. With `cids`, it is a
+/// CID-keyed one whose glyphs from 1 on have these CIDs.
+pub fn cff_font(
+    cids: Option<&[u16]>,
+    charstrings: &[Vec<u8>],
+    global_subrs: &[Vec<u8>],
+) -> Vec<u8> {
+    fn index(items: &[Vec<u8>]) -> Vec<u8> {
+        let mut out = (items.len() as u16).to_be_bytes().to_vec();
+        if items.is_empty() {
+            return out;
+        }
+        out.push(4);
+        let mut offset = 1u32;
+        out.extend(offset.to_be_bytes());
+        for item in items {
+            offset += item.len() as u32;
+            out.extend(offset.to_be_bytes());
+        }
+        out.extend(items.concat());
+        out
+    }
+    // Numbers with the prefix 29 always have five bytes.
+    let number = |value: usize| [&[29][..], &(value as u32).to_be_bytes()].concat();
+    let start = [vec![1, 0, 4, 4], index(&[b"T".to_vec()])].concat();
+    let middle = [index(&[]), index(global_subrs)].concat();
+    let glyphs = index(charstrings);
+    let Some(cids) = cids else {
+        let offset = start.len() + 2 + 1 + 8 + 6 + middle.len();
+        let top = [number(offset), vec![17]].concat();
+        return [start, index(&[top]), middle, glyphs].concat();
+    };
+    let charset = [
+        &[0][..],
+        &cids
+            .iter()
+            .flat_map(|cid| cid.to_be_bytes())
+            .collect::<Vec<_>>(),
+    ];
+    let charset = charset.concat();
+    let select = [vec![0], vec![0; charstrings.len()]].concat();
+    // An empty private dictionary at the beginning of the file
+    let private = [number(0), number(0), vec![18]].concat();
+    let fonts = index(&[private]);
+    let top_length = 15 + 2 + 6 + 6 + 7 + 7;
+    let glyphs_at = start.len() + 2 + 1 + 8 + top_length + middle.len();
+    let charset_at = glyphs_at + glyphs.len();
+    let select_at = charset_at + charset.len();
+    let fonts_at = select_at + select.len();
+    let top = [
+        [number(1), number(2), number(0), vec![12, 30]].concat(),
+        [number(glyphs_at), vec![17]].concat(),
+        [number(charset_at), vec![15]].concat(),
+        [number(select_at), vec![12, 37]].concat(),
+        [number(fonts_at), vec![12, 36]].concat(),
+    ]
+    .concat();
+    assert_eq!(top.len(), top_length);
+    [start, index(&[top]), middle, glyphs, charset, select, fonts].concat()
+}
+
+/// Type 2 charstring of a filled rectangle
+pub fn rectangle_charstring(left: i16, bottom: i16, right: i16, top: i16) -> Vec<u8> {
+    let number = |value: i16| [&[28][..], &value.to_be_bytes()].concat();
+    let (width, height) = (right - left, top - bottom);
+    [
+        [number(left), number(bottom), vec![21]].concat(), // rmoveto
+        [number(width), number(height), number(-width), vec![6]].concat(), // hlineto
+        vec![14],                                          // endchar
+    ]
+    .concat()
+}
+
+/// A page whose font F1 is an embedded CFF program. Objects 5 to 8 are used.
+pub fn page_with_cff_font(program: &[u8], content: &str) -> Pdf {
+    page_with_embedded_font("/W [0 65535 500]", &[], content)
+        .object(
+            7,
+            "<< /Type /FontDescriptor /FontName /Test /Flags 4 /FontFile3 8 0 R >>",
+        )
+        .stream(8, "/Subtype /CIDFontType0C", program)
+}
+
 /// A page whose font F1 is an embedded composite font. `descendant` holds more
 /// entries of the CIDFont dictionary. Objects 5 to 8 are used.
 pub fn page_with_embedded_font(descendant: &str, glyphs: &[Vec<u8>], content: &str) -> Pdf {

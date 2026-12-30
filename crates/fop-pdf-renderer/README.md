@@ -14,10 +14,10 @@ The renderer covers what FOP writes and the common core of PDF. It is not a gene
 |---|---|---|
 | Structure | cross-reference tables and streams, incremental updates (`/Prev`, `/XRefStm`), indirect references everywhere, inherited page attributes, `/CropBox`, `/Rotate`, `/UserUnit` | object streams; encryption (always an error) |
 | Filters | FlateDecode with PNG and TIFF predictors, ASCIIHexDecode, ASCII85Decode, RunLengthDecode, DCTDecode for images | LZWDecode, CCITTFaxDecode, JBIG2Decode, JPXDecode, Crypt |
-| Graphics | paths, clipping, strokes with caps, joins and dashes, constant opacity | shadings, patterns, form XObjects, soft masks, blend modes, overprint, annotations, optional content |
-| Colour | DeviceGray, DeviceRGB, DeviceCMYK (without colour profile) | ICCBased and Cal* (drawn as device colours), Separation (drawn in gray), Indexed, Lab, DeviceN |
-| Text | embedded TrueType fonts, `/Widths`, `/W`, `/CIDToGIDMap`, the standard 14 fonts with their metrics (drawn with an installed substitute), ToUnicode | Type 1, CFF and Type 3 font programs, CMaps other than Identity-H, most glyph names in `/Differences`, encodings other than WinAnsi, MacRoman and Standard beyond ASCII, stroked or clipping text |
-| Images | 1 to 16 bits per sample in the device colour spaces, JPEG | inline images, image masks, `/SMask`, `/Mask`, `/Decode` |
+| Graphics | paths, clipping, strokes with caps, joins and dashes, opacity, form XObjects, transparency groups, soft masks, blend modes, axial and radial shadings, tiling patterns, appearances of annotations | shadings of other types or that end, sampled and PostScript functions, patterns without colours or whose cells overlap, knockout groups (painted as others), what is below a group that is not isolated for the blend modes in it, transfer functions of masks, overprint, optional content |
+| Colour | DeviceGray, DeviceRGB, DeviceCMYK (without colour profile) | ICCBased and Cal* (drawn as device colours), Separation (drawn in gray), Indexed outside of images, Lab, DeviceN |
+| Text | embedded TrueType, OpenType and CID-keyed CFF fonts, `/Widths`, `/W`, `/CIDToGIDMap`, the standard 14 fonts with their metrics and encodings (drawn with an installed substitute), ToUnicode | Type 1, simple CFF and Type 3 font programs, CMaps other than Identity-H, most glyph names in `/Differences`, encodings other than WinAnsi, MacRoman and Standard beyond ASCII, stroked or clipping text |
+| Images | 1 to 16 bits per sample in the device colour spaces, Indexed, JPEG, `/SMask`, `/Decode` | inline images, image masks, `/Mask`, `/Matte` |
 
 Other properties:
 

@@ -37,13 +37,74 @@ impl DecodedImage {
         // Refuse a declared size over the limit before decompressing.
         dimensions(doc.objects(), dict, doc.limits())?;
         let (data, codec) = doc.decode_image_data(dict, raw, work)?;
-        Self::decode(doc.objects(), dict, &data, codec, doc.limits(), diagnostics)
+        let objects = doc.objects();
+        let palette = palette(doc, dict, diagnostics, work)?;
+        let palette = palette.as_deref();
+        let limits = doc.limits();
+        let image = Self::decode(objects, dict, palette, &data, codec, limits, diagnostics)?;
+        let (mask, raw) = match objects.get(dict, "SMask") {
+            None => return Ok(image),
+            Some(PdfObject::Stream(mask, raw)) => (mask, raw),
+            Some(_) => {
+                diagnostics.malformed("/SMask of an image is not an image; it is ignored");
+                return Ok(image);
+            }
+        };
+        if objects.get(mask, "Matte").is_some() {
+            diagnostics.unsupported("/Matte of a soft mask is ignored");
+        }
+        if objects.name(mask, "ColorSpace") != Some("DeviceGray") {
+            diagnostics.malformed("/SMask of an image is not gray; it is ignored");
+            return Ok(image);
+        }
+        dimensions(objects, mask, limits)?;
+        let (data, codec) = doc.decode_image_data(mask, raw, work)?;
+        let mask = Self::decode(objects, mask, None, &data, codec, limits, diagnostics)?;
+        Ok(image.with_opacity(&mask, limits))
+    }
+
+    /// This image with the brightness of another one as its opacity. Both are stretched to
+    /// the same place (ISO 32000-1, 11.6.5.3), so the finer one determines the size.
+    fn with_opacity(self, mask: &Self, limits: &Limits) -> Self {
+        let (mut width, mut height) = (self.width.max(mask.width), self.height.max(mask.height));
+        if check_size(width, height, limits).is_err() {
+            (width, height) = (self.width, self.height);
+        }
+        let mut pixels = Vec::with_capacity(width as usize * height as usize * 4);
+        for y in 0..height {
+            for x in 0..width {
+                let [r, g, b, a] = self.at((x, y), (width, height));
+                let [opacity, ..] = mask.at((x, y), (width, height));
+                pixels.extend_from_slice(&[r, g, b, crate::paint::scale(a, opacity)]);
+            }
+        }
+        Self {
+            width,
+            height,
+            pixels,
+        }
+    }
+
+    /// The pixel at a place in a grid of another size
+    fn at(&self, (x, y): (u32, u32), (columns, rows): (u32, u32)) -> [u8; 4] {
+        let nearest = |i: u32, count: u32, own: u32| {
+            let middle = (2 * u64::from(i) + 1) * u64::from(own);
+            (middle / (2 * u64::from(count))) as usize
+        };
+        let (x, y) = (
+            nearest(x, columns, self.width),
+            nearest(y, rows, self.height),
+        );
+        let start = (y * self.width as usize + x) * 4;
+        let pixel = self.pixels.get(start..start + 4);
+        pixel.map_or([0, 0, 0, 255], |p| [p[0], p[1], p[2], p[3]])
     }
 
     /// Decode image data to which all filters but `codec` have been applied
     fn decode(
         objects: &Objects,
         dict: &PdfDictionary,
+        palette: Option<&[[u8; 3]]>,
         data: &[u8],
         codec: Option<ImageCodec>,
         limits: &Limits,
@@ -52,30 +113,22 @@ impl DecodedImage {
         if let Some(PdfObject::Boolean(true)) = objects.get(dict, "ImageMask") {
             return Err(PdfRenderError::Unsupported("image masks".to_string()));
         }
-        for key in ["SMask", "Mask"] {
-            if objects.get(dict, key).is_some() {
-                diagnostics.unsupported(format!("/{key} of an image; it is drawn opaque"));
-            }
-        }
-        if let Some(decode) = objects.array(dict, "Decode") {
-            let is_default = decode.iter().enumerate().all(|(i, value)| {
-                let value = objects.resolve(value).and_then(PdfObject::as_real);
-                value == Some((i % 2) as f64)
-            });
-            if !is_default {
-                diagnostics.unsupported("/Decode array of an image is ignored");
-            }
+        if objects.get(dict, "Mask").is_some() {
+            diagnostics.unsupported("/Mask of an image; it is drawn opaque");
         }
 
         let image = match codec {
-            Some(ImageCodec::Jpeg) => decode_jpeg(data, limits)?,
+            Some(ImageCodec::Jpeg) => {
+                let ranges = decode_array(objects, dict, diagnostics);
+                decode_jpeg(data, ranges.as_deref(), limits)?
+            }
             // Samples may begin with any bytes, such as the FF D8 FF of a JPEG
             // file, but hardly with the whole signature of a PNG file.
             None if data.starts_with(b"\x89PNG\r\n\x1A\n") => {
                 diagnostics.malformed("an image consists of a PNG file instead of samples");
                 decode_png(data, limits)?
             }
-            None => return decode_raw(objects, dict, data, limits, diagnostics),
+            None => return decode_raw(objects, dict, palette, data, limits, diagnostics),
         };
         if dimensions(objects, dict, limits)? != (image.width, image.height) {
             diagnostics.malformed("/Width and /Height of an image differ from its data");
@@ -117,7 +170,7 @@ fn max_decoder_bytes(limits: &Limits) -> usize {
     usize::try_from(limits.max_image_pixels.saturating_mul(8)).unwrap_or(usize::MAX)
 }
 
-fn decode_jpeg(data: &[u8], limits: &Limits) -> Result<DecodedImage> {
+fn decode_jpeg(data: &[u8], ranges: Option<&[[f64; 2]]>, limits: &Limits) -> Result<DecodedImage> {
     /// Room for the padding to whole blocks: up to 31 more columns and rows of
     /// at most 65 535 pixels, eight bytes each
     const BLOCK_PADDING: u64 = 64 << 20;
@@ -153,7 +206,26 @@ fn decode_jpeg(data: &[u8], limits: &Limits) -> Result<DecodedImage> {
             info.num_components
         )));
     }
-    let samples = decoder.decode().map_err(error)?;
+    let mut samples = decoder.decode().map_err(error)?;
+    // The decoder inverts the inks of files with an Adobe marker. PDF does not: it has
+    // /Decode for that.
+    let is_inverted = format == PixelFormat::Cmyk8 && info.has_adobe;
+    if is_inverted {
+        samples.iter_mut().for_each(|sample| *sample = !*sample);
+    }
+    if let Some(ranges) = ranges {
+        let tables: Vec<[u8; 256]> = ranges.iter().map(|range| range_table(*range)).collect();
+        if tables.len() != usize::from(info.num_components) {
+            return Err(PdfRenderError::Image(
+                "/Decode does not fit the number of components".to_string(),
+            ));
+        }
+        for pixel in samples.chunks_exact_mut(tables.len()) {
+            for (sample, table) in pixel.iter_mut().zip(&tables) {
+                *sample = table[usize::from(*sample)];
+            }
+        }
+    }
 
     let pixels = match format {
         PixelFormat::Rgb8 => samples
@@ -163,9 +235,7 @@ fn decode_jpeg(data: &[u8], limits: &Limits) -> Result<DecodedImage> {
         PixelFormat::Cmyk8 => samples
             .chunks_exact(4)
             .flat_map(|c| {
-                // The decoder inverts files with an Adobe marker. PDF does not:
-                // it has /Decode for that. `light` is 255 minus the ink.
-                let light = |sample: u8| f32::from(if info.has_adobe { sample } else { !sample });
+                let light = |ink: u8| f32::from(!ink);
                 let k = light(c[3]);
                 let [r, g, b] = [c[0], c[1], c[2]].map(|ink| (light(ink) * k / 255.0) as u8);
                 [r, g, b, 255]
@@ -276,8 +346,91 @@ fn expand_indexed_png(indices: &[u8], w: u32, h: u32, palette: &[u8], trns: &[u8
     rgba
 }
 
+/// The values that the lowest and the highest sample of each component stand for
+/// (`/Decode`, ISO 32000-1, 8.9.5.2); `None` for the usual ones
+fn decode_array(
+    objects: &Objects,
+    dict: &PdfDictionary,
+    diagnostics: &Diagnostics,
+) -> Option<Vec<[f64; 2]>> {
+    objects.get(dict, "Decode")?;
+    let values = objects.array(dict, "Decode").unwrap_or(&[]);
+    let number = |value| objects.resolve(value)?.as_real().filter(|v| v.is_finite());
+    // No colour space here has more components.
+    let numbers: Option<Vec<f64>> = values.iter().take(9).map(number).collect();
+    match numbers.filter(|numbers| matches!(numbers.len(), 2 | 6 | 8)) {
+        Some(numbers) => Some(numbers.chunks_exact(2).map(|v| [v[0], v[1]]).collect()),
+        None => {
+            diagnostics.malformed("/Decode array of an image is ignored");
+            None
+        }
+    }
+}
+
+/// What samples of eight bits become with a range of `/Decode`
+fn range_table([low, high]: [f64; 2]) -> [u8; 256] {
+    std::array::from_fn(|sample| {
+        let value = low + (high - low) * sample as f64 / 255.0;
+        (value * 255.0).round().clamp(0.0, 255.0) as u8
+    })
+}
+
+/// Colours that the samples of an Indexed colour space stand for (ISO 32000-1, 8.6.6.3);
+/// `None` for any other colour space
+fn palette(
+    doc: &PdfDocument,
+    dict: &PdfDictionary,
+    diagnostics: &Diagnostics,
+    work: &mut usize,
+) -> Result<Option<Vec<[u8; 3]>>> {
+    let objects = doc.objects();
+    let Some(items) = objects.array(dict, "ColorSpace") else {
+        return Ok(None);
+    };
+    let item = |i: usize| items.get(i).and_then(|item| objects.resolve(item));
+    if !matches!(item(0).and_then(PdfObject::as_name), Some("Indexed" | "I")) {
+        return Ok(None);
+    }
+    let malformed = || PdfRenderError::Image("malformed Indexed colour space".to_string());
+    let count = components(objects, item(1), diagnostics)?;
+    let highest = item(2).and_then(PdfObject::as_integer);
+    let highest = highest.filter(|highest| (0..=255).contains(highest));
+    let highest = highest.ok_or_else(malformed)? as usize;
+    let bytes = match item(3) {
+        Some(PdfObject::String(bytes)) => bytes.clone(),
+        Some(PdfObject::Stream(dict, raw)) => {
+            let (bytes, _) = doc.decode_image_data(dict, raw, work)?;
+            bytes
+        }
+        _ => return Err(malformed()),
+    };
+    let colors = bytes.chunks_exact(count).take(highest + 1);
+    let colors: Vec<[u8; 3]> = colors.map(rgb).collect();
+    if colors.len() <= highest {
+        diagnostics.malformed("the palette of an image is too short; the rest is black");
+    }
+    Ok(Some(colors))
+}
+
+/// The colour of one, three or four components
+fn rgb(values: &[u8]) -> [u8; 3] {
+    match *values {
+        [gray] => [gray; 3],
+        [r, g, b] => [r, g, b],
+        [c, m, y, k] => [c, m, y].map(|ink| {
+            let [ink, k] = [ink, k].map(|v| f32::from(v) / 255.0);
+            ((1.0 - ink) * (1.0 - k) * 255.0) as u8
+        }),
+        _ => [0; 3],
+    }
+}
+
 /// Number of components of a colour space whose samples can be converted
-fn components(objects: &Objects, dict: &PdfDictionary, diagnostics: &Diagnostics) -> Result<usize> {
+fn components(
+    objects: &Objects,
+    space: Option<&PdfObject>,
+    diagnostics: &Diagnostics,
+) -> Result<usize> {
     let approximated = |name: &str, components| {
         diagnostics.unsupported(format!(
             "colour space {name} of an image; the device colour space is used"
@@ -290,7 +443,7 @@ fn components(objects: &Objects, dict: &PdfDictionary, diagnostics: &Diagnostics
             crate::diagnostics::printable(name)
         )))
     };
-    let (name, parameters) = match objects.get(dict, "ColorSpace") {
+    let (name, parameters) = match space {
         Some(PdfObject::Name(name)) => (name.as_str(), None),
         Some(PdfObject::Array(items)) => (
             items
@@ -330,20 +483,56 @@ fn components(objects: &Objects, dict: &PdfDictionary, diagnostics: &Diagnostics
 fn decode_raw(
     objects: &Objects,
     dict: &PdfDictionary,
+    palette: Option<&[[u8; 3]]>,
     data: &[u8],
     limits: &Limits,
     diagnostics: &Diagnostics,
 ) -> Result<DecodedImage> {
     let (width, height) = dimensions(objects, dict, limits)?;
-    let components = components(objects, dict, diagnostics)?;
+    let components = match palette {
+        Some(_) => 1,
+        None => components(objects, objects.get(dict, "ColorSpace"), diagnostics)?,
+    };
     let bits = match objects.integer(dict, "BitsPerComponent") {
-        Some(bits @ (1 | 2 | 4 | 8 | 16)) => bits as usize,
+        Some(bits @ (1 | 2 | 4 | 8)) => bits as usize,
+        Some(16) if palette.is_none() => 16,
         _ => {
             return Err(PdfRenderError::Image(
                 "/BitsPerComponent is missing or invalid".to_string(),
             ))
         }
     };
+    let ranges = decode_array(objects, dict, diagnostics);
+    if ranges
+        .as_ref()
+        .is_some_and(|ranges| ranges.len() != components)
+    {
+        return Err(PdfRenderError::Image(
+            "/Decode does not fit the number of components".to_string(),
+        ));
+    }
+    // What each possible sample stands for: an amount of 255, or a number of a colour
+    let highest = (1u16 << bits.min(8)) - 1;
+    let usual = [
+        0.0,
+        if palette.is_some() {
+            f64::from(highest)
+        } else {
+            1.0
+        },
+    ];
+    let unit = if palette.is_some() { 1.0 } else { 255.0 };
+    let tables: Vec<[u8; 256]> = (0..components)
+        .map(|i| {
+            let range = ranges.as_ref().and_then(|ranges| ranges.get(i));
+            let [low, high] = *range.unwrap_or(&usual);
+            std::array::from_fn(|sample| {
+                let value = low + (high - low) * sample as f64 / f64::from(highest);
+                (value * unit).round().clamp(0.0, 255.0) as u8
+            })
+        })
+        .collect();
+
     // The size is limited, so none of these products can overflow.
     let (columns, rows) = (width as usize, height as usize);
     let row_bytes = (columns * components * bits).div_ceil(8);
@@ -357,22 +546,18 @@ fn decode_raw(
         for column in 0..columns {
             let mut values = [0u8; 4];
             let mut complete = true;
-            for (i, value) in values.iter_mut().take(components).enumerate() {
+            for (i, (value, table)) in values.iter_mut().zip(&tables).enumerate() {
                 match sample(row_data, column * components + i, bits) {
-                    Some(sample) => *value = sample,
+                    Some(sample) => *value = table[usize::from(sample)],
                     None => complete = false,
                 }
             }
-            let rgb = match (complete, components) {
-                (false, _) => [0; 3],
-                (true, 1) => [values[0]; 3],
-                (true, 3) => [values[0], values[1], values[2]],
-                (true, _) => {
-                    let [c, m, y, k] = values.map(|v| f32::from(v) / 255.0);
-                    [c, m, y].map(|ink| ((1.0 - ink) * (1.0 - k) * 255.0) as u8)
-                }
+            let [r, g, b] = match palette {
+                _ if !complete => [0; 3],
+                Some(colors) => *colors.get(usize::from(values[0])).unwrap_or(&[0; 3]),
+                None => rgb(&values[..components]),
             };
-            pixels.extend_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
+            pixels.extend_from_slice(&[r, g, b, 255]);
         }
     }
     Ok(DecodedImage {
@@ -382,17 +567,15 @@ fn decode_raw(
     })
 }
 
-/// Sample `index` of a row, scaled to eight bits
+/// Sample `index` of a row; of one with 16 bits, the upper eight
 fn sample(row: &[u8], index: usize, bits: usize) -> Option<u8> {
     match bits {
         8 => row.get(index).copied(),
-        // The high-order byte comes first; the low-order one is dropped.
         16 => row.get(index * 2).copied(),
         _ => {
             let byte = row.get(index * bits / 8)?;
             let shift = 8 - bits - index * bits % 8;
-            let max = (1u8 << bits) - 1;
-            Some((byte >> shift & max) * (255 / max))
+            Some(byte >> shift & ((1u8 << bits) - 1))
         }
     }
 }
@@ -411,6 +594,7 @@ mod tests {
         DecodedImage::decode(
             &Objects::default(),
             dict,
+            None,
             data,
             None,
             &Limits::default(),
@@ -859,7 +1043,7 @@ mod tests {
         };
         let png = png_file((3, 2), 8, 0, &[], &[0; 8]);
         let jpeg = jpeg(&[0; 6], (3, 2), InputColor::Luma, &EncodeOptions::default());
-        for result in [decode_png(&png, &limits), decode_jpeg(&jpeg, &limits)] {
+        for result in [decode_png(&png, &limits), decode_jpeg(&jpeg, None, &limits)] {
             let error = result.expect_err("test: over the limit").to_string();
             assert_eq!(
                 error,
@@ -901,7 +1085,7 @@ mod tests {
     }
 
     fn jpeg_pixels(file: &[u8]) -> Vec<u8> {
-        let image = decode_jpeg(file, &Limits::default()).expect("test: JPEG");
+        let image = decode_jpeg(file, None, &Limits::default()).expect("test: JPEG");
         assert_eq!((image.width, image.height), (9, 3));
         assert!(image
             .pixels
@@ -973,7 +1157,7 @@ mod tests {
         };
         let file = jpeg(&[9; 54], (9, 3), InputColor::LumaAlpha, &two_components);
         let error = |file: &[u8]| {
-            decode_jpeg(file, &Limits::default())
+            decode_jpeg(file, None, &Limits::default())
                 .expect_err("test: not decodable")
                 .to_string()
         };
