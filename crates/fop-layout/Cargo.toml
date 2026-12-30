@@ -2,6 +2,7 @@
 name = "fop-layout"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 authors.workspace = true
 description = "Layout engine for Apache FOP Rust implementation"
 documentation = "https://docs.rs/fop-layout"
@@ -17,9 +18,9 @@ fop-types = { workspace = true }
 fop-core = { workspace = true }
 thiserror = { workspace = true }
 log = { workspace = true }
-image = { workspace = true }
+png = { workspace = true }
+jpeg-decoder = { workspace = true }
 
 [dev-dependencies]
 env_logger = { workspace = true }
-png = { workspace = true }
 

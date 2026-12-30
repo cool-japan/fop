@@ -3,15 +3,228 @@
 //! Handles `fo:table`, `fo:table-header`, `fo:table-body`, `fo:table-footer`,
 //! `fo:table-row`, `fo:table-cell`, and `fo:footnote` elements.
 
-use crate::area::{Area, AreaTree, AreaType, TraitSet};
-use crate::layout::PageNumberResolver;
-use fop_core::{FoArena, FoNodeData, NodeId, PropertyId};
+use crate::area::{Area, AreaTree, AreaType, BorderStyle, ChildFlow, DisplayAlign, TraitSet};
+use crate::layout::{
+    extract_keep_constraint, extract_space_before, extract_traits, BorderCollapse, ColumnWidth,
+    Keep, PageNumberResolver, TableLayout, TableLayoutMode,
+};
+use fop_core::{FoArena, FoNodeData, NodeId, PropertyId, PropertyList};
 use fop_types::{Color, Length, Point, Rect, Result, Size};
 
+use super::table_measure::cell_spans;
 use super::LayoutEngine;
 
+/// Background and borders of a table or cell.
+fn box_traits(properties: &PropertyList) -> TraitSet {
+    let traits = extract_traits(properties);
+    TraitSet {
+        background_color: traits.background_color,
+        border_width: traits.border_width,
+        border_color: traits.border_color,
+        border_style: traits.border_style,
+        ..TraitSet::default()
+    }
+}
+
+/// Height of a row whose cells are all empty and that declares none.
+const EMPTY_ROW_HEIGHT: Length = Length::from_millipoints(30_000);
+
+/// A cell that has been laid out but whose rows do not have their height yet.
+struct PlacedCell {
+    area: crate::area::AreaId,
+    /// First row, and the number of rows covered
+    row: usize,
+    rows: usize,
+    /// Bottom edge of the content without the space below it
+    content_bottom: Length,
+    /// Space between the content and the bottom edge of the cell
+    space_below: Length,
+    align: DisplayAlign,
+}
+
+/// Widths of the borders that are drawn: without a style, a border has none.
+fn border_widths(traits: &TraitSet) -> [Length; 4] {
+    let widths = traits.border_width.unwrap_or([Length::ZERO; 4]);
+    let styles = traits.border_style.unwrap_or([BorderStyle::None; 4]);
+    std::array::from_fn(|side| match styles[side] {
+        BorderStyle::None | BorderStyle::Hidden => Length::ZERO,
+        _ => widths[side],
+    })
+}
+
+/// The `height` declared on a row or cell.
+fn declared_height(properties: Option<&PropertyList>) -> Length {
+    properties
+        .and_then(|p| p.get(PropertyId::Height).ok())
+        .and_then(|v| v.as_length())
+        .unwrap_or(Length::ZERO)
+}
+
 impl LayoutEngine {
-    /// Layout a complete table with header, body, and footer sections
+    /// Lay out an `fo:table` node: resolve the table-layout/border model, compute
+    /// the column widths, create the outer table area, and place every section.
+    ///
+    /// This is the single entry point shared by both dispatch routes:
+    /// * `layout_node` (tables under fo:root / fo:block-container), and
+    /// * `layout_block` (tables that are direct children of an fo:flow),
+    ///
+    /// so a table renders identically wherever it appears.  `available_width` is
+    /// the table's inline-progression-dimension and `y_offset` is its block-start
+    /// position within `parent_area` (the flow stacks tables like blocks; the
+    /// layout_node route passes `0`).  Returns the outer table area id.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn layout_table_node(
+        &self,
+        fo_tree: &FoArena,
+        node_id: NodeId,
+        properties: &PropertyList,
+        area_tree: &mut AreaTree,
+        parent_area: Option<crate::area::AreaId>,
+        available_width: Length,
+        y_offset: Length,
+        resolver: &mut PageNumberResolver,
+    ) -> Result<Option<crate::area::AreaId>> {
+        // Resolve table-layout (EN_AUTO = 9, EN_FIXED = 51); default fixed.
+        let layout_mode = if let Ok(prop) = properties.get(PropertyId::TableLayout) {
+            if let Some(enum_val) = prop.as_enum() {
+                if enum_val == 9 {
+                    TableLayoutMode::Auto
+                } else {
+                    TableLayoutMode::Fixed
+                }
+            } else if prop.is_auto() {
+                TableLayoutMode::Auto
+            } else {
+                TableLayoutMode::Fixed
+            }
+        } else {
+            TableLayoutMode::Fixed
+        };
+
+        // Resolve border-collapse (EN_COLLAPSE = 28); default separate.
+        let border_collapse = if let Ok(prop) = properties.get(PropertyId::BorderCollapse) {
+            if let Some(enum_val) = prop.as_enum() {
+                if enum_val == 28 {
+                    BorderCollapse::Collapse
+                } else {
+                    BorderCollapse::Separate
+                }
+            } else if let Some(string_val) = prop.as_string() {
+                if string_val == "collapse" {
+                    BorderCollapse::Collapse
+                } else {
+                    BorderCollapse::Separate
+                }
+            } else {
+                BorderCollapse::Separate
+            }
+        } else {
+            BorderCollapse::Separate
+        };
+
+        // border-spacing only affects the separate model; default 0pt per spec.
+        let border_spacing = if let Ok(prop) = properties.get(PropertyId::BorderSpacing) {
+            prop.as_length().unwrap_or(Length::from_pt(0.0))
+        } else {
+            Length::from_pt(0.0)
+        };
+
+        let table_layout = TableLayout::new(available_width)
+            .with_border_spacing(border_spacing)
+            .with_layout_mode(layout_mode)
+            .with_border_collapse(border_collapse);
+
+        // Gather the declared column specs (in document order) and the sections.
+        let mut column_specs = Vec::new();
+        let mut header_id = None;
+        let mut footer_id = None;
+        let mut body_ids = Vec::new();
+
+        for child_id in fo_tree.children(node_id) {
+            if let Some(child) = fo_tree.get(child_id) {
+                match &child.data {
+                    FoNodeData::TableColumn { .. } => {
+                        if let Some(props) = child.data.properties() {
+                            if let Ok(width) = props.get(PropertyId::ColumnWidth) {
+                                if let Some(len) = width.as_length() {
+                                    column_specs.push(ColumnWidth::Fixed(len));
+                                } else if width.is_auto() {
+                                    column_specs.push(ColumnWidth::Auto);
+                                }
+                            } else {
+                                column_specs.push(ColumnWidth::Auto);
+                            }
+                        }
+                    }
+                    FoNodeData::TableHeader { .. } => header_id = Some(child_id),
+                    FoNodeData::TableFooter { .. } => footer_id = Some(child_id),
+                    FoNodeData::TableBody { .. } => body_ids.push(child_id),
+                    _ => {}
+                }
+            }
+        }
+
+        // Compute the final column widths per the resolved layout mode.
+        let computed_widths = match layout_mode {
+            TableLayoutMode::Fixed => {
+                // Fixed layout is unchanged: undeclared tables collapse to a single
+                // proportional column that fills the available width.
+                let specs = if column_specs.is_empty() {
+                    vec![ColumnWidth::Proportional(1.0)]
+                } else {
+                    column_specs.clone()
+                };
+                table_layout.compute_fixed_widths(&specs)
+            }
+            TableLayoutMode::Auto => {
+                // Auto layout measures real cell content (GAP 1).  Undeclared
+                // columns are treated as auto and sized from the cells themselves.
+                self.measure_auto_column_widths(fo_tree, node_id, &column_specs, &table_layout)
+            }
+        };
+
+        // Create the outer table area (zero-height placeholder; the real height is
+        // computed by layout_table and written back below).
+        let table_y = y_offset + extract_space_before(properties);
+        let table_rect = Rect::new(Length::ZERO, table_y, available_width, Length::ZERO);
+
+        let traits = box_traits(properties);
+        let area = Area::new(AreaType::Block, table_rect).with_traits(traits);
+        let table_id = area_tree.add_area(area);
+
+        if let Some(parent) = parent_area {
+            area_tree
+                .append_child(parent, table_id)
+                .map_err(fop_types::FopError::Generic)?;
+        }
+
+        // layout_table returns the real total height (sum of all section/row
+        // heights); write it back so stacking / float-clear / pagination see the
+        // correct bounding box.
+        let real_table_height = self.layout_table(
+            fo_tree,
+            area_tree,
+            table_id,
+            header_id,
+            footer_id,
+            &body_ids,
+            &computed_widths,
+            resolver,
+        )?;
+
+        if let Some(table_area_node) = area_tree.get_mut(table_id) {
+            table_area_node.area.geometry.height = real_table_height;
+            // Rows stay whole; a page break falls between them.
+            table_area_node.area.child_flow = ChildFlow::Stacked;
+        }
+
+        Ok(Some(table_id))
+    }
+
+    /// Layout a complete table with header, body, and footer sections.
+    ///
+    /// Returns the total height of the table (sum of all section heights), which
+    /// the caller must use to update the outer table area's `geometry.height`.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn layout_table(
         &self,
@@ -23,30 +236,27 @@ impl LayoutEngine {
         body_ids: &[NodeId],
         column_widths: &[Length],
         resolver: &mut PageNumberResolver,
-    ) -> Result<()> {
+    ) -> Result<Length> {
         let mut current_y = Length::ZERO;
 
-        // Layout header once and cache the areas
-        let header_areas = if let Some(hid) = header_id {
-            let header_height = self.layout_table_section(
+        if let Some(header_id) = header_id {
+            current_y = self.layout_table_section(
                 fo_tree,
-                hid,
+                header_id,
                 area_tree,
                 table_id,
                 current_y,
                 column_widths,
                 resolver,
             )?;
-            current_y += header_height;
+            // The rows so far are repeated wherever the table continues.
+            let header_rows = area_tree.children(table_id).len();
+            if let Some(table) = area_tree.get_mut(table_id) {
+                table.area.repeated_children = header_rows;
+            }
+        }
 
-            // Collect header area IDs for potential repetition
-            let children = area_tree.children(table_id);
-            children.into_iter().collect::<Vec<_>>()
-        } else {
-            Vec::new()
-        };
-
-        // Layout all body sections
+        // Layout all body sections; each call advances current_y to the end of that section.
         for body_id in body_ids {
             current_y = self.layout_table_section(
                 fo_tree,
@@ -59,9 +269,9 @@ impl LayoutEngine {
             )?;
         }
 
-        // Layout footer once and cache the areas
+        // Layout footer and include its rows in the total height.
         if let Some(fid) = footer_id {
-            let _footer_height = self.layout_table_section(
+            current_y = self.layout_table_section(
                 fo_tree,
                 fid,
                 area_tree,
@@ -72,17 +282,10 @@ impl LayoutEngine {
             )?;
         }
 
-        // Note: In a full implementation with multi-page tables, we would:
-        // 1. Detect when body content exceeds page height
-        // 2. Create a new page
-        // 3. Clone and place header_areas at the top of the new page
-        // 4. Continue laying out body content
-        // 5. Clone and place footer areas at the bottom of each page
-
-        // Store header areas for page breaking (future enhancement)
-        let _ = header_areas; // Suppress unused warning
-
-        Ok(())
+        // current_y is now the absolute y-coordinate of the bottom edge of the last
+        // row in the table (measured from the table's own origin at y = 0), which is
+        // exactly the real height of the table.
+        Ok(current_y)
     }
 
     /// Layout a table section (header, body, or footer)
@@ -121,7 +324,6 @@ impl LayoutEngine {
         resolver: &mut PageNumberResolver,
     ) -> Result<Length> {
         let mut current_y = y_offset;
-        let row_height = Length::from_pt(30.0); // Default row height
 
         // Build a grid to track cell spanning
         let rows = fo_tree.children(tbody_id);
@@ -151,24 +353,7 @@ impl LayoutEngine {
                         if let Some(cell_node) = fo_tree.get(cell_id) {
                             if matches!(cell_node.data, FoNodeData::TableCell { .. }) {
                                 // Extract colspan and rowspan from properties
-                                let (colspan, rowspan) =
-                                    if let Some(props) = cell_node.data.properties() {
-                                        let cols = props
-                                            .get(PropertyId::NumberColumnsSpanned)
-                                            .ok()
-                                            .and_then(|v| v.as_number())
-                                            .map(|n| n.max(1.0) as usize)
-                                            .unwrap_or(1);
-                                        let rows_span = props
-                                            .get(PropertyId::NumberRowsSpanned)
-                                            .ok()
-                                            .and_then(|v| v.as_number())
-                                            .map(|n| n.max(1.0) as usize)
-                                            .unwrap_or(1);
-                                        (cols, rows_span)
-                                    } else {
-                                        (1, 1)
-                                    };
+                                let (colspan, rowspan) = cell_spans(fo_tree, cell_id);
 
                                 // Mark the grid cells as occupied
                                 #[allow(clippy::needless_range_loop)]
@@ -186,17 +371,28 @@ impl LayoutEngine {
             }
         }
 
-        // Second pass: Layout the cells using the grid
+        // Second pass: Layout the cells using the grid. The row heights follow from
+        // the content, so they are set once all cells are known.
+        let mut row_areas: Vec<Option<crate::area::AreaId>> = vec![None; row_count];
+        let mut placed: Vec<PlacedCell> = Vec::new();
         for (row_idx, row_id) in rows.iter().enumerate() {
             if let Some(row_node) = fo_tree.get(*row_id) {
                 if matches!(row_node.data, FoNodeData::TableRow { .. }) {
                     // Create row area
                     let row_width: Length =
                         column_widths.iter().fold(Length::ZERO, |acc, w| acc + *w);
-                    let row_rect = Rect::new(Length::ZERO, current_y, row_width, row_height);
-                    let row_area = Area::new(AreaType::Block, row_rect);
+                    let row_rect = Rect::new(Length::ZERO, Length::ZERO, row_width, Length::ZERO);
+                    let mut row_area = Area::new(AreaType::Block, row_rect);
+                    if let Some(props) = row_node.data.properties() {
+                        row_area.traits = box_traits(props);
+                        let keep = extract_keep_constraint(props);
+                        if keep.has_constraint() {
+                            row_area = row_area.with_keep_constraint(keep);
+                        }
+                    }
                     let row_area_id = area_tree.add_area(row_area);
 
+                    row_areas[row_idx] = Some(row_area_id);
                     area_tree
                         .append_child(table_id, row_area_id)
                         .map_err(fop_types::FopError::Generic)?;
@@ -236,24 +432,7 @@ impl LayoutEngine {
                                 }
 
                                 // Extract colspan and rowspan
-                                let (colspan, rowspan) =
-                                    if let Some(props) = cell_node.data.properties() {
-                                        let cols = props
-                                            .get(PropertyId::NumberColumnsSpanned)
-                                            .ok()
-                                            .and_then(|v| v.as_number())
-                                            .map(|n| n.max(1.0) as usize)
-                                            .unwrap_or(1);
-                                        let rows_span = props
-                                            .get(PropertyId::NumberRowsSpanned)
-                                            .ok()
-                                            .and_then(|v| v.as_number())
-                                            .map(|n| n.max(1.0) as usize)
-                                            .unwrap_or(1);
-                                        (cols, rows_span)
-                                    } else {
-                                        (1, 1)
-                                    };
+                                let (colspan, rowspan) = cell_spans(fo_tree, cell_id);
 
                                 // Calculate cell position and dimensions
                                 let cell_x: Length = column_widths[..cell_col_idx]
@@ -265,18 +444,15 @@ impl LayoutEngine {
                                     .iter()
                                     .fold(Length::ZERO, |acc, w| acc + *w);
 
-                                let cell_height = row_height * rowspan as i32;
-
                                 // Create cell area
                                 let cell_rect =
-                                    Rect::new(cell_x, Length::ZERO, cell_width, cell_height);
-                                let mut traits = TraitSet::default();
-
-                                if let Some(props) = cell_node.data.properties() {
-                                    if let Ok(color) = props.get(PropertyId::BackgroundColor) {
-                                        traits.background_color = color.as_color();
-                                    }
-                                }
+                                    Rect::new(cell_x, Length::ZERO, cell_width, Length::ZERO);
+                                let props = cell_node.data.properties();
+                                let all = props.map(extract_traits).unwrap_or_default();
+                                let traits = props.map(box_traits).unwrap_or_default();
+                                let border = border_widths(&traits);
+                                let padding = all.padding.unwrap_or([Length::ZERO; 4]);
+                                let inset = |side: usize| border[side] + padding[side];
 
                                 let cell_area =
                                     Area::new(AreaType::Block, cell_rect).with_traits(traits);
@@ -286,24 +462,94 @@ impl LayoutEngine {
                                     .append_child(row_area_id, cell_area_id)
                                     .map_err(fop_types::FopError::Generic)?;
 
-                                // Layout cell content (blocks)
-                                let cell_children = fo_tree.children(cell_id);
-                                for child_id in cell_children {
-                                    self.layout_block(
+                                // Layout cell content (blocks), one below the other
+                                let content_width =
+                                    (cell_width - inset(1) - inset(3)).max(Length::ZERO);
+                                let mut bottom = inset(0);
+                                for child_id in fo_tree.children(cell_id) {
+                                    if let Some(new_bottom) = self.layout_nested_block(
                                         fo_tree,
                                         child_id,
                                         area_tree,
                                         cell_area_id,
-                                        Length::ZERO,
-                                        cell_width,
+                                        bottom,
+                                        content_width,
                                         resolver,
-                                    )?;
+                                    )? {
+                                        bottom = new_bottom;
+                                    }
                                 }
+                                for id in area_tree.children(cell_area_id) {
+                                    if let Some(child) = area_tree.get_mut(id) {
+                                        child.area.geometry.x += inset(3);
+                                    }
+                                }
+                                // `height` is that of the content; the cell adds its insets.
+                                let declared = declared_height(props);
+                                let filler = (inset(0) + declared - bottom).max(Length::ZERO);
+                                placed.push(PlacedCell {
+                                    area: cell_area_id,
+                                    row: row_idx,
+                                    rows: rowspan.min(row_count - row_idx).max(1),
+                                    content_bottom: bottom,
+                                    space_below: inset(2) + filler,
+                                    align: all.display_align.unwrap_or(DisplayAlign::Before),
+                                });
                             }
                         }
                     }
+                }
+            }
+        }
 
-                    current_y += row_height;
+        // Rows are as high as their highest cell; a cell over several rows makes the
+        // last of them higher if they do not have enough room for it.
+        let mut heights: Vec<Length> = rows
+            .iter()
+            .map(|id| declared_height(fo_tree.get(*id).and_then(|n| n.data.properties())))
+            .collect();
+        placed.sort_by_key(|cell| cell.row + cell.rows);
+        for cell in &placed {
+            let last = cell.row + cell.rows - 1;
+            let above = heights[cell.row..last]
+                .iter()
+                .fold(Length::ZERO, |sum, h| sum + *h);
+            heights[last] = heights[last].max(cell.content_bottom + cell.space_below - above);
+        }
+        for (row, area_id) in row_areas.iter().enumerate() {
+            let Some(area_id) = *area_id else { continue };
+            if heights[row] <= Length::ZERO {
+                heights[row] = EMPTY_ROW_HEIGHT;
+            }
+            // A page break must not cut through a cell that began further up.
+            let covered = placed.iter().any(|c| c.row < row && row < c.row + c.rows);
+            if let Some(node) = area_tree.get_mut(area_id) {
+                node.area.geometry.y = current_y;
+                node.area.geometry.height = heights[row];
+                if covered {
+                    let mut keep = node.area.keep_constraint.unwrap_or_default();
+                    keep.keep_with_previous = Keep::Always;
+                    node.area.keep_constraint = Some(keep);
+                }
+            }
+            current_y += heights[row];
+        }
+        for cell in &placed {
+            let height = heights[cell.row..cell.row + cell.rows]
+                .iter()
+                .fold(Length::ZERO, |sum, h| sum + *h);
+            if let Some(node) = area_tree.get_mut(cell.area) {
+                node.area.geometry.height = height;
+            }
+            let free = (height - cell.content_bottom - cell.space_below).max(Length::ZERO);
+            let shift = match cell.align {
+                DisplayAlign::Center => free / 2,
+                DisplayAlign::After => free,
+                _ => continue,
+            };
+            for id in area_tree.children(cell.area) {
+                if let Some(child) = area_tree.get_mut(id) {
+                    child.area.geometry.y += shift;
                 }
             }
         }
@@ -322,7 +568,7 @@ impl LayoutEngine {
         page_id: crate::area::AreaId,
         body_rect: Rect,
     ) -> Result<()> {
-        use crate::area::{AreaId, BorderStyle};
+        use crate::area::AreaId;
 
         // Collect footnote IDs (clone to avoid borrow issues)
         let footnotes: Vec<AreaId> = match area_tree.get_footnotes(page_id) {
@@ -409,6 +655,7 @@ impl LayoutEngine {
         line_height: Length,
         parent_traits: &TraitSet,
         first_line_indent: Length,
+        y_offset: Length,
         resolver: &mut PageNumberResolver,
     ) -> Result<()> {
         let children = fo_tree.children(footnote_node_id);
@@ -440,8 +687,9 @@ impl LayoutEngine {
                 block_area_id,
                 available_width,
                 line_height,
-                parent_traits,
+                &parent_traits.for_text(),
                 first_line_indent,
+                y_offset,
             )?;
         }
 

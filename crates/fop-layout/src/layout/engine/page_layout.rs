@@ -5,15 +5,16 @@
 
 use crate::area::{Area, AreaTree, AreaType, TraitSet};
 use crate::layout::{
-    extract_clear, extract_column_count, extract_column_gap, extract_traits, BlockLayoutContext,
-    PageNumberResolver,
+    extract_end_indent, extract_keep_constraint, extract_space_after, extract_space_before,
+    extract_start_indent, extract_text_indent, extract_traits, BlockLayoutContext,
+    PageNumberResolver, TextAlign,
 };
 use fop_core::{FoArena, FoNodeData, NodeId, PropertyId};
 use fop_types::{Length, Point, Rect, Result, Size};
 
-use super::types::{
-    FloatInfo, FloatManager, FloatSide, MarkerMap, MultiColumnLayout, PageRegionGeometry,
-};
+use super::markers::{PageMarkerView, RetrieveBoundaryScope};
+use super::pagination::space_after_area;
+use super::types::{FloatInfo, FloatManager, FloatSide, PageRegionGeometry};
 use super::LayoutEngine;
 
 impl LayoutEngine {
@@ -233,138 +234,6 @@ impl LayoutEngine {
             start_rect: zero_rect,
             end_rect: zero_rect,
             body_rect,
-        }
-    }
-
-    /// Layout a flow node using an explicit body rectangle.
-    ///
-    /// Called from `PageSequence` processing where the body rect is already
-    /// computed from the page master geometry.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn layout_flow_in_rect(
-        &self,
-        fo_tree: &FoArena,
-        node_id: NodeId,
-        area_tree: &mut AreaTree,
-        page_area_id: crate::area::AreaId,
-        flow_rect: Rect,
-        resolver: &mut PageNumberResolver,
-        marker_map: &mut MarkerMap,
-    ) -> Result<Option<crate::area::AreaId>> {
-        let node = fo_tree
-            .get(node_id)
-            .ok_or_else(|| fop_types::FopError::Generic(format!("Node {} not found", node_id)))?;
-
-        if let FoNodeData::Flow { properties, .. } = &node.data {
-            let mut traits = TraitSet::default();
-            if let Ok(color) = properties.get(PropertyId::Color) {
-                traits.color = color.as_color();
-            }
-
-            let area = Area::new(AreaType::Region, flow_rect).with_traits(traits);
-            let area_id = area_tree.add_area(area);
-
-            area_tree
-                .append_child(page_area_id, area_id)
-                .map_err(fop_types::FopError::Generic)?;
-
-            // Check for multi-column layout
-            let column_count = extract_column_count(properties);
-            let column_gap = extract_column_gap(properties);
-
-            let children = fo_tree.children(node_id);
-
-            if column_count > 1 {
-                let mut multi_col =
-                    MultiColumnLayout::new(column_count, column_gap, flow_rect.width)
-                        .with_max_height(flow_rect.height);
-
-                for child_id in children {
-                    self.layout_block_multicolumn(
-                        fo_tree,
-                        child_id,
-                        area_tree,
-                        area_id,
-                        &mut multi_col,
-                        resolver,
-                    )?;
-                }
-            } else {
-                // Single column layout with float support
-                let mut block_ctx = BlockLayoutContext::new(flow_rect.width);
-                let mut float_manager = FloatManager::new();
-                let is_odd_page = resolver.current_page() % 2 == 1;
-
-                for child_id in children {
-                    // Remove floats that have ended before the current Y position
-                    float_manager.remove_floats_above(block_ctx.current_y);
-
-                    // Check if this child is a float element
-                    let child_is_float = fo_tree
-                        .get(child_id)
-                        .map(|n| matches!(n.data, FoNodeData::Float { .. }))
-                        .unwrap_or(false);
-
-                    if child_is_float {
-                        // Layout the float and register it with the float manager
-                        self.layout_float_in_flow(
-                            fo_tree,
-                            child_id,
-                            area_tree,
-                            area_id,
-                            block_ctx.current_y,
-                            flow_rect.width,
-                            is_odd_page,
-                            &mut float_manager,
-                            resolver,
-                        )?;
-                    } else {
-                        // Apply `clear` property: advance past active floats if requested
-                        if let Some(child_node) = fo_tree.get(child_id) {
-                            if let Some(props) = child_node.data.properties() {
-                                let clear = extract_clear(props);
-                                block_ctx.current_y =
-                                    float_manager.get_clear_position(clear, block_ctx.current_y);
-                            }
-                        }
-
-                        // Compute available width and x-offset considering active floats
-                        let (left_offset, avail_width) =
-                            float_manager.available_width(block_ctx.current_y, flow_rect.width);
-
-                        if let Some(child_area_id) = self.layout_block_float_aware(
-                            fo_tree,
-                            child_id,
-                            area_tree,
-                            area_id,
-                            block_ctx.current_y,
-                            avail_width,
-                            left_offset,
-                            resolver,
-                        )? {
-                            if let Some(child_area) = area_tree.get(child_area_id) {
-                                block_ctx.current_y =
-                                    child_area.area.geometry.y + child_area.area.height();
-                            }
-                        }
-                    }
-                }
-
-                // Clear floats for cleanup
-                float_manager.clear();
-            }
-
-            Ok(Some(area_id))
-        } else {
-            // Fallback: route through normal layout_node
-            self.layout_node(
-                fo_tree,
-                node_id,
-                area_tree,
-                Some(page_area_id),
-                resolver,
-                marker_map,
-            )
         }
     }
 
@@ -635,7 +504,7 @@ impl LayoutEngine {
         static_rect: Rect,
         area_type: AreaType,
         resolver: &mut PageNumberResolver,
-        marker_map: &MarkerMap,
+        markers: &PageMarkerView,
     ) -> Result<Option<crate::area::AreaId>> {
         let node = fo_tree
             .get(node_id)
@@ -657,37 +526,15 @@ impl LayoutEngine {
                 .append_child(page_area_id, area_id)
                 .map_err(fop_types::FopError::Generic)?;
 
-            // Layout block children with stacking
+            // Layout block children with stacking.  Route every child through
+            // `layout_static_block_with_markers` so that `fo:retrieve-marker`
+            // elements are resolved at any nesting depth (not only as direct
+            // children of the static-content node).
             let children = fo_tree.children(node_id);
             let mut block_ctx = BlockLayoutContext::new(static_rect.width);
 
             for child_id in children {
-                // Check if this is a retrieve-marker and handle it specially
-                if let Some(child_node) = fo_tree.get(child_id) {
-                    if let FoNodeData::RetrieveMarker {
-                        retrieve_class_name,
-                        retrieve_position,
-                        properties: _,
-                    } = &child_node.data
-                    {
-                        if let Some(marker_node_id) =
-                            marker_map.retrieve_marker(retrieve_class_name, *retrieve_position)
-                        {
-                            self.layout_marker_content(
-                                fo_tree,
-                                marker_node_id,
-                                area_tree,
-                                area_id,
-                                block_ctx.current_y,
-                                static_rect.width,
-                                resolver,
-                            )?;
-                        }
-                        continue;
-                    }
-                }
-
-                if let Some(child_area_id) = self.layout_block(
+                if let Some(child_area_id) = self.layout_static_block_with_markers(
                     fo_tree,
                     child_id,
                     area_tree,
@@ -695,6 +542,7 @@ impl LayoutEngine {
                     block_ctx.current_y,
                     static_rect.width,
                     resolver,
+                    markers,
                 )? {
                     if let Some(child_area) = area_tree.get(child_area_id) {
                         block_ctx.current_y = child_area.area.geometry.y + child_area.area.height();
@@ -708,150 +556,412 @@ impl LayoutEngine {
         }
     }
 
-    /// Layout static content (headers and footers) - legacy fallback with hardcoded margins.
+    /// Layout a block-level node in a static-content subtree, resolving any
+    /// `fo:retrieve-marker` descendants against the page's [`PageMarkerView`].
     ///
-    /// Superseded by `layout_static_content_in_rect` which uses geometry from
-    /// the page master.  Kept as a fallback for callers that do not have page
-    /// geometry available.
-    #[allow(dead_code)]
+    /// This is the marker-aware counterpart of [`LayoutEngine::layout_block`].
+    /// It is used exclusively within the static-content layout path so that
+    /// `fo:retrieve-marker` elements nested at arbitrary depth inside blocks
+    /// (e.g. `<fo:block><fo:retrieve-marker .../></fo:block>`) are resolved
+    /// and rendered, not silently dropped.
+    ///
+    /// Behaviour per node variant:
+    ///
+    /// * `RetrieveMarker` — resolved against `markers`; its content is laid out
+    ///   at `y_offset` via [`Self::layout_marker_content`].  Returns `None`
+    ///   (no block area created) when the marker does not resolve.
+    /// * `Block` / `BlockContainer` — a block area is created (same geometry as
+    ///   [`Self::layout_block`]) and its children are iterated.  `RetrieveMarker`
+    ///   children are resolved inline; `Block`/`BlockContainer` children recurse
+    ///   into this method; all other inline children (`Text`, `Inline`,
+    ///   `BasicLink`, `Leader`, `PageNumber`, `PageNumberCitation`, `Footnote`)
+    ///   are handled the same way as in [`Self::layout_block`].
+    /// * Everything else — delegated to [`Self::layout_block`] unchanged so
+    ///   tables, list-blocks, external-graphics, etc. still work.
+    ///
+    /// `layout_block` itself is **not** modified, preserving the main-flow
+    /// layout path and keeping the existing test suite unaffected.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn layout_static_content(
+    pub(super) fn layout_static_block_with_markers(
         &self,
         fo_tree: &FoArena,
         node_id: NodeId,
         area_tree: &mut AreaTree,
-        page_area_id: crate::area::AreaId,
-        is_header: bool,
+        parent_area: crate::area::AreaId,
+        y_offset: Length,
+        available_width: Length,
         resolver: &mut PageNumberResolver,
-        marker_map: &MarkerMap,
+        markers: &PageMarkerView,
     ) -> Result<Option<crate::area::AreaId>> {
         let node = fo_tree
             .get(node_id)
             .ok_or_else(|| fop_types::FopError::Generic(format!("Node {} not found", node_id)))?;
 
-        if let FoNodeData::StaticContent { properties, .. } = &node.data {
-            // Define header/footer dimensions
-            let header_height = Length::from_pt(72.0); // 1 inch
-            let footer_height = Length::from_pt(72.0); // 1 inch
-            let margin_x = Length::from_pt(72.0); // 1 inch side margins
-
-            let area_type = if is_header {
-                AreaType::Header
-            } else {
-                AreaType::Footer
-            };
-
-            let y_position = if is_header {
-                Length::ZERO
-            } else {
-                self.page_height - footer_height
-            };
-
-            let static_rect = Rect::from_point_size(
-                Point::new(margin_x, y_position),
-                Size::new(
-                    self.page_width - Length::from_pt(144.0), // 2 inches for margins
-                    if is_header {
-                        header_height
-                    } else {
-                        footer_height
-                    },
-                ),
-            );
-
-            let mut traits = TraitSet::default();
-            if let Ok(color) = properties.get(PropertyId::Color) {
-                traits.color = color.as_color();
-            }
-            if let Ok(bg_color) = properties.get(PropertyId::BackgroundColor) {
-                traits.background_color = bg_color.as_color();
+        match &node.data {
+            // ---- Direct retrieve-marker child of static-content --------
+            FoNodeData::RetrieveMarker {
+                retrieve_class_name,
+                retrieve_position,
+                properties: retrieve_props,
+            } => {
+                let boundary = RetrieveBoundaryScope::from_properties(retrieve_props);
+                if let Some(marker_node_id) =
+                    markers.resolve(retrieve_class_name, *retrieve_position, boundary)
+                {
+                    self.layout_marker_content(
+                        fo_tree,
+                        marker_node_id,
+                        area_tree,
+                        parent_area,
+                        y_offset,
+                        available_width,
+                        resolver,
+                    )?;
+                }
+                // RetrieveMarker does not produce a block area of its own.
+                Ok(None)
             }
 
-            let area = Area::new(area_type, static_rect).with_traits(traits);
-            let area_id = area_tree.add_area(area);
+            // ---- fo:block and fo:block-container -----------------------
+            FoNodeData::Block { properties } | FoNodeData::BlockContainer { properties } => {
+                // Geometry / spacing — mirrors layout_block exactly.
+                let traits = extract_traits(properties);
+                let space_before = extract_space_before(properties);
+                let space_after = extract_space_after(properties);
+                let start_indent = extract_start_indent(properties);
+                let end_indent = extract_end_indent(properties);
+                let text_indent = extract_text_indent(properties);
+                let keep_constraint = extract_keep_constraint(properties);
 
-            area_tree
-                .append_child(page_area_id, area_id)
-                .map_err(fop_types::FopError::Generic)?;
+                let line_height = traits
+                    .line_height
+                    .or(traits.font_size)
+                    .unwrap_or(Length::from_pt(12.0));
 
-            // Layout block children with stacking
-            let children = fo_tree.children(node_id);
-            let mut block_ctx = BlockLayoutContext::new(static_rect.width);
+                let content_width = available_width - start_indent - end_indent;
 
-            for child_id in children {
-                // Check if this is a retrieve-marker and handle it specially
-                if let Some(child_node) = fo_tree.get(child_id) {
-                    if let FoNodeData::RetrieveMarker {
-                        retrieve_class_name,
-                        retrieve_position,
-                        properties: _,
-                    } = &child_node.data
-                    {
-                        // Retrieve the marker content
-                        if let Some(marker_node_id) =
-                            marker_map.retrieve_marker(retrieve_class_name, *retrieve_position)
-                        {
-                            // Layout the marker's children as if they were direct children
-                            self.layout_marker_content(
-                                fo_tree,
-                                marker_node_id,
-                                area_tree,
-                                area_id,
-                                block_ctx.current_y,
-                                static_rect.width,
-                                resolver,
-                            )?;
+                let mut block_ctx = BlockLayoutContext::new(content_width);
+                block_ctx.current_y = y_offset;
+                let mut block_rect = block_ctx.allocate_with_spacing(
+                    content_width,
+                    line_height,
+                    space_before,
+                    space_after,
+                );
+                block_rect.x = start_indent;
+
+                let mut area = Area::new(AreaType::Block, block_rect).with_traits(traits.clone());
+
+                if keep_constraint.has_constraint() {
+                    area = area.with_keep_constraint(keep_constraint);
+                }
+
+                let area_id = area_tree.add_area(area);
+                area_tree
+                    .append_child(parent_area, area_id)
+                    .map_err(fop_types::FopError::Generic)?;
+
+                let text_align = traits.text_align.unwrap_or(TextAlign::Left);
+
+                // Iterate children, special-casing RetrieveMarker and nested blocks.
+                let children = fo_tree.children(node_id);
+                let mut is_first_line = true;
+                let mut content_y = Length::ZERO;
+
+                for child_id in children {
+                    if let Some(child_node) = fo_tree.get(child_id) {
+                        match &child_node.data {
+                            // ---- Resolved retrieve-marker ---------------
+                            FoNodeData::RetrieveMarker {
+                                retrieve_class_name,
+                                retrieve_position,
+                                properties: retrieve_props,
+                            } => {
+                                let boundary =
+                                    RetrieveBoundaryScope::from_properties(retrieve_props);
+                                if let Some(marker_node_id) = markers.resolve(
+                                    retrieve_class_name,
+                                    *retrieve_position,
+                                    boundary,
+                                ) {
+                                    self.layout_marker_content(
+                                        fo_tree,
+                                        marker_node_id,
+                                        area_tree,
+                                        area_id,
+                                        content_y,
+                                        content_width,
+                                        resolver,
+                                    )?;
+                                    // Advance past the marker's content (one
+                                    // line height — marker children are blocks
+                                    // so they each have their own geometry, but
+                                    // we advance the inline cursor conservatively
+                                    // to avoid overlapping the next sibling).
+                                    content_y += line_height;
+                                }
+                                is_first_line = false;
+                            }
+
+                            // ---- Nested block/block-container ———————————
+                            FoNodeData::Block { .. } | FoNodeData::BlockContainer { .. } => {
+                                // Recurse with the same marker context.
+                                if let Some(child_area_id) = self.layout_static_block_with_markers(
+                                    fo_tree,
+                                    child_id,
+                                    area_tree,
+                                    area_id,
+                                    content_y,
+                                    content_width,
+                                    resolver,
+                                    markers,
+                                )? {
+                                    if let Some(child_area) = area_tree.get(child_area_id) {
+                                        content_y =
+                                            child_area.area.geometry.y + child_area.area.height();
+                                    }
+                                }
+                                is_first_line = false;
+                            }
+
+                            // ---- Inline text run ————————————————————————
+                            FoNodeData::Text(text) => {
+                                let mut text_traits = traits.clone();
+                                text_traits.text_align = Some(text_align);
+                                let first_indent = if is_first_line {
+                                    text_indent
+                                } else {
+                                    Length::ZERO
+                                };
+                                let new_y = self.emit_text_lines(
+                                    area_tree,
+                                    area_id,
+                                    text,
+                                    &text_traits,
+                                    text_align,
+                                    content_width,
+                                    first_indent,
+                                    content_y,
+                                    line_height,
+                                )?;
+                                if let Some(new_y) = new_y {
+                                    is_first_line = false;
+                                    content_y = new_y;
+                                }
+                            }
+
+                            // ---- fo:basic-link —————————————————————————
+                            FoNodeData::BasicLink {
+                                external_destination,
+                                internal_destination,
+                                properties: link_props,
+                            } => {
+                                let mut link_traits = extract_traits(link_props);
+                                link_traits.text_align = Some(text_align);
+                                link_traits.link_destination = external_destination
+                                    .clone()
+                                    .or_else(|| internal_destination.clone());
+
+                                let link_children = fo_tree.children(child_id);
+                                let had_children = !link_children.is_empty();
+                                for link_child_id in link_children {
+                                    self.layout_inline(
+                                        fo_tree,
+                                        link_child_id,
+                                        area_tree,
+                                        area_id,
+                                        content_width,
+                                        line_height,
+                                        &link_traits,
+                                        if is_first_line {
+                                            text_indent
+                                        } else {
+                                            Length::ZERO
+                                        },
+                                        content_y,
+                                    )?;
+                                    is_first_line = false;
+                                }
+                                if had_children {
+                                    content_y += line_height;
+                                }
+                            }
+
+                            // ---- fo:inline —————————————————————————————
+                            FoNodeData::Inline {
+                                properties: inline_props,
+                            } => {
+                                let inline_traits = extract_traits(inline_props);
+                                let inline_children = fo_tree.children(child_id);
+                                let had_children = !inline_children.is_empty();
+                                for inline_child_id in inline_children {
+                                    self.layout_inline(
+                                        fo_tree,
+                                        inline_child_id,
+                                        area_tree,
+                                        area_id,
+                                        content_width,
+                                        line_height,
+                                        &inline_traits,
+                                        if is_first_line {
+                                            text_indent
+                                        } else {
+                                            Length::ZERO
+                                        },
+                                        content_y,
+                                    )?;
+                                    is_first_line = false;
+                                }
+                                if had_children {
+                                    content_y += line_height;
+                                }
+                            }
+
+                            // ---- fo:leader —————————————————————————————
+                            FoNodeData::Leader {
+                                properties: leader_props,
+                            } => {
+                                self.layout_leader(
+                                    fo_tree,
+                                    child_id,
+                                    leader_props,
+                                    area_tree,
+                                    area_id,
+                                    content_width,
+                                    line_height,
+                                    &traits,
+                                    content_y,
+                                )?;
+                                is_first_line = false;
+                                content_y += line_height;
+                            }
+
+                            // ---- fo:page-number-citation ————————————————
+                            FoNodeData::PageNumberCitation {
+                                ref_id,
+                                properties: citation_props,
+                            } => {
+                                let mut citation_traits = extract_traits(citation_props);
+                                citation_traits.text_align = Some(text_align);
+                                let x_offset = if is_first_line {
+                                    text_indent
+                                } else {
+                                    Length::ZERO
+                                };
+                                let line_width = if is_first_line {
+                                    content_width - text_indent
+                                } else {
+                                    content_width
+                                };
+                                let text_rect =
+                                    Rect::new(x_offset, content_y, line_width, line_height);
+                                let citation_area = Area::text(text_rect, "0".to_string())
+                                    .with_traits(citation_traits);
+                                let citation_id = area_tree.add_area(citation_area);
+                                resolver.register_citation(citation_id, ref_id.clone());
+                                area_tree
+                                    .append_child(area_id, citation_id)
+                                    .map_err(fop_types::FopError::Generic)?;
+                                is_first_line = false;
+                                content_y += line_height;
+                            }
+
+                            // ---- fo:footnote ————————————————————————————
+                            FoNodeData::Footnote { .. } => {
+                                self.layout_footnote(
+                                    fo_tree,
+                                    child_id,
+                                    area_tree,
+                                    area_id,
+                                    parent_area,
+                                    content_width,
+                                    line_height,
+                                    &traits,
+                                    if is_first_line {
+                                        text_indent
+                                    } else {
+                                        Length::ZERO
+                                    },
+                                    content_y,
+                                    resolver,
+                                )?;
+                                is_first_line = false;
+                                content_y += line_height;
+                            }
+
+                            // ---- fo:page-number ————————————————————————
+                            FoNodeData::PageNumber {
+                                properties: page_num_props,
+                            } => {
+                                let mut pn_traits = extract_traits(page_num_props);
+                                pn_traits.text_align = Some(text_align);
+                                let x_offset = if is_first_line {
+                                    text_indent
+                                } else {
+                                    Length::ZERO
+                                };
+                                let line_width = if is_first_line {
+                                    content_width - text_indent
+                                } else {
+                                    content_width
+                                };
+                                let page_num_str = resolver.current_page().to_string();
+                                let pn_rect =
+                                    Rect::new(x_offset, content_y, line_width, line_height);
+                                let pn_area =
+                                    Area::text(pn_rect, page_num_str).with_traits(pn_traits);
+                                let pn_id = area_tree.add_area(pn_area);
+                                area_tree
+                                    .append_child(area_id, pn_id)
+                                    .map_err(fop_types::FopError::Generic)?;
+                                is_first_line = false;
+                                content_y += line_height;
+                            }
+
+                            // ---- fo:list-block / fo:table ———————————————
+                            FoNodeData::ListBlock { .. } | FoNodeData::Table { .. } => {
+                                if let Some(bottom) = self.layout_nested_block(
+                                    fo_tree,
+                                    child_id,
+                                    area_tree,
+                                    area_id,
+                                    content_y,
+                                    content_width,
+                                    resolver,
+                                )? {
+                                    content_y = bottom + space_after_area(fo_tree, child_id);
+                                    is_first_line = false;
+                                }
+                            }
+
+                            // ---- Everything else ————————————————————————
+                            _ => {}
                         }
-                        continue;
                     }
                 }
 
-                if let Some(child_area_id) = self.layout_block(
-                    fo_tree,
-                    child_id,
-                    area_tree,
-                    area_id,
-                    block_ctx.current_y,
-                    static_rect.width,
-                    resolver,
-                )? {
-                    if let Some(child_area) = area_tree.get(child_area_id) {
-                        // Update context with actual height used
-                        block_ctx.current_y = child_area.area.geometry.y + child_area.area.height();
-                    }
+                let content_height = content_y.max(line_height);
+                if let Some(block_node) = area_tree.get_mut(area_id) {
+                    block_node.area.geometry.height = content_height;
                 }
+
+                if let Some(id) = &node.id {
+                    resolver.register_element(id.clone(), area_id);
+                }
+
+                Ok(Some(area_id))
             }
 
-            Ok(Some(area_id))
-        } else {
-            Ok(None)
-        }
-    }
-
-    /// Collect markers from the flow content
-    #[allow(clippy::only_used_in_recursion)]
-    pub(super) fn collect_markers(
-        &self,
-        fo_tree: &FoArena,
-        node_id: NodeId,
-        marker_map: &mut MarkerMap,
-    ) {
-        // Traverse the tree and collect all markers
-        if let Some(node) = fo_tree.get(node_id) {
-            if let FoNodeData::Marker {
-                marker_class_name, ..
-            } = &node.data
-            {
-                // For now, assume all markers start and end on the page
-                // In a full implementation, this would track page breaks
-                marker_map.add_marker(marker_class_name.clone(), node_id, true, true);
-            }
-
-            // Recursively collect from children
-            let children = fo_tree.children(node_id);
-            for child_id in children {
-                self.collect_markers(fo_tree, child_id, marker_map);
-            }
+            // ---- Anything else: delegate to normal layout_block --------
+            _ => self.layout_block(
+                fo_tree,
+                node_id,
+                area_tree,
+                parent_area,
+                y_offset,
+                available_width,
+                resolver,
+            ),
         }
     }
 
@@ -881,5 +991,388 @@ impl LayoutEngine {
             )?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::area::{AreaContent, AreaType};
+    use fop_core::tree::RetrievePosition;
+    use fop_core::{FoNode, FoNodeData, PropertyList};
+
+    fn make_engine() -> LayoutEngine {
+        LayoutEngine::new()
+    }
+
+    // -----------------------------------------------------------------------
+    // Helper: walk every area in the tree looking for Text areas whose content
+    // contains the given needle string.
+    // -----------------------------------------------------------------------
+    fn has_text_in_area(area_tree: &crate::area::AreaTree, needle: &str) -> bool {
+        for (_, node) in area_tree.iter() {
+            if let Some(AreaContent::Text(text)) = &node.area.content {
+                if text.contains(needle) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Collect all areas that are descendants of any `Header` area, returning
+    /// their text content strings.
+    fn header_texts(area_tree: &crate::area::AreaTree) -> Vec<String> {
+        // First, find all header area ids.
+        let mut header_ids: Vec<crate::area::AreaId> = Vec::new();
+        for (id, node) in area_tree.iter() {
+            if matches!(node.area.area_type, AreaType::Header) {
+                header_ids.push(id);
+            }
+        }
+
+        // Collect all descendant text areas of any header.
+        let mut texts = Vec::new();
+        for header_id in &header_ids {
+            collect_descendant_texts(area_tree, *header_id, &mut texts);
+        }
+        texts
+    }
+
+    fn collect_descendant_texts(
+        area_tree: &crate::area::AreaTree,
+        area_id: crate::area::AreaId,
+        out: &mut Vec<String>,
+    ) {
+        if let Some(node) = area_tree.get(area_id) {
+            if let Some(AreaContent::Text(t)) = &node.area.content {
+                out.push(t.clone());
+            }
+            // Recurse into children.
+            let children = area_tree.children(area_id);
+            for child_id in children {
+                collect_descendant_texts(area_tree, child_id, out);
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Test 1 (regression): direct child retrieve-marker still resolves.
+    //
+    // Structure:
+    //   PageSequence
+    //   ├── StaticContent("xsl-region-before")
+    //   │   └── RetrieveMarker(class="chap", position=FirstStartingWithinPage)
+    //   └── Flow("xsl-region-body")
+    //       └── Block
+    //           ├── Marker(class="chap")
+    //           │   └── Block → Text("Direct Title")
+    //           └── Text("body")
+    // -----------------------------------------------------------------------
+    #[test]
+    fn retrieve_marker_direct_child_of_static_content_resolves() {
+        let mut fo_tree = FoArena::new();
+        let root = fo_tree.add_node(FoNode::new(FoNodeData::Root));
+
+        let page_seq = fo_tree.add_node(FoNode::new(FoNodeData::PageSequence {
+            master_reference: "A4".to_string(),
+            format: "1".to_string(),
+            grouping_separator: None,
+            grouping_size: None,
+            properties: PropertyList::new(),
+        }));
+        fo_tree
+            .append_child(root, page_seq)
+            .expect("test: should succeed");
+
+        // --- static-content with a DIRECT child retrieve-marker ---
+        let header = fo_tree.add_node(FoNode::new(FoNodeData::StaticContent {
+            flow_name: "xsl-region-before".to_string(),
+            properties: PropertyList::new(),
+        }));
+        fo_tree
+            .append_child(page_seq, header)
+            .expect("test: should succeed");
+
+        let retrieve = fo_tree.add_node(FoNode::new(FoNodeData::RetrieveMarker {
+            retrieve_class_name: "chap".to_string(),
+            retrieve_position: RetrievePosition::FirstStartingWithinPage,
+            properties: PropertyList::new(),
+        }));
+        fo_tree
+            .append_child(header, retrieve)
+            .expect("test: should succeed");
+
+        // --- flow ---
+        let flow = fo_tree.add_node(FoNode::new(FoNodeData::Flow {
+            flow_name: "xsl-region-body".to_string(),
+            properties: PropertyList::new(),
+        }));
+        fo_tree
+            .append_child(page_seq, flow)
+            .expect("test: should succeed");
+
+        let body_block = fo_tree.add_node(FoNode::new(FoNodeData::Block {
+            properties: PropertyList::new(),
+        }));
+        fo_tree
+            .append_child(flow, body_block)
+            .expect("test: should succeed");
+
+        // Marker inside the flow block
+        let marker = fo_tree.add_node(FoNode::new(FoNodeData::Marker {
+            marker_class_name: "chap".to_string(),
+            properties: PropertyList::new(),
+        }));
+        fo_tree
+            .append_child(body_block, marker)
+            .expect("test: should succeed");
+
+        // Marker content: a block with text
+        let marker_block = fo_tree.add_node(FoNode::new(FoNodeData::Block {
+            properties: PropertyList::new(),
+        }));
+        fo_tree
+            .append_child(marker, marker_block)
+            .expect("test: should succeed");
+        let marker_text =
+            fo_tree.add_node(FoNode::new(FoNodeData::Text("Direct Title".to_string())));
+        fo_tree
+            .append_child(marker_block, marker_text)
+            .expect("test: should succeed");
+
+        // Body text
+        let body_text = fo_tree.add_node(FoNode::new(FoNodeData::Text("body".to_string())));
+        fo_tree
+            .append_child(body_block, body_text)
+            .expect("test: should succeed");
+
+        let engine = make_engine();
+        let area_tree = engine
+            .layout(&fo_tree)
+            .expect("test: layout should succeed");
+
+        // The header's descendant areas must contain the marker text.
+        // `emit_text_lines` may break text into per-word areas, so join them.
+        let header_text_list = header_texts(&area_tree);
+        let joined = header_text_list.join(" ");
+        assert!(
+            joined.contains("Direct") && joined.contains("Title"),
+            "direct-child retrieve-marker must resolve: expected 'Direct Title' words in header \
+             areas, got: {header_text_list:?}"
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // Test 2 (new feature): retrieve-marker nested inside a block within
+    // static-content resolves.
+    //
+    // Structure:
+    //   PageSequence
+    //   ├── StaticContent("xsl-region-before")
+    //   │   └── Block            ← outer block (NOT a direct retrieve-marker)
+    //   │       └── RetrieveMarker(class="nested-chap", FirstStartingWithinPage)
+    //   └── Flow("xsl-region-body")
+    //       └── Block
+    //           ├── Marker(class="nested-chap")
+    //           │   └── Block → Text("Nested Chapter Title")
+    //           └── Text("body text")
+    // -----------------------------------------------------------------------
+    #[test]
+    fn retrieve_marker_nested_in_block_within_static_content_resolves() {
+        let mut fo_tree = FoArena::new();
+        let root = fo_tree.add_node(FoNode::new(FoNodeData::Root));
+
+        let page_seq = fo_tree.add_node(FoNode::new(FoNodeData::PageSequence {
+            master_reference: "A4".to_string(),
+            format: "1".to_string(),
+            grouping_separator: None,
+            grouping_size: None,
+            properties: PropertyList::new(),
+        }));
+        fo_tree
+            .append_child(root, page_seq)
+            .expect("test: should succeed");
+
+        // --- static-content: the retrieve-marker is INSIDE a block ---
+        let header = fo_tree.add_node(FoNode::new(FoNodeData::StaticContent {
+            flow_name: "xsl-region-before".to_string(),
+            properties: PropertyList::new(),
+        }));
+        fo_tree
+            .append_child(page_seq, header)
+            .expect("test: should succeed");
+
+        // Outer block that wraps the retrieve-marker
+        let outer_block = fo_tree.add_node(FoNode::new(FoNodeData::Block {
+            properties: PropertyList::new(),
+        }));
+        fo_tree
+            .append_child(header, outer_block)
+            .expect("test: should succeed");
+
+        // The retrieve-marker is a child of the outer block (not direct child of static-content)
+        let retrieve = fo_tree.add_node(FoNode::new(FoNodeData::RetrieveMarker {
+            retrieve_class_name: "nested-chap".to_string(),
+            retrieve_position: RetrievePosition::FirstStartingWithinPage,
+            properties: PropertyList::new(),
+        }));
+        fo_tree
+            .append_child(outer_block, retrieve)
+            .expect("test: should succeed");
+
+        // --- flow ---
+        let flow = fo_tree.add_node(FoNode::new(FoNodeData::Flow {
+            flow_name: "xsl-region-body".to_string(),
+            properties: PropertyList::new(),
+        }));
+        fo_tree
+            .append_child(page_seq, flow)
+            .expect("test: should succeed");
+
+        let body_block = fo_tree.add_node(FoNode::new(FoNodeData::Block {
+            properties: PropertyList::new(),
+        }));
+        fo_tree
+            .append_child(flow, body_block)
+            .expect("test: should succeed");
+
+        // Marker inside the flow block
+        let marker = fo_tree.add_node(FoNode::new(FoNodeData::Marker {
+            marker_class_name: "nested-chap".to_string(),
+            properties: PropertyList::new(),
+        }));
+        fo_tree
+            .append_child(body_block, marker)
+            .expect("test: should succeed");
+
+        // Marker content: a block with text — this is what should appear in the header
+        let marker_block = fo_tree.add_node(FoNode::new(FoNodeData::Block {
+            properties: PropertyList::new(),
+        }));
+        fo_tree
+            .append_child(marker, marker_block)
+            .expect("test: should succeed");
+        let marker_text = fo_tree.add_node(FoNode::new(FoNodeData::Text(
+            "Nested Chapter Title".to_string(),
+        )));
+        fo_tree
+            .append_child(marker_block, marker_text)
+            .expect("test: should succeed");
+
+        // Body text
+        let body_text = fo_tree.add_node(FoNode::new(FoNodeData::Text("body text".to_string())));
+        fo_tree
+            .append_child(body_block, body_text)
+            .expect("test: should succeed");
+
+        let engine = make_engine();
+        let area_tree = engine
+            .layout(&fo_tree)
+            .expect("test: layout should succeed");
+
+        // The header must contain the marker text from the NESTED retrieve-marker.
+        // `emit_text_lines` may break text into per-word areas, so join them.
+        let header_text_list = header_texts(&area_tree);
+        let joined = header_text_list.join(" ");
+        assert!(
+            joined.contains("Nested") && joined.contains("Chapter") && joined.contains("Title"),
+            "nested retrieve-marker must resolve: expected 'Nested Chapter Title' words in \
+             header areas, got: {header_text_list:?}"
+        );
+
+        // The header should also have a Block area (outer_block).
+        let mut has_header = false;
+        for (_, node) in area_tree.iter() {
+            if matches!(node.area.area_type, AreaType::Header) {
+                has_header = true;
+                break;
+            }
+        }
+        assert!(has_header, "layout must produce a Header area");
+    }
+
+    // -----------------------------------------------------------------------
+    // Test 3: retrieve-marker that matches NO marker on the page contributes
+    // nothing — header still exists, but no spurious text appears.
+    // -----------------------------------------------------------------------
+    #[test]
+    fn retrieve_marker_nested_with_no_matching_marker_contributes_nothing() {
+        let mut fo_tree = FoArena::new();
+        let root = fo_tree.add_node(FoNode::new(FoNodeData::Root));
+
+        let page_seq = fo_tree.add_node(FoNode::new(FoNodeData::PageSequence {
+            master_reference: "A4".to_string(),
+            format: "1".to_string(),
+            grouping_separator: None,
+            grouping_size: None,
+            properties: PropertyList::new(),
+        }));
+        fo_tree
+            .append_child(root, page_seq)
+            .expect("test: should succeed");
+
+        let header = fo_tree.add_node(FoNode::new(FoNodeData::StaticContent {
+            flow_name: "xsl-region-before".to_string(),
+            properties: PropertyList::new(),
+        }));
+        fo_tree
+            .append_child(page_seq, header)
+            .expect("test: should succeed");
+
+        let outer_block = fo_tree.add_node(FoNode::new(FoNodeData::Block {
+            properties: PropertyList::new(),
+        }));
+        fo_tree
+            .append_child(header, outer_block)
+            .expect("test: should succeed");
+
+        // retrieve-marker for a class that has NO matching fo:marker in the flow
+        let retrieve = fo_tree.add_node(FoNode::new(FoNodeData::RetrieveMarker {
+            retrieve_class_name: "nonexistent-class".to_string(),
+            retrieve_position: RetrievePosition::FirstStartingWithinPage,
+            properties: PropertyList::new(),
+        }));
+        fo_tree
+            .append_child(outer_block, retrieve)
+            .expect("test: should succeed");
+
+        let flow = fo_tree.add_node(FoNode::new(FoNodeData::Flow {
+            flow_name: "xsl-region-body".to_string(),
+            properties: PropertyList::new(),
+        }));
+        fo_tree
+            .append_child(page_seq, flow)
+            .expect("test: should succeed");
+
+        let body_block = fo_tree.add_node(FoNode::new(FoNodeData::Block {
+            properties: PropertyList::new(),
+        }));
+        fo_tree
+            .append_child(flow, body_block)
+            .expect("test: should succeed");
+        let body_text = fo_tree.add_node(FoNode::new(FoNodeData::Text("body content".to_string())));
+        fo_tree
+            .append_child(body_block, body_text)
+            .expect("test: should succeed");
+
+        let engine = make_engine();
+        let area_tree = engine
+            .layout(&fo_tree)
+            .expect("test: layout should succeed");
+
+        // The header should exist but contain no text of its own (no marker resolved)
+        let header_text_list = header_texts(&area_tree);
+        assert!(
+            header_text_list.is_empty(),
+            "unresolved nested retrieve-marker must contribute no text; \
+             got: {header_text_list:?}"
+        );
+
+        // The body text must not bleed into the header area check
+        assert!(
+            !has_text_in_area(&area_tree, "nonexistent-class"),
+            "retrieve-class-name string must not appear in any area"
+        );
     }
 }

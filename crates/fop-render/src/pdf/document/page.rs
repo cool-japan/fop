@@ -2,9 +2,15 @@
 //!
 //! Implements rendering operations on individual PDF pages.
 
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::ops::Range;
+
 use fop_types::Length;
 
 use crate::pdf::font::FontManager;
+use crate::pdf::win_ansi;
+use crate::pdf::writer::CachedFont;
 
 use super::types::{LinkAnnotation, LinkDestination, PdfPage};
 
@@ -38,6 +44,55 @@ pub(super) fn build_spacing_ops(
         }
     }
     ops
+}
+
+/// How text in an embedded font starts while the page holds it as UTF-16.
+///
+/// The PDF needs glyph IDs, and a page does not know the fonts: they belong to
+/// the document, which replaces the text when it writes the page.
+const UTF16_TEXT: &[u8] = b"BT\n% UTF-16\n/F";
+
+/// A piece of text that starts with [`UTF16_TEXT`].
+struct Utf16Text {
+    font_index: usize,
+    text: String,
+    /// Where the comment line is in the content
+    comment: Range<usize>,
+    /// Where the hex string is in the content, with its angle brackets
+    hex: Range<usize>,
+}
+
+impl Utf16Text {
+    /// The first one at or after `from`.
+    fn find(content: &[u8], from: usize) -> Option<Self> {
+        let rest = content.get(from..)?;
+        let start = from
+            + rest
+                .windows(UTF16_TEXT.len())
+                .position(|bytes| bytes == UTF16_TEXT)?;
+        let until = |from: usize, end: u8| {
+            let rest = content.get(from..)?;
+            Some(from + rest.iter().position(|byte| *byte == end)?)
+        };
+        let number = start + UTF16_TEXT.len();
+        let number_end = until(number, b' ')?;
+        let hex = until(number_end, b'<')?;
+        let hex_end = until(hex, b'>')?;
+
+        let number = std::str::from_utf8(&content[number..number_end]).ok()?;
+        let units = content[hex + 1..hex_end].chunks_exact(4).map(|digits| {
+            let digits = std::str::from_utf8(digits).unwrap_or_default();
+            u16::from_str_radix(digits, 16).unwrap_or_default()
+        });
+        Some(Self {
+            font_index: number.parse::<usize>().ok()?.checked_sub(2)?,
+            text: char::decode_utf16(units)
+                .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+                .collect(),
+            comment: start + 3..start + UTF16_TEXT.len() - 2,
+            hex: hex..hex_end + 1,
+        })
+    }
 }
 
 impl PdfPage {
@@ -77,31 +132,84 @@ impl PdfPage {
             .push(LinkAnnotation { rect, destination });
     }
 
-    /// Encode text for PDF output using UTF-16BE for CID fonts
-    /// Uses UTF-16BE hex strings WITHOUT BOM (matches Java FOP StandardCharsets.UTF_16BE)
-    fn encode_pdf_text(text: &str) -> String {
-        // For CID fonts (Type 0), we use UTF-16BE encoding
-        // Java FOP: text.getBytes(StandardCharsets.UTF_16BE) - NO BOM!
-        // BOM should only be in ToUnicode CMap, not in content streams
+    /// Encode text for PDF output using original glyph IDs as 2-byte CIDs.
+    ///
+    /// This is the CID of the module-level invariant in `fop_render::pdf::font`;
+    /// `glyphs` has to cover the text. The returned string is a PDF hex string
+    /// `<XXXX...>`, with no BOM.
+    fn encode_glyph_ids(text: &str, glyphs: &HashMap<char, u16>) -> String {
         let mut result = String::from("<");
-
-        // Encode each character as UTF-16BE (without BOM)
         for c in text.chars() {
-            let code = c as u32;
-            if code <= 0xFFFF {
-                // BMP character (Basic Multilingual Plane)
-                result.push_str(&format!("{:04X}", code));
-            } else {
-                // Surrogate pair for non-BMP characters (above U+FFFF)
-                let code = code - 0x10000;
-                let high = 0xD800 + (code >> 10);
-                let low = 0xDC00 + (code & 0x3FF);
-                result.push_str(&format!("{:04X}{:04X}", high, low));
-            }
+            result.push_str(&format!("{:04X}", glyphs.get(&c).copied().unwrap_or(0)));
         }
-
         result.push('>');
         result
+    }
+
+    /// Text in an embedded font as UTF-16, for [`Self::content_with_glyph_ids`].
+    fn utf16_text_ops(
+        text: &str,
+        x: Length,
+        y: Length,
+        font_size: Length,
+        font_index: usize,
+        spacing_ops: &str,
+    ) -> Vec<u8> {
+        let mut ops = UTF16_TEXT.to_vec();
+        // Custom fonts are F2, F3, F4, etc. (F1 is reserved for Helvetica)
+        let start = format!(
+            "{} {} Tf\n{}{} {} Td\n<",
+            font_index + 2,
+            font_size.to_pt(),
+            spacing_ops,
+            x.to_pt(),
+            y.to_pt(),
+        );
+        ops.extend_from_slice(start.as_bytes());
+        for unit in text.encode_utf16() {
+            ops.extend_from_slice(format!("{unit:04X}").as_bytes());
+        }
+        ops.extend_from_slice(b"> Tj\nET\n");
+        ops
+    }
+
+    /// Record the characters of [`Self::add_text_with_font`] for the subsets of the fonts.
+    pub(super) fn record_utf16_text(&self, fonts: &mut FontManager) {
+        if fonts.font_count() == 0 {
+            return;
+        }
+        let mut from = 0;
+        while let Some(found) = Utf16Text::find(&self.content, from) {
+            fonts.record_text(found.font_index, &found.text);
+            from = found.hex.end;
+        }
+    }
+
+    /// The content of the page with the text of [`Self::add_text_with_font`] as glyph IDs.
+    pub(super) fn content_with_glyph_ids(&self, fonts: &FontManager) -> Cow<'_, [u8]> {
+        let mut content = Cow::Borrowed(self.content.as_slice());
+        if fonts.font_count() == 0 {
+            return content;
+        }
+        let (mut from, mut copied) = (0, 0);
+        while let Some(found) = Utf16Text::find(&self.content, from) {
+            from = found.hex.end;
+            let Some(font) = fonts.get_font(found.font_index) else {
+                continue;
+            };
+            if copied == 0 {
+                content = Cow::Owned(Vec::with_capacity(self.content.len()));
+            }
+            let out = content.to_mut();
+            out.extend_from_slice(&self.content[copied..found.comment.start]);
+            out.extend_from_slice(&self.content[found.comment.end..found.hex.start]);
+            out.extend_from_slice(font.encode_text_with_glyph_ids(&found.text).as_bytes());
+            copied = found.hex.end;
+        }
+        if copied > 0 {
+            content.to_mut().extend_from_slice(&self.content[copied..]);
+        }
+        content
     }
 
     /// Add text to the page using the default Helvetica font (F1)
@@ -110,6 +218,9 @@ impl PdfPage {
     }
 
     /// Add text to the page using the default Helvetica font (F1) with optional letter/word spacing
+    ///
+    /// The text is written in WinAnsiEncoding; see [`win_ansi::encode`] for the
+    /// treatment of characters outside it.
     ///
     /// # Arguments
     /// * `letter_spacing` - Optional character spacing in points (Tc operator)
@@ -131,7 +242,7 @@ impl PdfPage {
             spacing_ops,
             x.to_pt(),
             y.to_pt(),
-            text
+            win_ansi::encode_literal(text)
         );
         self.content.extend_from_slice(ops.as_bytes());
     }
@@ -145,7 +256,9 @@ impl PdfPage {
     /// * `font_size` - Font size
     /// * `font_index` - Index of the embedded font (from `embed_font`)
     ///
-    /// Note: Character usage tracking must be done separately via FontManager::record_text
+    /// [`PdfDocument::add_page`](super::types::PdfDocument::add_page) records the
+    /// characters for the subset of the font. Until the document is written,
+    /// `content` holds the text as UTF-16.
     pub fn add_text_with_font(
         &mut self,
         text: &str,
@@ -178,39 +291,61 @@ impl PdfPage {
         letter_spacing: Option<Length>,
         word_spacing: Option<Length>,
     ) {
-        // Custom fonts are F2, F3, F4, etc. (F1 is reserved for Helvetica)
-        let font_name = format!("F{}", font_index + 2);
-
-        // Encode text for PDF - use hex strings for Unicode characters
-        let encoded_text = Self::encode_pdf_text(text);
-
-        // Build optional Tc/Tw spacing operators
         let spacing_ops = build_spacing_ops(letter_spacing, word_spacing);
+        self.content.extend(Self::utf16_text_ops(
+            text,
+            x,
+            y,
+            font_size,
+            font_index,
+            &spacing_ops,
+        ));
+    }
 
+    /// Add text in a font of the document's font cache.
+    ///
+    /// `font.glyphs` must cover the text: its characters are written as glyph IDs
+    /// of the original font, which is how the embedded font is addressed.
+    pub(crate) fn add_text_with_cached_font(
+        &mut self,
+        text: &str,
+        x: Length,
+        y: Length,
+        font_size: Length,
+        font: &CachedFont,
+        [letter_spacing, word_spacing]: [Option<Length>; 2],
+    ) {
         let ops = format!(
-            "BT\n/{} {} Tf\n{}{} {} Td\n{} Tj\nET\n",
-            font_name,
+            "BT\n/F{} {} Tf\n{}{} {} Td\n{} Tj\nET\n",
+            font.index + 2,
             font_size.to_pt(),
-            spacing_ops,
+            build_spacing_ops(letter_spacing, word_spacing),
             x.to_pt(),
             y.to_pt(),
-            encoded_text
+            Self::encode_glyph_ids(text, &font.glyphs)
         );
         self.content.extend_from_slice(ops.as_bytes());
     }
 
-    /// Add text to the page using a custom embedded font and track character usage
+    /// Add text to the page using a custom embedded font and track character usage.
     ///
-    /// This is a convenience method that both adds the text and records character usage
-    /// for subsetting.
+    /// This is the primary method for Unicode text (including astral/non-BMP
+    /// characters).  It both records character usage for subsetting and encodes
+    /// the text using **original glyph IDs** as 2-byte CIDs — consistent with the
+    /// module-level CID invariant in `fop_render::pdf::font`.
+    ///
+    /// The glyph IDs are obtained from the original (non-subsetted) embedded font
+    /// by parsing its `font_data` via `ttf_parser`.  Astral characters such as
+    /// U+1F600 (😀) or U+20000 (𠀀) map to their original u16 GIDs which always
+    /// fit in the 2-byte CID space.
     ///
     /// # Arguments
-    /// * `text` - The text to display
+    /// * `text` - The text to display (any Unicode, including non-BMP)
     /// * `x` - X position
     /// * `y` - Y position
     /// * `font_size` - Font size
     /// * `font_index` - Index of the embedded font (from `embed_font`)
-    /// * `font_manager` - FontManager to record character usage
+    /// * `font_manager` - FontManager to record character usage and look up glyph IDs
     pub fn add_text_with_font_tracked(
         &mut self,
         text: &str,
@@ -220,11 +355,26 @@ impl PdfPage {
         font_index: usize,
         font_manager: &mut FontManager,
     ) {
-        // Record character usage for subsetting
+        // Record character usage for subsetting.
         font_manager.record_text(font_index, text);
 
-        // Add the text to the page
-        self.add_text_with_font(text, x, y, font_size, font_index);
+        let Some(font) = font_manager.get_font(font_index) else {
+            return self.add_text_with_font(text, x, y, font_size, font_index);
+        };
+        // Encode text using original glyph IDs (CID = orig GID invariant).
+        // This correctly handles all Unicode scalars including astral characters.
+        let encoded_text = font.encode_text_with_glyph_ids(text);
+
+        let font_name = format!("F{}", font_index + 2);
+        let ops = format!(
+            "BT\n/{} {} Tf\n{} {} Td\n{} Tj\nET\n",
+            font_name,
+            font_size.to_pt(),
+            x.to_pt(),
+            y.to_pt(),
+            encoded_text
+        );
+        self.content.extend_from_slice(ops.as_bytes());
     }
 
     /// Add background color to an area
@@ -250,9 +400,16 @@ impl PdfPage {
         border_radius: Option<[Length; 4]>,
     ) {
         use crate::pdf::graphics::PdfGraphics;
+        if color.is_transparent() {
+            return;
+        }
+        // Text is shown in the current fill colour, so the background's colour
+        // must not outlive its rectangle.
         let mut graphics = PdfGraphics::new();
+        let _ = graphics.save_state();
         let _ = graphics.set_fill_color(color);
         let _ = graphics.fill_rectangle_with_radius(x, y, width, height, border_radius);
+        let _ = graphics.restore_state();
         self.content
             .extend_from_slice(graphics.content().as_bytes());
     }
@@ -277,10 +434,15 @@ impl PdfPage {
         gs_index: usize,
     ) {
         use crate::pdf::graphics::PdfGraphics;
+        if color.is_transparent() {
+            return;
+        }
         let mut graphics = PdfGraphics::new();
+        let _ = graphics.save_state();
         let _ = graphics.set_opacity(&format!("GS{}", gs_index));
         let _ = graphics.set_fill_color(color);
         let _ = graphics.fill_rectangle_with_radius(x, y, width, height, border_radius);
+        let _ = graphics.restore_state();
         self.content
             .extend_from_slice(graphics.content().as_bytes());
     }
@@ -408,6 +570,18 @@ impl PdfPage {
         );
         self.content
             .extend_from_slice(graphics.content().as_bytes());
+    }
+
+    /// Save the graphics state and apply the opacity of ExtGState `gs_index` to
+    /// everything painted until [`Self::end_opacity`].
+    pub fn begin_opacity(&mut self, gs_index: usize) {
+        self.content
+            .extend_from_slice(format!("q\n/GS{} gs\n", gs_index).as_bytes());
+    }
+
+    /// Restore the graphics state saved by [`Self::begin_opacity`].
+    pub fn end_opacity(&mut self) {
+        self.content.extend_from_slice(b"Q\n");
     }
 
     /// Add an image to the page

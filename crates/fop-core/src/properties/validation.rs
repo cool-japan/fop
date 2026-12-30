@@ -598,52 +598,38 @@ impl PropertyValidator {
     }
 
     /// Validate line-height property
+    ///
+    /// Any non-negative length, number or percentage is accepted. Zero is a
+    /// legitimate value (it is how templates build collapsed spacer blocks);
+    /// only negative and non-finite values are illegal.
     fn validate_line_height(value: &PropertyValue) -> Result<()> {
-        match value {
-            PropertyValue::Length(len) => {
-                if len.to_pt() <= 0.0 {
-                    let error = ValidationError::new(
-                        PropertyId::LineHeight,
-                        format!("Line height {} must be positive", len.to_pt()),
-                        Some("Use a positive length, positive number, or 'normal'".to_string()),
-                    );
-                    return Err(error.to_fop_error(value));
-                }
-                Ok(())
-            }
-            PropertyValue::Number(n) => {
-                if *n <= 0.0 {
-                    let error = ValidationError::new(
-                        PropertyId::LineHeight,
-                        format!("Line height multiplier {} must be positive", n),
-                        Some("Use a positive number (e.g., 1.5 for 150% of font size)".to_string()),
-                    );
-                    return Err(error.to_fop_error(value));
-                }
-                Ok(())
-            }
-            PropertyValue::String(s) if s.as_ref() == "normal" => Ok(()),
-            PropertyValue::Percentage(p) => {
-                if p.as_fraction() <= 0.0 {
-                    let error = ValidationError::new(
-                        PropertyId::LineHeight,
-                        format!("Line height percentage {} must be positive", p),
-                        Some("Use a positive percentage (e.g., 150%)".to_string()),
-                    );
-                    return Err(error.to_fop_error(value));
-                }
-                Ok(())
-            }
-            PropertyValue::Auto | PropertyValue::None | PropertyValue::Inherit => Ok(()),
+        let amount = match value {
+            PropertyValue::Length(len) => len.to_pt(),
+            PropertyValue::Number(n) => *n,
+            PropertyValue::Integer(n) => f64::from(*n),
+            PropertyValue::Percentage(p) => p.as_fraction(),
+            PropertyValue::String(s) if s.as_ref() == "normal" => return Ok(()),
+            PropertyValue::Auto | PropertyValue::None | PropertyValue::Inherit => return Ok(()),
             _ => {
                 let error = ValidationError::new(
                     PropertyId::LineHeight,
                     "Invalid line-height value".to_string(),
-                    Some("Use a positive length, positive number, or 'normal'".to_string()),
+                    Some(
+                        "Use a non-negative length, number or percentage, or 'normal'".to_string(),
+                    ),
                 );
-                Err(error.to_fop_error(value))
+                return Err(error.to_fop_error(value));
             }
+        };
+        if amount.is_finite() && amount >= 0.0 {
+            return Ok(());
         }
+        let error = ValidationError::new(
+            PropertyId::LineHeight,
+            "Line height must not be negative".to_string(),
+            Some("Use a non-negative length, number or percentage, or 'normal'".to_string()),
+        );
+        Err(error.to_fop_error(value))
     }
 }
 
@@ -884,11 +870,11 @@ mod tests {
         let normal = PropertyValue::String(std::borrow::Cow::Borrowed("normal"));
         assert!(validator.validate(PropertyId::LineHeight, &normal).is_ok());
 
-        // Invalid: zero length
-        let invalid_length = PropertyValue::Length(Length::from_pt(0.0));
+        // Valid: zero length (collapsed spacer block)
+        let zero_length = PropertyValue::Length(Length::from_pt(0.0));
         assert!(validator
-            .validate(PropertyId::LineHeight, &invalid_length)
-            .is_err());
+            .validate(PropertyId::LineHeight, &zero_length)
+            .is_ok());
 
         // Invalid: negative number
         let invalid_number = PropertyValue::Number(-1.0);
@@ -1333,10 +1319,10 @@ mod tests_extended {
     // -----------------------------------------------------------------------
 
     #[test]
-    fn test_line_height_zero_length_rejected() {
+    fn test_line_height_zero_length_accepted() {
         let v = PropertyValue::Length(Length::from_pt(0.0));
         let validator = PropertyValidator::new();
-        assert!(validator.validate(PropertyId::LineHeight, &v).is_err());
+        assert!(validator.validate(PropertyId::LineHeight, &v).is_ok());
     }
 
     #[test]
@@ -1347,10 +1333,10 @@ mod tests_extended {
     }
 
     #[test]
-    fn test_line_height_zero_number_rejected() {
+    fn test_line_height_zero_number_accepted() {
         let v = PropertyValue::Number(0.0);
         let validator = PropertyValidator::new();
-        assert!(validator.validate(PropertyId::LineHeight, &v).is_err());
+        assert!(validator.validate(PropertyId::LineHeight, &v).is_ok());
     }
 
     #[test]
@@ -1358,6 +1344,18 @@ mod tests_extended {
         let v = PropertyValue::Number(-1.5);
         let validator = PropertyValidator::new();
         assert!(validator.validate(PropertyId::LineHeight, &v).is_err());
+    }
+
+    #[test]
+    fn test_line_height_integer_and_percentage_bounds() {
+        let validator = PropertyValidator::new();
+        let check = |v: PropertyValue| validator.validate(PropertyId::LineHeight, &v).is_ok();
+        assert!(check(PropertyValue::Integer(0)));
+        assert!(check(PropertyValue::Integer(2)));
+        assert!(!check(PropertyValue::Integer(-1)));
+        assert!(check(PropertyValue::Percentage(Percentage::new(0.0))));
+        assert!(!check(PropertyValue::Percentage(Percentage::new(-0.1))));
+        assert!(!check(PropertyValue::Number(f64::NAN)));
     }
 
     #[test]

@@ -13,60 +13,34 @@ Apache FOP (Formatting Objects Processor) Rust Implementation
 Converts XSL-FO (Formatting Objects) documents to PDF format.
 This is a high-performance Rust port of the original Java Apache FOP.
 
-APACHE FOP COMPATIBLE USAGE:
-    # Basic conversion (Apache FOP style)
-    fop -fo input.fo -pdf output.pdf
-    fop -xml input.xml -xsl transform.xsl -pdf output.pdf
+OPTIONS AS IN APACHE FOP (long options take two dashes):
+    fop --fo input.fo --pdf output.pdf
+    fop --fo input.fo --svg output.svg
+    fop --fo input.fo --ps output.ps
+    fop --fo input.fo --txt output.txt
 
-    # With configuration file
-    fop -c fop.conf -fo input.fo -pdf output.pdf
+    # XML and XSLT (runs the program xsltproc)
+    fop --xml data.xml --xsl style.xsl --param name value --pdf output.pdf
 
-    # Various output formats
-    fop -fo input.fo -pdf output.pdf
-    fop -fo input.fo -svg output.svg
-    fop -fo input.fo -ps output.ps
-    fop -fo input.fo -txt output.txt
-    fop -fo input.fo -at application/pdf output.pdf
+    # Debug mode
+    fop -d --fo input.fo --pdf output.pdf
 
-    # Debug and relaxed modes
-    fop -d -fo input.fo -pdf output.pdf
-    fop -r -fo input.fo -pdf output.pdf
-
-    # With XSLT parameters
-    fop -xml data.xml -xsl style.xsl -param name value -pdf out.pdf
-
-MODERN USAGE:
-    # Basic conversion to PDF
+SHORT FORM:
+    # The ending of the output file selects the format
     fop input.fo output.pdf
-
-    # Generate SVG output
     fop input.fo output.svg
-    fop input.fo --svg output.svg
-
-    # Generate PNG/JPEG output
     fop input.fo output.png --dpi 300
     fop input.fo output.jpg --dpi 150 --jpeg-quality 90
-    fop input.fo --png output.png
 
-    # Auto-detect format from extension
-    fop input.fo output.pdf   # Generates PDF
-    fop input.fo output.svg   # Generates SVG
-    fop input.fo output.png   # Generates PNG
-
-    # With verbose output
+    # With verbose output, or statistics after the conversion
     fop input.fo output.pdf -v
-
-    # With custom images and fonts
-    fop input.fo output.pdf --images-dir ./images --font-dir ./fonts
-
-    # Show statistics after conversion
     fop input.fo output.pdf --stats
 
     # Validation only (no output)
     fop input.fo --validate-only
 
-    # Enable compression (PDF only)
-    fop input.fo output.pdf --compress
+    # Encryption
+    fop input.fo output.pdf --encryption aes256 --user-password secret
 ")]
 pub struct Cli {
     /// Input XSL-FO file (positional argument for backward compatibility)
@@ -136,7 +110,7 @@ pub struct Cli {
     pub at_output: Option<PathBuf>,
 
     // ========== Apache FOP Compatible General Options ==========
-    /// Configuration file (Apache FOP compatible)
+    /// Configuration file (Apache FOP compatible); no effect yet
     #[arg(short = 'c', long = "config", value_name = "FILE")]
     pub config: Option<PathBuf>,
 
@@ -144,7 +118,7 @@ pub struct Cli {
     #[arg(short = 'd', long = "debug")]
     pub debug: bool,
 
-    /// Relaxed validation mode (Apache FOP compatible)
+    /// Relaxed validation mode (Apache FOP compatible); no effect yet
     #[arg(short = 'r', long = "relaxed")]
     pub relaxed: bool,
 
@@ -152,11 +126,11 @@ pub struct Cli {
     #[arg(long = "dpi", value_name = "DPI")]
     pub dpi: Option<u32>,
 
-    /// Use catalog resolver for entity resolution
+    /// Use catalog resolver for entity resolution; no effect yet
     #[arg(long = "catalog")]
     pub catalog: bool,
 
-    /// Disable loading of configuration file
+    /// Disable loading of configuration file; no effect yet
     #[arg(long = "noconfig")]
     pub noconfig: bool,
 
@@ -194,35 +168,35 @@ pub struct Cli {
     pub encryption: String,
 
     // ========== Accessibility Options ==========
-    /// Enable Tagged PDF / PDF/UA output for accessibility
+    /// Enable Tagged PDF / PDF/UA output for accessibility; no effect yet
     #[arg(short = 'a', long = "accessibility")]
     pub accessibility: bool,
 
-    /// Enable PDF/A-1b archival compliance mode (ISO 19005-1)
+    /// Identify the PDF as PDF/A-1b, for archives (ISO 19005-1)
     ///
-    /// Forbids encryption, embeds all fonts, adds sRGB OutputIntent, and
-    /// includes required XMP metadata. Implies PDF version 1.4.
+    /// Adds the XMP identification and an sRGB output intent, and refuses
+    /// encryption. PDF/A asks for embedded fonts as well: text in a standard
+    /// font is not embedded.
     #[arg(long = "pdfa")]
     pub pdfa: bool,
 
-    /// Enable PDF/UA-1 accessibility compliance mode (ISO 14289-1)
+    /// PDF/UA-1, for accessibility (ISO 14289-1); not implemented yet
     ///
-    /// Adds MarkInfo, StructTreeRoot, Lang, and ViewerPreferences entries to
-    /// the document catalog. Can be combined with --pdfa.
+    /// Stops with an error, as the file would not be a tagged PDF.
     #[arg(long = "pdfua")]
     pub pdfua: bool,
 
     // ========== Font Cache Options ==========
-    /// Font cache directory
+    /// Font cache directory; no effect yet
     #[arg(long = "cache", value_name = "DIR")]
     pub font_cache: Option<PathBuf>,
 
-    /// Flush (clear) font cache before processing
+    /// Flush (clear) font cache before processing; no effect yet
     #[arg(long = "flush")]
     pub flush_font_cache: bool,
 
     // ========== Memory Options ==========
-    /// Conserve memory (trade speed for lower memory usage)
+    /// Conserve memory (trade speed for lower memory usage); no effect yet
     #[arg(long = "conserve")]
     pub conserve_memory: bool,
 
@@ -243,15 +217,15 @@ pub struct Cli {
     #[arg(long)]
     pub validate_only: bool,
 
-    /// Directory containing images referenced in the FO document
+    /// Directory containing images referenced in the FO document; no effect yet
     #[arg(long, value_name = "DIR")]
     pub images_dir: Option<PathBuf>,
 
-    /// Directory containing fonts for text rendering
+    /// Directory containing fonts for text rendering; no effect yet
     #[arg(long, value_name = "DIR")]
     pub font_dir: Option<PathBuf>,
 
-    /// Enable PDF compression (reduces file size)
+    /// Enable PDF compression (reduces file size); no effect yet
     #[arg(long)]
     pub compress: bool,
 
@@ -263,11 +237,11 @@ pub struct Cli {
     #[arg(short = 'j', long, value_name = "N")]
     pub jobs: Option<usize>,
 
-    /// Maximum memory usage in MB (default: unlimited)
+    /// Maximum memory usage in MB (default: unlimited); no effect yet
     #[arg(long, value_name = "MB")]
     pub max_memory: Option<usize>,
 
-    /// Stop processing after first error
+    /// Stop processing after first error; no effect yet
     #[arg(long)]
     pub fail_fast: bool,
 
@@ -275,23 +249,23 @@ pub struct Cli {
     #[arg(long)]
     pub strict: bool,
 
-    /// PDF version to generate (1.4, 1.5, 1.6, 1.7, 2.0)
+    /// PDF version to generate (1.4, 1.5, 1.6, 1.7, 2.0); no effect yet
     #[arg(long, value_name = "VERSION", default_value = "1.4")]
     pub pdf_version: String,
 
-    /// Set PDF author metadata
+    /// Set PDF author metadata; no effect yet
     #[arg(long, value_name = "AUTHOR")]
     pub author: Option<String>,
 
-    /// Set PDF title metadata
+    /// Set PDF title metadata; no effect yet
     #[arg(long, value_name = "TITLE")]
     pub title: Option<String>,
 
-    /// Set PDF subject metadata
+    /// Set PDF subject metadata; no effect yet
     #[arg(long, value_name = "SUBJECT")]
     pub subject: Option<String>,
 
-    /// Set PDF keywords metadata
+    /// Set PDF keywords metadata; no effect yet
     #[arg(long, value_name = "KEYWORDS")]
     pub keywords: Option<String>,
 
@@ -307,11 +281,9 @@ pub struct Cli {
     #[arg(long)]
     pub validate: bool,
 
-    /// Re-parse and rasterize the generated PDF as a self-verification step (PDF output only)
-    #[arg(
-        long,
-        help = "Re-parse and rasterize the generated PDF as a self-verification step (PDF output only)"
-    )]
+    /// Re-parse and rasterize the generated PDF as a self-verification step (PDF
+    /// output only; an encrypted PDF is checked as it is before its encryption)
+    #[arg(long)]
     pub render_verify: bool,
 }
 

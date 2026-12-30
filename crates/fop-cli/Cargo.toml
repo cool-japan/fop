@@ -2,6 +2,7 @@
 name = "fop-cli"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 authors.workspace = true
 description = "Command-line interface for Apache FOP - XSL-FO to PDF converter"
 documentation = "https://docs.rs/fop-cli"

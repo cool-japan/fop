@@ -235,7 +235,7 @@ pub(super) fn create_node_data<'a>(
             let external_destination = attributes
                 .iter()
                 .find(|(k, _)| k == "external-destination")
-                .map(|(_, v)| v.clone());
+                .map(|(_, v)| uri(v).to_string());
 
             Ok(FoNodeData::BasicLink {
                 internal_destination,
@@ -253,7 +253,7 @@ pub(super) fn create_node_data<'a>(
             let external_destination = attributes
                 .iter()
                 .find(|(k, _)| k == "external-destination")
-                .map(|(_, v)| v.clone());
+                .map(|(_, v)| uri(v).to_string());
 
             Ok(FoNodeData::Bookmark {
                 internal_destination,
@@ -441,6 +441,23 @@ pub(super) fn create_node_data<'a>(
             name
         ))),
     }
+}
+
+/// The URI of a `<uri-specification>`: `url(...)` with or without quotes. A bare
+/// URI is accepted as well.
+fn uri(value: &str) -> &str {
+    let value = value.trim();
+    let Some(inner) = value
+        .strip_prefix("url(")
+        .and_then(|rest| rest.strip_suffix(')'))
+    else {
+        return value;
+    };
+    let inner = inner.trim();
+    ['"', '\'']
+        .into_iter()
+        .find_map(|quote| inner.strip_prefix(quote)?.strip_suffix(quote))
+        .unwrap_or(inner)
 }
 
 /// Populate a property list from a slice of (key, value) attribute pairs.

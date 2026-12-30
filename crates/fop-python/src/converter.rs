@@ -55,7 +55,9 @@ impl FopConverter {
 
         // Render
         let renderer = PdfRenderer::new();
-        let pdf_doc = renderer.render(&area_tree).map_err(fop_error_to_py)?;
+        let pdf_doc = renderer
+            .render_with_fo(&area_tree, &arena)
+            .map_err(fop_error_to_py)?;
         let pdf_bytes = pdf_doc.to_bytes().map_err(fop_error_to_py)?;
 
         Ok(pdf_bytes)
@@ -444,7 +446,7 @@ mod tests {
         assert!(
             text.contains("TextContentInOutput12345"),
             "Text output should contain the FO block content, got: {:?}",
-            &text.chars().take(200).collect::<String>()
+            text.chars().take(200).collect::<String>()
         );
     }
 
@@ -565,7 +567,7 @@ mod tests {
         assert!(
             svg.contains("SVGContentCheck9876"),
             "SVG should contain block text content, got snippet: {:?}",
-            &svg.chars().take(300).collect::<String>()
+            svg.chars().take(300).collect::<String>()
         );
     }
 

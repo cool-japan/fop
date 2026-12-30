@@ -3,6 +3,7 @@
 //! Generates SVG documents from area trees.
 
 use crate::image::ImageInfo;
+use crate::visible_background;
 use fop_layout::{AreaId, AreaTree, AreaType};
 use fop_types::{Color, Length, Result};
 use std::collections::HashMap;
@@ -79,8 +80,13 @@ impl SvgRenderer {
         for (id, node) in area_tree.iter() {
             if matches!(node.area.area_type, AreaType::Viewport) {
                 if let Some(image_data) = node.area.image_data() {
-                    let data_uri = self.create_data_uri(image_data)?;
-                    image_map.insert(id, data_uri);
+                    match self.create_data_uri(image_data) {
+                        Ok(data_uri) => {
+                            image_map.insert(id, data_uri);
+                        }
+                        // The rest of the document can be read without it
+                        Err(e) => log::warn!("Image left out: {e}"),
+                    }
                 }
             }
         }
@@ -564,7 +570,7 @@ fn render_children(
             let opacity = child_node.area.traits.opacity;
 
             // Render background color if present
-            if let Some(bg_color) = child_node.area.traits.background_color {
+            if let Some(bg_color) = visible_background(&child_node.area.traits) {
                 let border_radius = child_node.area.traits.border_radius.map(|r| r[0]);
                 svg.add_rect(
                     abs_x,
@@ -713,7 +719,10 @@ fn render_borders(
     let [top_s, right_s, bottom_s, left_s] = border_styles;
 
     // Top border
-    if top_w.to_pt() > 0.0 && !matches!(top_s, BorderStyle::None | BorderStyle::Hidden) {
+    if top_w.to_pt() > 0.0
+        && !top_c.is_transparent()
+        && !matches!(top_s, BorderStyle::None | BorderStyle::Hidden)
+    {
         let mut rect = format!(
             r#"<rect x="{}" y="{}" width="{}" height="{}" fill="{}" stroke="none""#,
             x.to_pt(),
@@ -732,7 +741,10 @@ fn render_borders(
     }
 
     // Right border
-    if right_w.to_pt() > 0.0 && !matches!(right_s, BorderStyle::None | BorderStyle::Hidden) {
+    if right_w.to_pt() > 0.0
+        && !right_c.is_transparent()
+        && !matches!(right_s, BorderStyle::None | BorderStyle::Hidden)
+    {
         let mut rect = format!(
             r#"<rect x="{}" y="{}" width="{}" height="{}" fill="{}" stroke="none""#,
             (x + width - right_w).to_pt(),
@@ -751,7 +763,10 @@ fn render_borders(
     }
 
     // Bottom border
-    if bottom_w.to_pt() > 0.0 && !matches!(bottom_s, BorderStyle::None | BorderStyle::Hidden) {
+    if bottom_w.to_pt() > 0.0
+        && !bottom_c.is_transparent()
+        && !matches!(bottom_s, BorderStyle::None | BorderStyle::Hidden)
+    {
         let mut rect = format!(
             r#"<rect x="{}" y="{}" width="{}" height="{}" fill="{}" stroke="none""#,
             x.to_pt(),
@@ -770,7 +785,10 @@ fn render_borders(
     }
 
     // Left border
-    if left_w.to_pt() > 0.0 && !matches!(left_s, BorderStyle::None | BorderStyle::Hidden) {
+    if left_w.to_pt() > 0.0
+        && !left_c.is_transparent()
+        && !matches!(left_s, BorderStyle::None | BorderStyle::Hidden)
+    {
         let mut rect = format!(
             r#"<rect x="{}" y="{}" width="{}" height="{}" fill="{}" stroke="none""#,
             x.to_pt(),

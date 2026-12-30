@@ -2,11 +2,14 @@
 
 [![Crates.io](https://img.shields.io/crates/v/fop-types.svg)](https://crates.io/crates/fop-types)
 [![docs.rs](https://img.shields.io/docsrs/fop-types)](https://docs.rs/fop-types)
-[![License](https://img.shields.io/crates/l/fop-types.svg)](LICENSE)
+[![License](https://img.shields.io/crates/l/fop-types.svg)](../../LICENSE)
 
 Foundational types for the FOP (Formatting Objects Processor) Rust implementation.
-This crate has no internal dependencies and is used by all other FOP crates as the
-shared type foundation for lengths, colors, geometry, font metrics, and error handling.
+This crate has no internal dependencies. All other FOP crates except the standalone
+`fop-pdf-renderer` use it for lengths, colors, geometry, font metrics, and error handling.
+
+New in 0.1.3: bold and italic variants of the standard fonts have their own character
+widths, and `FontRegistry::add_family` takes the metrics of other fonts.
 
 ## Installation
 
@@ -14,7 +17,7 @@ Add `fop-types` to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-fop-types = "0.1.2"
+fop-types = "0.1.3"
 ```
 
 ## Types
@@ -56,12 +59,12 @@ use fop_types::Color;
 
 fn example() -> Result<(), Box<dyn std::error::Error>> {
     let red = Color::RED;
-    let custom = Color::from_hex("#FF8800")?;
-    let transparent = Color::new(255, 0, 0, 128);
+    let custom = Color::from_hex("#FF8800").ok_or("invalid color")?;
+    let transparent = Color::rgba(255, 0, 0, 128);
 
-    assert_eq!(red.r(), 255);
-    assert_eq!(custom.g(), 0x88);
-    assert_eq!(transparent.a(), 128);
+    assert_eq!(red.r, 255);
+    assert_eq!(custom.g, 0x88);
+    assert_eq!(transparent.a, 128);
     Ok(())
 }
 ```
@@ -88,18 +91,18 @@ fn example() -> Result<(), Box<dyn std::error::Error>> {
 
 ### `FontMetrics` / `FontRegistry`
 
-Font measurement data for layout calculations. Provides character widths, ascent,
-descent, and line height for built-in fonts (Helvetica, Times-Roman).
+Font measurement data for layout calculations. Provides character widths, ascender,
+descender, cap height, and x-height for the 14 standard PDF fonts.
 
 ```rust
-use fop_types::FontRegistry;
+use fop_types::{FontRegistry, Length};
 
 fn example() -> Result<(), Box<dyn std::error::Error>> {
-    let registry = FontRegistry::with_defaults();
+    let registry = FontRegistry::new();
     let helvetica = registry
         .get("Helvetica")
         .ok_or("font not found")?;
-    let width = helvetica.string_width("Hello", 12.0);
+    let width = helvetica.measure_text("Hello", Length::from_pt(12.0));
 
     println!("\"Hello\" in 12pt Helvetica = {} pt", width.to_pt());
     Ok(())
@@ -108,14 +111,14 @@ fn example() -> Result<(), Box<dyn std::error::Error>> {
 
 ### `FopError` / `Result`
 
-Base error type used across all FOP crates, built on `thiserror`.
+Base error type of the FOP crates, built on `thiserror`.
 
 ```rust
-use fop_types::{FopError, FopResult};
+use fop_types::{FopError, Result};
 
-fn parse_something(input: &str) -> FopResult<i32> {
+fn parse_something(input: &str) -> Result<i32> {
     input.parse::<i32>().map_err(|e| {
-        FopError::Parse(format!("invalid integer: {e}"))
+        FopError::ParseError(format!("invalid integer: {e}"))
     })
 }
 ```
@@ -124,17 +127,20 @@ fn parse_something(input: &str) -> FopResult<i32> {
 
 | Module | Lines | Description |
 |--------|------:|-------------|
-| `length.rs` | 268 | Length type with unit conversions (pt, mm, cm, inch, millipoints) |
-| `color.rs` | 194 | RGBA color with hex parsing and named constants |
-| `geometry.rs` | 263 | Point, Size, Rect — 2D geometry primitives |
-| `font_metrics.rs` | 392 | FontMetrics, FontRegistry — font measurement for layout |
-| `error.rs` | 42 | FopError enum with thiserror derive |
-| `lib.rs` | 19 | Public re-exports |
-| **Total** | **1,178** | |
+| `length.rs` | 1,155 | Length type with unit conversions (pt, mm, cm, inch, millipoints) |
+| `color.rs` | 1,108 | RGBA color with hex parsing and named constants |
+| `geometry.rs` | 661 | Point, Size, Rect — 2D geometry primitives |
+| `font_metrics.rs` | 1,685 | FontMetrics, FontRegistry — font measurement for layout |
+| `percentage.rs` | 963 | Percentage values that resolve against a base length |
+| `expression.rs` | 1,062 | Expression, EvalContext — arithmetic such as `calc()` in property values |
+| `gradient.rs` | 514 | Linear and radial gradients with color stops |
+| `error.rs` | 93 | FopError enum with thiserror derive |
+| `lib.rs` | 25 | Public re-exports |
+| **Total** | **7,266** | |
 
 ## Tests
 
-25 unit tests covering:
+462 tests covering:
 
 - Length unit conversions (pt, mm, cm, inch) and arithmetic
 - Color hex parsing, named colors, edge cases
@@ -154,10 +160,9 @@ fn parse_something(input: &str) -> FopResult<i32> {
 |-------|-------------|
 | [`fop-core`](https://crates.io/crates/fop-core) | XSL-FO parser and document model |
 | [`fop-layout`](https://crates.io/crates/fop-layout) | Page layout engine |
-| [`fop-render`](https://crates.io/crates/fop-render) | Rendering abstraction layer |
-| [`fop-pdf-renderer`](https://crates.io/crates/fop-pdf-renderer) | PDF output backend |
+| [`fop-render`](https://crates.io/crates/fop-render) | Output as PDF, SVG, PostScript, PNG/JPEG, and text |
+| [`fop-pdf-renderer`](https://crates.io/crates/fop-pdf-renderer) | PDF reader: page images and text extraction |
 | [`fop-cli`](https://crates.io/crates/fop-cli) | Command-line interface |
-| [`fop`](https://crates.io/crates/fop) | Umbrella crate (all-in-one) |
 
 ## License
 
@@ -165,6 +170,6 @@ Licensed under the Apache License, Version 2.0. See [LICENSE](../../LICENSE) for
 
 ## Author
 
-Copyright 2024-2026 COOLJAPAN OU (Team Kitasan)
+Copyright 2024-2026 COOLJAPAN OU (Team KitaSan)
 
 Repository: <https://github.com/cool-japan/fop>

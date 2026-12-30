@@ -5,8 +5,8 @@
 //! # JavaScript Usage
 //!
 //! ```javascript
-//! import init, { FopConverter, convertFoToPdf } from 'fop-wasm';
-//! await init();
+//! // The npm package is built for bundlers; a build with `--target web` needs `await init()`
+//! import { FopConverter, convertFoToPdf } from '@cooljapan/fop';
 //!
 //! // Class-based API
 //! const fop = new FopConverter();
@@ -14,7 +14,7 @@
 //! const svgString = fop.convertToSvg(foXmlString);
 //!
 //! // One-shot function API
-//! const pdfBytes = convertFoToPdf(foXmlString);
+//! const otherPdfBytes = convertFoToPdf(foXmlString);
 //! ```
 
 pub mod converter;

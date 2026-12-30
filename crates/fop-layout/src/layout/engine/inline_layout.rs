@@ -1,12 +1,10 @@
-//! Inline, leader, list-item, and external-graphic layout methods.
+//! Inline, leader, and external-graphic layout methods.
 //!
-//! Handles `fo:inline`, `fo:leader`, `fo:list-item`, `fo:external-graphic`
+//! Handles `fo:inline`, `fo:leader`, `fo:external-graphic`
 //! and related image loading logic.
 
 use crate::area::{Area, AreaTree, AreaType, TraitSet};
-use crate::layout::{
-    extract_space_after, extract_space_before, extract_traits, ListLayout, PageNumberResolver,
-};
+use crate::layout::extract_traits;
 use fop_core::{FoArena, FoNodeData, NodeId, PropertyId};
 use fop_types::{Length, Rect, Result};
 
@@ -27,6 +25,7 @@ impl LayoutEngine {
         line_height: Length,
         traits: &TraitSet,
         first_line_indent: Length,
+        y_offset: Length,
     ) -> Result<()> {
         let node = fo_tree
             .get(node_id)
@@ -34,11 +33,13 @@ impl LayoutEngine {
 
         match &node.data {
             FoNodeData::Text(text) => {
-                // Create text area with traits from parent (link or inline)
-                // Apply text-indent to first line
+                // Create text area with traits from parent (link or inline).
+                // These have no area of their own, so the text area paints their
+                // background and border.
+                // Apply text-indent to first line; stack at the caller's y_offset.
                 let x_offset = first_line_indent;
                 let line_width = available_width - first_line_indent;
-                let text_rect = Rect::new(x_offset, Length::ZERO, line_width, line_height);
+                let text_rect = Rect::new(x_offset, y_offset, line_width, line_height);
                 let text_area = Area::text(text_rect, text.clone()).with_traits(traits.clone());
                 let text_id = area_tree.add_area(text_area);
                 area_tree
@@ -70,6 +71,7 @@ impl LayoutEngine {
                         line_height,
                         &merged_traits,
                         first_line_indent,
+                        y_offset,
                     )?;
                 }
             }
@@ -91,6 +93,7 @@ impl LayoutEngine {
         available_width: Length,
         line_height: Length,
         parent_traits: &TraitSet,
+        y_offset: Length,
     ) -> Result<()> {
         use fop_core::PropertyId;
 
@@ -134,11 +137,11 @@ impl LayoutEngine {
             }
         };
 
-        // Create leader area
-        let leader_rect = Rect::new(Length::ZERO, Length::ZERO, leader_width, line_height);
+        // Create leader area, stacked at the caller's y_offset.
+        let leader_rect = Rect::new(Length::ZERO, y_offset, leader_width, line_height);
 
         // Create traits for leader, inheriting from parent
-        let mut leader_traits = parent_traits.clone();
+        let mut leader_traits = parent_traits.for_text();
 
         // Check for rule-specific properties
         if leader_pattern == "rule" {
@@ -175,132 +178,13 @@ impl LayoutEngine {
         Ok(())
     }
 
-    /// Layout a list item
-    ///
-    /// Handles `fo:list-item-label` and `fo:list-item-body` children, resolving
-    /// `label-end()` and `body-start()` functions using the list layout context.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn layout_list_item(
-        &self,
-        fo_tree: &FoArena,
-        item_id: NodeId,
-        area_tree: &mut AreaTree,
-        list_id: crate::area::AreaId,
-        y_offset: Length,
-        _index: usize,
-        list_layout: &ListLayout,
-        resolver: &mut PageNumberResolver,
-    ) -> Result<Length> {
-        // Extract space-before and space-after from the list-item properties
-        let (item_space_before, item_space_after) = if let Some(item_node) = fo_tree.get(item_id) {
-            let props = item_node.data.properties();
-            let sb = props
-                .map(|p| extract_space_before(p))
-                .unwrap_or(Length::ZERO);
-            let sa = props
-                .map(|p| extract_space_after(p))
-                .unwrap_or(Length::ZERO);
-            (sb, sa)
-        } else {
-            (Length::ZERO, Length::ZERO)
-        };
-
-        let item_start_y = y_offset + item_space_before;
-
-        let label_x = Length::ZERO;
-        let label_width = list_layout.label_end();
-        let body_x = list_layout.body_start();
-        let body_width = list_layout.body_width();
-
-        // --- Label area ---
-        // Placeholder rect; height will be updated after content layout
-        let label_rect = Rect::new(label_x, item_start_y, label_width, Length::from_pt(12.0));
-        let label_area = Area::new(AreaType::Block, label_rect);
-        let label_id = area_tree.add_area(label_area);
-        area_tree
-            .append_child(list_id, label_id)
-            .map_err(fop_types::FopError::Generic)?;
-
-        // --- Body area ---
-        let body_rect = Rect::new(body_x, item_start_y, body_width, Length::from_pt(12.0));
-        let body_area = Area::new(AreaType::Block, body_rect);
-        let body_id = area_tree.add_area(body_area);
-        area_tree
-            .append_child(list_id, body_id)
-            .map_err(fop_types::FopError::Generic)?;
-
-        // --- Process children ---
-        let item_children = fo_tree.children(item_id);
-        let mut label_height = Length::from_pt(12.0);
-        let mut body_height = Length::from_pt(12.0);
-
-        for child_id in &item_children {
-            if let Some(child) = fo_tree.get(*child_id) {
-                match &child.data {
-                    FoNodeData::ListItemLabel { .. } => {
-                        // Layout label content
-                        let label_children = fo_tree.children(*child_id);
-                        let mut label_y = Length::ZERO;
-                        for content_id in label_children {
-                            if let Some(area_id) = self.layout_block(
-                                fo_tree,
-                                content_id,
-                                area_tree,
-                                label_id,
-                                label_y,
-                                label_width,
-                                resolver,
-                            )? {
-                                if let Some(child_area) = area_tree.get(area_id) {
-                                    label_y = child_area.area.geometry.y + child_area.area.height();
-                                }
-                            }
-                        }
-                        label_height = label_y.max(Length::from_pt(12.0));
-                    }
-                    FoNodeData::ListItemBody { .. } => {
-                        // Layout body content
-                        let body_children = fo_tree.children(*child_id);
-                        let mut body_y = Length::ZERO;
-                        for content_id in body_children {
-                            if let Some(area_id) = self.layout_block(
-                                fo_tree, content_id, area_tree, body_id, body_y, body_width,
-                                resolver,
-                            )? {
-                                if let Some(child_area) = area_tree.get(area_id) {
-                                    body_y = child_area.area.geometry.y + child_area.area.height();
-                                }
-                            }
-                        }
-                        body_height = body_y.max(Length::from_pt(12.0));
-                    }
-                    _ => {}
-                }
-            }
-        }
-
-        // The item height is the maximum of label and body heights
-        let item_height = label_height.max(body_height);
-
-        // Update label and body area heights
-        if let Some(label_node) = area_tree.get_mut(label_id) {
-            label_node.area.geometry.height = item_height;
-        }
-        if let Some(body_node) = area_tree.get_mut(body_id) {
-            body_node.area.geometry.height = item_height;
-        }
-
-        Ok(item_start_y + item_height + item_space_after)
-    }
-
     /// Layout an external-graphic element.
     ///
     /// Handles `content-width` and `content-height` with keyword values
     /// (`scale-to-fit`, `scale-down-to-fit`, `scale-up-to-fit`, `auto`)
     /// as well as explicit lengths.  Supports `scaling="uniform"` (default)
-    /// and `scaling="non-uniform"`.  When the image file cannot be loaded
-    /// a placeholder area with the requested dimensions is created so that
-    /// surrounding content is not disrupted.
+    /// and `scaling="non-uniform"`.  An image that is missing or cannot be read
+    /// takes the room that the document asks for, and otherwise none.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn layout_external_graphic(
         &self,
@@ -314,17 +198,15 @@ impl LayoutEngine {
         area_tree: &mut AreaTree,
         parent_area: crate::area::AreaId,
     ) -> Option<crate::area::AreaId> {
-        // Attempt to load image; on failure use a placeholder with requested size
-        let image_data_opt = self.load_image(src).ok();
+        let image_data_opt = self
+            .load_image(src)
+            .inspect_err(|e| log::warn!("Image left out: {e}"))
+            .ok();
 
         // Intrinsic dimensions from actual image data (if available)
         let intrinsic_dims = image_data_opt
             .as_deref()
             .and_then(|d| self.get_image_dimensions(d));
-
-        // Default intrinsic size when no image is available: 50 mm x 50 mm
-        let default_intrinsic = (Length::from_mm(50.0), Length::from_mm(50.0));
-        let (intr_w, intr_h) = intrinsic_dims.unwrap_or(default_intrinsic);
 
         // Explicit `width` / `height` properties set the display viewport
         let explicit_width = properties
@@ -361,81 +243,74 @@ impl LayoutEngine {
         let cw_is_keyword = is_scale_kw(cw_str.as_deref());
         let ch_is_keyword = is_scale_kw(ch_str.as_deref());
 
-        // Determine the display viewport size
-        let display_w = explicit_width.unwrap_or(intr_w);
-        let display_h = explicit_height.unwrap_or(intr_h);
-
-        // Compute content (rendered) dimensions
-        let (content_w, content_h) = if cw_is_keyword || ch_is_keyword {
-            // At least one dimension uses a scaling keyword
-            let scale_mode = cw_str
-                .as_deref()
-                .or(ch_str.as_deref())
-                .unwrap_or("scale-to-fit");
-            let uniform = scaling_attr.unwrap_or("uniform") != "non-uniform";
-
-            if uniform {
-                let scale_x = display_w.to_pt() / intr_w.to_pt().max(f64::EPSILON);
-                let scale_y = display_h.to_pt() / intr_h.to_pt().max(f64::EPSILON);
-                let scale = match scale_mode {
-                    "scale-to-fit" => scale_x.min(scale_y),
-                    "scale-down-to-fit" => scale_x.min(scale_y).min(1.0),
-                    "scale-up-to-fit" => scale_x.min(scale_y).max(1.0),
-                    _ => scale_x.min(scale_y),
-                };
-                (
-                    Length::from_pt(intr_w.to_pt() * scale),
-                    Length::from_pt(intr_h.to_pt() * scale),
-                )
-            } else {
-                // Non-uniform: each axis scaled independently
-                let scale_x = display_w.to_pt() / intr_w.to_pt().max(f64::EPSILON);
-                let scale_y = display_h.to_pt() / intr_h.to_pt().max(f64::EPSILON);
-                let (sx, sy) = match scale_mode {
-                    "scale-to-fit" => (scale_x, scale_y),
-                    "scale-down-to-fit" => (scale_x.min(1.0), scale_y.min(1.0)),
-                    "scale-up-to-fit" => (scale_x.max(1.0), scale_y.max(1.0)),
-                    _ => (scale_x, scale_y),
-                };
-                (
-                    Length::from_pt(intr_w.to_pt() * sx),
-                    Length::from_pt(intr_h.to_pt() * sy),
-                )
-            }
-        } else {
-            // No scale keyword: try explicit content-length, then intrinsic
-            let cw = cw_str
-                .as_deref()
-                .filter(|s| *s != "auto")
+        let explicit = |text: Option<&str>, id: PropertyId| {
+            text.filter(|s| *s != "auto")
                 .and_then(parse_fo_length)
-                .or_else(|| {
-                    properties
-                        .get(PropertyId::ContentWidth)
-                        .ok()
-                        .and_then(|v| v.as_length())
-                })
-                .unwrap_or(intr_w);
-            let ch = ch_str
-                .as_deref()
-                .filter(|s| *s != "auto")
-                .and_then(parse_fo_length)
-                .or_else(|| {
-                    properties
-                        .get(PropertyId::ContentHeight)
-                        .ok()
-                        .and_then(|v| v.as_length())
-                })
-                .unwrap_or(intr_h);
-            (cw, ch)
+                .or_else(|| properties.get(id).ok().and_then(|v| v.as_length()))
         };
 
-        // Area rect: display width x content height
-        let area_w = display_w;
-        let area_h = content_h;
-        // content_w stored for potential future use (e.g. clipping)
-        let _ = content_w;
+        // Compute content (rendered) dimensions
+        let (content_w, content_h) = if let Some((intr_w, intr_h)) = intrinsic_dims {
+            if cw_is_keyword || ch_is_keyword {
+                // At least one dimension uses a scaling keyword
+                let scale_mode = cw_str
+                    .as_deref()
+                    .or(ch_str.as_deref())
+                    .unwrap_or("scale-to-fit");
+                let limit = |scale: f64| match scale_mode {
+                    "scale-down-to-fit" => scale.min(1.0),
+                    "scale-up-to-fit" => scale.max(1.0),
+                    _ => scale,
+                };
+                // `width` and `height` are the frame; a side that is not given sets no limit.
+                let fit = |frame: Option<Length>, side: Length| {
+                    frame.map(|frame| frame.to_pt() / side.to_pt().max(f64::EPSILON))
+                };
+                let (fit_x, fit_y) = (fit(explicit_width, intr_w), fit(explicit_height, intr_h));
+                let (scale_x, scale_y) = if scaling_attr == Some("non-uniform") {
+                    (fit_x.unwrap_or(1.0), fit_y.unwrap_or(1.0))
+                } else {
+                    let scale = match (fit_x, fit_y) {
+                        (Some(x), Some(y)) => x.min(y),
+                        (x, y) => x.or(y).unwrap_or(1.0),
+                    };
+                    (scale, scale)
+                };
+                (
+                    Length::from_pt(intr_w.to_pt() * limit(scale_x)),
+                    Length::from_pt(intr_h.to_pt() * limit(scale_y)),
+                )
+            } else {
+                // No scale keyword: explicit lengths; what is missing follows from the proportions
+                // of the image, or is its intrinsic size.
+                let cw = explicit(cw_str.as_deref(), PropertyId::ContentWidth);
+                let ch = explicit(ch_str.as_deref(), PropertyId::ContentHeight);
+                let ratio = intr_h.to_pt() / intr_w.to_pt().max(f64::EPSILON);
+                let (cw, ch) = match (cw, ch) {
+                    (Some(w), Some(h)) => (w, h),
+                    (Some(w), None) => (w, Length::from_pt(w.to_pt() * ratio)),
+                    (None, Some(h)) => (Length::from_pt(h.to_pt() / ratio.max(f64::EPSILON)), h),
+                    (None, None) => (intr_w, intr_h),
+                };
+                (cw, ch)
+            }
+        } else {
+            let requested = |text: Option<&str>, id, viewport: Option<Length>| {
+                explicit(text, id).or(viewport).unwrap_or(Length::ZERO)
+            };
+            (
+                requested(cw_str.as_deref(), PropertyId::ContentWidth, explicit_width),
+                requested(
+                    ch_str.as_deref(),
+                    PropertyId::ContentHeight,
+                    explicit_height,
+                ),
+            )
+        };
 
-        let image_rect = Rect::new(Length::ZERO, Length::ZERO, area_w, area_h);
+        // The area is the image itself, so that it keeps its proportions; a `width` or `height`
+        // of the viewport takes part above, as the frame that the image is scaled to.
+        let image_rect = Rect::new(Length::ZERO, Length::ZERO, content_w, content_h);
 
         let image_area = match image_data_opt {
             Some(data) => Area::viewport_with_image(image_rect, data),
@@ -450,11 +325,8 @@ impl LayoutEngine {
         }
     }
 
-    /// Load image data from file path or URL
+    /// Load image data from a `data:` URI or a file path.
     pub(super) fn load_image(&self, src: &str) -> Result<Vec<u8>> {
-        // For now, only support file paths
-        // URL support would require http client
-
         // Remove "url(" prefix and ")" suffix if present
         let clean_src = src
             .trim()
@@ -463,6 +335,14 @@ impl LayoutEngine {
             .unwrap_or(src)
             .trim()
             .trim_matches(|c| c == '"' || c == '\'');
+
+        // Images held in memory (RFC 2397); the only way on targets without a file system.
+        if clean_src
+            .get(..5)
+            .is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"))
+        {
+            return decode_data_uri(&clean_src[5..]);
+        }
 
         // Read file
         std::fs::read(clean_src).map_err(|e| {
@@ -474,11 +354,16 @@ impl LayoutEngine {
     ///
     /// Returns (width, height) in points, assuming 96 DPI for pixel-based formats.
     pub(super) fn get_image_dimensions(&self, image_data: &[u8]) -> Option<(Length, Length)> {
-        use image::GenericImageView;
-
-        // Try to decode the image to get its dimensions
-        let img = image::load_from_memory(image_data).ok()?;
-        let (width_px, height_px) = img.dimensions();
+        // The headers are enough; PNG and JPEG are what the renderers can draw.
+        let (width_px, height_px) = if png::is_png(image_data) {
+            let info = png::peek_info(image_data).ok()?;
+            (info.width, info.height)
+        } else {
+            let mut decoder = jpeg_decoder::Decoder::new(image_data);
+            decoder.read_info().ok()?;
+            let info = decoder.info()?;
+            (u32::from(info.width), u32::from(info.height))
+        };
 
         // Assume 96 DPI (standard screen resolution) for converting pixels to points
         // 1 point = 1/72 inch, 1 pixel at 96 DPI = 1/96 inch
@@ -487,5 +372,99 @@ impl LayoutEngine {
         let height = Length::from_pt((height_px as f64) * 0.75);
 
         Some((width, height))
+    }
+}
+
+/// The bytes of a `data:` URI, given without its scheme: `[media type][;base64],data`.
+fn decode_data_uri(rest: &str) -> Result<Vec<u8>> {
+    let bad = |what: &str| fop_types::FopError::Generic(format!("Invalid data URI: {what}"));
+    let (head, data) = rest.split_once(',').ok_or_else(|| bad("no comma"))?;
+    if !head
+        .rsplit(';')
+        .next()
+        .is_some_and(|last| last.trim().eq_ignore_ascii_case("base64"))
+    {
+        return percent_decode(data.as_bytes()).ok_or_else(|| bad("wrong percent escape"));
+    }
+    let mut out = Vec::with_capacity(data.len() / 4 * 3 + 2);
+    let (mut buffer, mut bits) = (0u32, 0u32);
+    let mut symbols = 0usize;
+    let mut padding = 0usize;
+    for c in data.bytes() {
+        let value = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            b'=' => {
+                padding += 1;
+                continue;
+            }
+            c if c.is_ascii_whitespace() => continue,
+            _ => return Err(bad("no base64 character")),
+        };
+        if padding > 0 {
+            return Err(bad("data after the padding"));
+        }
+        symbols += 1;
+        buffer = (buffer << 6) | u32::from(value);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            // The higher bits are already written.
+            out.push((buffer >> bits) as u8);
+            buffer &= (1 << bits) - 1;
+        }
+    }
+    if symbols % 4 == 1 || padding > 2 {
+        return Err(bad("wrong length"));
+    }
+    Ok(out)
+}
+
+fn percent_decode(data: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(data.len());
+    let mut rest = data;
+    while let Some((&c, tail)) = rest.split_first() {
+        if c == b'%' {
+            let digits = std::str::from_utf8(tail.get(..2)?).ok()?;
+            out.push(u8::from_str_radix(digits, 16).ok()?);
+            rest = &tail[2..];
+        } else {
+            out.push(c);
+            rest = tail;
+        }
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decode_data_uri;
+
+    #[test]
+    fn data_uris_are_decoded() {
+        for (uri, bytes) in [
+            ("image/png;base64,TWFu", &b"Man"[..]),
+            ("image/png;BASE64,TWE=", b"Ma"),
+            (";base64,TQ==", b"M"),
+            (";base64,TQ", b"M"),
+            (";base64,TW\nFu", b"Man"),
+            (";base64,-_-_", &[0xfb, 0xff, 0xbf]),
+            (";base64,", b""),
+            ("text/plain,a%20b", b"a b"),
+        ] {
+            assert_eq!(decode_data_uri(uri).ok().as_deref(), Some(bytes), "{uri}");
+        }
+        for uri in [
+            "image/png;base64",
+            ";base64,TWF%",
+            ";base64,T",
+            ";base64,TQ==TQ",
+            ",a%2",
+        ] {
+            assert!(decode_data_uri(uri).is_err(), "{uri}");
+        }
     }
 }

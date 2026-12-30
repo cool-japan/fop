@@ -72,7 +72,7 @@ fn run(cli: Cli) -> Result<()> {
     }
 
     // Print banner
-    if !cli.is_quiet() {
+    if !cli.is_quiet() && !cli.is_stdout() {
         print_banner();
     }
 
@@ -182,6 +182,8 @@ fn run(cli: Cli) -> Result<()> {
         .context("Output path not specified; pass an output file path")?;
     let output_format = cli.get_output_format();
 
+    // What --render-verify checks when the output is encrypted, which it cannot read
+    let mut verify_bytes: Option<Vec<u8>> = None;
     let final_bytes = match output_format {
         cli::OutputFormat::Svg => {
             progress.start_phase("Rendering SVG...");
@@ -385,24 +387,16 @@ fn run(cli: Cli) -> Result<()> {
             let phase_start = Instant::now();
 
             // Use parallel renderer if --jobs is specified and > 1
-            let mut pdf_doc = if let Some(jobs) = cli.jobs {
-                if jobs > 1 && area_tree.len() > 1 {
+            let mut pdf_doc = match cli.jobs {
+                Some(jobs) if jobs > 1 && area_tree.len() > 1 => {
                     info!("Using parallel renderer with {} threads", jobs);
-                    let renderer = ParallelRenderer::new(jobs);
-                    renderer
-                        .render(&area_tree)
+                    ParallelRenderer::new(jobs)
+                        .render_with_fo(&area_tree, &arena)
                         .context("Failed to render PDF (parallel)")?
-                } else {
-                    let renderer = PdfRenderer::new();
-                    renderer
-                        .render(&area_tree)
-                        .context("Failed to render PDF")?
                 }
-            } else {
-                let renderer = PdfRenderer::new();
-                renderer
-                    .render(&area_tree)
-                    .context("Failed to render PDF")?
+                _ => PdfRenderer::new()
+                    .render_with_fo(&area_tree, &arena)
+                    .context("Failed to render PDF")?,
             };
 
             stats.pages_generated = pdf_doc.pages.len();
@@ -429,6 +423,9 @@ fn run(cli: Cli) -> Result<()> {
 
             // Apply PDF encryption before serialization if security options are set
             if cli.has_security() {
+                if cli.render_verify {
+                    verify_bytes = Some(pdf_doc.to_bytes().context("Failed to serialize PDF")?);
+                }
                 let permissions = PdfPermissions {
                     allow_print: !cli.noprint,
                     allow_copy: !cli.nocopy,
@@ -454,12 +451,7 @@ fn run(cli: Cli) -> Result<()> {
                     EncryptionAlgorithm::Rc4128 => "RC4-128",
                 };
 
-                let file_id = fop_render::pdf::security::generate_file_id(&format!(
-                    "fop-{}-{}",
-                    env!("CARGO_PKG_VERSION"),
-                    stats.pages_generated
-                ));
-
+                let file_id = fop_render::pdf::security::random_file_id();
                 let encryption_dict = security.compute_encryption_dict(&file_id);
 
                 info!(
@@ -470,6 +462,12 @@ fn run(cli: Cli) -> Result<()> {
                 pdf_doc
                     .set_encryption(encryption_dict, file_id)
                     .context("Failed to apply PDF encryption")?;
+            } else if cli.encryption != "rc4" && !cli.is_quiet() {
+                eprintln!(
+                    "Warning: --encryption {} does nothing without a password or a \
+                     permission option; the PDF is not encrypted",
+                    cli.encryption
+                );
             }
 
             // Serialize PDF
@@ -611,7 +609,8 @@ fn run(cli: Cli) -> Result<()> {
 
         let dpi = cli.dpi.map(|d| d as f32).unwrap_or(72.0_f32);
 
-        match fop_pdf_renderer::PdfRenderer::from_bytes(&final_bytes) {
+        let checked_bytes = verify_bytes.as_deref().unwrap_or(&final_bytes);
+        match fop_pdf_renderer::PdfRenderer::from_bytes(checked_bytes) {
             Ok(renderer) => {
                 let page_count = renderer.page_count();
                 if !cli.is_quiet() {
@@ -677,11 +676,11 @@ fn print_version_info() {
     println!("  TXT       (Plain Text)");
     println!();
     println!("Features:");
-    println!("  - XSL-FO 1.1 compliance (29 elements, 294 properties)");
+    println!("  - XSL-FO 1.1 input (59 elements and 295 properties are read)");
     println!("  - Knuth-Plass line breaking algorithm");
-    println!("  - i18n support (16+ languages, automatic font fallback)");
+    println!("  - Line breaks in Japanese and Chinese text");
     println!("  - PDF encryption (RC4-128, AES-256)");
-    println!("  - Font embedding (Type 0 composite fonts, CIDFontType2)");
+    println!("  - Font embedding with the Rust API");
 }
 
 /// Print application banner

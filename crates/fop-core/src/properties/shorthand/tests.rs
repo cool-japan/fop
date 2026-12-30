@@ -723,7 +723,7 @@ fn test_font_shorthand_initial() {
     );
     assert_eq!(
         props.get(PropertyId::FontFamily).unwrap().as_string(),
-        Some("serif")
+        Some("sans-serif")
     );
 }
 

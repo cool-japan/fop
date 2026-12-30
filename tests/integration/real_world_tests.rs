@@ -51,7 +51,10 @@ fn test_production_invoice() {
     // Generate bytes
     let bytes = pdf.to_bytes().expect("Failed to serialize PDF");
 
-    assert!(bytes.len() > 1000, "PDF should be substantial");
+    let content = String::from_utf8_lossy(&bytes);
+    for line in ["(INVOICE) Tj", "(Invoice Number: INV-001) Tj"] {
+        assert!(content.contains(line), "PDF should paint {line}");
+    }
     assert!(bytes.starts_with(b"%PDF-"), "Should be valid PDF");
 }
 

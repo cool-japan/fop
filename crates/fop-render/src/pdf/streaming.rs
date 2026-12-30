@@ -5,7 +5,9 @@
 
 use super::document::{PdfDocument, PdfPage};
 use super::image::ImageXObject;
+use super::writer::FontCache;
 use crate::image::ImageInfo;
+use crate::visible_background;
 use fop_layout::{AreaId, AreaTree, AreaType};
 use fop_types::{Length, Result};
 use std::collections::HashMap;
@@ -119,8 +121,13 @@ impl StreamingPdfRenderer {
         for (id, node) in area_tree.iter() {
             if matches!(node.area.area_type, AreaType::Viewport) {
                 if let Some(image_data) = node.area.image_data() {
-                    let image_index = self.add_image_from_data(image_data)?;
-                    self.image_map.insert(id, image_index);
+                    match self.add_image_from_data(image_data) {
+                        Ok(image_index) => {
+                            self.image_map.insert(id, image_index);
+                        }
+                        // The rest of the document can be read without it
+                        Err(e) => log::warn!("Image left out: {e}"),
+                    }
                 }
             }
         }
@@ -145,7 +152,7 @@ impl StreamingPdfRenderer {
         // Render all child areas recursively
         let page_height = pdf_page.height;
         // Streaming renderer does not embed custom fonts; font_cache is empty.
-        let font_cache: HashMap<String, usize> = HashMap::new();
+        let font_cache = FontCache::new();
         render_children(
             area_tree,
             page_id,
@@ -177,7 +184,7 @@ fn render_children(
     offset_y: Length,
     page_height: Length,
     image_map: &HashMap<AreaId, usize>,
-    font_cache: &HashMap<String, usize>,
+    font_cache: &FontCache,
 ) -> Result<()> {
     let children = area_tree.children(parent_id);
 
@@ -187,7 +194,7 @@ fn render_children(
             let abs_y = offset_y + child_node.area.geometry.y;
 
             // Render background color
-            if let Some(bg_color) = child_node.area.traits.background_color {
+            if let Some(bg_color) = visible_background(&child_node.area.traits) {
                 let pdf_y = page_height - abs_y - child_node.area.height();
                 let border_radius = child_node.area.traits.border_radius;
                 pdf_page.add_background_with_radius(
@@ -233,13 +240,14 @@ fn render_children(
                         // Use embedded font when font-family is set and an entry
                         // exists in the font cache.
                         if let Some(family) = child_node.area.traits.font_family.as_deref() {
-                            if let Some(&font_idx) = font_cache.get(&family.to_lowercase()) {
-                                pdf_page.add_text_with_font(
+                            if let Some(font) = font_cache.get(&family.to_lowercase()) {
+                                pdf_page.add_text_with_cached_font(
                                     text_content,
                                     abs_x,
                                     pdf_y,
                                     font_size,
-                                    font_idx,
+                                    font,
+                                    [None, None],
                                 );
                             } else {
                                 pdf_page.add_text(text_content, abs_x, pdf_y, font_size);

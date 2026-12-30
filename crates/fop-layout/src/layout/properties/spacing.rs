@@ -3,6 +3,8 @@
 use fop_core::{PropertyId, PropertyList};
 use fop_types::Length;
 
+use super::extraction::extract_font_size;
+
 /// Extract space-before from properties
 pub fn extract_space_before(properties: &PropertyList) -> Length {
     properties
@@ -62,29 +64,43 @@ pub fn extract_text_indent(properties: &PropertyList) -> Length {
 /// Line height controls the height of line boxes. It can be specified as:
 /// - A length value (e.g., 14pt)
 /// - A number multiplied by the font size (e.g., 1.2)
+/// - A percentage (or `em`) of the font size of the element that specifies it
 /// - "normal" which typically means 1.2 times the font size
 ///
+/// Zero is returned as `Some(Length::ZERO)`, not as "unspecified".
 /// Returns None if not specified or set to "normal", allowing default behavior.
 pub fn extract_line_height(properties: &PropertyList) -> Option<Length> {
-    properties.get(PropertyId::LineHeight).ok().and_then(|v| {
-        // Check if it's a length value
-        if let Some(len) = v.as_length() {
-            Some(len)
-        } else if let Some(num) = v.as_number() {
-            // Multiplier of font size - get font size and multiply
-            let font_size = properties
-                .get(PropertyId::FontSize)
-                .ok()
-                .and_then(|fs| fs.as_length())
-                .unwrap_or(Length::from_pt(12.0));
-            Some(Length::from_millipoints(
-                (font_size.millipoints() as f64 * num) as i32,
-            ))
-        } else {
-            // "normal" or other keyword - use default
-            None
+    let value = properties.get(PropertyId::LineHeight).ok()?;
+    if let Some(len) = value.as_length() {
+        return Some(len);
+    }
+    // A bare number is inherited as a factor and applied to this element's own
+    // font size; `2` and `0` arrive from the parser as integers.
+    if let Some(factor) = value.as_number().or(value.as_integer().map(f64::from)) {
+        let font_size = computed_font_size(properties);
+        return Some(Length::from_millipoints(
+            (font_size.millipoints() as f64 * factor) as i32,
+        ));
+    }
+    // A percentage is inherited as the length computed where it was specified.
+    let percentage = value.as_percentage()?;
+    let mut owner = properties;
+    while !owner.is_explicit(PropertyId::LineHeight) {
+        match owner.parent() {
+            Some(parent) => owner = parent,
+            None => break,
         }
-    })
+    }
+    Some(percentage.of(computed_font_size(owner)))
+}
+
+/// The element's font size with relative values resolved (12pt by default).
+fn computed_font_size(properties: &PropertyList) -> Length {
+    properties
+        .get(PropertyId::FontSize)
+        .ok()
+        .and_then(|value| extract_font_size(properties, &value))
+        .unwrap_or(Length::from_pt(12.0))
 }
 
 /// Extract letter-spacing from properties

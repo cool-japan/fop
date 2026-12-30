@@ -217,7 +217,7 @@ impl PdfValidator {
         if !trimmed_xref.starts_with("xref") {
             return Err(format!(
                 "xref table missing 'xref' keyword (found: {:?})",
-                &xref_str.chars().take(20).collect::<String>()
+                xref_str.chars().take(20).collect::<String>()
             ));
         }
 

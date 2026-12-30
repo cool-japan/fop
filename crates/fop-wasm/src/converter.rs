@@ -19,11 +19,10 @@ use wasm_bindgen::prelude::*;
 ///
 /// Usage from JavaScript:
 /// ```js
-/// import init, { FopConverter } from 'fop-wasm';
-/// await init();
+/// import { FopConverter } from '@cooljapan/fop';
 /// const fop = new FopConverter();
-/// const pdfBytes = fop.convert_to_pdf(foXmlString);
-/// const svgString = fop.convert_to_svg(foXmlString);
+/// const pdfBytes = fop.convertToPdf(foXmlString);
+/// const svgString = fop.convertToSvg(foXmlString);
 /// ```
 #[wasm_bindgen]
 pub struct FopConverter {
@@ -65,7 +64,9 @@ impl FopConverter {
 
         // Render
         let renderer = PdfRenderer::new();
-        let pdf_doc = renderer.render(&area_tree).map_err(fop_error_to_js)?;
+        let pdf_doc = renderer
+            .render_with_fo(&area_tree, &arena)
+            .map_err(fop_error_to_js)?;
 
         // Serialize
         let pdf_bytes = pdf_doc.to_bytes().map_err(fop_error_to_js)?;
@@ -196,7 +197,9 @@ impl FopConverter {
         let area_tree = engine.layout(&arena).map_err(|e| e.to_string())?;
 
         let renderer = PdfRenderer::new();
-        let pdf_doc = renderer.render(&area_tree).map_err(|e| e.to_string())?;
+        let pdf_doc = renderer
+            .render_with_fo(&area_tree, &arena)
+            .map_err(|e| e.to_string())?;
 
         pdf_doc.to_bytes().map_err(|e| e.to_string())
     }

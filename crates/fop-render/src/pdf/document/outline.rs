@@ -3,6 +3,7 @@
 //! Functions to write PDF outline (bookmark) objects into a PDF byte stream.
 
 use super::types::{PdfOutline, PdfOutlineItem};
+use fop_types::Length;
 
 /// Count total number of outline objects needed (root + all items)
 pub(super) fn count_outline_objects(outline: &PdfOutline) -> usize {
@@ -18,13 +19,20 @@ pub(super) fn count_outline_items(items: &[PdfOutlineItem]) -> usize {
     count
 }
 
+/// The destination at the height `y` of a page; the reader keeps its zoom
+pub(super) fn page_destination(page_obj_id: usize, y: Length) -> String {
+    format!("[{} 0 R /XYZ 0 {:.2} 0]", page_obj_id, y.to_pt())
+}
+
 /// Write outline objects to PDF bytes
+///
+/// `pages` holds the object ID and the height of each page.
 pub(super) fn write_outline_objects(
     outline: &PdfOutline,
     bytes: &mut Vec<u8>,
     xref_offsets: &mut Vec<usize>,
     first_obj_id: usize,
-    page_obj_ids: &[usize],
+    pages: &[(usize, Length)],
 ) {
     let mut next_obj_id = first_obj_id;
 
@@ -59,7 +67,7 @@ pub(super) fn write_outline_objects(
             xref_offsets,
             &mut next_obj_id,
             outlines_root_id,
-            page_obj_ids,
+            pages,
         );
     }
 }
@@ -72,7 +80,7 @@ pub(super) fn write_outline_items(
     xref_offsets: &mut Vec<usize>,
     next_obj_id: &mut usize,
     parent_id: usize,
-    page_obj_ids: &[usize],
+    pages: &[(usize, Length)],
 ) {
     let start_obj_id = *next_obj_id;
     let item_count = items.len();
@@ -88,9 +96,7 @@ pub(super) fn write_outline_items(
         bytes.extend_from_slice(format!("{} 0 obj\n", obj_id).as_bytes());
         bytes.extend_from_slice(b"<<\n");
 
-        // Escape title for PDF string
-        let escaped_title = escape_pdf_string(&item.title);
-        bytes.extend_from_slice(format!("/Title ({})\n", escaped_title).as_bytes());
+        bytes.extend_from_slice(format!("/Title {}\n", text_string(&item.title)).as_bytes());
         bytes.extend_from_slice(format!("/Parent {} 0 R\n", parent_id).as_bytes());
 
         // Add prev/next pointers
@@ -102,13 +108,14 @@ pub(super) fn write_outline_items(
         }
 
         // Add destination
-        if let Some(page_idx) = item.page_index {
-            if page_idx < page_obj_ids.len() {
-                let page_obj_id = page_obj_ids[page_idx];
-                bytes.extend_from_slice(
-                    format!("/Dest [{} 0 R /XYZ 0 792 0]\n", page_obj_id).as_bytes(),
-                );
-            }
+        if let Some(&(page_obj_id, height)) = item.page_index.and_then(|i| pages.get(i)) {
+            bytes.extend_from_slice(
+                format!("/Dest {}\n", page_destination(page_obj_id, height)).as_bytes(),
+            );
+        } else if let Some(uri) = &item.external_destination {
+            bytes.extend_from_slice(
+                format!("/A << /S /URI /URI ({}) >>\n", escape_pdf_string(uri)).as_bytes(),
+            );
         }
 
         // Add children if present
@@ -137,7 +144,7 @@ pub(super) fn write_outline_items(
                 xref_offsets,
                 next_obj_id,
                 parent,
-                page_obj_ids,
+                pages,
             );
         }
     }
@@ -150,6 +157,17 @@ fn count_child_offset(items: &[PdfOutlineItem], current_idx: usize) -> usize {
         offset += count_outline_items(&item.children);
     }
     offset
+}
+
+/// A text string, for titles and the like (ISO 32000-1, 7.9.2.2)
+///
+/// ASCII stands as it is; other text is written as UTF-16BE with a byte order mark.
+pub(crate) fn text_string(s: &str) -> String {
+    if s.is_ascii() {
+        return format!("({})", escape_pdf_string(s));
+    }
+    let digits: String = s.encode_utf16().map(|unit| format!("{unit:04X}")).collect();
+    format!("<FEFF{digits}>")
 }
 
 /// Escape special characters in PDF strings

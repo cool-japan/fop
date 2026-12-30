@@ -3,16 +3,52 @@
 //! Provides a mapping from font family names to TTF/OTF file paths,
 //! and utilities to discover fonts installed on the system.
 
+use fop_types::{FontMetrics, FontRegistry};
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 /// Maps font family names to font file paths.
 ///
 /// Font names are stored in lowercase for case-insensitive lookup.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct FontConfig {
     /// Map from font family name (lowercase) to file path
     mappings: HashMap<String, PathBuf>,
+    /// Map from font family name (lowercase) to the bytes of a font held in memory
+    data: HashMap<String, Arc<[u8]>>,
+}
+
+/// Advance widths and heights of a TrueType font in thousandths of its em.
+fn metrics(family: &str, data: &[u8]) -> Option<FontMetrics> {
+    let face = ttf_parser::Face::parse(data, 0).ok()?;
+    let em = f64::from(face.units_per_em());
+    let scaled = |units: f64| (units * 1000.0 / em).round();
+    let mut char_widths = HashMap::new();
+    let tables = face.tables().cmap.iter().flat_map(|c| c.subtables);
+    for table in tables.filter(|t| t.is_unicode()) {
+        table.codepoints(|code| {
+            let Some(c) = char::from_u32(code) else {
+                return;
+            };
+            let glyph = face.glyph_index(c);
+            if let Some(width) = glyph.and_then(|g| face.glyph_hor_advance(g)) {
+                char_widths.insert(c, scaled(f64::from(width)) as u16);
+            }
+        });
+    }
+    let missing = face
+        .glyph_hor_advance(ttf_parser::GlyphId(0))
+        .unwrap_or(500);
+    Some(FontMetrics {
+        name: family.to_string(),
+        char_widths,
+        default_width: scaled(f64::from(missing)) as u16,
+        cap_height: scaled(f64::from(face.capital_height().unwrap_or(face.ascender()))) as u16,
+        x_height: scaled(f64::from(face.x_height().unwrap_or(face.ascender() / 2))) as u16,
+        ascender: scaled(f64::from(face.ascender())) as i16,
+        descender: scaled(f64::from(face.descender())) as i16,
+    })
 }
 
 impl FontConfig {
@@ -20,7 +56,48 @@ impl FontConfig {
     pub fn new() -> Self {
         Self {
             mappings: HashMap::new(),
+            data: HashMap::new(),
         }
+    }
+
+    /// Register a TrueType font held in memory: `name` (case-insensitive) → `font_data`.
+    ///
+    /// For targets without a file system, such as WebAssembly. A font in memory
+    /// takes precedence over a path registered for the same name.
+    pub fn add_font_data(&mut self, name: &str, font_data: impl Into<Arc<[u8]>>) {
+        self.data.insert(name.to_lowercase(), font_data.into());
+    }
+
+    /// The bytes of the font for `family` (case-insensitive): from memory, or
+    /// else read from the registered path.
+    ///
+    /// Returns `None` if the family is not registered or its file is unreadable.
+    pub fn load_font(&self, family: &str) -> Option<Vec<u8>> {
+        let key = family.to_lowercase();
+        if let Some(data) = self.data.get(&key) {
+            return Some(data.to_vec());
+        }
+        std::fs::read(self.mappings.get(&key)?).ok()
+    }
+
+    /// The standard fonts and the metrics of every font held in memory, for the layout engine.
+    ///
+    /// Without them the layout measures text in these fonts as if it were Helvetica, and lines break in
+    /// the wrong places. A font that cannot be read is left out.
+    pub fn registry(&self) -> FontRegistry {
+        let mut registry = FontRegistry::new();
+        for (family, data) in &self.data {
+            if let Some(metrics) = metrics(family, data) {
+                registry.add_family(family, metrics);
+            }
+        }
+        registry
+    }
+
+    /// Whether a font, in memory or on disk, is registered for `family`.
+    pub fn has_font(&self, family: &str) -> bool {
+        let key = family.to_lowercase();
+        self.data.contains_key(&key) || self.mappings.contains_key(&key)
     }
 
     /// Add a font mapping: `name` (case-insensitive) → `path`.
@@ -72,6 +149,8 @@ impl FontConfig {
 
 /// Return the platform-specific directories to search for installed fonts.
 fn system_font_dirs() -> Vec<PathBuf> {
+    // Unknown platforms, such as WebAssembly, have no font directories.
+    #[allow(unused_mut)]
     let mut dirs = Vec::new();
 
     #[cfg(target_os = "linux")]
@@ -105,12 +184,12 @@ fn system_font_dirs() -> Vec<PathBuf> {
         }
     }
 
-    // Fallback: on unknown platforms return an empty list.
     dirs
 }
 
 /// Obtain the current user's home directory from the `HOME` / `USERPROFILE`
 /// environment variable.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn home_dir() -> Option<PathBuf> {
     // Try HOME first (Unix), then USERPROFILE (Windows)
     std::env::var_os("HOME")
@@ -225,6 +304,17 @@ mod tests {
         assert!(cfg.find_font("noto sans").is_some());
         assert!(cfg.find_font("Noto Sans").is_some());
         assert!(cfg.find_font("NOTO SANS").is_some());
+    }
+
+    #[test]
+    fn test_font_data_in_memory_needs_no_file() {
+        let mut cfg = FontConfig::new();
+        cfg.add_mapping("Memory", PathBuf::from("/nonexistent/font.ttf"));
+        assert!(cfg.load_font("memory").is_none());
+        cfg.add_font_data("Memory", vec![1u8, 2, 3]);
+        assert!(cfg.has_font("MEMORY"));
+        assert_eq!(cfg.load_font("memory"), Some(vec![1, 2, 3]));
+        assert!(!cfg.has_font("Other"));
     }
 
     #[test]

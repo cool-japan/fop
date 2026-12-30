@@ -61,7 +61,8 @@ impl ProgressReporter {
     /// Finish the current phase successfully
     pub fn finish_phase(&mut self, message: &str, duration: Duration) {
         if !self.enabled {
-            println!("{}", message);
+            // The standard output may be the document or statistics in JSON.
+            eprintln!("{}", message);
             return;
         }
 

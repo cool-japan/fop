@@ -5,7 +5,10 @@
 ### Installation
 
 ```bash
-# Build from source
+# Install from crates.io (needs Rust 1.89 or later)
+cargo install fop-cli
+
+# Or build from source
 cargo build --release --package fop-cli
 
 # Install to system
@@ -50,7 +53,7 @@ xdg-open hello.pdf
 # Basic conversion
 fop document.fo document.pdf
 
-# With progress reporting
+# With debug log lines
 fop document.fo document.pdf --verbose
 
 # Quiet mode (for scripts)
@@ -60,48 +63,37 @@ fop document.fo document.pdf --quiet
 ### 2. Document Validation
 
 ```bash
-# Validate without generating PDF
+# Check that the document can be parsed, without generating PDF
 fop document.fo --validate-only
 
-# Strict validation
-fop document.fo --validate-only --strict
+# Read the generated PDF back and render its pages
+fop document.fo document.pdf --render-verify
 ```
 
 ### 3. Performance Optimization
 
 ```bash
-# Enable compression
-fop document.fo document.pdf --compress
-
-# Use multiple threads
+# Render each page in its own thread
 fop document.fo document.pdf -j 8
-
-# Both
-fop document.fo document.pdf --compress -j 8
 ```
 
 ### 4. Metadata and PDF Options
 
 ```bash
-# Add PDF metadata
+# Encrypt with AES-256
 fop document.fo document.pdf \
-  --title "Annual Report 2024" \
-  --author "Acme Corp" \
-  --subject "Financial Report" \
-  --keywords "finance, annual, 2024"
+  --encryption aes256 \
+  --owner-password "owner-secret" \
+  --user-password "reader-pass"
 
-# Specify PDF version
-fop document.fo document.pdf --pdf-version 1.7
+# Forbid printing and copying
+fop document.fo document.pdf --encryption aes256 --noprint --nocopy
 
-# Complete metadata
-fop document.fo document.pdf \
-  --pdf-version 1.7 \
-  --compress \
-  --title "Technical Manual" \
-  --author "Engineering Team" \
-  --subject "Product Documentation" \
-  --keywords "manual, technical, v2.0"
+# PDF/A-1b identification
+fop document.fo document.pdf --pdfa
 ```
+
+Title, author, and subject of the PDF come from an XMP packet in `fo:declarations`; see the [README](README.md#pdf-metadata). The options `--title`, `--author`, `--subject`, `--keywords`, `--compress`, and `--pdf-version` are accepted but have no effect.
 
 ### 5. Statistics and Monitoring
 
@@ -112,24 +104,18 @@ fop document.fo document.pdf --stats
 # JSON output for monitoring
 fop document.fo document.pdf --stats --output-format json
 
-# Redirect JSON to file
-fop document.fo document.pdf --stats --output-format json > stats.json
+# Write only the JSON to a file
+fop document.fo document.pdf --quiet --stats --output-format json > stats.json
 ```
 
 ### 6. Custom Resources
 
 ```bash
-# Specify images directory
-fop document.fo document.pdf --images-dir ./images
-
-# Specify fonts directory
-fop document.fo document.pdf --font-dir ./fonts
-
-# Both
-fop document.fo document.pdf \
-  --images-dir ./assets/images \
-  --font-dir ./assets/fonts
+# Paths of images are relative to the current directory
+cd docs && fop document.fo document.pdf
 ```
+
+`--images-dir` and `--font-dir` are accepted but have no effect. An image that is missing, or is neither PNG nor JPEG, is left out with a warning.
 
 ## Batch Processing
 
@@ -142,7 +128,7 @@ fop document.fo document.pdf \
 for fo_file in *.fo; do
   pdf_file="${fo_file%.fo}.pdf"
   echo "Converting $fo_file to $pdf_file..."
-  fop "$fo_file" "$pdf_file" --quiet --compress
+  fop "$fo_file" "$pdf_file" --quiet
 done
 
 echo "Batch conversion complete!"
@@ -154,7 +140,7 @@ echo "Batch conversion complete!"
 #!/bin/bash
 # Process multiple files in parallel using GNU parallel
 
-parallel fop {} {.}.pdf --quiet --compress ::: *.fo
+parallel fop {} {.}.pdf --quiet ::: *.fo
 ```
 
 ### With Error Handling
@@ -169,7 +155,7 @@ FAILED=0
 for fo_file in *.fo; do
   pdf_file="${fo_file%.fo}.pdf"
 
-  if fop "$fo_file" "$pdf_file" --quiet --compress; then
+  if fop "$fo_file" "$pdf_file" --quiet; then
     echo "✓ $fo_file → $pdf_file"
     SUCCESS=$((SUCCESS + 1))
   else
@@ -203,27 +189,24 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v4
 
       - name: Install Rust
-        uses: actions-rs/toolchain@v1
-        with:
-          toolchain: stable
+        uses: dtolnay/rust-toolchain@stable
 
-      - name: Build FOP CLI
-        run: cargo build --release --package fop-cli
+      - name: Install FOP CLI
+        run: cargo install fop-cli
 
       - name: Generate PDFs
         run: |
           mkdir -p output
           for fo_file in docs/*.fo; do
             filename=$(basename "$fo_file" .fo)
-            ./target/release/fop "$fo_file" "output/${filename}.pdf" \
-              --quiet --compress --stats --output-format json > "output/${filename}.json"
+            fop "$fo_file" "output/${filename}.pdf" --quiet
           done
 
       - name: Upload Artifacts
-        uses: actions/upload-artifact@v3
+        uses: actions/upload-artifact@v4
         with:
           name: pdf-documentation
           path: output/*.pdf
@@ -254,7 +237,7 @@ generate-pdfs:
     - |
       for fo_file in docs/*.fo; do
         filename=$(basename "$fo_file" .fo)
-        ./target/release/fop "$fo_file" "output/${filename}.pdf" --quiet --compress
+        ./target/release/fop "$fo_file" "output/${filename}.pdf" --quiet
       done
   artifacts:
     paths:
@@ -280,8 +263,7 @@ pipeline {
                     mkdir -p output
                     for fo_file in docs/*.fo; do
                         filename=$(basename "$fo_file" .fo)
-                        ./target/release/fop "$fo_file" "output/${filename}.pdf" \
-                            --quiet --compress --stats --output-format json > "output/${filename}.json"
+                        ./target/release/fop "$fo_file" "output/${filename}.pdf" --quiet
                     done
                 '''
             }
@@ -290,7 +272,6 @@ pipeline {
         stage('Archive') {
             steps {
                 archiveArtifacts artifacts: 'output/*.pdf', fingerprint: true
-                archiveArtifacts artifacts: 'output/*.json', fingerprint: true
             }
         }
     }
@@ -315,22 +296,13 @@ export RUST_LOG=off
 fop document.fo document.pdf --quiet
 ```
 
-### Custom Configuration
-
-```bash
-# Set resource limits
-fop document.fo document.pdf --max-memory 1024  # 1GB limit
-
-# Performance tuning
-fop document.fo document.pdf \
-  -j 8 \              # 8 threads
-  --max-memory 2048   # 2GB memory limit
-```
-
 ### Integration with Other Tools
 
 ```bash
-# Convert XSLT + XML to FO to PDF
+# Convert XSLT + XML to FO to PDF (runs xsltproc)
+fop --xml data.xml --xsl stylesheet.xsl --pdf output.pdf
+
+# The same as a pipeline
 xsltproc stylesheet.xsl data.xml | fop - output.pdf
 
 # Generate from template
@@ -368,13 +340,6 @@ chmod 644 document.fo
 chmod 755 output/
 ```
 
-#### 4. Out of memory
-```bash
-# Error: Out of memory
-# Solution: Set memory limit or reduce document size
-fop document.fo document.pdf --max-memory 4096
-```
-
 ### Debug Mode
 
 ```bash
@@ -392,7 +357,7 @@ RUST_LOG=trace fop document.fo document.pdf --verbose
 time fop document.fo document.pdf
 
 # With statistics
-fop document.fo document.pdf --stats --output-format json > profile.json
+fop document.fo document.pdf --quiet --stats --output-format json | sed -n '/^{/,$p' > profile.json
 ```
 
 ## Best Practices
@@ -412,12 +377,8 @@ fi
 ### 2. Production Deployment
 
 ```bash
-# Use compression and metadata
-fop document.fo document.pdf \
-  --compress \
-  --pdf-version 1.7 \
-  --title "Production Document" \
-  --author "Your Organization"
+# Check the PDF after it is generated
+fop document.fo document.pdf --render-verify
 ```
 
 ### 3. Monitoring
@@ -427,7 +388,7 @@ fop document.fo document.pdf \
 fop document.fo document.pdf \
   --stats \
   --output-format json \
-  --quiet > metrics.json
+  --quiet | sed -n '/^{/,$p' > metrics.json
 
 # Send to monitoring system
 curl -X POST http://metrics-server/api/fop \
@@ -443,38 +404,26 @@ if ! fop document.fo document.pdf --quiet; then
   echo "Conversion failed" >&2
   exit 1
 fi
-
-# Use fail-fast in scripts
-fop document.fo document.pdf --quiet --fail-fast || exit 1
 ```
 
 ## Performance Tips
 
 ### For Large Documents
 
-1. **Enable compression**: Reduces output file size
-2. **Use multiple threads**: Faster processing with `-j N`
-3. **Suppress progress**: Small performance gain with `--quiet`
-4. **Allocate more memory**: Use `--max-memory` for large documents
+Render the pages in threads with `-j 2` or more:
 
 ```bash
-fop large-doc.fo large-doc.pdf \
-  --compress \
-  -j 8 \
-  --max-memory 4096 \
-  --quiet
+fop large-doc.fo large-doc.pdf -j 8 --quiet
 ```
 
 ### For Batch Processing
 
 1. **Use parallel processing**: Process multiple files simultaneously
-2. **Disable progress bars**: Use `--quiet` for scripts
-3. **Stream output**: Redirect stats to files
-4. **Resource limits**: Set `--max-memory` to prevent OOM
+2. **Plain status lines on standard error**: Use `--quiet` for scripts
 
 ```bash
 # Process in parallel with GNU parallel
-ls *.fo | parallel -j 4 fop {} {.}.pdf --quiet --compress
+ls *.fo | parallel -j 4 fop {} {.}.pdf --quiet
 ```
 
 ## Output Examples
@@ -548,7 +497,7 @@ Processing Statistics:
 
 For issues, questions, or contributions:
 
-- GitHub Issues: https://github.com/apache/fop-rust/issues
+- GitHub Issues: https://github.com/cool-japan/fop/issues
 - Documentation: See README.md in the fop-cli crate
 - Examples: Check the examples/ directory
 

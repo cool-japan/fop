@@ -89,7 +89,7 @@ impl RasterRenderer {
     fn rasterize_svg(&self, svg_content: &str, format: RasterFormat) -> Result<Vec<Vec<u8>>> {
         // Parse SVG with usvg
         let opt = usvg::Options::default();
-        let tree = usvg::Tree::from_str(svg_content, &opt)
+        let tree = usvg::Tree::from_str(svg_content, &opt, &usvg::Resolvers::default())
             .map_err(|e| FopError::Generic(format!("Failed to parse SVG: {}", e)))?;
 
         // Get the SVG size
@@ -229,6 +229,8 @@ mod tests {
             break_after: None,
             widows: 2,
             orphans: 2,
+            child_flow: Default::default(),
+            repeated_children: 0,
         };
 
         tree.add_area(page_area);
@@ -396,6 +398,8 @@ mod tests_extended {
                 break_after: None,
                 widows: 2,
                 orphans: 2,
+                child_flow: Default::default(),
+                repeated_children: 0,
             };
             tree.add_area(area);
         }
@@ -422,6 +426,8 @@ mod tests_extended {
             break_after: None,
             widows: 2,
             orphans: 2,
+            child_flow: Default::default(),
+            repeated_children: 0,
         };
         tree.add_area(area);
         tree

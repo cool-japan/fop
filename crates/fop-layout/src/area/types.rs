@@ -15,6 +15,21 @@ pub enum AreaContent {
     ImageData(Vec<u8>),
 }
 
+/// How an area's children are arranged, which determines where the area may be
+/// broken across pages or columns
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ChildFlow {
+    /// Line boxes; the area may be broken between them
+    #[default]
+    Lines,
+
+    /// Block-level areas (possibly mixed with line boxes) stacked top to bottom
+    Stacked,
+
+    /// Areas next to each other, broken together at the same height
+    SideBySide,
+}
+
 /// An area represents a rectangular region on a page
 #[derive(Debug, Clone)]
 pub struct Area {
@@ -44,6 +59,13 @@ pub struct Area {
 
     /// Orphans constraint - minimum lines at bottom of page before break
     pub orphans: i32,
+
+    /// Arrangement of the children, for breaking the area across pages
+    pub child_flow: ChildFlow,
+
+    /// Number of leading children (table header rows) that are repeated when the
+    /// area continues on another page
+    pub repeated_children: usize,
 }
 
 impl Area {
@@ -59,6 +81,8 @@ impl Area {
             break_after: None,
             widows: 2,
             orphans: 2,
+            child_flow: ChildFlow::default(),
+            repeated_children: 0,
         }
     }
 
@@ -74,6 +98,8 @@ impl Area {
             break_after: None,
             widows: 2,
             orphans: 2,
+            child_flow: ChildFlow::default(),
+            repeated_children: 0,
         }
     }
 
@@ -89,6 +115,8 @@ impl Area {
             break_after: None,
             widows: 2,
             orphans: 2,
+            child_flow: ChildFlow::default(),
+            repeated_children: 0,
         }
     }
 
@@ -113,6 +141,12 @@ impl Area {
     /// Set the area's break-after value
     pub fn with_break_after(mut self, break_after: crate::layout::BreakValue) -> Self {
         self.break_after = Some(break_after);
+        self
+    }
+
+    /// Set the arrangement of the area's children
+    pub fn with_child_flow(mut self, child_flow: ChildFlow) -> Self {
+        self.child_flow = child_flow;
         self
     }
 
@@ -336,6 +370,26 @@ pub struct TraitSet {
 
     /// Text direction (ltr, rtl)
     pub direction: Direction,
+}
+
+impl TraitSet {
+    /// The traits that the text inside a box with these traits is painted with.
+    ///
+    /// Background, border, padding, clipping and opacity belong to the box; were
+    /// its text to repeat them, they would be painted twice.
+    pub fn for_text(&self) -> Self {
+        Self {
+            background_color: None,
+            border_width: None,
+            border_color: None,
+            border_style: None,
+            border_radius: None,
+            padding: None,
+            overflow: None,
+            opacity: None,
+            ..self.clone()
+        }
+    }
 }
 
 /// Writing mode values for XSL-FO

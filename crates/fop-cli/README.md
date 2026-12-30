@@ -2,24 +2,32 @@
 
 [![Crates.io](https://img.shields.io/crates/v/fop-cli.svg)](https://crates.io/crates/fop-cli)
 [![Documentation](https://docs.rs/fop-cli/badge.svg)](https://docs.rs/fop-cli)
-[![License](https://img.shields.io/crates/l/fop-cli.svg)](LICENSE)
+[![License](https://img.shields.io/crates/l/fop-cli.svg)](../../LICENSE)
 
 A high-performance command-line tool for converting XSL-FO documents to multiple output formats including PDF, SVG, PostScript, PNG, JPEG, and plain text.
 
-Part of the [COOLJAPAN FOP](https://github.com/cool-japan/fop) ecosystem — an Apache FOP-compatible pure-Rust implementation.
+Part of the [COOLJAPAN FOP](https://github.com/cool-japan/fop) ecosystem — a pure-Rust XSL-FO processor modelled on Apache FOP.
+
+New in 0.1.3: AES-256 files open in other PDF readers, and encryption covers all strings and streams of the file; bookmarks, the document language, and XMP metadata are written to the PDF. Files that an earlier version encrypted should be encrypted again.
 
 ## Features
 
 - **Fast conversion** — Rust-based implementation for optimal performance
 - **Multiple output formats** — PDF, SVG, PostScript, PNG, JPEG, and plain text
-- **Progress reporting** — Real-time progress bars for large documents
+- **Progress reporting** — One line with the time for each processing step
 - **Statistics** — Detailed processing metrics and timing (text or JSON)
 - **Validation** — Validate XSL-FO documents without generating output
-- **PDF encryption** — Owner/user password protection and permission control
-- **Flexible options** — Support for custom fonts, images, and PDF metadata
-- **Apache FOP-compatible** — Drop-in replacement CLI interface
+- **PDF encryption** — RC4-128 or AES-256 with owner/user passwords and permission control
+- **XSLT input** — `--xml` with `--xsl`; needs the program `xsltproc`
+- **Option names from Apache FOP** — Long options take two dashes: `fop --fo in.fo --pdf out.pdf`. Some options are [accepted without effect](#options-without-effect)
 
 ## Installation
+
+### From crates.io
+
+```bash
+cargo install fop-cli
+```
 
 ### From Source
 
@@ -82,29 +90,36 @@ fop input.fo --validate-only
 fop input.fo output.pdf --verbose
 ```
 
-### Custom Resources
+### Images and Fonts
 
-```bash
-fop input.fo output.pdf \
-    --images-dir ./images \
-    --font-dir ./fonts
-```
+PNG and JPEG images are supported; transparent parts of a PNG are drawn on white. The path in `fo:external-graphic` is relative to the current directory, not to the XSL-FO file. An image that is missing or has another format is left out with a warning, and takes only the room that the document gives it.
+
+The PDF text is set in Helvetica; other characters than those of Western European languages are printed as `?`. Fonts can only be embedded through the Rust API.
 
 ### PDF Metadata
 
-```bash
-fop input.fo output.pdf \
-    --title "My Document" \
-    --author "John Doe" \
-    --subject "Technical Report" \
-    --keywords "fop, pdf, xsl-fo"
+Title, author, and subject come from an XMP packet in the document, after `fo:layout-master-set`. The `x:xmpmeta` element is required:
+
+```xml
+<fo:declarations>
+  <x:xmpmeta xmlns:x="adobe:ns:meta/">
+    <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+      <rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/">
+        <dc:title>My Document</dc:title>
+        <dc:creator>John Doe</dc:creator>
+        <dc:description>Technical Report</dc:description>
+      </rdf:Description>
+    </rdf:RDF>
+  </x:xmpmeta>
+</fo:declarations>
 ```
 
 ### PDF Encryption
 
 ```bash
-# Set owner and user passwords
+# Set owner and user passwords, encrypt with AES-256
 fop input.fo output.pdf \
+    --encryption aes256 \
     -o "owner-secret" \
     -u "user-secret"
 
@@ -117,47 +132,49 @@ fop input.fo output.pdf \
     --noannotations
 ```
 
+A password or a permission option turns encryption on. The default is RC4-128, for old readers; it does not protect against an attacker. Without `-o` the owner password is random.
+
 ### Advanced Options
 
 ```bash
+# Render the pages in threads, then read the PDF back and render its pages
 fop input.fo output.pdf \
-    --compress \
-    --pdf-version 1.7 \
     --jobs 4 \
-    --strict
+    --render-verify
 ```
 
 ## Command-Line Options
 
 ### Input/Output
 
-- `<INPUT>` — Input XSL-FO file (required)
-- `[OUTPUT]` — Output file (optional with `--validate-only`)
+- `<INPUT>` — Input XSL-FO file, or `-` for standard input
+- `[OUTPUT]` — Output file (optional with `--validate-only`); the extension selects the format, any other extension gives a PDF
+- `-f, --fo <FILE>` — Input XSL-FO file, instead of `<INPUT>`
+- `--xml <FILE>`, `--xsl <FILE>` — XML input and the XSLT stylesheet that turns it into XSL-FO
+- `--param <NAME> <VALUE>` — XSLT parameter
+- `--pdf`, `--svg`, `--ps`, `--png`, `--jpeg`, `--txt` `<FILE>` — Output file in this format
+- `--dpi <DPI>` — Resolution of PNG and JPEG output [default: 96]
+- `--jpeg-quality <QUALITY>` — JPEG quality [default: 85]
+
+SVG output draws all pages on top of each other, so it suits documents with one page. PNG and JPEG show backgrounds, borders, and images, but no text. A document with several pages gives `output-page1.png`, `output-page2.png`, … and the first page as `output.png`.
+
+With `-` as `[OUTPUT]` the PDF goes to standard output, and the status lines go to standard error.
 
 ### Processing Options
 
-- `-v, --verbose` — Enable verbose logging
+- `-v, --verbose` — Enable debug log lines
 - `--stats` — Show detailed statistics after conversion
-- `--validate-only` — Only validate the XSL-FO document
-- `-q, --quiet` — Suppress progress bars and animations
-- `--no-progress` — Disable progress reporting (for scripting)
-
-### Resources
-
-- `--images-dir <DIR>` — Directory containing images
-- `--font-dir <DIR>` — Directory containing fonts
+- `--validate-only` — Only check that the XSL-FO document can be parsed
+- `-q, --quiet`, `--no-progress` — Print plain status lines, on standard error, without the banner and the summary
 
 ### PDF Options
 
-- `--compress` — Enable PDF compression (reduces file size)
-- `--pdf-version <VERSION>` — PDF version (1.4, 1.5, 1.6, 1.7, 2.0) [default: 1.4]
-- `--author <AUTHOR>` — Set PDF author metadata
-- `--title <TITLE>` — Set PDF title metadata
-- `--subject <SUBJECT>` — Set PDF subject metadata
-- `--keywords <KEYWORDS>` — Set PDF keywords metadata
+- `--pdfa` — Write the PDF/A-1b identification and an sRGB output intent; not together with encryption. The text font is not embedded, which PDF/A requires
+- `--pdfua` — Not implemented; returns an error
 
 ### Encryption Options
 
+- `--encryption <ALGORITHM>` — `rc4` or `aes256` [default: rc4]
 - `-o, --owner-password <PASSWORD>` — Set PDF owner password (full access)
 - `-u, --user-password <PASSWORD>` — Set PDF user password (restricted access)
 - `--noprint` — Disallow printing
@@ -167,17 +184,23 @@ fop input.fo output.pdf \
 
 ### Performance
 
-- `-j, --jobs <N>` — Number of threads to use (default: auto-detect)
-- `--max-memory <MB>` — Maximum memory usage in MB
+- `-j, --jobs <N>` — With 2 or more, render each page of a PDF in its own thread
 
 ### Validation
 
-- `--strict` — Enable strict XSL-FO validation
-- `--fail-fast` — Stop processing after first error
+- `--render-verify` — Read the PDF back with `fop-pdf-renderer` and render its pages; exit code 1 if that fails
+- `--validate` — Check the structure of the PDF
+- `--strict` — With `--validate`: treat warnings as errors
 
 ### Output Format
 
-- `--output-format <FORMAT>` — Output format for validation results (text, json) [default: text]
+- `--output-format <FORMAT>` — Format of `--stats` and `--validate` results (text, json) [default: text]
+
+### Options Without Effect
+
+These options are accepted, some for compatibility with Apache FOP, but do not change the result: `--title`, `--author`, `--subject`, `--keywords`, `--compress`, `--pdf-version`, `--images-dir`, `--font-dir`, `--max-memory`, `--fail-fast`, `-c/--config`, `--noconfig`, `-r/--relaxed`, `--catalog`, `-a/--accessibility`, `--cache`, `--flush`, `--conserve`.
+
+`--at <MIME>` and `--pcl <FILE>` always write a PDF.
 
 ## Examples
 
@@ -194,17 +217,17 @@ fop document.fo document.pdf --stats
 ### Large Document Processing
 
 ```bash
-# Show progress for large documents
-fop large-report.fo large-report.pdf --verbose --stats
+# Show statistics
+fop large-report.fo large-report.pdf --stats
 
-# Use multiple threads
+# Render the pages in threads
 fop large-report.fo large-report.pdf -j 8
 ```
 
 ### Validation Workflow
 
 ```bash
-# Validate before generating
+# Check that the document can be parsed
 fop document.fo --validate-only
 
 # If valid, generate PDF
@@ -214,7 +237,7 @@ fop document.fo document.pdf
 ### Scripting Integration
 
 ```bash
-# Disable progress bars for scripts
+# JSON statistics; with --quiet nothing else is on standard output
 fop document.fo document.pdf --quiet --stats --output-format json > stats.json
 
 # Exit code indicates success (0) or failure (non-zero)
@@ -228,14 +251,10 @@ fi
 ### Production Deployment
 
 ```bash
-# Compressed PDF with metadata and encryption
+# Encrypted PDF that is checked before its encryption
 fop report.fo report.pdf \
-    --compress \
-    --pdf-version 1.7 \
-    --title "Annual Report 2024" \
-    --author "Acme Corporation" \
-    --subject "Financial Report" \
-    --keywords "finance, annual, 2024" \
+    --render-verify \
+    --encryption aes256 \
     -o "owner-secret" \
     -u "reader-pass" \
     --noprint --nocopy
@@ -282,11 +301,11 @@ Processing Statistics:
   ⚙️ Parsing:      245ms
   ⚙️ Layout:       1.20s
   ⚙️ Rendering:    890ms
-  ✨ Total:        2.35s
+  ✨Total:        2.35s
 
-  • FO Nodes:     1243
-  • Areas:        3456
-  📄 Pages:        42
+  •FO Nodes:     1243
+  •Areas:        3456
+  📄Pages:        42
 
   Input size:    234.5 KB
   Output size:   1.2 MB
@@ -325,9 +344,8 @@ Processing Statistics:
 
 ### For Large Documents
 
-1. **Use multiple threads**: `-j 8` (adjust based on CPU cores)
-2. **Enable compression**: `--compress` (reduces output size)
-3. **Suppress progress**: `--quiet` (slight performance gain)
+1. **Use threads**: `-j 2` or more renders each page in its own thread
+2. **Less output**: `--quiet`
 
 ### For Batch Processing
 
@@ -335,7 +353,7 @@ Processing Statistics:
 #!/bin/bash
 for fo_file in *.fo; do
     pdf_file="${fo_file%.fo}.pdf"
-    fop "$fo_file" "$pdf_file" --quiet --compress
+    fop "$fo_file" "$pdf_file" --quiet
 done
 ```
 
@@ -347,9 +365,8 @@ done
   run: |
     fop document.fo document.pdf \
       --quiet \
-      --fail-fast \
       --stats \
-      --output-format json > stats.json
+      --output-format json | sed -n '/^{/,$p' > stats.json
 ```
 
 ## Error Handling
@@ -358,15 +375,15 @@ The CLI returns different exit codes:
 
 - `0` — Success
 - `1` — Error (parsing, layout, rendering, or I/O)
+- `2` — Unknown or incomplete command-line option
 
 Errors are printed to stderr with detailed context:
 
 ```
-Error: Failed to parse XSL-FO document
+[ERROR fop] Error: Failed to parse XSL-FO document
 
 Caused by:
-  0: Unexpected element: fo:invalid-element
-  1: Line 42, column 5
+  0: Invalid element: Unknown FO element: invalid-element
 ```
 
 ## Logging
@@ -408,12 +425,14 @@ cargo clippy --package fop-cli -- -D warnings
 | `fop-layout` | workspace | Page layout engine |
 | `fop-render` | workspace | Multi-format rendering |
 | `fop-types` | workspace | Shared types and data structures |
-| `clap` | 4.5 | Command-line argument parsing |
+| `fop-pdf-renderer` | workspace | PDF reader for `--render-verify` |
+| `clap` | 4.6 | Command-line argument parsing |
 | `anyhow` | 1.0 | Error handling |
-| `indicatif` | 0.18 | Progress bars |
+| `thiserror` | 2.0 | Error types |
+| `indicatif` | 0.18 | Progress display |
 | `console` | 0.16 | Terminal styling |
-| `humantime` | 2.3 | Human-readable durations |
-| `bytesize` | 2.3 | Human-readable byte sizes |
+| `humantime` | 2.4 | Human-readable durations |
+| `bytesize` | 2.9 | Human-readable byte sizes |
 | `serde_json` | 1.0 | JSON statistics output |
 | `env_logger` | 0.11 | Logging backend |
 | `log` | 0.4 | Logging facade |
@@ -422,13 +441,13 @@ cargo clippy --package fop-cli -- -D warnings
 
 | Crate | Description |
 |-------|-------------|
-| [`fop-core`](https://crates.io/crates/fop-core) | XSL-FO tree parsing and validation |
+| [`fop-core`](https://crates.io/crates/fop-core) | XSL-FO tree parsing |
 | [`fop-layout`](https://crates.io/crates/fop-layout) | Page layout and area tree generation |
 | [`fop-render`](https://crates.io/crates/fop-render) | Multi-format rendering (PDF, SVG, PS, PNG, JPEG, Text) |
-| [`fop-types`](https://crates.io/crates/fop-types) | Shared FO types, properties, and data structures |
-| [`fop-pdf-renderer`](https://crates.io/crates/fop-pdf-renderer) | Low-level PDF generation with encryption support |
-| [`fop-wasm`](https://crates.io/crates/fop-wasm) | WebAssembly bindings for browser usage |
-| [`fop-python`](https://crates.io/crates/fop-python) | Python bindings via PyO3 |
+| [`fop-types`](https://crates.io/crates/fop-types) | Core types (lengths, colors, geometry, font metrics) |
+| [`fop-pdf-renderer`](https://crates.io/crates/fop-pdf-renderer) | PDF reader: page images and text extraction |
+| [`fop-wasm`](https://www.npmjs.com/package/@cooljapan/fop) | WebAssembly bindings (npm package `@cooljapan/fop`) |
+| [`fop-python`](https://pypi.org/project/fop2/) | Python bindings (PyPI package `fop2`) |
 
 ## See Also
 
@@ -437,14 +456,14 @@ cargo clippy --package fop-cli -- -D warnings
 - [FOP Layout](../fop-layout/README.md) — Layout engine
 - [FOP Render](../fop-render/README.md) — Multi-format rendering
 - [FOP Types](../fop-types/README.md) — Shared types
-- [FOP PDF Renderer](../fop-pdf-renderer/README.md) — PDF generation and encryption
+- [FOP PDF Renderer](../fop-pdf-renderer/README.md) — PDF reader and rasterizer
 - [CLI Usage Guide](USAGE.md) — Detailed usage documentation
 
 ## License
 
 Apache License 2.0
 
-Copyright 2024-2026 COOLJAPAN OU (Team Kitasan)
+Copyright 2024-2026 COOLJAPAN OU (Team KitaSan)
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.

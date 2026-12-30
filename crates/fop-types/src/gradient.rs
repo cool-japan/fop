@@ -28,16 +28,16 @@ impl ColorStop {
 pub enum Gradient {
     /// Linear gradient from start point to end point
     Linear {
-        /// Starting point of the gradient (normalized coordinates 0.0-1.0)
+        /// Starting point of the gradient, in percent of the box (0pt to 100pt)
         start_point: Point,
-        /// Ending point of the gradient (normalized coordinates 0.0-1.0)
+        /// Ending point of the gradient, in percent of the box (0pt to 100pt)
         end_point: Point,
         /// Color stops along the gradient
         color_stops: Vec<ColorStop>,
     },
     /// Radial gradient from center with radius
     Radial {
-        /// Center point of the gradient (normalized coordinates 0.0-1.0)
+        /// Center point of the gradient, in percent of the box (0pt to 100pt)
         center: Point,
         /// Radius of the gradient (normalized coordinate 0.0-1.0)
         radius: f64,

@@ -1,5 +1,101 @@
 # TODO - Apache FOP Rust
 
+## Open after 0.1.3 (2026-12-30)
+
+Found while 0.1.3 was prepared; nothing of it is worse than in 0.1.2. The complete list of what users have to
+know is in [docs/LIMITATIONS.md](docs/LIMITATIONS.md).
+
+### Layout
+- [ ] `fo:inline`, `fo:basic-link` and `fo:page-number` start a new line instead of continuing the line of the block around them
+- [ ] `text-align="justify"` chooses the line breaks, but the lines are not stretched to the margin, and some run over it
+- [ ] The widths of the standard fonts cover only ASCII: `é`, `ö` or `€` count as an average character, so aligned lines miss the margin by a point or two (`fop-types/src/font_metrics.rs`)
+- [ ] `fo:static-content` is found only under the default names (`xsl-region-before`, …), not under a `region-name` of the document's own, and nothing says so
+- [ ] An `id` on `fo:inline`, `fo:basic-link`, `fo:wrapper`, `fo:table`, `fo:table-row`, `fo:table-cell`, `fo:footnote` or `fo:external-graphic` is not found: a link or a bookmark to it leads nowhere, and `fo:page-number-citation` prints `??`
+- [ ] `fo:page-number-citation` of a block that moved to another page during pagination: not verified
+- [ ] `table-layout="fixed"` with percentages, `proportional-column-width()` or `number-columns-repeated` loses columns
+- [ ] The rows after a table row that is taller than a page are lost
+- [ ] Percentages for `content-width`, `content-height`, `width` and `height` of an image are ignored
+- [ ] `FoArena::append_child` and `AreaTree::append_child` walk along all siblings, so the time for parsing grows with the square of the number of blocks in a flow (741 pages, 10,000 blocks: 0.37 s of 1.4 s)
+- [ ] Nothing calls `NestingValidator`: an element in the wrong place is dropped without a message
+- [ ] An `external-destination` with a scheme other than `http`, `https` or `mailto` becomes an internal link
+
+### Output
+- [ ] PNG and JPEG output contains no text (`fop-render/src/raster/`)
+- [ ] PDF/A: the standard fonts would have to be embedded; the command line embeds no font at all
+- [ ] AES-256 as the default of `--encryption`, SASLprep for its passwords, PDFDocEncoding for those of RC4
+- [ ] `fop-pdf-renderer` cannot read encrypted files, and does not say so
+- [ ] PDF text is always black and in regular Helvetica unless the program embeds a font: `color`, bold and italic have no effect, and text in `serif` is measured as Times but shown in Helvetica
+- [ ] `letter-spacing` and `word-spacing` also change the text after the block, to the end of the page: `Tc` and `Tw` are never reset (`fop-render/src/pdf/document/page.rs`)
+- [ ] A gradient with fewer than two color stops leaves two objects out of the PDF, so that the numbers of the later ones are wrong (`fop-render/src/pdf/document/gradient.rs`; reached only through the API)
+- [ ] `ParallelRenderer` starts one thread per page, whatever number of threads it is given
+
+### Command line and Python
+- [ ] An empty file, or one that is no XML, gives a PDF without pages and exit status 0, also with `--validate-only`
+- [ ] Errors in the XML name the position in bytes as the "line" (`XmlParser::location`)
+- [ ] `--validate` finds "Object header malformed" in every PDF, so `--validate --strict` always fails (`fop-render/src/pdf/validator.rs`)
+- [ ] `fop-render-pdf` ends with status 0 for an encrypted file (white pages) and without an output file
+- [ ] A bare `rdf:RDF` in `fo:declarations` is dropped without a message; only `x:xmpmeta` is taken over
+- [ ] Give the options that are marked "no effect yet" in `fop --help` an effect, or remove them
+- [ ] `--at`, `--pcl` and an unknown file extension write a PDF; only `--pcl` says so
+- [ ] PyO3 0.30 no longer supports Python 3.8: decide between the newer PyO3 and the older Python
+
+### Examples, tests and packages
+- [ ] `streaming_demo.rs` does not compile: `PageSequence` has three more fields
+- [ ] `generate_japanese_pdfs.rs` reads files from `/tmp` that nothing creates
+- [ ] The examples are no Cargo targets, so nothing compiles them
+- [ ] Most conformance tests check only that the conversion succeeds
+- [ ] `fuzz/` needs a `[workspace]` table of its own, and `fuzz_layout` an entry in its manifest
+- [ ] `benches/parsing.rs` is in no manifest; it needs `harness = false`
+- [ ] `fop-core/src/elements/` (`list.rs`, `table.rs`) is not compiled: use or delete it
+- [ ] The packages on crates.io contain no LICENSE file
+
+## Audit Findings (2026-06-23) — Discovered Gaps (fabrication audit, branch 0.1.3)
+
+A deep audit (beyond the loud-marker scan) found genuine gaps the checklists below
+over-claim as done. Build/tests/clippy are green, but these are real correctness /
+fidelity / security defects. This is the live convergence target for this session.
+`[sonnet]` / `[opus]` = implementation model routing.
+
+### Milestone 1 — Contained fixes (file-isolated, low cascade risk)
+- [x] [sonnet] AES-256 encryption uses deterministic SHA-derived salts/IVs → use an OS CSPRNG (`getrandom`, pure Rust; not `rand`) (`fop-render/src/pdf/security.rs:308-316,626-633`)
+- [x] [sonnet] ParallelRenderer builds an empty font cache → custom/embedded fonts silently become Helvetica under `--jobs N` (`fop-render/src/parallel.rs:45-53`)
+- [x] [sonnet] PNG indexed-color decoded as grayscale (index-as-gray) → wrong colors; use `png` EXPAND or palette lookup (`fop-pdf-renderer/src/image.rs:115-118`)
+- [x] [sonnet] PostScript `add_image` draws a gray box, never reads pixel data → emit real Level-2 `image`/`colorimage` (`fop-render/src/ps/mod.rs:499-533`)
+- [x] [sonnet] `font-size="1.5em"` stored as Percentage but `extract_font_size` ignores it → silently 12pt; add a Percentage arm resolving vs parent (`fop-core/.../builder/property_parser.rs` + `fop-layout/.../properties/extraction.rs`)
+- [x] [sonnet] FontRegistry's 14 standard fonts share 5 metrics objects → bold/italic use regular widths; add real AFM bold/oblique metrics (`fop-types/src/font_metrics.rs:724-756`)
+- [x] [sonnet] Inheritance registry lists only 14 of ~60 inheritable XSL-FO properties → add the rest from XSL-FO 1.1 §B (`fop-core/src/properties/property_list.rs:13-36`)
+- [x] [sonnet] Block height ignores `line-height` (always = font-size) → read `traits.line_height` (`fop-layout/.../engine/block_layout.rs:60`)
+- [x] [sonnet] Table outer-area height hardcoded 100pt, never updated → sum row heights after `layout_table` (`fop-layout/.../engine/mod.rs:520-549`)
+- [x] [opus] Font subsetting is a no-op (returns full font on both branches) → real TTF subsetting (rebuild glyf/loca/cmap/head/hhea/hmtx/maxp + checksums, or a pure-Rust subsetter) (`fop-render/src/pdf/font.rs:616-644`)
+- [x] [opus] PDF clip paths `W`/`W*` discarded (`path.clear()` "skip for now") → apply tiny-skia clip mask, restore on `Q` (`fop-pdf-renderer/src/content.rs:641-643` + rasterizer)
+- [x] [sonnet] PDF/UA-1 emits `/Marked true` + empty `/StructTreeRoot` → falsely claims compliance; make honest (error or stop emitting false markers) until real tagging exists (`fop-render/src/pdf/document/mod.rs:375-382`)
+
+### Milestone 2 — Layout architecture (LARGE, interdependent; rewrites area-tree geometry → cascades across the 3063-test suite. Do carefully/sequentially; hand off if budget runs out)
+- [x] [opus] `layout_block` emits ONE full-width area per text run — no word-wrap; wire real line-breaking (`fop-layout/.../engine/block_layout.rs:107-144`)
+- [x] [opus] Knuth-Plass breaker ignores glue stretch/shrink (greedy, not optimal) AND is never called by the engine — implement true adjustment-ratio/demerit model + wire it (`fop-layout/src/layout/knuth_plass.rs`)
+- [x] [opus] `PageBreaker::break_into_pages` never reparents areas (page containers stay empty) and is never invoked — real pagination + overflow detection (`fop-layout/src/layout/page_break.rs:65-161`)
+- [x] [opus] Multi-column overflow silently continues in last column instead of paginating (`fop-layout/.../engine/block_layout.rs:362-374`)
+- [x] [opus] `table-layout="auto"` builds an empty grid — cell content never measured; equal-width result (`fop-layout/.../engine/mod.rs:502-518`)
+- [x] [opus] `fo:marker` collection hardcodes `(starts_on_page=true, ends_on_page=true)` → running headers wrong on multi-chapter docs (`fop-layout/.../engine/page_layout.rs:845-848`)
+
+### Docs / honesty
+- [x] Correct the over-claiming `[x]` entries (font subsetting, Knuth-Plass) in this file, per-crate `TODO.md`, and `CHANGELOG.md` so they reflect reality.
+
+### Deferred refinements (surfaced WHILE fixing Milestone 2 — beyond the original audit; honest next layer, NOT regressions)
+- [x] [opus] Block splitting across a page boundary (done 2026-06-23): `split_area` rewritten into a real line-box-boundary splitter that reparents tail lines into a continuation block on the next page; a block taller than a full empty region-body now splits instead of clipping; `keep-together` blocks still move whole. (`page_break.rs` `split_area`/`widow_orphan_split_index`, `pagination.rs` `place_overflowing_block`)
+- [x] [opus] Widow/orphan control wired into the page-break decision (done 2026-06-23): `widow_orphan_split_index` enforces ≥`orphans` head lines and ≥`widows` tail lines at every split point; falls back to whole-block migration when the block has fewer than `widows+orphans` lines.
+- [x] [sonnet] `fo:retrieve-marker` nested inside a block within `fo:static-content` (done 2026-06-23): new `layout_static_block_with_markers` recurses the static-content subtree (Block/BlockContainer) resolving descendant retrieve-markers at their position; normal flow `layout_block` untouched. (`page_layout.rs`)
+- [x] [opus] Newspaper-style multi-column balancing (done 2026-06-23): the final page of a multi-column flow is rebalanced to minimize the maximum column height via binary-search on target height + greedy order-preserving contiguous partition; full intermediate pages stay sequential; forced column/page breaks honored. (`pagination.rs` `balance_multicolumn_page`/`balance_partition`)
+- [x] [opus] Conditional page-master selection (first/last/odd/even `conditional-page-master-reference`) wired into the live pagination path (done 2026-06-23): a page-sequence whose `master-reference` names a `fo:page-sequence-master` now selects a concrete `simple-page-master` **per page** from its `repeatable-page-master-alternatives` and builds that page's own `PageRegionGeometry` (page rect, region-body rect, header/footer/sidebar rects, footnotes). Forward-pass conditions (`first` = sequence index 0, `rest`, `odd`/`even` by absolute page-number parity, `blank` for the even/odd-page break intermediates, `any`) resolve at page construction; `last` resolves in a post-PASS-1 fix-up once the total page count is known. Plain `simple-page-master` references keep the legacy single-geometry path unchanged. (`pagination.rs`, `page_master.rs`, `types.rs`, `pagination_tests.rs`)
+  - [ ] [opus] Deferred sub-item — `last`-conditional differing-body-geometry reflow: when the `last` master's **body box differs** from the forward-pass body box, adopting it would require reflowing the final page's already-placed flow into the new body; that reflow is out of safe scope, so the `last` master is currently left unapplied in that case (the forward geometry is kept) rather than emitting inconsistent geometry. The same-body case (different page/header/footer/sidebar geometry, identical body box) is fully applied.
+- [x] [opus] Streaming engine multi-column + pagination parity (done 2026-06-23): `streaming.rs` now does real single-column height-overflow pagination (blocks migrate to a new page on overflow, keep-group migration via `PageBreaker::can_break_before`, lone-too-tall block kept whole) and multi-column fill (`MultiColumnLayout`, columns left-to-right, new page when the last column fills), honoring forced page/column breaks; a non-committing `measure_block` keeps overflow decisions consistent with emitted Knuth-Plass geometry. Because each streaming page is an independent `AreaTree`, keep-group migration rebuilds the just-completed page from the staying blocks' node ids. (`streaming.rs`, 1543L)
+  - [ ] [opus] Deferred sub-item — newspaper-style final-page column **balancing** in streaming: only the sequential left-to-right column fill (the required parity) is implemented; the engine's `balance_partition`/`balance_columns_needed` are `pub(in crate::layout::engine)` and unreachable from `crate::layout::streaming`. Exposing a thin `pub(crate)` partition entry point on the engine would let streaming reuse it without duplicating the binary-search logic.
+  - [ ] [opus] Deferred sub-item — mid-block line splitting across pages in streaming single-column (currently block-granular overflow, which is the specified parity; per-line splitting needs deep-copying the continuation subtree into the next page's independent tree).
+- [x] [sonnet] Non-BMP (surrogate-pair) text (done 2026-06-23): CID is now uniformly the original TrueType GID (a `u16`) for both BMP and astral chars; `CIDToGIDMap`/`/W`/content-stream/`ToUnicode` all agree; astral scalars round-trip via UTF-16BE surrogate pairs in the `ToUnicode` destination. (`font.rs`, `cidfont.rs`, `document/page.rs`, `fop-pdf-renderer/font.rs`)
+- [x] [sonnet] `pagination.rs` test split (done 2026-06-23): grew to 2085L after block-splitting; test module moved verbatim to sibling `pagination_tests.rs` via `#[path]` → source 960L, tests 1126L, zero test loss. (`pagination.rs`, `pagination_tests.rs`)
+
+---
+
 ## Phase 5: Advanced Features
 
 ### Image Rendering

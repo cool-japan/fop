@@ -1,0 +1,67 @@
+# cargo-deny configuration for the FOP workspace.
+#
+#   cargo deny check bans      # run before every release
+#
+# The crates listed under [bans] have a COOLJAPAN replacement and must not come
+# back as dependencies of this workspace.
+
+[graph]
+all-features = true
+
+[advisories]
+yanked = "warn"
+ignore = []
+
+[licenses]
+allow = [
+    "Apache-2.0",
+    "MIT",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "Zlib",
+    "Unicode-3.0",
+    # jpeg-encoder is derived from the library of the Independent JPEG Group.
+    "IJG",
+]
+confidence-threshold = 0.8
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+deny = [
+    # Reached only through tiny-skia (png) and usvg, which have no other choice
+    # of a deflate crate; pure Rust in this configuration. Our own code uses
+    # oxiarc-deflate and oxiarc-png.
+    { crate = "flate2", wrappers = ["png", "usvg"], use-instead = "oxiarc-deflate" },
+    { crate = "miniz_oxide", wrappers = ["png", "flate2"], use-instead = "oxiarc-deflate" },
+    { crate = "png", wrappers = ["tiny-skia"], use-instead = "oxiarc-png" },
+
+    { crate = "quick-xml", use-instead = "oxixml-quickxml-compat" },
+    { crate = "openblas-src", use-instead = "oxiblas" },
+    { crate = "bincode", use-instead = "oxicode" },
+    { crate = "rustfft", use-instead = "oxifft" },
+    { crate = "z3", use-instead = "oxiz" },
+    { crate = "z3-sys", use-instead = "oxiz" },
+    { crate = "rusqlite", use-instead = "oxisql-sqlite-compat" },
+    { crate = "libsqlite3-sys", use-instead = "oxisql-sqlite-compat" },
+    { crate = "zip", use-instead = "oxiarc-archive" },
+    { crate = "tar", use-instead = "oxiarc-archive" },
+    { crate = "zstd", use-instead = "oxiarc-zstd" },
+    { crate = "zstd-sys", use-instead = "oxiarc-zstd" },
+    { crate = "bzip2", use-instead = "oxiarc-bzip2" },
+    { crate = "bzip2-sys", use-instead = "oxiarc-bzip2" },
+    { crate = "lz4", use-instead = "oxiarc-lz4" },
+    { crate = "lz4-sys", use-instead = "oxiarc-lz4" },
+    { crate = "lz4_flex", use-instead = "oxiarc-lz4" },
+    { crate = "snap", use-instead = "oxiarc-snappy" },
+    { crate = "brotli", use-instead = "oxiarc-brotli" },
+    { crate = "libz-sys", use-instead = "oxiarc-deflate" },
+    { crate = "openssl-sys" },
+    { crate = "ring" },
+    { crate = "aws-lc-sys" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

@@ -2,22 +2,24 @@
 
 [![crates.io](https://img.shields.io/crates/v/fop-pdf-renderer.svg)](https://crates.io/crates/fop-pdf-renderer)
 [![docs.rs](https://docs.rs/fop-pdf-renderer/badge.svg)](https://docs.rs/fop-pdf-renderer)
-[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](https://github.com/cool-japan/fop/blob/main/LICENSE)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](https://github.com/cool-japan/fop/blob/master/LICENSE)
 [![Pure Rust](https://img.shields.io/badge/Pure-Rust-orange.svg)](https://www.rust-lang.org/)
 
 A pure Rust PDF-to-image renderer. Parses PDF documents and rasterizes pages to RGBA/PNG images without any C or native dependencies. Designed to complement the `fop-render` crate by enabling self-contained verification of generated PDF output.
 
+New in 0.1.3: clipping paths and the palettes of indexed images are applied, literal strings are decoded completely, text extraction follows the encoding of simple fonts, and a stray delimiter in page content no longer causes an endless loop. API change: `DrawCommand::DrawGlyph` carries one struct, and all draw commands have a field `clip`.
+
 ## Features
 
-- **Pure Rust** — zero C/C++ or native library dependencies; runs everywhere Rust compiles
-- **PDF parsing** — xref table and xref-stream (PDF 1.5+) cross-reference parsing, indirect object resolution, full page-tree traversal
+- **Pure Rust** — zero C/C++ or native library dependencies
+- **PDF parsing** — xref table and xref-stream (PDF 1.5+) cross-reference parsing, indirect object resolution, full page-tree traversal. Object streams, incremental updates, and encrypted files are not supported; an encrypted file gives white pages and no text, without an error
 - **Content stream interpretation** — tokenizes and interprets PDF content operators (path construction, fills, strokes, text, images, graphics state)
 - **Stream filter decoding** — FlateDecode (zlib/deflate), DCTDecode (JPEG pass-through), ASCIIHexDecode, and chained filter pipelines
 - **Rasterization** — DPI-scalable rendering via [tiny-skia](https://crates.io/crates/tiny-skia); anti-aliased fill and stroke paths, image compositing
 - **Font handling** — embedded TrueType font extraction via [ttf-parser](https://crates.io/crates/ttf-parser); ToUnicode CMap decoding; composite (Type0) font support
-- **PNG output** — lossless RGBA PNG encoding via the [png](https://crates.io/crates/png) crate
+- **PNG output** — lossless RGBA PNG encoding via the [oxiarc-png](https://crates.io/crates/oxiarc-png) crate
 - **CLI tool** — `fop-render-pdf` binary for batch and single-page rendering from the command line
-- **Graceful error handling** — structured `PdfRenderError` enum with descriptive variants; no panics on malformed input
+- **Error handling** — structured `PdfRenderError` enum with descriptive variants
 
 ## Installation
 
@@ -31,7 +33,7 @@ Or add it manually to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-fop-pdf-renderer = "0.1"
+fop-pdf-renderer = "0.1.3"
 ```
 
 ## Usage
@@ -121,7 +123,7 @@ fn main() -> fop_pdf_renderer::Result<()> {
     println!("{}x{} image, {} bytes", w, h, rgba.len());
 
     // Save to disk
-    page.save_png("/tmp/rendered.png")?;
+    page.save_png("rendered.png")?;
 
     Ok(())
 }
@@ -194,7 +196,7 @@ fop-render-pdf document.pdf page-%d.png --all
 fop-render-pdf document.pdf page-%d.png --all --dpi 72
 ```
 
-The tool prints progress to stderr and exits with a non-zero status on error, making it safe to use in shell pipelines and CI scripts.
+The tool prints progress to stderr and exits with status 1 on error. Two cases give status 0 all the same: a missing argument, and an encrypted input file.
 
 ## Public API Summary
 
@@ -207,7 +209,8 @@ The tool prints progress to stderr and exits with a non-zero status on error, ma
 | `PdfRenderer::save_as_png(idx, path, dpi)` | Render and write a PNG file |
 | `PdfRenderer::render_all_pages(dpi)` | Render every page, return `Vec<Vec<u8>>` (PNG bytes) |
 | `PdfRenderer::extract_text(page_index)` | Extract text content from a page by decoding ToUnicode CMaps; returns `Result<String>` |
-| `PdfRenderer::extract_all_text()` | Extract text from all pages; returns `Result<Vec<String>>` |
+| `PdfRenderer::extract_all_text()` | Extract text from all pages, separated by blank lines; returns `Result<String>` |
+| `PdfRenderer::extract_xmp_metadata()` | Return the XMP metadata of the document as `Option<String>` |
 | `RasterPage` | Rasterized page: `width`, `height`, `pixels` (RGBA) |
 | `RasterPage::to_png()` | Encode pixels as PNG, returning `Vec<u8>` |
 | `RasterPage::save_png(path)` | Encode and write PNG to a file path |
@@ -220,20 +223,24 @@ This crate currently has no optional Cargo feature flags. All capabilities are e
 
 ## Architecture
 
-The `fop-pdf-renderer` crate is a standalone component within the FOP workspace, with no internal dependencies on `fop-types`, `fop-core`, or `fop-layout`. It can be used independently for any PDF rendering task.
+The `fop-pdf-renderer` crate is a standalone component within the FOP workspace, with no internal dependencies on `fop-types`, `fop-core`, or `fop-layout`. It can be used on its own.
 
-The crate comprises approximately **6,200 lines** across 10 Rust source files (5,040 lines of code), contributing to the FOP workspace total of **15,357 lines**.
+The crate has 8,481 lines in 12 Rust source files (6,596 lines of code).
 
 Key internal modules:
 
 | Module | Responsibility |
 |---|---|
-| `parser` | PDF cross-reference table/stream parsing, object resolution |
+| `parser` | PDF cross-reference table/stream parsing, object resolution, stream decompression |
 | `content` | Content stream tokenization and operator interpretation |
-| `filters` | Stream decompression (FlateDecode, DCTDecode, ASCIIHexDecode) |
-| `fonts` | TrueType font extraction, CMap decoding, composite font support |
+| `graphics` | Graphics state (colors, transformation matrix, clipping) |
+| `font` | TrueType font extraction, CMap decoding, composite font support |
+| `glyph` | Glyph outlines and substitutes for the 14 standard fonts |
+| `image` | Decoding of image XObjects |
+| `text`, `text_extract` | Text state and text extraction |
 | `rasterizer` | Page rasterization via tiny-skia (paths, fills, strokes, images) |
-| `renderer` | High-level `PdfRenderer` API orchestrating parse → render → encode |
+
+The root module holds `PdfRenderer`, which runs parse → render → encode.
 
 ## Integration with fop-render
 
@@ -252,7 +259,7 @@ fn verify_pdf(pdf_bytes: &[u8]) -> fop_pdf_renderer::Result<()> {
 
 ## Testing
 
-The crate includes a comprehensive test suite with **251 tests**:
+The crate includes a comprehensive test suite with **278 tests**:
 
 ```bash
 # Run all tests
@@ -270,9 +277,9 @@ Tests cover PDF parsing, cross-reference resolution, content stream interpretati
 |---|---|
 | `thiserror` 2.0 | Derive-based error type definitions |
 | `log` 0.4 | Structured logging facade |
-| `flate2` 1.1 | FlateDecode (zlib/deflate) stream decompression |
+| `oxiarc-deflate` 0.4.2 | FlateDecode (zlib/deflate) stream decompression |
 | `ttf-parser` 0.25 | TrueType/OpenType font outline parsing |
-| `png` 0.18 | PNG encoding |
+| `oxiarc-png` 0.4.2 | PNG encoding (used under the name `png`) |
 | `jpeg-decoder` 0.3 | DCT/JPEG image decoding |
 | `tiny-skia` 0.12 | Software 2D rasterizer (paths, fills, strokes, anti-aliasing) |
 
@@ -282,19 +289,18 @@ All dependencies are pure Rust with no C or Fortran build dependencies.
 
 | Crate | Description |
 |---|---|
-| [`fop`](https://crates.io/crates/fop) | Top-level FOP workspace re-export |
-| [`fop-types`](https://crates.io/crates/fop-types) | XSL-FO type definitions and property value types |
+| [`fop-types`](https://crates.io/crates/fop-types) | Core types (lengths, colors, geometry, font metrics) |
 | [`fop-core`](https://crates.io/crates/fop-core) | XSL-FO XML parser and document model |
 | [`fop-layout`](https://crates.io/crates/fop-layout) | Page layout engine (area tree, pagination, breaking) |
-| [`fop-render`](https://crates.io/crates/fop-render) | PDF/PostScript/SVG output backends |
+| [`fop-render`](https://crates.io/crates/fop-render) | Output as PDF, SVG, PostScript, PNG/JPEG, and text |
 | [`fop-cli`](https://crates.io/crates/fop-cli) | Command-line interface for the FOP pipeline |
-| [`fop-wasm`](https://crates.io/crates/fop-wasm) | WebAssembly bindings for browser-based rendering |
-| [`fop-python`](https://crates.io/crates/fop-python) | Python bindings via PyO3/Maturin |
+| [`fop-wasm`](https://www.npmjs.com/package/@cooljapan/fop) | WebAssembly bindings (npm package `@cooljapan/fop`) |
+| [`fop-python`](https://pypi.org/project/fop2/) | Python bindings (PyPI package `fop2`) |
 
 ## License
 
-Copyright 2024-2026 COOLJAPAN OU (Team Kitasan)
+Copyright 2024-2026 COOLJAPAN OU (Team KitaSan)
 
-Licensed under the [Apache License, Version 2.0](https://github.com/cool-japan/fop/blob/main/LICENSE).
+Licensed under the [Apache License, Version 2.0](https://github.com/cool-japan/fop/blob/master/LICENSE).
 
 Unless required by applicable law or agreed to in writing, software distributed under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the specific language governing permissions and limitations under the License.

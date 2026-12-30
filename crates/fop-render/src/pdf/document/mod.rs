@@ -2,6 +2,7 @@
 //!
 //! Represents the internal structure of a PDF file.
 
+mod encrypt;
 pub mod gradient;
 pub mod outline;
 pub mod page;
@@ -18,8 +19,9 @@ use crate::pdf::compliance::{
     generate_xmp_metadata, reconcile_xmp, PdfCompliance, SRGB_ICC_PROFILE,
 };
 use crate::pdf::image::ImageXObject;
-use crate::pdf::security::EncryptionDict;
+use crate::pdf::security::{EncryptionAlgorithm, EncryptionDict};
 
+use encrypt::encrypt_objects;
 use gradient::write_gradient_objects;
 use outline::{count_outline_objects, write_outline_objects};
 
@@ -39,6 +41,7 @@ impl PdfDocument {
             encryption: None,
             file_id: None,
             compliance: PdfCompliance::Standard,
+            destinations: Default::default(),
             xmp_metadata: None,
         }
     }
@@ -56,7 +59,22 @@ impl PdfDocument {
     /// # Errors
     /// Returns an error if PDF/A compliance is requested together with encryption,
     /// since PDF/A-1b (ISO 19005-1) forbids encryption.
+    ///
+    /// Returns an error if PDF/UA-1 compliance is requested, because ISO 14289-1
+    /// requires a complete tagged-PDF structure tree (StructTreeRoot with real `K`
+    /// kids, `BDC`/`EMC` marked-content operators in every page stream, etc.) that
+    /// this implementation does not yet produce.  Emitting `/Marked true` and an
+    /// empty StructTreeRoot would be a false conformance claim rejected by veraPDF
+    /// and PAC.  Full tagged-PDF support is planned for a future release.
     pub fn set_compliance(&mut self, compliance: PdfCompliance) -> Result<()> {
+        if compliance.requires_pdfua() {
+            return Err(FopError::Generic(
+                "PDF/UA-1 tagged-PDF output is not yet implemented: \
+                 ISO 14289-1 requires a complete structure tree with marked-content \
+                 operators; a future release will add this feature"
+                    .to_string(),
+            ));
+        }
         if compliance.requires_pdfa() && self.encryption.is_some() {
             return Err(FopError::Generic(
                 "PDF/A-1b compliance is incompatible with encryption (ISO 19005-1 §6.1.1)"
@@ -73,6 +91,7 @@ impl PdfDocument {
 
     /// Add a page to the document
     pub fn add_page(&mut self, page: PdfPage) {
+        page.record_utf16_text(&mut self.font_manager);
         self.pages.push(page);
     }
 
@@ -128,8 +147,9 @@ impl PdfDocument {
 
     /// Set encryption for the document
     ///
-    /// When encryption is set, `to_bytes()` will encrypt all content streams
-    /// and string objects, and include the /Encrypt dictionary in the trailer.
+    /// When encryption is set, `to_bytes()` encrypts all strings and streams of
+    /// the document, metadata, fonts and images included, and writes the /Encrypt
+    /// dictionary. `file_id` is the ID that the encryption was computed with.
     ///
     /// # Errors
     /// Returns an error if PDF/A compliance mode is active, since PDF/A-1b
@@ -146,15 +166,6 @@ impl PdfDocument {
         Ok(())
     }
 
-    /// Encrypt data for a specific PDF object (if encryption is enabled)
-    fn encrypt_stream(&self, data: &[u8], obj_num: u32) -> Vec<u8> {
-        if let Some(ref enc) = self.encryption {
-            enc.encrypt_data(data, obj_num, 0)
-        } else {
-            data.to_vec()
-        }
-    }
-
     /// Embed a TrueType font and return its index
     ///
     /// # Arguments
@@ -167,12 +178,38 @@ impl PdfDocument {
     }
 
     /// Generate PDF bytes
+    ///
+    /// # Errors
+    /// Returns an error if the active compliance mode includes PDF/UA-1, because
+    /// the required tagged-PDF structure tree is not yet implemented.
     pub fn to_bytes(&self) -> Result<Vec<u8>> {
+        // Belt-and-suspenders: `set_compliance` already rejects pdfua, but the
+        // `compliance` field is `pub`, so a caller might set it directly.
+        if self.compliance.requires_pdfua() {
+            return Err(FopError::Generic(
+                "PDF/UA-1 tagged-PDF output is not yet implemented: \
+                 ISO 14289-1 requires a complete structure tree with marked-content \
+                 operators; a future release will add this feature"
+                    .to_string(),
+            ));
+        }
+
         let mut bytes = Vec::new();
         let mut xref_offsets = Vec::new();
 
+        // AES-256 came with PDF 2.0; readers know it as an extension of PDF 1.7.
+        let aes256 = self
+            .encryption
+            .as_ref()
+            .is_some_and(|enc| enc.algorithm == EncryptionAlgorithm::Aes256);
+        let version = if aes256 && self.version.as_str() < "1.7" {
+            "1.7"
+        } else {
+            &self.version
+        };
+
         // PDF header
-        bytes.extend_from_slice(format!("%PDF-{}\n", self.version).as_bytes());
+        bytes.extend_from_slice(format!("%PDF-{}\n", version).as_bytes());
         bytes.extend_from_slice(b"%\xE2\xE3\xCF\xD3\n"); // Binary marker
 
         // Object 0 is always free
@@ -193,7 +230,6 @@ impl PdfDocument {
         //   xmp_obj_id       : XMP metadata stream (if any compliance mode)
         //   output_intent_id : OutputIntent dict   (if PDF/A)
         //   icc_profile_id   : ICC profile stream  (if PDF/A)
-        //   struct_tree_id   : StructTreeRoot       (if PDF/UA)
         let font_obj_id = 3;
         let first_outline_obj_id = 4;
         let num_embedded_fonts = self.font_manager.font_count();
@@ -204,7 +240,7 @@ impl PdfDocument {
         let compliance_base_id = encrypt_obj_id + encrypt_obj_count;
         let needs_compliance = self.compliance != PdfCompliance::Standard;
         // needs_xmp is true whenever we have a user-supplied XMP packet OR a non-standard
-        // compliance mode (PDF/A-1b or PDF/UA-1 both require an /Metadata stream).
+        // compliance mode (PDF/A-1b requires an /Metadata stream).
         let needs_xmp = needs_compliance || self.xmp_metadata.is_some();
         let xmp_obj_count = if needs_xmp { 1 } else { 0 };
         let xmp_obj_id = compliance_base_id; // only valid when needs_xmp
@@ -215,13 +251,7 @@ impl PdfDocument {
         };
         let output_intent_obj_id = compliance_base_id + xmp_obj_count; // only valid when pdfa
         let icc_profile_obj_id = output_intent_obj_id + 1; // only valid when pdfa
-        let struct_tree_obj_count = if self.compliance.requires_pdfua() {
-            1
-        } else {
-            0
-        };
-        let struct_tree_obj_id = compliance_base_id + xmp_obj_count + oi_obj_count; // only valid when pdfua
-        let total_compliance_obj_count = xmp_obj_count + oi_obj_count + struct_tree_obj_count;
+        let total_compliance_obj_count = xmp_obj_count + oi_obj_count;
 
         let first_embedded_font_obj_id = compliance_base_id + total_compliance_obj_count;
 
@@ -247,17 +277,14 @@ impl PdfDocument {
                 format!("/OutputIntents [{} 0 R]\n", output_intent_obj_id).as_bytes(),
             );
         }
-        if self.compliance.requires_pdfua() {
-            bytes.extend_from_slice(b"/MarkInfo <<\n/Marked true\n>>\n");
-            let lang = self.info.lang.as_deref().unwrap_or("en-US");
-            bytes.extend_from_slice(format!("/Lang ({})\n", lang).as_bytes());
+        if let Some(ref lang) = self.info.lang {
+            // Add /Lang to catalog when xml:lang is specified
+            bytes.extend_from_slice(format!("/Lang {}\n", outline::text_string(lang)).as_bytes());
+        }
+        if version == "1.7" && aes256 {
             bytes.extend_from_slice(
-                format!("/StructTreeRoot {} 0 R\n", struct_tree_obj_id).as_bytes(),
+                b"/Extensions << /ADBE << /BaseVersion /1.7 /ExtensionLevel 8 >> >>\n",
             );
-            bytes.extend_from_slice(b"/ViewerPreferences <<\n/DisplayDocTitle true\n>>\n");
-        } else if let Some(ref lang) = self.info.lang {
-            // Add /Lang to catalog even without PDF/UA when xml:lang is specified
-            bytes.extend_from_slice(format!("/Lang ({})\n", lang).as_bytes());
         }
 
         bytes.extend_from_slice(b">>\n");
@@ -302,17 +329,20 @@ impl PdfDocument {
         bytes.extend_from_slice(b"/Type /Font\n");
         bytes.extend_from_slice(b"/Subtype /Type1\n");
         bytes.extend_from_slice(b"/BaseFont /Helvetica\n");
+        bytes.extend_from_slice(b"/Encoding /WinAnsiEncoding\n");
         bytes.extend_from_slice(b">>\n");
         bytes.extend_from_slice(b"endobj\n");
 
         // Generate outline objects if present
         if let Some(ref outline) = self.outline {
+            let heights = self.pages.iter().map(|page| page.height);
+            let pages: Vec<_> = page_obj_ids.iter().copied().zip(heights).collect();
             write_outline_objects(
                 outline,
                 &mut bytes,
                 &mut xref_offsets,
                 first_outline_obj_id,
-                &page_obj_ids,
+                &pages,
             );
         }
 
@@ -372,15 +402,6 @@ impl PdfDocument {
             bytes.extend_from_slice(b"\nendstream\nendobj\n");
         }
 
-        if self.compliance.requires_pdfua() {
-            // StructTreeRoot — minimal structure tree required by PDF/UA-1
-            xref_offsets.push(bytes.len());
-            bytes.extend_from_slice(format!("{} 0 obj\n", struct_tree_obj_id).as_bytes());
-            bytes.extend_from_slice(b"<<\n");
-            bytes.extend_from_slice(b"/Type /StructTreeRoot\n");
-            bytes.extend_from_slice(b">>\nendobj\n");
-        }
-
         // Generate embedded font objects (6 objects per font: descriptor, stream, CIDFont, Type0, ToUnicode, CIDToGIDMap)
         if num_embedded_fonts > 0 {
             use crate::pdf::font::{
@@ -393,17 +414,14 @@ impl PdfDocument {
                 .generate_font_objects(first_embedded_font_obj_id)?;
 
             for (
-                font_idx,
-                (
-                    descriptor_id,
-                    stream_id,
-                    cidfont_id,
-                    type0_dict_id,
-                    to_unicode_id,
-                    cidtogidmap_id,
-                    font,
-                ),
-            ) in font_objects.iter().enumerate()
+                descriptor_id,
+                stream_id,
+                cidfont_id,
+                type0_dict_id,
+                to_unicode_id,
+                cidtogidmap_id,
+                font,
+            ) in font_objects.iter()
             {
                 // Font descriptor object
                 xref_offsets.push(bytes.len());
@@ -446,18 +464,11 @@ impl PdfDocument {
                 bytes.extend_from_slice(cmap_content.as_bytes());
                 bytes.extend_from_slice(b"\nendstream\nendobj\n");
 
-                // CIDToGIDMap stream object
-                // Get the subsetter for this font to find used characters
-                let used_chars = if let Some(subsetter) = self.font_manager.get_subsetter(font_idx)
-                {
-                    subsetter.used_chars()
-                } else {
-                    &std::collections::BTreeSet::new()
-                };
-
+                // CIDToGIDMap stream object.
+                // Per the module-level CID invariant: CID = original GID, value = new GID.
                 let cidtogidmap_data = crate::pdf::cidfont::generate_cidtogidmap_stream(
                     &font.char_to_glyph,
-                    used_chars,
+                    &font.char_to_orig_glyph,
                 );
 
                 xref_offsets.push(bytes.len());
@@ -605,8 +616,8 @@ impl PdfDocument {
             bytes.extend_from_slice(b">>\n");
             bytes.extend_from_slice(b"endobj\n");
 
-            // Content stream object second (encrypt if needed)
-            let stream_data = self.encrypt_stream(&page.content, content_obj_id as u32);
+            // Content stream object second
+            let stream_data = page.content_with_glyph_ids(&self.font_manager);
             xref_offsets.push(bytes.len());
             bytes.extend_from_slice(format!("{} 0 obj\n", content_obj_id).as_bytes());
             bytes.extend_from_slice(b"<<\n");
@@ -652,12 +663,15 @@ impl PdfDocument {
                             bytes.extend_from_slice(b">>\n");
                         }
                         LinkDestination::Internal(dest_id) => {
-                            // For internal destinations, we would need to resolve the ID to a page
-                            // For now, use a named destination
-                            bytes.extend_from_slice(
-                                format!("/Dest ({})\n", outline::escape_pdf_string(dest_id))
-                                    .as_bytes(),
-                            );
+                            let dest = match self.destinations.get(dest_id) {
+                                Some(&(page, top)) if page < self.pages.len() => {
+                                    let y = self.pages[page].height - top;
+                                    outline::page_destination(page_obj_ids[page], y)
+                                }
+                                // A name, for an element that is not in the document
+                                _ => format!("({})", outline::escape_pdf_string(dest_id)),
+                            };
+                            bytes.extend_from_slice(format!("/Dest {}\n", dest).as_bytes());
                         }
                     }
 
@@ -667,6 +681,33 @@ impl PdfDocument {
                     annot_obj_id += 1;
                 }
             }
+        }
+
+        // Document information, if any metadata is present
+        let info_entries = [
+            ("Title", &self.info.title),
+            ("Author", &self.info.author),
+            ("Subject", &self.info.subject),
+            ("CreationDate", &self.info.creation_date),
+        ];
+        let info_obj_id = xref_offsets.len();
+        let has_info = info_entries.iter().any(|(_, value)| value.is_some());
+        if has_info {
+            xref_offsets.push(bytes.len());
+            bytes.extend_from_slice(format!("{} 0 obj\n<<\n", info_obj_id).as_bytes());
+            for (name, value) in info_entries {
+                if let Some(value) = value {
+                    bytes.extend_from_slice(
+                        format!("/{} {}\n", name, outline::text_string(value)).as_bytes(),
+                    );
+                }
+            }
+            bytes.extend_from_slice(b">>\nendobj\n");
+        }
+
+        // All objects are written: encrypt their strings and streams
+        if let Some(ref enc) = self.encryption {
+            (bytes, xref_offsets) = encrypt_objects(&bytes, &xref_offsets, encrypt_obj_id, enc)?;
         }
 
         // Cross-reference table
@@ -698,43 +739,8 @@ impl PdfDocument {
             bytes.extend_from_slice(format!("/ID [<{}> <{}>]\n", hex, hex).as_bytes());
         }
 
-        // Add document info if any metadata is present
-        if self.info.title.is_some()
-            || self.info.author.is_some()
-            || self.info.subject.is_some()
-            || self.info.creation_date.is_some()
-        {
-            bytes.extend_from_slice(b"/Info <<\n");
-
-            if let Some(ref title) = self.info.title {
-                bytes.extend_from_slice(
-                    format!("  /Title ({})\n", outline::escape_pdf_string(title)).as_bytes(),
-                );
-            }
-
-            if let Some(ref author) = self.info.author {
-                bytes.extend_from_slice(
-                    format!("  /Author ({})\n", outline::escape_pdf_string(author)).as_bytes(),
-                );
-            }
-
-            if let Some(ref subject) = self.info.subject {
-                bytes.extend_from_slice(
-                    format!("  /Subject ({})\n", outline::escape_pdf_string(subject)).as_bytes(),
-                );
-            }
-
-            if let Some(ref creation_date) = self.info.creation_date {
-                bytes.extend_from_slice(
-                    format!(
-                        "  /CreationDate ({})\n",
-                        outline::escape_pdf_string(creation_date)
-                    )
-                    .as_bytes(),
-                );
-            }
-
-            bytes.extend_from_slice(b">>\n");
+        if has_info {
+            bytes.extend_from_slice(format!("/Info {} 0 R\n", info_obj_id).as_bytes());
         }
 
         bytes.extend_from_slice(b">>\n");
@@ -1167,7 +1173,24 @@ mod tests_document_comprehensive {
         let doc = PdfDocument::new();
         let bytes = doc.to_bytes().expect("test: should succeed");
         let s = String::from_utf8_lossy(&bytes);
-        assert!(!s.contains("/Info <<"));
+        assert!(!s.contains("/Info"));
+    }
+
+    #[test]
+    fn test_info_is_an_object_and_its_text_is_unicode() {
+        let mut doc = PdfDocument::new();
+        doc.info.title = Some("Zwölf 語".to_string());
+        doc.info.author = Some("Plain (text)".to_string());
+        let bytes = doc.to_bytes().expect("test: should succeed");
+        let s = String::from_utf8_lossy(&bytes);
+        let info = "<<\n/Title <FEFF005A007700F6006C006600208A9E>\n/Author (Plain \\(text\\))\n>>";
+        assert!(s.contains(info), "{s}");
+        let id = s
+            .split(&format!(" 0 obj\n{info}"))
+            .next()
+            .and_then(|before| before.rsplit('\n').next())
+            .expect("test: object number");
+        assert!(s.contains(&format!("/Info {id} 0 R\n")), "{s}");
     }
 
     #[test]
@@ -1526,5 +1549,62 @@ mod tests_document_comprehensive {
         );
         // The unescaped form must NOT appear
         assert!(!content.contains("/Title ((parenthesised))"));
+    }
+
+    // ── PDF/UA-1 honest error tests ───────────────────────────────────────────
+
+    /// `set_compliance(PdfUA1)` must return an error rather than silently
+    /// producing a PDF that falsely claims UA-1 conformance with an empty
+    /// StructTreeRoot (which veraPDF/PAC would reject).
+    #[test]
+    fn test_set_compliance_pdfua1_returns_not_implemented_error() {
+        use crate::pdf::compliance::PdfCompliance;
+        let mut doc = PdfDocument::new();
+        let result = doc.set_compliance(PdfCompliance::PdfUA1);
+        assert!(
+            result.is_err(),
+            "PDF/UA-1 set_compliance must return Err (tagged-PDF not implemented)"
+        );
+        let msg = result.unwrap_err().to_string();
+        assert!(
+            msg.contains("PDF/UA-1"),
+            "Error message must mention PDF/UA-1; got: {msg}"
+        );
+    }
+
+    /// `set_compliance(PdfA1bUA1)` must also error because the UA-1 part
+    /// is not implemented regardless of the PDF/A-1b part.
+    #[test]
+    fn test_set_compliance_pdfa1bua1_returns_not_implemented_error() {
+        use crate::pdf::compliance::PdfCompliance;
+        let mut doc = PdfDocument::new();
+        let result = doc.set_compliance(PdfCompliance::PdfA1bUA1);
+        assert!(
+            result.is_err(),
+            "PDF/A-1b+UA-1 set_compliance must return Err (UA-1 tagged-PDF not implemented)"
+        );
+        let msg = result.unwrap_err().to_string();
+        assert!(
+            msg.contains("PDF/UA-1"),
+            "Error message must mention PDF/UA-1; got: {msg}"
+        );
+    }
+
+    /// Even if a caller bypasses `set_compliance` by writing to the `pub`
+    /// `compliance` field directly, `to_bytes()` must still return an error
+    /// rather than emit false `/Marked true` + empty StructTreeRoot markers.
+    #[test]
+    fn test_to_bytes_pdfua1_via_direct_field_returns_error() {
+        use crate::pdf::compliance::PdfCompliance;
+        let mut doc = PdfDocument::new();
+        // Bypass set_compliance by writing the field directly.
+        doc.compliance = PdfCompliance::PdfUA1;
+        let result = doc.to_bytes();
+        assert!(
+            result.is_err(),
+            "to_bytes() with PdfUA1 compliance must return Err, not a non-conformant PDF"
+        );
+        // Also verify the false markers are absent — to_bytes errored before writing them.
+        // (The error path means no bytes are returned, so there is nothing to scan.)
     }
 }

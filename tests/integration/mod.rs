@@ -22,6 +22,7 @@ mod conformance_realworld;
 mod conformance_table_extended;
 mod error_tests;
 mod i18n_tests;
+mod pdf_output_regressions;
 mod real_world_tests;
 mod regression_tests;
 mod table_tests;

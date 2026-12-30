@@ -83,13 +83,7 @@ fn main() -> Result<()> {
         allow_print_high_quality: false,
     };
 
-    apply_encryption(
-        &mut pdf_doc,
-        "owner123",
-        "user123",
-        max_security,
-        "max_security",
-    )?;
+    apply_encryption(&mut pdf_doc, "owner123", "user123", max_security)?;
     std::fs::write("/tmp/encrypted_max_security.pdf", pdf_doc.to_bytes()?)?;
     println!("   → Saved to: /tmp/encrypted_max_security.pdf");
     println!("   → Owner password: owner123");
@@ -112,13 +106,7 @@ fn main() -> Result<()> {
         allow_print_high_quality: true,
     };
 
-    apply_encryption(
-        &mut pdf_doc,
-        "ownerview",
-        "userview",
-        view_only,
-        "view_only",
-    )?;
+    apply_encryption(&mut pdf_doc, "ownerview", "userview", view_only)?;
     std::fs::write("/tmp/encrypted_view_only.pdf", pdf_doc.to_bytes()?)?;
     println!("   → Saved to: /tmp/encrypted_view_only.pdf");
     println!("   → Owner password: ownerview");
@@ -141,13 +129,7 @@ fn main() -> Result<()> {
         allow_print_high_quality: true,
     };
 
-    apply_encryption(
-        &mut pdf_doc,
-        "ownercollab",
-        "usercollab",
-        collab,
-        "collaboration",
-    )?;
+    apply_encryption(&mut pdf_doc, "ownercollab", "usercollab", collab)?;
     std::fs::write("/tmp/encrypted_collaboration.pdf", pdf_doc.to_bytes()?)?;
     println!("   → Saved to: /tmp/encrypted_collaboration.pdf");
     println!("   → Owner password: ownercollab");
@@ -167,7 +149,7 @@ fn main() -> Result<()> {
         ..Default::default()
     };
 
-    apply_encryption(&mut pdf_doc, "owneronly", "", restricted, "no_user_pwd")?;
+    apply_encryption(&mut pdf_doc, "owneronly", "", restricted)?;
     std::fs::write("/tmp/encrypted_no_user_password.pdf", pdf_doc.to_bytes()?)?;
     println!("   → Saved to: /tmp/encrypted_no_user_password.pdf");
     println!("   → Owner password: owneronly");
@@ -190,10 +172,9 @@ fn apply_encryption(
     owner_pwd: &str,
     user_pwd: &str,
     permissions: PdfPermissions,
-    label: &str,
 ) -> Result<()> {
     let security = PdfSecurity::new(owner_pwd, user_pwd, permissions);
-    let file_id = fop_render::pdf::security::generate_file_id(&format!("example-{}", label));
+    let file_id = fop_render::pdf::security::random_file_id();
     let encryption_dict = security.compute_encryption_dict(&file_id);
 
     println!("   → Encryption key length: {} bits", encryption_dict.key_length);

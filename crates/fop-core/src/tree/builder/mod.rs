@@ -9,10 +9,11 @@ mod node_factory;
 mod property_parser;
 mod xmlns;
 
-use crate::properties::PropertyList;
+use crate::properties::{PropertyId, PropertyList, PropertyValue};
 use crate::tree::{FoArena, FoNode, FoNodeData, NodeId};
 use crate::xml::XmlParser;
 use crate::{FopError, Result};
+use fop_types::Length;
 use quick_xml::events::Event;
 use std::collections::BTreeSet;
 use std::io::BufRead;
@@ -55,7 +56,26 @@ pub struct FoTreeBuilder<'a> {
     /// buffer.  The namespace context tracks which `xmlns:` declarations need
     /// injecting when the packet is finalised.
     xmp_buffer: Option<CaptureNs>,
+    /// Computed values of the [`INHERITED`] properties for each open element
+    inherited: Vec<Vec<(PropertyId, PropertyValue)>>,
 }
+
+/// Text properties that an element without a value of its own takes from its
+/// parent. Indents are inherited too, but the layout engine resolves those.
+const INHERITED: [PropertyId; 12] = [
+    PropertyId::Color,
+    PropertyId::FontFamily,
+    PropertyId::FontSize,
+    PropertyId::FontStretch,
+    PropertyId::FontStyle,
+    PropertyId::FontVariant,
+    PropertyId::FontWeight,
+    PropertyId::LetterSpacing,
+    PropertyId::LineHeight,
+    PropertyId::TextAlign,
+    PropertyId::TextTransform,
+    PropertyId::WordSpacing,
+];
 
 impl<'a> FoTreeBuilder<'a> {
     /// Create a new tree builder
@@ -68,6 +88,7 @@ impl<'a> FoTreeBuilder<'a> {
             foreign_object_node: None,
             non_fo_depth: 0,
             xmp_buffer: None::<CaptureNs>,
+            inherited: Vec::new(),
         }
     }
 
@@ -117,12 +138,12 @@ impl<'a> FoTreeBuilder<'a> {
     ) -> Result<()> {
         // ── Block A: XMP packet capture ──────────────────────────────────────────
         if self.xmp_buffer.is_some() {
-            return self.handle_xmp_event(event, parser);
+            return self.handle_xmp_event(event);
         }
 
         // ── Block B: foreign-object child capture ────────────────────────────────
         if self.foreign_object_depth > 0 {
-            return self.handle_foreign_child_event(event, parser);
+            return self.handle_foreign_child_event(event);
         }
 
         // ── Block C: main FO parse ───────────────────────────────────────────────
@@ -197,11 +218,7 @@ impl<'a> FoTreeBuilder<'a> {
     }
 
     /// Handle an event while inside the XMP packet capture mode.
-    fn handle_xmp_event<R: BufRead>(
-        &mut self,
-        event: &Event<'static>,
-        parser: &XmlParser<R>,
-    ) -> Result<()> {
+    fn handle_xmp_event(&mut self, event: &Event<'static>) -> Result<()> {
         match event {
             Event::Start(start) => {
                 let raw = std::str::from_utf8(start.as_ref())
@@ -271,9 +288,8 @@ impl<'a> FoTreeBuilder<'a> {
                 }
             }
             Event::Text(text) => {
-                let text_content = parser.extract_text(text).unwrap_or_default();
                 if let Some(cap) = &mut self.xmp_buffer {
-                    cap.buffer.push_str(&text_content);
+                    cap.buffer.push_str(&String::from_utf8_lossy(text));
                 }
             }
             Event::CData(cdata) => {
@@ -298,11 +314,7 @@ impl<'a> FoTreeBuilder<'a> {
     }
 
     /// Handle an event while inside a foreign-object child element capture.
-    fn handle_foreign_child_event<R: BufRead>(
-        &mut self,
-        event: &Event<'static>,
-        parser: &XmlParser<R>,
-    ) -> Result<()> {
+    fn handle_foreign_child_event(&mut self, event: &Event<'static>) -> Result<()> {
         match event {
             Event::Start(start) => {
                 let raw = std::str::from_utf8(start.as_ref())
@@ -332,8 +344,8 @@ impl<'a> FoTreeBuilder<'a> {
                 // When depth returns to 0 the child root element is closed; nothing more to do here
             }
             Event::Text(text) => {
-                let text_content = parser.extract_text(text).unwrap_or_default();
-                self.foreign_xml_buffer.push_str(&text_content);
+                self.foreign_xml_buffer
+                    .push_str(&String::from_utf8_lossy(text));
             }
             Event::CData(cdata) => {
                 let raw = std::str::from_utf8(cdata.as_ref()).unwrap_or("");
@@ -425,7 +437,6 @@ impl<'a> FoTreeBuilder<'a> {
         start: &quick_xml::events::BytesStart,
         parser: &XmlParser<impl BufRead>,
     ) -> Result<()> {
-        // Create property list (inheritance will be resolved when properties are accessed)
         let mut properties = PropertyList::new();
 
         // Parse attributes into properties
@@ -442,6 +453,7 @@ impl<'a> FoTreeBuilder<'a> {
 
         // Validate all properties after parsing
         properties.validate()?;
+        self.inherit(&mut properties);
 
         // Handle xml:lang on fo:root for document language metadata
         if name == "root" {
@@ -483,8 +495,77 @@ impl<'a> FoTreeBuilder<'a> {
         Ok(())
     }
 
+    /// Give `properties` the computed text properties of the parent element, and
+    /// remember its own for its children.
+    fn inherit(&mut self, properties: &mut PropertyList) {
+        let parent = self.inherited.last();
+        let from_parent = |id: PropertyId| {
+            let (_, value) = parent?.iter().find(|(other, _)| *other == id)?;
+            Some(value.clone())
+        };
+        let default_size = Length::from_pt(12.0);
+        let parent_size = from_parent(PropertyId::FontSize).and_then(|v| v.as_length());
+        // Relative values count from the parent, which a property list on its own
+        // does not know; they are inherited as the length that they come to.
+        let own_size = properties
+            .get(PropertyId::FontSize)
+            .ok()
+            .filter(|_| properties.is_explicit(PropertyId::FontSize));
+        if let (Some(size), Some(parent_size)) = (own_size, parent_size) {
+            let absolute = match size.as_percentage() {
+                Some(factor) => Some(factor.of(parent_size)),
+                None => size
+                    .as_relative_font_size()
+                    .and_then(|_| size.resolve_font_size(parent_size)),
+            };
+            if let Some(absolute) = absolute {
+                properties.set(PropertyId::FontSize, PropertyValue::Length(absolute));
+            }
+        }
+
+        let mut computed = Vec::new();
+        for id in INHERITED {
+            let own = properties
+                .get(id)
+                .ok()
+                .filter(|v| properties.is_explicit(id) && !matches!(v, PropertyValue::Inherit));
+            let value = match own {
+                Some(value) => value,
+                None => {
+                    let Some(value) = from_parent(id) else {
+                        continue;
+                    };
+                    properties.set(id, value.clone());
+                    computed.push((id, value));
+                    continue;
+                }
+            };
+            let relative_to = match id {
+                PropertyId::FontSize => Some(parent_size.unwrap_or(default_size)),
+                PropertyId::LineHeight => Some(
+                    computed
+                        .iter()
+                        .find(|(other, _)| *other == PropertyId::FontSize)
+                        .and_then(|(_, v)| v.as_length())
+                        .unwrap_or(default_size),
+                ),
+                _ => None,
+            };
+            let length = relative_to.and_then(|base| {
+                let factor = value.as_percentage().map(|p| p.of(base));
+                factor.or_else(|| {
+                    value.as_relative_font_size()?;
+                    value.resolve_font_size(base)
+                })
+            });
+            computed.push((id, length.map_or(value, PropertyValue::Length)));
+        }
+        self.inherited.push(computed);
+    }
+
     /// Handle end of an element
     fn end_element(&mut self) -> Result<()> {
+        self.inherited.pop();
         if let Some(current) = self.current_node {
             // Move back to parent
             self.current_node = self.arena.get(current).and_then(|n| n.parent);
@@ -1204,6 +1285,92 @@ mod additional_tests {
         let cursor = Cursor::new(xml);
         let result = FoTreeBuilder::new().parse(cursor);
         assert!(result.is_ok(), "Basic link external: {:?}", result.err());
+    }
+
+    /// Text of a document, and the color of its last block that has one.
+    fn text_of(xml: impl AsRef<[u8]>) -> Result<String> {
+        let tree = FoTreeBuilder::new().parse(Cursor::new(xml))?;
+        let texts = tree.iter().filter_map(|(_, node)| match &node.data {
+            FoNodeData::Text(text) => Some(text.clone()),
+            _ => None,
+        });
+        Ok(texts.collect())
+    }
+
+    #[test]
+    fn test_entities_of_the_document() {
+        let doctype = r##"<!DOCTYPE fo:root [<!ENTITY co "A &amp; B"><!ENTITY file SYSTEM "x"><!ENTITY to "https://example.com/?a=1&amp;b">]>"##;
+        let document = |body: &str| format!("{doctype}{}", make_minimal_fo(body));
+
+        let body = r#"<fo:block>By &co;, <fo:basic-link external-destination="&to;=2">&lt;&co;&gt;</fo:basic-link></fo:block>"#;
+        let text = text_of(document(body)).expect("test: parse");
+        assert_eq!(text, "By A & B,<A & B>");
+        let tree = FoTreeBuilder::new()
+            .parse(Cursor::new(document(body)))
+            .expect("test: parse");
+        let link = tree.iter().find_map(|(_, node)| match &node.data {
+            FoNodeData::BasicLink {
+                external_destination,
+                ..
+            } => external_destination.clone(),
+            _ => None,
+        });
+        assert_eq!(link.as_deref(), Some("https://example.com/?a=1&b=2"));
+
+        for body in ["<fo:block>&file;</fo:block>", "<fo:block>&nbsp;</fo:block>"] {
+            assert!(text_of(document(body)).is_err(), "{body}");
+        }
+    }
+
+    /// 100 KB of text for each of 1000 references
+    #[test]
+    fn test_entities_expand_within_bounds() {
+        let doctype = format!(
+            r#"<!DOCTYPE fo:root [<!ENTITY big "{}">]>"#,
+            "x".repeat(100_000)
+        );
+        let text = format!("<fo:block>{}</fo:block>", "&big;".repeat(1000));
+        assert!(text_of(format!("{doctype}{}", make_minimal_fo(&text))).is_err());
+        let links = r#"<fo:block id="&big;"/>"#.repeat(1000);
+        assert!(text_of(format!("{doctype}{}", make_minimal_fo(&links))).is_err());
+    }
+
+    /// Text in another encoding is an error, not text with wrong characters.
+    #[test]
+    fn test_documents_have_to_be_utf8() {
+        let document = make_minimal_fo("<fo:block>Über</fo:block>");
+        assert_eq!(text_of(&document).expect("test: parse"), "Über");
+        let latin1: Vec<u8> = document.chars().map(|c| c as u8).collect();
+        assert!(text_of(latin1).is_err());
+        let utf16: Vec<u8> = std::iter::once(0xFEFF)
+            .chain(document.encode_utf16())
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        assert!(text_of(utf16).is_err());
+    }
+
+    #[test]
+    fn test_external_destinations_are_bare_uris() {
+        for written in [
+            "https://example.com/a(b)?c='d'",
+            "url(https://example.com/a(b)?c='d')",
+            "url( &quot;https://example.com/a(b)?c='d'&quot; )",
+        ] {
+            let xml = make_minimal_fo(&format!(
+                r#"<fo:block><fo:basic-link external-destination="{written}">URL</fo:basic-link></fo:block>"#
+            ));
+            let tree = FoTreeBuilder::new()
+                .parse(Cursor::new(xml))
+                .expect("test: parse");
+            let link = tree.iter().find_map(|(_, node)| match &node.data {
+                FoNodeData::BasicLink {
+                    external_destination,
+                    ..
+                } => external_destination.clone(),
+                _ => None,
+            });
+            assert_eq!(link.as_deref(), Some("https://example.com/a(b)?c='d'"));
+        }
     }
 
     #[test]

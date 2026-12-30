@@ -1,7 +1,7 @@
 //! Property system for XSL-FO
 //!
 //! This module provides the property system including:
-//! - Property IDs and names (294 properties from XSL-FO 1.1)
+//! - Property IDs and names (295 properties: 269 of XSL-FO 1.1, 25 extensions and `opacity`)
 //! - Property values (Length, Color, Enum, String, etc.)
 //! - Property inheritance (parent chain traversal with caching)
 //! - Property lists (sparse array storage with O(1) access)

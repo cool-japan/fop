@@ -1,4 +1,17 @@
+//! Links the Python library, which the tests of this crate need.
+
 fn main() {
+    println!("cargo:rerun-if-env-changed=PYO3_BUILD_EXTENSION_MODULE");
+    println!("cargo:rerun-if-env-changed=PYO3_PYTHON");
+
+    // maturin sets this variable for the wheels. An extension module must not link
+    // Python: the interpreter that loads it provides the symbols. With a link it
+    // would need the very Python it was built with, and manylinux has no library
+    // to link to.
+    if std::env::var_os("PYO3_BUILD_EXTENSION_MODULE").is_some() {
+        return;
+    }
+
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let is_extension = std::env::var("CARGO_FEATURE_EXTENSION_MODULE").is_ok();
 
@@ -12,12 +25,8 @@ fn main() {
             }
             link_python();
         }
-        "linux" => {
-            // Always link Python so workspace test runs resolve pyo3 symbols.
-            // maturin handles manylinux production builds separately and does not
-            // use this build.rs path, so linking Python here is safe.
-            link_python();
-        }
+        // Workspace test runs with `--all-features` need the pyo3 symbols.
+        "linux" => link_python(),
         _ => {}
     }
 }

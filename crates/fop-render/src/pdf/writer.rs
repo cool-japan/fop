@@ -5,11 +5,24 @@ use super::document::{PdfDocument, PdfPage};
 use super::font_config::FontConfig;
 use super::image::ImageXObject;
 use crate::image::ImageInfo;
+use crate::visible_background;
 use fop_layout::{AreaId, AreaTree, AreaType};
 use fop_types::{Length, Result};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::document::LinkDestination;
+
+/// An embedded font and the glyphs of the characters that the document shows in it.
+#[derive(Debug, Clone, Default)]
+pub struct CachedFont {
+    /// Index of the font in the document
+    pub(crate) index: usize,
+    /// Glyph ID in the original font by character
+    pub(crate) glyphs: HashMap<char, u16>,
+}
+
+/// Embedded fonts by family name in lowercase.
+pub type FontCache = HashMap<String, CachedFont>;
 
 /// PDF renderer
 pub struct PdfRenderer {
@@ -64,8 +77,16 @@ impl PdfRenderer {
         fo_tree: &fop_core::FoArena,
     ) -> Result<PdfDocument> {
         let mut doc = self.render(area_tree)?;
+        Self::add_fo_properties(&mut doc, fo_tree);
+        Ok(doc)
+    }
+
+    /// Add what the FO tree says about the document as a whole: its bookmarks,
+    /// its language and its metadata.
+    pub(crate) fn add_fo_properties(doc: &mut PdfDocument, fo_tree: &fop_core::FoArena) {
         // Extract bookmarks from the FO tree and add to document
-        if let Ok(Some(outline)) = super::outline::extract_outline_from_fo_tree(fo_tree) {
+        let page_of = |id: &str| doc.destinations.get(id).map(|&(page, _)| page);
+        if let Ok(Some(outline)) = super::outline::extract_outline(fo_tree, &page_of) {
             doc.set_outline(outline);
         }
         // Set document language from fo:root xml:lang attribute
@@ -90,7 +111,6 @@ impl PdfRenderer {
             }
             doc.set_xmp_metadata(xmp_packet.clone());
         }
-        Ok(doc)
     }
 
     /// Render an area tree to a PDF document
@@ -118,6 +138,7 @@ impl PdfRenderer {
                 doc.add_page(page);
             }
         }
+        doc.destinations = destinations(area_tree);
 
         Ok(doc)
     }
@@ -125,43 +146,36 @@ impl PdfRenderer {
     /// Scan the area tree for all distinct `font-family` values and embed the
     /// corresponding fonts into `doc`.  Returns a map from family name
     /// (lowercase) to the embedded font index.
-    fn build_font_cache(
-        &self,
-        area_tree: &AreaTree,
-        doc: &mut PdfDocument,
-    ) -> Result<HashMap<String, usize>> {
-        let mut cache: HashMap<String, usize> = HashMap::new();
-
+    fn build_font_cache(&self, area_tree: &AreaTree, doc: &mut PdfDocument) -> Result<FontCache> {
+        // The characters of each family first: only their glyphs are embedded.
+        let mut texts: BTreeMap<String, BTreeSet<char>> = BTreeMap::new();
         for (_, node) in area_tree.iter() {
             if let Some(family) = node.area.traits.font_family.as_deref() {
-                let key = family.to_lowercase();
-                if cache.contains_key(&key) {
-                    continue;
+                let chars = texts.entry(family.to_lowercase()).or_default();
+                if let Some(text) = node.area.text_content() {
+                    chars.extend(text.chars());
                 }
+            }
+        }
 
-                // Try to find the font file in our configuration
-                if let Some(path) = self.font_config.find_font(family) {
-                    match std::fs::read(path) {
-                        Ok(data) => match doc.embed_font(data) {
-                            Ok(idx) => {
-                                cache.insert(key, idx);
-                            }
-                            Err(_) => {
-                                // Font embedding failed – text will fall back to
-                                // the default Helvetica font.
-                            }
-                        },
-                        Err(_) => {
-                            // File not readable – use default font.
-                        }
-                    }
-                } else {
-                    // No mapping in the config – check if it matches an already
-                    // embedded font by name.
-                    if let Some(idx) = doc.font_manager.find_by_name(family) {
-                        cache.insert(key, idx);
-                    }
-                }
+        let mut cache = FontCache::new();
+        for (family, chars) in texts {
+            // An unreadable file or a font that cannot be embedded leaves the text
+            // in the default Helvetica font. Without a registration, the font may
+            // still be one that the document holds already.
+            let index = if self.font_config.has_font(&family) {
+                self.font_config
+                    .load_font(&family)
+                    .and_then(|data| doc.embed_font(data).ok())
+            } else {
+                doc.font_manager.find_by_name(&family)
+            };
+            let Some(index) = index else { continue };
+            let text: String = chars.iter().collect();
+            doc.font_manager.record_text(index, &text);
+            if let Some(font) = doc.font_manager.get_font(index) {
+                let glyphs = font.glyph_ids(chars);
+                cache.insert(family, CachedFont { index, glyphs });
             }
         }
 
@@ -181,8 +195,13 @@ impl PdfRenderer {
                 // Extract image data from the area
                 if let Some(image_data) = node.area.image_data() {
                     // Add the image to the document
-                    let image_index = self.add_image_from_data(doc, image_data)?;
-                    image_map.insert(id, image_index);
+                    match self.add_image_from_data(doc, image_data) {
+                        Ok(image_index) => {
+                            image_map.insert(id, image_index);
+                        }
+                        // The rest of the document can be read without it
+                        Err(e) => log::warn!("Image left out: {e}"),
+                    }
                 }
             }
         }
@@ -223,9 +242,25 @@ impl PdfRenderer {
         page_id: AreaId,
         image_map: &HashMap<AreaId, usize>,
         opacity_map: &HashMap<AreaId, usize>,
-        font_cache: &HashMap<String, usize>,
+        font_cache: &FontCache,
     ) -> Result<PdfPage> {
         self.render_page(area_tree, page_id, image_map, opacity_map, font_cache)
+    }
+
+    /// Public wrapper for build_font_cache (for parallel rendering)
+    ///
+    /// Scans `area_tree` for all distinct `font-family` trait values, embeds
+    /// the corresponding fonts into `doc` using this renderer's [`FontConfig`],
+    /// and returns a map from family name (lowercase) to embedded font index.
+    ///
+    /// Font embedding mutates `doc` and therefore cannot be performed
+    /// concurrently; call this once sequentially before the parallel page loop.
+    pub fn build_font_cache_public(
+        &self,
+        area_tree: &AreaTree,
+        doc: &mut PdfDocument,
+    ) -> Result<FontCache> {
+        self.build_font_cache(area_tree, doc)
     }
 
     /// Collect all opacity values from the area tree and create ExtGStates
@@ -254,7 +289,7 @@ impl PdfRenderer {
         page_id: AreaId,
         image_map: &HashMap<AreaId, usize>,
         opacity_map: &HashMap<AreaId, usize>,
-        font_cache: &HashMap<String, usize>,
+        font_cache: &FontCache,
     ) -> Result<PdfPage> {
         let page_node = area_tree
             .get(page_id)
@@ -286,9 +321,34 @@ impl Default for PdfRenderer {
     }
 }
 
+/// Where the elements with an `id` start: the index of the page and the distance
+/// from its top
+pub(crate) fn destinations(area_tree: &AreaTree) -> HashMap<String, (usize, Length)> {
+    let pages: HashMap<AreaId, usize> = area_tree
+        .iter()
+        .filter(|(_, node)| matches!(node.area.area_type, AreaType::Page))
+        .enumerate()
+        .map(|(index, (id, _))| (id, index))
+        .collect();
+    let position = |mut area_id: AreaId| {
+        let mut top = Length::ZERO;
+        loop {
+            if let Some(&page) = pages.get(&area_id) {
+                return Some((page, top));
+            }
+            let node = area_tree.get(area_id)?;
+            top += node.area.geometry.y;
+            area_id = node.parent?;
+        }
+    };
+    area_tree
+        .destinations()
+        .filter_map(|(id, area_id)| Some((id.to_string(), position(area_id)?)))
+        .collect()
+}
+
 /// Render child areas recursively with absolute positioning
 #[allow(clippy::too_many_arguments)]
-#[allow(clippy::only_used_in_recursion)]
 fn render_children(
     area_tree: &AreaTree,
     parent_id: AreaId,
@@ -298,7 +358,7 @@ fn render_children(
     page_height: Length,
     image_map: &HashMap<AreaId, usize>,
     opacity_map: &HashMap<AreaId, usize>,
-    font_cache: &HashMap<String, usize>,
+    font_cache: &FontCache,
 ) -> Result<()> {
     let children = area_tree.children(parent_id);
 
@@ -327,72 +387,40 @@ fn render_children(
                 )?;
             }
 
-            // Render background color if present (with optional opacity)
-            if let Some(bg_color) = child_node.area.traits.background_color {
-                let pdf_y = page_height - abs_y - child_node.area.height();
-                let border_radius = child_node.area.traits.border_radius;
-
-                // Check if this area has opacity set
-                if let Some(&gs_index) = opacity_map.get(&child_id) {
-                    // Use opacity-aware rendering
-                    pdf_page.add_background_with_opacity(
-                        abs_x,
-                        pdf_y,
-                        child_node.area.width(),
-                        child_node.area.height(),
-                        bg_color,
-                        border_radius,
-                        gs_index,
-                    );
-                } else {
-                    // Normal rendering without opacity
-                    pdf_page.add_background_with_radius(
-                        abs_x,
-                        pdf_y,
-                        child_node.area.width(),
-                        child_node.area.height(),
-                        bg_color,
-                        border_radius,
-                    );
-                }
+            // Opacity covers everything the area paints, its descendants included.
+            let opacity_state = opacity_map.get(&child_id).copied();
+            if let Some(gs_index) = opacity_state {
+                pdf_page.begin_opacity(gs_index);
             }
 
-            // Render borders if present (with optional opacity)
+            // Render background color if present
+            if let Some(bg_color) = visible_background(&child_node.area.traits) {
+                pdf_page.add_background_with_radius(
+                    abs_x,
+                    page_height - abs_y - child_node.area.height(),
+                    child_node.area.width(),
+                    child_node.area.height(),
+                    bg_color,
+                    child_node.area.traits.border_radius,
+                );
+            }
+
+            // Render borders if present
             if let (Some(border_widths), Some(border_colors), Some(border_styles)) = (
                 child_node.area.traits.border_width,
                 child_node.area.traits.border_color,
                 child_node.area.traits.border_style,
             ) {
-                let pdf_y = page_height - abs_y - child_node.area.height();
-                let border_radius = child_node.area.traits.border_radius;
-
-                // Check if this area has opacity set
-                if let Some(&gs_index) = opacity_map.get(&child_id) {
-                    // Use opacity-aware rendering for borders
-                    pdf_page.add_borders_with_opacity(
-                        abs_x,
-                        pdf_y,
-                        child_node.area.width(),
-                        child_node.area.height(),
-                        border_widths,
-                        border_colors,
-                        border_styles,
-                        border_radius,
-                        gs_index,
-                    );
-                } else {
-                    // Normal rendering without opacity
-                    pdf_page.add_borders_with_radius(
-                        abs_x,
-                        pdf_y,
-                        child_node.area.width(),
-                        child_node.area.height(),
-                        border_widths,
-                        border_colors,
-                        border_styles,
-                        border_radius,
-                    );
-                }
+                pdf_page.add_borders_with_radius(
+                    abs_x,
+                    page_height - abs_y - child_node.area.height(),
+                    child_node.area.width(),
+                    child_node.area.height(),
+                    border_widths,
+                    border_colors,
+                    border_styles,
+                    child_node.area.traits.border_radius,
+                );
             }
 
             match child_node.area.area_type {
@@ -428,15 +456,14 @@ fn render_children(
                         // Use embedded font if font-family is set and an embedded
                         // font with that name was found during the font-cache pass.
                         if let Some(family) = child_node.area.traits.font_family.as_deref() {
-                            if let Some(&font_idx) = font_cache.get(&family.to_lowercase()) {
-                                pdf_page.add_text_with_font_and_spacing(
+                            if let Some(font) = font_cache.get(&family.to_lowercase()) {
+                                pdf_page.add_text_with_cached_font(
                                     text_content,
                                     abs_x,
                                     pdf_y,
                                     font_size,
-                                    font_idx,
-                                    letter_spacing,
-                                    word_spacing,
+                                    font,
+                                    [letter_spacing, word_spacing],
                                 );
                             } else {
                                 // Family specified but not embedded – fall back to default
@@ -573,6 +600,10 @@ fn render_children(
                         font_cache,
                     )?;
                 }
+            }
+
+            if opacity_state.is_some() {
+                pdf_page.end_opacity();
             }
 
             // Restore graphics state if clipping was applied
@@ -985,7 +1016,7 @@ mod tests_writer_comprehensive {
         let _ = doc; // doc not needed for page render directly
         let img_map = HashMap::new();
         let op_map = HashMap::new();
-        let font_cache = HashMap::new();
+        let font_cache = FontCache::new();
         let page = r
             .render_page_public(&tree, page_id, &img_map, &op_map, &font_cache)
             .expect("test: should succeed");

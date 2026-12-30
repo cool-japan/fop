@@ -85,7 +85,7 @@ pub(super) fn parse_font_shorthand(properties: &mut PropertyList, value_str: &st
             );
             properties.set(
                 PropertyId::FontFamily,
-                PropertyValue::String(std::borrow::Cow::Borrowed("serif")),
+                PropertyValue::String(std::borrow::Cow::Borrowed("sans-serif")),
             );
             return Ok(());
         }

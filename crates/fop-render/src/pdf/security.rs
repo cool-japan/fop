@@ -12,8 +12,21 @@ use aes::cipher::{BlockCipherEncrypt, KeyInit};
 use aes::{Aes128, Aes256};
 use cbc::cipher::KeyIvInit;
 use md5::Md5;
-use sha2::Digest as _;
-use sha2::Sha256;
+use sha2::{Digest as _, Sha256, Sha384, Sha512};
+
+// ---------------------------------------------------------------------------
+// OS CSPRNG wrapper
+// ---------------------------------------------------------------------------
+
+/// Fill `buf` with cryptographically secure random bytes from the OS entropy source.
+///
+/// Wraps `getrandom::fill` and terminates the process via `expect` on failure,
+/// because an unavailable OS random source is a catastrophic security failure —
+/// continuing without genuine entropy is never safe.
+fn csprng_fill(buf: &mut [u8]) {
+    getrandom::fill(buf)
+        .expect("OS entropy source unavailable: cannot generate cryptographic random bytes");
+}
 
 // ---------------------------------------------------------------------------
 // Encryption algorithm selector
@@ -133,6 +146,11 @@ pub struct PdfSecurity {
 
 impl PdfSecurity {
     /// Create new security settings with RC4-128 encryption (legacy default)
+    ///
+    /// Without an owner password a random one is used and forgotten, so that
+    /// nobody opens the document as its owner. Of a password, the
+    /// first 32 bytes count. Keep to ASCII: other characters are taken as UTF-8,
+    /// where some readers expect one byte for each.
     pub fn new(owner_password: &str, user_password: &str, permissions: PdfPermissions) -> Self {
         Self {
             owner_password: owner_password.to_string(),
@@ -144,6 +162,12 @@ impl PdfSecurity {
     }
 
     /// Create new security settings with AES-256 encryption (PDF 2.0)
+    ///
+    /// Without an owner password a random one is used and forgotten, so that
+    /// nobody opens the document as its owner. Of a password, the
+    /// first 127 bytes of its UTF-8 form count. It is taken as it is, without the
+    /// normalization that the specification asks for (SASLprep): full-width
+    /// letters or ligatures may not match what a reader makes of them.
     pub fn new_aes256(
         owner_password: &str,
         user_password: &str,
@@ -206,8 +230,14 @@ impl PdfSecurity {
 
     /// Compute O value (owner password hash) per Algorithm 3.3
     fn compute_o_value(&self, revision: usize, key_len_bytes: usize) -> Vec<u8> {
-        // Step a: Pad or truncate owner password
-        let owner_padded = pad_password(&self.owner_password);
+        // Step a: Pad or truncate owner password. Without one, the specification
+        // takes the user password, which gives all permissions to everybody who
+        // can open the document; a random one does not.
+        let owner_padded = if self.owner_password.is_empty() {
+            random_password().to_vec()
+        } else {
+            pad_password(&self.owner_password)
+        };
 
         // Step b: MD5 hash of padded password
         let mut hash = md5_hash(&owner_padded);
@@ -308,46 +338,58 @@ impl PdfSecurity {
     fn compute_aes256_encryption_dict(&self) -> EncryptionDict {
         let p_value = self.permissions.to_p_value();
 
-        // Generate random salts (8 bytes each) — use pseudo-random from hash of passwords
-        // In a production system, use a CSPRNG; here we derive deterministically for testing
-        let user_validation_salt = derive_salt(&self.user_password, b"user_val");
-        let user_key_salt = derive_salt(&self.user_password, b"user_key");
-        let owner_validation_salt = derive_salt(&self.owner_password, b"owner_val");
-        let owner_key_salt = derive_salt(&self.owner_password, b"owner_key");
+        let user_password = aes256_password(&self.user_password);
+        // An empty owner password would open the document to everybody, with all
+        // permissions.
+        let random_password = random_password();
+        let owner_password = if self.owner_password.is_empty() {
+            &random_password[..]
+        } else {
+            aes256_password(&self.owner_password)
+        };
+
+        // Generate random salts (8 bytes each) per PDF 2.0 §7.6.4.3.3.
+        // Each salt MUST be drawn from a CSPRNG — deterministic salts allow
+        // an attacker to correlate U/O/UE/OE across documents encrypted with
+        // the same password.
+        let mut user_validation_salt = [0u8; 8];
+        csprng_fill(&mut user_validation_salt);
+        let mut user_key_salt = [0u8; 8];
+        csprng_fill(&mut user_key_salt);
+        let mut owner_validation_salt = [0u8; 8];
+        csprng_fill(&mut owner_validation_salt);
+        let mut owner_key_salt = [0u8; 8];
+        csprng_fill(&mut owner_key_salt);
 
         // --- Algorithm 8: Compute U and UE ---
-        // U = SHA-256(user_password + user_validation_salt) || user_validation_salt || user_key_salt
+        // U = hash(user_password, user_validation_salt) || user_validation_salt || user_key_salt
         // (total 48 bytes: 32 hash + 8 validation salt + 8 key salt)
-        let u_hash = sha256_hash_parts(&[self.user_password.as_bytes(), &user_validation_salt]);
-        let mut u_value = u_hash.clone();
+        let mut u_value = aes256_password_hash(user_password, &user_validation_salt, &[]).to_vec();
         u_value.extend_from_slice(&user_validation_salt);
         u_value.extend_from_slice(&user_key_salt);
         // u_value is 48 bytes
 
-        // File encryption key: 32 random bytes (derived deterministically)
-        let file_enc_key = derive_file_enc_key(&self.owner_password, &self.user_password);
+        // File encryption key: 32 fresh random bytes per PDF 2.0 §7.6.4.3.3.
+        let mut file_enc_key_arr = [0u8; 32];
+        csprng_fill(&mut file_enc_key_arr);
+        let file_enc_key: Vec<u8> = file_enc_key_arr.to_vec();
 
-        // UE: encrypt file_enc_key with AES-256-CBC, key = SHA-256(user_password + user_key_salt)
-        let ue_key = sha256_hash_parts(&[self.user_password.as_bytes(), &user_key_salt]);
-        let ue_value = aes256_cbc_encrypt_no_iv(&file_enc_key, &ue_key);
-        // ue_value is 32 bytes (no IV — ECB-like, single block)
+        // UE: encrypt file_enc_key with AES-256-CBC, key = hash(user_password, user_key_salt)
+        let ue_key = aes256_password_hash(user_password, &user_key_salt, &[]);
+        let ue_value = aes256_wrap_key(&file_enc_key_arr, &ue_key);
+        // ue_value is 32 bytes
 
         // --- Algorithm 9: Compute O and OE ---
-        // O = SHA-256(owner_password + owner_validation_salt + u_value[0..48]) || owner_validation_salt || owner_key_salt
-        let o_hash = sha256_hash_parts(&[
-            self.owner_password.as_bytes(),
-            &owner_validation_salt,
-            &u_value,
-        ]);
-        let mut o_value = o_hash;
+        // O = hash(owner_password, owner_validation_salt, U) || owner_validation_salt || owner_key_salt
+        let mut o_value =
+            aes256_password_hash(owner_password, &owner_validation_salt, &u_value).to_vec();
         o_value.extend_from_slice(&owner_validation_salt);
         o_value.extend_from_slice(&owner_key_salt);
         // o_value is 48 bytes
 
-        // OE: encrypt file_enc_key with AES-256-CBC, key = SHA-256(owner_password + owner_key_salt + u_value[0..48])
-        let oe_key =
-            sha256_hash_parts(&[self.owner_password.as_bytes(), &owner_key_salt, &u_value]);
-        let oe_value = aes256_cbc_encrypt_no_iv(&file_enc_key, &oe_key);
+        // OE: encrypt file_enc_key with AES-256-CBC, key = hash(owner_password, owner_key_salt, U)
+        let oe_key = aes256_password_hash(owner_password, &owner_key_salt, &u_value);
+        let oe_value = aes256_wrap_key(&file_enc_key_arr, &oe_key);
 
         // --- Algorithm 10: Compute Perms ---
         // Perms: encrypt 16-byte block with AES-256-ECB using file_enc_key
@@ -363,11 +405,13 @@ impl PdfSecurity {
         perms_plain[9] = b'a';
         perms_plain[10] = b'd';
         perms_plain[11] = b'b';
-        // bytes 12-15: random (deterministic from key for reproducibility)
-        perms_plain[12] = file_enc_key[0];
-        perms_plain[13] = file_enc_key[1];
-        perms_plain[14] = file_enc_key[2];
-        perms_plain[15] = file_enc_key[3];
+        // bytes 12-15: 4 random padding bytes per PDF 2.0 §7.6.4.3.3
+        let mut perms_pad = [0u8; 4];
+        csprng_fill(&mut perms_pad);
+        perms_plain[12] = perms_pad[0];
+        perms_plain[13] = perms_pad[1];
+        perms_plain[14] = perms_pad[2];
+        perms_plain[15] = perms_pad[3];
 
         let perms_value = aes256_ecb_encrypt_block(&perms_plain, &file_enc_key);
 
@@ -430,8 +474,9 @@ impl EncryptionDict {
                 rc4_encrypt(&key, data)
             }
             EncryptionAlgorithm::Aes256 => {
-                // AES-256-CBC with a deterministic IV (derived from key + obj_num for reproducibility)
-                encrypt_aes256_cbc(data, &self.encryption_key, obj_num)
+                // AES-256-CBC with a fresh random IV per PDF 2.0 §7.6.4.3.3.
+                // The IV is prepended to the ciphertext (16 bytes || ciphertext).
+                encrypt_aes256_cbc(data, &self.encryption_key)
             }
         }
     }
@@ -526,17 +571,19 @@ impl EncryptionDict {
         block.into()
     }
 
-    /// Encrypt data using AES-256-CBC with a random IV prepended to the output
+    /// Encrypt data using AES-256-CBC with a fresh random IV prepended to the output.
     ///
     /// For AES-256 encryption of PDF streams and strings.
     /// Returns IV (16 bytes) || ciphertext.
+    ///
+    /// The IV is generated from the OS CSPRNG on every call, so two invocations
+    /// with the same `data` and `key` will produce different ciphertext — this is
+    /// the correct and required behaviour per PDF 2.0 §7.6.4.3.3.
     #[allow(dead_code)]
     pub fn encrypt_aes256(data: &[u8], key: &[u8]) -> Vec<u8> {
-        // Generate a deterministic IV from key hash for testing
-        // In production, use a CSPRNG
-        let iv = sha256_hash_parts(&[key, data])[..16].to_vec();
+        // Fresh random IV per PDF 2.0 §7.6.4.3.3.
         let mut iv_arr = [0u8; 16];
-        iv_arr.copy_from_slice(&iv);
+        csprng_fill(&mut iv_arr);
 
         type Aes256Cbc = cbc::Encryptor<Aes256>;
         let cipher =
@@ -620,17 +667,18 @@ fn rc4_encrypt(key: &[u8], data: &[u8]) -> Vec<u8> {
     output
 }
 
-/// AES-256-CBC encrypt with PKCS7 padding; IV prepended to output
+/// AES-256-CBC encrypt with PKCS7 padding; fresh random IV prepended to output.
 ///
 /// Returns IV (16 bytes) || ciphertext.
-fn encrypt_aes256_cbc(data: &[u8], key: &[u8], obj_num: u32) -> Vec<u8> {
-    // Deterministic IV derived from key + obj_num (avoids need for rand crate)
-    let mut iv_src = [0u8; 36];
-    iv_src[..32].copy_from_slice(&key[..32]);
-    iv_src[32..36].copy_from_slice(&obj_num.to_le_bytes());
-    let iv_hash = sha256_hash_parts(&[&iv_src]);
+///
+/// Per PDF 2.0 §7.6.4.3.3, the IV MUST be drawn from a CSPRNG for each
+/// encryption operation.  Deterministic IVs allow cross-document ciphertext
+/// correlation and known-plaintext attacks against objects encrypted with the
+/// same file-encryption key.
+fn encrypt_aes256_cbc(data: &[u8], key: &[u8]) -> Vec<u8> {
+    // Fresh random IV per PDF 2.0 §7.6.4.3.3.
     let mut iv = [0u8; 16];
-    iv.copy_from_slice(&iv_hash[..16]);
+    csprng_fill(&mut iv);
 
     type Aes256Cbc = cbc::Encryptor<Aes256>;
     let cipher = Aes256Cbc::new_from_slices(&key[..32], &iv).expect("AES-256 key/IV lengths valid");
@@ -641,14 +689,70 @@ fn encrypt_aes256_cbc(data: &[u8], key: &[u8], obj_num: u32) -> Vec<u8> {
     result
 }
 
-/// AES-256-CBC encrypt a single 32-byte key block (no IV) for /UE and /OE
+/// An owner password that nobody knows.
+fn random_password() -> [u8; 32] {
+    let mut password = [0u8; 32];
+    csprng_fill(&mut password);
+    password
+}
+
+/// The bytes of a password for AES-256: UTF-8, of which 127 bytes count.
+fn aes256_password(password: &str) -> &[u8] {
+    let bytes = password.as_bytes();
+    &bytes[..bytes.len().min(127)]
+}
+
+/// Hash of a password for revision 6 (ISO 32000-2, Algorithm 2.B).
 ///
-/// Uses a zero IV (as per PDF 2.0 spec for key wrapping).
-fn aes256_cbc_encrypt_no_iv(data: &[u8], key: &[u8]) -> Vec<u8> {
-    let iv = [0u8; 16];
+/// `u_value` is the /U entry when the owner password is hashed, and empty for
+/// the user password.
+fn aes256_password_hash(password: &[u8], salt: &[u8], u_value: &[u8]) -> [u8; 32] {
+    let mut key = sha256_hash_parts(&[password, salt, u_value]);
+    let mut round = 0u32;
+    loop {
+        round += 1;
+        let mut data = [password, &key, u_value].concat().repeat(64);
+        aes128_cbc_encrypt_no_padding(&mut data, &key);
+
+        // The first 16 bytes as a number modulo 3 choose the next hash function;
+        // 256 is 1 modulo 3, so the sum of the bytes has the same remainder.
+        let remainder = data[..16].iter().map(|&b| u32::from(b)).sum::<u32>() % 3;
+        key = match remainder {
+            0 => Sha256::digest(&data).to_vec(),
+            1 => Sha384::digest(&data).to_vec(),
+            _ => Sha512::digest(&data).to_vec(),
+        };
+
+        // 64 rounds, and more until the last byte is small enough.
+        let last = data.last().map_or(0, |&b| u32::from(b));
+        if round >= 64 && last <= round - 32 {
+            break;
+        }
+    }
+    let mut hash = [0u8; 32];
+    hash.copy_from_slice(&key[..32]);
+    hash
+}
+
+/// AES-128-CBC encrypt whole blocks in place, without padding.
+///
+/// The key and the IV are the first and the second 16 bytes of `key_and_iv`.
+fn aes128_cbc_encrypt_no_padding(data: &mut [u8], key_and_iv: &[u8]) {
+    type Aes128Cbc = cbc::Encryptor<Aes128>;
+    let cipher = Aes128Cbc::new_from_slices(&key_and_iv[..16], &key_and_iv[16..32])
+        .expect("AES-128 key/IV lengths valid");
+    cbc_encrypt_blocks(cipher, data);
+}
+
+/// AES-256-CBC encrypt the 32-byte file key for /UE and /OE
+///
+/// With a zero IV and without padding, as PDF 2.0 defines the wrapping of the key.
+fn aes256_wrap_key(file_key: &[u8; 32], key: &[u8; 32]) -> Vec<u8> {
     type Aes256Cbc = cbc::Encryptor<Aes256>;
-    let cipher = Aes256Cbc::new_from_slices(&key[..32], &iv).expect("AES-256 key/IV lengths valid");
-    aes256_cbc_encrypt_with_pkcs7(cipher, data)
+    let cipher = Aes256Cbc::new_from_slices(key, &[0u8; 16]).expect("AES-256 key/IV lengths valid");
+    let mut wrapped = file_key.to_vec();
+    cbc_encrypt_blocks(cipher, &mut wrapped);
+    wrapped
 }
 
 /// AES-256-ECB encrypt a single 16-byte block (for /Perms)
@@ -673,33 +777,23 @@ fn pkcs7_pad(data: &[u8], block_size: usize) -> Vec<u8> {
 ///
 /// This avoids the `cipher/alloc` feature requirement by manually padding
 /// and encrypting 16-byte blocks.
-fn aes256_cbc_encrypt_with_pkcs7(mut cipher: cbc::Encryptor<Aes256>, data: &[u8]) -> Vec<u8> {
-    use cbc::cipher::BlockModeEncrypt;
-    let padded = pkcs7_pad(data, 16);
-    // Process blocks in-place
-    let mut out = padded;
-    let block_count = out.len() / 16;
-    for i in 0..block_count {
-        let start = i * 16;
-        let end = start + 16;
-        let mut block = aes::Block::try_from(&out[start..end]).expect("block is exactly 16 bytes");
-        cipher.encrypt_block(&mut block);
-        out[start..end].copy_from_slice(&block);
-    }
+fn aes256_cbc_encrypt_with_pkcs7(cipher: cbc::Encryptor<Aes256>, data: &[u8]) -> Vec<u8> {
+    let mut out = pkcs7_pad(data, 16);
+    cbc_encrypt_blocks(cipher, &mut out);
     out
 }
 
-/// Derive a deterministic 8-byte salt from a password and a tag
-fn derive_salt(password: &str, tag: &[u8]) -> [u8; 8] {
-    let hash = sha256_hash_parts(&[password.as_bytes(), tag]);
-    let mut salt = [0u8; 8];
-    salt.copy_from_slice(&hash[..8]);
-    salt
-}
-
-/// Derive a deterministic 32-byte file encryption key
-fn derive_file_enc_key(owner_pass: &str, user_pass: &str) -> Vec<u8> {
-    sha256_hash_parts(&[owner_pass.as_bytes(), user_pass.as_bytes(), b"file_enc_key"])
+/// Encrypt whole 16-byte blocks in place.
+fn cbc_encrypt_blocks<C>(mut cipher: C, data: &mut [u8])
+where
+    C: cbc::cipher::BlockModeEncrypt<BlockSize = cbc::cipher::consts::U16>,
+{
+    for chunk in data.chunks_exact_mut(16) {
+        let mut block = aes::Block::default();
+        block.copy_from_slice(chunk);
+        cipher.encrypt_block(&mut block);
+        chunk.copy_from_slice(&block);
+    }
 }
 
 /// Encode bytes as hexadecimal string (uppercase)
@@ -709,11 +803,81 @@ fn hex_encode(data: &[u8]) -> String {
 
 /// Generate a PDF file ID (two identical 16-byte MD5 hashes)
 ///
-/// In practice, the file ID should be based on file content,
-/// creation time, file size, etc. For simplicity, we generate
-/// from a seed string.
+/// The same seed gives the same ID, which keeps the output reproducible. For an
+/// encrypted document use [`random_file_id`]: the RC4 key depends on the ID.
 pub fn generate_file_id(seed: &str) -> Vec<u8> {
     md5_hash(seed.as_bytes())
+}
+
+/// Generate a random PDF file ID, for encrypted documents
+///
+/// With RC4, the ID is what makes the keys of two documents with the same
+/// passwords different. Two documents with the same keys give away how their
+/// contents differ.
+pub fn random_file_id() -> Vec<u8> {
+    let mut id = [0u8; 16];
+    csprng_fill(&mut id);
+    id.to_vec()
+}
+
+// ---------------------------------------------------------------------------
+// Test helpers (compile only for tests)
+// ---------------------------------------------------------------------------
+
+/// Decrypt AES-256-CBC ciphertext whose first 16 bytes are the IV.
+///
+/// This is the inverse of `encrypt_aes256_cbc` / `EncryptionDict::encrypt_aes256`,
+/// used exclusively by round-trip tests.  It implements CBC by chaining AES
+/// block decryption + XOR with the previous ciphertext block (IV for the first
+/// block), then strips PKCS7 padding.
+#[cfg(test)]
+fn decrypt_aes256_cbc(ciphertext_with_iv: &[u8], key: &[u8]) -> Vec<u8> {
+    use aes::cipher::BlockCipherDecrypt;
+
+    assert!(
+        ciphertext_with_iv.len() >= 16,
+        "ciphertext_with_iv too short to contain a 16-byte IV"
+    );
+    let iv = &ciphertext_with_iv[..16];
+    let ciphertext = &ciphertext_with_iv[16..];
+
+    let cipher = Aes256::new_from_slice(&key[..32]).expect("AES-256 key is 32 bytes");
+
+    let mut out = Vec::with_capacity(ciphertext.len());
+    // prev starts as IV; updated to the current ciphertext block after each iteration
+    let mut prev = [0u8; 16];
+    prev.copy_from_slice(iv);
+
+    let block_count = ciphertext.len() / 16;
+    for i in 0..block_count {
+        let start = i * 16;
+        let end = start + 16;
+        // Save ciphertext block before AES decryption (it becomes the next prev)
+        let mut ct_block = [0u8; 16];
+        ct_block.copy_from_slice(&ciphertext[start..end]);
+
+        // AES block decrypt in-place
+        let mut block =
+            aes::Block::try_from(&ciphertext[start..end]).expect("block is exactly 16 bytes");
+        cipher.decrypt_block(&mut block);
+        let pt: [u8; 16] = block.into();
+
+        // XOR with previous ciphertext block to complete CBC
+        for j in 0..16 {
+            out.push(pt[j] ^ prev[j]);
+        }
+        prev = ct_block;
+    }
+
+    // Strip PKCS7 padding
+    if out.is_empty() {
+        return out;
+    }
+    let pad_len = *out.last().expect("output is non-empty") as usize;
+    if pad_len > 0 && pad_len <= 16 && pad_len <= out.len() {
+        out.truncate(out.len() - pad_len);
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -838,9 +1002,9 @@ mod tests {
         assert_eq!(dict.version, 5);
         assert_eq!(dict.algorithm, EncryptionAlgorithm::Aes256);
 
-        // OE and UE should be present
-        assert!(dict.oe_value.is_some());
-        assert!(dict.ue_value.is_some());
+        // OE and UE are the 32-byte file key, encrypted without padding
+        assert_eq!(dict.oe_value.as_ref().map(Vec::len), Some(32));
+        assert_eq!(dict.ue_value.as_ref().map(Vec::len), Some(32));
         assert!(dict.perms_value.is_some());
 
         // /Perms is 16 bytes
@@ -890,16 +1054,113 @@ mod tests {
     }
 
     #[test]
-    fn test_aes256_deterministic() {
-        // Same inputs should produce same encryption output
+    fn test_aes256_encrypt_decrypt_roundtrip() {
+        // Round-trip: encrypt → decrypt must recover the exact original plaintext.
         let security =
             PdfSecurity::new_aes256("owner_pass", "user_pass", PdfPermissions::default());
         let dict = security.compute_encryption_dict(&[]);
 
-        let plaintext = b"Test data for AES-256.";
+        let plaintext = b"Round-trip test: AES-256-CBC with CSPRNG IV.";
+        let ciphertext = dict.encrypt_data(plaintext, 5, 0);
+        let recovered = decrypt_aes256_cbc(&ciphertext, &dict.encryption_key);
+        assert_eq!(recovered, plaintext.as_slice());
+    }
+
+    #[test]
+    fn test_aes256_two_encryptions_of_same_input_differ() {
+        // Same plaintext + same key must produce distinct ciphertexts due to random IV.
+        let security =
+            PdfSecurity::new_aes256("owner_pass", "user_pass", PdfPermissions::default());
+        let dict = security.compute_encryption_dict(&[]);
+
+        let plaintext = b"Identical input encrypted twice must differ.";
         let enc1 = dict.encrypt_data(plaintext, 5, 0);
         let enc2 = dict.encrypt_data(plaintext, 5, 0);
-        assert_eq!(enc1, enc2);
+        // With independent 16-byte random IVs the probability of collision is 2^-128.
+        assert_ne!(enc1, enc2, "random IVs must produce distinct ciphertexts");
+    }
+
+    /// Known answers from the tests of Mozilla's PDF.js (test/unit/crypto_spec.js,
+    /// PDF20Algorithm): the /U, /O, /UE and /OE of a file of revision 6 with the
+    /// passwords "user" and "owner".
+    #[test]
+    fn test_aes256_password_hash_known_answers() {
+        const U: [u8; 48] = [
+            94, 230, 205, 75, 166, 99, 250, 76, 219, 128, 17, 85, 57, 17, 33, 164, 150, 46, 103,
+            176, 160, 156, 187, 233, 166, 223, 163, 253, 147, 235, 95, 184, 83, 245, 146, 101, 198,
+            247, 34, 198, 191, 11, 16, 94, 237, 216, 20, 175,
+        ];
+        const O_HASH: [u8; 32] = [
+            88, 232, 62, 54, 245, 26, 245, 209, 137, 123, 221, 72, 199, 49, 37, 217, 31, 74, 115,
+            167, 127, 158, 176, 77, 45, 163, 87, 47, 39, 90, 217, 141,
+        ];
+        const O_VALIDATION_SALT: [u8; 8] = [142, 232, 169, 208, 202, 214, 5, 185];
+        const O_KEY_SALT: [u8; 8] = [29, 208, 185, 46, 11, 76, 135, 149];
+        const FILE_KEY: [u8; 32] = [
+            42, 218, 213, 39, 73, 91, 72, 79, 67, 38, 248, 133, 18, 189, 61, 34, 107, 79, 29, 56,
+            59, 181, 213, 118, 113, 34, 65, 210, 87, 174, 22, 239,
+        ];
+        const UE: [u8; 32] = [
+            121, 208, 2, 181, 230, 89, 156, 60, 253, 143, 212, 28, 84, 180, 196, 177, 173, 128,
+            221, 107, 46, 20, 94, 186, 135, 51, 95, 24, 20, 223, 254, 36,
+        ];
+        const OE: [u8; 32] = [
+            209, 73, 224, 77, 103, 155, 201, 181, 190, 68, 223, 20, 62, 90, 56, 210, 5, 240, 178,
+            128, 238, 124, 68, 254, 253, 244, 62, 108, 208, 135, 10, 251,
+        ];
+
+        assert_eq!(aes256_password_hash(b"user", &U[32..40], &[]), U[..32]);
+        assert_eq!(
+            aes256_password_hash(b"owner", &O_VALIDATION_SALT, &U),
+            O_HASH
+        );
+        let user_key = aes256_password_hash(b"user", &U[40..], &[]);
+        assert_eq!(aes256_wrap_key(&FILE_KEY, &user_key), UE);
+        let owner_key = aes256_password_hash(b"owner", &O_KEY_SALT, &U);
+        assert_eq!(aes256_wrap_key(&FILE_KEY, &owner_key), OE);
+    }
+
+    /// Both passwords lead to the key of the file, as a reader does it.
+    #[test]
+    fn test_aes256_passwords_give_the_file_key() {
+        let dict = PdfSecurity::new_aes256("öwner", &"u".repeat(200), PdfPermissions::default())
+            .compute_encryption_dict(&[]);
+        let key: [u8; 32] = dict.encryption_key[..].try_into().expect("test: 32 bytes");
+        let (u, o) = (&dict.u_value, &dict.o_value);
+
+        let user = [b'u'; 127];
+        assert_eq!(aes256_password_hash(&user, &u[32..40], &[]), u[..32]);
+        let user_key = aes256_password_hash(&user, &u[40..], &[]);
+        assert_eq!(Some(aes256_wrap_key(&key, &user_key)), dict.ue_value);
+
+        let owner = "öwner".as_bytes();
+        assert_eq!(aes256_password_hash(owner, &o[32..40], u), o[..32]);
+        let owner_key = aes256_password_hash(owner, &o[40..], u);
+        assert_eq!(Some(aes256_wrap_key(&key, &owner_key)), dict.oe_value);
+    }
+
+    /// An empty owner password must not open the document with all permissions.
+    #[test]
+    fn test_missing_owner_password_is_not_the_empty_one() {
+        for user in ["", "user"] {
+            let aes = PdfSecurity::new_aes256("", user, PdfPermissions::default())
+                .compute_encryption_dict(&[]);
+            for password in ["", user] {
+                assert_ne!(
+                    aes256_password_hash(password.as_bytes(), &aes.o_value[32..40], &aes.u_value),
+                    aes.o_value[..32]
+                );
+            }
+
+            let rc4 = PdfSecurity::new("", user, PdfPermissions::default());
+            assert_ne!(rc4.compute_o_value(3, 16), rc4.compute_o_value(3, 16));
+        }
+    }
+
+    #[test]
+    fn test_random_file_ids_differ() {
+        assert_eq!(random_file_id().len(), 16);
+        assert_ne!(random_file_id(), random_file_id());
     }
 
     #[test]
@@ -1005,7 +1266,7 @@ mod tests_extended {
         let plaintext = b"same plaintext for both objects";
         let enc_obj1 = dict.encrypt_data(plaintext, 1, 0);
         let enc_obj2 = dict.encrypt_data(plaintext, 2, 0);
-        // Different objects → different derived keys → different ciphertext
+        // Different encrypt_data calls → independent random IVs → different ciphertext.
         assert_ne!(enc_obj1, enc_obj2);
     }
 

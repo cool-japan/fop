@@ -389,6 +389,7 @@ impl PdfGraphics {
                 && uniform_width
                 && uniform_style
                 && top_width > Length::ZERO
+                && !top_color.is_transparent()
                 && !matches!(top_style, BorderStyle::None | BorderStyle::Hidden)
             {
                 // Use the optimized rounded rectangle path
@@ -406,7 +407,9 @@ impl PdfGraphics {
         // For now, we draw straight lines even with border-radius
         // A full implementation would draw arcs for each corner
         // Top border
-        if top_width > Length::ZERO && !matches!(top_style, BorderStyle::None | BorderStyle::Hidden)
+        if top_width > Length::ZERO
+            && !top_color.is_transparent()
+            && !matches!(top_style, BorderStyle::None | BorderStyle::Hidden)
         {
             self.set_stroke_color(top_color)?;
             self.set_line_width(top_width)?;
@@ -419,6 +422,7 @@ impl PdfGraphics {
 
         // Right border
         if right_width > Length::ZERO
+            && !right_color.is_transparent()
             && !matches!(right_style, BorderStyle::None | BorderStyle::Hidden)
         {
             self.set_stroke_color(right_color)?;
@@ -432,6 +436,7 @@ impl PdfGraphics {
 
         // Bottom border
         if bottom_width > Length::ZERO
+            && !bottom_color.is_transparent()
             && !matches!(bottom_style, BorderStyle::None | BorderStyle::Hidden)
         {
             self.set_stroke_color(bottom_color)?;
@@ -444,6 +449,7 @@ impl PdfGraphics {
 
         // Left border
         if left_width > Length::ZERO
+            && !left_color.is_transparent()
             && !matches!(left_style, BorderStyle::None | BorderStyle::Hidden)
         {
             self.set_stroke_color(left_color)?;
@@ -572,6 +578,10 @@ impl PdfGraphics {
             y.to_pt()
         )
         .map_err(|e| fop_types::FopError::Generic(e.to_string()))?;
+
+        // A shading covers everything that is not clipped away
+        writeln!(&mut self.operations, "0 0 100 100 re W n")
+            .map_err(|e| fop_types::FopError::Generic(e.to_string()))?;
 
         // Paint with shading pattern
         writeln!(&mut self.operations, "/Sh{} sh", gradient_index)
@@ -1092,13 +1102,12 @@ mod tests_extended {
         )
         .expect("test: should succeed");
         let c = g.content();
-        // cm = current transformation matrix
-        assert!(c.contains("cm"), "cm operator missing: {}", c);
-        // Shading operator
-        assert!(c.contains("/Sh0 sh"), "shading ref missing: {}", c);
-        // State saved and restored around gradient
-        assert!(c.contains("q\n"), "q missing");
-        assert!(c.contains("Q\n"), "Q missing");
+        // The rectangle becomes the square of 100 units that the shading is drawn
+        // in, and nothing outside of it is painted.
+        assert!(
+            c.contains("q\n1.000 0 0 0.500 10.000 20.000 cm\n0 0 100 100 re W n\n/Sh0 sh\nQ\n"),
+            "{c}"
+        );
     }
 
     #[test]
