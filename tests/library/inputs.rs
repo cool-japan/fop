@@ -58,6 +58,50 @@ fn a_stylesheet_with_parameters() {
     }
 }
 
+/// The document brings in no file that nobody has allowed, however it is given, and also not
+/// where the program allows every file (a decision of the owner for 0.2.0).
+#[test]
+fn external_entities_need_a_permission() {
+    let directory = directory();
+    let secret = write(&directory, "secret.txt", "TOPSECRET");
+    let uri = fop::Uri::from_file_path(&secret).expect("test: a path");
+    let text = format!("<!DOCTYPE a [<!ENTITY e SYSTEM \"{uri}\">]>\n<a>&e;</a>");
+    let path = write(&directory, "a.xml", &text);
+    let sheet = stylesheet();
+    let any = AccessPolicy::any_local_file();
+    let entities = (any.clone()).allow_kind(fop_resources::ResourceKind::InputEntity, true);
+    let below = AccessPolicy::below([directory.path().to_path_buf()]);
+    let with = |policy| Context::new().with_access(policy).expect("test: access");
+    for (context, is_allowed) in [
+        (Context::new(), false),
+        (with(&any), false),
+        (with(&entities), true),
+        (with(&below), true),
+    ] {
+        for input in [
+            Input::text(&text),
+            Input::bytes(text.as_bytes()),
+            Input::file(&path),
+            Input::reader(text.as_bytes()),
+        ] {
+            let input = input.with_stylesheet(Stylesheet::text(&sheet));
+            let result = text_of(input, &context);
+            if is_allowed {
+                assert_eq!(result.expect("test: allowed").trim(), "TOPSECRET");
+                continue;
+            }
+            let error = result.expect_err("test: refused");
+            assert_eq!(error.kind(), ErrorKind::Document);
+            assert_eq!(error.code(), Some(fop::Error::EXTERNAL_ENTITY));
+            let place = error.location().map(|place| (place.line, place.column));
+            assert_eq!(place, Some((2, 4)));
+            let message = error.explain();
+            assert!(message.contains("the external entity &e; ("), "{message}");
+            assert!(!message.contains("TOPSECRET"), "{message}");
+        }
+    }
+}
+
 /// `xsl:include` follows the access policy, but a file that the caller names does not.
 #[test]
 fn access_of_stylesheets() {

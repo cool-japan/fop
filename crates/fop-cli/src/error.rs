@@ -135,7 +135,7 @@ fn advice(code: &str) -> Option<&'static str> {
     match code {
         fop::Error::EXTERNAL_ENTITY => Some(
             "to allow it, name the file or a directory above it with --allow, and also those of \
-             the pictures and of what the stylesheet loads, or map it with --catalog",
+             the pictures and of what the stylesheet loads, or map it with --catalog=FILE",
         ),
         fop::Error::FONT_MISSING => Some(
             "to give a font, use --font-file or --font-dir; without --no-system-fonts the \

@@ -12,10 +12,48 @@ const WITH_HOST: &str = "file://localhost/";
 /// the XML document. It does not do so if the URI has a host, whichever it is, and `localhost`
 /// means the same file.
 pub(crate) fn with_host(uri: &str) -> String {
-    match uri.strip_prefix(WITHOUT_HOST) {
+    match path_without_host(uri) {
         Some(path) => format!("{WITH_HOST}{path}"),
         None => uri.to_string(),
     }
+}
+
+/// What follows the root in a `file:` URI without a host, which can be `file:/path` too
+fn path_without_host(uri: &str) -> Option<&str> {
+    let (scheme, rest) = uri.split_at_checked("file:".len())?;
+    if !scheme.eq_ignore_ascii_case("file:") {
+        return None;
+    }
+    let path = rest.strip_prefix("//").unwrap_or(rest);
+    path.strip_prefix('/')
+}
+
+/// The text of a stylesheet in which each `xml:base` with a `file:` URI has the host, because
+/// it is the static base URI of what is in the element
+pub(crate) fn with_hosts(stylesheet: &str) -> Cow<'_, str> {
+    const NAME: &str = "xml:base";
+    let mut result = String::new();
+    let mut rest = stylesheet;
+    while let Some(start) = rest.find(NAME) {
+        let (before, value) = rest.split_at(start + NAME.len());
+        result.push_str(before);
+        rest = value;
+        let quoted = value.trim_start().strip_prefix('=').map(str::trim_start);
+        let Some(quoted) = quoted.filter(|text| text.starts_with(['"', '\''])) else {
+            continue;
+        };
+        let uri = quoted[1..].trim_start();
+        if let Some(path) = path_without_host(uri) {
+            result.push_str(&value[..value.len() - uri.len()]);
+            result.push_str(WITH_HOST);
+            rest = path;
+        }
+    }
+    if result.is_empty() {
+        return stylesheet.into();
+    }
+    result.push_str(rest);
+    result.into()
 }
 
 /// The URI for everything else than [`with_host`]
@@ -100,6 +138,34 @@ impl Names {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hosts_of_base_uris() {
+        for (uri, hosted) in [
+            ("file:///a/b", "file://localhost/a/b"),
+            ("file:/a/b", "file://localhost/a/b"),
+            ("FILE:///a", "file://localhost/a"),
+            ("file://localhost/a", "file://localhost/a"),
+            ("file://other/a", "file://other/a"),
+            ("http:///a", "http:///a"),
+            ("a", "a"),
+            ("日本語", "日本語"),
+        ] {
+            assert_eq!(with_host(uri), hosted, "{uri}");
+        }
+        assert_eq!(
+            with_hosts(
+                "<a xml:base='file:///x/'><b xml:base = \" file:/y\"/>xml:base \
+                 <c xml:base='z/'/></a>"
+            ),
+            "<a xml:base='file://localhost/x/'><b xml:base = \" file://localhost/y\"/>xml:base \
+             <c xml:base='z/'/></a>"
+        );
+        assert!(matches!(
+            with_hosts("<a base='file:///x'/>"),
+            Cow::Borrowed(_)
+        ));
+    }
 
     #[test]
     fn names_are_short() {

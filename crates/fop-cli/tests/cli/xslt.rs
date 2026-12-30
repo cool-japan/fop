@@ -325,6 +325,28 @@ fn a_document_in_the_document_reads_no_file() {
             "<xsl:stylesheet version='3.0' {XSL}><xsl:import href='parse.xsl'/></xsl:stylesheet>"
         ),
     );
+    // So has a part of a stylesheet with `xml:base`, and one for `transform()`.
+    let base = format!("xml:base='file://{}'", dir.path("x.xsl").display());
+    let based = sheet("parse-xml(string(.))");
+    let based = based.replacen("<xsl:stylesheet ", &format!("<xsl:stylesheet {base} "), 1);
+    assert!(based.contains(&base));
+    dir.write("based.xsl", based);
+    dir.write(
+        "inner.xsl",
+        format!(
+            "<xsl:stylesheet version='3.0' {XSL}><xsl:template match='/'>\
+             <o><xsl:value-of select='parse-xml(string(.))'/></o></xsl:template></xsl:stylesheet>"
+        ),
+    );
+    let options = [
+        ("node", "doc('inner.xsl')"),
+        ("location", "'inner.xsl'"),
+        ("location", "resolve-uri('inner.xsl', base-uri(/))"),
+    ];
+    for (number, (name, option)) in options.into_iter().enumerate() {
+        let call = format!("transform(map{{'stylesheet-{name}':{option},'source-node':/}})?output");
+        dir.write(&format!("transform-{number}.xsl"), sheet(&call));
+    }
     let data = format!(
         "data:text/xml,{}",
         doctype(&absolute)
@@ -335,7 +357,14 @@ fn a_document_in_the_document_reads_no_file() {
     for (sheet, text) in [
         ("parse.xsl", doctype("secret.txt")),
         ("import.xsl", doctype("secret.txt")),
-        ("load.xsl", data),
+        ("based.xsl", doctype("secret.txt")),
+        ("transform-0.xsl", doctype("secret.txt")),
+        ("transform-1.xsl", doctype("secret.txt")),
+        ("load.xsl", data.clone()),
+        (
+            "load.xsl",
+            format!("\n {}", data.replacen("data", "DATA", 1)),
+        ),
     ] {
         dir.write("d.xml", format!("<d><![CDATA[{text}]]></d>"));
         let found = dir
@@ -348,6 +377,14 @@ fn a_document_in_the_document_reads_no_file() {
         );
         assert!(found.stderr.contains("&e;"), "{sheet}: {}", found.stderr);
     }
+    // This one is refused before it can parse the text.
+    dir.write(
+        "d.xml",
+        format!("<d><![CDATA[{}]]></d>", doctype("secret.txt")),
+    );
+    dir.fop(&["-xml", "d.xml", "-xsl", "transform-2.xsl", "-txt", "o.txt"])
+        .expect_code(1)
+        .expect_stderr("transform() has to name it by a relative URI");
     // Internal entities work.
     let text = "<!DOCTYPE d [<!ENTITY e 'inside'>]><d>&e;</d>";
     dir.write("d.xml", format!("<d><![CDATA[{text}]]></d>"));
@@ -379,6 +416,21 @@ fn xinclude_is_reported() {
         .expect_stderr("without a.xml and 1 more");
     let strict = ["--severity", "xslt.xinclude-not-read=fatal"];
     dir.fop(&[&args[..], &strict].concat()).expect_code(1);
+    // The namespace is written in another way, or is in an entity.
+    let written = document("<xi:include href='a.xml'/>").replace("XInclude'", "XInclud&#101;'");
+    dir.write("book.xml", written);
+    dir.fop(&args).expect_code(0).expect_stderr("without a.xml");
+    dir.write(
+        "part.xml",
+        "<part xmlns:x='http://www.w3.org/2001/XInclude'><x:include href='a.xml'/></part>",
+    );
+    dir.write(
+        "book.xml",
+        "<!DOCTYPE book [<!ENTITY part SYSTEM 'part.xml'>]><book>&part;</book>",
+    );
+    dir.fop(&[&args[..], &["--allow", "."]].concat())
+        .expect_code(0)
+        .expect_stderr("without a.xml");
     dir.write("book.xml", document(""));
     assert_eq!(dir.fop(&args).expect_code(0).stderr, "");
 }

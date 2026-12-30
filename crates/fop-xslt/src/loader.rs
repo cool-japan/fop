@@ -2,7 +2,7 @@
 
 use crate::catalog::Catalogs;
 use crate::events;
-use crate::names::{with_host, without_host, Names};
+use crate::names::{with_host, with_hosts, without_host, Names};
 use crate::text::{decode_text, decode_xml};
 use fop_context::{Context, Event, Resource, Severity};
 use fop_resources::{ResourceKind, ResourceRequest, ResourceResolver, Uri};
@@ -12,7 +12,7 @@ use oxixml_infoset::{
     SourcePosition, Tree, XdmNode, EXTERNAL_SUBSET_NAME,
 };
 use oxixml_xslt::{resolve_uri, ResourceError};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -29,6 +29,8 @@ struct Inner {
     /// What has been read, by URI. The main stylesheet and the XML document are here
     /// from the start: the caller has read them, whatever the resolver allows.
     trees: Mutex<HashMap<String, Tree>>,
+    /// The URIs of stylesheets that call `parse-xml()`; see [`with_host`]
+    callers: Mutex<HashSet<String>>,
     /// Nobody waits for the result any more.
     is_abandoned: AtomicBool,
 }
@@ -96,6 +98,7 @@ impl Loader {
             catalogs: catalogs.map(Catalogs::for_one_run),
             names,
             trees: Mutex::default(),
+            callers: Mutex::default(),
             is_abandoned: AtomicBool::new(false),
         }))
     }
@@ -137,8 +140,10 @@ impl Loader {
     /// Parse the XML document, and keep it in the same way.
     pub(crate) fn parse_input(&self, bytes: &[u8], uri: Option<&str>) -> Result<NodeRef, Unusable> {
         let text = decode_xml(bytes)?;
-        let tree = self.parse(&text, uri, Author::Input)?;
-        if text.contains(XINCLUDE) {
+        let mut entities = Entities::new(self, Author::Input);
+        let tree = self.parse_with(&text, uri, &mut entities)?;
+        // The namespace can be written in many ways, and be declared in an entity.
+        if entities.has_include || text.contains(INCLUDE) {
             if let Some(event) = xinclude_event(&tree) {
                 self.report(event);
             }
@@ -158,21 +163,42 @@ impl Loader {
         self.0.trees.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn callers(&self) -> std::sync::MutexGuard<'_, HashSet<String>> {
+        (self.0.callers.lock()).unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn parse(&self, text: &str, uri: Option<&str>, author: Author) -> Result<Tree, Unusable> {
+        let mut entities = Entities::new(self, author);
+        // A stylesheet can be loaded with `doc()` too, for `transform()`.
+        if author == Author::Caller && text.contains("parse-xml") && text.contains(XSLT) {
+            let base = uri.map(with_host);
+            if let Some(base) = &base {
+                self.callers().insert(base.clone());
+            }
+            return self.parse_with(&with_hosts(text), base.as_deref(), &mut entities);
+        }
+        self.parse_with(text, uri, &mut entities)
+    }
+
+    fn parse_with(
+        &self,
+        text: &str,
+        uri: Option<&str>,
+        entities: &mut Entities<'_>,
+    ) -> Result<Tree, Unusable> {
         let mut options = ParseOptions::default()
             .record_source_positions(true)
             .read_external_subset(true);
         if let Some(uri) = uri {
             options = options.document_uri(uri);
         }
-        let mut entities = Entities::new(self, author);
-        Tree::parse_str_with_resolver(text, options, &mut entities).map_err(|error| {
+        Tree::parse_str_with_resolver(text, options, entities).map_err(|error| {
             let position = error.position();
-            match entities.refused {
+            match entities.refused.take() {
                 Some(entity) => Unusable::Refused(entity, position.as_ref().and_then(location_of)),
                 None => Unusable::NotXml(
                     ResourceError::not_well_formed(uri.unwrap_or_default(), &error),
-                    entities.left_out,
+                    std::mem::take(&mut entities.left_out),
                 ),
             }
         })
@@ -192,7 +218,7 @@ impl Loader {
         };
         // The XML document can contain one with entities as a `data:` URI. If a stylesheet
         // loads the XML document itself again, that has been parsed before without them.
-        let is_data = (uri.get(..5)).is_some_and(|start| start.eq_ignore_ascii_case("data:"));
+        let is_data = Uri::parse(uri).is_ok_and(|uri| uri.scheme() == "data");
         let author = if is_data {
             Author::Input
         } else {
@@ -255,7 +281,16 @@ impl oxixml_xslt::Resolver for Loader {
     }
 
     fn stylesheet_result(&self, uri: &str) -> Result<NodeRef, ResourceError> {
-        self.document_of_kind(uri, ResourceKind::Stylesheet)
+        let root = self.document_of_kind(uri, ResourceKind::Stylesheet)?;
+        // `resolve_uri` has added the host. It has not been asked for the one of `transform()`,
+        // which is the static base URI as it stands.
+        let hosted = with_host(uri);
+        if hosted != uri && self.callers().contains(&hosted) {
+            return Err(ResourceError::refused(
+                "it calls parse-xml(), so transform() has to name it by a relative URI",
+            ));
+        }
+        Ok(root)
     }
 
     fn unparsed_text_result(
@@ -286,6 +321,8 @@ struct Entities<'a> {
     refused: Option<RefusedEntity>,
     /// What was said of each document type definition that was not read
     left_out: Vec<String>,
+    /// Whether one that was read may have an `xi:include`
+    has_include: bool,
 }
 
 /// An external entity of the XML document, by its name and its file as the document has them
@@ -306,6 +343,7 @@ impl<'a> Entities<'a> {
             author,
             refused: None,
             left_out: Vec::new(),
+            has_include: false,
         }
     }
 
@@ -354,7 +392,10 @@ impl ExternalEntityResolver for Entities<'_> {
             Err(Failure::Other(error)) => Err(error.to_string()),
         };
         let error = match text {
-            Ok(text) => return Ok(Some(text)),
+            Ok(text) => {
+                self.has_include |= text.contains(INCLUDE);
+                return Ok(Some(text));
+            }
             Err(error) => error,
         };
         let access = if is_denied { ACCESS_NEEDED } else { "" };
@@ -388,6 +429,8 @@ impl ExternalEntityResolver for Entities<'_> {
 }
 
 const XINCLUDE: &str = "http://www.w3.org/2001/XInclude";
+const INCLUDE: &str = "include";
+const XSLT: &str = "http://www.w3.org/1999/XSL/Transform";
 
 /// Tells that `xi:include` has no effect, so that nobody misses a chapter in the output only.
 fn xinclude_event(tree: &Tree) -> Option<Event> {
@@ -395,9 +438,9 @@ fn xinclude_event(tree: &Tree) -> Option<Event> {
     let mut first = None;
     let mut open = vec![tree.root()];
     while let Some(node) = open.pop() {
-        let is_include = node.node_name().is_some_and(|name| {
-            name.namespace() == Some(XINCLUDE) && name.local_name() == "include"
-        });
+        let is_include = node
+            .node_name()
+            .is_some_and(|name| name.namespace() == Some(XINCLUDE) && name.local_name() == INCLUDE);
         if is_include {
             number += 1;
             first.get_or_insert(node);
