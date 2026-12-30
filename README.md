@@ -152,7 +152,10 @@ configuration file as bytes. They have the limits above.
 
 ## Development
 
-Rust 1.89 or later is required, because dependencies need it.
+Rust 1.89 or later is required, because dependencies need it. Version 0.2.0 was
+run and tested on Linux (x86-64) only; on macOS and Windows it is untried. The newest 0.2.x is
+maintained, and older versions get no fixes. [SECURITY.md](SECURITY.md) says how to report a
+weakness.
 
 ```bash
 cargo nextest run --workspace --all-features
@@ -162,8 +165,8 @@ cargo deny --workspace check                                  # dependency polic
 fuzz/run.sh                                                   # fuzz targets; needs a nightly toolchain
 ```
 
-There is no continuous integration; the two workflows in `.github` only publish
-the bindings. No performance figures are given, because no comparison with
+There is no continuous integration; the two workflows in `.github` only build and publish
+the bindings, and that for Python tests its wheels first. No performance figures are given, because no comparison with
 Apache FOP has been made; [benches](benches/README.md) measures the crates
 themselves.
 

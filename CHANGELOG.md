@@ -62,6 +62,8 @@ An audit after 0.1.2 compared the documentation with the output. The entries for
 - A warning for `fo:color-profile`, which has no effect. The event `fonts.system-font-used`: PNG and JPEG show a standard font with one of the system although the caller chose fonts without those of the system. The option `-copies` and more elements of the configuration file of Apache FOP are known by name in messages.
 - `NOTICE`, with the parts derived from Apache FOP and the licences of libraries that ask for it, and the licence text in every crate.
 - `deny.toml`, the dependency policy, and `rust-version` 1.89.
+- `SECURITY.md`: how to report a weakness, and what the program promises for documents of strangers. A README for `fop-xslt`.
+- Lints for the whole workspace: `unsafe_code` is forbidden, and `unwrap()` outside of tests gives a warning.
 
 ### Changed
 
@@ -79,6 +81,7 @@ An audit after 0.1.2 compared the documentation with the output. The entries for
 - **Pictures** are decoded by `fop-resources` for all output formats: PNG, JPEG, BMP, TIFF and GIF, with transparency, CMYK, palettes, 16 bits, colour profiles and the orientation in EXIF data. A picture is stored once in a PDF file, and one that is damaged is left out instead of ending the conversion. The version of the PDF rises to what the pictures need, and PDF/A-1b refuses transparency and 16 bits.
 - **`letter-spacing` and `word-spacing`**: a space gets `word-spacing` and no longer `letter-spacing` too.
 - **Python** 3.9 or later is required. `FopConverter` uses the fonts of the system and writes the title and other metadata, and `verbose` has an effect. So has `setVerbose` in WebAssembly.
+- **Python wheels** are installed and tested on each platform before they are published, and only for a tag that is the version, such as `v0.2.0`. A manual run of the workflow publishes only if that is chosen. There is one wheel for each platform, for CPython 3.9 and later; other kinds of Python need the source distribution. The page on PyPI shows the README.
 - **WebAssembly** throws `Error` objects with `name`, `kind`, `code`, `file`, `line` and `column` instead of strings. In Rust, `FopConverter::fo_to_pdf`, `fo_to_svg` and `fo_to_text` return `fop_wasm::error::Failure`. `supportedFormats()` returns the names of all formats of the build. The methods of `FopConverter` that JavaScript calls take a `JsValue` in Rust.
 - **A `master-reference` that names no page master** is the event `layout.unknown-page-master` with the severity error, instead of the warning `fo.unsupported-element`, so that `--abort-on error` stops at it. Without that, the document is still converted, with pages of A4.
 - **What was only written to the log is an event now**, which the JSON report, `--severity`, `--abort-on`, the library and the bindings see: `render.metadata-left-out`, `fonts.not-shaped`, `fo.problems-omitted`, `options.password-shortened`, `options.useless-restrictions`, `render.svg-simplified` for mistakes and `@media` rules in SVG pictures, and `render.pdf-entry-ignored` for a date in the metadata that is none. The messages of the SVG library are shown with `-v` only.
