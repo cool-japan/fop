@@ -10,6 +10,8 @@ mod common;
 mod config;
 #[path = "cli/documentation.rs"]
 mod documentation;
+#[path = "cli/example_script.rs"]
+mod example_script;
 #[path = "cli/failures.rs"]
 mod failures;
 #[path = "cli/hyphenation.rs"]

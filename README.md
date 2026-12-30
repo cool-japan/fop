@@ -126,6 +126,13 @@ The programs in `examples/` run with `cargo run --example NAME`:
 | `streaming` | a PDF file that is written page by page |
 | `embedding` | one context for many documents, with limits, a timeout, events and pictures of the program |
 
+The shell script [`oxixml-fop-dag.sh`](examples/oxixml-fop-dag.sh) shows the `fop` command
+at work with `oxixml`, the command of [OxiXML](https://github.com/cool-japan/oxixml)
+(`cargo install fop-cli oxixml-cli`): XML with XInclude, RELAX NG and Schematron, XSLT to
+XSL-FO, a tagged PDF that is validated and rendered again, PDF/A-2b, PDF/UA-1, an encrypted
+PDF, PostScript, SVG and text. `oxixml` checks the XSL-FO and the SVG that `fop` wrote.
+Without arguments the script tests itself; `--keep-dir DIR` keeps the files.
+
 ## Python and WebAssembly
 
 [fop-python](crates/fop-python/README.md) (package `fop2` on PyPI) has all formats and

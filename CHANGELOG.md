@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.2.1] - Unreleased
 
+### Added
+
+- `examples/oxixml-fop-dag.sh`: 19 stages with the commands `fop` and `oxixml`, from XML to PDF, PDF/A-2b, PDF/UA-1, PostScript, SVG and text, with a check of each result.
+
 ## [0.2.0] - 2026-12-31
 
 This version replaces styling, layout and rendering, and breaks API compatibility with 0.1.x. [docs/LIMITATIONS.md](docs/LIMITATIONS.md) says what does not work yet.
