@@ -14,7 +14,7 @@ yet is listed in [LIMITATIONS.md](../../docs/LIMITATIONS.md).
 ## Installation
 
 ```bash
-cargo install --path crates/fop-cli
+cargo install fop-cli
 ```
 
 ## Usage

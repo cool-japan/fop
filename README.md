@@ -61,7 +61,7 @@ every formatting object and property does.
 ## Command line
 
 ```bash
-cargo install --path crates/fop-cli
+cargo install fop-cli
 
 fop input.fo output.pdf
 fop -fo input.fo -pdf output.pdf       # the syntax of Apache FOP
@@ -70,10 +70,6 @@ fop input.fo output.pdf --stats
 fop input.fo output.pdf --font-dir fonts --allow pictures --timeout 60
 fop input.fo --validate-only
 ```
-
-The first build needs a connection to GitHub as well as crates.io: a version of
-[oxixml](https://github.com/cool-japan/oxixml) that is not published yet comes
-from its repository.
 
 XSLT (`-xml data.xml -xsl style.xsl`) is built in, and `-c fop.xconf` reads a
 configuration file of Apache FOP.

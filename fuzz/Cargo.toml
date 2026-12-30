@@ -24,11 +24,6 @@ fop-layout = { path = "../crates/fop-layout" }
 fop-render = { path = "../crates/fop-render" }
 fop-pdf-renderer = { path = "../crates/fop-pdf-renderer" }
 
-# As in the root Cargo.toml: patches of another workspace do not apply here.
-[patch.crates-io]
-oxixml-fo = { git = "https://github.com/cool-japan/oxixml", branch = "0.2.0" }
-oxixml-quickxml-compat = { git = "https://github.com/cool-japan/oxixml", branch = "0.2.0" }
-
 [dependencies]
 libfuzzer-sys = { workspace = true }
 fop-types = { workspace = true }

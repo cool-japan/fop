@@ -5,7 +5,7 @@ All notable changes to COOLJAPAN FOP are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.2.0] - Unreleased
+## [0.2.0] - 2026-12-31
 
 This version replaces styling, layout and rendering, and breaks API compatibility with 0.1.x. [docs/LIMITATIONS.md](docs/LIMITATIONS.md) says what does not work yet.
 
@@ -92,7 +92,7 @@ An audit after 0.1.2 compared the documentation with the output. The entries for
 - `ImageStore::jpeg_stream` takes the `Context` and returns a `Result`.
 - **Values that are reported as invalid** and ignored are also functions that give a value of the wrong type, such as `color="from-parent(font-size)"`, divisions by zero, lengths beyond the range of numbers, a `font-weight` outside 100 to 900, and `line-height="auto"`.
 - **PDF reader** (`fop-pdf-renderer`): rewritten. It has limits for damaged or hostile files, reports everything it skips or approximates, and has a strict mode. It draws what FOP writes, also CFF fonts, form XObjects, transparency groups, soft masks, blend modes, gradients, patterns and the appearances of annotations. What remains is in its [README](crates/fop-pdf-renderer/README.md#what-is-supported).
-- The `quick-xml` dependency comes from `oxixml-quickxml-compat`. Until version 0.2.0 of the `oxixml` crates is published, they are taken from their repository on GitHub.
+- The `quick-xml` dependency comes from `oxixml-quickxml-compat`. Version 0.2.0 of the `oxixml` crates is needed.
 - PNG, JPEG and font files are read with `oxiarc-png`, `oxiarc-jpeg` and `read-fonts`. The crates `png`, `jpeg-decoder`, `jpeg-encoder`, `image` and `resvg`, and with them `flate2` and `miniz_oxide`, are no longer among the dependencies. `usvg` still is, for SVG images, but without its default features; `ttf-parser` is only with the feature `woff` of `fop-fonts`.
 - The READMEs, the package descriptions and the `fop` command no longer present the product as Apache FOP.
 - `LICENSE` contained a text that differed from the Apache License, Version 2.0 in several clauses. It is replaced by the official text, which is the licence that the packages have always declared.

@@ -195,20 +195,6 @@ assert_cmd = "2.2"
 getrandom = "0.4"
 stringprep = "0.1.5"
 
-# FOP needs oxixml 0.2.0, which is not on crates.io yet. Until it is published,
-# its crates come from the branch of that version; remove this section then, and
-# the one in fuzz/Cargo.toml.
-[patch.crates-io]
-oxixml-fo = { git = "https://github.com/cool-japan/oxixml", branch = "0.2.0" }
-oxixml-quickxml-compat = { git = "https://github.com/cool-japan/oxixml", branch = "0.2.0" }
-# XSLT and XML catalogs, for fop-xslt
-oxixml-catalog = { git = "https://github.com/cool-japan/oxixml", branch = "0.2.0" }
-oxixml-encoding = { git = "https://github.com/cool-japan/oxixml", branch = "0.2.0" }
-oxixml-fn = { git = "https://github.com/cool-japan/oxixml", branch = "0.2.0" }
-oxixml-infoset = { git = "https://github.com/cool-japan/oxixml", branch = "0.2.0" }
-oxixml-xsd = { git = "https://github.com/cool-japan/oxixml", branch = "0.2.0" }
-oxixml-xslt = { git = "https://github.com/cool-japan/oxixml", branch = "0.2.0" }
-
 [[bench]]
 name = "fop_benchmarks"
 harness = false

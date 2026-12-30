@@ -90,5 +90,3 @@ deny = [
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
-# Until oxixml 0.2.0 is on crates.io; see [patch.crates-io] in Cargo.toml
-allow-git = ["https://github.com/cool-japan/oxixml"]
