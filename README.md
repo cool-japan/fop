@@ -155,10 +155,10 @@ configuration file as bytes. They have the limits above.
 
 ## Development
 
-Rust 1.89 or later is required, because dependencies need it. Version 0.2.0 was
-run and tested on Linux (x86-64) only; on macOS and Windows it is untried. The newest 0.2.x is
-maintained, and older versions get no fixes. [SECURITY.md](SECURITY.md) says how to report a
-weakness.
+Rust 1.89 or later is required, because dependencies need it. The tests of version 0.2.0
+were run on Linux (x86-64) and macOS (Apple silicon); on Windows, only those of the Python
+package were. The newest 0.2.x is maintained, and older versions get no fixes.
+[SECURITY.md](SECURITY.md) says how to report a weakness.
 
 ```bash
 cargo nextest run --workspace --all-features
