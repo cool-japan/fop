@@ -21,6 +21,22 @@ fn limits() {
     }
 }
 
+#[cfg(feature = "xslt")]
+#[test]
+fn the_memory_of_a_stylesheet_is_limited() {
+    let sheet = "<xsl:stylesheet version=\"3.0\" \
+                 xmlns:xsl=\"http://www.w3.org/1999/XSL/Transform\"><xsl:template match=\"/\">\
+                 <xsl:value-of select=\"string-join((1 to 1000000) ! '0123456789')\"/>\
+                 </xsl:template></xsl:stylesheet>";
+    let limits = Limits::default().with_max_stylesheet_memory(Some(5_000_000));
+    let context = Context::new().with_limits(limits);
+    let input = Input::text("<a/>").with_stylesheet(fop::Stylesheet::text(sheet));
+    let error = convert(input, Format::Pdf, &context).expect_err("test: limit");
+    assert_eq!(error.kind(), ErrorKind::Limit);
+    assert_eq!(error.code(), Some("stylesheet-memory"));
+    assert!(error.explain().contains("(maximum 5000000)"));
+}
+
 /// Every look at it is a second later.
 struct Ticks(AtomicU64);
 

@@ -225,6 +225,8 @@ fop -xml book.xml -xsl style.xsl -pdf book.pdf --allow chapters
   stylesheet imports, so name their directories as well. The document, the stylesheet and the
   catalogs of the command line need none.
 - Entities whose text is in the document itself always work.
+- A text that the stylesheet parses with `parse-xml()`, or runs with `transform()`, can name files in
+  the same way, and needs the same permission.
 - `xi:include` has no effect, and the warning `xslt.xinclude-not-read` says so. Resolve it
   before, for example with `xmllint --xinclude`.
 
@@ -267,10 +269,12 @@ fop input.fo output.pdf --strict-limits --timeout 30 --allow pictures --no-syste
 - **Time**: `--timeout` includes the transformation. It is looked at in all steps except while the
   document is parsed, whose size `--strict-limits` limits. It counts real time, so that a loaded computer
   needs a longer one.
-- **Stylesheets** of strangers are programs. Files, time, nodes and depth are limited, but **not
-  the length of a string**, so that a hostile one can use up the memory. Give the process a limit
-  of its own. A manager of services or containers can set one, and so can a shell, where the
-  program then ends with signal 6 (exit code 134):
+- **Stylesheets** of strangers are programs. Files, time, nodes, depth and the memory for strings,
+  sequences and parsed texts are limited. The last one is `stylesheet-memory`: 400 MB, or 100 MB
+  with `--strict-limits`; the stylesheets of DocBook need 35 MB. It is an **estimate**: for a moment,
+  the process can need about four times as much, and the documents that are loaded come on top. So give the
+  process a limit of its own as well. A manager of services or containers can set one, and so can a
+  shell, where the program then ends with signal 6 (exit code 134):
 
   ```bash
   (ulimit -v 2000000; fop -xml data.xml -xsl style.xsl --allow . --strict-limits --timeout 30 -pdf output.pdf)

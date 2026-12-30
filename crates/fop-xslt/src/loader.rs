@@ -2,7 +2,7 @@
 
 use crate::catalog::Catalogs;
 use crate::events;
-use crate::names::{with_host, with_hosts, without_host, Names};
+use crate::names::Names;
 use crate::text::{decode_text, decode_xml};
 use fop_context::{Context, Event, Resource, Severity};
 use fop_resources::{ResourceKind, ResourceRequest, ResourceResolver, Uri};
@@ -14,6 +14,7 @@ use oxixml_infoset::{
 use oxixml_xslt::{resolve_uri, ResourceError};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -29,8 +30,8 @@ struct Inner {
     /// What has been read, by URI. The main stylesheet and the XML document are here
     /// from the start: the caller has read them, whatever the resolver allows.
     trees: Mutex<HashMap<String, Tree>>,
-    /// The URIs of stylesheets that call `parse-xml()`; see [`with_host`]
-    callers: Mutex<HashSet<String>>,
+    /// Hashes of the files in them
+    contents: Mutex<HashSet<u64>>,
     /// Nobody waits for the result any more.
     is_abandoned: AtomicBool,
 }
@@ -98,7 +99,7 @@ impl Loader {
             catalogs: catalogs.map(Catalogs::for_one_run),
             names,
             trees: Mutex::default(),
-            callers: Mutex::default(),
+            contents: Mutex::default(),
             is_abandoned: AtomicBool::new(false),
         }))
     }
@@ -132,8 +133,8 @@ impl Loader {
         bytes: &[u8],
         uri: Option<&str>,
     ) -> Result<NodeRef, Unusable> {
-        let base = uri.map(with_host);
-        let tree = self.parse(&decode_xml(bytes)?, base.as_deref(), Author::Caller)?;
+        let mut entities = Entities::new(self, Author::Caller);
+        let tree = self.parse(&decode_xml(bytes)?, uri, &mut entities, false)?;
         Ok(self.keep(tree, uri))
     }
 
@@ -141,7 +142,7 @@ impl Loader {
     pub(crate) fn parse_input(&self, bytes: &[u8], uri: Option<&str>) -> Result<NodeRef, Unusable> {
         let text = decode_xml(bytes)?;
         let mut entities = Entities::new(self, Author::Input);
-        let tree = self.parse_with(&text, uri, &mut entities)?;
+        let tree = self.parse(&text, uri, &mut entities, false)?;
         // The namespace can be written in many ways, and be declared in an entity.
         if entities.has_include || text.contains(INCLUDE) {
             if let Some(event) = xinclude_event(&tree) {
@@ -163,31 +164,17 @@ impl Loader {
         self.0.trees.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn callers(&self) -> std::sync::MutexGuard<'_, HashSet<String>> {
-        (self.0.callers.lock()).unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn parse(&self, text: &str, uri: Option<&str>, author: Author) -> Result<Tree, Unusable> {
-        let mut entities = Entities::new(self, author);
-        // A stylesheet can be loaded with `doc()` too, for `transform()`.
-        if author == Author::Caller && text.contains("parse-xml") && text.contains(XSLT) {
-            let base = uri.map(with_host);
-            if let Some(base) = &base {
-                self.callers().insert(base.clone());
-            }
-            return self.parse_with(&with_hosts(text), base.as_deref(), &mut entities);
-        }
-        self.parse_with(text, uri, &mut entities)
-    }
-
-    fn parse_with(
+    /// `is_counted` makes the tree a part of the memory that the stylesheet may use.
+    fn parse(
         &self,
         text: &str,
         uri: Option<&str>,
         entities: &mut Entities<'_>,
+        is_counted: bool,
     ) -> Result<Tree, Unusable> {
         let mut options = ParseOptions::default()
             .record_source_positions(true)
+            .counted(is_counted)
             .read_external_subset(true);
         if let Some(uri) = uri {
             options = options.document_uri(uri);
@@ -204,18 +191,21 @@ impl Loader {
         })
     }
 
+    /// Whether the stylesheet has not loaded a file with this content before
+    fn is_new(&self, bytes: &[u8]) -> bool {
+        let mut hasher = DefaultHasher::new();
+        bytes.hash(&mut hasher);
+        let mut contents = (self.0.contents.lock()).unwrap_or_else(PoisonError::into_inner);
+        contents.insert(hasher.finish())
+    }
+
     fn document_of_kind(&self, uri: &str, kind: ResourceKind) -> Result<NodeRef, ResourceError> {
         let (uri, _) = uri.split_once('#').unwrap_or((uri, ""));
-        let uri = &*without_host(uri);
         if let Some(tree) = self.trees().get(uri) {
             return Ok(tree.root());
         }
         // Not under the lock, because entities of the document may come from here too.
         let bytes = self.fetch(uri, kind)?;
-        let base = match kind {
-            ResourceKind::Stylesheet => with_host(uri),
-            _ => uri.to_string(),
-        };
         // The XML document can contain one with entities as a `data:` URI. If a stylesheet
         // loads the XML document itself again, that has been parsed before without them.
         let is_data = Uri::parse(uri).is_ok_and(|uri| uri.scheme() == "data");
@@ -224,7 +214,12 @@ impl Loader {
         } else {
             Author::Caller
         };
-        let tree = match self.parse(&decode_xml(&bytes)?, Some(&base), author) {
+        let mut entities = Entities::new(self, author);
+        // There are only so many files, but any number of `data:` URIs and of names for a file,
+        // such as `a.xml?1` and `a.xml?2`, and each one has a tree of its own.
+        let is_counted = is_data || !self.is_new(&bytes);
+        let text = decode_xml(&bytes)?;
+        let tree = match self.parse(&text, Some(uri), &mut entities, is_counted) {
             Ok(tree) => tree,
             Err(Unusable::NotXml(error, _)) => return Err(error),
             Err(Unusable::Refused(entity, _)) => {
@@ -248,7 +243,7 @@ impl Loader {
         }
         self.0.ctx.checkpoint().map_err(|stop| refused(&stop))?;
         let failed = |message: String| ResourceError::Unreadable { message };
-        let uri = Uri::parse(&without_host(uri)).map_err(|error| failed(error.to_string()))?;
+        let uri = Uri::parse(uri).map_err(|error| failed(error.to_string()))?;
         let request = ResourceRequest {
             uri: &uri,
             kind,
@@ -281,16 +276,7 @@ impl oxixml_xslt::Resolver for Loader {
     }
 
     fn stylesheet_result(&self, uri: &str) -> Result<NodeRef, ResourceError> {
-        let root = self.document_of_kind(uri, ResourceKind::Stylesheet)?;
-        // `resolve_uri` has added the host. It has not been asked for the one of `transform()`,
-        // which is the static base URI as it stands.
-        let hosted = with_host(uri);
-        if hosted != uri && self.callers().contains(&hosted) {
-            return Err(ResourceError::refused(
-                "it calls parse-xml(), so transform() has to name it by a relative URI",
-            ));
-        }
-        Ok(root)
+        self.document_of_kind(uri, ResourceKind::Stylesheet)
     }
 
     fn unparsed_text_result(
@@ -301,15 +287,22 @@ impl oxixml_xslt::Resolver for Loader {
         decode_text(&self.fetch(uri, ResourceKind::Entity)?, encoding)
     }
 
+    /// For a text that `parse-xml()` parses, or that `transform()` has as `stylesheet-text`.
+    /// It can be from the XML document, so its entities need the same permission.
+    fn external_entity(
+        &self,
+        entity: &ExternalEntity<'_>,
+    ) -> Result<Option<String>, ResourceError> {
+        (Entities::new(self, Author::Input).read(entity)).map_err(ResourceError::refused)
+    }
+
     /// The catalogs come in here, so that what a file refers to in turn is relative to
-    /// the place at which it is found. The result becomes the static base URI of a
-    /// stylesheet, so it has a host.
+    /// the place at which it is found.
     fn resolve_uri(&self, href: &str, base: Option<&str>) -> String {
         let uri = resolve_uri(href, base);
-        let uri = without_host(&uri);
         let catalogs = self.0.catalogs.as_ref();
         let found = catalogs.and_then(|catalogs| catalogs.uri(&self.0.ctx, &uri));
-        with_host(found.as_deref().unwrap_or(&uri))
+        found.unwrap_or(uri)
     }
 }
 
@@ -351,7 +344,7 @@ impl<'a> Entities<'a> {
     /// the files that it leads to.
     fn find(&self, entity: &ExternalEntity<'_>) -> (String, ResourceKind) {
         let Loader(inner) = self.loader;
-        let location = without_host(&entity.location()).into_owned();
+        let location = entity.location();
         let catalogs = inner.catalogs.as_ref();
         let found =
             catalogs.and_then(|catalogs| catalogs.entity(&inner.ctx, entity.public_id, &location));
@@ -365,24 +358,10 @@ impl<'a> Entities<'a> {
             None => (location, own),
         }
     }
-}
 
-/// Whether the path of a URI has an encoded `..`. An entry of a catalog for a prefix gives a
-/// place below a directory, and with this the document could leave it.
-fn climbs(uri: &str) -> bool {
-    let path = uri.split(['?', '#']).next().unwrap_or(uri);
-    path.to_ascii_lowercase()
-        .replace("%2e", ".")
-        .replace("%2f", "/")
-        .split(['/', '\\'])
-        .any(|segment| segment == "..")
-}
-
-impl ExternalEntityResolver for Entities<'_> {
-    fn resolve(
-        &mut self,
-        entity: &ExternalEntity<'_>,
-    ) -> Result<Option<String>, ExternalEntityError> {
+    /// The text of an entity, `None` for a definition that is left out, or why the document
+    /// cannot be used.
+    fn read(&mut self, entity: &ExternalEntity<'_>) -> Result<Option<String>, String> {
         let (uri, kind) = self.find(entity);
         let result = self.loader.fetch(&uri, kind);
         let is_denied = matches!(result, Err(Failure::Denied));
@@ -421,16 +400,35 @@ impl ExternalEntityResolver for Entities<'_> {
                 system_id: entity.system_id.to_string(),
             });
         }
-        Err(ExternalEntityError::Io {
+        Err(format!("{error}{access}"))
+    }
+}
+
+/// Whether the path of a URI has an encoded `..`. An entry of a catalog for a prefix gives a
+/// place below a directory, and with this the document could leave it.
+fn climbs(uri: &str) -> bool {
+    let path = uri.split(['?', '#']).next().unwrap_or(uri);
+    path.to_ascii_lowercase()
+        .replace("%2e", ".")
+        .replace("%2f", "/")
+        .split(['/', '\\'])
+        .any(|segment| segment == "..")
+}
+
+impl ExternalEntityResolver for Entities<'_> {
+    fn resolve(
+        &mut self,
+        entity: &ExternalEntity<'_>,
+    ) -> Result<Option<String>, ExternalEntityError> {
+        self.read(entity).map_err(|error| ExternalEntityError::Io {
             system_id: entity.system_id.to_string(),
-            source: std::io::Error::other(format!("{error}{access}")),
+            source: std::io::Error::other(error),
         })
     }
 }
 
 const XINCLUDE: &str = "http://www.w3.org/2001/XInclude";
 const INCLUDE: &str = "include";
-const XSLT: &str = "http://www.w3.org/1999/XSL/Transform";
 
 /// Tells that `xi:include` has no effect, so that nobody misses a chapter in the output only.
 fn xinclude_event(tree: &Tree) -> Option<Event> {

@@ -263,6 +263,7 @@ fn code_of(reason: StopReason) -> Option<String> {
         Resource::ImagePixels => "image-pixels",
         Resource::ResourceBytes => "resource-bytes",
         Resource::OutputBytes => "output-bytes",
+        Resource::StylesheetMemory => "stylesheet-memory",
         Resource::Fonts => "fonts",
         _ => return None,
     };

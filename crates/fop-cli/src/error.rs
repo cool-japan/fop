@@ -181,6 +181,7 @@ fn advice(code: &str) -> Option<&'static str> {
             "to allow it, name the file or a directory above it with --allow, and also those of \
              the pictures and of what the stylesheet loads, or map it with --catalog=FILE",
         ),
+        "stylesheet-memory" => Some("--limit stylesheet-memory=NUMBER sets another maximum"),
         fop::Error::FONT_MISSING => Some(
             "to give a font, use --font-file or --font-dir; without --no-system-fonts the \
              installed fonts are used, unless the configuration has fonts and no <auto-detect/>",

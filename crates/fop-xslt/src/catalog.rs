@@ -35,6 +35,10 @@ struct Found {
     addresses: Mutex<HashMap<Identifiers, Option<String>>>,
 }
 
+/// So many addresses are kept, and only such short ones. A stylesheet can ask for any number.
+const MAX_ADDRESSES: usize = 10_000;
+const MAX_ADDRESS_LENGTH: usize = 4096;
+
 type Identifiers = (Kind, Option<String>, String);
 
 /// Catalogs have entries of their own for each.
@@ -144,7 +148,12 @@ impl Catalogs {
             return found.clone();
         }
         let found = self.catalogs.iter().find_map(ask);
-        lock(&self.found.addresses).insert(identifiers, found.clone());
+        let mut addresses = lock(&self.found.addresses);
+        let (_, public_id, uri) = &identifiers;
+        let length = uri.len() + public_id.as_ref().map_or(0, String::len);
+        if addresses.len() < MAX_ADDRESSES && length <= MAX_ADDRESS_LENGTH {
+            addresses.insert(identifiers, found.clone());
+        }
         found
     }
 

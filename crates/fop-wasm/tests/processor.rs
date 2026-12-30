@@ -157,10 +157,14 @@ fn every_limit_works() {
         ("maxImagePixels", 399, Some("images.too-large")),
         ("maxResourceBytes", 100, Some("resources.too-large")),
         ("maxOutputBytes", 100, None),
+        ("maxStylesheetMemory", 1000, None),
     ];
     let names: Vec<_> = small.iter().map(|(name, ..)| *name).collect();
     assert_eq!(names, documented("The limits are ", "."));
     for (name, value, event) in small {
+        if name == "maxStylesheetMemory" {
+            continue; // see `a_stylesheet_has_a_limit_for_its_memory`
+        }
         set_limits(&mut processor, json!({name: value})).expect("test: limit");
         let (result, events) = try_convert(&mut processor, &fo, "pdf");
         if let Some(event) = event {
@@ -531,6 +535,33 @@ fn pictures_have_the_resolution_that_was_asked_for() {
     let (result, _) = try_convert(&mut processor, &document(TWO_PAGES), "png");
     let message = result.expect_err("test: two pages");
     assert!(message.starts_with("The document has 2 pages"), "{message}");
+}
+
+#[cfg(feature = "xslt")]
+#[test]
+fn a_stylesheet_has_a_limit_for_its_memory() {
+    let doubles = "<xsl:stylesheet version='1.0' \
+         xmlns:xsl='http://www.w3.org/1999/XSL/Transform'><xsl:template match='/' name='t'>\
+         <xsl:param name='s' select='\"0123456789\"'/><xsl:call-template name='t'>\
+         <xsl:with-param name='s' select='concat($s, $s)'/></xsl:call-template>\
+         </xsl:template></xsl:stylesheet>";
+    let mut processor = FopProcessor::new();
+    for (limits, maximum) in [
+        (json!({"maxStylesheetMemory": 5_000_000}), 5_000_000),
+        (json!({"strict": true}), 100_000_000),
+    ] {
+        set_limits(&mut processor, limits).expect("test: limit");
+        let sink = Arc::new(CollectSink::default());
+        let options = Given::from(json!({"stylesheet": doubles, "format": "text"}))
+            .0
+            .expect("test: options");
+        let error = processor.convert_with("<a/>".into(), options, sink);
+        let error = error.expect_err("test: limit");
+        let code = Some("stylesheet-memory");
+        assert_eq!((error.kind, error.code.as_deref()), ("limit", code));
+        let maximum = format!("(maximum {maximum}); the limit maxStylesheetMemory");
+        assert!(error.message.contains(&maximum), "{}", error.message);
+    }
 }
 
 /// The files that a stylesheet names have to be resources too.

@@ -676,6 +676,7 @@ fn limits_from(options: &Bound<'_, PyMapping>) -> PyResult<Limits> {
             "max_image_pixels" => limits.with_max_image_pixels(maximum),
             "max_resource_bytes" => limits.with_max_resource_bytes(maximum),
             "max_output_bytes" => limits.with_max_output_bytes(maximum),
+            "max_stylesheet_memory" => limits.with_max_stylesheet_memory(maximum),
             _ => return Err(wrong_value(py, format!("unknown limit \"{name}\""))),
         };
     }

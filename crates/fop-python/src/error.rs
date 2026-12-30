@@ -141,6 +141,7 @@ fn raise(py: Python<'_>, error: &Error) -> PyResult<PyErr> {
         Some(Error::EXTERNAL_ENTITY) => {
             "; to allow it, give the Engine the directory in allow, a resolver or catalogs"
         }
+        Some("stylesheet-memory") => "; the limit max_stylesheet_memory sets another maximum",
         Some(Error::FONT_MISSING) => {
             "; to give a font, use fonts, font_dirs or system_fonts=True of the Engine"
         }

@@ -185,7 +185,7 @@ impl ControlOptions {
 }
 
 /// The names for `--limit`
-const LIMITS: [&str; 8] = [
+const LIMITS: [&str; 9] = [
     "input-bytes",
     "nodes",
     "depth",
@@ -194,6 +194,7 @@ const LIMITS: [&str; 8] = [
     "image-pixels",
     "resource-bytes",
     "output-bytes",
+    "stylesheet-memory",
 ];
 
 /// Applies `NAME=NUMBER` or `NAME=none`.
@@ -227,6 +228,7 @@ fn set_limit(limits: Limits, option: &String) -> CliResult<Limits> {
         "image-pixels" => limits.with_max_image_pixels(maximum),
         "resource-bytes" => limits.with_max_resource_bytes(maximum),
         "output-bytes" => limits.with_max_output_bytes(maximum),
+        "stylesheet-memory" => limits.with_max_stylesheet_memory(maximum),
         _ => {
             return Err(wrong(format!(
                 "there is no limit '{name}' (there are: {})",

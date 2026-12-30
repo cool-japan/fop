@@ -73,7 +73,8 @@ system.
 
 An XML document for a stylesheet can bring in only resources as external entities. One that
 was not added is an error with the name of the entity. A document type definition that was not
-added is left out, with the event `xslt.dtd-not-read`.
+added is left out, with the event `xslt.dtd-not-read`. The same holds for a text that the
+stylesheet gives to `parse-xml()`.
 
 | Method of `FopProcessor` | Meaning |
 |---|---|
@@ -130,8 +131,10 @@ The random numbers for encryption come from `crypto.getRandomValues`.
 ### Limits
 
 The limits are `maxInputBytes`, `maxNodes`, `maxDepth`, `maxPages`, `maxAreas`,
-`maxImagePixels`, `maxResourceBytes`, `maxOutputBytes`. The depth can be 200 at most, and
-`null` removes another limit. `strict: true` starts from low limits, for documents of
+`maxImagePixels`, `maxResourceBytes`, `maxOutputBytes`, `maxStylesheetMemory`. The last one is
+in bytes, for the strings and sequences of a stylesheet; the module can need about four times
+as much for a moment, and its memory ends at 4 GB. The depth can be 200 at most, and `null`
+removes another limit. `strict: true` starts from low limits, for documents of
 strangers. The values of both sets are in the
 [guide of the command](https://github.com/cool-japan/fop/blob/master/crates/fop-cli/USAGE.md).
 A picture with too many pixels or bytes is left out, with an event. Beyond any other

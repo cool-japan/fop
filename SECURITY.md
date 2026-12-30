@@ -32,7 +32,8 @@ limit and the access policy of a job in the libraries. A way around one of them 
 - A document reads only the files that the access policy allows, and symbolic links do not lead
   out of its directories. External entities of an XML document (`-xml`) are read only if `--allow`,
   the policy of the program or a catalog allows it, and are an error otherwise, whatever the other
-  options are. Those of an XSL-FO document are never read.
+  options are. The same holds for a text that a stylesheet parses with `parse-xml()` or runs with
+  `transform()`. Those of an XSL-FO document are never read.
 - Nothing is loaded from a network, and no other program is started.
 - No input makes the program write to another place than the output that was asked for.
 - No input crashes it, and it stops at its limits and at the end of its time, with the exceptions
@@ -43,11 +44,11 @@ limit and the access policy of a job in the libraries. A way around one of them 
 
 - **It is no sandbox.** Run it for strangers as a user with few rights, and with a limit of the
   operating system for its memory.
-- **Stylesheets are programs.** The length of a string in XSLT is not limited, so that a hostile
-  stylesheet can use up the memory. One that calls `document()` with an address out of the data
-  lets the data choose among all files that `--allow` allows. One that gives `transform()` an
-  absolute `file:` URI as `stylesheet-base-uri` lets the text that it gives to `parse-xml()` read
-  files below that place, also if `--allow` does not name them.
+- **Stylesheets are programs.** The limits for their nodes and for their memory
+  (`stylesheet-memory`) are estimates: the process can need about four times as much memory for a
+  moment. The files that a stylesheet loads, and the document, are limited by their size only, and
+  XML takes many times its size in memory. A stylesheet that calls `document()` with an address out
+  of the data lets the data choose among all files that `--allow` allows.
 - The time limit is not looked at while a document is parsed. The limit for the size of the input
   holds there.
 - Messages and JSON reports contain paths and parts of the document.

@@ -249,6 +249,12 @@ fn entities_of_the_document_need_a_permission() {
         assert!(whole.stdout_text().contains("First"), "{allowed}");
     }
     run(one, &["--allow", "s.xsl"]).expect_code(1);
+    // An entity that is only made of others
+    let both = "<!DOCTYPE book [<!ENTITY one SYSTEM 'chapters/one.xml'>\
+                <!ENTITY all '&one;&one;'>]><book>&all;</book>";
+    run(both, &[]).expect_code(1).expect_stderr(hint);
+    let whole = run(both, &["--allow", "."]).expect_code(0);
+    assert_eq!(whole.stdout_text().matches("First").count(), 2);
 
     // The document type definition only: a warning, and no error
     let public =
@@ -342,6 +348,7 @@ fn a_document_in_the_document_reads_no_file() {
         ("node", "doc('inner.xsl')"),
         ("location", "'inner.xsl'"),
         ("location", "resolve-uri('inner.xsl', base-uri(/))"),
+        ("location", "'inner.xsl','stylesheet-base-uri':base-uri(/)"),
     ];
     for (number, (name, option)) in options.into_iter().enumerate() {
         let call = format!("transform(map{{'stylesheet-{name}':{option},'source-node':/}})?output");
@@ -360,6 +367,9 @@ fn a_document_in_the_document_reads_no_file() {
         ("based.xsl", doctype("secret.txt")),
         ("transform-0.xsl", doctype("secret.txt")),
         ("transform-1.xsl", doctype("secret.txt")),
+        ("transform-2.xsl", doctype("secret.txt")),
+        ("transform-3.xsl", doctype("secret.txt")),
+        ("transform-3.xsl", doctype(&absolute)),
         ("load.xsl", data.clone()),
         (
             "load.xsl",
@@ -375,21 +385,30 @@ fn a_document_in_the_document_reads_no_file() {
             "{sheet}: {}",
             found.stderr
         );
-        assert!(found.stderr.contains("&e;"), "{sheet}: {}", found.stderr);
+        assert!(
+            found.stderr.contains("not allowed"),
+            "{sheet}: {}",
+            found.stderr
+        );
+        // With the permission of the caller, as for the entities of the document itself
+        let args = ["-xml", "d.xml", "-xsl", sheet, "-txt", "-", "--allow", "."];
+        let found = dir.fop(&args).expect_code(0);
+        assert!(found.stdout_text().contains("TOPSECRET"), "{sheet}");
+        let args = ["-xml", "d.xml", "-xsl", sheet, "-txt", "o.txt"];
+        let own = ["--allow", "inner.xsl", "--allow", "parse.xsl"];
+        let found = dir.fop(&[&args[..], &own].concat()).expect_code(1);
+        assert!(!found.stderr.contains("TOPSECRET"), "{sheet}");
     }
-    // This one is refused before it can parse the text.
-    dir.write(
-        "d.xml",
-        format!("<d><![CDATA[{}]]></d>", doctype("secret.txt")),
-    );
-    dir.fop(&["-xml", "d.xml", "-xsl", "transform-2.xsl", "-txt", "o.txt"])
-        .expect_code(1)
-        .expect_stderr("transform() has to name it by a relative URI");
     // Internal entities work.
     let text = "<!DOCTYPE d [<!ENTITY e 'inside'>]><d>&e;</d>";
     dir.write("d.xml", format!("<d><![CDATA[{text}]]></d>"));
     let found = dir.fop(&["-q", "-xml", "d.xml", "-xsl", "parse.xsl", "-txt", "-"]);
     assert!(found.expect_code(0).stdout_text().contains("inside"));
+    // So does a stylesheet that is named by an absolute address.
+    for sheet in ["transform-2.xsl", "transform-3.xsl"] {
+        let found = dir.fop(&["-q", "-xml", "d.xml", "-xsl", sheet, "-txt", "-"]);
+        assert!(found.expect_code(0).stdout_text().contains("inside"));
+    }
 }
 
 /// Nothing includes the files, and the warning says so before somebody misses them.
@@ -536,6 +555,15 @@ fn a_transformation_is_stopped_by_time_and_limits() {
         ),
     );
     dir.write(
+        "doubles.xsl",
+        format!(
+            "<xsl:stylesheet version='1.0' {XSL}><xsl:template match='/' name='t'>
+             <xsl:param name='s' select='\"0123456789\"'/><xsl:call-template name='t'>
+             <xsl:with-param name='s' select='concat($s, $s)'/></xsl:call-template>
+             </xsl:template></xsl:stylesheet>"
+        ),
+    );
+    dir.write(
         "loops.xsl",
         stylesheet(
             "<xsl:value-of select='count(for $a in 1 to 100000, $b in 1 to 100000 return $a)'/>",
@@ -553,11 +581,23 @@ fn a_transformation_is_stopped_by_time_and_limits() {
             &["--timeout", "0.5"],
             "the time limit of the job is exceeded",
         ),
+        (
+            "doubles.xsl",
+            &["--limit", "stylesheet-memory=5000000"],
+            "bytes of memory for the stylesheet (maximum 5000000)",
+        ),
+        (
+            "doubles.xsl",
+            &["--strict-limits"],
+            "bytes of memory for the stylesheet (maximum 100000000)",
+        ),
     ] {
         let input = ["--xml", "data.xml", "--xsl", name, "o.pdf"];
         // Nothing else ends them.
         let made = dir.fop(&[&input, args].concat());
         assert!(made.stderr.contains(reason), "{name}: {}", made.stderr);
+        let is_memory = made.stderr.contains("--limit stylesheet-memory=NUMBER");
+        assert_eq!(is_memory, name == "doubles.xsl", "{}", made.stderr);
         made.expect_code(1);
         assert!(!dir.exists("o.pdf"));
     }

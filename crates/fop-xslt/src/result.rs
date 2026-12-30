@@ -1,7 +1,7 @@
 use crate::error::{place, XsltError};
 use crate::events;
 use crate::loader::Loader;
-use crate::names::{without_host, Names};
+use crate::names::Names;
 use fop_context::{Event, Severity};
 use fop_core::tree::ElementStart;
 use fop_core::xml::ParseLimits;
@@ -60,7 +60,7 @@ impl FoResult {
             );
             loader.report(
                 Event::new(events::SECONDARY_RESULT, Severity::Warning, message)
-                    .with_param("uri", without_host(uri))
+                    .with_param("uri", uri)
                     .with_param("stylesheet", stylesheet),
             );
         }

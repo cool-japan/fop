@@ -127,4 +127,6 @@ export interface FopLimits {
     maxImagePixels?: number | null;
     maxResourceBytes?: number | null;
     maxOutputBytes?: number | null;
+    /** Bytes that a stylesheet may hold for strings, sequences and what it parses */
+    maxStylesheetMemory?: number | null;
 }

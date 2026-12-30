@@ -180,6 +180,13 @@ def test_exceptions_of_callbacks():
         engine(resolver=lambda uri, kind: 5).convert(picture("app:/red.bmp"))
 
 
+# A string that gets twice as long without an end
+DOUBLES = """<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+<xsl:template match="/" name="t"><xsl:param name="s" select="'0123456789'"/>
+<xsl:call-template name="t"><xsl:with-param name="s" select="concat($s, $s)"/>
+</xsl:call-template></xsl:template></xsl:stylesheet>"""
+
+
 def test_every_limit():
     options = {"resolver": lambda uri, kind: bmp(20, 20)}
     fo = picture("app:/red.bmp")
@@ -193,6 +200,7 @@ def test_every_limit():
         "max_image_pixels": (399, "images.too-large"),
         "max_resource_bytes": (100, "resources.too-large"),
         "max_output_bytes": (100, None),
+        "max_stylesheet_memory": (1000, None),
     }
     assert list(small) == documented_limits()
     for name, (value, event) in small.items():
@@ -201,6 +209,9 @@ def test_every_limit():
         if event:
             limited.convert(fo)
             assert ids(events) == [event], events
+        elif name == "max_stylesheet_memory":
+            with raises(fop.LimitError, f"(maximum {value}); the limit {name}"):
+                limited.convert("<a/>", stylesheet=DOUBLES)
         else:
             with raises(fop.LimitError, f"(maximum {value})"):
                 limited.convert(fo)

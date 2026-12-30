@@ -57,6 +57,7 @@ impl From<fop::Error> for Failure {
     fn from(error: fop::Error) -> Self {
         let advice = match error.code() {
             Some(fop::Error::FONT_MISSING) => "; add the font with addFont",
+            Some("stylesheet-memory") => "; the limit maxStylesheetMemory sets another maximum",
             _ => "",
         };
         Self {

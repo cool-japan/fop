@@ -63,6 +63,10 @@ properties and index elements. They are to give a warning or an error.
   that use the crates do not build them.
 - The npm package has no `NOTICE`, because wasm-pack copies only `LICENSE`. Its README has a
   link to it. Proposal: `npm-publish.yml` copies it, and adds it to `files` in `package.json`.
+- A file that a stylesheet loads does not count for `stylesheet-memory`, and neither does the XML
+  document: a dense one takes up to about 350 times its size in memory, so that a limit that
+  counts it would refuse files of 1 or 2 MB. Proposal: count them when the trees of `oxixml` are
+  smaller.
 - Times of the steps in `Report` and in `Result` of Python. Proposal: yes, later.
 - The form for private reports, which `SECURITY.md` names, has to be switched on in the settings
   of the repository on GitHub (Settings, Advanced Security, Private vulnerability reporting).

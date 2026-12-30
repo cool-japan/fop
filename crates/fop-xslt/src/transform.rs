@@ -3,7 +3,7 @@ use crate::clock;
 use crate::error::{place, XsltError};
 use crate::events;
 use crate::loader::{location_of, Loader, Unusable};
-use crate::names::{with_host, Names};
+use crate::names::Names;
 use crate::parameters::expanded;
 use crate::result::FoResult;
 use fop_context::{Context, Event, Resource, Severity, StopReason};
@@ -95,6 +95,9 @@ struct Maxima {
     steps: u64,
     nodes: u64,
     text: u64,
+    /// Bytes of what is not in these trees: strings, sequences, the compiled stylesheet, and
+    /// documents that it makes itself
+    memory: Option<u64>,
 }
 
 impl Maxima {
@@ -105,6 +108,7 @@ impl Maxima {
             steps: nodes.saturating_mul(STEPS_PER_NODE),
             nodes: tree_nodes,
             text: tree_nodes.saturating_mul(TEXT_PER_TREE_NODE),
+            memory: ctx.limits().max_stylesheet_memory,
         }
     }
 }
@@ -154,7 +158,9 @@ impl<'a> Transformation<'a> {
     /// The transformation has a thread of its own, with a large stack. If the job is
     /// cancelled or its time is up, this returns at once, and the thread ends at its next
     /// step. The steps, and the nodes and the text of the trees that the stylesheet makes,
-    /// are limited in proportion to the maximum of nodes.
+    /// are limited in proportion to the maximum of nodes. What else it keeps in memory, such
+    /// as strings, sequences and what it parses, is limited by
+    /// [`Limits::max_stylesheet_memory`](fop_context::Limits::max_stylesheet_memory).
     ///
     /// # Errors
     ///
@@ -321,8 +327,11 @@ impl Work {
             .with_resolver(Arc::new(loader.clone()))
             .with_functions(oxixml_fn::exslt::registry())
             .with_stack_size(STACK_SIZE);
+        if let Some(maximum) = self.maxima.memory {
+            options = options.with_value_limit(maximum);
+        }
         if let Some(uri) = &self.stylesheet.uri {
-            options = options.with_base_uri(with_host(uri));
+            options = options.with_base_uri(uri);
         }
         // Which of them are static is known only when the stylesheet is compiled. Other
         // ones have no effect here.
@@ -346,6 +355,9 @@ impl Work {
             .with_node_limit(self.maxima.nodes)
             .with_text_limit(self.maxima.text)
             .with_cancellation(Cancellation::new(move || job.has_ended()));
+        if let Some(maximum) = self.maxima.memory {
+            parameters = parameters.with_value_limit(maximum);
+        }
         for (name, value) in given {
             parameters = parameters.with_parameter_name(name, value);
         }
@@ -409,6 +421,15 @@ impl Work {
             };
         }
         if error.is("OXIXML0003") {
+            // The code is the same for the limits of the trees; only the text tells them apart.
+            if let Some(maximum) = self.maxima.memory {
+                if error.message().contains("with_value_limit") {
+                    return XsltError::Stopped(StopReason::LimitExceeded {
+                        resource: Resource::StylesheetMemory,
+                        maximum,
+                    });
+                }
+            }
             return XsltError::TooLarge {
                 nodes: self.maxima.nodes,
                 text: self.maxima.text,

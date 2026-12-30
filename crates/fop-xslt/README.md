@@ -89,7 +89,9 @@ The **external entities of the XML document** are a kind of their own,
 `ResourceKind::InputEntity`, because the document chooses them and not the caller. The policy
 `AccessPolicy::any_local_file` does not allow them; `AccessPolicy::below` does in its
 directories, and so does a catalog that leads to the file. One that is not read is the
-error `XsltError::EntityRefused` with its name and place. A document type definition that is not
+error `XsltError::EntityRefused` with its name and place. The same kind is asked for when a
+stylesheet gives a text with such entities to `parse-xml()`, or to `transform()` as
+`stylesheet-text`; there it is an error of the stylesheet, `FODC0006`. A document type definition that is not
 read is left out with the event `xslt.dtd-not-read`, and `xi:include` has no effect
 (`xslt.xinclude-not-read`).
 
@@ -98,9 +100,10 @@ No process is started and nothing is written: `xsl:result-document` gives the ev
 
 ## Limits, messages and errors
 
-- The limits, the deadline and the cancellation of the `Context` hold for the transformation,
-  **but not for the length of a string**: a hostile stylesheet can use up the memory. See
-  [Documents of strangers](../../docs/README.md#documents-of-strangers).
+- The limits, the deadline and the cancellation of the `Context` hold for the transformation.
+  `Limits::max_stylesheet_memory` is for its strings, sequences, compiled form and the texts that
+  it parses: 400 MB by default and 100 MB in `Limits::strict`. The process can need about four times
+  as much for a moment. See [Documents of strangers](../../docs/README.md#documents-of-strangers).
 - What the stylesheet says with `xsl:message` is the event `xslt.message`; the module `events` has
   the names of all events.
 - `XsltError` has the file, line, column and code of an error, such as `XTSE0010`.

@@ -396,6 +396,7 @@ impl FopProcessor {
                 "maxImagePixels" => limits.with_max_image_pixels(maximum),
                 "maxResourceBytes" => limits.with_max_resource_bytes(maximum),
                 "maxOutputBytes" => limits.with_max_output_bytes(maximum),
+                "maxStylesheetMemory" => limits.with_max_stylesheet_memory(maximum),
                 _ => return Err(Failure::options(format!("there is no limit {name}"))),
             };
         }

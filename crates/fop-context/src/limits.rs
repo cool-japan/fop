@@ -32,6 +32,15 @@ pub struct Limits {
     pub max_resource_bytes: Option<u64>,
     /// Size of the output in bytes
     pub max_output_bytes: Option<u64>,
+    /// Bytes that an XSLT stylesheet may hold at once in strings, sequences, its compiled form
+    /// and the texts that it parses. The nodes that it makes depend on
+    /// [`max_nodes`](Self::max_nodes) instead, and files that it loads count only if they are
+    /// loaded again under another name.
+    ///
+    /// The bytes are an estimate, and a single step can need more for a moment, so the memory
+    /// of the process can grow to about four times the value. The stylesheets of DocBook need
+    /// 35 MB.
+    pub max_stylesheet_memory: Option<u64>,
 }
 
 impl Default for Limits {
@@ -46,6 +55,8 @@ impl Default for Limits {
             max_image_pixels: Some(100_000_000),
             max_resource_bytes: Some(256 * MIB),
             max_output_bytes: None,
+            // Four times as much fits into 2 GB.
+            max_stylesheet_memory: Some(400_000_000),
         }
     }
 }
@@ -64,6 +75,7 @@ impl Limits {
             max_image_pixels: Some(50_000_000),
             max_resource_bytes: Some(32 * MIB),
             max_output_bytes: Some(512 * MIB),
+            max_stylesheet_memory: Some(100_000_000),
             ..Self::default()
         }
     }
@@ -82,6 +94,7 @@ impl Limits {
             Resource::ImagePixels => self.max_image_pixels,
             Resource::ResourceBytes => self.max_resource_bytes,
             Resource::OutputBytes => self.max_output_bytes,
+            Resource::StylesheetMemory => self.max_stylesheet_memory,
             _ => None,
         }
     }
@@ -141,6 +154,13 @@ impl Limits {
         self.max_output_bytes = maximum;
         self
     }
+
+    /// Set [`Limits::max_stylesheet_memory`]
+    #[must_use = "this returns a new value without modifying anything"]
+    pub fn with_max_stylesheet_memory(mut self, maximum: Option<u64>) -> Self {
+        self.max_stylesheet_memory = maximum;
+        self
+    }
 }
 
 #[cfg(test)]
@@ -165,6 +185,7 @@ mod tests {
                 limits.max_image_pixels,
                 limits.max_resource_bytes,
                 limits.max_output_bytes,
+                limits.max_stylesheet_memory,
             ]
         };
         assert_eq!(
@@ -176,7 +197,8 @@ mod tests {
                 None,
                 Some(100_000_000),
                 Some(268_435_456),
-                None
+                None,
+                Some(400_000_000)
             ]
         );
         assert_eq!(
@@ -188,7 +210,8 @@ mod tests {
                 10_000_000,
                 50_000_000,
                 33_554_432,
-                536_870_912
+                536_870_912,
+                100_000_000
             ]
             .map(Some)
         );
@@ -204,7 +227,8 @@ mod tests {
             .with_max_areas(Some(5))
             .with_max_image_pixels(Some(6))
             .with_max_resource_bytes(Some(7))
-            .with_max_output_bytes(Some(8));
+            .with_max_output_bytes(Some(8))
+            .with_max_stylesheet_memory(Some(9));
         let maxima = [
             Resource::InputBytes,
             Resource::Nodes,
@@ -214,9 +238,10 @@ mod tests {
             Resource::ImagePixels,
             Resource::ResourceBytes,
             Resource::OutputBytes,
+            Resource::StylesheetMemory,
         ]
         .map(|resource| limits.maximum(resource));
-        assert_eq!(maxima, [1, 2, 3, 4, 5, 6, 7, 8].map(Some));
+        assert_eq!(maxima, [1, 2, 3, 4, 5, 6, 7, 8, 9].map(Some));
         assert_eq!(limits.maximum(Resource::Fonts), None);
     }
 }

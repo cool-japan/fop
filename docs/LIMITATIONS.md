@@ -333,21 +333,17 @@ still be unusable.
 - XSLT (`-xml` and `-xsl`) is that of the library `oxixml-xslt`: 1.0
   completely, and the essentials of 2.0 and 3.0, but no streaming, packages,
   `xsl:merge`, `xsl:evaluate` and schemas. `xsl:result-document` with an address writes nothing.
-  Parameters are given as text. The result and the variables of a stylesheet are limited, but
-  not the length of a string or of a sequence, or the memory for many of them at once: a
-  hostile stylesheet that makes them longer and longer uses up the memory before the time
-  limit ends it. Run those of strangers in a process with a limit of its own.
+  Parameters are given as text. The result and the variables of a stylesheet are limited by
+  the number of nodes, and its strings, sequences and parsed texts by `stylesheet-memory`
+  (`--limit`). That limit is an estimate: the process can need about four times as much for a
+  moment. It does not count the files that a stylesheet loads, except for a file that it loads
+  again under another name; XML takes many times its size in memory. Run stylesheets of
+  strangers in a process with a limit of its own.
 - XInclude is not supported: `xi:include` in the document of `-xml` has no effect (warning
   `xslt.xinclude-not-read`). External entities of that document are refused without `--allow`
   or a catalog, and a document type definition is then left out (warning
-  `xslt.dtd-not-read`), with its entities and default values. Text that `parse-xml()` parses
-  cannot have external entities. A stylesheet that calls it can be named in
-  `stylesheet-location` of `transform()` by a relative URI only. The one exception is an absolute
-  `file:` URI in `stylesheet-base-uri` of `transform()`: there such a text can name files in the
-  directory of that URI and below it, whatever `--allow` says.
-- An entity in the document whose text is only references to external entities, such as
-  `<!ENTITY all "&one;&two;">`, is an error that calls these undeclared, also with `--allow`. It
-  works if there is an element around them, or if the document names them itself.
+  `xslt.dtd-not-read`), with its entities and default values. The same holds for a text that
+  the stylesheet gives to `parse-xml()`, or to `transform()` as `stylesheet-text`.
 - What a stylesheet loads with `document()`, `doc()` or `unparsed-text()` is subject to `--allow`
   only, also if the address comes from the data; see
   [FOP as a service](README.md#documents-of-strangers).

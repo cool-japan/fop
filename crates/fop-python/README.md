@@ -100,7 +100,7 @@ svg = engine.convert(fo, "svg").decode()
 | `system_fonts=True` | whether to use the installed fonts. Those of the two options above come first. With `False`, PNG and JPEG need a font for all text, and raise a `FopError` with the code `"font-missing"` if there is none. If the configuration file has a section for fonts, that has to ask for them too, with `<auto-detect/>` |
 | `config=None` | a [configuration file](https://github.com/cool-japan/fop/blob/master/crates/fop-cli/USAGE.md) of Apache FOP. Options in Python are stronger |
 | `base_url=None` | what relative references in documents are relative to: a URI, a file or a directory |
-| `allow=[...]` | files, and directories below which documents and stylesheets may read files. Without it, they can use `data:` URIs only. External entities of an XML document need it too: a `DocumentError` with the code `"external-entity"` names one that may not be read |
+| `allow=[...]` | files, and directories below which documents and stylesheets may read files. Without it, they can use `data:` URIs only. External entities of an XML document need it too: a `DocumentError` with the code `"external-entity"` names one that may not be read. So do those of a text that a stylesheet gives to `parse-xml()` |
 | `resolver=None` | a function that gets a URI and a kind such as `"image"`, `"stylesheet"` or `"input-entity"` (a file that the XML document of a stylesheet brings in as an external entity or a DTD), and returns `bytes`, or `None` if it does not have the resource; then `allow` decides. For pictures in a database or on a server, which FOP itself never contacts |
 | `catalogs=[...]` | XML catalogs for stylesheets and XML documents. The entities to which they lead are read by the same rules as what the stylesheet names |
 | `hyphenation=None` | a dictionary of languages, such as `"de"`, and files with patterns. These files are read without `allow` |
@@ -175,8 +175,9 @@ no option.
 ### Limits
 
 The limits are `max_input_bytes`, `max_nodes`, `max_depth` (200 at most), `max_pages`,
-`max_areas`, `max_image_pixels`, `max_resource_bytes` and `max_output_bytes`. `None`
-removes one. `"strict": True` starts from low limits, for documents of strangers. The
+`max_areas`, `max_image_pixels`, `max_resource_bytes`, `max_output_bytes` and
+`max_stylesheet_memory` (bytes for the strings and sequences of a stylesheet; the process can
+need about four times as much for a moment). `None` removes one. `"strict": True` starts from low limits, for documents of strangers. The
 values of both sets are in the
 [guide of the command](https://github.com/cool-japan/fop/blob/master/crates/fop-cli/USAGE.md).
 A limit that is exceeded raises `LimitError`, except `max_image_pixels` and

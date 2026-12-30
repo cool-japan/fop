@@ -62,6 +62,9 @@ pub enum Resource {
     ResourceBytes,
     /// Bytes of the output
     OutputBytes,
+    /// Bytes that a stylesheet needs for strings, sequences, its compiled form and what it
+    /// parses
+    StylesheetMemory,
     /// Fonts in use
     Fonts,
 }
@@ -77,6 +80,7 @@ impl fmt::Display for Resource {
             Self::ImagePixels => "pixels of an image",
             Self::ResourceBytes => "bytes of a resource",
             Self::OutputBytes => "output bytes",
+            Self::StylesheetMemory => "bytes of memory for the stylesheet",
             Self::Fonts => "fonts",
         })
     }

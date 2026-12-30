@@ -48,6 +48,8 @@ such as `exsl:node-set`.
   work.
 - `xi:include` (XInclude) in the XML document has no effect, and gives the warning
   `xslt.xinclude-not-read`.
+- A text that the stylesheet gives to `parse-xml()`, or to `transform()` as `stylesheet-text`,
+  needs the same permission for its external entities.
 - An address that the stylesheet takes from the data, as in `document(@href)`, is a wish of the
   stylesheet: without `--allow`, the data can choose any file in this way.
 - `xsl:message` is shown, except with `--quiet`. With `terminate="yes"` it ends the run
@@ -56,7 +58,10 @@ such as `exsl:node-set`.
 - `--timeout`, `--limit` and `--strict-limits` include the transformation. The limit for
   `nodes` also limits the steps that it can take, and what is in its result and its
   variables at once: four nodes, attributes included, and 40 bytes of text for each node of
-  the limit. Without a limit, that of 10000000 nodes counts for this. In each document
+  the limit. Without a limit, that of 10000000 nodes counts for this. The limit for
+  `stylesheet-memory` is for the rest that it keeps: strings, sequences, its compiled form and
+  the texts that it parses. It is an estimate, and the process can need about four times as much
+  for a moment. The stylesheets of DocBook need 35000000. In each document
   that is read, 10000 elements can be open at once.
 - Messages about the XSL-FO document have the place in the stylesheet that has made the
   element, and the name of the stylesheet.
@@ -361,6 +366,7 @@ stylesheets of strangers.
 | `image-pixels` | width times height of one picture, also of a JPEG that a PDF file takes as it is | 100000000 | 50000000 |
 | `resource-bytes` | size of one picture, font or file of a stylesheet | 268435456 | 33554432 |
 | `output-bytes` | size of all output files together | none | 536870912 |
+| `stylesheet-memory` | bytes for the strings, sequences, parsed texts and the compiled form of an XSLT stylesheet; see [XSLT](#xslt) | 400000000 | 100000000 |
 
 A run that is stopped has the exit code 1 (3 with `--validate-only`), and leaves no
 output file. A picture or a font beyond its limit does not stop the run; it is left
