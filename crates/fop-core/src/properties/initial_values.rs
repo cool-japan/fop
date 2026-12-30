@@ -309,8 +309,9 @@ pub fn get_initial_value(property_id: PropertyId) -> PropertyValue {
         // color: black (inherited)
         PropertyId::Color => PropertyValue::Color(Color::BLACK),
 
-        // font-family: serif (inherited)
-        PropertyId::FontFamily => PropertyValue::String(Cow::Borrowed("serif")),
+        // font-family: up to the implementation (inherited). Like Apache FOP; PDF and
+        // PostScript show Helvetica when no font is embedded.
+        PropertyId::FontFamily => PropertyValue::String(Cow::Borrowed("sans-serif")),
 
         // font-size: 12pt (inherited)
         PropertyId::FontSize => PropertyValue::Length(Length::from_pt(12.0)),
@@ -1175,7 +1176,7 @@ mod tests {
     #[test]
     fn test_initial_font_family() {
         let value = get_initial_value(PropertyId::FontFamily);
-        assert_eq!(value.as_string(), Some("serif"));
+        assert_eq!(value.as_string(), Some("sans-serif"));
     }
 
     #[test]

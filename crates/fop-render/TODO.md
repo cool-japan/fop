@@ -9,7 +9,7 @@
 - [x] Implement background color rendering for areas
 - [x] Implement 4-side border rendering with styles
 - [x] Support opacity/transparency
-- [x] Implement PDF/A compliance mode (compliance.rs, --pdfa flag)
+- [x] Implement PDF/A compliance mode (compliance.rs, --pdfa flag) (note 2026-12-30: the standard fonts are not embedded, which PDF/A requires)
 - [x] Add font embedding (TrueType as CIDFont)
 - [x] Add font subsetting to reduce file size (audit 2026-06-23: verified — now a real implementation via the pure-Rust `subsetter` crate; was previously a no-op that returned the full font unchanged)
 - [x] PDF encryption/security (security.rs, -o/-u passwords)
@@ -22,7 +22,7 @@
 
 ## Additional Renderers
 - [x] SVG renderer backend (src/svg/)
-- [x] PNG/JPEG raster output (src/raster/ via resvg)
+- [x] PNG/JPEG raster output (src/raster/ via resvg) (note 2026-12-30: text is not drawn, because no fonts are loaded)
 - [x] Plain text output (src/text/)
 - [x] PostScript output (src/ps/) (audit 2026-06-23: verified — image output now emits real Level-2 `image`/`colorimage` raster data; was previously a gray placeholder rectangle)
 - [x] Parallel rendering (src/parallel.rs) (audit 2026-06-23: verified — now embeds custom/system fonts during parallel rendering; was previously silently falling back to built-in Helvetica)

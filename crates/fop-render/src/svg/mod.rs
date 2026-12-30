@@ -80,8 +80,13 @@ impl SvgRenderer {
         for (id, node) in area_tree.iter() {
             if matches!(node.area.area_type, AreaType::Viewport) {
                 if let Some(image_data) = node.area.image_data() {
-                    let data_uri = self.create_data_uri(image_data)?;
-                    image_map.insert(id, data_uri);
+                    match self.create_data_uri(image_data) {
+                        Ok(data_uri) => {
+                            image_map.insert(id, data_uri);
+                        }
+                        // The rest of the document can be read without it
+                        Err(e) => log::warn!("Image left out: {e}"),
+                    }
                 }
             }
         }

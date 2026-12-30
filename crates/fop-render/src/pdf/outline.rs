@@ -5,11 +5,24 @@ use fop_core::{FoArena, FoNodeData, NodeId};
 use fop_types::Result;
 
 /// Extract PDF outline from FO tree
+///
+/// The FO tree alone does not say on which page an element is: every bookmark with
+/// an internal destination gets the first page. The bookmarks of a document that
+/// [`PdfRenderer::render_with_fo`](super::PdfRenderer::render_with_fo) renders
+/// have the right ones.
 pub fn extract_outline_from_fo_tree(fo_tree: &FoArena) -> Result<Option<PdfOutline>> {
+    extract_outline(fo_tree, &|_| Some(0))
+}
+
+/// Extract PDF outline from FO tree, with the index of the page of each `id` from `page_of`
+pub(super) fn extract_outline(
+    fo_tree: &FoArena,
+    page_of: &dyn Fn(&str) -> Option<usize>,
+) -> Result<Option<PdfOutline>> {
     // Find the bookmark-tree element
     if let Some((root_id, _)) = fo_tree.root() {
         if let Some(bookmark_tree_id) = find_bookmark_tree(fo_tree, root_id) {
-            let items = extract_outline_items(fo_tree, bookmark_tree_id)?;
+            let items = extract_outline_items(fo_tree, bookmark_tree_id, page_of)?;
             if !items.is_empty() {
                 return Ok(Some(PdfOutline { items }));
             }
@@ -38,8 +51,12 @@ fn find_bookmark_tree(fo_tree: &FoArena, node_id: NodeId) -> Option<NodeId> {
     None
 }
 
-/// Extract outline items from bookmark-tree children
-fn extract_outline_items(fo_tree: &FoArena, parent_id: NodeId) -> Result<Vec<PdfOutlineItem>> {
+/// Extract outline items from the fo:bookmark children of a bookmark-tree or a bookmark
+fn extract_outline_items(
+    fo_tree: &FoArena,
+    parent_id: NodeId,
+    page_of: &dyn Fn(&str) -> Option<usize>,
+) -> Result<Vec<PdfOutlineItem>> {
     let mut items = Vec::new();
 
     for child_id in fo_tree.children(parent_id) {
@@ -50,61 +67,11 @@ fn extract_outline_items(fo_tree: &FoArena, parent_id: NodeId) -> Result<Vec<Pdf
                 ..
             } = &node.data
             {
-                // Extract bookmark title
-                let title = extract_bookmark_title(fo_tree, child_id)?;
-
-                // For now, map internal destinations to page index 0
-                // In a real implementation, we'd resolve the destination to an actual page
-                let page_index = if internal_destination.is_some() {
-                    Some(0)
-                } else {
-                    None
-                };
-
-                // Extract nested bookmarks
-                let children = extract_nested_bookmarks(fo_tree, child_id)?;
-
                 items.push(PdfOutlineItem {
-                    title,
-                    page_index,
+                    title: extract_bookmark_title(fo_tree, child_id)?,
+                    page_index: internal_destination.as_deref().and_then(page_of),
                     external_destination: external_destination.clone(),
-                    children,
-                });
-            }
-        }
-    }
-
-    Ok(items)
-}
-
-/// Extract nested bookmarks (child fo:bookmark elements)
-fn extract_nested_bookmarks(fo_tree: &FoArena, bookmark_id: NodeId) -> Result<Vec<PdfOutlineItem>> {
-    let mut items = Vec::new();
-
-    for child_id in fo_tree.children(bookmark_id) {
-        if let Some(node) = fo_tree.get(child_id) {
-            // Only process child bookmark elements, not bookmark-title
-            if let FoNodeData::Bookmark {
-                internal_destination,
-                external_destination,
-                ..
-            } = &node.data
-            {
-                let title = extract_bookmark_title(fo_tree, child_id)?;
-                let page_index = if internal_destination.is_some() {
-                    Some(0)
-                } else {
-                    None
-                };
-
-                // Recursively extract nested bookmarks
-                let children = extract_nested_bookmarks(fo_tree, child_id)?;
-
-                items.push(PdfOutlineItem {
-                    title,
-                    page_index,
-                    external_destination: external_destination.clone(),
-                    children,
+                    children: extract_outline_items(fo_tree, child_id, page_of)?,
                 });
             }
         }

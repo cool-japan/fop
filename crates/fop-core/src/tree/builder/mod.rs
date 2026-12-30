@@ -1287,6 +1287,92 @@ mod additional_tests {
         assert!(result.is_ok(), "Basic link external: {:?}", result.err());
     }
 
+    /// Text of a document, and the color of its last block that has one.
+    fn text_of(xml: impl AsRef<[u8]>) -> Result<String> {
+        let tree = FoTreeBuilder::new().parse(Cursor::new(xml))?;
+        let texts = tree.iter().filter_map(|(_, node)| match &node.data {
+            FoNodeData::Text(text) => Some(text.clone()),
+            _ => None,
+        });
+        Ok(texts.collect())
+    }
+
+    #[test]
+    fn test_entities_of_the_document() {
+        let doctype = r##"<!DOCTYPE fo:root [<!ENTITY co "A &amp; B"><!ENTITY file SYSTEM "x"><!ENTITY to "https://example.com/?a=1&amp;b">]>"##;
+        let document = |body: &str| format!("{doctype}{}", make_minimal_fo(body));
+
+        let body = r#"<fo:block>By &co;, <fo:basic-link external-destination="&to;=2">&lt;&co;&gt;</fo:basic-link></fo:block>"#;
+        let text = text_of(document(body)).expect("test: parse");
+        assert_eq!(text, "By A & B,<A & B>");
+        let tree = FoTreeBuilder::new()
+            .parse(Cursor::new(document(body)))
+            .expect("test: parse");
+        let link = tree.iter().find_map(|(_, node)| match &node.data {
+            FoNodeData::BasicLink {
+                external_destination,
+                ..
+            } => external_destination.clone(),
+            _ => None,
+        });
+        assert_eq!(link.as_deref(), Some("https://example.com/?a=1&b=2"));
+
+        for body in ["<fo:block>&file;</fo:block>", "<fo:block>&nbsp;</fo:block>"] {
+            assert!(text_of(document(body)).is_err(), "{body}");
+        }
+    }
+
+    /// 100 KB of text for each of 1000 references
+    #[test]
+    fn test_entities_expand_within_bounds() {
+        let doctype = format!(
+            r#"<!DOCTYPE fo:root [<!ENTITY big "{}">]>"#,
+            "x".repeat(100_000)
+        );
+        let text = format!("<fo:block>{}</fo:block>", "&big;".repeat(1000));
+        assert!(text_of(format!("{doctype}{}", make_minimal_fo(&text))).is_err());
+        let links = r#"<fo:block id="&big;"/>"#.repeat(1000);
+        assert!(text_of(format!("{doctype}{}", make_minimal_fo(&links))).is_err());
+    }
+
+    /// Text in another encoding is an error, not text with wrong characters.
+    #[test]
+    fn test_documents_have_to_be_utf8() {
+        let document = make_minimal_fo("<fo:block>Über</fo:block>");
+        assert_eq!(text_of(&document).expect("test: parse"), "Über");
+        let latin1: Vec<u8> = document.chars().map(|c| c as u8).collect();
+        assert!(text_of(latin1).is_err());
+        let utf16: Vec<u8> = std::iter::once(0xFEFF)
+            .chain(document.encode_utf16())
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        assert!(text_of(utf16).is_err());
+    }
+
+    #[test]
+    fn test_external_destinations_are_bare_uris() {
+        for written in [
+            "https://example.com/a(b)?c='d'",
+            "url(https://example.com/a(b)?c='d')",
+            "url( &quot;https://example.com/a(b)?c='d'&quot; )",
+        ] {
+            let xml = make_minimal_fo(&format!(
+                r#"<fo:block><fo:basic-link external-destination="{written}">URL</fo:basic-link></fo:block>"#
+            ));
+            let tree = FoTreeBuilder::new()
+                .parse(Cursor::new(xml))
+                .expect("test: parse");
+            let link = tree.iter().find_map(|(_, node)| match &node.data {
+                FoNodeData::BasicLink {
+                    external_destination,
+                    ..
+                } => external_destination.clone(),
+                _ => None,
+            });
+            assert_eq!(link.as_deref(), Some("https://example.com/a(b)?c='d'"));
+        }
+    }
+
     #[test]
     fn test_parse_page_number_inline() {
         let xml = make_minimal_fo(r#"<fo:block>Page <fo:page-number/></fo:block>"#);

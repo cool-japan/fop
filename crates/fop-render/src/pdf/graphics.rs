@@ -579,6 +579,10 @@ impl PdfGraphics {
         )
         .map_err(|e| fop_types::FopError::Generic(e.to_string()))?;
 
+        // A shading covers everything that is not clipped away
+        writeln!(&mut self.operations, "0 0 100 100 re W n")
+            .map_err(|e| fop_types::FopError::Generic(e.to_string()))?;
+
         // Paint with shading pattern
         writeln!(&mut self.operations, "/Sh{} sh", gradient_index)
             .map_err(|e| fop_types::FopError::Generic(e.to_string()))?;
@@ -1098,13 +1102,12 @@ mod tests_extended {
         )
         .expect("test: should succeed");
         let c = g.content();
-        // cm = current transformation matrix
-        assert!(c.contains("cm"), "cm operator missing: {}", c);
-        // Shading operator
-        assert!(c.contains("/Sh0 sh"), "shading ref missing: {}", c);
-        // State saved and restored around gradient
-        assert!(c.contains("q\n"), "q missing");
-        assert!(c.contains("Q\n"), "Q missing");
+        // The rectangle becomes the square of 100 units that the shading is drawn
+        // in, and nothing outside of it is painted.
+        assert!(
+            c.contains("q\n1.000 0 0 0.500 10.000 20.000 cm\n0 0 100 100 re W n\n/Sh0 sh\nQ\n"),
+            "{c}"
+        );
     }
 
     #[test]

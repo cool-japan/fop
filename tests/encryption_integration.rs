@@ -1,85 +1,9 @@
 //! Integration tests for PDF encryption
 //!
-//! Tests end-to-end encryption functionality through the CLI and library API.
+//! Tests end-to-end encryption functionality through the library API. The tests of
+//! the command line are in `crates/fop-cli/tests/cli_tests.rs`.
 
 use std::io::Cursor;
-use std::process::Command;
-
-#[test]
-#[ignore = "slow: takes ~221s, run manually"]
-fn test_cli_encryption_basic() {
-    // Create a simple FO document
-    let fo_content = r#"<?xml version="1.0" encoding="UTF-8"?>
-<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
-  <fo:layout-master-set>
-    <fo:simple-page-master master-name="A4" page-height="297mm" page-width="210mm" margin="20mm">
-      <fo:region-body/>
-    </fo:simple-page-master>
-  </fo:layout-master-set>
-  <fo:page-sequence master-reference="A4">
-    <fo:flow flow-name="xsl-region-body">
-      <fo:block>Encrypted Content Test</fo:block>
-    </fo:flow>
-  </fo:page-sequence>
-</fo:root>"#;
-
-    // Write to temp file
-    let temp_dir = std::env::temp_dir();
-    let fo_path = temp_dir.join("test_encryption.fo");
-    let pdf_path = temp_dir.join("test_encryption_out.pdf");
-
-    std::fs::write(&fo_path, fo_content).expect("test: should succeed");
-
-    // Run fop with encryption
-    // Use cargo run instead of direct binary
-    let output = Command::new("cargo")
-        .args(["run", "--release", "-p", "fop-cli", "--"])
-        .args([
-            fo_path.to_str().expect("test: should succeed"),
-            pdf_path.to_str().expect("test: should succeed"),
-            "-o",
-            "ownerpass",
-            "-u",
-            "userpass",
-            "--noprint",
-            "--nocopy",
-        ])
-        .output()
-        .expect("Failed to execute fop");
-
-    // Check it succeeded
-    assert!(
-        output.status.success(),
-        "FOP command failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-
-    // Check PDF was created
-    assert!(pdf_path.exists(), "PDF file was not created");
-
-    // Read PDF bytes
-    let pdf_bytes = std::fs::read(&pdf_path).expect("test: should succeed");
-
-    // Verify PDF structure
-    let pdf_str = String::from_utf8_lossy(&pdf_bytes);
-    assert!(pdf_str.starts_with("%PDF-"), "Not a valid PDF");
-    assert!(
-        pdf_str.contains("/Filter /Standard"),
-        "No encryption filter"
-    );
-    assert!(pdf_str.contains("/Length 128"), "Wrong encryption length");
-    assert!(pdf_str.contains("/Encrypt"), "No encrypt reference");
-
-    // Verify content is encrypted (not visible in plaintext)
-    assert!(
-        !pdf_str.contains("Encrypted Content Test"),
-        "Content not encrypted!"
-    );
-
-    // Cleanup
-    let _ = std::fs::remove_file(&fo_path);
-    let _ = std::fs::remove_file(&pdf_path);
-}
 
 #[test]
 fn test_encryption_permissions() {
@@ -150,7 +74,7 @@ fn test_encryption_permissions() {
 
         // Apply encryption
         let security = PdfSecurity::new("owner", "user", permissions);
-        let file_id = fop_render::pdf::security::generate_file_id(&format!("test-{}", name));
+        let file_id = fop_render::pdf::security::random_file_id();
         let encryption_dict = security.compute_encryption_dict(&file_id);
         pdf_doc
             .set_encryption(encryption_dict, file_id)

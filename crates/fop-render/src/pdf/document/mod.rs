@@ -2,6 +2,7 @@
 //!
 //! Represents the internal structure of a PDF file.
 
+mod encrypt;
 pub mod gradient;
 pub mod outline;
 pub mod page;
@@ -18,8 +19,9 @@ use crate::pdf::compliance::{
     generate_xmp_metadata, reconcile_xmp, PdfCompliance, SRGB_ICC_PROFILE,
 };
 use crate::pdf::image::ImageXObject;
-use crate::pdf::security::EncryptionDict;
+use crate::pdf::security::{EncryptionAlgorithm, EncryptionDict};
 
+use encrypt::encrypt_objects;
 use gradient::write_gradient_objects;
 use outline::{count_outline_objects, write_outline_objects};
 
@@ -39,6 +41,7 @@ impl PdfDocument {
             encryption: None,
             file_id: None,
             compliance: PdfCompliance::Standard,
+            destinations: Default::default(),
             xmp_metadata: None,
         }
     }
@@ -88,6 +91,7 @@ impl PdfDocument {
 
     /// Add a page to the document
     pub fn add_page(&mut self, page: PdfPage) {
+        page.record_utf16_text(&mut self.font_manager);
         self.pages.push(page);
     }
 
@@ -143,8 +147,9 @@ impl PdfDocument {
 
     /// Set encryption for the document
     ///
-    /// When encryption is set, `to_bytes()` will encrypt all content streams
-    /// and string objects, and include the /Encrypt dictionary in the trailer.
+    /// When encryption is set, `to_bytes()` encrypts all strings and streams of
+    /// the document, metadata, fonts and images included, and writes the /Encrypt
+    /// dictionary. `file_id` is the ID that the encryption was computed with.
     ///
     /// # Errors
     /// Returns an error if PDF/A compliance mode is active, since PDF/A-1b
@@ -159,15 +164,6 @@ impl PdfDocument {
         self.encryption = Some(encryption);
         self.file_id = Some(file_id);
         Ok(())
-    }
-
-    /// Encrypt data for a specific PDF object (if encryption is enabled)
-    fn encrypt_stream(&self, data: &[u8], obj_num: u32) -> Vec<u8> {
-        if let Some(ref enc) = self.encryption {
-            enc.encrypt_data(data, obj_num, 0)
-        } else {
-            data.to_vec()
-        }
     }
 
     /// Embed a TrueType font and return its index
@@ -201,8 +197,19 @@ impl PdfDocument {
         let mut bytes = Vec::new();
         let mut xref_offsets = Vec::new();
 
+        // AES-256 came with PDF 2.0; readers know it as an extension of PDF 1.7.
+        let aes256 = self
+            .encryption
+            .as_ref()
+            .is_some_and(|enc| enc.algorithm == EncryptionAlgorithm::Aes256);
+        let version = if aes256 && self.version.as_str() < "1.7" {
+            "1.7"
+        } else {
+            &self.version
+        };
+
         // PDF header
-        bytes.extend_from_slice(format!("%PDF-{}\n", self.version).as_bytes());
+        bytes.extend_from_slice(format!("%PDF-{}\n", version).as_bytes());
         bytes.extend_from_slice(b"%\xE2\xE3\xCF\xD3\n"); // Binary marker
 
         // Object 0 is always free
@@ -272,7 +279,12 @@ impl PdfDocument {
         }
         if let Some(ref lang) = self.info.lang {
             // Add /Lang to catalog when xml:lang is specified
-            bytes.extend_from_slice(format!("/Lang ({})\n", lang).as_bytes());
+            bytes.extend_from_slice(format!("/Lang {}\n", outline::text_string(lang)).as_bytes());
+        }
+        if version == "1.7" && aes256 {
+            bytes.extend_from_slice(
+                b"/Extensions << /ADBE << /BaseVersion /1.7 /ExtensionLevel 8 >> >>\n",
+            );
         }
 
         bytes.extend_from_slice(b">>\n");
@@ -323,12 +335,14 @@ impl PdfDocument {
 
         // Generate outline objects if present
         if let Some(ref outline) = self.outline {
+            let heights = self.pages.iter().map(|page| page.height);
+            let pages: Vec<_> = page_obj_ids.iter().copied().zip(heights).collect();
             write_outline_objects(
                 outline,
                 &mut bytes,
                 &mut xref_offsets,
                 first_outline_obj_id,
-                &page_obj_ids,
+                &pages,
             );
         }
 
@@ -602,8 +616,8 @@ impl PdfDocument {
             bytes.extend_from_slice(b">>\n");
             bytes.extend_from_slice(b"endobj\n");
 
-            // Content stream object second (encrypt if needed)
-            let stream_data = self.encrypt_stream(&page.content, content_obj_id as u32);
+            // Content stream object second
+            let stream_data = page.content_with_glyph_ids(&self.font_manager);
             xref_offsets.push(bytes.len());
             bytes.extend_from_slice(format!("{} 0 obj\n", content_obj_id).as_bytes());
             bytes.extend_from_slice(b"<<\n");
@@ -649,12 +663,15 @@ impl PdfDocument {
                             bytes.extend_from_slice(b">>\n");
                         }
                         LinkDestination::Internal(dest_id) => {
-                            // For internal destinations, we would need to resolve the ID to a page
-                            // For now, use a named destination
-                            bytes.extend_from_slice(
-                                format!("/Dest ({})\n", outline::escape_pdf_string(dest_id))
-                                    .as_bytes(),
-                            );
+                            let dest = match self.destinations.get(dest_id) {
+                                Some(&(page, top)) if page < self.pages.len() => {
+                                    let y = self.pages[page].height - top;
+                                    outline::page_destination(page_obj_ids[page], y)
+                                }
+                                // A name, for an element that is not in the document
+                                _ => format!("({})", outline::escape_pdf_string(dest_id)),
+                            };
+                            bytes.extend_from_slice(format!("/Dest {}\n", dest).as_bytes());
                         }
                     }
 
@@ -664,6 +681,33 @@ impl PdfDocument {
                     annot_obj_id += 1;
                 }
             }
+        }
+
+        // Document information, if any metadata is present
+        let info_entries = [
+            ("Title", &self.info.title),
+            ("Author", &self.info.author),
+            ("Subject", &self.info.subject),
+            ("CreationDate", &self.info.creation_date),
+        ];
+        let info_obj_id = xref_offsets.len();
+        let has_info = info_entries.iter().any(|(_, value)| value.is_some());
+        if has_info {
+            xref_offsets.push(bytes.len());
+            bytes.extend_from_slice(format!("{} 0 obj\n<<\n", info_obj_id).as_bytes());
+            for (name, value) in info_entries {
+                if let Some(value) = value {
+                    bytes.extend_from_slice(
+                        format!("/{} {}\n", name, outline::text_string(value)).as_bytes(),
+                    );
+                }
+            }
+            bytes.extend_from_slice(b">>\nendobj\n");
+        }
+
+        // All objects are written: encrypt their strings and streams
+        if let Some(ref enc) = self.encryption {
+            (bytes, xref_offsets) = encrypt_objects(&bytes, &xref_offsets, encrypt_obj_id, enc)?;
         }
 
         // Cross-reference table
@@ -695,43 +739,8 @@ impl PdfDocument {
             bytes.extend_from_slice(format!("/ID [<{}> <{}>]\n", hex, hex).as_bytes());
         }
 
-        // Add document info if any metadata is present
-        if self.info.title.is_some()
-            || self.info.author.is_some()
-            || self.info.subject.is_some()
-            || self.info.creation_date.is_some()
-        {
-            bytes.extend_from_slice(b"/Info <<\n");
-
-            if let Some(ref title) = self.info.title {
-                bytes.extend_from_slice(
-                    format!("  /Title ({})\n", outline::escape_pdf_string(title)).as_bytes(),
-                );
-            }
-
-            if let Some(ref author) = self.info.author {
-                bytes.extend_from_slice(
-                    format!("  /Author ({})\n", outline::escape_pdf_string(author)).as_bytes(),
-                );
-            }
-
-            if let Some(ref subject) = self.info.subject {
-                bytes.extend_from_slice(
-                    format!("  /Subject ({})\n", outline::escape_pdf_string(subject)).as_bytes(),
-                );
-            }
-
-            if let Some(ref creation_date) = self.info.creation_date {
-                bytes.extend_from_slice(
-                    format!(
-                        "  /CreationDate ({})\n",
-                        outline::escape_pdf_string(creation_date)
-                    )
-                    .as_bytes(),
-                );
-            }
-
-            bytes.extend_from_slice(b">>\n");
+        if has_info {
+            bytes.extend_from_slice(format!("/Info {} 0 R\n", info_obj_id).as_bytes());
         }
 
         bytes.extend_from_slice(b">>\n");
@@ -1164,7 +1173,24 @@ mod tests_document_comprehensive {
         let doc = PdfDocument::new();
         let bytes = doc.to_bytes().expect("test: should succeed");
         let s = String::from_utf8_lossy(&bytes);
-        assert!(!s.contains("/Info <<"));
+        assert!(!s.contains("/Info"));
+    }
+
+    #[test]
+    fn test_info_is_an_object_and_its_text_is_unicode() {
+        let mut doc = PdfDocument::new();
+        doc.info.title = Some("Zwölf 語".to_string());
+        doc.info.author = Some("Plain (text)".to_string());
+        let bytes = doc.to_bytes().expect("test: should succeed");
+        let s = String::from_utf8_lossy(&bytes);
+        let info = "<<\n/Title <FEFF005A007700F6006C006600208A9E>\n/Author (Plain \\(text\\))\n>>";
+        assert!(s.contains(info), "{s}");
+        let id = s
+            .split(&format!(" 0 obj\n{info}"))
+            .next()
+            .and_then(|before| before.rsplit('\n').next())
+            .expect("test: object number");
+        assert!(s.contains(&format!("/Info {id} 0 R\n")), "{s}");
     }
 
     #[test]

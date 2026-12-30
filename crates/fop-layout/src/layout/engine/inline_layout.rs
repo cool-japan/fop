@@ -183,9 +183,8 @@ impl LayoutEngine {
     /// Handles `content-width` and `content-height` with keyword values
     /// (`scale-to-fit`, `scale-down-to-fit`, `scale-up-to-fit`, `auto`)
     /// as well as explicit lengths.  Supports `scaling="uniform"` (default)
-    /// and `scaling="non-uniform"`.  When the image file cannot be loaded
-    /// a placeholder area with the requested dimensions is created so that
-    /// surrounding content is not disrupted.
+    /// and `scaling="non-uniform"`.  An image that is missing or cannot be read
+    /// takes the room that the document asks for, and otherwise none.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn layout_external_graphic(
         &self,
@@ -199,17 +198,15 @@ impl LayoutEngine {
         area_tree: &mut AreaTree,
         parent_area: crate::area::AreaId,
     ) -> Option<crate::area::AreaId> {
-        // Attempt to load image; on failure use a placeholder with requested size
-        let image_data_opt = self.load_image(src).ok();
+        let image_data_opt = self
+            .load_image(src)
+            .inspect_err(|e| log::warn!("Image left out: {e}"))
+            .ok();
 
         // Intrinsic dimensions from actual image data (if available)
         let intrinsic_dims = image_data_opt
             .as_deref()
             .and_then(|d| self.get_image_dimensions(d));
-
-        // Default intrinsic size when no image is available: 50 mm x 50 mm
-        let default_intrinsic = (Length::from_mm(50.0), Length::from_mm(50.0));
-        let (intr_w, intr_h) = intrinsic_dims.unwrap_or(default_intrinsic);
 
         // Explicit `width` / `height` properties set the display viewport
         let explicit_width = properties
@@ -246,65 +243,69 @@ impl LayoutEngine {
         let cw_is_keyword = is_scale_kw(cw_str.as_deref());
         let ch_is_keyword = is_scale_kw(ch_str.as_deref());
 
-        // Determine the display viewport size
-        let display_w = explicit_width.unwrap_or(intr_w);
-        let display_h = explicit_height.unwrap_or(intr_h);
+        let explicit = |text: Option<&str>, id: PropertyId| {
+            text.filter(|s| *s != "auto")
+                .and_then(parse_fo_length)
+                .or_else(|| properties.get(id).ok().and_then(|v| v.as_length()))
+        };
 
         // Compute content (rendered) dimensions
-        let (content_w, content_h) = if cw_is_keyword || ch_is_keyword {
-            // At least one dimension uses a scaling keyword
-            let scale_mode = cw_str
-                .as_deref()
-                .or(ch_str.as_deref())
-                .unwrap_or("scale-to-fit");
-            let uniform = scaling_attr.unwrap_or("uniform") != "non-uniform";
-
-            if uniform {
-                let scale_x = display_w.to_pt() / intr_w.to_pt().max(f64::EPSILON);
-                let scale_y = display_h.to_pt() / intr_h.to_pt().max(f64::EPSILON);
-                let scale = match scale_mode {
-                    "scale-to-fit" => scale_x.min(scale_y),
-                    "scale-down-to-fit" => scale_x.min(scale_y).min(1.0),
-                    "scale-up-to-fit" => scale_x.min(scale_y).max(1.0),
-                    _ => scale_x.min(scale_y),
+        let (content_w, content_h) = if let Some((intr_w, intr_h)) = intrinsic_dims {
+            if cw_is_keyword || ch_is_keyword {
+                // At least one dimension uses a scaling keyword
+                let scale_mode = cw_str
+                    .as_deref()
+                    .or(ch_str.as_deref())
+                    .unwrap_or("scale-to-fit");
+                let limit = |scale: f64| match scale_mode {
+                    "scale-down-to-fit" => scale.min(1.0),
+                    "scale-up-to-fit" => scale.max(1.0),
+                    _ => scale,
+                };
+                // `width` and `height` are the frame; a side that is not given sets no limit.
+                let fit = |frame: Option<Length>, side: Length| {
+                    frame.map(|frame| frame.to_pt() / side.to_pt().max(f64::EPSILON))
+                };
+                let (fit_x, fit_y) = (fit(explicit_width, intr_w), fit(explicit_height, intr_h));
+                let (scale_x, scale_y) = if scaling_attr == Some("non-uniform") {
+                    (fit_x.unwrap_or(1.0), fit_y.unwrap_or(1.0))
+                } else {
+                    let scale = match (fit_x, fit_y) {
+                        (Some(x), Some(y)) => x.min(y),
+                        (x, y) => x.or(y).unwrap_or(1.0),
+                    };
+                    (scale, scale)
                 };
                 (
-                    Length::from_pt(intr_w.to_pt() * scale),
-                    Length::from_pt(intr_h.to_pt() * scale),
+                    Length::from_pt(intr_w.to_pt() * limit(scale_x)),
+                    Length::from_pt(intr_h.to_pt() * limit(scale_y)),
                 )
             } else {
-                // Non-uniform: each axis scaled independently
-                let scale_x = display_w.to_pt() / intr_w.to_pt().max(f64::EPSILON);
-                let scale_y = display_h.to_pt() / intr_h.to_pt().max(f64::EPSILON);
-                let (sx, sy) = match scale_mode {
-                    "scale-to-fit" => (scale_x, scale_y),
-                    "scale-down-to-fit" => (scale_x.min(1.0), scale_y.min(1.0)),
-                    "scale-up-to-fit" => (scale_x.max(1.0), scale_y.max(1.0)),
-                    _ => (scale_x, scale_y),
+                // No scale keyword: explicit lengths; what is missing follows from the proportions
+                // of the image, or is its intrinsic size.
+                let cw = explicit(cw_str.as_deref(), PropertyId::ContentWidth);
+                let ch = explicit(ch_str.as_deref(), PropertyId::ContentHeight);
+                let ratio = intr_h.to_pt() / intr_w.to_pt().max(f64::EPSILON);
+                let (cw, ch) = match (cw, ch) {
+                    (Some(w), Some(h)) => (w, h),
+                    (Some(w), None) => (w, Length::from_pt(w.to_pt() * ratio)),
+                    (None, Some(h)) => (Length::from_pt(h.to_pt() / ratio.max(f64::EPSILON)), h),
+                    (None, None) => (intr_w, intr_h),
                 };
-                (
-                    Length::from_pt(intr_w.to_pt() * sx),
-                    Length::from_pt(intr_h.to_pt() * sy),
-                )
+                (cw, ch)
             }
         } else {
-            // No scale keyword: explicit lengths; what is missing follows from the proportions
-            // of the image, or is its intrinsic size.
-            let explicit = |text: Option<&str>, id: PropertyId| {
-                text.filter(|s| *s != "auto")
-                    .and_then(parse_fo_length)
-                    .or_else(|| properties.get(id).ok().and_then(|v| v.as_length()))
+            let requested = |text: Option<&str>, id, viewport: Option<Length>| {
+                explicit(text, id).or(viewport).unwrap_or(Length::ZERO)
             };
-            let cw = explicit(cw_str.as_deref(), PropertyId::ContentWidth);
-            let ch = explicit(ch_str.as_deref(), PropertyId::ContentHeight);
-            let ratio = intr_h.to_pt() / intr_w.to_pt().max(f64::EPSILON);
-            let (cw, ch) = match (cw, ch) {
-                (Some(w), Some(h)) => (w, h),
-                (Some(w), None) => (w, Length::from_pt(w.to_pt() * ratio)),
-                (None, Some(h)) => (Length::from_pt(h.to_pt() / ratio.max(f64::EPSILON)), h),
-                (None, None) => (intr_w, intr_h),
-            };
-            (cw, ch)
+            (
+                requested(cw_str.as_deref(), PropertyId::ContentWidth, explicit_width),
+                requested(
+                    ch_str.as_deref(),
+                    PropertyId::ContentHeight,
+                    explicit_height,
+                ),
+            )
         };
 
         // The area is the image itself, so that it keeps its proportions; a `width` or `height`

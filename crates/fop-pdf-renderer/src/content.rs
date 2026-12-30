@@ -37,7 +37,7 @@ impl<'a> Tokenizer<'a> {
     }
 
     pub(crate) fn next_token(&mut self) -> Option<Token> {
-        self.skip_whitespace_and_comments();
+        self.skip_to_token();
         if self.pos >= self.data.len() {
             return None;
         }
@@ -52,15 +52,7 @@ impl<'a> Tokenizer<'a> {
                 Some(Token::ArrayClose)
             }
             b'(' => Some(Token::StringBytes(self.read_literal_string())),
-            b'<' => {
-                if self.data.get(self.pos + 1) == Some(&b'<') {
-                    // inline dictionary — skip
-                    self.skip_dict();
-                    self.next_token()
-                } else {
-                    Some(Token::StringBytes(self.read_hex_string()))
-                }
-            }
+            b'<' => Some(Token::StringBytes(self.read_hex_string())),
             b'/' => {
                 self.pos += 1;
                 Some(Token::Name(self.read_name()))
@@ -72,7 +64,9 @@ impl<'a> Tokenizer<'a> {
         }
     }
 
-    fn skip_whitespace_and_comments(&mut self) {
+    /// Skips whitespace, comments, inline dictionaries, and delimiters that close
+    /// nothing: no token begins with one of these.
+    fn skip_to_token(&mut self) {
         while self.pos < self.data.len() {
             match self.data[self.pos] {
                 b' ' | b'\t' | b'\n' | b'\r' | b'\x0C' => self.pos += 1,
@@ -81,6 +75,8 @@ impl<'a> Tokenizer<'a> {
                         self.pos += 1;
                     }
                 }
+                b'<' if self.data.get(self.pos + 1) == Some(&b'<') => self.skip_dict(),
+                b')' | b'>' | b'{' | b'}' => self.pos += 1,
                 _ => break,
             }
         }
@@ -949,6 +945,23 @@ mod tests {
             tokens.push(tok);
         }
         tokens
+    }
+
+    #[test]
+    fn test_tokenizer_goes_on_after_stray_delimiters() {
+        let tokens = tokenize_all(b"q ) > } { >> ET) 1}2 Q");
+        let text: Vec<String> = tokens
+            .iter()
+            .map(|token| match token {
+                Token::Operator(name) => name.clone(),
+                Token::Number(number) => number.to_string(),
+                other => format!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(text, ["q", "ET", "1", "2", "Q"]);
+
+        // As many as there are, one after the other
+        assert!(tokenize_all(&b")<<>>".repeat(200_000)).is_empty());
     }
 
     // -----------------------------------------------------------------------

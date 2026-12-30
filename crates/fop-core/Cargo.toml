@@ -2,6 +2,7 @@
 name = "fop-core"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 authors.workspace = true
 description = "Core FO tree parsing and property system for Apache FOP"
 documentation = "https://docs.rs/fop-core"

@@ -5,13 +5,13 @@
 //!
 //! # Features
 //!
-//! - **294 XSL-FO 1.1 properties** with type-safe enums
+//! - **295 properties** with type-safe enums: 269 of XSL-FO 1.1, 25 extensions and `opacity`
 //! - **Property inheritance** with caching for performance
 //! - **Arena-allocated tree** for zero-overhead node handles
 //! - **SAX-like parsing** for streaming XML processing
-//! - **29 FO element types** covering layout, blocks, tables, lists
+//! - **59 FO element types** covering layout, blocks, tables, lists
 //! - **Shorthand expansion** for margin, padding, border properties
-//! - **Element nesting validation** per XSL-FO 1.1 spec
+//! - **Nesting rules of XSL-FO 1.1** ([`NestingValidator`]); the parser does not check them
 //!
 //! # Quick Start
 //!

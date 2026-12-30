@@ -5,10 +5,24 @@ All notable changes to the Apache FOP Rust implementation will be documented in 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.1.3] - 2026-12-30
+
+**Encrypt documents again that 0.1.2 or an earlier version encrypted**: see Security. Some public types have
+changed, and Rust 1.89 is needed: see Changed.
+
+### Security
+
+- **AES-256 files can be opened.** What earlier versions wrote with `--encryption aes256` could not be opened by any other PDF reader, whatever the password: the files announced revision 6 of the encryption but used the password hash of revision 5 and key entries of the wrong length. They now follow ISO 32000-2; poppler and Apple's PDFKit open them with the user and the owner password.
+- **AES-256 files have a random key.** The key of the file, the salts and the initialization vectors were derived from the passwords, so that the same passwords gave the same key in every document. They now come from the random number generator of the operating system.
+- **The whole document is encrypted**, with AES-256 and with RC4-128. Only the text of the pages was; the title and the other metadata, bookmarks, link addresses, images and embedded fonts stayed readable in the file.
+- **RC4-128 files have a random file ID.** `fop` gave all documents with the same number of pages the same ID, and with it the same key wherever the passwords were the same; two such files show how their texts differ. Programs that use the library take the new `random_file_id()` for encrypted documents instead of `generate_file_id()`.
+- **Without an owner password** a random one is used, so that nobody opens the file as its owner. RC4-128 used the empty password, with which anybody could read the user password from the file.
+
+RC4-128 remains the default, for old readers, but it no longer protects against an attacker: use `--encryption aes256`. Restrictions such as `--noprint` are, with either algorithm, a request that the PDF reader has to respect.
 
 ### Added
 
+- **Bookmarks, the language and the metadata of the document** (`fo:bookmark-tree`, `xml:lang`, XMP in `fo:declarations`) are in the PDFs of the command line, the WASM and the Python bindings; only `PdfRenderer::render_with_fo` wrote them. `ParallelRenderer::render_with_fo` is new.
 - **`FontConfig::add_font_data`** registers a font held in memory, so that fonts can be embedded on targets without a file system (WebAssembly).
 - **`FontConfig::registry` with `LayoutEngine::with_font_registry`** (and the same on `StreamingLayoutEngine`) lets the layout measure text with the widths of embedded fonts; until now every text was measured as one of the standard fonts.
 - **Images held in memory**: `fo:external-graphic` accepts `data:` URIs (base64 or percent-encoded), so images can be embedded on targets without a file system.
@@ -16,8 +30,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Bookmarks and internal links lead to their target.** Every bookmark led to the first page, and an internal link led nowhere. A bookmark now opens the page of its element, a link its place on the page. The target can be a block, a block container, a list, a list item or a page sequence; an `id` on another element, such as `fo:inline`, `fo:table` or `fo:external-graphic`, is not found yet.
+- **Text around `fo:inline`, links and page numbers** can be read: the pieces of the line were printed on top of each other. Each piece has a line of its own now; continuing the line is still to come.
+- **`external-destination="url('https://…')"`** gives a working link; only an address without `url(…)` did. Bookmarks with an external destination open it.
+- **Titles, bookmarks and other metadata with characters beyond ASCII** are written as Unicode; readers showed wrong characters.
+- **PostScript pages are the right way up**: the first line was at the bottom of the page. Characters beyond ASCII that the standard fonts have (`Ü`, `€`, `–`) are shown, and hyphens are no longer minus signs.
+- **`fop input.fo -`** writes the PDF alone to the standard output, and `--quiet --stats --output-format json` the JSON alone; status lines were in front of both.
+- **`fop-pdf-renderer` goes on after a stray `)`, `>`, `{` or `}`** in a page; there it never came to an end.
+- **`PdfPage::add_gradient_background`** paints its rectangle only, not the whole page.
+- **The Python wheels** (`fop2`): one per platform serves every CPython from 3.8 on. Those for macOS no longer need one particular installation of Python 3.11, and those for Linux can be built again. There are no wheels for PyPy any more.
 - **`fo:external-graphic` inside a block** is laid out: it was dropped there, which is where XSL-FO wants images. It takes its height, follows `text-align`, and works in table cells.
-- **Images keep their proportions**: the area had the width of the viewport and the height of the content; with only one of `content-width` and `content-height` the other follows from the image.
+- **PNG images of every kind** are drawn: gray, colour or palette, with 1 to 16 bits. Transparent parts are white.
+- **An image that is missing or in another format than PNG and JPEG** is left out with a warning, and takes only the room that the document gives it.
+- **Images keep their proportions**: the area had the width of the viewport and the height of the content; with only one of `content-width` and `content-height` the other follows from the image, and `scale-to-fit` works with only one of `width` and `height`.
 - **`space-before` of a table** takes effect in the flow, in columns, in blocks and in cells; it was ignored there.
 - **`text-align="start"` and `"end"`** take effect; only `text-align-last` knew them.
 - **`space-after`** takes effect in single-column pages and between nested blocks; it was ignored there.
@@ -25,10 +50,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Long tables** break between rows and repeat their header on every page; previously they ran over the bottom of the page. A break does not cut cells that span several rows.
 - **`number-columns-spanned` and `number-rows-spanned`** take effect; whole numbers were ignored.
 - **Text properties** (font, size, colour, alignment, line height, spacing) are inherited from the parent element, `fo:root` included.
-- **Text in embedded fonts** is written as glyph IDs, which is how the font is addressed; previously it was written as Unicode values, so viewers showed missing-glyph boxes and nothing could be copied.
+- **Text in embedded fonts** shows the right characters in documents rendered from XSL-FO, also beyond U+FFFF, and can be copied; it showed wrong ones. The pages of the PDF now hold glyph IDs, no longer Unicode values, which matters only to programs that read these codes themselves.
 - **Font subsetting takes effect** in documents rendered from XSL-FO; previously the whole font was embedded (a one-line Japanese document: 2.3 MB → 18 KB).
-- **Glyph widths and font metrics** are written in thousandths of the font size, also for fonts whose em is not 1000 units.
-- **Entity and character references** in text (`&amp;`, `&#x416;`) are no longer dropped, and markup captured from foreign objects and XMP packets stays escaped.
+- **Glyph widths and font metrics** are written in thousandths of the font size, also for fonts whose em is not 1000 units; the letters of such fonts stood twice as far apart.
+- **Entity and character references** in text (`&amp;`, `&#x416;`) are no longer dropped, and markup captured from foreign objects and XMP packets stays escaped. Entities that the document declares (`<!ENTITY co "Company">`) are replaced, in text and in attributes. A reference to any other entity, such as `&nbsp;`, is an error now; write `&#160;`.
 - **Unspecified backgrounds** no longer paint black boxes over the page: a transparent `background-color` is skipped by the PDF (standard and streaming), SVG and PostScript renderers, and a painted background no longer changes the colour of the text that follows.
 - **Unspecified borders** are no longer painted; a side without a `border-*-style` has no border. Borders specified on `fo:table` and `fo:table-cell` are now painted, as are `border="solid"` and the `border-before/after/start/end-*` properties.
 - **`opacity`** now takes effect; its property ID was out of range and every value was dropped. It applies to the area and its content only.
@@ -47,24 +72,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`font-size="Xem"`** now resolves against the parent font-size; previously it silently rendered at 12 pt.
 - **Table outer-area height** now reflects real row content; previously hardcoded to 100 pt.
 - **PNG indexed-color images** in the pure-Rust PDF renderer are now expanded through the palette; previously palette indices were decoded as grayscale (wrong colors).
-- **PostScript image output** now emits real Level-2 `image`/`colorimage` raster data; previously a gray placeholder rectangle.
-- **Parallel rendering (`--jobs N`)** now embeds custom/system fonts; previously it silently fell back to built-in Helvetica.
+- **PostScript output contains the images**, where it had gray rectangles.
+- **`ParallelRenderer`** embeds the fonts that are registered with it; it silently fell back to the built-in Helvetica.
 - **PDF clip paths (`W`/`W*`)** are now applied as real masks in the pure-Rust PDF renderer; previously discarded.
 
 ### Changed
 
+- **The initial `font-family` is `sans-serif`**, as in Apache FOP; it was `serif`. PDF and PostScript show Helvetica unless a font is embedded, but text without a named font was measured as Times, so that lines ran over the right margin and `text-align="end"` missed it. SVG shows such text without serifs now.
 - PNG images are decoded with `oxiarc-png`, and `fop-layout` reads the size of an image from its header; `fop-layout` no longer depends on the `image` crate.
 - The 14 standard PDF fonts now carry distinct bold/italic AFM metrics; previously bold/italic variants reused the regular widths (wrong text measurement).
-- Property inheritance now covers the full set of ~60 XSL-FO 1.1 inheritable properties; previously only 14 were inherited.
-- The `quick-xml` dependency is now sourced via `oxixml-quickxml-compat` (a drop-in compatibility shim over the Pure-Rust `oxixml-xml` crate); no API or behavior change.
-
-### Security
-
-- **AES-256 PDF encryption** now derives salts and the CBC IV from an OS CSPRNG (`getrandom`); previously they were deterministically derived via SHA-256 from the password/key, so identical inputs produced identical ciphertext.
+- `PropertyList` inherits all of the about 60 inheritable properties of XSL-FO 1.1 from the list that is set as its parent; it knew 14 of them. In documents, the text properties named above are inherited.
+- XML is read with OxiXML 0.1.4, through `oxixml-quickxml-compat`, which has the API of `quick-xml`.
+- PNG and JPEG output is drawn with `resvg` and `usvg` 0.51.
+- Rust 1.89 or later is needed, and the manifests say so (`rust-version`).
+- Public types that a program may have to follow:
+  - `fop-layout`: `Area` has the new fields `child_flow` and `repeated_children`; `PageBreaker::split_area` takes a fourth argument, `empty_page`.
+  - `fop-render`: `PdfDocument` has the new field `destinations`, `PdfFont` the new fields `char_to_orig_glyph` and `orig_glyph_widths`. `PdfPage::add_text` and `add_text_with_spacing` take the text as it is and write it as WinAnsi; a program that escaped `(`, `)` and `\` itself, or wrote octal codes, has to stop doing so.
+  - `fop-pdf-renderer`: `GraphicsState` and the variants `FillPath`, `StrokePath` and `DrawImage` of `DrawCommand` have the new field `clip`; the variant `DrawGlyph` holds one struct.
+- `LICENSE` has the official text of the Apache License 2.0; the wording of the former file differed from it in many places.
+- `fop --help` and the documents say which options have no effect yet (such as `--title`, `--compress` and `--font-dir`), and their examples can be run as they are.
 
 ### Honesty
 
 - **PDF/UA-1** now returns an explicit "not implemented" error instead of emitting `/MarkInfo /Marked true` with an empty `/StructTreeRoot` that falsely claimed conformance. Full tagged-PDF support remains future work.
+- **Speed**: the documents said "10–1200× faster than Java FOP", which does not hold. The README now has a comparison with Apache FOP 2.12 that was measured with this version.
 
 ## [0.1.2] - 2026-05-16
 
@@ -161,32 +192,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - Clippy warnings in security.rs (borrowed expression)
 
-## [Unreleased] - Future Work
+## Planned
 
-### Planned Features
-
-#### Phase 2: Advanced Security
-- AES-256 encryption (PDF 2.0)
-- Digital signatures
-- Certificate-based encryption
-
-#### Phase 3: Accessibility
-- Tagged PDF (PDF/UA)
-- Screen reader support
-- Alternative text for images
-
-#### Phase 4: Optimization
-- True parallel page rendering (requires thread-safe font manager)
-- Streaming mode for very large documents
-- Font cache implementation (`--cache`, `--flush` backends)
-
-#### Phase 5: Extended Features
-- XSLT transformation (complete processor)
-- PDF forms support
-- Advanced annotations
+- Tagged PDF (PDF/UA), with alternative text for images
+- Digital signatures and certificate-based encryption
+- AES-256 as the default encryption
+- Text in PNG and JPEG output
+- A font cache (`--cache`, `--flush`)
+- XSLT without the external `xsltproc`
+- PDF forms and further kinds of annotations
 - Incremental updates
-- Pure Rust PDF renderer for testing
 
----
-
-[0.1.0]: https://github.com/apache-fop-rust/fop/releases/tag/v0.1.0
+[0.1.3]: https://github.com/cool-japan/fop/compare/v0.1.2...v0.1.3
+[0.1.2]: https://github.com/cool-japan/fop/compare/v0.1.1...v0.1.2
+[0.1.1]: https://github.com/cool-japan/fop/compare/v0.1.0...v0.1.1
+[0.1.0]: https://github.com/cool-japan/fop/releases/tag/v0.1.0

@@ -1,5 +1,6 @@
 //! XML parsing utilities for XSL-FO documents
 
+mod entities;
 pub mod namespace;
 pub mod parser;
 

@@ -2,7 +2,7 @@
 
 use fop_core::FoTreeBuilder;
 use fop_layout::{AreaTree, AreaType, LayoutEngine};
-use fop_render::PdfRenderer;
+use fop_render::{PdfRenderer, PsRenderer, SvgRenderer};
 use std::io::Cursor;
 
 /// A PNG of 4 x 2 pixels: red, green, blue, white above, and the reverse below.
@@ -68,6 +68,33 @@ fn an_image_keeps_its_proportions_in_a_frame() {
     close(&images(&areas), [(page - 80.0) / 2.0, 0.0, 80.0, 40.0]);
 }
 
+/// The picture is 3 pt wide and 1.5 pt high; what is not given sets no limit.
+#[test]
+fn an_image_is_scaled_to_the_side_that_is_given() {
+    for (size, width, height) in [
+        (r#"width="80pt" content-width="scale-to-fit""#, 80.0, 40.0),
+        (r#"height="30pt" content-height="scale-to-fit""#, 60.0, 30.0),
+        (r#"width="1pt" content-width="scale-down-to-fit""#, 1.0, 0.5),
+        (
+            r#"width="80pt" content-width="scale-down-to-fit""#,
+            3.0,
+            1.5,
+        ),
+        (r#"width="1pt" content-width="scale-up-to-fit""#, 3.0, 1.5),
+        (r#"content-width="scale-to-fit""#, 3.0, 1.5),
+        (
+            r#"width="80pt" height="30pt" content-width="scale-to-fit" scaling="non-uniform""#,
+            80.0,
+            30.0,
+        ),
+    ] {
+        let areas = areas(&format!(
+            r#"<fo:block><fo:external-graphic src="data:image/png;base64,{PNG}" {size}/></fo:block>"#
+        ));
+        close(&images(&areas), [0.0, 0.0, width, height]);
+    }
+}
+
 /// The text after the image starts below it, and the row of a table is as high as its image.
 #[test]
 fn an_image_takes_its_height() {
@@ -93,4 +120,57 @@ fn a_broken_image_leaves_the_document_whole() {
     );
     assert!(images(&areas).is_empty());
     assert!(PdfRenderer::new().render(&areas).is_ok());
+}
+
+/// A format that nothing here decodes, and a PNG that ends after its header: the
+/// images are left out, and everything else is there.
+#[test]
+fn an_unreadable_image_leaves_the_document_whole() {
+    let gif = "data:image/gif;base64,R0lGODlhAQABAIAAAAUEBAAAACwAAAAAAQABAAACAkQBADs=";
+    let cut = format!("data:image/png;base64,{}", &PNG[..48]);
+    for src in [gif, &cut] {
+        let areas = areas(&format!(
+            r#"<fo:block><fo:external-graphic src="{src}" content-width="10pt" content-height="10pt"/></fo:block><fo:block>after</fo:block>"#
+        ));
+        assert_eq!(images(&areas).len(), 1);
+
+        let pdf = PdfRenderer::new().render(&areas).expect("test: PDF");
+        let pdf = pdf.to_bytes().expect("test: bytes");
+        let pdf = String::from_utf8_lossy(&pdf);
+        assert!(!pdf.contains("/Subtype /Image") && pdf.contains("(after)"));
+
+        let svg = SvgRenderer::new().render_to_svg(&areas);
+        let svg = svg.expect("test: SVG");
+        assert!(!svg.contains("<image") && svg.contains("after"));
+
+        let ps = PsRenderer::new().render_to_ps(&areas);
+        let ps = ps.expect("test: PostScript");
+        assert!(!ps.contains("/ImageType") && ps.contains("(after)"));
+    }
+}
+
+/// An image that is missing or cannot be read takes the room that the document asks for.
+#[test]
+fn an_unreadable_image_takes_no_room_of_its_own() {
+    let gif = "data:image/gif;base64,R0lGODlhAQABAIAAAAUEBAAAACwAAAAAAQABAAACAkQBADs=";
+    let after = |src: &str, size: &str| {
+        let areas = areas(&format!(
+            r#"<fo:block><fo:external-graphic src="{src}" {size}/></fo:block><fo:block>after</fo:block>"#
+        ));
+        let block = areas
+            .iter()
+            .find(|(_, n)| n.area.text_content() == Some("after"))
+            .and_then(|(_, n)| n.parent)
+            .and_then(|id| areas.get(id))
+            .expect("test: text");
+        block.area.geometry.y.to_pt()
+    };
+    for src in [gif, "no-such-file.png"] {
+        assert_eq!(after(src, ""), 0.0);
+        assert_eq!(after(src, r#"content-width="30pt""#), 0.0);
+        assert_eq!(after(src, r#"content-height="scale-to-fit""#), 0.0);
+        assert_eq!(after(src, r#"content-height="30pt""#), 30.0);
+        let frame = r#"width="40pt" height="20pt" content-width="scale-to-fit""#;
+        assert_eq!(after(src, frame), 20.0);
+    }
 }

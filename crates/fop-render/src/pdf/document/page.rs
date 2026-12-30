@@ -2,6 +2,10 @@
 //!
 //! Implements rendering operations on individual PDF pages.
 
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::ops::Range;
+
 use fop_types::Length;
 
 use crate::pdf::font::FontManager;
@@ -40,6 +44,55 @@ pub(super) fn build_spacing_ops(
         }
     }
     ops
+}
+
+/// How text in an embedded font starts while the page holds it as UTF-16.
+///
+/// The PDF needs glyph IDs, and a page does not know the fonts: they belong to
+/// the document, which replaces the text when it writes the page.
+const UTF16_TEXT: &[u8] = b"BT\n% UTF-16\n/F";
+
+/// A piece of text that starts with [`UTF16_TEXT`].
+struct Utf16Text {
+    font_index: usize,
+    text: String,
+    /// Where the comment line is in the content
+    comment: Range<usize>,
+    /// Where the hex string is in the content, with its angle brackets
+    hex: Range<usize>,
+}
+
+impl Utf16Text {
+    /// The first one at or after `from`.
+    fn find(content: &[u8], from: usize) -> Option<Self> {
+        let rest = content.get(from..)?;
+        let start = from
+            + rest
+                .windows(UTF16_TEXT.len())
+                .position(|bytes| bytes == UTF16_TEXT)?;
+        let until = |from: usize, end: u8| {
+            let rest = content.get(from..)?;
+            Some(from + rest.iter().position(|byte| *byte == end)?)
+        };
+        let number = start + UTF16_TEXT.len();
+        let number_end = until(number, b' ')?;
+        let hex = until(number_end, b'<')?;
+        let hex_end = until(hex, b'>')?;
+
+        let number = std::str::from_utf8(&content[number..number_end]).ok()?;
+        let units = content[hex + 1..hex_end].chunks_exact(4).map(|digits| {
+            let digits = std::str::from_utf8(digits).unwrap_or_default();
+            u16::from_str_radix(digits, 16).unwrap_or_default()
+        });
+        Some(Self {
+            font_index: number.parse::<usize>().ok()?.checked_sub(2)?,
+            text: char::decode_utf16(units)
+                .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+                .collect(),
+            comment: start + 3..start + UTF16_TEXT.len() - 2,
+            hex: hex..hex_end + 1,
+        })
+    }
 }
 
 impl PdfPage {
@@ -81,40 +134,82 @@ impl PdfPage {
 
     /// Encode text for PDF output using original glyph IDs as 2-byte CIDs.
     ///
-    /// When a `char_to_orig_glyph` map is provided, each character is encoded as
-    /// its original TrueType GID (a u16, always fits in 4 hex digits).  This is
-    /// the correct CID per the module-level invariant in `fop_render::pdf::font`.
-    ///
-    /// When no map is provided (e.g. plain Helvetica text), the function falls
-    /// back to writing the Unicode code point directly, which works correctly for
-    /// BMP characters.  Callers that need astral-char support should always supply
-    /// the map via `add_text_with_font_tracked` (or equivalent).
-    ///
-    /// The returned string is a PDF hex string `<XXXX...>`, with no BOM.
-    fn encode_pdf_text_with_map(
-        text: &str,
-        char_to_orig_glyph: Option<&std::collections::HashMap<char, u16>>,
-    ) -> String {
+    /// This is the CID of the module-level invariant in `fop_render::pdf::font`;
+    /// `glyphs` has to cover the text. The returned string is a PDF hex string
+    /// `<XXXX...>`, with no BOM.
+    fn encode_glyph_ids(text: &str, glyphs: &HashMap<char, u16>) -> String {
         let mut result = String::from("<");
-
         for c in text.chars() {
-            let cid: u32 = match char_to_orig_glyph.and_then(|m| m.get(&c).copied()) {
-                Some(orig_gid) => orig_gid as u32,
-                None => {
-                    // Fallback: Unicode code point (correct for BMP; astral chars
-                    // are not representable here, but this path is only hit for
-                    // non-tracked text which is limited to F1/Helvetica anyway).
-                    c as u32
-                }
-            };
-            // Always write exactly 4 hex digits (2-byte CID, big-endian).
-            // BMP characters and GIDs both fit; astral code points in the
-            // fallback path would exceed this, but that path is BMP-only.
-            result.push_str(&format!("{:04X}", cid & 0xFFFF));
+            result.push_str(&format!("{:04X}", glyphs.get(&c).copied().unwrap_or(0)));
         }
-
         result.push('>');
         result
+    }
+
+    /// Text in an embedded font as UTF-16, for [`Self::content_with_glyph_ids`].
+    fn utf16_text_ops(
+        text: &str,
+        x: Length,
+        y: Length,
+        font_size: Length,
+        font_index: usize,
+        spacing_ops: &str,
+    ) -> Vec<u8> {
+        let mut ops = UTF16_TEXT.to_vec();
+        // Custom fonts are F2, F3, F4, etc. (F1 is reserved for Helvetica)
+        let start = format!(
+            "{} {} Tf\n{}{} {} Td\n<",
+            font_index + 2,
+            font_size.to_pt(),
+            spacing_ops,
+            x.to_pt(),
+            y.to_pt(),
+        );
+        ops.extend_from_slice(start.as_bytes());
+        for unit in text.encode_utf16() {
+            ops.extend_from_slice(format!("{unit:04X}").as_bytes());
+        }
+        ops.extend_from_slice(b"> Tj\nET\n");
+        ops
+    }
+
+    /// Record the characters of [`Self::add_text_with_font`] for the subsets of the fonts.
+    pub(super) fn record_utf16_text(&self, fonts: &mut FontManager) {
+        if fonts.font_count() == 0 {
+            return;
+        }
+        let mut from = 0;
+        while let Some(found) = Utf16Text::find(&self.content, from) {
+            fonts.record_text(found.font_index, &found.text);
+            from = found.hex.end;
+        }
+    }
+
+    /// The content of the page with the text of [`Self::add_text_with_font`] as glyph IDs.
+    pub(super) fn content_with_glyph_ids(&self, fonts: &FontManager) -> Cow<'_, [u8]> {
+        let mut content = Cow::Borrowed(self.content.as_slice());
+        if fonts.font_count() == 0 {
+            return content;
+        }
+        let (mut from, mut copied) = (0, 0);
+        while let Some(found) = Utf16Text::find(&self.content, from) {
+            from = found.hex.end;
+            let Some(font) = fonts.get_font(found.font_index) else {
+                continue;
+            };
+            if copied == 0 {
+                content = Cow::Owned(Vec::with_capacity(self.content.len()));
+            }
+            let out = content.to_mut();
+            out.extend_from_slice(&self.content[copied..found.comment.start]);
+            out.extend_from_slice(&self.content[found.comment.end..found.hex.start]);
+            out.extend_from_slice(font.encode_text_with_glyph_ids(&found.text).as_bytes());
+            copied = found.hex.end;
+        }
+        if copied > 0 {
+            content.to_mut().extend_from_slice(&self.content[copied..]);
+        }
+        content
     }
 
     /// Add text to the page using the default Helvetica font (F1)
@@ -161,7 +256,9 @@ impl PdfPage {
     /// * `font_size` - Font size
     /// * `font_index` - Index of the embedded font (from `embed_font`)
     ///
-    /// Note: Character usage tracking must be done separately via FontManager::record_text
+    /// [`PdfDocument::add_page`](super::types::PdfDocument::add_page) records the
+    /// characters for the subset of the font. Until the document is written,
+    /// `content` holds the text as UTF-16.
     pub fn add_text_with_font(
         &mut self,
         text: &str,
@@ -194,27 +291,15 @@ impl PdfPage {
         letter_spacing: Option<Length>,
         word_spacing: Option<Length>,
     ) {
-        // Custom fonts are F2, F3, F4, etc. (F1 is reserved for Helvetica)
-        let font_name = format!("F{}", font_index + 2);
-
-        // Encode text using the Unicode code point as a fallback CID (BMP-safe).
-        // For astral characters, callers must use add_text_with_font_tracked so
-        // that the char_to_orig_glyph map is available for glyph-ID encoding.
-        let encoded_text = Self::encode_pdf_text_with_map(text, None);
-
-        // Build optional Tc/Tw spacing operators
         let spacing_ops = build_spacing_ops(letter_spacing, word_spacing);
-
-        let ops = format!(
-            "BT\n/{} {} Tf\n{}{} {} Td\n{} Tj\nET\n",
-            font_name,
-            font_size.to_pt(),
-            spacing_ops,
-            x.to_pt(),
-            y.to_pt(),
-            encoded_text
-        );
-        self.content.extend_from_slice(ops.as_bytes());
+        self.content.extend(Self::utf16_text_ops(
+            text,
+            x,
+            y,
+            font_size,
+            font_index,
+            &spacing_ops,
+        ));
     }
 
     /// Add text in a font of the document's font cache.
@@ -237,7 +322,7 @@ impl PdfPage {
             build_spacing_ops(letter_spacing, word_spacing),
             x.to_pt(),
             y.to_pt(),
-            Self::encode_pdf_text_with_map(text, Some(&font.glyphs))
+            Self::encode_glyph_ids(text, &font.glyphs)
         );
         self.content.extend_from_slice(ops.as_bytes());
     }
@@ -273,14 +358,12 @@ impl PdfPage {
         // Record character usage for subsetting.
         font_manager.record_text(font_index, text);
 
+        let Some(font) = font_manager.get_font(font_index) else {
+            return self.add_text_with_font(text, x, y, font_size, font_index);
+        };
         // Encode text using original glyph IDs (CID = orig GID invariant).
         // This correctly handles all Unicode scalars including astral characters.
-        let encoded_text = if let Some(font) = font_manager.get_font(font_index) {
-            font.encode_text_with_glyph_ids(text)
-        } else {
-            // Font not found; fall back to Unicode code point encoding.
-            Self::encode_pdf_text_with_map(text, None)
-        };
+        let encoded_text = font.encode_text_with_glyph_ids(text);
 
         let font_name = format!("F{}", font_index + 2);
         let ops = format!(

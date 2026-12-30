@@ -114,11 +114,6 @@ mod tests {
     use super::*;
     use ttf_parser::{Face, GlyphId, OutlineBuilder};
 
-    /// A standard DejaVu Sans install path on Debian / Ubuntu / CI Linux
-    /// (`fonts-dejavu-core`). The repository's other font tests rely on the same
-    /// file (see `crate::parallel` tests).
-    const DEJAVU_SANS: &str = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf";
-
     /// Counts the number of outline drawing operations for a glyph. A non-zero
     /// count means the glyph has a real, drawable outline; an empty glyph (such
     /// as `.notdef` in DejaVu, or a space) yields zero.
@@ -144,11 +139,7 @@ mod tests {
     }
 
     fn load_dejavu() -> Vec<u8> {
-        assert!(
-            std::path::Path::new(DEJAVU_SANS).exists(),
-            "DejaVu Sans not found at {DEJAVU_SANS:?}; install fonts-dejavu-core",
-        );
-        std::fs::read(DEJAVU_SANS).expect("test: read DejaVu Sans")
+        dejavu::sans::regular().to_vec()
     }
 
     /// (a) The subset of a tiny glyph set is strictly smaller than the original.

@@ -1059,14 +1059,8 @@ mod subset_roundtrip_tests {
     use fop_pdf_renderer::PdfRenderer;
     use fop_types::Length;
 
-    const DEJAVU_SANS: &str = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf";
-
     fn dejavu_bytes() -> Vec<u8> {
-        assert!(
-            std::path::Path::new(DEJAVU_SANS).exists(),
-            "DejaVu Sans not found at {DEJAVU_SANS:?}; install fonts-dejavu-core",
-        );
-        std::fs::read(DEJAVU_SANS).expect("test: read DejaVu Sans")
+        dejavu::sans::regular().to_vec()
     }
 
     /// Build a single-page PDF that draws `text` with an embedded, subsetted
@@ -1177,8 +1171,8 @@ mod subset_roundtrip_tests {
     //      UTF-16BE surrogate-pair destination string.
     //   4. A BMP character in the same font still round-trips without regression.
     //
-    // DejaVu Sans is used because it ships on the CI image and contains several
-    // characters in the Supplementary Multilingual Plane:
+    // DejaVu Sans is used because it contains several characters in the
+    // Supplementary Multilingual Plane:
     //   U+10300 𐌀 (Old Italic Letter A) is at GID 5373.
     //   U+1F600 😀 (GRINNING FACE) is at GID 5857.
     // ──────────────────────────────────────────────────────────────────────────

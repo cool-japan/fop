@@ -4,7 +4,7 @@
 - [x] Support `fo:static-content` for headers and footers
 - [x] Handle `space-before` / `space-after` properties on blocks
 - [x] Handle `start-indent` / `end-indent` properties
-- [x] Implement `text-align` (left, center, right, justify) in inline layout
+- [x] Implement `text-align` (left, center, right, justify) in inline layout (note 2026-12-30: `justify` only selects the line breaks; lines are not stretched to the full width)
 - [x] Support `text-indent` for first-line indentation
 - [x] Support `line-height` property in line box calculation (audit 2026-06-23: verified — block height now honors line-height; was previously always one font-size)
 - [x] Support `letter-spacing` and `word-spacing`
@@ -35,7 +35,7 @@
 - [x] Footnote placement (`fo:footnote`)
 - [x] Leader rendering (`fo:leader` with dots, rules, space)
 - [x] Block container (`fo:block-container`) basic support
-- [x] Block containers with absolute positioning (`absolute-position="absolute"` with top/left)
+- [x] Block containers with absolute positioning (`absolute-position="absolute"` with top/left) (note 2026-12-30: no effect in the current engine; the container is laid out in the flow)
 - [x] Multi-column layout (`column-count` property) (audit 2026-06-23: verified — multi-column flows now paginate across pages; previously content overflowed the last column off the page)
 - [x] Conditional page masters based on page position (first, last, odd, even)
 

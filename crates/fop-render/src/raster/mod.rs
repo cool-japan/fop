@@ -89,7 +89,7 @@ impl RasterRenderer {
     fn rasterize_svg(&self, svg_content: &str, format: RasterFormat) -> Result<Vec<Vec<u8>>> {
         // Parse SVG with usvg
         let opt = usvg::Options::default();
-        let tree = usvg::Tree::from_str(svg_content, &opt)
+        let tree = usvg::Tree::from_str(svg_content, &opt, &usvg::Resolvers::default())
             .map_err(|e| FopError::Generic(format!("Failed to parse SVG: {}", e)))?;
 
         // Get the SVG size

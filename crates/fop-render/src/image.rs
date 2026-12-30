@@ -89,13 +89,8 @@ impl ImageInfo {
 
         // Determine color space
         let color_space = match color_type {
-            png::ColorType::Rgb | png::ColorType::Rgba => "DeviceRGB",
+            png::ColorType::Rgb | png::ColorType::Rgba | png::ColorType::Indexed => "DeviceRGB",
             png::ColorType::Grayscale | png::ColorType::GrayscaleAlpha => "DeviceGray",
-            png::ColorType::Indexed => {
-                return Err(fop_types::FopError::Generic(
-                    "Indexed PNG images are not supported".to_string(),
-                ))
-            }
         };
 
         Ok(Self {
@@ -165,6 +160,70 @@ impl ImageInfo {
     /// Get DPI assuming standard 72 DPI display
     pub fn dpi_at_size(&self, display_width: Length) -> f64 {
         72.0 * self.width_px as f64 / display_width.to_pt()
+    }
+}
+
+/// The pixels of a PNG image as 8-bit samples
+pub(crate) struct PngPixels {
+    /// Width in pixels
+    pub(crate) width: u32,
+
+    /// Height in pixels
+    pub(crate) height: u32,
+
+    /// Samples per pixel: 1 for gray, 3 for RGB
+    pub(crate) components: u8,
+
+    /// The samples, row by row from the top
+    pub(crate) samples: Vec<u8>,
+}
+
+impl PngPixels {
+    /// Decodes a PNG image of any color type and bit depth.
+    ///
+    /// Transparent pixels show the white of the page.
+    pub(crate) fn decode(data: &[u8]) -> Result<Self> {
+        let error = |e| fop_types::FopError::Generic(format!("PNG decode error: {e}"));
+
+        let mut decoder = png::Decoder::new(std::io::Cursor::new(data));
+        decoder.set_transformations(png::Transformations::normalize_to_color8());
+        let mut reader = decoder.read_info().map_err(error)?;
+        let size = reader.output_buffer_size().ok_or_else(|| {
+            fop_types::FopError::Generic("PNG: could not determine output buffer size".to_string())
+        })?;
+        let mut samples = vec![0; size];
+        let frame = reader.next_frame(&mut samples).map_err(error)?;
+        samples.truncate(frame.buffer_size());
+
+        let on_white = |sample: u8, alpha: u8| {
+            let alpha = u16::from(alpha);
+            ((u16::from(sample) * alpha + 255 * (255 - alpha) + 127) / 255) as u8
+        };
+        let (components, samples) = match frame.color_type {
+            png::ColorType::Grayscale => (1, samples),
+            png::ColorType::Rgb => (3, samples),
+            png::ColorType::GrayscaleAlpha => {
+                let pixels = samples.chunks_exact(2);
+                (1, pixels.map(|p| on_white(p[0], p[1])).collect())
+            }
+            png::ColorType::Rgba => {
+                let pixels = samples.chunks_exact(4);
+                let rgb = pixels.flat_map(|p| [p[0], p[1], p[2]].map(|c| on_white(c, p[3])));
+                (3, rgb.collect())
+            }
+            png::ColorType::Indexed => {
+                return Err(fop_types::FopError::Generic(
+                    "PNG: the palette was not expanded".to_string(),
+                ))
+            }
+        };
+
+        Ok(Self {
+            width: frame.width,
+            height: frame.height,
+            components,
+            samples,
+        })
     }
 }
 
@@ -241,6 +300,85 @@ mod tests {
         let unknown = vec![0x00, 0x00, 0x00, 0x00];
         let format = ImageInfo::detect_format(&unknown).expect("test: should succeed");
         assert_eq!(format, ImageFormat::Unknown);
+    }
+
+    /// The samples of a PNG image of one row, after decoding.
+    fn samples(
+        width: u32,
+        color: png::ColorType,
+        depth: png::BitDepth,
+        colors: Option<(&'static [u8], &'static [u8])>,
+        row: &[u8],
+    ) -> (u8, Vec<u8>) {
+        let mut data = Vec::new();
+        let mut encoder = png::Encoder::new(&mut data, width, 1);
+        encoder.set_color(color);
+        encoder.set_depth(depth);
+        if let Some((palette, alpha)) = colors {
+            encoder.set_palette(palette);
+            encoder.set_trns(alpha);
+        }
+        let mut writer = encoder.write_header().expect("test: header");
+        writer.write_image_data(row).expect("test: data");
+        drop(writer);
+
+        ImageInfo::from_bytes(&data).expect("test: info");
+        let image = PngPixels::decode(&data).expect("test: decode");
+        assert_eq!((image.width, image.height), (width, 1));
+        (image.components, image.samples)
+    }
+
+    #[test]
+    fn test_png_of_every_kind() {
+        use png::{BitDepth, ColorType};
+
+        let palette: &[u8] = &[255, 0, 0, 0, 160, 0, 0, 0, 255, 255, 220, 0];
+        assert_eq!(
+            samples(
+                4,
+                ColorType::Indexed,
+                BitDepth::Two,
+                Some((palette, &[255, 255, 0])),
+                &[0b0001_1011]
+            ),
+            // the third color of the palette is transparent
+            (3, vec![255, 0, 0, 0, 160, 0, 255, 255, 255, 255, 220, 0])
+        );
+        assert_eq!(
+            samples(8, ColorType::Grayscale, BitDepth::One, None, &[0b1010_0101]),
+            (1, vec![255, 0, 255, 0, 0, 255, 0, 255])
+        );
+        assert_eq!(
+            samples(
+                1,
+                ColorType::Rgb,
+                BitDepth::Sixteen,
+                None,
+                &[255, 255, 0, 0, 128, 128]
+            ),
+            (3, vec![255, 0, 128])
+        );
+    }
+
+    #[test]
+    fn test_transparent_png_is_on_white() {
+        use png::{BitDepth, ColorType};
+
+        let rgba = [255, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 128];
+        assert_eq!(
+            samples(3, ColorType::Rgba, BitDepth::Eight, None, &rgba),
+            (3, vec![255, 0, 0, 255, 255, 255, 127, 127, 127])
+        );
+        assert_eq!(
+            samples(
+                2,
+                ColorType::GrayscaleAlpha,
+                BitDepth::Eight,
+                None,
+                &[100, 255, 0, 0]
+            ),
+            (1, vec![100, 255])
+        );
     }
 
     #[test]

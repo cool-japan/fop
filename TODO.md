@@ -1,5 +1,54 @@
 # TODO - Apache FOP Rust
 
+## Open after 0.1.3 (2026-12-30)
+
+Found while 0.1.3 was prepared; nothing of it is worse than in 0.1.2. The complete list of what users have to
+know is in [docs/LIMITATIONS.md](docs/LIMITATIONS.md).
+
+### Layout
+- [ ] `fo:inline`, `fo:basic-link` and `fo:page-number` start a new line instead of continuing the line of the block around them
+- [ ] `text-align="justify"` chooses the line breaks, but the lines are not stretched to the margin, and some run over it
+- [ ] The widths of the standard fonts cover only ASCII: `é`, `ö` or `€` count as an average character, so aligned lines miss the margin by a point or two (`fop-types/src/font_metrics.rs`)
+- [ ] `fo:static-content` is found only under the default names (`xsl-region-before`, …), not under a `region-name` of the document's own, and nothing says so
+- [ ] An `id` on `fo:inline`, `fo:basic-link`, `fo:wrapper`, `fo:table`, `fo:table-row`, `fo:table-cell`, `fo:footnote` or `fo:external-graphic` is not found: a link or a bookmark to it leads nowhere, and `fo:page-number-citation` prints `??`
+- [ ] `fo:page-number-citation` of a block that moved to another page during pagination: not verified
+- [ ] `table-layout="fixed"` with percentages, `proportional-column-width()` or `number-columns-repeated` loses columns
+- [ ] The rows after a table row that is taller than a page are lost
+- [ ] Percentages for `content-width`, `content-height`, `width` and `height` of an image are ignored
+- [ ] `FoArena::append_child` and `AreaTree::append_child` walk along all siblings, so the time for parsing grows with the square of the number of blocks in a flow (741 pages, 10,000 blocks: 0.37 s of 1.4 s)
+- [ ] Nothing calls `NestingValidator`: an element in the wrong place is dropped without a message
+- [ ] An `external-destination` with a scheme other than `http`, `https` or `mailto` becomes an internal link
+
+### Output
+- [ ] PNG and JPEG output contains no text (`fop-render/src/raster/`)
+- [ ] PDF/A: the standard fonts would have to be embedded; the command line embeds no font at all
+- [ ] AES-256 as the default of `--encryption`, SASLprep for its passwords, PDFDocEncoding for those of RC4
+- [ ] `fop-pdf-renderer` cannot read encrypted files, and does not say so
+- [ ] PDF text is always black and in regular Helvetica unless the program embeds a font: `color`, bold and italic have no effect, and text in `serif` is measured as Times but shown in Helvetica
+- [ ] `letter-spacing` and `word-spacing` also change the text after the block, to the end of the page: `Tc` and `Tw` are never reset (`fop-render/src/pdf/document/page.rs`)
+- [ ] A gradient with fewer than two color stops leaves two objects out of the PDF, so that the numbers of the later ones are wrong (`fop-render/src/pdf/document/gradient.rs`; reached only through the API)
+- [ ] `ParallelRenderer` starts one thread per page, whatever number of threads it is given
+
+### Command line and Python
+- [ ] An empty file, or one that is no XML, gives a PDF without pages and exit status 0, also with `--validate-only`
+- [ ] Errors in the XML name the position in bytes as the "line" (`XmlParser::location`)
+- [ ] `--validate` finds "Object header malformed" in every PDF, so `--validate --strict` always fails (`fop-render/src/pdf/validator.rs`)
+- [ ] `fop-render-pdf` ends with status 0 for an encrypted file (white pages) and without an output file
+- [ ] A bare `rdf:RDF` in `fo:declarations` is dropped without a message; only `x:xmpmeta` is taken over
+- [ ] Give the options that are marked "no effect yet" in `fop --help` an effect, or remove them
+- [ ] `--at`, `--pcl` and an unknown file extension write a PDF; only `--pcl` says so
+- [ ] PyO3 0.30 no longer supports Python 3.8: decide between the newer PyO3 and the older Python
+
+### Examples, tests and packages
+- [ ] `streaming_demo.rs` does not compile: `PageSequence` has three more fields
+- [ ] `generate_japanese_pdfs.rs` reads files from `/tmp` that nothing creates
+- [ ] The examples are no Cargo targets, so nothing compiles them
+- [ ] Most conformance tests check only that the conversion succeeds
+- [ ] `fuzz/` needs a `[workspace]` table of its own, and `fuzz_layout` an entry in its manifest
+- [ ] `benches/parsing.rs` is in no manifest; it needs `harness = false`
+- [ ] `fop-core/src/elements/` (`list.rs`, `table.rs`) is not compiled: use or delete it
+- [ ] The packages on crates.io contain no LICENSE file
+
 ## Audit Findings (2026-06-23) — Discovered Gaps (fabrication audit, branch 0.1.3)
 
 A deep audit (beyond the loud-marker scan) found genuine gaps the checklists below

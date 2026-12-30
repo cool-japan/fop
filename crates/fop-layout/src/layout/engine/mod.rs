@@ -96,6 +96,7 @@ impl LayoutEngine {
 
         // Second pass: Resolve page number citations
         self.resolve_citations(&mut area_tree, &resolver)?;
+        area_tree.set_destinations(resolver.into_areas());
 
         Ok(area_tree)
     }

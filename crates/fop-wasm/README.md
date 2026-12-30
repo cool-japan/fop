@@ -1,16 +1,14 @@
 # @cooljapan/fop
 
 [![npm](https://img.shields.io/npm/v/@cooljapan/fop.svg)](https://www.npmjs.com/package/@cooljapan/fop)
-[![Crates.io](https://img.shields.io/crates/v/fop-wasm.svg)](https://crates.io/crates/fop-wasm)
-[![docs.rs](https://img.shields.io/docsrs/fop-wasm)](https://docs.rs/fop-wasm)
-[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](https://github.com/cool-japan/fop/blob/main/LICENSE)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](https://github.com/cool-japan/fop/blob/master/LICENSE)
 [![WebAssembly](https://img.shields.io/badge/WebAssembly-ready-654FF0?logo=webassembly)](https://webassembly.org/)
 
-WebAssembly bindings for [FOP](https://github.com/cool-japan/fop) -- a high-performance, pure-Rust reimplementation of the Apache FOP XSL-FO processor. Published as **`@cooljapan/fop`** on npm, this package exposes XSL-FO to PDF, SVG, and plain-text conversion directly in the browser, Node.js, or any bundler environment via [wasm-bindgen](https://github.com/rustwasm/wasm-bindgen).
+WebAssembly bindings for [FOP](https://github.com/cool-japan/fop) -- a high-performance, pure-Rust reimplementation of the Apache FOP XSL-FO processor. Published as **`@cooljapan/fop`** on npm, this package exposes XSL-FO to PDF, SVG, and plain-text conversion in the browser and in Node.js via [wasm-bindgen](https://github.com/rustwasm/wasm-bindgen).
 
 **Pure Rust implementation compiled to WebAssembly -- no native dependencies required.**
 
-> **v0.1.2** released on 2026-05-16 -- glyph outline rendering (real TrueType/OpenType outlines via ttf-parser), text extraction API (`extract_text`/`extract_all_text`), and auto-verify pipeline improvements.
+> **v0.1.3** released on 2026-12-30 -- long documents are split into pages; tables, lists, nested blocks, and `data:` images are laid out; Japanese and Chinese text breaks into lines; the PDF contains bookmarks, working links, the document language, and XMP metadata.
 
 ---
 
@@ -19,13 +17,14 @@ WebAssembly bindings for [FOP](https://github.com/cool-japan/fop) -- a high-perf
 - **XSL-FO to PDF** -- converts XSL-FO documents to valid PDF bytes (`Uint8Array`) consumable directly by the browser or Node.js
 - **XSL-FO to SVG** -- renders XSL-FO to scalable vector graphics (SVG string)
 - **XSL-FO to plain text** -- extracts text content from XSL-FO documents
-- **Document validation** -- parses and validates XSL-FO without rendering; returns a JSON result with node count or error details
-- **Class-based API** (`FopConverter`) -- stateful object with optional verbose logging
+- **Document validation** -- checks that XSL-FO can be parsed, without rendering; returns a JSON result with node count or error details
+- **Class-based API** (`FopConverter`) -- one object for many conversions
 - **One-shot function API** (`convertFoToPdf`, `convertFoToSvg`) -- convenience functions for ad-hoc conversions without instantiating a class
 - **Supported format query** (`supportedFormats`) -- returns the list of supported output format identifiers at runtime
 - **TypeScript support** -- type declarations (`.d.ts`) included out of the box
 - **Pure Rust** -- no native C/Fortran dependencies; compiles cleanly to `wasm32-unknown-unknown`
-- **10--1200x faster** than Java FOP for typical documents
+
+PDF text is set in Helvetica, so only Western European characters can be printed; others become `?`. Images must be PNG or JPEG in `data:` URIs; others are left out. More limits are listed in [docs/LIMITATIONS.md](https://github.com/cool-japan/fop/blob/master/docs/LIMITATIONS.md).
 
 ---
 
@@ -37,28 +36,18 @@ npm install @cooljapan/fop
 yarn add @cooljapan/fop
 ```
 
-### Rust `[dependencies]`
-
-If you want to use the Rust crate directly (e.g. from another WASM crate):
-
-```toml
-[dependencies]
-fop-wasm = "0.1"
-```
+The crate `fop-wasm` is not on crates.io. In Rust, use `fop-core`, `fop-layout`, and `fop-render`.
 
 ---
 
 ## Quick Start
 
-### Browser (web target)
+### Bundler (Webpack / Vite)
 
-The WASM module must be initialized with `await init()` before calling any conversion function.
+The npm package is built for bundlers. The bundler loads the WASM module, so there is no `init()` call:
 
 ```javascript
-import init, { FopConverter, convertFoToPdf } from '@cooljapan/fop';
-
-// Initialize the WASM module (required before any API call)
-await init();
+import { FopConverter } from '@cooljapan/fop';
 
 const fop = new FopConverter();
 const pdfBytes = fop.convertToPdf(foXml);
@@ -69,29 +58,33 @@ const url = URL.createObjectURL(blob);
 window.open(url);
 ```
 
-### Bundler (Webpack / Vite)
+### Node.js
 
-When using a bundler that handles WASM imports natively, no explicit `init()` call is needed:
+Node.js must be able to import WASM modules; version 26 can.
 
 ```javascript
 import { FopConverter } from '@cooljapan/fop';
-
-const fop = new FopConverter();
-const pdfBytes = fop.convertToPdf(foXml);
-```
-
-### Node.js
-
-```javascript
-const { FopConverter } = require('@cooljapan/fop');
-const fs = require('fs');
+import { writeFileSync } from 'node:fs';
 
 const fop = new FopConverter();
 const pdfBytes = fop.convertToPdf(foXml);
 
 // Write to file
-fs.writeFileSync('output.pdf', Buffer.from(pdfBytes));
+writeFileSync('output.pdf', pdfBytes);
 console.log('PDF written to output.pdf');
+```
+
+### Browser without a bundler (web target)
+
+This needs a [build from source](#building-from-source) with `--target web`. The WASM module must be initialized with `await init()` before calling any conversion function.
+
+```javascript
+import init, { FopConverter } from './pkg/fop_wasm.js';
+
+await init();
+
+const fop = new FopConverter();
+const pdfBytes = fop.convertToPdf(foXml);
 ```
 
 ---
@@ -125,8 +118,7 @@ const foXml = `<?xml version="1.0" encoding="UTF-8"?>
 ### PDF Conversion
 
 ```javascript
-import init, { FopConverter } from '@cooljapan/fop';
-await init();
+import { FopConverter } from '@cooljapan/fop';
 
 const fop = new FopConverter();
 
@@ -142,8 +134,7 @@ window.open(url);
 ### SVG Conversion
 
 ```javascript
-import init, { FopConverter } from '@cooljapan/fop';
-await init();
+import { FopConverter } from '@cooljapan/fop';
 
 const fop = new FopConverter();
 
@@ -157,8 +148,7 @@ document.getElementById('preview').innerHTML = svgString;
 ### Text Extraction
 
 ```javascript
-import init, { FopConverter } from '@cooljapan/fop';
-await init();
+import { FopConverter } from '@cooljapan/fop';
 
 const fop = new FopConverter();
 
@@ -171,12 +161,11 @@ console.log(textContent);
 ### Document Validation
 
 ```javascript
-import init, { FopConverter } from '@cooljapan/fop';
-await init();
+import { FopConverter } from '@cooljapan/fop';
 
 const fop = new FopConverter();
 
-// Returns JSON: {"valid": true, "nodes": 7} or {"valid": false, "error": "..."}
+// Returns JSON: {"valid": true, "nodes": 10} or {"valid": false, "error": "..."}
 const validationJson = fop.validate(foXml);
 const result = JSON.parse(validationJson);
 
@@ -192,8 +181,7 @@ if (result.valid) {
 For simple one-off conversions, use the standalone functions without instantiating a class:
 
 ```javascript
-import init, { convertFoToPdf, convertFoToSvg, supportedFormats } from '@cooljapan/fop';
-await init();
+import { convertFoToPdf, convertFoToSvg, supportedFormats } from '@cooljapan/fop';
 
 // One-shot PDF conversion
 const pdfBytes = convertFoToPdf(foXml);
@@ -206,31 +194,29 @@ const formats = supportedFormats(); // ["pdf", "svg", "text"]
 console.log('Supported formats:', formats.join(', '));
 ```
 
-For repeated conversions or when you need verbose logging, use the `FopConverter` class:
+For repeated conversions, use the `FopConverter` class:
 
 ```javascript
-import init, { FopConverter } from '@cooljapan/fop';
-await init();
+import { FopConverter } from '@cooljapan/fop';
 
 const fop = new FopConverter();
-fop.setVerbose(true); // Enable verbose logging
 
 const pdf1 = fop.convertToPdf(document1);
 const pdf2 = fop.convertToPdf(document2);
 const svg1 = fop.convertToSvg(document3);
 
-console.log(fop.version()); // e.g. "fop-wasm 0.1.2"
+console.log(fop.version()); // "fop-wasm 0.1.3"
 ```
 
 ### Error Handling
 
-All conversion methods throw JavaScript `Error` objects when conversion fails (via wasm-bindgen's `Result<T, JsValue>` mapping). Use try/catch:
+All conversion methods throw when conversion fails. The thrown value is a string with the message, not an `Error` object:
 
 ```javascript
 try {
   const pdf = fop.convertToPdf(invalidFoXml);
 } catch (err) {
-  console.error('Conversion failed:', err.message);
+  console.error('Conversion failed:', err);
 }
 ```
 
@@ -249,8 +235,8 @@ The primary API surface. Create an instance and call conversion methods on it.
 | `convertToSvg` | `convertToSvg(fo_xml: string)` | `string` | Convert XSL-FO to SVG markup |
 | `convertToText` | `convertToText(fo_xml: string)` | `string` | Extract plain text from XSL-FO |
 | `validate` | `validate(fo_xml: string)` | `string` | Validate XSL-FO and return JSON result |
-| `setVerbose` | `setVerbose(verbose: boolean)` | `void` | Enable or disable verbose logging |
-| `version` | `version()` | `string` | Get version string (e.g. `"fop-wasm 0.1.2"`) |
+| `setVerbose` | `setVerbose(verbose: boolean)` | `void` | Has no effect yet |
+| `version` | `version()` | `string` | Get version string (`"fop-wasm 0.1.3"`) |
 | `free` | `free()` | `void` | Explicitly free WASM memory (optional; GC handles this) |
 
 ### Standalone Functions
@@ -265,7 +251,7 @@ The primary API surface. Create an instance and call conversion methods on it.
 
 | Function | Signature | Description |
 |---|---|---|
-| `init` (default export) | `init(input?: RequestInfo \| URL \| Response \| BufferSource \| WebAssembly.Module)` | Initialize the WASM module. Required for browser/web target before any API call. Not needed for bundler or Node.js targets. |
+| `init` (default export) | `init(input?: RequestInfo \| URL \| Response \| BufferSource \| WebAssembly.Module)` | Initialize the WASM module. Exists only in a build with `--target web`, where it is required before any API call. The npm package does not have it. |
 
 ---
 
@@ -288,40 +274,26 @@ export class FopConverter {
 export function convertFoToPdf(fo_xml: string): Uint8Array;
 export function convertFoToSvg(fo_xml: string): string;
 export function supportedFormats(): string[];
-
-export default function init(
-  input?: RequestInfo | URL | Response | BufferSource | WebAssembly.Module
-): Promise<InitOutput>;
 ```
 
 ---
 
 ## Platform Details
 
-| Aspect | Browser (`web`) | Bundler (`webpack`/`vite`) | Node.js |
+| Aspect | Bundler (`webpack`/`vite`) | Node.js | Browser (own build with `--target web`) |
 |---|---|---|---|
-| Import style | `import init, { ... } from '@cooljapan/fop'` | `import { ... } from '@cooljapan/fop'` | `const { ... } = require('@cooljapan/fop')` |
-| Initialization | `await init()` required | Handled by bundler | Not required |
-| PDF output | `Uint8Array` -> `Blob` -> object URL | `Uint8Array` | `Buffer.from(pdfBytes)` -> `fs.writeFileSync` |
-| SVG output | Set `innerHTML` directly | Set `innerHTML` directly | Write to file or respond via HTTP |
+| Import style | `import { ... } from '@cooljapan/fop'` | `import { ... } from '@cooljapan/fop'` | `import init, { ... } from './pkg/fop_wasm.js'` |
+| Initialization | Handled by bundler | Not required | `await init()` required |
+| PDF output | `Uint8Array` -> `Blob` -> object URL | `Uint8Array` -> `writeFileSync` | `Uint8Array` -> `Blob` -> object URL |
+| SVG output | Set `innerHTML` directly | Write to file or respond via HTTP | Set `innerHTML` directly |
 
 ### Webpack / Vite Integration
 
-For projects using Webpack 5 or Vite, configure the bundler to handle `.wasm` files:
-
-```javascript
-// vite.config.js
-export default {
-  optimizeDeps: {
-    exclude: ['@cooljapan/fop'],
-  },
-};
-```
+Webpack 5.114 and Vite 8.4 build the package without configuration. Older versions can need an option or a plugin for WebAssembly modules, such as `experiments.asyncWebAssembly` in Webpack 5.
 
 ```javascript
 // Dynamic import pattern for lazy loading
-const { default: init, FopConverter } = await import('@cooljapan/fop');
-await init();
+const { FopConverter } = await import('@cooljapan/fop');
 const fop = new FopConverter();
 ```
 
@@ -332,7 +304,7 @@ const fop = new FopConverter();
 ### Prerequisites
 
 ```bash
-# Install wasm-pack
+# Install wasm-pack (the crate needs Rust 1.89 or later)
 cargo install wasm-pack
 
 # Install the wasm32-unknown-unknown target
@@ -348,11 +320,8 @@ wasm-pack build crates/fop-wasm --target web --out-dir pkg
 # Node.js (CommonJS)
 wasm-pack build crates/fop-wasm --target nodejs --out-dir pkg-nodejs
 
-# Bundler (for Webpack/Vite)
+# Bundler (for Webpack/Vite), as published on npm
 wasm-pack build crates/fop-wasm --target bundler --out-dir pkg-bundler
-
-# Release build (optimized, smaller WASM binary)
-wasm-pack build crates/fop-wasm --target web --release --out-dir pkg
 ```
 
 After building, the output directory contains:
@@ -417,7 +386,7 @@ Because `FoArena` carries a lifetime parameter for property inheritance, the ent
 | [`fop-layout`](https://crates.io/crates/fop-layout) | Layout engine: block, inline, table, list |
 | [`fop-render`](https://crates.io/crates/fop-render) | Rendering backends: PDF, SVG, text |
 | [`fop-cli`](https://crates.io/crates/fop-cli) | Command-line interface |
-| [`fop-python`](https://crates.io/crates/fop-python) | Python bindings via PyO3 |
+| [`fop-python`](https://pypi.org/project/fop2/) | Python bindings (PyPI package `fop2`) |
 
 ---
 
@@ -433,7 +402,7 @@ COOLJAPAN OU (Team KitaSan)
 
 Copyright 2024-2026 COOLJAPAN OU (Team KitaSan)
 
-Licensed under the Apache License, Version 2.0. See [LICENSE](https://github.com/cool-japan/fop/blob/main/LICENSE) for details.
+Licensed under the Apache License, Version 2.0. See [LICENSE](https://github.com/cool-japan/fop/blob/master/LICENSE) for details.
 
 ```
 Licensed under the Apache License, Version 2.0 (the "License");

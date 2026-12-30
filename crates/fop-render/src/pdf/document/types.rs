@@ -174,6 +174,10 @@ pub struct PdfDocument {
     /// PDF compliance mode (Standard, PDF/A-1b, PDF/UA-1, or both)
     pub compliance: PdfCompliance,
 
+    /// Where the elements with an `id` start: the index of the page and the
+    /// distance from its top. Internal links and bookmarks lead there.
+    pub destinations: HashMap<String, (usize, Length)>,
+
     /// Raw XMP metadata packet to embed as the PDF catalog's `/Metadata` stream.
     ///
     /// When `Some`, the packet is processed by `reconcile_xmp` before embedding

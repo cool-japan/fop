@@ -55,7 +55,9 @@ impl FopConverter {
 
         // Render
         let renderer = PdfRenderer::new();
-        let pdf_doc = renderer.render(&area_tree).map_err(fop_error_to_py)?;
+        let pdf_doc = renderer
+            .render_with_fo(&area_tree, &arena)
+            .map_err(fop_error_to_py)?;
         let pdf_bytes = pdf_doc.to_bytes().map_err(fop_error_to_py)?;
 
         Ok(pdf_bytes)

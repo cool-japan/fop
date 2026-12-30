@@ -1,6 +1,6 @@
 # Apache FOP Rust - Documentation
 
-Welcome to the Apache FOP Rust documentation! This directory contains comprehensive guides and references for using and understanding the FOP processor.
+Welcome to the Apache FOP Rust documentation! This directory contains the guides for using the FOP processor.
 
 ---
 
@@ -10,12 +10,10 @@ Welcome to the Apache FOP Rust documentation! This directory contains comprehens
 
 #### [I18N_CAPABILITIES.md](I18N_CAPABILITIES.md)
 **Internationalization and Unicode Support**
-- Comprehensive guide to generating PDFs in multiple languages
+- Which languages can be printed and which fonts they need
 - Japanese, Chinese, Korean (CJK) support
-- Arabic (RTL) and European languages
-- Unicode symbols and emoji
+- Embedding fonts with the Rust API
 - Usage examples and best practices
-- **Status:** Production Ready
 
 #### [LIMITATIONS.md](LIMITATIONS.md)
 **Current Limitations and Migration Guide**
@@ -24,7 +22,7 @@ Welcome to the Apache FOP Rust documentation! This directory contains comprehens
 - Partial implementations
 - Migration guide from Java FOP
 - Platform-specific notes
-- Roadmap for future features
+- Open items
 
 ---
 
@@ -32,24 +30,26 @@ Welcome to the Apache FOP Rust documentation! This directory contains comprehens
 
 ### Internationalization Support
 
-Apache FOP Rust supports generating PDFs in:
+With an embedded font, which needs the Rust API, PDFs can contain:
 - ✅ **Japanese** - Hiragana, Katakana, Kanji
 - ✅ **Chinese** - Simplified & Traditional
 - ✅ **Korean** - Hangul
-- ✅ **Arabic** - RTL (Right-to-Left)
-- ✅ **European Languages** - All Latin scripts with diacritics
-- ✅ **Unicode Symbols** - Math, currency, arrows, emoji
+- ✅ **European Languages** - Latin scripts with diacritics, Greek, Cyrillic
+- ✅ **Unicode Symbols** - Math, currency, arrows, if the font has them
+- ❌ **Arabic, Hebrew, Indic scripts** - No right-to-left order, no shaping
+
+Without an embedded font, as on the command line, only Western European text can be printed.
 
 **See:** [I18N_CAPABILITIES.md](I18N_CAPABILITIES.md) for details
 
 ### Current Limitations
 
-Not all XSL-FO 1.1 features are implemented:
-- ❌ Floats (`fo:float`)
-- ❌ Footnotes (`fo:footnote`)
-- ❌ Some region types (region-start, region-end)
-- ❌ PDF/A compliance
-- ✅ Most common features are fully supported
+Not all XSL-FO 1.1 features are implemented. The most visible limits:
+- ❌ Text in PDF is always black and regular: no color, bold or italic
+- ❌ Text is missing in PNG and JPEG output
+- ❌ Inline elements (`fo:inline`, `fo:basic-link`, `fo:page-number`) start a new line
+- ⚠️ Floats (`fo:float`) and footnotes (`fo:footnote`) work only in part
+- ⚠️ PDF/A: `--pdfa` writes the metadata, but the result is not valid PDF/A yet
 
 **See:** [LIMITATIONS.md](LIMITATIONS.md) for complete list
 
@@ -61,12 +61,11 @@ Not all XSL-FO 1.1 features are implemented:
 
 - **[README.md](../README.md)** - Project overview and quick start
 - **[TODO.md](../TODO.md)** - Development roadmap and progress
-- **[fop.md](../fop.md)** - Technical architecture and implementation details
 
 ### Test Documentation
 
 - **Integration Tests:** `tests/integration/`
-  - 52 comprehensive tests
+  - 392 tests of whole documents
   - Real-world document examples
   - i18n test suite (8 tests)
   - Text flow tests (widow/orphan control)
@@ -76,13 +75,15 @@ Not all XSL-FO 1.1 features are implemented:
 
 - **[examples/](../examples/)** - Sample code and usage examples
   - Simple documents
-  - Japanese PDF generation
-  - Tables and complex layouts
+  - Tables and lists
+  - SVG and PostScript output
   - CLI usage
 
 ---
 
 ## 🚀 Getting Started
+
+The crates need Rust 1.89 or later.
 
 ### Basic Usage
 
@@ -95,8 +96,18 @@ use std::io::Cursor;
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Parse XSL-FO document
     let fo_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
-        <fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
-            <!-- Your XSL-FO content -->
+        <fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format" font-family="Helvetica">
+            <fo:layout-master-set>
+                <fo:simple-page-master master-name="A4"
+                                       page-height="297mm" page-width="210mm">
+                    <fo:region-body margin="20mm"/>
+                </fo:simple-page-master>
+            </fo:layout-master-set>
+            <fo:page-sequence master-reference="A4">
+                <fo:flow flow-name="xsl-region-body">
+                    <fo:block>Hello, FOP!</fo:block>
+                </fo:flow>
+            </fo:page-sequence>
         </fo:root>"#;
 
     let builder = FoTreeBuilder::new();
@@ -106,9 +117,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let engine = LayoutEngine::new();
     let area_tree = engine.layout(&fo_tree)?;
 
-    // Render to PDF
+    // Render to PDF, with bookmarks, language and metadata
     let renderer = PdfRenderer::new();
-    let pdf = renderer.render(&area_tree)?;
+    let pdf = renderer.render_with_fo(&area_tree, &fo_tree)?;
     let bytes = pdf.to_bytes()?;
 
     std::fs::write("output.pdf", bytes)?;
@@ -118,9 +129,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ### Japanese PDF Example
 
+The font must be registered as `NotoSansJP` with the Rust API, see [I18N_CAPABILITIES.md](I18N_CAPABILITIES.md). The command line cannot embed fonts and prints `?` for these characters.
+
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
-<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
+<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format" font-family="NotoSansJP">
   <fo:layout-master-set>
     <fo:simple-page-master master-name="A4"
                            page-height="297mm" page-width="210mm">
@@ -130,7 +143,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
   <fo:page-sequence master-reference="A4">
     <fo:flow flow-name="xsl-region-body">
-      <fo:block font-size="18pt" font-weight="bold">
+      <fo:block font-size="18pt">
         請求書
       </fo:block>
       <fo:block>
@@ -149,10 +162,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ### Supported Features ✅
 
+Many of these have limits, see [LIMITATIONS.md](LIMITATIONS.md).
+
 **Layout:**
-- Block and inline elements
+- Blocks and inline elements
 - Tables (auto & fixed layout)
-- Lists with markers
+- Lists
 - Multi-column layout
 - Headers and footers
 - Page breaks and pagination
@@ -160,33 +175,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - Keep constraints
 
 **Typography:**
-- Font embedding (TrueType/OpenType)
+- Font embedding (TrueType, with the Rust API)
 - Font subsetting
-- Multiple languages (CJK, RTL, European)
-- Text alignment and indentation
+- Multiple languages (CJK, European)
+- Text alignment (left, center, right) and indentation
 - Line breaking
 
 **Graphics:**
 - Background colors
-- Borders (all styles)
+- Borders (solid, dashed, dotted)
 - Images (PNG, JPEG)
-- Leaders
+- Rules (`fo:leader`)
 
 **Output:**
-- PDF 1.4 generation
+- PDF 1.4 (1.7 with AES-256), SVG, PostScript, plain text
+- PNG and JPEG, without text
 - Links (internal & external)
 - Bookmarks
 - Metadata
+- Encryption (RC4-128, AES-256)
 
 ### Performance
 
-- **10-1200x faster** than Java FOP
-- **100-150x less memory**
-- Linear scalability O(n)
-- Production-ready throughput:
-  - Small documents: 2,525/sec
-  - Invoices (50 blocks): 636/sec
-  - Reports (100 blocks): 242/sec
+The [root README](../README.md#performance) compares time and memory with Apache FOP 2.12.
 
 ---
 
@@ -233,20 +244,19 @@ When adding new features, please update:
 ## 📞 Support
 
 For issues, questions, or contributions:
-- GitHub Issues: Report bugs or request features
+- [GitHub Issues](https://github.com/cool-japan/fop/issues): Report bugs or request features
 - Tests: See `tests/integration/` for usage examples
-- Documentation: This directory for comprehensive guides
+- Documentation: This directory
 
 ---
 
 ## ✅ Status
 
-**Current Version:** Phase 5-6 Enhanced
-**Production Ready:** Yes
-**i18n Support:** Complete
-**Test Coverage:** 52 integration tests, 383 unit tests
+**Current Version:** 0.1.3
+**i18n Support:** Left-to-right scripts, with an embedded font
+**Tests:** 3,315, of which 392 are integration tests
 **Quality:** Zero warnings maintained
 
 ---
 
-**Last Updated:** 2026-02-16
+**Last Updated:** 2026-12-30

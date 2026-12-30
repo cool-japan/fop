@@ -2,6 +2,7 @@
 name = "fop-layout"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 authors.workspace = true
 description = "Layout engine for Apache FOP Rust implementation"
 documentation = "https://docs.rs/fop-layout"

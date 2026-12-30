@@ -48,6 +48,20 @@ impl ParallelRenderer {
         self
     }
 
+    /// Render an area tree and its FO tree to PDF using parallel processing
+    ///
+    /// The result has the bookmarks, the language and the metadata of the FO tree,
+    /// as with [`PdfRenderer::render_with_fo`].
+    pub fn render_with_fo(
+        &self,
+        area_tree: &AreaTree,
+        fo_tree: &fop_core::FoArena,
+    ) -> Result<PdfDocument> {
+        let mut doc = self.render(area_tree)?;
+        PdfRenderer::add_fo_properties(&mut doc, fo_tree);
+        Ok(doc)
+    }
+
     /// Render an area tree to PDF using parallel processing
     ///
     /// Pages are rendered in parallel and then combined into a single document.
@@ -146,6 +160,7 @@ impl ParallelRenderer {
         for page in pages {
             doc.add_page(page);
         }
+        doc.destinations = crate::pdf::writer::destinations(area_tree);
 
         Ok(doc)
     }
@@ -336,16 +351,13 @@ mod tests_parallel_font_embedding {
     /// fonts as `PdfRenderer` with the same config – and that at least one
     /// font is embedded (i.e. not silently falling back to built-in Helvetica).
     ///
-    /// Uses DejaVu Sans, which is available on any standard Debian / Ubuntu /
-    /// CI Linux installation (`fonts-dejavu-core` package).
+    /// The font is DejaVu Sans, written to a temporary directory: the mapping
+    /// takes the path of a font file.
     #[test]
     fn test_parallel_renderer_embeds_fonts_matching_sequential() {
-        let font_path = std::path::PathBuf::from("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf");
-        assert!(
-            font_path.exists(),
-            "DejaVu Sans not found at {:?}; install fonts-dejavu-core",
-            font_path,
-        );
+        let font_dir = tempfile::tempdir().expect("test: temporary directory");
+        let font_path = font_dir.path().join("DejaVuSans.ttf");
+        std::fs::write(&font_path, dejavu::sans::regular()).expect("test: write DejaVu Sans");
 
         // "DejaVu Sans" is the Typographic Family name extracted by ttf-parser.
         let family = "DejaVu Sans";

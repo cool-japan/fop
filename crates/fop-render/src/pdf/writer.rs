@@ -77,8 +77,16 @@ impl PdfRenderer {
         fo_tree: &fop_core::FoArena,
     ) -> Result<PdfDocument> {
         let mut doc = self.render(area_tree)?;
+        Self::add_fo_properties(&mut doc, fo_tree);
+        Ok(doc)
+    }
+
+    /// Add what the FO tree says about the document as a whole: its bookmarks,
+    /// its language and its metadata.
+    pub(crate) fn add_fo_properties(doc: &mut PdfDocument, fo_tree: &fop_core::FoArena) {
         // Extract bookmarks from the FO tree and add to document
-        if let Ok(Some(outline)) = super::outline::extract_outline_from_fo_tree(fo_tree) {
+        let page_of = |id: &str| doc.destinations.get(id).map(|&(page, _)| page);
+        if let Ok(Some(outline)) = super::outline::extract_outline(fo_tree, &page_of) {
             doc.set_outline(outline);
         }
         // Set document language from fo:root xml:lang attribute
@@ -103,7 +111,6 @@ impl PdfRenderer {
             }
             doc.set_xmp_metadata(xmp_packet.clone());
         }
-        Ok(doc)
     }
 
     /// Render an area tree to a PDF document
@@ -131,6 +138,7 @@ impl PdfRenderer {
                 doc.add_page(page);
             }
         }
+        doc.destinations = destinations(area_tree);
 
         Ok(doc)
     }
@@ -187,8 +195,13 @@ impl PdfRenderer {
                 // Extract image data from the area
                 if let Some(image_data) = node.area.image_data() {
                     // Add the image to the document
-                    let image_index = self.add_image_from_data(doc, image_data)?;
-                    image_map.insert(id, image_index);
+                    match self.add_image_from_data(doc, image_data) {
+                        Ok(image_index) => {
+                            image_map.insert(id, image_index);
+                        }
+                        // The rest of the document can be read without it
+                        Err(e) => log::warn!("Image left out: {e}"),
+                    }
                 }
             }
         }
@@ -306,6 +319,32 @@ impl Default for PdfRenderer {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Where the elements with an `id` start: the index of the page and the distance
+/// from its top
+pub(crate) fn destinations(area_tree: &AreaTree) -> HashMap<String, (usize, Length)> {
+    let pages: HashMap<AreaId, usize> = area_tree
+        .iter()
+        .filter(|(_, node)| matches!(node.area.area_type, AreaType::Page))
+        .enumerate()
+        .map(|(index, (id, _))| (id, index))
+        .collect();
+    let position = |mut area_id: AreaId| {
+        let mut top = Length::ZERO;
+        loop {
+            if let Some(&page) = pages.get(&area_id) {
+                return Some((page, top));
+            }
+            let node = area_tree.get(area_id)?;
+            top += node.area.geometry.y;
+            area_id = node.parent?;
+        }
+    };
+    area_tree
+        .destinations()
+        .filter_map(|(id, area_id)| Some((id.to_string(), position(area_id)?)))
+        .collect()
 }
 
 /// Render child areas recursively with absolute positioning

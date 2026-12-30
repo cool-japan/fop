@@ -9,11 +9,13 @@ This directory contains comprehensive performance benchmarks for the Apache FOP 
 The main performance benchmarking suite covering all aspects of the FOP implementation:
 
 #### Parsing Speed Benchmarks
-- **Small documents** (1 page, ~100 elements, ~2KB)
-- **Medium documents** (10 pages, ~1000 elements, ~50KB)
-- **Large documents** (100 pages, ~10000 elements, ~500KB)
-- **Very large documents** (500 pages, ~50000 elements, ~2.5MB)
+- **Small documents** (1 page sequence, 26 elements, 4 KB)
+- **Medium documents** (10 page sequences, ~4000 elements, ~400 KB)
+- **Large documents** (100 page sequences, ~40000 elements, ~4 MB)
+- **Very large documents** (500 page sequences, ~200000 elements, ~20 MB)
 - **Scaling analysis** (10 to 2000 blocks)
+
+The names of these benchmarks, such as `1_page_100_elements`, contain other numbers.
 
 #### Layout Engine Benchmarks
 - Simple block layout (100 blocks)
@@ -21,7 +23,7 @@ The main performance benchmarking suite covering all aspects of the FOP implemen
 - Inline text with line breaking
 - Table layout (various sizes: 5x3 to 100x5)
 - Nested lists (depth 2-4)
-- Page breaking (1 to 50 pages)
+- Page breaking (1 to 50 page sequences)
 
 #### PDF Rendering Benchmarks
 - Text-only rendering
@@ -42,6 +44,9 @@ The main performance benchmarking suite covering all aspects of the FOP implemen
 - Complete pipeline comparison (with/without encryption)
 
 #### Memory Usage Benchmarks
+
+They measure the time of these steps, not the memory that is used.
+
 - Arena allocation patterns
 - Area tree construction
 - PDF document building
@@ -111,7 +116,7 @@ Original comprehensive benchmarks covering:
 - Property system (parsing, access, inheritance, length conversions)
 
 ### `comparison_benchmarks.rs`
-Comparative benchmarks for different approaches and optimizations.
+Parsing, layout, rendering, the complete pipeline, and table layout, each for several document sizes, to compare versions with each other.
 
 ## Understanding Results
 
@@ -119,7 +124,7 @@ Criterion provides detailed statistical analysis including:
 - **Time**: Mean execution time with confidence intervals
 - **Throughput**: Bytes/second for data processing benchmarks
 - **Comparison**: Performance changes compared to previous runs
-- **Plots**: Visual representation of timing distributions (if gnuplot is installed)
+- **Plots**: Visual representation of timing distributions (drawn with gnuplot if it is installed, otherwise with the `plotters` crate)
 
 ### Example Output
 ```
@@ -153,7 +158,7 @@ All benchmarks are designed to be:
 ## Tips for Benchmarking
 
 1. **Close other applications** to reduce system noise
-2. **Run on battery power** (if laptop) or with performance governor
+2. **Run on mains power** (if laptop) or with performance governor
 3. **Disable CPU frequency scaling** for more consistent results
 4. **Use release mode** (Criterion does this automatically)
 5. **Run multiple times** to ensure statistical significance

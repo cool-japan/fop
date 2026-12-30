@@ -121,8 +121,13 @@ impl StreamingPdfRenderer {
         for (id, node) in area_tree.iter() {
             if matches!(node.area.area_type, AreaType::Viewport) {
                 if let Some(image_data) = node.area.image_data() {
-                    let image_index = self.add_image_from_data(image_data)?;
-                    self.image_map.insert(id, image_index);
+                    match self.add_image_from_data(image_data) {
+                        Ok(image_index) => {
+                            self.image_map.insert(id, image_index);
+                        }
+                        // The rest of the document can be read without it
+                        Err(e) => log::warn!("Image left out: {e}"),
+                    }
                 }
             }
         }

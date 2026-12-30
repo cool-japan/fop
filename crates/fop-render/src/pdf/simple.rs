@@ -6,6 +6,7 @@
 
 use std::collections::HashSet;
 
+use crate::pdf::document::outline::text_string;
 use crate::pdf::document::types::{PdfDocument, PdfInfo, PdfPage};
 use crate::pdf::win_ansi;
 use fop_types::Length;
@@ -489,7 +490,7 @@ fn write_minimal_pdf(doc: PdfDocument) -> Vec<u8> {
         bytes.extend_from_slice(format!("/Metadata {} 0 R\n", xmp_id).as_bytes());
     }
     if let Some(ref l) = doc.info.lang {
-        bytes.extend_from_slice(format!("/Lang ({})\n", escape_pdf_string(l)).as_bytes());
+        bytes.extend_from_slice(format!("/Lang {}\n", text_string(l)).as_bytes());
     }
     bytes.extend_from_slice(b">>\nendobj\n");
 
@@ -582,19 +583,17 @@ fn write_minimal_pdf(doc: PdfDocument) -> Vec<u8> {
         bytes.extend_from_slice(format!("{} 0 obj\n<<\n", info_obj_id).as_bytes());
         if let Some(ref t) = doc.info.title {
             if !t.is_empty() {
-                bytes.extend_from_slice(format!("/Title ({})\n", escape_pdf_string(t)).as_bytes());
+                bytes.extend_from_slice(format!("/Title {}\n", text_string(t)).as_bytes());
             }
         }
         if let Some(ref a) = doc.info.author {
-            bytes.extend_from_slice(format!("/Author ({})\n", escape_pdf_string(a)).as_bytes());
+            bytes.extend_from_slice(format!("/Author {}\n", text_string(a)).as_bytes());
         }
         if let Some(ref s) = doc.info.subject {
-            bytes.extend_from_slice(format!("/Subject ({})\n", escape_pdf_string(s)).as_bytes());
+            bytes.extend_from_slice(format!("/Subject {}\n", text_string(s)).as_bytes());
         }
         if let Some(ref d) = doc.info.creation_date {
-            bytes.extend_from_slice(
-                format!("/CreationDate ({})\n", escape_pdf_string(d)).as_bytes(),
-            );
+            bytes.extend_from_slice(format!("/CreationDate {}\n", text_string(d)).as_bytes());
         }
         bytes.extend_from_slice(b">>\nendobj\n");
     }

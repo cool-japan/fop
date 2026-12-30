@@ -12,8 +12,8 @@
 - [x] Implement `font` shorthand (font-style, font-variant, font-weight, font-size, font-family)
 - [x] Add `background` shorthand expansion
 - [x] Implement property validation (range checks, allowed enum values)
-- [x] Add initial value defaults for all 294 properties
-- [x] Support `inherit` keyword as property value (audit 2026-06-23: verified — inheritance now covers the full ~60 XSL-FO 1.1 inheritable properties; was previously limited to 14)
+- [x] Add initial value defaults for all 295 properties
+- [x] Support `inherit` keyword as property value (audit 2026-06-23: verified — inheritance now covers the full ~60 XSL-FO 1.1 inheritable properties; was previously limited to 14; note 2026-12-30: this holds for `PropertyList::with_parent`, while `FoTreeBuilder` applies inheritance to 12 text properties only)
 - [x] Support relative property values (e.g., `font-size="larger"`)
 - [x] Support `from-parent()` / `from-nearest-specified-value()` functions (treated as `inherit`)
 
@@ -26,16 +26,16 @@
 - [x] Support `fo:declarations` for color profiles
 - [x] Support `fo:bookmark-tree` and `fo:bookmark` elements
 - [x] Implement `id` attribute tracking for cross-references
-- [x] Support `fo:wrapper` transparent property-setting container
-- [x] Support `fo:character` single character element
-- [x] Support `fo:bidi-override` bidirectional text override
-- [x] Support `fo:initial-property-set` first-line properties
+- [x] Support `fo:wrapper` transparent property-setting container (parsed only: fop-layout leaves out its content)
+- [x] Support `fo:character` single character element (parsed only: fop-layout leaves it out)
+- [x] Support `fo:bidi-override` bidirectional text override (parsed only: fop-layout leaves out its content)
+- [x] Support `fo:initial-property-set` first-line properties (parsed only: no effect on the layout)
 
 ## Validation
 - [x] Validate required properties per element type
 - [x] Validate property value ranges
 - [x] Validate mutual exclusion constraints
-- [x] Warn on unsupported but valid XSL-FO elements
+- [x] Warn on unsupported but valid XSL-FO elements (note 2026-12-30: the parser returns an error for them, for example for `fo:title`)
 
 ## Quality
 - [x] Remove `#![allow(dead_code)]` when APIs stabilize

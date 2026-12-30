@@ -1,11 +1,19 @@
 //! XML parser wrapper around quick-xml with enhanced features
 
+use super::entities::declared_entities;
 use crate::xml::Namespace;
 use fop_types::{FopError, Location, Result};
+use quick_xml::escape::resolve_predefined_entity;
+use quick_xml::events::attributes::Attribute;
 use quick_xml::events::{BytesStart, BytesText, Event};
 use quick_xml::{Reader, XmlVersion};
 use std::collections::HashMap;
 use std::io::BufRead;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// Greatest length, in bytes, of what the references to entities that the document
+/// declares are replaced by.
+const MAX_EXPANDED: usize = 16 * 1024 * 1024;
 
 /// Entity resolver for handling XML entities
 #[derive(Debug, Clone)]
@@ -150,6 +158,10 @@ pub struct XmlParser<R: BufRead> {
     processing_instructions: Vec<ProcessingInstruction>,
     /// Event after a text, read while the text was joined
     pending: Option<Event<'static>>,
+    /// Entities that the document declares; see [`declared_entities`]
+    declared: HashMap<String, Option<String>>,
+    /// Length of the text that has come from these entities so far
+    expanded: AtomicUsize,
 }
 
 impl<R: BufRead> XmlParser<R> {
@@ -167,6 +179,8 @@ impl<R: BufRead> XmlParser<R> {
             entity_resolver: EntityResolver::new(),
             processing_instructions: Vec::new(),
             pending: None,
+            declared: HashMap::new(),
+            expanded: AtomicUsize::new(0),
         }
     }
 
@@ -206,7 +220,8 @@ impl<R: BufRead> XmlParser<R> {
     ///
     /// The XML reader reports an entity or character reference as an event of its
     /// own. Here it is joined with the text around it, so that `A&amp;B` is one
-    /// text event, still escaped; [`Self::extract_text`] resolves it.
+    /// text event, still escaped; [`Self::extract_text`] resolves it. References to
+    /// entities that the document declares are replaced already.
     pub fn read_event(&mut self) -> Result<Event<'static>> {
         if let Some(event) = self.pending.take() {
             return Ok(event);
@@ -215,11 +230,17 @@ impl<R: BufRead> XmlParser<R> {
         loop {
             let event = self.next_event()?;
             match &event {
-                Event::Text(part) => text.push_str(&String::from_utf8_lossy(part)),
+                Event::Text(part) => text.push_str(self.utf8(part)?),
                 Event::GeneralRef(name) => {
-                    text.push('&');
-                    text.push_str(&String::from_utf8_lossy(name));
-                    text.push(';');
+                    let name = self.utf8(name)?;
+                    match self.declared_entity(name)? {
+                        Some(value) => text.push_str(value),
+                        None => {
+                            text.push('&');
+                            text.push_str(name);
+                            text.push(';');
+                        }
+                    }
                 }
                 _ => {
                     let trimmed = text.trim_matches([' ', '\t', '\r', '\n']);
@@ -249,6 +270,10 @@ impl<R: BufRead> XmlParser<R> {
                 }
             })?;
 
+        if let Event::DocType(ref doctype) = event {
+            self.declared = declared_entities(self.utf8(doctype)?);
+        }
+
         // Handle processing instructions
         if let Event::PI(ref pi) = event {
             if let Ok(target) = std::str::from_utf8(pi.as_ref()) {
@@ -265,6 +290,54 @@ impl<R: BufRead> XmlParser<R> {
         Ok(event)
     }
 
+    /// `text` as a string; documents in another encoding than UTF-8 are not read.
+    fn utf8<'t>(&self, text: &'t [u8]) -> Result<&'t str> {
+        std::str::from_utf8(text).map_err(|e| FopError::XmlErrorWithLocation {
+            message: format!("Invalid UTF-8 in text (save the document in UTF-8): {e}"),
+            location: self.location(),
+            suggestion: None,
+        })
+    }
+
+    /// The text of an entity that the document declares, escaped; `None` if it does
+    /// not declare the entity.
+    fn declared_entity(&self, name: &str) -> Result<Option<&str>> {
+        let error = |message| FopError::EntityError {
+            message,
+            location: self.location(),
+        };
+        match self.declared.get(name) {
+            None => Ok(None),
+            Some(None) => Err(error(format!(
+                "Entity &{name}; cannot be used: it holds markup, is in another file, \
+                 refers to an unknown entity or is too long"
+            ))),
+            Some(Some(text)) => {
+                let before = self.expanded.fetch_add(text.len(), Ordering::Relaxed);
+                if before + text.len() > MAX_EXPANDED {
+                    return Err(error("The entities expand to too much text".to_string()));
+                }
+                Ok(Some(text))
+            }
+        }
+    }
+
+    /// The value of an attribute with its references replaced.
+    fn attribute_value(&self, attribute: &Attribute<'_>) -> quick_xml::Result<String> {
+        attribute
+            .decoded_and_normalized_value_with(
+                XmlVersion::Implicit1_0,
+                self.reader.decoder(),
+                // A declared entity, and the escaped characters in its text
+                2,
+                |name| match self.declared_entity(name) {
+                    Ok(None) => resolve_predefined_entity(name),
+                    declared => declared.ok().flatten(),
+                },
+            )
+            .map(|value| value.into_owned())
+    }
+
     /// Push a new namespace scope parsed from the element's `xmlns`/`xmlns:*` attributes.
     /// Call this when entering a Start or Empty element.
     pub fn push_namespace_scope(&mut self, start: &BytesStart<'_>) {
@@ -275,16 +348,12 @@ impl<R: BufRead> XmlParser<R> {
                 Err(_) => continue,
             };
             if key == "xmlns" {
-                if let Ok(uri) = attr
-                    .decoded_and_normalized_value(XmlVersion::Implicit1_0, self.reader.decoder())
-                {
-                    scope.decls.push((String::new(), uri.into_owned()));
+                if let Ok(uri) = self.attribute_value(&attr) {
+                    scope.decls.push((String::new(), uri));
                 }
             } else if let Some(suffix) = key.strip_prefix("xmlns:") {
-                if let Ok(uri) = attr
-                    .decoded_and_normalized_value(XmlVersion::Implicit1_0, self.reader.decoder())
-                {
-                    scope.decls.push((suffix.to_string(), uri.into_owned()));
+                if let Ok(uri) = self.attribute_value(&attr) {
+                    scope.decls.push((suffix.to_string(), uri));
                 }
             }
         }
@@ -400,15 +469,13 @@ impl<R: BufRead> XmlParser<R> {
                 continue;
             }
 
-            // quick-xml already handles entity unescaping in decoded_and_normalized_value
-            let value = attr
-                .decoded_and_normalized_value(XmlVersion::Implicit1_0, self.reader.decoder())
-                .map_err(|e| FopError::XmlErrorWithLocation {
-                    message: format!("Attribute value decode error: {}", e),
-                    location,
-                    suggestion: None,
-                })?
-                .to_string();
+            let value =
+                self.attribute_value(&attr)
+                    .map_err(|e| FopError::XmlErrorWithLocation {
+                        message: format!("Attribute value decode error: {}", e),
+                        location,
+                        suggestion: None,
+                    })?;
 
             attrs.push((key, value));
         }

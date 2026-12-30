@@ -2,7 +2,7 @@
 //!
 //! Handles embedding images (PNG, JPEG) as XObjects in PDF documents.
 
-use crate::image::{ImageFormat, ImageInfo};
+use crate::image::{ImageFormat, ImageInfo, PngPixels};
 use fop_types::Result;
 use jpeg_decoder::Decoder;
 use oxiarc_deflate::zlib_compress;
@@ -81,112 +81,25 @@ impl ImageXObject {
     /// Create an XObject from PNG data
     ///
     /// PNG images require decompression and recompression with FlateDecode.
+    /// Transparent pixels show the white of the page.
     pub fn from_png(png_data: &[u8]) -> Result<Self> {
-        use std::io::Cursor;
-        // Decode PNG using png crate
-        let decoder = png::Decoder::new(Cursor::new(png_data));
-        let mut reader = decoder
-            .read_info()
-            .map_err(|e| fop_types::FopError::Generic(format!("PNG decode error: {}", e)))?;
-
-        let info = reader.info();
-        let width = info.width;
-        let height = info.height;
-        let color_type = info.color_type;
-        let bit_depth = info.bit_depth;
-
-        // Validate bit depth
-        if bit_depth != png::BitDepth::Eight {
-            return Err(fop_types::FopError::Generic(
-                "Only 8-bit PNG images are supported".to_string(),
-            ));
-        }
-
-        // Determine color space and expected components
-        let (color_space, components) = match color_type {
-            png::ColorType::Rgb => ("DeviceRGB", 3),
-            png::ColorType::Rgba => ("DeviceRGB", 3), // We'll strip alpha
-            png::ColorType::Grayscale => ("DeviceGray", 1),
-            png::ColorType::GrayscaleAlpha => ("DeviceGray", 1), // We'll strip alpha
-            png::ColorType::Indexed => {
-                return Err(fop_types::FopError::Generic(
-                    "Indexed PNG images are not supported".to_string(),
-                ))
-            }
+        let image = PngPixels::decode(png_data)?;
+        let color_space = match image.components {
+            1 => "DeviceGray",
+            _ => "DeviceRGB",
         };
-
-        // Allocate buffer for decoded image
-        let buf_size = reader.output_buffer_size().ok_or_else(|| {
-            fop_types::FopError::Generic("PNG: could not determine output buffer size".to_string())
-        })?;
-        let mut buf = vec![0; buf_size];
-        let output_info = reader
-            .next_frame(&mut buf)
-            .map_err(|e| fop_types::FopError::Generic(format!("PNG frame error: {}", e)))?;
-
-        // Get actual decoded data
-        let decoded_data = &buf[..output_info.buffer_size()];
-
-        // Strip alpha channel if present
-        let rgb_data = if color_type == png::ColorType::Rgba {
-            Self::strip_alpha_rgba(decoded_data, width, height)
-        } else if color_type == png::ColorType::GrayscaleAlpha {
-            Self::strip_alpha_grayscale(decoded_data, width, height)
-        } else {
-            decoded_data.to_vec()
-        };
-
-        // Validate data size
-        let expected_size = (width * height) as usize * components;
-        if rgb_data.len() != expected_size {
-            return Err(fop_types::FopError::Generic(format!(
-                "Unexpected PNG data size: got {}, expected {}",
-                rgb_data.len(),
-                expected_size
-            )));
-        }
 
         // Compress data using FlateDecode (zlib)
-        let compressed_data = Self::compress_data(&rgb_data)?;
+        let compressed_data = Self::compress_data(&image.samples)?;
 
         Ok(Self {
-            width,
-            height,
+            width: image.width,
+            height: image.height,
             color_space: color_space.to_string(),
             bits_per_component: 8,
             filter: "FlateDecode".to_string(),
             data: compressed_data,
         })
-    }
-
-    /// Strip alpha channel from RGBA data
-    fn strip_alpha_rgba(rgba_data: &[u8], width: u32, height: u32) -> Vec<u8> {
-        let pixel_count = (width * height) as usize;
-        let mut rgb_data = Vec::with_capacity(pixel_count * 3);
-
-        for i in 0..pixel_count {
-            let offset = i * 4;
-            rgb_data.push(rgba_data[offset]); // R
-            rgb_data.push(rgba_data[offset + 1]); // G
-            rgb_data.push(rgba_data[offset + 2]); // B
-                                                  // Skip alpha channel
-        }
-
-        rgb_data
-    }
-
-    /// Strip alpha channel from grayscale+alpha data
-    fn strip_alpha_grayscale(ga_data: &[u8], width: u32, height: u32) -> Vec<u8> {
-        let pixel_count = (width * height) as usize;
-        let mut gray_data = Vec::with_capacity(pixel_count);
-
-        for i in 0..pixel_count {
-            let offset = i * 2;
-            gray_data.push(ga_data[offset]); // Gray
-                                             // Skip alpha channel
-        }
-
-        gray_data
     }
 
     /// Compress data using zlib (FlateDecode)
@@ -347,30 +260,6 @@ mod tests {
         assert!(pdf_stream.contains("/BitsPerComponent 8"));
         assert!(pdf_stream.contains("/Filter /FlateDecode"));
         assert!(pdf_stream.contains("stream"));
-    }
-
-    #[test]
-    fn test_strip_alpha_rgba() {
-        let rgba = vec![
-            255, 0, 0, 255, // Red with full alpha
-            0, 255, 0, 128, // Green with half alpha
-        ];
-
-        let rgb = ImageXObject::strip_alpha_rgba(&rgba, 2, 1);
-
-        assert_eq!(rgb, vec![255, 0, 0, 0, 255, 0]);
-    }
-
-    #[test]
-    fn test_strip_alpha_grayscale() {
-        let ga = vec![
-            128, 255, // Gray 128 with full alpha
-            64, 128, // Gray 64 with half alpha
-        ];
-
-        let gray = ImageXObject::strip_alpha_grayscale(&ga, 2, 1);
-
-        assert_eq!(gray, vec![128, 64]);
     }
 
     #[test]
@@ -636,24 +525,6 @@ mod tests_extended {
         let xobj = ImageXObject::from_png(&png_data).expect("test: should succeed");
         assert_eq!(xobj.width, 2);
         assert_eq!(xobj.height, 2);
-    }
-
-    // ── Strip alpha helpers ──────────────────────────────────────────────────
-
-    #[test]
-    fn test_strip_alpha_rgba_pixel_order() {
-        // 2 pixels: RGBA RGBA → RGB RGB
-        let rgba = vec![10u8, 20, 30, 255, 40, 50, 60, 128];
-        let rgb = ImageXObject::strip_alpha_rgba(&rgba, 2, 1);
-        assert_eq!(rgb, vec![10, 20, 30, 40, 50, 60]);
-    }
-
-    #[test]
-    fn test_strip_alpha_grayscale_alpha_removed() {
-        // 3 pixels: GA GA GA → G G G
-        let ga = vec![50u8, 255, 100, 128, 200, 64];
-        let gray = ImageXObject::strip_alpha_grayscale(&ga, 3, 1);
-        assert_eq!(gray, vec![50, 100, 200]);
     }
 
     // ── Object ID in PDF stream ──────────────────────────────────────────────

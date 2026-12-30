@@ -67,6 +67,8 @@ pub struct AreaTree {
     nodes: Vec<AreaNode>,
     /// Footnotes collected for current page, mapped by page ID
     footnotes: std::collections::HashMap<AreaId, Vec<AreaId>>,
+    /// The area in which each element with an `id` starts, by this `id`
+    destinations: std::collections::HashMap<String, AreaId>,
     /// Document language from xml:lang on fo:root (for PDF /Lang entry)
     pub document_lang: Option<String>,
 }
@@ -77,6 +79,7 @@ impl AreaTree {
         Self {
             nodes: Vec::new(),
             footnotes: std::collections::HashMap::new(),
+            destinations: std::collections::HashMap::new(),
             document_lang: None,
         }
     }
@@ -86,6 +89,7 @@ impl AreaTree {
         Self {
             nodes: Vec::with_capacity(capacity),
             footnotes: std::collections::HashMap::new(),
+            destinations: std::collections::HashMap::new(),
             document_lang: None,
         }
     }
@@ -299,6 +303,21 @@ impl AreaTree {
     /// Get footnotes for a page
     pub fn get_footnotes(&self, page_id: AreaId) -> Option<&Vec<AreaId>> {
         self.footnotes.get(&page_id)
+    }
+
+    /// Record the areas in which the elements with an `id` start
+    pub(crate) fn set_destinations(
+        &mut self,
+        destinations: std::collections::HashMap<String, AreaId>,
+    ) {
+        self.destinations = destinations;
+    }
+
+    /// The `id`s of the document, each with the area in which its element starts
+    pub fn destinations(&self) -> impl Iterator<Item = (&str, AreaId)> {
+        self.destinations
+            .iter()
+            .map(|(id, area_id)| (id.as_str(), *area_id))
     }
 
     /// Find the nearest Page ancestor for a given area (or the area itself if it's a Page)

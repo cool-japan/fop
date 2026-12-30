@@ -96,7 +96,7 @@ enum Painted {
     },
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 struct TextRun {
     page: usize,
     x: f64,
@@ -906,4 +906,26 @@ fn unencodable_characters_fall_back_without_corrupting_neighbours() {
         assert_eq!(runs.len(), 1, "{name}");
         assert_eq!(runs[0].text, "A???\u{DC}-B", "{name}");
     });
+}
+
+// ---------------------------------------------------------------------------
+// 5. Width of text without a font
+// ---------------------------------------------------------------------------
+
+/// PDF shows Helvetica unless a font is embedded, so a document that names no
+/// font has to be laid out with the widths of Helvetica.
+#[test]
+fn text_without_a_font_is_measured_in_helvetica() {
+    let words = "A document that names no font still has a right margin. ".repeat(6);
+    let blocks =
+        format!(r#"<fo:block>{words}</fo:block><fo:block text-align="end">1200.00</fo:block>"#);
+    let pdf = standard_pdf(&document(&blocks));
+    let named = standard_pdf(&document_with(&blocks, r#"font-family="Helvetica""#));
+    assert_eq!(text_runs(&pdf), text_runs(&named));
+
+    // Six digits and a full stop at 12pt, on a page that is 210mm wide.
+    let width = f64::from(6 * 556 + 278) * 12.0 / 1000.0;
+    let right = 210.0 / 25.4 * 72.0 - MARGIN;
+    let amount = run(&text_runs(&pdf), "1200.00").x;
+    assert!((amount + width - right).abs() < 0.05, "{amount}");
 }

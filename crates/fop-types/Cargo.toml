@@ -2,6 +2,7 @@
 name = "fop-types"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 authors.workspace = true
 description = "Core types for Apache FOP Rust implementation"
 documentation = "https://docs.rs/fop-types"

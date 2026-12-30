@@ -2,6 +2,7 @@
 name = "fop-wasm"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 authors.workspace = true
 description = "WebAssembly bindings for Apache FOP - XSL-FO to PDF converter"
 documentation = "https://docs.rs/fop-wasm"
