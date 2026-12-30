@@ -377,7 +377,9 @@ fn read_input(
             // A document from stdin is where --base-uri says.
             None => job.base.clone(),
         };
-        let mut request = fop::Input::bytes(&data).with_name(name.unwrap_or("stdin".into()));
+        const STDIN: &str = "stdin";
+        let is_file = name.is_some();
+        let mut request = fop::Input::bytes(&data).with_name(name.unwrap_or(STDIN.into()));
         if let Some(uri) = uri {
             request = request.with_base(uri);
         }
@@ -387,7 +389,10 @@ fn read_input(
                 stylesheet.with_parameter(name, value)
             });
         let document = session.job.transform(request.with_stylesheet(stylesheet));
-        let document = document.map_err(|error| session.error(error))?;
+        let document = document.map_err(|error| match is_file {
+            true => session.error(error),
+            false => session.error_without_file(error, STDIN),
+        })?;
         reporter.finish_phase("XSLT transformation complete", phase.elapsed());
         return Ok(Document::Transformed(document));
     }

@@ -182,6 +182,25 @@ fn no_font_of_the_system_is_used_against_the_wish_of_the_user() {
         "{}",
         found.stderr
     );
+    // What is not drawn is a failure with `--strict`. A font of the user is in the file, so that
+    // everything can be checked.
+    let own = String::from_utf8(dir.read("input.fo")).expect("test: text");
+    let own = own.replacen("<fo:root ", "<fo:root font-family='Own' ", 1);
+    dir.write("own.fo", own);
+    let strict = [
+        "-q",
+        "--no-system-fonts",
+        "--render-verify",
+        "--strict",
+        "--font-file",
+        "own.ttf",
+    ];
+    dir.fop(&[&strict[..], &["input.fo", "strict.pdf"]].concat())
+        .expect_code(3)
+        .expect_stderr("[verify.not-checked]");
+    assert!(!dir.exists("strict.pdf"));
+    let found = dir.fop(&[&strict[..], &["own.fo", "strict.pdf"]].concat());
+    assert_eq!(found.expect_code(0).stderr, "");
 }
 
 /// Outside of the allowed directories, a file that is there and one that is not get

@@ -100,6 +100,17 @@ impl Session {
         error
     }
 
+    /// The same for a document from stdin, for which the library was given a description in
+    /// place of the name of a file
+    pub fn error_without_file(&self, error: Error, name: &str) -> CliError {
+        let is_document = error.kind() == fop::ErrorKind::Document;
+        let mut error = self.error(error);
+        if is_document && error.details.file.as_deref() == Some(name) {
+            error.details.file = None;
+        }
+        error
+    }
+
     /// Parse the document. The problems that do not stop this become events.
     pub fn parse(&self, document: &Document, name: &str) -> CliResult<FoTree> {
         let messages = report::hold_parser_messages();
@@ -111,13 +122,9 @@ impl Session {
                 self.job.parse_result(document)
             }
         };
-        let tree = tree.map_err(|error| {
-            let mut error = self.error(error);
-            // The library was given a description of stdin in place of a name.
-            if self.document.is_none() && error.details.file.as_deref() == Some(name) {
-                error.details.file = None;
-            }
-            error
+        let tree = tree.map_err(|error| match self.document {
+            Some(_) => self.error(error),
+            None => self.error_without_file(error, name),
         })?;
         // The last one says that there are more, which is an event as well.
         let has_more = tree.diagnostics.suppressed() > 0;
