@@ -31,11 +31,25 @@ understands XSLT 1.0 and the essentials of 2.0 and 3.0, with the EXSLT functions
 such as `exsl:node-set`.
 
 - Everything that `xsl:import`, `xsl:include`, `document()` and the like read is subject
-  to [`--allow`](#files-that-the-document-names), and so are the document type definition
-  and the external entities of the XML document. A file that cannot be read is an error,
-  except for a document type definition, which gives a warning. Nothing is loaded from the
+  to [`--allow`](#files-that-the-document-names); without it, they can read every file. A
+  file that cannot be read is an error. Nothing is loaded from the
   network; a catalog can lead from `http:` addresses to files. The catalogs themselves
   do not have to be allowed.
+- **External entities of the XML document are refused**, unless `--allow` names their file or a
+  directory above it, or a catalog leads to it. This is so without any option, because a
+  document could otherwise bring each file that you can read into the output. The error has
+  the name of the entity and its place, and there is no output (exit code 1, or 3 with
+  `--validate-only`). With `--allow`, the files that the stylesheet and the document load
+  have to be allowed as well:
+  `fop --xml book.xml --xsl style.xsl --allow chapters --allow pictures output.pdf`.
+- A document type definition of the XML document needs the same permission. Without it the
+  document is converted without the definition, with the warning `xslt.dtd-not-read`; an entity
+  that only the definition declares is then an error. Entities inside of the document always
+  work.
+- `xi:include` (XInclude) in the XML document has no effect, and gives the warning
+  `xslt.xinclude-not-read`.
+- An address that the stylesheet takes from the data, as in `document(@href)`, is a wish of the
+  stylesheet: without `--allow`, the data can choose any file in this way.
 - `xsl:message` is shown, except with `--quiet`. With `terminate="yes"` it ends the run
   with exit code 1.
 - `xsl:result-document` writes no files, and gives a warning.
@@ -261,7 +275,7 @@ password gives a warning. Encrypted files cannot be checked with `--render-verif
 |---|---|
 | `--font-file FILE` | uses the fonts in this TrueType or OpenType file, which may be a collection (`.ttc`); can be repeated |
 | `--font-dir DIR` | uses the TrueType and OpenType fonts of this directory and those below it; can be repeated |
-| `--no-system-fonts` | does not use the fonts that are installed on the computer |
+| `--no-system-fonts` | does not use the fonts that are installed on the computer, for nothing and in no format |
 
 They apply to all formats except plain text. A family in `font-family` is looked for
 in the files, then in the directories, then in the 14 standard fonts (Helvetica,
@@ -273,9 +287,11 @@ embedding are not used for PDF and PostScript.
 
 In a PDF, the standard fonts are not embedded (other than with `--pdfa`), and all others are, with only the glyphs
 in use. Without the fonts of the system, the result depends only on the document and
-the options. PNG and JPEG are an exception: they draw a standard font with a similar one, such as
-Liberation, from the files and directories named or else from the system, also with
-`--no-system-fonts`, and then with the warning `fonts.system-font-used`.
+the options. PNG and JPEG draw a standard font with a similar one, such as
+Liberation, from the files and directories named or else from the system. If there is none, or
+none in the files and `--no-system-fonts` is there, text in that font is an error (exit code 1)
+that names the font, as with `--pdfa`. So is text under a filter of an SVG picture, which is
+drawn in PDF, SVG and PostScript too.
 
 ```bash
 fop input.fo output.pdf --font-dir fonts
@@ -305,7 +321,7 @@ their place has to be allowed, too.
 | Option | Meaning |
 |---|---|
 | `--base-uri URI` | what relative references, such as `src="logo.png"`, are relative to: a URI, a file, or a directory. The default is the `base` of the [configuration file](#configuration-file), then the input file, or the XML file with `--xml`. With stdin there is none, and relative references are errors |
-| `--allow PATH` | lets the document and the stylesheet read only this file, or what is below this directory; can be repeated. Without the option, every file that you can read is allowed |
+| `--allow PATH` | lets the document and the stylesheet read only this file, or what is below this directory; can be repeated. Without the option, every file that you can read is allowed, except for the [external entities](#xslt) of the XML document, which always need it |
 
 An `xml:base` in the document counts before `--base-uri`. A symbolic link is followed
 only if its target is allowed. Nothing is loaded from the network, and pictures inside

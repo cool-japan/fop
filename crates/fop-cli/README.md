@@ -59,6 +59,7 @@ Fonts, files that the document names, and limits:
 ```bash
 fop input.fo output.pdf --font-dir fonts --no-system-fonts
 fop input.fo output.pdf --allow pictures --strict-limits --timeout 60
+fop --xml book.xml --xsl style.xsl --allow . output.pdf    # a document in several files
 ```
 
 Options that are not implemented are rejected with an error; none is ignored

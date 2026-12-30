@@ -68,7 +68,12 @@ const { files, pages, events } = processor.process(xml, {
 
 Without `addFont` there are the 14 standard fonts of PDF only. They show no Japanese, for
 example, and they are not in the module: PDF/A, PDF/UA, PNG and JPEG need a font from
-`addFont`.
+`addFont` for text, and the error names the font that is missing. There are no fonts of the
+system.
+
+An XML document for a stylesheet can bring in only resources as external entities. One that
+was not added is an error with the name of the entity. A document type definition that was not
+added is left out, with the event `xslt.dtd-not-read`.
 
 | Method of `FopProcessor` | Meaning |
 |---|---|
@@ -149,7 +154,7 @@ properties:
 | Property | Meaning |
 |---|---|
 | `kind` | `"options"`, `"io"` (a file was not added), `"document"`, `"stylesheet"`, `"conformance"` (PDF/A, PDF/UA), `"conversion"`, `"limit"`, `"timeout"`, `"event"` or `"internal"` |
-| `code` | the code of an XSLT error such as `"XTSE0010"`, the id of the event that has stopped the conversion, the name of the limit, or `null` |
+| `code` | the code of an XSLT error such as `"XTSE0010"`, `"font-missing"` (PNG or JPEG needs a font), the id of the event that has stopped the conversion, the name of the limit, or `null` |
 | `file`, `line`, `column` | the place, as in events |
 
 `"internal"` is a defect of FOP, or a lack of memory or of stack. The module and the

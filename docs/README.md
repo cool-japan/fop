@@ -49,6 +49,7 @@ fop input.fo output.pdf --font-dir fonts --no-system-fonts --abort-on warning
 | `-d` | more messages; no longer has an effect in Apache FOP |
 | `-v` | alone the version, otherwise more messages |
 | `-version` | the same |
+| `-xml FILE`, `-xsl FILE`, `-param NAME VALUE` | the same, except that external entities of the XML document are read only with `--allow` or a catalog, see [below](#documents-in-several-files) |
 | `-catalog` | the same, with the variable `XML_CATALOG_FILES`; `--catalog=FILE` names a file |
 | `-o`, `-u`, `-noprint`, `-nocopy`, `-noedit`, `-noannotations`, `-nofillinforms`, `-noaccesscontent`, `-noassembledoc`, `-noprinthq` | the same. The method is AES-256, unless `encryption-length` in the configuration file or `--encryption` asks for another one |
 | `-afp`, `-pcl`, `-tiff`, `-rtf`, `-mif` | not available. For printers, PostScript or PDF; for TIFF, convert the PNG files |
@@ -181,7 +182,7 @@ What is not available gives a warning (`fo.unsupported-extension-attribute` or
 
 | Difference | Reason | Coming closer |
 |---|---|---|
-| Other letters, or letters in place of `#` | Characters that a font does not have come from any other font. The fonts of the system are used without `auto-detect` | `--no-system-fonts`, or a `fonts` element in `fop.xconf` |
+| Other letters, or letters in place of `#` | Characters that a font does not have come from any other font. The fonts of the system are used without `auto-detect` | `--no-system-fonts`, or a `fonts` element in `fop.xconf`; PNG and JPEG then need a font file for all text |
 | Lines end at other words | Both programs choose the breaks for a whole paragraph, but may weigh them differently | the same font files; a fixed break where it matters |
 | Words are divided, or in other places | Patterns for 34 languages are a part of this program; Apache FOP needs a file with patterns | `hyphenate="false"`, or the same patterns with `hyphenation-pattern` |
 | A long word goes on in the next line | It is broken with the warning `layout.word-broken` and not set beyond the margin | `hyphenate="true"`, a soft hyphen (U+00AD) or a zero-width space (U+200B) |
@@ -192,6 +193,38 @@ What is not available gives a warning (`fo.unsupported-extension-attribute` or
 | Text from PostScript looks coarser on printers with a low resolution | Fonts of files are written as outlines (type 3) without hints | print the PDF file |
 
 A line is 1.2 times as high as its font size with `line-height="normal"`, as in Apache FOP.
+
+### Documents in several files
+
+A DocBook book is often one file that names its chapters as external entities:
+
+```xml
+<!DOCTYPE book PUBLIC "-//OASIS//DTD DocBook XML V4.5//EN"
+  "http://www.oasis-open.org/docbook/xml/4.5/docbookx.dtd" [
+  <!ENTITY chapter1 SYSTEM "chapters/one.xml">
+]>
+<book>&chapter1;</book>
+```
+
+Apache FOP reads every file that a document names in this way. Here that needs a permission,
+because such a document can bring any file of the computer into the output:
+
+```bash
+fop -xml book.xml -xsl style.xsl -pdf book.pdf --allow chapters
+```
+
+- An entity that may not be read is an **error** with its name and its place (exit code 1), and there is no
+  output: a book without a chapter is worse than none.
+- A document type definition that may not be read is a **warning** (`xslt.dtd-not-read`), and the
+  document is converted without it. Attributes with default values are then missing, and an
+  entity that it declares, such as `&nbsp;`, is an error. `--catalog=FILE`
+  or `-catalog` leads to a copy of the definition, and needs no `--allow`.
+- `--allow` counts for everything that is read then, also for pictures and for the files that the
+  stylesheet imports, so name their directories as well. The document, the stylesheet and the
+  catalogs of the command line need none.
+- Entities whose text is in the document itself always work.
+- `xi:include` has no effect, and the warning `xslt.xinclude-not-read` says so. Resolve it
+  before, for example with `xmllint --xinclude`.
 
 ### What is missing
 
@@ -216,10 +249,15 @@ fop input.fo output.pdf --strict-limits --timeout 30 --allow pictures --no-syste
 
 - **Files**: without `--allow`, a document can show every picture that the process can read.
   With it, it reads only what is below the directories named; symbolic links cannot leave
-  them. External entities in an XSL-FO document are never read, but **those of an XML
-  document (`-xml`) are**, and their text gets into the output: always use `--allow` for XML
-  documents and stylesheets of strangers. In the libraries nothing may be
-  read unless the program allows it.
+  them. External entities in an XSL-FO document are never read. Those of an XML
+  document (`-xml`) are an error, unless `--allow` or a catalog lets them be read: do not allow
+  a directory with files that the author of the document must not see. In the libraries nothing
+  may be read unless the program allows it.
+- **Stylesheets that load what the data says**: `document()`, `doc()` and `unparsed-text()` belong
+  to the stylesheet. If yours calls them with an address out of the data, such as
+  `document(@href)`, the author of the data chooses the file, and without `--allow` it can be each
+  one that the process can read. Always use `--allow` with such stylesheets, and with those of
+  strangers.
 - **Network**: nothing is ever loaded from it.
 - **Limits**: `--strict-limits` sets the [strict values](../crates/fop-cli/USAGE.md#limits) for the size of the
   document, nodes, pages, areas, pictures and output; `--limit` changes single ones. Beyond a
@@ -284,9 +322,10 @@ fonts such as Liberation in their place, and all other scripts need theirs:
 fop input.fo output.pdf --font-dir fonts --no-system-fonts
 ```
 
-With both options, the result does not depend on the computer, except that PNG and JPEG draw the
-standard fonts with similar ones of the system if the directory has none; the warning
-`fonts.system-font-used` says so. A character without a font is
+With both options, the result does not depend on the computer: no font of the system is used
+for anything. If the directory has none that can stand in for a standard font, text in it is an
+error in PNG and JPEG, as in PDF/A, which names the font and one with the same widths. The same
+holds for text under a filter of an SVG picture in all formats but plain text. A character without a font is
 printed as a box, with the warning `fonts.glyph-missing`; `--severity fonts.glyph-missing=error
 --abort-on error` makes a failure of it. The program needs no other files, no home directory, no
 environment variables and no writable directory other than that of the output, and none at all

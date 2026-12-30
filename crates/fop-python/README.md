@@ -97,12 +97,12 @@ svg = engine.convert(fo, "svg").decode()
 |---|---|
 | `fonts=[...]` | paths of TrueType or OpenType files and collections, or their `bytes`. One that cannot be used raises `OptionError` |
 | `font_dirs=[...]` | directories with fonts, searched recursively |
-| `system_fonts=True` | whether to use the installed fonts. Those of the two options above come first. If the configuration file has a section for fonts, that has to ask for them too, with `<auto-detect/>` |
+| `system_fonts=True` | whether to use the installed fonts. Those of the two options above come first. With `False`, PNG and JPEG need a font for all text, and raise a `FopError` with the code `"font-missing"` if there is none. If the configuration file has a section for fonts, that has to ask for them too, with `<auto-detect/>` |
 | `config=None` | a [configuration file](https://github.com/cool-japan/fop/blob/master/crates/fop-cli/USAGE.md) of Apache FOP. Options in Python are stronger |
 | `base_url=None` | what relative references in documents are relative to: a URI, a file or a directory |
-| `allow=[...]` | files, and directories below which documents and stylesheets may read files. Without it, they can use `data:` URIs only |
-| `resolver=None` | a function that gets a URI and a kind such as `"image"` or `"stylesheet"`, and returns `bytes`, or `None` if it does not have the resource; then `allow` decides. For pictures in a database or on a server, which FOP itself never contacts |
-| `catalogs=[...]` | XML catalogs for stylesheets and XML documents |
+| `allow=[...]` | files, and directories below which documents and stylesheets may read files. Without it, they can use `data:` URIs only. External entities of an XML document need it too: a `DocumentError` with the code `"external-entity"` names one that may not be read |
+| `resolver=None` | a function that gets a URI and a kind such as `"image"`, `"stylesheet"` or `"input-entity"` (a file that the XML document of a stylesheet brings in as an external entity or a DTD), and returns `bytes`, or `None` if it does not have the resource; then `allow` decides. For pictures in a database or on a server, which FOP itself never contacts |
+| `catalogs=[...]` | XML catalogs for stylesheets and XML documents. The entities to which they lead are read by the same rules as what the stylesheet names |
 | `hyphenation=None` | a dictionary of languages, such as `"de"`, and files with patterns. These files are read without `allow` |
 | `limits=None` | a dictionary, see below |
 | `timeout=None` | seconds for one conversion |
