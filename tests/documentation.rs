@@ -204,6 +204,17 @@ fn every_crate_has_the_licence_and_the_notice() {
     }
 }
 
+/// The plans of the crates are for the repository.
+#[test]
+fn no_package_contains_a_plan() {
+    let packages = entries("crates").into_iter();
+    for package in packages.filter(|package| package.join("TODO.md").exists()) {
+        let manifest = read(package.join("Cargo.toml"));
+        let leaves_it_out = manifest.contains("\nexclude = [\"/TODO.md\"]\n");
+        assert!(leaves_it_out, "{}", package.display());
+    }
+}
+
 /// `[workspace.lints]` forbids `unsafe` and warns of `unwrap()`, but only in packages that ask
 /// for it.
 #[test]

@@ -12,6 +12,7 @@ homepage.workspace = true
 categories = ["text-processing", "parser-implementations"]
 keywords = ["xsl-fo", "xml", "parser", "formatting-objects"]
 readme = "README.md"
+exclude = ["/TODO.md"]
 
 [lints]
 workspace = true

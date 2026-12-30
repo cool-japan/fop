@@ -56,6 +56,9 @@ properties and index elements. They are to give a warning or an error.
   not test the package or compare the tag with the version before. `pypi-publish.yml` does
   both, but has not run on GitHub since this was added. Proposal: start it once by hand with
   the target `none` before the release, and put the same checks into the other one.
+- The packages for crates.io contain tests that use files of the repository beside the crate, so
+  that they build only in the repository. Proposal: leave it so, because docs.rs and programs
+  that use the crates do not build them.
 - The npm package has no `NOTICE`, because wasm-pack copies only `LICENSE`. Its README has a
   link to it. Proposal: `npm-publish.yml` copies it, and adds it to `files` in `package.json`.
 - `--validate-only` could look up page masters, regions and ids. Proposal: yes, as warnings,
