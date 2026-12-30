@@ -1,6 +1,6 @@
 # Apache FOP Rust - Known Limitations
 
-**Version:** 0.1.3
+**Version:** 0.1.4, in development
 **Last Updated:** 2026-12-30
 
 ## Overview
@@ -356,4 +356,4 @@ Open items, in no particular order and without a date:
 ---
 
 **Last Updated:** 2026-12-30
-**Version:** 0.1.3
+**Version:** 0.1.4, in development

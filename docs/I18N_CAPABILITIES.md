@@ -1,6 +1,6 @@
 # Apache FOP Rust - Internationalization (i18n) Support
 
-**Version:** 0.1.3
+**Version:** 0.1.4, in development
 **Date:** 2026-12-30
 
 ---

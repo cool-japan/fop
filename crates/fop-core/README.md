@@ -6,7 +6,7 @@
 
 XSL-FO document parser and property system for the COOLJAPAN FOP ecosystem. This crate reads XSL-FO XML and produces a typed, arena-allocated FO tree with property inheritance.
 
-**Version:** 0.1.3 | **Release Date:** 2026-12-30
+**Version:** 0.1.4, in development | **Last Release:** 0.1.3, 2026-12-30
 
 New in 0.1.3: child elements inherit the text properties of their parent, `fo:root` included; entity and character references in text are kept, and entities that the document declares in its DTD are replaced; `em` font sizes resolve against the parent; `opacity` is parsed; XML parsing uses the pure Rust crate `oxixml-quickxml-compat`.
 
@@ -27,7 +27,7 @@ Add `fop-core` to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-fop-core = "0.1.3"
+fop-core = "0.1.4"
 ```
 
 Or via the command line:

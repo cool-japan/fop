@@ -252,7 +252,7 @@ For issues, questions, or contributions:
 
 ## ✅ Status
 
-**Current Version:** 0.1.3
+**Current Version:** 0.1.4, in development
 **i18n Support:** Left-to-right scripts, with an embedded font
 **Tests:** 3,315, of which 392 are integration tests
 **Quality:** Zero warnings maintained

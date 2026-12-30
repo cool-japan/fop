@@ -17,7 +17,7 @@ Add `fop-types` to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-fop-types = "0.1.3"
+fop-types = "0.1.4"
 ```
 
 ## Types

@@ -213,7 +213,7 @@ pdf_bytes = fop.convert_to_pdf(fo_xml)
 svg_string = fop.convert_to_svg(fo_xml)
 
 # Get version
-print(fop.version())  # fop-python 0.1.3
+print(fop.version())  # fop-python 0.1.4
 ```
 
 ### Error handling

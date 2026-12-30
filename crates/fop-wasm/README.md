@@ -205,7 +205,7 @@ const pdf1 = fop.convertToPdf(document1);
 const pdf2 = fop.convertToPdf(document2);
 const svg1 = fop.convertToSvg(document3);
 
-console.log(fop.version()); // "fop-wasm 0.1.3"
+console.log(fop.version()); // "fop-wasm 0.1.4"
 ```
 
 ### Error Handling
@@ -236,7 +236,7 @@ The primary API surface. Create an instance and call conversion methods on it.
 | `convertToText` | `convertToText(fo_xml: string)` | `string` | Extract plain text from XSL-FO |
 | `validate` | `validate(fo_xml: string)` | `string` | Validate XSL-FO and return JSON result |
 | `setVerbose` | `setVerbose(verbose: boolean)` | `void` | Has no effect yet |
-| `version` | `version()` | `string` | Get version string (`"fop-wasm 0.1.3"`) |
+| `version` | `version()` | `string` | Get version string (`"fop-wasm 0.1.4"`) |
 | `free` | `free()` | `void` | Explicitly free WASM memory (optional; GC handles this) |
 
 ### Standalone Functions

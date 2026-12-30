@@ -22,7 +22,7 @@ default-members = [
 ]
 
 [workspace.package]
-version = "0.1.3"
+version = "0.1.4"
 edition = "2021"
 # aes 0.9 and resvg 0.51 need it.
 rust-version = "1.89"
@@ -63,12 +63,12 @@ fop-pdf-renderer = { workspace = true }
 
 [workspace.dependencies]
 # Internal fop-* crates
-fop-types = { path = "crates/fop-types", version = "0.1.3" }
-fop-core = { path = "crates/fop-core", version = "0.1.3" }
-fop-layout = { path = "crates/fop-layout", version = "0.1.3" }
-fop-render = { path = "crates/fop-render", version = "0.1.3", default-features = false }
-fop-pdf-renderer = { path = "crates/fop-pdf-renderer", version = "0.1.3" }
-fop-cli = { path = "crates/fop-cli", version = "0.1.3" }
+fop-types = { path = "crates/fop-types", version = "0.1.4" }
+fop-core = { path = "crates/fop-core", version = "0.1.4" }
+fop-layout = { path = "crates/fop-layout", version = "0.1.4" }
+fop-render = { path = "crates/fop-render", version = "0.1.4", default-features = false }
+fop-pdf-renderer = { path = "crates/fop-pdf-renderer", version = "0.1.4" }
+fop-cli = { path = "crates/fop-cli", version = "0.1.4" }
 # External dependencies
 thiserror = "2.0"
 log = "0.4"

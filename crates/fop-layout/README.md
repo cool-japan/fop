@@ -6,7 +6,7 @@
 
 Layout engine for the Apache FOP Rust implementation. Transforms the FO tree (from `fop-core`) into an area tree that can be rendered to PDF or other formats.
 
-**Version:** 0.1.3 | **Release Date:** 2026-12-30
+**Version:** 0.1.4, in development | **Last Release:** 0.1.3, 2026-12-30
 
 New in 0.1.3:
 
@@ -40,7 +40,7 @@ Add `fop-layout` to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-fop-layout = "0.1.3"
+fop-layout = "0.1.4"
 ```
 
 Or with `cargo add`:

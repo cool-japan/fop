@@ -11,7 +11,7 @@ A high-performance, pure Rust reimplementation of [Apache FOP](https://xmlgraphi
 
 ## Project Status
 
-**Version 0.1.3**, released 2026-12-30. [CHANGELOG.md](CHANGELOG.md) lists the changes, [docs/LIMITATIONS.md](docs/LIMITATIONS.md) what does not work yet.
+**Version 0.1.4**, in development; the last release is 0.1.3 of 2026-12-30. [CHANGELOG.md](CHANGELOG.md) lists the changes, [docs/LIMITATIONS.md](docs/LIMITATIONS.md) what does not work yet.
 
 | Phase | Status | Description |
 |-------|--------|-------------|
@@ -300,7 +300,7 @@ The parser accepts 17 more elements, for example `fo:character`, `fo:wrapper`, `
 
 ## Examples
 
-The programs in `examples/` show the Rust API. They are not Cargo targets, so `cargo run --example` does not find them; to run one, copy it into a project that depends on the fop crates. Five of them do not work with version 0.1.3: `streaming_demo` does not compile, `generate_japanese_pdfs` reads input files that are not in the repository, and `i18n_multi_font`, `i18n_showcase` and `manual_japanese_font` write wrong characters, because they call `add_text_with_font` instead of `add_text_with_font_tracked`.
+The programs in `examples/` show the Rust API. They are not Cargo targets, so `cargo run --example` does not find them; to run one, copy it into a project that depends on the fop crates. Two of them do not work: `streaming_demo` does not compile, and `generate_japanese_pdfs` reads input files that are not in the repository.
 
 | Example | Description |
 |---------|-------------|
