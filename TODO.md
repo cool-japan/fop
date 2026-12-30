@@ -56,8 +56,8 @@ properties and index elements. They are to give a warning or an error.
   the place, and the document goes on without the object, as for a picture that is missing.
 - `xml:id` as a target of references. Proposal: a warning, because XSL-FO only defines `id`.
 - Times of the steps in `Report` and in `Result` of Python. Proposal: yes, later.
-- An address for reports of weaknesses (`SECURITY.md`), and a README for `fop-xslt` before it
-  is published. Proposal: both before the release.
+- The form for private reports, which `SECURITY.md` names, has to be switched on in the settings
+  of the repository on GitHub (Settings, Advanced Security, Private vulnerability reporting).
 - The PDF reader takes the colours of ICC profiles as device colours, which `--render-verify`
   reports. It is the only gap that is known for the files of the program. Proposal: profiles with
   a matrix and curves, such as sRGB, first.
