@@ -251,9 +251,11 @@ still be unusable.
   Pictures and leaders are in a block, which makes an area, and follow the same room.
   - A table that has a `start-indent` or `margin-left` of its own keeps its width and is moved, in a
     list as elsewhere, so that `width="100%"` sticks out by the margin (warning `layout.table-too-wide`).
-  - Percentages of `start-indent`, `end-indent`, margins and `provisional-distance-between-starts`
-    are those of the reference area, such as the column, the cell or the `fo:block-container`,
-    everywhere (7.11.7, 7.30.12).
+  - Percentages of `start-indent`, `end-indent` and margins are those of the reference area, such as
+    the column, the cell or the `fo:block-container`, everywhere (7.11.7).
+  - Percentages of `provisional-distance-between-starts` and `provisional-label-separation` are those of the
+    reference area too. That is a deviation in lists that are in an indented block or another list: by
+    7.30.11 and 7.30.12 they refer to the closest block-area around.
 - In a table with a width, columns with `proportional-column-width()` or without a width get
   nothing if the others fill the table. To be seen at all, they are as wide as the others on average,
   and all columns are narrower (warning `layout.table-too-wide`).
@@ -339,8 +341,13 @@ still be unusable.
   masters, regions, and the ids of citations, links and bookmarks. What is wrong has the same names
   as in a conversion, and does not make the exit code other than 0 without `--strict` or
   `strict-validation`. What only layout or the output can find is not found: pictures and fonts
-  that are missing, objects on no page, text that does not fit. References in an `fo:marker` that
-  is never retrieved are reported by the check only.
+  that are missing, objects on no page, text that does not fit. With `strict-validation`, a
+  conversion can therefore refuse a document that passes the check: a reference to an object on no page
+  is of the same kind (`layout.unresolved-reference`) as one to an id that does not exist.
+  The other way round, page number citations in parts that are not laid out (an `fo:marker` that is never retrieved, an
+  `fo:multi-case` that is hidden, static content without a region) are reported by the check only.
+- Of more than 1000 problems that are found while a document is read, only the first of each further
+  kind is reported. The event `fo.problems-omitted` says how many more there are.
 - A link to an object that is in the document but on no page (such as static content that is not
   shown) is left out of a PDF file, with the warning of the reference. A reference that leads
   nowhere is reported once for each id.

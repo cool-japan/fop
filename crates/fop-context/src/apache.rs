@@ -24,6 +24,8 @@ pub fn apache_key(id: EventId) -> Option<&'static str> {
         "fo.unknown-element" | "fo.unsupported-extension-element" => "unknownFormattingObject",
         "fo.unsupported-element" => "unimplementedFeature",
         "fo.duplicate-id" => "idNotUnique",
+        "fo.missing-property" => "missingProperty",
+        "fo.missing-destination" => "missingLinkDestination",
         // FontEventProducer. FontInfo reports another family and another style
         // of the same family alike.
         "fonts.family-not-found" | "fonts.style-substituted" => "fontSubstituted",
@@ -60,6 +62,8 @@ mod tests {
                     "unknownFormattingObject"
                 ),
                 (DiagnosticCode::DuplicateId, "idNotUnique"),
+                (DiagnosticCode::MissingProperty, "missingProperty"),
+                (DiagnosticCode::MissingDestination, "missingLinkDestination"),
             ]
         );
         assert_eq!(apache_key(EventId::new("layout.keep-broken")), None);

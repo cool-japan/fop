@@ -123,15 +123,19 @@ impl fmt::Display for Diagnostic {
 /// A collector of [`Diagnostic`]s
 ///
 /// Keeps the first [`Diagnostics::MAX_KEPT`] entries and only counts the rest,
-/// so that a hostile document cannot use up memory or flood the log.
+/// so that a hostile document cannot use up memory or flood the log. The first problem of
+/// each kind is always kept: an error after many warnings can be the reason to stop.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Diagnostics {
     entries: Vec<Diagnostic>,
     suppressed: usize,
+    /// A bit for each [`DiagnosticCode`] of the entries
+    kinds: u32,
 }
 
 impl Diagnostics {
-    /// Number of entries kept and logged; further ones are only counted
+    /// Number of entries kept and logged; further ones are only counted, unless they are the
+    /// first of their kind
     pub const MAX_KEPT: usize = 1000;
 
     /// Create an empty collector
@@ -142,10 +146,10 @@ impl Diagnostics {
 
     /// Record a problem and log it, as a warning unless it [is an error](DiagnosticCode::is_error)
     pub fn warn(&mut self, code: DiagnosticCode, message: impl Into<String>, location: Location) {
-        if self.entries.len() >= Self::MAX_KEPT {
+        if !self.has_room(code) {
             if self.suppressed == 0 {
                 log::warn!(
-                    "more than {} warnings; the rest is not reported",
+                    "more than {} problems; of the rest, only new kinds are reported",
                     Self::MAX_KEPT
                 );
             }
@@ -163,6 +167,15 @@ impl Diagnostics {
             log::Level::Warn
         };
         log::log!(level, "{diagnostic}");
+        self.keep(diagnostic);
+    }
+
+    fn has_room(&self, code: DiagnosticCode) -> bool {
+        self.entries.len() < Self::MAX_KEPT || self.kinds & bit(code) == 0
+    }
+
+    fn keep(&mut self, diagnostic: Diagnostic) {
+        self.kinds |= bit(diagnostic.code);
         self.entries.push(diagnostic);
     }
 
@@ -191,11 +204,23 @@ impl Diagnostics {
 
     /// Append the entries of another collector, without logging them again
     pub fn merge(&mut self, other: Self) {
-        let room = Self::MAX_KEPT.saturating_sub(self.entries.len());
-        self.suppressed += other.suppressed + other.entries.len().saturating_sub(room);
-        self.entries.extend(other.entries.into_iter().take(room));
+        self.suppressed += other.suppressed;
+        for diagnostic in other.entries {
+            if self.has_room(diagnostic.code) {
+                self.keep(diagnostic);
+            } else {
+                self.suppressed += 1;
+            }
+        }
     }
 }
+
+/// The place of a code in a set of them
+const fn bit(code: DiagnosticCode) -> u32 {
+    1 << code as u32
+}
+
+const _: () = assert!(DiagnosticCode::ALL.len() <= u32::BITS as usize);
 
 impl<'d> IntoIterator for &'d Diagnostics {
     type Item = &'d Diagnostic;
@@ -267,5 +292,29 @@ mod tests {
         all.merge(fill(2));
         assert_eq!(all.iter().count(), Diagnostics::MAX_KEPT);
         assert_eq!(all.suppressed(), 7);
+    }
+
+    #[test]
+    fn keeps_the_first_of_each_kind_beyond_the_limit() {
+        let warnings = |count: usize| {
+            let mut found = Diagnostics::new();
+            for _ in 0..count {
+                found.warn(DiagnosticCode::UnknownElement, "a", Location::unknown());
+            }
+            found
+        };
+        let mut all = warnings(Diagnostics::MAX_KEPT + 1);
+        for line in [7, 8] {
+            all.warn(DiagnosticCode::MissingProperty, "b", Location::new(line, 1));
+        }
+        assert_eq!((all.iter().count(), all.suppressed()), (1001, 2));
+        let last = all.iter().last().map(|d| (d.code, d.location.line));
+        assert_eq!(last, Some((DiagnosticCode::MissingProperty, 7)));
+
+        let mut merged = warnings(Diagnostics::MAX_KEPT);
+        merged.merge(all);
+        assert_eq!((merged.iter().count(), merged.suppressed()), (1001, 1002));
+        let last = merged.iter().last().map(|d| d.code);
+        assert_eq!(last, Some(DiagnosticCode::MissingProperty));
     }
 }

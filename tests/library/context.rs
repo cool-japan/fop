@@ -262,6 +262,26 @@ fn a_version_that_is_ignored_has_its_origin() {
     }
 }
 
+/// An error is not lost behind 1000 warnings: it is reported, and ends a conversion that has
+/// to end at errors.
+#[test]
+fn an_error_after_many_warnings_is_reported() {
+    let mut blocks: String = (0..1003)
+        .map(|n| format!("<fo:block odd{n}=\"1\"/>"))
+        .collect();
+    blocks.push_str("<fo:block><fo:external-graphic/></fo:block>");
+    let source = document(&blocks);
+    let made = |context: Context| convert(Input::text(&source), Format::Text, &context);
+    let (_, report) = made(Context::new()).expect("test: text");
+    let last: Vec<_> = report.events[1000..]
+        .iter()
+        .map(|e| e.id.as_str())
+        .collect();
+    assert_eq!(last, ["fo.missing-property", "fo.problems-omitted"]);
+    let error = made(Context::new().with_abort_on(Severity::Error)).expect_err("test: stopped");
+    assert_eq!(error.code(), Some("fo.missing-property"));
+}
+
 /// Only 1000 problems of a document are kept; that there are more is an event, too.
 #[test]
 fn problems_that_are_not_listed_are_counted() {

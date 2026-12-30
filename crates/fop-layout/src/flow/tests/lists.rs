@@ -150,6 +150,12 @@ fn a_number_reaches_into_the_separation() {
         (found, events),
         (vec![place("100.", 0, 0), body()], over.clone())
     );
+    // Percentages of the 200pt of the page are the same lengths.
+    let shares = r#"provisional-distance-between-starts="12%" provisional-label-separation="4%""#;
+    let job = Job::new();
+    let list_of_shares = list(shares, &[item("", &block("", "100."), &block("", "x"))]);
+    let pages = job.pages(&document((200, 400), &list_of_shares));
+    assert_eq!(places(&pages[0]), [place("100.", 0, 0), body()]);
     // The words of a label are in lines as before.
     let (found, events) = made(&block("", "a 10."));
     let expected = vec![place("a", 0, 0), place("10.", 0, 12), body()];

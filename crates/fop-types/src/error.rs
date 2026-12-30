@@ -82,10 +82,6 @@ pub enum FopError {
     #[error("{0}")]
     Conformance(String),
 
-    /// Missing required attribute
-    #[error("Missing required attribute {attribute} on element {element}")]
-    MissingAttribute { element: String, attribute: String },
-
     /// I/O error
     #[error("I/O error: {0}")]
     IoError(#[from] std::io::Error),
@@ -141,13 +137,6 @@ mod tests {
             (FopError::Font("no table".into()), "Font error: no table"),
             (FopError::Image("no size".into()), "Image error: no size"),
             (FopError::Layout("no room".into()), "Layout error: no room"),
-            (
-                FopError::MissingAttribute {
-                    element: "fo:marker".to_string(),
-                    attribute: "marker-class-name".to_string(),
-                },
-                "Missing required attribute marker-class-name on element fo:marker",
-            ),
             (missing.into(), "I/O error: file not found"),
             (FopError::Generic("<>&\"'".to_string()), "<>&\"'"),
         ] {
