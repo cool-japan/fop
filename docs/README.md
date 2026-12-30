@@ -360,7 +360,8 @@ The number of `--jobs` changes nothing. Encrypted files always differ: their key
   their names, lines and columns, and
   with `--stats` pages, times and sizes. Programs should look at names such as
   `resources.not-found`, not at the texts.
-- SIGTERM, SIGINT and SIGHUP stop a run without leaving files, with the exit codes 143, 130 and 129.
+- SIGTERM, SIGINT and, on Linux, SIGHUP stop a run without leaving files, with the exit codes 143, 130
+  and 129.
   A manager of processes should wait some seconds before SIGKILL, which leaves a temporary file
   `.fop-NUMBER-0.tmp` in the directory of the output.
 - The libraries leave signals to the program, which can cancel its jobs with a token. In Python,

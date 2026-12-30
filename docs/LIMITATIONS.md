@@ -370,6 +370,11 @@ still be unusable.
   be handed over by name; there are no XML catalogs. The standard fonts are not in the
   module, so PDF/A, PDF/UA, PNG and JPEG need an added font. A conversion occupies its
   thread, and only `setTimeout` or a function for events that returns `false` ends it.
+- A program for WebAssembly that is built with the target feature `simd128` does not compile with
+  Rust 1.95 at the optimization level 3: the compiler ends in `oxiarc-jpeg` with "Cannot select".
+  Rust 1.100 has no problem there. With 1.95, write `opt-level = "s"` under
+  `[profile.release.package.oxiarc-jpeg]` in the `Cargo.toml` of the program. The npm package is
+  built without this feature.
 - After a defect of the program (error `internal`), the WebAssembly module works on, but the
   memory of that call is lost until the module is loaded again. If the stack of the engine is
   used up, which happens to a caller that has nearly used it up itself, the module refuses

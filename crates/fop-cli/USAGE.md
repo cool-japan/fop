@@ -451,7 +451,7 @@ The environment variable `RUST_LOG` selects log messages in detail, for example
 | 3 | the document or the PDF is not valid (`--validate-only`, `--validate`, `--render-verify`) |
 | 4 | a file, stdin or stdout could not be read or written, or the reader of stdout stopped reading |
 | 70 | internal error |
-| 129, 130, 143 | the run was stopped by SIGHUP, by SIGINT (Ctrl-C) or by SIGTERM |
+| 129, 130, 143 | the run was stopped by SIGHUP (on Linux), by SIGINT (Ctrl-C) or by SIGTERM |
 
 ## Output files and failures
 
@@ -461,8 +461,9 @@ permission for the directory. Several runs may write the same file at the same t
 temporary file of its own, and the last one that ends gives the file its content. (Runs that
 write images with one name for each page at the same time can mix their pages.)
 
-Ctrl-C, SIGTERM and, on Unix, a closed terminal stop the run in the same way as a failure: the
+Ctrl-C, SIGTERM and, on Linux, a closed terminal stop the run in the same way as a failure: the
 temporary files are removed, and an older file with the name of the output is left as it was.
+(On macOS, a closed terminal ends the program at once, and a temporary file can stay.)
 The exit code is 128 and the number of the signal. A second signal ends the program at once,
 without waiting for the step that is being done, but also without temporary files. The first one
 does the same while the program reads its input, waits for a reader of a pipe, or checks the file

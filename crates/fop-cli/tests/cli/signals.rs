@@ -25,9 +25,13 @@ fn start(dir: &Dir, args: &[&str]) -> Child {
     command(dir, args).spawn().expect("test: start fop")
 }
 
+/// With the `kill` of the shell, because a small Linux has no program of that name.
 fn send(child: &Child, signal: &str) {
-    let mut kill = Command::new("kill");
-    let sent = kill.args([signal, &child.id().to_string()]).status();
+    let mut shell = Command::new("sh");
+    let id = child.id().to_string();
+    let sent = shell
+        .args(["-c", r#"kill "$0" "$1""#, signal, &id])
+        .status();
     assert!(sent.expect("test: kill").success());
 }
 
