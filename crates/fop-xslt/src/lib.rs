@@ -58,3 +58,8 @@ pub use clock::{set_time_source, TimeSourceIsSet};
 pub use error::XsltError;
 pub use result::{FoResult, Origins};
 pub use transform::{Source, Transformation};
+
+/// The examples of the README are tests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;

@@ -65,8 +65,12 @@ fn unsupported_images_are_reported() {
     for (dict, expected) in [
         ("/Width 1 /Height 1 /ImageMask true", "image masks"),
         (
-            &format!("{size} /ColorSpace [/Indexed /DeviceRGB 0 <000000>]"),
+            &format!("{size} /ColorSpace [/Indexed /DeviceRGB 0]"),
             "Indexed",
+        ),
+        (
+            &format!("{size} /ColorSpace [/DeviceN [/A /B] /DeviceRGB 0 0]"),
+            "DeviceN",
         ),
         (
             &format!("{size} /ColorSpace /DeviceGray /Filter /JPXDecode"),
@@ -90,8 +94,9 @@ fn unsupported_images_are_reported() {
     // These are drawn, but not faithfully.
     let gray = format!("{size} /ColorSpace /DeviceGray");
     for (extra, data, expected) in [
-        ("/SMask 5 0 R", &[0u8][..], "SMask"),
-        ("/Decode [1 0]", &[0], "/Decode"),
+        ("/SMask << >>", &[0u8][..], "SMask"),
+        ("/Mask [0 0]", &[0], "/Mask"),
+        ("/Decode [1 /a]", &[0], "/Decode"),
         ("", &[], "shorter"),
     ] {
         let page = page_with_image(&format!("{gray} {extra}"), data, draw).render();
@@ -126,7 +131,7 @@ fn general_colour_operators() {
 #[test]
 fn graphics_state_dictionary() {
     let states = "/ExtGState << /Half << /Type /ExtGState /ca 0.5 /LW 8 >> \
-        /Multiply << /BM /Multiply >> >>";
+        /Odd << /BM /Odd /HT /Default >> >>";
     let attributes = format!("/MediaBox [0 0 100 100] /Resources << {states} >>");
     let page = Pdf::page_with(
         &attributes,
@@ -139,8 +144,9 @@ fn graphics_state_dictionary() {
     assert_eq!(pixel(&page, 50, 27), BLACK);
     assert_eq!(pixel(&page, 50, 24), WHITE);
     assert_eq!(page.diagnostics, []);
-    let page = Pdf::page_with(&attributes, "/Multiply gs /Missing gs").render();
-    assert_reports(&page.diagnostics, "parameter BM");
+    let page = Pdf::page_with(&attributes, "/Odd gs /Missing gs").render();
+    assert_reports(&page.diagnostics, "blend mode Odd");
+    assert_reports(&page.diagnostics, "parameter HT");
     assert_reports(&page.diagnostics, "Missing is not in the resources");
 }
 
@@ -208,13 +214,13 @@ fn skipped_content_is_reported() {
          /XObject << /Fm 5 0 R >> >>"
     );
     for (content, expected) in [
-        ("/Fm Do", "form XObjects"),
-        ("/Sh0 sh", "shadings"),
+        ("/Fm Do", "form Fm has no usable /BBox"),
+        ("/Sh0 sh", "shading Sh0 is not in the resources"),
         ("/None Do", "XObject None"),
         ("BT /F9 10 Tf (x) Tj ET", "font F9"),
         ("BT (x) Tj ET", "without a font"),
         ("BT /F1 10 Tf 2 Tr (x) Tj ET", "text rendering mode 2"),
-        ("/Pattern cs /P0 scn", "colour space Pattern"),
+        ("/Pattern cs /P0 scn", "pattern P0 is not in the resources"),
         ("frobnicate", "unknown operator frobnicate"),
         ("1 0 rg", "operator rg"),
         ("BI /W 1 /H 1 /BPC 8 /CS /G ID x EI", "inline images"),
@@ -223,11 +229,8 @@ fn skipped_content_is_reported() {
         ("/OC /MC0 BDC EMC", "optional content"),
         ("10 10 l", "no current point"),
     ] {
-        let pdf = Pdf::page_with(&attributes, content).stream(
-            5,
-            "/Type /XObject /Subtype /Form /BBox [0 0 1 1]",
-            "",
-        );
+        let form = "/Type /XObject /Subtype /Form";
+        let pdf = Pdf::page_with(&attributes, content).stream(5, form, "");
         let diagnostics = pdf.render().diagnostics;
         assert_reports(&diagnostics, expected);
 

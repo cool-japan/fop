@@ -86,7 +86,12 @@ fn composite(components: &[(i32, i32, &[i32])]) -> Vec<u8> {
 
 fn segments(data: &[u8], glyph: u16) -> Vec<PathSegment> {
     let face = Face::parse(data, 0).expect("test: parse font");
-    let path = face.outline(glyph).expect("test: valid glyph");
+    let path = if face.has_truetype_outlines() {
+        face.outline(glyph)
+    } else {
+        face.cff_outline(glyph).map(|outline| outline.path)
+    };
+    let path = path.expect("test: valid glyph");
     path.map_or(Vec::new(), |path| path.segments().collect())
 }
 
@@ -344,8 +349,12 @@ fn cff_outline() {
 
     let face = Face::parse(&data, 0).expect("test: parse font");
     assert!(!face.has_truetype_outlines());
-    assert_eq!(face.outline(0), Ok(None));
-    assert_eq!(face.outline(2), Err(InvalidGlyph));
+    let path = |glyph| face.cff_outline(glyph).map(|outline| outline.path);
+    assert_eq!(path(0), Ok(None));
+    assert_eq!(path(2), Err(InvalidGlyph));
+    // One for each charstring, and its bytes
+    let work = |glyph| face.cff_outline(glyph).map(|outline| outline.work);
+    assert_eq!((work(0), work(1)), (Ok(2), Ok(glyph.len() + 1)));
     let expected = [
         MoveTo(p(10.0, 20.0)),
         LineTo(p(110.0, 20.0)),

@@ -17,6 +17,7 @@ Add new tests to the corpus or to `pdf_output_regressions.rs`, and check content
 positions or values. The names `conformance_*` do not mean that a feature
 conforms to the Recommendation.
 
-`fixtures/` holds documents for these tests. They have no record of their origin.
+`fixtures/` holds documents for these tests. They came with version
+0.1.0, the first commit of the repository, and have no other record of their origin.
 No sign was found that they were copied from another project, but this has not
 been proved. New documents belong in the corpus, where the origin is required.

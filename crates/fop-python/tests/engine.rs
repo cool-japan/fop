@@ -1,13 +1,10 @@
 //! Builds a package from the module, as an installed one looks, and runs the functions of
 //! `engine.py` and `api.py` with the Python of this computer
 //!
+//! `wheel.py` runs the same functions with an installed wheel.
+//!
 //! Without `python3`, or the one that PYO3_PYTHON names, the tests say so and pass.
 
-#[path = "../../fop-fonts/tests/support/build_font.rs"]
-#[allow(dead_code)]
-mod build_font;
-
-use build_font::FontBuilder;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -40,8 +37,6 @@ fn link(from: &Path, to: &Path) {
     std::fs::copy(from, to).expect("test: copy");
 }
 
-/// Calls the function with a font of the family "Boxes", whose letters are boxes half
-/// an em wide.
 fn run(file: &str, name: &str) {
     if has_python(file) {
         call(file, &format!("{name}()"));
@@ -72,15 +67,6 @@ fn call(file: &str, function: &str) {
     }
     let extension = if cfg!(windows) { "pyd" } else { "abi3.so" };
     link(&module(), &package.join(format!("fop.{extension}")));
-    std::fs::copy(crate_dir.join("README.md"), package.join("README.md")).expect("test: copy");
-    // This is not a part of the package of this crate.
-    let guide = crate_dir.join("../../docs/README.md");
-    if guide.is_file() {
-        std::fs::copy(guide, package.join("GUIDE.md")).expect("test: copy");
-    }
-    let letters: String = (' '..='~').collect();
-    let font = FontBuilder::new("Boxes").chars(&letters, 500).build();
-    std::fs::write(package.join("boxes.ttf"), font).expect("test: font");
 
     let program = format!("import {file}; {file}.{function}");
     let output = Command::new(python())

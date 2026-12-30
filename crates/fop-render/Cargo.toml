@@ -12,6 +12,10 @@ homepage.workspace = true
 categories = ["rendering", "graphics"]
 keywords = ["pdf", "rendering", "xsl-fo", "svg", "postscript"]
 readme = "README.md"
+exclude = ["/TODO.md"]
+
+[lints]
+workspace = true
 
 [features]
 default = ["raster"]

@@ -14,6 +14,8 @@ pub enum ColorSpace {
     Cmyk,
     /// Separation: one tint, approximated as an amount of black ink
     Tint,
+    /// Pattern: the operand names a pattern
+    Pattern,
     /// Colours are not converted; black is used
     Unsupported,
 }
@@ -26,18 +28,38 @@ impl ColorSpace {
         name: &str,
         diagnostics: &Diagnostics,
     ) -> Self {
-        let device = |name: &str| match name {
-            "DeviceGray" => Some(Self::Gray),
-            "DeviceRGB" => Some(Self::Rgb),
-            "DeviceCMYK" => Some(Self::Cmyk),
-            _ => None,
-        };
-        if let Some(space) = device(name) {
+        if let Some(space) = Self::device(name) {
             return space;
         }
         let definition = objects
             .dict(resources, "ColorSpace")
             .and_then(|spaces| objects.get(spaces, name));
+        if definition.is_none() {
+            diagnostics.malformed(format!(
+                "colour space {} is not in the resources",
+                printable(name)
+            ));
+            return Self::Unsupported;
+        }
+        Self::from_definition(objects, definition, diagnostics)
+    }
+
+    fn device(name: &str) -> Option<Self> {
+        match name {
+            "DeviceGray" => Some(Self::Gray),
+            "DeviceRGB" => Some(Self::Rgb),
+            "DeviceCMYK" => Some(Self::Cmyk),
+            "Pattern" => Some(Self::Pattern),
+            _ => None,
+        }
+    }
+
+    /// The colour space that an object describes, reporting approximations
+    pub(crate) fn from_definition(
+        objects: &Objects,
+        definition: Option<&PdfObject>,
+        diagnostics: &Diagnostics,
+    ) -> Self {
         let (family, parameters) = match definition {
             Some(PdfObject::Name(family)) => (family.as_str(), None),
             Some(PdfObject::Array(items)) => (
@@ -47,16 +69,9 @@ impl ColorSpace {
                     .unwrap_or("?"),
                 items.get(1).and_then(|item| objects.resolve(item)),
             ),
-            _ if name == "Pattern" => (name, None),
-            _ => {
-                diagnostics.malformed(format!(
-                    "colour space {} is not in the resources",
-                    printable(name)
-                ));
-                return Self::Unsupported;
-            }
+            _ => ("?", None),
         };
-        if let Some(space) = device(family) {
+        if let Some(space) = Self::device(family) {
             return space;
         }
         let components = parameters
@@ -78,6 +93,16 @@ impl ColorSpace {
         space
     }
 
+    /// Number of components of a colour
+    pub(crate) fn components(self) -> Option<usize> {
+        match self {
+            Self::Gray | Self::Tint => Some(1),
+            Self::Rgb => Some(3),
+            Self::Cmyk => Some(4),
+            Self::Pattern | Self::Unsupported => None,
+        }
+    }
+
     /// Convert operands; `None` if their number or type does not fit
     pub(crate) fn color(self, operands: &[Token]) -> Option<Color> {
         let values: Vec<f32> = operands
@@ -88,7 +113,12 @@ impl ColorSpace {
                 _ => None,
             })
             .collect::<Option<_>>()?;
-        match (self, values.as_slice()) {
+        self.convert(&values)
+    }
+
+    /// Convert components from 0 to 1; `None` if their number does not fit
+    pub(crate) fn convert(self, values: &[f32]) -> Option<Color> {
+        match (self, values) {
             (Self::Gray, [.., gray]) => Some(Color::gray(*gray)),
             (Self::Rgb, [.., r, g, b]) => Some(Color::rgb(*r, *g, *b)),
             (Self::Cmyk, [.., c, m, y, k]) => Some(Color::cmyk(*c, *m, *y, *k)),

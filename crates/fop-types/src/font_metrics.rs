@@ -310,6 +310,17 @@ impl StandardFont {
         widths
     }
 
+    /// The character that has this code in the built-in encoding of a symbolic font.
+    ///
+    /// `None` for the other fonts, and for a code whose glyph is no character of its own.
+    pub fn symbolic_character(self, code: u8) -> Option<char> {
+        let Glyphs::Symbolic(table) = self.data().glyphs else {
+            return None;
+        };
+        let entry = table.iter().find(|&&(_, own, _)| own == code)?;
+        Some(entry.0)
+    }
+
     /// What is painted for `c` in a text set in this font.
     ///
     /// Characters the font lacks are taken from Symbol and ZapfDingbats, or
@@ -895,6 +906,18 @@ mod tests {
             StandardFont::Symbol.glyph('a'),
             painted(StandardFont::Helvetica, b'a', 556)
         );
+    }
+
+    /// ISO 32000-1, annex D.5 and D.6
+    #[test]
+    fn symbolic_fonts_have_encodings_of_their_own() {
+        let character = StandardFont::symbolic_character;
+        assert_eq!(character(StandardFont::Symbol, b'a'), Some('α'));
+        assert_eq!(character(StandardFont::Symbol, 0o245), Some('∞'));
+        assert_eq!(character(StandardFont::ZapfDingbats, 0o63), Some('✓'));
+        // `parenlefttp` is a part of a parenthesis.
+        assert_eq!(character(StandardFont::Symbol, 0o346), None);
+        assert_eq!(character(StandardFont::Helvetica, b'a'), None);
     }
 
     #[test]

@@ -8,12 +8,13 @@ import io
 import os
 import re
 import signal
+import sys
 import textwrap
 import threading
 import types
 
 import fop
-from support import FILES, FONT, PACKAGE, PAGE, TEXT, bmp, directory, engine, ids, picture, raises
+from support import CRATE, FILES, FONT, PAGE, TEXT, bmp, directory, engine, ids, picture, raises
 
 
 def test_font_bytes_are_in_the_pdf():
@@ -397,7 +398,9 @@ def test_documentation():
             continue
         if "__init__" in members:
             stub = of_stub(members["__init__"])
-            assert stub == of_module(real, stub), name
+            # CPython 3.9 removes the signature from the description of such a class.
+            if sys.version_info >= (3, 10) or real.__text_signature__:
+                assert stub == of_module(real, stub), name
         else:
             with raises(TypeError):
                 real()
@@ -418,7 +421,8 @@ def test_documentation():
     in_stub = [n.target.id for n in stubs["_Options"].body if isinstance(n, ast.AnnAssign)]
     assert sorted(names) == sorted(in_stub)
     options = re.findall(r"^\| `(\w+)=", FILES["README.md"], re.MULTILINE)
-    of_engine = [name for name in inspect.signature(fop.Engine).parameters]
+    [start] = [n for n in stubs["Engine"].body if getattr(n, "name", None) == "__init__"]
+    of_engine = [name for name, _, _ in of_stub(start)]
     assert options[: len(of_engine)] == of_engine
     assert sorted(options[len(of_engine) :]) == sorted(names)
 
@@ -453,7 +457,8 @@ def test_examples_of_the_readme():
 
 
 def test_examples_of_the_guide():
-    guide = PACKAGE / "GUIDE.md"
+    # This is not a part of the package of this crate.
+    guide = CRATE.parent.parent / "docs" / "README.md"
     if not guide.exists():
         return
     text = guide.read_text(encoding="utf-8")

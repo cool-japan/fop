@@ -3,7 +3,7 @@
 //! This is only the grammar. What the options mean, which of them exclude each
 //! other and which are not supported yet is decided in [`crate::job`].
 
-use clap::{ArgAction, Parser};
+use clap::{ArgAction, ArgGroup, Parser};
 use fop_render::PdfALevel;
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -76,7 +76,8 @@ older file with its name is as it was.";
     long_about = LONG_ABOUT,
     after_long_help = EXAMPLES,
     after_help = "Use --help for examples, exit codes and unsupported options.",
-    disable_version_flag = true
+    disable_version_flag = true,
+    group = ArgGroup::new("checks").multiple(true)
 )]
 pub struct Cli {
     /// Input and output file; only the output file if --fo or --xml is given ('-' for stdin/stdout)
@@ -319,7 +320,7 @@ pub struct Cli {
     // ========== Checks ==========
     /// Only check that the XSL-FO document can be parsed, and that the page masters,
     /// regions and ids exist that it refers to; write no output
-    #[arg(long)]
+    #[arg(long, group = "checks")]
     pub validate_only: bool,
 
     /// Convert documents with mistakes, although <strict-validation> in the configuration
@@ -328,16 +329,16 @@ pub struct Cli {
     pub relaxed: bool,
 
     /// Check the structure of the generated PDF; on failure nothing is written
-    #[arg(long)]
+    #[arg(long, group = "checks")]
     pub validate: bool,
 
-    /// Treat warnings of --validate as failures; with --validate-only, refuse what
-    /// <strict-validation> in the configuration file does
-    #[arg(long)]
+    /// Treat warnings of --validate, and what --render-verify cannot check, as failures; with
+    /// --validate-only, refuse what <strict-validation> in the configuration file does
+    #[arg(long, requires = "checks")]
     pub strict: bool,
 
     /// Read the generated PDF back and rasterize it; on failure nothing is written
-    #[arg(long)]
+    #[arg(long, group = "checks")]
     pub render_verify: bool,
 
     // ========== Messages ==========
@@ -411,6 +412,31 @@ pub struct Cli {
 
     #[arg(long, value_name = "DIR", hide = true)]
     pub images_dir: Option<PathBuf>,
+}
+
+impl Cli {
+    /// Whether the command line asks for a document on stdout, as far as that can be said
+    /// before it is checked
+    pub fn names_stdout(&self) -> bool {
+        let is_standard = |path: &PathBuf| path.as_os_str() == "-";
+        let options = [
+            &self.pdf,
+            &self.ps,
+            &self.txt,
+            &self.svg,
+            &self.png,
+            &self.jpeg,
+            &self.foout,
+        ];
+        let has_input = self.fo.is_some() || self.xml.is_some();
+        let outputs = self.files.iter().skip(usize::from(!has_input));
+        options
+            .into_iter()
+            .flatten()
+            .chain(outputs)
+            .any(is_standard)
+            || self.out.last().is_some_and(|file| file == "-")
+    }
 }
 
 #[cfg(test)]

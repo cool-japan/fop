@@ -12,6 +12,10 @@ homepage.workspace = true
 categories = ["text-processing", "data-structures"]
 keywords = ["xsl-fo", "types", "length", "color", "expression"]
 readme = "README.md"
+exclude = ["/TODO.md"]
+
+[lints]
+workspace = true
 
 [dependencies]
 thiserror = { workspace = true }

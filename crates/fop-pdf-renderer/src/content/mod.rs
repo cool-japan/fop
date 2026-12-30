@@ -4,11 +4,15 @@
 //! producing drawing commands for the rasterizer.
 
 mod color;
+mod forms;
+mod patterns;
 mod tokenizer;
 
 pub use crate::graphics::{ClipPath, ClipState, Color, LineCap, LineJoin, Matrix};
 pub use crate::image::DecodedImage;
+pub use crate::paint::{Effects, Gradient, MaskKind, Shader, SoftMask, Tile};
 pub use color::ColorSpace;
+pub(crate) use forms::MAX_FORM_DEPTH;
 pub(crate) use tokenizer::{Operation, Token, Tokenizer};
 
 use crate::diagnostics::{printable, Diagnostics};
@@ -43,15 +47,23 @@ pub enum DrawCommand {
     /// Fill a path with the given color
     FillPath {
         path: tiny_skia::Path,
+        /// The colour; with a shader, only its opacity counts
         color: Color,
+        /// A pattern in place of the colour
+        shader: Option<Shader>,
         fill_rule: FillRule,
+        effects: Effects,
         /// Clipping region active when this fill was emitted.
         clip: ClipState,
     },
     /// Stroke a path
     StrokePath {
         path: tiny_skia::Path,
+        /// The colour; with a shader, only its opacity counts
         color: Color,
+        /// A pattern in place of the colour
+        shader: Option<Shader>,
+        effects: Effects,
         /// Line width in user space; 0 is the thinnest visible line
         width: f32,
         cap: LineCap,
@@ -67,6 +79,9 @@ pub enum DrawCommand {
     /// Render a glyph
     DrawGlyph {
         glyph: PositionedGlyph,
+        /// A pattern in place of the colour of the glyph
+        shader: Option<Shader>,
+        effects: Effects,
         /// Clipping region active when this glyph was emitted.
         clip: ClipState,
     },
@@ -77,9 +92,35 @@ pub enum DrawCommand {
         /// to screen space
         transform: Matrix,
         opacity: f32,
+        effects: Effects,
         /// Clipping region active when this image was emitted.
         clip: ClipState,
     },
+    /// Begin a layer: what follows is painted into it, up to the end of the group or mask
+    BeginGroup {
+        /// Left, upper, right and lower edge of what can be seen of it, in screen space
+        bounds: [f32; 4],
+        /// Clipping region that the finished group will be painted in
+        clip: ClipState,
+    },
+    /// Paint the finished layer
+    EndGroup {
+        opacity: f32,
+        effects: Effects,
+        clip: ClipState,
+    },
+    /// Turn the finished layer into a soft mask
+    EndMask { mask: Arc<SoftMask>, kind: MaskKind },
+    /// Begin the cell of a pattern: what follows is painted into it, in coordinates of its
+    /// own
+    BeginTile {
+        /// Width and height of the cell
+        size: (f32, f32),
+        /// Maps the cell to screen space
+        matrix: Matrix,
+    },
+    /// The cell is complete
+    EndTile { tile: Arc<Tile> },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -108,8 +149,18 @@ pub struct ContentInterpreter<'a> {
     /// then. `None` means no clip is pending.
     pending_clip: Option<bool>,
     fonts: FontCache,
-    /// Decoded images by resource name; `None` for one that cannot be used
-    images: HashMap<String, Option<Arc<DecodedImage>>>,
+    /// Decoded images by the address of their dictionary; `None` for one that cannot be used
+    images: HashMap<usize, Option<Arc<DecodedImage>>>,
+    /// Decoded content of forms, by the address of their dictionary
+    forms: HashMap<usize, Arc<Vec<u8>>>,
+    /// Bytes of all forms decoded so far
+    form_bytes: usize,
+    /// The forms and patterns whose content is being interpreted
+    open_forms: Vec<usize>,
+    /// The matrix with which the current content stream began
+    base: Matrix,
+    /// Whether the content belongs to a group that is not isolated
+    in_open_group: bool,
     /// Pixels in `images`
     cached_pixels: u64,
     /// Pixels of all images decoded so far
@@ -129,13 +180,7 @@ impl<'a> ContentInterpreter<'a> {
         page_height: f32,
         diagnostics: &'a Diagnostics,
     ) -> Self {
-        if let Some(spaces) = doc.objects().dict(resources, "ColorSpace") {
-            for name in ["DefaultGray", "DefaultRGB", "DefaultCMYK"] {
-                if spaces.get(name).is_some() {
-                    diagnostics.unsupported(format!("colour space {name} is ignored"));
-                }
-            }
-        }
+        report_default_spaces(doc, resources, diagnostics);
         Self {
             doc,
             resources,
@@ -145,6 +190,11 @@ impl<'a> ContentInterpreter<'a> {
             pending_clip: None,
             fonts: FontCache::default(),
             images: HashMap::new(),
+            forms: HashMap::new(),
+            form_bytes: 0,
+            open_forms: Vec::new(),
+            base: Matrix::identity(),
+            in_open_group: false,
             cached_pixels: 0,
             decoded_pixels: 0,
             operations_left: doc.limits().max_operators,
@@ -157,6 +207,7 @@ impl<'a> ContentInterpreter<'a> {
     /// corner is the origin, with Y pointing up
     pub fn with_base_matrix(mut self, matrix: Matrix) -> Self {
         self.gs_stack.current_mut().ctm = matrix;
+        self.base = matrix;
         self
     }
 
@@ -255,7 +306,7 @@ impl<'a> ContentInterpreter<'a> {
             }
             // Rendering intent and flatness only fine-tune the output.
             "ri" | "i" => {}
-            "gs" => self.apply_ext_gstate(operation.name())?,
+            "gs" => self.apply_ext_gstate(operation.name(), sink)?,
 
             // --------------- Color ---------------
             "g" | "rg" | "k" | "G" | "RG" | "K" => {
@@ -265,7 +316,7 @@ impl<'a> ContentInterpreter<'a> {
                     _ => ColorSpace::Cmyk,
                 };
                 self.set_color_space(op.starts_with(char::is_uppercase), space);
-                self.set_color(op.starts_with(char::is_uppercase), operation);
+                self.set_color(op.starts_with(char::is_uppercase), operation, sink)?;
             }
             "cs" | "CS" => {
                 let space = ColorSpace::from_name(
@@ -276,8 +327,8 @@ impl<'a> ContentInterpreter<'a> {
                 );
                 self.set_color_space(op == "CS", space);
             }
-            "sc" | "scn" => self.set_color(false, operation),
-            "SC" | "SCN" => self.set_color(true, operation),
+            "sc" | "scn" => self.set_color(false, operation, sink)?,
+            "SC" | "SCN" => self.set_color(true, operation, sink)?,
 
             // --------------- Path construction ---------------
             "m" => {
@@ -421,7 +472,7 @@ impl<'a> ContentInterpreter<'a> {
             "Do" => self.draw_xobject(operation.name(), sink)?,
             "ID" => self.diagnostics.unsupported("inline images are not drawn"),
             "BI" | "EI" => {}
-            "sh" => self.diagnostics.unsupported("shadings are not drawn"),
+            "sh" => self.paint_shading(operation.name(), sink)?,
 
             // --------------- Marked content ---------------
             "BDC" => {
@@ -480,8 +531,9 @@ impl<'a> ContentInterpreter<'a> {
     }
 
     /// Apply a graphics state parameter dictionary (§8.4.5)
-    fn apply_ext_gstate(&mut self, name: &str) -> Result<()> {
-        let objects = self.doc.objects();
+    fn apply_ext_gstate(&mut self, name: &str, sink: &mut Sink<'_>) -> Result<()> {
+        let doc: &'a PdfDocument = self.doc;
+        let objects = doc.objects();
         let Some(dict) = objects
             .dict(self.resources, "ExtGState")
             .and_then(|states| objects.dict(states, name))
@@ -529,8 +581,11 @@ impl<'a> ContentInterpreter<'a> {
                         .unwrap_or(0.0);
                     self.set_dash(lengths, phase as f32);
                 }
-                ("BM", _) if matches!(value.as_name(), Some("Normal" | "Compatible")) => {}
-                ("SMask", _) if value.as_name() == Some("None") => {}
+                ("BM", _) => self.set_blend_mode(value),
+                ("SMask", _) => self.set_soft_mask(value, sink)?,
+                ("AIS", _) if matches!(value, PdfObject::Boolean(true)) => self
+                    .diagnostics
+                    .unsupported("the opacities of a graphics state are not taken as shapes"),
                 ("OP" | "op", _) if matches!(value, PdfObject::Boolean(false)) => {}
                 // These have no effect on their own, or only fine-tune output.
                 ("Type" | "OPM" | "RI" | "FL" | "SM" | "SA" | "AIS" | "TK", _) => {}
@@ -545,30 +600,56 @@ impl<'a> ContentInterpreter<'a> {
 
     fn set_color_space(&mut self, stroke: bool, space: ColorSpace) {
         let state = self.gs_stack.current_mut();
+        // 8.7.2: the first pattern after `cs` is one that paints nothing.
+        let color = match space {
+            ColorSpace::Pattern => Color::BLACK.with_alpha(0.0),
+            _ => Color::BLACK,
+        };
         if stroke {
-            (state.stroke_space, state.stroke_color) = (space, Color::BLACK);
+            (state.stroke_space, state.stroke_color) = (space, color);
+            state.stroke_shader = None;
         } else {
-            (state.fill_space, state.fill_color) = (space, Color::BLACK);
+            (state.fill_space, state.fill_color) = (space, color);
+            state.fill_shader = None;
         }
     }
 
-    fn set_color(&mut self, stroke: bool, operation: &Operation) {
-        let state = self.gs_stack.current_mut();
+    fn set_color(
+        &mut self,
+        stroke: bool,
+        operation: &Operation,
+        sink: &mut Sink<'_>,
+    ) -> Result<()> {
+        let state = self.gs_stack.current();
         let space = if stroke {
             state.stroke_space
         } else {
             state.fill_space
         };
+        if space == ColorSpace::Pattern {
+            let shader = self.load_pattern(operation.name(), sink)?;
+            let state = self.gs_stack.current_mut();
+            // A pattern that cannot be used was reported; nothing is painted with it.
+            let color = Color::BLACK.with_alpha(if shader.is_some() { 1.0 } else { 0.0 });
+            if stroke {
+                (state.stroke_shader, state.stroke_color) = (shader, color);
+            } else {
+                (state.fill_shader, state.fill_color) = (shader, color);
+            }
+            return Ok(());
+        }
+        let state = self.gs_stack.current_mut();
         match space.color(&operation.operands) {
             Some(color) if stroke => state.stroke_color = color,
             Some(color) => state.fill_color = color,
-            // A pattern was reported when its colour space was selected.
+            // This was reported when the colour space was selected.
             None if space == ColorSpace::Unsupported => {}
             None => self.diagnostics.malformed(format!(
                 "operator {} is ignored: its operands do not fit the colour space",
                 operation.operator
             )),
         }
+        Ok(())
     }
 
     // -----------------------------------------------------------------------
@@ -608,20 +689,27 @@ impl<'a> ContentInterpreter<'a> {
         sink: &mut Sink<'_>,
     ) -> Result<()> {
         let path = self.build_path();
+        if path.is_some() && (fill.is_some() || stroke) {
+            self.check_blending();
+        }
         if let Some(path) = &path {
             let state = self.gs_stack.current();
             if let Some(fill_rule) = fill {
                 sink(DrawCommand::FillPath {
                     path: path.clone(),
-                    color: state.fill_color.with_alpha(state.fill_alpha),
+                    color: state.fill_color.times_alpha(state.fill_alpha),
+                    shader: state.fill_shader.clone(),
                     fill_rule,
+                    effects: state.effects.clone(),
                     clip: state.clip.clone(),
                 })?;
             }
             if stroke {
                 sink(DrawCommand::StrokePath {
                     path: path.clone(),
-                    color: state.stroke_color.with_alpha(state.stroke_alpha),
+                    color: state.stroke_color.times_alpha(state.stroke_alpha),
+                    shader: state.stroke_shader.clone(),
+                    effects: state.effects.clone(),
                     width: state.line_width,
                     cap: state.line_cap,
                     join: state.line_join,
@@ -686,11 +774,17 @@ impl<'a> ContentInterpreter<'a> {
         }
         let state = self.gs_stack.current();
         let mode = state.text.rendering_mode;
-        let color = match mode {
-            0 => state.fill_color.with_alpha(state.fill_alpha),
-            1 | 5 => state.stroke_color.with_alpha(state.stroke_alpha),
-            _ => state.fill_color.with_alpha(state.fill_alpha),
+        let (color, shader) = match mode {
+            1 | 5 => (
+                state.stroke_color.times_alpha(state.stroke_alpha),
+                state.stroke_shader.clone(),
+            ),
+            _ => (
+                state.fill_color.times_alpha(state.fill_alpha),
+                state.fill_shader.clone(),
+            ),
         };
+        let effects = state.effects.clone();
         // Mode 3 is invisible text, as under a scanned page.
         let is_painted = !matches!(mode, 3 | 7);
         if mode != 0 && mode != 3 {
@@ -700,6 +794,9 @@ impl<'a> ContentInterpreter<'a> {
         }
         let ctm = state.ctm.flip_y(self.page_height);
         let clip = state.clip.clone();
+        if is_painted {
+            self.check_blending();
+        }
 
         for cid in decode_string_to_cids(bytes, is_composite) {
             self.count_operation()?;
@@ -730,6 +827,8 @@ impl<'a> ContentInterpreter<'a> {
                         advance: advance_units / 1000.0 * text.font_size,
                         color,
                     },
+                    shader: shader.clone(),
+                    effects: effects.clone(),
                     clip: clip.clone(),
                 })?;
             }
@@ -744,16 +843,35 @@ impl<'a> ContentInterpreter<'a> {
     // -----------------------------------------------------------------------
 
     fn draw_xobject(&mut self, name: &str, sink: &mut Sink<'_>) -> Result<()> {
-        let image = match self.images.get(name) {
+        let doc: &'a PdfDocument = self.doc;
+        let shown_name = printable(name);
+        let Some((dict, data)) = doc.get_xobject(self.resources, name) else {
+            self.diagnostics
+                .malformed(format!("XObject {shown_name} is not in the resources"));
+            return Ok(());
+        };
+        match doc.objects().name(dict, "Subtype") {
+            Some("Image") => {}
+            Some("Form") => return self.draw_form(&shown_name, dict, data, sink),
+            _ => {
+                self.diagnostics
+                    .malformed(format!("XObject {shown_name} has an unknown type"));
+                return Ok(());
+            }
+        }
+        let key = std::ptr::from_ref(dict) as usize;
+        let image = match self.images.get(&key) {
             Some(image) => image.clone(),
-            None => self.load_image(name)?,
+            None => self.load_image(key, &shown_name, dict, data)?,
         };
         if let Some(image) = image {
+            self.check_blending();
             let state = self.gs_stack.current();
             sink(DrawCommand::DrawImage {
                 image,
                 transform: state.ctm.flip_y(self.page_height),
                 opacity: state.fill_alpha,
+                effects: state.effects.clone(),
                 clip: state.clip.clone(),
             })?;
         }
@@ -761,28 +879,13 @@ impl<'a> ContentInterpreter<'a> {
     }
 
     /// Decode an image XObject. `None`, with a report, if it cannot be drawn.
-    fn load_image(&mut self, name: &str) -> Result<Option<Arc<DecodedImage>>> {
-        let shown_name = printable(name);
-        let Some((dict, data)) = self.doc.get_xobject(self.resources, name) else {
-            self.diagnostics
-                .malformed(format!("XObject {shown_name} is not in the resources"));
-            self.images.insert(name.to_string(), None);
-            return Ok(None);
-        };
-        match self.doc.objects().name(dict, "Subtype") {
-            Some("Image") => {}
-            Some("Form") => {
-                self.diagnostics.unsupported("form XObjects are not drawn");
-                self.images.insert(name.to_string(), None);
-                return Ok(None);
-            }
-            _ => {
-                self.diagnostics
-                    .malformed(format!("XObject {shown_name} has an unknown type"));
-                self.images.insert(name.to_string(), None);
-                return Ok(None);
-            }
-        }
+    fn load_image(
+        &mut self,
+        key: usize,
+        shown_name: &str,
+        dict: &PdfDictionary,
+        data: &[u8],
+    ) -> Result<Option<Arc<DecodedImage>>> {
         if self.doc.objects().get(dict, "OC").is_some() {
             self.diagnostics
                 .unsupported("optional content is always drawn, even if the document hides it");
@@ -815,9 +918,22 @@ impl<'a> ContentInterpreter<'a> {
         let pixels = image.as_ref().map_or(0, |image| image.pixel_count());
         if self.cached_pixels + pixels <= limit {
             self.cached_pixels += pixels;
-            self.images.insert(name.to_string(), image.clone());
+            self.images.insert(key, image.clone());
         }
         Ok(image)
+    }
+}
+
+/// 8.6.5.6: these take the place of the device colour spaces in the content that has the
+/// resources.
+fn report_default_spaces(doc: &PdfDocument, resources: &PdfDictionary, diagnostics: &Diagnostics) {
+    let Some(spaces) = doc.objects().dict(resources, "ColorSpace") else {
+        return;
+    };
+    for name in ["DefaultGray", "DefaultRGB", "DefaultCMYK"] {
+        if spaces.get(name).is_some() {
+            diagnostics.unsupported(format!("colour space {name} is ignored"));
+        }
     }
 }
 

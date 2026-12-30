@@ -293,6 +293,8 @@ struct PageNode {
 pub(crate) enum FontFile {
     /// TrueType or OpenType data
     Sfnt(Vec<u8>),
+    /// CFF data without the tables of an OpenType font, for a CIDFont
+    Cff(Vec<u8>),
     /// A format that is not supported
     Unsupported(String),
 }
@@ -425,9 +427,6 @@ impl PdfDocument {
             }
             None => PdfDictionary::default(),
         };
-        if self.has_annotation_appearance(page_dict) {
-            diagnostics.unsupported("annotation appearance streams are not drawn");
-        }
         let content = self.get_page_content(page_dict, &diagnostics)?;
 
         Ok(PdfPage {
@@ -475,17 +474,22 @@ impl PdfDocument {
         Ok([x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)])
     }
 
-    fn has_annotation_appearance(&self, page_dict: &PdfDictionary) -> bool {
-        const HIDDEN: i64 = 1 << 1;
-        self.objects
-            .array(page_dict, "Annots")
-            .unwrap_or(&[])
-            .iter()
-            .filter_map(|annotation| self.resolve(annotation)?.as_dict())
-            .any(|annotation| {
-                self.objects.get(annotation, "AP").is_some()
-                    && self.objects.integer(annotation, "F").unwrap_or(0) & HIDDEN == 0
-            })
+    /// The annotations of a page that have an appearance and are visible on the screen
+    pub(crate) fn annotations(&self, index: usize) -> impl Iterator<Item = &PdfDictionary> {
+        /// Table 165: Hidden and NoView
+        const INVISIBLE: i64 = 1 << 1 | 1 << 5;
+        let page = self.pages.get(index);
+        page.and_then(|node| {
+            self.objects
+                .array(self.node_dict(node.number).ok()?, "Annots")
+        })
+        .unwrap_or(&[])
+        .iter()
+        .filter_map(|annotation| self.resolve(annotation)?.as_dict())
+        .filter(|annotation| {
+            self.objects.get(annotation, "AP").is_some()
+                && self.objects.integer(annotation, "F").unwrap_or(0) & INVISIBLE == 0
+        })
     }
 
     /// Decode and concatenate the content streams of a page
@@ -638,6 +642,10 @@ impl PdfDocument {
                 Some("OpenType") => {
                     let data = self.decode_counted(dict, raw, work)?;
                     Ok(Some(FontFile::Sfnt(data)))
+                }
+                Some("CIDFontType0C") => {
+                    let data = self.decode_counted(dict, raw, work)?;
+                    Ok(Some(FontFile::Cff(data)))
                 }
                 subtype => Ok(Some(FontFile::Unsupported(format!(
                     "embedded font program of type {}",

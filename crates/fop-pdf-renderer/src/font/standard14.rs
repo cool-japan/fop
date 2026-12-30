@@ -3,7 +3,11 @@
 //! A PDF may use these fonts without embedding them and without `/Widths`.
 //! The widths are those of the Adobe Font Metrics files, which `fop-types` holds
 //! for the characters that FOP can write. Only the glyphs that are missing there
-//! are listed here.
+//! are listed here, from the same files; `font_metrics/standard14.rs` in `fop-types`
+//! names them with their hash and their terms.
+//!
+//! In December 2026 a program compared all values of both tables with these files,
+//! and the widths also with the AFM files of the URW base 35 fonts. None differed.
 
 use fop_types::font_metrics::StandardFont;
 
@@ -79,6 +83,20 @@ impl Standard14 {
             (Family::Courier, true, true) => CourierBoldOblique,
             (Family::Symbol, ..) => Symbol,
             (Family::ZapfDingbats, ..) => ZapfDingbats,
+        }
+    }
+
+    /// The character with this code in the built-in encoding of a symbolic font
+    pub(crate) fn character(&self, code: u8) -> Option<char> {
+        self.font().symbolic_character(code)
+    }
+
+    /// A character that every font has which can stand in for this symbolic one
+    pub(crate) fn known_character(&self) -> Option<char> {
+        match self.family {
+            Family::Symbol => Some('α'),
+            Family::ZapfDingbats => Some('✓'),
+            _ => None,
         }
     }
 

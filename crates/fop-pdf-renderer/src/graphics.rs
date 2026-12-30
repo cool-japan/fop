@@ -5,6 +5,7 @@
 //! clipping region.
 
 use crate::content::ColorSpace;
+use crate::paint::{Effects, Shader};
 use crate::text::TextState;
 use std::sync::Arc;
 
@@ -80,6 +81,14 @@ impl Color {
     /// The same colour with the given opacity
     pub fn with_alpha(self, a: f32) -> Self {
         Self { a, ..self }
+    }
+
+    /// The same colour with its opacity multiplied
+    pub fn times_alpha(self, a: f32) -> Self {
+        Self {
+            a: self.a * a,
+            ..self
+        }
     }
 
     /// Convert from CMYK by a simple formula, without a colour profile
@@ -211,6 +220,15 @@ impl ClipState {
         self.head.as_ref().map(|node| (&node.clip, &node.parent))
     }
 
+    /// The region of the most recently added outline alone
+    pub(crate) fn only_newest(&self) -> ClipState {
+        let mut alone = ClipState::default();
+        if let Some((clip, _)) = self.newest() {
+            alone.intersect(clip.clone());
+        }
+        alone
+    }
+
     /// Intersect a new clip outline into this region.
     pub fn intersect(&mut self, clip: ClipPath) {
         let parent = std::mem::take(self);
@@ -238,6 +256,10 @@ pub struct GraphicsState {
     pub fill_color: Color,
     /// Stroke color
     pub stroke_color: Color,
+    /// Pattern of fills, in place of the colour
+    pub fill_shader: Option<Shader>,
+    /// Pattern of strokes, in place of the colour
+    pub stroke_shader: Option<Shader>,
     /// Colour space of `sc`/`scn` operands
     pub fill_space: ColorSpace,
     /// Colour space of `SC`/`SCN` operands
@@ -256,6 +278,8 @@ pub struct GraphicsState {
     pub fill_alpha: f32,
     /// Opacity of strokes (`CA` in an ExtGState)
     pub stroke_alpha: f32,
+    /// Mode of mixing and soft mask (`BM` and `SMask` in an ExtGState)
+    pub effects: Effects,
     /// Text state. It is part of the graphics state (ISO 32000-1 §8.4.1,
     /// Table 52), so `q` saves it and `Q` restores it.
     pub text: TextState,
@@ -270,6 +294,8 @@ impl Default for GraphicsState {
             ctm: Matrix::identity(),
             fill_color: Color::BLACK,
             stroke_color: Color::BLACK,
+            fill_shader: None,
+            stroke_shader: None,
             fill_space: ColorSpace::default(),
             stroke_space: ColorSpace::default(),
             line_width: 1.0,
@@ -279,6 +305,7 @@ impl Default for GraphicsState {
             dash_pattern: (Vec::new(), 0.0),
             fill_alpha: 1.0,
             stroke_alpha: 1.0,
+            effects: Effects::default(),
             text: TextState::default(),
             clip: ClipState::default(),
         }
@@ -293,6 +320,14 @@ pub struct GraphicsStateStack {
 }
 
 impl GraphicsStateStack {
+    /// A stack for a content stream that begins with this state
+    pub(crate) fn starting_with(current: GraphicsState) -> Self {
+        Self {
+            current,
+            saved: Vec::new(),
+        }
+    }
+
     pub fn current(&self) -> &GraphicsState {
         &self.current
     }

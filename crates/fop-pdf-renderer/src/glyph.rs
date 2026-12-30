@@ -142,7 +142,7 @@ fn substitute_families(family: Family) -> &'static [&'static str] {
             "freemono",
             "dejavu sans mono",
         ],
-        Family::Symbol => &["symbol", "opensymbol", "standard symbols ps"],
+        Family::Symbol => &["symbol", "standard symbols ps", "opensymbol"],
         Family::ZapfDingbats => &["dingbats", "zapfdingbats", "d050000l"],
     }
 }

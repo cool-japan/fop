@@ -316,6 +316,19 @@ pub fn json_report(
     if let Some(error) = error {
         report.insert("message".into(), json!(error.message()));
         report.insert("causes".into(), json!(error.causes()));
+        report.insert("kind".into(), json!(error.kind_name()));
+        // Like the place of an event, the others are there only if they are known.
+        let details = &error.details;
+        if let Some(code) = &details.code {
+            report.insert("code".into(), json!(code));
+        }
+        if let Some(file) = &details.file {
+            report.insert("file".into(), json!(file));
+        }
+        if let Some(place) = details.place {
+            report.insert("line".into(), json!(place.line));
+            report.insert("column".into(), json!(place.column));
+        }
     }
     if let Some(validation) = validation {
         report.insert(
@@ -442,6 +455,10 @@ mod tests {
         assert_eq!(report["status"], "error");
         assert_eq!(report["exit_code"], 3);
         assert_eq!(report["message"], "say \"no\"");
+        assert_eq!(report["kind"], "validation");
+        for unknown in ["code", "file", "line", "column"] {
+            assert_eq!(report.get(unknown), None, "{unknown}");
+        }
         assert_eq!(
             report["events"],
             json!([{"id": "a.b", "severity": "error", "message": "gone",

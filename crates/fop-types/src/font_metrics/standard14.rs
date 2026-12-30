@@ -49,7 +49,9 @@
 //! symbolic fonts give no ascender, descender and letter heights, so the font
 //! bounding box stands in for them.
 //!
-//! Do not correct a value by hand: compare it with the AFM file.
+//! Do not correct a value by hand: compare it with the AFM file. In December 2026 a program
+//! that was written for this compared every value with the files again, and the widths also
+//! with the AFM files of the URW base 35 fonts, which are made to agree. None differed.
 
 use super::{Face, Glyphs};
 

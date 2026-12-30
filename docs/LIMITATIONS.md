@@ -324,6 +324,10 @@ still be unusable.
   [USAGE.md](../crates/fop-cli/USAGE.md#configuration-file) have an effect; all others
   are reported. `strict-configuration` and `strict-validation` are off unless the file
   turns them on.
+- `--render-verify` shows the colours of pictures with a colour profile as if they had none, and
+  reports it as a part that is not checked, so that it fails for them with `--strict`. The other
+  gaps of its reader, which matter for files of other programs, are in the
+  [README of fop-pdf-renderer](../crates/fop-pdf-renderer/README.md#what-is-supported).
 - XSLT (`-xml` and `-xsl`) is that of the library `oxixml-xslt`: 1.0
   completely, and the essentials of 2.0 and 3.0, but no streaming, packages,
   `xsl:merge`, `xsl:evaluate` and schemas. `xsl:result-document` with an address writes nothing.

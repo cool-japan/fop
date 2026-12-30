@@ -42,20 +42,30 @@ properties and index elements. They are to give a warning or an error.
 
 ## Open questions for the owner
 
-- The origin of the documents in `tests/integration/fixtures` is not recorded, and
-  neither is that of the widths in `crates/fop-pdf-renderer/src/font/standard14.rs`.
+- The 17 documents in `tests/integration/fixtures` came with the first commit of the
+  repository, version 0.1.0 of February 2026, made by the project. The history shows no other
+  source, and no file of another project is named in it. Whoever wrote them can confirm that.
+- The metrics of the standard fonts in `fop-types` and `fop-pdf-renderer` are those of the
+  Core 14 AFM files of Adobe, whose terms are in `NOTICE`. In December 2026 all of them were
+  compared with the files and with those of the URW base 35 fonts; none differed.
 - How much of the code named in `NOTICE` is derived from Apache FOP in the legal
   sense needs the judgement of a lawyer.
 - `NOTICE` has the licence texts that dependencies ask for; a new dependency can
   need an entry.
-- Both workflows publish when a tag `v*` is pushed. Neither tests a wheel or package or
-  compares the tag with the version before.
-- The kind, code, file, line and column of a fatal error as fields of the JSON report, as in
-  Python. Proposal: yes; it only adds fields.
+- `npm-publish.yml` publishes when a tag `v*` is pushed, and also from a manual run. It does
+  not test the package or compare the tag with the version before. `pypi-publish.yml` does
+  both, but has not run on GitHub since this was added. Its tests of the wheel passed on Linux
+  x86-64 with CPython 3.9, 3.10 and 3.14; those on macOS, Windows and ARM have never run.
+  Proposal: start it once by hand with the target `none` before the release, and put the
+  same checks into the other one.
+- The packages for crates.io contain tests that use files of the repository beside the crate, so
+  that they build only in the repository. Proposal: leave it so, because docs.rs and programs
+  that use the crates do not build them.
+- The npm package has no `NOTICE`, because wasm-pack copies only `LICENSE`. Its README has a
+  link to it. Proposal: `npm-publish.yml` copies it, and adds it to `files` in `package.json`.
 - Times of the steps in `Report` and in `Result` of Python. Proposal: yes, later.
-- `[workspace.lints]` with `unsafe_code = "forbid"` and `clippy::unwrap_used`. Proposal: yes.
-- An address for reports of weaknesses (`SECURITY.md`), and a README for `fop-xslt` before it
-  is published. Proposal: both before the release.
-- The PDF reader does not draw CFF fonts, form XObjects and soft masks, which the program
-  writes itself; `--render-verify` says so. Proposal: these three first, before what only files
-  of other programs have.
+- The form for private reports, which `SECURITY.md` names, has to be switched on in the settings
+  of the repository on GitHub (Settings, Advanced Security, Private vulnerability reporting).
+- The PDF reader takes the colours of ICC profiles as device colours, which `--render-verify`
+  reports. It is the only gap that is known for the files of the program. Proposal: profiles with
+  a matrix and curves, such as sRGB, first.

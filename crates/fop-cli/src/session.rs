@@ -10,8 +10,8 @@ use fop_context::{Action, CollectSink, Event, EventSink, LogSink, Severity, Stop
 use fop_core::FoTree;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use crate::error::{CliError, CliResult, ErrorKind};
-use crate::job::Job;
+use crate::error::{CliError, CliResult, Details, ErrorKind};
+use crate::job::{Input, Job, Location};
 use crate::report;
 
 pub struct Session {
@@ -19,6 +19,8 @@ pub struct Session {
     events: Arc<EventLog>,
     /// What a document is that is stopped before it is laid out
     failure: ErrorKind,
+    /// The name of the XSL-FO document, if it is a file. The result of a stylesheet is none.
+    document: Option<String>,
 }
 
 /// A document before it is parsed
@@ -48,6 +50,10 @@ impl Session {
                 None if job.fo_output.is_none() => ErrorKind::Validation,
                 None => ErrorKind::Conversion,
             },
+            document: match &job.input {
+                Input::Fo(Location::File(path)) => Some(path.display().to_string()),
+                _ => None,
+            },
         })
     }
 
@@ -65,14 +71,29 @@ impl Session {
     /// What an error of the library means for this run
     pub fn error(&self, error: Error) -> CliError {
         if let Some(StopReason::AbortedByEvent(id)) = error.stop_reason() {
-            let message = match self.events.take_hidden() {
-                Some(event) => format!("Stopped by the event {id}: {event}"),
+            let last = self.events.take_last();
+            let message = match &last {
+                Some(last) if !last.is_shown => {
+                    format!("Stopped by the event {id}: {}", last.event)
+                }
                 // Its message is shown already.
-                None => format!("Stopped by the event {id}"),
+                _ => format!("Stopped by the event {id}"),
             };
-            return CliError::new(self.failure, anyhow::anyhow!(message));
+            let mut stopped = CliError::new(self.failure, anyhow::anyhow!(message));
+            let place = last.as_ref().and_then(|last| last.event.location);
+            let file = last.and_then(|last| last.stylesheet);
+            stopped.details = Details {
+                kind: Some(error.kind().name()),
+                code: Some(id.as_str().to_string()),
+                file: file.or_else(|| place.and(self.document.clone())),
+                place,
+            };
+            return stopped;
         }
         let mut error = CliError::from(error);
+        if error.details.place.is_some() && error.details.file.is_none() {
+            error.details.file.clone_from(&self.document);
+        }
         if error.kind == ErrorKind::Conversion {
             error.kind = self.failure;
         }
@@ -90,7 +111,14 @@ impl Session {
                 self.job.parse_result(document)
             }
         };
-        let tree = tree.map_err(|error| self.error(error))?;
+        let tree = tree.map_err(|error| {
+            let mut error = self.error(error);
+            // The library was given a description of stdin in place of a name.
+            if self.document.is_none() && error.details.file.as_deref() == Some(name) {
+                error.details.file = None;
+            }
+            error
+        })?;
         // The last one says that there are more, which is an event as well.
         let has_more = tree.diagnostics.suppressed() > 0;
         messages.replace(tree.diagnostics.iter().count() + usize::from(has_more));
@@ -114,13 +142,22 @@ impl Session {
 pub struct EventLog {
     collected: CollectSink,
     abort_on: Severity,
-    /// The event that stops the run, if the log does not show it
-    hidden: Mutex<Option<Event>>,
+    /// The event that stops the run
+    last: Mutex<Option<LastEvent>>,
     /// Whether to show what a stylesheet says
     shows_messages: bool,
     /// Where the places of the document are, if a stylesheet has made it
     #[cfg(feature = "xslt")]
     stylesheets: Mutex<fop::Origins>,
+}
+
+/// The event that has stopped a run
+struct LastEvent {
+    event: Event,
+    /// Whether the log shows it
+    is_shown: bool,
+    /// The stylesheet that its location is in
+    stylesheet: Option<String>,
 }
 
 /// What `<xsl:message>` says
@@ -131,15 +168,15 @@ impl EventLog {
         Self {
             collected: CollectSink::default(),
             abort_on,
-            hidden: Mutex::default(),
+            last: Mutex::default(),
             shows_messages: !is_quiet,
             #[cfg(feature = "xslt")]
             stylesheets: Mutex::default(),
         }
     }
 
-    fn take_hidden(&self) -> Option<Event> {
-        self.hidden
+    fn take_last(&self) -> Option<LastEvent> {
+        self.last
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take()
@@ -212,7 +249,8 @@ impl EventSink for EventLog {
             return Action::Continue;
         }
         let mut shown = event.clone();
-        if let Some(name) = self.stylesheet(event) {
+        let stylesheet = self.stylesheet(event);
+        if let Some(name) = &stylesheet {
             shown.message = format!("{} (in {name})", event.message);
         }
         LogSink.on_event(&shown);
@@ -230,9 +268,11 @@ impl EventSink for EventLog {
         if event.severity < self.abort_on {
             return Action::Continue;
         }
-        if event.severity == Severity::Info && !is_shown {
-            *self.hidden.lock().unwrap_or_else(PoisonError::into_inner) = Some(event.clone());
-        }
+        *self.last.lock().unwrap_or_else(PoisonError::into_inner) = Some(LastEvent {
+            event: event.clone(),
+            is_shown: is_shown || event.severity > Severity::Info,
+            stylesheet,
+        });
         Action::Abort
     }
 }

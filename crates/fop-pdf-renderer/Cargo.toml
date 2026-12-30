@@ -13,6 +13,9 @@ readme = "README.md"
 categories = ["rendering", "graphics"]
 keywords = ["pdf", "renderer", "rasterizer", "image"]
 
+[lints]
+workspace = true
+
 [dependencies]
 thiserror = { workspace = true }
 log = { workspace = true }

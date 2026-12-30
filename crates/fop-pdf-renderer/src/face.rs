@@ -3,8 +3,8 @@
 //! `read-fonts` gives the tables; the choice of the `cmap` subtable and the
 //! composition of outlines are done here.
 
+use crate::cff::{CffFace, CffOutline};
 use crate::glyph::OutlinePathBuilder;
-use read_fonts::ps::cff::CffFontRef;
 use read_fonts::tables::cmap::{Cmap, CmapSubtable, PlatformId};
 use read_fonts::tables::glyf::{
     Anchor, CompositeGlyph, CompositeGlyphFlags, Glyf, Glyph, PointFlags, SimpleGlyph,
@@ -218,30 +218,29 @@ impl<'a> Face<'a> {
         Glyph::read(data).map(Some).map_err(|_| InvalidGlyph)
     }
 
-    /// Outline of a glyph in design units, y up; `None` if it is empty.
+    /// The program of a font with CFF outlines
+    pub(crate) fn cff(&self) -> Result<CffFace<'a>, String> {
+        let data = self.font.table_data(Tag::new(b"CFF "));
+        let data = data.ok_or("the font has no outlines that can be drawn")?;
+        CffFace::parse(data.as_bytes(), Some(self.units_per_em))
+    }
+
+    /// Outline of a glyph of a font with CFF outlines
+    pub(crate) fn cff_outline(&self, glyph: u16) -> Result<CffOutline, InvalidGlyph> {
+        self.cff().map_err(|_| InvalidGlyph)?.outline(glyph)
+    }
+
+    /// TrueType outline of a glyph in design units, y up; `None` if it is empty.
     ///
     /// The effort is not limited: see [`crate::glyph::GlyphCosts`].
     pub(crate) fn outline(&self, glyph: u16) -> Result<Option<tiny_skia::Path>, InvalidGlyph> {
         let mut builder = OutlinePathBuilder {
             builder: tiny_skia::PathBuilder::new(),
         };
-        if self.has_truetype_outlines() {
-            let mut points = Points::default();
-            self.collect(glyph, 0, &mut points)?;
-            points.draw(&mut builder);
-        } else {
-            self.draw_cff(glyph, &mut builder).ok_or(InvalidGlyph)?;
-        }
+        let mut points = Points::default();
+        self.collect(glyph, 0, &mut points)?;
+        points.draw(&mut builder);
         Ok(builder.builder.finish())
-    }
-
-    fn draw_cff(&self, glyph: u16, builder: &mut OutlinePathBuilder) -> Option<()> {
-        let data = self.font.table_data(Tag::new(b"CFF "))?;
-        let cff = CffFontRef::new_cff(data.as_bytes(), 0, Some(self.units_per_em.into())).ok()?;
-        let glyph = GlyphId::from(glyph);
-        let subfont = cff.subfont(cff.subfont_index(glyph)?, &[]).ok()?;
-        cff.draw(&subfont, glyph, &[], None, builder).ok()?;
-        Some(())
     }
 
     /// Append the points of a glyph

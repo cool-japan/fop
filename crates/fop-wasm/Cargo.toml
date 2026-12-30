@@ -16,6 +16,9 @@ keywords = ["xsl-fo", "pdf", "wasm", "webassembly"]
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[lints]
+workspace = true
+
 # The README has the size of each. npm-publish.yml builds with the defaults, and users of
 # the npm package cannot choose others. So they have everything that a program cannot supply
 # in another way, except the models for Thai (segment-icu); patterns for hyphenation can be

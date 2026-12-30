@@ -12,6 +12,10 @@ homepage.workspace = true
 categories = ["text-processing", "rendering"]
 keywords = ["xsl-fo", "layout", "typesetting", "page-layout"]
 readme = "README.md"
+exclude = ["/TODO.md"]
+
+[lints]
+workspace = true
 
 # Off by default: the front ends choose what a program contains
 [features]
