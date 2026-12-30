@@ -752,6 +752,55 @@ fn damaged_documents_do_not_crash() {
         sample.build(),
         sample.build_with_xref_stream("/W [1 4 1] /Index [0 11]", |rows| rows.concat()),
     ];
+    assert_damage_is_survived(&samples, 3000);
+}
+
+/// The same for a page with forms, a mask, gradients, a pattern, a CFF font and an annotation
+#[test]
+fn damaged_drawings_do_not_crash() {
+    let program = cff_font(
+        Some(&[2]),
+        &[vec![14], rectangle_charstring(0, 0, 400, 700)],
+        &[],
+    );
+    let form =
+        "/Type /XObject /Subtype /Form /BBox [0 0 90 90] /Group << /S /Transparency /I true >>";
+    let shading = "<< /ShadingType 3 /ColorSpace /DeviceRGB /Coords [50 50 0 50 50 40] \
+        /Extend [true true] /Function << /FunctionType 3 /Domain [0 1] /Bounds [0.5] \
+        /Encode [0 1 0 1] /Functions [13 0 R << /FunctionType 2 /Domain [0 1] /N 2 \
+        /C0 [0 1 0] /C1 [1 0 0] >>] >> >>";
+    let sample = page_with_cff_font(
+        &program,
+        "/M gs /F Do /Pattern cs /P scn 0 0 50 50 re f \
+        /T scn BT /F1 20 Tf 10 20 Td <0002> Tj ET /S sh",
+    )
+    .object(
+        3,
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /MediaBox [0 0 100 100] /Resources \
+             << /Font << /F1 5 0 R >> /XObject << /F 9 0 R >> /Shading << /S 10 0 R >> \
+             /Pattern << /P << /PatternType 2 /Shading 10 0 R >> /T 11 0 R >> \
+             /ExtGState << /M << /ca 0.5 /BM /Screen /SMask << /S /Luminosity /G 12 0 R >> >> >> \
+             >> /Annots [<< /Rect [5 5 50 50] /AP << /N 9 0 R >> >>] >>",
+    )
+    .stream(9, form, "0 0 1 rg 9 9 70 70 re B")
+    .object(10, shading)
+    .stream(
+        11,
+        "/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 9 9] /XStep 9 /YStep 9 \
+             /Matrix [1 0.2 0 1 0 0] /Resources << >>",
+        "1 0 0 rg 0 0 5 5 re f",
+    )
+    .stream(12, form, "1 g 0 0 60 60 re f")
+    .object(
+        13,
+        "<< /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >>",
+    );
+    assert_eq!(sample.render().diagnostics, []);
+    assert_damage_is_survived(&[sample.build()], 500);
+}
+
+#[track_caller]
+fn assert_damage_is_survived(samples: &[Vec<u8>], rounds: usize) {
     let fragments: [&[u8]; 14] = [
         b"<<",
         b">>",
@@ -769,8 +818,8 @@ fn damaged_documents_do_not_crash() {
         b"2 0 R",
     ];
     let mut random = Random(0x5EED);
-    for round in 0..3000 {
-        let mut file = samples[round % 2].clone();
+    for round in 0..rounds {
+        let mut file = samples[round % samples.len()].clone();
         for _ in 0..=random.below(4) {
             let at = random.below(file.len());
             match random.below(4) {
@@ -897,4 +946,47 @@ fn forms_and_layers_are_limited() {
     let renderer = with_limits(&layers.build(), limits).expect("test: parse");
     assert_limit(renderer.render_page(0, 72.0), "too many pixels");
     started.assert_below(60);
+}
+
+/// Each pixel of a gradient is compared with all of its colours, and each use hands them over.
+#[test]
+fn gradients_with_many_colours_cost_more() {
+    let gradient = |parts: usize, content: &str| {
+        let list = |item: fn(usize, usize) -> String, first: usize| -> String {
+            (first..parts).map(|i| item(i, parts)).collect()
+        };
+        let bounds = list(|i, parts| format!("{} ", i as f64 / parts as f64), 1);
+        let encode = list(|_, _| "0 1 ".to_string(), 0);
+        let functions = list(|_, _| "6 0 R ".to_string(), 0);
+        let file = Pdf::page_with(
+            "/MediaBox [0 0 100 100] /Resources << /Pattern << /P << /PatternType 2 \
+             /Shading 5 0 R >> >> >>",
+            format!("/Pattern cs /P scn {content}"),
+        )
+        .object(
+            5,
+            format!(
+                "<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 100 0] \
+                 /Extend [true true] /Function << /FunctionType 3 /Domain [0 1] \
+                 /Bounds [{bounds}] /Encode [{encode}] /Functions [{functions}] >> >>"
+            ),
+        )
+        .object(
+            6,
+            "<< /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >>",
+        )
+        .build();
+        let limits = Limits {
+            max_painted_pixels: 1_000_000,
+            ..Limits::default()
+        };
+        let renderer = with_limits(&file, limits).expect("test: parse");
+        renderer.render_page(0, 72.0)
+    };
+    // 10 000 pixels, and then 100 places with hardly any
+    for content in ["0 0 100 100 re f".to_string(), "0 0 1 1 re f ".repeat(100)] {
+        let few = gradient(2, &content).expect("test: a gradient of four colours");
+        assert_eq!(few.diagnostics, []);
+        assert_limit(gradient(4000, &content), "repaints");
+    }
 }

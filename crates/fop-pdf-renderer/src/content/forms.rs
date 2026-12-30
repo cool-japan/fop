@@ -1,7 +1,8 @@
 //! Form XObjects, transparency groups and soft masks (ISO 32000-1, 8.10 and 11.6)
 
 use super::{
-    ColorSpace, ContentInterpreter, DrawCommand, Effects, MaskKind, Matrix, Sink, SoftMask,
+    report_default_spaces, ColorSpace, ContentInterpreter, DrawCommand, Effects, MaskKind, Matrix,
+    Sink, SoftMask,
 };
 use crate::diagnostics::printable;
 use crate::error::{PdfRenderError, Result};
@@ -53,6 +54,9 @@ impl<'a> ContentInterpreter<'a> {
         let changes = outer.fill_alpha < 1.0 || !outer.effects.is_empty();
         let result = match group.filter(|group| group.is_isolated || changes) {
             None => {
+                if group.is_some() {
+                    state.stroke_alpha = 1.0;
+                }
                 let in_open_group = self.in_open_group;
                 self.run_stream(&content, resources, state, in_open_group, sink)
             }
@@ -279,6 +283,7 @@ impl<'a> ContentInterpreter<'a> {
         in_open_group: bool,
         sink: &mut Sink<'_>,
     ) -> Result<()> {
+        report_default_spaces(self.doc, resources, self.diagnostics);
         let base = std::mem::replace(&mut self.base, state.ctm);
         let stack = GraphicsStateStack::starting_with(state);
         let stack = std::mem::replace(&mut self.gs_stack, stack);

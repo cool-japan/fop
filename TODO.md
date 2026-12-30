@@ -54,8 +54,10 @@ properties and index elements. They are to give a warning or an error.
   need an entry.
 - `npm-publish.yml` publishes when a tag `v*` is pushed, and also from a manual run. It does
   not test the package or compare the tag with the version before. `pypi-publish.yml` does
-  both, but has not run on GitHub since this was added. Proposal: start it once by hand with
-  the target `none` before the release, and put the same checks into the other one.
+  both, but has not run on GitHub since this was added. Its tests of the wheel passed on Linux
+  x86-64 with CPython 3.9, 3.10 and 3.14; those on macOS, Windows and ARM have never run.
+  Proposal: start it once by hand with the target `none` before the release, and put the
+  same checks into the other one.
 - The packages for crates.io contain tests that use files of the repository beside the crate, so
   that they build only in the repository. Proposal: leave it so, because docs.rs and programs
   that use the crates do not build them.

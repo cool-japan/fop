@@ -41,7 +41,8 @@ rust-version = "1.89"
 
 # Each crate takes these with `[lints] workspace = true`.
 [workspace.lints.rust]
-# Not one crate has unsafe code of its own. `deny` is in fop-python and fop-wasm, see there.
+# Not one crate has unsafe code of its own. fop-python and fop-wasm need no exception either:
+# the lint does not look at what the macros of pyo3 and wasm-bindgen write.
 unsafe_code = "forbid"
 
 [workspace.lints.clippy]
@@ -62,7 +63,7 @@ categories = ["text-processing", "parser-implementations", "rendering"]
 keywords = ["xsl-fo", "pdf", "formatter", "xml", "typography"]
 readme = "README.md"
 rust-version.workspace = true
-exclude = ["/.github", "/.gitignore", "/TODO.md", "/deny.toml"]
+exclude = ["/.github", "/.gitignore", "/TODO.md", "/clippy.toml", "/deny.toml"]
 
 [lints]
 workspace = true

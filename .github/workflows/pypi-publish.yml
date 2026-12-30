@@ -2,8 +2,9 @@
 # Builds Python wheels using maturin, tests each one, and publishes them to PyPI
 #
 # It publishes only if a tag such as v0.2.0 is pushed, or if a manual run asks for it, and in
-# both cases only if the tag is that of the version in Cargo.toml and pyproject.toml. Other
-# tags, such as v0.2.0-rc.1, build and test.
+# both cases only if the tag is that of the version in Cargo.toml and pyproject.toml. A manual
+# run publishes only the commit that has the tag. Other tags, such as v0.2.0-rc.1, build and
+# test.
 
 name: PyPI Publish
 
@@ -20,7 +21,7 @@ on:
           - none
           - pypi
       version_tag:
-        description: 'Version tag (e.g., v0.1.0), required to publish'
+        description: 'Existing version tag of this commit (e.g., v0.1.0), required to publish'
         required: false
         type: string
 
@@ -70,6 +71,10 @@ jobs:
             publish=$is_release
           elif [ "$TARGET" = pypi ]; then
             [ $is_release = true ] || fail "to publish, give the version tag v$version"
+            # A run can be started on any branch, but only what has the tag is published.
+            git fetch --quiet --depth 1 origin "refs/tags/$TAG" || fail "there is no tag $TAG"
+            [ "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$(git rev-parse HEAD)" ] ||
+              fail "this run is not on the commit with the tag $TAG"
             publish=true
           fi
           echo "version $version, publish: $publish"

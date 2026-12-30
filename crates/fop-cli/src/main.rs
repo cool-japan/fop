@@ -90,7 +90,18 @@ fn start() -> CliResult<()> {
     };
     report::init_logging(verbosity);
     let reporter = Reporter::new(verbosity == Verbosity::Quiet, cli.no_progress);
-    let job = Job::new(cli)?;
+    let report_to_stdout = (cli.output_format == "json").then(|| !cli.names_stdout());
+    let job = Job::new(cli).inspect_err(|error| {
+        // Mistakes on the command line are for people. That a file is missing is not one.
+        if let (Some(to_stdout), ErrorKind::Io) = (report_to_stdout, error.kind) {
+            let text = report::json_report(Some(error), None, None, &[]);
+            if to_stdout {
+                report::result(text);
+            } else {
+                report::message(text);
+            }
+        }
+    })?;
 
     if let Err(error) = signals::listen() {
         log::warn!("Ctrl-C and SIGTERM end the program without removing temporary files: {error}");

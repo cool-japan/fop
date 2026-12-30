@@ -16,6 +16,22 @@ const MAX_CACHED_MASKS: usize = 4;
 /// smaller.
 const MAX_BOUNDING_OUTLINES: usize = 32;
 
+/// Work for one pixel that comes from a picture, the cell of a pattern or a gradient
+pub(super) const PICTURE_COST: f64 = 4.0;
+
+/// Work for giving a colour of a gradient to tiny-skia, in pixels. Looking at it for one
+/// pixel is about as many times cheaper than painting that pixel.
+const STOP_COST: f64 = 16.0;
+
+/// Work for one pixel of a layer: to clear it, and to paint or read it
+const LAYER_COST: f64 = 2.0;
+
+/// What to paint with, and the work for each pixel
+pub(super) struct Brush<'p> {
+    pub paint: tiny_skia::Paint<'p>,
+    pub pixel_cost: f64,
+}
+
 /// Pixels with their place on the page
 pub(super) struct Target {
     pub pixmap: Pixmap,
@@ -197,7 +213,7 @@ impl Canvas<'_> {
                 mask = Some(Mask::new(width, height).ok_or_else(no_mask)?);
                 continue;
             };
-            self.spend_path(&path, 0.0)?;
+            self.spend_path(&path, 0.0, 1.0)?;
             let identity = Transform::identity();
             match &mut mask {
                 Some(mask) => mask.intersect_path(&path, fill_rule, true, identity),
@@ -222,7 +238,27 @@ impl Canvas<'_> {
     // -----------------------------------------------------------------------
 
     /// What to paint with. `None` if nothing would be visible.
-    pub(super) fn paint<'p>(
+    pub(super) fn brush<'p>(
+        &mut self,
+        color: Color,
+        shader: Option<&'p Shader>,
+        effects: &Effects,
+    ) -> Result<Option<Brush<'p>>> {
+        let pixel_cost = match shader {
+            None => 1.0,
+            Some(Shader::Tiles { .. }) => PICTURE_COST,
+            Some(Shader::Gradient(gradient)) => {
+                // tiny-skia looks at all stops for each pixel.
+                let stops = gradient.stops.len() as f64;
+                self.spend(stops * STOP_COST)?;
+                PICTURE_COST + stops / STOP_COST
+            }
+        };
+        let paint = self.paint(color, shader, effects);
+        Ok(paint.map(|paint| Brush { paint, pixel_cost }))
+    }
+
+    fn paint<'p>(
         &self,
         color: Color,
         shader: Option<&'p Shader>,
@@ -277,7 +313,7 @@ impl Canvas<'_> {
     // -----------------------------------------------------------------------
 
     fn enter(&mut self, target: Target) -> Result<()> {
-        self.spend(target.pixel_count())?;
+        self.spend(target.pixel_count() * LAYER_COST)?;
         self.outer.push(std::mem::replace(&mut self.target, target));
         Ok(())
     }
@@ -295,10 +331,10 @@ impl Canvas<'_> {
     pub(super) fn begin_group(&mut self, bounds: [f32; 4], clip: &ClipState) -> Result<()> {
         let (width, height) = self.page_size();
         let mut edges = [0.0, 0.0, width as f32, height as f32];
-        let mut cut = |path: &tiny_skia::Path| {
-            let bounds = path.clone().transform(self.target.to_pixels);
+        let mut cut = |bounds: tiny_skia::Rect| {
+            // The edges stay upright: a layer is only scaled and moved.
             // Coordinates that are too large are beyond the edges as well.
-            let Some(bounds) = bounds.map(|path| path.bounds()) else {
+            let Some(bounds) = bounds.transform(self.target.to_pixels) else {
                 return;
             };
             edges[0] = bounds.left().floor().clamp(edges[0], edges[2]);
@@ -308,14 +344,14 @@ impl Canvas<'_> {
         };
         let [left, top, right, bottom] = bounds;
         if let Some(bounds) = tiny_skia::Rect::from_ltrb(left, top, right, bottom) {
-            cut(&tiny_skia::PathBuilder::from_rect(bounds));
+            cut(bounds);
         }
         let mut state = clip;
         for _ in 0..MAX_BOUNDING_OUTLINES {
             let Some((outline, enclosing)) = state.newest() else {
                 break;
             };
-            cut(&outline.path);
+            cut(outline.path.bounds());
             state = enclosing;
         }
         let [left, top, right, bottom] = edges;
@@ -339,7 +375,7 @@ impl Canvas<'_> {
         clip: &ClipState,
     ) -> Result<()> {
         let layer = self.leave()?;
-        self.spend(layer.pixel_count())?;
+        self.spend(layer.pixel_count() * LAYER_COST)?;
         self.prepare_mask(clip, effects)?;
         let paint = tiny_skia::PixmapPaint {
             opacity: opacity.clamp(0.0, 1.0),
@@ -362,7 +398,7 @@ impl Canvas<'_> {
     /// Turn the finished layer into the values of a soft mask.
     pub(super) fn end_mask(&mut self, mask: &SoftMask, kind: &MaskKind) -> Result<()> {
         let layer = self.leave()?;
-        self.spend(layer.pixel_count())?;
+        self.spend(layer.pixel_count() * LAYER_COST)?;
         let brightness = |r: f32, g: f32, b: f32| {
             // ISO 32000-1, 10.3.2
             (0.3 * r + 0.59 * g + 0.11 * b).round().clamp(0.0, 255.0) as u8

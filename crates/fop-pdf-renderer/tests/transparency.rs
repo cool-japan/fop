@@ -480,3 +480,64 @@ fn symbolic_standard_fonts() {
     let ((_, diagnostics), _) = text("Symbol", "E6");
     assert_reports(&diagnostics, "no Unicode value");
 }
+
+/// 11.6.6: a group begins with an opacity of 1 for strokes as well, whether or not it needs a
+/// layer. The opacity of strokes has no effect on the group as a whole.
+#[test]
+fn groups_begin_without_the_opacity_of_strokes() {
+    let states = "/ExtGState << /H << /CA 0.5 >> >>";
+    let stroke = "0 0 1 RG 100 w 0 50 m 100 50 l S";
+    let half = [128, 128, 255];
+    for (group, expected) in [
+        (GROUP, BLUE),
+        ("/Group << /S /Transparency >>", BLUE),
+        ("", half),
+    ] {
+        let pdf = page(states, "/H gs /Fm Do");
+        let pdf = form(pdf, 5, &format!("/BBox [0 0 100 100] {group}"), stroke);
+        assert_pixels(&pdf.render(), &[((50, 50), expected)]);
+    }
+}
+
+/// In a group that is not isolated, only what is painted with a blend mode depends on what is
+/// below the group.
+#[test]
+fn blend_modes_without_paint_are_not_reported() {
+    let states = format!(
+        "/ExtGState << /B << /BM /Multiply >> /H << /ca 0.5 >> >> /Font << /F1 {HELVETICA} >>"
+    );
+    let shown = |content: &str| {
+        let pdf = page(&states, "/H gs /Fm Do");
+        let dict = "/BBox [0 0 100 100] /Group << /S /Transparency >>";
+        form(pdf, 5, dict, &format!("/B gs {content}")).render()
+    };
+    let clip = "0 0 50 50 re W n";
+    let invisible = "BT /F1 9 Tf 3 Tr (a) Tj ET";
+    for content in [clip, invisible, "f"] {
+        assert_eq!(shown(content).diagnostics, [], "{content}");
+    }
+    let painted = shown("0 0 50 50 re f").diagnostics;
+    assert_reports(&painted, "a group that is not isolated");
+}
+
+/// 8.7.2: the pattern after `cs` is one that paints nothing.
+#[test]
+fn the_initial_pattern_paints_nothing() {
+    let content = "/Pattern cs /Pattern CS 0 0 50 50 re B 0 g 90 90 10 10 re f";
+    let page = page("", content).render();
+    assert_eq!(page.diagnostics, []);
+    assert_eq!(ink(&page), Some([90, 0, 100, 10]));
+}
+
+/// 8.6.5.6: the default colour spaces are those of the content that uses them.
+#[test]
+fn default_colour_spaces_of_forms_are_reported() {
+    let space = "/ColorSpace << /DefaultRGB [/CalRGB << /WhitePoint [1 1 1] >>] >>";
+    let pdf = form(
+        page("", "/Fm Do"),
+        5,
+        &format!("/BBox [0 0 9 9] /Resources << {space} >>"),
+        "1 0 0 rg 0 0 9 9 re f",
+    );
+    assert_reports(&pdf.render().diagnostics, "DefaultRGB is ignored");
+}

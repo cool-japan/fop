@@ -300,8 +300,28 @@ fn the_python_workflow_publishes_only_the_version_of_the_tag() {
     let only_tests = "version=1.2.3\npublish=false\n";
     let manual = "workflow_dispatch";
     write("1.2.3", "1.2.3");
+    let git = |args: &[&str]| {
+        let status = std::process::Command::new("git")
+            .args(["-c", "user.name=test", "-c", "user.email=test@example.org"])
+            .args(["-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"])
+            .args(args)
+            .current_dir(place)
+            .status()
+            .expect("test: git");
+        assert!(status.success(), "{args:?}");
+    };
+    git(&["init", "--quiet"]);
+    git(&["remote", "add", "origin", "."]);
+    git(&["commit", "--quiet", "--allow-empty", "-m", "first"]);
     assert_eq!(decide("push", "", "v1.2.3"), publishes);
+    // A run by hand can be on any commit.
+    let missing = "::error::there is no tag v1.2.3\n";
+    assert_eq!(decide(manual, "pypi", "v1.2.3"), missing);
+    git(&["tag", "-a", "v1.2.3", "-m", "release"]);
     assert_eq!(decide(manual, "pypi", "v1.2.3"), publishes);
+    git(&["commit", "--quiet", "--allow-empty", "-m", "second"]);
+    let elsewhere = "::error::this run is not on the commit with the tag v1.2.3\n";
+    assert_eq!(decide(manual, "pypi", "v1.2.3"), elsewhere);
     for tag in ["v1.2.3-rc.1", "v1.2.3rc1", "v1.2.3.dev1", "v2"] {
         assert_eq!(decide("push", "", tag), only_tests, "{tag}");
         let expected = "::error::to publish, give the version tag v1.2.3\n";

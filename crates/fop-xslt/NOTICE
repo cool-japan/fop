@@ -33,8 +33,9 @@ files of the Core 14 fonts, Copyright (c) 1985, 1987, 1988, 1989, 1990, 1991,
 1992, 1993, 1997 Adobe Systems Incorporated. All Rights Reserved. They are
 modified: rewritten as Rust tables with a part of the data; the tables in
 fop-pdf-renderer have only widths of glyphs that the first file is without.
-The first file names the source and the copyright of each font. The fonts themselves are not included. Helvetica and Times are
-trademarks of their owners. The files come with this statement:
+The first file names the source and the copyright of each font. The fonts
+themselves are not included. Helvetica and Times are trademarks of their
+owners. The files come with this statement:
 
   This file and the 14 PostScript(R) AFM files it accompanies may be used,
   copied, and distributed for any purpose and without charge, with or without

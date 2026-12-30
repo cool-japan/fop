@@ -1,8 +1,8 @@
 //! PDF text extraction
 //!
 //! Walks a PDF content stream and extracts human-readable text without
-//! rasterizing anything. The text of form XObjects comes where they are painted.  Best-effort: PDFs with obfuscated encodings or
-//! missing ToUnicode CMaps may contain '?' placeholders.
+//! rasterizing anything. The text of form XObjects comes where they are painted.
+//! Best-effort: PDFs with obfuscated encodings or missing ToUnicode CMaps may contain '?' placeholders.
 
 use crate::content::{Operation, Token, Tokenizer, MAX_FORM_DEPTH};
 use crate::diagnostics::{printable, Diagnostic, Diagnostics};

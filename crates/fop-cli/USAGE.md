@@ -388,7 +388,7 @@ the messages about the document, each with `id`, `severity`, `message`, `params`
 `validation` with `--validate` or `--validate-only`;
 and `parsing`, `layout`, `rendering` and `total` with `--stats`. It is written to
 stdout, even with `--quiet`, or to stderr if the document is written to stdout.
-Mistakes on the command line are reported as text only.
+Mistakes on the command line and in the configuration file (exit code 2) are reported as text only.
 
 `kind` is one of the names that Python and WebAssembly use as well: `options`, `io`, `document`,
 `stylesheet`, `conformance`, `conversion`, `limit`, `timeout`, `cancelled` and `event`; or

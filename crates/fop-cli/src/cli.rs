@@ -410,6 +410,31 @@ pub struct Cli {
     pub images_dir: Option<PathBuf>,
 }
 
+impl Cli {
+    /// Whether the command line asks for a document on stdout, as far as that can be said
+    /// before it is checked
+    pub fn names_stdout(&self) -> bool {
+        let is_standard = |path: &PathBuf| path.as_os_str() == "-";
+        let options = [
+            &self.pdf,
+            &self.ps,
+            &self.txt,
+            &self.svg,
+            &self.png,
+            &self.jpeg,
+            &self.foout,
+        ];
+        let has_input = self.fo.is_some() || self.xml.is_some();
+        let outputs = self.files.iter().skip(usize::from(!has_input));
+        options
+            .into_iter()
+            .flatten()
+            .chain(outputs)
+            .any(is_standard)
+            || self.out.last().is_some_and(|file| file == "-")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

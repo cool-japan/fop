@@ -180,13 +180,7 @@ impl<'a> ContentInterpreter<'a> {
         page_height: f32,
         diagnostics: &'a Diagnostics,
     ) -> Self {
-        if let Some(spaces) = doc.objects().dict(resources, "ColorSpace") {
-            for name in ["DefaultGray", "DefaultRGB", "DefaultCMYK"] {
-                if spaces.get(name).is_some() {
-                    diagnostics.unsupported(format!("colour space {name} is ignored"));
-                }
-            }
-        }
+        report_default_spaces(doc, resources, diagnostics);
         Self {
             doc,
             resources,
@@ -606,11 +600,16 @@ impl<'a> ContentInterpreter<'a> {
 
     fn set_color_space(&mut self, stroke: bool, space: ColorSpace) {
         let state = self.gs_stack.current_mut();
+        // 8.7.2: the first pattern after `cs` is one that paints nothing.
+        let color = match space {
+            ColorSpace::Pattern => Color::BLACK.with_alpha(0.0),
+            _ => Color::BLACK,
+        };
         if stroke {
-            (state.stroke_space, state.stroke_color) = (space, Color::BLACK);
+            (state.stroke_space, state.stroke_color) = (space, color);
             state.stroke_shader = None;
         } else {
-            (state.fill_space, state.fill_color) = (space, Color::BLACK);
+            (state.fill_space, state.fill_color) = (space, color);
             state.fill_shader = None;
         }
     }
@@ -690,7 +689,9 @@ impl<'a> ContentInterpreter<'a> {
         sink: &mut Sink<'_>,
     ) -> Result<()> {
         let path = self.build_path();
-        self.check_blending();
+        if path.is_some() && (fill.is_some() || stroke) {
+            self.check_blending();
+        }
         if let Some(path) = &path {
             let state = self.gs_stack.current();
             if let Some(fill_rule) = fill {
@@ -793,7 +794,9 @@ impl<'a> ContentInterpreter<'a> {
         }
         let ctm = state.ctm.flip_y(self.page_height);
         let clip = state.clip.clone();
-        self.check_blending();
+        if is_painted {
+            self.check_blending();
+        }
 
         for cid in decode_string_to_cids(bytes, is_composite) {
             self.count_operation()?;
@@ -918,6 +921,19 @@ impl<'a> ContentInterpreter<'a> {
             self.images.insert(key, image.clone());
         }
         Ok(image)
+    }
+}
+
+/// 8.6.5.6: these take the place of the device colour spaces in the content that has the
+/// resources.
+fn report_default_spaces(doc: &PdfDocument, resources: &PdfDictionary, diagnostics: &Diagnostics) {
+    let Some(spaces) = doc.objects().dict(resources, "ColorSpace") else {
+        return;
+    };
+    for name in ["DefaultGray", "DefaultRGB", "DefaultCMYK"] {
+        if spaces.get(name).is_some() {
+            diagnostics.unsupported(format!("colour space {name} is ignored"));
+        }
     }
 }
 

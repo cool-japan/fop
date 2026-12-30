@@ -450,6 +450,11 @@ fn json_report_of_a_fatal_error() {
             &["none.fo", "o.pdf"],
             serde_json::json!(["io", absent, "none.fo", absent, absent]),
         ),
+        // This one is found before the run begins.
+        (
+            &["input.fo", "o.pdf", "--font-file", "none.ttf"],
+            serde_json::json!(["io", absent, "none.ttf", absent, absent]),
+        ),
         (
             &["input.fo", "none/o.pdf"],
             serde_json::json!(["io", absent, "none", absent, absent]),
@@ -471,6 +476,11 @@ fn json_report_of_a_fatal_error() {
         assert_eq!(serde_json::json!(found), expected, "{args:?}: {report:#}");
         assert_eq!(report["status"], "error");
     }
+    // A document could be on stdout, so the report is not.
+    let args = ["input.fo", "-", "--font-file", "none.ttf"];
+    let run = dir.fop(&[&args[..], &["--output-format", "json"]].concat());
+    let run = run.expect_code(4).expect_stderr("\"file\": \"none.ttf\"");
+    assert_eq!(run.stdout, b"");
     // stdin has no name.
     let args = ["-", "o.pdf", "-q", "--output-format", "json"];
     let report = dir.fop_with_stdin(&args, "<a>").json();

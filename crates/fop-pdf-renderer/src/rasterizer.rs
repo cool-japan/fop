@@ -18,7 +18,7 @@ use crate::image::DecodedImage;
 use crate::paint::Memory;
 use crate::parser::{PdfDocument, PdfPage};
 use crate::text::PositionedGlyph;
-use layers::Target;
+use layers::{Brush, Target, PICTURE_COST};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -270,8 +270,8 @@ impl Canvas<'_> {
                     FillRule::EvenOdd => tiny_skia::FillRule::EvenOdd,
                 };
                 let path = path.transform(screen_to_pixels);
-                if let Some(paint) = self.paint(color, shader.as_ref(), &effects) {
-                    self.fill(path, &paint, fill_rule, &effects, &clip)?;
+                if let Some(brush) = self.brush(color, shader.as_ref(), &effects)? {
+                    self.fill(path, &brush, fill_rule, &effects, &clip)?;
                 }
             }
 
@@ -319,7 +319,7 @@ impl Canvas<'_> {
                     (to_pixels.sx.hypot(to_pixels.ky)).max(to_pixels.kx.hypot(to_pixels.sy));
                 // Miter joins reach further than half the width.
                 let reach = width * scale * miter_limit.max(1.5) / 2.0;
-                let Some(paint) = self.paint(color, shader.as_ref(), &effects) else {
+                let Some(brush) = self.brush(color, shader.as_ref(), &effects)? else {
                     return Ok(());
                 };
                 if shader.is_some() || !is_near_page(&on_page, reach, self.page_size()) {
@@ -334,13 +334,13 @@ impl Canvas<'_> {
                         .and_then(|path| path.stroke(&stroke, scale))
                         .and_then(|path| path.transform(to_pixels));
                     let rule = tiny_skia::FillRule::Winding;
-                    return self.fill(outline, &paint, rule, &effects, &clip);
+                    return self.fill(outline, &brush, rule, &effects, &clip);
                 }
-                self.spend_path(&on_page, reach)?;
+                self.spend_path(&on_page, reach, brush.pixel_cost)?;
                 self.prepare_mask(&clip, &effects)?;
                 let Target { pixmap, masks, .. } = &mut self.target;
                 let mask = masks.active(&clip, &effects);
-                pixmap.stroke_path(&path, &paint, &stroke, to_pixels, mask);
+                pixmap.stroke_path(&path, &brush.paint, &stroke, to_pixels, mask);
             }
 
             DrawCommand::DrawGlyph {
@@ -382,7 +382,7 @@ impl Canvas<'_> {
     fn fill(
         &mut self,
         path: Option<tiny_skia::Path>,
-        paint: &tiny_skia::Paint<'_>,
+        brush: &Brush<'_>,
         fill_rule: tiny_skia::FillRule,
         effects: &Effects,
         clip: &ClipState,
@@ -395,12 +395,12 @@ impl Canvas<'_> {
         let Some(path) = path.and_then(|path| limit_to_page(path, self.page_size())) else {
             return Ok(());
         };
-        self.spend_path(&path, 0.0)?;
+        self.spend_path(&path, 0.0, brush.pixel_cost)?;
         self.prepare_mask(clip, effects)?;
         let Target { pixmap, masks, .. } = &mut self.target;
         let mask = masks.active(clip, effects);
         let identity = tiny_skia::Transform::identity();
-        pixmap.fill_path(&path, paint, fill_rule, identity, mask);
+        pixmap.fill_path(&path, &brush.paint, fill_rule, identity, mask);
         Ok(())
     }
 
@@ -422,7 +422,7 @@ impl Canvas<'_> {
 
     /// Spend the work for a path in pixel coordinates. Each edge is followed
     /// from scan line to scan line, then the covered area is painted.
-    fn spend_path(&mut self, path: &tiny_skia::Path, margin: f32) -> Result<()> {
+    fn spend_path(&mut self, path: &tiny_skia::Path, margin: f32, pixel_cost: f64) -> Result<()> {
         let bounds = path.bounds();
         let extent = |low: f32, high: f32, size: u32| {
             let size = size as f32;
@@ -431,7 +431,7 @@ impl Canvas<'_> {
         };
         let width = extent(bounds.left(), bounds.right(), self.target.pixmap.width());
         let height = extent(bounds.top(), bounds.bottom(), self.target.pixmap.height());
-        self.spend(width * height + path.len() as f64 * (height + 16.0))
+        self.spend(width * height * pixel_cost + path.len() as f64 * (height + 16.0))
     }
 
     /// Set the dash pattern, if there is one. Returns the number of dashes.
@@ -552,11 +552,11 @@ impl Canvas<'_> {
             .pre_scale(em, em)
             .post_concat(self.target.to_pixels);
         let path = outline.transform(to_pixels);
-        let Some(paint) = self.paint(glyph.color, shader, effects) else {
+        let Some(brush) = self.brush(glyph.color, shader, effects)? else {
             return Ok(());
         };
         let rule = tiny_skia::FillRule::Winding;
-        self.fill(path, &paint, rule, effects, clip)
+        self.fill(path, &brush, rule, effects, clip)
     }
 
     /// Find the outlines for a font: the embedded font program, or an installed
@@ -667,7 +667,11 @@ impl Canvas<'_> {
             ..Default::default()
         };
         let rule = tiny_skia::FillRule::Winding;
-        self.fill(unit_square, &paint, rule, effects, clip)
+        let brush = Brush {
+            paint,
+            pixel_cost: PICTURE_COST,
+        };
+        self.fill(unit_square, &brush, rule, effects, clip)
     }
 }
 

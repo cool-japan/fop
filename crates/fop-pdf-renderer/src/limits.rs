@@ -25,7 +25,8 @@ pub struct Limits {
     /// Depth of the `q`/`Q` graphics state stack.
     pub max_graphics_state_depth: usize,
     /// Pixels touched by all painting and clipping of one page. This bounds the
-    /// time spent on pages that repaint large areas again and again.
+    /// time spent on pages that repaint large areas again and again. Pixels of pictures,
+    /// patterns and gradients count several times, because they take longer.
     pub max_painted_pixels: u64,
 }
 
