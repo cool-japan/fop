@@ -20,12 +20,18 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 /// The mistakes for which `<strict-validation>` refuses a document
-const STRICT_VALIDATION: [&str; 5] = [
+const STRICT_VALIDATION: [&str; 11] = [
     "fo.invalid-nesting",
     "fo.misplaced-content",
     "fo.unknown-element",
     "fo.unknown-property",
+    "fo.missing-property",
     "fo.duplicate-id",
+    "layout.unknown-page-master",
+    "layout.repeated-page-master",
+    "layout.unknown-flow-name",
+    "layout.repeated-flow-name",
+    "layout.unresolved-reference",
 ];
 
 /// Fonts, configuration, access to files, limits and events, for any number of conversions
@@ -329,7 +335,8 @@ impl Context {
     }
 
     /// Sets whether documents are refused because of wrong nesting, unknown elements and
-    /// properties, and repeated IDs. Without this, the configuration file says it, and the
+    /// properties, required properties that are missing, repeated IDs, and references to page
+    /// masters, regions and IDs that do not exist. Without this, the configuration file says it, and the
     /// default is `false`.
     #[must_use]
     pub fn with_strict_validation(mut self, enabled: bool) -> Self {

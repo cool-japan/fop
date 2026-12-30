@@ -779,6 +779,14 @@ fn a_check_converts_nothing() {
         .collect();
     assert_eq!((report.pages, ids), (0, vec!["fo.unknown-property"]));
     // `document` puts the flow into line 7.
+    let lost =
+        document("<fo:block><fo:basic-link internal-destination='b'>A</fo:basic-link></fo:block>");
+    let report = check(&lost).expect("test: check");
+    let found = report.events.iter();
+    let found: Vec<_> = found
+        .map(|event| (event.id.as_str(), event.location.map(|place| place.line)))
+        .collect();
+    assert_eq!(found, [("layout.unresolved-reference", Some(7))]);
     let wrong = check(&document("<fo:block>A</fo:blok>")).expect_err("test: XML");
     assert_eq!(wrong.kind, "document");
     assert_eq!(wrong.place.map(|place| place.0), Some(7));

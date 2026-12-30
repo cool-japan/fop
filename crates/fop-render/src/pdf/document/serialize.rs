@@ -287,7 +287,7 @@ pub(super) fn page_dict(
     (width, height): (Length, Length),
     resources: PdfDict,
     contents: PdfValue,
-    annotations: &[ObjectRef],
+    annotations: Option<PdfValue>,
     has_group: bool,
 ) -> PdfDict {
     let media_box = PdfValue::numbers(&[0.0, 0.0, width.to_pt(), height.to_pt()]);
@@ -296,8 +296,8 @@ pub(super) fn page_dict(
         .with("MediaBox", media_box)
         .with("Resources", resources)
         .with("Contents", contents);
-    if !annotations.is_empty() {
-        dict.insert("Annots", references(annotations));
+    if let Some(annotations) = annotations {
+        dict.insert("Annots", annotations);
     }
     if has_group {
         // The colours that are mixed are those of the output intent (ISO 19005-2, 6.2.10).

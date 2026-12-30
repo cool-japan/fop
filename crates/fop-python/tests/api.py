@@ -590,6 +590,28 @@ def test_strict_validation():
     assert (error.code, error.line) == ("fo.misplaced-content", 7)
 
 
+def test_check():
+    seen = []
+    own = engine(seen)
+    # The flow is in line 7.
+    fo = PAGE % '<fo:block id="a">A<fo:page-number-citation ref-id="b"/></fo:block>'
+    found = own.check(fo)
+    assert [(event.id, event.severity, event.line) for event in found] == [
+        ("layout.unresolved-reference", "warning", 7)
+    ]
+    assert found[0].params == {"ref-id": "b"}
+    assert ids(seen) == ids(found)
+    assert own.check(TEXT) == []
+    assert own.check("<a/>", stylesheet=SHEET, parameters={"end": "b"}) == []
+    with raises(fop.DocumentError):
+        own.check("<a/>")
+    with raises(TypeError, "check"):
+        own.check(TEXT, colour="red")
+    strict = engine(on_event=lambda event: None, strict_validation=True)
+    error = caught(fop.StoppedError, lambda: strict.check(fo))
+    assert (error.code, error.line) == ("layout.unresolved-reference", 7)
+
+
 def test_events_go_to_the_logger():
     records = []
 

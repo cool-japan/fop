@@ -3,7 +3,7 @@
 //! [`DocumentLayout`] turns the formatting object tree of `fop-core` into pages with
 //! positioned areas, and hands each page to a [`PageSink`] as soon as it is finished. The
 //! renderers of `fop-render` are such sinks. What it cannot do or has to do in another way
-//! it reports; see [`events`].
+//! it reports; see [`events`]. [`check_references`] only looks for names that do not exist.
 //!
 //! # Example
 //!
@@ -65,7 +65,7 @@ pub mod hyphenation;
 mod services;
 
 pub use area::{PageArea, PageNode, PageNodeKind, PageSink};
-pub use flow::DocumentLayout;
+pub use flow::{check_references, DocumentLayout};
 pub use fop_types::{FopError, Result};
 pub use services::Services;
 

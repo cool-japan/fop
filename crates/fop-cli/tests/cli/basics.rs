@@ -316,6 +316,101 @@ fn validate_only_reports_the_warnings_about_the_document() {
     );
 }
 
+/// What a document refers to has to exist. That needs no layout.
+#[test]
+fn validate_only_looks_up_references() {
+    let dir = Dir::new();
+    let link = r#"<fo:block id="a"><fo:basic-link internal-destination="b">"#;
+    let lost = ONE_PAGE
+        .replace("<fo:block>", link)
+        .replace("</fo:block>", "</fo:basic-link></fo:block>")
+        .replace("master-reference=\"", "master-reference=\"x");
+    dir.write("lost.fo", &lost);
+    let before = dir.files();
+    let run = dir.fop(&["lost.fo", "--validate-only"]).expect_code(0);
+    assert_eq!(
+        run.stdout_text().trim(),
+        "Document can be processed, with 2 warning(s)"
+    );
+    let report = dir
+        .fop(&[
+            "lost.fo",
+            "-q",
+            "--validate-only",
+            "--output-format",
+            "json",
+        ])
+        .expect_code(0)
+        .json();
+    let line_of = |part: &str| {
+        let line = lost.lines().position(|line| line.contains(part));
+        1 + line.expect("test: a line")
+    };
+    let expected = [
+        (
+            "layout.unknown-page-master",
+            "error",
+            line_of("<fo:page-sequence"),
+        ),
+        (
+            "layout.unresolved-reference",
+            "warning",
+            line_of("<fo:basic-link"),
+        ),
+    ];
+    let events = report["events"].as_array().expect("test: a list");
+    let found: Vec<_> = events
+        .iter()
+        .map(|event| {
+            let text = |name: &str| event[name].as_str().expect("test: text");
+            let line = event["line"].as_u64().expect("test: a line");
+            (text("id"), text("severity"), line as usize)
+        })
+        .collect();
+    assert_eq!(found, expected);
+    assert_eq!(report["validation"]["status"], "warning");
+    let issues = report["validation"]["issues"].as_array();
+    assert_eq!(issues.map(Vec::len), Some(2));
+
+    // Strict validation refuses the document, by the option or the configuration file.
+    let strict = "<fop><strict-validation>true</strict-validation></fop>";
+    dir.write("strict.xconf", strict);
+    for option in [&["--strict"][..], &["-c", "strict.xconf"]] {
+        dir.fop(&[&["lost.fo", "--validate-only"], option].concat())
+            .expect_code(3)
+            .expect_stderr("layout.unknown-page-master");
+        dir.fop(&[&["input.fo", "--validate-only"], option].concat())
+            .expect_code(0);
+        let relaxed = [&["lost.fo", "--validate-only", "--relaxed"], option].concat();
+        dir.fop(&relaxed).expect_code(0);
+    }
+    std::fs::remove_file(dir.path("strict.xconf")).expect("test: remove");
+    assert_eq!(dir.files(), before);
+}
+
+/// A property that XSL-FO requires was missing: this was exit code 1 without a place.
+#[test]
+fn a_missing_property_is_an_error_that_the_document_survives() {
+    let dir = Dir::new();
+    let picture = "<fo:block>\n<fo:external-graphic/>";
+    let source = ONE_PAGE.replace("<fo:block>", picture);
+    dir.write("missing.fo", &source);
+    let line = source.lines().position(|line| line.contains("external"));
+    let line = 1 + line.expect("test: a line");
+    let message = format!(
+        "line {line}, column 1: fo:external-graphic: the required property src is missing; the \
+         object is left out [fo.missing-property]"
+    );
+    dir.fop(&["missing.fo", "out.pdf"])
+        .expect_code(0)
+        .expect_stderr(&message);
+    assert!(dir.exists("out.pdf"));
+    dir.fop(&["missing.fo", "stopped.pdf", "--abort-on", "error"])
+        .expect_code(1)
+        .expect_stderr("fo.missing-property");
+    assert!(!dir.exists("stopped.pdf"));
+}
+
 /// The events of a JSON report without information, such as that about the fonts of the system
 fn warnings(report: &serde_json::Value) -> Vec<&serde_json::Value> {
     let events = report["events"].as_array().expect("test: a list");

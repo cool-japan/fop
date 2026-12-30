@@ -237,6 +237,7 @@ python_tests! {
     test_hyphenation,
     test_severities,
     test_strict_validation,
+    test_check,
     test_events_go_to_the_logger,
     test_cancel_from_another_thread,
     test_keyboard_interrupt,

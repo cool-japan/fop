@@ -397,34 +397,13 @@ impl<'d> References<'d> {
         waiting.sort_unstable_by_key(|((_, cited), waiting)| (waiting.citation, *cited));
         for ((id, _), waiting) in waiting {
             let location = self.tree.get(waiting.citation).map(|node| node.location);
-            unresolved(services, self.tree, location, &id)?;
+            unresolved(services.ctx, self.tree, location, &id)?;
         }
         self.ready = self.late.keys().copied().collect();
-        for (node, data) in self.tree.iter().map(|(id, node)| (id, &node.data)) {
+        for (location, id) in internal_destinations(self.tree) {
             services.ctx.checkpoint()?;
-            let (FoNodeData::BasicLink {
-                internal_destination: Some(id),
-                external_destination,
-            }
-            | FoNodeData::Bookmark {
-                internal_destination: Some(id),
-                external_destination,
-                ..
-            }) = data
-            else {
-                continue;
-            };
-            let id = id.trim();
-            let external = external_destination.as_deref().unwrap_or_default();
-            if external.trim().is_empty() && !id.is_empty() && self.point(id).is_none() {
-                let location = self.tree.get(node).map(|node| node.location);
-                unresolved(services, self.tree, location, id)?;
-            }
-        }
-        for destination in &self.tree.extensions.destinations {
-            if self.point(&destination.id).is_none() {
-                let location = Some(destination.location);
-                unresolved(services, self.tree, location, &destination.id)?;
+            if self.point(id).is_none() {
+                unresolved(services.ctx, self.tree, Some(location), id)?;
             }
         }
         Ok(())
@@ -797,18 +776,46 @@ fn target(tree: &FoTree, citation: NodeId) -> &str {
 /// # Errors
 ///
 /// If the event stops the job
-pub fn check_citation(services: Services<'_>, tree: &FoTree, citation: NodeId) -> Result<()> {
+pub fn check_citation(ctx: &Context, tree: &FoTree, citation: NodeId) -> Result<()> {
     let id = target(tree, citation);
     if tree.id_registry().has_id(id) {
         return Ok(());
     }
     let location = tree.get(citation).map(|node| node.location);
-    unresolved(services, tree, location, id)
+    unresolved(ctx, tree, location, id)
+}
+
+/// The places and ids of links and bookmarks that lead to an object of the document, and of
+/// `fox:destination`
+pub fn internal_destinations(tree: &FoTree) -> impl Iterator<Item = (Location, &str)> {
+    let links = tree.iter().filter_map(|(_, node)| {
+        let (FoNodeData::BasicLink {
+            internal_destination: Some(id),
+            external_destination,
+        }
+        | FoNodeData::Bookmark {
+            internal_destination: Some(id),
+            external_destination,
+            ..
+        }) = &node.data
+        else {
+            return None;
+        };
+        let external = external_destination.as_deref().unwrap_or_default();
+        let is_used = external.trim().is_empty() && !id.trim().is_empty();
+        is_used.then(|| (node.location, id.trim()))
+    });
+    let named = tree.extensions.destinations.iter();
+    links.chain(named.map(|destination| (destination.location, destination.id.as_str())))
 }
 
 /// Reports a reference to an object that is not in the document or not on a page.
-fn unresolved(
-    services: Services<'_>,
+///
+/// # Errors
+///
+/// If the event stops the job
+pub fn unresolved(
+    ctx: &Context,
     tree: &FoTree,
     location: Option<Location>,
     id: &str,
@@ -823,7 +830,7 @@ fn unresolved(
     if let Some(location) = location {
         event = event.at(location);
     }
-    Ok(services.ctx.report(event)?)
+    Ok(ctx.report(event)?)
 }
 
 impl LateLine {

@@ -99,15 +99,16 @@ impl fmt::Display for Event {
     }
 }
 
-/// The problems that the FO parser collects are warnings.
+/// The problems that the FO parser collects are warnings, apart from a few
+/// [errors](fop_types::DiagnosticCode::is_error).
 impl From<&Diagnostic> for Event {
     fn from(diagnostic: &Diagnostic) -> Self {
-        Self::new(
-            diagnostic.code.event_id(),
-            Severity::Warning,
-            &diagnostic.message,
-        )
-        .at(diagnostic.location)
+        let severity = if diagnostic.code.is_error() {
+            Severity::Error
+        } else {
+            Severity::Warning
+        };
+        Self::new(diagnostic.code.event_id(), severity, &diagnostic.message).at(diagnostic.location)
     }
 }
 
@@ -133,5 +134,8 @@ mod tests {
         let event = Event::from(&diagnostic);
         assert_eq!(event.location, None);
         assert_eq!(event.to_string(), "bad value");
+
+        diagnostic.code = DiagnosticCode::MissingProperty;
+        assert_eq!(Event::from(&diagnostic).severity, Severity::Error);
     }
 }

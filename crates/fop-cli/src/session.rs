@@ -98,6 +98,15 @@ impl Session {
         reported.map_err(|error| self.error(error))?;
         Ok(tree)
     }
+
+    /// Look for references that lead nowhere. The result is a description of each problem.
+    pub fn check_references(&self, tree: &FoTree) -> CliResult<Vec<String>> {
+        let known = self.events.collected.events().len();
+        let checked = self.job.check_references(tree);
+        checked.map_err(|error| self.error(error))?;
+        let events = self.events.collected.events().into_iter().skip(known);
+        Ok(events.map(|event| event.to_string()).collect())
+    }
 }
 
 /// Receives the events of a run: writes them to the log, and keeps them for the

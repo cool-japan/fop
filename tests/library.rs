@@ -1,5 +1,7 @@
 //! The library `fop`: inputs, outputs, options, the context and errors of `fop::process`
 
+#[path = "library/check.rs"]
+mod check;
 #[path = "library/context.rs"]
 mod context;
 #[path = "library/errors.rs"]

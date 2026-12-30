@@ -113,17 +113,11 @@ fn every_option_has_an_effect() {
     dir.write("titled.fo", titled("</fo:layout-master-set>"));
     dir.write(
         "link.fo",
-        // The object is in the document but on no page.
-        ONE_PAGE
-            .replace(
-                "page one",
-                "<fo:basic-link internal-destination='lost'>page</fo:basic-link>",
-            )
-            .replace(
-                "<fo:flow ",
-                "<fo:static-content flow-name='xsl-region-after'><fo:block id='lost'/>\
-                 </fo:static-content><fo:flow ",
-            ),
+        // There is no such object.
+        ONE_PAGE.replace(
+            "page one",
+            "<fo:basic-link internal-destination='lost'>page</fo:basic-link>",
+        ),
     );
     dir.write("cyrillic.fo", ONE_PAGE.replace("Hello from", "Привет"));
     dir.write(
@@ -298,7 +292,7 @@ fn every_option_has_an_effect() {
         // Checks
         added("--validate-only", &["input.fo"], &[]),
         added("--validate", &pdf, &[]),
-        added("--strict", &["link.fo", "o.pdf", N, "--validate"], &[]),
+        added("--strict", &["link.fo", "--validate-only"], &[]),
         added("--render-verify", &pdf, &[]),
         // Messages
         added("--abort-on", &["odd.fo", "o.pdf", N], &["warning"]),

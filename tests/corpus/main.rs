@@ -76,11 +76,14 @@ corpus! {
         service_agreement => "service-agreement",
     }
     dita {
+        task => "task",
         topic => "topic",
     }
     docbook {
         article => "article",
         book => "book",
+        procedure => "procedure",
+        reference => "reference",
     }
     inherit {
         every_level => "every-level",

@@ -382,16 +382,52 @@ fn links_to_nowhere() {
     assert_issue(&result, "\"nowhere\", a destination that does not exist");
 
     // Without a destination, a link is allowed but does nothing (table 173).
-    let mut document = ByHand::new();
-    let mut page = page_with_text("Text");
-    let destination = LinkDestination::Internal("nowhere".to_string());
-    let pt = Length::from_pt;
-    page.add_link_annotation(pt(1.0), pt(1.0), pt(9.0), pt(9.0), destination);
-    document.add_page(page);
-    let data = document.to_bytes().expect("test: writable");
+    let link = "<< /Type /Annot /Subtype /Link /Rect [1 1 9 9] /F 4 >>";
+    let objects = [CATALOG, PAGES, &page, FONT, &stream(""), link];
+    let data = assemble(&objects, "/Root 1 0 R");
     let result = PdfValidator::new().validate_pdf(&data);
     assert!(matches!(result, ValidationResult::Warning(_)));
     assert_issue(&result, "has no destination");
+}
+
+/// The writer leaves such links out. Those beside them stay in their order.
+#[test]
+fn links_to_nowhere_are_not_written() {
+    let mut document = ByHand::new();
+    let mut page = page_with_text("Text");
+    let pt = Length::from_pt;
+    let external = |uri: &str| LinkDestination::External(uri.to_string(), WindowUse::AsUsual);
+    for destination in [
+        external("https://a.example/"),
+        LinkDestination::Internal("nowhere".to_string()),
+        external("https://b.example/"),
+    ] {
+        page.add_link_annotation(pt(1.0), pt(1.0), pt(9.0), pt(9.0), destination);
+    }
+    document.add_page(page);
+    let data = document.to_bytes().expect("test: writable");
+    let result = PdfValidator::new_strict().validate_pdf(&data);
+    assert_eq!(result, ValidationResult::Valid);
+    let text = String::from_utf8_lossy(&data);
+    assert_eq!(text.matches("/Subtype /Link").count(), 2);
+    let array = text
+        .split("/Annots ")
+        .nth(1)
+        .and_then(|t| t.split(" 0 R").next());
+    let array = array.expect("test: a reference");
+    let array = text.split(&format!("\n{array} 0 obj\n")).nth(1);
+    let array = array.and_then(|t| t.split("\nendobj").next());
+    let numbers = array.expect("test: an array").trim_matches(['[', ']']);
+    let numbers = numbers
+        .split(" 0 R")
+        .map(str::trim)
+        .filter(|n| !n.is_empty());
+    let targets = numbers.map(|number| {
+        let object = text.split(&format!("\n{number} 0 obj\n")).nth(1);
+        object.and_then(|t| t.split("/URI (").nth(1)?.split(')').next())
+    });
+    let expected = ["https://a.example/", "https://b.example/"].map(Some);
+    assert_eq!(targets.collect::<Vec<_>>(), expected);
 }
 
 /// Files with a cross-reference stream and an object stream (ISO 32000-1, 7.5.7 and

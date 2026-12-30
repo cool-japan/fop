@@ -317,7 +317,8 @@ pub struct Cli {
     pub strict_limits: bool,
 
     // ========== Checks ==========
-    /// Only check that the XSL-FO document can be parsed; write no output
+    /// Only check that the XSL-FO document can be parsed, and that the page masters,
+    /// regions and ids exist that it refers to; write no output
     #[arg(long)]
     pub validate_only: bool,
 
@@ -330,8 +331,9 @@ pub struct Cli {
     #[arg(long)]
     pub validate: bool,
 
-    /// Treat warnings of --validate as failures
-    #[arg(long, requires = "validate")]
+    /// Treat warnings of --validate as failures; with --validate-only, refuse what
+    /// <strict-validation> in the configuration file does
+    #[arg(long)]
     pub strict: bool,
 
     /// Read the generated PDF back and rasterize it; on failure nothing is written

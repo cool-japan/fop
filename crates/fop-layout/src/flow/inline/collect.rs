@@ -915,7 +915,7 @@ impl Gather<'_> {
         if let (Slot::Citation(id) | Slot::CitationLast(id), Some(_)) =
             (slot, self.numbers.references)
         {
-            check_citation(self.services, tree, id)?;
+            check_citation(self.services.ctx, tree, id)?;
         }
         self.open(tree, id, style, true);
         self.in_word = true;

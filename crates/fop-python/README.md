@@ -109,7 +109,7 @@ svg = engine.convert(fo, "svg").decode()
 | `on_event=None` | a function that gets an `Event` for each problem, see below |
 | `severities=None` | a dictionary of names of events, or their beginnings, and `"info"`, `"warning"`, `"error"` or `"fatal"` |
 | `abort_on="fatal"` | events of this severity or above stop the conversion |
-| `strict_validation=None` | whether to refuse documents with wrong nesting and unknown elements and properties |
+| `strict_validation=None` | whether to refuse documents with wrong nesting, unknown elements and properties, required properties that are missing, repeated ids, and references to page masters, regions and ids that do not exist |
 
 | Method | Result |
 |---|---|
@@ -117,6 +117,7 @@ svg = engine.convert(fo, "svg").decode()
 | `convert_pages(source, format="png", **options)` | a list with the `bytes` of each page, for `"svg"`, `"png"` and `"jpeg"` |
 | `write(source, output, format=None, **options)` | writes to a path, to an object with `write()`, or to a function that gets the number and the `bytes` of each page. Returns a `Result` |
 | `convert_file(input, output, format=None, **options)` | `write()` with two paths. References are relative to the input file, but `allow` is still necessary |
+| `check(source, **options)` | converts nothing and returns a list of events: what is ignored or wrong, also references to page masters, regions and ids that do not exist. A picture that does not exist is found only by a conversion |
 | `font_families()` | the names of all fonts, except the standard ones |
 
 The formats are `"pdf"`, `"ps"`, `"svg"`, `"png"`, `"jpeg"` and `"text"`. A source is a

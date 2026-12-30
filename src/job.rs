@@ -326,6 +326,18 @@ impl Job {
         self.check()
     }
 
+    /// Reports references to page masters, regions and IDs that do not exist, and names that
+    /// are used twice. [`Self::convert`] does it itself, as far as they are used.
+    ///
+    /// # Errors
+    ///
+    /// The reason why the conversion has to stop
+    pub fn check_references(&self, tree: &FoTree) -> Result<()> {
+        let checked = fop_layout::check_references(tree, &self.services);
+        let failed = || "Failed to check the XSL-FO document".to_string();
+        self.finish(checked.map_err(|error| Error::from_fop(ErrorKind::Document, failed, error)))
+    }
+
     pub(crate) fn fonts(&self, format: Format) -> Result<Arc<FontSet>> {
         let configuration = &self.configuration;
         self.context.fonts(format, configuration, || {

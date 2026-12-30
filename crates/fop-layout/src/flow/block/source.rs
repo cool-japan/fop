@@ -46,6 +46,7 @@ pub use report::report_lines;
 use row::Row;
 pub use row::{CellEdge, CellSpace, RowLayout};
 use std::collections::VecDeque;
+use std::iter::successors;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -719,6 +720,7 @@ impl<'t> FlowSource<'t> {
             let indent = style.text.indent.resolve(Length::from_mpt(around));
             format.indent = indent.to_mpt();
         }
+        format.overhang = label_separation(self.walk.tree(), &frame, open.made.full);
         let (orphans, widows) = (style.stacking.orphans, style.stacking.widows);
         let lines = BlockLines::new(cx.ids.styles.metrics(cx.services.fonts, &style), &style);
 
@@ -972,7 +974,31 @@ fn line_format(style: &ComputedStyle, width: Mpt) -> LineFormat {
         indent: 0,
         end_indent: end_indent.resolve(Length::from_mpt(width)).to_mpt(),
         displaced: 0,
+        overhang: 0,
     }
+}
+
+/// The room between a list item label around `frame` and the body beside it, as far as it is
+/// the `provisional-label-separation`. A number that needs a little of it is better than one
+/// that is broken. Percentages of both properties are those of `column`, the reference area,
+/// as `label-end()` and `body-start()` have them.
+fn label_separation(tree: &FoTree, frame: &Frame, column: Mpt) -> Mpt {
+    let around = successors(Some(frame), |frame| frame.parent.as_deref());
+    // Another area has edges of its own.
+    let mut around = around.take_while(|around| around.within.is_none());
+    let Some(label) = around.find(|frame| frame.kind == FrameKind::ListPart) else {
+        return 0;
+    };
+    let is_label = |node: &FoNode| matches!(node.data, FoNodeData::ListItemLabel);
+    if !tree.get(label.node).is_some_and(is_label) {
+        return 0;
+    }
+    let lists = &label.style.stacking;
+    let column = Length::from_mpt(column);
+    let separation = lists.provisional_label_separation.resolve(column);
+    let distance = lists.provisional_distance_between_starts.resolve(column);
+    let (separation, body) = (separation.to_mpt(), label.inline.start + distance.to_mpt());
+    (body - label.inline.end).clamp(0, separation.max(0))
 }
 
 /// Reports an `fo:initial-property-set` whose block has no line before the first block in it.

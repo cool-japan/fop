@@ -1,0 +1,50 @@
+summary = "A task as the DITA-OT PDF plug-in writes it: steps with notes, tables and substeps"
+
+[[check]]
+kind = "inside"
+left = 50
+right = 370
+derivation = "Page 420 wide with margins of 50: 50 to 370. The tables and notes have width=100% and end with their list item body."
+
+[[check]]
+kind = "anchor"
+word = "Stop"
+left = 103.35
+derivation = "Page 420 wide with margins of 50: 50 to 370. start-indent 25 and 10mm = 28.35 between the starts: 50 + 25 + 28.35."
+
+[[check]]
+kind = "anchor"
+word = "Attention:"
+left = 135.35
+derivation = "The note is a table that begins with the body; the text is after the column of 32."
+
+[[check]]
+kind = "anchor"
+word = "Machine"
+left = 105.6
+derivation = "Body at 103.35, half of the collapsed border of 0.5, start-indent 2."
+
+[[check]]
+kind = "anchor"
+word = "Filter"
+left = 181.78
+derivation = "Columns 1:1.5:1 of 103.35 to 370: 103.35 + 266.65 / 3.5 + 2.25."
+
+[[check]]
+kind = "anchor"
+word = "Interval"
+left = 296.06
+derivation = "103.35 + 266.65 x 2.5 / 3.5 + 2.25."
+
+[[check]]
+kind = "anchor"
+word = "Tip:"
+left = 163.69
+derivation = "Substep: body at 103.35 + 28.35 = 131.69, and the column of 32."
+
+[[check]]
+kind = "anchor"
+page = 2
+word = "Pull"
+left = 267.27
+derivation = "Third level: body at 160.04; the second half of 160.04 to 370 begins at 265.02, and 2.25."

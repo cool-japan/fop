@@ -152,3 +152,40 @@ impl Gap {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// This program writes no file that has a warning, so this one is by hand: its link leads
+    /// nowhere.
+    #[test]
+    fn strict_makes_warnings_failures() {
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 99 99] /Resources << >> \
+             /Annots [<< /Type /Annot /Subtype /Link /Rect [1 1 9 9] /F 4 >>] >>",
+        ];
+        let mut pdf = String::from("%PDF-1.4\n");
+        let mut table = String::from("xref\n0 4\n0000000000 65535 f \n");
+        for (index, object) in objects.iter().enumerate() {
+            table.push_str(&format!("{:010} 00000 n \n", pdf.len()));
+            pdf.push_str(&format!("{} 0 obj\n{object}\nendobj\n", index + 1));
+        }
+        let start = pdf.len();
+        pdf.push_str(&format!(
+            "{table}trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n"
+        ));
+        let issue = "a link on page object 3 has no destination";
+        for (strict, expected) in [
+            (false, None),
+            (true, Some(format!("PDF validation failed: {issue}"))),
+        ] {
+            let mode = PdfCompliance::Standard;
+            let (report, outcome) = validate(pdf.as_bytes(), strict, "", mode);
+            assert_eq!(report.issues, [issue]);
+            assert_eq!(outcome.err().map(|error| error.message()), expected);
+        }
+    }
+}

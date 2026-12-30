@@ -517,9 +517,19 @@ impl FoTreeBuilder {
         }
         let style = self.styles.start(element, &attributes, &mut report);
         if self.tree.first_cmyk.is_none() {
-            let mut values = attributes.iter().map(|(_, value)| value);
-            let cmyk = values.find(|value| is_cmyk(value));
-            self.tree.first_cmyk = cmyk.map(|value| (excerpt(value), location));
+            let mut colours = attributes.iter().filter(|(name, _)| has_colour(name));
+            let cmyk = colours.find(|(_, value)| is_cmyk(value));
+            self.tree.first_cmyk = cmyk.map(|(_, value)| (excerpt(value), location));
+        }
+        if let Some(value) = find("xml:id").map(str::trim) {
+            // Both can be there, for a program that knows only one of them.
+            if find("id").map(str::trim) != Some(value) {
+                report.warn_once(
+                    DiagnosticCode::UnsupportedExtensionAttribute,
+                    "xml:id",
+                    "xml:id has no effect in XSL-FO; references go to the property id",
+                );
+            }
         }
         if name == "root" {
             let given = find("xml:lang")
@@ -531,7 +541,7 @@ impl FoTreeBuilder {
             let computed = language.to_tag().filter(|_| language.tag.is_none());
             self.tree.document_lang = computed.or_else(|| given.map(str::to_string));
         }
-        let node_data = node_factory::create_node_data(name, &attributes, &mut report)?;
+        let node_data = node_factory::create_node_data(name, &attributes, &mut report);
 
         if let FoNodeData::Marker { marker_class_name } = &node_data {
             // Markers come before all other children, so that those of an object are together.
@@ -716,13 +726,48 @@ impl Default for FoTreeBuilder {
     }
 }
 
-/// Whether the value of a property has a colour in CMYK
+/// Whether the value of a property has a colour, or can have one among other things, as that
+/// of the shorthands has (XSL-FO 1.1, 7.31)
+fn has_colour(property: &str) -> bool {
+    let shorthands = [
+        "background",
+        "border",
+        "border-top",
+        "border-right",
+        "border-bottom",
+        "border-left",
+        "text-shadow",
+    ];
+    property == "color" || property.ends_with("-color") || shorthands.contains(&property)
+}
+
+/// Whether the value of such a property has a colour in CMYK. Texts in quotation marks and
+/// addresses are not looked at.
 fn is_cmyk(value: &str) -> bool {
-    let has = |name: &str| {
-        let mut parts = value.as_bytes().windows(name.len());
-        parts.any(|part| part.eq_ignore_ascii_case(name.as_bytes()))
-    };
-    has("cmyk(") || (has("rgb-icc(") && has("#CMYK"))
+    let value = value.to_ascii_lowercase();
+    let mut rest = value.as_str();
+    while let Some(start) = rest.find(['(', '"', '\'']) {
+        let (before, after) = rest.split_at(start);
+        let (mark, after) = after.split_at(1);
+        let skipped = |end: char| after.split_once(end).map_or("", |(_, after)| after);
+        rest = match mark {
+            "(" => {
+                let is_in_name = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_');
+                let name = before.trim_end();
+                match &name[name.trim_end_matches(is_in_name).len()..] {
+                    "cmyk" => return true,
+                    "rgb-icc" if after.split(')').next().is_some_and(|a| a.contains("#cmyk")) => {
+                        return true
+                    }
+                    "url" => skipped(')'),
+                    _ => after,
+                }
+            }
+            "\"" => skipped('"'),
+            _ => skipped('\''),
+        };
+    }
+    false
 }
 
 /// Gives the prefix `fox` to the attributes for rounded corners that are in the namespace of

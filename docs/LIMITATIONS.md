@@ -52,9 +52,12 @@ fail, and all others must pass. `cargo test --test corpus known_failures --
 | [container/turned](../tests/corpus/container/turned.fo) | Block-containers with heights, turns, clipping and positions in each other (block-16) | 15 | 15 |
 | [container/window-letter](../tests/corpus/container/window-letter.fo) | The address window of an envelope by absolute and fixed position (block-16) | 13 | 13 |
 | [contract/service-agreement](../tests/corpus/contract/service-agreement.fo) | A contract with numbered clauses in nested lists, a footnote, and places for signatures | 31 | 31 |
+| [dita/task](../tests/corpus/dita/task.fo) | A task as the DITA-OT PDF plug-in writes it: steps with notes, tables and substeps | 12 | 12 |
 | [dita/topic](../tests/corpus/dita/topic.fo) | a topic as the DITA-OT PDF plug-in writes it | 13 | 13 |
 | [docbook/article](../tests/corpus/docbook/article.fo) | an article as the DocBook XSL 1.x stylesheets write it | 21 | 21 |
 | [docbook/book](../tests/corpus/docbook/book.fo) | a book with contents, running heads and page number formats | 20 | 20 |
+| [docbook/procedure](../tests/corpus/docbook/procedure.fo) | Nested steps with tables, notes and a listing in them, as DocBook XSL writes them | 13 | 13 |
+| [docbook/reference](../tests/corpus/docbook/reference.fo) | Lists and tables in cells and in each other, and numbers of four levels | 14 | 14 |
 | [inherit/every-level](../tests/corpus/inherit/every-level.fo) | Inheritance through page-sequence, flow, block and inline (XSL-FO 1.1, 5.1.4) | 16 | 16 |
 | [inherit/root-properties](../tests/corpus/inherit/root-properties.fo) | Inheritance from fo:root (XSL-FO 1.1, 5.1.4) | 8 | 8 |
 | [inline/alignment](../tests/corpus/inline/alignment.fo) | text-align and text-align-last (XSL-FO 1.1, 7.16.9 and 7.16.10) | 9 | 9 |
@@ -111,7 +114,7 @@ fail, and all others must pass. `cargo test --test corpus known_failures --
 | [text/hyphenation-limits](../tests/corpus/text/hyphenation-limits.fo) | hyphenation-ladder-count, hyphenation-push-character-count, hyphenation-character and hyphenate (XSL-FO 1.1, 7.10 and 7.16.1) | 9 | 9 |
 | [text/hyphenation](../tests/corpus/text/hyphenation.fo) | Words are divided where the dictionaries of their language divide them, and the hyphen counts for the width of justified lines (XSL-FO 1.1, 7.10 and 7.16.9) | 14 | 14 |
 | [text/spaces-at-inline-boundaries](../tests/corpus/text/spaces-at-inline-boundaries.fo) | White space at inline boundaries (XSL-FO 1.1, 7.16.8: only space around line ends is removed) | 7 | 7 |
-| **Total** | | **1174** | **1174** |
+| **Total** | | **1213** | **1213** |
 <!-- end of corpus results -->
 
 The numbers count checks, not features. A document that fails one check may
@@ -133,14 +136,31 @@ still be unusable.
   [table at the end](#all-objects-and-properties) has every property.
 - `fo:color-profile` has no effect (warning): `rgb-icc()` shows the sRGB values in it.
 - Colours in CMYK (`cmyk()`, `rgb-icc(…, #CMYK, …)`) are written as RGB in all formats. For PDF
-  and PostScript, whose printers could use them, there is a warning (`render.cmyk-as-rgb`).
+  and PostScript, whose printers could use them, there is a warning (`render.cmyk-as-rgb`). It
+  is about the properties of colours, borders and backgrounds, not those in SVG pictures.
 - The fonts and colours of the system (`font="caption"`, `system-font()`, `system-color()`) are
   not known (warning).
-- `xml:id` has no effect and no warning. XSL-FO defines `id` for the targets of references.
-- If a property that XSL-FO requires is missing, such as `src`, `ref-id` or `master-name`, the
-  conversion ends with an error, which has no line. An `fo:character` without `character`,
-  printed as U+FFFD, and an `fo:basic-link` without a destination, which is no link, have no
-  warning.
+- `xml:id` has no effect (one warning). XSL-FO defines `id` for the targets of references.
+- If a property that XSL-FO requires is missing or empty, there is an error with its place
+  (`fo.missing-property`), and the conversion goes on:
+
+  | Object | Without | Then |
+  |---|---|---|
+  | `fo:page-sequence` | `master-reference` | its pages are A4, because its text would be lost otherwise |
+  | `fo:flow` | `flow-name` | it is laid out in the region body, for the same reason |
+  | `fo:simple-page-master`, `fo:page-sequence-master` | `master-name` | left out: nothing can refer to it |
+  | `fo:single-page-master-reference` and the two like it | `master-reference` | left out, as with a name that does not exist |
+  | `fo:static-content` | `flow-name` | left out: no region is known for it |
+  | `fo:external-graphic` | `src` | left out, as a picture that is missing |
+  | `fo:page-number-citation`, `fo:page-number-citation-last`, `fo:scaling-value-citation` | `ref-id` | left out: there is no number to show |
+  | `fo:marker`; `fo:retrieve-marker`, `fo:retrieve-table-marker` | `marker-class-name`; `retrieve-class-name` | left out: they never meet |
+  | `fo:character` | `character` | left out |
+
+  A document in which no page is left ends with an error, as before. `--abort-on error` and
+  `strict-validation` end the conversion at the first of them. An `fo:basic-link` or
+  `fo:bookmark` should have a destination; without one its text is there, with a
+  warning (`fo.missing-destination`). For objects that have no effect here, such as
+  `fo:color-profile`, `fo:multi-case` and those for indexes, only that is reported.
 
 ## Text and inline content
 
@@ -171,6 +191,8 @@ still be unusable.
   Chinese and Japanese do. A `hyphenation-character` in the document is used as it is.
 - `hyphenation-keep` and `hyphenation-ladder-count` give way, with a warning, if there is no
   other way to set the text.
+- The number in the label of a list item may reach into the `provisional-label-separation` (warning
+  `layout.content-overflow`). If that is not enough, it is broken like other words.
 - A word that is wider than its line, and cannot be hyphenated so that it fits, is broken at
   any letter, with a warning. With `keep-together.within-line="always"` it sticks out instead
   (warning `layout.content-overflow`), unless the keep also counts for columns and pages, as that
@@ -219,11 +241,21 @@ still be unusable.
   height but without rows, or with a row that is higher than a page, has no height (warnings).
   A maximum (`max-height`, `block-progression-dimension.maximum`) cannot make rows lower; a table
   that is higher has a warning.
-- A percentage as the width of a table refers to the closest area around it that a block-level
-  object has made (7.15.7). An `fo:list-item-body` makes no area (6.8.4), so a table with
-  `width="100%"` in it is as wide as the whole list item and sticks out by the indent of the body (warning
-  `layout.table-too-wide`). Without a `width` it fits, and so it does
-  with `start-indent="0pt"` in an `fo:block-container`.
+- **Deviation in lists**: a percentage as the width of a table refers to the closest area around
+  it that a block-level object has made (7.15.7). An `fo:list-item-body` and an
+  `fo:list-item-label` make no area (6.8.4), so by the letter a table with `width="100%"` in
+  one would be as wide as the whole list item and stick out. Stylesheets for DocBook and DITA mean
+  the room of the body or label, between its indents, and so does this program. It is the same
+  for everything directly in the body or label whose percentages refer to that area:
+  `fo:block-container`, tables and lists in it, and `space-start`, `space-end` and paddings.
+  Pictures and leaders are in a block, which makes an area, and follow the same room.
+  - A table that has a `start-indent` or `margin-left` of its own keeps its width and is moved, in a
+    list as elsewhere, so that `width="100%"` sticks out by the margin (warning `layout.table-too-wide`).
+  - Percentages of `start-indent`, `end-indent` and margins are those of the reference area, such as
+    the column, the cell or the `fo:block-container`, everywhere (7.11.7).
+  - Percentages of `provisional-distance-between-starts` and `provisional-label-separation` are those of the
+    reference area too. That is a deviation in lists that are in an indented block or another list: by
+    7.30.11 and 7.30.12 they refer to the closest block-area around.
 - In a table with a width, columns with `proportional-column-width()` or without a width get
   nothing if the others fill the table. To be seen at all, they are as wide as the others on average,
   and all columns are narrower (warning `layout.table-too-wide`).
@@ -319,8 +351,20 @@ still be unusable.
   after it.
 - A run that is ended by force (SIGKILL, or a loss of power) leaves its temporary files; see
   [USAGE.md](../crates/fop-cli/USAGE.md#output-files-and-failures).
-- `--validate-only` calls a document valid if it can be read. Elements that are
-  not allowed where they are give a warning only.
+- `--validate-only` and the functions `check` read a document and look up what it refers to: page
+  masters, regions, and the ids of citations, links and bookmarks. What is wrong has the same names
+  as in a conversion, and does not make the exit code other than 0 without `--strict` or
+  `strict-validation`. What only layout or the output can find is not found: pictures and fonts
+  that are missing, objects on no page, text that does not fit. With `strict-validation`, a
+  conversion can therefore refuse a document that passes the check: a reference to an object on no page
+  is of the same kind (`layout.unresolved-reference`) as one to an id that does not exist.
+  The other way round, page number citations in parts that are not laid out (an `fo:marker` that is never retrieved, an
+  `fo:multi-case` that is hidden, static content without a region) are reported by the check only.
+- Of more than 1000 problems that are found while a document is read, only the first of each further
+  kind is reported. The event `fo.problems-omitted` says how many more there are.
+- A link to an object that is in the document but on no page (such as static content that is not
+  shown) is left out of a PDF file, with the warning of the reference. A reference that leads
+  nowhere is reported once for each id.
 - In WebAssembly, everything that a document, a stylesheet or the configuration names has to
   be handed over by name; there are no XML catalogs. The standard fonts are not in the
   module, so PDF/A, PDF/UA, PNG and JPEG need an added font. A conversion occupies its
