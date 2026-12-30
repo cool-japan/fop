@@ -2,3 +2,8 @@ topic.fo
   source: written after the output of the DITA-OT PDF plug-in; no plug-in code or generated text is included
   licence: Apache-2.0, as the rest of the repository
   kind: reconstructed
+
+task.fo
+  source: written after the output of the DITA-OT PDF plug-in; no plug-in code or generated text is included
+  licence: Apache-2.0, as the rest of the repository
+  kind: reconstructed

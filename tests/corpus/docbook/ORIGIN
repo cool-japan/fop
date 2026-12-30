@@ -7,3 +7,13 @@ book.fo
   source: written after the output of the DocBook XSL stylesheets; no stylesheet code or generated text is included
   licence: Apache-2.0, as the rest of the repository
   kind: reconstructed
+
+procedure.fo
+  source: written after the output of the DocBook XSL stylesheets; no stylesheet code or generated text is included
+  licence: Apache-2.0, as the rest of the repository
+  kind: reconstructed
+
+reference.fo
+  source: written after the output of the DocBook XSL stylesheets; no stylesheet code or generated text is included
+  licence: Apache-2.0, as the rest of the repository
+  kind: reconstructed

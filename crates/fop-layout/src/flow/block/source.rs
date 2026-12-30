@@ -35,6 +35,7 @@ use again::Rest;
 use beside::{Floats, SideFloat, Waiting};
 pub use changing::{height as table_end_height, Changing, OnePage};
 use fop_context::{Event, Severity};
+use fop_core::style::LengthPercent;
 use fop_core::{ComputedStyle, FoNode, FoNodeData, FoTree, NodeId, Result};
 use fop_types::NumberSet;
 use fop_types::{DiagnosticCode, Length};
@@ -46,6 +47,7 @@ pub use report::report_lines;
 use row::Row;
 pub use row::{CellEdge, CellSpace, RowLayout};
 use std::collections::VecDeque;
+use std::iter::successors;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -719,6 +721,7 @@ impl<'t> FlowSource<'t> {
             let indent = style.text.indent.resolve(Length::from_mpt(around));
             format.indent = indent.to_mpt();
         }
+        format.overhang = label_separation(self.walk.tree(), &frame);
         let (orphans, widows) = (style.stacking.orphans, style.stacking.widows);
         let lines = BlockLines::new(cx.ids.styles.metrics(cx.services.fonts, &style), &style);
 
@@ -972,7 +975,29 @@ fn line_format(style: &ComputedStyle, width: Mpt) -> LineFormat {
         indent: 0,
         end_indent: end_indent.resolve(Length::from_mpt(width)).to_mpt(),
         displaced: 0,
+        overhang: 0,
     }
+}
+
+/// The room between a list item label around `frame` and the body beside it, as far as it is
+/// the `provisional-label-separation`. A number that needs a little of it is better than one
+/// that is broken.
+fn label_separation(tree: &FoTree, frame: &Frame) -> Mpt {
+    let around = successors(Some(frame), |frame| frame.parent.as_deref());
+    // Another area has edges of its own.
+    let mut around = around.take_while(|around| around.within.is_none());
+    let Some(label) = around.find(|frame| frame.kind == FrameKind::ListPart) else {
+        return 0;
+    };
+    let is_label = |node: &FoNode| matches!(node.data, FoNodeData::ListItemLabel);
+    if !tree.get(label.node).is_some_and(is_label) {
+        return 0;
+    }
+    let lists = &label.style.stacking;
+    let length = |value: LengthPercent| value.as_length().map_or(0, Length::to_mpt);
+    let separation = length(lists.provisional_label_separation);
+    let body = label.inline.start + length(lists.provisional_distance_between_starts);
+    (body - label.inline.end).clamp(0, separation.max(0))
 }
 
 /// Reports an `fo:initial-property-set` whose block has no line before the first block in it.

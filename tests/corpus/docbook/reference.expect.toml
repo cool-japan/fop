@@ -1,0 +1,71 @@
+summary = "Lists and tables in cells and in each other, and numbers of four levels"
+
+[[check]]
+kind = "inside"
+left = 50
+right = 370
+derivation = "Page 420 wide with margins of 50: 50 to 370. All tables have width=100% and end with what they are in."
+
+[[check]]
+kind = "anchor"
+word = "What"
+left = 154.4
+derivation = "Table from 98 to 370; the second column begins after 20%: 98 + 54.4 + 2."
+
+[[check]]
+kind = "anchor"
+word = "Look"
+left = 178.4
+derivation = "List in this cell from 154.4, and 2.4em = 24 to its body."
+
+[[check]]
+kind = "anchor"
+word = "Code"
+left = 156.65
+derivation = "Table in this cell from 154.4, half of the collapsed border of 0.5 and padding of 2."
+
+[[check]]
+kind = "anchor"
+word = "Meaning"
+left = 236
+derivation = "The room of the cell is 163.2 - 4 = 159.2: 154.4 + 79.6 + 2."
+
+[[check]]
+kind = "offset"
+from = "3.1.1."
+to = "Wait."
+dx = 24
+dy = 0
+derivation = "The label is 24 - 2 = 22 wide and the number needs 22.5, but the body begins after 24: it stays in one line."
+
+[[check]]
+kind = "anchor"
+page = 2
+word = "Value"
+left = 202.67
+derivation = "Table in a list item body from 98 + 18 = 116 to 370, three equal columns: 116 + 254 / 3 + 2."
+
+[[check]]
+kind = "anchor"
+page = 2
+word = "Remark"
+left = 287.33
+derivation = "116 + 2 x 254 / 3 + 2."
+
+[[check]]
+kind = "anchor"
+page = 4
+word = "3.2.2.1."
+left = 176
+derivation = "116, and 2.8em and 3.2em for the levels before it: 116 + 28 + 32."
+
+[[check]]
+kind = "offset"
+page = 4
+to_page = 4
+from = "3.2.2.1."
+to = "leaf"
+to_nth = 1
+dx = 40
+dy = 0
+derivation = "4em between the starts."

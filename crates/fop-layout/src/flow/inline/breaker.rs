@@ -94,6 +94,8 @@ pub struct LineFormat {
     /// How far floats push the start edge of the whole block. That is a part of the
     /// place of the lines, not of their width.
     pub displaced: Mpt,
+    /// How far a word may stick out before it is broken at any letter
+    pub overhang: Mpt,
 }
 
 /// What floats take of the room for a line
@@ -106,12 +108,12 @@ pub struct Inset {
 }
 
 impl LineFormat {
-    /// The width of the narrowest line, for which
+    /// The width of the narrowest line and what a word has beyond it, for which
     /// [`Paragraph::new`] has to offer breaks inside of words
     #[must_use]
     pub fn narrowest(&self) -> Mpt {
         let width = self.width.min(self.width - self.indent);
-        width.min(self.width - self.end_indent)
+        width.min(self.width - self.end_indent) + self.overhang
     }
 }
 

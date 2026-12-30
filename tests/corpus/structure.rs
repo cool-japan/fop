@@ -344,6 +344,9 @@ struct Mixed {
     random: Random,
     fo: String,
     count: usize,
+    is_in_cell: bool,
+    /// In a list in a cell
+    is_narrow: bool,
 }
 
 impl Mixed {
@@ -352,6 +355,8 @@ impl Mixed {
             random: Random(seed * 0x9e37_79b9 + 3),
             fo: String::new(),
             count: 0,
+            is_in_cell: false,
+            is_narrow: false,
         };
         for _ in 0..3 + mixed.random.below(8) {
             mixed.block(3, true);
@@ -496,7 +501,9 @@ impl Mixed {
         };
         for width in widths {
             self.fo.push_str(&format!("<fo:table-cell{width}>"));
+            let was_in_cell = std::mem::replace(&mut self.is_in_cell, true);
             self.block(depth, has_notes);
+            self.is_in_cell = was_in_cell;
             self.fo.push_str("</fo:table-cell>");
         }
     }
@@ -517,7 +524,9 @@ impl Mixed {
     fn table(&mut self, depth: u32, has_notes: bool) {
         self.count += 1;
         let table = self.count;
-        let has_sums = self.random.one_in(2);
+        // A table in a list has only the room of the list item body. If the list is in a cell of
+        // a column of the page, a header has a letter in each line and is as high as the page.
+        let has_sums = self.random.one_in(2) && !self.is_narrow;
         self.fo
             .push_str(r#"<fo:table table-layout="fixed" width="100%">"#);
         for part in ["header", "footer", "body", "body"] {
@@ -565,6 +574,8 @@ impl Mixed {
     }
 
     fn list(&mut self, depth: u32, has_notes: bool) {
+        let was_narrow = self.is_narrow;
+        self.is_narrow |= self.is_in_cell;
         self.fo
             .push_str(r#"<fo:list-block provisional-distance-between-starts="20pt">"#);
         for number in 1..=1 + self.random.below(3) {
@@ -575,6 +586,7 @@ impl Mixed {
             self.fo.push_str("</fo:list-item-body></fo:list-item>");
         }
         self.fo.push_str("</fo:list-block>");
+        self.is_narrow = was_narrow;
     }
 }
 
@@ -619,4 +631,45 @@ fn other_modes_have_the_same_structure() {
         PdfValidator::new().validate_pdf(&untagged),
         ValidationResult::Valid
     );
+}
+
+/// Of three links to objects of the document, one leads to a later page, one to static content
+/// that no page shows, and one to an address. A `Link` needs an annotation (ISO 14289-1,
+/// 7.18.5), so that the text of the lost one is a `Span`.
+#[test]
+fn a_link_to_an_object_on_no_page_is_text() {
+    let fo = r#"<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format"><fo:layout-master-set>
+<fo:simple-page-master master-name="a" page-width="200pt" page-height="100pt"><fo:region-body/>
+</fo:simple-page-master></fo:layout-master-set><fo:page-sequence master-reference="a">
+<fo:static-content flow-name="unused"><fo:block id="lost">nobody</fo:block></fo:static-content>
+<fo:flow flow-name="xsl-region-body"><fo:block><fo:basic-link internal-destination="lost">one</fo:basic-link>
+<fo:basic-link internal-destination="later">two</fo:basic-link>
+<fo:basic-link external-destination="https://example.org/">three</fo:basic-link></fo:block>
+<fo:block break-before="page" id="later">end</fo:block></fo:flow></fo:page-sequence></fo:root>"#;
+    let tree = parse(fo).expect("test: a valid document");
+    let pdf = tagged(fo, &tree);
+    let strict = PdfValidator::new_strict().validate_pdf(&pdf);
+    assert_eq!(strict, ValidationResult::Valid);
+    fn inlines(elements: &[TaggedElement], found: &mut Vec<(String, String, usize)>) {
+        for element in elements {
+            if matches!(element.kind.as_str(), "Link" | "Span") {
+                let mut text = String::new();
+                read_element(element, &mut text);
+                let annotations = element.content.iter();
+                let annotations = annotations.filter(|c| matches!(c, TaggedContent::Annotation));
+                found.push((element.kind.clone(), text, annotations.count()));
+                continue;
+            }
+            for content in &element.content {
+                if let TaggedContent::Element(child) = content {
+                    inlines(std::slice::from_ref(child), found);
+                }
+            }
+        }
+    }
+    let mut found = Vec::new();
+    inlines(&PdfValidator::new().structure(&pdf), &mut found);
+    let expected = [("Span", "one", 0), ("Link", "two", 1), ("Link", "three", 1)];
+    let expected = expected.map(|(kind, text, count)| (kind.to_string(), text.to_string(), count));
+    assert_eq!(found, expected);
 }

@@ -284,7 +284,13 @@ impl Block {
             let keep = place.filter(|_| table.is_none());
             let keep = keep.map(|_| self.style.stacking.keep_together);
             let frame = frame.seal(keep.unwrap_or_default());
-            let width = place.map_or(width, |place| place.containing);
+            let width = match self.kind {
+                // It makes no area (6.8.4), so that percentages in it refer to the list item by
+                // the letter of 7.15.7. But stylesheets write `width="100%"` for what is
+                // between its indents, as `width_in` has it.
+                FrameKind::ListPart => width.max(0),
+                _ => place.map_or(width, |place| place.containing),
+            };
             let mode = match self.kind {
                 FrameKind::Reference(axes) if axes != Axes::default() => axes.mode,
                 _ => self.style.language.writing_mode,

@@ -81,6 +81,7 @@ An audit after 0.1.2 compared the documentation with the output. The entries for
 - **Python** 3.9 or later is required. `FopConverter` uses the fonts of the system and writes the title and other metadata, and `verbose` has an effect. So has `setVerbose` in WebAssembly.
 - **WebAssembly** throws `Error` objects with `name`, `kind`, `code`, `file`, `line` and `column` instead of strings. In Rust, `FopConverter::fo_to_pdf`, `fo_to_svg` and `fo_to_text` return `fop_wasm::error::Failure`. `supportedFormats()` returns the names of all formats of the build. The methods of `FopConverter` that JavaScript calls take a `JsValue` in Rust.
 - **A `master-reference` that names no page master** is the event `layout.unknown-page-master` with the severity error, instead of the warning `fo.unsupported-element`, so that `--abort-on error` stops at it. Without that, the document is still converted, with pages of A4.
+- **Checks without layout look up references**: `--validate-only`, `fop::check`, `check` in WebAssembly and the new `Engine.check` in Python find page masters, regions and ids that do not exist, with the events of a conversion. In Rust: `Job::check_references` and `fop_layout::check_references`. `strict-validation` refuses these documents, also in a conversion, as well as missing properties and page masters with the same name. `--strict` can be used with `--validate-only` and turns that on.
 - **What was only written to the log is an event now**, which the JSON report, `--severity`, `--abort-on`, the library and the bindings see: `render.metadata-left-out`, `fonts.not-shaped`, `fo.problems-omitted`, `options.password-shortened`, `options.useless-restrictions`, `render.svg-simplified` for mistakes and `@media` rules in SVG pictures, and `render.pdf-entry-ignored` for a date in the metadata that is none. The messages of the SVG library are shown with `-v` only.
 - `--render-verify` reports each thing that it cannot draw once, as the warning `verify.not-checked`, and says at the end that the check is incomplete.
 - `ImageStore::jpeg_stream` takes the `Context` and returns a `Result`.
@@ -130,6 +131,11 @@ The output changes as well, and pages can break at other places. Besides what is
 
 ### Fixed
 
+- **Tables with a percentage width in lists** (`width="100%"` above all, as stylesheets for DocBook and DITA write it) take that share of the room of the `fo:list-item-body` or `fo:list-item-label`, and do not stick out by its indent any more. So do block-containers, nested tables and paddings there. The Recommendation says otherwise by the letter (7.15.7).
+- **A number in a narrow label**, such as "10." in a list that was made for "9.", stays in one line if the space before the text of the item has room for it.
+- **A required property that is missing**, such as `src`, `ref-id` or `master-name`, does not end the conversion any more, for which there was no line. It is the error `fo.missing-property` with its place, and the rest of the document is converted. New warnings: `fo.missing-destination` for a link or bookmark without a destination, and one for `xml:id`, which has no effect.
+- The warning about colours in CMYK no longer looks at ids, texts and addresses.
+- **Links to an object that is on no page** are left out of PDF files; they were annotations that did nothing.
 - **Substitute fonts** are of the same kind as the font that lacks a character: with or without serifs, or for typewriters. A word is in one font and not in two: "Łódź" in Helvetica is in Liberation Sans or a similar font as a whole. Letters in `Symbol` or `ZapfDingbats` keep their weight and style.
 - **`vertical-align="top"` and `"bottom"`**, `before-edge` and `after-edge` align with the edges of the line and not with the text around.
 - **Side floats and automatic columns** are as wide as the `fo:block-container` or the table in them says, and not as the text in it would be without breaks.

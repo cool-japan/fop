@@ -124,6 +124,118 @@ fn distances_of_labels_and_bodies() {
     );
 }
 
+/// A number may reach into `provisional-label-separation`, which is there for nothing else, but
+/// not to the body: a word that needs more is broken, as in any other narrow place.
+#[test]
+fn a_number_reaches_into_the_separation() {
+    // The label is 24 - 8 = 16 wide and the body begins at 24, which is where 4 letters end.
+    let widths = r#"provisional-distance-between-starts="24pt" provisional-label-separation="8pt""#;
+    let made = |label: &str| {
+        let job = Job::new();
+        let list = list(widths, &[item("", label, &block("", "x"))]);
+        let pages = job.pages(&document((200, 400), &list));
+        let ids: Vec<String> = ids(&job).iter().map(ToString::to_string).collect();
+        (places(&pages[0]), ids)
+    };
+    let over = vec!["layout.content-overflow".to_string()];
+    let broken = vec!["layout.word-broken".to_string()];
+    let body = || place("x", 24, 0);
+    let (found, events) = made(&block("", "10."));
+    assert_eq!(
+        (found, events),
+        (vec![place("10.", 0, 0), body()], over.clone())
+    );
+    let (found, events) = made(&block("", "100."));
+    assert_eq!(
+        (found, events),
+        (vec![place("100.", 0, 0), body()], over.clone())
+    );
+    // The words of a label are in lines as before.
+    let (found, events) = made(&block("", "a 10."));
+    let expected = vec![place("a", 0, 0), place("10.", 0, 12), body()];
+    assert_eq!((found, events), (expected, over));
+    let (found, events) = made(&block("", "1000."));
+    let expected = vec![
+        place("10", 0, 0),
+        place("00", 0, 12),
+        place(".", 0, 24),
+        body(),
+    ];
+    assert_eq!((found, events), (expected, broken.clone()));
+    // A container has edges of its own, and what is in the body has no gap beside it.
+    let container = format!(
+        "<fo:block-container>{}</fo:block-container>",
+        block("", "10.")
+    );
+    assert_eq!(made(&container).1, broken);
+    let job = Job::new();
+    let narrow = list(widths, &[item("", &block("", "1"), &block("", "abc"))]);
+    let pages = job.pages(&document((40, 400), &narrow));
+    let expected = [place("1", 0, 0), place("ab", 24, 0), place("c", 24, 12)];
+    assert_eq!(places(&pages[0]), expected);
+}
+
+/// The owner's decision about 7.15.7: percentages in a label or body are shares of the room
+/// between its indents, not of the list item. The page is 200pt wide; the label has 0 to 40,
+/// the body 60 to 190.
+#[test]
+fn percentages_in_a_part_refer_to_its_room() {
+    // What is in a box of its own inherits the indents (5.3.2), but counts them from there.
+    let aligned = |text: &str| {
+        let attributes = r#"text-align="end" start-indent="0pt" end-indent="0pt""#;
+        block(attributes, text)
+    };
+    let table = |attributes: &str, text: &str| {
+        format!(
+            r#"<fo:table table-layout="fixed" {attributes}><fo:table-body><fo:table-row><fo:table-cell>{}</fo:table-cell></fo:table-row></fo:table-body></fo:table>"#,
+            aligned(text)
+        )
+    };
+    let container = |attributes: &str, text: &str| {
+        let content = aligned(text);
+        format!("<fo:block-container {attributes}>{content}</fo:block-container>")
+    };
+    let distances = r#"provisional-distance-between-starts="60pt" provisional-label-separation="20pt" end-indent="10pt""#;
+    let of = |label: String, body: String| list(distances, &[item("", &label, &body)]);
+    let label = |content: String| of(content, block("", "x"));
+    let body = |content: String| of(block("", "x"), content);
+    // Every text is one letter, 6pt wide, at the end of its box.
+    let end = |content: &str| {
+        let found = first(content).into_iter();
+        let mut found = found.filter(|(text, ..)| text == "e");
+        found.next().map(|(_, left, _)| left + 6)
+    };
+    let (whole, half) = (r#"width="100%""#, r#"width="50%""#);
+    for make in [&table as &dyn Fn(&str, &str) -> String, &container] {
+        assert_eq!(end(&body(make(whole, "e"))), Some(190));
+        assert_eq!(end(&body(make(half, "e"))), Some(60 + 65));
+        assert_eq!(end(&label(make(whole, "e"))), Some(40));
+        assert_eq!(end(&label(make(half, "e"))), Some(20));
+        // In a block it has always been so.
+        assert_eq!(end(&body(block("", &make(half, "e")))), Some(60 + 65));
+        // An own indent moves the box, but does not change its width: it can stick out, as
+        // outside of a list.
+        let moved = r#"width="50%" start-indent="30pt""#;
+        assert_eq!(end(&body(make(moved, "e"))), Some(30 + 65));
+        // A list in the body has 130 again, and its own body 70 of them.
+        assert_eq!(end(&body(body(make(whole, "e")))), Some(190));
+        assert_eq!(end(&body(body(make(half, "e")))), Some(120 + 35));
+        // Outside of lists nothing is different.
+        assert_eq!(end(&make(half, "e")), Some(100));
+        assert_eq!(
+            end(&block(r#"start-indent="60pt""#, &make(half, "e"))),
+            Some(60 + 70)
+        );
+    }
+    // Spaces are shares of the same: 10% of 130 after a line of 12
+    let spaced = [block("", "a"), block(r#"space-before="10%""#, "b")].concat();
+    let found = first(&body(spaced));
+    assert_eq!(found[1..], [place("a", 60, 0), place("b", 60, 25)]);
+    // Leaders and pictures are always in a block.
+    let rule = r#"<fo:leader leader-length="50%" leader-pattern="space"/>e"#;
+    assert_eq!(end(&body(block("", rule))), Some(60 + 65 + 6));
+}
+
 /// Borders, padding and spaces of the list and its items; the parts have no areas.
 #[test]
 fn lists_and_items_have_areas() {

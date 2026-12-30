@@ -1,0 +1,61 @@
+summary = "Nested steps with tables, notes and a listing in them, as DocBook XSL writes them"
+
+[[check]]
+kind = "inside"
+left = 50
+right = 370
+derivation = "Page 420 wide with margins of 50: 50 to 370. The tables have width=100% and end with their list item body."
+
+[[check]]
+kind = "anchor"
+word = "Unpack"
+left = 112
+derivation = "Page 420 wide with margins of 50: 50 to 370. start-indent 4pc = 48, and 1.4em = 14 between the starts: 50 + 48 + 14."
+
+[[check]]
+kind = "anchor"
+word = "Part"
+left = 114.25
+derivation = "The table begins with the body at 112; half of the collapsed border of 0.5 and the padding of 2."
+
+[[check]]
+kind = "anchor"
+word = "Name"
+left = 178.5
+derivation = "The room of the body, 112 to 370, is the 100%: 112 + 25% x 258 + 2."
+
+[[check]]
+kind = "anchor"
+word = "carpet"
+left = 147.94
+derivation = "Bullet at 112 + 14 = 126, text 1.5em = 15 after it at 141, then a and a space of Times 10pt: 4.44 + 2.5, and the line is the last one, so not justified."
+
+[[check]]
+kind = "anchor"
+word = "Lid"
+nth = 1
+left = 142.25
+derivation = "Third level: 98 + 3 x 14 = 140, and 2.25 as above."
+
+[[check]]
+kind = "anchor"
+word = "Movement"
+left = 218.67
+derivation = "Columns 1:2 of 140 to 370: 140 + 230 / 3 + 2."
+
+[[check]]
+kind = "offset"
+page = 2
+to_page = 2
+from = "10."
+to = "See"
+dx = 14
+dy = 0
+derivation = "The label is 14 - 2 = 12 wide and 10. needs 12.5, but the body begins after 14: the number stays in one line."
+
+[[check]]
+kind = "anchor"
+page = 2
+word = "Warning"
+left = 144
+derivation = "Body of step c at 98 + 14 + 14 = 126, and the indent of 0.25in = 18: 126 + 18."
