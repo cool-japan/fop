@@ -4,6 +4,7 @@ import array
 import enum
 import io
 import logging
+import os
 import pathlib
 import re
 import signal
@@ -333,6 +334,16 @@ def test_stylesheet():
             own.convert("<a>1</a>", "text", stylesheet=sheet)
         allowed = engine(allow=[path])
         assert allowed.convert("<a>1</a>", "text", stylesheet=sheet).split() == [b"1"]
+        # Files can be named by URIs, and on Windows by paths too. What they name in turn is
+        # next to them.
+        names = [sheet.as_uri()]
+        if os.name == "nt":
+            names += [str(sheet), sheet.as_posix()]
+        for name in names:
+            outer = (path / "more.xsl").read_text().replace("/>", f'><xsl:import href="{name}"/>')
+            outer += "</xsl:stylesheet>"
+            text = allowed.convert("<a>1</a>", "text", stylesheet=outer)
+            assert text.split() == [b"1"], (name, text)
 
 
 def test_numbers_for_a_stylesheet():

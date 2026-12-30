@@ -158,6 +158,7 @@ The output changes as well, and pages can break at other places. Besides what is
 - **Tagged PDF**: `role="TD"` holds for a cell of a header, `role="TH"` in a body is the head of a row, and an SVG picture in the document is described by its `<title>`.
 - **Links to an object that does not exist** are text without an annotation, instead of a destination that no reader finds. The problem is reported once.
 - A picture that is refused for its number of pixels takes no room any more (`ImageStore::admit`).
+- **Windows**: a directory that `--base-uri`, `Context::with_base` or `base_url` names as `C:\pictures`, without a backslash at the end, is the base, and not the directory above it. Stylesheets and entities named by such paths can name others in turn, a document on a network share can be converted (what it names there is not read), and output can go to `NUL`.
 - An `fo:block-container` with a border and without margins is not reported as too wide.
 - New warnings: colours in CMYK that become RGB (`render.cmyk-as-rgb`, from `FoTree::first_cmyk`), pages that viewers do not show (`render.page-too-large`), pictures that cover what is beside their area, columns of tables that lose width, and alternating writing modes.
 - PostScript files name the sizes of their paper (`%%DocumentMedia`).

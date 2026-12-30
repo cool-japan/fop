@@ -93,25 +93,50 @@ def test_nothing_is_allowed_without_options():
 
 
 def test_allow_and_base_url():
+    failures = []
+
+    # All of them are tried, because some systems are only at hand in a run on GitHub.
+    def check(what, own, events, src, expected, **options):
+        events.clear()
+        try:
+            has_picture = b"/Subtype /Image" in own.convert(picture(src), **options)
+            found = (has_picture, ids(events))
+        except fop.FopError as error:
+            found = repr(error)
+        if found != expected:
+            details = [(event.id, event.message, event.params) for event in events]
+            failures.append(f"{what}, {src}, {options}: {found}, not {expected}; {details}")
+
+    shown, denied = (True, []), (False, ["resources.denied"])
     with directory() as path:
         (path / "in").mkdir()
         (path / "in" / "red.bmp").write_bytes(bmp(2, 2))
         (path / "out.bmp").write_bytes(bmp(2, 2))
-        for base in [path / "in", str(path / "in"), (path / "in" / "x.fo").as_uri()]:
+        inside = path / "in"
+        bases = [inside, str(inside), (inside / "x.fo").as_uri()]
+        bases += [str(inside) + os.sep, str(inside / "x.fo"), inside / "x.fo"]
+        if os.name == "nt":
+            # Other names of the same directory: with slashes, with the long names of the
+            # directories above it, and as the system writes long paths
+            real = os.path.realpath(inside)
+            bases += [inside.as_posix(), inside.as_posix() + "/", real, "\\\\?\\" + real]
+        for base in bases:
             events = []
-            allowed = engine(events, allow=[path / "in"], base_url=base)
-            assert b"/Subtype /Image" in allowed.convert(picture("red.bmp"))
-            assert events == []
-            events.clear()
-            assert b"/Subtype /Image" not in allowed.convert(picture("../out.bmp"))
-            assert ids(events) == ["resources.denied"], events
-            events.clear()
-            allowed.convert(picture("red.bmp"), base_url=path)
-            assert ids(events) == ["resources.denied"], events
-        events = []
-        allowed = engine(events, allow=[path / "in"])
-        assert b"/Subtype /Image" in allowed.convert(picture("red.bmp"), base_url=path / "in")
-        assert events == []
+            own = engine(events, allow=[inside], base_url=base)
+            about = f"base_url={base!r}"
+            check(about, own, events, "red.bmp", shown)
+            check(about, own, events, "../out.bmp", denied)
+            check(about, own, events, "red.bmp", denied, base_url=path)
+            check(about, own, events, "red.bmp", denied, base_url=str(path))
+        for base in bases:
+            events = []
+            own = engine(events, allow=[inside])
+            check("no base_url", own, events, "red.bmp", shown, base_url=base)
+        if os.name == "nt":
+            for src in [str(inside / "red.bmp"), (inside / "red.bmp").as_posix()]:
+                check("a path as src", own, events, src, shown)
+            check("a path as src", own, events, str(path / "out.bmp"), denied)
+        assert not failures, "\n".join(["", *failures])
         with raises(fop.FileError, "allow"):
             engine(allow=[path / "nowhere"])
 

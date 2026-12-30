@@ -183,7 +183,9 @@ jobs:
       fail-fast: false
       matrix:
         platform:
-          - { os: ubuntu-latest, wheel: linux-x86_64 }
+          # Not ubuntu-latest: actions/setup-python has the old versions of Python only for
+          # old versions of Ubuntu.
+          - { os: ubuntu-24.04, wheel: linux-x86_64 }
           - { os: ubuntu-24.04-arm, wheel: linux-aarch64 }
           - { os: macos-15-intel, wheel: macos-x86_64-apple-darwin }
           - { os: macos-latest, wheel: macos-aarch64-apple-darwin }

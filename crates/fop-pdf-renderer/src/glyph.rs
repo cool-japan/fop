@@ -162,7 +162,10 @@ fn system_font_dirs() -> Vec<PathBuf> {
 
     #[cfg(target_os = "windows")]
     {
-        dirs.push(PathBuf::from(r"C:\Windows\Fonts"));
+        // Windows can be on another drive.
+        if let Some(windows) = std::env::var_os("WINDIR") {
+            dirs.push(PathBuf::from(windows).join("Fonts"));
+        }
         if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
             dirs.push(
                 PathBuf::from(local_app_data)

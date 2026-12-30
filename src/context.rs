@@ -3,7 +3,7 @@
 use crate::configuration::Configuration;
 #[cfg(feature = "config")]
 use crate::configuration::ConfigurationText;
-use crate::error::{Error, Result};
+use crate::error::{Error, ErrorContext, ErrorKind, Result};
 use crate::events::JobSink;
 use crate::fonts::{self, FontOptions};
 use crate::{base_uri, uri_of_file, Format};
@@ -259,9 +259,17 @@ impl Context {
     /// # Errors
     ///
     /// [`ErrorKind::Options`](crate::ErrorKind::Options) if the language is not a tag such
-    /// as `de` or `de-CH`
+    /// as `de` or `de-CH`, and [`ErrorKind::Io`](crate::ErrorKind::Io) if the path has no URI,
+    /// or is on a network share
     pub fn with_hyphenation(self, language: &str, path: &Path) -> Result<Self> {
         let uri = uri_of_file(path)?;
+        // Not only when a word is divided: this is a file on a network share.
+        uri.to_file_path().or_error(ErrorKind::Io, || {
+            format!(
+                "Hyphenation patterns cannot be read from {}",
+                path.display()
+            )
+        })?;
         self.with_hyphenation_uri(language, uri)
     }
 

@@ -53,6 +53,11 @@ impl OutputFile {
             permissions: None,
             special: false,
         };
+        // Windows says nothing about them that could be asked for below.
+        if cfg!(windows) && std::path::absolute(path).is_ok_and(|path| is_device(&path)) {
+            file.special = true;
+            return Ok(file);
+        }
         let Ok(metadata) = fs::metadata(path) else {
             // There may be a link to a file that does not exist yet, which must not become
             // a file itself.
@@ -244,6 +249,14 @@ fn remove_quietly(path: &Path) {
     if let Err(e) = fs::remove_file(path) {
         log::warn!("Could not remove {}: {e}", path.display());
     }
+}
+
+/// Whether an absolute path of Windows is that of a device: `NUL` becomes `\\.\NUL`.
+fn is_device(absolute: &Path) -> bool {
+    absolute
+        .as_os_str()
+        .as_encoded_bytes()
+        .starts_with(br"\\.\")
 }
 
 /// The path that a symbolic link finally names, whether it exists or not
@@ -510,6 +523,29 @@ mod tests {
         let error = write(&circle, b"new").expect_err("there is no target");
         assert_eq!(error.to_string(), "too many levels of symbolic links");
         assert!(circle.is_symlink());
+    }
+
+    #[test]
+    fn devices_of_windows_are_known_by_their_paths() {
+        assert!(is_device(Path::new(r"\\.\NUL")));
+        for path in [
+            r"C:\NUL.d\a.pdf",
+            r"\\server\share\a.pdf",
+            r"\\?\C:\a.pdf",
+            "/dev/null",
+        ] {
+            assert!(!is_device(Path::new(path)), "{path}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn output_can_go_to_nowhere() {
+        write(Path::new("NUL"), b"new").expect("test: the device");
+        assert!(!fs::read_dir(".")
+            .expect("test: directory")
+            .flatten()
+            .any(|entry| { entry.file_name().to_string_lossy().starts_with(".fop-") }));
     }
 
     #[test]

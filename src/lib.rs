@@ -293,13 +293,37 @@ fn parse(job: &Job, input: Input<'_>) -> Result<fop_core::FoTree> {
 
 /// The `file:` URI of a path, which can be relative to the working directory
 ///
+/// A file on a network share of Windows has one with the name of the server. It says where
+/// the file is, but what is relative to it is not read: documents open no connections.
+///
 /// # Errors
 ///
 /// [`ErrorKind::Io`] if the path has none, such as an empty one
 pub fn uri_of_file(path: &Path) -> Result<Uri> {
     let failed = || format!("There is no URI for the path {}", path.display());
     let path = std::path::absolute(path).or_error(ErrorKind::Io, failed)?;
-    Uri::from_file_path(&path).or_error(ErrorKind::Io, failed)
+    let share = path.to_str().filter(|_| cfg!(windows));
+    match share.and_then(uri_on_share) {
+        Some(uri) => Ok(uri),
+        None => Uri::from_file_path(&path).or_error(ErrorKind::Io, failed),
+    }
+}
+
+/// `file://server/share/a.fo` for `\\server\share\a.fo`
+fn uri_on_share(path: &str) -> Option<Uri> {
+    let place = match path.strip_prefix(r"\\?\UNC\") {
+        Some(place) => place,
+        // The others name devices, or are paths of a drive.
+        None => path
+            .strip_prefix(r"\\")
+            .filter(|place| !place.starts_with(['?', '.']))?,
+    };
+    let place = place
+        .replace('%', "%25")
+        .replace('?', "%3F")
+        .replace('#', "%23")
+        .replace('\\', "/");
+    Uri::parse(&format!("file://{place}")).ok()
 }
 
 /// What references are relative to, from a URI, or from the path of a file or directory
@@ -308,20 +332,124 @@ pub fn uri_of_file(path: &Path) -> Result<Uri> {
 ///
 /// [`ErrorKind::Options`] if the text is empty or not a URI
 pub fn base_uri(text: &str) -> Result<Uri> {
+    base_from(text, Path::is_dir)
+}
+
+/// See [`base_uri`]. Without the separator at the end, the name of a directory would be
+/// replaced, as that of a file is.
+fn base_from(text: &str, is_directory: impl Fn(&Path) -> bool) -> Result<Uri> {
+    let failed = || format!("{text} is not a URI");
     match Uri::parse(text) {
         Err(UriError::Relative) if text.trim().is_empty() => {
             Err(Error::options("the base URI is empty"))
         }
-        Err(UriError::Relative) => {
+        // No scheme has a single letter: `C:reports` is relative to the working directory of
+        // the drive.
+        Ok(uri) if uri.scheme().len() > 1 => {
+            // `C:\reports` is a URI for the parser, but may be the path of a directory.
+            let is_path = begins_with_drive(text) && is_directory(Path::new(text.trim()));
+            if is_path && !uri.as_str().ends_with('/') {
+                return Uri::parse(&format!("{uri}/")).or_error(ErrorKind::Options, failed);
+            }
+            Ok(uri)
+        }
+        Ok(_) | Err(UriError::Relative) => {
             let path = Path::new(text);
-            // Without the separator at the end, the name of the directory would be
-            // replaced, as that of a file is.
-            if path.is_dir() {
+            if is_directory(path) {
                 uri_of_file(&path.join(""))
             } else {
                 uri_of_file(path)
             }
         }
-        result => result.or_error(ErrorKind::Options, || format!("{text} is not a URI")),
+        Err(error) => Err(error).or_error(ErrorKind::Options, failed),
+    }
+}
+
+fn begins_with_drive(text: &str) -> bool {
+    text.trim_start().chars().nth(1) == Some(':')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Paths as Windows has them; the parser of URIs knows them on every system.
+    #[test]
+    fn a_directory_on_a_drive_is_a_base() {
+        for (text, is_directory, picture) in [
+            // As Python and the command get it, without a separator at the end
+            (
+                r"C:\Users\RUNNER~1\in",
+                true,
+                "file:///C:/Users/RUNNER~1/in/red.bmp",
+            ),
+            (
+                r"C:\Users\RUNNER~1\in\",
+                true,
+                "file:///C:/Users/RUNNER~1/in/red.bmp",
+            ),
+            (" C:/a b/100%\n", true, "file:///C:/a%20b/100%25/red.bmp"),
+            (r"C:\", true, "file:///C:/red.bmp"),
+            (r"C:\in\x.fo", false, "file:///C:/in/red.bmp"),
+            ("file:///C:/in/x.fo", false, "file:///C:/in/red.bmp"),
+            // As before, a URI is taken by the letter.
+            ("file:///C:/in", true, "file:///C:/red.bmp"),
+            ("http://example.org/in", true, "http://example.org/red.bmp"),
+        ] {
+            let base = base_from(text, |_| is_directory).expect("test: a base");
+            let joined = base.join("red.bmp").expect("test: a reference");
+            assert_eq!(joined.as_str(), picture, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_path_relative_to_a_drive_is_no_uri() {
+        let base = base_from("C:in", |_| true).expect("test: a base");
+        assert_eq!(base.scheme(), "file");
+        assert!(base.as_str().ends_with("in/"), "{base}");
+    }
+
+    #[test]
+    fn files_on_shares_have_uris_that_nothing_reads() {
+        for (path, expected) in [
+            (
+                r"\\server\share\a b\100%.fo",
+                Some("file://server/share/a%20b/100%25.fo"),
+            ),
+            (
+                r"\\?\UNC\server\share\a#1.fo",
+                Some("file://server/share/a%231.fo"),
+            ),
+            (r"\\wsl$\x\a.fo", Some("file://wsl$/x/a.fo")),
+            (r"\\localhost\c$\a.fo", Some("file://localhost/c$/a.fo")),
+            (r"\\?\C:\a.fo", None),
+            (r"\\.\NUL", None),
+            (r"C:\a.fo", None),
+            ("/a.fo", None),
+        ] {
+            let uri = uri_on_share(path);
+            assert_eq!(uri.as_ref().map(Uri::as_str), expected, "{path}");
+        }
+        let uri = uri_on_share(r"\\server\share\a.fo").expect("test: a share");
+        let picture = uri.join("red.bmp").expect("test: a reference");
+        assert_eq!(picture.to_file_path(), Err(UriError::RemoteFile));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn bases_of_real_directories() {
+        let directory = tempfile::tempdir().expect("test: directory");
+        let verbatim = std::fs::canonicalize(directory.path()).expect("test: canonical path");
+        for path in [directory.path(), &verbatim] {
+            let text = path.to_str().expect("test: Unicode");
+            let base = base_uri(text).expect("test: a base");
+            let file = base.join("a.bmp").and_then(|uri| uri.to_file_path());
+            let file = file.expect("test: a path");
+            std::fs::write(path.join("a.bmp"), "x").expect("test: write");
+            assert!(file.is_file(), "{text}: {}", file.display());
+            assert_eq!(base, uri_of_file(&path.join("")).expect("test: a URI"));
+        }
+        let share = uri_of_file(Path::new(r"\\server\share\a.fo")).expect("test: a URI");
+        assert_eq!(share.as_str(), "file://server/share/a.fo");
     }
 }
