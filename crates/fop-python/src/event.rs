@@ -119,6 +119,10 @@ impl Result {
                 .collect::<PyResult<_>>()?,
         })
     }
+
+    pub(crate) fn into_events(self) -> Vec<Py<Event>> {
+        self.events
+    }
 }
 
 #[pymethods]

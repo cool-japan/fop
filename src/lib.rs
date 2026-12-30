@@ -262,7 +262,9 @@ pub fn process(input: Input<'_>, output: Output<'_>, context: &Context) -> Resul
 }
 
 /// Reads a document without converting it. What prevents its conversion is an error, and
-/// what is ignored or wrong otherwise is an event. The report has no pages.
+/// what is ignored or wrong otherwise is an event, also references to page masters, regions
+/// and IDs that do not exist. The report has no pages. What only layout can find is not in it,
+/// such as a picture that does not exist.
 ///
 /// # Errors
 ///
@@ -272,6 +274,7 @@ pub fn check(input: Input<'_>, context: &Context) -> Result<Report> {
     job.report_findings()?;
     let tree = parse(&job, input)?;
     job.report_problems(&tree)?;
+    job.check_references(&tree)?;
     Ok(Report {
         events: job.take_events(),
         ..Report::default()

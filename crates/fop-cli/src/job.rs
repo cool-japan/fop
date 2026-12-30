@@ -346,6 +346,11 @@ impl Job {
                 "--foout saves the result of a stylesheet, so it needs --xml and --xsl",
             ));
         }
+        if strict && !(validate || validate_only) {
+            return Err(CliError::usage(
+                "--strict needs --validate or --validate-only",
+            ));
+        }
         match (output.is_some() || fo_output.is_some(), validate_only) {
             (false, false) => {
                 return Err(CliError::usage(
@@ -437,8 +442,8 @@ impl Job {
         let control = ControlOptions::new(timeout, strict_limits, &limits, abort_on, &severities)?;
         let base = settings::base(base_uri, configured.base.as_ref(), &input)?;
         let mut context = settings::with_access(control.apply(Context::new()), allow)?;
-        if relaxed {
-            context = context.with_strict_validation(false);
+        if relaxed || strict && validate_only {
+            context = context.with_strict_validation(!relaxed);
         }
         context = settings::with_patterns(context, &hyphenation)?;
         let fonts = FontOptions::new(font_files, font_dirs, !no_system_fonts)?;

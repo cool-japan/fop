@@ -232,8 +232,10 @@ class Engine:
                 conversion. Without it, events go to ``logging.getLogger("fop")``.
             severities: Names of events, or their beginnings, and their severity.
             abort_on: The severity of events that stop the conversion.
-            strict_validation: Whether to refuse documents with wrong nesting and
-                unknown elements and properties.
+            strict_validation: Whether to refuse documents with wrong nesting, unknown
+                elements and properties, required properties that are missing, ids that
+                are used twice, and references to page masters, regions and ids that do
+                not exist.
 
         Raises:
             OptionError: If a font of ``fonts``, a limit or another value is not
@@ -308,6 +310,22 @@ class Engine:
         This is ``write`` with two paths. References in the document are relative to
         the input file, unless there is a ``base_url``. The document can read only the
         files that the engine allows.
+        """
+        ...
+
+    def check(self, source: _Source, **options: Unpack[_Options]) -> list[Event]:
+        """Read a document without converting it.
+
+        Args:
+            source: See ``convert``.
+
+        Returns:
+            What is ignored or wrong in the document, and references to page masters,
+            regions and ids that do not exist. What only layout can find is not in it,
+            such as a picture that does not exist.
+
+        Raises:
+            FopError: If something prevents a conversion.
         """
         ...
 

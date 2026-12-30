@@ -3,12 +3,13 @@
 
 use super::breaker::{Chosen, Part, Place};
 use super::inserts::{InsertKind, InsertRange, Inserts};
-use super::master::{Choices, Region};
+use super::master::{Choices, Problem, Region};
 use crate::area::{append, close, PageNode};
 use crate::events::{CONTENT_OVERFLOW, REPEATED_FLOW_NAME, UNKNOWN_FLOW_NAME};
 use crate::flow::block::source::{report_lines, FlowSource, Surroundings};
 use crate::flow::block::{BlockItem, BlockSource, Measure, Progress};
 use crate::flow::build::{build_part, height, paint_fixed};
+use crate::flow::check::Reports;
 use crate::flow::element::List;
 use crate::flow::inline::place::Reference;
 use crate::flow::reference::{References, Retriever};
@@ -19,7 +20,7 @@ use fop_context::{Event, Severity};
 use fop_core::style::Overflow;
 use fop_core::{FoNodeData, FoTree, NodeId, Result};
 use fop_types::Length;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// The static content for what stands above the footnotes
 pub const FOOTNOTE_SEPARATOR: &str = "xsl-footnote-separator";
@@ -53,6 +54,62 @@ struct Kept {
     areas: Vec<PageNode>,
 }
 
+/// The `fo:static-content` of a page sequence that has any content, with its `flow-name`
+fn static_contents(tree: &FoTree, sequence: NodeId) -> impl Iterator<Item = (NodeId, &str)> {
+    tree.children(sequence).filter_map(|id| {
+        let node = tree.get(id).filter(|node| node.has_children())?;
+        match &node.data {
+            FoNodeData::StaticContent { flow_name } => Some((id, flow_name.as_str())),
+            _ => None,
+        }
+    })
+}
+
+/// The static content of a page sequence that no page can show, with the reason. `flow` is the
+/// region that has the text.
+#[must_use]
+pub fn misplaced(
+    tree: &FoTree,
+    sequence: NodeId,
+    flow: Option<&str>,
+    masters: &Choices<'_>,
+) -> Vec<Problem> {
+    let mut used = HashSet::new();
+    let mut problems = Vec::new();
+    for (node, flow_name) in static_contents(tree, sequence) {
+        let (id, message) = if used.contains(flow_name) {
+            let message = format!(
+                "there is more than one fo:static-content for \"{flow_name}\"; the first one is \
+                 used"
+            );
+            (REPEATED_FLOW_NAME, message)
+        } else if [FOOTNOTE_SEPARATOR, FLOAT_SEPARATOR].contains(&flow_name)
+            || flow != Some(flow_name) && masters.has_region(flow_name)
+        {
+            used.insert(flow_name);
+            continue;
+        } else if flow == Some(flow_name) {
+            let message = format!(
+                "the region \"{flow_name}\" has the flow; the static content for it is left out"
+            );
+            (UNKNOWN_FLOW_NAME, message)
+        } else {
+            let message = format!(
+                "no page master has a region with the name \"{flow_name}\"; the static content \
+                 for it is left out"
+            );
+            (UNKNOWN_FLOW_NAME, message)
+        };
+        problems.push(Problem {
+            node,
+            id,
+            param: ("flow", flow_name.to_owned()),
+            message,
+        });
+    }
+    problems
+}
+
 /// The static content of a page sequence, by the names of its regions
 #[derive(Debug, Default)]
 pub struct Statics<'d> {
@@ -73,46 +130,18 @@ impl<'d> Statics<'d> {
         masters: &Choices<'_>,
         services: Services<'_>,
     ) -> Result<Self> {
+        let problems = misplaced(tree, sequence, flow, masters);
+        let reports = Reports {
+            tree,
+            ctx: services.ctx,
+        };
+        reports.problems(&problems)?;
         let mut statics = Self::default();
-        for id in tree.children(sequence) {
-            let Some(node) = tree.get(id).filter(|node| node.has_children()) else {
-                continue;
-            };
-            let FoNodeData::StaticContent { flow_name } = &node.data else {
-                continue;
-            };
-            let problem = if statics.contents.contains_key(flow_name.as_str()) {
-                let message = format!(
-                    "there is more than one fo:static-content for \"{flow_name}\"; the first \
-                     one is used"
-                );
-                Some((REPEATED_FLOW_NAME, message))
-            } else if ![FOOTNOTE_SEPARATOR, FLOAT_SEPARATOR].contains(&flow_name.as_str())
-                && (flow == Some(flow_name) || !masters.has_region(flow_name))
-            {
-                let message = if flow == Some(flow_name) {
-                    format!(
-                        "the region \"{flow_name}\" has the flow; the static content for it is \
-                         left out"
-                    )
-                } else {
-                    format!(
-                        "no page master has a region with the name \"{flow_name}\"; the static \
-                         content for it is left out"
-                    )
-                };
-                Some((UNKNOWN_FLOW_NAME, message))
-            } else {
-                None
-            };
-            if let Some((event, message)) = problem {
-                let event = Event::new(event, Severity::Warning, message);
-                let event = event.with_param("flow", flow_name.as_str());
-                services.ctx.report(event.at(node.location))?;
-                continue;
+        for (id, flow_name) in static_contents(tree, sequence) {
+            if !problems.iter().any(|problem| problem.node == id) {
+                let content = Content::new(tree, id, services)?;
+                statics.contents.insert(flow_name, content);
             }
-            let content = Content::new(tree, id, services)?;
-            statics.contents.insert(flow_name, content);
         }
         Ok(statics)
     }

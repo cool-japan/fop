@@ -187,20 +187,22 @@ fn run(
             return Ok(stats);
         }
         // Each warning is shown already; the JSON report repeats them.
+        let found = session.check_references(&fo_tree)?;
         let warnings = &fo_tree.diagnostics;
+        let count = warnings.len() + found.len();
         *validation = Some(ValidationReport {
-            status: if warnings.is_empty() {
-                "valid"
-            } else {
-                "warning"
-            },
-            issues: warnings.iter().map(ToString::to_string).collect(),
+            status: if count == 0 { "valid" } else { "warning" },
+            issues: warnings
+                .iter()
+                .map(ToString::to_string)
+                .chain(found)
+                .collect(),
         });
         stats.total = start.elapsed();
         if !job.json {
             // This is the result of the run, not a message about its progress.
             if !reporter.is_quiet() {
-                match warnings.len() {
+                match count {
                     0 => report::result("Document is valid (parsed without errors)"),
                     count => report::result(format_args!(
                         "Document can be processed, with {count} warning(s)"

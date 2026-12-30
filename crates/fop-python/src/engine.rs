@@ -2,12 +2,12 @@
 
 use crate::caller::{self, Caller, Receiver};
 use crate::error::{no_file, to_python, wrong_value};
-use crate::event::Result as Report;
+use crate::event::{Event, Result as Report};
 use crate::options::{
     self, base_from, entries, flag, list, paths, text, timeout_from, wrong_type, Options,
 };
 use crate::source::{format_from, page_receiver, Destination, Source, Stream};
-use fop::{AccessPolicy, Context, Format, Limits, Output, OutputOptions, Severity, Uri};
+use fop::{AccessPolicy, Context, Format, Input, Limits, Output, OutputOptions, Severity, Uri};
 use fop_fonts::{events::UNREADABLE, FontSetBuilder};
 use fop_resources::{
     ChainResolver, PolicyResolver, ResourceData, ResourceError, ResourceKind, ResourceRequest,
@@ -80,8 +80,8 @@ impl Engine {
     ///         conversion. Without it, events go to logging.getLogger("fop")
     ///     severities: a dictionary such as {"fonts": "error"}
     ///     abort_on: the severity of events that stop the conversion
-    ///     strict_validation: whether to refuse documents with wrong nesting and
-    ///         unknown elements and properties
+    ///     strict_validation: whether to refuse documents with wrong nesting, unknown
+    ///         elements and properties, and references to what does not exist
     #[new]
     #[pyo3(signature = (*, fonts=None, font_dirs=None, system_fonts=true,
         config=None, base_url=None, allow=None, resolver=None, catalogs=None,
@@ -295,6 +295,28 @@ impl Engine {
         self.write_to(py, job, destination)
     }
 
+    /// Read a document without converting it
+    ///
+    /// Args:
+    ///     source: see convert()
+    ///     options: those of convert() for PDF, such as stylesheet and parameters
+    ///
+    /// Returns:
+    ///     a list of events: what is ignored or wrong, and references to page masters,
+    ///     regions and ids that do not exist. What only layout can find is not in it. What
+    ///     prevents a conversion raises an exception.
+    #[pyo3(signature = (source, **options))]
+    fn check<'py>(
+        &self,
+        source: &Bound<'py, PyAny>,
+        options: Option<&Bound<'py, PyDict>>,
+    ) -> PyResult<Vec<Py<Event>>> {
+        let py = source.py();
+        let job = Job::new("check", source, Format::Pdf, options)?;
+        let report = self.with_input(py, job, |input, _, _, context| fop::check(input, context))?;
+        Ok(Report::new(py, report)?.into_events())
+    }
+
     /// The families of the fonts of this engine, without the standard ones
     ///
     /// If the configuration file has fonts, these are those for PDF.
@@ -382,6 +404,22 @@ impl Engine {
         job: Job<'_>,
         work: impl FnOnce(OutputOptions, &Arc<Caller>, Convert<'_>) -> fop::Result<T> + Send,
     ) -> PyResult<T> {
+        self.with_input(py, job, |input, output, caller, context| {
+            let mut input = Some(input);
+            work(output, caller, &mut |output| match input.take() {
+                Some(input) => fop::process(input, output, context),
+                None => Ok(fop::Report::default()),
+            })
+        })
+    }
+
+    /// Does something with the document of a job, without the GIL.
+    fn with_input<T: Send>(
+        &self,
+        py: Python<'_>,
+        job: Job<'_>,
+        work: impl FnOnce(Input<'_>, OutputOptions, &Arc<Caller>, &Context) -> fop::Result<T> + Send,
+    ) -> PyResult<T> {
         let Job {
             source,
             name,
@@ -428,11 +466,7 @@ impl Engine {
                 }
                 input = input.with_stylesheet(stylesheet);
             }
-            let mut input = Some(input);
-            work(output, caller, &mut |output| match input.take() {
-                Some(input) => fop::process(input, output, &context),
-                None => Ok(fop::Report::default()),
-            })
+            work(input, output, caller, &context)
         })
     }
 

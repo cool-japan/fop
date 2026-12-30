@@ -74,7 +74,7 @@ example, and they are not in the module: PDF/A, PDF/UA, PNG and JPEG need a font
 |---|---|
 | `convert(document, options)` | returns one `Uint8Array`; SVG has the pages below each other, and PNG and JPEG are possible for one page |
 | `process(document, options)` | returns an object with `files` (one for each page of SVG, PNG and JPEG, otherwise one), `pages`, `events`, `format` and `mimeType` |
-| `check(document, options)` | reads the document, applies the stylesheet, converts nothing, and returns the events |
+| `check(document, options)` | reads the document, applies the stylesheet, converts nothing, and returns the events, also those about references to page masters, regions and ids that do not exist |
 | `addFont(bytes)` | adds a TrueType, OpenType, WOFF or WOFF2 font or a collection, and returns the names for `font-family` |
 | `addResource(uri, bytes)` | adds a file for documents, stylesheets and the configuration. The URI can be relative to the base URI |
 | `setBaseUri(uri)` | the absolute URI that references are relative to, for example that of the document. Without it, equal relative references match |
@@ -85,7 +85,7 @@ example, and they are not in the module: PDF/A, PDF/UA, PNG and JPEG need a font
 | `onEvent(callback)` | a function that gets an object for each problem, see below |
 | `setSeverities(severities)` | an object with names of events, or their beginnings such as `fonts`, and severities |
 | `setAbortOn(severity)` | the severity of events that stop the conversion; `"fatal"` by default |
-| `setStrictValidation(on)` | refuses wrong nesting, unknown elements and properties, and repeated ids |
+| `setStrictValidation(on)` | refuses wrong nesting, unknown elements and properties, required properties that are missing, repeated ids, and references to page masters, regions and ids that do not exist |
 
 The document is a string, or a `Uint8Array` in the encoding that it declares. Wherever bytes
 are possible, an `ArrayBuffer` and other views of one are too. A resource cannot be a string;

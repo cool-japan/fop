@@ -62,6 +62,13 @@ impl CollectSink {
     pub fn take(&self) -> Vec<Event> {
         std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner))
     }
+
+    /// The events received so far, in their order
+    #[must_use = "the result should be used"]
+    pub fn events(&self) -> Vec<Event> {
+        let events = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        events.clone()
+    }
 }
 
 impl EventSink for CollectSink {

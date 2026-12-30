@@ -12,6 +12,7 @@
 mod axes;
 mod block;
 mod build;
+mod check;
 mod element;
 mod few;
 mod frame;
@@ -28,15 +29,16 @@ mod unsupported;
 use crate::area::{append, close, PageArea, PageSink};
 use crate::events::{
     CONTENT_OVERFLOW, HEADER_NOT_REPEATED, KEEP_BROKEN, LAST_PAGE_TOO_SMALL, LATE_FOOTNOTE,
-    MANY_COLUMNS, NO_MASTER_LEFT, REPEATED_MASTER, TOO_FEW_LINES, UNKNOWN_MASTER,
+    MANY_COLUMNS, NO_MASTER_LEFT, TOO_FEW_LINES,
 };
 use crate::Services;
 use block::source::{FlowSource, Surroundings};
 use block::BlockItem;
+use check::Reports;
 use element::{BreakCost, List};
 use fop_context::{Event, EventId, Severity};
 use fop_core::style::{InitialPageNumber, Overflow};
-use fop_core::{FoNode, FoNodeData, FoTree, NodeId};
+use fop_core::{FoNodeData, FoTree, NodeId};
 use fop_types::{DiagnosticCode, FopError, Length, Location, Mpt, Resource, Result};
 use inline::collect::Sources;
 use inline::slot::Numbers;
@@ -54,6 +56,7 @@ use std::iter::successors;
 use std::sync::Arc;
 use tree::FrameIds;
 
+pub use check::check_references;
 pub use style::{font_request, is_turned, text_style};
 
 /// What the generators and breakers of one page sequence share
@@ -157,11 +160,7 @@ impl<'d> DocumentLayout<'d> {
     /// Fails if the job is stopped or beyond its limits, if a page has no room for its
     /// content, and with the errors of `sink`.
     pub fn run(mut self, sink: &mut dyn PageSink) -> Result<()> {
-        for (id, name) in self.masters.repeated() {
-            let message =
-                format!("there is more than one page master \"{name}\"; the first one is used");
-            self.warn(REPEATED_MASTER, message, ("master", name), *id)?;
-        }
+        self.reports().repeated_masters(&self.masters)?;
         unsupported::report(self.tree, self.services)?;
         // Sequences are never inside of each other, so this is their order.
         let sequences = self.tree.iter().filter_map(|(id, node)| match &node.data {
@@ -237,8 +236,9 @@ impl<'d> DocumentLayout<'d> {
             made: 0,
             lacks_master: false,
         };
-        self.report_sequence(&sequence)?;
         let masters = &sequence.pages.masters;
+        let reports = self.reports();
+        reports.sequence(id, master_reference, masters, &sequence.format)?;
         sequence.statics = Statics::new(self.tree, id, flow_name, masters, self.services)?;
         match flow {
             Some((flow, _)) => self.flow(&mut sequence, flow, sink)?,
@@ -262,15 +262,13 @@ impl<'d> DocumentLayout<'d> {
     /// laid out.
     fn children(&self, sequence: NodeId) -> Result<Option<(NodeId, &'d str)>> {
         let tree = self.tree;
-        let mut flow = None;
+        let flow = check::flow(tree, sequence);
         for child in tree.children(sequence) {
             let Some(node) = tree.get(child).filter(|node| node.has_children()) else {
                 continue;
             };
             match &node.data {
-                FoNodeData::Flow { flow_name } if flow.is_none() => {
-                    flow = Some((child, flow_name.as_str()));
-                }
+                FoNodeData::Flow { .. } if flow.is_some_and(|(first, _)| first == child) => {}
                 // 6.4.21: a title is no part of the pages.
                 FoNodeData::Title => {}
                 FoNodeData::FolioPrefix | FoNodeData::FolioSuffix => {
@@ -289,43 +287,10 @@ impl<'d> DocumentLayout<'d> {
                     }
                 }
                 FoNodeData::StaticContent { .. } => {}
-                _ => self.unsupported(node)?,
+                _ => self.reports().not_laid_out(node)?,
             }
         }
         Ok(flow)
-    }
-
-    /// Reports what is wrong with the page masters and the number format of a sequence.
-    fn report_sequence(&self, sequence: &Sequence<'_>) -> Result<()> {
-        let (id, masters) = (sequence.node, &sequence.pages.masters);
-        let master_reference = sequence.master_reference;
-        if masters.is_unknown() {
-            let message =
-                format!("there is no page master \"{master_reference}\"; the pages are A4");
-            let master = ("master", master_reference);
-            // No page is as the document wants it.
-            self.report(UNKNOWN_MASTER, Severity::Error, message, master, id)?;
-        } else {
-            for name in masters.missing() {
-                let message = format!(
-                    "there is no page master \"{name}\"; the references to it in \
-                     \"{master_reference}\" are left out"
-                );
-                self.warn(UNKNOWN_MASTER, message, ("master", name), id)?;
-            }
-        }
-        for problem in masters.problems() {
-            let (name, value) = &problem.param;
-            let message = problem.message.clone();
-            self.warn(problem.id, message, (name, value), problem.node)?;
-        }
-        if sequence.format.is_replaced() {
-            let message = "there is no numbering sequence for this format; the page numbers \
-                           are arabic";
-            let event = DiagnosticCode::UnsupportedPropertyValue.event_id();
-            self.warn(event, message.into(), ("property", "format"), id)?;
-        }
-        Ok(())
     }
 
     /// Lays out the flow of a page sequence.
@@ -591,38 +556,22 @@ impl<'d> DocumentLayout<'d> {
         })
     }
 
+    fn reports(&self) -> Reports<'_> {
+        Reports {
+            tree: self.tree,
+            ctx: self.services.ctx,
+        }
+    }
+
     /// Reports something about the object `node`.
     fn warn(
         &self,
         id: EventId,
         message: String,
-        (name, value): (&'static str, &str),
+        param: (&'static str, &str),
         node: NodeId,
     ) -> Result<()> {
-        self.report(id, Severity::Warning, message, (name, value), node)
-    }
-
-    fn report(
-        &self,
-        id: EventId,
-        severity: Severity,
-        message: String,
-        (name, value): (&'static str, &str),
-        node: NodeId,
-    ) -> Result<()> {
-        let mut event = Event::new(id, severity, message).with_param(name, value);
-        if let Some(node) = self.tree.get(node) {
-            event = event.at(node.location);
-        }
-        Ok(self.services.ctx.report(event)?)
-    }
-
-    fn unsupported(&self, node: &FoNode) -> Result<()> {
-        let name = node.data.element_name();
-        let message = format!("the content of fo:{name} is not laid out yet");
-        let id = DiagnosticCode::UnsupportedElement.event_id();
-        let event = Event::new(id, Severity::Warning, message).with_param("element", name);
-        Ok(self.services.ctx.report(event.at(node.location))?)
+        self.reports().warn(id, message, param, node)
     }
 
     fn report_fault(
