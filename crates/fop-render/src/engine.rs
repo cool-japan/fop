@@ -156,14 +156,18 @@ impl Engine {
         policy: FontPolicy,
         base: Option<Uri>,
     ) -> Conversion {
-        Conversion(Arc::new(Inner {
+        let inner = Inner {
             ctx,
             fonts: FontSession::new(fonts, policy),
             images: ImageStore::new(Arc::clone(&self.resolver), self.images),
             hyphenation: Hyphenator::new(Arc::clone(&self.resolver), Arc::clone(&self.patterns)),
             resolver: Loader(Arc::clone(&self.resolver)),
             base,
-        }))
+        };
+        Conversion {
+            inner: Arc::new(inner),
+            draws_with_system: false,
+        }
     }
 }
 
@@ -173,7 +177,11 @@ impl Engine {
 /// name their fonts by numbers that only this set of fonts knows. Copies share everything,
 /// so that each problem is reported once.
 #[derive(Clone, Debug)]
-pub struct Conversion(Arc<Inner>);
+pub struct Conversion {
+    inner: Arc<Inner>,
+    /// Whether a standard font may be drawn with one of the system that is not in `fonts`
+    draws_with_system: bool,
+}
 
 #[derive(Debug)]
 struct Inner {
@@ -204,6 +212,18 @@ impl Conversion {
             standard_fonts: StandardFonts::ByName,
         };
         Engine::default().conversion(Context::default(), policy)
+    }
+
+    /// The same for a renderer that nobody has told which fonts it can use
+    #[cfg(feature = "raster")]
+    pub(crate) fn drawn_with_system_fonts(mut self) -> Self {
+        self.draws_with_system = true;
+        self
+    }
+
+    #[cfg(feature = "raster")]
+    pub(crate) fn draws_with_system_fonts(&self) -> bool {
+        self.draws_with_system
     }
 
     /// Lays out a document and gives each page to `sink` as soon as it is finished.
@@ -239,11 +259,11 @@ impl Conversion {
     #[must_use = "the result should be used"]
     pub fn services(&self) -> Services<'_> {
         Services {
-            ctx: &self.0.ctx,
-            fonts: &self.0.fonts,
-            images: &self.0.images,
-            base: self.0.base.as_ref(),
-            hyphenation: &self.0.hyphenation,
+            ctx: &self.inner.ctx,
+            fonts: &self.inner.fonts,
+            images: &self.inner.images,
+            base: self.inner.base.as_ref(),
+            hyphenation: &self.inner.hyphenation,
         }
     }
 
@@ -257,7 +277,7 @@ impl Conversion {
     ) -> Result<ResourceData> {
         let failed = |error: ResourceError| FopError::Generic(error.to_string());
         let src = uri_specification(src);
-        let base = Uri::base_for(src, self.0.base.as_ref(), fo.base_uris(node));
+        let base = Uri::base_for(src, self.inner.base.as_ref(), fo.base_uris(node));
         let base = base.map_err(|error| failed(error.into()))?;
         let uri = match &base {
             Some(base) => base.join(src),
@@ -271,7 +291,7 @@ impl Conversion {
             kind: ResourceKind::EmbeddedFile,
             max_bytes: context.limits().max_resource_bytes.unwrap_or(u64::MAX),
         };
-        let data = self.0.resolver.0.resolve(&request).map_err(failed)?;
+        let data = self.inner.resolver.0.resolve(&request).map_err(failed)?;
         context.charge(Resource::ResourceBytes, data.bytes.len() as u64)?;
         Ok(data)
     }
@@ -279,7 +299,7 @@ impl Conversion {
     /// Limits, cancellation and events
     #[must_use = "the result should be used"]
     pub fn context(&self) -> &Context {
-        &self.0.ctx
+        &self.inner.ctx
     }
 }
 

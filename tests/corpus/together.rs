@@ -382,7 +382,7 @@ fn compare_figures(conversion: &Conversion, files: &Files, pages: &[PageArea]) -
 
 #[test]
 fn everything_together_is_painted_alike_in_every_format() {
-    let engine = fop_render::Engine::default();
+    let engine = fop_render::Engine::new(containers::font_for_pictures());
     let mut counts = [0; 9];
     for seed in 1..=30 {
         let (fo, writer) = Writer::new(seed).finish();

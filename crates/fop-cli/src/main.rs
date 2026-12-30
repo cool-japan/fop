@@ -421,7 +421,8 @@ fn check_pdf(
             let reported = session.job.report(event);
             reported.map_err(|error| session.error(error))
         };
-        let render = || verify::render(pdf, job.dpi, || session.check(), report);
+        let system_fonts = job.context.uses_system_fonts(&job.configuration);
+        let render = || verify::render(pdf, job.dpi, system_fonts, || session.check(), report);
         let rendering = signals::while_waiting(render)?;
         let pages = rendering.pages;
         let text = match rendering.gaps {

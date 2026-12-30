@@ -15,6 +15,10 @@ pub const UNKNOWN_PARAMETER: EventId = EventId::new("xslt.unknown-parameter");
 /// parameters are its `uri` and the `reason`.
 pub const DTD_NOT_READ: EventId = EventId::new("xslt.dtd-not-read");
 
+/// The XML document includes others with XInclude, which has no effect. The parameters are
+/// the `href` of the first, if it has one, and the `number` of them.
+pub const XINCLUDE_NOT_READ: EventId = EventId::new("xslt.xinclude-not-read");
+
 /// A document of `xsl:result-document` is not written. The parameter is its `uri`.
 pub const SECONDARY_RESULT: EventId = EventId::new("xslt.secondary-result");
 

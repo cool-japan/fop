@@ -220,6 +220,8 @@ python_tests! {
     test_pages,
     test_outputs,
     test_no_input_file_is_overwritten,
+    test_pictures_of_text_need_a_font,
+    test_external_entities,
     test_a_stream_that_fails,
     test_sources,
     test_stylesheet,

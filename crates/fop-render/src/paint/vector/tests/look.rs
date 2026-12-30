@@ -1,6 +1,7 @@
 //! The colours of an image with everything in it, at points whose colours were worked out by
 //! hand, as they are in PNG files and as Poppler and Ghostscript show the other formats
 
+use super::{page, raster_of, PageSink, PdfDocument, PdfRenderer};
 use super::{pdf, ps, raster, svg, svg_page};
 use crate::sheet::{png, Sheet};
 use crate::svg::base64_encode;
@@ -181,10 +182,7 @@ fn everything_looks_the_same_in_all_formats() {
     let other = Sheet::new(&[]);
     let again = other.image(again, [0.0, 0.0, 200.0, 100.0]);
     check("SVG", &of_png(&raster(&other, again, 144)), false);
-    // The sheet has the standard fonts only, for which the image shows those of the system.
-    let mut reported = other.reported();
-    reported.retain(|(id, _)| id != "fonts.system-font-used");
-    assert_eq!(reported, []);
+    assert_eq!(other.reported(), []);
 
     let file = pdf(&sheet, nodes.clone());
     if let Some(pixels) = shown(&file, "poppler.pdf", "pdftoppm", &["-r", "144"]) {
@@ -196,6 +194,35 @@ fn everything_looks_the_same_in_all_formats() {
     let file = ps(&sheet, nodes);
     if let Some(pixels) = shown(file.as_bytes(), "gs.ps", "gs", &GHOSTSCRIPT) {
         check("PostScript", &pixels, true);
+    }
+}
+
+/// Text in an image that has to be drawn is not lost, and not drawn with a font that the
+/// caller has not allowed: it is an error. Where a format has the standard fonts itself, it
+/// is text.
+#[test]
+fn text_of_an_image_needs_a_font_where_it_is_drawn() {
+    let filter = r#"<filter id="f"><feGaussianBlur stdDeviation="1"/></filter>"#;
+    let clip = r#"<clipPath id="c"><text x="5" y="20">Shape</text></clipPath>"#;
+    let sheet = Sheet::new(&[]);
+    for (what, content, is_text_in_pdf) in [
+        ("plain", r#"<text x="5" y="20">Word</text>"#.to_string(), true),
+        ("gradient", r#"<linearGradient id="g"><stop offset="0" stop-color="red"/><stop offset="1"/></linearGradient><text x="5" y="20" fill="url(#g)">Word</text>"#.to_string(), true),
+        ("clip", format!(r##"{clip}<rect width="90" height="40" clip-path="url(#c)"/>"##), true),
+        ("filter", format!(r##"{filter}<text x="5" y="20" filter="url(#f)">Word</text>"##), false),
+    ] {
+        let image = svg(r#"width="100" height="50" font-family="Courier""#, &content);
+        let nodes = sheet.image(image, [0.0, 0.0, 100.0, 50.0]);
+        let error = raster_of(&sheet.conversion, &sheet, nodes.clone(), 72).err();
+        let error = error.map(|error| error.to_string()).unwrap_or_default();
+        assert!(error.starts_with("the font Courier has to be drawn"), "{what}: {error}");
+        assert!(error.contains("Liberation Mono"), "{what}: {error}");
+
+        let renderer = PdfRenderer::for_conversion(&sheet.conversion);
+        let sink = renderer.stream(PdfDocument::new(), &sheet.fo, Vec::new());
+        let mut sink = sink.expect("test: a file");
+        let painted = sink.page(page(0, nodes));
+        assert_eq!(painted.is_ok(), is_text_in_pdf, "{what}: {painted:?}");
     }
 }
 

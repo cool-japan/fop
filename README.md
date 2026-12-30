@@ -43,7 +43,10 @@ The most important limits:
 - There is no vertical text.
 - **WebAssembly has no fonts of its own** beyond the 14 standard ones, which have no
   Japanese, Cyrillic or Arabic letters; the page has to hand others over. The `fop`
-  command and Python use the fonts of the system.
+  command and Python use the fonts of the system, unless `--no-system-fonts` or
+  `system_fonts=False` forbids it.
+- **An XML document (`-xml`) in several files**, joined by external entities, needs
+  `--allow` with their directory; FOP refuses to read them otherwise.
 - Only some extensions of Apache FOP (`fox:`, `pdf:`) have an effect: rounded corners,
   descriptions of pictures and what else tagged PDF needs, named destinations, and
   embedded files.

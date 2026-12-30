@@ -55,9 +55,13 @@ impl Failure {
 
 impl From<fop::Error> for Failure {
     fn from(error: fop::Error) -> Self {
+        let advice = match error.code() {
+            Some(fop::Error::FONT_MISSING) => "; add the font with addFont",
+            _ => "",
+        };
         Self {
             kind: error.kind().name(),
-            message: error.explain(),
+            message: format!("{}{advice}", error.explain()),
             code: error.code().map(str::to_string),
             file: error.file().map(str::to_string),
             place: error.location().map(|place| (place.line, place.column)),

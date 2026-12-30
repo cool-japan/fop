@@ -2,8 +2,8 @@ use crate::catalog::Catalogs;
 use crate::clock;
 use crate::error::{place, XsltError};
 use crate::events;
-use crate::loader::Loader;
-use crate::names::Names;
+use crate::loader::{location_of, Loader, Unusable};
+use crate::names::{with_host, Names};
 use crate::parameters::expanded;
 use crate::result::FoResult;
 use fop_context::{Context, Event, Resource, Severity, StopReason};
@@ -209,27 +209,49 @@ impl Given {
     }
 
     fn parse(&self, loader: &Loader) -> Result<NodeRef, XsltError> {
-        let error = match loader.parse_given(&self.bytes, self.uri.as_deref()) {
-            Ok(root) => return Ok(root),
-            Err(error) => error,
+        let uri = self.uri.as_deref();
+        let result = if self.is_stylesheet {
+            loader.parse_stylesheet(&self.bytes, uri)
+        } else {
+            loader.parse_input(&self.bytes, uri)
         };
-        let (location, message) = match &error {
+        let (error, left_out) = match result {
+            Ok(root) => return Ok(root),
+            Err(Unusable::Refused(entity, location)) => {
+                return Err(XsltError::EntityRefused {
+                    file: self.name.clone(),
+                    is_stylesheet: self.is_stylesheet,
+                    location: location.unwrap_or_else(Location::unknown),
+                    entity: entity.name,
+                    system_id: entity.system_id,
+                })
+            }
+            Err(Unusable::NotXml(error, left_out)) => (error, left_out),
+        };
+        let (location, mut message) = match &error {
             ResourceError::NotWellFormed {
                 message, position, ..
             } => (
-                position.as_ref().and_then(|at| {
-                    let line = usize::try_from(at.line).ok()?;
-                    Some(Location::new(line, usize::try_from(at.column).ok()?))
-                }),
-                message.clone(),
+                position.as_ref().and_then(location_of),
+                loader.names().shorten(message),
             ),
-            error => (None, error.to_string()),
+            error => (None, loader.names().shorten(&error.to_string())),
         };
+        // The declaration of an entity may be there.
+        if ["is not declared", "unrecognized entity"]
+            .iter()
+            .any(|text| message.contains(text))
+        {
+            for reason in left_out {
+                message.push_str("; ");
+                message.push_str(&reason);
+            }
+        }
         Err(XsltError::NotXml {
             file: self.name.clone(),
             is_stylesheet: self.is_stylesheet,
             location: location.unwrap_or_else(Location::unknown),
-            message: loader.names().shorten(&message),
+            message,
         })
     }
 }
@@ -300,7 +322,7 @@ impl Work {
             .with_functions(oxixml_fn::exslt::registry())
             .with_stack_size(STACK_SIZE);
         if let Some(uri) = &self.stylesheet.uri {
-            options = options.with_base_uri(uri);
+            options = options.with_base_uri(with_host(uri));
         }
         // Which of them are static is known only when the stylesheet is compiled. Other
         // ones have no effect here.

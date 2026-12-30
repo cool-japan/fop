@@ -9,6 +9,7 @@ use crate::paint::{Matrix, IDENTITY};
 use fop_context::{Context, StopReason};
 use fop_fonts::{FontKey, LoadedFace};
 use fop_resources::{ImageError, ImageFormat, ImageId, ImageInfo, Uri};
+use fop_types::font_metrics::StandardFont;
 use fop_types::{Color, Resource, Result};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -33,12 +34,15 @@ pub(super) struct Compiler<'a> {
     pub conversion: &'a Conversion,
     pub fonts: &'a Fonts<'a>,
     pub faces: HashMap<FontKey, Option<Arc<LoadedFace>>>,
+    /// The fonts for symbols that the one in `faces` does not have
+    pub symbols: HashMap<char, Option<Arc<LoadedFace>>>,
     /// Whether letters have to become shapes
     pub needs_outlines: bool,
     pub written: String,
     images: &'a Images<'a>,
     tint: Tint,
     notes: Vec<Note>,
+    pub lost_font: Option<StandardFont>,
     has_blend: bool,
     stopped: Option<StopReason>,
 }
@@ -256,11 +260,13 @@ pub(super) fn scene(
         conversion,
         fonts: &fonts,
         faces: HashMap::new(),
+        symbols: HashMap::new(),
         needs_outlines: false,
         written: String::new(),
         images: &images,
         tint: Tint::None,
         notes: std::mem::take(&mut images.found().notes),
+        lost_font: None,
         has_blend: false,
         stopped: None,
     };
@@ -292,6 +298,7 @@ pub(super) fn scene(
         text: compiler.written,
         number: number(),
         notes: compiler.notes,
+        lost_font: compiler.lost_font,
     }))
 }
 

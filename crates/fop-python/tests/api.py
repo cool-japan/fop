@@ -192,6 +192,61 @@ class Slow(io.RawIOBase):
         return min(len(data), 7)
 
 
+# PNG and JPEG draw all text. A font of the system is not used against the wish of the
+# caller, so there is an error that names the font (a decision of the owner for 0.2.0).
+def test_pictures_of_text_need_a_font():
+    text = PAGE % '<fo:block font-family="Helvetica">Hello</fo:block>'
+    for format in ["png", "jpeg"]:
+        with raises(fop.FopError, "the font Helvetica has to be drawn", "; to give a font, use fonts"):
+            engine().convert(text, format)
+        assert engine(fonts=[FONT]).convert(text, format)
+    error = caught(fop.FopError, lambda: engine().convert(text, "png"))
+    assert (error.kind, error.code) == ("conversion", "font-missing")
+    for format in ["pdf", "ps", "svg", "text"]:
+        assert engine().convert(text, format)
+
+
+# What the XML document of a stylesheet names itself is read only from allowed places (a
+# decision of the owner for 0.2.0).
+def test_external_entities():
+    show = SHEET.replace("concat(/a, $end)", "/a")
+    doctype = '<!DOCTYPE a [<!ENTITY e SYSTEM "%s">]>\n<a>&e;</a>'
+    with directory() as path:
+        (path / "in").mkdir()
+        (path / "in" / "part.txt").write_text("a part")
+        (path / "secret.txt").write_text("TOPSECRET")
+        inside, outside = doctype % "in/part.txt", doctype % "secret.txt"
+        for own, document in [
+            (engine(base_url=path), inside),
+            (engine(base_url=path, allow=[path / "in"]), outside),
+        ]:
+            error = caught(fop.DocumentError, lambda: own.convert(document, "text", stylesheet=show))
+            assert "the external entity &e; (" in str(error), error
+            assert "; to allow it, give the Engine the directory in allow" in str(error), error
+            assert (error.code, error.line, error.column) == ("external-entity", 2, 4)
+            assert "TOPSECRET" not in str(error)
+        allowed = engine(base_url=path, allow=[path / "in"])
+        assert b"a part" in allowed.convert(inside, "text", stylesheet=show)
+        asked = []
+
+        def resolver(uri, kind):
+            asked.append((uri, kind))
+            return b"from the resolver"
+
+        own = engine(resolver=resolver)
+        assert b"from the resolver" in own.convert(
+            doctype % "app:/x", "text", stylesheet=show
+        )
+        assert asked == [("app:/x", "input-entity")]
+        # Without its document type definition, a document can be used.
+        events = []
+        output = engine(events, base_url=path).convert(
+            '<!DOCTYPE a PUBLIC "-//X//EN" "a.dtd"><a>x</a>', "text", stylesheet=show
+        )
+        assert b"x" in output
+        assert ids(events) == ["xslt.dtd-not-read"], events
+
+
 def test_a_stream_that_fails():
     class Full(Exception):
         pass
@@ -207,7 +262,7 @@ def test_a_stream_that_fails():
         raise Full(f"page {number}")
 
     with raises(Full, "page 1"):
-        engine().write(PAGES, refuse, "png")
+        engine(fonts=[FONT]).write(PAGES, refuse, "png")
     # A stream that takes nothing would lose the output, or never end.
     class Nothing(io.RawIOBase):
         def __init__(self, answer):

@@ -7,7 +7,11 @@
 use crate::engine::{Conversion, Engine};
 use fop_context::{CollectSink, Context};
 use fop_core::FoTree;
-use fop_fonts::{events, FontPolicy, FontSet, FontSetBuilder, Origin, StandardFonts};
+use fop_fonts::{
+    events, standard_substitute, FontPolicy, FontSet, FontSetBuilder, LoadedFace, Origin,
+    StandardFonts,
+};
+use fop_types::font_metrics::StandardFont;
 use fop_types::{FopError, Result};
 use log::debug;
 use std::path::PathBuf;
@@ -58,8 +62,8 @@ pub enum RasterFormat {
 /// page when they are printed.
 ///
 /// The standard 14 fonts are drawn with fonts that have the same widths, such as
-/// Liberation, or with similar ones. They are looked for in the fonts of the conversion
-/// and then among those of the system.
+/// Liberation, or with similar ones out of those of the conversion. Only a renderer without
+/// a [conversion](Self::with_conversion) looks for them among the fonts of the system.
 #[derive(Clone)]
 pub struct RasterRenderer {
     /// Resolution in dots per inch
@@ -108,11 +112,10 @@ impl RasterRenderer {
     /// # Errors
     ///
     /// Those of [`Conversion::lay_out`], and if a page would become too large for the format
-    /// or for memory, or if there is text in a standard font and neither the conversion nor
-    /// the system has a font to draw it with
+    /// or for memory, or [`FopError::FontMissing`] if there is text in a standard font and no
+    /// font to draw it with
     pub fn convert(&self, fo_tree: &FoTree, format: RasterFormat) -> Result<Vec<Vec<u8>>> {
-        let conversion = self.conversion.clone();
-        let conversion = conversion.unwrap_or_else(Conversion::standard);
+        let conversion = self.conversion();
         let mut files = Vec::new();
         let each = |_, file| {
             files.push(file);
@@ -136,16 +139,19 @@ impl RasterRenderer {
         format: RasterFormat,
         each: F,
     ) -> RasterPageSink<'a, F> {
-        let conversion = self.conversion.clone();
-        let conversion = conversion.unwrap_or_else(Conversion::standard);
+        let conversion = self.conversion();
         RasterPageSink::new(fo_tree, &conversion, self.clone(), format, each)
     }
 
+    fn conversion(&self) -> Conversion {
+        let given = self.conversion.clone();
+        given.unwrap_or_else(|| Conversion::standard().drawn_with_system_fonts())
+    }
+
     /// Finds the glyphs for the texts of a document.
-    fn glyphs(&self, conversion: &Conversion) -> Glyphs {
-        let system = self
-            .conversion
-            .is_none()
+    fn glyphs(conversion: &Conversion) -> Glyphs {
+        let system = conversion
+            .draws_with_system_fonts()
             .then(|| Engine::new(Arc::clone(&system_fonts().set)));
         let system = system.map(|engine| engine.conversion(Context::default(), POLICY));
         let set = conversion.services().fonts.fonts().set();
@@ -253,6 +259,12 @@ fn system_fonts() -> &'static SystemFonts {
             unusable: unusable.collect(),
         }
     })
+}
+
+/// The font of the system that can stand in for a standard one
+pub(crate) fn system_substitute(font: StandardFont) -> Option<Arc<LoadedFace>> {
+    let set = &system_fonts().set;
+    standard_substitute(set, font).and_then(|id| set.face(id))
 }
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
 //! What is written into the files
 
-use super::{ids, pdf, ps, svg, svg_page};
+use super::{ids, pdf, pdf_of, ps, svg, svg_page};
 use crate::pdf::{PdfCompliance, PdfDocument, PdfRenderer, PdfValidator, ValidationResult};
 use crate::sheet::{page, Nodes, Sheet};
 use crate::svg::base64_encode;
@@ -405,7 +405,7 @@ fn lines_around_letters_fit_them() {
         }
         let image = svg(r#"width="100" height="50""#, &content);
         let nodes = sheet.image(image, [0.0, 0.0, 100.0, 50.0]);
-        let file = valid(&pdf(&sheet, nodes));
+        let file = valid(&pdf_of(&sheet.conversion, &sheet, nodes));
         (file.contains("(Sum) Tj"), file.contains("\nS\n"))
     };
     let stroke = r#"stroke="red""#;

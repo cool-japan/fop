@@ -16,6 +16,42 @@ fn contains(data: &[u8], needle: &str) -> bool {
         .any(|part| part == needle.as_bytes())
 }
 
+#[path = "../../crates/fop-fonts/tests/support/build_font.rs"]
+#[allow(dead_code)]
+mod build_font;
+
+/// PNG and JPEG draw all text, and use no font of the system that nobody has asked for (a
+/// decision of the owner for 0.2.0), so they need a font that is given.
+fn with_font() -> Context {
+    let letters: String = (' '..='~').collect();
+    let font = build_font::FontBuilder::new("Boxes").chars(&letters, 500);
+    Context::new().with_font_bytes(font.build())
+}
+
+/// Without a font there is an error that names it, and nothing is written.
+#[test]
+fn pictures_of_text_need_a_font() {
+    let fo = document("<fo:block font-family=\"monospace\">Hello</fo:block>");
+    let directory = directory();
+    for (format, name) in [(Format::Png, "PNG"), (Format::Jpeg, "JPEG")] {
+        let output = Output::to_file(format, directory.path().join("out"));
+        let error = process(Input::text(&fo), output, &Context::new()).expect_err("test: no font");
+        assert_eq!(error.kind(), ErrorKind::Conversion);
+        assert_eq!(error.code(), Some(fop::Error::FONT_MISSING));
+        assert_eq!(
+            error.explain(),
+            format!(
+                "Failed to render {name}: the font Courier has to be drawn, but there is no font \
+                 file that can stand in for it; give one with the same widths, such as \
+                 Liberation Mono, or allow the fonts of the system"
+            )
+        );
+        assert_eq!(names(&directory), [""; 0]);
+        let (_, report) = convert(Input::text(&fo), format, &with_font()).expect("test: a font");
+        assert_eq!(ids(&report), [""; 0]);
+    }
+}
+
 #[test]
 fn every_format() {
     let fo = document("<fo:block>Hello</fo:block>");
@@ -27,7 +63,7 @@ fn every_format() {
         (Format::Jpeg, b"\xff\xd8\xff"),
         (Format::Text, b"Hello"),
     ] {
-        let (data, report) = match convert(Input::text(&fo), format, &Context::new()) {
+        let (data, report) = match convert(Input::text(&fo), format, &with_font()) {
             Ok(result) => result,
             Err(error) => panic!("{format:?}: {}", error.explain()),
         };
@@ -47,7 +83,7 @@ fn a_file_for_each_page() {
     let fo = two_pages();
     let path = directory.path().join("out.png");
     let output = Output::to_file(Format::Png, &path);
-    let report = process(Input::text(&fo), output, &Context::new()).expect("test: converted");
+    let report = process(Input::text(&fo), output, &with_font()).expect("test: converted");
     let second = directory.path().join("out-page2.png");
     assert_eq!(report.files, [path.clone(), second.clone()]);
     assert_eq!(names(&directory), ["out-page2.png", "out.png"]);
@@ -75,7 +111,7 @@ fn pages_for_a_function() {
         },
         &mut add,
     );
-    process(Input::text(&fo), output, &Context::new()).expect("test: converted");
+    process(Input::text(&fo), output, &with_font()).expect("test: converted");
     assert_eq!(pages.len(), 2);
     for (index, (number, page)) in pages.iter().enumerate() {
         assert_eq!(*number, index + 1);
@@ -101,7 +137,7 @@ fn pages_for_a_function() {
 /// One picture cannot show two pages, and no page is left out.
 #[test]
 fn two_pages_for_one_picture() {
-    let error = convert(Input::text(two_pages()), Format::Png, &Context::new());
+    let error = convert(Input::text(two_pages()), Format::Png, &with_font());
     let error = error.expect_err("test: refused");
     assert!(error.to_string().contains("2 pages"), "{error}");
 }
@@ -166,7 +202,7 @@ fn quality_of_jpeg() {
             quality: Some(quality),
             ..JpegOptions::default()
         };
-        convert(Input::text(&fo), options, &Context::new()).map(|(data, _)| data.len())
+        convert(Input::text(&fo), options, &with_font()).map(|(data, _)| data.len())
     };
     assert!(size(5).expect("test: small") < size(100).expect("test: large"));
     for quality in [0, 101] {

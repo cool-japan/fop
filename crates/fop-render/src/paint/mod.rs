@@ -33,13 +33,18 @@ pub(crate) use vector::{
     is_vector, Abilities, Brush, Course, Gradient, Group, Line, Placed, Spread, TileUse, Vectors,
 };
 
-use crate::engine::Conversion;
-use fop_context::{Context, Event, EventId, Severity};
+use crate::engine::{Conversion, Engine};
+use fop_context::{CollectSink, Context, Event, EventId, Severity};
 use fop_core::FoTree;
-use fop_fonts::ShapedLine;
+use fop_fonts::{
+    FontError, FontKey, FontPolicy, FontRequest, FontSet, GlyphId, LoadedFace, ShapedLine,
+    StandardFonts, TextStyle,
+};
 use fop_layout::area::{PageNode, PageNodeKind};
 use fop_resources::ImageId;
-use fop_types::Result;
+use fop_types::font_metrics::StandardFont;
+use fop_types::{FopError, Length, Result};
+use std::sync::Arc;
 
 /// `fox:alt-text` of the image that an area shows, or what an SVG picture in the document says
 /// about itself
@@ -49,6 +54,54 @@ pub(crate) fn alternative_text<'t>(fo: &'t FoTree, node: &PageNode) -> Option<&'
     }
     let access = fo.get(node.node?)?.accessibility.as_deref()?;
     access.alternative_text.as_deref()
+}
+
+/// The error if a standard font has to be drawn and no font can stand in for it
+pub(crate) fn font_missing(font: StandardFont) -> FopError {
+    let name = font.name();
+    let similar = match name {
+        _ if name.starts_with("Helvetica") => "Liberation Sans",
+        _ if name.starts_with("Times") => "Liberation Serif",
+        _ if name.starts_with("Courier") => "Liberation Mono",
+        "Symbol" => "Standard Symbols PS",
+        _ => "D050000L",
+    };
+    FopError::FontMissing {
+        font: name,
+        similar,
+    }
+}
+
+/// A font that is not one of the standard ones and has this character
+pub(crate) fn face_with(set: &Arc<FontSet>, c: char) -> Result<Option<(Arc<LoadedFace>, GlyphId)>> {
+    // An outline is no copy of a font, so its licence does not matter.
+    let policy = FontPolicy {
+        need_embedding: false,
+        standard_fonts: StandardFonts::MustEmbed,
+    };
+    // Quietly: the caller knows what else to do.
+    let context = Context::builder().sink(Arc::new(CollectSink::default()));
+    let context = context.build().unwrap_or_default();
+    let conversion = Engine::new(Arc::clone(set)).conversion(context, policy);
+    let services = conversion.services();
+    let shape = |family: &str| {
+        let style = TextStyle::new(FontRequest::new(family), Length::from_pt(12.0));
+        let text = c.to_string();
+        services.fonts.shape_line(services.ctx, &text, &style)
+    };
+    // The font without a name is Helvetica, for which there may be no other.
+    let line = match shape("") {
+        Err(FontError::MustEmbed(_)) => match set.families().next() {
+            Some(family) => shape(family)?,
+            None => return Ok(None),
+        },
+        line => line?,
+    };
+    let glyph = line.positions().find(|glyph| !glyph.missing);
+    Ok(glyph.and_then(|glyph| match glyph.font {
+        FontKey::Face(id) => Some((set.face(id)?, glyph.glyph)),
+        FontKey::Standard(_) => None,
+    }))
 }
 
 /// A rectangle in points; `x` and `y` are its top left corner.

@@ -29,9 +29,12 @@ fn example_directory() -> (Dir, OsString) {
         "swiss.xml",
         "<hyphenation-info><patterns>n1b</patterns></hyphenation-info>",
     );
-    for name in ["fonts", "pictures"] {
+    for name in ["fonts", "pictures", "chapters"] {
         std::fs::create_dir(dir.path(name)).expect("test: mkdir");
     }
+    dir.write("chapters/one.xml", "<chapter/>");
+    let book = "<!DOCTYPE book [<!ENTITY one SYSTEM 'chapters/one.xml'>]><book>&one;</book>";
+    dir.write("book.xml", book);
     std::os::unix::fs::symlink(assert_cmd::cargo::cargo_bin!("fop"), dir.path("bin/fop"))
         .expect("test: symlink");
     (dir, path)

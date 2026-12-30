@@ -281,7 +281,7 @@ still be unusable.
 | Encryption | Passwords on the command line can be seen by other users of the computer; in a configuration file they are plain text. Encrypted files cannot be checked with `--render-verify` |
 | SVG | Fonts are named, not embedded. Without them, a viewer shows other letters, but in the right places; Arabic and Indian words have one place each. Links to other pages are left out (warning). There is no `<title>` for the document |
 | PostScript | The standard fonts have to be in the printer. Other fonts are embedded as outlines (type 3), which printers do not hint. A character without a font is printed as a box. Transparent colours are mixed with white, not with what lies beneath. No EPS, duplex or tray options, and no title or date in the comments of the file |
-| PNG, JPEG | The standard fonts are drawn with similar ones of the system, such as Liberation, even with `--no-system-fonts` (warning `fonts.system-font-used`); without any, the conversion of such a text fails. Characters that only a coloured font of the system has, such as many emoji, are shown, but with the warning `fonts.glyph-missing`; glyphs of the font table `SVG ` have one colour |
+| PNG, JPEG | The standard fonts are drawn with similar ones, such as Liberation, of the files given or of the system. Without any, or if there is none in the files given and `--no-system-fonts` forbids those of the system, the conversion of such a text fails; symbols such as ● come from any font that has them. Characters that only a coloured font of the system has, such as many emoji, are shown, but with the warning `fonts.glyph-missing`; glyphs of the font table `SVG ` have one colour |
 | Plain text | Borders are not drawn, and there are no options for the encoding or the pitch |
 
 ## Command line, XSLT and bindings
@@ -299,6 +299,20 @@ still be unusable.
   not the length of a string or of a sequence, or the memory for many of them at once: a
   hostile stylesheet that makes them longer and longer uses up the memory before the time
   limit ends it. Run those of strangers in a process with a limit of its own.
+- XInclude is not supported: `xi:include` in the document of `-xml` has no effect (warning
+  `xslt.xinclude-not-read`). External entities of that document are refused without `--allow`
+  or a catalog, and a document type definition is then left out (warning
+  `xslt.dtd-not-read`), with its entities and default values. Text that `parse-xml()` parses
+  cannot have external entities. A stylesheet that calls it can be named in
+  `stylesheet-location` of `transform()` by a relative URI only. The one exception is an absolute
+  `file:` URI in `stylesheet-base-uri` of `transform()`: there such a text can name files in the
+  directory of that URI and below it, whatever `--allow` says.
+- An entity in the document whose text is only references to external entities, such as
+  `<!ENTITY all "&one;&two;">`, is an error that calls these undeclared, also with `--allow`. It
+  works if there is an element around them, or if the document names them itself.
+- What a stylesheet loads with `document()`, `doc()` or `unparsed-text()` is subject to `--allow`
+  only, also if the address comes from the data; see
+  [FOP as a service](README.md#documents-of-strangers).
 - The time limit and Ctrl-C work at any moment, except while the document is parsed and while
   one filter of an SVG picture is calculated. A filter does not begin if the time that is left
   is not enough for it. While `--validate` checks the PDF, Ctrl-C works, but the time limit only

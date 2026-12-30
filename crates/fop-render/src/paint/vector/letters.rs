@@ -3,7 +3,7 @@
 use super::compile::Compiler;
 use super::fonts::{clusters, direction, FontUse, Letters, Placed};
 use super::{concat_all, matrix, Note, Op};
-use crate::paint::{inverse, outline_of, Drawing, Matrix, Segment};
+use crate::paint::{face_with, inverse, outline_of, Drawing, Matrix, Segment};
 use fop_fonts::{standard_substitute, FontKey, GlyphId, LoadedFace};
 use fop_types::font_metrics::StandardFont;
 use fop_types::Color;
@@ -276,8 +276,34 @@ impl Compiler<'_> {
             FontKey::Standard(font) => standard_substitute(set, font),
         };
         let face = id.and_then(|id| set.face(id));
+        #[cfg(feature = "raster")]
+        let face = face.or_else(|| match font {
+            FontKey::Standard(font) if self.conversion.draws_with_system_fonts() => {
+                crate::raster::system_substitute(font)
+            }
+            _ => None,
+        });
         self.faces.insert(font, face.clone());
         face
+    }
+
+    /// The font for the outline of a glyph. Another one is better than none for a symbol.
+    fn face_of(&mut self, font: FontKey, glyph: &Glyph) -> Option<Arc<LoadedFace>> {
+        let face = self.face(font);
+        let c = glyph.text.chars().next();
+        let (FontKey::Standard(font), Some(c)) = (font, c) else {
+            return face;
+        };
+        let has_it = |face: &Arc<LoadedFace>| face.glyph(c).is_some_and(|it| it != GlyphId(0));
+        if !font.is_symbolic() || face.as_ref().is_some_and(has_it) {
+            return face;
+        }
+        let set = self.conversion.services().fonts.fonts().set();
+        let other = self.symbols.entry(c).or_insert_with(|| {
+            let found = face_with(set, c).ok().flatten();
+            found.map(|(face, _)| face)
+        });
+        other.clone().or(face)
     }
 
     /// The outlines of the letters. If a standard font has none, the letters are written in
@@ -291,7 +317,7 @@ impl Compiler<'_> {
     ) -> Option<Path> {
         let mut builder = PathBuilder::new();
         for glyph in glyphs {
-            let Some(face) = self.face(glyph.font) else {
+            let Some(face) = self.face_of(glyph.font, glyph) else {
                 let FontKey::Standard(font) = glyph.font else {
                     continue;
                 };
@@ -301,7 +327,9 @@ impl Compiler<'_> {
                      matters",
                     font.name()
                 )));
-                if let Some(color) = plain.filter(|_| !self.needs_outlines) {
+                if self.needs_outlines {
+                    self.lost_font.get_or_insert(font);
+                } else if let Some(color) = plain {
                     self.glyphs(glyphs, (color, is_small_caps), to_scene, ops);
                 }
                 return None;

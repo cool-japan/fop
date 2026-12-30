@@ -137,7 +137,17 @@ fn raise(py: Python<'_>, error: &Error) -> PyResult<PyErr> {
         ErrorKind::Event => &all.stopped,
         _ => &all.fop,
     };
-    let raised = class.bind(py).call1((error.explain(),))?;
+    let advice = match error.code() {
+        Some(Error::EXTERNAL_ENTITY) => {
+            "; to allow it, give the Engine the directory in allow, a resolver or catalogs"
+        }
+        Some(Error::FONT_MISSING) => {
+            "; to give a font, use fonts, font_dirs or system_fonts=True of the Engine"
+        }
+        _ => "",
+    };
+    let message = format!("{}{advice}", error.explain());
+    let raised = class.bind(py).call1((message,))?;
     raised.setattr("kind", error.kind().name())?;
     raised.setattr("file", error.file())?;
     raised.setattr("line", error.location().map(|place| place.line))?;

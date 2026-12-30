@@ -216,13 +216,16 @@ class Engine:
             fonts: Paths of TrueType or OpenType files and collections, or their
                 bytes.
             font_dirs: Directories with fonts, searched recursively.
-            system_fonts: Whether to use the fonts that are installed.
+            system_fonts: Whether to use the fonts that are installed. Without them,
+                PNG and JPEG need a font of ``fonts`` or ``font_dirs`` for all text.
             config: A configuration file of Apache FOP.
             base_url: What relative references are relative to: a URI, a file or a
                 directory.
-            allow: Files, and directories below which documents may read files.
-            resolver: Called with a URI and a kind such as ``"image"`` or
-                ``"stylesheet"``. Returns bytes, or ``None`` if it does not have the
+            allow: Files, and directories below which documents may read files, also
+                those that an XML document names as external entities.
+            resolver: Called with a URI and a kind such as ``"image"``,
+                ``"stylesheet"`` or ``"input-entity"`` (what the XML document of a
+                stylesheet brings in as an external entity or a DTD). Returns bytes, or ``None`` if it does not have the
                 resource; then ``allow`` decides.
             catalogs: XML catalogs for stylesheets and XML documents.
             hyphenation: Languages such as ``de`` and files with patterns.

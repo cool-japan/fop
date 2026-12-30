@@ -2,16 +2,17 @@
 
 use super::canvas::{path, solid, Canvas};
 use super::emoji::{ColorFont, Colored, PictureFonts};
-use crate::engine::{Conversion, Engine};
-use crate::paint::{outline_of, Drawing, FontProblems, Item, Shape, TextRun, TextSource};
+use crate::engine::Conversion;
+use crate::paint::{
+    face_with, font_missing, outline_of, Drawing, FontProblems, Item, Shape, TextRun, TextSource,
+};
 use crate::paint::{readable, win_ansi_char};
-use fop_context::{CollectSink, Context, Event, Severity};
+use fop_context::Context;
 use fop_fonts::{
-    events, postscript_name, standard_substitute, FontKey, FontPolicy, FontRequest, FontSet,
-    GlyphId, LoadedFace, Origin, PlacedGlyph, StandardFonts, TextStyle,
+    postscript_name, standard_substitute, FontKey, FontSet, GlyphId, LoadedFace, PlacedGlyph,
 };
 use fop_types::font_metrics::{StandardFont, StandardGlyph};
-use fop_types::{FopError, Length, Result};
+use fop_types::Result;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use tiny_skia::{FillRule, Path, PathBuilder};
@@ -69,7 +70,7 @@ pub(super) enum Source {
 /// a limit.
 pub(super) struct Glyphs {
     layout: Conversion,
-    /// Shows characters that the fonts of the layout lack
+    /// Shows characters that the fonts of the layout lack, and standard fonts
     system: Option<Conversion>,
     /// Shows characters that no other font has
     pictures: Option<PictureFonts>,
@@ -588,26 +589,21 @@ impl Glyphs {
                 advance: width,
             }));
         };
-        let own = self.substitute(conversion, font)?;
-        let own_glyph = own.glyph(c).filter(|&glyph| glyph != GlyphId(0));
-        // Any other font is better than none, above all for symbols.
-        let other = || -> Result<_> {
-            let set = conversion.services().fonts.fonts().set();
-            match face_for(set, c)? {
-                None => {
-                    let found = face_for(&super::system_fonts().set, c)?;
-                    if let Some((face, _)) = &found {
-                        self.report_system_font(conversion, font, face)?;
-                    }
-                    Ok(found)
-                }
-                found => Ok(found),
+        let own = self.substitute(conversion, font);
+        let own_glyph = own.as_ref().ok().and_then(|own| {
+            let glyph = own.glyph(c).filter(|&glyph| glyph != GlyphId(0))?;
+            Some((Arc::clone(own), glyph))
+        });
+        // Any other font is better than none for a symbol. Letters have to be alike.
+        let mut found = own_glyph;
+        for set in self.sets(conversion) {
+            if found.is_none() && (own.is_ok() || font.is_symbolic()) {
+                found = face_with(&set, c)?;
             }
-        };
-        let found = match own_glyph {
-            Some(glyph) => Some((own, glyph)),
-            None => other()?,
-        };
+        }
+        if found.is_none() {
+            own?;
+        }
         let drawing = found.and_then(|(face, glyph)| {
             let drawing = outline_of(&face, glyph, &c.to_string()).ok()?;
             Some((drawing, 1000.0 / f64::from(face.units_per_em().max(1))))
@@ -631,7 +627,7 @@ impl Glyphs {
             font.name(),
             glyph,
             &c.to_string(),
-            "no font of the system has it",
+            "no font that may be used has it",
         )?;
         Ok(None)
     }
@@ -644,72 +640,20 @@ impl Glyphs {
         if let Some(face) = self.standard.get(&font) {
             return Ok(Arc::clone(face));
         }
-        let find = |set: &FontSet| standard_substitute(set, font).and_then(|id| set.face(id));
-        let set = conversion.services().fonts.fonts().set();
-        let own = find(set);
-        let is_own = own.is_some();
-        let face = own.or_else(|| find(&super::system_fonts().set));
-        let face = face.ok_or_else(|| {
-            FopError::Generic(format!(
-                "PNG and JPEG output needs fonts, but none that can stand in for {} is installed \
-                 on this system or was added",
-                font.name()
-            ))
-        })?;
-        if !is_own {
-            self.report_system_font(conversion, font, &face)?;
-        }
+        let find = |set: Arc<FontSet>| standard_substitute(&set, font).and_then(|id| set.face(id));
+        let face = self.sets(conversion).into_iter().find_map(find);
+        let face = face.ok_or_else(|| font_missing(font))?;
         self.standard.insert(font, Arc::clone(&face));
         Ok(face)
     }
 
-    /// Reports that a font of the system stands in for a standard one, if the caller has
-    /// chosen fonts without those of the system.
-    fn report_system_font(
-        &self,
-        conversion: &Conversion,
-        font: StandardFont,
-        face: &LoadedFace,
-    ) -> Result<()> {
-        let mut faces = conversion.services().fonts.fonts().set().faces();
-        let is_expected =
-            self.system.is_some() || faces.any(|(_, face)| face.origin == Origin::System);
-        if is_expected {
-            return Ok(());
-        }
-        let (font, name) = (font.name(), postscript_name(face));
-        let message = format!(
-            "{font} is drawn with {name}, a font of the system, because there is no similar font \
-             among those that may be used"
-        );
-        let event = Event::new(events::SYSTEM_FONT_USED, Severity::Warning, message)
-            .with_param("subject", font)
-            .with_param("substitute", name);
-        conversion.context().report(event)?;
-        Ok(())
+    /// The fonts that can stand in for a standard one, the best first
+    fn sets(&self, conversion: &Conversion) -> Vec<Arc<FontSet>> {
+        let conversions = [Some(conversion), self.system.as_ref()];
+        let conversions = conversions.into_iter().flatten();
+        let sets = conversions.map(|of| Arc::clone(of.services().fonts.fonts().set()));
+        sets.collect()
     }
-}
-
-/// A font that is not one of the standard ones and has this character
-fn face_for(set: &Arc<FontSet>, c: char) -> Result<Option<(Arc<LoadedFace>, GlyphId)>> {
-    let policy = FontPolicy {
-        standard_fonts: StandardFonts::MustEmbed,
-        ..super::POLICY
-    };
-    // Quietly: the caller knows what else to do.
-    let context = Context::builder().sink(Arc::new(CollectSink::default()));
-    let context = context.build().unwrap_or_default();
-    let conversion = Engine::new(Arc::clone(set)).conversion(context, policy);
-    let services = conversion.services();
-    let style = TextStyle::new(FontRequest::new(""), Length::from_pt(12.0));
-    let line = services
-        .fonts
-        .shape_line(services.ctx, &c.to_string(), &style)?;
-    let glyph = line.positions().find(|glyph| !glyph.missing);
-    Ok(glyph.and_then(|glyph| match glyph.font {
-        FontKey::Face(id) => Some((set.face(id)?, glyph.glyph)),
-        FontKey::Standard(_) => None,
-    }))
 }
 
 /// The character that a standard font has at this code

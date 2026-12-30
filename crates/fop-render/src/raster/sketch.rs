@@ -32,12 +32,9 @@ impl fmt::Debug for Tools {
 impl Sketchbook {
     /// Tools that nobody uses. A sketch can need others while it is drawn.
     pub fn take(&mut self, conversion: &Conversion) -> Tools {
-        self.ready.pop().unwrap_or_else(|| {
-            let renderer = RasterRenderer::new(72).with_conversion(conversion);
-            Tools {
-                glyphs: renderer.glyphs(conversion),
-                pictures: Pictures::new(DocumentImages::of(conversion)),
-            }
+        self.ready.pop().unwrap_or_else(|| Tools {
+            glyphs: RasterRenderer::glyphs(conversion),
+            pictures: Pictures::new(DocumentImages::of(conversion)),
         })
     }
 

@@ -158,7 +158,7 @@ impl<'a, F: FnMut(usize, Vec<u8>) -> Result<()>> RasterPageSink<'a, F> {
         Self {
             walker: PageWalker::new(fo_tree, conversion),
             held: HeldPages::default(),
-            glyphs: renderer.glyphs(conversion),
+            glyphs: RasterRenderer::glyphs(conversion),
             pictures: Pictures::new(DocumentImages::of(conversion)),
             renderer,
             format,

@@ -11,8 +11,8 @@ use fop::{Context, Event, EventSink, Input, Limits, Output, Report, Severity};
 use fop_context::CollectSink;
 use fop_fonts::{events::UNREADABLE, FontSetBuilder};
 use fop_resources::{
-    AccessPolicy, MemoryResolver, PolicyResolver, ResourceData, ResourceError, ResourceRequest,
-    ResourceResolver, Uri,
+    AccessPolicy, MemoryResolver, PolicyResolver, ResourceData, ResourceError, ResourceKind,
+    ResourceRequest, ResourceResolver, Uri,
 };
 use serde_json::Value;
 use std::borrow::Cow;
@@ -706,7 +706,14 @@ impl ResourceResolver for Resources {
         if request.uri.scheme() == "data" {
             self.data.resolve(request)
         } else {
-            self.memory.resolve(request)
+            let found = self.memory.resolve(request);
+            found.map_err(|error| match (request.kind, error) {
+                // The page has to allow what a document wants to bring in.
+                (ResourceKind::InputEntity, ResourceError::NotFound) => {
+                    ResourceError::Invalid("addResource has to add it first".into())
+                }
+                (_, error) => error,
+            })
         }
     }
 }

@@ -71,10 +71,12 @@ struct Gap {
 }
 
 /// Read a PDF back and rasterize every page, before each of which `check` is called. What
-/// cannot be drawn is not checked, and becomes one event however many pages have it.
+/// cannot be drawn is not checked, and becomes one event however many pages have it. Without the
+/// fonts of the system, only the letters of embedded fonts are drawn.
 pub fn render(
     pdf: &[u8],
     dpi: Option<u32>,
+    system_fonts: bool,
     check: impl Fn() -> CliResult<()>,
     report: impl Fn(Event) -> CliResult<()>,
 ) -> CliResult<Rendering> {
@@ -82,6 +84,11 @@ pub fn render(
         .or_error(ErrorKind::Validation, || {
             "Render-verify: the generated PDF cannot be read".to_string()
         })?;
+    let renderer = if system_fonts {
+        renderer
+    } else {
+        renderer.without_system_fonts()
+    };
     let mut gaps: Vec<Gap> = Vec::new();
     for problem in renderer.diagnostics() {
         gaps.push(Gap {

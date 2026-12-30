@@ -168,7 +168,7 @@ impl Pixels {
         });
         self.sketches.give_back(tools);
         match picture {
-            Err(FopError::Stopped(reason)) => Err(reason.into()),
+            Err(error @ (FopError::Stopped(_) | FopError::FontMissing { .. })) => Err(error),
             // The rest of the document does not depend on it.
             Err(error) => {
                 self.note(Note::simplified(format!(

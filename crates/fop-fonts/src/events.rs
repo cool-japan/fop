@@ -23,9 +23,6 @@ pub const NOT_SHAPED: EventId = EventId::new("fonts.not-shaped");
 pub const EMBEDDING_FORBIDDEN: EventId = EventId::new("fonts.embedding-forbidden");
 /// Only the default instance of a variable font is used
 pub const VARIABLE_DEFAULT_ONLY: EventId = EventId::new("fonts.variable-default-only");
-/// A standard font is drawn with one of the system, although the program that converts the
-/// document does not use the fonts of the system
-pub const SYSTEM_FONT_USED: EventId = EventId::new("fonts.system-font-used");
 
 #[cfg(test)]
 mod tests {
@@ -46,7 +43,6 @@ mod tests {
             NOT_SHAPED,
             EMBEDDING_FORBIDDEN,
             VARIABLE_DEFAULT_ONLY,
-            SYSTEM_FONT_USED,
         ]
         .map(|id| (id.as_str(), apache_key(id)));
         assert_eq!(
@@ -61,7 +57,6 @@ mod tests {
                 ("fonts.not-shaped", None),
                 ("fonts.embedding-forbidden", None),
                 ("fonts.variable-default-only", None),
-                ("fonts.system-font-used", None),
             ]
         );
     }
