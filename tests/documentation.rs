@@ -204,6 +204,21 @@ fn every_crate_has_the_licence_and_the_notice() {
     }
 }
 
+/// `[workspace.lints]` forbids `unsafe` and warns of `unwrap()`, but only in packages that ask
+/// for it.
+#[test]
+fn every_crate_takes_the_lints_of_the_workspace() {
+    let root = read("Cargo.toml");
+    assert!(root.contains("\nunsafe_code = \"forbid\"\n"));
+    assert!(root.contains("\nunwrap_used = \"warn\"\n"));
+    let packages = entries("crates").into_iter();
+    for manifest in packages.map(|package| read(package.join("Cargo.toml"))) {
+        let takes_them = manifest.contains("\n[lints]\nworkspace = true\n");
+        assert!(takes_them, "{:?}", manifest.lines().nth(1));
+    }
+    assert!(root.contains("\n[lints]\nworkspace = true\n"));
+}
+
 /// The packages declare Apache-2.0, so the text has to be that licence, word for
 /// word. Only the line that the licence tells users to fill in may differ. The
 /// hash is that of <https://www.apache.org/licenses/LICENSE-2.0.txt> without its

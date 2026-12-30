@@ -13,6 +13,9 @@ categories = ["text-processing", "rendering"]
 keywords = ["xsl-fo", "fonts", "shaping", "typography"]
 readme = "README.md"
 
+[lints]
+workspace = true
+
 [features]
 default = ["segment-icu", "system-fonts"]
 # Scanning directories, and the font directories of the platform

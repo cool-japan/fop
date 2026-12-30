@@ -13,6 +13,9 @@ categories = ["text-processing", "data-structures"]
 keywords = ["xsl-fo", "types", "length", "color", "expression"]
 readme = "README.md"
 
+[lints]
+workspace = true
+
 [dependencies]
 thiserror = { workspace = true }
 log = { workspace = true }

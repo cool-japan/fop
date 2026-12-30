@@ -42,9 +42,6 @@ properties and index elements. They are to give a warning or an error.
 
 ## Open questions for the owner
 
-- `Cargo.lock` is ignored by git, although the repository ships a program, a
-  wheel and an npm package. Without it, a release cannot be rebuilt exactly, and
-  the cache key of the npm workflow does not follow the dependencies.
 - The origin of the documents in `tests/integration/fixtures` is not recorded, and
   neither is that of the widths in `crates/fop-pdf-renderer/src/font/standard14.rs`.
 - How much of the code named in `NOTICE` is derived from Apache FOP in the legal
@@ -59,7 +56,6 @@ properties and index elements. They are to give a warning or an error.
   the place, and the document goes on without the object, as for a picture that is missing.
 - `xml:id` as a target of references. Proposal: a warning, because XSL-FO only defines `id`.
 - Times of the steps in `Report` and in `Result` of Python. Proposal: yes, later.
-- `[workspace.lints]` with `unsafe_code = "forbid"` and `clippy::unwrap_used`. Proposal: yes.
 - An address for reports of weaknesses (`SECURITY.md`), and a README for `fop-xslt` before it
   is published. Proposal: both before the release.
 - The PDF reader takes the colours of ICC profiles as device colours, which `--render-verify`

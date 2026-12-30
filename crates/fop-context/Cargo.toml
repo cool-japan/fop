@@ -13,6 +13,9 @@ categories = ["text-processing"]
 keywords = ["xsl-fo", "cancellation", "limits", "events"]
 readme = "README.md"
 
+[lints]
+workspace = true
+
 [dependencies]
 fop-types = { workspace = true }
 log = { workspace = true }

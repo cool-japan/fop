@@ -39,6 +39,15 @@ homepage = "https://github.com/cool-japan/fop"
 # The highest rust-version among the dependencies, which aes 0.9 declares.
 rust-version = "1.89"
 
+# Each crate takes these with `[lints] workspace = true`.
+[workspace.lints.rust]
+# Not one crate has unsafe code of its own. `deny` is in fop-python and fop-wasm, see there.
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+# Tests may use it, see clippy.toml.
+unwrap_used = "warn"
+
 [package]
 name = "fop"
 version.workspace = true
@@ -54,6 +63,9 @@ keywords = ["xsl-fo", "pdf", "formatter", "xml", "typography"]
 readme = "README.md"
 rust-version.workspace = true
 exclude = ["/.github", "/.gitignore", "/TODO.md", "/deny.toml"]
+
+[lints]
+workspace = true
 
 [features]
 default = ["config", "fs", "gif", "hyphenation", "raster", "segment-icu", "system-fonts", "tiff", "xslt"]

@@ -13,6 +13,9 @@ categories = ["text-processing", "rendering"]
 keywords = ["xsl-fo", "layout", "typesetting", "page-layout"]
 readme = "README.md"
 
+[lints]
+workspace = true
+
 # Off by default: the front ends choose what a program contains
 [features]
 system-fonts = ["fop-fonts/system-fonts"]

@@ -13,6 +13,9 @@ categories = ["text-processing", "parser-implementations"]
 keywords = ["xsl-fo", "xml", "parser", "formatting-objects"]
 readme = "README.md"
 
+[lints]
+workspace = true
+
 [dependencies]
 fop-types = { workspace = true }
 oxixml-fo = { workspace = true }

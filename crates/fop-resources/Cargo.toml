@@ -13,6 +13,9 @@ categories = ["multimedia::images", "text-processing"]
 keywords = ["xsl-fo", "uri", "images", "resources"]
 readme = "README.md"
 
+[lints]
+workspace = true
+
 [features]
 default = ["fs", "gif", "tiff"]
 # Reading files below directories that the caller allows

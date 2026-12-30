@@ -1,0 +1,2 @@
+# For the lint `unwrap_used` in [workspace.lints] of Cargo.toml
+allow-unwrap-in-tests = true

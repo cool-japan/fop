@@ -13,6 +13,9 @@ categories = ["rendering", "graphics"]
 keywords = ["pdf", "rendering", "xsl-fo", "svg", "postscript"]
 readme = "README.md"
 
+[lints]
+workspace = true
+
 [features]
 default = ["raster"]
 # Images contain the outlines of the letters, also of the standard fonts, which only

@@ -19,6 +19,9 @@ path = "src/main.rs"
 # The library has the same name, and one would overwrite the pages of the other
 doc = false
 
+[lints]
+workspace = true
+
 [features]
 default = ["xslt"]
 # --xml and --xsl

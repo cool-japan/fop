@@ -19,6 +19,9 @@ publish = false
 name = "fop_python"
 crate-type = ["cdylib", "rlib"]
 
+[lints]
+workspace = true
+
 [features]
 extension-module = ["pyo3/extension-module"]
 

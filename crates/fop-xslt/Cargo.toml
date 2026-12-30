@@ -12,6 +12,9 @@ homepage.workspace = true
 categories = ["text-processing"]
 keywords = ["xsl-fo", "xslt", "xml", "transformation"]
 
+[lints]
+workspace = true
+
 [dependencies]
 fop-types = { workspace = true }
 fop-context = { workspace = true }
